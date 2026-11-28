@@ -124,17 +124,14 @@ fn run_bounded_for(cmd: Command, input: &[u8], limit: Duration) -> Output {
 /// At a timeout: the processes of the guest's process group `pgid` (a VM's
 /// fork children among them), and those running under the guest's root
 /// that left it (a daemon's double fork, as podman's conmon), each
-/// sampled: its host threads' stacks, kept in `target/tmp/samples` for CI
-/// to keep, the innermost fwe frame of each printed. They are left running
-/// (a daemon the test goes on using among them).
+/// sampled ([`sample_process`]). They are left running (a daemon the test
+/// goes on using among them).
 fn sample_strays(cmd: &Command, pgid: u32) {
     let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     let root = args.iter().position(|a| a == "--root").and_then(|i| args.get(i + 1));
     let Ok(ps) = Command::new("ps").args(["-A", "-o", "pid=,pgid=,command="]).output_alone() else {
         return;
     };
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("samples");
-    let _ = std::fs::create_dir_all(&dir);
     for line in String::from_utf8_lossy(&ps.stdout).lines() {
         let mut f = line.split_whitespace();
         let (Some(pid), Some(group), command) =
@@ -149,34 +146,43 @@ fn sample_strays(cmd: &Command, pgid: u32) {
             continue;
         }
         let Ok(pid) = pid.parse::<i32>() else { continue };
-        let file = dir.join(format!("sample-{pid}.txt"));
-        let _ = Command::new("sample")
-            .arg(pid.to_string())
-            .arg("1")
-            .arg("-file")
-            .arg(&file)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status_alone();
-        eprintln!("--- {pid} {command}");
-        // Each thread, and the innermost fwe frame of its heaviest stack.
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
-        let mut inner: Option<&str> = None;
-        let flush = |inner: &mut Option<&str>| {
-            if let Some(l) = inner.take() {
-                eprintln!("      {}", l.trim_start_matches([' ', '+', '!', ':', '|']).trim());
-            }
-        };
-        for l in text.lines().take_while(|l| !l.starts_with("Total number in stack")) {
-            if l.contains("Thread_") {
-                flush(&mut inner);
-                eprintln!("    {}", l.trim());
-            } else if l.contains("fwe_") {
-                inner = Some(l);
-            }
-        }
-        flush(&mut inner);
+        sample_process(pid, &command, "fwe_");
     }
+}
+
+/// Process `pid` (`command`) sampled: its host threads' stacks, kept in
+/// `target/tmp/samples` for CI to keep, and printed: each thread, with the
+/// innermost frame of its heaviest stack whose line holds `frames` (fwe's
+/// `fwe_`, or a library's prefix for a host program).
+fn sample_process(pid: i32, command: &str, frames: &str) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("samples");
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join(format!("sample-{pid}.txt"));
+    let _ = Command::new("sample")
+        .arg(pid.to_string())
+        .arg("1")
+        .arg("-file")
+        .arg(&file)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status_alone();
+    eprintln!("--- {pid} {command}");
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut inner: Option<&str> = None;
+    let flush = |inner: &mut Option<&str>| {
+        if let Some(l) = inner.take() {
+            eprintln!("      {}", l.trim_start_matches([' ', '+', '!', ':', '|']).trim());
+        }
+    };
+    for l in text.lines().take_while(|l| !l.starts_with("Total number in stack")) {
+        if l.contains("Thread_") {
+            flush(&mut inner);
+            eprintln!("    {}", l.trim());
+        } else if l.contains(frames) {
+            inner = Some(l);
+        }
+    }
+    flush(&mut inner);
 }
 
 /// Below this share of the host's memory available (macOS's
@@ -4086,7 +4092,19 @@ fn alpine_oci_archive(manifest_name: &str, out: &Path, docker: bool) {
 /// Print the last calls of each process in the `--strace-file` trace
 /// `trace`, for a run that failed.
 fn print_last_calls(trace: &Path) {
-    let text = std::fs::read_to_string(trace).unwrap_or_default();
+    use std::io::{Read, Seek, SeekFrom};
+    // Its end only: a trace of a program polling for hours holds gigabytes.
+    const TAIL: u64 = 16 << 20;
+    let (mut bytes, mut cut) = (Vec::new(), false);
+    if let Ok(mut f) = std::fs::File::open(trace) {
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        cut = len > TAIL;
+        let _ = f.seek(SeekFrom::Start(len.saturating_sub(TAIL)));
+        let _ = f.read_to_end(&mut bytes);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    // A line cut by the start of the tail is dropped.
+    let text = if cut { text.split_once('\n').map_or("", |t| t.1) } else { &text };
     let mut pids: Vec<&str> = Vec::new();
     for l in text.lines() {
         let p = l.split(']').next().unwrap_or("");
@@ -10506,6 +10524,10 @@ fn hv_fault_frames_hold_the_syndrome() {
     assert_eq!(stdout(&out), FAULT_ESR, "{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// How long a host tool's look at or input to a display can take
+/// ([`XServer::tool`]).
+const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// An X server for the display tests, at a display number of its own
 /// ([`Run`] says whose it is).
 struct XServer {
@@ -10554,7 +10576,9 @@ impl XServer {
             // `-audit 4`: each client the server takes or refuses, and why,
             // in its log. `-noreset`: no reset as the last client goes (a
             // tool's look at the display, say), which would close the
-            // connections being made then (Xserver(1)).
+            // connections being made then. `-r`: no key repeats
+            // (Xserver(1)), so a key the tests type is one key however late
+            // its release comes.
             .args([
                 &format!(":{number}"),
                 "-screen",
@@ -10563,6 +10587,7 @@ impl XServer {
                 "-nolisten",
                 "tcp",
                 "-noreset",
+                "-r",
                 "-audit",
                 "4",
             ])
@@ -10572,7 +10597,9 @@ impl XServer {
             .unwrap();
         let mut x = XServer { number, run: Run::Host(child) };
         let began = Instant::now();
-        while !socket.exists() {
+        // Up once its socket takes a connection: a socket file can be one
+        // that a server of this number killed earlier left behind.
+        while std::os::unix::net::UnixStream::connect(&socket).is_err() {
             let said = || std::fs::read_to_string(&err).unwrap_or_default();
             if let Some(status) = x.ended() {
                 panic!("Xvfb :{number} ended ({status}): {}", said());
@@ -10598,6 +10625,7 @@ impl XServer {
         let dir = display_dir();
         let name = format!("xvfb-{number}");
         let child = Command::new(env!("CARGO_BIN_EXE_fwe"))
+            .arg("--strace=failures")
             .arg(format!("--strace-file={}", dir.join(format!("{name}.trace")).display()))
             .arg("--root")
             .arg(&root.0)
@@ -10611,6 +10639,7 @@ impl XServer {
                 "tcp",
                 "-ac",
                 "-noreset",
+                "-r",
             ])
             .env_clear()
             .env("HOME", "/root")
@@ -10677,7 +10706,21 @@ impl Drop for XServer {
                 let _ = child.wait();
             }
             Run::Host(child) => {
-                let _ = child.kill();
+                // Asked to end, it removes its socket and lock file; killed
+                // after 10 s.
+                let pid = child.id() as i32;
+                assert!(pid > 1);
+                // SAFETY: a signal to the server this test started, never
+                // pid 0, 1 or -1.
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+                let began = Instant::now();
+                while child.try_wait().ok().flatten().is_none() {
+                    if began.elapsed() > Duration::from_secs(10) {
+                        let _ = child.kill();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
                 let _ = child.wait();
             }
             Run::Running => {}
@@ -10793,15 +10836,10 @@ fn display_root(cached: &Path, test: &str) -> ScratchRoot {
                 if !cached.join(prog).exists() || !cached.join(on).exists() {
                     continue;
                 }
-                let out = Command::new(env!("CARGO_BIN_EXE_fwe"))
-                    .arg("--root")
-                    .arg(cached)
-                    .arg(cached.join(prog))
-                    .args(args)
-                    .env_clear()
-                    .env("PATH", "/usr/bin:/bin")
-                    .output_alone()
-                    .unwrap();
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+                cmd.arg("--root").arg(cached).arg(cached.join(prog)).args(args);
+                cmd.env_clear().env("PATH", "/usr/bin:/bin");
+                let out = run_bounded_for(cmd, &[], Duration::from_secs(300));
                 assert!(out.status.success(), "{prog}: {}", String::from_utf8_lossy(&out.stderr));
             }
             std::fs::write(&stamp, &made).unwrap();
@@ -10981,7 +11019,35 @@ impl Shot {
 impl XServer {
     /// Homebrew's xdotool on this server.
     fn xdotool(&self, args: &[&str]) -> Output {
-        Command::new("xdotool").args(args).env("DISPLAY", self.display()).output_alone().unwrap()
+        let mut cmd = Command::new("xdotool");
+        cmd.args(args).env("DISPLAY", self.display());
+        self.tool(cmd)
+    }
+
+    /// Host tool `cmd`'s look at or input to this server, within
+    /// [`TOOL_TIMEOUT`]: one the server leaves unanswered fails the test,
+    /// the server's threads sampled ([`sample_process`]) and, for a root's
+    /// own server, its last calls printed.
+    fn tool(&self, cmd: Command) -> Output {
+        let what = format!("{cmd:?}");
+        let began = Instant::now();
+        let out = run_bounded_for(cmd, &[], TOOL_TIMEOUT);
+        if began.elapsed() < TOOL_TIMEOUT {
+            return out;
+        }
+        match &self.run {
+            Run::Host(child) => sample_process(child.id() as i32, "Xvfb", "Xvfb"),
+            Run::InRoot(child) => {
+                sample_process(child.id() as i32, "fwe: Xvfb", "fwe_");
+                print_last_calls(&display_dir().join(format!("xvfb-{}.trace", self.number)));
+            }
+            Run::Running => {}
+        }
+        panic!(
+            "X server :{} left {what} unanswered for {TOOL_TIMEOUT:?}: {}",
+            self.number,
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     /// The visible window `search` finds (xdotool's search arguments), once
@@ -11067,14 +11133,10 @@ impl XServer {
             Run::Host(_) | Run::InRoot(_) => [w.x, w.y, w.w, w.h].map(|v| v.to_string()).to_vec(),
             Run::Running => vec!["window".to_string(), w.id.clone()],
         };
-        let out = Command::new("python3")
-            .arg(repo().join("tools/display/shot.py"))
-            .arg(lib)
-            .arg(self.display())
-            .arg(&png)
-            .args(&place)
-            .output_alone()
-            .unwrap();
+        let mut cmd = Command::new("python3");
+        cmd.arg(repo().join("tools/display/shot.py")).arg(lib).arg(self.display()).arg(&png);
+        cmd.args(&place);
+        let out = self.tool(cmd);
         if out.status.code() == Some(2) {
             return None;
         }
@@ -11190,13 +11252,9 @@ impl XServer {
     /// (`tools/display/close.py`: there is no window manager to).
     fn close(&self, w: &Window) {
         let lib = std::env::var("LIBX11").expect("LIBX11: Homebrew's libX11");
-        let out = Command::new("python3")
-            .arg(repo().join("tools/display/close.py"))
-            .arg(lib)
-            .arg(self.display())
-            .arg(&w.id)
-            .output_alone()
-            .unwrap();
+        let mut cmd = Command::new("python3");
+        cmd.arg(repo().join("tools/display/close.py")).arg(lib).arg(self.display()).arg(&w.id);
+        let out = self.tool(cmd);
         assert!(out.status.success(), "close.py: {}", String::from_utf8_lossy(&out.stderr));
     }
 
