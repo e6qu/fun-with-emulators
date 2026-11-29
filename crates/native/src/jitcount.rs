@@ -130,8 +130,34 @@ static SEEN_READ: OnceLock<bool> = OnceLock::new();
 /// same address, and those it made of the same words elsewhere.
 static REPEATED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static MOVED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-/// Of [`REPEATED`], those two or more earlier processes made.
+/// Of [`REPEATED`], those two or more earlier processes made; and of
+/// those, by origin, why none kept was taken ([`Missed`]).
 static TWICE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static TWICE_MISSED: [[AtomicU64; MISSED.len()]; 2] =
+    [const { [const { AtomicU64::new(0) }; MISSED.len()] }; 2];
+
+/// Why a block was made rather than taken from those kept: the nearest
+/// a record came, the later the nearer.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Missed {
+    /// None was looked for (no part: blocks counting their runs, or code
+    /// of no file's), or none is kept at its address.
+    NoRecord = 0,
+    /// Records there were made from other words.
+    OtherWords = 1,
+    /// One was made from its words, with other calls made in other
+    /// blocks' words that it goes on into.
+    OtherCalls = 2,
+    /// One was made from its words with those calls, without the entry
+    /// for the program's own `x16` and `x17` it is wanted with.
+    NoEntry = 3,
+}
+const MISSED: [&str; 4] = [
+    "none kept at its address",
+    "those there of other words",
+    "one of its words with other calls",
+    "one with those calls but no entry for the program's own x16 and x17",
+];
 
 /// A hash of a block's words (FNV-1a).
 fn hash(words: &[u32]) -> u64 {
@@ -176,9 +202,10 @@ fn read_seen() -> bool {
     })
 }
 
-/// A block made at program address `g` from `words`, of `origin`: counted
-/// if an earlier process made it, and kept for the next.
-pub(crate) fn seen(g: u64, words: &[u32], origin: usize) {
+/// A block made at program address `g` from `words`, of `origin`, as no
+/// record kept was taken (`missed`): counted if an earlier process made
+/// it, and kept for the next.
+pub(crate) fn seen(g: u64, words: &[u32], origin: usize, missed: Missed) {
     if !read_seen() {
         return;
     }
@@ -189,6 +216,7 @@ pub(crate) fn seen(g: u64, words: &[u32], origin: usize) {
         REPEATED[origin].fetch_add(1, Ordering::Relaxed);
         if made >= 2 {
             TWICE[origin].fetch_add(1, Ordering::Relaxed);
+            TWICE_MISSED[origin][missed as usize].fetch_add(1, Ordering::Relaxed);
         }
     } else if s.words.contains(&h) {
         MOVED[origin].fetch_add(1, Ordering::Relaxed);
@@ -465,6 +493,21 @@ pub(crate) fn report(blocks: &[Counted], is_file: impl Fn(u64) -> bool) -> Strin
             n(&TWICE[GENERATED]),
             n(&MOVED[GENERATED]),
         ));
+        for origin in [FILE, GENERATED] {
+            if n(&TWICE[origin]) > 0 {
+                let why: Vec<String> = MISSED
+                    .iter()
+                    .zip(&TWICE_MISSED[origin])
+                    .filter(|(_, c)| n(c) > 0)
+                    .map(|(name, c)| format!("{name} {}", n(c)))
+                    .collect();
+                out.push_str(&format!(
+                    "; of those {} by two or more, not taken as kept were: {}",
+                    ORIGINS[origin],
+                    why.join(", ")
+                ));
+            }
+        }
     }
     if !counting() {
         return out;

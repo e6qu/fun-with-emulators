@@ -2657,8 +2657,10 @@ fn translation(s: &mut Held, g: u64, unsaved: bool) -> usize {
             _ if followed => kept::part_of(g),
             _ => kept::generated(),
         };
-        let taken =
-            part.and_then(|p| kept::take(p, g, &source, |end| calls_in(s, g, end), unsaved));
+        let mut missed = jitcount::Missed::NoRecord;
+        let taken = part.and_then(|p| {
+            kept::take(p, g, &source, |end| calls_in(s, g, end), unsaved, &mut missed)
+        });
         lap.step(jitcount::STEP_LOOK);
         if let Some((mut made, info)) = taken {
             // Its ways into calls made in other blocks' words, to where
@@ -2703,7 +2705,7 @@ fn translation(s: &mut Held, g: u64, unsaved: bool) -> usize {
         }
         // (By the words it was made from, as a record of it is.)
         let origin = if followed { jitcount::FILE } else { jitcount::GENERATED };
-        jitcount::seen(g, &source[..looked], origin);
+        jitcount::seen(g, &source[..looked], origin, missed);
         let r = place(s, g, followed, made, info, source[..read_words].to_vec(), false);
         making.add_to(
             &jitcount::MAKE_NS[if followed { jitcount::FILE } else { jitcount::GENERATED }],

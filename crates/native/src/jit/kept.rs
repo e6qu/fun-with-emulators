@@ -31,7 +31,7 @@
 
 use super::{Calls, Made, Packed, Room};
 use crate::asm::{Asm, Field, Pos, Sec, To};
-use crate::jitcount;
+use crate::jitcount::{self, Missed};
 use std::collections::HashMap;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::Mutex;
@@ -350,13 +350,15 @@ pub(super) fn remapped(addr: u64, len: u64) {
 /// that entry before one without it either way (a block a past process
 /// made again for that entry has a record of each, and the entry is
 /// likely wanted again): the block as made, its words' meanings packed,
-/// and where its words end.
+/// and where its words end. If there is none, `missed` says how near one
+/// came.
 pub(super) fn take(
     part: Part,
     g: u64,
     source: &[u32],
     known: impl Fn(u64) -> Vec<u64>,
     unsaved: bool,
+    missed: &mut Missed,
 ) -> Option<(Made, Vec<Packed>)> {
     let mut k = kept();
     let k = begun(&mut k);
@@ -375,6 +377,7 @@ pub(super) fn take(
             (n <= source.len()).then(|| key_of(source[..n.min(source.len())].iter().copied()))
         });
         if want != Some(at.key) {
+            *missed = (*missed).max(Missed::OtherWords);
             continue;
         }
         jitcount::KEPT_READ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -383,18 +386,22 @@ pub(super) fn take(
         let n = r.u32()? as usize;
         let words = r.take(4 * n)?;
         if source.len() < n || !words_of(words).zip(source).all(|(a, &b)| a == b) {
+            *missed = (*missed).max(Missed::OtherWords);
             continue;
         }
         let end = g + 4 * u64::from(r.u32()?);
         let calls: Vec<u64> = (0..r.u32()?).map(|_| r.u64()).collect::<Option<_>>()?;
         if calls != known(end) {
             jitcount::KEPT_OTHER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            *missed = (*missed).max(Missed::OtherCalls);
             continue;
         }
         match decode(&mut r, end) {
             Some((made, info)) if made.unsaved.is_none() => {
                 if !unsaved && without.is_none() {
                     without = Some((made, info));
+                } else if unsaved {
+                    *missed = Missed::NoEntry;
                 }
             }
             taken => return taken,
