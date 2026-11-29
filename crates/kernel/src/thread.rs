@@ -1372,9 +1372,6 @@ struct Registered {
     host: libc::pthread_t,
     /// Its robust-futex list's head (`set_robust_list`).
     robust: u64,
-    /// Its nice value (`setpriority` of its tid), for a thread other than
-    /// the main one, whose nice value is the process's record's.
-    nice: i32,
     /// Its name ([`name`]).
     name: Option<Name>,
 }
@@ -1526,10 +1523,14 @@ pub fn register(new: NewThread) -> Arc<Pending> {
         crate::threadfs::started(tid);
     }
     // Its creator's nice value and name, as Linux's thread inherits them.
-    let (nice, name) = if tid != tgid() { (nice_of(self::tid()), name()) } else { (0, None) };
+    let name = if tid != tgid() {
+        set_thread_nice(new.id, nice_of(self::tid()));
+        name()
+    } else {
+        None
+    };
     let pending = Arc::new(Pending::new());
-    let entry =
-        Registered { tid, id: new.id, pending: pending.clone(), host: 0, robust: 0, nice, name };
+    let entry = Registered { tid, id: new.id, pending: pending.clone(), host: 0, robust: 0, name };
     let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
     threads.push(entry);
     if name.is_some() {
@@ -1548,14 +1549,47 @@ pub fn nice_of(tid: i32) -> i32 {
         return crate::procreg::nice(crate::host::pid());
     }
     let threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
-    threads.iter().find(|r| r.tid == tid).map_or(0, |r| r.nice)
+    threads.iter().find(|r| r.tid == tid).map_or(0, |r| thread_nice(r.id))
 }
 
 /// Set the nice value of thread `tid` of this process, other than the
 /// main one: whether it is one.
 pub fn set_nice_of(tid: i32, nice: i32) -> bool {
-    let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
-    threads.iter_mut().find(|r| r.tid == tid).map(|r| r.nice = nice).is_some()
+    let threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
+    threads.iter().find(|r| r.tid == tid).map(|r| set_thread_nice(r.id, nice)).is_some()
+}
+
+/// Bytes of the process store's table of thread nice values
+/// ([`crate::procstore::Area::ThreadNice`]): one for each thread id
+/// [`shared_tid`] gives out.
+pub(crate) const NICE_BYTES: usize = (TID_END - TID_FIRST) as usize;
+
+/// The word of the nice-value table holding thread `t`'s (another than a
+/// main thread, whose nice value is its process's), and its byte's shift
+/// in it.
+fn nice_slot(t: Tid) -> Option<(&'static std::sync::atomic::AtomicU64, u32)> {
+    let i = usize::try_from(t.get().checked_sub(TID_FIRST)?).ok().filter(|&i| i < NICE_BYTES)?;
+    let words = crate::procstore::area(crate::procstore::Area::ThreadNice);
+    Some((&words[i / 8], (i % 8) as u32 * 8))
+}
+
+/// Thread `t`'s nice value, a thread of any process but its main one: in
+/// the process store, so that a process sets another's thread's as Linux
+/// lets it (`setpriority` of its tid) and each reads it.
+pub fn thread_nice(t: Tid) -> i32 {
+    nice_slot(t).map_or(0, |(w, shift)| i32::from((w.load(Ordering::Acquire) >> shift) as u8 as i8))
+}
+
+/// Thread `t` (as [`thread_nice`]) takes nice value `nice` (-20..19).
+pub fn set_thread_nice(t: Tid, nice: i32) {
+    let Some((w, shift)) = nice_slot(t) else { return };
+    let byte = u64::from(nice.clamp(-20, 19) as i8 as u8) << shift;
+    let mut v = w.load(Ordering::Acquire);
+    while let Err(now) =
+        w.compare_exchange_weak(v, v & !(0xff << shift) | byte, Ordering::AcqRel, Ordering::Acquire)
+    {
+        v = now;
+    }
 }
 
 /// Make `pending` (from [`register`]) the calling thread's own set.

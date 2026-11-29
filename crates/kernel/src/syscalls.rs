@@ -1,7 +1,7 @@
 //! System call dispatch and the non-memory system calls.
 
 use crate::host::{self, last_error, ret};
-use crate::ids::HostPid;
+use crate::ids::{HostPid, Tid};
 use crate::{Kernel, Platform, guest, thread, uaccess};
 use fwe_abi::{
     Pollfd, Rlimit, Sigaction, Stack, Timespec, UTSNAME_LEN, Utsname, Winsize, clock, err, errno,
@@ -3814,6 +3814,11 @@ impl<P: Platform> Kernel<P> {
         Ok(match which {
             prio::PROCESS if who == 0 => vec![own_thread(thread::tid())],
             prio::PROCESS if thread::host_thread(who).is_some() => vec![own_thread(who)],
+            // Linux's `PRIO_PROCESS` names any task: another process's
+            // thread too.
+            prio::PROCESS if let Some((t, h)) = thread::named(who).filter(|&(_, h)| h != me) => {
+                vec![PrioTarget::Other(t, h)]
+            }
             prio::PROCESS => processes(
                 crate::pidns::to_host(who)
                     .filter(|&h| h == me || crate::host::probe(h).exists())
@@ -3867,6 +3872,7 @@ impl<P: Platform> Kernel<P> {
                 .map(|t| match *t {
                     PrioTarget::Process(h) => crate::procreg::nice(h),
                     PrioTarget::Thread(tid) => thread::nice_of(tid),
+                    PrioTarget::Other(t, _) => thread::thread_nice(t),
                 })
                 .min()
                 .map_or(err(errno::ESRCH), |n| (20 - n) as i64),
@@ -3898,6 +3904,23 @@ impl<P: Platform> Kernel<P> {
         for t in targets {
             let h = match t {
                 PrioTarget::Process(h) => h,
+                PrioTarget::Other(t, h) => {
+                    // Another process's thread: its process's owner's to
+                    // change, as the process's own nice value.
+                    let i = crate::procreg::ids(h);
+                    let r = if ![i[0], i[1]].contains(&self.creds.euid) && !over(h) {
+                        err(errno::EPERM)
+                    } else if nice < thread::thread_nice(t) && !privileged && nice < floor {
+                        err(errno::EACCES)
+                    } else {
+                        thread::set_thread_nice(t, nice);
+                        0
+                    };
+                    if r != 0 || result == err(errno::ESRCH) {
+                        result = r;
+                    }
+                    continue;
+                }
                 PrioTarget::Thread(tid) => {
                     // A thread of this process: its own value, kept for
                     // it (the host process keeps the process's).
@@ -3947,6 +3970,8 @@ enum PrioTarget {
     Process(HostPid),
     /// Another thread of this process, by tid.
     Thread(i32),
+    /// A thread of another process (not its main one), and that process.
+    Other(Tid, HostPid),
 }
 
 /// For a clock id Linux's CPU-time clocks encode (negative: a pid or tid,

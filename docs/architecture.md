@@ -1988,8 +1988,7 @@ mark what holds in one backend only.
   process, which lets a user raise it but not lower it: a guest's
   lowering stands in fwe's record and in what it reads back, while the
   host process keeps the highest value it had. Another thread's nice
-  value is kept for it, and only the process's reaches the host; a thread
-  of another process cannot be named by its tid (`ESRCH`).
+  value is kept for it, and only the process's reaches the host.
 - A CPU affinity is checked and kept per process (a thread's is its
   process's), but threads run on any CPU: macOS has no affinity a process
   can set. `getcpu` reports the affinity's first CPU, macOS telling no

@@ -219,8 +219,10 @@ pub enum Area {
     SeqPacketLocks = 4,
     /// The cgroup hierarchy's lock alone ([`crate::cgroupfs::lock_tree`]).
     CgroupTree = 5,
+    /// Each thread's nice value, by thread id ([`crate::thread::thread_nice`]).
+    ThreadNice = 6,
 }
-const AREAS: usize = 6;
+const AREAS: usize = 7;
 
 /// Each area's size in bytes.
 const AREA_BYTES: [usize; AREAS] = [
@@ -230,6 +232,7 @@ const AREA_BYTES: [usize; AREAS] = [
     crate::exclusive::BYTES,
     crate::seqpacket::LOCK_BYTES,
     0,
+    crate::thread::NICE_BYTES,
 ];
 
 /// Shared futexes' table: the host's futexes on Linux need none.

@@ -7054,9 +7054,10 @@ fn locked_mappings_are_bounded_by_rlimit_memlock() {
     );
 }
 
-/// Nice values: per thread, as Linux keeps them, and the process's given
-/// to the host process (which lets it be raised, not lowered);
-/// `PRIO_USER` names a user of the caller's user namespace.
+/// Nice values: per thread, as Linux keeps them, a thread's set and read
+/// by another process too, and the process's given to the host process
+/// (which lets it be raised, not lowered); `PRIO_USER` names a user of
+/// the caller's user namespace.
 #[test]
 fn nice_values_reach_the_host_and_name_threads() {
     use std::io::{BufRead, Write};
@@ -7095,6 +7096,7 @@ fn nice_values_reach_the_host_and_name_threads() {
             "process: start {start}, set 5 0 reads 5, lowered to 2 0 reads 2\n\
              thread: starts 2, set 9 0, reads 9, main thread's 2\n\
              main thread: 2\n\
+             another process's thread: set 7 0, reads 7, its own 7\n\
              user namespace: user 500 (43211 outside) 2, user 43211 ESRCH\n"
         )
     );

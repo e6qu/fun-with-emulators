@@ -746,6 +746,36 @@ fn priorities() {
             thread.0, thread.1, thread.2, thread.3
         );
         println!("main thread: {}", getpriority(PRIO_PROCESS, 0));
+        // Another process sets and reads a thread of this one by its tid,
+        // which then reads its own.
+        let mut go = [0i32; 2];
+        pipe(go.as_mut_ptr());
+        let (tell, told) = std::sync::mpsc::channel();
+        let waiting = std::thread::spawn(move || {
+            tell.send(gettid() as u32).unwrap();
+            let mut b = 0u8;
+            read(go[0], (&mut b as *mut u8).cast(), 1);
+            getpriority(PRIO_PROCESS, 0)
+        });
+        let tid = told.recv().unwrap();
+        let mut report = [0i32; 2];
+        pipe(report.as_mut_ptr());
+        let child = fork();
+        if child == 0 {
+            let set = setpriority(PRIO_PROCESS, tid, 7);
+            let line = format!("set 7 {set}, reads {}", getpriority(PRIO_PROCESS, tid));
+            write(report[1], line.as_ptr().cast(), line.len());
+            _exit(0);
+        }
+        reap(child);
+        let mut buf = [0u8; 64];
+        let n = read(report[0], buf.as_mut_ptr().cast(), buf.len());
+        write(go[1], b"g".as_ptr().cast(), 1);
+        println!(
+            "another process's thread: {}, its own {}",
+            String::from_utf8_lossy(&buf[..n.max(0) as usize]),
+            waiting.join().unwrap()
+        );
         println!("pid {}", getpid());
         let mut b = 0u8;
         read(0, (&mut b as *mut u8).cast(), 1);
