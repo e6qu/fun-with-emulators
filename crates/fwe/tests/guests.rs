@@ -2304,6 +2304,15 @@ fn gvisors_gofer_makes_its_root() {
     );
 }
 
+/// A program that copies a piece of its own code holding a system call
+/// into memory it maps and runs the copy runs what it was built with, not
+/// the branch fwe put at the call in place (`guests/c/copiedcode.c`), as
+/// gVisor's Sentry runs its stub code in its stub processes.
+#[test]
+fn code_copied_from_the_program_runs_as_built() {
+    c_guest_prints_on(Libc::Musl, "copiedcode", &[], "the copy called\nit returned 42\n");
+}
+
 /// A forked child is in its parent's cgroup however the child's start and
 /// the parent's record of it interleave.
 #[test]

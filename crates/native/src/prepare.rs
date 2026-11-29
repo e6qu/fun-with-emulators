@@ -109,6 +109,86 @@ static SITES: std::sync::Mutex<std::collections::BTreeMap<u64, Site>> =
 
 fn note_site(at: u64, site: Site) {
     SITES.lock().unwrap_or_else(|e| e.into_inner()).insert(at, site);
+    sites_changed();
+}
+
+/// Changes of [`SITES`] and [`CALL_SITES`], counted: [`BY_WORD`] is as of
+/// one count.
+static SITES_CHANGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn sites_changed() {
+    SITES_CHANGED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The sites (of [`SITES`] and [`CALL_SITES`]) by the word fwe wrote at
+/// each, as of a count of [`SITES_CHANGED`]: where code copied from code
+/// fwe prepared took a word from ([`copied_from`]).
+type ByWord = (u64, std::collections::HashMap<u32, Vec<u64>>);
+static BY_WORD: std::sync::Mutex<Option<ByWord>> = std::sync::Mutex::new(None);
+
+/// The words around a site that a copy of it holds too, at least, for the
+/// copy to be taken as one ([`copied_from`]).
+const COPIED_WORDS: usize = 8;
+
+/// The program's word at `at`, if its mappings say it is readable.
+fn readable_word(at: u64) -> Option<u32> {
+    let readable = fwe_kernel::maps::record()
+        .areas_in(at, at + 4)
+        .iter()
+        .any(|p| p.value.prot & fwe_abi::mman::PROT_READ != 0);
+    // SAFETY: an address the program's mappings say is readable.
+    readable.then(|| unsafe { (at as *const u32).read() })
+}
+
+/// Whether `to` is code of the program's: in an executable mapping of its.
+fn program_code(to: u64) -> bool {
+    fwe_kernel::maps::record()
+        .areas_in(to, to + 4)
+        .iter()
+        .any(|p| p.value.prot & fwe_abi::mman::PROT_EXEC != 0)
+}
+
+/// The site of code fwe prepared that the word `w` at `at` was copied from,
+/// with the code around it: a program that copies its own code and runs
+/// the copy (gVisor's Sentry its stub's code) copies fwe's branches to
+/// stubs, whose targets are then nowhere. The site holds `w`, and the
+/// words around it are the copy's, [`COPIED_WORDS`] of them at least.
+fn copied_from(at: u64, w: u32) -> Option<u64> {
+    let mut by_word = BY_WORD.lock().unwrap_or_else(|e| e.into_inner());
+    let now = SITES_CHANGED.load(std::sync::atomic::Ordering::SeqCst);
+    if by_word.as_ref().is_none_or(|(of, _)| *of != now) {
+        let mut sites: Vec<u64> =
+            SITES.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+        sites.extend(CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()).keys().copied());
+        let mut m: std::collections::HashMap<u32, Vec<u64>> = std::collections::HashMap::new();
+        for site in sites {
+            if let Some(x) = readable_word(site) {
+                m.entry(x).or_default().push(site);
+            }
+        }
+        *by_word = Some((now, m));
+    }
+    let candidates = by_word.as_ref()?.1.get(&w)?.clone();
+    drop(by_word);
+    candidates.into_iter().find(|&site| site != at && same_around(site, at))
+}
+
+/// Whether the words around `site` and `at` are the same, [`COPIED_WORDS`]
+/// of them at least, each way as far as they agree.
+fn same_around(site: u64, at: u64) -> bool {
+    let mut same = 0;
+    for step in [-4i64, 4] {
+        let (mut a, mut b) = (site, at);
+        while same < COPIED_WORDS {
+            a = a.wrapping_add_signed(step);
+            b = b.wrapping_add_signed(step);
+            match (readable_word(a), readable_word(b)) {
+                (Some(x), Some(y)) if x == y => same += 1,
+                _ => break,
+            }
+        }
+    }
+    same >= COPIED_WORDS
 }
 
 /// What the site at `at` stood for, if it was given a stub.
@@ -124,13 +204,16 @@ static CALL_SITES: std::sync::Mutex<std::collections::BTreeMap<u64, u32>> =
 /// Site `at`, which held `w`, made a `bl` or `b` to a call stub.
 pub fn note_call_site(at: u64, w: u32) {
     CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()).insert(at, w);
+    sites_changed();
 }
 
 /// The instruction the program wrote at `at` in code fwe prepared, which
 /// holds `w` now: `w` itself, unless it is fwe's own word there, the trap
 /// a system call became, the branch to the stub a site became (whose
 /// branch back leads past `at`) or the call or branch to a call stub a
-/// call or branch site became ([`note_call_site`]).
+/// call or branch site became ([`note_call_site`]); in code copied from
+/// such code, the instruction of the site the word was copied from
+/// ([`copied_from`]), as it reads where the copy is.
 pub fn original(at: u64, w: u32) -> u32 {
     if w == rewrite::TRAP {
         return rewrite::SVC0;
@@ -140,14 +223,19 @@ pub fn original(at: u64, w: u32) -> u32 {
     {
         return own;
     }
-    if w & 0xfc00_0000 == 0x9400_0000 {
-        return w;
-    }
-    if w & 0xfc00_0000 != rewrite::B {
+    if w & 0x7c00_0000 != rewrite::B {
         return w;
     }
     let to = at.wrapping_add_signed(i64::from(((w << 6) as i32) >> 4));
-    if stub_region(to).is_none() {
+    // A branch to nowhere: copied from a site, it is that site's
+    // instruction.
+    if stub_region(to).is_none() && !program_code(to) {
+        return match copied_from(at, w) {
+            Some(site) => original(site, w),
+            None => w,
+        };
+    }
+    if w & 0xfc00_0000 != rewrite::B || stub_region(to).is_none() {
         return w;
     }
     let Some(site) = SITES.lock().unwrap_or_else(|e| e.into_inner()).get(&at).copied() else {
@@ -270,6 +358,7 @@ pub fn reset() {
     STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     SITES.lock().unwrap_or_else(|e| e.into_inner()).clear();
     CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    sites_changed();
     CALL_STUBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
@@ -280,6 +369,7 @@ pub fn forget(addr: u64, len: u64) {
     let end = addr.saturating_add(len);
     gone(&mut SITES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
     gone(&mut CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
+    sites_changed();
 }
 
 /// The entries of `m` from `addr` to `end` gone, at the cost of those
@@ -588,6 +678,8 @@ pub unsafe fn prepare(
         }
         let mut sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
         sites.retain(|&at, _| !translated(at));
+        drop(sites);
+        sites_changed();
     }
     if let Some(d) = defer {
         // The pages earlier runs wrote as they first ran are written now,

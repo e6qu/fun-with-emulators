@@ -1952,7 +1952,9 @@ mark what holds in one backend only.
   unwind table covers could be patched.
 - Native: a program reading its own code where fwe rewrote it (a system
   call, a thread-pointer access, a use of `x18`) reads fwe's branch to the
-  stub, not its instruction; code it copies from there runs that branch.
+  stub, not its instruction (a copy it runs runs the instruction:
+  [jit.md](jit.md#why-translation)); a copy of fewer than eight words around
+  a site, or one changed there, runs the branch.
 - Native: code made executable at run time costs a translation the first
   time each block runs (and a fault the first time native code enters it
   at a place), and each instruction cache line the program flushes drops
