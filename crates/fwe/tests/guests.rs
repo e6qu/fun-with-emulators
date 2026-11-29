@@ -2259,6 +2259,21 @@ fn processes_share_an_address_space_made_after_their_clone() {
     );
 }
 
+/// A futex in a `MAP_SHARED` mapping that a `CLONE_VM` process's partner
+/// made after their clone is keyed by its memory: a third process, outside
+/// their address space, wakes it through its own mapping of the file, as
+/// gVisor's Sentry wakes a stub's syscall thread
+/// (`guests/c/sharedvmfutex.c`).
+#[test]
+fn a_shared_futex_mapped_after_a_clone_vm_is_woken_from_outside() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "sharedvmfutex",
+        &[],
+        "woken through another mapping: 1, the waiter woken: 1\n",
+    );
+}
+
 /// A proc mounted inside a tmpfs is reached through the tmpfs's link to it,
 /// as gVisor's sandbox lays out its `/proc`: a file opens, the link reads
 /// as itself, a program runs through its descriptor's link there, and proc's

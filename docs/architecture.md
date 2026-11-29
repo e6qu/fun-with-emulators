@@ -601,8 +601,10 @@ processes form a group (`crates/kernel/src/mmgroup.rs`,
   hold travel as file ports), fwe's sets of ranges, the break and the
   ranges whose code runs by translation. The member's helper drops what
   it translated there, maps the sender's memory over its own guest memory
-  in the range (`mach_vm_remap` from the sender's task, shared, inheriting
-  by copy), gives it the sender's protections, and takes the record
+  in the range (`mach_vm_remap` from the sender's task, shared), gives it
+  the sender's protections and inheritance (a `MAP_SHARED` mapping's is
+  sharing, which keys a futex in it by its memory, as the sender's and
+  every other mapper's are), and takes the record
   (`mm::adopt`). The call returns once each member has answered; a member
   whose task ended is let go.
 - **Placement:** a mapping without a fixed address goes where every

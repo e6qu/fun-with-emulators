@@ -330,11 +330,14 @@ impl fwe_kernel::mm::Source for Remote {
         if kr != KERN_SUCCESS || at != host {
             return Err(fwe_abi::errno::ENOMEM);
         }
-        // Each piece with the source's protections.
-        for (s, e, prot) in self.protections(host, len)? {
+        // Each piece with the source's protections, and shared with a fork
+        // as the source's is (a `MAP_SHARED` mapping, which futexes are
+        // keyed on by its memory, not by this process's address).
+        for (s, e, prot, shared) in regions(self.0, host, len) {
             // SAFETY: memory just mapped here, given the source's
             // protections.
             unsafe { mach_vm_protect(task(), s, e - s, 0, prot) };
+            fwe_kernel::mm::region::set_shared_on_fork(s, e - s, shared);
         }
         Ok(())
     }

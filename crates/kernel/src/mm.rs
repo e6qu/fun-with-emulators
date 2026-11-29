@@ -1087,13 +1087,14 @@ pub mod region {
     }
 
     /// The regions of task `task` (a port this process holds a send right
-    /// to) in `[start, start + len)`, as `(start, end, protection, maximum
-    /// protection)`, each clipped to the range.
+    /// to) in `[start, start + len)`, as `(start, end, protection, shared)`
+    /// (`shared`: a fork shares it, as a `MAP_SHARED` mapping), each
+    /// clipped to the range.
     pub fn regions_of(
         task: libc::mach_port_t,
         start: u64,
         len: u64,
-    ) -> Vec<(u64, u64, c_int, c_int)> {
+    ) -> Vec<(u64, u64, c_int, bool)> {
         let end = start.saturating_add(len);
         let mut at = start;
         let mut out = Vec::new();
@@ -1106,7 +1107,8 @@ pub mod region {
             if s >= end {
                 break;
             }
-            out.push((s.max(at), (s + size).min(end), b.protection, b.max_protection));
+            let shared = b.inheritance == VM_INHERIT_SHARE;
+            out.push((s.max(at), (s + size).min(end), b.protection, shared));
             at = s + size;
         }
         out
