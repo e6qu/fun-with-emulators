@@ -1102,6 +1102,12 @@ static ENTERED_RETURNS: AtomicU64 = AtomicU64::new(0);
 static ENTERED_CALLS: AtomicU64 = AtomicU64::new(0);
 static ENTERED_DIRECT: AtomicU64 = AtomicU64::new(0);
 static ENTERED_FOLLOWED: AtomicU64 = AtomicU64::new(0);
+/// Of [`ENTERED_DIRECT`]: those through a site linked already, its target
+/// translated and found in the table, the program's `x16` the target: its
+/// stub's lookup made the call as it was (`x16` the target, as it does for
+/// one not translated), the translation it found lost with `x18`, which the
+/// host zeroed meanwhile ([`STASH`]).
+static ENTERED_X18_LOST: AtomicU64 = AtomicU64::new(0);
 /// Sites of code not translated linked to translations.
 static CALL_SITES_LINKED: AtomicU64 = AtomicU64::new(0);
 /// For `FWE_TIMING`: entries by fetch by their target and `x30`, each
@@ -1221,7 +1227,7 @@ pub fn counts() -> Option<String> {
         format!(
             "JIT code: {t} blocks translated, {} exits through fwe ({} from call stubs, {} from `br x18`'s stubs; {} direct and {} \
              indirect to code not translated; to blocks made already: {} direct, {} of them left unlinked, \
-             {} indirect, {} of them with their entry another's), {} entries by fetch ({} returns, {} calls through a register from code not translated, {} from code a direct call there led to, {} sites linked, {} whose return is followed), \
+             {} indirect, {} of them with their entry another's), {} entries by fetch ({} returns, {} calls through a register from code not translated, {} from code a direct call there led to, {} of them through a site linked already whose lookup lost `x18`, {} sites linked, {} whose return is followed), \
              {} cache lines flushed ({} blocks kept unchanged, {} dropped, {} taken back), the code cache emptied {} times; \
              {} ms translating, {} ms in ways out, {} waits for the lock ({} ms), held {} ms in ways out, {} in flushes, {} in entries, {} in the gate, {} else",
             EXITS.load(Ordering::Relaxed),
@@ -1237,6 +1243,7 @@ pub fn counts() -> Option<String> {
             ENTERED_RETURNS.load(Ordering::Relaxed),
             ENTERED_CALLS.load(Ordering::Relaxed),
             ENTERED_DIRECT.load(Ordering::Relaxed),
+            ENTERED_X18_LOST.load(Ordering::Relaxed),
             CALL_SITES_LINKED.load(Ordering::Relaxed),
             ENTERED_FOLLOWED.load(Ordering::Relaxed),
             LINES_FLUSHED.load(Ordering::Relaxed),
@@ -2009,6 +2016,13 @@ pub fn enter(pc: u64, lr: u64, held: u32, x16_x17: (u64, u64)) -> Option<u64> {
             if matches!(site, CallSite::Call(_)) { &ENTERED_CALLS } else { &ENTERED_DIRECT };
         counter.fetch_add(1, Ordering::Relaxed);
         if let CallSite::Direct(to) = site {
+            let found = s.by_g.get(&to).map(|&i| looked_up(s.blocks[i].t));
+            if s.call_sites.get(&at) == Some(&true)
+                && x16_x17.0 == to
+                && found.is_some_and(|t| holding(TABLE, to).is_some_and(|e| read_entry(e).1 == t))
+            {
+                ENTERED_X18_LOST.fetch_add(1, Ordering::Relaxed);
+            }
             // Its target translated, for the lookup to find (again, if
             // its translation went since).
             translation(&mut s, to, false);
@@ -2643,8 +2657,10 @@ fn translation(s: &mut Held, g: u64, unsaved: bool) -> usize {
             _ if followed => kept::part_of(g),
             _ => kept::generated(),
         };
-        let taken =
-            part.and_then(|p| kept::take(p, g, &source, |end| calls_in(s, g, end), unsaved));
+        let mut missed = jitcount::Missed::NoRecord;
+        let taken = part.and_then(|p| {
+            kept::take(p, g, &source, |end| calls_in(s, g, end), unsaved, &mut missed)
+        });
         lap.step(jitcount::STEP_LOOK);
         if let Some((mut made, info)) = taken {
             // Its ways into calls made in other blocks' words, to where
@@ -2681,15 +2697,15 @@ fn translation(s: &mut Held, g: u64, unsaved: bool) -> usize {
         lap.step(jitcount::STEP_CHECK);
         let info = packed(&made.room.asm, g);
         lap.step(jitcount::STEP_PACK);
+        let calls: Vec<u64> =
+            known.iter().map(|k| k.0).filter(|&q| q > g && q < made.end).collect();
         if let Some(p) = part {
-            let calls: Vec<u64> =
-                known.iter().map(|k| k.0).filter(|&q| q > g && q < made.end).collect();
             kept::keep(p, g, &source[..looked], &calls, &made, &info);
             lap.step(jitcount::STEP_KEEP);
         }
-        // (By the words it was made from, as a record of it is.)
+        // (By what a record of it is taken by.)
         let origin = if followed { jitcount::FILE } else { jitcount::GENERATED };
-        jitcount::seen(g, &source[..looked], origin);
+        jitcount::seen(g, &source[..looked], &calls, made.unsaved.is_some(), origin, missed);
         let r = place(s, g, followed, made, info, source[..read_words].to_vec(), false);
         making.add_to(
             &jitcount::MAKE_NS[if followed { jitcount::FILE } else { jitcount::GENERATED }],

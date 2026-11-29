@@ -114,8 +114,10 @@ anew.
   (single-copy atomic, as the table's writes are), so a match leads to
   the target's own translation. Through `x16` or `x17`, which the lookup
   takes for itself, the target is read again from its slot to compare,
-  the translation kept in `x18` meanwhile (lost to a kernel entry that
-  zeroes `x18`, it reads as a miss).
+  the translation kept in `x18` meanwhile. Lost to a kernel entry that
+  zeroes `x18`, it reads as a target not translated, and the branch goes
+  on as the program made it (from the near table, which holds
+  translations only, it reads as a miss).
   - A lookup looks first in a near table, one entry for each 64 bytes of
     the program's code, which keeps the entries of thousands of
     functions in the data cache, as the full table (an entry for each
@@ -196,7 +198,10 @@ anew.
     puts the call's target in `x16`, as a linker's veneer can, and looks
     that up, so the called code runs by translation and its branches
     into the JIT's code are lookups. Code read through such a site to be
-    translated has its own word back.
+    translated has its own word back. The host zeroing `x18` inside the
+    stub's lookup makes that one call as the program wrote it, natively,
+    and its branch into the JIT's code faults again (`FWE_TIMING` counts
+    these entries apart).
   - A way in that tells nothing of where it came from has its return
     address (`x30`) followed instead: the code that came in goes on by
     translation from there, and its next ways in are lookups.
@@ -587,13 +592,16 @@ What fwe counts, for the benchmarks to report
     branch is (and, with `FWE_JIT_COUNT`, how often they ran: each run a
     branch from one block into the next that a trace would not take).
 - **`FWE_JIT_SEEN=<dir>`:** each process adds the blocks it made
-  (address, and a hash of the words their translation read, past their
-  own too, as a kept record is keyed) and counts those an earlier one
-  made, at the same address (and of those, the ones two or more earlier
-  processes made there, which it could have taken from kept
-  translations) or elsewhere. The benchmarks run each JIT runtime three
-  times so and fail if the third makes any block of generated code two
-  earlier runs made.
+  (address, a hash of the words their translation read, past their own
+  too, as a kept record is keyed, and one of the other things a record
+  is taken by: the calls made in other blocks' words that the block goes
+  on into, and whether it has the entry for the program's own `x16` and
+  `x17`) and counts those an earlier one made, at the same address (and
+  of those, the ones two or more earlier processes made there the same
+  in all three, which it could have taken from kept translations, with
+  why each was not: the nearest record found) or elsewhere. The
+  benchmarks run each JIT runtime three times so and fail if the third
+  makes any block of generated code two earlier runs made so.
 - **`FWE_JIT_COUNT=1`:** blocks count their runs, ways back their
   returns, and lookups through a register whether they go where they
   went last (the words then differ). The report adds the blocks that

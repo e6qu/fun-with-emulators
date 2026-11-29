@@ -10,12 +10,14 @@
 //! blocks made ahead of the program.
 //!
 //! With `FWE_JIT_SEEN` naming a directory: each process adds there the
-//! blocks it made (their program address and a hash of the words their
-//! translation read) as it
-//! ends or replaces its program, and counts the blocks it made that an
-//! earlier one had: at the same address (and of those, the ones two or
-//! more earlier processes made there, which it could have taken from
-//! those kept), or the same words elsewhere.
+//! blocks it made (their program address, a hash of the words their
+//! translation read, and one of what else a kept record is taken by: the
+//! calls made in other blocks' words that it goes on into, and whether it
+//! has the entry for the program's own `x16` and `x17`) as it ends or
+//! replaces its program, and counts the blocks it made that an earlier
+//! one had: at the same address (and of those, the ones two or more
+//! earlier processes made there the same in all three, which it could
+//! have taken from those kept), or the same words elsewhere.
 //!
 //! With `FWE_JIT_COUNT` set: each block's entries count their runs (its
 //! words then differ: a few more at each entry, and every block with an
@@ -114,15 +116,25 @@ const ENDS: [&str; 6] = [
     "the most words a block takes",
 ];
 
-/// The blocks earlier processes made (`FWE_JIT_SEEN`), and this one's.
+/// The blocks earlier processes made (`FWE_JIT_SEEN`), and this one's:
+/// each block by its program address, its words' hash and its calls' and
+/// entry's ([`Block`]).
 struct Seen {
     dir: std::path::PathBuf,
-    /// By program address and hash, how many earlier processes made it.
+    /// By program address and words' hash, how many earlier processes
+    /// made one; and by all three, how many made that one.
     at: HashMap<(u64, u64), u32>,
+    same: HashMap<Block, u32>,
     words: HashSet<u64>,
-    made: Vec<(u64, u64)>,
+    made: Vec<Block>,
     writes: u32,
 }
+
+/// A block made: its program address, the hash of the words its
+/// translation read, and the hash of the calls made in other blocks' words
+/// that it goes on into and of whether it has the entry for the program's
+/// own `x16` and `x17` (a record is taken only where all three are its).
+type Block = (u64, u64, u64);
 
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 static SEEN_READ: OnceLock<bool> = OnceLock::new();
@@ -130,8 +142,35 @@ static SEEN_READ: OnceLock<bool> = OnceLock::new();
 /// same address, and those it made of the same words elsewhere.
 static REPEATED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static MOVED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-/// Of [`REPEATED`], those two or more earlier processes made.
+/// Of [`REPEATED`], those two or more earlier processes made the same in
+/// its calls and entry too ([`Block`]); and of those, by origin, why none
+/// kept was taken ([`Missed`]).
 static TWICE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static TWICE_MISSED: [[AtomicU64; MISSED.len()]; 2] =
+    [const { [const { AtomicU64::new(0) }; MISSED.len()] }; 2];
+
+/// Why a block was made rather than taken from those kept: the nearest
+/// a record came, the later the nearer.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Missed {
+    /// None was looked for (no part: blocks counting their runs, or code
+    /// of no file's), or none is kept at its address.
+    NoRecord = 0,
+    /// Records there were made from other words.
+    OtherWords = 1,
+    /// One was made from its words, with other calls made in other
+    /// blocks' words that it goes on into.
+    OtherCalls = 2,
+    /// One was made from its words with those calls, without the entry
+    /// for the program's own `x16` and `x17` it is wanted with.
+    NoEntry = 3,
+}
+const MISSED: [&str; 4] = [
+    "none kept at its address",
+    "those there of other words",
+    "one of its words with other calls",
+    "one with those calls but no entry for the program's own x16 and x17",
+];
 
 /// A hash of a block's words (FNV-1a).
 fn hash(words: &[u32]) -> u64 {
@@ -152,7 +191,7 @@ fn read_seen() -> bool {
         let dir = std::path::PathBuf::from(dir);
         // Each process's blocks ("seen-<pid>-<k>", one file each time it
         // added them), then how many processes made each.
-        let mut by_pid: HashMap<String, HashSet<(u64, u64)>> = HashMap::new();
+        let mut by_pid: HashMap<String, HashSet<Block>> = HashMap::new();
         let mut words = HashSet::new();
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -160,40 +199,66 @@ fn read_seen() -> bool {
             let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
             for line in text.lines() {
                 let mut parts = line.split(' ').map(|p| u64::from_str_radix(p, 16));
-                if let (Some(Ok(g)), Some(Ok(h))) = (parts.next(), parts.next()) {
-                    by_pid.entry(pid.clone()).or_default().insert((g, h));
+                if let (Some(Ok(g)), Some(Ok(h)), Some(Ok(v))) =
+                    (parts.next(), parts.next(), parts.next())
+                {
+                    by_pid.entry(pid.clone()).or_default().insert((g, h, v));
                     words.insert(h);
                 }
             }
         }
+        // (A process counted once for an address and words, whichever of
+        // their blocks it made.)
         let mut at: HashMap<(u64, u64), u32> = HashMap::new();
-        for block in by_pid.into_values().flatten() {
-            *at.entry(block).or_default() += 1;
+        let mut same: HashMap<Block, u32> = HashMap::new();
+        for blocks in by_pid.into_values() {
+            let mut its = HashSet::new();
+            for block in blocks {
+                its.insert((block.0, block.1));
+                *same.entry(block).or_default() += 1;
+            }
+            for k in its {
+                *at.entry(k).or_default() += 1;
+            }
         }
         *SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Seen { dir, at, words, made: Vec::new(), writes: 0 });
+            Some(Seen { dir, at, same, words, made: Vec::new(), writes: 0 });
         true
     })
 }
 
-/// A block made at program address `g` from `words`, of `origin`: counted
-/// if an earlier process made it, and kept for the next.
-pub(crate) fn seen(g: u64, words: &[u32], origin: usize) {
+/// A block made at program address `g` from `words`, going on into the
+/// calls `calls` made in other blocks' words, with the entry for the
+/// program's own `x16` and `x17` if `unsaved`, of `origin`, as no record
+/// kept was taken (`missed`): counted if an earlier process made it, and
+/// kept for the next.
+pub(crate) fn seen(
+    g: u64,
+    words: &[u32],
+    calls: &[u64],
+    unsaved: bool,
+    origin: usize,
+    missed: Missed,
+) {
     if !read_seen() {
         return;
     }
     let h = hash(words);
+    let v = calls
+        .iter()
+        .fold(hash(&[u32::from(unsaved)]), |v, &c| (v ^ c).wrapping_mul(0x0100_0000_01b3));
     let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(s) = seen.as_mut() else { return };
-    if let Some(&made) = s.at.get(&(g, h)) {
+    if s.at.contains_key(&(g, h)) {
         REPEATED[origin].fetch_add(1, Ordering::Relaxed);
-        if made >= 2 {
+        if s.same.get(&(g, h, v)).is_some_and(|&made| made >= 2) {
             TWICE[origin].fetch_add(1, Ordering::Relaxed);
+            TWICE_MISSED[origin][missed as usize].fetch_add(1, Ordering::Relaxed);
         }
     } else if s.words.contains(&h) {
         MOVED[origin].fetch_add(1, Ordering::Relaxed);
     }
-    s.made.push((g, h));
+    s.made.push((g, h, v));
 }
 
 /// Add the blocks this process made since it last did to the directory
@@ -204,7 +269,7 @@ pub(crate) fn write_seen() {
     if s.made.is_empty() {
         return;
     }
-    let text: String = s.made.iter().map(|(g, h)| format!("{g:x} {h:x}\n")).collect();
+    let text: String = s.made.iter().map(|(g, h, v)| format!("{g:x} {h:x} {v:x}\n")).collect();
     let path = s.dir.join(format!("seen-{}-{}", std::process::id(), s.writes));
     if let Err(e) = std::fs::write(&path, text) {
         eprintln!("fwe: {}: {e}", path.display());
@@ -465,6 +530,21 @@ pub(crate) fn report(blocks: &[Counted], is_file: impl Fn(u64) -> bool) -> Strin
             n(&TWICE[GENERATED]),
             n(&MOVED[GENERATED]),
         ));
+        for origin in [FILE, GENERATED] {
+            if n(&TWICE[origin]) > 0 {
+                let why: Vec<String> = MISSED
+                    .iter()
+                    .zip(&TWICE_MISSED[origin])
+                    .filter(|(_, c)| n(c) > 0)
+                    .map(|(name, c)| format!("{name} {}", n(c)))
+                    .collect();
+                out.push_str(&format!(
+                    "; of those {} by two or more, not taken as kept were: {}",
+                    ORIGINS[origin],
+                    why.join(", ")
+                ));
+            }
+        }
     }
     if !counting() {
         return out;
