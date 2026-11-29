@@ -2697,15 +2697,15 @@ fn translation(s: &mut Held, g: u64, unsaved: bool) -> usize {
         lap.step(jitcount::STEP_CHECK);
         let info = packed(&made.room.asm, g);
         lap.step(jitcount::STEP_PACK);
+        let calls: Vec<u64> =
+            known.iter().map(|k| k.0).filter(|&q| q > g && q < made.end).collect();
         if let Some(p) = part {
-            let calls: Vec<u64> =
-                known.iter().map(|k| k.0).filter(|&q| q > g && q < made.end).collect();
             kept::keep(p, g, &source[..looked], &calls, &made, &info);
             lap.step(jitcount::STEP_KEEP);
         }
-        // (By the words it was made from, as a record of it is.)
+        // (By what a record of it is taken by.)
         let origin = if followed { jitcount::FILE } else { jitcount::GENERATED };
-        jitcount::seen(g, &source[..looked], origin, missed);
+        jitcount::seen(g, &source[..looked], &calls, made.unsaved.is_some(), origin, missed);
         let r = place(s, g, followed, made, info, source[..read_words].to_vec(), false);
         making.add_to(
             &jitcount::MAKE_NS[if followed { jitcount::FILE } else { jitcount::GENERATED }],

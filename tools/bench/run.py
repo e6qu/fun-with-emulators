@@ -1071,7 +1071,8 @@ def jit_runtime(a, fwe, guest_env, results, name, manifest, program, script):
     times into one directory of the blocks made (`FWE_JIT_SEEN`): how many
     each run made that an earlier one had, of a file's code and generated,
     the third making none that two earlier made at the same address from
-    the same words (it takes them, kept); then once with its blocks
+    the same words, with the same calls into other blocks' words and the
+    same entry (it takes them, kept); then once with its blocks
     counting their runs (`FWE_JIT_COUNT`)."""
     root = alpine_root(manifest, a.cache, a.roots)
     shutil.copytree(WORKLOADS, os.path.join(root, "tmp/wl"), dirs_exist_ok=True)
@@ -1096,7 +1097,8 @@ def jit_runtime(a, fwe, guest_env, results, name, manifest, program, script):
               file=sys.stderr)
         if label == " a third time":
             # Blocks of generated code two earlier runs made at the same
-            # address from the same words, made again: none (taken, kept).
+            # address from the same words, with the same calls and entry,
+            # made again: none (taken, kept).
             twice = [int(m.group(1)) for m in
                      (re.search(r"made before by another process: .*?; generated \d+ \((\d+)\)",
                                 s) for s in said) if m]

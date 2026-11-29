@@ -592,13 +592,16 @@ What fwe counts, for the benchmarks to report
     branch is (and, with `FWE_JIT_COUNT`, how often they ran: each run a
     branch from one block into the next that a trace would not take).
 - **`FWE_JIT_SEEN=<dir>`:** each process adds the blocks it made
-  (address, and a hash of the words their translation read, past their
-  own too, as a kept record is keyed) and counts those an earlier one
-  made, at the same address (and of those, the ones two or more earlier
-  processes made there, which it could have taken from kept
-  translations) or elsewhere. The benchmarks run each JIT runtime three
-  times so and fail if the third makes any block of generated code two
-  earlier runs made.
+  (address, a hash of the words their translation read, past their own
+  too, as a kept record is keyed, and one of the other things a record
+  is taken by: the calls made in other blocks' words that the block goes
+  on into, and whether it has the entry for the program's own `x16` and
+  `x17`) and counts those an earlier one made, at the same address (and
+  of those, the ones two or more earlier processes made there the same
+  in all three, which it could have taken from kept translations, with
+  why each was not: the nearest record found) or elsewhere. The
+  benchmarks run each JIT runtime three times so and fail if the third
+  makes any block of generated code two earlier runs made so.
 - **`FWE_JIT_COUNT=1`:** blocks count their runs, ways back their
   returns, and lookups through a register whether they go where they
   went last (the words then differ). The report adds the blocks that
