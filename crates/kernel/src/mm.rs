@@ -493,6 +493,20 @@ pub fn guest_page_size() -> u64 {
     page_mode().bytes()
 }
 
+/// The guest's address space size ([`Platform::task_size`]), set as the
+/// kernel is made.
+static TASK_SIZE: AtomicU64 = AtomicU64::new(1 << 47);
+
+/// Set the guest's address space size.
+pub fn set_task_size(size: u64) {
+    TASK_SIZE.store(size, Ordering::Relaxed);
+}
+
+/// The guest's address space size (Linux's `TASK_SIZE`).
+pub fn task_size() -> u64 {
+    TASK_SIZE.load(Ordering::Relaxed)
+}
+
 /// The host's page size.
 pub fn host_page_size() -> u64 {
     // Read once (0: not yet); every thread reads the same value.
@@ -796,10 +810,55 @@ fn map_fixed_anon(addr: u64, len: u64, prot: libc::c_int) -> bool {
     p != libc::MAP_FAILED
 }
 
+/// The pieces of host range `[host, host + len)` that are guest memory
+/// ([`Ranges::guest`]), in address order.
+fn guest_pieces(host: u64, len: u64) -> Vec<(u64, u64)> {
+    pieces_of(&lock_ranges().guest, host, host.saturating_add(len))
+}
+
+/// [`guest_pieces`], for the tests of other modules.
+#[cfg(test)]
+pub(crate) fn tests_guest_pieces(host: u64, len: u64) -> Vec<(u64, u64)> {
+    guest_pieces(host, len)
+}
+
+/// Whether any of host range `[host, host + len)` is host memory that is
+/// not the guest's: fwe's own, which no guest call maps over (to the
+/// guest, that place is taken).
+fn foreign(host: u64, len: u64) -> bool {
+    let end = host.saturating_add(len);
+    let mut at = host;
+    for (s, e) in guest_pieces(host, len).into_iter().chain([(end, end)]) {
+        if s > at && host_any_mapped(at, s - at) {
+            return true;
+        }
+        at = at.max(e);
+    }
+    false
+}
+
+/// The first guest address of `[start, start + len)` that no mapping of
+/// the guest's covers (Linux's view: its `vma`s), if any.
+fn first_hole(start: u64, len: u64) -> Option<u64> {
+    let end = start.saturating_add(len);
+    let mut at = start;
+    for p in crate::maps::record().areas_in(start, end) {
+        if p.start > at {
+            return Some(at);
+        }
+        at = at.max(p.end);
+    }
+    (at < end).then_some(at)
+}
+
 /// Whether any of guest range `[start, start + len)` is mapped (what
 /// `shmat` without `SHM_REMAP` refuses to map over).
 pub(crate) fn any_mapped(start: u64, len: u64) -> bool {
-    let host = crate::uaccess::g2h(start);
+    host_any_mapped(crate::uaccess::g2h(start), len)
+}
+
+/// Whether any of host range `[host, host + len)` is mapped.
+fn host_any_mapped(host: u64, len: u64) -> bool {
     #[cfg(target_os = "macos")]
     {
         region::query(host).is_some_and(|r| r.start < host.saturating_add(len))
@@ -1630,8 +1689,22 @@ impl<P: Platform> Kernel<P> {
         if too_many_maps(0) {
             return err(errno::ENOMEM);
         }
+        // As Linux's `__get_unmapped_area` takes the place: no longer than
+        // the address space; a fixed one inside it (`ENOMEM`), then on a
+        // page (`EINVAL`); a hint past it, none.
+        let fixed = flags & (mman::MAP_FIXED | mman::MAP_FIXED_NOREPLACE) != 0;
+        let top = task_size();
+        let addr = match self.pages(len) {
+            // (An empty length is refused first, as `EINVAL`.)
+            Some(0) => addr,
+            Some(l) if l > top => return err(errno::ENOMEM),
+            Some(l) if fixed && addr > top - l => return err(errno::ENOMEM),
+            Some(_) if fixed && addr & (self.page_size - 1) != 0 => return err(errno::EINVAL),
+            Some(l) if !fixed && addr > top - l => 0,
+            _ => addr,
+        };
         // Not below `vm.mmap_min_addr`, in either backend.
-        if flags & (mman::MAP_FIXED | mman::MAP_FIXED_NOREPLACE) != 0 && !self.may_map_at(addr) {
+        if fixed && !self.may_map_at(addr) {
             return err(errno::EPERM);
         }
         // A mapping made locked (`MAP_LOCKED`, or after `MCL_FUTURE`) needs to
@@ -1652,8 +1725,8 @@ impl<P: Platform> Kernel<P> {
         let data = prot & mman::PROT_WRITE != 0
             && flags & mman::MAP_TYPE == mman::MAP_PRIVATE
             && flags & mman::MAP_GROWSDOWN == 0;
-        let fixed = flags & mman::MAP_FIXED != 0;
-        let replaced = fixed.then(|| (addr, addr.saturating_add(self.page_up(len))));
+        let replaced =
+            (flags & mman::MAP_FIXED != 0).then(|| (addr, addr.saturating_add(self.page_up(len))));
         if !self.may_expand(self.page_up(len), data, replaced) {
             return err(errno::ENOMEM);
         }
@@ -2051,10 +2124,15 @@ impl<P: Platform> Kernel<P> {
     }
 
     pub(crate) fn sys_munmap(&mut self, addr: u64, len: u64) -> i64 {
-        // As Linux's `do_vmi_munmap` takes them: the start on a page, and
-        // a length that is not 0 once rounded up to pages (in a page mode
-        // larger than the host's, the host would take more).
-        if addr & (self.page_size - 1) != 0 || self.pages(len).is_none_or(|l| l == 0) {
+        // As Linux's `do_vmi_munmap` takes them: the start on a page, in
+        // the address space, and a length that is not 0 once rounded up to
+        // pages and does not reach past it (in a page mode larger than the
+        // host's, the host would take more).
+        let top = task_size();
+        if addr & (self.page_size - 1) != 0
+            || addr > top
+            || self.pages(len).is_none_or(|l| l == 0 || l > top - addr)
+        {
             return err(errno::EINVAL);
         }
         // Unmapping the middle of a mapping makes two of it: not past
@@ -2127,6 +2205,18 @@ impl<P: Platform> Kernel<P> {
         } else {
             (addr, len)
         };
+        // As Linux walks the mappings: those before a hole change, then
+        // the call fails (`ENOMEM`); unmapped space (fwe's own memory, to
+        // the guest) is never changed.
+        if let Some(hole) = first_hole(addr, self.page_up(len)) {
+            if hole > addr {
+                let r = self.sys_mprotect(addr, hole - addr, prot);
+                if r < 0 {
+                    return r;
+                }
+            }
+            return err(errno::ENOMEM);
+        }
         if self.sealed(addr, len) {
             return err(errno::EPERM);
         }
@@ -2744,6 +2834,19 @@ impl<P: Platform> Kernel<P> {
         }
         let (host_fd, host_offset) =
             if anonymous || copied { (-1, 0) } else { (fd as i32, offset) };
+        // A fixed place: none of fwe's own memory in it, which the guest
+        // cannot have (`ENOMEM`, as for a place past its address space);
+        // with `MAP_FIXED_NOREPLACE`, none of the guest's either
+        // (`EEXIST`), and then the place is taken exactly.
+        if fixed {
+            if noreplace && !crate::maps::record().areas_in(addr, addr + len).is_empty() {
+                return err(errno::EEXIST);
+            }
+            if foreign(haddr, len) {
+                return err(errno::ENOMEM);
+            }
+            hflags |= libc::MAP_FIXED;
+        }
         if flags & mman::MAP_FIXED != 0 {
             // A fixed mapping replaces what is there: the VM lets go of it
             // before the host frees it, and translations of code there go
@@ -2952,12 +3055,21 @@ impl<P: Platform> Kernel<P> {
         if crate::uaccess::crosses(addr, self.page_up(len)) {
             return err(errno::EINVAL);
         }
-        let host = crate::uaccess::g2h(addr) as *mut libc::c_void;
+        let host = crate::uaccess::g2h(addr);
         // The VM lets go of the memory before the host frees it.
         self.platform.unmap_guest(addr, self.page_up(len));
-        let r = self.unmap_host(host as u64, len);
+        // Only the guest's memory goes: the rest of the range is unmapped
+        // space to the guest (which Linux unmaps without complaint), or
+        // fwe's own, which stays.
+        let mut r = 0;
+        for (s, e) in guest_pieces(host, self.page_up(len)) {
+            let x = self.unmap_host(s, e - s);
+            if x != 0 {
+                r = x;
+            }
+        }
         if r == 0 {
-            SPACE.unmapped(host as u64, addr, self.page_up(len));
+            SPACE.unmapped(host, addr, self.page_up(len));
         }
         r
     }
@@ -3535,8 +3647,13 @@ impl<P: Platform> Kernel<P> {
             return Err(errno::EINVAL);
         }
         let (old_len, new_len) = (self.page_up(old_len), self.page_up(new_len));
+        // (`mremap_to`: a new place on a page, in the address space, apart
+        // from the old.)
+        let top = task_size();
         if flags & MREMAP_FIXED != 0
             && (new_addr & (page - 1) != 0
+                || new_len > top
+                || new_addr > top - new_len
                 || new_addr < old + old_len && old < new_addr.saturating_add(new_len))
         {
             return Err(errno::EINVAL);

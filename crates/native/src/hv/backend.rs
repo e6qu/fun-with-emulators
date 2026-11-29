@@ -29,6 +29,10 @@ thread_local! {
 pub struct HvPlatform;
 
 impl Platform for HvPlatform {
+    fn task_size(&self) -> u64 {
+        super::pagetables::VA_LIMIT
+    }
+
     fn thread_pointer(&self) -> u64 {
         let mut v = 0;
         if let Some(id) = VCPU.with(Cell::get) {

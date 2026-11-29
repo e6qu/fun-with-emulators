@@ -260,13 +260,13 @@ CONFIG_CRYPTO_HMAC=y
 ";
 
 /// [`CONFIG`] with the options of the page size the guest sees and of its
-/// address space: 47 bits natively (the host's), 40 in the VM. Linux arm64
-/// offers a 47-bit space only with 16 KiB pages, so with 64 KiB pages the
-/// width is named only by its number.
+/// address space ([`crate::mm::task_size`]: 47 bits natively, the host's;
+/// 40 in the VM). Linux arm64 offers a 47-bit space only with 16 KiB pages,
+/// so with others the width is named only by its number.
 fn config() -> String {
     let page = crate::maps::page_size();
     let shift = page.trailing_zeros() as u64;
-    let va: u64 = if page == 4096 { 40 } else { 47 };
+    let va = crate::mm::task_size().trailing_zeros() as u64;
     // Each level resolves `shift - 3` bits of the address above the page.
     let levels = (va - shift).div_ceil(shift - 3);
     let named = matches!((page, va), (0x4000, 47));
@@ -865,21 +865,25 @@ mod tests {
             return;
         }
         {
-            for (page, want) in [
+            for (page, va, want) in [
                 (
                     4096,
+                    40,
                     "CONFIG_ARM64_4K_PAGES=y\nCONFIG_ARM64_PAGE_SHIFT=12\nCONFIG_ARM64_VA_BITS=40\nCONFIG_PGTABLE_LEVELS=4\n",
                 ),
                 (
                     0x4000,
+                    47,
                     "CONFIG_ARM64_16K_PAGES=y\nCONFIG_ARM64_PAGE_SHIFT=14\nCONFIG_ARM64_VA_BITS_47=y\nCONFIG_ARM64_VA_BITS=47\nCONFIG_PGTABLE_LEVELS=3\n",
                 ),
                 (
                     0x10000,
+                    47,
                     "CONFIG_ARM64_64K_PAGES=y\nCONFIG_ARM64_PAGE_SHIFT=16\nCONFIG_ARM64_VA_BITS=47\nCONFIG_PGTABLE_LEVELS=3\n",
                 ),
             ] {
                 crate::maps::set_page_size(page);
+                crate::mm::set_task_size(1 << va);
                 assert!(config().contains(&format!("CONFIG_MMU=y\n{want}")), "{page}");
             }
         }

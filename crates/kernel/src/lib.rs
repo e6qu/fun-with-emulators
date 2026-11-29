@@ -351,6 +351,13 @@ pub trait Platform {
     /// pages (`MADV_DONTNEED`); a VM maps it again.
     fn remapped_guest(&mut self, _addr: u64, _len: u64) {}
 
+    /// The size of the guest's address space (Linux's `TASK_SIZE`): no
+    /// guest memory is at or past it. The host's on the native backend
+    /// (47 bits on Apple Silicon); the VM's own (its page tables').
+    fn task_size(&self) -> u64 {
+        1 << 47
+    }
+
     /// Where to put a guest mapping of `len` bytes the guest did not place
     /// itself, or `None` to let the host choose. A backend that keeps guest
     /// memory in a range of its own returns an address there.
@@ -437,6 +444,7 @@ impl<P: Platform> Kernel<P> {
             libc::umask(0)
         };
         maps::set_page_size(page_size);
+        mm::set_task_size(platform.task_size());
         Kernel {
             platform,
             tracer,

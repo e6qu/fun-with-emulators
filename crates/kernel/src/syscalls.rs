@@ -4457,6 +4457,95 @@ mod tests {
         assert_eq!(k.syscall(nr::MUNMAP, [g, 2 * len, 0, 0, 0, 0]), 0);
     }
 
+    /// Memory that is not the guest's (fwe's own) is unmapped space to the
+    /// guest, as Linux's address space has nothing else: `munmap` leaves
+    /// it (and succeeds), `mprotect` stops at it (`ENOMEM`, the mappings
+    /// before it changed), a fixed `mmap` cannot take it (`ENOMEM`);
+    /// `MAP_FIXED_NOREPLACE` refuses a guest mapping (`EEXIST`) and takes a
+    /// free place exactly.
+    #[test]
+    fn fwes_memory_is_none_of_the_guests() {
+        use fwe_abi::mman::*;
+        let _g = mapping_lock();
+        let mut k = kernel();
+        let page = k.page_size;
+        let (anon, rw) = (MAP_PRIVATE | MAP_ANONYMOUS, PROT_READ | PROT_WRITE);
+        // SAFETY: a fresh mapping of the test's own, unmapped below.
+        let own = unsafe {
+            libc::mmap(
+                0x3000_0000_0000 as *mut libc::c_void,
+                4 * page as usize,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        } as u64;
+        assert!(crate::mm::tests_guest_pieces(own, 4 * page).is_empty());
+        let byte = own as *mut u8;
+        // SAFETY: the test's own memory, mapped writable above.
+        unsafe { byte.write(7) };
+        let len = 4 * page;
+        assert_eq!(k.syscall(nr::MUNMAP, [own, len, 0, 0, 0, 0]), 0);
+        assert_eq!(k.syscall(nr::MPROTECT, [own, len, PROT_READ, 0, 0, 0]), err(errno::ENOMEM));
+        for fixed in [MAP_FIXED, MAP_FIXED_NOREPLACE] {
+            let r = k.syscall(nr::MMAP, [own, len, rw, anon | fixed, u64::MAX, 0]);
+            assert_eq!(r, err(errno::ENOMEM), "{fixed:#x}");
+        }
+        // SAFETY: the test's own memory, still mapped writable.
+        unsafe {
+            assert_eq!(byte.read(), 7);
+            byte.write(8);
+            libc::munmap(own as *mut libc::c_void, len as usize);
+        }
+
+        // Three pages of the guest's, the last given back: an `mprotect`
+        // of all three changes the two, then fails.
+        let g = k.syscall(nr::MMAP, [0, 3 * page, rw, anon, u64::MAX, 0]) as u64;
+        assert_eq!(k.syscall(nr::MUNMAP, [g + 2 * page, page, 0, 0, 0, 0]), 0);
+        let r = k.syscall(nr::MPROTECT, [g, 3 * page, PROT_READ, 0, 0, 0]);
+        assert_eq!(r, err(errno::ENOMEM));
+        let areas = crate::maps::record().areas_in(g, g + 2 * page);
+        assert!(areas.iter().all(|a| a.value.prot == PROT_READ), "{areas:?}");
+        let noreplace = |k: &mut Kernel<TestPlatform>, at| {
+            k.syscall(nr::MMAP, [at, page, rw, anon | MAP_FIXED_NOREPLACE, u64::MAX, 0])
+        };
+        assert_eq!(noreplace(&mut k, g + page), err(errno::EEXIST));
+        assert_eq!(noreplace(&mut k, g + 2 * page), (g + 2 * page) as i64);
+        assert_eq!(k.syscall(nr::MUNMAP, [g, 3 * page, 0, 0, 0, 0]), 0);
+    }
+
+    /// The address space ends at `TASK_SIZE` (47 bits here), as gVisor
+    /// finds it: a fixed place past it is `ENOMEM` before one off a page is
+    /// `EINVAL`; `munmap` and a move past it are `EINVAL`; a hint past it
+    /// is no hint.
+    #[test]
+    fn the_address_space_ends_at_task_size() {
+        use fwe_abi::mman::*;
+        let _g = mapping_lock();
+        let mut k = kernel();
+        let page = k.page_size;
+        let anon = MAP_PRIVATE | MAP_ANONYMOUS;
+        for (size, want) in
+            [(1u64 << 52, errno::ENOMEM), (1 << 48, errno::ENOMEM), (1 << 39, errno::EINVAL)]
+        {
+            let r = k.syscall(
+                nr::MMAP,
+                [size - page - 1, 512, PROT_NONE, anon | MAP_FIXED, u64::MAX, 0],
+            );
+            assert_eq!(r, err(want), "{size:#x}");
+        }
+        let top = crate::mm::task_size();
+        assert_eq!(k.syscall(nr::MUNMAP, [top, page, 0, 0, 0, 0]), err(errno::EINVAL));
+        assert_eq!(k.syscall(nr::MUNMAP, [top - page, 2 * page, 0, 0, 0, 0]), err(errno::EINVAL));
+        let p = k.syscall(nr::MMAP, [top, page, PROT_READ, anon, u64::MAX, 0]);
+        assert!(p > 0 && (p as u64) < top, "{p:#x}");
+        let moved =
+            k.syscall(nr::MREMAP, [p as u64, page, page, MREMAP_MAYMOVE | MREMAP_FIXED, top, 0]);
+        assert_eq!(moved, err(errno::EINVAL));
+        assert_eq!(k.syscall(nr::MUNMAP, [p as u64, page, 0, 0, 0, 0]), 0);
+    }
+
     #[test]
     fn fixed_mappings_below_mmap_min_addr_need_rawio() {
         use fwe_abi::mman::{MAP_ANONYMOUS, MAP_FIXED, MAP_FIXED_NOREPLACE, MAP_PRIVATE};
