@@ -2234,6 +2234,30 @@ fn id_registers_read_as_linux_shows_them() {
     );
 }
 
+/// Processes made with `CLONE_VM` and without `CLONE_THREAD` share one
+/// address space as Linux shares it: a mapping either makes after the
+/// clone, its unmapping and protection, the break and private futexes are
+/// both's, a fork child's memory is its own, code one writes the other
+/// runs, a third member's mapping outlives it, and a member's exec leaves
+/// the others' memory as it was (`guests/c/sharedvm.c`).
+#[test]
+fn processes_share_an_address_space_made_after_their_clone() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "sharedvm",
+        &[],
+        "mapped by the child: made by the child\n\
+         the child read the parent's write: 1\n\
+         in the child: write to read-only 11, read of unmapped 11, read 0\n\
+         the break moved for both: 1\n\
+         private futex woken across: 1, fork child's write its own: 1\n\
+         code the parent wrote, run by the child: 42\n\
+         mapped by a third, which ended\n\
+         child exit 7\n\
+         mapped alone: 1\n",
+    );
+}
+
 /// A forked child is in its parent's cgroup however the child's start and
 /// the parent's record of it interleave.
 #[test]

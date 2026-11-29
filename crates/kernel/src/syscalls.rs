@@ -282,6 +282,13 @@ impl<P: Platform> Kernel<P> {
     }
 
     pub(crate) fn dispatch(&mut self, n: u64, a: [u64; 6]) -> i64 {
+        // A change of an address space other processes share is made
+        // under their lock, and passed on to them ([`crate::mmgroup`]).
+        if crate::mmgroup::changes_memory(n, &a)
+            && let Some(held) = crate::mmgroup::lock()
+        {
+            return self.in_shared_space(n, a, held);
+        }
         // Counted before and after, for a fault to tell whether protections
         // changed while it was taken ([`crate::mm::protection_changes`]).
         let memory = changes_mappings(n);

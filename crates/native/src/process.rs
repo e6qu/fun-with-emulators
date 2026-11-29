@@ -89,7 +89,10 @@ fn start_fresh(
     // Named as the new fwe will name it (a descriptor's file, by its name).
     let exe = fs.exec_fd(path).map_or_else(|| path.to_vec(), |fd| fs.fd_target(fd));
     let named = fwe_kernel::fs::exec_name(run_by, &exe);
-    crate::reexec(crate::Program { path, named: &named, args, env }, fs, k.tracer, &state, || {})
+    // Out of the address space others share, once the exec is certain:
+    // the new program's is its own.
+    let leave = crate::mmgroup::leave;
+    crate::reexec(crate::Program { path, named: &named, args, env }, fs, k.tracer, &state, leave)
 }
 
 /// Replace the program with `path` (a guest path), given its arguments and
@@ -176,6 +179,9 @@ fn exec_program(path: Vec<u8>, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<
     // first.
     fwe_kernel::release_robust_lists();
     fwe_kernel::timing::mark("exec: checked");
+    // Out of the address space others share before letting go of this
+    // process's view of it: the new program's is its own.
+    crate::mmgroup::leave();
     fwe_kernel::mm::release_guest_memory();
     crate::jit::reset();
     crate::prepare::reset();
@@ -321,6 +327,27 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // The child writes its whole record as it starts.
         k.fork_child_writes(&mut token);
         let kqueues = fwe_kernel::kqueue_state();
+        // A child of CLONE_VM (not a vfork's, which runs while its parent
+        // waits) shares the address space from now on: both are members
+        // of a group whose changes each passes to the others
+        // ([`crate::mmgroup`]). Any other child of a member is a process of
+        // its own. Neither fork comes between a change and its passing on:
+        // the group's lock is held across it.
+        let joining = if share && !wait {
+            match crate::mmgroup::prepare() {
+                Ok(j) => Some(j),
+                Err(e) => {
+                    for fd in done.into_iter().filter(|&fd| fd >= 0) {
+                        // SAFETY: closing the pipe opened above.
+                        unsafe { libc::close(fd) };
+                    }
+                    return fwe_abi::err(e);
+                }
+            }
+        } else {
+            None
+        };
+        let alone = if joining.is_none() { fwe_kernel::mmgroup::lock() } else { None };
         // A child of CLONE_VM shares the guest's memory: its private parts
         // are shared for the fork, then copied again by any later one (in
         // either process). The kernel lock keeps the guest's mappings as
@@ -338,6 +365,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         trap::FORKING.store(host::pid().get(), Ordering::SeqCst);
         // The translations whole in the child.
         let mut jit = crate::jit::hold();
+        let members = crate::mmgroup::hold();
         let pid = fwe_kernel::fork_locked(|| {
             fwe_kernel::timing::mark("fork: locked");
             set_shared(true);
@@ -370,8 +398,31 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // The child's code cache's views, its own.
         if pid == 0 {
             crate::jit::forked(&mut jit);
+            members.forked();
+        } else {
+            drop(members);
         }
         drop(jit);
+        match (joining, pid) {
+            (Some(j), 0) => {
+                if !crate::mmgroup::joined(j) {
+                    // A child that could not keep the address space whole
+                    // with its maker ends at once.
+                    // SAFETY: ends this process, which has run nothing.
+                    unsafe { libc::raise(libc::SIGKILL) };
+                }
+            }
+            (Some(j), pid) => crate::mmgroup::admit(j, (pid > 0).then_some(pid)),
+            (None, _) => {}
+        }
+        if let Some(h) = alone {
+            if pid == 0 {
+                h.forget_in_child();
+                fwe_kernel::mmgroup::set_group(0);
+            } else {
+                drop(h);
+            }
+        }
         if pid != 0 {
             trap::FORKING.store(0, Ordering::SeqCst);
         }

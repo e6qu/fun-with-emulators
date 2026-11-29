@@ -232,9 +232,13 @@ pub mod mman {
     pub const MADV_DOFORK: u64 = 11;
     pub const MADV_DONTDUMP: u64 = 16;
     pub const MADV_DODUMP: u64 = 17;
+    pub const MADV_WIPEONFORK: u64 = 18;
+    pub const MADV_KEEPONFORK: u64 = 19;
     pub const MADV_DONTNEED_LOCKED: u64 = 24;
     pub const MADV_GUARD_INSTALL: u64 = 102;
     pub const MADV_GUARD_REMOVE: u64 = 103;
+    pub const MADV_HWPOISON: u64 = 100;
+    pub const MADV_SOFT_OFFLINE: u64 = 101;
 }
 
 /// File status flags (`asm-generic/fcntl.h`, arm64 overrides).

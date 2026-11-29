@@ -53,6 +53,28 @@ fn ended(pid: u64) -> bool {
 /// signal for the guest came while waiting. A table with every slot held
 /// is waited on as a held lock is.
 pub fn lock(area: Area, key: (u64, u64), wait: bool) -> Result<Held, i32> {
+    take(area, key, if wait { Wait::Interruptibly } else { Wait::No })
+}
+
+/// Take the lock of `key` in `area`'s table, waiting for it whatever
+/// signal comes.
+pub fn lock_always(area: Area, key: (u64, u64)) -> Held {
+    match take(area, key, Wait::Always) {
+        Ok(h) => h,
+        Err(_) => unreachable!("a wait that no signal ends ends with the lock"),
+    }
+}
+
+/// How a taker waits for a held lock.
+#[derive(Clone, Copy, PartialEq)]
+enum Wait {
+    No,
+    /// Until a signal comes for the guest.
+    Interruptibly,
+    Always,
+}
+
+fn take(area: Area, key: (u64, u64), wait: Wait) -> Result<Held, i32> {
     let t = crate::procstore::area(area);
     let me = crate::host::pid().get() as u64;
     let slots = t.len() / SLOT_WORDS;
@@ -97,10 +119,10 @@ pub fn lock(area: Area, key: (u64, u64), wait: bool) -> Result<Held, i32> {
                 continue;
             }
         }
-        if !wait {
+        if wait == Wait::No {
             return Err(errno::EAGAIN);
         }
-        if crate::thread::deliverable() != 0 {
+        if wait == Wait::Interruptibly && crate::thread::deliverable() != 0 {
             return Err(errno::EINTR);
         }
         // Not counted while it waits: a stop of this process need not wait

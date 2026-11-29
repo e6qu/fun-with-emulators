@@ -178,7 +178,18 @@ pub unsafe fn op_full(uaddr: u64, op: u64, val: u32, timeout: u64, uaddr2: u64, 
     if !uaddr.is_multiple_of(4) {
         return err(errno::EINVAL);
     }
-    let private = op & futex::FUTEX_PRIVATE_FLAG != 0;
+    // A private futex in an address space other processes share
+    // ([`crate::mmgroup`]) is theirs too, as Linux keys it by the address
+    // space: it waits and is woken in the shared table, keyed by the group.
+    // A waiter queued here before the space was shared is woken as well.
+    let asked_private = op & futex::FUTEX_PRIVATE_FLAG != 0;
+    let private = asked_private && crate::mmgroup::group() == 0;
+    let queued_too = asked_private && !private;
+    let wake_shared = |addr: u64, n: u32, bits: u32| -> i64 {
+        let early = if queued_too { wake_private_bits(addr, n, bits).max(0) } else { 0 };
+        let left = n.saturating_sub(early as u32);
+        if left == 0 { early } else { early + shared::wake(addr, left, bits).max(0) }
+    };
     let cmd = op & futex::FUTEX_CMD_MASK;
     // Linux finds the word's memory for every operation, a wake's too:
     // `EFAULT` where there is none to read.
@@ -216,10 +227,10 @@ pub unsafe fn op_full(uaddr: u64, op: u64, val: u32, timeout: u64, uaddr2: u64, 
             }
         }
         futex::FUTEX_WAKE if private => wake_private(uaddr, wake_count(val)),
-        futex::FUTEX_WAKE => shared::wake(uaddr, wake_count(val), u32::MAX),
+        futex::FUTEX_WAKE => wake_shared(uaddr, wake_count(val), u32::MAX),
         futex::FUTEX_WAKE_BITSET if val3 == 0 => err(errno::EINVAL),
         futex::FUTEX_WAKE_BITSET if private => wake_private_bits(uaddr, wake_count(val), val3),
-        futex::FUTEX_WAKE_BITSET => shared::wake(uaddr, wake_count(val), val3),
+        futex::FUTEX_WAKE_BITSET => wake_shared(uaddr, wake_count(val), val3),
         futex::FUTEX_WAKE_OP => {
             if !uaddr2.is_multiple_of(4) {
                 return err(errno::EINVAL);
@@ -233,7 +244,7 @@ pub unsafe fn op_full(uaddr: u64, op: u64, val: u32, timeout: u64, uaddr2: u64, 
                 Err(e) => return err(e),
             };
             let wake = |addr: u64, n: u32| {
-                if private { wake_private(addr, n) } else { shared::wake(addr, n, u32::MAX) }
+                if private { wake_private(addr, n) } else { wake_shared(addr, n, u32::MAX) }
             };
             let mut woken = wake(uaddr, wake_count(val));
             if hit {

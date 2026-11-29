@@ -1765,12 +1765,34 @@ pub fn discarded(addr: u64, len: u64) {
 pub fn flushed(addr: u64) {
     LINES_FLUSHED.fetch_add(1, Ordering::Relaxed);
     jitcount::flushed(addr);
+    let line = 4 << (crate::hwcap::CTR_EL0 & 15);
+    // The processes this one shares its memory with drop theirs too, as
+    // the line's invalidation reaches every core ([`crate::mmgroup`]).
+    if fwe_kernel::mmgroup::group() != 0 {
+        crate::mmgroup::flush(addr & !(line - 1), line);
+    }
     if TRANSLATED.load(Ordering::Relaxed) == 0 {
         return;
     }
-    let line = 4 << (crate::hwcap::CTR_EL0 & 15);
     let mut s = state_at(HOLD_FLUSH);
     drop_lines(&mut s, addr & !(line - 1), line);
+}
+
+/// The code over `[addr, addr + len)` changed: fwe wrote it here, or
+/// another process this one shares its memory with invalidated the
+/// instruction cache over it. The blocks made from it whose words changed
+/// go.
+pub fn code_changed(addr: u64, len: u64) {
+    if TRANSLATED.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let mut s = state_at(HOLD_FLUSH);
+    let (mut at, end) = (addr, addr.saturating_add(len));
+    while at < end {
+        let next = ((at & !(page_size() - 1)) + page_size()).min(end);
+        drop_lines(&mut s, at, next - at);
+        at = next;
+    }
 }
 
 /// fwe wrote the program's code at `[addr, addr + len)` itself (a
@@ -1779,16 +1801,10 @@ pub fn flushed(addr: u64) {
 fn code_written(addr: u64, len: u64) {
     // SAFETY: memory fwe just wrote, mapped.
     unsafe { crate::prepare::flush_icache(addr, len) };
-    if TRANSLATED.load(Ordering::Relaxed) == 0 {
-        return;
+    if fwe_kernel::mmgroup::group() != 0 {
+        crate::mmgroup::flush(addr, len);
     }
-    let mut s = state();
-    let (mut at, end) = (addr, addr.saturating_add(len));
-    while at < end {
-        let next = ((at & !(page_size() - 1)) + page_size()).min(end);
-        drop_lines(&mut s, at, next - at);
-        at = next;
-    }
+    code_changed(addr, len);
 }
 
 /// Drop the blocks made from `[addr, addr + len)` (within a page) whose
@@ -1851,6 +1867,21 @@ static ANY_CODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// Whether a page translated from maps a file shared ([`State::objects`]),
 /// ever: until one does, a mapping takes no lock ([`mapped`]).
 static ANY_OBJECTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The parts of `[addr, addr + len)` whose code runs by translation, as
+/// `(start, end)`.
+pub fn regions_in(addr: u64, len: u64) -> Vec<(u64, u64)> {
+    if !ANY_CODE.load(Ordering::Acquire) {
+        return Vec::new();
+    }
+    let end = addr.saturating_add(len);
+    state()
+        .regions
+        .range(..end)
+        .filter(|&(_, &e)| e > addr)
+        .map(|(&s, &e)| (s.max(addr), e.min(end)))
+        .collect()
+}
 
 /// `[addr, addr + len)` no longer holds such code, or changed beyond what
 /// fwe kept watch over (unmapped, mapped anew, its protections changed):

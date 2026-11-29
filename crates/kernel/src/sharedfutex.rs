@@ -141,7 +141,12 @@ fn key_of(host: u64) -> Option<[u64; 2]> {
     Some(match crate::mm::region::sharing(host)? {
         Some((0, _)) => return None,
         Some((object, offset)) => [1 << 63 | object as u64, offset],
-        None => [me() as u64, host],
+        // Private memory is its address space's, which a group of
+        // processes can share ([`crate::mmgroup`]).
+        None => match crate::mmgroup::group() {
+            0 => [me() as u64, host],
+            g => [g, host],
+        },
     })
 }
 

@@ -70,6 +70,7 @@ pub mod maps;
 pub mod memfd;
 pub mod memobj;
 pub mod mm;
+pub mod mmgroup;
 pub mod modes;
 pub mod mountapi;
 mod mountops;
@@ -270,6 +271,27 @@ pub trait Platform {
     /// given other protections: what was translated from it goes. Whether
     /// any of it held code the guest made executable after mapping it.
     fn jit_changed(&mut self, _addr: u64, _len: u64) -> bool {
+        false
+    }
+
+    /// The parts of host range `[addr, addr + len)` whose code runs by
+    /// translation ([`Platform::jit_code`]), as `(start, end)`.
+    fn code_in(&self, _addr: u64, _len: u64) -> Vec<(u64, u64)> {
+        Vec::new()
+    }
+
+    /// Pass `changes` to the processes this one shares its address space
+    /// with ([`crate::mmgroup`]), each of which makes its own so before
+    /// this returns. An errno if one could not.
+    fn share(&mut self, _changes: &[crate::mmgroup::Change]) -> Result<(), i32> {
+        Ok(())
+    }
+
+    /// Whether another process this one shares its address space with has
+    /// memory in host range `[addr, addr + len)` outside `guest` (the
+    /// guest's memory there, `(start, end)` pieces): fwe's own, which the
+    /// guest cannot have.
+    fn others_hold(&self, _addr: u64, _len: u64, _guest: &[(u64, u64)]) -> bool {
         false
     }
 

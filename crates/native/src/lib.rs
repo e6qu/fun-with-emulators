@@ -20,6 +20,10 @@ pub mod jit;
 mod jitcount;
 pub mod loader;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod mach;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod mmgroup;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod pool;
 pub mod prepare;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -48,6 +52,8 @@ fn mark_exit() {
     fwe_kernel::timing::mark("exit");
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
+        // Out of the address space others share, which it no longer uses.
+        mmgroup::leave();
         prepare::keep_hot();
         jit::write_map();
         jitcount::write_seen();
@@ -221,6 +227,36 @@ impl Platform for NativePlatform {
         }
     }
 
+    fn code_in(&self, addr: u64, len: u64) -> Vec<(u64, u64)> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        return jit::regions_in(addr, len);
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let _ = (addr, len);
+            Vec::new()
+        }
+    }
+
+    fn share(&mut self, changes: &[fwe_kernel::mmgroup::Change]) -> Result<(), i32> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        return mmgroup::share(changes);
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let _ = changes;
+            Ok(())
+        }
+    }
+
+    fn others_hold(&self, addr: u64, len: u64, guest: &[(u64, u64)]) -> bool {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        return mmgroup::others_hold(addr, len, guest);
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let _ = (addr, len, guest);
+            false
+        }
+    }
+
     fn map_image(&mut self, key: &[u8], addr: u64, len: u64, prot: i32) -> Result<bool, i32> {
         prepare::map_image(key, addr, len, prot, self.slots)
             .map_err(fwe_kernel::host::errno_to_linux)
@@ -252,6 +288,8 @@ impl Platform for NativePlatform {
     }
 
     fn kill_self(&mut self, sig: libc::c_int) -> ! {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        mmgroup::leave();
         fwe_kernel::procreg::exiting(
             fwe_kernel::host::signal_to_linux(sig) as i32 | fwe_kernel::coredump::status_bit(),
         );

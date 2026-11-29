@@ -43,47 +43,14 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 // --- Mach ---------------------------------------------------------------
 
-type Port = u32;
-
-const KERN_SUCCESS: i32 = 0;
-const TASK_BOOTSTRAP_PORT: i32 = 4;
-const MACH_PORT_RIGHT_RECEIVE: u32 = 1;
-const MACH_MSG_TYPE_MOVE_SEND_ONCE: u32 = 18;
-const MACH_MSG_TYPE_COPY_SEND: u32 = 19;
-const MACH_MSG_TYPE_MAKE_SEND: u32 = 20;
-const MACH_MSG_TYPE_MAKE_SEND_ONCE: u32 = 21;
-const MACH_MSGH_BITS_COMPLEX: u32 = 0x8000_0000;
-const MACH_SEND_MSG: i32 = 1;
-const MACH_RCV_MSG: i32 = 2;
-const MACH_SEND_TIMEOUT: i32 = 0x10;
-const MACH_RCV_TIMEOUT: i32 = 0x100;
-const MACH_RCV_TIMED_OUT: i32 = 0x1000_4003;
-const MACH_MSG_VIRTUAL_COPY: u32 = 1;
-const MACH_MSG_OOL_DESCRIPTOR: u32 = 1;
-const MACH_MSG_OOL_PORTS_DESCRIPTOR: u32 = 2;
-
-/// `mach_msg_header_t`.
-#[repr(C, packed(4))]
-#[derive(Clone, Copy, Default)]
-struct Header {
-    bits: u32,
-    size: u32,
-    remote: Port,
-    local: Port,
-    voucher: Port,
-    id: i32,
-}
-
-/// `mach_msg_ool_ports_descriptor_t` and `mach_msg_ool_descriptor_t` (the
-/// same shape in a 64-bit task): an address, then one word of bit fields
-/// (`deallocate:8, copy:8, disposition or pad:8, type:8`), then a count.
-#[repr(C, packed(4))]
-#[derive(Clone, Copy, Default)]
-struct Ool {
-    address: u64,
-    bits: u32,
-    count: u32,
-}
+use crate::mach::{
+    Header, KERN_SUCCESS, MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND,
+    MACH_MSG_TYPE_MAKE_SEND_ONCE, MACH_MSG_TYPE_MOVE_SEND_ONCE, MACH_MSGH_BITS_COMPLEX,
+    MACH_PORT_RIGHT_RECEIVE, MACH_RCV_MSG, MACH_RCV_TIMED_OUT, MACH_RCV_TIMEOUT, MACH_SEND_MSG,
+    MACH_SEND_TIMEOUT, Ool, Port, Received, TASK_BOOTSTRAP_PORT, bootstrap_port, mach_msg,
+    mach_port_allocate, mach_port_deallocate, mach_port_insert_right, mach_port_mod_refs, task,
+    task_get_special_port, task_set_special_port,
+};
 
 /// The parent's reply: the ports (the real bootstrap port) and the state.
 #[repr(C, packed(4))]
@@ -95,43 +62,13 @@ struct Handoff {
     state: Ool,
 }
 
-/// Room for a received message and the trailer the kernel appends.
-#[repr(C, packed(4))]
-struct Received<T> {
-    message: T,
-    trailer: [u8; 64],
-}
-
 unsafe extern "C" {
-    static mach_task_self_: Port;
-    static mut bootstrap_port: Port;
-    fn mach_port_allocate(task: Port, right: u32, name: *mut Port) -> i32;
-    fn mach_port_insert_right(task: Port, name: Port, poly: Port, poly_type: u32) -> i32;
-    fn mach_port_deallocate(task: Port, name: Port) -> i32;
-    fn mach_port_mod_refs(task: Port, name: Port, right: u32, delta: i32) -> i32;
-    fn task_get_special_port(task: Port, which: i32, port: *mut Port) -> i32;
-    fn task_set_special_port(task: Port, which: i32, port: Port) -> i32;
-    fn mach_msg(
-        msg: *mut Header,
-        option: i32,
-        send_size: u32,
-        rcv_size: u32,
-        rcv_name: Port,
-        timeout: u32,
-        notify: Port,
-    ) -> i32;
-    fn mach_vm_deallocate(task: Port, address: u64, size: u64) -> i32;
     fn posix_spawnattr_setspecialport_np(
         attr: *mut libc::posix_spawnattr_t,
         port: Port,
         which: i32,
     ) -> i32;
     static environ: *const *const libc::c_char;
-}
-
-fn task() -> Port {
-    // SAFETY: reading the task port the runtime set up at startup.
-    unsafe { mach_task_self_ }
 }
 
 /// The `msgh_id` of the child's request and of the answer.
@@ -675,18 +612,8 @@ fn hand_off(rx: Port, pid: i32, state: &[u8]) -> Result<(), String> {
             ..Header::default()
         },
         descriptors: 2,
-        ports: Ool {
-            address: ports.as_ptr() as u64,
-            bits: MACH_MSG_VIRTUAL_COPY << 8
-                | MACH_MSG_TYPE_COPY_SEND << 16
-                | MACH_MSG_OOL_PORTS_DESCRIPTOR << 24,
-            count: ports.len() as u32,
-        },
-        state: Ool {
-            address: state.as_ptr() as u64,
-            bits: MACH_MSG_VIRTUAL_COPY << 8 | MACH_MSG_OOL_DESCRIPTOR << 24,
-            count: state.len() as u32,
-        },
+        ports: Ool::ports(&ports),
+        state: Ool::bytes(state),
     };
     // SAFETY: a complete message whose descriptors point at live buffers.
     let kr = unsafe {
@@ -923,16 +850,7 @@ fn receive() -> Result<(Vec<Port>, Vec<u8>), String> {
     if bits & MACH_MSGH_BITS_COMPLEX == 0 || descriptors != 2 || id != HANDOFF_ID {
         return Err("the parent's answer is malformed".into());
     }
-    let (paddr, pcount) = (m.ports.address, m.ports.count as usize);
-    let (saddr, scount) = (m.state.address, m.state.count as usize);
-    // SAFETY: the kernel placed `pcount` port names and `scount` bytes in
-    // our address space; we copy them out and give the memory back.
-    let (ports, state) = unsafe {
-        let ports = std::slice::from_raw_parts(paddr as *const Port, pcount).to_vec();
-        let state = std::slice::from_raw_parts(saddr as *const u8, scount).to_vec();
-        mach_vm_deallocate(task(), paddr, (pcount * size_of::<Port>()) as u64);
-        mach_vm_deallocate(task(), saddr, scount as u64);
-        (ports, state)
-    };
+    // SAFETY: the descriptors of the answer just received, read once.
+    let (ports, state) = unsafe { (m.ports.take_ports(), m.state.take_bytes()) };
     Ok((ports, state))
 }
