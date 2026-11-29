@@ -1,8 +1,10 @@
 //! CPU features reported to the guest through `AT_HWCAP` and `AT_HWCAP2`.
 //!
-//! Only features the guest can use directly are reported. `CPUID` (trapping
-//! reads of ID registers), SVE and SME (which need kernel-managed state) and
-//! pointer authentication (whose keys the host controls) are left out.
+//! Only features the guest can use directly are reported, and `CPUID`: its
+//! reads of the ID registers, which macOS refuses at EL0, are emulated as
+//! Linux emulates them ([`fwe_kernel::cpuid`]). SVE and SME (which need
+//! kernel-managed state) and pointer authentication (whose keys the host
+//! controls) are left out.
 
 use fwe_abi::hwcap as h1;
 #[cfg(target_os = "macos")]
@@ -75,9 +77,10 @@ pub fn detect() -> (u64, u64) {
     if let Some(caps) = fwe_kernel::procstore::hwcap() {
         return caps;
     }
-    // Every Apple Silicon CPU has FP and Advanced SIMD.
+    // Every Apple Silicon CPU has FP and Advanced SIMD; ID register reads
+    // are emulated.
     #[allow(unused_mut)]
-    let (mut hwcap, mut hwcap2) = (h1::FP | h1::ASIMD, 0u64);
+    let (mut hwcap, mut hwcap2) = (h1::FP | h1::ASIMD | h1::CPUID, 0u64);
     #[cfg(target_os = "macos")]
     for &(name, b1, b2) in FEATURES {
         if sysctl_flag(name) {
@@ -100,6 +103,17 @@ pub const CTR_EL0: u64 = 0x8444_c004;
 /// Whether `word` is `mrs <Xt>, ctr_el0`; then the low five bits are `Xt`.
 pub fn is_mrs_ctr_el0(word: u32) -> bool {
     word & 0xffff_ffe0 == 0xd53b_0020
+}
+
+/// `mrs` instruction `word`, if it reads a register Linux lets user space
+/// read and macOS traps (`CTR_EL0`, the ID registers): the register it
+/// writes (31: `xzr`) and the value.
+pub fn emulated_mrs(word: u32) -> Option<(usize, u64)> {
+    if is_mrs_ctr_el0(word) {
+        return Some(((word & 31) as usize, CTR_EL0));
+    }
+    let (hwcap, hwcap2) = detect();
+    fwe_kernel::cpuid::mrs(word, [hwcap, hwcap2])
 }
 
 #[cfg(test)]

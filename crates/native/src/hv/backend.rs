@@ -1091,11 +1091,16 @@ impl Vcpu {
 
     /// A trapped system register access (ESR ISS for EC 0x18): a read of
     /// `CNTPCT_EL0`, the physical counter Linux lets EL0 read, is emulated
-    /// with the virtual one the guest sees; anything else is `SIGILL`.
+    /// with the virtual one the guest sees, and a read of an ID register
+    /// as Linux emulates it ([`Self::emulate_mrs`]); anything else is
+    /// `SIGILL`.
     fn sysreg(&self, syndrome: u64) -> Regs {
         let pc = self.get(HV_REG_PC);
         let mut regs = self.regs(pc, self.get(HV_REG_CPSR));
         let iss = syndrome & 0x1ff_ffff;
+        if self.emulate_mrs(&mut regs, mrs_of(iss)) {
+            return regs;
+        }
         let read = iss & 1 == 1;
         let rt = ((iss >> 5) & 0x1f) as usize;
         let key =
@@ -1115,6 +1120,29 @@ impl Vcpu {
         }
         fault(&mut regs, fwe_abi::signal::SIGILL, pc, None);
         regs
+    }
+
+    /// An `mrs` (instruction `word`, at `regs.pc`) of a register Linux lets
+    /// user space read and the CPU refuses at EL0 (the ID registers): its
+    /// value, as Linux shows the vCPU's ([`fwe_kernel::cpuid::sanitized`]),
+    /// in its target register, and the guest goes on past it. Whether it
+    /// was one.
+    fn emulate_mrs(&self, regs: &mut Regs, word: u32) -> bool {
+        let Some((rt, crm, op2)) = fwe_kernel::cpuid::emulated(word) else { return false };
+        // The register's encoding for Hypervisor.framework: op0 3, op1 0,
+        // CRn 0.
+        let id = 0xc000 | u16::from(crm) << 3 | u16::from(op2);
+        let value = match (crm, op2) {
+            (0, 0) => self.get_sys(id),
+            (0, 5) => fwe_kernel::cpuid::MPIDR,
+            (0, _) => 0,
+            _ => fwe_kernel::cpuid::sanitized(crm, op2, self.get_sys(id)),
+        };
+        if rt != 31 {
+            regs.x[rt] = value;
+        }
+        regs.pc += 4;
+        true
     }
 
     /// The guest took an exception at EL0, which our vector turned into
@@ -1168,6 +1196,12 @@ impl Vcpu {
                     fault(&mut regs, sig, far, Some(esr))
                 }
             }
+            // A read of an ID register, which EL0 is refused: reported as a
+            // trapped access (EC 0x18), or as an undefined instruction.
+            EC_SYSREG if self.emulate_mrs(&mut regs, mrs_of(esr & 0x1ff_ffff)) => {}
+            EC_UNKNOWN
+                if uaccess::read::<u32>(elr)
+                    .is_ok_and(|word| self.emulate_mrs(&mut regs, word)) => {}
             EC_UNKNOWN => fault(&mut regs, s::SIGILL, elr, Some(esr)),
             _ => fault(&mut regs, s::SIGILL, elr, Some(esr)),
         }
@@ -1213,6 +1247,18 @@ fn stale_permissions(esr: u64, far: u64) -> bool {
 
 /// Deliver synchronous fault `sig` at `addr` (an abort's syndrome `esr`,
 /// which its handler's frame holds), or die of it.
+/// The `mrs` instruction a trapped system register access stands for, by
+/// its syndrome's ISS (EC 0x18: Op0, Op2, Op1, CRn, Rt, CRm, and the
+/// direction, 1 a read); 0, no `mrs`, for a write.
+fn mrs_of(iss: u64) -> u32 {
+    if iss & 1 == 0 {
+        return 0;
+    }
+    let (op0, op2, op1) = (iss >> 20 & 3, iss >> 17 & 7, iss >> 14 & 7);
+    let (crn, rt, crm) = (iss >> 10 & 0xf, iss >> 5 & 0x1f, iss >> 1 & 0xf);
+    (0xd520_0000 | op0 << 19 | op1 << 16 | crn << 12 | crm << 8 | op2 << 5 | rt) as u32
+}
+
 fn fault(regs: &mut Regs, sig: u64, addr: u64, esr: Option<u64>) {
     if kernel().is_none() {
         fatal("fault before the kernel exists");
@@ -1733,5 +1779,20 @@ fn syscall(vcpu: &Vcpu, regs: &mut Regs) {
     // The exit's stop, its result in `x0`.
     if syscall_stops {
         KERNEL.syscall_stop(regs, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mrs_of;
+
+    /// A trapped read's syndrome gives back its `mrs`; a write none.
+    #[test]
+    fn trapped_reads_are_their_mrs() {
+        // mrs x0, id_aa64mmfr0_el1: Op0 3, CRm 7, a read.
+        assert_eq!(mrs_of(3 << 20 | 7 << 1 | 1), 0xd538_0700);
+        // mrs x5, cntpct_el0: Op0 3, Op2 1, Op1 3, CRn 14, Rt 5.
+        assert_eq!(mrs_of(3 << 20 | 1 << 17 | 3 << 14 | 14 << 10 | 5 << 5 | 1), 0xd53b_e025);
+        assert_eq!(mrs_of(3 << 20 | 7 << 1), 0);
     }
 }

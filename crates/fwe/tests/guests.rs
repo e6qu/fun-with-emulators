@@ -2213,6 +2213,27 @@ fn hv_the_vm_is_not_in_the_64k_page_mode() {
     assert!(err.contains("the VM's 4 KiB pages are not this session's 64 KiB"), "{err}");
 }
 
+/// The ID registers read with `mrs`, emulated as Linux emulates them
+/// (`HWCAP_CPUID`): fields as the hwcaps say, hidden ones at Linux's safe
+/// values, `MIDR_EL1` Apple's, `MPIDR_EL1` Linux's safe value, an
+/// untracked register 0, and one outside the space `SIGILL`
+/// (`guests/c/idregs.c`).
+#[test]
+fn id_registers_read_as_linux_shows_them() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "idregs",
+        &[],
+        "HWCAP_CPUID: 1\n\
+         ISAR0 as the hwcaps: AES 1, PMULL 1, SHA2 1, SHA512 1, atomics 1\n\
+         PFR0: FP 1, half precision 1, EL0 1, EL1 1, EL2 0\n\
+         MMFR0: ASID bits field 0\n\
+         MIDR implementer 0x61, architecture 0xf; MPIDR 0x80000000\n\
+         ID_AA64AFR0_EL1: 0\n\
+         ID_PFR0_EL1: signal 4\n",
+    );
+}
+
 /// A forked child is in its parent's cgroup however the child's start and
 /// the parent's record of it interleave.
 #[test]

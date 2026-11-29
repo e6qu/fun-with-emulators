@@ -10,19 +10,16 @@
 //! independent of the host: translation to macOS happens in the kernel crate.
 //!
 //! [`nr`], [`errno`], [`syscall_name`] and [`errno_name`] are generated from
-//! the Linux UAPI headers by `tools/gen-abi.py`; everything else is
+//! the Linux UAPI headers by `tools/gen-abi.py`, and [`cpuid`] from Linux's
+//! arm64 sources by `tools/gen-cpuid.py`; everything else is
 //! hand-written from the same headers.
 
 #![no_std]
 
+pub mod cpuid;
 mod generated;
 
 pub use generated::{SYSCALL_COUNT, errno, errno_name, nr, syscall_name};
-
-/// Page size reported to guests through `AT_PAGESZ`.
-///
-/// The arm64 Linux ABI permits 4K, 16K and 64K pages; Apple Silicon uses 16K.
-pub const PAGE_SIZE: u64 = 16384;
 
 /// Auxiliary vector entry types (`linux/auxvec.h`, `asm/auxvec.h`).
 pub mod auxv {

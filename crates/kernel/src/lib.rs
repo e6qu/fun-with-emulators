@@ -32,6 +32,7 @@ pub mod cgroupfs;
 mod clockset;
 pub mod cloneargs;
 pub mod coredump;
+pub mod cpuid;
 pub mod creds;
 pub(crate) mod deferred;
 pub mod devnodes;

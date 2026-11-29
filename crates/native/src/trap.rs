@@ -1349,19 +1349,18 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     // SAFETY: `info` is valid for SA_SIGINFO handlers.
     let addr = unsafe { (*info).si_addr() } as u64;
 
-    // `mrs <Xt>, ctr_el0`, which Linux lets user space run and macOS traps:
-    // the value is emulated.
-    if let Some(word) = (sig == libc::SIGILL)
+    // An `mrs` of a register Linux lets user space read and macOS traps
+    // (`CTR_EL0`, the ID registers): the value is emulated.
+    if let Some((rt, value)) = (sig == libc::SIGILL)
         // SAFETY: a SIGILL's instruction was fetched, so `pc` is mapped (a
         // fetch's fault can leave it unmapped).
         .then(|| unsafe { insn(mc.ss.pc) })
         .flatten()
-        .filter(|&w| crate::hwcap::is_mrs_ctr_el0(w))
+        .and_then(crate::hwcap::emulated_mrs)
     {
         let mut regs = regs_from(mc);
-        let rt = (word & 31) as usize;
         if rt != 31 {
-            regs.x[rt] = crate::hwcap::CTR_EL0;
+            regs.x[rt] = value;
         }
         regs.pc += 4;
         settle(&mut regs);
