@@ -371,6 +371,14 @@ that lacks it, and `--strace` names it.
   calls fail) until it runs a program with `execve`.
 - **Programs for other processors** (x86-64, x86 Windows programs): `fwe`
   runs arm64 code only.
+- **Raw IP sockets** (`SOCK_RAW`, as `traceroute` and packet tools open
+  them): macOS gives them only to its root user, and `fwe` runs as you,
+  so they fail with `EPERM`. `ping` needs none: it uses an ICMP datagram
+  socket, once `net.ipv4.ping_group_range` admits its group (Linux's
+  default admits none). Running `fwe` under `sudo` would give raw
+  sockets, but every program it runs would then act as the Mac's root,
+  able to change any file and the system itself; nothing else in `fwe`
+  needs root, and it is not a supported way to run it.
 - **Chosen process ids** outside a pid namespace of fwe's: there pids are
   the Mac's.
 - **More than 16384 open descriptors** in one process.

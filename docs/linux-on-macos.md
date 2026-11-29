@@ -3427,7 +3427,7 @@ Details: [Files and descriptors](#files-and-descriptors),
 | `SO_PEERSEC`, `SO_PASSSEC`, `SO_PEERPIDFD`, `SO_PASSPIDFD`, `SO_PEERGROUPS` | **refused** | `ENOPROTOOPT` |
 | TCP and UDP, IPv4 and IPv6, their options | **host** | `MSG_MORE`, `MSG_FASTOPEN`, `SOL_UDP` **emulated** |
 | Privileged ports | **enforced** | |
-| Raw IP sockets | **enforced**, then **host** | macOS then needs fwe to run as root |
+| Raw IP sockets | **enforced**, then **host** | macOS opens them for its root user only, so as the Mac's user they fail with `EPERM` ([the user guide](user-guide.md#what-does-not-work) says why fwe is not run as root for them) |
 | ICMP ping sockets | **enforced**, then **host** | Linux's default `net.ipv4.ping_group_range` closes them |
 | `AF_PACKET`, `AF_VSOCK`, `AF_ALG`, `AF_XDP`, `AF_KEY` and other families | **refused** | `EAFNOSUPPORT`, as without them |
 | SCTP, MPTCP and other protocols | **refused** | `EPROTONOSUPPORT`, as without them |
