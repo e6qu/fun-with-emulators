@@ -2129,7 +2129,8 @@ fn c_guest_prints_on(libc: Libc, name: &str, args: &[&str], want: &str) {
 #[test]
 fn the_64k_page_mode_shows_its_pages() {
     let prog = build_c_dynamic("pagemode", Libc::Musl, true);
-    let same = "placed on pages: 1 1\na small mapping is a page: 1\n\
+    let same = "placed on pages: 1 1\nthe dynamic linker on a page: 1\n\
+                a small mapping is a page: 1\n\
                 munmap off a page: errno 22\nmprotect off a page: errno 22\n\
                 fixed mmap off a page: errno 22\nmadvise off a page: errno 22\n\
                 shmat off a page: errno 22\nmprotect of a byte: 1\nmunmap of a byte: 1 1\n\

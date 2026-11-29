@@ -1,6 +1,6 @@
 /* The memory calls in the page size the guest is shown (`AT_PAGESZ`), as
- * a Linux kernel built with that page size takes them: mappings placed on
- * a page; a start a quarter of a page off one refused by munmap, mprotect,
+ * a Linux kernel built with that page size takes them: mappings, and the
+ * dynamic linker, placed on a page; a start a quarter of a page off one refused by munmap, mprotect,
  * a fixed mmap, madvise and shmat; lengths rounded up to whole pages; a
  * file read as zeros past its end within its last page, and SIGBUS past
  * that page; the break on a page; the huge page size of that page size.
@@ -29,6 +29,7 @@ int *__errno_location(void);
 #define errno (*__errno_location())
 
 #define AT_PAGESZ 6
+#define AT_BASE 7
 #define _SC_PAGESIZE 30
 #define SYS_brk 214
 #define SYS_munmap 215
@@ -101,6 +102,7 @@ int main(void) {
     char *p = mmap(0, 4 * P, RW, ANON, -1, 0);
     char *small = mmap(0, 100, PROT_READ, ANON, -1, 0);
     printf("placed on pages: %d %d\n", (unsigned long)p % P == 0, (unsigned long)small % P == 0);
+    printf("the dynamic linker on a page: %d\n", getauxval(AT_BASE) % P == 0);
     printf("a small mapping is a page: %d\n", mapped((unsigned long)small, (unsigned long)small + P));
 
     printf("munmap off a page: %s\n", res(munmap(p + Q, P)));

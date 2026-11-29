@@ -260,12 +260,23 @@ pub fn load(
     // Reserve the whole range first so segments land at fixed offsets from
     // each other and gaps between them stay inaccessible.
     let base = if elf.is_pie() {
+        // Its bias (where its address 0 lands) a multiple of a page and of
+        // its segments' largest alignment, as Linux's `load_elf_binary`
+        // places it: a page of the guest's can be larger than the host's
+        // (the 64 KiB mode), and the host aligns to its own.
+        let align = elf
+            .loads()
+            .map(|ph| ph.align)
+            .filter(|a| a.is_power_of_two())
+            .fold(page_size, u64::max);
+        let slack = align.saturating_sub(fwe_kernel::mm::host_page_size());
+        let whole = total + slack;
         // SAFETY: a fresh inaccessible reservation; not MAP_FIXED, `at` is
         // only a hint.
         let p = unsafe {
             libc::mmap(
                 at.unwrap_or(0) as *mut libc::c_void,
-                total as usize,
+                whole as usize,
                 libc::PROT_NONE,
                 libc::MAP_PRIVATE | libc::MAP_ANON,
                 -1,
@@ -275,7 +286,20 @@ pub fn load(
         if p == libc::MAP_FAILED {
             return Err(LoadError::Map(std::io::Error::last_os_error()));
         }
-        p as u64 + front
+        let p = p as u64;
+        let bias = (p + front).saturating_sub(plan.start).next_multiple_of(align);
+        let start = bias + plan.start - front;
+        // SAFETY: the reservation's parts outside the aligned image, let go.
+        unsafe {
+            if start > p {
+                libc::munmap(p as *mut libc::c_void, (start - p) as usize);
+            }
+            if p + whole > start + total {
+                let end = start + total;
+                libc::munmap(end as *mut libc::c_void, (p + whole - end) as usize);
+            }
+        }
+        start + front
     } else {
         let at = plan.start + if patches.is_some() { MOVE } else { 0 };
         fwe_kernel::host::reserve_fixed(at, total)
