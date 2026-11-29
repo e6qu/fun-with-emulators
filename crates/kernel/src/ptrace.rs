@@ -1538,6 +1538,18 @@ fn attach_id(pid: i32, proc: i32) -> Result<(), i32> {
     Ok(())
 }
 
+/// Whether a tracer attached to this thread (`PTRACE_ATTACH`, not yet
+/// traced): a job-control stop ends for it, as Linux wakes a stopped task
+/// to stop again for its tracer, its SIGSTOP then taken ([`attached`]).
+pub fn attach_waiting() -> bool {
+    if traced() {
+        return false;
+    }
+    let Some(mb) = open(mailbox_tag(self_id()), None) else { return false };
+    let tracer = mb.word(W_TRACER).load(Ordering::Acquire) as i32;
+    tracer > 0 && mb.word(W_SEIZED).load(Ordering::Acquire) == 0 && alive(tracer) && !ended(&mb)
+}
+
 /// Whether taking `sig` begins this thread's tracing: a SIGSTOP a tracer
 /// sent as it attached, or any signal once seized (its mailbox names a
 /// live tracer).

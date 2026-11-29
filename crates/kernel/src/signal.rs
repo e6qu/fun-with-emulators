@@ -362,8 +362,10 @@ pub fn host_continued(sender: i32) -> bool {
 /// ([`Kernel::deliver_step`]), taken where it holds nothing every
 /// process shares. fwe stops it here ([`crate::procreg::stops_in_fwe`]):
 /// every other thread waits for the kernel lock this one holds, this one
-/// sleeps until it is continued or killed, and its parent learns of it
-/// through fwe (an adopter, through its watcher). One whose parent is a
+/// sleeps until it is continued, killed or attached to by a tracer (whose
+/// SIGSTOP it then stops for, traced: [`crate::ptrace::attach_waiting`]),
+/// and its parent learns of it through fwe (an adopter, through its
+/// watcher). One whose parent is a
 /// living process that is not fwe's (the first process of a run, under a
 /// shell that needs to see it stop) stops on the host.
 fn job_stop(platform: &mut impl crate::Platform, sig: u64) {
@@ -387,7 +389,11 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) {
         notify_parent(fwe_abi::wait::CLD_STOPPED, sig as i32);
         loop {
             let seen = word.load(std::sync::atomic::Ordering::SeqCst);
-            if seen != at || thread::pending() & bit(signal::SIGKILL) != 0 {
+            let pending = thread::pending();
+            if seen != at
+                || pending & bit(signal::SIGKILL) != 0
+                || pending & bit(signal::SIGSTOP) != 0 && crate::ptrace::attach_waiting()
+            {
                 break;
             }
             crate::shared::guest_wait_word(word, seen, std::time::Duration::from_secs(60));

@@ -15,8 +15,9 @@
 //! process goes on, and its process's and its own robust futex lists read
 //! (`get_robust_list`); a clone a tracee makes with `CLONE_PTRACE` is
 //! traced from its start, stopped first, with no event; one with
-//! `CLONE_UNTRACED` is not followed though its tracer asks. It prints what
-//! it observed.
+//! `CLONE_UNTRACED` is not followed though its tracer asks; and a process
+//! that stopped itself (SIGSTOP) is attached to, stopping again for its
+//! tracer. It prints what it observed.
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.
@@ -58,6 +59,7 @@ const PTRACE_EVENT_EXIT: i32 = 6;
 const NT_PRSTATUS: c_long = 1;
 const NT_ARM_TLS: c_long = 0x401;
 const WALL: c_int = 0x4000_0000;
+const WUNTRACED: c_int = 2;
 const P_PID: c_int = 1;
 const WSTOPPED: c_int = 2;
 const CLD_TRAPPED: i32 = 4;
@@ -428,4 +430,30 @@ fn main() {
         ptrace(PTRACE_CONT, w, 0, 0);
     };
     println!("CLONE_UNTRACED: events {events}, others traced {others}, exit {code}");
+
+    // A process stopped by its own SIGSTOP, seen stopped by its parent,
+    // attached to: it stops again for its tracer (SIGSTOP), its registers
+    // read there, and runs on when continued.
+    // SAFETY: plain calls; the child ends with `_exit`.
+    let c = unsafe {
+        let c = fork();
+        if c == 0 {
+            kill(getpid(), SIGSTOP);
+            _exit(4);
+        }
+        c
+    };
+    let mut st = 0;
+    // SAFETY: a valid out-parameter.
+    unsafe { waitpid(c, &mut st, WUNTRACED) };
+    let job = stopsig(st);
+    let attached = ptrace(PTRACE_ATTACH, c, 0, 0) == 0;
+    let sig = stopsig(wait(c));
+    let (_, size) = regs(c);
+    ptrace(PTRACE_CONT, c, 0, 0);
+    println!(
+        "attach when stopped: job stop {job}, attached {attached}, stop {sig}, regs {}, exit {}",
+        size > 0,
+        exit_code(wait(c))
+    );
 }
