@@ -487,6 +487,10 @@ fn own_children() -> Vec<HostPid> {
 /// asked not to be (`SA_NOCLDSTOP`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn changed(pid: HostPid, r: &procreg::ProcRecord, sig: Option<i32>) {
+    crate::trace::note_to_file(&match sig {
+        Some(s) => format!("reaper: {pid} stopped by {s}"),
+        None => format!("reaper: {pid} continued"),
+    });
     // SAFETY: plain host call.
     let pgid = unsafe { libc::getpgid(pid.get()) };
     let e = Ended {
