@@ -470,22 +470,18 @@ static FOLLOW_OPTIONS: AtomicU64 = AtomicU64::new(0);
 static FOLLOW_SEIZED: AtomicBool = AtomicBool::new(false);
 
 /// The event a clone with `flags` raises in a traced thread, if its tracer
-/// asked for it; the new process or thread is then traced too (a thread
-/// once the backend names it, [`new_thread`]).
+/// asked for it and the clone is not `CLONE_UNTRACED`. The new process or
+/// thread is then traced too, as it is with `CLONE_PTRACE` (event or not),
+/// as Linux's `ptrace_init_task` traces it: a thread once the backend
+/// names it ([`new_thread`]).
 pub fn fork_event(flags: u64) -> Option<i32> {
     use fwe_abi::clone as cl;
     if !traced() {
         return None;
     }
-    if flags & cl::CLONE_THREAD != 0 {
-        let opts = options();
-        if opts & PTRACE_O_TRACECLONE == 0 {
-            return None;
-        }
-        NEW_THREAD.with(|n| n.set(Some((tracer(), opts, seized()))));
-        return Some(PTRACE_EVENT_CLONE);
-    }
-    let (event, option) = if flags & cl::CLONE_VFORK != 0 {
+    let (event, option) = if flags & cl::CLONE_THREAD != 0 {
+        (PTRACE_EVENT_CLONE, PTRACE_O_TRACECLONE)
+    } else if flags & cl::CLONE_VFORK != 0 {
         (PTRACE_EVENT_VFORK, PTRACE_O_TRACEVFORK)
     } else if flags & cl::CSIGNAL == fwe_abi::signal::SIGCHLD {
         (PTRACE_EVENT_FORK, PTRACE_O_TRACEFORK)
@@ -493,13 +489,18 @@ pub fn fork_event(flags: u64) -> Option<i32> {
         (PTRACE_EVENT_CLONE, PTRACE_O_TRACECLONE)
     };
     let opts = options();
-    if opts & option == 0 {
+    let reported = flags & cl::CLONE_UNTRACED == 0 && opts & option != 0;
+    if !reported && flags & cl::CLONE_PTRACE == 0 {
         return None;
     }
-    FOLLOW_OPTIONS.store(opts, Ordering::Release);
-    FOLLOW_SEIZED.store(seized(), Ordering::Release);
-    FOLLOW.store(tracer(), Ordering::Release);
-    Some(event)
+    if flags & cl::CLONE_THREAD != 0 {
+        NEW_THREAD.with(|n| n.set(Some((tracer(), opts, seized()))));
+    } else {
+        FOLLOW_OPTIONS.store(opts, Ordering::Release);
+        FOLLOW_SEIZED.store(seized(), Ordering::Release);
+        FOLLOW.store(tracer(), Ordering::Release);
+    }
+    reported.then_some(event)
 }
 
 std::thread_local! {

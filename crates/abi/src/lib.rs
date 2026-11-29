@@ -1228,6 +1228,7 @@ pub mod clone {
     pub const CLONE_FILES: u64 = 0x0000_0400;
     pub const CLONE_SIGHAND: u64 = 0x0000_0800;
     pub const CLONE_PIDFD: u64 = 0x0000_1000;
+    pub const CLONE_PTRACE: u64 = 0x0000_2000;
     pub const CLONE_VFORK: u64 = 0x0000_4000;
     pub const CLONE_PARENT: u64 = 0x0000_8000;
     pub const CLONE_THREAD: u64 = 0x0001_0000;
@@ -1237,6 +1238,7 @@ pub mod clone {
     pub const CLONE_PARENT_SETTID: u64 = 0x0010_0000;
     pub const CLONE_CHILD_CLEARTID: u64 = 0x0020_0000;
     pub const CLONE_DETACHED: u64 = 0x0040_0000;
+    pub const CLONE_UNTRACED: u64 = 0x0080_0000;
     pub const CLONE_NEWCGROUP: u64 = 0x0200_0000;
     pub const CLONE_CHILD_SETTID: u64 = 0x0100_0000;
     pub const CLONE_NEWUTS: u64 = 0x0400_0000;

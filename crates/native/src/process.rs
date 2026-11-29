@@ -479,6 +479,12 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         }
         // Its waits from here on are the program's.
         fwe_kernel::procstore::entered();
+        // What is pending acted on before its first instruction, as Linux
+        // acts on it as the fork returns to the program: the SIGSTOP a
+        // tracer that follows it starts it with, a signal sent to it as it
+        // was being made. (A stop waits on its mailbox, not for a host
+        // signal, which stays held until the guest's mask is taken.)
+        KERNEL.deliver_pending(&mut regs);
         trap::prepare_guest_entry();
         fwe_kernel::timing::mark("fork: child enters the guest");
         // SAFETY: `regs` is the parent's runnable context with x0 cleared.

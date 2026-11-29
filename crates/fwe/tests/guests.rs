@@ -7259,7 +7259,9 @@ const PTRACE: &str = "stop: signal 19\n\
     step: exit 21, stepped true\n\
     attach: listed true, tgkill true, attached true, signal 19, pc true, detached true\n\
     robust lists: process true, thread true\n\
-    breakpoint: signal 5, at work true, argument 10, exit 21\n";
+    breakpoint: signal 5, at work true, argument 10, exit 21\n\
+    CLONE_PTRACE: first stop Some(19), parent events 0, exit 5\n\
+    CLONE_UNTRACED: events 0, others traced 0, exit 6\n";
 
 /// ptrace: a traced child stops for a signal, has its memory read and
 /// written and its registers read, stops at a system call's entry and

@@ -13,7 +13,10 @@
 //! not traced is listed in `/proc/<pid>/task`, reached by `tgkill`, and
 //! attached to on its own (`PTRACE_ATTACH` of its tid), stopping while its
 //! process goes on, and its process's and its own robust futex lists read
-//! (`get_robust_list`). It prints what it observed.
+//! (`get_robust_list`); a clone a tracee makes with `CLONE_PTRACE` is
+//! traced from its start, stopped first, with no event; one with
+//! `CLONE_UNTRACED` is not followed though its tracer asks. It prints what
+//! it observed.
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.
@@ -26,6 +29,9 @@ const SYS_GETTID: c_long = 178;
 const SYS_TGKILL: c_long = 131;
 const SYS_SET_ROBUST_LIST: c_long = 99;
 const SYS_GET_ROBUST_LIST: c_long = 100;
+const SYS_CLONE: c_long = 220;
+const CLONE_PTRACE: c_long = 0x2000;
+const CLONE_UNTRACED: c_long = 0x0080_0000;
 const PTRACE_ATTACH: c_long = 16;
 const PTRACE_DETACH: c_long = 17;
 const SIGSTOP: c_int = 19;
@@ -360,4 +366,66 @@ fn main() {
         r[0],
         exit_code(wait(c))
     );
+
+    // `CLONE_PTRACE`, its tracer asking for no events: the new process
+    // is traced, its first stop a SIGSTOP; its parent has no event stop
+    // (only its signals', SIGCHLD's). `CLONE_UNTRACED`, its tracer asking
+    // for fork events: no event, and the new process not traced. Each
+    // tracee exits with what its child exited with, as it found it.
+    let made = |flags: c_long, code: c_int| {
+        // SAFETY: a fork by the raw call; the new process only exits.
+        unsafe {
+            let k = syscall(SYS_CLONE, flags | SIGCHLD as c_long, 0 as c_long, 0 as c_long);
+            if k == 0 {
+                _exit(code);
+            }
+            let mut st = 0;
+            waitpid(k as c_int, &mut st, 0);
+            exit_code(st)
+        }
+    };
+    let c = traced_child(|| made(CLONE_PTRACE, 5));
+    wait(c);
+    ptrace(PTRACE_CONT, c, 0, 0);
+    let (mut first, mut events, mut code) = (None, 0, -1);
+    loop {
+        let mut st = 0;
+        // SAFETY: a valid out-parameter.
+        let w = unsafe { waitpid(-1, &mut st, WALL) };
+        if w <= 0 {
+            break;
+        }
+        if w != c && first.is_none() {
+            first = Some(stopsig(st));
+        }
+        if w == c && stopsig(st) >= 0 && st >> 16 != 0 {
+            events += 1;
+        }
+        if w == c && stopsig(st) < 0 {
+            code = exit_code(st);
+            break;
+        }
+        ptrace(PTRACE_CONT, w, 0, 0);
+    }
+    println!("CLONE_PTRACE: first stop {first:?}, parent events {events}, exit {code}");
+    let c = traced_child(|| made(CLONE_UNTRACED, 6));
+    wait(c);
+    ptrace(PTRACE_SETOPTIONS, c, 0, PTRACE_O_TRACEFORK as u64);
+    ptrace(PTRACE_CONT, c, 0, 0);
+    let (mut events, mut others) = (0, 0);
+    let code = loop {
+        let mut st = 0;
+        // SAFETY: a valid out-parameter.
+        let w = unsafe { waitpid(-1, &mut st, WALL) };
+        if w == c && stopsig(st) < 0 {
+            break exit_code(st);
+        }
+        if w != c {
+            others += 1;
+        } else if st >> 16 != 0 {
+            events += 1;
+        }
+        ptrace(PTRACE_CONT, w, 0, 0);
+    };
+    println!("CLONE_UNTRACED: events {events}, others traced {others}, exit {code}");
 }

@@ -991,6 +991,10 @@ impl Vcpu {
     pub(super) fn run(&self, mut regs: Regs) -> ! {
         // The process's waits from here on are the program's.
         fwe_kernel::procstore::entered();
+        // What is pending acted on before the first instruction of a new
+        // process or thread, as Linux acts on it as the call returns to the
+        // program: the SIGSTOP a tracer that follows it starts it with.
+        KERNEL.deliver_pending(&mut regs);
         self.set_regs(&regs);
         loop {
             if EXITING.load(std::sync::atomic::Ordering::SeqCst) {

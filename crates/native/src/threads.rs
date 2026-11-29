@@ -166,8 +166,12 @@ fn run(spawn: Box<Spawn>) -> ! {
     // parent's value as it would any other register.
     trap::set_guest_x18(spawn.regs.x[18]);
 
-    let regs = spawn.regs;
+    let mut regs = spawn.regs;
     drop(spawn);
+    // What is pending acted on before its first instruction, as Linux acts
+    // on it as the clone returns to the program: the SIGSTOP a tracer that
+    // follows it starts it with, among others.
+    crate::KERNEL.deliver_pending(&mut regs);
     // The thread started with every signal blocked (`spawn_host_thread`):
     // switch to the guest mask (and the x18 ABI) for guest code.
     trap::prepare_guest_entry();
