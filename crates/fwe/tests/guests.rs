@@ -729,10 +729,15 @@ fn build_c_now(name: &str, libc: Libc, crt: bool, pie: bool, debug: bool) -> Pat
 /// Link object `obj` into `bin`, a dynamic executable against `libc`
 /// (with its C runtime's start files where `crt`), a PIE where `pie`.
 fn link_c(obj: &Path, bin: &Path, libc: Libc, crt: bool, pie: bool) {
+    link_c_with(obj, bin, libc, crt, pie, &[]);
+}
+
+/// [`link_c`] with the linker's options `options` besides.
+fn link_c_with(obj: &Path, bin: &Path, libc: Libc, crt: bool, pie: bool, options: &[&str]) {
     let lib = libc.lib_dir();
     let interp = format!("--dynamic-linker={}", libc.interp());
     let mut cmd = Command::new(rust_lld());
-    cmd.args(["-flavor", "gnu"]);
+    cmd.args(["-flavor", "gnu"]).args(options);
     if pie {
         cmd.arg("-pie");
     }
@@ -2115,6 +2120,97 @@ fn c_guest_prints_on(libc: Libc, name: &str, args: &[&str], want: &str) {
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(stdout(&out), want, "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0));
+}
+
+/// `fwe --page-size 64k`: every memory call in 64 KiB pages, as a Linux
+/// kernel built with them takes it, and the same calls in the Mac's 16 KiB
+/// ones by default (`guests/c/pagemode.c`); a program whose segments are
+/// laid out for smaller pages does not load in 64 KiB ones, as on Linux.
+#[test]
+fn the_64k_page_mode_shows_its_pages() {
+    let prog = build_c_dynamic("pagemode", Libc::Musl, true);
+    let same = "placed on pages: 1 1\na small mapping is a page: 1\n\
+                munmap off a page: errno 22\nmprotect off a page: errno 22\n\
+                fixed mmap off a page: errno 22\nmadvise off a page: errno 22\n\
+                shmat off a page: errno 22\nmprotect of a byte: 1\nmunmap of a byte: 1 1\n\
+                moved on a page: 1\nfile: x, its page past the end 0 0\n\
+                past its page: signal 7\nbreak on a page: 1\n";
+    for (mode, first) in [
+        (None, "page 16384, sysconf 16384\nHugepagesize:      32768 kB\n"),
+        (Some("64k"), "page 65536, sysconf 65536\nHugepagesize:     524288 kB\n"),
+    ] {
+        let root = libc_rootfs(Libc::Musl, &format!("pagemode-{}", mode.unwrap_or("16k")));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        if let Some(m) = mode {
+            cmd.arg("--page-size").arg(m);
+        }
+        cmd.arg("--root").arg(&root).arg(&prog);
+        let out = run_bounded(cmd);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            stdout(&out),
+            format!("{first}{same}"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(0));
+    }
+
+    // Laid out for 16 KiB pages: its segments' addresses and file offsets
+    // agree only to 16 KiB.
+    let obj = out_dir().join("c").join("pagemode-musl.o");
+    let small = out_dir().join("c").join("pagemode-16k-layout");
+    link_c_with(&obj, &small, Libc::Musl, true, true, &["-z", "max-page-size=16384"]);
+    let root = libc_rootfs(Libc::Musl, "pagemode-layout");
+    for (mode, runs) in [(None, true), (Some("64k"), false)] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        if let Some(m) = mode {
+            cmd.arg("--page-size").arg(m);
+        }
+        cmd.arg("--root").arg(&root).arg(&small);
+        let out = run_bounded(cmd);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), runs, "{mode:?}: {err}");
+        if !runs {
+            assert!(err.contains("not at the same place in a page of 64 KiB"), "{err}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+
+    // Sizes there are none of, and the option in its place.
+    let hello = asm_guest("hello");
+    for (args, says) in [
+        (&["--page-size", "32k"][..], "--page-size takes 16k or 64k"),
+        (&["--page-size"][..], "--page-size takes 16k or 64k"),
+        (&["--strace", "--page-size", "64k"][..], "--page-size goes before the other options"),
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.args(args).arg(&hello);
+        let out = run_bounded(cmd);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains(says), "{args:?}: {err}");
+    }
+}
+
+/// The VM's pages are 4 KiB: `--vm` with `--page-size 64k` is refused, and
+/// in the 64 KiB mode a program only the VM runs (one linked below 4 GiB)
+/// is refused rather than shown other pages than the rest of its session.
+#[test]
+fn hv_the_vm_is_not_in_the_64k_page_mode() {
+    let Some(mut cmd) = hv_command() else { return };
+    cmd.args(["--vm", "--page-size", "64k"]).arg(asm_guest("hello"));
+    let out = run_hv(cmd, "--vm --page-size 64k");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("the VM's pages are 4 KiB"), "{err}");
+
+    let Some(mut cmd) = hv_command() else { return };
+    cmd.args(["--page-size", "64k"]).arg(build_lowlinked(false));
+    let out = run_hv(cmd, "lowlinked --page-size 64k");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("the VM's 4 KiB pages are not this session's 64 KiB"), "{err}");
 }
 
 /// A forked child is in its parent's cgroup however the child's start and
@@ -10243,7 +10339,7 @@ fn memory_limits_huge_pages_and_cgroup_files() {
          user: with RLIMIT_MEMLOCK 0: 1\n\
          MADV_COLD: 0, locked: 22, MADV_PAGEOUT locked: 22, unlocked: 0\n\
          pids.max 1K: -22, 10: 0, reads 10\n\
-         memory.max 5000 reads 4096\n\
+         memory.max a page and a quarter reads a page: 1\n\
          subtree_control +bogus: -22, +pids +bogus: -22, +pids: 0, -cpu: 0\n\
          mkdir as 1000: 0\n\
          d/cgroup.procs: 1000:1000, d/pids.max: 1000:1000\n"

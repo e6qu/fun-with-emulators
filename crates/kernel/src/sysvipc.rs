@@ -85,8 +85,11 @@ pub const SEMAEM: i32 = SEMVMX;
 pub const MSGMAX: u64 = 8192;
 pub const MSGMNB: u64 = 16384;
 pub const MSGMNI: u64 = 32000;
-/// `SHMLBA` on arm64: four pages.
-pub const SHMLBA: u64 = 4 * 4096;
+/// `SHMLBA` on arm64: a page (four only for 32-bit tasks, which fwe does
+/// not run).
+pub fn shmlba() -> u64 {
+    crate::maps::page_size()
+}
 
 /// A process, by host pid and start time.
 pub type Proc = (i32, u64);

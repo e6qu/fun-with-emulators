@@ -43,6 +43,14 @@ pub enum LoadError {
         why: String,
     },
     Map(std::io::Error),
+    /// A segment whose address and file offset fall at different places in
+    /// a page: Linux maps segments from their file, page by page, and
+    /// refuses it (`EINVAL`).
+    Misaligned {
+        vaddr: u64,
+        offset: u64,
+        page: u64,
+    },
     Prepare {
         start: u64,
         reason: String,
@@ -70,6 +78,12 @@ impl fmt::Display for LoadError {
                  cannot be moved: {why}"
             ),
             LoadError::Map(e) => write!(f, "mapping the image failed: {e}"),
+            LoadError::Misaligned { vaddr, offset, page } => write!(
+                f,
+                "a segment at {vaddr:#x} is at file offset {offset:#x}, not at the same place \
+                 in a page of {} KiB (--page-size)",
+                page >> 10
+            ),
             LoadError::Prepare { start, reason } => {
                 write!(f, "preparing code at {start:#x} failed: {reason}")
             }
@@ -191,6 +205,13 @@ pub fn load(
     mut prepare_exec: impl PrepareFn,
 ) -> Result<Loaded, LoadError> {
     use fwe_kernel::prepcache as cache;
+    // Each segment with file contents, at the same place in a page as in
+    // its file, as Linux's `elf_map` needs it.
+    if let Some(ph) =
+        elf.loads().find(|ph| ph.filesz > 0 && (ph.vaddr ^ ph.offset) & (page_size - 1) != 0)
+    {
+        return Err(LoadError::Misaligned { vaddr: ph.vaddr, offset: ph.offset, page: page_size });
+    }
     let plan = LoadPlan::new(elf, page_size);
     // An executable linked below 4 GiB, loaded `MOVE` higher with its
     // absolute addresses changed to match.

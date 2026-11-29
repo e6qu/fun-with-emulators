@@ -143,10 +143,16 @@ pub fn passed_on() -> Vec<Vec<u8>> {
     Vec::new()
 }
 
-/// Whether this host can run a program in the VM: the stand-in is on, or
-/// fwe carries the hypervisor entitlement on a Mac with hypervisor support
-/// (`kern.hv_support`). Asked once, of the kernel, never of the framework.
+/// Whether this session can run a program in the VM: it shows the host's
+/// page size, and the stand-in is on or fwe carries the hypervisor
+/// entitlement on a Mac with hypervisor support (`kern.hv_support`). Asked
+/// once, of the kernel, never of the framework.
 pub fn usable() -> bool {
+    // The VM's pages are 4 KiB: a session showing another size than the
+    // host's runs none of its programs there, so every one sees one size.
+    if fwe_kernel::mm::page_mode() != fwe_kernel::mm::PageMode::Host {
+        return false;
+    }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
         static USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

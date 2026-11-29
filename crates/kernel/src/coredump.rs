@@ -66,8 +66,11 @@ pub fn suid_dumpable() -> u8 {
     crate::sysctl::number(b"fs/suid_dumpable").map_or(SUID_DUMP_DISABLE, |v| v.clamp(0, 2) as u8)
 }
 
-/// The guest's page: a mapping's contents are written in its units.
-const PAGE: u64 = 4096;
+/// The guest's page (`ELF_EXEC_PAGESIZE`): a mapping's contents are
+/// written in its units, and the segments aligned to it.
+fn page() -> u64 {
+    crate::maps::page_size()
+}
 /// `EM_AARCH64`.
 const EM_AARCH64: u16 = 183;
 const ET_CORE: u16 = 4;
@@ -205,7 +208,7 @@ fn segments() -> Vec<Segment> {
             } else if !file || (!a.shared && a.prot & fwe_abi::mman::PROT_WRITE != 0) {
                 len
             } else if !a.shared && a.object.offset == 0 && is_elf(p.start) {
-                PAGE.min(len)
+                page().min(len)
             } else {
                 0
             };
@@ -271,7 +274,7 @@ impl<P: Platform> Kernel<P> {
             return false;
         }
         let limit = crate::rlimits::get(fwe_abi::resource::RLIMIT_CORE).0;
-        if limit < PAGE {
+        if limit < page() {
             return false;
         }
         let pattern = crate::sysctl::text(b"kernel/core_pattern").unwrap_or_else(|| "core".into());
@@ -354,7 +357,7 @@ impl<P: Platform> Kernel<P> {
         note(&mut notes, NT_PRPSINFO, &ps);
 
         let headers = 64 + 56 * phnum as u64;
-        let data_at = (headers + notes.len() as u64).next_multiple_of(PAGE);
+        let data_at = (headers + notes.len() as u64).next_multiple_of(page());
         let mut head = Vec::with_capacity(headers as usize);
         head.extend_from_slice(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
         head.extend_from_slice(&ET_CORE.to_le_bytes());
@@ -379,7 +382,7 @@ impl<P: Platform> Kernel<P> {
                 h.extend_from_slice(&0u64.to_le_bytes()); // p_paddr
                 h.extend_from_slice(&fsz.to_le_bytes());
                 h.extend_from_slice(&msz.to_le_bytes());
-                h.extend_from_slice(&(if kind == PT_LOAD { PAGE } else { 4 }).to_le_bytes());
+                h.extend_from_slice(&(if kind == PT_LOAD { page() } else { 4 }).to_le_bytes());
             };
         phdr(&mut head, PT_NOTE, 0, headers, 0, notes.len() as u64, 0);
         let mut at = data_at;
@@ -403,20 +406,21 @@ impl<P: Platform> Kernel<P> {
             return out.full;
         }
         out.pos = data_at;
-        let mut page = vec![0u8; PAGE as usize];
+        let size = page();
+        let mut buf = vec![0u8; size as usize];
         for s in &segs {
             let mut a = s.start;
             while a < s.start + s.dump {
                 // A page that cannot be read, holds only zeros or was
                 // given `MADV_DONTDUMP` is a hole.
                 let read =
-                    !crate::mm::dont_dump(a) && crate::uaccess::read_into(a, &mut page).is_ok();
-                if !read || page.iter().all(|&b| b == 0) {
-                    out.skip(PAGE);
-                } else if !out.put(&page) {
+                    !crate::mm::dont_dump(a) && crate::uaccess::read_into(a, &mut buf).is_ok();
+                if !read || buf.iter().all(|&b| b == 0) {
+                    out.skip(size);
+                } else if !out.put(&buf) {
                     return out.full;
                 }
-                a += PAGE;
+                a += size;
             }
         }
         // The file is as long as its last segment, holes and all.

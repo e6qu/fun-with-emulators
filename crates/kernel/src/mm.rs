@@ -430,6 +430,69 @@ pub fn protection_changes() -> u64 {
     PROTECTION_CHANGES.load(Ordering::SeqCst)
 }
 
+/// The page sizes a session of fwe can show the guest natively, as a Linux
+/// arm64 kernel is built with one of them: the host's own, or 64 KiB, four
+/// of the host's 16 KiB pages to each of the guest's (gVisor's Sentry, for
+/// one, runs only on 4 KiB or 64 KiB pages). Every process of the session
+/// sees the same one; a larger page than the host's is whole host pages,
+/// so every guest mapping, protection and offset falls on host pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageMode {
+    /// The host's pages (16 KiB on Apple Silicon).
+    Host,
+    /// 64 KiB pages.
+    K64,
+}
+
+impl PageMode {
+    /// The mode `--page-size` names: `16k` (the host's, on Apple Silicon)
+    /// or `64k`.
+    pub fn parse(s: &str) -> Option<PageMode> {
+        match s {
+            "64k" => Some(PageMode::K64),
+            "16k" if host_page_size() == 16 << 10 => Some(PageMode::Host),
+            _ => None,
+        }
+    }
+
+    /// The guest's page size in this mode.
+    pub fn bytes(self) -> u64 {
+        match self {
+            PageMode::Host => host_page_size(),
+            PageMode::K64 => 64 << 10,
+        }
+    }
+
+    /// The option that gives it, for an fwe this one starts (none for the
+    /// host's).
+    pub fn option(self) -> Option<&'static str> {
+        match self {
+            PageMode::Host => None,
+            PageMode::K64 => Some("64k"),
+        }
+    }
+}
+
+/// The session's page mode: 0 for the host's, 1 for 64 KiB. Set once, as
+/// fwe starts, before any guest code runs.
+static PAGE_MODE: AtomicU64 = AtomicU64::new(0);
+
+/// Set the session's page mode (`--page-size`), as fwe starts.
+pub fn set_page_mode(mode: PageMode) {
+    PAGE_MODE.store(matches!(mode, PageMode::K64) as u64, Ordering::Relaxed);
+}
+
+/// The session's page mode.
+pub fn page_mode() -> PageMode {
+    if PAGE_MODE.load(Ordering::Relaxed) == 1 { PageMode::K64 } else { PageMode::Host }
+}
+
+/// The page size the native backend shows the guest: the session's
+/// ([`page_mode`]).
+pub fn guest_page_size() -> u64 {
+    page_mode().bytes()
+}
+
 /// The host's page size.
 pub fn host_page_size() -> u64 {
     // Read once (0: not yet); every thread reads the same value.
@@ -1988,6 +2051,12 @@ impl<P: Platform> Kernel<P> {
     }
 
     pub(crate) fn sys_munmap(&mut self, addr: u64, len: u64) -> i64 {
+        // As Linux's `do_vmi_munmap` takes them: the start on a page, and
+        // a length that is not 0 once rounded up to pages (in a page mode
+        // larger than the host's, the host would take more).
+        if addr & (self.page_size - 1) != 0 || self.pages(len).is_none_or(|l| l == 0) {
+            return err(errno::EINVAL);
+        }
         // Unmapping the middle of a mapping makes two of it: not past
         // `vm.max_map_count`.
         let end = addr.saturating_add(self.page_up(len));
@@ -2021,6 +2090,18 @@ impl<P: Platform> Kernel<P> {
         // the CPU offers.
         let grows = prot & (mman::PROT_GROWSDOWN | mman::PROT_GROWSUP);
         let prot = prot & !grows;
+        // As Linux's `do_mprotect_pkey` checks them first: both directions,
+        // a start off a page, an empty range (nothing to do), one past the
+        // end of the address space.
+        if grows == mman::PROT_GROWSDOWN | mman::PROT_GROWSUP || addr & (self.page_size - 1) != 0 {
+            return err(errno::EINVAL);
+        }
+        if len == 0 {
+            return 0;
+        }
+        if self.pages(len).is_none_or(|l| addr.checked_add(l).is_none()) {
+            return err(errno::ENOMEM);
+        }
         let supported = mman::PROT_READ
             | mman::PROT_WRITE
             | mman::PROT_EXEC
@@ -2398,8 +2479,31 @@ fn fits(
         || limits.data == 0 && data_after <= pages(limits.data_hard)
 }
 
+/// Whether `log` (`MAP_HUGE_*`, `SHM_HUGE_*`, `MFD_HUGE_*`: the log2 of a
+/// size, or 0 for the default) names a huge page size the guest's page
+/// size has, as Linux arm64 registers them ([`huge_page_logs`]).
 pub fn huge_page_size_known(log: u64) -> bool {
-    matches!(log & 0x3f, 0 | 16 | 21 | 25 | 30)
+    let log = log & 0x3f;
+    log == 0 || huge_page_logs(crate::maps::page_size()).contains(&log)
+}
+
+/// The log2 of each huge page size Linux arm64 has with pages of `page`
+/// bytes (`hugetlbpage_init`: contiguous last-level entries, a block of
+/// the level above, contiguous blocks, and with 4 KiB pages a block of the
+/// level above that).
+pub fn huge_page_logs(page: u64) -> &'static [u64] {
+    match page {
+        4096 => &[16, 21, 25, 30],
+        0x4000 => &[21, 25, 30],
+        _ => &[21, 29, 34],
+    }
+}
+
+/// The default huge page (`HPAGE_SIZE`, a block of the level above the
+/// last: `Hugepagesize` in `/proc/meminfo`) with pages of `page` bytes.
+pub fn huge_page(page: u64) -> u64 {
+    // A table holds a page's worth of 8-byte entries.
+    page * (page / 8)
 }
 
 /// Wire (`on`) or unwire this process's attachments of System V segment
@@ -2452,6 +2556,12 @@ impl<P: Platform> Kernel<P> {
         a.saturating_add(self.page_size - 1) & !(self.page_size - 1)
     }
 
+    /// Length `len` in whole pages, as Linux's `PAGE_ALIGN`: `None` past
+    /// the last page (where Linux's wraps to 0).
+    fn pages(&self, len: u64) -> Option<u64> {
+        len.checked_add(self.page_size - 1).map(|l| l & !(self.page_size - 1))
+    }
+
     fn brk_call(&mut self, addr: u64) -> i64 {
         if let Some(r) = self.platform.memory(MemCall::Brk { addr }, &mut self.brk) {
             return r;
@@ -2500,6 +2610,17 @@ impl<P: Platform> Kernel<P> {
         if len == 0 || offset & (self.page_size - 1) != 0 {
             return err(errno::EINVAL);
         }
+        let fixed = flags & (mman::MAP_FIXED | mman::MAP_FIXED_NOREPLACE) != 0;
+        // A fixed address on a page, as Linux's `get_unmapped_area` takes
+        // it; whole pages, past the last of which is `ENOMEM`. (The host
+        // checks only its own, smaller pages.)
+        if fixed && addr & (self.page_size - 1) != 0 {
+            return err(errno::EINVAL);
+        }
+        // (An object's private copy takes as much as asked: the object can
+        // end before the last page.)
+        let asked = len;
+        let Some(len) = self.pages(len) else { return err(errno::ENOMEM) };
         let anonymous = flags & mman::MAP_ANONYMOUS != 0;
         let mut hflags = match flags & mman::MAP_TYPE {
             mman::MAP_SHARED | mman::MAP_SHARED_VALIDATE => libc::MAP_SHARED,
@@ -2519,7 +2640,6 @@ impl<P: Platform> Kernel<P> {
         // A fixed address in the translated range is placed at its host
         // address; the guest gets its own address back. (Without a fixed
         // address, `addr` is only a hint.)
-        let fixed = flags & (mman::MAP_FIXED | mman::MAP_FIXED_NOREPLACE) != 0;
         if fixed && crate::uaccess::crosses(addr, self.page_up(len)) {
             return err(errno::EINVAL);
         }
@@ -2560,6 +2680,18 @@ impl<P: Platform> Kernel<P> {
                 // them, mappings fill upwards, the space past the latest one
                 // free.
                 haddr = MMAP_HINT;
+            }
+            // The host places on its own pages: on the guest's, larger, a
+            // place is reserved, as roomy ones are.
+            if !placed && !placed_roomy && self.page_size > host_page_size() {
+                match Self::aligned_place(haddr & !(self.page_size - 1), len, self.page_size) {
+                    Some(at) => {
+                        haddr = at;
+                        hflags |= libc::MAP_FIXED;
+                        placed_roomy = true;
+                    }
+                    None => return err(errno::ENOMEM),
+                }
             }
         }
 
@@ -2652,7 +2784,10 @@ impl<P: Platform> Kernel<P> {
                 self.unmap_host(p, len);
                 return err(errno::EEXIST);
             }
-            if copied && let Err(e) = copy_object(fd as i32, offset, p, len, initial_prot) {
+            if host_fd >= 0 && self.page_size > host_page_size() {
+                zero_past_end(host_fd, host_offset, p, len, initial_prot);
+            }
+            if copied && let Err(e) = copy_object(fd as i32, offset, p, asked, initial_prot) {
                 // SAFETY: unmapping the mapping just created.
                 self.unmap_host(p, len);
                 return err(e);
@@ -2806,8 +2941,8 @@ impl<P: Platform> Kernel<P> {
             return 0;
         }
         // SAFETY: unmapping guest memory, at the guest's request or a
-        // mapping fwe just made for it.
-        ret(unsafe { libc::munmap(addr as *mut libc::c_void, len as usize) })
+        // mapping fwe just made for it: whole guest pages.
+        ret(unsafe { libc::munmap(addr as *mut libc::c_void, self.page_up(len) as usize) })
     }
 
     fn munmap_call(&mut self, addr: u64, len: u64) -> i64 {
@@ -2836,12 +2971,28 @@ impl<P: Platform> Kernel<P> {
     /// no such place.
     fn roomy_place(len: u64) -> Option<u64> {
         const ROOM: u64 = 64 << 20;
-        // SAFETY: a fresh inaccessible mapping of fwe's; its head and tail
-        // are let go.
+        let at = Self::aligned_place(MMAP_HINT, len + 2 * ROOM, guest_page_size())?;
+        // SAFETY: the head and tail of the place just reserved, let go.
+        unsafe {
+            libc::munmap(at as *mut libc::c_void, ROOM as usize);
+            libc::munmap((at + ROOM + len) as *mut libc::c_void, ROOM as usize);
+        }
+        Some(at + ROOM)
+    }
+
+    /// A place for `len` bytes starting on an `align` boundary (a guest
+    /// page, at least the host's), reserved inaccessible, asked for near
+    /// `hint`: a mapping is then made over it (`MAP_FIXED`), so no other
+    /// thread's can take it meanwhile. None if the host has no such place.
+    fn aligned_place(hint: u64, len: u64, align: u64) -> Option<u64> {
+        let slack = align.saturating_sub(host_page_size());
+        let whole = len.checked_add(slack)?;
+        // SAFETY: a fresh inaccessible mapping of fwe's; what lies outside
+        // the aligned place is let go.
         unsafe {
             let p = libc::mmap(
-                MMAP_HINT as *mut libc::c_void,
-                (len + 2 * ROOM) as usize,
+                hint as *mut libc::c_void,
+                whole as usize,
                 libc::PROT_NONE,
                 libc::MAP_PRIVATE | libc::MAP_ANON,
                 -1,
@@ -2851,9 +3002,14 @@ impl<P: Platform> Kernel<P> {
                 return None;
             }
             let p = p as u64;
-            libc::munmap(p as *mut libc::c_void, ROOM as usize);
-            libc::munmap((p + ROOM + len) as *mut libc::c_void, ROOM as usize);
-            Some(p + ROOM)
+            let at = p.next_multiple_of(align);
+            if at > p {
+                libc::munmap(p as *mut libc::c_void, (at - p) as usize);
+            }
+            if p + whole > at + len {
+                libc::munmap((at + len) as *mut libc::c_void, (p + whole - at - len) as usize);
+            }
+            Some(at)
         }
     }
 
@@ -3496,21 +3652,12 @@ impl<P: Platform> Kernel<P> {
                 }
                 (crate::uaccess::g2h(new_addr), new_addr)
             } else {
-                // SAFETY: a fresh inaccessible reservation for the move.
-                let p = unsafe {
-                    libc::mmap(
-                        MMAP_HINT as *mut libc::c_void,
-                        new_len as usize,
-                        libc::PROT_NONE,
-                        libc::MAP_ANON | libc::MAP_PRIVATE,
-                        -1,
-                        0,
-                    )
-                };
-                if p == libc::MAP_FAILED {
-                    return err(errno::ENOMEM);
+                // A fresh inaccessible reservation for the move, on a guest
+                // page.
+                match Self::aligned_place(MMAP_HINT, new_len, self.page_size) {
+                    Some(p) => (p, p),
+                    None => return err(errno::ENOMEM),
                 }
-                (p as u64, p as u64)
             };
             let keep = old_len.min(new_len);
             // Code with writes owed has them made before it moves.
@@ -3604,6 +3751,26 @@ impl<P: Platform> Kernel<P> {
             };
             p as u64 == here
         })
+    }
+}
+
+/// In a file mapping `[at, at + len)` of host descriptor `fd` from
+/// `offset`, the rest of the guest page that holds the file's end, past the
+/// host page that holds it: zeros, as Linux reads past a file's end within
+/// its last page, where the host, whose pages are smaller, would fault. (A
+/// shared mapping's writes there reach no file, on Linux too.)
+fn zero_past_end(fd: i32, offset: u64, at: u64, len: u64, prot: i32) {
+    // SAFETY: a zeroed `stat` is valid; fstat fills it.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: a descriptor fwe mapped, and a buffer of its size.
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return;
+    }
+    let size = st.st_size as u64;
+    let from = size.next_multiple_of(host_page_size()).max(offset);
+    let to = size.next_multiple_of(guest_page_size()).min(offset + len);
+    if from < to {
+        map_fixed_anon(at + (from - offset), to - from, prot);
     }
 }
 

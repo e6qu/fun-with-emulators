@@ -396,7 +396,7 @@ pub fn io(host: HostPid) -> Vec<u8> {
 /// `comm`.
 pub fn stat_line(pid: i32, comm: &[u8], h: &HostInfo) -> Vec<u8> {
     let g = crate::pidns::to_guest;
-    let page = 16384;
+    let page = crate::maps::page_size();
     format!(
         "{pid} ({}) {} {} {} {} 0 -1 4194560 0 0 0 0 {} {} 0 0 {} {} {} 0 {} {} {} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
         String::from_utf8_lossy(comm),

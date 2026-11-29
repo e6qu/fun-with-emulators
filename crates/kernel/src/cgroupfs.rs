@@ -816,12 +816,13 @@ fn memory_limit(v: &str) -> Result<String, i32> {
     };
     // Bits shifted out are lost, as `memparse` loses them.
     let bytes = n.wrapping_shl(shift);
-    // `PAGE_COUNTER_MAX`: anything larger reads as `max`.
-    let pages = bytes / 4096;
-    if pages >= i64::MAX as u64 / 4096 {
+    // In pages; `PAGE_COUNTER_MAX`: anything larger reads as `max`.
+    let page = crate::maps::page_size();
+    let pages = bytes / page;
+    if pages >= i64::MAX as u64 / page {
         return Ok("max".to_string());
     }
-    Ok((pages * 4096).to_string())
+    Ok((pages * page).to_string())
 }
 
 /// Whether a process can join cgroup `cg`: not one that enables

@@ -44,7 +44,10 @@ int chown(const char *path, unsigned uid, unsigned gid);
 #define SYS_SETRESUID 147
 #define SYS_FSTATAT 79
 
-#define PAGE 4096UL
+unsigned long getauxval(unsigned long type);
+long strtol(const char *s, char **end, int base);
+/* The page size the kernel shows (AT_PAGESZ). */
+#define PAGE getauxval(6)
 #define HUGE (2UL << 20)
 
 static char buf[8192];
@@ -157,9 +160,12 @@ static void cgroups(void) {
     slurp(p, buf, sizeof buf);
     printf("pids.max 1K: %d, 10: %d, reads %s", k, ten, buf);
     snprintf(p, sizeof p, "%s/memory.max", top);
-    put(p, "5000");
+    char more[32];
+    snprintf(more, sizeof more, "%lu", PAGE + PAGE / 4);
+    put(p, more);
     slurp(p, buf, sizeof buf);
-    printf("memory.max 5000 reads %s", buf);
+    printf("memory.max a page and a quarter reads a page: %d\n",
+           strtol(buf, 0, 10) == (long)PAGE);
     snprintf(p, sizeof p, "%s/cgroup.subtree_control", top);
     printf("subtree_control +bogus: %d, +pids +bogus: %d, +pids: %d, -cpu: %d\n",
            put(p, "+bogus"), put(p, "+pids +bogus"), put(p, "+pids"), put(p, "-cpu"));

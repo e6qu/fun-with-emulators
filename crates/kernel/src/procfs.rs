@@ -148,9 +148,6 @@ const CONFIG: &str = "\
 CONFIG_ARM64=y
 CONFIG_64BIT=y
 CONFIG_MMU=y
-CONFIG_ARM64_4K_PAGES=y
-CONFIG_ARM64_VA_BITS_48=y
-CONFIG_PGTABLE_LEVELS=4
 CONFIG_SMP=y
 CONFIG_HZ_250=y
 CONFIG_HZ=250
@@ -262,10 +259,30 @@ CONFIG_CRYPTO_HMAC=y
 # CONFIG_SECRETMEM is not set
 ";
 
-/// [`CONFIG`], gzipped as `/proc/config.gz` is (in stored blocks: the
+/// [`CONFIG`] with the options of the page size the guest sees and of its
+/// address space: 47 bits natively (the host's), 40 in the VM. Linux arm64
+/// offers a 47-bit space only with 16 KiB pages, so with 64 KiB pages the
+/// width is named only by its number.
+fn config() -> String {
+    let page = crate::maps::page_size();
+    let shift = page.trailing_zeros() as u64;
+    let va: u64 = if page == 4096 { 40 } else { 47 };
+    // Each level resolves `shift - 3` bits of the address above the page.
+    let levels = (va - shift).div_ceil(shift - 3);
+    let named = matches!((page, va), (0x4000, 47));
+    let lines = format!(
+        "CONFIG_ARM64_{}K_PAGES=y\nCONFIG_ARM64_PAGE_SHIFT={shift}\n{}CONFIG_ARM64_VA_BITS={va}\n\
+         CONFIG_PGTABLE_LEVELS={levels}\n",
+        page >> 10,
+        if named { format!("CONFIG_ARM64_VA_BITS_{va}=y\n") } else { String::new() },
+    );
+    CONFIG.replacen("CONFIG_MMU=y\n", &format!("CONFIG_MMU=y\n{lines}"), 1)
+}
+
+/// [`config`], gzipped as `/proc/config.gz` is (in stored blocks: the
 /// format, not the size, is what readers need).
 fn config_gz() -> Vec<u8> {
-    gzip_stored(CONFIG.as_bytes())
+    gzip_stored(config().as_bytes())
 }
 
 /// `data` as a gzip stream of stored (uncompressed) deflate blocks.
@@ -755,7 +772,8 @@ fn meminfo() -> Vec<u8> {
         out.push_str(&format!("{:<16}{v:>8}{unit}\n", format!("{name}:")));
     }
     // The huge page pool: empty (`vm.nr_hugepages`).
-    out.push_str("Hugepagesize:       2048 kB\nHugetlb:               0 kB\n");
+    let huge = crate::mm::huge_page(crate::maps::page_size()) >> 10;
+    out.push_str(&format!("Hugepagesize:   {huge:>8} kB\nHugetlb:               0 kB\n"));
     out.into_bytes()
 }
 
@@ -839,6 +857,34 @@ mod tests {
         assert!(CONFIG.contains("\n# CONFIG_TIME_NS is not set\n"));
     }
 
+    /// The page size and address space options are those the guest has.
+    #[test]
+    fn config_names_the_page_size() {
+        // The page size is the whole process's.
+        if !crate::alone::in_own_process(module_path!(), "config_names_the_page_size") {
+            return;
+        }
+        {
+            for (page, want) in [
+                (
+                    4096,
+                    "CONFIG_ARM64_4K_PAGES=y\nCONFIG_ARM64_PAGE_SHIFT=12\nCONFIG_ARM64_VA_BITS=40\nCONFIG_PGTABLE_LEVELS=4\n",
+                ),
+                (
+                    0x4000,
+                    "CONFIG_ARM64_16K_PAGES=y\nCONFIG_ARM64_PAGE_SHIFT=14\nCONFIG_ARM64_VA_BITS_47=y\nCONFIG_ARM64_VA_BITS=47\nCONFIG_PGTABLE_LEVELS=3\n",
+                ),
+                (
+                    0x10000,
+                    "CONFIG_ARM64_64K_PAGES=y\nCONFIG_ARM64_PAGE_SHIFT=16\nCONFIG_ARM64_VA_BITS=47\nCONFIG_PGTABLE_LEVELS=3\n",
+                ),
+            ] {
+                crate::maps::set_page_size(page);
+                assert!(config().contains(&format!("CONFIG_MMU=y\n{want}")), "{page}");
+            }
+        }
+    }
+
     /// `/proc/config.gz` is a gzip stream of the configuration: framed as
     /// gzip, the configuration in its stored blocks, the right CRC.
     #[test]
@@ -849,11 +895,11 @@ mod tests {
         let body = &gz[10..gz.len() - 8];
         assert_eq!(body[0], 1);
         let len = u16::from_le_bytes([body[1], body[2]]) as usize;
-        assert_eq!(&body[5..5 + len], CONFIG.as_bytes());
+        assert_eq!(&body[5..5 + len], config().as_bytes());
         assert!(CONFIG.contains("\n# CONFIG_MODULES is not set\n"));
         let tail = &gz[gz.len() - 8..];
-        assert_eq!(u32::from_le_bytes(tail[..4].try_into().unwrap()), crc32(CONFIG.as_bytes()));
-        assert_eq!(u32::from_le_bytes(tail[4..].try_into().unwrap()), CONFIG.len() as u32);
+        assert_eq!(u32::from_le_bytes(tail[..4].try_into().unwrap()), crc32(config().as_bytes()));
+        assert_eq!(u32::from_le_bytes(tail[4..].try_into().unwrap()), config().len() as u32);
         let big = gzip_stored(&vec![7u8; 70_000]);
         assert_eq!(big[10], 0);
         assert_eq!(big.len(), 10 + 5 + 65_535 + 5 + (70_000 - 65_535) + 8);
