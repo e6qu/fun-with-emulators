@@ -3,8 +3,10 @@
 //!
 //! macOS has no such thing, so once one is set a thread of fwe's waits for
 //! the parent's end (`kqueue`'s `EVFILT_PROC` with `NOTE_EXIT` on the
-//! host's parent, the process that made this one) and then sends the
-//! signal to this process: through the host for a signal it has (a
+//! Linux parent: the process that made this one, or for a `CLONE_PARENT`
+//! child its maker's parent, as the process's record names it; the host's
+//! parent for the first process of a run) and then sends the signal to
+//! this process: through the host for a signal it has (a
 //! `SIGKILL` as the kill relay, so a VM process tears its VM down first),
 //! or recorded for one it lacks. A parent that had ended already when the
 //! signal was set sends none, as on Linux. A fork child starts without one
@@ -102,17 +104,24 @@ pub(crate) fn restore(d: &mut crate::snapshot::Dec) {
     set(d.u64());
 }
 
-/// A kqueue watching this process's host parent for its end, made by the
+/// A kqueue watching this process's Linux parent for its end, made by the
 /// calling thread, and the parent; none if the parent has ended already
 /// (an adopted orphan's host parent is `launchd`), which sends nothing, as
 /// on Linux.
 #[cfg(target_os = "macos")]
 fn watch_parent() -> Option<(i32, i32)> {
+    let named = crate::reaper::linux_parent();
     // SAFETY: getppid cannot fail.
-    let parent = unsafe { libc::getppid() };
+    let parent = named.map_or_else(|| unsafe { libc::getppid() }, |p| p.0.get());
     if parent <= 1 {
         return None;
     }
+    // Still the parent once watched: one that ended between is not.
+    let same = || match named {
+        Some(p) => crate::procreg::alive(p),
+        // SAFETY: getppid cannot fail.
+        None => (unsafe { libc::getppid() }) == parent,
+    };
     // SAFETY: plain host calls on a kqueue of fwe's own, in its reserved
     // range, where the guest's closing of its descriptors (as a program
     // does before an `execve`) does not reach it.
@@ -126,10 +135,7 @@ fn watch_parent() -> Option<(i32, i32)> {
             data: 0,
             udata: std::ptr::null_mut(),
         };
-        // Still the parent once watched: one that ended between is not.
-        if libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) != 0
-            || libc::getppid() != parent
-        {
+        if libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) != 0 || !same() {
             libc::close(kq);
             return None;
         }

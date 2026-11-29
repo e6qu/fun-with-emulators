@@ -235,6 +235,14 @@ pub fn parent_of(pid: HostPid, host_ppid: i32) -> i32 {
     }
 }
 
+/// This process's Linux parent as its record names it, with its start time
+/// (the process that made it, or for a `CLONE_PARENT` child its maker's
+/// parent); `None` for the first process of a run, whose parent is the
+/// host's, or without a record.
+pub fn linux_parent() -> Option<procreg::Proc> {
+    procreg::read(me())?.lineage.first().copied()
+}
+
 /// This process's parent as its record names it (fixed as it was made; `None`
 /// for the first process of a run), or `None` without a record yet. Kept
 /// for its pid: a fork child, with a pid of its own, reads its own.
