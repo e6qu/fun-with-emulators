@@ -647,8 +647,9 @@ process with its own host table (model in
 - **Before a call** (`KernelLock::before_call`, from every entry of both
   backends, the calls made without the kernel lock too): if the record
   changed, copies of numbers closed or reused elsewhere are closed and
-  what was handed over is put at its numbers; then each argument word
-  that is a number open in the table and not held here, and each number
+  what was handed over is put at its numbers; then each argument that
+  names a descriptor (`fwe_abi::fdargs`: a call's `fd` and `dfd`, `mmap`'s
+  file, `waitid`'s pidfd) open in the table and not held here, and each number
   in a `ppoll` or `pselect6` set or a `sendmsg`'s `SCM_RIGHTS`, is
   fetched from a holder and put at its number.
 - **After a call** (`Kernel::fds_after`, under the kernel lock; a

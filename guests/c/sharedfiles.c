@@ -25,6 +25,8 @@ int snprintf(char *s, unsigned long n, const char *fmt, ...);
 int atoi(const char *s);
 unsigned alarm(unsigned s);
 int *__errno_location(void);
+int getpgid(int pid);
+long readlink(const char *path, char *buf, unsigned long n);
 extern char **environ;
 
 #define CLONE_FILES 0x400
@@ -109,6 +111,11 @@ int main(int argc, char **argv) {
     say(to_child[1], fd);
     printf("opened after the clone, read by the other: %d\n", hear(to_parent[0]));
     int e = hear(to_parent[0]);
+    /* A number that is a pid here, not a descriptor: not fetched. */
+    getpgid(e);
+    char l[64], at[32];
+    snprintf(at, sizeof at, "/proc/self/fd/%d", e);
+    printf("the number as a pid, not fetched: %d\n", readlink(at, l, sizeof l) < 0);
     unsigned long long v = 0;
     read(e, &v, sizeof v);
     printf("the other's eventfd, its count: %llu\n", v);

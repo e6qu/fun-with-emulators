@@ -20,8 +20,9 @@
 //!   runs through [`crate::klock::KernelLock::before_call`] before any
 //!   call, the ones it runs without the kernel lock too): if the
 //!   record changed, a copy whose number another process closed or reused
-//!   is closed here; then each argument word that is a number open in the
-//!   table and not held here, and each descriptor in a `poll`, `ppoll`,
+//!   is closed here; then each argument that names a descriptor
+//!   ([`fwe_abi::fdargs`]) open in the table and not held here, and each
+//!   descriptor in a `poll`, `ppoll`,
 //!   `pselect6` set and a `sendmsg`'s `SCM_RIGHTS`, is fetched from a
 //!   process that holds it: its [server](serve) sends it as a Unix socket
 //!   passes one ([`crate::scm`], with what fwe keeps for it), and it is put
@@ -699,10 +700,11 @@ impl<P: Platform> Kernel<P> {
         let Some(r) = record() else { return };
         self.fds_sync(&r);
         let t = r.get();
-        let mut want: Vec<i32> = a
-            .iter()
-            .filter(|&&v| v < crate::fdtable::GUEST_CAP as u64)
-            .map(|&v| v as i32)
+        let mut want: Vec<i32> = fwe_abi::fdargs::of(n, a)
+            .into_iter()
+            .flatten()
+            .filter(|&v| v < crate::fdtable::GUEST_CAP as u64)
+            .map(|v| v as i32)
             .chain(named_in_memory(n, a))
             .filter(|v| t.open.contains_key(v))
             .collect();

@@ -2340,8 +2340,8 @@ fn code_copied_from_the_program_runs_as_built() {
 /// new one takes the lowest number free in the one table, a close by
 /// either is both's (a pipe's reader sees its end), a `dup2` over the
 /// other's number and close-on-exec are the table's, an exec keeps a copy,
-/// and one that ends hands what only it held to the other
-/// (`guests/c/sharedfiles.c`).
+/// and one that ends hands what only it held to the other; an argument
+/// that is not a descriptor fetches none (`guests/c/sharedfiles.c`).
 #[test]
 fn processes_share_a_descriptor_table() {
     c_guest_prints_on(
@@ -2349,6 +2349,7 @@ fn processes_share_a_descriptor_table() {
         "sharedfiles",
         &[],
         "opened after the clone, read by the other: 1\n\
+         the number as a pid, not fetched: 1\n\
          the other's eventfd, its count: 5\n\
          lowest free across both: 1\n\
          closed by one, gone for the other: 1\n\
