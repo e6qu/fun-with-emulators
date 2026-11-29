@@ -117,6 +117,15 @@ pub fn path_of(fd: i32) -> Option<Vec<u8>> {
     with(|m| m.get(&fd).map(|d| d.path.clone()))
 }
 
+/// The paths of synthetic directory `fd`: in the mount namespace's view,
+/// and in its filesystem (`/proc/42/fd`).
+pub fn paths_of(fd: i32) -> Option<(Vec<u8>, Vec<u8>)> {
+    if !is_synth(fd) {
+        return None;
+    }
+    with(|m| m.get(&fd).map(|d| (d.path.clone(), d.fs_path.clone())))
+}
+
 /// Whether `fd` is a synthetic directory (a record whose descriptor is no
 /// longer its stand-in, closed behind fwe's back, is dropped).
 pub fn is_synth(fd: i32) -> bool {

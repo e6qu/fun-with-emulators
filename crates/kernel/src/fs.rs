@@ -254,6 +254,15 @@ pub fn exec_name(run_by: &[u8], exe: &[u8]) -> Vec<u8> {
     }
 }
 
+/// `path` from `dir`, a path in fwe's `/proc` or `/sys` (`/proc/42/fd`),
+/// kept in that filesystem: `..` stops at its root.
+fn within_synthetic(dir: &[u8], path: &[u8]) -> Vec<u8> {
+    let base: &[u8] = if dir.starts_with(b"/sys") { b"/sys" } else { b"/proc" };
+    let inside = dir.strip_prefix(base).unwrap_or(b"/");
+    let inside = if inside.is_empty() { &b"/"[..] } else { inside };
+    mounts::join(base, &normalize(inside, path))
+}
+
 pub fn normalize(base: &[u8], path: &[u8]) -> Vec<u8> {
     let mut stack: Vec<Vec<u8>> =
         if path.first() == Some(&b'/') { Vec::new() } else { components(base) };
@@ -1312,6 +1321,13 @@ impl Fs {
             let base = if fstype == FsType::Proc { &b"/proc"[..] } else { &b"/sys"[..] };
             return self.synthetic_entry(mounts::join(base, &normalize(&root, path)));
         }
+        // Relative to a synthetic directory its path no longer leads to:
+        // its own filesystem's file.
+        if path.first() != Some(&b'/')
+            && let Some(fs) = self.synthetic_dir_off_path(dirfd)
+        {
+            return self.synthetic_entry(within_synthetic(&fs, path));
+        }
         let ns = self.absolute_ns(dirfd, path)?;
         let (m, fs_path) = self.mount_of_ns(&ns);
         if m.fstype != FsType::Nsfs
@@ -1389,6 +1405,19 @@ impl Fs {
         let (major, minor) = m.device_numbers();
         let dev = crate::devnodes::makedev(major, minor);
         Some((dev, synthetic_ino(&self.synthetic_fs_path(&m, &fs_path))))
+    }
+
+    /// For synthetic directory `fd` that its path in the namespace no
+    /// longer leads to (its mount unmounted lazily, `MNT_DETACH`, while it
+    /// was open, as gVisor's Sentry keeps proc's `self/fd` past `/proc`'s
+    /// unmounting; or another mounted over it), its path in its own
+    /// filesystem: on Linux a descriptor keeps its mount, and a path
+    /// relative to it stays in that filesystem.
+    fn synthetic_dir_off_path(&self, fd: i32) -> Option<Vec<u8>> {
+        let (ns, fs) = crate::synthdir::paths_of(fd)?;
+        let (m, at) = self.mount_of_ns(&ns);
+        let synthetic = matches!(m.fstype, FsType::Proc | FsType::Sysfs);
+        (!synthetic || self.synthetic_fs_path(&m, &at) != fs).then_some(fs)
     }
 
     /// [`synthetic`](Self::synthetic) at a path in the namespace's view.
@@ -2073,6 +2102,10 @@ impl Fs {
             let base = if fstype == FsType::Proc { &b"/proc"[..] } else { &b"/sys"[..] };
             return Some(mounts::join(base, &normalize(&root, path)));
         }
+        // A synthetic directory whose path leads elsewhere now: its own.
+        if let Some(fs) = self.synthetic_dir_off_path(dirfd) {
+            return Some(within_synthetic(&fs, path));
+        }
         let dir = self.fd_ns_path(dirfd).and_then(|ns| self.from_ns(&ns))?;
         Some(normalize(&dir, path))
     }
@@ -2116,7 +2149,9 @@ impl Fs {
                 None => self.to_ns(&normalize(&self.cwd, path)),
             });
         }
-        if crate::mountapi::detached_synthetic(dirfd).is_some() {
+        if crate::mountapi::detached_synthetic(dirfd).is_some()
+            || self.synthetic_dir_off_path(dirfd).is_some()
+        {
             return Some(self.to_ns(&self.absolute(dirfd, path)?));
         }
         let dir = self.fd_ns_path(dirfd)?;

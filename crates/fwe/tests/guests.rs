@@ -2279,6 +2279,21 @@ fn proc_inside_a_tmpfs_is_reached_through_its_link() {
     );
 }
 
+/// A descriptor of proc's `self/fd` bound into a tmpfs outlives that
+/// tmpfs's lazy unmounting by another process, and reopens a descriptor
+/// by its number there, as gVisor's Sentry does after its proc-umounter
+/// detaches `/proc` (`guests/c/procdetached.c`).
+#[test]
+fn proc_kept_past_its_lazy_unmounting() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "procdetached",
+        &[],
+        "bound: 0, detached: 1\n\
+         reopened through the detached self/fd: lists\n",
+    );
+}
+
 /// gVisor's gofer makes its root as on Linux: a tmpfs on `/proc/fs`, `/proc`
 /// bound recursively inside it without the unbindable tmpfs, its `self/fd`
 /// bound onto its `fs`, mounts pinned and checked through the bound proc,

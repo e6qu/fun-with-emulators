@@ -1848,7 +1848,10 @@ by `shared::collect`) under
   under it, the caller's working directory or root is in it, or a file
   opened through it is open in this process or (by host path) in another
   fwe process of the namespace; `MNT_DETACH` and `MNT_EXPIRE` act as on
-  Linux. `pivot_root` replaces the mount at the caller's root, the
+  Linux. A directory of fwe's `/proc` or `/sys` open past its mount's
+  lazy unmounting (or with another mounted over it) keeps its filesystem:
+  a path relative to it is looked up there (`synthdir`'s path in its
+  filesystem), as Linux's descriptor keeps its mount. `pivot_root` replaces the mount at the caller's root, the
   namespace's or a chroot's. A `chroot` that leaves the working directory
   outside the new root has `getcwd` report it `(unreachable)` until a
   `chdir`, as on Linux.
