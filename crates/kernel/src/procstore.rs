@@ -137,6 +137,10 @@ pub enum Count {
     /// Whether the record of keys is made ([`crate::keys`]): 1 once it
     /// is, so a fork of a program that never used a key looks no further.
     Keys = 4,
+    /// eBPF program identities given ([`crate::bpf`]).
+    BpfProgs = 5,
+    /// eBPF map identities given ([`crate::bpfmap`]).
+    BpfMaps = 6,
 }
 
 /// Room for the counts.

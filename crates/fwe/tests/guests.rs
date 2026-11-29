@@ -9396,6 +9396,30 @@ child sees 3
     );
 }
 
+/// `BPF_OBJ_GET_INFO_BY_FD`, as runsc reads it to find its device filter
+/// again: a map's shape, flags and name; a device program's type, name,
+/// license, loader, instructions and tag, cut to a shorter structure and
+/// refusing a longer one with more set. Attached to a cgroup, the program
+/// found by its identity is the same program; `BPF_F_REPLACE` needs
+/// `BPF_F_ALLOW_MULTI` and an attached program to replace, and one program
+/// is attached once.
+#[test]
+fn bpf_objects_tell_their_information() {
+    assert_eq!(
+        containers("bpf-info"),
+        "map info: ok len 88 type 1 sizes 8 8 entries 4 flags 1 name counts id set true\n\
+         a map named with a dash: EINVAL\n\
+         program info: ok len 232 type 15 name dev_filter gpl 0 uid 0 xlated 16 same true \
+         tag as fdinfo true loaded true\n\
+         a shorter structure: (\"ok\", 8)\na longer one with more set: E2BIG\n\
+         of another file: EINVAL\nof no descriptor: EBADFD\nattached: ok\nagain: EEXIST\n\
+         found by identity: true same id true name dev_filter load time true\n\
+         replace without multi: EINVAL\nreplace one not attached: EINVAL\n\
+         replace one not attached: ENOENT\nreplaced: ok\nquery: ok count 1 the new one true\n\
+         detached: ok\ncgroup removed: ok\n"
+    );
+}
+
 /// A program only the VM can run (linked below 4 GiB), where there is no
 /// VM (no stand-in, no entitlement): `execve` fails with `ENOEXEC` while the
 /// caller is intact, and the caller goes on.

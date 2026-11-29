@@ -905,17 +905,17 @@ impl<P: Platform> Kernel<P> {
             nr::SETPRIORITY => self.sys_setpriority(a[0], a[1] as i32, a[2] as i32),
             nr::CAPGET => self.sys_capget(a[0], a[1]),
             nr::SECCOMP => self.sys_seccomp(a[0], a[1], a[2]),
-            // `CAP_BPF` or `CAP_SYS_ADMIN`, as Linux's `bpf_capable`, unless
-            // `kernel.unprivileged_bpf_disabled` is 0 and the command one
-            // Linux then leaves to anyone.
-            nr::BPF
-                if !self.creds.has(crate::caps::CAP_SYS_ADMIN)
-                    && !self.creds.has(crate::caps::CAP_BPF)
-                    && !crate::bpf::unprivileged_allows(a[0], a[1]) =>
-            {
-                err(errno::EPERM)
+            // `CAP_BPF` or `CAP_SYS_ADMIN`, as Linux's `bpf_capable`, for
+            // what Linux leaves to them (see `bpf::unprivileged_allows`).
+            nr::BPF => {
+                let capable = self.creds.has(crate::caps::CAP_SYS_ADMIN)
+                    || self.creds.has(crate::caps::CAP_BPF);
+                if !capable && !crate::bpf::unprivileged_allows(a[0], a[1]) {
+                    err(errno::EPERM)
+                } else {
+                    crate::bpf::sys_bpf(a[0], a[1], a[2], capable)
+                }
             }
-            nr::BPF => crate::bpf::sys_bpf(a[0], a[1], a[2]),
             nr::CAPSET => self.sys_capset(a[0], a[1]),
             nr::VHANGUP => self.sys_vhangup(),
             nr::READAHEAD => self.sys_readahead(a[0]),

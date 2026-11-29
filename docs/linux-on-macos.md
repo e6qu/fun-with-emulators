@@ -1961,6 +1961,12 @@ socket programs use (`crates/kernel/src/bpf.rs`, `bpfmap.rs`,
   and delete helpers (other helpers `EINVAL`). A loaded program or map is
   a host shared memory object that its descriptor is open on, so every
   process holding a descriptor, a fork child too, shares it.
+- **Information** (`BPF_OBJ_GET_INFO_BY_FD`): a program's type, id, tag,
+  name, load time, loader, GPL flag and map ids, and to a caller with
+  `CAP_BPF` its instructions; as no program is compiled, no compiled
+  code, and, as Linux shows a caller it refuses raw kernel addresses,
+  helper calls and constants read 0. A map's type, id, sizes, entries,
+  flags and name.
 - A program of any other type Linux has loads (libraries probe for support
   by loading one) but is never attached nor run (`EINVAL` to attach);
   runc's cilium/ebpf probes so. Tracing (kprobes, tracepoints,
@@ -2790,7 +2796,7 @@ programs run on fwe's interpreters, and a tracee does its tracer's work.
 | `ptrace` | `TRACEME`, `ATTACH`, `SEIZE` (without stopping the tracee), `INTERRUPT`, `LISTEN`, `PEEK`/`POKE` of text and data, `GETREGSET`/`SETREGSET` (`NT_PRSTATUS`, `NT_PRFPREG`, `NT_ARM_SYSTEM_CALL`, `NT_ARM_TLS`; no hardware breakpoints), `GET`/`SETSIGINFO`, `GET`/`SETSIGMASK`, `GET_SYSCALL_INFO`, `SETOPTIONS`, `GETEVENTMSG`, `CONT`, `SYSCALL`, `SINGLESTEP`, `DETACH`, `KILL`; a seized tracee's group-stops and interrupts are `PTRACE_EVENT_STOP`; `PEEKUSR`/`POKEUSR` and others fail with `EIO`. Who can trace whom as Linux's `ptrace_may_access`, Yama's `kernel.yama.ptrace_scope` and Landlock decide. Only fwe's processes can be traced. | `__ulock_wait2`/`__ulock_wake` on pages of the process store, `kill` |
 | `seccomp` | Strict mode and filters, `GET_ACTION_AVAIL`, `GET_NOTIF_SIZES`; no listener ([seccomp](#seccomp)). | none |
 | `landlock_create_ruleset`, `landlock_add_rule`, `landlock_restrict_self` | ABI 6: filesystem rights by path (`EACCES`, `REFER` `EXDEV`; truncation and device `ioctl` decided as a file is opened, for every descriptor of it), TCP bind and connect rules, and the abstract-socket and signal scopes (`EPERM`), checked by fwe before each call it restricts ([architecture.md](architecture.md#cgroups-ebpf-devices-and-landlock)); mounts refused in a domain that restricts files; tracing only within the domain; the domain is the process's, not the thread's, carried by `fork` and `execve` | the open file description's no-`SIGPIPE` flag (`F_SETNOSIGPIPE`) marks a refused truncation or `ioctl` |
-| `bpf` | Needs `CAP_BPF` or `CAP_SYS_ADMIN` in the initial namespace (`EPERM`), but for maps and socket filters while `kernel.unprivileged_bpf_disabled` is 0 (2 by default, 1 for good). Program load, attach, detach, query and get-by-id for cgroup device programs and socket filters, array and hash maps and their element commands ([eBPF](#ebpf)); other commands `EINVAL`; an attribute larger than Linux 6.12's with a non-zero byte past it, or larger than a page, `E2BIG`. | `shm_open` and `mmap`: a shared memory object per program and per map |
+| `bpf` | Needs `CAP_BPF` or `CAP_SYS_ADMIN` in the initial namespace (`EPERM`), but for making maps and loading socket filters while `kernel.unprivileged_bpf_disabled` is 0 (2 by default, 1 for good), and for what works on a descriptor the caller holds (map elements, `BPF_OBJ_GET_INFO_BY_FD`). Program load, attach (`BPF_F_ALLOW_MULTI`, `BPF_F_REPLACE`), detach, query and get-by-id for cgroup device programs and socket filters, array and hash maps and their element commands, and a program's or map's information ([eBPF](#ebpf)); other commands `EINVAL`; an attribute larger than Linux 6.12's with a non-zero byte past it, or larger than a page, `E2BIG`. | `shm_open` and `mmap`: a shared memory object per program and per map |
 
 ## macOS to Linux
 

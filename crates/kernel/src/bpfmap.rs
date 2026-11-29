@@ -4,8 +4,9 @@
 //! A map is an object of fwe's in host shared memory
 //! ([`crate::memobj`]) that its descriptor is open on, so a fork child, a
 //! process it is passed to, or a program loaded with it, reaches the same
-//! elements. Its shape (type, key and value sizes, entries, identity) is
-//! in the object's first bytes, its elements after. An array holds
+//! elements. Its shape (type, key and value sizes, entries, identity,
+//! flags, name) is in the object's first bytes, its elements after. An
+//! array holds
 //! `max_entries` values, all there from the start, zero-filled; a hash
 //! table holds as many slots, each a used byte, the key and the value. A
 //! program's lookup returns a place in the elements ([`Map::find`]), which
@@ -30,6 +31,9 @@ const BPF_EXIST: u64 = 2;
 const MAX_KEY: u32 = 512;
 const MAX_BYTES: u64 = 64 << 20;
 
+/// The shape's bytes: type, key and value sizes, entries, identity and
+/// flags (each 4 bytes), then the name.
+const SHAPE: usize = 24 + crate::bpf::NAME_LEN;
 /// Where the elements start, past the shape.
 const ELEMENTS: usize = 64;
 
@@ -42,6 +46,10 @@ pub struct Map {
     pub value_size: u32,
     pub max_entries: u32,
     pub id: u32,
+    /// `map_flags` as the map was made with.
+    pub flags: u32,
+    /// `map_name`, NUL-padded.
+    pub name: [u8; crate::bpf::NAME_LEN],
 }
 
 impl Map {
@@ -167,23 +175,31 @@ pub fn of(fd: i32) -> Option<Map> {
         return None;
     }
     let mem = crate::memobj::Mapping::of(fd, size).ok()?;
-    let shape = mem.read(0, 20)?;
+    let shape = mem.read(0, SHAPE)?;
     let w = |i: usize| u32::from_le_bytes(shape[i..i + 4].try_into().unwrap());
     let m = Map {
-        mem: std::sync::Arc::new(mem),
         ty: w(0),
         key_size: w(4),
         value_size: w(8),
         max_entries: w(12),
         id: w(16),
+        flags: w(20),
+        name: shape[24..SHAPE].try_into().unwrap(),
+        mem: std::sync::Arc::new(mem),
     };
     (ELEMENTS as u64 + m.slot_size() * u64::from(m.max_entries) <= size as u64).then_some(m)
+}
+
+/// The map `fd` names, as Linux's `__bpf_map_get`: `EBADF` for a number
+/// that is not open, `EINVAL` for a descriptor of something else.
+pub fn get(fd: i32) -> Result<Map, i32> {
+    of(fd).ok_or_else(|| crate::bpf::not_bpf(fd, errno::EBADF))
 }
 
 /// `BPF_MAP_CREATE` with `attr`: a descriptor of a new map.
 pub fn create(attr: &[u8]) -> Result<i64, i32> {
     let w = |i: usize| attr.get(i..i + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
-    let (ty, key_size, value_size, max_entries) = (w(0), w(4), w(8), w(12));
+    let (ty, key_size, value_size, max_entries, flags) = (w(0), w(4), w(8), w(12), w(16));
     if !matches!(ty, BPF_MAP_TYPE_HASH | BPF_MAP_TYPE_ARRAY) {
         return Err(errno::EINVAL);
     }
@@ -201,22 +217,28 @@ pub fn create(attr: &[u8]) -> Result<i64, i32> {
     if bytes > MAX_BYTES {
         return Err(errno::ENOMEM);
     }
-    let shape = [ty, key_size, value_size, max_entries, crate::bpf::fresh_map_id()];
-    make(&shape, ELEMENTS + bytes as usize).map(i64::from)
+    // `map_name`, after `map_flags`, `inner_map_fd` and `numa_node`.
+    let name = crate::bpf::obj_name(attr.get(28..44).unwrap_or(&[0]))?;
+    let id = crate::bpf::fresh_map_id();
+    let mut shape: Vec<u8> = [ty, key_size, value_size, max_entries, id, flags]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    shape.extend_from_slice(&name);
+    make(id, &shape, ELEMENTS + bytes as usize).map(i64::from)
 }
 
-/// A new map of `shape` (type, key and value sizes, entries, identity),
+/// A new map with identity `id` whose shape ([`SHAPE`] bytes) is `shape`,
 /// `len` bytes in all: its descriptor.
 #[cfg(target_os = "macos")]
-fn make(shape: &[u32; 5], len: usize) -> Result<i32, i32> {
-    let (fd, mem) = crate::memobj::make(crate::memobj::MAP, u64::from(shape[4]), len)?;
-    let b: Vec<u8> = shape.iter().flat_map(|v| v.to_le_bytes()).collect();
-    mem.write(0, &b).ok_or(errno::EFAULT)?;
+fn make(id: u32, shape: &[u8], len: usize) -> Result<i32, i32> {
+    let (fd, mem) = crate::memobj::make(crate::memobj::MAP, u64::from(id), len)?;
+    mem.write(0, shape).ok_or(errno::EFAULT)?;
     Ok(fd)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn make(_shape: &[u32; 5], _len: usize) -> Result<i32, i32> {
+fn make(_id: u32, _shape: &[u8], _len: usize) -> Result<i32, i32> {
     Err(errno::ENOSYS)
 }
 
@@ -224,7 +246,7 @@ fn make(_shape: &[u32; 5], _len: usize) -> Result<i32, i32> {
 pub fn command(cmd: u64, attr: &[u8]) -> Result<i64, i32> {
     let w = |i: usize| attr.get(i..i + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
     let d = |i: usize| attr.get(i..i + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
-    let m = of(w(0) as i32).ok_or(errno::EBADF)?;
+    let m = get(w(0) as i32)?;
     let (key_ptr, value_ptr, flags) = (d(8), d(16), d(24));
     let key = |p: u64| crate::uaccess::read_bytes(p, m.key_size as usize);
     match cmd {

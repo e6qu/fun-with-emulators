@@ -1120,8 +1120,8 @@ fn program(id: u32) -> Vec<u8> {
     [PROGRAM, id.to_string().as_bytes()].concat()
 }
 
-/// Attach device program `prog` (its instructions), with identity `id`, to
-/// cgroup `cg`.
+/// Attach device program `prog` (its image, [`crate::bpf::Loaded::image`]),
+/// with identity `id`, to cgroup `cg`.
 pub fn attach(cg: &[u8], id: u32, prog: &[u8]) -> Result<(), i32> {
     in_tree(|t| {
         let dir = dir_in(t, cg)?;
@@ -1139,7 +1139,7 @@ pub fn detach(cg: &[u8], id: u32) -> Result<(), i32> {
 }
 
 /// The device programs attached to directory `dir`: their identities and
-/// instructions, by identity.
+/// images, by identity.
 fn programs(t: &Tx, dir: Ino) -> Vec<(u32, Vec<u8>)> {
     let mut out: Vec<(u32, Vec<u8>)> = t
         .xattrs(dir)
@@ -1160,7 +1160,8 @@ pub fn attached(cg: &[u8]) -> Vec<u32> {
         .unwrap_or_default()
 }
 
-/// The program with identity `id`, wherever in the tree it is attached.
+/// The image of the program with identity `id`, wherever in the tree it
+/// is attached.
 pub fn find(id: u32) -> Option<Vec<u8>> {
     in_tree(|t| Ok(t.inodes().into_iter().find_map(|ino| t.xattr(ino, &program(id)).ok())))
         .ok()
@@ -1171,17 +1172,21 @@ pub fn find(id: u32) -> Option<Vec<u8>> {
 /// (`BPF_DEVCG_ACC_*`) to device `major:minor` of type `dev_type`: every
 /// device program attached to its cgroup or one above it needs to allow it.
 pub fn device_allowed(access: u32, dev_type: u32, major: u32, minor: u32) -> bool {
-    let progs: Vec<Vec<u8>> = in_tree(|t| {
+    // A program whose image does not read back denies, as one that fails.
+    let progs: Vec<Option<Vec<u8>>> = in_tree(|t| {
         let mut out = Vec::new();
         for at in ancestors(&current()) {
             if let Ok(dir) = dir_in(t, &at) {
-                out.extend(programs(t, dir).into_iter().map(|(_, p)| p));
+                out.extend(programs(t, dir).into_iter().map(|(id, image)| {
+                    crate::bpf::Loaded::from_image(id, &image).map(|p| p.insns)
+                }));
             }
         }
         Ok(out)
     })
     .unwrap_or_default();
     progs.iter().all(|bytes| {
+        let Some(bytes) = bytes else { return false };
         crate::bpf::load(bytes)
             .ok()
             .and_then(|prog| crate::bpf::run(&prog, access, dev_type, major, minor))

@@ -180,6 +180,8 @@ fn name(e: i32) -> &'static str {
         EAFNOSUPPORT => "EAFNOSUPPORT",
         8 => "ENOEXEC",
         38 => "ENOSYS",
+        7 => "E2BIG",
+        77 => "EBADFD",
         _ => "?",
     }
 }
@@ -1062,6 +1064,121 @@ fn main() {
                 waitpid(-1, std::ptr::null_mut(), 0);
                 let mut v = 0u64;
                 println!("after the child: {} {v}", elem(map, 1, &mut v));
+            }
+            // What `BPF_OBJ_GET_INFO_BY_FD` tells of a map and of a device
+            // program, as runsc reads it to find its filter again; the
+            // program, attached, found by its identity with all of it, and
+            // replaced as Linux has `BPF_F_REPLACE` do it.
+            Some("bpf-info") => {
+                let bpf = |cmd: i64, attr: &[u8]| syscall(280, cmd, attr.as_ptr(), attr.len());
+                let info = |fd: i32, out: &mut [u8], len: u32| -> (&'static str, u32) {
+                    let mut a = [0u8; 16];
+                    a[0..4].copy_from_slice(&fd.to_ne_bytes());
+                    a[4..8].copy_from_slice(&len.to_ne_bytes());
+                    a[8..16].copy_from_slice(&(out.as_mut_ptr() as u64).to_ne_bytes());
+                    let r = res(bpf(15, &a));
+                    (r, u32::from_ne_bytes(a[4..8].try_into().unwrap()))
+                };
+                let w = |b: &[u8], at: usize| u32::from_ne_bytes(b[at..at + 4].try_into().unwrap());
+                let name = |b: &[u8]| String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap()).into_owned();
+                // A hash map named `counts`, with BPF_F_NO_PREALLOC.
+                let mut attr = [0u8; 72];
+                for (i, v) in [1u32, 8, 8, 4, 1].iter().enumerate() {
+                    attr[i * 4..i * 4 + 4].copy_from_slice(&v.to_ne_bytes());
+                }
+                attr[28..34].copy_from_slice(b"counts");
+                let map = bpf(0, &attr) as i32;
+                let mut mi = [0u8; 88];
+                let (r, len) = info(map, &mut mi, 88);
+                println!(
+                    "map info: {r} len {len} type {} sizes {} {} entries {} flags {} name {} id set {}",
+                    w(&mi, 0), w(&mi, 8), w(&mi, 12), w(&mi, 16), w(&mi, 20), name(&mi[24..40]), w(&mi, 4) != 0
+                );
+                attr[28..34].copy_from_slice(b"no-way");
+                println!("a map named with a dash: {}", res(bpf(0, &attr)));
+                // A device program allowing everything, named `dev_filter`,
+                // under a license that is not the GPL's.
+                let insns: [u64; 2] = [0x0000_0001_0000_00b7, 0x0000_0000_0000_0095];
+                let lic = c("Apache");
+                let load = |nm: &[u8]| {
+                    let mut a = [0u8; 128];
+                    a[0..4].copy_from_slice(&15u32.to_ne_bytes()); // CGROUP_DEVICE
+                    a[4..8].copy_from_slice(&2u32.to_ne_bytes());
+                    a[8..16].copy_from_slice(&(insns.as_ptr() as u64).to_ne_bytes());
+                    a[16..24].copy_from_slice(&(lic.as_ptr() as u64).to_ne_bytes());
+                    a[48..48 + nm.len()].copy_from_slice(nm);
+                    bpf(5, &a) as i32
+                };
+                let prog = load(b"dev_filter");
+                let mut pi = vec![0u8; 232];
+                let mut xlated = [0u8; 16];
+                pi[20..24].copy_from_slice(&16u32.to_ne_bytes());
+                pi[32..40].copy_from_slice(&(xlated.as_mut_ptr() as u64).to_ne_bytes());
+                let (r, len) = info(prog, &mut pi, 232);
+                let id = w(&pi, 4);
+                let finfo = std::fs::read_to_string(format!("/proc/self/fdinfo/{prog}")).unwrap_or_default();
+                let tag: String = pi[8..16].iter().map(|b| format!("{b:02x}")).collect();
+                println!(
+                    "program info: {r} len {len} type {} name {} gpl {} uid {} xlated {} same {} tag as fdinfo {} loaded {}",
+                    w(&pi, 0), name(&pi[64..80]), w(&pi, 84) & 1, w(&pi, 48), w(&pi, 20),
+                    xlated[..] == insns.iter().flat_map(|i| i.to_ne_bytes()).collect::<Vec<u8>>()[..], finfo.contains(&format!("prog_tag:\t{tag}")), u64::from_ne_bytes(pi[40..48].try_into().unwrap()) != 0
+                );
+                let mut short = [0u8; 8];
+                println!("a shorter structure: {:?}", info(prog, &mut short, 8));
+                let mut long = vec![0u8; 240];
+                long[236] = 1;
+                println!("a longer one with more set: {}", info(prog, &mut long, 240).0);
+                println!("of another file: {}", info(0, &mut pi, 232).0);
+                println!("of no descriptor: {}", info(900, &mut pi, 232).0);
+                // Attached to a cgroup of its own, found again by identity.
+                let dir = format!("/sys/fs/cgroup/bpf-info-{}", getpid());
+                mkdir(c(&dir).as_ptr(), 0o755);
+                let cg = open(c(&dir).as_ptr(), O_RDONLY | O_DIRECTORY);
+                let attach = |p: i32, flags: u32, old: i32| {
+                    let mut at = [0u8; 32];
+                    at[0..4].copy_from_slice(&cg.to_ne_bytes());
+                    at[4..8].copy_from_slice(&p.to_ne_bytes());
+                    at[8..12].copy_from_slice(&6u32.to_ne_bytes()); // BPF_CGROUP_DEVICE
+                    at[12..16].copy_from_slice(&flags.to_ne_bytes());
+                    at[16..20].copy_from_slice(&old.to_ne_bytes());
+                    res(bpf(8, &at))
+                };
+                println!("attached: {}", attach(prog, 2, 0));
+                println!("again: {}", attach(prog, 2, 0));
+                let mut by_id = [0u8; 4];
+                by_id.copy_from_slice(&id.to_ne_bytes());
+                let found = bpf(13, &by_id) as i32;
+                let mut fi = vec![0u8; 232];
+                info(found, &mut fi, 232);
+                println!(
+                    "found by identity: {} same id {} name {} load time {}",
+                    found >= 0, w(&fi, 4) == id, name(&fi[64..80]), fi[40..48] == pi[40..48]
+                );
+                let next = load(b"dev_filter2");
+                println!("replace without multi: {}", attach(next, 4, found));
+                println!("replace one not attached: {}", attach(next, 6, map));
+                let other = load(b"other");
+                println!("replace one not attached: {}", attach(next, 6, other));
+                println!("replaced: {}", attach(next, 6, found));
+                let mut q = [0u8; 40];
+                q[0..4].copy_from_slice(&cg.to_ne_bytes());
+                q[4..8].copy_from_slice(&6u32.to_ne_bytes());
+                let mut ids = [0u32; 4];
+                q[16..24].copy_from_slice(&(ids.as_mut_ptr() as u64).to_ne_bytes());
+                q[24..28].copy_from_slice(&4u32.to_ne_bytes());
+                let mut ni = vec![0u8; 232];
+                info(next, &mut ni, 232);
+                println!(
+                    "query: {} count {} the new one {}",
+                    res(bpf(16, &q)), w(&q, 24), ids[0] == w(&ni, 4)
+                );
+                let mut d = [0u8; 32];
+                d[0..4].copy_from_slice(&cg.to_ne_bytes());
+                d[4..8].copy_from_slice(&next.to_ne_bytes());
+                d[8..12].copy_from_slice(&6u32.to_ne_bytes());
+                println!("detached: {}", res(bpf(9, &d)));
+                close(cg);
+                println!("cgroup removed: {}", res(i64::from(rmdir(c(&dir).as_ptr()))));
             }
             // A program only the VM runs, on a host without one: the exec
 

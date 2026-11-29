@@ -26,7 +26,12 @@ pub const BPF_PROG_LOAD: u64 = 5;
 pub const BPF_PROG_ATTACH: u64 = 8;
 pub const BPF_PROG_DETACH: u64 = 9;
 pub const BPF_PROG_GET_FD_BY_ID: u64 = 13;
+pub const BPF_OBJ_GET_INFO_BY_FD: u64 = 15;
 pub const BPF_PROG_QUERY: u64 = 16;
+
+/// `BPF_PROG_ATTACH` flags.
+const BPF_F_ALLOW_MULTI: u32 = 2;
+const BPF_F_REPLACE: u32 = 4;
 
 /// The program types fwe runs: the device controller's and socket filters.
 pub const BPF_PROG_TYPE_CGROUP_DEVICE: u32 = 15;
@@ -558,68 +563,179 @@ fn helper(
 
 // --- the bpf system call -------------------------------------------------------
 
-/// A loaded program's object ([`crate::memobj`]): its type and length,
-/// then its instructions from [`PROG_CODE`].
-const PROG_CODE: usize = 16;
+/// A loaded program as Linux keeps it (`struct bpf_prog` and its
+/// `bpf_prog_aux`): what `BPF_OBJ_GET_INFO_BY_FD` and `fdinfo` report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loaded {
+    pub id: u32,
+    /// `BPF_PROG_TYPE_*`.
+    pub ty: u32,
+    /// The instructions, as the loader gave them.
+    pub insns: Vec<u8>,
+    /// The loader's real user id, an initial-namespace id (Linux keeps
+    /// the loader's `user_struct`).
+    pub uid: u32,
+    /// Whether its license is one Linux counts GPL-compatible.
+    pub gpl: bool,
+    /// When it was loaded, in nanoseconds since boot.
+    pub load_time: u64,
+    /// `prog_name`, NUL-padded.
+    pub name: [u8; NAME_LEN],
+}
 
-/// A descriptor for loaded program `bytes` of type `ty` with identity
-/// `id`: an object of fwe's in host shared memory holding them.
+/// `BPF_OBJ_NAME_LEN`.
+pub const NAME_LEN: usize = 16;
+
+/// Where a program's image ([`Loaded::image`]) has its instructions,
+/// past its type, their length, the loader's user, the GPL flag, the load
+/// time and the name.
+const PROG_CODE: usize = 40;
+
+impl Loaded {
+    /// The program's bytes as fwe keeps them, in its object and in a
+    /// cgroup it is attached to; [`Loaded::from_image`] reads them back.
+    pub fn image(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(PROG_CODE + self.insns.len());
+        out.extend_from_slice(&self.ty.to_le_bytes());
+        out.extend_from_slice(&(self.insns.len() as u32).to_le_bytes());
+        out.extend_from_slice(&self.uid.to_le_bytes());
+        out.extend_from_slice(&u32::from(self.gpl).to_le_bytes());
+        out.extend_from_slice(&self.load_time.to_le_bytes());
+        out.extend_from_slice(&self.name);
+        out.extend_from_slice(&self.insns);
+        out
+    }
+
+    /// The program with identity `id` whose image is `b`, if `b` is one.
+    pub fn from_image(id: u32, b: &[u8]) -> Option<Loaded> {
+        let w = |i: usize| -> Option<u32> {
+            Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?))
+        };
+        let len = w(4)? as usize;
+        Some(Loaded {
+            id,
+            ty: w(0)?,
+            insns: b.get(PROG_CODE..PROG_CODE.checked_add(len)?)?.to_vec(),
+            uid: w(8)?,
+            gpl: w(12)? != 0,
+            load_time: u64::from_le_bytes(b.get(16..24)?.try_into().ok()?),
+            name: b.get(24..24 + NAME_LEN)?.try_into().ok()?,
+        })
+    }
+}
+
+/// A descriptor for loaded program `prog`: an object of fwe's in host
+/// shared memory holding its image.
 #[cfg(target_os = "macos")]
-fn prog_fd(bytes: &[u8], id: u32, ty: u32) -> Result<i32, i32> {
-    let (fd, mem) =
-        crate::memobj::make(crate::memobj::PROG, u64::from(id), PROG_CODE + bytes.len())?;
-    let mut head = [0u8; PROG_CODE];
-    head[..4].copy_from_slice(&ty.to_le_bytes());
-    head[4..8].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-    mem.write(0, &head).ok_or(errno::EFAULT)?;
-    mem.write(PROG_CODE, bytes).ok_or(errno::EFAULT)?;
+fn prog_fd(prog: &Loaded) -> Result<i32, i32> {
+    let image = prog.image();
+    let (fd, mem) = crate::memobj::make(crate::memobj::PROG, u64::from(prog.id), image.len())?;
+    mem.write(0, &image).ok_or(errno::EFAULT)?;
     Ok(fd)
 }
 
-/// The identity, type and instructions of the program `fd` is a
-/// descriptor of.
-fn prog_parts(fd: i32) -> Option<(u32, u32, Vec<u8>)> {
+/// fwe keeps programs only on macOS.
+#[cfg(not(target_os = "macos"))]
+fn prog_fd(_: &Loaded) -> Result<i32, i32> {
+    Err(errno::ENOSYS)
+}
+
+/// The program `fd` names, as Linux's `bpf_prog_get`: `EBADF` for a
+/// number that is not open, `EINVAL` for a descriptor of something else.
+fn prog_get(fd: i32) -> Result<Loaded, i32> {
+    prog_of(fd).ok_or_else(|| not_bpf(fd, errno::EBADF))
+}
+
+/// The error for `fd`, which is not the object asked for: `closed` if it
+/// is not an open descriptor of the guest's, `EINVAL` if it is.
+pub(crate) fn not_bpf(fd: i32, closed: i32) -> i32 {
+    // SAFETY: plain host call on a descriptor number.
+    let open = unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0;
+    if open && crate::fdtable::guest_visible(fd) { errno::EINVAL } else { closed }
+}
+
+/// The program `fd` is a descriptor of, if it is one.
+pub fn prog_of(fd: i32) -> Option<Loaded> {
     let (kind, id, size) = crate::memobj::identify(fd)?;
     if kind != crate::memobj::PROG {
         return None;
     }
     let mem = crate::memobj::Mapping::of(fd, size).ok()?;
-    let head = mem.read(0, PROG_CODE)?;
-    let w = |i: usize| u32::from_le_bytes(head[i..i + 4].try_into().unwrap());
-    let bytes = mem.read(PROG_CODE, w(4) as usize)?;
-    Some((id as u32, w(0), bytes))
+    Loaded::from_image(id as u32, &mem.read(0, size)?)
 }
 
-/// The identity and instructions of the program `fd` is a descriptor of.
-pub fn prog_of(fd: i32) -> Option<(u32, Vec<u8>)> {
-    prog_parts(fd).map(|(id, _, bytes)| (id, bytes))
+/// Linux's `license_is_gpl_compatible`.
+fn gpl_compatible(license: &[u8]) -> bool {
+    matches!(
+        license,
+        b"GPL"
+            | b"GPL v2"
+            | b"GPL and additional rights"
+            | b"Dual BSD/GPL"
+            | b"Dual MIT/GPL"
+            | b"Dual MPL/GPL"
+    )
 }
 
-/// The identity and program type of the program `fd` is a descriptor of.
-fn prog_id_type(fd: i32) -> Option<(u32, u32)> {
-    prog_parts(fd).map(|(id, ty, _)| (id, ty))
+/// Linux's `bpf_obj_name_cpy` of the name field `src`: its letters,
+/// digits, `_` and `.` up to a NUL, `EINVAL` for another character or
+/// without a NUL in the field.
+pub fn obj_name(src: &[u8]) -> Result<[u8; NAME_LEN], i32> {
+    let mut out = [0u8; NAME_LEN];
+    let field = &src[..src.len().min(NAME_LEN)];
+    let len = field.iter().position(|&c| c == 0).ok_or(errno::EINVAL)?;
+    if !field[..len].iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.') {
+        return Err(errno::EINVAL);
+    }
+    out[..len].copy_from_slice(&field[..len]);
+    Ok(out)
+}
+
+/// The license string at `addr`, as Linux's `strncpy_from_user` of
+/// at most 127 bytes takes it: cut there, never read past its NUL.
+fn license_at(addr: u64) -> Result<Vec<u8>, i32> {
+    const MAX: usize = 127;
+    let mut out = Vec::new();
+    let mut at = addr;
+    while out.len() < MAX {
+        // Within one page: the string can end before the next.
+        let n = (MAX - out.len()).min((4096 - at % 4096) as usize);
+        let piece = crate::uaccess::read_bytes(at, n)?;
+        if let Some(end) = piece.iter().position(|&b| b == 0) {
+            out.extend_from_slice(&piece[..end]);
+            return Ok(out);
+        }
+        out.extend_from_slice(&piece);
+        at += n as u64;
+    }
+    Ok(out)
+}
+
+/// Nanoseconds since boot (Linux's `ktime_get_boottime_ns`; the host's
+/// monotonic clock counts sleep too).
+fn boot_ns() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a valid out-parameter.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+/// The next identity counted by `c`, as Linux's `idr_alloc_cyclic` from 1
+/// to `INT_MAX` gives them: one no other fwe process of the user has
+/// given since the count last wrapped.
+fn next_id(c: crate::procstore::Count) -> u32 {
+    let n = crate::procstore::count(c).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    (n % 0x7fff_ffff) as u32 + 1
 }
 
 /// A new program identity.
-#[cfg(target_os = "macos")]
 fn fresh_id() -> u32 {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static N: AtomicU32 = AtomicU32::new(0);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let pid = crate::host::pid().get() as u32;
-    ((now ^ pid.rotate_left(16) ^ N.fetch_add(1, Ordering::Relaxed).wrapping_mul(2654435761))
-        & 0x7fff_ffff)
-        .max(1)
+    next_id(crate::procstore::Count::BpfProgs)
 }
 
 /// A new map identity.
 pub fn fresh_map_id() -> u32 {
-    #[cfg(target_os = "macos")]
-    return fresh_id();
-    #[cfg(not(target_os = "macos"))]
-    return 1;
+    next_id(crate::procstore::Count::BpfMaps)
 }
 
 /// The maps of each loaded socket filter, by the program's identity: the
@@ -638,7 +754,7 @@ fn resolve_maps(bytes: &[u8]) -> Result<FilterMaps, i32> {
         let ins = insns[i];
         if ins.code == LD_IMM64 {
             if ins.src == PSEUDO_MAP_FD {
-                out.push((i, crate::bpfmap::of(ins.imm).ok_or(errno::EBADF)?));
+                out.push((i, crate::bpfmap::get(ins.imm)?));
             }
             i += 2;
         } else {
@@ -665,11 +781,11 @@ pub fn attach_socket(fd: i32, prog: Option<i32>) -> Result<(), i32> {
         f.retain(|e| e.0 != so);
         return if f.len() < before { Ok(()) } else { Err(errno::ENOENT) };
     };
-    let (id, ty, bytes) = prog_info(prog).ok_or(errno::EBADF)?;
+    let Loaded { id, ty, insns, .. } = prog_get(prog)?;
     if ty != BPF_PROG_TYPE_SOCKET_FILTER {
         return Err(errno::EINVAL);
     }
-    let program = load_filter(&bytes)?;
+    let program = load_filter(&insns)?;
     let maps = PROG_MAPS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -722,15 +838,25 @@ fn dword(a: &[u8], at: usize) -> u64 {
 }
 
 /// Whether `bpf(cmd, attr)` is open to a caller without `CAP_BPF` or
-/// `CAP_SYS_ADMIN`: only with `kernel.unprivileged_bpf_disabled` at 0,
-/// and then, as Linux, a map's making and its elements' commands, and the
+/// `CAP_SYS_ADMIN`, as Linux has it: what works on a descriptor the
+/// caller holds (a map's elements, an object's information) always,
+/// since holding it is the permission; and, with
+/// `kernel.unprivileged_bpf_disabled` at 0, the making of a map and the
 /// loading of a socket filter.
 pub fn unprivileged_allows(cmd: u64, attr: u64) -> bool {
-    if crate::sysctl::number(b"kernel/unprivileged_bpf_disabled") != Some(0) {
-        return false;
-    }
+    use crate::bpfmap::*;
     match cmd {
-        0..=4 => true,
+        BPF_MAP_LOOKUP_ELEM
+        | BPF_MAP_UPDATE_ELEM
+        | BPF_MAP_DELETE_ELEM
+        | BPF_MAP_GET_NEXT_KEY
+        | BPF_OBJ_GET_INFO_BY_FD => true,
+        BPF_MAP_CREATE | BPF_PROG_LOAD
+            if crate::sysctl::number(b"kernel/unprivileged_bpf_disabled") != Some(0) =>
+        {
+            false
+        }
+        BPF_MAP_CREATE => true,
         BPF_PROG_LOAD => crate::uaccess::read::<u32>(attr) == Ok(BPF_PROG_TYPE_SOCKET_FILTER),
         _ => false,
     }
@@ -765,7 +891,7 @@ fn tail_zero(attr: u64, size: u64) -> Result<(), i32> {
 /// loads (libraries such as cilium/ebpf, which runc uses, probe for what
 /// the kernel supports by loading one) but is never attached nor run
 /// (`EINVAL`); other commands fail as on a kernel without them.
-pub fn sys_bpf(cmd: u64, attr: u64, size: u64) -> i64 {
+pub fn sys_bpf(cmd: u64, attr: u64, size: u64, capable: bool) -> i64 {
     use fwe_abi::err;
     if let Err(e) = tail_zero(attr, size) {
         return err(e);
@@ -792,6 +918,9 @@ pub fn sys_bpf(cmd: u64, attr: u64, size: u64) -> i64 {
                 BPF_PROG_TYPE_CGROUP_DEVICE => load(&bytes).map(|_| Vec::new())?,
                 BPF_PROG_TYPE_SOCKET_FILTER => {
                     load_filter(&bytes)?;
+                    // The maps it names, before it is verified, as Linux's
+                    // `resolve_pseudo_ldimm64`.
+                    let maps = resolve_maps(&bytes)?;
                     let insns: Vec<Insn> = bytes.chunks(8).map(Insn::decode).collect();
                     let sizes = |fd| crate::bpfmap::of(fd).map(|m| m.value_size);
                     if let Err(msg) = crate::bpfcheck::check(&insns, sizes) {
@@ -807,25 +936,28 @@ pub fn sys_bpf(cmd: u64, attr: u64, size: u64) -> i64 {
                         }
                         return Err(errno::EACCES);
                     }
-                    resolve_maps(&bytes)?
+                    maps
                 }
                 _ => Vec::new(),
             };
-            #[cfg(target_os = "macos")]
-            return {
-                let id = fresh_id();
-                prog_fd(&bytes, id, ty).map(|fd| {
-                    if !maps.is_empty() {
-                        PROG_MAPS.lock().unwrap_or_else(|e| e.into_inner()).push((id, maps));
-                    }
-                    fd as i64
-                })
+            // `license` (a string of at most 127 bytes) and `prog_name`.
+            let license = license_at(dword(&a, 16))?;
+            let name = obj_name(a.get(48..64).unwrap_or(&[0]))?;
+            let prog = Loaded {
+                id: fresh_id(),
+                ty,
+                insns: bytes,
+                uid: crate::creds::real_uid(),
+                gpl: gpl_compatible(&license),
+                load_time: boot_ns(),
+                name,
             };
-            #[cfg(not(target_os = "macos"))]
-            return {
-                let _ = maps;
-                Err(errno::ENOSYS)
-            };
+            prog_fd(&prog).map(|fd| {
+                if !maps.is_empty() {
+                    PROG_MAPS.lock().unwrap_or_else(|e| e.into_inner()).push((prog.id, maps));
+                }
+                fd as i64
+            })
         })(),
         BPF_PROG_ATTACH | BPF_PROG_DETACH => (|| {
             let (target, prog, ty) = (word(&a, 0) as i32, word(&a, 4) as i32, word(&a, 8));
@@ -834,27 +966,36 @@ pub fn sys_bpf(cmd: u64, attr: u64, size: u64) -> i64 {
             }
             let dir = cgroup_dir(target)?;
             if cmd == BPF_PROG_DETACH {
-                let (id, _) = prog_of(prog).ok_or(errno::EBADF)?;
+                let id = prog_get(prog)?.id;
                 return crate::cgroupfs::detach(&dir, id).map(|()| 0);
             }
-            let (id, bytes) = prog_of(prog).ok_or(errno::EBADF)?;
-            if prog_id_type(prog).map(|(_, t)| t) != Some(BPF_PROG_TYPE_CGROUP_DEVICE) {
+            let new = prog_get(prog)?;
+            if new.ty != BPF_PROG_TYPE_CGROUP_DEVICE {
                 // fwe runs device programs only.
                 return Err(errno::EINVAL);
             }
-            // Without BPF_F_ALLOW_MULTI (2) the program replaces what was
-            // attached; with BPF_F_REPLACE (4) it replaces the one named.
+            // Without BPF_F_ALLOW_MULTI the program replaces what was
+            // attached; with it, it joins them, or with BPF_F_REPLACE
+            // takes the place of the one named, which needs to be there.
             let flags = word(&a, 12);
-            if flags & 2 == 0 {
-                for old in crate::cgroupfs::attached(&dir) {
+            let attached = crate::cgroupfs::attached(&dir);
+            if flags & BPF_F_REPLACE != 0 && flags & BPF_F_ALLOW_MULTI == 0 {
+                return Err(errno::EINVAL);
+            }
+            if flags & BPF_F_ALLOW_MULTI == 0 {
+                for old in attached {
                     let _ = crate::cgroupfs::detach(&dir, old);
                 }
-            } else if flags & 4 != 0
-                && let Some((old, _)) = prog_of(word(&a, 16) as i32)
-            {
-                let _ = crate::cgroupfs::detach(&dir, old);
+            } else if attached.contains(&new.id) {
+                return Err(errno::EEXIST);
+            } else if flags & BPF_F_REPLACE != 0 {
+                let old = prog_get(word(&a, 16) as i32)?.id;
+                if !attached.contains(&old) {
+                    return Err(errno::ENOENT);
+                }
+                crate::cgroupfs::detach(&dir, old)?;
             }
-            crate::cgroupfs::attach(&dir, id, &bytes).map(|()| 0)
+            crate::cgroupfs::attach(&dir, new.id, &new.image()).map(|()| 0)
         })(),
         BPF_PROG_QUERY => (|| {
             let (target, ty) = (word(&a, 0) as i32, word(&a, 4));
@@ -881,15 +1022,11 @@ pub fn sys_bpf(cmd: u64, attr: u64, size: u64) -> i64 {
         BPF_PROG_GET_FD_BY_ID => (|| {
             let id = word(&a, 0);
             // Only attached programs are found by identity: device ones.
-            let bytes = crate::cgroupfs::find(id).ok_or(errno::ENOENT)?;
-            #[cfg(target_os = "macos")]
-            return prog_fd(&bytes, id, BPF_PROG_TYPE_CGROUP_DEVICE).map(|fd| fd as i64);
-            #[cfg(not(target_os = "macos"))]
-            return {
-                let _ = bytes;
-                Err(errno::ENOSYS)
-            };
+            let image = crate::cgroupfs::find(id).ok_or(errno::ENOENT)?;
+            let prog = Loaded::from_image(id, &image).ok_or(errno::ENOENT)?;
+            prog_fd(&prog).map(|fd| fd as i64)
         })(),
+        BPF_OBJ_GET_INFO_BY_FD => obj_info(attr, &a, capable),
         crate::bpfmap::BPF_MAP_CREATE => crate::bpfmap::create(&a),
         crate::bpfmap::BPF_MAP_LOOKUP_ELEM
         | crate::bpfmap::BPF_MAP_UPDATE_ELEM
@@ -901,6 +1038,233 @@ pub fn sys_bpf(cmd: u64, attr: u64, size: u64) -> i64 {
         Ok(v) => v,
         Err(e) => err(e),
     }
+}
+
+/// `struct bpf_prog_info` in Linux 6.12: its size and the offsets of its
+/// fields.
+mod prog_info {
+    pub const SIZE: usize = 232;
+    pub const TYPE: usize = 0;
+    pub const ID: usize = 4;
+    pub const TAG: usize = 8;
+    pub const JITED_PROG_LEN: usize = 16;
+    pub const XLATED_PROG_LEN: usize = 20;
+    pub const XLATED_PROG_INSNS: usize = 32;
+    pub const LOAD_TIME: usize = 40;
+    pub const CREATED_BY_UID: usize = 48;
+    pub const NR_MAP_IDS: usize = 52;
+    pub const MAP_IDS: usize = 56;
+    pub const NAME: usize = 64;
+    pub const GPL_COMPATIBLE: usize = 84;
+    pub const NR_JITED_KSYMS: usize = 104;
+    pub const NR_JITED_FUNC_LENS: usize = 108;
+    pub const FUNC_INFO_REC_SIZE: usize = 132;
+    pub const NR_FUNC_INFO: usize = 144;
+    pub const NR_LINE_INFO: usize = 148;
+    pub const NR_JITED_LINE_INFO: usize = 168;
+    pub const LINE_INFO_REC_SIZE: usize = 172;
+    pub const JITED_LINE_INFO_REC_SIZE: usize = 176;
+    pub const NR_PROG_TAGS: usize = 180;
+    pub const PROG_TAGS: usize = 184;
+    pub const VERIFIED_INSNS: usize = 216;
+}
+
+/// `struct bpf_map_info` in Linux 6.12: its size and the offsets of the
+/// fields fwe has values for (the others, of BTF, devices and network
+/// namespaces, are 0).
+mod map_info {
+    pub const SIZE: usize = 88;
+    pub const TYPE: usize = 0;
+    pub const ID: usize = 4;
+    pub const KEY_SIZE: usize = 8;
+    pub const VALUE_SIZE: usize = 12;
+    pub const MAX_ENTRIES: usize = 16;
+    pub const MAP_FLAGS: usize = 20;
+    pub const NAME: usize = 24;
+}
+
+/// A structure being filled in for the guest: Linux's copy of the
+/// guest's own (`info_len` bytes of it), zero past them.
+struct Info(Vec<u8>);
+
+impl Info {
+    fn u32(&self, at: usize) -> u32 {
+        word(&self.0, at)
+    }
+    fn u64(&self, at: usize) -> u64 {
+        dword(&self.0, at)
+    }
+    fn set(&mut self, at: usize, b: &[u8]) {
+        self.0[at..at + b.len()].copy_from_slice(b);
+    }
+    fn set_u32(&mut self, at: usize, v: u32) {
+        self.set(at, &v.to_le_bytes());
+    }
+    fn set_u64(&mut self, at: usize, v: u64) {
+        self.set(at, &v.to_le_bytes());
+    }
+}
+
+/// `BPF_OBJ_GET_INFO_BY_FD` with the attribute `a` the guest gave at
+/// `attr` (`bpf_fd`, `info_len`, `info`), as Linux's
+/// `bpf_obj_get_info_by_fd`: the program's or map's information, as much
+/// of it as `info_len` covers (a longer one needs zeroes past what Linux
+/// knows), over the guest's own structure, which names where the lists
+/// asked for go; then `info_len` set to what was written. A descriptor of
+/// neither is `EINVAL`, one not open `EBADFD`. `capable` (Linux's
+/// `bpf_capable`) shows a program's instructions.
+fn obj_info(attr: u64, a: &[u8], capable: bool) -> Result<i64, i32> {
+    // `CHECK_ATTR`: the attribute's fields past `info` are zero.
+    if a.get(16..).is_some_and(|rest| rest.iter().any(|&b| b != 0)) {
+        return Err(errno::EINVAL);
+    }
+    let (fd, len, at) = (word(a, 0) as i32, word(a, 4) as usize, dword(a, 8));
+    let prog = prog_of(fd);
+    let map = if prog.is_none() { crate::bpfmap::of(fd) } else { None };
+    let size = match (&prog, &map) {
+        (Some(_), _) => prog_info::SIZE,
+        (_, Some(_)) => map_info::SIZE,
+        _ => return Err(not_bpf(fd, errno::EBADFD)),
+    };
+    // `bpf_check_uarg_tail_zero` of the guest's structure.
+    if len > 4096 {
+        return Err(errno::E2BIG);
+    }
+    if len > size
+        && crate::uaccess::read_bytes(at + size as u64, len - size)?.iter().any(|&b| b != 0)
+    {
+        return Err(errno::E2BIG);
+    }
+    let n = len.min(size);
+    let mut info = Info(vec![0u8; size]);
+    crate::uaccess::read_into(at, &mut info.0[..n])?;
+    match (prog, map) {
+        (Some(p), _) => fill_prog_info(&p, &mut info, capable)?,
+        (_, Some(m)) => fill_map_info(&m, &mut info),
+        _ => unreachable!(),
+    }
+    crate::uaccess::write_from(at, &info.0[..n])?;
+    crate::uaccess::write(attr + 4, n as u32)?;
+    Ok(0)
+}
+
+/// The maps program `id` uses, in the order its instructions name them,
+/// each once (Linux's `used_maps`), with the instruction that loads each.
+fn maps_of(id: u32) -> FilterMaps {
+    PROG_MAPS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|e| e.0 == id)
+        .map(|e| e.1.clone())
+        .unwrap_or_default()
+}
+
+/// Linux's `bpf_prog_get_info_by_fd` for program `p`. fwe runs every
+/// program on its interpreter, so none is JIT-compiled; and as for a
+/// caller Linux's `bpf_dump_raw_ok` refuses, no kernel address is shown
+/// (the instructions' helper calls and constants read 0, and the JIT's
+/// symbols are not written).
+fn fill_prog_info(p: &Loaded, info: &mut Info, capable: bool) -> Result<(), i32> {
+    use prog_info as f;
+    info.set_u32(f::TYPE, p.ty);
+    info.set_u32(f::ID, p.id);
+    info.set_u64(f::LOAD_TIME, p.load_time);
+    info.set_u32(f::CREATED_BY_UID, crate::userns::to_ns(p.uid, false));
+    info.set_u32(f::GPL_COMPATIBLE, u32::from(p.gpl));
+    info.set(f::TAG, &tag(&p.insns));
+    info.set(f::NAME, &p.name);
+    let maps = maps_of(p.id);
+    let mut ids: Vec<u32> = Vec::new();
+    for (_, m) in &maps {
+        if !ids.contains(&m.id) {
+            ids.push(m.id);
+        }
+    }
+    let room = info.u32(f::NR_MAP_IDS) as usize;
+    info.set_u32(f::NR_MAP_IDS, ids.len() as u32);
+    let to = info.u64(f::MAP_IDS);
+    for (i, id) in ids.iter().take(room).enumerate() {
+        crate::uaccess::write(to + 4 * i as u64, *id)?;
+    }
+    // `set_info_rec_size`: a record size the guest gave is the kernel's.
+    for (count, rec, size) in [
+        (f::NR_FUNC_INFO, f::FUNC_INFO_REC_SIZE, 8),
+        (f::NR_LINE_INFO, f::LINE_INFO_REC_SIZE, 16),
+        (f::NR_JITED_LINE_INFO, f::JITED_LINE_INFO_REC_SIZE, 8),
+    ] {
+        if (info.u32(count) != 0 || info.u32(rec) != 0) && info.u32(rec) != size {
+            return Err(errno::EINVAL);
+        }
+        info.set_u32(rec, size);
+    }
+    info.set_u32(f::VERIFIED_INSNS, (p.insns.len() / 8) as u32);
+    for none in [f::NR_FUNC_INFO, f::NR_LINE_INFO, f::NR_JITED_LINE_INFO, f::JITED_PROG_LEN] {
+        info.set_u32(none, 0);
+    }
+    if !capable {
+        for none in [f::XLATED_PROG_LEN, f::NR_JITED_KSYMS, f::NR_JITED_FUNC_LENS] {
+            info.set_u32(none, 0);
+        }
+        return Ok(());
+    }
+    let room = info.u32(f::XLATED_PROG_LEN) as usize;
+    info.set_u32(f::XLATED_PROG_LEN, p.insns.len() as u32);
+    if room != 0 {
+        let dump = insns_dump(&p.insns, &maps);
+        crate::uaccess::write_from(info.u64(f::XLATED_PROG_INSNS), &dump[..room.min(dump.len())])?;
+    }
+    // One function, not compiled: one symbol and one length to report.
+    info.set_u32(f::NR_JITED_KSYMS, 1);
+    info.set_u32(f::NR_JITED_FUNC_LENS, 1);
+    let room = info.u32(f::NR_PROG_TAGS);
+    info.set_u32(f::NR_PROG_TAGS, 1);
+    if room != 0 {
+        crate::uaccess::write_from(info.u64(f::PROG_TAGS), &tag(&p.insns))?;
+    }
+    Ok(())
+}
+
+/// Linux's `bpf_insn_prepare_dump` of instructions `insns` for a caller
+/// `bpf_dump_raw_ok` refuses: a helper call's number and a 64-bit
+/// constant read 0, and a load of a map's descriptor (or of a value in
+/// it) names the map by its identity, with the value's offset.
+fn insns_dump(insns: &[u8], maps: &FilterMaps) -> Vec<u8> {
+    let mut v = insns.to_vec();
+    let mut i = 0;
+    while i + 8 <= v.len() {
+        let code = v[i];
+        let at = i / 8;
+        if code == 0x85 {
+            v[i + 4..i + 8].fill(0);
+        } else if code == LD_IMM64 && i + 16 <= v.len() {
+            match maps.iter().find(|(k, _)| *k == at) {
+                Some((_, m)) => v[i + 4..i + 8].copy_from_slice(&m.id.to_le_bytes()),
+                None => {
+                    v[i + 4..i + 8].fill(0);
+                    v[i + 12..i + 16].fill(0);
+                }
+            }
+            i += 16;
+            continue;
+        }
+        i += 8;
+    }
+    v
+}
+
+/// Linux's `bpf_map_get_info_by_fd` for map `m`.
+fn fill_map_info(m: &crate::bpfmap::Map, info: &mut Info) {
+    use map_info as f;
+    // Linux zeroes the structure first: the guest's values are not read.
+    info.0.fill(0);
+    info.set_u32(f::TYPE, m.ty);
+    info.set_u32(f::ID, m.id);
+    info.set_u32(f::KEY_SIZE, m.key_size);
+    info.set_u32(f::VALUE_SIZE, m.value_size);
+    info.set_u32(f::MAX_ENTRIES, m.max_entries);
+    info.set_u32(f::MAP_FLAGS, m.flags);
+    info.set(f::NAME, &m.name);
 }
 
 #[cfg(test)]
@@ -920,7 +1284,7 @@ mod tests {
         assert_eq!(tail_zero(a.as_ptr() as u64, 200), Err(errno::E2BIG));
         assert_eq!(tail_zero(a.as_ptr() as u64, ATTR_SIZE as u64), Ok(()));
         assert_eq!(tail_zero(a.as_ptr() as u64, 4097), Err(errno::E2BIG));
-        assert_eq!(fwe_abi::err(errno::E2BIG), sys_bpf(0, a.as_ptr() as u64, 200));
+        assert_eq!(fwe_abi::err(errno::E2BIG), sys_bpf(0, a.as_ptr() as u64, 200, true));
     }
 
     fn ins(code: u8, dst: u8, src: u8, off: i16, imm: i32) -> [u8; 8] {
@@ -989,6 +1353,72 @@ mod tests {
         assert_eq!(run(&p, rw, BPF_DEVCG_DEV_BLOCK, 1, 3), Some(0));
     }
 
+    /// Names take letters, digits, `_` and `.`, and end with a NUL inside
+    /// their 16 bytes, as Linux's `bpf_obj_name_cpy`.
+    #[test]
+    fn object_names_as_linux_takes_them() {
+        let mut want = [0u8; NAME_LEN];
+        want[..10].copy_from_slice(b"dev_filter");
+        assert_eq!(obj_name(b"dev_filter\0junk"), Ok(want));
+        assert_eq!(obj_name(&[0; NAME_LEN]), Ok([0; NAME_LEN]));
+        assert_eq!(obj_name(b"a.b_9\0"), Ok(*b"a.b_9\0\0\0\0\0\0\0\0\0\0\0"));
+        assert_eq!(obj_name(b"no-way\0"), Err(errno::EINVAL));
+        assert_eq!(obj_name(b"sixteen_letters_"), Err(errno::EINVAL));
+    }
+
+    #[test]
+    fn gpl_compatible_licenses() {
+        for l in ["GPL", "GPL v2", "Dual BSD/GPL", "Dual MIT/GPL", "Dual MPL/GPL"] {
+            assert!(gpl_compatible(l.as_bytes()), "{l}");
+        }
+        for l in ["Apache", "MIT", "gpl", "GPL v3", ""] {
+            assert!(!gpl_compatible(l.as_bytes()), "{l}");
+        }
+    }
+
+    /// What fwe keeps of a program reads back whole, and a cut image is
+    /// none.
+    #[test]
+    fn program_images_read_back() {
+        let p = Loaded {
+            id: 7,
+            ty: BPF_PROG_TYPE_CGROUP_DEVICE,
+            insns: allow_null(),
+            uid: 501,
+            gpl: true,
+            load_time: 123_456_789,
+            name: obj_name(b"filter\0").unwrap(),
+        };
+        let image = p.image();
+        assert_eq!(Loaded::from_image(7, &image), Some(p.clone()));
+        assert_eq!(Loaded::from_image(7, &image[..image.len() - 1]), None);
+        assert_eq!(Loaded::from_image(7, &image[..20]), None);
+    }
+
+    /// A dump for a caller without raw access: a helper call's number and
+    /// a constant read 0; a map's load names the map by identity.
+    #[test]
+    fn dumps_hide_addresses_and_name_maps() {
+        let bytes: Vec<u8> = [
+            ins(0x18, 1, 1, 0, 33), // r1 = map (descriptor 33)
+            ins(0, 0, 0, 0, 0),
+            ins(0x18, 2, 0, 0, 5), // r2 = 5 | 6 << 32
+            ins(0, 0, 0, 0, 6),
+            ins(0x85, 0, 0, 0, 1), // call 1
+            ins(0x95, 0, 0, 0, 0),
+        ]
+        .concat();
+        let mut m = test_map(2, 1);
+        m.id = 99;
+        let dump = insns_dump(&bytes, &vec![(0, m)]);
+        let imm = |i: usize| i32::from_le_bytes(dump[i * 8 + 4..i * 8 + 8].try_into().unwrap());
+        assert_eq!((imm(0), imm(1)), (99, 0));
+        assert_eq!((imm(2), imm(3)), (0, 0));
+        assert_eq!(imm(4), 0);
+        assert_eq!(dump[0..4], bytes[0..4]);
+        assert_eq!(dump[40..48], bytes[40..48]);
+    }
+
     /// A map of `entries` values of 8 bytes, keyed by 4 (an array) or 8
     /// (a hash table), in memory of the test's own.
     fn test_map(ty: u32, entries: u32) -> crate::bpfmap::Map {
@@ -1002,6 +1432,8 @@ mod tests {
             value_size: 8,
             max_entries: entries,
             id: 1,
+            flags: 0,
+            name: [0; NAME_LEN],
         }
     }
 
@@ -1088,20 +1520,17 @@ mod tests {
 /// Whether `fd` is a descriptor of a program or a map (an anonymous inode
 /// on Linux).
 pub fn is_bpf_fd(fd: i32) -> bool {
-    prog_id_type(fd).is_some() || crate::bpfmap::of(fd).is_some()
+    prog_of(fd).is_some() || crate::bpfmap::of(fd).is_some()
 }
 
-/// The identity, type and instructions of the program `fd` is a
-/// descriptor of, if it is one.
-pub fn prog_info(fd: i32) -> Option<(u32, u32, Vec<u8>)> {
-    let (id, bytes) = prog_of(fd)?;
-    let (_, ty) = prog_id_type(fd)?;
-    Some((id, ty, bytes))
+/// A program's tag, as Linux computes it, in hex ([`tag`]).
+pub fn tag_hex(insns: &[u8]) -> String {
+    tag(insns).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A program's tag, as Linux computes it: the first 8 bytes of the SHA-1
-/// of its instructions, in hex.
-pub fn tag_hex(insns: &[u8]) -> String {
+/// of its instructions.
+pub fn tag(insns: &[u8]) -> [u8; 8] {
     // As Linux hashes it: a 64-bit load of a map's descriptor or value
     // (BPF_LD|BPF_IMM|BPF_DW with source 1 or 2) without its immediates,
     // which name the map only in the loading process.
@@ -1116,7 +1545,7 @@ pub fn tag_hex(insns: &[u8]) -> String {
             i += 8;
         }
     }
-    sha1(&v)[..8].iter().map(|b| format!("{b:02x}")).collect()
+    sha1(&v)[..8].try_into().unwrap()
 }
 
 /// SHA-1 (FIPS 180-4) of `data`.

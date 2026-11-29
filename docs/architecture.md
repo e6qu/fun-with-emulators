@@ -1803,8 +1803,14 @@ by `shared::collect`) under
   (which the host keeps, and tells for a descriptor); a program reaches a
   map's elements in memory. A program of a type fwe does not run
   (anything but device programs and socket filters) loads and is kept,
-  never attached nor run. `/proc/self/fdinfo` shows a program's type, id
-  and tag (the first 8 bytes of its instructions' SHA-1). A socket filter
+  never attached nor run. A program keeps what Linux reports of it (type,
+  name, license's GPL flag, loader's user, load time) beside its
+  instructions, in its object and, attached, in the cgroup, so one found
+  again by identity is the same; `/proc/self/fdinfo` and
+  `BPF_OBJ_GET_INFO_BY_FD` show it with its id and tag (the first 8 bytes
+  of its instructions' SHA-1), and a map its shape, flags and name.
+  Program and map ids are counted, each from 1, in the process store, so
+  no two of the user's processes give the same. A socket filter
   is checked as it loads: each path is followed with what is known of
   each register, and a map access at a known offset outside the value is
   refused, as Linux's verifier refuses it; one at an offset only the run

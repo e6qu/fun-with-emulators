@@ -1627,7 +1627,7 @@ impl Fs {
         if let Some(name) = crate::memfd::name(fd) {
             return [&b"/memfd:"[..], &name, b" (deleted)"].concat();
         }
-        if crate::bpf::prog_info(fd).is_some() {
+        if crate::bpf::prog_of(fd).is_some() {
             return b"anon_inode:bpf-prog".to_vec();
         }
         if crate::bpfmap::of(fd).is_some() {
@@ -1808,7 +1808,7 @@ impl Fs {
             "pos:\t{pos}\nflags:\t0{flags:o}\nmnt_id:\t{mnt}\nino:\t{}\n",
             st.st_ino as u64
         );
-        if let Some((id, ty, insns)) = crate::bpf::prog_info(fd) {
+        if let Some(crate::bpf::Loaded { id, ty, insns, .. }) = crate::bpf::prog_of(fd) {
             out.push_str(&format!(
                 "prog_type:\t{ty}\nprog_jited:\t0\nprog_tag:\t{}\nmemlock:\t4096\n\
                  prog_id:\t{id}\nrun_time_ns:\t0\nrun_cnt:\t0\nrecursion_misses:\t0\n\
