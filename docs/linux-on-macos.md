@@ -1368,7 +1368,7 @@ the flags and pid arguments need translating:
 | `WCONTINUED` | 8 | `0x10` | translated |
 | `__WALL`, `__WCLONE`, `__WNOTHREAD` | select which children | none | accepted; every child is an fwe process, so they change nothing |
 | a reaper's `wait` | its children and adopted orphans | its children only | its host children, then the orphans fwe recorded for it ([orphans and reapers](#orphans-and-reapers)) |
-| a tracer's `wait` | its tracees' stops and ends | its children only | tracees' stops and ends from their mailboxes first ([ptrace](#ptrace)) |
+| a tracer's `wait` | its tracees' stops and ends | its children only | tracees' stops and ends from their mailboxes first ([ptrace](#ptrace)), then its children as any parent's `wait` finds them (adopted and `CLONE_PARENT` ones too) |
 | `waitid(P_PIDFD, fd)` | the process a pidfd names | none | `P_PID` of the host pid the descriptor names; with `PIDFD_NONBLOCK` as `WNOHANG`, `EAGAIN` when nothing changed |
 
 What comes back (the status word, `rusage`, `SIGCHLD`) is under
@@ -3185,10 +3185,14 @@ the adoption itself (`crates/kernel/src/reaper.rs`):
   of signals to the processes it follows);
 - its `wait` looks at its own children, then the adopted ones;
 - a child made with `CLONE_PARENT` is its creator's parent's, not its
-  parent's on the host: its record says so, it tells that parent as it
-  starts (a note in the parent's signal mailbox), and the parent then
-  runs the watcher and waits for it as for one it adopted (runc makes
-  each container's init so).
+  parent's on the host: its record says so, its creator tells that parent
+  as the fork returns and the child as it starts (a note in the parent's
+  signal mailbox), and the parent then runs the watcher and waits for it
+  as for one it adopted, its stops too, one made before the watcher
+  followed it among them (runc makes each container's init so, gVisor's
+  traced stubs each new stub process). A `wait` about to find no
+  children looks through the records for such a child first, so it finds
+  one whose note is still on its way.
 
 ### A process killed from the host
 

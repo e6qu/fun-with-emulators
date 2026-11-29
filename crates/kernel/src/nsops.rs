@@ -618,6 +618,10 @@ impl<P: Platform> Kernel<P> {
             return child;
         }
         pidns::set_host(&t.chain, &t.nums, child);
+        // A foster child is its parent's once the fork returns.
+        if t.inherit.foster {
+            crate::reaper::foster_started(&t.line.0);
+        }
         if t.nums.first() == Some(&1)
             && let Some(ns) = t.chain.first()
         {

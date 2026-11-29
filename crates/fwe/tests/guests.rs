@@ -2304,6 +2304,23 @@ fn gvisors_gofer_makes_its_root() {
     );
 }
 
+/// A tracer waits for its children as any parent does: one it does not
+/// trace that ends (`waitid`), and one its tracee made with `CLONE_PARENT`,
+/// which stops itself (`wait4` with `WUNTRACED`), as gVisor's Sentry waits
+/// for each stub process (`guests/c/tracerwait.c`).
+#[test]
+fn a_tracer_waits_for_its_untraced_and_foster_children() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "tracerwait",
+        &[],
+        "tracee stopped: 1\n\
+         its CLONE_PARENT child, the tracer's, stopped: 1\n\
+         and killed: 1\n\
+         an untraced child's end: 0 1 3\n",
+    );
+}
+
 /// A program that copies a piece of its own code holding a system call
 /// into memory it maps and runs the copy runs what it was built with, not
 /// the branch fwe put at the call in place (`guests/c/copiedcode.c`), as
