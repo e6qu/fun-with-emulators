@@ -2274,6 +2274,20 @@ fn a_shared_futex_mapped_after_a_clone_vm_is_woken_from_outside() {
     );
 }
 
+/// Futexes in a shared mapping of a file are keyed by their offset in the
+/// file: a wake of one page's word, through a mapping of the whole memfd,
+/// wakes the waiter that mapped that page alone, not another page's
+/// (`guests/c/sharedfutexkeys.c`).
+#[test]
+fn shared_futexes_are_keyed_by_their_offset_in_the_file() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "sharedfutexkeys",
+        &[],
+        "woken: 1; the second page's waiter woken: 1, the first's not: 1\n",
+    );
+}
+
 /// A proc mounted inside a tmpfs is reached through the tmpfs's link to it,
 /// as gVisor's sandbox lays out its `/proc`: a file opens, the link reads
 /// as itself, a program runs through its descriptor's link there, and proc's
