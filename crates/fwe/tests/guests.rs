@@ -2313,6 +2313,32 @@ fn code_copied_from_the_program_runs_as_built() {
     c_guest_prints_on(Libc::Musl, "copiedcode", &[], "the copy called\nit returned 42\n");
 }
 
+/// Processes made with `CLONE_FILES` and without `CLONE_VM` share one
+/// descriptor table as Linux shares it: a descriptor either opens after
+/// the clone (an eventfd with its count) is the other's at its number, a
+/// new one takes the lowest number free in the one table, a close by
+/// either is both's (a pipe's reader sees its end), a `dup2` over the
+/// other's number and close-on-exec are the table's, an exec keeps a copy,
+/// and one that ends hands what only it held to the other
+/// (`guests/c/sharedfiles.c`).
+#[test]
+fn processes_share_a_descriptor_table() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "sharedfiles",
+        &[],
+        "opened after the clone, read by the other: 1\n\
+         the other's eventfd, its count: 5\n\
+         lowest free across both: 1\n\
+         closed by one, gone for the other: 1\n\
+         the other wrote 1; read 1 then 0 at the end\n\
+         dup2 over the other's number: 1\n\
+         close-on-exec the table's: 1\n\
+         the exec'd child read it: 7\n\
+         opened by one that ended: 1\n",
+    );
+}
+
 /// A forked child is in its parent's cgroup however the child's start and
 /// the parent's record of it interleave.
 #[test]

@@ -376,7 +376,7 @@ impl<P: Platform> Kernel<P> {
         target_os = "macos",
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
-    fn dispatch_call(&mut self, n: u64, a: [u64; 6]) -> i64 {
+    pub(crate) fn dispatch_call(&mut self, n: u64, a: [u64; 6]) -> i64 {
         if shares(n) {
             return self.shared_call(n, a);
         }
@@ -1375,8 +1375,7 @@ impl<P: Platform> Kernel<P> {
     /// `CLOSE_RANGE_CLOEXEC`, mark close-on-exec) the guest's open
     /// descriptors in `[first, last]`. fwe's own are outside the guest range.
     fn sys_close_range(&mut self, first: u32, last: u32, flags: u64) -> i64 {
-        const CLOSE_RANGE_UNSHARE: u64 = 2;
-        const CLOSE_RANGE_CLOEXEC: u64 = 4;
+        use fwe_abi::fcntl::{CLOSE_RANGE_CLOEXEC, CLOSE_RANGE_UNSHARE};
         if first > last || flags & !(CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC) != 0 {
             return err(errno::EINVAL);
         }

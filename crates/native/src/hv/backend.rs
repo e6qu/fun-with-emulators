@@ -65,6 +65,8 @@ impl Platform for HvPlatform {
     }
 
     fn exit(&mut self, code: i32) -> ! {
+        // Out of a descriptor table it shares, what only it holds handed on.
+        fwe_kernel::fdgroup::leave(true);
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         mem::finish_lazy();
         teardown();
@@ -78,6 +80,7 @@ impl Platform for HvPlatform {
     }
 
     fn kill_self(&mut self, sig: libc::c_int) -> ! {
+        fwe_kernel::fdgroup::leave(true);
         fwe_kernel::procreg::exiting(
             fwe_kernel::host::signal_to_linux(sig) as i32 | fwe_kernel::coredump::status_bit(),
         );
@@ -338,6 +341,7 @@ pub(super) fn teardown() {
 fn exit_thread(code: i32) -> ! {
     use std::sync::atomic::Ordering::SeqCst;
     if crate::LIVE_THREADS.fetch_sub(1, SeqCst) == 1 {
+        fwe_kernel::fdgroup::leave(true);
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         mem::finish_lazy();
         teardown();
@@ -1323,7 +1327,10 @@ fn exec_program(path: Vec<u8>, argv: u64, envp: u64) -> i64 {
         };
     // No arguments at all: one empty one, as Linux gives the program.
     let argv = if argv.is_empty() { vec![Vec::new()] } else { argv };
-    let guard = kernel();
+    let mut guard = kernel();
+    // A descriptor table shared with other processes: the new program's is
+    // a copy of it, every descriptor in it held here first.
+    guard.as_mut().unwrap().fds_fetch_all(false);
     let k = guard.as_ref().unwrap();
     // A script runs its interpreter; the path run by names the program.
     let run_by = path.clone();
@@ -1350,6 +1357,9 @@ fn exec_program(path: Vec<u8>, argv: u64, envp: u64) -> i64 {
         fwe_kernel::release_robust_lists();
         // A vfork child's changes reach its parent before it goes on.
         mem::finish_lazy();
+        // Out of the descriptor table others share: the new program's is
+        // its own.
+        fwe_kernel::fdgroup::leave(false);
         teardown();
         record::event("execve", &path);
     };
@@ -1661,6 +1671,9 @@ fn syscall(vcpu: &Vcpu, regs: &mut Regs) {
             return;
         }
     }
+    // In a descriptor table shared with other processes, what the call
+    // names that this process does not hold, fetched.
+    KERNEL.before_call(n, &args);
     // The kernel and the host see host addresses for guest pointers.
     let mask = match n {
         nr::FUTEX => uaccess::futex_pointer_args(args[1]),

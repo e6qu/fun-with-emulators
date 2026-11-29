@@ -390,6 +390,10 @@ pub mod fcntl {
     pub const LOCK_UN: u64 = 8;
 
     pub const FD_CLOEXEC: u64 = 1;
+    /// `close_range`'s flags: the table is unshared first; the descriptors
+    /// are marked close-on-exec instead of closed.
+    pub const CLOSE_RANGE_UNSHARE: u64 = 2;
+    pub const CLOSE_RANGE_CLOEXEC: u64 = 4;
 
     pub const AT_FDCWD: i64 = -100;
     pub const AT_SYMLINK_NOFOLLOW: u64 = 0x100;

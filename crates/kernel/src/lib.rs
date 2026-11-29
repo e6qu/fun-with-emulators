@@ -39,6 +39,7 @@ pub mod devnodes;
 pub mod dnotify;
 pub mod epoll;
 pub mod exclusive;
+pub mod fdgroup;
 pub mod fdmarks;
 pub mod fdstate;
 pub mod fdtable;
@@ -1229,7 +1230,12 @@ impl<P: Platform> Kernel<P> {
         }
         let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4], regs.x[5]];
         let nr = regs.x[8];
-        let result = self.dispatch(nr, args);
+        let mut result = self.dispatch(nr, args);
+        // The descriptors it made and closed, in a table shared with other
+        // processes ([`fdgroup`]).
+        if fdgroup::active() {
+            result = self.fds_after(nr, &args, result);
+        }
         self.note_creds();
         self.complete_syscall(regs, nr, &args, result);
     }

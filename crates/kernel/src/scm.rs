@@ -393,7 +393,7 @@ pub fn prepare(fds: &[i32], creds: Option<Creds>, host_peer: bool) -> Result<Pre
 
 /// A host `SCM_RIGHTS` message (macOS layout: a 32-bit length, the level
 /// and type, the descriptors 4-aligned) of `fds`.
-fn host_rights(fds: &[i32]) -> Vec<u8> {
+pub(crate) fn host_rights(fds: &[i32]) -> Vec<u8> {
     let hdr = 12;
     let len = hdr + 4 * fds.len();
     let mut b = vec![0u8; len];
@@ -408,7 +408,7 @@ fn host_rights(fds: &[i32]) -> Vec<u8> {
 
 /// The descriptors of the host control data `ctl` (every `SCM_RIGHTS`
 /// message of it, macOS layout).
-fn host_fds(ctl: &[u8]) -> Vec<i32> {
+pub(crate) fn host_fds(ctl: &[u8]) -> Vec<i32> {
     let mut out = Vec::new();
     let mut at = 0usize;
     while at + 12 <= ctl.len() {

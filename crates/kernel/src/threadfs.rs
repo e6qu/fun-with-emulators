@@ -59,6 +59,7 @@ fn owners<R>(f: impl FnOnce(&mut HashMap<i32, Own>) -> R) -> R {
 pub(crate) fn publish_held() {
     let mut held: Vec<Vec<u8>> = owners(|o| o.values().flat_map(|w| w.fs.ns_dirs()).collect());
     held.extend(crate::fsshare::dir());
+    held.extend(crate::fdgroup::dir());
     crate::procreg::own_held(held);
 }
 

@@ -618,6 +618,55 @@ processes form a group (`crates/kernel/src/mmgroup.rs`,
   tell every other member, under the lock; a fork child of a member is in
   no group.
 
+### Shared descriptor tables
+
+Processes made with `CLONE_FILES` and without `CLONE_THREAD` (gVisor's
+Sentry and its stub processes) share one descriptor table, each a host
+process with its own host table (model in
+[linux-on-macos.md](linux-on-macos.md#shared-descriptor-tables);
+`crates/kernel/src/fdgroup.rs`):
+
+- **The table:** a shared record (`fdgroup::Table`, journaled as
+  `crate::shared` records are) of each open number's serial, its
+  close-on-exec flag and the processes holding a copy, and of the
+  members. Each process keeps the serial of each number it holds
+  (`HELD`).
+- **Forming:** `fork_begin` makes the record from the maker's
+  descriptors when it is in none; the child, as it starts, enters itself
+  as a holder of each copy the fork gave it that is still current.
+- **A server per process:** a thread on a Unix datagram socket at the
+  process's reply path 0 (`signote::service_path`) answers a request for
+  a number (`FETCH`: its copy, as `SCM_RIGHTS` with what fwe keeps for
+  it, `crates/kernel/src/scm.rs`), drops its copy of a number another
+  process closed (`DROP`: a descriptor of `/dev/null` opened for events
+  only put in its place, so nothing else takes the number before the next
+  call closes it) and keeps what a process that ended handed it
+  (`ADOPT`: out of the guest's range, taken in at the next call). It
+  never takes the kernel lock, so no process waits on another that waits
+  on it.
+- **Before a call** (`KernelLock::before_call`, from every entry of both
+  backends, the calls made without the kernel lock too): if the record
+  changed, copies of numbers closed or reused elsewhere are closed and
+  what was handed over is put at its numbers; then each argument word
+  that is a number open in the table and not held here, and each number
+  in a `ppoll` or `pselect6` set or a `sendmsg`'s `SCM_RIGHTS`, is
+  fetched from a holder and put at its number.
+- **After a call** (`Kernel::fds_after`, under the kernel lock; a
+  process in a table runs every call under it): each descriptor the call
+  made (`fdtable::made`, a `recvmsg`'s too) is entered; one whose number
+  another process holds is moved to the lowest number free in the table
+  and here, and the result, the `pipe2` or `socketpair` array or the
+  message is changed to match. A `close`, a `dup3` over a number and
+  `close_range` remove numbers, and each other holder is told to drop
+  its copy; `F_SETFD` and `close_range`'s `CLOSE_RANGE_CLOEXEC` set the
+  table's flag.
+- **Leaving:** `execve` and `unshare(CLONE_FILES)` (and
+  `close_range`'s `CLOSE_RANGE_UNSHARE`) fetch each number not held here
+  (the close-on-exec ones but for `execve`) and leave with copies of
+  all; a fork child that does not share the table gets the same copies,
+  fetched by its parent before the fork. A process that ends hands each
+  number only it holds to another member.
+
 ### Process records and the process store
 
 Each process has a record (`crates/kernel/src/procreg.rs`), one per host
@@ -1980,11 +2029,15 @@ mark what holds in one backend only.
   ([Shared address spaces](#shared-address-spaces)) that is ended by
   `SIGKILL` while it passes a change on leaves the members it had not
   reached without the change.
-- A process made with `CLONE_FILES` has a copy of its parent's descriptor
-  table, not the table itself: a descriptor either opens or closes
-  afterwards is its own. A thread that unshared `CLONE_FS` gives a child
-  it makes with `CLONE_FS` a copy of its root, working directory and
-  umask, not its own.
+- In a descriptor table shared by processes
+  ([Shared descriptor tables](#shared-descriptor-tables)), a descriptor
+  a call makes without the kernel lock in one thread while another
+  thread's call fetches one to the same number is overwritten by the
+  fetch; `/proc/<pid>/fd` lists the numbers the process holds, not every
+  number open in the table; and a holder ended by `SIGKILL` takes its
+  copies with it (the numbers only it held close). A thread that unshared
+  `CLONE_FS` gives a child it makes with `CLONE_FS` a copy of its root,
+  working directory and umask, not its own.
 - Native: a thread inside fwe's code during a `fork` (in a system call) is
   not stopped, so a write it makes to guest memory then (a `read`
   completing) might or might not reach the child.

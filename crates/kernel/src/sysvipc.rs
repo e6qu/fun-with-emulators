@@ -802,7 +802,7 @@ impl<K: Ord + Clone, V> Tracked<K, V> {
         self.changed.clear();
     }
     /// Forget the keys changed.
-    fn forget_changed(&mut self) {
+    pub(crate) fn forget_changed(&mut self) {
         self.changed.clear();
     }
     /// Each key set since an index last looked, with what it holds now,

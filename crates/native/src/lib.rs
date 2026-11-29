@@ -50,6 +50,8 @@ static LIVE_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 )]
 fn mark_exit() {
     fwe_kernel::timing::mark("exit");
+    // Out of a descriptor table it shares, what only it holds handed on.
+    fwe_kernel::fdgroup::leave(true);
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
         // Out of the address space others share, which it no longer uses.
@@ -288,6 +290,7 @@ impl Platform for NativePlatform {
     }
 
     fn kill_self(&mut self, sig: libc::c_int) -> ! {
+        fwe_kernel::fdgroup::leave(true);
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         mmgroup::leave();
         fwe_kernel::procreg::exiting(

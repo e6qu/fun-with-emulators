@@ -539,10 +539,32 @@ pub fn made(nr: u64, a: &[u64; 6], result: i64) -> Vec<i32> {
         | n::ACCEPT
         | n::ACCEPT4
         | n::MEMFD_CREATE
-        | n::INOTIFY_INIT1 => vec![result as i32],
+        | n::MEMFD_SECRET
+        | n::INOTIFY_INIT1
+        | n::PIDFD_OPEN
+        | n::PIDFD_GETFD
+        | n::OPEN_TREE
+        | n::OPEN_TREE_ATTR
+        | n::OPEN_BY_HANDLE_AT
+        | n::FSOPEN
+        | n::FSMOUNT
+        | n::FSPICK
+        | n::MQ_OPEN
+        | n::USERFAULTFD
+        | n::PERF_EVENT_OPEN
+        | n::FANOTIFY_INIT => vec![result as i32],
+        // A ruleset (not the ABI version a flag asks for).
+        n::LANDLOCK_CREATE_RULESET if a[2] == 0 => vec![result as i32],
         // A command that makes a descriptor (loading a program, or one by
         // its identity).
-        n::BPF if matches!(a[0], crate::bpf::BPF_PROG_LOAD | crate::bpf::BPF_PROG_GET_FD_BY_ID) => {
+        n::BPF
+            if matches!(
+                a[0],
+                crate::bpf::BPF_PROG_LOAD
+                    | crate::bpf::BPF_PROG_GET_FD_BY_ID
+                    | crate::bpfmap::BPF_MAP_CREATE
+            ) =>
+        {
             vec![result as i32]
         }
         // A new signalfd, not an existing one changed.

@@ -809,7 +809,47 @@ fn reply_path(pid: i32, token: u64, buf: &mut [u8; SUN_PATH]) -> Option<usize> {
 /// guest's descriptor range.
 pub fn fd_reply_socket() -> Option<Reply> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let token = NEXT.fetch_add(1, Ordering::Relaxed);
+    bound_socket(NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// The path of process `pid`'s reply socket `token` ([`fd_reply_socket`]).
+pub(crate) fn reply_socket_path(pid: i32, token: u64) -> Option<Vec<u8>> {
+    let mut buf = [0u8; SUN_PATH];
+    let len = reply_path(pid, token, &mut buf)?;
+    Some(buf[..len].to_vec())
+}
+
+/// The path of process `pid`'s descriptor server's socket
+/// ([`service_socket`]): its reply socket 0, which [`fd_reply_socket`]
+/// never gives.
+pub(crate) fn service_path(pid: i32) -> Option<Vec<u8>> {
+    reply_socket_path(pid, 0)
+}
+
+/// This process's descriptor server's socket ([`crate::fdgroup`]), bound
+/// at [`service_path`] (a socket an ended process of the same pid left
+/// there removed first), out of the guest's descriptor range; kept until
+/// [`remove_service_path`].
+pub(crate) fn service_socket() -> Option<i32> {
+    remove_service_path();
+    let r = bound_socket(0)?;
+    let sock = r.sock;
+    std::mem::forget(r);
+    Some(sock)
+}
+
+/// Remove this process's descriptor server's socket's path.
+pub(crate) fn remove_service_path() {
+    if let Some(p) = service_path(crate::host::pid().get())
+        && let Ok(c) = std::ffi::CString::new(p)
+    {
+        // SAFETY: a NUL-terminated path.
+        unsafe { libc::unlink(c.as_ptr()) };
+    }
+}
+
+/// A socket bound at this process's reply path `token`.
+fn bound_socket(token: u64) -> Option<Reply> {
     let me = crate::host::pid();
     let mut buf = [0u8; SUN_PATH];
     let len = reply_path(me.get(), token, &mut buf)?;

@@ -89,9 +89,12 @@ fn start_fresh(
     // Named as the new fwe will name it (a descriptor's file, by its name).
     let exe = fs.exec_fd(path).map_or_else(|| path.to_vec(), |fd| fs.fd_target(fd));
     let named = fwe_kernel::fs::exec_name(run_by, &exe);
-    // Out of the address space others share, once the exec is certain:
-    // the new program's is its own.
-    let leave = crate::mmgroup::leave;
+    // Out of the address space and descriptor table others share, once
+    // the exec is certain: the new program's are its own.
+    let leave = || {
+        crate::mmgroup::leave();
+        fwe_kernel::fdgroup::leave(false);
+    };
     crate::reexec(crate::Program { path, named: &named, args, env }, fs, k.tracer, &state, leave)
 }
 
@@ -109,6 +112,9 @@ fn exec_program(path: Vec<u8>, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<
     // A script runs its interpreter; the path run by names the program.
     let run_by = path.clone();
     let (path, args) = k.exec_target(path, args).map_err(err)?;
+    // A descriptor table shared with other processes: the new program's is
+    // a copy of it, every descriptor in it held here first.
+    k.fds_fetch_all(false);
     let fs = k.fs.as_ref().expect("filesystem configured");
     // An exec from a host fork child (macOS's libraries work only in a
     // process exec'd since its fork: Metal's shader compiler is out of a
@@ -179,9 +185,11 @@ fn exec_program(path: Vec<u8>, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<
     // first.
     fwe_kernel::release_robust_lists();
     fwe_kernel::timing::mark("exec: checked");
-    // Out of the address space others share before letting go of this
-    // process's view of it: the new program's is its own.
+    // Out of the address space and descriptor table others share before
+    // letting go of this process's view of them: the new program's are its
+    // own.
     crate::mmgroup::leave();
+    fwe_kernel::fdgroup::leave(false);
     fwe_kernel::mm::release_guest_memory();
     crate::jit::reset();
     crate::prepare::reset();

@@ -1273,6 +1273,27 @@ address space alike in several host processes, a group:
 | `fork` of a member | a copy of the `mm` | a copy, in no group |
 | `execve`, the end | the `mm` is let go | the member leaves the group |
 
+#### Shared descriptor tables
+
+On Linux, processes made with `CLONE_FILES` share one `files_struct`: a
+descriptor either opens is the other's at the same number, a close by
+either is both's, and a new descriptor takes the lowest number free in
+the one table. gVisor's Sentry makes its stub processes so, and has them
+map host files it opens after making them. A macOS process's descriptor
+table is its own, and a descriptor reaches another process only as
+`SCM_RIGHTS`, so fwe keeps a record of the table they share and moves
+copies between them:
+
+| | Linux | fwe |
+|---|---|---|
+| The clone | the child gets the `files_struct` | host `fork`; the child is entered as a holder of each copy the fork gave it |
+| A descriptor opened in one, used in another | the same file | before the call, a copy fetched from a process that holds it (over a Unix socket, with what fwe keeps for it) and put at its number |
+| A new number | the lowest free in the table | the lowest free in the table and in the process: one another process holds is moved, and the call's result, array or message names the new number |
+| `close`, `dup2` over a number, `close_range` | closes it for all | each other holder drops its copy at once (a pipe's reader sees its end) |
+| Close-on-exec | the table's | the table's: `F_SETFD` sets it for all |
+| `execve`, `unshare(CLONE_FILES)` | a copy of the table | each number fetched, then the process leaves with copies of all |
+| The end | its references go | numbers only it held handed to another member |
+
 #### Threads, clone and futexes
 
 Linux's `clone` is far more general than `pthread_create`, and shared
@@ -2763,8 +2784,10 @@ for none); `capset` of another fails with `EPERM`.
 **`unshare`, `clone`**: the process's record lists its namespaces.
 `CLONE_NEWUSER` is refused to a process with other threads (`EINVAL`) and
 in a `chroot` (`EPERM`). `CLONE_NEWPID` applies to children, and a second
-one before a child is made fails with `EINVAL`. `CLONE_FILES`, `CLONE_FS`
-and `CLONE_SYSVSEM` are accepted; `CLONE_THREAD`, `CLONE_SIGHAND` and
+one before a child is made fails with `EINVAL`. `CLONE_FILES` (which
+leaves a table shared with other processes with a copy of it, [Shared
+descriptor tables](#shared-descriptor-tables)), `CLONE_FS` and
+`CLONE_SYSVSEM` are accepted; `CLONE_THREAD`, `CLONE_SIGHAND` and
 `CLONE_VM` too in a process with one thread, and refused (`EINVAL`) with
 others, as Linux has it. A namespace's owner (`ns::set_owner`) is what
 `NS_GET_USERNS` gives; the `user.max_*_namespaces` limits (`ENOSPC`) count

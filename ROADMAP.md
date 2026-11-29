@@ -312,8 +312,6 @@ so programs that probe for them fall back.
   `set_tid` works in fwe's own pid namespaces.
 - **`fanotify`:** its permission events would hold every process's file
   calls on another's answer.
-- **`CLONE_FILES` without `CLONE_VM`:** two macOS processes cannot share a
-  descriptor table; the child gets a copy.
 - **Pipes over 64 KiB:** a host pipe holds no more.
 - **Setting the clock, time namespaces:** fwe's root lacks
   `CAP_SYS_TIME`; `CLONE_NEWTIME` fails with `EINVAL`.

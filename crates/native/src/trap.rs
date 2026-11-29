@@ -443,6 +443,7 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     let (before_x, before_sp, before_pstate) = (b.regs.x, b.regs.sp, b.regs.pstate);
     let regs = &mut b.regs;
     let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4], regs.x[5]];
+    KERNEL.before_call(nr, &args);
     let began = fwe_kernel::timing::call_began();
     if thread_clone {
         let a = if nr == CLONE {
@@ -859,6 +860,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
         unsafe { return_with_guest_mask(ctx) };
         return;
     }
+    KERNEL.before_call(nr, &args);
     let began = fwe_kernel::timing::call_began();
     if nr == fwe_abi::nr::CLONE || nr == fwe_abi::nr::CLONE3 {
         let a = if nr == fwe_abi::nr::CLONE {
