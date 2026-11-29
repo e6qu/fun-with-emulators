@@ -2258,6 +2258,23 @@ fn processes_share_an_address_space_made_after_their_clone() {
     );
 }
 
+/// A proc mounted inside a tmpfs is reached through the tmpfs's link to it,
+/// as gVisor's sandbox lays out its `/proc`: a file opens, the link reads
+/// as itself and a program runs through its descriptor's link there
+/// (`guests/c/proclink.c`).
+#[test]
+fn proc_inside_a_tmpfs_is_reached_through_its_link() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "proclink",
+        &[],
+        "mounted: 0 0 0\n\
+         the link: 17 sandbox-proc/self\n\
+         status through the link: read\n\
+         run through the link\n",
+    );
+}
+
 /// A forked child is in its parent's cgroup however the child's start and
 /// the parent's record of it interleave.
 #[test]

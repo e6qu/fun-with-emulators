@@ -213,6 +213,21 @@ fn at_or_under_joined(path: &[u8], dir: &[u8], name: &[u8]) -> bool {
         .is_some_and(|r| r.is_empty() || r.first() == Some(&b'/'))
 }
 
+/// The target of the link at `path` (from its root) in filesystem `id` of
+/// fwe's store, if a link is there.
+fn store_link(id: u64, path: &[u8]) -> Option<Vec<u8>> {
+    let fs = crate::filestore::fs::get(id, false).ok()?;
+    let t = fs.lock().ok()?;
+    let mut ino = t.root();
+    for comp in components(path) {
+        ino = t.lookup(ino, &comp).ok()?;
+    }
+    let st = t.stat(ino).ok()?;
+    (st.mode & crate::filestore::tree::S_IFMT == crate::filestore::tree::S_IFLNK)
+        .then(|| t.readlink(ino).ok())
+        .flatten()
+}
+
 /// Whether `path` ends in a slash after a name: it names a directory.
 pub fn trailing_slash(path: &[u8]) -> bool {
     path.ends_with(b"/") && path.iter().any(|&b| b != b'/')
@@ -1307,6 +1322,53 @@ impl Fs {
         self.synthetic_in(&m, fs_path)
     }
 
+    /// The path a walk of `ns` (a path in the namespace's view) reaches
+    /// through the links of fwe's store among its directories
+    /// (its last name is left as it is, for the caller to follow or not),
+    /// if one changed it: looked for only in a store mount (a tmpfs) that
+    /// one of fwe's own filesystems is mounted inside. gVisor's sandbox makes its
+    /// `/proc` a tmpfs whose `self` links to a `proc` mounted in it, and
+    /// runs a program by its descriptor's link there
+    /// (`/proc/self/fd/N`).
+    fn through_store_links(&self, ns: &[u8]) -> Option<Vec<u8>> {
+        let table = self.mnt.table();
+        let (m, _) = table.locate(ns);
+        let Source::Store(_) = &m.source else { return None };
+        if !table
+            .mounts
+            .iter()
+            .any(|o| o.source == Source::Synthetic && mounts::under(&o.point, &m.point).is_some())
+        {
+            return None;
+        }
+        let mut at = ns.to_vec();
+        let mut changed = false;
+        'walk: for _ in 0..MAX_SYMLINKS {
+            let comps = components(&at);
+            let mut prefix = b"/".to_vec();
+            let dirs = comps.len().saturating_sub(1);
+            for (i, c) in comps[..dirs].iter().enumerate() {
+                let next = mounts::join(&prefix, c);
+                let (mount, rest) = table.locate(&next);
+                if let Source::Store(id) = &mount.source
+                    && let Some(target) = store_link(*id, &mount.fs_path(&rest))
+                {
+                    let base = if target.first() == Some(&b'/') {
+                        self.to_ns(&normalize(b"/", &target))
+                    } else {
+                        normalize(&prefix, &target)
+                    };
+                    at = normalize(&base, &comps[i + 1..].join(&b'/'));
+                    changed = true;
+                    continue 'walk;
+                }
+                prefix = next;
+            }
+            return changed.then_some(at);
+        }
+        None
+    }
+
     /// The path in its filesystem of `fs_path` in mount `m` of one of fwe's
     /// own filesystems, as [`synthetic_ino`] takes it: `/proc/...` and
     /// `/sys/...`, and the others' by their type (`devpts:/0`).
@@ -2034,8 +2096,17 @@ impl Fs {
     /// also names a place outside the process's root, as Linux's walk
     /// reaches it: from a working directory a `chroot` left outside, or
     /// from a descriptor opened there (Chromium's sandbox keeps one of
-    /// `/proc` across its `chroot`).
+    /// `/proc` across its `chroot`). The links of fwe's store among its
+    /// directories are followed into the filesystems of fwe's mounted
+    /// there ([`Self::through_store_links`]).
     pub(crate) fn absolute_ns(&self, dirfd: i32, path: &[u8]) -> Option<Vec<u8>> {
+        let ns = self.absolute_ns_named(dirfd, path)?;
+        Some(self.through_store_links(&ns).unwrap_or(ns))
+    }
+
+    /// [`Self::absolute_ns`] as the names in `path` give it, no link
+    /// followed.
+    fn absolute_ns_named(&self, dirfd: i32, path: &[u8]) -> Option<Vec<u8>> {
         if path.first() == Some(&b'/') {
             return Some(self.to_ns(&normalize(b"/", path)));
         }
