@@ -3502,6 +3502,7 @@ Details: [/proc, /sys and /dev](#proc-sys-and-dev),
 | `meminfo`, `cpuinfo`, `stat`, `uptime`, `loadavg` | **host** | counters the host lacks read 0 |
 | `version`, `filesystems`, `config.gz`, `cmdline` | **emulated** | constant; `config.gz` sets the options of what fwe implements (cgroup controllers, message queues, `kcmp`, checkpoint/restore...) and says the rest is not set |
 | `mounts`, `partitions`, `keys`, `sysvipc`, `net` | **emulated** | from fwe's records, per namespace |
+| `fs` | **emulated** | empty: none of fwe's filesystems has a directory there (gVisor's gofer mounts a tmpfs on it) |
 | `modules`, `kallsyms`, `swaps`, `kmsg`, `vmstat`, `zoneinfo`, `interrupts`, `diskstats`, `locks`, `pressure` | **refused** | `ENOENT` |
 | `/proc/sys` | **enforced** | the sysctls fwe acts on: network, IPC, `user.max_*`, UTS names, and global ones (`fs`, `kernel.keys`, `core_pattern`, `printk`, `yama`, `unprivileged_bpf_disabled`, `pid_max`, `vm.max_map_count`); `vm.drop_caches` **kept**; others constant (writes `EACCES`) or absent (`ENOENT`) |
 | `/sys` | **emulated** | `fs/cgroup`, `kernel/security/lsm`, `devices/system/cpu` (host counts), the loop devices; `bus/cpu` and `class/block` linking to them (which sandboxes bind: WebKit's and Flatpak's `bwrap`); `bus` and `class` hold no others; `module`, `firmware`, `fs/bpf`, `kernel/mm` `ENOENT`; `debugfs`, `securityfs` mounts `ENODEV` |

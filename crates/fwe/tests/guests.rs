@@ -2275,6 +2275,35 @@ fn proc_inside_a_tmpfs_is_reached_through_its_link() {
     );
 }
 
+/// gVisor's gofer makes its root as on Linux: a tmpfs on `/proc/fs`, `/proc`
+/// bound recursively inside it without the unbindable tmpfs, its `self/fd`
+/// bound onto its `fs`, mounts pinned and checked through the bound proc,
+/// then `pivot_root(".", ".")` into the tmpfs and a chroot into the bound
+/// root (`guests/c/gofermount.c`).
+#[test]
+fn gvisors_gofer_makes_its_root() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "gofermount",
+        &[],
+        "slave: ok\n\
+         tmpfs on /proc/fs: ok\n\
+         unbindable: ok\n\
+         mkdir: ok\n\
+         proc bound in it: ok\n\
+         self/fd bound: ok\n\
+         root bound: ok\n\
+         root read-only: ok\n\
+         tmpfs read-only: ok\n\
+         pivot: ok\n\
+         descriptors through the bound self/fd: /etc\n\
+         proc unmounted: ok\n\
+         /proc/self: gone\n\
+         chroot: ok\n\
+         the root's file: there\n",
+    );
+}
+
 /// A forked child is in its parent's cgroup however the child's start and
 /// the parent's record of it interleave.
 #[test]

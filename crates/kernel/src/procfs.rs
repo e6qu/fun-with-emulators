@@ -340,8 +340,12 @@ const DIRS: &[DirDef] = &[
             (b"keys", DT_REG),
             (b"key-users", DT_REG),
             (b"net", DT_LNK),
+            (b"fs", DT_DIR),
         ],
     ),
+    // The filesystems' own directories: none of fwe's has one (Linux's
+    // are ext4's, jbd2's, nfsd's...).
+    (b"/proc/fs", &[]),
     (
         b"/proc/self",
         &[
