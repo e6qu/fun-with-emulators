@@ -2260,8 +2260,9 @@ fn processes_share_an_address_space_made_after_their_clone() {
 
 /// A proc mounted inside a tmpfs is reached through the tmpfs's link to it,
 /// as gVisor's sandbox lays out its `/proc`: a file opens, the link reads
-/// as itself and a program runs through its descriptor's link there
-/// (`guests/c/proclink.c`).
+/// as itself, a program runs through its descriptor's link there, and proc's
+/// `self/fd` bound into the tmpfs reopens a descriptor by its number, an
+/// `O_PATH` directory's as a directory to list (`guests/c/proclink.c`).
 #[test]
 fn proc_inside_a_tmpfs_is_reached_through_its_link() {
     c_guest_prints_on(
@@ -2271,6 +2272,9 @@ fn proc_inside_a_tmpfs_is_reached_through_its_link() {
         "mounted: 0 0 0\n\
          the link: 17 sandbox-proc/self\n\
          status through the link: read\n\
+         bound self/fd: 0, reopened by number: read\n\
+         an O_PATH directory reopened lists: yes\n\
+         an O_PATH directory reopened lists: yes\n\
          run through the link\n",
     );
 }

@@ -3,8 +3,13 @@
  * `sandbox-proc/self`, a proc mounted at `sandbox-proc`. A file of proc
  * opens through the link, the link reads as itself, and a program runs
  * through its descriptor's link there (runsc's umounter is run as
- * /proc/self/fd/N). */
+ * /proc/self/fd/N). proc's `self/fd` bound onto the tmpfs's `fd` reopens a
+ * descriptor by its number, as the Sentry's directfs reopens files (an
+ * O_PATH directory's as a directory to list). */
 int open(const char *path, int flags, ...);
+int openat(int dir, const char *path, int flags, ...);
+long write(int fd, const void *buf, unsigned long n);
+long syscall(long n, ...);
 long read(int fd, void *buf, unsigned long n);
 long readlink(const char *path, char *buf, unsigned long n);
 int close(int fd);
@@ -50,6 +55,33 @@ int main(int argc, char **argv) {
     char b[8] = {0};
     long got = fd >= 0 ? read(fd, b, 5) : -1;
     printf("status through the link: %s\n", got == 5 && strncmp(b, "Name:", 5) == 0 ? "read" : "missing");
+    mkdir("/t/proc/fd", 0777);
+    /* MS_BIND */
+    int r4 = mount("/t/proc/sandbox-proc/self/fd", "/t/proc/fd", 0, 0x1000, 0);
+    /* O_DIRECTORY | O_CLOEXEC */
+    int dir = open("/t/proc/fd", 0x4000 | 0x80000);
+    /* O_WRONLY | O_CREAT */
+    int f = open("/t/file", 0x1 | 0x40, 0644);
+    write(f, "again", 5);
+    char name[16];
+    snprintf(name, sizeof name, "%d", f);
+    /* O_NOCTTY | O_CLOEXEC */
+    int again = openat(dir, name, 0x100 | 0x80000);
+    char a[8] = {0};
+    long ra = again >= 0 ? read(again, a, 5) : -1;
+    printf("bound self/fd: %d, reopened by number: %s\n", r4,
+           ra == 5 && strncmp(a, "again", 5) == 0 ? "read" : "missing");
+    /* An O_PATH directory reopened to read: a directory open to list, the
+     * tmpfs's and the host's. */
+    const char *dirs[] = {"/t/proc", "/"};
+    for (int i = 0; i < 2; i++) {
+        int named = open(dirs[i], 0x200000 | 0x80000);
+        snprintf(name, sizeof name, "%d", named);
+        int listed = openat(dir, name, 0x100 | 0x80000);
+        char d[256];
+        long nd = listed >= 0 ? syscall(61, listed, d, sizeof d) : -1;
+        printf("an O_PATH directory reopened lists: %s\n", nd > 0 ? "yes" : "no");
+    }
     char path[64];
     snprintf(path, sizeof path, "/t/proc/self/fd/%d", exe);
     char *args[] = {"proclink", "again", 0};

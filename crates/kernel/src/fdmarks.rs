@@ -763,6 +763,33 @@ pub fn duplicated(old: i32, new: i32) {
     }
 }
 
+/// `new` is a new open file description of the file `old` is open on (a
+/// reopen through `/proc/self/fd/N`): what describes the file (where it
+/// was opened, the device its node is, a synthesized directory or file of
+/// fwe's) is `new`'s too; what describes `old`'s description (`O_PATH`,
+/// its open flags, its owner, an epoll set's or eventfd's state) is not.
+pub fn reopened(old: i32, new: i32) {
+    crate::procfile::duplicated(old, new);
+    crate::synthdir::duplicated(old, new);
+    let mut r = records();
+    let mark = match r.get(&old).cloned() {
+        Some(rec) => {
+            let mark = rec.mark.filter(|m| !matches!(m, Mark::Path));
+            insert(&mut r, new, Record { mark, net: None, open: None, ..rec });
+            mark
+        }
+        None => {
+            take(&mut r, new);
+            None
+        }
+    };
+    drop(r);
+    // One more descriptor of a message queue: its holders count it.
+    if let Some(Mark::Mq(_)) = mark {
+        crate::mqueue::sync_holdings(&[]);
+    }
+}
+
 /// Every record, for a process fwe re-executes or a VM fork child (one
 /// whose descriptor does not survive is never trusted there).
 pub fn save(e: &mut Enc) {

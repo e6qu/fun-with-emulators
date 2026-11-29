@@ -828,6 +828,11 @@ impl<P: Platform> Kernel<P> {
                     if crate::fdmarks::proc_link(fd).is_some() {
                         return self.open_proc_link(dirfd as i32, &path, flags);
                     }
+                    // A file of fwe's store (a memfd's, a tmpfs's): a new
+                    // description of it, as Linux opens the file again.
+                    if let Some(file) = crate::filestore::desc::of(fd) {
+                        return self.reopen_stored(fd, file, flags);
+                    }
                     if crate::fs::has_path(fd, &target) {
                         // Reopen the file, as Linux does: the same one, in
                         // the mount it was opened through, whatever has
@@ -839,11 +844,6 @@ impl<P: Platform> Kernel<P> {
                             return err(e);
                         }
                         return reopen(fd, flags);
-                    }
-                    // A file of fwe's store (a memfd's): a new description
-                    // of it, as Linux opens the file again.
-                    if let Some(file) = crate::filestore::desc::of(fd) {
-                        return self.reopen_stored(fd, file, flags);
                     }
                     // A pipe, socket or the like: a new descriptor for it.
                     let cmd = if flags & fcntl::O_CLOEXEC != 0 {
@@ -4782,7 +4782,7 @@ fn reopen(fd: i32, flags: u64) -> i64 {
         // Through a detached tree's descriptor: a file open in that tree's
         // mount, with its flags (a read-only clone stays read-only).
         Some((id, mflags, fstype)) => crate::fdmarks::opened_in_tree(new, id, mflags, fstype),
-        None => crate::fdmarks::duplicated(fd, new),
+        None => crate::fdmarks::reopened(fd, new),
     }
     new as i64
 }
