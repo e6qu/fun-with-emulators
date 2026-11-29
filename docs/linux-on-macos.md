@@ -1161,6 +1161,7 @@ and starting a new program in place.
 |---|---|---|---|
 | `fork` | copy-on-write of private pages | host `fork`: copy-on-write for `MAP_PRIVATE`, sharing for `MAP_SHARED` | no host fork: a fresh fwe process is sent a copy of every slab page that exists |
 | `vfork` / `CLONE_VM \| CLONE_VFORK` | child borrows the parent's memory | host `fork` with the private ranges set to inherit by sharing (`minherit`) | child fetches pages on first touch and sends back what it changed |
+| `CLONE_VM` without `CLONE_THREAD` | two processes, one `mm` | host `fork` sharing the private ranges, then every change of the address space passed to the other processes ([Shared address spaces](#shared-address-spaces)) | refused (`ENOSYS`) |
 
 macOS's `fork` copies memory while the parent's other threads keep
 running, gives the child none of the parent's kqueues, and does not
@@ -1206,9 +1207,11 @@ closes it, and a child it forks does not keep it), so it resumes when the
 child execs or exits, whatever the child started, and sees what the child
 wrote.
 fwe's own memory is not shared, so the child's `mmap` and `munmap` stay
-its own. Natively, `CLONE_VM` without `CLONE_VFORK` is the same fork
-without the wait; the VM backend refuses it (`ENOSYS`), since the same
-memory MUST NOT be in two VMs at once.
+its own. Natively, `CLONE_VM` without `CLONE_VFORK` makes a process that
+shares the address space from then on
+([Shared address spaces](#shared-address-spaces)); the VM backend
+refuses it (`ENOSYS`), since the same memory MUST NOT be in two VMs at
+once.
 
 **VM backend** (`crates/native/src/hv/fork.rs`): the child is a fresh
 `fwe --hv-fork-child` started with `posix_spawn`. The parent hands it its
@@ -1250,6 +1253,25 @@ sequenceDiagram
   child that moves descriptors into place before exec (Go's does).
 - The VM itself and kqueues do not cross; kqueues are rebuilt from fwe's
   records.
+
+#### Shared address spaces
+
+On Linux, a process made with `CLONE_VM` and without `CLONE_THREAD` runs
+in its maker's `mm`: a mapping either makes later, its unmapping, its
+protection and the break are both's. gVisor's systrap makes its stub
+processes so, and changes their memory with system calls it makes them
+run. macOS has no two processes in one address space, so fwe keeps one
+address space alike in several host processes, a group:
+
+| | Linux | fwe, native |
+|---|---|---|
+| The clone | the child gets the `mm` | host `fork` with the private ranges inherited by sharing; the child joins the maker's group over Mach |
+| `mmap`, `munmap`, `mprotect`, `mremap`, `madvise`, `brk`, `mlock`, `mseal`, `shmat`, `shmdt`, a stack's growth | under the `mm`'s lock | under the group's lock; the caller sends each other member the state of the ranges it changed, and each maps the caller's memory there (`mach_vm_remap`, shared) and takes its record, before the call returns |
+| Placement | one `mm` to fit in | a place free in every member |
+| Code mapped later | runs | runs by translation ([jit.md](jit.md)); `ic ivau` drops the translations in every member |
+| Private futex | keyed by the `mm` | keyed by the group, in the shared table |
+| `fork` of a member | a copy of the `mm` | a copy, in no group |
+| `execve`, the end | the `mm` is let go | the member leaves the group |
 
 #### Threads, clone and futexes
 

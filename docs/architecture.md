@@ -570,6 +570,54 @@ flag for it and marked again in the new program, and the kqueues it
 closes (epoll sets, timerfds, process descriptors) are made again at
 their numbers, an epoll set's duplicates too.
 
+### Shared address spaces
+
+A process made with `CLONE_VM` and without `CLONE_THREAD` or
+`CLONE_VFORK` (gVisor's systrap stubs) shares its maker's address space,
+which is a host process of its own (model in
+[linux-on-macos.md](linux-on-macos.md#shared-address-spaces)). Such
+processes form a group (`crates/kernel/src/mmgroup.rs`,
+`crates/native/src/mmgroup.rs`):
+
+- **Forming:** `do_fork` puts the maker in a group of its own if it is in
+  none (a name, a helper thread with a Mach receive right), writes the
+  code it prepared whole (`lazycode::settle`) and takes the group's lock.
+  The child's bootstrap port, for the fork, is a receive right of the
+  maker's: the child sends its task port and its helper's port there, and
+  the maker tells every member of it, then answers with the real
+  bootstrap port and every member's ports (as the VM backend's fork hands
+  over its state). The maker holds its record of the members across the
+  host `fork`, so no thread holds it in the child.
+- **The lock:** one per group, in the process store's `MmGroups` area
+  (`keylock`, taken over from a holder that ended). Every call that can
+  change the address space (`mmgroup::changes_memory`), a stack's growth
+  and a file view's first write take it before looking at the address
+  space, and so does any other fork of a member, so none comes between a
+  change and its passing on.
+- **A change:** `Kernel::in_shared_space` notes the ranges the call
+  touches before and after it runs, and how (`mmgroup::Kind`: the record
+  alone, the protections, the memory), then sends each member a
+  `mmgroup::Change` per range: the record's areas there (the files they
+  hold travel as file ports), fwe's sets of ranges, the break and the
+  ranges whose code runs by translation. The member's helper drops what
+  it translated there, maps the sender's memory over its own guest memory
+  in the range (`mach_vm_remap` from the sender's task, shared, inheriting
+  by copy), gives it the sender's protections, and takes the record
+  (`mm::adopt`). The call returns once each member has answered; a member
+  whose task ended is let go.
+- **Placement:** a mapping without a fixed address goes where every
+  member's task is free (`Kernel::place`); a fixed one over fwe's own
+  memory in any member fails (`ENOMEM`), as over this process's.
+- **Code:** what a member maps executable after the group formed runs by
+  translation, and an instruction-cache invalidation drops the
+  translations made from the line in every member (`mmgroup::flush`).
+- **Futexes:** a private futex in a group waits in the shared table keyed
+  by the group (bit 62 set), and a wake reaches a waiter queued in the
+  process's own table before the group formed too.
+- **Leaving:** `execve` (once the exec is certain) and the end of a member
+  tell every other member, under the lock; a fork child of a member is in
+  no group.
+
 ### Process records and the process store
 
 Each process has a record (`crates/kernel/src/procreg.rs`), one per host
@@ -1926,6 +1974,10 @@ mark what holds in one backend only.
 
 - A `vfork` child shares the guest's memory but not its mappings (an
   `mmap`, `munmap` or `mprotect` in it stays in the child).
+- A process sharing its address space with others
+  ([Shared address spaces](#shared-address-spaces)) that is ended by
+  `SIGKILL` while it passes a change on leaves the members it had not
+  reached without the change.
 - A process made with `CLONE_FILES` has a copy of its parent's descriptor
   table, not the table itself: a descriptor either opens or closes
   afterwards is its own. A thread that unshared `CLONE_FS` gives a child
