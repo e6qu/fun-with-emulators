@@ -3190,7 +3190,11 @@ the adoption itself (`crates/kernel/src/reaper.rs`):
   signal mailbox), and the parent then runs the watcher and waits for it
   as for one it adopted, its stops too, one made before the watcher
   followed it among them (runc makes each container's init so, gVisor's
-  traced stubs each new stub process). A `wait` about to find no
+  traced stubs each new stub process). The watcher looks at a process's
+  stops as the host tells it of a signal to it, so a followed process
+  that stops or continues itself (a `SIGSTOP` it sends itself, which fwe
+  posts with no host signal) signals itself with fwe's wake signal, which
+  it takes as nothing. A `wait` about to find no
   children looks through the records for such a child first, so it finds
   one whose note is still on its way.
 

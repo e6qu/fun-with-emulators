@@ -409,15 +409,17 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) {
 /// Tell this process's parent (one of fwe's) that it stopped or continued
 /// (`code`, with `status`): `SIGCHLD` through its mailbox, which it takes
 /// as Linux's parent takes one ([`take_notes`]), and its `wait` looks.
+/// A foster child's parent, and a reaper that adopted it, follow it
+/// instead ([`crate::reaper`]): they look at its stops as the host tells
+/// them of a signal to it, so it signals itself (fwe's wake signal, which
+/// it takes as nothing), as a stop or continue it sent itself is no host
+/// signal.
 fn notify_parent(code: i32, status: i32) {
-    // A foster child's parent follows it as a reaper does
-    // ([`crate::reaper`]): its host parent is not told.
-    let Some(parent) = host::parent_pid().filter(|&p| p.get() > 1 && host::is_fwe(p)) else {
+    let parent = host::parent_pid().filter(|&p| p.get() > 1 && host::is_fwe(p));
+    let Some(parent) = parent.filter(|_| !crate::procreg::own_foster()) else {
+        host::kill_process(host::pid_now(), host::WAKE_SIGNAL);
         return;
     };
-    if crate::procreg::own_foster() {
-        return;
-    }
     let me = (host::pid_now().get(), crate::creds::real_uid());
     if crate::signote::queue_from(parent, signal::SIGCHLD, code, status as u64, me).is_ok() {
         host::kill_process(parent, host::WAKE_SIGNAL);

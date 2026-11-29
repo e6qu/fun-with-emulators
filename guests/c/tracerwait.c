@@ -1,7 +1,8 @@
 /* A tracer waits for its children as any parent does: one it does not
  * trace that ends (waitid), and one its tracee made with CLONE_PARENT,
  * which is the tracer's, as gVisor's Sentry waits for each stub process a
- * traced stub makes: wait4 with WUNTRACED sees it stop itself. */
+ * traced stub makes: wait4 with WUNTRACED sees it stop itself, after
+ * the tracer is waiting. */
 int printf(const char *fmt, ...);
 int fflush(void *f);
 int fork(void);
@@ -15,6 +16,7 @@ int wait4(int pid, int *status, int options, void *ru);
 int waitid(int idtype, int id, void *info, int options);
 void _exit(int code);
 unsigned alarm(unsigned s);
+int nanosleep(const void *req, void *rem);
 
 #define SIGKILL 9
 #define SIGSTOP 19
@@ -49,6 +51,9 @@ int main(void) {
         kill(getpid(), SIGSTOP);
         long f = raw_clone(CLONE_PARENT | SIGCHLD);
         if (f == 0) {
+            /* Stopped once the tracer follows it and waits. */
+            long ts[2] = {0, 300 * 1000 * 1000};
+            nanosleep(ts, 0);
             kill(getpid(), SIGSTOP);
             _exit(0);
         }
