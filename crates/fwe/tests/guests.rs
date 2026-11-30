@@ -4618,6 +4618,10 @@ fn alpine_podman_runs_an_image_with_runsc() {
         );
         if !out.status.success() && (step != "run" || out.status.code().is_none()) {
             print_last_calls(&trace);
+        }
+        // The run's whole trace (its gofer's and Sentry's calls among it),
+        // and any failed step's, for CI to keep.
+        if step == "run" || !out.status.success() {
             let _ = std::fs::create_dir_all(&kept);
             let _ = std::fs::copy(&trace, kept.join(format!("podman-runsc-{step}.trace")));
         }
