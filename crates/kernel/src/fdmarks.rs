@@ -831,6 +831,7 @@ fn decode_origin(d: &mut Dec) -> Option<Origin> {
 /// the mount's flags and type, its path), whether it is an `O_PATH`
 /// descriptor, and its open flags. A Linux file keeps these wherever it
 /// goes; the host descriptor alone is only the file of one layer.
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn export(fd: i32) -> Option<crate::scm::Export> {
     let rec = record(fd)?;
     let path = rec.mark == Some(Mark::Path);
@@ -855,6 +856,7 @@ pub(crate) fn export(fd: i32) -> Option<crate::scm::Export> {
 /// The mount it names is one of the sender's namespace's table, so the
 /// file is left unplaced in this process's (mount id 0, which no mount
 /// has): what needs its mount finds one of its overlay, or none.
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn import(fd: i32, d: &mut Dec) -> bool {
     let origin = decode_origin(d).map(|o| Origin { mount: 0, ..o });
     let path = d.bool();
