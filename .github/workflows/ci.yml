@@ -364,6 +364,45 @@ jobs:
           name: jdk-traces
           path: target/tmp/jdk-traces
 
+  # gVisor's runsc, ported to 16 KiB pages (tools/gvisor/asahi-16k.patch,
+  # built by tools/gvisor/build.py from pinned commits; nothing of gVisor is
+  # kept in the repository), as Podman's runtime: an image's container, and
+  # the JDK workload, as root and rootless. It runs here only (FWE_RUNSC).
+  runsc-16k:
+    name: runsc 16 KiB (macos-26)
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: target/fetched-packages
+          key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
+      - run: cargo build -p fwe
+      - uses: actions/cache@v4
+        id: runsc
+        with:
+          path: ${{ runner.temp }}/runsc
+          key: runsc-16k-${{ hashFiles('tools/gvisor/**', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
+      - if: steps.runsc.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          cache: false
+      - if: steps.runsc.outputs.cache-hit != 'true'
+        run: python3 tools/gvisor/build.py target/debug/fwe target/fetched-packages "$RUNNER_TEMP/roots" "$RUNNER_TEMP/gv" "$RUNNER_TEMP/runsc" --asahi-16k
+      # One at a time: each runs Podman, runsc and its Sentry.
+      - run: cargo test -p fwe --test guests -- with_runsc --test-threads=1 --nocapture
+        env:
+          FWE_RUNSC: ${{ runner.temp }}/runsc
+      # Each step's failed calls (a run's in full) and runsc's logs.
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runsc-traces
+          path: target/tmp/test-traces
+
   # The Homebrew formula (Formula/fwe.rb), built from this commit's source
   # in place of a release's, installed and tested as a user would.
   homebrew:
