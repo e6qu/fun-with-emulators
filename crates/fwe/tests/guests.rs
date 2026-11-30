@@ -2418,6 +2418,21 @@ fn sys_buses_and_classes_as_sandboxes_bind_them() {
     );
 }
 
+/// Paths through another process's root and working directory
+/// (`/proc/PID/root`, `/proc/PID/cwd`) go on in that process's mount
+/// namespace (`guests/c/procroot.c`), as runsc reaches a container's root
+/// through its gofer's.
+#[test]
+fn paths_through_another_process_root_are_in_its_mount_namespace() {
+    // Linux 7.0's output, on arm64.
+    c_guest_prints(
+        "procroot",
+        &[],
+        "through its root: the child's\nthrough its working directory: the child's\n\
+         in the parent's namespace: errno 2\nchild exited: 0\n",
+    );
+}
+
 /// A jump to nowhere with a return address of 0, as a gVisor stub thread
 /// has, under `--strace`: the program dies of SIGSEGV and fwe's trace
 /// reports the fetch fault, reading no code where the return address's

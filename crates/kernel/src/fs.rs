@@ -1471,6 +1471,11 @@ impl Fs {
         let absolute = match own_or_other(&absolute) {
             Ok(a) => a,
             Err((host, pid, sub)) => {
+                // A path through its root or working directory is the
+                // resolver's to follow, in its view ([`resolve_other`]).
+                if host.is_some() && (sub.starts_with(b"/root/") || sub.starts_with(b"/cwd/")) {
+                    return None;
+                }
                 return Some(match host {
                     Some(h) if sub == b"/fd" => match crate::procreg::read(h) {
                         Some(_) => crate::procfs::Entry::Dir,
@@ -1503,6 +1508,8 @@ impl Fs {
                 MagicLink::Cwd => self.cwd.clone(),
                 MagicLink::Root => b"/".to_vec(),
                 MagicLink::Fd(fd) => self.fd_target(fd),
+                // In the other process's view: the resolver's to follow.
+                MagicLink::Other { .. } => return None,
             };
             if !base.starts_with(b"/") {
                 return None;
@@ -3552,13 +3559,21 @@ fn resolve_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<R
                     }
                     return resolve_in(v, fcntl::AT_FDCWD as i32, &guest, true);
                 }
+                if follow_final && let Some(MagicLink::Other { host, cwd }) = link {
+                    return resolve_other(v, host, cwd, b"", true);
+                }
                 return done(here, comp, false);
             }
             let link = match m.fstype {
                 FsType::Proc => mounts::under(&child_ns, &m.point).and_then(proc_magic_link),
                 _ => None,
             };
+            if let Some(MagicLink::Other { host, cwd }) = link {
+                let rest: Vec<&[u8]> = pending.iter().rev().map(|c| &c[..]).collect();
+                return resolve_other(v, host, cwd, &rest.join(&b'/'), follow_final);
+            }
             let next = match link {
+                Some(MagicLink::Other { .. }) => unreachable!("followed above"),
                 Some(MagicLink::Fd(fd)) => match overlay_here(&table, &root_ns, fd)? {
                     Some(here) => here,
                     None if let Some(here) = store_here(&table, &root_ns, fd)? => here,
@@ -3788,11 +3803,18 @@ enum MagicLink {
     Fd(i32),
     Cwd,
     Root,
+    /// Another process's root or (`cwd`) working directory: a path
+    /// through it goes on in that process's view ([`resolve_other`]).
+    Other {
+        host: crate::ids::HostPid,
+        cwd: bool,
+    },
 }
 
 /// The magic link at `rel` in a `proc` mount (`self/fd/3`, `self/cwd`,
 /// and the like, `self` also as this process's pid or `thread-self`), if it
-/// is one of this process's.
+/// is one of this process's, or another process's root or working
+/// directory.
 fn proc_magic_link(rel: &[u8]) -> Option<MagicLink> {
     let parts: Vec<&[u8]> = rel.split(|&b| b == b'/').filter(|p| !p.is_empty()).collect();
     let own = |p: &[u8]| {
@@ -3808,8 +3830,34 @@ fn proc_magic_link(rel: &[u8]) -> Option<MagicLink> {
         }
         [who, b"cwd"] if own(who) => Some(MagicLink::Cwd),
         [who, b"root"] if own(who) => Some(MagicLink::Root),
+        [who, which @ (b"root" | b"cwd")] => {
+            let pid = std::str::from_utf8(who).ok()?.parse::<i32>().ok()?;
+            let host = crate::pidns::to_host(pid)?;
+            Some(MagicLink::Other { host, cwd: which == b"cwd" })
+        }
         _ => None,
     }
+}
+
+/// The rest of a path, `rest`, walked through another process's root or
+/// (`cwd`) working directory (`/proc/<pid>/root`, `/proc/<pid>/cwd`),
+/// resolved in that process's view: its mount namespace, from its root or
+/// working directory, as Linux goes on in the other process's `fs_struct`
+/// (runsc reaches a container's root so, through its gofer's).
+fn resolve_other(
+    v: &View,
+    host: crate::ids::HostPid,
+    cwd: bool,
+    rest: &[u8],
+    follow_final: bool,
+) -> Result<Resolved, i32> {
+    let o = OtherView::of(host).ok_or(errno::ENOENT)?;
+    let ns = Ns::join(&o.mnt, 0)?;
+    let cwd_path = from_ns(&o.root, &o.cwd).unwrap_or_else(|| b"/".to_vec());
+    let view =
+        View { root: v.root, root_host: v.root_host, ns: &ns, proc_root: &o.root, cwd: &cwd_path };
+    let start: &[u8] = if cwd { &cwd_path } else { b"/" };
+    resolve_in(&view, fcntl::AT_FDCWD as i32, &mounts::join(start, rest), follow_final)
 }
 
 /// The magic link of the process's that `rel` (a path in a `proc` mount)

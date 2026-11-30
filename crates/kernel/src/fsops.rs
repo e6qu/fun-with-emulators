@@ -3437,8 +3437,12 @@ impl<P: Platform> Kernel<P> {
         let in_proc = crate::mounts::join(b"/proc", &fs_path);
         let (Some(Some(host)), sub) = crate::fs::proc_target_of(&in_proc)? else { return None };
 
-        // Linux's `PTRACE_MODE_READ_FSCREDS`.
-        if !crate::procpid::TRACER_ONLY.contains(&&sub[..]) || self.may_access(host, false, true) {
+        // Linux's `PTRACE_MODE_READ_FSCREDS`: also for a path through
+        // another process's root or working directory.
+        let through = sub.starts_with(b"/root/") || sub.starts_with(b"/cwd/");
+        if !(through || crate::procpid::TRACER_ONLY.contains(&&sub[..]))
+            || self.may_access(host, false, true)
+        {
             return None;
         }
         Some(errno::EACCES)

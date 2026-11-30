@@ -1585,7 +1585,11 @@ macOS has no `/proc` or `/sys`; fwe serves them as filesystems of its own:
   ([Socket calls](#socket-calls)). The sockets are fwe's processes' in the
   namespace, as the host reports each (`PROC_PIDFDSOCKETINFO`), with the
   namespace's port numbers.
-- `/proc/self/fd/N`, `cwd` and `root` behave as magic links.
+- `/proc/self/fd/N`, `cwd` and `root` behave as magic links; a path
+  through another process's `/proc/PID/root` or `cwd` goes on in that
+  process's mount namespace, from its root or working directory, for a
+  reader that could trace it (runsc reaches a container's root so,
+  through its gofer's).
 - `/dev/null`, `zero`, `random`, `urandom` and `tty` are the host's,
   wherever the root filesystem's `/dev` is (a sandbox's `pivot_root`
   keeps the old root under the new one, and binds its nodes from there);
