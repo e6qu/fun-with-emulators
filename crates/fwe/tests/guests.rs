@@ -121,10 +121,11 @@ fn run_bounded_for(cmd: Command, input: &[u8], limit: Duration) -> Output {
     run_bounded_inner(cmd, input, limit, false).0
 }
 
-/// At a timeout: the processes of the guest's process group `pgid` (a VM's
-/// fork children among them), and those running under the guest's root
-/// that left it (a daemon's double fork, as podman's conmon), each
-/// sampled ([`sample_process`]). They are left running (a daemon the test
+/// At a timeout, or once processes outlive the guest holding its output:
+/// the processes of the guest's process group `pgid` (a VM's fork
+/// children among them), and those running under the guest's root that
+/// left it (a daemon's double fork, as podman's conmon), each sampled
+/// ([`sample_process`]). They are left running (a daemon the test
 /// goes on using among them).
 fn sample_strays(cmd: &Command, pgid: u32) {
     let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -271,18 +272,26 @@ fn run_bounded_inner(mut cmd: Command, input: &[u8], limit: Duration, vm: bool) 
             // Dropping `stdin` closes it, signalling EOF to the guest.
         });
     }
-    let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-    let out_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr.read_to_end(&mut buf);
-        buf
-    });
+    // Each pipe read to its end, what came so far kept where the test can
+    // take it if a process outliving the guest holds the pipe.
+    let reader = |mut from: Box<dyn Read + Send>| {
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = got.clone();
+        let thread = std::thread::spawn(move || {
+            let mut chunk = vec![0u8; 1 << 16];
+            loop {
+                match from.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => into.lock().unwrap().extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        (thread, got)
+    };
+    let out_reader = reader(Box::new(child.stdout.take().unwrap()));
+    let err_reader = reader(Box::new(child.stderr.take().unwrap()));
 
     let start = Instant::now();
     let mut timed_out = false;
@@ -342,8 +351,14 @@ fn run_bounded_inner(mut cmd: Command, input: &[u8], limit: Duration, vm: bool) 
     }
     // Readers finish once the pipes close: at the exit of the last process
     // holding them, which might have left the group. One still holding them
-    // a while later is reported, not waited for.
-    let joined = |reader: std::thread::JoinHandle<Vec<u8>>, which: &str| {
+    // a while later is reported, with what each such process does, and
+    // what came through the pipe so far is the output.
+    let mut sampled = false;
+    let mut joined = |(reader, got): (
+        std::thread::JoinHandle<()>,
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    ),
+                      which: &str| {
         let start = Instant::now();
         while !reader.is_finished() {
             if start.elapsed() > Duration::from_secs(10) {
@@ -357,11 +372,16 @@ fn run_bounded_inner(mut cmd: Command, input: &[u8], limit: Duration, vm: bool) 
                     let fwe: Vec<&str> = all.lines().filter(|l| l.contains("fwe")).collect();
                     eprintln!("--- fwe processes now:\n{}", fwe.join("\n"));
                 }
-                return Vec::new();
+                if !sampled {
+                    sampled = true;
+                    sample_strays(&cmd, child.id());
+                }
+                return std::mem::take(&mut *got.lock().unwrap());
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        reader.join().unwrap()
+        reader.join().unwrap();
+        std::mem::take(&mut *got.lock().unwrap())
     };
     let stdout = joined(out_reader, "standard output");
     let stderr = joined(err_reader, "standard error");
