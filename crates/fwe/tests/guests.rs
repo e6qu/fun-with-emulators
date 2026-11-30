@@ -5020,11 +5020,17 @@ fn runsc_done(root: &Path, tag: &str) {
 }
 
 /// `podman run` with gVisor's runsc as the runtime, logging to
-/// `/tmp/runsc/`, of the rest of the command line, `args`.
-fn podman_runsc(args: &str) -> String {
+/// `/tmp/runsc/`, of the rest of the command line, `args`. A `rootless`
+/// run's runsc leaves cgroups alone (`--ignore-cgroups`), as it does on
+/// Linux: there its sandbox's device filter, a
+/// `BPF_PROG_TYPE_CGROUP_DEVICE` program, is the initial user namespace's
+/// `CAP_BPF` or `CAP_SYS_ADMIN` to load, and `runsc create` refuses the
+/// `--rootless` that would go on without it.
+fn podman_runsc(args: &str, rootless: bool) -> String {
+    let cgroups = if rootless { "--runtime-flag ignore-cgroups " } else { "" };
     format!(
         "podman --runtime runsc --runtime-flag debug --runtime-flag debug-log=/tmp/runsc/ \
-         run --rm --network=none {args}"
+         {cgroups}run --rm --network=none {args}"
     )
 }
 
@@ -5033,26 +5039,37 @@ fn podman_runsc(args: &str) -> String {
 /// `tools/gvisor/asahi-16k.patch`), on its systrap platform, as root and
 /// then rootless: as an ordinary user, in a user namespace `newuidmap`
 /// maps from `/etc/subuid`, with its storage in the user's home. The
-/// container's programs run on gVisor's kernel, its cgroup and namespaces
-/// made by runsc; the container's exit status is podman's, and `--rm`
-/// leaves no container behind.
+/// container's programs run on gVisor's kernel, its namespaces made by
+/// runsc; the container's exit status is podman's, and `--rm` leaves no
+/// container behind. As root, the sandbox is in a cgroup runsc made with
+/// the container's limits: gVisor's memory is the cgroup's `memory.max`
+/// (rootless, runsc leaves cgroups alone, as on Linux: [`podman_runsc`]).
 #[test]
 fn alpine_podman_runs_an_image_with_runsc() {
     let Some(runsc) = runsc_dir() else { return };
     let root = runsc_podman_root(&runsc, "podman-runsc");
     let _workload = workload();
     runsc_prepare(&root);
-    let run_in_runsc =
-        podman_runsc(&format!("docker.io/library/alpine:3.20 sh -c {}", shell_quote(IN_RUNSC)));
+    let image = "docker.io/library/alpine:3.20";
+    let in_runsc =
+        |rootless| podman_runsc(&format!("{image} sh -c {}", shell_quote(IN_RUNSC)), rootless);
+    let limited = podman_runsc(
+        &format!("--memory=300m {image} awk '/^MemTotal:/ {{ print $2 }}' /proc/meminfo"),
+        false,
+    );
     let ps = "podman ps -a --format '{{.ID}}'";
     let load = "podman load -q -i /tmp/alpine.tar";
     let loaded = runsc_step(&root, "load", load, false);
-    let run = runsc_step(&root, "run", &run_in_runsc, false);
+    let run = runsc_step(&root, "run", &in_runsc(false), false);
     let after = runsc_step(&root, "ps", ps, false);
+    let memory = runsc_step(&root, "memory-limit", &limited, false);
     let user_loaded = runsc_step(&root, "user-load", &format!("{ROOTLESS_ENV} {load}"), true);
-    let user_run = runsc_step(&root, "user-run", &format!("{ROOTLESS_ENV} {run_in_runsc}"), true);
+    let user_run =
+        runsc_step(&root, "user-run", &format!("{ROOTLESS_ENV} {}", in_runsc(true)), true);
     let user_after = runsc_step(&root, "user-ps", &format!("{ROOTLESS_ENV} {ps}"), true);
     runsc_done(&root, "runsc");
+    // 300 MiB, in KiB.
+    assert_eq!(stdout(&memory), "307200\n", "{}", String::from_utf8_lossy(&memory.stderr));
     // gVisor's kernel's release and first log line, not the host's.
     let want = "3.20.10\npid 1\n0\n4.19.0-gvisor\nStarting gVisor...\nwritable\n";
     for (loaded, run, after) in [(&loaded, &run, &after), (&user_loaded, &user_run, &user_after)] {
@@ -5104,9 +5121,12 @@ fn alpine_podman_runs_the_jdk_workload_with_runsc() {
          {bin}/java {errors} -cp /tmp/out Main 4",
         files.join(" ")
     );
-    let run_jdk = podman_runsc(&format!("--rootfs /home/user/jdk sh -c {}", shell_quote(&work)));
-    let run = runsc_step(&root, "jdk-run", &run_jdk, false);
-    let user_run = runsc_step(&root, "jdk-user-run", &format!("{ROOTLESS_ENV} {run_jdk}"), true);
+    let run_jdk = |rootless| {
+        podman_runsc(&format!("--rootfs /home/user/jdk sh -c {}", shell_quote(&work)), rootless)
+    };
+    let run = runsc_step(&root, "jdk-run", &run_jdk(false), false);
+    let user_run =
+        runsc_step(&root, "jdk-user-run", &format!("{ROOTLESS_ENV} {}", run_jdk(true)), true);
     runsc_done(&root, "runsc-jdk");
     for run in [&run, &user_run] {
         assert_eq!(stdout(run), JDK_WORKLOAD_OUT, "{}", String::from_utf8_lossy(&run.stderr));
