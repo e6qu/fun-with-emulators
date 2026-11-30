@@ -430,69 +430,6 @@ pub fn protection_changes() -> u64 {
     PROTECTION_CHANGES.load(Ordering::SeqCst)
 }
 
-/// The page sizes a session of fwe can show the guest natively, as a Linux
-/// arm64 kernel is built with one of them: the host's own, or 64 KiB, four
-/// of the host's 16 KiB pages to each of the guest's (gVisor's Sentry, for
-/// one, runs only on 4 KiB or 64 KiB pages). Every process of the session
-/// sees the same one; a larger page than the host's is whole host pages,
-/// so every guest mapping, protection and offset falls on host pages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PageMode {
-    /// The host's pages (16 KiB on Apple Silicon).
-    Host,
-    /// 64 KiB pages.
-    K64,
-}
-
-impl PageMode {
-    /// The mode `--page-size` names: `16k` (the host's, on Apple Silicon)
-    /// or `64k`.
-    pub fn parse(s: &str) -> Option<PageMode> {
-        match s {
-            "64k" => Some(PageMode::K64),
-            "16k" if host_page_size() == 16 << 10 => Some(PageMode::Host),
-            _ => None,
-        }
-    }
-
-    /// The guest's page size in this mode.
-    pub fn bytes(self) -> u64 {
-        match self {
-            PageMode::Host => host_page_size(),
-            PageMode::K64 => 64 << 10,
-        }
-    }
-
-    /// The option that gives it, for an fwe this one starts (none for the
-    /// host's).
-    pub fn option(self) -> Option<&'static str> {
-        match self {
-            PageMode::Host => None,
-            PageMode::K64 => Some("64k"),
-        }
-    }
-}
-
-/// The session's page mode: 0 for the host's, 1 for 64 KiB. Set once, as
-/// fwe starts, before any guest code runs.
-static PAGE_MODE: AtomicU64 = AtomicU64::new(0);
-
-/// Set the session's page mode (`--page-size`), as fwe starts.
-pub fn set_page_mode(mode: PageMode) {
-    PAGE_MODE.store(matches!(mode, PageMode::K64) as u64, Ordering::Relaxed);
-}
-
-/// The session's page mode.
-pub fn page_mode() -> PageMode {
-    if PAGE_MODE.load(Ordering::Relaxed) == 1 { PageMode::K64 } else { PageMode::Host }
-}
-
-/// The page size the native backend shows the guest: the session's
-/// ([`page_mode`]).
-pub fn guest_page_size() -> u64 {
-    page_mode().bytes()
-}
-
 /// The guest's address space size ([`Platform::task_size`]), set as the
 /// kernel is made.
 static TASK_SIZE: AtomicU64 = AtomicU64::new(1 << 47);
@@ -2943,9 +2880,6 @@ impl<P: Platform> Kernel<P> {
                 self.unmap_host(p, len);
                 return err(errno::EEXIST);
             }
-            if host_fd >= 0 && self.page_size > host_page_size() {
-                zero_past_end(host_fd, host_offset, p, len, initial_prot);
-            }
             if copied && let Err(e) = copy_object(fd as i32, offset, p, asked, initial_prot) {
                 // SAFETY: unmapping the mapping just created.
                 self.unmap_host(p, len);
@@ -3139,7 +3073,7 @@ impl<P: Platform> Kernel<P> {
     /// no such place.
     fn roomy_place(len: u64) -> Option<u64> {
         const ROOM: u64 = 64 << 20;
-        let at = Self::aligned_place(MMAP_HINT, len + 2 * ROOM, guest_page_size())?;
+        let at = Self::aligned_place(MMAP_HINT, len + 2 * ROOM, host_page_size())?;
         // SAFETY: the head and tail of the place just reserved, let go.
         unsafe {
             libc::munmap(at as *mut libc::c_void, ROOM as usize);
@@ -3957,26 +3891,6 @@ impl<P: Platform> Kernel<P> {
             };
             p as u64 == here
         })
-    }
-}
-
-/// In a file mapping `[at, at + len)` of host descriptor `fd` from
-/// `offset`, the rest of the guest page that holds the file's end, past the
-/// host page that holds it: zeros, as Linux reads past a file's end within
-/// its last page, where the host, whose pages are smaller, would fault. (A
-/// shared mapping's writes there reach no file, on Linux too.)
-fn zero_past_end(fd: i32, offset: u64, at: u64, len: u64, prot: i32) {
-    // SAFETY: a zeroed `stat` is valid; fstat fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a descriptor fwe mapped, and a buffer of its size.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
-        return;
-    }
-    let size = st.st_size as u64;
-    let from = size.next_multiple_of(host_page_size()).max(offset);
-    let to = size.next_multiple_of(guest_page_size()).min(offset + len);
-    if from < to {
-        map_fixed_anon(at + (from - offset), to - from, prot);
     }
 }
 

@@ -1,10 +1,11 @@
 /* The memory calls in the page size the guest is shown (`AT_PAGESZ`), as
- * a Linux kernel built with that page size takes them: mappings, and the
- * dynamic linker, placed on a page; a start a quarter of a page off one refused by munmap, mprotect,
- * a fixed mmap, madvise and shmat; lengths rounded up to whole pages; a
- * file read as zeros past its end within its last page, and SIGBUS past
- * that page; the break on a page; the huge page size of that page size.
- * Every line but the first two is the same in every page size. */
+ * a Linux kernel built with that page size takes them: mappings placed on
+ * a page, and every object loaded (the program, the dynamic linker) at its
+ * segments' largest alignment; a start a quarter of a page off one refused
+ * by munmap, mprotect, a fixed mmap, madvise and shmat; lengths rounded up
+ * to whole pages; a file read as zeros past its end within its last page,
+ * and SIGBUS past that page; the break on a page; the huge page size of
+ * that page size. */
 int printf(const char *fmt, ...);
 long syscall(long n, ...);
 void *mmap(void *addr, unsigned long len, int prot, int flags, int fd, long off);
@@ -26,6 +27,17 @@ int waitpid(int pid, int *status, int options);
 int fflush(void *f);
 void _exit(int status);
 int *__errno_location(void);
+struct phdr {
+    unsigned type, flags;
+    unsigned long offset, vaddr, paddr, filesz, memsz, align;
+};
+struct dl_phdr_info {
+    unsigned long addr;
+    const char *name;
+    const struct phdr *phdr;
+    unsigned short phnum;
+};
+int dl_iterate_phdr(int (*cb)(struct dl_phdr_info *, unsigned long, void *), void *data);
 #define errno (*__errno_location())
 
 #define AT_PAGESZ 6
@@ -80,6 +92,19 @@ static int mapped(unsigned long start, unsigned long end) {
     return strstr(buf, want) != 0;
 }
 
+/* Whether an object is loaded at its segments' largest alignment: its
+ * bias a multiple of it. Counts those that are not in `data`. */
+static int misplaced(struct dl_phdr_info *info, unsigned long size, void *data) {
+    (void)size;
+    unsigned long align = 1;
+    for (int i = 0; i < info->phnum; i++)
+        if (info->phdr[i].type == 1 && info->phdr[i].align > align)
+            align = info->phdr[i].align;
+    if (info->addr % align != 0)
+        ++*(int *)data;
+    return 0;
+}
+
 /* The `Hugepagesize` line of /proc/meminfo. */
 static void huge_page_size(void) {
     static char buf[1 << 13];
@@ -102,7 +127,10 @@ int main(void) {
     char *p = mmap(0, 4 * P, RW, ANON, -1, 0);
     char *small = mmap(0, 100, PROT_READ, ANON, -1, 0);
     printf("placed on pages: %d %d\n", (unsigned long)p % P == 0, (unsigned long)small % P == 0);
-    printf("the dynamic linker on a page: %d\n", getauxval(AT_BASE) % P == 0);
+    int off = 0;
+    dl_iterate_phdr(misplaced, &off);
+    printf("the dynamic linker on a page: %d, every object at its alignment: %d\n",
+           getauxval(AT_BASE) % P == 0, off == 0);
     printf("a small mapping is a page: %d\n", mapped((unsigned long)small, (unsigned long)small + P));
 
     printf("munmap off a page: %s\n", res(munmap(p + Q, P)));

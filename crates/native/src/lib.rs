@@ -627,11 +627,6 @@ pub(crate) fn reexec(
     let Some(fwe) = FWE_EXE.get() else { return err(errno::ENOEXEC) };
     let mut argv: Vec<Vec<u8>> = vec![fwe.as_os_str().as_bytes().to_vec()];
     argv.extend(hv::passed_on());
-    // The session's page size, which every program of it sees.
-    if let Some(size) = fwe_kernel::mm::page_mode().option() {
-        argv.push(b"--page-size".to_vec());
-        argv.push(size.as_bytes().to_vec());
-    }
     argv.push(b"--guest-path".to_vec());
     if strace.failures_only {
         argv.push(b"--strace=failures".to_vec());
@@ -1076,7 +1071,7 @@ pub fn probe(name: &str) -> Result<String, String> {
     }
 }
 
-/// The host's page size (the guest's is [`fwe_kernel::mm::guest_page_size`]).
+/// The host's page size, which the native backend shows the guest.
 fn page_size() -> u64 {
     fwe_kernel::mm::host_page_size()
 }
@@ -1194,7 +1189,7 @@ pub fn vm_reason(file: &[u8]) -> Option<String> {
     if hv::vm_always() {
         return Some("every program runs in the VM (--vm)".into());
     }
-    let page = fwe_kernel::mm::guest_page_size();
+    let page = page_size();
     let start = fwe_elf::LoadPlan::new(&elf, page).start;
     match loader::moved(&elf, page)? {
         Ok(_) => None,
@@ -1211,7 +1206,7 @@ pub fn vm_reason(file: &[u8]) -> Option<String> {
 pub fn check_image(file: &[u8], fs: &fwe_kernel::Fs) -> Result<(), i32> {
     use fwe_abi::errno;
     let elf = Elf::parse(file).map_err(|_| errno::ENOEXEC)?;
-    if loader::moved(&elf, fwe_kernel::mm::guest_page_size()).is_some_and(|m| m.is_err()) {
+    if loader::moved(&elf, page_size()).is_some_and(|m| m.is_err()) {
         return Err(errno::ENOEXEC);
     }
     check_interpreter(elf.interpreter().map_err(|_| errno::ENOEXEC)?, fs)
@@ -1446,16 +1441,6 @@ fn start(
     // this process: it runs in a VM instead.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if let Some(why) = vm_reason(&data) {
-        // The VM's pages are 4 KiB, not those of a session in another page
-        // mode, whose programs all see one size.
-        if fwe_kernel::mm::page_mode() != fwe_kernel::mm::PageMode::Host {
-            return Err(Error::Unsupported(format!(
-                "{}: only the VM runs it ({why}), and the VM's 4 KiB pages are not this \
-                 session's {} KiB (--page-size)",
-                path.display(),
-                fwe_kernel::mm::guest_page_size() >> 10
-            )));
-        }
         options.strace.note(&format!("runs in the VM: {why}"));
         fwe_kernel::timing::mark("backend: vm");
         drop(fs);
@@ -1463,9 +1448,7 @@ fn start(
     }
     fwe_kernel::timing::mark("backend: native");
 
-    // The guest's pages (the session's) for its image, stack and memory
-    // calls; the host's for preparing code.
-    let page = fwe_kernel::mm::guest_page_size();
+    let page = page_size();
     let tracer = options.strace;
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     trap::set_tracing(tracer.enabled);

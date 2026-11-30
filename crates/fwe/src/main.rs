@@ -18,8 +18,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use fwe_kernel::mm::PageMode;
-
 const USAGE: &str = "\
 usage: fwe [options] <program> [args...]
        fwe --pull IMAGE DIR
@@ -46,11 +44,6 @@ options:
   --vm         run every program in the VM (the hypervisor backend), not
                only those linked below 4 GiB: for programs that need 4 KiB
                pages, such as Wine (goes first)
-  --page-size SIZE
-               the page size every program of the run sees: 16k (the Mac's,
-               the default) or 64k, as Linux kernels built with 64 KiB pages
-               have (gVisor's runsc needs 4k or 64k); not with --vm, whose
-               pages are 4 KiB (goes first)
   --hv-standin run the hypervisor backend on a software stand-in for
                Hypervisor.framework instead of a real VM (for development
                and tests; needs Unicorn; goes first)
@@ -71,7 +64,6 @@ fn main() -> ExitCode {
     // for the guest.
     let mut record = std::env::var("FWE_HV_RECORD").ok().filter(|s| !s.is_empty());
     let mut vm = false;
-    let mut page_mode = None;
     loop {
         match args.first().map(|a| a.as_bytes()) {
             Some(b"--hv-standin") => {
@@ -89,26 +81,8 @@ fn main() -> ExitCode {
                 args.remove(0);
                 record = Some(args.remove(0).to_string_lossy().into_owned());
             }
-            Some(b"--page-size") => {
-                args.remove(0);
-                let size = (!args.is_empty()).then(|| args.remove(0));
-                match size.as_deref().and_then(|s| s.to_str()).and_then(PageMode::parse) {
-                    Some(mode) => page_mode = Some(mode),
-                    None => {
-                        eprintln!("fwe: --page-size takes 16k or 64k\n{USAGE}");
-                        return ExitCode::from(2);
-                    }
-                }
-            }
             _ => break,
         }
-    }
-    if let Some(mode) = page_mode {
-        if vm && mode != PageMode::Host {
-            eprintln!("fwe: --page-size {} and --vm: the VM's pages are 4 KiB", mode.bytes() >> 10);
-            return ExitCode::from(2);
-        }
-        fwe_kernel::mm::set_page_mode(mode);
     }
     // Once the stand-in, which can follow it, is known.
     if vm {
@@ -362,13 +336,13 @@ fn main() -> ExitCode {
     ExitCode::from(126)
 }
 
-/// `--vm`, `--hv-standin`, `--hv-record` or `--page-size` among fwe's own
-/// options after the first position (the guest's arguments, after its program, are not looked at).
+/// `--vm`, `--hv-standin` or `--hv-record` among fwe's own options after the first
+/// position (the guest's arguments, after its program, are not looked at).
 fn late_leading_option(args: &[OsString]) -> Option<String> {
     let mut i = 0;
     while let Some(a) = args.get(i) {
         match a.as_bytes() {
-            b"--vm" | b"--hv-standin" | b"--hv-record" | b"--page-size" => {
+            b"--vm" | b"--hv-standin" | b"--hv-record" => {
                 return Some(a.to_string_lossy().into_owned());
             }
             b"--root"

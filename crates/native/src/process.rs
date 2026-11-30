@@ -104,7 +104,7 @@ fn start_fresh(
 fn exec_program(path: Vec<u8>, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<Regs, i64> {
     let mut guard = KERNEL.lock();
     let k = guard.as_mut().unwrap();
-    let page = fwe_kernel::mm::guest_page_size();
+    let page = page_size();
     let strace = k.tracer;
     let platform = NativePlatform { slots: crate::slots(), page_size: page_size() };
     // The calling thread's view is what the program runs with.

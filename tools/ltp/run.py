@@ -4,7 +4,6 @@
 Usage: tools/ltp/run.py --fwe target/checked/fwe --root OUT/root
                         [--baseline tools/ltp/baseline.txt] [--update]
                         [--jobs N] [--only REGEX] [--results FILE]
-                        [--page-size 64k]
 
 The root is a root filesystem with LTP in /opt/ltp (tools/ltp/build.sh
 makes it, of Alpine's minirootfs). Each entry of LTP's runtest/syscalls runs as `fwe --root ROOT <test>
@@ -28,8 +27,6 @@ the host's own timers (hosttimer.c), and named, not failed, if they, with
 fwe's least cost per sleep, miss the same threshold; once the host has so
 missed in a run, its other timer tests that only slept too long are named
 with it. The pass rate is printed either way.
-With `--page-size`, fwe runs each test in that page mode (`fwe
---page-size`), as on a Linux kernel built with those pages.
 The tests in exceptions.txt, which fail or skip on Linux too or test what is
 not planned, are not run, and do not count as applicable; a test that skips
 and is not among them is named (what fwe still lacks).
@@ -262,10 +259,6 @@ def work_dir(root):
     return tempfile.mkdtemp(prefix="fwe-ltp.", suffix=".noindex", dir=prepare(root))
 
 
-# fwe's leading options for every test (`--page-size`).
-FWE_OPTIONS = []
-
-
 def run_one(fwe, root, work, name, argv, hard_limit=HARD_LIMIT):
     """Run one test; (name, outcome, seconds, output tail)."""
     bindir = "/opt/ltp/testcases/bin"
@@ -309,10 +302,10 @@ def run_one(fwe, root, work, name, argv, hard_limit=HARD_LIMIT):
     # never end. The process limit is set by a shell for the test (the
     # runner's threads make a `preexec_fn` unsafe), in a session of its own
     # so everything it starts can be found and ended.
-    command = [fwe, *FWE_OPTIONS, "--root", root, host_prog, *argv[1:]]
+    command = [fwe, "--root", root, host_prog, *argv[1:]]
     if IPC_TESTS.match(name):
         busybox = os.path.join(root, "bin", "busybox")
-        command = [fwe, *FWE_OPTIONS, "--root", root, busybox, "unshare", "-i", "--", prog, *argv[1:]]
+        command = [fwe, "--root", root, busybox, "unshare", "-i", "--", prog, *argv[1:]]
     # A test whose failure fwe's notes explain is traced to a file (no
     # system call, the notes only), shown if it does not pass.
     trace = os.path.join(tmp, "fwe-notes") if TRACED.match(name) else None
@@ -541,7 +534,6 @@ def main():
     # One of n parts of the tests, by their names' order: for n machines.
     ap.add_argument("--shard", help="k/n: run only the k-th of n parts of the tests")
     ap.add_argument("--memory-log", help="the host's memory twice a second, to this file")
-    ap.add_argument("--page-size", choices=["16k", "64k"], help="fwe's page mode for every test")
     ap.add_argument("--results", help="write every outcome to this file")
     ap.add_argument("--show", action="store_true", help="print the output of each test that does not pass")
     ap.add_argument("--hard-limit", type=int, default=HARD_LIMIT, help="seconds before a test is ended")
@@ -561,8 +553,6 @@ def main():
 
     fwe = os.path.abspath(args.fwe)
     root = os.path.abspath(args.root)
-    if args.page_size:
-        FWE_OPTIONS.extend(["--page-size", args.page_size])
     tests = entries(os.path.join(root, "opt", "ltp"))
     if args.only:
         tests = [t for t in tests if re.search(args.only, t[0])]
