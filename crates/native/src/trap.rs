@@ -603,16 +603,20 @@ fn regs_to(mc: &mut Mcontext, regs: &Regs) {
 /// Under `--strace`, an instruction fetch that faulted, with what led
 /// there: the registers (the guest's `x18` among them), the code before
 /// the return address, and, where that is a call, the code it called. Code
-/// is read only where the guest's mappings say it is readable.
+/// is read only where the guest's mappings say it is readable, and none
+/// where its address would wrap (a return address of 0, as a stub thread
+/// of gVisor's has).
 fn fetch_fault_report(regs: &Regs) {
     if !kernel().as_ref().is_some_and(|k| k.tracer.enabled) {
         return;
     }
     let readable = |a: u64| {
-        fwe_kernel::maps::record()
-            .areas_in(a, a + 4)
-            .iter()
-            .any(|p| p.value.prot & fwe_abi::mman::PROT_READ != 0)
+        a.checked_add(4).is_some_and(|end| {
+            fwe_kernel::maps::record()
+                .areas_in(a, end)
+                .iter()
+                .any(|p| p.value.prot & fwe_abi::mman::PROT_READ != 0)
+        })
     };
     let word = |a: u64| -> Option<u32> {
         // SAFETY: an address the guest's mappings say is readable.
@@ -620,7 +624,7 @@ fn fetch_fault_report(regs: &Regs) {
     };
     let dump = |from: u64, n: u64| -> String {
         (0..n)
-            .map(|i| from + 4 * i)
+            .map(|i| from.wrapping_add(4 * i))
             .map(|a| match word(a) {
                 Some(w) => format!("{a:#x}:{w:08x}"),
                 None => format!("{a:#x}:-"),

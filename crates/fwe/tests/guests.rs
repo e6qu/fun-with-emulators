@@ -2418,6 +2418,30 @@ fn sys_buses_and_classes_as_sandboxes_bind_them() {
     );
 }
 
+/// A jump to nowhere with a return address of 0, as a gVisor stub thread
+/// has, under `--strace`: the program dies of SIGSEGV and fwe's trace
+/// reports the fetch fault, reading no code where the return address's
+/// would wrap below 0 (`guests/c/fetchfault.c`).
+#[test]
+fn a_fetch_fault_with_no_return_address_is_reported() {
+    use std::os::unix::process::ExitStatusExt;
+    let prog = build_c_dynamic("fetchfault", Libc::Glibc, true);
+    let root = libc_rootfs(Libc::Glibc, "glibc-fetchfault");
+    let trace = root.with_extension("trace");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    cmd.arg("--root").arg(&root).arg(&prog);
+    let out = run_bounded(cmd);
+    let report = std::fs::read_to_string(&trace).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_file(&trace);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("panicked"), "{err}");
+    assert_eq!(out.status.signal(), Some(libc::SIGSEGV), "{err}");
+    assert!(report.contains("fetch fault at 0x10 "), "{report}");
+    assert!(report.contains("x30=0x0;"), "{report}");
+}
+
 /// A tracer that ends without detaching leaves its tracee as Linux does;
 /// one that asked for its tracee to end with it, and outlived it, ends
 /// with nothing to kill, and fwe sends no signal.
