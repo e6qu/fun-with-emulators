@@ -23,7 +23,8 @@
 //!   translation, as a JIT's does: preparing it in place would write each
 //!   member's stubs into the one memory.
 //! - **Leaving.** `execve` and the end of a member take it out; a fork
-//!   child of a member is a process of its own, its memory a copy.
+//!   child of a member is a process of its own, its memory a copy, and a
+//!   vfork child of a member a member until it execs or exits.
 
 use crate::maps::{Area, HeldFile};
 use crate::mm::Brk;
@@ -71,8 +72,29 @@ pub struct Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
+        // What was changed under the lock and not yet passed on goes now,
+        // while the lock is still held.
+        if let Some(f) = ON_RELEASE.get() {
+            f();
+        }
         HOLDING.set(false);
     }
+}
+
+/// Called as the group's lock is let go, still held ([`on_release`]).
+static ON_RELEASE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Have `f` called each time this process lets its group's lock go, with
+/// the lock still held: the backend passes on what it changed under it
+/// and has not yet passed on. `f` MUST NOT take a lock that a holder of
+/// the group's lock can hold while it lets it go (the kernel's).
+pub fn on_release(f: fn()) {
+    let _ = ON_RELEASE.set(f);
+}
+
+/// Whether this thread holds its group's lock ([`lock`]).
+pub fn holding() -> bool {
+    HOLDING.get()
 }
 
 impl Held {

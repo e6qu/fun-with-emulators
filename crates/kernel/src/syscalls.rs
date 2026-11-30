@@ -405,6 +405,7 @@ impl<P: Platform> Kernel<P> {
             }
             nr::CLOSE => {
                 let fd = a[0] as i32;
+                let _numbers = crate::fdtable::numbers_held();
                 crate::epoll::closed(fd);
                 crate::mountwatch::closed(fd);
                 crate::atime::closed(fd);
@@ -1359,8 +1360,10 @@ impl<P: Platform> Kernel<P> {
         if unsafe { libc::fcntl(old as i32, libc::F_GETFD) } >= 0 {
             self.dispatch(nr::CLOSE, [new, 0, 0, 0, 0, 0]);
         }
+        let numbers = crate::fdtable::numbers_held();
         // SAFETY: plain host calls.
         let r = unsafe { libc::dup2(old as i32, new as i32) };
+        drop(numbers);
         if r >= 0 {
             crate::fdmarks::duplicated(old as i32, r);
         }

@@ -1224,7 +1224,9 @@ closes it, and a child it forks does not keep it), so it resumes when the
 child execs or exits, whatever the child started, and sees what the child
 wrote.
 fwe's own memory is not shared, so the child's `mmap` and `munmap` stay
-its own. Natively, `CLONE_VM` without `CLONE_VFORK` makes a process that
+its own, but for the vfork child of a process that shares its address
+space with others, which joins their group while it runs (in the VM as
+well), so it sees their changes and they its own. Natively, `CLONE_VM` without `CLONE_VFORK` makes a process that
 shares the address space from then on
 ([Shared address spaces](#shared-address-spaces)); in the VM backend it
 is a VM process of its own over the same memory object.

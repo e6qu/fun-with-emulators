@@ -137,6 +137,7 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &rlimits::LIMITS,
         &seccomp::STATE,
         &creds::ACCESS,
+        &fdtable::NUMBERS,
         &creds::IDENTITY,
         &netns::SUNK,
         &net::CORKED,

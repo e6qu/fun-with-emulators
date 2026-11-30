@@ -84,15 +84,24 @@ pub fn translations() -> Vec<(u64, u64, u64)> {
 }
 
 /// Back guest addresses `[guest, guest + len)` with host memory at `host`,
-/// replacing any translation of part of the range.
+/// replacing any translation of part of the range, at once: a copy
+/// meanwhile sees the old translation or the new, never the guest's
+/// address as its own.
 pub fn add_translation(guest: u64, len: u64, host: u64) {
-    remove_translation(guest, len);
-    if len == 0 {
-        return;
-    }
+    replace_translations(guest, len, &[(guest, len, host)]);
+}
+
+/// Make the translations of guest addresses `[guest, guest + len)` exactly
+/// `new` (each `(guest, len, host)`, inside the range; the rest of it its
+/// own host addresses), at once: a copy meanwhile sees the old ones or the
+/// new.
+pub fn replace_translations(guest: u64, len: u64, new: &[(u64, u64, u64)]) {
     let mut t = table_mut();
-    let at = t.partition_point(|x| x.lo < guest);
-    t.insert(at, Translation { lo: guest, hi: guest + len, host });
+    remove_in(&mut t, guest, len);
+    for &(lo, len, host) in new.iter().filter(|x| x.1 > 0) {
+        let at = t.partition_point(|x| x.lo < lo);
+        t.insert(at, Translation { lo, hi: lo + len, host });
+    }
     // Ranges that continue each other in guest and host memory are one.
     let mut merged: Vec<Translation> = Vec::with_capacity(t.len());
     for x in t.iter() {
@@ -121,8 +130,11 @@ pub fn host_after(guest: u64) -> Option<u64> {
 /// Guest addresses `[guest, guest + len)` are their own host addresses
 /// again.
 pub fn remove_translation(guest: u64, len: u64) {
+    remove_in(&mut table_mut(), guest, len);
+}
+
+fn remove_in(t: &mut Vec<Translation>, guest: u64, len: u64) {
     let end = guest.saturating_add(len);
-    let mut t = table_mut();
     let mut out = Vec::with_capacity(t.len() + 1);
     for x in t.iter() {
         if x.hi <= guest || x.lo >= end {

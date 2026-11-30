@@ -630,7 +630,8 @@ processes form a group (`crates/kernel/src/mmgroup.rs`,
   process's own table before the group formed too.
 - **Leaving:** `execve` (once the exec is certain) and the end of a member
   tell every other member, under the lock; a fork child of a member is in
-  no group.
+  no group, and a `vfork` child of a member is a member until it execs or
+  exits.
 
 In the VM backend (`crates/native/src/hv/group.rs`), each member is a VM
 process with a VM of its own, and the group's address space is the same
@@ -655,14 +656,25 @@ in each member's VM:
   sends each member the kernel's records of the ranges it touched and the
   VM's: the mappings there, the slab ranges claimed and given back, the
   segments made and let go (`group::share`). Each member makes them its
-  own (`group::adopt_change`) in two steps, the old mappings out, its TLBs
-  settled, the new ones in, before the change returns, so what the change
-  gave back is given back in every member at once and their records stay
-  alike. Releases in a group are synchronous for that reason.
-- **Leaving:** `execve` and the end of a member take it out; a member's
-  teardown waits for a change it is adopting and adopts none once it is
-  ending. A fork child of a member is a process of its own, its memory a
-  copy.
+  own (`group::adopt_change`) with every vCPU stopped from before the
+  first edit to after the last (the old mappings out, the new ones in,
+  the translations for the kernel's copies replaced at once), and each
+  vCPU flushes before it runs guest code again, before the change
+  returns: what the change gave back is given back in every member at
+  once, their records stay alike, and no vCPU sees the range half made.
+  A member that cannot make a change its own is killed, its vCPUs stopped
+  for good first. Releases in a group are synchronous for that reason.
+- **Order:** the slab's ranges and the segments change only under the
+  group's lock (a change outside it is fatal), and whatever was changed
+  under it and not yet passed on (by a call that failed, or one nested in
+  another hold) is passed on as the lock is let go
+  (`mmgroup::on_release`), so the members make the changes in the order
+  the lock made them. A fork first passes on what is pending, so the
+  child's records hold it and nothing is passed on to it twice.
+- **Leaving:** `execve` and the end of a member take it out, once its
+  vCPUs are stopped for good. A fork child of a member is a process of
+  its own, its memory a copy; a `vfork` child of a member is a member
+  until it execs or exits, as natively.
 
 ### Shared descriptor tables
 
@@ -1219,6 +1231,11 @@ keeping fwe's own descriptors apart and Linux's limits exact
   `EAGAIN` for a `fork`).
 - **A new descriptor is the lowest free number:** the directory fwe holds
   while resolving a path is moved into the reserved range first.
+- **A descriptor of fwe's made outside the kernel lock** at the lowest
+  free number (a file port a group member's helper receives) is moved
+  into the reserved range under a lock the guest's `close`, `dup2`,
+  `dup3` and `close_range` share (`fdtable::made_aside`), so none closes
+  or replaces it in its moment in the guest's range.
 - **An `O_CREAT` open** that macOS fails with `ENOENT` because another
   process is unlinking the name is retried.
 - **`O_PATH`** descriptors are marked and refused what Linux refuses
@@ -2097,8 +2114,9 @@ mark what holds in one backend only.
 
 ### Processes and threads
 
-- A `vfork` child shares the guest's memory but not its mappings (an
-  `mmap`, `munmap` or `mprotect` in it stays in the child).
+- A `vfork` child of a process in no group shares the guest's memory
+  but not its mappings (an `mmap`, `munmap` or `mprotect` in it stays in
+  the child).
 - A process sharing its address space with others
   ([Shared address spaces](#shared-address-spaces)) that is ended by
   `SIGKILL` while it passes a change on leaves the members it had not

@@ -473,9 +473,13 @@ fn adopt(ports: &[Port], data: &[u8]) -> i32 {
             if p == 0 {
                 return None;
             }
-            // SAFETY: a descriptor made from a file port we were sent.
-            let fd = unsafe { fileport_makefd(p) };
-            let fd = fwe_kernel::fdtable::reserve(fd).ok()?;
+            // Out of the guest's range before a guest call can close or
+            // replace its number.
+            let fd = fwe_kernel::fdtable::made_aside(|| {
+                // SAFETY: a descriptor made from a file port we were sent.
+                unsafe { fileport_makefd(p) }
+            })
+            .ok()?;
             // SAFETY: a fresh descriptor of ours, owned from here.
             let owned =
                 unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };

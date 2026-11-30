@@ -2189,6 +2189,22 @@ fn processes_share_an_address_space_made_after_their_clone() {
     );
 }
 
+/// What [`a_vfork_child_of_an_address_space_partner_shares_its_changes`]
+/// and its VM run print.
+const GROUP_VFORK: &str = "the vfork child saw memory mapped after it started: 1, its write seen \
+    there: 1, it exited 0\na reader beside 300 protection changes: exited 0\n";
+
+/// A vfork child of a process that shares its address space with another
+/// runs in that address space as the other changes it: memory the other
+/// maps after the vfork is the child's, and the child's write there the
+/// other's; and a member reading memory never faults while another
+/// changes the protections around it without taking its access away
+/// (`guests/c/groupvfork.c`).
+#[test]
+fn a_vfork_child_of_an_address_space_partner_shares_its_changes() {
+    c_guest_prints_on(Libc::Musl, "groupvfork", &[], GROUP_VFORK);
+}
+
 /// A futex in a `MAP_SHARED` mapping that a `CLONE_VM` process's partner
 /// made after their clone is keyed by its memory: a third process, outside
 /// their address space, wakes it through its own mapping of the file, as
@@ -3116,10 +3132,11 @@ fn hv_vm_option_runs_a_pie_in_the_vm() {
 /// the guests after it): what one maps, unmaps or protects after the clone
 /// holds for the other before the call returns, futexes private and shared
 /// are woken across, a fork child's memory is its own and a member's exec
-/// leaves the others' memory as it was; and a traced process's
-/// `CLONE_PTRACE` child is its tracer's as the clone returns
-/// (`guests/c/sharedvm.c`, `sharedvmfutex.c`, `groupforkstop.c`,
-/// `cloneptrace.c`).
+/// leaves the others' memory as it was; a member's vfork child is a member
+/// while it runs, and a reader never faults while another member changes
+/// the protections around it; and a traced process's `CLONE_PTRACE` child
+/// is its tracer's as the clone returns (`guests/c/sharedvm.c`,
+/// `sharedvmfutex.c`, `groupforkstop.c`, `groupvfork.c`, `cloneptrace.c`).
 #[test]
 fn hv_processes_share_an_address_space() {
     for (name, want) in [
@@ -3137,6 +3154,7 @@ fn hv_processes_share_an_address_space() {
         ),
         ("sharedvmfutex", "woken through another mapping: 1, the waiter woken: 1\n"),
         ("groupforkstop", "the child stopped: 1, exited after it was continued: 1\n"),
+        ("groupvfork", GROUP_VFORK),
         // A traced process's `CLONE_PTRACE` child, its tracer's as the
         // clone returns (`guests/c/cloneptrace.c`).
         (

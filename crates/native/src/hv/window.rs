@@ -66,10 +66,22 @@ pub enum Op {
 /// the process shares its address space.
 static OPS: Mutex<Vec<Op>> = Mutex::new(Vec::new());
 
+/// Note `op` for the other members, in a group: a change of the slab's
+/// ranges is made under the group's lock, so that they make the changes in
+/// the order this process did. One made without it is fwe's bug, which
+/// would leave the members' records apart: fatal.
 fn log(op: Op) {
     if fwe_kernel::mmgroup::group() != 0 {
+        if !fwe_kernel::mmgroup::holding() {
+            super::backend::fatal(&format!("{op:?} of the slab outside the group's lock"));
+        }
         OPS.lock().unwrap_or_else(|e| e.into_inner()).push(op);
     }
+}
+
+/// Whether changes of the slab's ranges wait to be passed on ([`take_ops`]).
+pub fn has_ops() -> bool {
+    !OPS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
 }
 
 /// The changes of the slab's ranges made since this was last called.

@@ -335,13 +335,14 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // The child writes its whole record as it starts.
         k.fork_child_writes(&mut token);
         let kqueues = fwe_kernel::kqueue_state();
-        // A child of CLONE_VM (not a vfork's, which runs while its parent
-        // waits) shares the address space from now on: both are members
-        // of a group whose changes each passes to the others
-        // ([`crate::mmgroup`]). Any other child of a member is a process of
-        // its own. Neither fork comes between a change and its passing on:
-        // the group's lock is held across it.
-        let joining = if share && !wait {
+        // A child of CLONE_VM shares the address space from now on: both
+        // are members of a group whose changes each passes to the others
+        // ([`crate::mmgroup`]). So is the vfork child of a member, which
+        // sees the other members' changes as it runs while its parent
+        // waits. Any other child of a member is a process of its own.
+        // Neither fork comes between a change and its passing on: the
+        // group's lock is held across it.
+        let joining = if share && (!wait || fwe_kernel::mmgroup::group() != 0) {
             match crate::mmgroup::prepare() {
                 Ok(j) => Some(j),
                 Err(e) => {

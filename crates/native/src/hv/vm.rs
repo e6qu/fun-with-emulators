@@ -227,6 +227,18 @@ pub fn settle() {
     flushed_hook(g);
 }
 
+/// [`settle`], from a thread that keeps every other vCPU stopped
+/// ([`super::backend::pause_others`]) from before the tables lost what
+/// they lost: each takes the TLB stub before it runs guest code again,
+/// so what the lost translations led to can be reused now.
+pub fn settled_paused() {
+    let g = GENERATION.load(SeqCst);
+    if let Some(t) = tables().as_mut() {
+        t.flushed(g);
+    }
+    flushed_hook(g);
+}
+
 /// No vCPU can hold a translation (none has run, or none runs now): every
 /// lost translation counts as flushed.
 pub fn flushed_without_vcpus() {
@@ -307,12 +319,7 @@ pub fn map_segment(host: u64, len: u64, writable: bool) -> Result<u64, i32> {
     if at + len > l.seg_end {
         return Err(fwe_abi::errno::ENOMEM);
     }
-    let flags = segment_flags(writable);
-    // SAFETY: host memory the caller keeps mapped until `unmap_segment`.
-    let rc = unsafe { hv_vm_map(host as *mut _, at, len as usize, flags) };
-    if rc != 0 {
-        return Err(fwe_abi::errno::ENOMEM);
-    }
+    stage2_map(host, at, len, writable)?;
     segs.insert(at, at + len);
     Ok(at)
 }
@@ -320,13 +327,24 @@ pub fn map_segment(host: u64, len: u64, writable: bool) -> Result<u64, i32> {
 /// Map a fork parent's segment again in the child, at the parent's IPA.
 pub fn map_segment_at(host: u64, len: u64, ipa: u64, writable: bool) -> Result<(), i32> {
     let mut segs = SEGMENTS.lock().unwrap_or_else(|e| e.into_inner());
+    stage2_map(host, ipa, len, writable)?;
+    segs.insert(ipa, ipa + len);
+    Ok(())
+}
+
+/// Map host memory `[host, host + len)` at `ipa` in stage 2, while the VM
+/// runs ([`super::backend::vm_call`]): `ENOMEM` if the framework refuses,
+/// or the process is ending.
+fn stage2_map(host: u64, ipa: u64, len: u64, writable: bool) -> Result<(), i32> {
     let flags = segment_flags(writable);
-    // SAFETY: host memory the caller keeps mapped until `unmap_segment`.
-    let rc = unsafe { hv_vm_map(host as *mut _, ipa, len as usize, flags) };
-    if rc != 0 {
+    let rc = super::backend::vm_call(|_alive| {
+        // SAFETY: host memory the caller keeps mapped until
+        // `unmap_segment`, into the VM, which stays until this returns.
+        unsafe { hv_vm_map(host as *mut _, ipa, len as usize, flags) }
+    });
+    if rc != Some(0) {
         return Err(fwe_abi::errno::ENOMEM);
     }
-    segs.insert(ipa, ipa + len);
     Ok(())
 }
 
@@ -335,14 +353,24 @@ fn segment_flags(writable: bool) -> u64 {
     HV_MEMORY_READ | HV_MEMORY_EXEC | if writable { HV_MEMORY_WRITE } else { 0 }
 }
 
-/// Take the segment at `ipa` out of the VM; the host can then free its
-/// memory (the framework invalidates its translations of it).
-pub fn unmap_segment(ipa: u64) {
+/// Take the segment at `ipa` out of the VM: whether it is out, when the
+/// host can free its memory (the framework invalidates its translations
+/// of it). Not once the process is ending: its memory then stays mapped
+/// until the VM goes whole, as memory behind stage 2 MUST.
+#[must_use = "the segment's memory can be freed only once it is out of the VM"]
+pub fn unmap_segment(ipa: u64) -> bool {
     let mut segs = SEGMENTS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(end) = segs.remove(&ipa) {
-        // SAFETY: a mapping `map_segment` made.
-        unsafe { hv_vm_unmap(ipa, (end - ipa) as usize) };
+    let Some(&end) = segs.get(&ipa) else { return true };
+    let out = super::backend::vm_call(|_alive| {
+        // SAFETY: a mapping `map_segment` made, in the VM, which stays
+        // until this returns.
+        unsafe { hv_vm_unmap(ipa, (end - ipa) as usize) }
+    })
+    .is_some();
+    if out {
+        segs.remove(&ipa);
     }
+    out
 }
 
 // --- Making the VM --------------------------------------------------------------

@@ -177,6 +177,7 @@ pub fn init() {
     *mem() = Some(Mem::default());
     uaccess::set_validator(valid);
     vm::on_flushed(flushed);
+    fwe_kernel::mmgroup::on_release(super::group::released);
 }
 
 /// Take a fork parent's memory records (its contents are already copied).
@@ -184,6 +185,7 @@ pub fn install(m: Mem) {
     *mem() = Some(m);
     uaccess::set_validator(valid);
     vm::on_flushed(flushed);
+    fwe_kernel::mmgroup::on_release(super::group::released);
 }
 
 fn page_up(a: u64) -> u64 {
@@ -241,6 +243,13 @@ fn flushed(generation: u64) {
             let _ = m.install(p.start, p.end, &p.value);
         }
     }
+    // In a group, the slab's ranges and the segments change under its
+    // lock only, in the order the members make them ([`window::log`]):
+    // what a vCPU's flush outside it made reusable is given back at the
+    // next change's settling.
+    if fwe_kernel::mmgroup::group() != 0 && !fwe_kernel::mmgroup::holding() {
+        return;
+    }
     let (now, later): (Vec<_>, Vec<_>) =
         m.pending.drain(..).partition(|&(g, _, _)| g <= generation);
     m.pending = later;
@@ -253,9 +262,11 @@ fn flushed(generation: u64) {
     m.pending_segments = later;
     for (_, id) in now {
         if let Some(s) = m.segments.remove(&id) {
-            vm::unmap_segment(s.ipa);
-            // SAFETY: the segment's own host mapping, no longer in the VM.
-            unsafe { libc::munmap(s.host as *mut _, s.len as usize) };
+            if vm::unmap_segment(s.ipa) {
+                // SAFETY: the segment's own host mapping, no longer in the
+                // VM.
+                unsafe { libc::munmap(s.host as *mut _, s.len as usize) };
+            }
             if fwe_kernel::mmgroup::group() != 0 {
                 m.seg_gone.push(id);
             }
@@ -656,9 +667,10 @@ impl Mem {
         let area = Area { prot, back: Back::Segment { id, off: delta }, source: None };
         if let Err(e) = self.install(addr, addr + len, &area) {
             self.segments.remove(&id);
-            vm::unmap_segment(ipa);
-            // SAFETY: the mapping just made, no longer in the VM.
-            unsafe { libc::munmap(host as *mut _, hlen as usize) };
+            if vm::unmap_segment(ipa) {
+                // SAFETY: the mapping just made, no longer in the VM.
+                unsafe { libc::munmap(host as *mut _, hlen as usize) };
+            }
             return Err(e);
         }
         uaccess::add_translation(addr, len, host + delta);
@@ -1272,9 +1284,16 @@ impl Mem {
         }
     }
 
+    /// Whether segments were made or let go that the other members have not
+    /// been told of ([`Self::group_change`]).
+    pub fn has_segment_changes(&self) -> bool {
+        !self.seg_added.is_empty() || !self.seg_gone.is_empty()
+    }
+
     /// First half of [`adopt`]: the new segments mapped, the slab's ranges
     /// made so, and the changed ranges emptied (out of the tables, the
-    /// segments they held let go of).
+    /// segments they held let go of; their translations for copies stay
+    /// until [`Self::adopt_in`] replaces them).
     fn adopt_out(&mut self, c: &super::group::VmChange) -> Result<(), i32> {
         for s in &c.added {
             // SAFETY: a fresh mapping of the segment's file, as the member
@@ -1317,7 +1336,6 @@ impl Mem {
                 continue;
             }
             vm::unmap_pages(start, end - start);
-            uaccess::remove_translation(start, end - start);
             self.deferred.retain(|&(a, b, _)| b <= start || a >= end);
             for p in self.vmas.remove(start, end) {
                 if let Back::Segment { id, .. } = p.value.back
@@ -1330,21 +1348,23 @@ impl Mem {
         Ok(())
     }
 
-    /// Second half of [`adopt`], with every vCPU settled: the changed
-    /// ranges' mappings put in, and the segments let go of unmapped.
+    /// Second half of [`adopt`]: the changed ranges' mappings put in, their
+    /// translations for copies made theirs at once, and the segments let
+    /// go of unmapped.
     fn adopt_in(&mut self, c: super::group::VmChange) -> Result<(), i32> {
         let mut result = Ok(());
-        for (_, _, pieces) in c.ranges {
+        for (start, end, pieces) in c.ranges {
+            let mut translations = Vec::new();
             for p in pieces {
                 match p.value.back {
                     Back::Slab { host } if host != p.start => {
-                        uaccess::add_translation(p.start, p.end - p.start, host);
+                        translations.push((p.start, p.end - p.start, host));
                     }
                     Back::Slab { .. } => {}
                     Back::Segment { id, off } => {
                         if let Some(s) = self.segments.get_mut(&id) {
                             s.refs += p.end - p.start;
-                            uaccess::add_translation(p.start, p.end - p.start, s.host + off);
+                            translations.push((p.start, p.end - p.start, s.host + off));
                         }
                     }
                 }
@@ -1353,10 +1373,14 @@ impl Mem {
                 }
                 self.vmas.insert(p.start, p.end, p.value);
             }
+            if end > start {
+                uaccess::replace_translations(start, end - start, &translations);
+            }
         }
         for id in c.gone {
-            if let Some(s) = self.segments.remove(&id) {
-                vm::unmap_segment(s.ipa);
+            if let Some(s) = self.segments.remove(&id)
+                && vm::unmap_segment(s.ipa)
+            {
                 // SAFETY: the segment's own host mapping, no longer in the
                 // VM or the tables.
                 unsafe { libc::munmap(s.host as *mut _, s.len as usize) };
@@ -1370,20 +1394,28 @@ impl Mem {
 }
 
 /// Make a change another member of the group made these records, the
-/// tables and the slab's use ([`super::group::adopt_change`]): what the
-/// change took away goes out of the tables, every vCPU settles
-/// ([`vm::settle`], with the records unlocked: a flush takes them), and
-/// then what it made goes in.
+/// tables and the slab's use ([`super::group::adopt_change`]). Every vCPU
+/// is stopped from before the change's first edit to after its last: none
+/// runs guest code through the range while it is emptied and filled again
+/// (as Linux's other CPUs see a sibling's `mprotect` all at once), and
+/// each invalidates its TLBs before it runs guest code again. What the
+/// change took away is given back then ([`vm::settled_paused`], with the
+/// records unlocked: what is given back takes them).
 pub fn adopt(c: super::group::VmChange) -> Result<(), i32> {
-    {
-        let mut g = mem();
-        let m = g.as_mut().ok_or(errno::ENOMEM)?;
-        m.adopt_out(&c)?;
+    super::backend::pause_others();
+    let r = match mem().as_mut() {
+        Some(m) => m.adopt_out(&c).and_then(|()| m.adopt_in(c)),
+        None => Err(errno::ENOMEM),
+    };
+    if r.is_err() {
+        // Half made, the records are not the group's: the vCPUs stay
+        // stopped for good, and the process is killed
+        // ([`super::backend::killed_by_group`]).
+        super::backend::stop_guest();
     }
-    vm::settle();
-    let mut g = mem();
-    let m = g.as_mut().ok_or(errno::ENOMEM)?;
-    m.adopt_in(c)
+    vm::settled_paused();
+    super::backend::resume_others();
+    r
 }
 
 impl Mem {

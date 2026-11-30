@@ -90,9 +90,21 @@ keep these rules as it changes:
   returns.** Each member's VM has TLBs of its own, which another member's
   flush does not reach: the maker and every member stop each vCPU once
   and have it flush before it runs guest code again (`vm::settle`), and
-  memory or tables a change freed are reused only after that. A member's
-  teardown waits for a change it is adopting, and adopts none once it is
-  ending.
+  memory or tables a change freed are reused only after that. A member
+  that cannot make a change its own stops its vCPUs for good and is
+  killed before it answers (`backend::killed_by_group`), so no vCPU runs
+  on through what the change took away; one that is ending stops its
+  vCPUs before it answers. A member leaves the group only with its vCPUs
+  stopped for good (`backend::stop_guest`, whose token `group::leave`
+  takes).
+- **No call on the whole VM MUST be under way as it is destroyed.**
+  `hv_vm_map` and `hv_vm_unmap` while the VM runs, from any thread (a
+  member's helper among them), go through `backend::vm_call`, which
+  counts them and refuses once the process is ending; teardown waits for
+  the count. A segment whose `hv_vm_unmap` was refused keeps its host
+  memory until the process ends: memory behind stage 2 is never freed
+  while mapped. One thread tears down; another that ends the process
+  meanwhile gives up its vCPU and waits.
 - **A vCPU MUST NOT be destroyed under a call on it.** At the end each
   thread destroys its own vCPU, from the wake signal's handler if it is
   blocked elsewhere, but never in the middle of a framework call on it

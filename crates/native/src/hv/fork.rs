@@ -295,6 +295,11 @@ pub(super) enum Memory {
     /// without `CLONE_VFORK`): the child joins the parent's group
     /// ([`super::group`]).
     Shared,
+    /// The address space of a parent that shares it with others already,
+    /// shared from now on, while the parent waits (`vfork` in a group):
+    /// the child joins the group, and so sees every member's changes as
+    /// they are made, as Linux's vfork child does.
+    SharedWaited,
 }
 
 /// `fork`, `vfork` or a `clone` that shares the address space (a
@@ -308,8 +313,10 @@ pub(super) fn fork(
     vtimer_offset: u64,
     memory: Memory,
 ) -> i64 {
+    // Fetched as the child goes; shared through the group; waited for.
     let vfork = memory == Memory::Borrowed;
-    let share = memory == Memory::Shared;
+    let share = matches!(memory, Memory::Shared | Memory::SharedWaited);
+    let waits = matches!(memory, Memory::Borrowed | Memory::SharedWaited);
     let fwe_kernel::CloneArgs { flags, stack: child_stack, parent_tid, child_tid, .. } = a;
     let mut guard = backend::kernel();
     let Some(k) = guard.as_mut() else { return err(errno::EAGAIN) };
@@ -380,10 +387,12 @@ pub(super) fn fork(
         None
     };
     let alone = if joining.is_none() { fwe_kernel::mmgroup::lock() } else { None };
-    if share {
-        // What earlier changes gave back is given back now, so the child's
-        // records are this process's from here on.
-        vm::settle();
+    if fwe_kernel::mmgroup::group() != 0 {
+        // What earlier changes gave back is given back now, and what is
+        // not yet passed on goes to the members there are: the child's
+        // records are this process's from here on, and none of it is
+        // passed on to it again.
+        super::group::pass_on_now();
     }
     let spawned = {
         // One instant of the process: every other vCPU stopped while the
@@ -406,6 +415,7 @@ pub(super) fn fork(
         fwe_kernel::procreg::save_inherit(&mut e, &inherit);
         e.bool(vfork);
         e.bool(share);
+        e.bool(waits);
         e.i32(word[1]);
         e.i32(sv[1]);
         e.map(&window::used_ranges());
@@ -416,9 +426,9 @@ pub(super) fn fork(
             m.save(&mut e);
         }
         k.save_for_fork(&mut e);
-        if vfork {
-            // A vfork child fetches memory as it goes; the parent's other
-            // threads go on meanwhile, as on Linux.
+        if waits {
+            // A vfork child runs in the parent's memory as it goes; the
+            // parent's other threads go on meanwhile, as on Linux.
             backend::resume_others();
         }
         let fds = descriptors(&[word[0], sv[0]]);
@@ -450,7 +460,7 @@ pub(super) fn fork(
         let r = spawn_child(&fds, &state, &ports).and_then(|pid| {
             if vfork || share { Ok(pid) } else { stream_memory(sv[0]).map(|()| pid) }
         });
-        if !vfork {
+        if !waits {
             backend::resume_others();
         }
         if let Ok(pid) = r {
@@ -463,6 +473,7 @@ pub(super) fn fork(
             let what: &[u8] = match memory {
                 Memory::Borrowed => b"vfork child",
                 Memory::Shared => b"clone child (shared memory)",
+                Memory::SharedWaited => b"vfork child (shared memory)",
                 Memory::Copy => b"fork child ",
             };
             super::record::Line::new().bytes(what).s(" ").dec(pid as u64).emit();
@@ -494,11 +505,13 @@ pub(super) fn fork(
         }
     };
     let ready = read_byte(word[0]);
-    if ready && vfork {
+    if ready && waits {
         // Linux suspends a vfork parent until the child execs or exits;
-        // meanwhile it serves the child's memory, and takes back what the
-        // child changed before going on.
-        mem::serve_vfork_child(sv[0]);
+        // meanwhile it serves the memory of a child that fetches it, and
+        // takes back what the child changed before going on.
+        if vfork {
+            mem::serve_vfork_child(sv[0]);
+        }
         while read_byte(word[0]) {}
     }
     // SAFETY: closing the read end and the socket opened above.
@@ -797,6 +810,7 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     let inherit = fwe_kernel::procreg::load_inherit(&mut d);
     let vfork = d.bool();
     let share = d.bool();
+    let waits = d.bool();
     let word = d.i32();
     let sock = d.i32();
     let used = d.map();
@@ -873,7 +887,7 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     if flags & cl::CLONE_CHILD_CLEARTID != 0 && child_tid != 0 {
         thread::set_clear_child_tid(child_tid);
     }
-    if !vfork {
+    if !waits {
         // SAFETY: the parent has its answer; the pipe is done.
         unsafe { libc::close(word) };
     } else {

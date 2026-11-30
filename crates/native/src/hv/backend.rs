@@ -68,7 +68,7 @@ impl Platform for HvPlatform {
         // Out of a descriptor table it shares, what only it holds handed on,
         // and out of an address space others share.
         fwe_kernel::fdgroup::leave(true);
-        crate::mmgroup::leave();
+        super::group::leave(&stop_guest());
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         mem::finish_lazy();
         teardown();
@@ -83,7 +83,7 @@ impl Platform for HvPlatform {
 
     fn kill_self(&mut self, sig: libc::c_int) -> ! {
         fwe_kernel::fdgroup::leave(true);
-        crate::mmgroup::leave();
+        super::group::leave(&stop_guest());
         fwe_kernel::procreg::exiting(
             fwe_kernel::host::signal_to_linux(sig) as i32 | fwe_kernel::coredump::status_bit(),
         );
@@ -136,32 +136,107 @@ static VM_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// The process is ending: every vCPU thread destroys its vCPU and stops.
 static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Changes of another member of the group being made this process's
-/// ([`super::group::adopt_change`]), which map into the VM: teardown waits
-/// for them, and none begins once it has.
-static ADOPTING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Calls on the whole VM (`hv_vm_map`, `hv_vm_unmap`) under way, from any
+/// thread ([`vm_call`]): teardown destroys the VM only once none is, and
+/// none begins once the process is ending.
+static VM_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Begin making another member's change this process's: false if the
-/// process is ending, when nothing more is mapped into its VM. Every true
-/// is followed by [`adopted`].
-pub(super) fn adopting() -> bool {
+/// The thread tearing the VM down ([`teardown`]), by `pthread_self`; 0
+/// before one does.
+static TEARING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Leave to make a call on the whole VM: it exists, and stays until the
+/// call returns ([`vm_call`]).
+pub(super) struct VmAlive(());
+
+/// Make call `f` on the whole VM (one not on a vCPU), from any thread:
+/// `None` once the process is ending, when nothing more goes into or out
+/// of the VM. `f` MUST NOT block on anything but the framework: teardown
+/// waits for it.
+pub(super) fn vm_call<T>(f: impl FnOnce(&VmAlive) -> T) -> Option<T> {
     use std::sync::atomic::Ordering::SeqCst;
     // Counted before the look: teardown, which marks the end before it
-    // waits for the count, sees this one or this one sees the end.
-    ADOPTING.fetch_add(1, SeqCst);
+    // waits for the count, sees this call or this call sees the end.
+    VM_CALLS.fetch_add(1, SeqCst);
     if EXITING.load(SeqCst) {
-        ADOPTING.fetch_sub(1, SeqCst);
-        return false;
+        VM_CALLS.fetch_sub(1, SeqCst);
+        return None;
     }
-    true
+    let outer = IN_VM_CALL.with(|c| c.replace(true));
+    let r = f(&VmAlive(()));
+    IN_VM_CALL.with(|c| c.set(outer));
+    VM_CALLS.fetch_sub(1, SeqCst);
+    Some(r)
 }
 
-/// The change [`adopting`] began is made.
-pub(super) fn adopted() {
-    ADOPTING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+/// Proof that no vCPU of the process runs guest code, nor will again: the
+/// process is ending ([`stop_guest`]).
+pub(super) struct GuestStopped(());
+
+/// Whether the process is ending ([`stop_guest`]).
+pub(super) fn ending() -> bool {
+    EXITING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// End the guest's running for good, as the process ends: no vCPU runs
+/// guest code once this returns, and none does again (each thread gives
+/// up its vCPU as it sees the end). From any thread, more than once;
+/// async-signal-safe.
+pub(super) fn stop_guest() -> GuestStopped {
+    use std::sync::atomic::Ordering::SeqCst;
+    EXITING.store(true, SeqCst);
+    let own = VCPU.with(Cell::get);
+    // A thread counted as running ([`enter_run`]) that looks after the
+    // mark parks; one that looked before is stopped here and parks as its
+    // run returns. This thread's own count, if it was interrupted
+    // between the count and the run, is its own.
+    let mine = usize::from(COUNTED.with(Cell::get));
+    loop {
+        stop_others(own);
+        if RUNNING.load(SeqCst) <= mine {
+            return GuestStopped(());
+        }
+        // SAFETY: plain host call.
+        unsafe { libc::usleep(20) };
+    }
+}
+
+/// End the process as Linux's `SIGKILL` ends it, from any thread, because
+/// its records of the address space it shares can no longer be kept alike
+/// the group's (a change could not be made here, errno `e`): its vCPUs
+/// stop first, so none runs on through what it could not take away. 0, if
+/// the process was ending anyway.
+pub(super) fn killed_by_group(e: i32) -> i32 {
+    use std::sync::atomic::Ordering::SeqCst;
+    if EXITING.swap(true, SeqCst) {
+        stop_guest();
+        return 0;
+    }
+    stop_guest();
+    record::Line::new()
+        .s("killed: a change of the shared address space failed here, errno ")
+        .dec(e as u64)
+        .emit();
+    let msg = b"fwe: a change of an address space shared with other processes could not be made in this one: killed\n";
+    // SAFETY: writing a diagnostic to standard error.
+    unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
+    fwe_kernel::fdgroup::leave(true);
+    fwe_kernel::procreg::exiting(fwe_kernel::host::signal_to_linux(libc::SIGKILL) as i32);
+    mem::finish_lazy();
+    teardown();
+    // SAFETY: the VM is gone; the default action of SIGKILL ends the
+    // process.
+    unsafe {
+        libc::raise(libc::SIGKILL);
+        libc::_exit(128 + libc::SIGKILL)
+    }
 }
 
 thread_local! {
+    /// This thread is inside a [`vm_call`].
+    static IN_VM_CALL: Cell<bool> = const { Cell::new(false) };
+    /// This thread is counted in [`RUNNING`].
+    static COUNTED: Cell<bool> = const { Cell::new(false) };
     /// This thread is inside `hv_vcpu_run`.
     static IN_RUN: Cell<bool> = const { Cell::new(false) };
     /// This thread is inside another framework call on its vCPU ([`hvf`]).
@@ -217,10 +292,17 @@ fn enter_run() {
     use std::sync::atomic::Ordering::SeqCst;
     loop {
         RUNNING.fetch_add(1, SeqCst);
-        if PAUSED.load(SeqCst) == 0 {
+        // The end looked at after the count: [`stop_guest`], which marks
+        // the end before it reads the count, sees this thread or this
+        // thread sees the end.
+        if PAUSED.load(SeqCst) == 0 && !EXITING.load(SeqCst) {
+            COUNTED.with(|c| c.set(true));
             return;
         }
         RUNNING.fetch_sub(1, SeqCst);
+        if EXITING.load(SeqCst) {
+            park();
+        }
         let mut g = PAUSE.0.lock().unwrap_or_else(|e| e.into_inner());
         while PAUSED.load(SeqCst) != 0 && !EXITING.load(SeqCst) {
             g = PAUSE.1.wait(g).unwrap_or_else(|e| e.into_inner());
@@ -346,14 +428,22 @@ pub(super) fn teardown() {
     if !VM_LIVE.load(SeqCst) {
         return;
     }
-    EXITING.store(true, SeqCst);
-    // No VM call of a change being adopted is under way as the VM goes.
-    for _ in 0..20_000 {
-        if ADOPTING.load(SeqCst) == 0 {
-            break;
-        }
+    // One thread tears down: another that ends the process meanwhile
+    // gives up its vCPU and waits for the end.
+    // SAFETY: plain host call.
+    let me = unsafe { libc::pthread_self() } as u64;
+    match TEARING.compare_exchange(0, me, SeqCst, SeqCst) {
+        Ok(_) => {}
+        Err(t) if t == me => return,
+        Err(_) => park(),
+    }
+    stop_guest();
+    // No call on the whole VM is under way as it goes (one this thread
+    // was interrupted in aside).
+    let mine = usize::from(IN_VM_CALL.with(Cell::get));
+    while VM_CALLS.load(SeqCst) > mine {
         // SAFETY: plain host call.
-        unsafe { libc::usleep(500) };
+        unsafe { libc::usleep(50) };
     }
     let own = VCPU.with(Cell::get);
     if live_vcpus().iter().any(|&v| Some(v) != own) {
@@ -386,7 +476,7 @@ fn exit_thread(code: i32) -> ! {
     use std::sync::atomic::Ordering::SeqCst;
     if crate::LIVE_THREADS.fetch_sub(1, SeqCst) == 1 {
         fwe_kernel::fdgroup::leave(true);
-        crate::mmgroup::leave();
+        super::group::leave(&stop_guest());
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         mem::finish_lazy();
         teardown();
@@ -1073,6 +1163,7 @@ impl Vcpu {
                 (rc, &*self.exit)
             };
             RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            COUNTED.with(|c| c.set(false));
             if EXITING.load(std::sync::atomic::Ordering::SeqCst) {
                 park();
             }
@@ -1405,7 +1496,7 @@ fn exec_program(path: Vec<u8>, argv: u64, envp: u64) -> i64 {
         // Out of the descriptor table and address space others share: the
         // new program's are its own.
         fwe_kernel::fdgroup::leave(false);
-        crate::mmgroup::leave();
+        super::group::leave(&stop_guest());
         teardown();
         record::event("execve", &path);
     };
@@ -1531,9 +1622,12 @@ fn clone_checked(vcpu: &Vcpu, parent: &Regs, a: fwe_kernel::CloneArgs) -> i64 {
         if flags & cl::CLONE_SETTLS != 0 { tls } else { vcpu.get_sys(HV_SYS_REG_TPIDR_EL0) };
     if flags & cl::CLONE_THREAD == 0 {
         // A child of CLONE_VM shares the address space: a vfork child
-        // while its parent waits, any other from now on, as a member of
+        // while its parent waits (as a member of the parent's group, if
+        // the parent is in one), any other from now on, as a member of
         // its group ([`super::group`]).
+        let grouped = fwe_kernel::mmgroup::group() != 0;
         let memory = match (flags & cl::CLONE_VM != 0, flags & cl::CLONE_VFORK != 0) {
+            (true, true) if grouped => fork::Memory::SharedWaited,
             (_, true) => fork::Memory::Borrowed,
             (true, false) => fork::Memory::Shared,
             (false, false) => fork::Memory::Copy,

@@ -15,7 +15,10 @@
 //!   the kernel's records of the ranges it touched, and the VM's — the
 //!   mappings there, the slab ranges it claimed and gave back, the segments
 //!   it made and let go. Each member makes its own so ([`adopt_change`])
-//!   before the change returns.
+//!   before the change returns, or is killed: its records can no longer
+//!   be the group's. What is changed under the lock and not passed on by
+//!   the call goes as the lock is let go ([`released`]), so every member
+//!   makes the changes in the order the lock made them.
 //! - **TLBs.** A member's vCPUs might still hold translations a change took
 //!   away, which another member's flush does not reach (each VM has its own
 //!   TLB tags). So the maker and each member settle theirs before the
@@ -27,9 +30,10 @@
 //!   [`crate::mmgroup`]) and holds its lock until the child has joined. The
 //!   child is started as a fork child is ([`super::fork`]), given the
 //!   slab's object in place of a copy, and the maker's records; it joins
-//!   through the native backend's transport. `execve` and the end of a
-//!   member take it out ([`crate::mmgroup::leave`]); a fork child of a
-//!   member is a process of its own, its memory a copy.
+//!   through the native backend's transport. So does a member's vfork
+//!   child, for as long as its parent waits. `execve` and the end of a
+//!   member take it out ([`leave`]), its vCPUs stopped for good first; a
+//!   fork child of a member is a process of its own, its memory a copy.
 
 use super::mem::{self, Area, Back, Source};
 use super::window;
@@ -143,18 +147,64 @@ pub fn share(changes: &[Change]) -> Result<(), i32> {
     r
 }
 
-/// Make a change another member sent ([`share`]) this process's: 0, or a
-/// Linux errno.
+/// Make a change another member sent ([`share`]) this process's: 0, once
+/// it is. A process that cannot make it ends, killed, before this returns
+/// ([`super::backend::killed_by_group`]): its vCPUs could otherwise run on
+/// through what the change took away, which the sender reuses as soon as
+/// this returns. One that is ending stops its vCPUs first, for the same
+/// reason, and makes nothing more.
 pub fn adopt_change(ports: &[Port], data: &[u8]) -> i32 {
-    // A process ending by a way that did not leave the group first (fwe's
-    // own fatal error) maps nothing more into a VM going or gone, and its
-    // teardown waits for a change under way.
-    if !super::backend::adopting() {
+    if super::backend::ending() {
+        super::backend::stop_guest();
         return 0;
     }
-    let r = adopt_now(ports, data);
-    super::backend::adopted();
-    r
+    match adopt_now(ports, data) {
+        0 => 0,
+        e => super::backend::killed_by_group(e),
+    }
+}
+
+/// Take this process out of its group, its vCPUs stopped for good: none
+/// runs on through what a member that no longer tells it takes away
+/// ([`crate::mmgroup::leave`]).
+pub fn leave(_stopped: &super::backend::GuestStopped) {
+    crate::mmgroup::leave();
+}
+
+/// Whether this process has made changes of the slab's ranges or its
+/// segments, or outside a system call ([`changing`]), that it has not
+/// passed on.
+fn pending() -> bool {
+    !EXTRA.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        || window::has_ops()
+        || mem::mem().as_ref().is_some_and(|m| m.has_segment_changes())
+}
+
+/// Under the group's lock, before a fork takes this process's records:
+/// this process's TLBs settled, so what earlier changes gave back is given
+/// back now ([`super::vm::settle`]), and what is not yet passed on passed
+/// on to the members there are.
+pub fn pass_on_now() {
+    super::vm::settle();
+    if pending()
+        && let Err(e) = share(&[])
+    {
+        note_failure(e);
+    }
+}
+
+/// The group's lock is let go ([`fwe_kernel::mmgroup::on_release`]): what
+/// was changed under it and not yet passed on (a call that failed after
+/// it claimed and gave back slab ranges, a change outside a system call
+/// nested in another hold) is passed on now, so every change reaches the
+/// others in the order the lock made them.
+pub fn released() {
+    if fwe_kernel::mmgroup::group() != 0
+        && pending()
+        && let Err(e) = share(&[])
+    {
+        note_failure(e);
+    }
 }
 
 fn adopt_now(ports: &[Port], data: &[u8]) -> i32 {
@@ -164,9 +214,13 @@ fn adopt_now(ports: &[Port], data: &[u8]) -> i32 {
             if p == 0 {
                 return None;
             }
-            // SAFETY: a descriptor made from a file port we were sent.
-            let fd = unsafe { fileport_makefd(p) };
-            let fd = fwe_kernel::fdtable::reserve(fd).ok()?;
+            // Out of the guest's range before a guest call can close or
+            // replace its number.
+            let fd = fwe_kernel::fdtable::made_aside(|| {
+                // SAFETY: a descriptor made from a file port we were sent.
+                unsafe { fileport_makefd(p) }
+            })
+            .ok()?;
             // SAFETY: a fresh descriptor of ours, owned from here.
             Some(Arc::new(unsafe { OwnedFd::from_raw_fd(fd) }))
         })

@@ -192,6 +192,29 @@ pub(crate) fn root_below(fd: i32, soft: u64) -> bool {
     fd == ROOT.load(Ordering::SeqCst) && fd < guest_max() && (fd as u64) < soft
 }
 
+/// Held by a guest call that closes or replaces a descriptor number
+/// (`close`, `dup2`, `dup3`, `close_range`) as it does, and by a thread
+/// of fwe's that makes a descriptor of its own at the lowest free number
+/// without the kernel lock (a received file port's, [`made_aside`]) until
+/// it is out of the guest's range: the call never closes or replaces
+/// fwe's descriptor in its place.
+pub(crate) static NUMBERS: crate::forklock::ForkRwLock<()> = crate::forklock::ForkRwLock::new(());
+
+/// Hold the guest's descriptor numbers for a call that closes or replaces
+/// one ([`NUMBERS`]).
+pub fn numbers_held() -> std::sync::RwLockReadGuard<'static, ()> {
+    NUMBERS.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A descriptor of fwe's that `make` makes at the lowest free number, from
+/// a thread that does not hold the kernel lock (a helper thread taking a
+/// received file port), moved out of the guest's range ([`reserve`])
+/// before a guest call can close or replace its number ([`NUMBERS`]).
+pub fn made_aside(make: impl FnOnce() -> i32) -> Result<i32, i32> {
+    let _held = NUMBERS.write().unwrap_or_else(|e| e.into_inner());
+    reserve(make())
+}
+
 /// Move `fd` into the reserved range, close-on-exec, and return its new
 /// number. If the range is full, `fd` is closed and the result is
 /// `EMFILE`.
