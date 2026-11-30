@@ -25,7 +25,9 @@
 //! does. The receiver recognises the bundle by its buffer size and the
 //! manifest's magic number, takes what it describes, and closes it, so the
 //! guest never sees it. The manifest also carries credentials the sender
-//! gave with `SCM_CREDENTIALS`.
+//! gave with `SCM_CREDENTIALS`, and what fwe keeps of each file sent
+//! ([`crate::fdmarks::export`]: the overlay it is a file of, where it was
+//! opened), after the entry of what stands for it if anything does.
 //!
 //! macOS collects sockets in flight that it finds no process can reach,
 //! and empties them (their data and the descriptors queued in them): it
@@ -65,6 +67,8 @@ pub(crate) mod kind {
     pub const NETNS: u8 = 6;
     /// A file of fwe's file store ([`crate::filestore::desc`]).
     pub const STORE: u8 = 7;
+    /// A host file whose record fwe keeps ([`crate::fdmarks::export`]).
+    pub const FILE: u8 = 8;
 }
 
 /// What a descriptor fwe stands in for takes to another process: its kind,
@@ -332,6 +336,17 @@ pub fn prepare(fds: &[i32], creds: Option<Creds>, host_peer: bool) -> Result<Pre
         }
     }
     let exports: Vec<Option<Export>> = host.iter().map(|&fd| export(fd)).collect();
+    // The records of files sent, each after what stands for it (a file of
+    // the store is one too): none for a process of the host's, which reads
+    // no bundle.
+    let files: Vec<(usize, Export)> = if host_peer {
+        Vec::new()
+    } else {
+        host.iter()
+            .enumerate()
+            .filter_map(|(i, &fd)| Some((i, crate::fdmarks::export(fd)?)))
+            .collect()
+    };
     let stored = exports
         .iter()
         .flatten()
@@ -362,6 +377,7 @@ pub fn prepare(fds: &[i32], creds: Option<Creds>, host_peer: bool) -> Result<Pre
     let mut p = Prepared { buf: Vec::new(), bundle: None, objects, stored };
     if creds.is_some()
         || exports.iter().any(Option::is_some)
+        || !files.is_empty()
         || !keeps.is_empty()
         || !states.is_empty()
     {
@@ -373,7 +389,7 @@ pub fn prepare(fds: &[i32], creds: Option<Creds>, host_peer: bool) -> Result<Pre
             }
         };
         p.bundle = Some(ends);
-        if let Err(e) = fill_bundle(ends[0], &exports, creds, &keeps, &states) {
+        if let Err(e) = fill_bundle(ends[0], &exports, &files, creds, &keeps, &states) {
             // Nothing went: the bundle and what it held go.
             p.unsent();
             return Err(e);
@@ -446,6 +462,7 @@ fn import(kind: u8, fd: i32, state: &[u8], companions: Vec<i32>) -> bool {
         kind::PIDFD => crate::pidfd::import(fd, &mut d),
         kind::NETNS => crate::netns::import(fd, &mut d),
         kind::STORE => crate::filestore::desc::import(fd, &mut d),
+        kind::FILE => crate::fdmarks::import(fd, &mut d),
         _ => false,
     }
 }
@@ -512,11 +529,13 @@ fn is_socket(fd: i32) -> bool {
     unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFSOCK }
 }
 
-/// Write the manifest of `exports`, `creds` and `keeps` to bundle end `w`,
-/// then the descriptors behind the exports, then the keeps.
+/// Write the manifest of `exports`, `files` (after them, as the receiver
+/// takes them), `creds` and `keeps` to bundle end `w`, then the
+/// descriptors behind the exports, then the keeps.
 fn fill_bundle(
     w: i32,
     exports: &[Option<Export>],
+    files: &[(usize, Export)],
     creds: Option<Creds>,
     keeps: &[i32],
     states: &[(usize, Vec<u8>)],
@@ -528,8 +547,12 @@ fn fill_bundle(
     e.i32(c.host_pid);
     e.u32(c.uid);
     e.u32(c.gid);
-    let described: Vec<(usize, &Export)> =
-        exports.iter().enumerate().filter_map(|(i, x)| Some((i, x.as_ref()?))).collect();
+    let described: Vec<(usize, &Export)> = exports
+        .iter()
+        .enumerate()
+        .filter_map(|(i, x)| Some((i, x.as_ref()?)))
+        .chain(files.iter().map(|(i, x)| (*i, x)))
+        .collect();
     e.u64(described.len() as u64);
     let mut companions = Vec::new();
     for (i, x) in &described {
@@ -754,8 +777,11 @@ pub fn receive(ctl: &[u8], room: usize, peek: bool) -> Incoming {
     for e in m.entries {
         match fds.get(e.index) {
             Some(&fd) if e.index < kept => {
-                taken[e.index] = import(e.kind, fd, &e.state, e.companions);
-                if !taken[e.index] && crate::trace::file().is_some() {
+                // A file's record comes after what stands for it, and adds
+                // to it.
+                let took = import(e.kind, fd, &e.state, e.companions);
+                taken[e.index] |= took;
+                if !took && crate::trace::file().is_some() {
                     crate::trace::note_to_file(&format!(
                         "received descriptor {} (kind {}) was not taken as what it stands for",
                         e.index, e.kind

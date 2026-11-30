@@ -2418,6 +2418,22 @@ fn sys_buses_and_classes_as_sandboxes_bind_them() {
     );
 }
 
+/// A directory of an overlay sent to another process (`SCM_RIGHTS`), as
+/// runsc's gofer sends the container's root to its Sentry: lookups
+/// relative to the received descriptor find every layer's files
+/// (`guests/c/ovlpass.c`): layers on a tmpfs, and on the root's own
+/// directories.
+#[test]
+fn an_overlay_directory_sent_to_another_process_shows_every_layer() {
+    // Linux 7.0's output, on arm64.
+    let want = "received as a directory:\nlower-file: from the lower layer\n\
+                upper-file: from the upper layer\nreceived O_PATH:\n\
+                lower-file: from the lower layer\nupper-file: from the upper layer\n\
+                receiver exited: 0\n";
+    c_guest_prints("ovlpass", &[], want);
+    c_guest_prints("ovlpass", &["host"], want);
+}
+
 /// `/proc/thread-self/ns/net`, as runsc saves a thread's network namespace
 /// before it joins a container's, reads as a link and opens, from the main
 /// thread and from another (`guests/c/threadself.c`).

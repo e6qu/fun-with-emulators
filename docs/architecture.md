@@ -1613,7 +1613,13 @@ Sockets and terminals are the host's; fwe translates their interfaces
   stands in for travels with a bundle, a host datagram socket sent last
   that holds a manifest and the host objects behind it, which the
   receiver takes before the guest sees the message
-  ([linux-on-macos.md](linux-on-macos.md#socket-calls)).
+  ([linux-on-macos.md](linux-on-macos.md#socket-calls)). The manifest
+  also carries what fwe keeps of a file sent: the overlay it is a file of,
+  its mount's flags and type, its path and whether it is `O_PATH`, so a
+  directory of an overlay walks every layer in the receiver too (runsc's
+  gofer sends its Sentry the container's root so). The mount is the
+  sender's namespace's, so the receiver records the file as in no mount
+  of its own.
 - **Netlink** (`crates/kernel/src/netlink.rs`): the guest's descriptor is
   one end of a host datagram pair; fwe writes each reply to the other. A
   socket's `SOL_NETLINK` options and the groups it joins are kept with it,
