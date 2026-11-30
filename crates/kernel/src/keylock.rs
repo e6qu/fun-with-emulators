@@ -40,6 +40,21 @@ impl Drop for Held {
     }
 }
 
+impl Held {
+    /// Leave the lock held by its holder as it stands, never let go here,
+    /// and no longer counted among the locks this thread holds ([`Holding`]):
+    /// a fork child's copy of its parent's lock, which is the parent's to let
+    /// go, while the child's stops wait for none of it.
+    ///
+    /// [`Holding`]: crate::procstore::Holding
+    pub fn leave_held(self) {
+        let held = std::mem::ManuallyDrop::new(self);
+        // SAFETY: the count is read out of `held` once and dropped; `held`
+        // itself is never dropped or used again.
+        drop(unsafe { std::ptr::read(&held._holding) });
+    }
+}
+
 /// Whether host process `pid`, a lock's holder, has ended.
 fn ended(pid: u64) -> bool {
     i32::try_from(pid)
@@ -150,7 +165,7 @@ mod tests {
         let held = lock(area, key, false).expect("let go");
         // A holder that ended: a pid no process has.
         held.holder.store(i32::MAX as u64, Ordering::Release);
-        std::mem::forget(held);
+        held.leave_held();
         let again = lock(area, key, false).expect("taken over");
         drop(again);
     }

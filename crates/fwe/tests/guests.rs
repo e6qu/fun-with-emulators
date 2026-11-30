@@ -2274,6 +2274,20 @@ fn a_shared_futex_mapped_after_a_clone_vm_is_woken_from_outside() {
     );
 }
 
+/// A child forked by a process that shares its address space with another
+/// stops itself, and its parent sees the stop and the exit after its
+/// continue: the child holds none of its parent's locks
+/// (`guests/c/groupforkstop.c`).
+#[test]
+fn a_child_of_an_address_space_partner_stops_and_goes_on() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "groupforkstop",
+        &[],
+        "the child stopped: 1, exited after it was continued: 1\n",
+    );
+}
+
 /// Futexes in a shared mapping of a file are keyed by their offset in the
 /// file: a wake of one page's word, through a mapping of the whole memfd,
 /// wakes the waiter that mapped that page alone, not another page's

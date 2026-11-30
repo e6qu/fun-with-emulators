@@ -77,10 +77,14 @@ impl Drop for Held {
 
 impl Held {
     /// In a fork child, which inherited the lock its parent holds: the
-    /// parent's still, never let go here.
+    /// parent's still, never let go here, and none of the child's locks
+    /// held ([`crate::keylock::Held::leave_held`]).
     pub fn forget_in_child(self) {
+        let held = std::mem::ManuallyDrop::new(self);
         HOLDING.set(false);
-        std::mem::forget(self);
+        // SAFETY: the lock is read out of `held` once; `held` itself is
+        // never dropped or used again.
+        unsafe { std::ptr::read(&held._lock) }.leave_held();
     }
 }
 

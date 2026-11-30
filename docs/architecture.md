@@ -947,7 +947,10 @@ Stops (`SIGSTOP`, the default action of `SIGTSTP`, `SIGTTIN`, `SIGTTOU`,
   shared memory (`procstore::Holding`: the process store's records and
   areas, the file store's arenas, the shared records, the seqpacket
   locks), a thread that holds none taking none meanwhile
-  (`procstore::stop_holding_nothing`). `SIGSTOP` between fwe's processes
+  (`procstore::stop_holding_nothing`). A fork child counts none of the
+  locks its parent held: a group member's child keeps its copy of the
+  group's lock held for the parent (`keylock::Held::leave_held`), not as
+  its own. `SIGSTOP` between fwe's processes
   goes through the mailbox for this, dated by the target's count of
   `SIGCONT`s, so a stop sent before the latest `SIGCONT` is not taken.
 - The stop is fwe's (`signal::job_stop`): the stopping thread wakes the
