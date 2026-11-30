@@ -23,7 +23,7 @@ a package rebuilt there fails its checksum.
 | `fetch/podman.txt` | The minirootfs (the test's root, and the one layer of the `alpine` image the test builds an OCI archive of), podman 5.2.5, conmon, crun, netavark, containers-common, catatonit and their libraries (gpgme, libassuan, libgpg-error, sqlite, glib, pcre2, libintl, libgcc, libcap, libseccomp, yajl) | 22 MB |
 | `fetch/containerd.txt` | The minirootfs (the test's root, and the `alpine` image's layer), containerd 1.7.17 with its runc shim, ctr, runc 1.1.14 and libseccomp | 33 MB |
 | `fetch/docker.txt` | The minirootfs (the test's root, and the `alpine` image's layer), Docker Engine 26.1.5 (`dockerd`), the docker CLI with its buildx 0.14 and Compose 2.27 plugins, containerd 1.7.17, runc 1.1.14, tini, iptables and their libraries (libmnl, libnftnl, libxtables, libseccomp) | 88 MB |
-| `fetch/podman-further.txt` | What `podman.txt` lists, distribution's registry 2.8.3 (`docker-registry`), and shadow's `newuidmap`/`newgidmap` with their libraries (shadow-libs, libbsd, libmd, linux-pam, skalibs, utmps) | 31 MB |
+| `fetch/podman-further.txt` | What `podman.txt` lists, distribution's registry 2.8.3 (`docker-registry`), shadow's `newuidmap`/`newgidmap` with their libraries (shadow-libs, libbsd, libmd, linux-pam, skalibs, utmps), and util-linux 2.40.1's `unshare` with its libraries (util-linux, util-linux-misc, setarch, libblkid, libeconf, libfdisk, libmount, libsmartcols, libuuid, ncurses) | 32 MB |
 | `fetch/wine.txt` | The 3.24.4 minirootfs (the test's root) and Wine 11.0, its Windows modules ARM64 PE (and its x86 and ARM64EC parts, unused) | 76 MB |
 | `fetch/clang.txt` | The 3.24.4 minirootfs and clang 22 with LLVM's libraries, binutils 2.45, musl's headers, make 4.4 and GCC 15.2 (whose start files and libgcc clang links with; GCC's own compilers are not position-independent and are not run), and their libraries (gmp, mpfr, mpc, isl, jansson, libstdc++, libgcc, libatomic, libgomp, libffi, libxml2, xz, zlib, zstd), for the benchmarks' C build (`tools/bench/run.py`, which also fetches Lua 5.4.7's source from lua.org, MIT) | 170 MB |
 | `fetch/jdk.txt` | The 3.24.4 minirootfs and OpenJDK 25.0.5: the headless runtime (HotSpot, and the module image, the compiler's module among them) and the JDK's tools (`javac`), for the JDK test and the benchmarks' JDK workload (`tools/bench/workloads/jdk`) | 88 MB |
@@ -51,6 +51,11 @@ podman, conmon, netavark, containers-common, containerd, ctr, runc,
 dockerd, the docker CLI, buildx, Compose and the registry Apache-2.0;
 shadow, libbsd and linux-pam BSD-3-Clause; libmd BSD-3-Clause,
 BSD-2-Clause, ISC, Beerware and public domain; skalibs and utmps ISC;
+util-linux, util-linux-misc and setarch GPL-3.0-or-later, GPL-2.0-or-later,
+GPL-2.0-only, GPL-1.0-only, LGPL-2.1-or-later, LGPL-1.0-only,
+BSD-1-Clause, BSD-3-Clause, BSD-4-Clause-UC, MIT and public domain;
+libblkid, libfdisk, libmount and libsmartcols LGPL-2.1-or-later; libuuid
+BSD-3-Clause; libeconf MIT;
 tini MIT; Wine LGPL-2.1-or-later; OpenJDK GPL-2.0 with the Classpath
 exception; GCC, libgcc, libstdc++, libatomic and libgomp GPL-3.0-or-later
 with the GCC Runtime Library Exception; binutils and make

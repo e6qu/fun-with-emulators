@@ -4765,12 +4765,12 @@ fn runsc_dir() -> Option<PathBuf> {
 /// A root of Alpine's podman, with `newuidmap` for its rootless runs
 /// (fetched: `guests/alpine/fetch/podman-further.txt`), with gVisor's runsc at `runsc` installed as its runtime `runsc`, and an
 /// ordinary user with subordinate ids, its home and runtime directory
-/// (made its own by [`runsc_step`]'s first step, as root), and the
-/// standard `alpine` image's archive at `/tmp/alpine.tar`.
+/// (made its own by [`runsc_step`]'s first step, as root), the script
+/// that runs a command as the user in a cgroup of its own ([`DELEGATED`],
+/// with util-linux's `unshare`), and the standard `alpine` image's
+/// archive at `/tmp/alpine.tar`.
 fn runsc_podman_root(runsc: &Path, tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("fwe-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("podman-further")).arg(&root));
+    let root = delegating_root(tag);
     for f in ["runsc", "gvisor-bin"] {
         run_checked(
             Command::new("cp").arg("-cpR").arg(runsc.join(f)).arg(root.join("usr/local/bin")),
@@ -4789,26 +4789,122 @@ fn runsc_podman_root(runsc: &Path, tag: &str) -> PathBuf {
          [engine.runtimes]\nrunsc = [\"/usr/local/bin/runsc\"]\n",
     )
     .unwrap();
-    let mut passwd = std::fs::read_to_string(root.join("etc/passwd")).unwrap();
-    passwd.push_str("user:x:1000:1000:user:/home/user:/bin/sh\n");
-    std::fs::write(root.join("etc/passwd"), passwd).unwrap();
-    let mut group = std::fs::read_to_string(root.join("etc/group")).unwrap();
-    group.push_str("user:x:1000:\n");
-    std::fs::write(root.join("etc/group"), group).unwrap();
     std::fs::write(root.join("etc/subuid"), "user:100000:65536\n").unwrap();
     std::fs::write(root.join("etc/subgid"), "user:100000:65536\n").unwrap();
-    for d in ["root", "home/user", "run/user/1000", "tmp/runsc"] {
+    for d in ["home/user", "run/user/1000", "tmp/runsc"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
     }
     alpine_oci_archive("podman-further", &root.join("tmp/alpine.tar"), false);
     root
 }
 
+/// A root of Alpine's podman (fetched: `guests/alpine/fetch/podman-further.txt`)
+/// with an ordinary user, `user` (1000), and the script that runs a
+/// command as it in a cgroup delegated to it ([`DELEGATED`]).
+fn delegating_root(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("fwe-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("podman-further")).arg(&root));
+    let mut passwd = std::fs::read_to_string(root.join("etc/passwd")).unwrap();
+    passwd.push_str("user:x:1000:1000:user:/home/user:/bin/sh\n");
+    std::fs::write(root.join("etc/passwd"), passwd).unwrap();
+    let mut group = std::fs::read_to_string(root.join("etc/group")).unwrap();
+    group.push_str("user:x:1000:\n");
+    std::fs::write(root.join("etc/group"), group).unwrap();
+    std::fs::create_dir_all(root.join("root")).unwrap();
+    std::fs::write(root.join(DELEGATED), delegated_user_script(&root)).unwrap();
+    root
+}
+
+/// A cgroup delegated to a user, its cgroup namespace's root
+/// ([`DELEGATED`]), is the user's to divide, as on Linux: it enables
+/// controllers for its children, makes a child with a limit and moves a
+/// process there, which then sees itself in it from the namespace's root,
+/// and removes it; without the delegation the hierarchy's root is not
+/// the user's.
+#[test]
+fn a_cgroup_delegated_to_a_user_is_its_own_to_divide() {
+    let root = delegating_root("delegated-cgroup");
+    let _workload = workload();
+    let divide = "cat /proc/self/cgroup; cat /sys/fs/cgroup/cgroup.controllers; \
+        echo '+memory +pids' > /sys/fs/cgroup/cgroup.subtree_control && \
+        mkdir /sys/fs/cgroup/c1 && echo 5 > /sys/fs/cgroup/c1/pids.max && \
+        sh -c 'echo $$ > /sys/fs/cgroup/c1/cgroup.procs && cat /proc/self/cgroup' && \
+        cat /sys/fs/cgroup/c1/pids.max && rmdir /sys/fs/cgroup/c1 && echo divided";
+    let undelegated = "echo +pids > /sys/fs/cgroup/cgroup.subtree_control || echo refused";
+    let run = |script: &str, delegated: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+        cmd.arg("--root").arg(&root).arg(root.join("bin/busybox"));
+        if delegated {
+            cmd.args(["sh", &format!("/{DELEGATED}"), script]);
+        } else {
+            cmd.args(["su", "-s", "/bin/sh", "user", "-c", script]);
+        }
+        run_bounded(cmd)
+    };
+    let divided = run(divide, true);
+    let refused = run(undelegated, false);
+    let cg = delegated_cgroup(&root);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--root").arg(&root).arg(root.join("bin/busybox")).args([
+        "sh",
+        "-c",
+        &format!("rmdir /sys/fs/cgroup/{cg}/session /sys/fs/cgroup/{cg}"),
+    ]);
+    let removed = run_bounded(cmd);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stdout(&divided),
+        "0::/session\ncpu io memory pids\n0::/c1\n5\ndivided\n",
+        "{}",
+        String::from_utf8_lossy(&divided.stderr)
+    );
+    assert_eq!(stdout(&refused), "refused\n", "{}", String::from_utf8_lossy(&refused.stderr));
+    assert!(removed.status.success(), "{}", String::from_utf8_lossy(&removed.stderr));
+}
+
+/// The script, in a [`runsc_podman_root`], that runs a command as its user
+/// in a cgroup of the user's own, as root starts it ([`runsc_step`]).
+const DELEGATED: &str = "usr/local/bin/delegated-user";
+
+/// The cgroup delegated to the user of `root`, a [`runsc_podman_root`]:
+/// of its own in the hierarchy all of the Mac user's fwe processes share.
+fn delegated_cgroup(root: &Path) -> String {
+    root.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// [`DELEGATED`]: as root, a cgroup made the user's (its directory and
+/// interface files chowned, the controllers enabled for it), the user's
+/// cgroup namespace rooted there with `cgroup2` mounted at its root, and
+/// the command run as the user in a leaf of it, `session`; as a Linux
+/// system delegates a cgroup to a user (systemd's `Delegate=yes`, a
+/// container's private cgroup namespace). The user's runtime then makes
+/// its containers' cgroups in its own subtree.
+fn delegated_user_script(root: &Path) -> String {
+    let cg = delegated_cgroup(root);
+    format!(
+        "set -e\n\
+         echo '+cpu +io +memory +pids' > /sys/fs/cgroup/cgroup.subtree_control\n\
+         mkdir -p /sys/fs/cgroup/{cg}\n\
+         chown -R user:user /sys/fs/cgroup/{cg}\n\
+         echo $$ > /sys/fs/cgroup/{cg}/cgroup.procs\n\
+         exec /usr/bin/unshare --cgroup --mount /bin/sh -c '\n\
+         set -e\n\
+         umount -l /sys/fs/cgroup\n\
+         mount -t cgroup2 cgroup2 /sys/fs/cgroup\n\
+         mkdir -p /sys/fs/cgroup/session\n\
+         chown -R user:user /sys/fs/cgroup/session\n\
+         echo $$ > /sys/fs/cgroup/session/cgroup.procs\n\
+         exec su -s /bin/sh user -c \"$1\"' sh \"$1\"\n"
+    )
+}
+
 /// What the user's runs of podman in a [`runsc_podman_root`] need set.
 const ROOTLESS_ENV: &str = "export XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/user;";
 
 /// A shell command in `root`, a [`runsc_podman_root`], as root or
-/// (`user`) as its user, with `step` naming it. Its failed calls are
+/// (`user`) as its user in a cgroup delegated to it ([`DELEGATED`]), with `step` naming it. Its failed calls are
 /// traced: printed for a step that fails (a run's own exit status aside),
 /// and kept in `test-traces` for CI, a run's whole (its gofer's and
 /// Sentry's among them).
@@ -4823,7 +4919,8 @@ fn runsc_step(root: &Path, step: &str, script: &str, user: bool) -> std::process
     // which name it by its path in the root.
     cmd.arg("--root").arg(root).arg(root.join("bin/busybox"));
     if user {
-        cmd.args(["su", "-s", "/bin/sh", "user", "-c"]);
+        // In a cgroup delegated to the user, as root starts it.
+        cmd.args(["sh", &format!("/{DELEGATED}")]);
     } else {
         cmd.args(["sh", "-c"]);
     }
@@ -4858,14 +4955,25 @@ fn runsc_prepare(root: &Path) {
     assert!(out.status.success());
 }
 
-/// runsc's logs from `root`, kept in `test-traces` for CI, and the root
-/// removed.
+/// runsc's logs from `root`, kept in `test-traces` for CI, the user's
+/// cgroup removed, and the root removed.
 fn runsc_done(root: &Path, tag: &str) {
+    let cg = delegated_cgroup(root);
+    let gone = runsc_step(
+        root,
+        "cgroup-removed",
+        &format!(
+            "for d in /sys/fs/cgroup/{cg}/session /sys/fs/cgroup/{cg}; do \
+             if [ -d $d ]; then rmdir $d; fi; done"
+        ),
+        false,
+    );
     let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
     let _ = std::fs::create_dir_all(&kept);
     let _ = std::fs::remove_dir_all(kept.join(tag));
     run_checked(Command::new("cp").arg("-R").arg(root.join("tmp/runsc")).arg(kept.join(tag)));
     let _ = std::fs::remove_dir_all(root);
+    assert!(gone.status.success(), "the user's cgroup is left behind");
 }
 
 /// `podman run` with gVisor's runsc as the runtime, logging to
