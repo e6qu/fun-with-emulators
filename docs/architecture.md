@@ -632,6 +632,38 @@ processes form a group (`crates/kernel/src/mmgroup.rs`,
   tell every other member, under the lock; a fork child of a member is in
   no group.
 
+In the VM backend (`crates/native/src/hv/group.rs`), each member is a VM
+process with a VM of its own, and the group's address space is the same
+in each member's VM:
+
+- **Memory:** every member's slab is one memory object
+  (`window::reserve`, a named memory entry, not inherited by a host fork)
+  at the same host address, so at the same IPA in each VM; a shared
+  segment is the same file's pages in each, at the same IPA. A part of a
+  file a live segment with the same access holds is mapped through that
+  segment (keyed by the guest's device, inode and offset), so the VM maps
+  it once however often the guest maps it.
+- **The clone:** the maker (in a group of its own if it was in none)
+  holds the group's lock until the child has joined. The child is started
+  as a fork child is (`hv::fork`), given the slab's object in place of a
+  copy and the maker's records, and joins through the native transport
+  (`mmgroup::join_spawned`).
+- **A change:** made under the group's lock (kernel lock, then group
+  lock, then the backend's memory lock). Its maker settles its own TLBs
+  (`vm::settle`: every vCPU stopped once, counted before it reads the
+  flush generation, so each runs the TLB stub before guest code), then
+  sends each member the kernel's records of the ranges it touched and the
+  VM's: the mappings there, the slab ranges claimed and given back, the
+  segments made and let go (`group::share`). Each member makes them its
+  own (`group::adopt_change`) in two steps, the old mappings out, its TLBs
+  settled, the new ones in, before the change returns, so what the change
+  gave back is given back in every member at once and their records stay
+  alike. Releases in a group are synchronous for that reason.
+- **Leaving:** `execve` and the end of a member take it out; a member's
+  teardown waits for a change it is adopting and adopts none once it is
+  ending. A fork child of a member is a process of its own, its memory a
+  copy.
+
 ### Shared descriptor tables
 
 Processes made with `CLONE_FILES` and without `CLONE_THREAD` (gVisor's

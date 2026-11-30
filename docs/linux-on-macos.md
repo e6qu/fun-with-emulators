@@ -1178,7 +1178,7 @@ and starting a new program in place.
 |---|---|---|---|
 | `fork` | copy-on-write of private pages | host `fork`: copy-on-write for `MAP_PRIVATE`, sharing for `MAP_SHARED` | no host fork: a fresh fwe process is sent a copy of every slab page that exists |
 | `vfork` / `CLONE_VM \| CLONE_VFORK` | child borrows the parent's memory | host `fork` with the private ranges set to inherit by sharing (`minherit`) | child fetches pages on first touch and sends back what it changed |
-| `CLONE_VM` without `CLONE_THREAD` | two processes, one `mm` | host `fork` sharing the private ranges, then every change of the address space passed to the other processes ([Shared address spaces](#shared-address-spaces)) | refused (`ENOSYS`) |
+| `CLONE_VM` without `CLONE_THREAD` | two processes, one `mm` | host `fork` sharing the private ranges, then every change of the address space passed to the other processes ([Shared address spaces](#shared-address-spaces)) | a fresh VM process mapping the same slab (one memory object) and segments, its stage-1 tables and records kept alike, TLBs settled in every member before a change returns |
 
 macOS's `fork` copies memory while the parent's other threads keep
 running, gives the child none of the parent's kqueues, and does not
@@ -1226,9 +1226,8 @@ wrote.
 fwe's own memory is not shared, so the child's `mmap` and `munmap` stay
 its own. Natively, `CLONE_VM` without `CLONE_VFORK` makes a process that
 shares the address space from then on
-([Shared address spaces](#shared-address-spaces)); the VM backend
-refuses it (`ENOSYS`), since the same memory MUST NOT be in two VMs at
-once.
+([Shared address spaces](#shared-address-spaces)); in the VM backend it
+is a VM process of its own over the same memory object.
 
 **VM backend** (`crates/native/src/hv/fork.rs`): the child is a fresh
 `fwe --hv-fork-child` started with `posix_spawn`. The parent hands it its
@@ -1280,15 +1279,15 @@ processes so, and changes their memory with system calls it makes them
 run. macOS has no two processes in one address space, so fwe keeps one
 address space alike in several host processes, a group:
 
-| | Linux | fwe, native |
-|---|---|---|
-| The clone | the child gets the `mm` | host `fork` with the private ranges inherited by sharing; the child joins the maker's group over Mach |
-| `mmap`, `munmap`, `mprotect`, `mremap`, `madvise`, `brk`, `mlock`, `mseal`, `shmat`, `shmdt`, a stack's growth | under the `mm`'s lock | under the group's lock; the caller sends each other member the state of the ranges it changed, and each maps the caller's memory there (`mach_vm_remap`, shared) and takes its record, before the call returns |
-| Placement | one `mm` to fit in | a place free in every member |
-| Code mapped later | runs | runs by translation ([jit.md](jit.md)); `ic ivau` drops the translations in every member |
-| Private futex | keyed by the `mm` | keyed by the group, in the shared table |
-| `fork` of a member | a copy of the `mm` | a copy, in no group |
-| `execve`, the end | the `mm` is let go | the member leaves the group |
+| | Linux | fwe, native | fwe, VM |
+|---|---|---|---|
+| The clone | the child gets the `mm` | host `fork` with the private ranges inherited by sharing; the child joins the maker's group over Mach | a fresh fwe VM process, started as a fork child is, given the slab's memory object in place of a copy and the maker's records; it joins over Mach |
+| `mmap`, `munmap`, `mprotect`, `mremap`, `madvise`, `brk`, `mlock`, `mseal`, `shmat`, `shmdt`, a stack's growth | under the `mm`'s lock | under the group's lock; the caller sends each other member the state of the ranges it changed, and each maps the caller's memory there (`mach_vm_remap`, shared) and takes its record, before the call returns | under the group's lock; the caller sends each other member its records of the ranges it changed and the VM's (slab ranges claimed and given back, segments made and let go), and each makes them its own; every member's vCPUs flush their TLBs before the call returns |
+| Placement | one `mm` to fit in | a place free in every member | the slab's, the same in every member |
+| Code mapped later | runs | runs by translation ([jit.md](jit.md)); `ic ivau` drops the translations in every member | runs, from the shared memory |
+| Private futex | keyed by the `mm` | keyed by the group, in the shared table | keyed by the group, in the shared table |
+| `fork` of a member | a copy of the `mm` | a copy, in no group | a copy, in no group |
+| `execve`, the end | the `mm` is let go | the member leaves the group | the member leaves the group, its VM torn down |
 
 #### Shared descriptor tables
 
