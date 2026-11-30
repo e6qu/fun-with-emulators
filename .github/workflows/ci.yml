@@ -73,10 +73,11 @@ jobs:
           done
           target/debug/fwe --host-info || echo "(host-info exit $?)"
       - run: cargo test -p fwe-native --test host -- --nocapture
+      # Upstream runsc in the VM runs in the runsc job, which builds it.
       - name: The VM backend's tests run (on the stand-in), not skip
         run: |
           set +e
-          cargo test -p fwe --test guests hv_ -- --nocapture 2>&1 | tee hv-tests.log
+          cargo test -p fwe --test guests hv_ -- --skip hv_upstream_runsc --nocapture 2>&1 | tee hv-tests.log
           status=${PIPESTATUS[0]}
           if grep -q "skipped:" hv-tests.log; then echo "::error::the VM tests skipped"; exit 1; fi
           exit "$status"
