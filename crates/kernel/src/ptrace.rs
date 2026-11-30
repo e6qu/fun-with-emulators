@@ -1982,7 +1982,12 @@ impl<P: crate::Platform> crate::Kernel<P> {
             }
             let stop = fwe_abi::signal::SIGSTOP;
             return match crate::signote::queue_thread(owner, t, stop, code, 0) {
-                Ok(()) => crate::host::kill_process(owner, crate::host::WAKE_SIGNAL),
+                Ok(()) => {
+                    let r = crate::host::kill_process(owner, crate::host::WAKE_SIGNAL);
+                    // In a job-control stop, it stops again for its tracer.
+                    crate::signote::nudge_stopped(owner);
+                    r
+                }
                 Err(e) => err(e),
             };
         }
@@ -2009,7 +2014,10 @@ impl<P: crate::Platform> crate::Kernel<P> {
                 return err(e);
             }
             let Some(target) = HostPid::new(target) else { return err(errno::ESRCH) };
-            return crate::signal::send_unhosted(target, fwe_abi::signal::SIGSTOP, code, 0);
+            let r = crate::signal::send_unhosted(target, fwe_abi::signal::SIGSTOP, code, 0);
+            // In a job-control stop, it stops again for its tracer.
+            crate::signote::nudge_stopped(target);
+            return r;
         }
         if request == PTRACE_INTERRUPT {
             return match interrupt(target) {

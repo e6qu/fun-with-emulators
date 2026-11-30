@@ -388,9 +388,14 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) {
         thread::wake_others(host::WAKE_SIGNAL);
         notify_parent(fwe_abi::wait::CLD_STOPPED, sig as i32);
         loop {
+            // Read before what it guards: a continue or an attach after
+            // this changes it, and the wait below returns at once.
             let seen = word.load(std::sync::atomic::Ordering::SeqCst);
+            // An attach's SIGSTOP, queued, is taken here, whether or not
+            // the wake signal that came with it was handled yet.
+            take_notes();
             let pending = thread::pending();
-            if seen != at
+            if crate::signote::continued(host::pid_now()) != at
                 || pending & bit(signal::SIGKILL) != 0
                 || pending & bit(signal::SIGSTOP) != 0 && crate::ptrace::attach_waiting()
             {

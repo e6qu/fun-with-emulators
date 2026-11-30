@@ -958,9 +958,12 @@ Stops (`SIGSTOP`, the default action of `SIGTSTP`, `SIGTTIN`, `SIGTTOU`,
   program's code takes its wake under that lock, one in a host call ends
   the call to). It notes the stop in its mailbox (its signal, and a count
   of stops and of continues, which a `wait` takes each once), tells its
-  parent with `SIGCHLD` through the parent's mailbox, and sleeps on its
-  count of `SIGCONT`s, which every continue moves on and wakes. A
-  `SIGKILL` ends it there as anywhere.
+  parent with `SIGCHLD` through the parent's mailbox, and sleeps on a
+  word of its mailbox that every continue and every tracer's attach move
+  on and wake (`signote::park_word`), taking the signals queued for it
+  each time it looks: a continue ends the stop, and so does an attach,
+  whose `SIGSTOP` it then stops for, traced. A `SIGKILL` ends it there as
+  anywhere.
 - A parent's `wait` for stops or continues (`WUNTRACED`, `WSTOPPED`,
   `WCONTINUED`) looks at its children's mailboxes beside what the host
   reports, woken by that `SIGCHLD` (`reaper::take_own_change`); an

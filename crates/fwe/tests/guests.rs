@@ -2429,6 +2429,30 @@ fn a_tracer_that_ends_leaves_its_tracee_as_linux_does() {
     );
 }
 
+/// A tracer that detaches from its tracee with a SIGSTOP pending, so it
+/// stops for it untraced, and attaches to it again finds it stopped for
+/// the new attach at once (`guests/c/reattach.c`), as gVisor's Sentry
+/// readies each stub thread: also when it attaches as soon as it detached,
+/// as the tracee goes into its stop.
+#[test]
+fn a_tracer_attaches_again_to_a_tracee_it_left_stopped() {
+    // Linux 7.0's output, on arm64.
+    c_guest_prints(
+        "reattach",
+        &[],
+        "attached: stopped by 19\ndetached with a SIGSTOP pending: stopped by 19\n\
+         attached again: 0\nits stop within five seconds: stopped by 19\nkilled: 9\n",
+    );
+    // A stub thread, made by a traced process with CLONE_PTRACE and
+    // CLONE_VM.
+    c_guest_prints(
+        "reattach",
+        &["followed"],
+        "made traced: stopped by 19\n\
+         detached with a SIGSTOP pending and attached again, stopped for it at once: 20 of 20\n",
+    );
+}
+
 /// A crash reporter's attach, as crashpad's: to the process, then to each
 /// of its other threads by id, each stop found by a wait for that thread.
 #[test]

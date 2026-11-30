@@ -267,8 +267,7 @@ pub fn queue_thread_from(
 }
 
 /// The mailbox's count of the `SIGCONT`s sent to its process
-/// ([`continuing`]), after the queue: also the word a process in a stop of
-/// fwe's sleeps on ([`park_word`]).
+/// ([`continuing`]), after the queue.
 const CONTINUED_AT: usize = QUEUE_AT + QUEUE_LEN * ENTRY;
 /// The process's job-control stop, as its parent's `wait` sees it: the
 /// number of its stops so far times 256, plus the signal of the one it is
@@ -280,7 +279,12 @@ const STOP_SEEN_AT: usize = CONTINUED_AT + 2;
 /// `wait` reported.
 const CONT_AT: usize = CONTINUED_AT + 3;
 const CONT_SEEN_AT: usize = CONTINUED_AT + 4;
-const _: () = assert!(CONT_SEEN_AT < crate::procstore::MAILBOX_WORDS - 1);
+/// The word a process in a stop of fwe's sleeps on ([`park_word`]): every
+/// continue and every tracer's attach changes it ([`count_continue`],
+/// [`nudge_stopped`]), so one that comes as the process goes to sleep is
+/// not missed.
+const PARK_AT: usize = CONTINUED_AT + 5;
+const _: () = assert!(PARK_AT < crate::procstore::MAILBOX_WORDS - 1);
 
 /// How many times host process `pid` has been continued ([`continuing`]): 0
 /// while it has no mailbox. Async-signal-safe once the store is mapped.
@@ -307,16 +311,29 @@ pub fn continuing_own() {
 fn count_continue(mb: Option<&'static [AtomicU64]>) {
     if let Some(w) = mb.and_then(|mb| mb.get(CONTINUED_AT)) {
         w.fetch_add(1, SeqCst);
+    }
+    nudge(mb);
+}
+
+/// Host process `pid`, if in a stop of fwe's, looks again at what ends it:
+/// a tracer attached to it, its SIGSTOP queued ([`crate::ptrace::attach`]).
+pub fn nudge_stopped(pid: HostPid) {
+    nudge(crate::procstore::mailbox(pid));
+}
+
+fn nudge(mb: Option<&'static [AtomicU64]>) {
+    if let Some(w) = mb.and_then(|mb| mb.get(PARK_AT)) {
+        w.fetch_add(1, SeqCst);
         crate::shared::wake_word(w);
     }
 }
 
 /// The word this process sleeps on in a stop of fwe's, which every
-/// continue changes and wakes ([`continuing`]); its mailbox made if it has
-/// none.
+/// continue and every attach changes and wakes ([`continuing`],
+/// [`nudge_stopped`]); its mailbox made if it has none.
 pub fn park_word() -> &'static AtomicU64 {
     let mb = crate::procstore::mailbox_or_make(crate::host::pid_now());
-    mb.and_then(|mb| mb.get(CONTINUED_AT)).expect("a mailbox has its words")
+    mb.and_then(|mb| mb.get(PARK_AT)).expect("a mailbox has its words")
 }
 
 /// This process is new (a fork child, or a program fwe starts, not one an
