@@ -966,8 +966,9 @@ fn dontneed(pieces: impl IntoIterator<Item = Discard>) -> i64 {
 pub mod region {
     use std::os::raw::{c_int, c_uchar, c_uint, c_ushort};
 
-    /// `vm_region_basic_info_64`.
-    #[repr(C)]
+    /// `vm_region_basic_info_64`, laid out as `<mach/vm_region.h>` lays
+    /// it out (`#pragma pack(4)`: `offset` at byte 20).
+    #[repr(C, packed(4))]
     #[derive(Debug, Default, Clone, Copy)]
     struct BasicInfo {
         protection: c_int,
@@ -979,23 +980,31 @@ pub mod region {
         behavior: c_int,
         user_wired_count: c_ushort,
     }
+    const _: () = assert!(size_of::<BasicInfo>() == 36);
 
-    /// `vm_region_extended_info`.
-    #[repr(C)]
+    /// `vm_region_submap_short_info_64` (`#pragma pack(4)`): what a region
+    /// is, its memory tag and pager among it, told from its map entry and
+    /// object alone. (`VM_REGION_EXTENDED_INFO` tells the same and counts
+    /// the region's pages besides, looking up every page of its range: a
+    /// second or more for a region of hundreds of GiB.)
+    #[repr(C, packed(4))]
     #[derive(Debug, Default, Clone, Copy)]
-    struct ExtendedInfo {
+    struct ShortInfo {
         protection: c_int,
+        max_protection: c_int,
+        inheritance: c_uint,
+        offset: u64,
         user_tag: c_uint,
-        pages_resident: c_uint,
-        pages_shared_now_private: c_uint,
-        pages_swapped_out: c_uint,
-        pages_dirtied: c_uint,
         ref_count: c_uint,
         shadow_depth: c_ushort,
         external_pager: c_uchar,
         share_mode: c_uchar,
-        pages_reusable: c_uint,
+        is_submap: c_uint,
+        behavior: c_int,
+        object_id: c_uint,
+        user_wired_count: c_ushort,
     }
+    const _: () = assert!(size_of::<ShortInfo>() == 48);
 
     /// `vm_region_top_info`.
     #[repr(C)]
@@ -1007,10 +1016,10 @@ pub mod region {
         shared_pages_resident: c_uint,
         share_mode: c_uchar,
     }
+    const _: () = assert!(size_of::<TopInfo>() == 20);
 
     const VM_REGION_BASIC_INFO_64: c_int = 9;
     const VM_REGION_TOP_INFO: c_int = 12;
-    const VM_REGION_EXTENDED_INFO: c_int = 13;
     /// `VM_INHERIT_COPY`: what a `MAP_PRIVATE` mapping gets; `MAP_SHARED`
     /// mappings inherit by sharing (`VM_INHERIT_SHARE`, 0).
     const VM_INHERIT_COPY: c_uint = 1;
@@ -1028,6 +1037,14 @@ pub mod region {
             info: *mut c_int,
             count: *mut u32,
             object_name: *mut libc::mach_port_t,
+        ) -> libc::kern_return_t;
+        fn mach_vm_region_recurse(
+            task: libc::mach_port_t,
+            address: *mut u64,
+            size: *mut u64,
+            depth: *mut c_uint,
+            info: *mut c_int,
+            count: *mut u32,
         ) -> libc::kern_return_t;
     }
 
@@ -1059,6 +1076,30 @@ pub mod region {
                 (&mut info as *mut T).cast(),
                 &mut count,
                 &mut name,
+            )
+        };
+        (kr == 0).then_some((start, size, info))
+    }
+
+    /// The region of task `task` containing `addr`, or the next one above
+    /// it, as its map entry tells it ([`ShortInfo`]): a submap (the shared
+    /// cache) as one region, not looked into.
+    fn short_in(task: libc::mach_port_t, addr: u64) -> Option<(u64, u64, ShortInfo)> {
+        let mut start = addr;
+        let mut size = 0u64;
+        let mut depth: c_uint = 0;
+        let mut info = ShortInfo::default();
+        let mut count = (size_of::<ShortInfo>() / size_of::<c_int>()) as u32;
+        // SAFETY: querying a task's address space with valid
+        // out-parameters; `count` bounds what the kernel writes into `info`.
+        let kr = unsafe {
+            mach_vm_region_recurse(
+                task,
+                &mut start,
+                &mut size,
+                &mut depth,
+                (&mut info as *mut ShortInfo).cast(),
+                &mut count,
             )
         };
         (kr == 0).then_some((start, size, info))
@@ -1121,6 +1162,21 @@ pub mod region {
         pub fn private_anonymous(&self) -> bool {
             self.private && !self.file_backed
         }
+    }
+
+    /// A region's memory ([`objects`]).
+    #[derive(Debug, Clone, Copy)]
+    pub struct Object {
+        pub start: u64,
+        pub end: u64,
+        /// Mach's id of its memory object (0 for none yet: anonymous
+        /// memory never touched), the same in every task that maps it.
+        pub id: u32,
+        /// Mach's share mode (`SM_*`) as `VM_REGION_TOP_INFO` tells it: a
+        /// named entry mapped once is private (`SM_PRIVATE`).
+        pub share_mode: u8,
+        /// A file (an external pager) backs it.
+        pub file_backed: bool,
     }
 
     /// The parts of `ranges` (`(start, len)` pairs) mapped `MAP_PRIVATE`,
@@ -1225,17 +1281,45 @@ pub mod region {
     }
 
     pub fn query(addr: u64) -> Option<Region> {
-        let (start, size, basic) = query_flavor::<BasicInfo>(addr, VM_REGION_BASIC_INFO_64)?;
-        let (_, _, ext) = query_flavor::<ExtendedInfo>(start, VM_REGION_EXTENDED_INFO)?;
+        // SAFETY: this task's own port.
+        let (start, size, info) = short_in(unsafe { mach_task_self_ }, addr)?;
         Some(Region {
             start,
             size,
-            protection: basic.protection,
-            max_protection: basic.max_protection,
-            file_backed: ext.external_pager != 0,
-            private: basic.inheritance == VM_INHERIT_COPY,
-            tag: ext.user_tag,
+            protection: info.protection,
+            max_protection: info.max_protection,
+            file_backed: info.external_pager != 0,
+            private: info.inheritance == VM_INHERIT_COPY,
+            tag: info.user_tag,
         })
+    }
+
+    /// The memory behind `[host, host + len)` of this task, region by
+    /// region, each clipped to the range.
+    pub fn objects(host: u64, len: u64) -> Vec<Object> {
+        let end = host.saturating_add(len);
+        let mut at = host;
+        let mut out = Vec::new();
+        while at < end {
+            let Some((s, size, top)) = query_flavor::<TopInfo>(at, VM_REGION_TOP_INFO) else {
+                break;
+            };
+            if s >= end {
+                break;
+            }
+            // SAFETY: this task's own port.
+            let file_backed = short_in(unsafe { mach_task_self_ }, s)
+                .is_some_and(|(s2, _, i)| s2 == s && i.external_pager != 0);
+            out.push(Object {
+                start: s.max(at),
+                end: (s + size).min(end),
+                id: top.obj_id,
+                share_mode: top.share_mode,
+                file_backed,
+            });
+            at = s + size;
+        }
+        out
     }
 
     /// The regions of task `task` (a port this process holds a send right
@@ -1246,9 +1330,7 @@ pub mod region {
         let mut at = start;
         let mut out = Vec::new();
         while at < end {
-            let Some((s, size, e)) =
-                query_flavor_in::<ExtendedInfo>(task, at, VM_REGION_EXTENDED_INFO)
-            else {
+            let Some((s, size, e)) = short_in(task, at) else {
                 break;
             };
             if s >= end {
@@ -1271,6 +1353,107 @@ mod tests {
             unsafe { libc::mmap(std::ptr::null_mut(), len, prot, flags | libc::MAP_ANON, -1, 0) };
         assert_ne!(p, libc::MAP_FAILED);
         p as u64
+    }
+
+    /// A word of a file shared through two mappings, one of them from an
+    /// offset into the file, is the same memory to both: the same object,
+    /// at its offset in it.
+    #[test]
+    fn a_shared_mapping_tells_its_offset_in_its_object() {
+        let page = host_page_size() as usize;
+        let mut file = std::env::temp_dir();
+        file.push(format!("fwe-sharing-{}", std::process::id()));
+        let f = std::fs::File::create_new(&file).expect("made");
+        let _ = std::fs::remove_file(&file);
+        f.set_len(3 * page as u64).expect("sized");
+        use std::os::fd::AsRawFd;
+        let mapped = |offset: usize, len: usize| {
+            // SAFETY: a fresh shared mapping of the test's own file.
+            let p = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    f.as_raw_fd(),
+                    offset as libc::off_t,
+                )
+            };
+            assert_ne!(p, libc::MAP_FAILED);
+            // SAFETY: the mapping just made; touched so it has an object.
+            unsafe { (p as *mut u8).write_volatile(1) };
+            p as u64
+        };
+        let whole = mapped(0, 3 * page);
+        let second = mapped(page, page);
+        let in_whole = region::sharing(whole + page as u64 + 8).expect("mapped");
+        let in_second = region::sharing(second + 8).expect("mapped");
+        assert_eq!(in_second.map(|(_, offset)| offset), Some(page as u64 + 8));
+        assert_eq!(in_whole, in_second);
+        let r = region::query(second).expect("mapped");
+        assert!(!r.private() && r.tag == 0, "{r:?}");
+        // SAFETY: the test's own mappings.
+        unsafe {
+            libc::munmap(whole as *mut _, 3 * page);
+            libc::munmap(second as *mut _, page);
+        }
+    }
+
+    /// A region tells its memory tag, and whether a file backs it, from
+    /// its map entry.
+    #[test]
+    fn a_region_tells_its_tag_and_pager() {
+        let page = host_page_size() as usize;
+        const TAG: libc::c_int = 250;
+        // SAFETY: a fresh anonymous mapping, tagged (`VM_MAKE_TAG`).
+        let tagged = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                2 * page,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                TAG << 24,
+                0,
+            )
+        };
+        assert_ne!(tagged, libc::MAP_FAILED);
+        let tagged = tagged as u64;
+        unsafe extern "C" {
+            static mach_task_self_: libc::mach_port_t;
+        }
+        // SAFETY: this task's own port.
+        let task = unsafe { mach_task_self_ };
+        assert_eq!(
+            region::tags_of(task, tagged, 2 * page as u64),
+            vec![(tagged, tagged + 2 * page as u64, TAG as u32)]
+        );
+        let r = region::query(tagged).expect("mapped");
+        assert!(r.private_anonymous() && r.max_protection & libc::PROT_WRITE != 0, "{r:?}");
+        let exe = std::fs::File::open(std::env::current_exe().expect("exe")).expect("opened");
+        use std::os::fd::AsRawFd;
+        // SAFETY: a fresh read-only mapping of the test's own executable.
+        let file = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                page,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                exe.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(file, libc::MAP_FAILED);
+        // SAFETY: the mapping just made, touched so its pager is there.
+        let _ = unsafe { (file as *const u8).read_volatile() };
+        let r = region::query(file as u64).expect("mapped");
+        assert!(r.private() && !r.private_anonymous(), "{r:?}");
+        let objects = region::objects(file as u64, page as u64);
+        assert!(objects.len() == 1 && objects[0].file_backed && objects[0].id != 0, "{objects:?}");
+        // SAFETY: the test's own mappings.
+        unsafe {
+            libc::munmap(tagged as *mut _, 2 * page);
+            libc::munmap(file, page);
+        }
     }
 
     /// Private anonymous memory reads back as zero after `MADV_DONTNEED`;

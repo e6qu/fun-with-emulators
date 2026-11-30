@@ -864,9 +864,8 @@ priority for the guest, so no owner is lent one.
 **Shared futexes** (`crates/kernel/src/sharedfutex.rs`): waiters are in
 a slot table every fwe process maps, keyed as Linux keys the page: a
 shared mapping of a file by the file's device, inode and offset (from the
-process's record of its mappings: the host tells a mapping of a shared
-memory object, which holds a file of fwe's store, at offset 0 whatever
-offset it maps), other shared memory by Mach memory object and offset,
+process's record of its mappings), other shared memory by Mach memory
+object and offset,
 and private memory by process (or address-space group) and address.
 A slot carries a generation, so a wake never claims one freed and reused;
 a dead owner's slot is freed by the next process that looks. A waiter

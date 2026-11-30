@@ -159,10 +159,9 @@ fn key_of(uaddr: u64) -> Option<[u64; 3]> {
 
 /// The key of a word of a shared mapping of a file at guest `uaddr`: its
 /// file (device and inode) and its offset in it, as Linux keys a file's
-/// page, whatever host object holds the file and wherever it is mapped (a
-/// mapping of a host shared-memory object, which holds a file of fwe's
-/// store, tells its offset in the object as 0). Bits 63 and 62 set: no
-/// memory object's key (bit 63 alone) nor a group's (bit 62 alone).
+/// page, whatever host object holds the file and wherever it is mapped.
+/// Bits 63 and 62 set: no memory object's key (bit 63 alone) nor a
+/// group's (bit 62 alone).
 fn file_key(uaddr: u64) -> Option<[u64; 3]> {
     let r = crate::maps::record();
     let p = r
