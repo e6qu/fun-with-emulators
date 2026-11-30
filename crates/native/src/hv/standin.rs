@@ -1449,11 +1449,8 @@ fn sync(v: &Vcpu) -> Result<(), String> {
             .filter(|&(&s, m)| !segments.as_ref().is_ok_and(|&(lo, hi)| s >= lo && m.end <= hi))
             .map(|(&s, m)| (m.host, m.end - s))
             .collect();
-        // The slab's object is exempt in a member of a group only: any
-        // other process's slab is its own (a fork child's a copy).
         let slab = host_regions(super::window::LO, super::window::HOST_PAGE)
             .first()
-            .filter(|_| fwe_kernel::mmgroup::group() != 0)
             .map_or(0, |&(_, _, obj, _, _)| obj);
         for (host, len) in ranges {
             for (a, b, obj, share, file) in host_regions(host, len) {

@@ -8297,7 +8297,7 @@ fn hv_file_control_locks_signals_and_leases() {
     assert_eq!(out.status.code(), Some(0));
 }
 
-/// What the `procsig` guest prints, the memory-sharing line aside.
+/// What the `procsig` guest prints.
 const PROCSIG: &str = "queued to -1: true\n\
     real-time to another: sent 0, taken with its value true\n\
     signal 16 at once: (16, false)\n\
@@ -8308,7 +8308,7 @@ const PROCSIG: &str = "queued to -1: true\n\
     end told with: SIGUSR2, reaped true\n\
     exit signal 100: reaped true, status 0\n\
     blocked SIGCHLD kept: true\n\
-    memory shared: {shared}\n\
+    memory shared: true\n\
     cpu limit: SIGXCPU true, then true\n\
     timer slack: 70000, shown 70000, the child's true\n\
     parent-death signal: the orphan ended true\n\
@@ -8325,19 +8325,16 @@ const PROCSIG: &str = "queued to -1: true\n\
 #[test]
 fn process_signals_and_ends() {
     let out = fwe_within(&rust_guest("procsig"), &[], Duration::from_secs(60));
-    let expected = PROCSIG.replace("{shared}", "true");
-    assert_eq!(stdout(&out), expected, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout(&out), PROCSIG, "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0));
 }
 
-/// The same in the VM (see [`process_signals_and_ends`]), where a child
-/// sharing the memory while both run is refused: its pages would be in
-/// two VMs at once.
+/// The same in the VM (see [`process_signals_and_ends`]), where the child
+/// sharing the memory is a VM process of its own in the parent's group.
 #[test]
 fn hv_process_signals_and_ends() {
     let Some(out) = fwe_hv(&rust_low_guest("procsig"), &[]) else { return };
-    let expected = PROCSIG.replace("{shared}", "refused");
-    assert_eq!(stdout(&out), expected, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout(&out), PROCSIG, "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0));
 }
 
