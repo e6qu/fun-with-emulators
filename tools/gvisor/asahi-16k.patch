@@ -15,6 +15,10 @@ host needs, and nothing for fwe:
   space, the PIE base at two thirds);
 - the stack's randomization Linux's STACK_RND_MASK, 1 GiB whatever the
   page size (0x3ffff >> (PAGE_SHIFT - 12) pages).
+- ring0's page tables, which only the KVM platform builds, left without a
+  layout for 16 KiB pages: the package loads (runsc links it whatever the
+  platform), and the KVM platform refuses such a host with an error.
+  runsc runs there with systrap, its default platform.
 
 It applies to gVisor's `go` branch (the Go sources `go build` takes) at
 the commit tools/gvisor/build.py pins, with `git apply`.
@@ -40,7 +44,7 @@ index 2d36f86..a0c3a2a 100644
 -var feasibleTaskSizes = []uintptr{1 << 52, 1 << 48, 1 << 39}
 +var feasibleTaskSizes = []uintptr{1 << 52, 1 << 48, 1 << 47, 1 << 39}
 diff --git a/pkg/hostarch/hostarch_arm64.go b/pkg/hostarch/hostarch_arm64.go
-index 9a3da69..5fe5b70 100644
+index 9a3da69..21d717b 100644
 --- a/pkg/hostarch/hostarch_arm64.go
 +++ b/pkg/hostarch/hostarch_arm64.go
 @@ -24,7 +24,7 @@ import (
@@ -60,7 +64,15 @@ index 9a3da69..5fe5b70 100644
  	// 64K pages: 2^16 = 65536
  	PageShift = hostPageShift()
  
-@@ -124,7 +125,7 @@ func hostPageShift() uint {
+@@ -80,6 +81,7 @@ var (
+ // hugePageShift returns the binary log of the huge page size for the given
+ // page shift (the size of a PMD entry: one page of 8-byte PTEs).
+ //   - For 4K pages: 12 + (12 - 3) = 12 + 9 = 21 (2MB huge pages).
++//   - For 16K pages: 14 + (14 - 3) = 14 + 11 = 25 (32MB huge pages).
+ //   - For 64K pages: 16 + (16 - 3) = 16 + 13 = 29 (512MB huge pages).
+ func hugePageShift(pageShift uint) uint {
+ 	return pageShift + (pageShift - 3)
+@@ -124,7 +126,7 @@ func hostPageShift() uint {
  // IsSupportedPageSize returns true if gVisor supports running on hosts with
  // the given page size.
  func IsSupportedPageSize(size int) bool {
@@ -69,8 +81,70 @@ index 9a3da69..5fe5b70 100644
  }
  
  var (
+diff --git a/pkg/ring0/pagetables/pagetables_arm64.go b/pkg/ring0/pagetables/pagetables_arm64.go
+index d71afac..89d1b28 100644
+--- a/pkg/ring0/pagetables/pagetables_arm64.go
++++ b/pkg/ring0/pagetables/pagetables_arm64.go
+@@ -35,6 +35,12 @@ type granule uint8
+ const (
+ 	granule4K granule = iota
+ 	granule64K
++
++	// granuleNone is the 16K host's: these page tables have no layout
++	// for 16K pages, so none is built (see Supported). Only the KVM
++	// platform builds them, and it refuses such a host; systrap does
++	// not use them.
++	granuleNone
+ )
+ 
+ // pageSize returns the page size for g.
+@@ -44,17 +50,27 @@ func (g granule) pageSize() uintptr {
+ 		return pteSize4K
+ 	case granule64K:
+ 		return pteSize64K
++	case granuleNone:
++		return 0
+ 	default:
+ 		panic("unknown translation granule")
+ 	}
+ }
+ 
++// Supported returns whether page tables can be built for the host's page
++// size.
++func Supported() bool {
++	return activeGranule != granuleNone
++}
++
+ func hostGranule() granule {
+ 	switch hostarch.PageSize {
+ 	case pteSize4K:
+ 		return granule4K
+ 	case pteSize64K:
+ 		return granule64K
++	case 1 << 14:
++		return granuleNone
+ 	default:
+ 		panic("unsupported host page size")
+ 	}
+diff --git a/pkg/ring0/pagetables/pagetables_x86.go b/pkg/ring0/pagetables/pagetables_x86.go
+index 2109ccd..98a8a14 100644
+--- a/pkg/ring0/pagetables/pagetables_x86.go
++++ b/pkg/ring0/pagetables/pagetables_x86.go
+@@ -23,6 +23,12 @@ import (
+ 	"gvisor.dev/gvisor/pkg/hostarch"
+ )
+ 
++// Supported returns whether page tables can be built for the host's page
++// size: always, on x86.
++func Supported() bool {
++	return true
++}
++
+ // archPageTables is architecture-specific data.
+ type archPageTables struct {
+ 	// pcid is the value assigned by PCIDs.Assign.
 diff --git a/pkg/sentry/arch/arch_arm64.go b/pkg/sentry/arch/arch_arm64.go
-index 65cf367..c35be39 100644
+index 65cf367..7371db5 100644
 --- a/pkg/sentry/arch/arch_arm64.go
 +++ b/pkg/sentry/arch/arch_arm64.go
 @@ -58,6 +58,24 @@ const (
@@ -112,7 +186,15 @@ index 65cf367..c35be39 100644
  )
  
  var (
-@@ -145,6 +164,13 @@ func ConfigureAddressSpace(taskSize uintptr) {
+@@ -96,6 +115,7 @@ var (
+ 	// maxMmapRand64 is the maximum randomization to apply to the mmap
+ 	// layout. It is defined by arch/arm64/mm/mmap.c:arch_mmap_rnd in Linux.
+ 	// For 4K pages (PageShift=12): 1 << 45 = 32TB
++	// For 16K pages (PageShift=14) and VA47: 1 << 42 = 4TB (maxMmapRand64VA47)
+ 	// For 64K pages (PageShift=16): 1 << 45 = 32TB (same)
+ 	// We use a fixed value to avoid exceeding the 48-bit address space.
+ 	maxMmapRand64 hostarch.Addr = maxMmapRand64VA48
+@@ -145,6 +165,13 @@ func ConfigureAddressSpace(taskSize uintptr) {
  		preferredTopDownAllocMin = preferredTopDownAllocMinVA39
  		preferredAllocationGap = preferredAllocationGapVA39
  		preferredPIELoadAddr = preferredPIELoadAddrVA39
@@ -126,6 +208,20 @@ index 65cf367..c35be39 100644
  	case 1 << 48:
  		maxAddr64 = maxAddr64VA48
  		maxMmapRand64 = maxMmapRand64VA48
+diff --git a/pkg/sentry/platform/kvm/kvm.go b/pkg/sentry/platform/kvm/kvm.go
+index 55d8118..e6fdfb5 100644
+--- a/pkg/sentry/platform/kvm/kvm.go
++++ b/pkg/sentry/platform/kvm/kvm.go
+@@ -81,6 +81,9 @@ func New(deviceFile *fd.FD, config Config) (*KVM, error) {
+ 	if err := hostarch.CheckHostPageSize(); err != nil {
+ 		return nil, fmt.Errorf("KVM platform: %w", err)
+ 	}
++	if !pagetables.Supported() {
++		return nil, fmt.Errorf("KVM platform: no page tables for the host page size %d", hostarch.PageSize)
++	}
+ 	mbCh := hostmm.Probe(true)
+ 	fd := deviceFile.FD()
+ 
 diff --git a/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go b/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go
 index f689dc1..fe6634e 100644
 --- a/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go
