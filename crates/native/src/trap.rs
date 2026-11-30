@@ -39,6 +39,8 @@ pub struct ThreadState {
     pub cpsr: u32,
     pub pad: u32,
 }
+const _: () =
+    assert!(size_of::<ThreadState>() == 272 && std::mem::offset_of!(ThreadState, cpsr) == 264);
 
 /// `__darwin_arm_exception_state64`.
 #[repr(C)]
@@ -47,6 +49,7 @@ pub struct ExceptionState {
     pub esr: u32,
     pub exception: u32,
 }
+const _: () = assert!(size_of::<ExceptionState>() == 16);
 
 /// `__darwin_arm_neon_state64`.
 #[repr(C, align(16))]
@@ -55,6 +58,8 @@ pub struct NeonState {
     pub fpsr: u32,
     pub fpcr: u32,
 }
+const _: () =
+    assert!(size_of::<NeonState>() == 528 && std::mem::offset_of!(NeonState, fpsr) == 512);
 
 /// `__darwin_mcontext64`.
 #[repr(C)]
@@ -63,6 +68,11 @@ pub struct Mcontext {
     pub ss: ThreadState,
     pub ns: NeonState,
 }
+const _: () = assert!(
+    size_of::<Mcontext>() == 816
+        && std::mem::offset_of!(Mcontext, ss) == 16
+        && std::mem::offset_of!(Mcontext, ns) == 288
+);
 
 /// `__darwin_ucontext`.
 #[repr(C)]
@@ -74,6 +84,8 @@ pub struct Ucontext {
     pub uc_mcsize: usize,
     pub uc_mcontext: *mut Mcontext,
 }
+const _: () =
+    assert!(size_of::<Ucontext>() == 56 && std::mem::offset_of!(Ucontext, uc_mcontext) == 48);
 
 const SIGNAL_STACK_SIZE: usize = 1 << 20;
 

@@ -248,6 +248,7 @@ pub fn mach_to_ns(t: u64) -> u64 {
         numer: u32,
         denom: u32,
     }
+    const _: () = assert!(size_of::<Timebase>() == 8);
     unsafe extern "C" {
         fn mach_timebase_info(info: *mut Timebase) -> i32;
     }

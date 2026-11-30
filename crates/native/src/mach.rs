@@ -42,6 +42,7 @@ pub(crate) struct Header {
     pub(crate) voucher: Port,
     pub(crate) id: i32,
 }
+const _: () = assert!(size_of::<Header>() == 24 && std::mem::offset_of!(Header, id) == 20);
 
 /// `mach_msg_ool_ports_descriptor_t` and `mach_msg_ool_descriptor_t` (the
 /// same shape in a 64-bit task): an address, then one word of bit fields
@@ -53,6 +54,7 @@ pub(crate) struct Ool {
     pub(crate) bits: u32,
     pub(crate) count: u32,
 }
+const _: () = assert!(size_of::<Ool>() == 16 && std::mem::offset_of!(Ool, count) == 12);
 
 impl Ool {
     /// Out-of-line bytes `data`, copied as the message is sent.
@@ -113,11 +115,22 @@ impl Ool {
     }
 }
 
+/// `mach_msg_max_trailer_t`'s size: the most a receive appends, whatever
+/// trailer it asks for.
+const MAX_TRAILER: usize = 68;
+
 /// Room for a received message and the trailer the kernel appends.
 #[repr(C, packed(4))]
 pub(crate) struct Received<T> {
     pub(crate) message: T,
-    pub(crate) trailer: [u8; 64],
+    pub(crate) trailer: [u8; MAX_TRAILER],
+}
+
+impl<T: Default> Received<T> {
+    /// Room for a `T`, zeroed.
+    pub(crate) fn new() -> Received<T> {
+        Received { message: T::default(), trailer: [0; MAX_TRAILER] }
+    }
 }
 
 unsafe extern "C" {

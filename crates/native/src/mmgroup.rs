@@ -79,6 +79,7 @@ struct Message {
     pid: i32,
     word: u64,
 }
+const _: () = assert!(size_of::<Message>() == 72 && std::mem::offset_of!(Message, word) == 64);
 
 /// An answer: a result (0, or a Linux errno).
 #[repr(C, packed(4))]
@@ -87,6 +88,7 @@ struct Answer {
     header: Header,
     result: i32,
 }
+const _: () = assert!(size_of::<Answer>() == 28);
 
 /// A receive right of this task's, with a send right made from it.
 fn new_port() -> Result<Port, i32> {
@@ -147,7 +149,7 @@ fn call(to: Port, id: i32, ports: &[Port], data: &[u8], pid: i32) -> Option<i32>
         return None;
     }
     let result = loop {
-        let mut a = Received { message: Answer::default(), trailer: [0; 64] };
+        let mut a = Received::<Answer>::new();
         // SAFETY: receiving into a buffer of the size given.
         let kr = unsafe {
             mach_msg(
@@ -391,7 +393,7 @@ impl fwe_kernel::mm::Source for Remote {
 /// Serve the other members' messages on `rx`, for the process's life.
 fn serve(rx: Port) {
     loop {
-        let mut r = Received { message: Message::default(), trailer: [0; 64] };
+        let mut r = Received::<Message>::new();
         // SAFETY: receiving into a buffer of the size given.
         let kr = unsafe {
             mach_msg(
@@ -613,7 +615,7 @@ fn welcome(j: &Joining, pid: i32) {
     // The child's first word: its task and helper.
     let mut waited = 0;
     let hello = loop {
-        let mut r = Received { message: Message::default(), trailer: [0; 64] };
+        let mut r = Received::<Message>::new();
         // SAFETY: receiving into a buffer of the size given.
         let kr = unsafe {
             mach_msg(
@@ -751,7 +753,7 @@ fn join(maker: Port, take_bootstrap: bool) -> bool {
     if kr != KERN_SUCCESS {
         return false;
     }
-    let mut r = Received { message: Message::default(), trailer: [0; 64] };
+    let mut r = Received::<Message>::new();
     // SAFETY: receiving into a buffer of the size given.
     let kr = unsafe {
         mach_msg(

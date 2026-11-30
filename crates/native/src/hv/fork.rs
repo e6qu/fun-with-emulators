@@ -65,6 +65,7 @@ struct Handoff {
     ports: Ool,
     state: Ool,
 }
+const _: () = assert!(size_of::<Handoff>() == 60);
 
 unsafe extern "C" {
     fn posix_spawnattr_setspecialport_np(
@@ -654,7 +655,7 @@ fn spawn_child(fds: &[(i32, bool)], state: &[u8], ports: &[Port]) -> Result<i32,
 /// Wait for the child's request on `rx` and answer it: the real bootstrap
 /// port, then `extra`, and `state`.
 fn hand_off(rx: Port, pid: i32, state: &[u8], extra: &[Port]) -> Result<(), String> {
-    let mut request = Received { message: Header::default(), trailer: [0; 64] };
+    let mut request = Received::<Header>::new();
     let mut waited = 0;
     loop {
         // SAFETY: receiving into a buffer of the size given.
@@ -939,7 +940,7 @@ fn receive() -> Result<(Vec<Port>, Vec<u8>), String> {
     if kr != KERN_SUCCESS {
         return Err(format!("asking the parent for the state failed ({kr:#x})"));
     }
-    let mut got = Received { message: Handoff::default(), trailer: [0; 64] };
+    let mut got = Received::<Handoff>::new();
     // SAFETY: receiving into a buffer of the size given.
     let kr = unsafe {
         mach_msg(

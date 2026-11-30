@@ -586,6 +586,8 @@ pub(crate) fn regions_of(pid: i32, start: u64, end: u64) -> Vec<(u64, u64, u64, 
         address: u64,
         size: u64,
     }
+    const _: () =
+        assert!(size_of::<RegionInfo>() == 96 && std::mem::offset_of!(RegionInfo, address) == 80);
     const PROC_PIDREGIONINFO: libc::c_int = 7;
     // SAFETY: plain host call.
     let page = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(4096) as u64;

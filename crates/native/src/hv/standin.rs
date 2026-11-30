@@ -1684,6 +1684,7 @@ fn counter_hz() -> u64 {
             numer: u32,
             denom: u32,
         }
+        const _: () = assert!(size_of::<Timebase>() == 8);
         unsafe extern "C" {
             fn mach_timebase_info(info: *mut Timebase) -> c_int;
         }
