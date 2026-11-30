@@ -1593,7 +1593,9 @@ macOS has no `/proc` or `/sys`; fwe serves them as filesystems of its own:
   reader that could trace it (runsc reaches a container's root so,
   through its gofer's). `/proc/thread-self` is the calling thread's
   directory: its own namespaces, `stat`, `status` and `comm`, and its
-  process's other files, which its threads share.
+  process's other files, which its threads share. The files of
+  `/proc/<pid>` are owned by the process's effective user and timed at
+  its start, as Linux times them when their inodes are made.
 - `/dev/null`, `zero`, `random`, `urandom` and `tty` are the host's,
   wherever the root filesystem's `/dev` is (a sandbox's `pivot_root`
   keeps the old root under the new one, and binds its nodes from there);

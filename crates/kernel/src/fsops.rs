@@ -1652,7 +1652,9 @@ impl<P: Platform> Kernel<P> {
 
     /// `st`, a synthetic file's, owned as Linux owns the files of
     /// `/proc/<pid>`: by the process's effective user and group (root's,
-    /// for a process that is not dumpable).
+    /// for a process that is not dumpable); and timed as Linux times them,
+    /// when their inodes are made, which is the process's start here
+    /// (runsc takes its own start from `/proc/self/status`'s).
     fn proc_owned(&self, dirfd: i32, path: &[u8], mut st: Stat) -> Stat {
         // A dumpable process's files are its effective user's and group's;
         // another's are root's of its user namespace (Linux's
@@ -1664,7 +1666,19 @@ impl<P: Platform> Kernel<P> {
                 crate::userns::root_of(ns)
             }
         };
-        let owner = match self.fs().proc_target(dirfd, path) {
+        let target = self.fs().proc_target(dirfd, path);
+        let started = match &target {
+            Some((None, _)) => crate::procreg::own_start(),
+            Some((Some(Some(host)), _)) => crate::procreg::start_time(*host),
+            _ => None,
+        };
+        if let Some(us) = started {
+            let (sec, nsec) = ((us / 1_000_000) as i64, (us % 1_000_000) * 1000);
+            (st.st_atime, st.st_atime_nsec) = (sec, nsec);
+            (st.st_mtime, st.st_mtime_nsec) = (sec, nsec);
+            (st.st_ctime, st.st_ctime_nsec) = (sec, nsec);
+        }
+        let owner = match target {
             Some((None, _)) => Some(owner_of(
                 crate::coredump::dumpable(),
                 (self.creds.euid, self.creds.egid),

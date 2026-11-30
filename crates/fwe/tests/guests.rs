@@ -2418,6 +2418,15 @@ fn sys_buses_and_classes_as_sandboxes_bind_them() {
     );
 }
 
+/// The files of `/proc/<pid>` are timed at about the process's start, as
+/// Linux times them when their inodes are made (`guests/c/proctimes.c`):
+/// runsc takes its own start from `/proc/self/status`'s.
+#[test]
+fn proc_pid_files_are_timed_at_the_process_start() {
+    // Linux 7.0's output, on arm64.
+    c_guest_prints("proctimes", &[], "its status: 1\nits status, opened: 1\na child's status: 1\n");
+}
+
 /// `vm.mmap_min_addr` is the lowest address a mapping can be at: natively
 /// 4 GiB, which macOS reserves on arm64. A fixed mapping below it is
 /// refused to a process without `CAP_SYS_RAWIO` and a hint below it not
