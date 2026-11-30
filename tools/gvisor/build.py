@@ -3,10 +3,12 @@ pinned commits, unmodified, or with the patch that ports it to Linux on
 16 KiB pages (`asahi-16k.patch`, Asahi Linux's page size, which fwe shows
 natively); nothing of gVisor is kept in fwe's repository.
 
-    python3 tools/gvisor/build.py FWE CACHE ROOTS WORK OUT [--asahi-16k]
+    python3 tools/gvisor/build.py (FWE | --chroot) CACHE ROOTS WORK OUT [--asahi-16k]
 
 `FWE` is the fwe binary that runs the steps that need Linux (Alpine's clang
-for the C sidecars, gVisor's generator of systrap's stub filters); `CACHE`
+for the C sidecars, gVisor's generator of systrap's stub filters); on arm64
+Linux, `--chroot` runs them natively in their Alpine roots (`sudo chroot`),
+for the benchmarks' baseline of upstream runsc; `CACHE`
 and `ROOTS` are where fetched files and unpacked Alpine roots go, as for
 tools/bench/run.py; `WORK` is where gVisor's sources are fetched; `OUT`
 receives `runsc` and `gvisor-bin/` (the Sentry and the sidecars), laid out
@@ -16,7 +18,8 @@ What is built:
 
 - runsc and its Sentry from the `go` branch (the Go sources `go build`
   takes), position-independent (`-buildmode=pie`) with musl's dynamic
-  linker as their interpreter, as fwe runs Go programs natively;
+  linker as their interpreter, as fwe runs Go programs natively (with
+  `--chroot`, static, as gVisor releases them);
 - systrap's stub filters, which the `go` branch carries precompiled for
   amd64 only, made again for arm64 by gVisor's own generator, run under
   fwe as Bazel runs it on the target;
@@ -26,6 +29,7 @@ What is built:
 """
 import importlib.util
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -73,8 +77,21 @@ def fetched(commit, into):
     return into
 
 
+def in_root(fwe, root, prog, args):
+    """The command that runs `prog` (its path in Alpine root `root`) with
+    `args` there: under fwe, or (`fwe` None) natively by `chroot`, the
+    host's `/dev` and a `/proc` mounted in it in a mount namespace of its
+    own, so nothing stays mounted."""
+    if fwe is None:
+        inner = " ".join(shlex.quote(a) for a in ["chroot", root] + ENV + [prog] + args)
+        mounts = (f"mount --make-rprivate / && mount --rbind /dev {shlex.quote(root)}/dev && "
+                  f"mount -t proc proc {shlex.quote(root)}/proc && exec {inner}")
+        return ["sudo", "unshare", "-m", "sh", "-c", mounts]
+    return ENV + [fwe, "--root", root, os.path.join(root, prog.lstrip("/"))] + args
+
+
 def sidecars(fwe, cache, roots, master, out):
-    """The C sidecars into `out`, by Alpine's clang under fwe."""
+    """The C sidecars into `out`, by Alpine's clang in its root."""
     cc = run.alpine_root("gvisor-cc", cache, roots)
     tmp = os.path.join(cc, "tmp/gv")
     os.makedirs(tmp, exist_ok=True)
@@ -87,22 +104,22 @@ def sidecars(fwe, cache, roots, master, out):
         # its own `_start`, so nothing applies relocations. fd-parking's
         # `parking_name`, defined in assembly, is reached directly, not
         # through a GOT entry that would need one.
-        step(ENV + [fwe, "--root", cc, os.path.join(cc, "usr/bin/clang"), "-Os",
-                    "-ffreestanding", "-fno-sanitize=all", "-fno-stack-protector",
-                    "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fPIE",
-                    "-fdirect-access-external-data", "-static-pie", "-nostdlib",
-                    "-nostartfiles", "-Wl,--build-id=none", "-Wl,--gc-sections", "-Wl,-s",
-                    "-o", f"/tmp/gv/{name}", f"/tmp/gv/{sources[0]}"], f"cc {name}")
-        relocs = step(ENV + [fwe, "--root", cc, os.path.join(cc, "usr/bin/readelf"), "-r",
-                             f"/tmp/gv/{name}"], f"readelf {name}").stdout
+        step(in_root(fwe, cc, "/usr/bin/clang", [
+            "-Os", "-ffreestanding", "-fno-sanitize=all", "-fno-stack-protector",
+            "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fPIE",
+            "-fdirect-access-external-data", "-static-pie", "-nostdlib", "-nostartfiles",
+            "-Wl,--build-id=none", "-Wl,--gc-sections", "-Wl,-s",
+            "-o", f"/tmp/gv/{name}", f"/tmp/gv/{sources[0]}"]), f"cc {name}")
+        relocs = step(in_root(fwe, cc, "/usr/bin/readelf", ["-r", f"/tmp/gv/{name}"]),
+                      f"readelf {name}").stdout
         if "There are no relocations" not in relocs:
             sys.exit(f"{name} needs relocations, which nothing applies:\n{relocs}")
         shutil.copy(os.path.join(tmp, name), os.path.join(out, "gvisor-bin", name))
 
 
 def stub_filters(fwe, cache, roots, master, go_tree, goenv, pie):
-    """systrap's stub filters for arm64, by gVisor's generator under fwe,
-    into the `go` tree."""
+    """systrap's stub filters for arm64, by gVisor's generator in an Alpine
+    root, into the `go` tree."""
     gen_dir = os.path.join(go_tree, "fwe-precompile")
     os.makedirs(gen_dir, exist_ok=True)
     lib = os.path.join(master, "pkg/seccomp/precompiledseccomp")
@@ -124,8 +141,9 @@ def stub_filters(fwe, cache, roots, master, go_tree, goenv, pie):
     os.makedirs(gen, exist_ok=True)
     step(["go", "build"] + pie + ["-o", os.path.join(gen, "precompile"), "./fwe-precompile"],
          "go build the stub filters' generator", cwd=go_tree, env=goenv)
-    step(ENV + [fwe, "--root", root, os.path.join(gen, "precompile"), "--package=systrap",
-                "--out=/tmp/gen/stubfilter_precompiled.go"], "generate the stub filters")
+    step(in_root(fwe, root, "/tmp/gen/precompile",
+                 ["--package=systrap", "--out=/tmp/gen/stubfilter_precompiled.go"]),
+         "generate the stub filters")
     made = os.path.join(gen, "stubfilter_precompiled.go")
     if os.path.getsize(made) == 0:
         sys.exit("the stub filters' generator wrote nothing")
@@ -138,7 +156,8 @@ def main():
     asahi = len(args) != len(sys.argv) - 1
     if len(args) != 5:
         sys.exit(__doc__)
-    fwe, cache, roots, work, out = (os.path.abspath(a) for a in args)
+    fwe = None if args[0] == "--chroot" else os.path.abspath(args[0])
+    cache, roots, work, out = (os.path.abspath(a) for a in args[1:])
     master = fetched(MASTER_COMMIT, os.path.join(work, "master"))
     # The `go` tree is changed (patched, filters made): fetched afresh.
     go_tree = os.path.join(work, "go")
@@ -149,7 +168,8 @@ def main():
     run.removed(out)
     os.makedirs(os.path.join(out, "gvisor-bin"))
     goenv = dict(os.environ, GOOS="linux", GOARCH="arm64", CGO_ENABLED="0")
-    pie = ["-buildmode=pie", "-ldflags=-I /lib/ld-musl-aarch64.so.1"]
+    # Natively on Linux, static, as gVisor releases it.
+    pie = ["-buildmode=pie", "-ldflags=-I /lib/ld-musl-aarch64.so.1"] if fwe else []
     stub_filters(fwe, cache, roots, master, go_tree, goenv, pie)
     for what, pkg in (("runsc", "./runsc"), ("gvisor-bin/gvisor_sentry", "./runsc/cmd/sentry")):
         step(["go", "build"] + pie + ["-o", os.path.join(out, what), pkg], f"go build {what}",

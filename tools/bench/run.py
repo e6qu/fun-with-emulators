@@ -30,6 +30,16 @@ macOS and natively on Linux.
         its own limit (LIMITS), or a computing program's share of fwe's its
         own (SHARE_BUDGETS).
 
+    run.py runsc --runsc DIR --cache DIR --roots DIR [--fwe FWE] [--linux runsc.json]
+                 --out runsc.json
+        gVisor's runsc (DIR: tools/gvisor/build.py's output) running the
+        JDK workload: Podman runs, with runsc as its runtime, a container
+        whose root is the JDK's Alpine root (`--rootfs`), and in it `javac`
+        compiles the application and `java` runs it. On arm64 Linux
+        natively (as root: `sudo podman`), with upstream runsc; with FWE,
+        under fwe in an Alpine root of Podman's, with runsc's port to 16
+        KiB pages, and with the Linux results, a table of the two.
+
 The X benchmarks talk to an X server run here (XVFB, an Xvfb), the same
 one for fwe's side and the native one.
 
@@ -49,6 +59,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import statistics
@@ -2631,6 +2642,82 @@ def render(results):
     return "\n".join(lines)
 
 
+# The row of the JDK workload in gVisor, and how long one run of it may take.
+RUNSC_ROW = "JDK in gVisor (s)"
+RUNSC_LIMIT = 1800
+
+
+def runsc(a):
+    """The JDK workload in a container of Podman's with gVisor's runsc as
+    its runtime (see the module's documentation)."""
+    jdk = alpine_root("jdk", a.cache, a.roots)
+    sources = sorted(f for f in os.listdir(JDK_SRC) if f.endswith(".java"))
+    bindir = "/usr/lib/jvm/java-25-openjdk/bin"
+    files = " ".join(f"/tmp/jdksrc/{f}" for f in sources)
+    work = (f"rm -rf /tmp/jdkout && {bindir}/javac -J-XX:+ErrorFileToStdout -d /tmp/jdkout "
+            f"{files} && {bindir}/java -XX:+ErrorFileToStdout -cp /tmp/jdkout Main {JDK_SCALE}")
+    run_args = "run --rm --network=none --rootfs {rootfs} sh -c " + shlex.quote(work)
+    if a.fwe is None:
+        # Natively: the JDK's root itself, as root.
+        rootfs = jdk
+        cmd = ["sudo", "podman", "--runtime", os.path.join(os.path.abspath(a.runsc), "runsc")]
+        cmd += shlex.split(run_args.format(rootfs=rootfs))
+        side = "Linux"
+    else:
+        # Under fwe: a root of Podman's with runsc installed, the JDK's root
+        # inside it.
+        root = os.path.join(a.roots, "runsc-bench")
+        removed(root)
+        subprocess.run(["cp", "-cpR", alpine_root("podman-further", a.cache, a.roots), root],
+                       check=True)
+        for f in ("runsc", "gvisor-bin"):
+            subprocess.run(["cp", "-cpR", os.path.join(a.runsc, f),
+                            os.path.join(root, "usr/local/bin")], check=True)
+        etc = os.path.join(root, "etc/containers")
+        with open(os.path.join(etc, "storage.conf"), "w") as f:
+            f.write('[storage]\ndriver = "overlay"\nrunroot = "/run/containers/storage"\n'
+                    'graphroot = "/var/lib/containers/storage"\n')
+        with open(os.path.join(etc, "containers.conf"), "w") as f:
+            f.write('[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n'
+                    '[engine.runtimes]\nrunsc = ["/usr/local/bin/runsc"]\n')
+        os.makedirs(os.path.join(root, "root"), exist_ok=True)
+        rootfs = os.path.join(root, "var/jdk")
+        subprocess.run(["cp", "-cpR", jdk, rootfs], check=True)
+        script = "podman --runtime runsc " + run_args.format(rootfs="/var/jdk")
+        cmd = ["env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root",
+               os.path.abspath(a.fwe), "--root", root, os.path.join(root, "bin/busybox"),
+               "sh", "-c", script]
+        side = "fwe"
+    src = os.path.join(rootfs, "tmp/jdksrc")
+    shutil.rmtree(src, ignore_errors=True)
+    shutil.copytree(JDK_SRC, src)
+    # Three rounds, the best kept, as the other workloads.
+    times = []
+    for _ in range(3):
+        start = time.perf_counter()
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           errors="replace", timeout=RUNSC_LIMIT)
+        times.append(time.perf_counter() - start)
+        if r.returncode != 0 or not r.stdout.endswith("done\n"):
+            sys.exit(f"{RUNSC_ROW} {side} failed ({r.returncode}): {r.stderr[-3000:]}\n"
+                     f"its output: {r.stdout[-6000:]}")
+    print(f"{RUNSC_ROW}: rounds " + ", ".join(f"{t:.2f}" for t in times), file=sys.stderr)
+    results = {side: {RUNSC_ROW: min(times)}}
+    if a.linux:
+        with open(a.linux) as f:
+            results.update(json.load(f))
+    write(a.out, results)
+    if "fwe" in results and "Linux" in results:
+        fwe, linux = results["fwe"][RUNSC_ROW], results["Linux"][RUNSC_ROW]
+        table = (f"| benchmark | fwe | Linux | fwe / Linux |\n|---|---|---|---|\n"
+                 f"| {RUNSC_ROW} | {fwe:.1f} | {linux:.1f} | {fwe / linux:.1f}x |")
+        print(table)
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a") as f:
+                f.write(table + "\n")
+
+
 def write(path, r):
     with open(path, "w") as f:
         json.dump(r, f, indent=2)
@@ -2667,8 +2754,16 @@ def main():
                     help="tools/bench/vkbench.c built for macOS: run natively")
     mc.add_argument("--no-gpu", action="store_true",
                     help="no GPU benchmarks: fwe's VM backend has no GPU device")
+    rs = sub.add_parser("runsc")
+    rs.add_argument("--runsc", required=True, help="tools/gvisor/build.py's output")
+    rs.add_argument("--cache", required=True, help="where downloads are kept")
+    rs.add_argument("--roots", required=True,
+                    help="where what is unpacked from them is kept, apart from them")
+    rs.add_argument("--fwe", help="run under this fwe (on macOS); natively without")
+    rs.add_argument("--linux", help="results of `runsc` on Linux")
+    rs.add_argument("--out", required=True)
     a = p.parse_args()
-    {"linux": linux, "macos": macos}[a.mode](a)
+    {"linux": linux, "macos": macos, "runsc": runsc}[a.mode](a)
 
 
 if __name__ == "__main__":
