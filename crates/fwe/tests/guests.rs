@@ -3156,6 +3156,21 @@ fn hv_processes_share_an_address_space() {
     }
 }
 
+/// The low part of the address space is the program's, as on Linux, with
+/// fwe's file store in use: a JVM's heap at a fixed address below 32 GiB,
+/// a hint there taken, a memory file mapped over it fixed (as gVisor maps
+/// its memory file), in the program and in a fork child
+/// (`guests/c/lowheap.c`).
+#[test]
+fn the_low_address_space_is_the_programs() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "lowheap",
+        &[],
+        "the program maps below 32 GiB: 0\nso does its fork child: 0\n",
+    );
+}
+
 /// A part of a file mapped again and again, shared, as gVisor maps parts
 /// of its memory file, shows every write through any of its mappings
 /// (`guests/c/samesegment.c`).

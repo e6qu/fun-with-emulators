@@ -108,6 +108,7 @@ pub mod pulse;
 pub mod reaper;
 pub mod reclocks;
 pub mod rlimits;
+pub mod room;
 pub mod routes;
 mod sched;
 #[cfg(not(target_os = "linux"))]

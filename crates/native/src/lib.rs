@@ -1427,6 +1427,10 @@ fn start(
             "the native backend runs only on macOS on Apple Silicon".into(),
         ));
     }
+    // The low part of the address space is the guest's from here on, before
+    // fwe's file store or the host's libraries map more there.
+    #[cfg(target_os = "macos")]
+    fwe_kernel::room::hold();
     // fwe's own descriptors go above the guest's range from here on.
     fwe_kernel::fdtable::init();
     fwe_kernel::timing::mark("main");
@@ -1452,6 +1456,7 @@ fn start(
         options.strace.note(&format!("runs in the VM: {why}"));
         fwe_kernel::timing::mark("backend: vm");
         drop(fs);
+        fwe_kernel::room::release();
         return Err(hv::run(path, &data, args, env, options));
     }
     fwe_kernel::timing::mark("backend: native");

@@ -1003,7 +1003,9 @@ flowchart TB
     subgraph host["fwe process address space (macOS, 16 KiB pages)"]
         direction TB
         pz["0 – 4 GiB: __PAGEZERO, unmappable"]
-        fwe["fwe's own: binary, dyld, libSystem, heap, signal stacks, rt_sigreturn trampoline"]
+        macos["fwe's binary, dyld, libSystem; the shared cache (6 – 12 GiB) and macOS's shared region (63 – 448 GiB)"]
+        room["the guest's room, 4 GiB – 1 TiB + 4 GiB: every range free as fwe starts, held for the guest"]
+        fwe["fwe's own memory and the host libraries' (heaps, file store, signal stacks, rt_sigreturn trampoline): above the room"]
         ld["dynamic linker (where macOS places it)"]
         mm["shared libraries, guest mmap regions: from 2 TiB up"]
         img["guest image (ET_EXEC: at its link address ≥ 4 GiB; PIE: at 0x5555_5555_0000, free room below)"]
@@ -1011,8 +1013,21 @@ flowchart TB
         brk["break: up to 1 GiB reserved after the image and stubs"]
         stack["guest stack, ending at 0x7fff_0000_0000: RLIMIT_STACK (128 KiB to 4 GiB) + guard page"]
     end
-    pz --- fwe --- ld --- mm --- img --- stubs --- brk --- stack
+    pz --- macos --- room --- fwe --- ld --- mm --- img --- stubs --- brk --- stack
 ```
+
+Linux leaves the low part of a program's address space free, and
+programs map there at addresses of their choosing: a JVM's heap below
+32 GiB (compressed pointers without a base), gVisor's Sentry mapping its
+application's memory where the application asked. macOS, left to itself,
+places every mapping in the first gap that fits from the bottom up, so
+fwe's own memory and the host libraries' would land there. So the native
+backend holds every range of `[4 GiB, 1 TiB + 4 GiB)` free as it starts
+for the guest (the *room*, reserved inaccessible): a fixed mapping or a
+free hint there takes part of it, memory the guest lets go goes back to
+it, and the host places the rest above it. What macOS maps there before
+fwe starts (its image, dyld, the shared cache, the shared region from
+63 GiB) stays macOS's: a fixed mapping over it fails with `ENOMEM`.
 
 The loader reserves the image's whole span, then copies each segment in,
 so gaps stay inaccessible. fwe records every guest range and none of its
@@ -1094,9 +1109,9 @@ them out on the slab and the guest's page tables:
 | Call | Linux | fwe, native | fwe, VM |
 |---|---|---|---|
 | `mmap` anonymous / private file | kernel VMA | host `mmap` at the guest's address or where macOS places it; offset a multiple of 16 KiB; a file with no name below | slab range; a private file mapping is a copy of the file's data when mapped, but for a file with no name below |
-| `MAP_SHARED` | shared pages | host `MAP_SHARED`; an executable shared file mapping is made private, since its code is rewritten, but one of a file open for writing (a memfd a JIT maps twice) stays shared and runs by translation | a *segment*: a host shared mapping outside the slab (anonymous shared memory is a host shared memory object with no name), mapped into the VM once |
-| `MAP_FIXED`, `MAP_FIXED_NOREPLACE` | replace / refuse to replace | host `MAP_FIXED`; `NOREPLACE` checks where macOS put it (`EEXIST`) | page-table edit; slab memory at its own address is reused, zeroed |
-| `munmap` | | host `munmap` | pages removed from stage 1, TLBs flushed; the slab range zeroed before reuse |
+| `MAP_SHARED` | shared pages | host `MAP_SHARED`; an executable shared file mapping is made private, since its code is rewritten, but one of a file open for writing (a memfd a JIT maps twice) stays shared and runs by translation | a *segment*: a host shared mapping outside the slab (anonymous shared memory is a host shared memory object with no name), mapped into the VM once; a later mapping of a part of the same file that a segment with the same access holds uses that segment, so gVisor's thousands of mappings of its memory file are a few in the VM |
+| `MAP_FIXED`, `MAP_FIXED_NOREPLACE` | replace / refuse to replace | host `MAP_FIXED`, over the guest's room below 1 TiB + 4 GiB ([Address-space layout](#address-space-layout)), a free hint there taken too; `NOREPLACE` checks where macOS put it (`EEXIST`) | page-table edit; slab memory at its own address is reused, zeroed |
+| `munmap` | | host `munmap`; below 1 TiB + 4 GiB, the range goes back to the guest's room | pages removed from stage 1, TLBs flushed; the slab range zeroed before reuse |
 | `mprotect` | | host `mprotect`; memory made executable runs by translation, never executable on the host, but code executable already and unwritten since stays as prepared ([Write+exec memory](#writeexec-memory)) | stage-1 permission edit |
 | `mremap` | grow, shrink, move | shrink; grow in place where the space after it is free (a file mapping with the file's next part, the file reached by its name, or for a file with no name through the descriptor its mapping holds); move with `mach_vm_remap`, which takes the pages, contents and sharing along, `MREMAP_FIXED` and `MREMAP_DONTUNMAP` included; code is not grown or moved (`ENOMEM`) | private memory: shrink, grow in place, or move with `MREMAP_MAYMOVE`; a shared segment cannot grow (`ENOMEM`); no `MREMAP_FIXED`/`MREMAP_DONTUNMAP` (`EINVAL`) |
 | `madvise(MADV_DONTNEED)` | private anonymous pages read as zero again | each private anonymous piece replaced by a fresh mapping (macOS's own keeps the data); a private file mapping keeps its modified pages | private pages read as zero again, or as the file for a private file mapping; shared memory keeps its contents |

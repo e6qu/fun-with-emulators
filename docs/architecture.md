@@ -466,6 +466,17 @@ the records Linux would:
   mappings) is recorded (`fwe_kernel::mm::track`) and removed when
   unmapped; fwe's own memory never is, so `execve` discards exactly the
   old program.
+- **The guest's room** (`crates/kernel/src/room.rs`, native only): as the
+  native backend starts, every free range of `[4 GiB, 1 TiB + 4 GiB)` is
+  reserved inaccessible (its maximum protection none) with tag 242, before
+  fwe's file store or the host's libraries map more; the host then places
+  their memory above it. To the guest it is unmapped space: a fixed
+  mapping or a free hint takes part of it (`room::claim`, which
+  `host::reserve_fixed` and the stub placement use too, for code there),
+  and guest memory let go below its top goes back to it (`room::unmap`)
+  at once, never to the host. Group members (`mmgroup`) each hold their
+  own, and count no member's room as its memory. A process that runs its
+  program in the VM lets it go first (`room::release`).
 - **Linux's view** (`crates/kernel/src/maps.rs`): each successful memory
   call, with the guest's protections and sharing and the file and offset
   mapped. The loaders add the program, its dynamic linker (file-backed as
@@ -608,8 +619,9 @@ processes form a group (`crates/kernel/src/mmgroup.rs`,
   (`mm::adopt`). The call returns once each member has answered; a member
   whose task ended is let go.
 - **Placement:** a mapping without a fixed address goes where every
-  member's task is free (`Kernel::place`); a fixed one over fwe's own
-  memory in any member fails (`ENOMEM`), as over this process's.
+  member's task is free (`Kernel::place`), at its hint where that is
+  the guest's room in each; a fixed one over fwe's own memory in any
+  member fails (`ENOMEM`), as over this process's.
 - **Code:** what a member maps executable after the group formed runs by
   translation, and an instruction-cache invalidation drops the
   translations made from the line in every member (`mmgroup::flush`).

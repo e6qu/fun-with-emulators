@@ -2156,7 +2156,8 @@ impl std::fmt::Display for ReserveError {
 }
 
 /// Reserve `[addr, addr + len)` as inaccessible memory, exactly at `addr`,
-/// without disturbing anything already mapped.
+/// without disturbing anything already mapped but the guest's room
+/// ([`crate::room`]), which is taken.
 #[cfg(target_os = "macos")]
 pub fn reserve_fixed(addr: u64, len: u64) -> Result<(), ReserveError> {
     unsafe extern "C" {
@@ -2176,6 +2177,8 @@ pub fn reserve_fixed(addr: u64, len: u64) -> Result<(), ReserveError> {
             unsafe { libc::mprotect(addr as *mut libc::c_void, len as usize, libc::PROT_NONE) };
             Ok(())
         }
+        // The guest's room there is a place to take (`crate::room`).
+        KERN_NO_SPACE if crate::room::claim(addr, len) => Ok(()),
         KERN_NO_SPACE => Err(ReserveError::Occupied),
         KERN_INVALID_ADDRESS => Err(ReserveError::OutOfRange),
         other => Err(ReserveError::Other(other)),

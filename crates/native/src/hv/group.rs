@@ -5,7 +5,7 @@
 //! space is the same in each member's VM.
 //!
 //! - **Memory.** Every member's slab is the one memory object
-//!   ([`super::window::reserve_shared`]), at the same host address, and so
+//!   ([`super::window::reserve`]), at the same host address, and so
 //!   at the same IPA in each VM. A shared segment is the same file's pages
 //!   in each, mapped at the same IPA.
 //! - **Records and tables.** Each member keeps its own records of the

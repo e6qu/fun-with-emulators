@@ -511,7 +511,7 @@ pub fn release_guest_memory() {
     for (start, end) in ranges {
         // SAFETY: only guest memory is tracked, and the old program is
         // discarded; fwe runs on its own stacks.
-        unsafe { libc::munmap(start as *mut libc::c_void, (end - start) as usize) };
+        unsafe { crate::room::unmap(start, end - start) };
     }
 }
 
@@ -809,11 +809,12 @@ pub(crate) fn any_mapped(start: u64, len: u64) -> bool {
     host_any_mapped(crate::uaccess::g2h(start), len)
 }
 
-/// Whether any of host range `[host, host + len)` is mapped.
+/// Whether any of host range `[host, host + len)` is mapped: the guest's
+/// room ([`crate::room`]) is not.
 fn host_any_mapped(host: u64, len: u64) -> bool {
     #[cfg(target_os = "macos")]
     {
-        region::query(host).is_some_and(|r| r.start < host.saturating_add(len))
+        crate::room::taken(host, len)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -853,7 +854,8 @@ pub(crate) fn host_mapped(host: u64, len: u64) -> bool {
     let mut at = host;
     while at < end {
         match region::query(at) {
-            Some(r) if r.start <= at => at = r.start + r.size,
+            // (The guest's room is unmapped space to it.)
+            Some(r) if r.start <= at && r.tag != crate::room::TAG => at = r.start + r.size,
             _ => return false,
         }
     }
@@ -1080,6 +1082,9 @@ pub mod region {
         /// anonymous mapping with a single reference looks private in every
         /// other respect, so this is what tells them apart.
         private: bool,
+        /// Its memory tag (`vmmap`'s "Memory Tag"): [`crate::room::TAG`]
+        /// for the guest's room.
+        pub tag: u32,
     }
 
     impl Region {
@@ -1205,7 +1210,30 @@ pub mod region {
             max_protection: basic.max_protection,
             file_backed: ext.external_pager != 0,
             private: basic.inheritance == VM_INHERIT_COPY,
+            tag: ext.user_tag,
         })
+    }
+
+    /// The regions of task `task` (a port this process holds a send right
+    /// to) in `[start, start + len)`, as `(start, end, tag)`, each clipped
+    /// to the range.
+    pub fn tags_of(task: libc::mach_port_t, start: u64, len: u64) -> Vec<(u64, u64, u32)> {
+        let end = start.saturating_add(len);
+        let mut at = start;
+        let mut out = Vec::new();
+        while at < end {
+            let Some((s, size, e)) =
+                query_flavor_in::<ExtendedInfo>(task, at, VM_REGION_EXTENDED_INFO)
+            else {
+                break;
+            };
+            if s >= end {
+                break;
+            }
+            out.push((s.max(at), (s + size).min(end), e.user_tag));
+            at = s + size;
+        }
+        out
     }
 }
 
@@ -2752,6 +2780,13 @@ impl<P: Platform> Kernel<P> {
                 }
                 None => return err(errno::ENOMEM),
             }
+        } else if !fixed && addr != 0 && crate::room::claim(self.page_up(addr), len) {
+            // A hint all free in the guest's room is taken, as Linux takes
+            // a free hint (the host, which sees the room as taken, would
+            // place it elsewhere).
+            haddr = self.page_up(addr);
+            hflags |= libc::MAP_FIXED;
+            placed_roomy = true;
         } else if !fixed {
             if let Some(at) = self.platform.place_mapping(self.page_up(len)) {
                 haddr = at;
@@ -2898,7 +2933,7 @@ impl<P: Platform> Kernel<P> {
                     self.platform.release_host(haddr, self.page_up(len));
                 } else if retried || placed_roomy {
                     // SAFETY: the place reserved for it, not otherwise used.
-                    unsafe { libc::munmap(haddr as *mut libc::c_void, len as usize) };
+                    unsafe { crate::room::unmap(haddr, len) };
                 }
                 return e;
             }
@@ -3063,7 +3098,7 @@ impl<P: Platform> Kernel<P> {
         }
         // SAFETY: unmapping guest memory, at the guest's request or a
         // mapping fwe just made for it: whole guest pages.
-        ret(unsafe { libc::munmap(addr as *mut libc::c_void, self.page_up(len) as usize) })
+        ret(unsafe { crate::room::unmap(addr, self.page_up(len)) })
     }
 
     fn munmap_call(&mut self, addr: u64, len: u64) -> i64 {
@@ -3104,8 +3139,8 @@ impl<P: Platform> Kernel<P> {
         let at = Self::aligned_place(MMAP_HINT, len + 2 * ROOM, host_page_size())?;
         // SAFETY: the head and tail of the place just reserved, let go.
         unsafe {
-            libc::munmap(at as *mut libc::c_void, ROOM as usize);
-            libc::munmap((at + ROOM + len) as *mut libc::c_void, ROOM as usize);
+            crate::room::unmap(at, ROOM);
+            crate::room::unmap(at + ROOM + len, ROOM);
         }
         Some(at + ROOM)
     }
@@ -3134,10 +3169,10 @@ impl<P: Platform> Kernel<P> {
             let p = p as u64;
             let at = p.next_multiple_of(align);
             if at > p {
-                libc::munmap(p as *mut libc::c_void, (at - p) as usize);
+                crate::room::unmap(p, (at - p) as u64);
             }
             if p + whole > at + len {
-                libc::munmap((at + len) as *mut libc::c_void, (p + whole - at - len) as usize);
+                crate::room::unmap(at + len, (p + whole - at - len) as u64);
             }
             Some(at)
         }
@@ -3835,7 +3870,7 @@ impl<P: Platform> Kernel<P> {
             {
                 if !fixed {
                     // SAFETY: the reservation made above, nothing else.
-                    unsafe { libc::munmap(dest as *mut libc::c_void, new_len as usize) };
+                    unsafe { crate::room::unmap(dest, new_len) };
                 }
                 return err(errno::ENOMEM);
             }
@@ -4131,7 +4166,7 @@ pub fn adopt(changes: &[crate::mmgroup::Change], source: &dyn Source) -> Result<
                 for (s, e) in pieces_of(&ranges.guest, host, host + len) {
                     // SAFETY: guest memory the other member unmapped or
                     // replaced, as this one's now is.
-                    unsafe { libc::munmap(s as *mut libc::c_void, (e - s) as usize) };
+                    unsafe { crate::room::unmap(s, e - s) };
                 }
                 crate::lazycode::unmapped(host, len);
                 for &(s, e) in c.guest() {
@@ -4337,6 +4372,15 @@ impl<P: Platform> Kernel<P> {
         if crate::mmgroup::group() == 0 {
             return Self::aligned_place(hint, len, align);
         }
+        // A hint all free in the guest's room (in every member, each of
+        // which holds its own), taken as Linux takes a free hint.
+        if hint != MMAP_HINT && hint.is_multiple_of(align) && crate::room::claim(hint, len) {
+            if !self.others_hold(hint, len) {
+                return Some(hint);
+            }
+            // SAFETY: the place just claimed, nothing else.
+            unsafe { crate::room::unmap(hint, len) };
+        }
         let mut taken = Vec::new();
         let mut found = None;
         for _ in 0..64 {
@@ -4349,7 +4393,7 @@ impl<P: Platform> Kernel<P> {
         }
         for at in taken {
             // SAFETY: reservations just made, nothing else.
-            unsafe { libc::munmap(at as *mut libc::c_void, len as usize) };
+            unsafe { crate::room::unmap(at, len) };
         }
         found
     }

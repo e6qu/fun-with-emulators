@@ -20,10 +20,10 @@ use crate::mach::{
     Header, KERN_SUCCESS, MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND,
     MACH_MSG_TYPE_MAKE_SEND_ONCE, MACH_MSG_TYPE_MOVE_SEND_ONCE, MACH_MSGH_BITS_COMPLEX,
     MACH_PORT_RIGHT_RECEIVE, MACH_RCV_MSG, MACH_RCV_TIMED_OUT, MACH_RCV_TIMEOUT, MACH_SEND_MSG,
-    MACH_SEND_TIMEOUT, Ool, Port, Received, TASK_BOOTSTRAP_PORT, VM_FLAGS_FIXED, VM_INHERIT_COPY,
-    bootstrap_port, fileport_makefd, fileport_makeport, mach_msg, mach_port_allocate,
-    mach_port_deallocate, mach_port_insert_right, mach_port_mod_refs, mach_vm_protect,
-    mach_vm_remap, task, task_get_special_port, task_set_special_port,
+    MACH_SEND_TIMEOUT, Ool, Port, Received, TASK_BOOTSTRAP_PORT, VM_FLAGS_FIXED,
+    VM_FLAGS_OVERWRITE, VM_INHERIT_COPY, bootstrap_port, fileport_makefd, fileport_makeport,
+    mach_msg, mach_port_allocate, mach_port_deallocate, mach_port_insert_right, mach_port_mod_refs,
+    mach_vm_protect, mach_vm_remap, task, task_get_special_port, task_set_special_port,
 };
 use fwe_kernel::mm::region::regions_of as regions;
 use fwe_kernel::mmgroup::Change;
@@ -326,7 +326,12 @@ pub fn others_hold(addr: u64, len: u64, guest: &[(u64, u64)]) -> bool {
         }
         at < e
     };
-    members.iter().any(|m| regions(m.task, addr, len).iter().any(|&(s, e, ..)| outside(s, e)))
+    // (Another member's room is no more its own than this one's is.)
+    members.iter().any(|m| {
+        fwe_kernel::mm::region::tags_of(m.task, addr, len)
+            .iter()
+            .any(|&(s, e, tag)| tag != fwe_kernel::room::TAG && outside(s, e))
+    })
 }
 
 /// The memory of another member's task, which this process maps its
@@ -337,15 +342,22 @@ impl fwe_kernel::mm::Source for Remote {
     fn map(&self, host: u64, len: u64) -> Result<(), i32> {
         let mut at = host;
         let (mut cur, mut max) = (0, 0);
+        // Where the guest's memory went back to the guest's room, over it.
+        let flags = if fwe_kernel::room::all_room(host, len) {
+            VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE
+        } else {
+            VM_FLAGS_FIXED
+        };
         // SAFETY: maps the source task's memory at the same address here,
-        // shared, where this process's guest memory was just unmapped.
+        // shared, where this process's guest memory was just unmapped (to
+        // nothing, or to the room, which nothing uses).
         let kr = unsafe {
             mach_vm_remap(
                 task(),
                 &mut at,
                 len,
                 0,
-                VM_FLAGS_FIXED,
+                flags,
                 self.0,
                 host,
                 0,

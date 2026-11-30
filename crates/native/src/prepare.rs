@@ -1054,10 +1054,13 @@ fn get_regions(d: &mut fwe_kernel::snapshot::Dec, origin: u64) -> Option<Vec<Ima
 /// nothing is there) and write its stubs for this process: false if it
 /// cannot be.
 fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
+    // The guest's room there is a place to take (`fwe_kernel::room`).
+    let fixed = fixed || fwe_kernel::room::claim(r.at, r.size);
     let flags = libc::MAP_PRIVATE | libc::MAP_ANON | if fixed { libc::MAP_FIXED } else { 0 };
     // SAFETY: a fresh anonymous mapping of fwe's where the region was:
-    // inside fwe's own reservation with `fixed`, else wherever the host
-    // finds room, which is kept only if it is that place.
+    // inside fwe's own reservation (or the room just claimed) with
+    // `fixed`, else wherever the host finds room, which is kept only if it
+    // is that place.
     let p = unsafe {
         libc::mmap(
             r.at as *mut libc::c_void,
