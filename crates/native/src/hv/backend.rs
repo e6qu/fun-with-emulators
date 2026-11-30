@@ -70,6 +70,7 @@ impl Platform for HvPlatform {
         fwe_kernel::fdgroup::leave(true);
         super::group::leave(&stop_guest());
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
+        mark_exits();
         mem::finish_lazy();
         teardown();
         record::exit(code);
@@ -229,6 +230,46 @@ pub(super) fn killed_by_group(e: i32) -> i32 {
     unsafe {
         libc::raise(libc::SIGKILL);
         libc::_exit(128 + libc::SIGKILL)
+    }
+}
+
+/// VM exits for the guest's exceptions, by kind ([`Exit`]), counted with
+/// `FWE_TIMING` ([`fwe_kernel::timing`]).
+static EXITS: [std::sync::atomic::AtomicU64; 5] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// A guest exception's kind, as [`EXITS`] counts it.
+#[derive(Clone, Copy)]
+enum Exit {
+    Call,
+    Fetched,
+    ViewCopied,
+    Stale,
+    Other,
+}
+
+/// The first system call is marked ([`fwe_kernel::timing`]).
+static FIRST_CALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn count_exit(kind: Exit) {
+    if fwe_kernel::timing::on() {
+        EXITS[kind as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// With `FWE_TIMING`, the VM exits the guest's exceptions took, by kind.
+fn mark_exits() {
+    if fwe_kernel::timing::on() {
+        let n = |k: Exit| EXITS[k as usize].load(std::sync::atomic::Ordering::Relaxed);
+        fwe_kernel::timing::mark(&format!(
+            "vm exits: {} system calls, {} pages fetched, {} view pages copied, \
+             {} stale permissions, {} others",
+            n(Exit::Call),
+            n(Exit::Fetched),
+            n(Exit::ViewCopied),
+            n(Exit::Stale),
+            n(Exit::Other)
+        ));
     }
 }
 
@@ -478,6 +519,7 @@ fn exit_thread(code: i32) -> ! {
         fwe_kernel::fdgroup::leave(true);
         super::group::leave(&stop_guest());
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
+        mark_exits();
         mem::finish_lazy();
         teardown();
         record::exit(code);
@@ -1296,6 +1338,7 @@ impl Vcpu {
         use fwe_abi::signal as s;
         match esr >> 26 {
             EC_SVC64 => {
+                count_exit(Exit::Call);
                 // ELR is past the `svc`; the kernel advances pc past the
                 // trapping instruction itself.
                 regs.pc = elr - 4;
@@ -1314,17 +1357,21 @@ impl Vcpu {
                 // takes on memory it has not fetched yet: fetched now, the
                 // access is tried again.
                 if esr & 0x3c == 0x04 && mem::demand(far) {
+                    count_exit(Exit::Fetched);
                     regs.pc = elr;
                 } else if esr & 0x3c == 0x0c && esr & (1 << 6) != 0 && mem::view_fault(far) {
+                    count_exit(Exit::ViewCopied);
                     // A write to a page of a private view of a file: it is
                     // a copy now, and the write is tried again.
                     regs.pc = elr;
                 } else if esr & 0x3c == 0x0c && stale_permissions(esr, far) {
+                    count_exit(Exit::Stale);
                     // A permission fault (0b0011xx) the tables no longer
                     // give: the TLBs are invalidated, the access tried
                     // again.
                     regs.pc = elr;
                 } else {
+                    count_exit(Exit::Other);
                     let k = kernel();
                     if let Some(k) = k.as_ref().filter(|k| k.tracer.enabled) {
                         k.tracer.note(&format!("guest abort: esr {esr:#x}, far {far:#x}"));
@@ -1785,6 +1832,9 @@ fn host_buffer(n: u64, i: usize, a: &[u64; 6]) -> Option<(u64, bool)> {
 /// Run the system call in `regs` (number in `x8`), leaving its result and
 /// any signal delivery in `regs`.
 fn syscall(vcpu: &Vcpu, regs: &mut Regs) {
+    if fwe_kernel::timing::on() && !FIRST_CALL.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        fwe_kernel::timing::mark("vm: first system call");
+    }
     // A traced process stopping at system calls: the entry's stop.
     let syscall_stops = fwe_kernel::ptrace::stops_at_syscalls();
     if syscall_stops {

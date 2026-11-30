@@ -752,6 +752,7 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     let layout = vm::layout()?;
     window::hold(layout.slab)?;
     let (ports, state) = receive()?;
+    fwe_kernel::timing::mark("vm fork child: state received");
     let bootstrap = *ports.first().ok_or("no ports in the hand-off")?;
     // SAFETY: putting back the real bootstrap port, so services resolve.
     unsafe {
@@ -828,6 +829,7 @@ fn become_child() -> Result<std::convert::Infallible, String> {
         receive_memory(sock)?;
     }
     window::set_used(used, dirty);
+    fwe_kernel::timing::mark("vm fork child: memory taken");
 
     // The process becomes a VM process: from here every way out tears the
     // VM down first.
@@ -849,8 +851,11 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     }
     fwe_kernel::reaper::start_if_reaper();
     d.finish()?;
+    fwe_kernel::timing::mark("vm fork child: kernel restored");
     backend::become_vm_process()?;
+    fwe_kernel::timing::mark("vm fork child: VM made");
     m.rebuild(vfork)?;
+    fwe_kernel::timing::mark("vm fork child: tables made");
     mem::install(m);
     // No vCPU has run here: nothing holds an old translation.
     vm::flushed_without_vcpus();
@@ -881,6 +886,7 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     // any access to guest memory: a vfork child's first one asks the
     // parent, which serves it only once it has this byte.
     unsafe { libc::write(word, b"1".as_ptr().cast(), 1) };
+    fwe_kernel::timing::mark("vm fork child: runs");
     if flags & cl::CLONE_CHILD_SETTID != 0 && child_tid != 0 {
         let _ = uaccess::write(child_tid, thread::tid());
     }
