@@ -189,8 +189,9 @@ pub(super) fn stop_guest() -> GuestStopped {
     let own = VCPU.with(Cell::get);
     // A thread counted as running ([`enter_run`]) that looks after the
     // mark parks; one that looked before is stopped here and parks as its
-    // run returns. This thread's own count, if it was interrupted
-    // between the count and the run, is its own.
+    // run returns. Either leaves the count as it parks ([`park`]). This
+    // thread's own count, if it was interrupted between the count and the
+    // run, is its own.
     let mine = usize::from(COUNTED.with(Cell::get));
     loop {
         stop_others(own);
@@ -531,10 +532,16 @@ fn exit_thread(code: i32) -> ! {
     unsafe { libc::pthread_exit(std::ptr::null_mut()) }
 }
 
-/// Park a vCPU thread for good once the process is ending (its vCPU is
-/// already destroyed).
+/// Park a vCPU thread for good once the process is ending: its vCPU is
+/// destroyed, and a thread counted as running guest code ([`enter_run`])
+/// is counted no more, which [`stop_guest`] waits for. (A thread parks
+/// counted from inside [`hvf`] around `hv_vcpu_run`; kept in the count,
+/// it would leave `stop_guest` waiting for good, under the kernel lock.)
 fn park() -> ! {
     retire_vcpu();
+    if COUNTED.with(|c| c.replace(false)) {
+        RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
     loop {
         // SAFETY: plain host call.
         unsafe { libc::pause() };
