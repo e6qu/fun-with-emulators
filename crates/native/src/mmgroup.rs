@@ -10,7 +10,11 @@
 //! A clone that makes a member ([`prepare`], [`admit`], [`joined`]) hands
 //! the child a receive right of its maker's as its bootstrap port, as the
 //! VM backend's fork does: the child sends its task and helper there, and
-//! the answer carries the real bootstrap port and every member's ports.
+//! the answer carries the real bootstrap port and every member's ports. A
+//! VM process's clone child, a new fwe the VM backend starts, is given
+//! that right in its hand-off instead ([`join_spawned`]), and its changes
+//! carry the VM's records, which the members make theirs themselves
+//! (`crate::hv`'s groups).
 
 use crate::mach::{
     Header, KERN_SUCCESS, MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND,
@@ -34,6 +38,7 @@ const LEAVE_ID: i32 = 0x6677_6d03;
 const ANSWER_ID: i32 = 0x6677_6d04;
 const HELLO_ID: i32 = 0x6677_6d05;
 const FLUSH_ID: i32 = 0x6677_6d06;
+const VM_CHANGE_ID: i32 = 0x6677_6d07;
 
 /// How long a clone's maker and child wait for each other's message, and
 /// how often a member waiting for another's answer looks whether it ended.
@@ -246,6 +251,28 @@ pub fn share(changes: &[Change]) -> Result<(), i32> {
     result
 }
 
+/// Pass a VM process's change (its `ports` and `bytes`, which
+/// `crate::hv`'s groups make) to every other member, each of which makes
+/// it its own before this returns; a member that ended is let go. An
+/// errno if one could not.
+pub fn share_vm(ports: &[Port], bytes: &[u8]) -> Result<(), i32> {
+    let members = match group().as_ref() {
+        Some(g) => g.members.clone(),
+        None => return Ok(()),
+    };
+    let mut result = Ok(());
+    let mut gone = Vec::new();
+    for m in &members {
+        match call(m.helper, VM_CHANGE_ID, ports, bytes, m.pid) {
+            Some(0) => {}
+            Some(e) => result = Err(e),
+            None => gone.push(m.pid),
+        }
+    }
+    forget(&gone);
+    result
+}
+
 /// The instruction cache was invalidated over `[addr, addr + len)`: every
 /// other member drops what it translated from there before this returns.
 pub fn flush(addr: u64, len: u64) {
@@ -385,6 +412,15 @@ fn serve(rx: Port) {
                 }
                 answer(&m, result);
             }
+            VM_CHANGE_ID => {
+                let result = adopt_vm(&ports, &data);
+                for &p in &ports {
+                    if p != 0 {
+                        drop_send(p);
+                    }
+                }
+                answer(&m, result);
+            }
             FLUSH_ID => {
                 if let [a, l] = data.as_chunks::<8>().0 {
                     crate::jit::code_changed(u64::from_le_bytes(*a), u64::from_le_bytes(*l));
@@ -461,6 +497,17 @@ fn adopt(ports: &[Port], data: &[u8]) -> i32 {
     }
 }
 
+/// Make a VM process's change this process's: 0, or a Linux errno.
+fn adopt_vm(ports: &[Port], data: &[u8]) -> i32 {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return crate::hv::adopt_change(ports, data);
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        let _ = (ports, data);
+        fwe_abi::errno::EINVAL
+    }
+}
+
 /// Start this process's helper, serving `rx`.
 fn start_helper(rx: Port) -> bool {
     fwe_kernel::host::with_signals_blocked(|| {
@@ -477,6 +524,16 @@ pub struct Joining {
     held: Option<fwe_kernel::mmgroup::Held>,
     hello: Port,
     real_bootstrap: Port,
+    /// The bootstrap port a fork child inherits is `hello` meanwhile.
+    swapped: bool,
+}
+
+impl Joining {
+    /// The port the child's first word comes to: a send right to it, for a
+    /// child that is handed it rather than inheriting it.
+    pub fn hello(&self) -> Port {
+        self.hello
+    }
 }
 
 /// Before the fork of a clone that shares the address space: this process
@@ -484,6 +541,17 @@ pub struct Joining {
 /// code it prepared written whole, the group's lock taken, and the child's
 /// bootstrap port made the port its first word comes to.
 pub fn prepare() -> Result<Joining, i32> {
+    prepare_as(true)
+}
+
+/// [`prepare`] for a child that is handed the port its first word comes
+/// to ([`Joining::hello`]) rather than inheriting it as its bootstrap port:
+/// the VM backend's, a new fwe it starts.
+pub fn prepare_spawned() -> Result<Joining, i32> {
+    prepare_as(false)
+}
+
+fn prepare_as(swap: bool) -> Result<Joining, i32> {
     if fwe_kernel::mmgroup::group() == 0 {
         let rx = new_port()?;
         if !start_helper(rx) {
@@ -502,17 +570,21 @@ pub fn prepare() -> Result<Joining, i32> {
     // fork child inherits, put back by `admit` once the fork is made.
     unsafe {
         task_get_special_port(task(), TASK_BOOTSTRAP_PORT, &mut real_bootstrap);
-        task_set_special_port(task(), TASK_BOOTSTRAP_PORT, hello);
+        if swap {
+            task_set_special_port(task(), TASK_BOOTSTRAP_PORT, hello);
+        }
     }
-    Ok(Joining { held, hello, real_bootstrap })
+    Ok(Joining { held, hello, real_bootstrap, swapped: swap })
 }
 
 /// In the maker, after the fork (`child` the new process, or failed): the
 /// bootstrap port put back, the child's first word taken, every member told
 /// of it, and the child answered with the members.
 pub fn admit(j: Joining, child: Option<i32>) {
-    // SAFETY: putting back the bootstrap port `prepare` replaced.
-    unsafe { task_set_special_port(task(), TASK_BOOTSTRAP_PORT, j.real_bootstrap) };
+    if j.swapped {
+        // SAFETY: putting back the bootstrap port `prepare` replaced.
+        unsafe { task_set_special_port(task(), TASK_BOOTSTRAP_PORT, j.real_bootstrap) };
+    }
     if let Some(pid) = child {
         welcome(&j, pid);
     }
@@ -615,6 +687,19 @@ pub fn joined(j: Joining) -> bool {
     let mut maker: Port = 0;
     // SAFETY: reading the bootstrap port the maker gave this process.
     unsafe { task_get_special_port(task(), TASK_BOOTSTRAP_PORT, &mut maker) };
+    join(maker, true)
+}
+
+/// In a new fwe a VM process started to share its address space: its
+/// helper started, its task and helper sent to the maker through `maker`
+/// (a send right the hand-off gave it, the maker's [`Joining::hello`]), and
+/// the members taken from the answer (its bootstrap port the hand-off's
+/// already). Whether it joined.
+pub fn join_spawned(maker: Port) -> bool {
+    join(maker, false)
+}
+
+fn join(maker: Port, take_bootstrap: bool) -> bool {
     let Ok(rx) = new_port() else { return false };
     let Ok(reply) = new_port() else { return false };
     let mut hello = Message {
@@ -673,11 +758,15 @@ pub fn joined(j: Joining) -> bool {
     let (ports, bytes) = unsafe { (m.ports.take_ports(), m.data.take_bytes()) };
     let pids: Vec<i32> = bytes.as_chunks::<4>().0.iter().map(|&c| i32::from_le_bytes(c)).collect();
     let Some((&real_bootstrap, pairs)) = ports.split_first() else { return false };
-    // SAFETY: the real bootstrap port back, as this task's and the
-    // runtime's.
-    unsafe {
-        task_set_special_port(task(), TASK_BOOTSTRAP_PORT, real_bootstrap);
-        bootstrap_port = real_bootstrap;
+    if take_bootstrap {
+        // SAFETY: the real bootstrap port back, as this task's and the
+        // runtime's.
+        unsafe {
+            task_set_special_port(task(), TASK_BOOTSTRAP_PORT, real_bootstrap);
+            bootstrap_port = real_bootstrap;
+        }
+    } else {
+        drop_send(real_bootstrap);
     }
     let members = pairs
         .as_chunks::<2>()

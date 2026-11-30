@@ -8,7 +8,14 @@
 //!
 //! It sits at the same host address in every VM process (from 512 GiB up),
 //! reserved first thing, so a fork child can take its parent's memory at
-//! the same addresses. Within it, this module hands out ranges: a guest
+//! the same addresses. It is a memory object of its own, named (a Mach
+//! memory entry), never memory a process inherits: the processes that
+//! share an address space ([`super::group`]) map the one object, each into
+//! its own VM, as processes share a `MAP_SHARED` file's pages; a fork
+//! child makes a new one and is given a copy. (macOS's compressor keeps an
+//! index sized to each memory object, about 1.75 MiB for 448 GiB once a
+//! page of it is compressed, as it does for the anonymous memory a slab
+//! would be otherwise.) Within it, this module hands out ranges: a guest
 //! mapping placed where the guest did not ask for an address uses the same
 //! address as guest address and host address; a guest mapping at a fixed
 //! address outside the slab (a program image linked low, say) is backed by
@@ -16,9 +23,10 @@
 //! so it is zeroed before it is handed out again — the host's own
 //! `madvise` is not used on memory the VM maps.
 
+use crate::mach::Port;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
 /// Where the slab starts.
 pub const LO: u64 = 512 << 30;
@@ -26,6 +34,8 @@ pub const LO: u64 = 512 << 30;
 const PAGE: u64 = 4 << 10;
 
 static SIZE: AtomicU64 = AtomicU64::new(0);
+/// The slab's memory object (a send right to it).
+static ENTRY: AtomicU32 = AtomicU32::new(0);
 
 /// The end of the slab.
 pub fn hi() -> u64 {
@@ -42,26 +52,150 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State { used: BTreeMap::new(), dirty: BTreeMap::new() });
 
+/// What a change of a shared address space did to the slab's ranges, in
+/// order: the other members do the same ([`replay`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    /// `[start, end)` taken into use (zeroed where it held data).
+    Claim(u64, u64),
+    /// `[start, end)` given back.
+    Release(u64, u64),
+}
+
+/// The slab's ranges' changes since [`take_ops`] last took them, kept while
+/// the process shares its address space.
+static OPS: Mutex<Vec<Op>> = Mutex::new(Vec::new());
+
+fn log(op: Op) {
+    if fwe_kernel::mmgroup::group() != 0 {
+        OPS.lock().unwrap_or_else(|e| e.into_inner()).push(op);
+    }
+}
+
+/// The changes of the slab's ranges made since this was last called.
+pub fn take_ops() -> Vec<Op> {
+    std::mem::take(&mut *OPS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Make the slab's ranges so as another member's change did: its memory
+/// is this process's too, zeroed already where it was claimed.
+pub fn replay(ops: &[Op]) {
+    let mut st = state();
+    for &op in ops {
+        match op {
+            Op::Claim(a, b) => {
+                take(&mut st.dirty, a, b);
+                add(&mut st.used, a, b);
+            }
+            Op::Release(a, b) => {
+                for (x, y) in take(&mut st.used, a, b) {
+                    add(&mut st.dirty, x, y);
+                }
+            }
+        }
+    }
+}
+
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Reserve the slab, `size` bytes of fresh zero-fill memory at [`LO`].
-/// Called once, early, in every VM process.
+/// Reserve the slab, `size` bytes of fresh zero-fill memory at [`LO`], a
+/// new memory object. Called once, early, in every VM process but a fork
+/// child ([`hold`]).
 pub fn reserve(size: u64) -> Result<(), String> {
+    map_object(new_object(size)?, size, false)
+}
+
+/// Keep the slab's addresses, `size` bytes at [`LO`], for the slab a fork
+/// child learns of later ([`take_held`]): first thing in it, so nothing
+/// else takes them meanwhile.
+pub fn hold(size: u64) -> Result<(), String> {
     unsafe extern "C" {
-        static mach_task_self_: u32;
-        fn mach_vm_allocate(task: u32, addr: *mut u64, size: u64, flags: i32) -> i32;
+        fn mach_vm_allocate(task: Port, addr: *mut u64, size: u64, flags: i32) -> i32;
     }
     let mut at = LO;
     // SAFETY: a fixed allocation in our own task that fails rather than
-    // replace anything (no VM_FLAGS_OVERWRITE).
-    let kr = unsafe { mach_vm_allocate(mach_task_self_, &mut at, size, 0) };
-    if kr != 0 {
-        return Err(format!("reserving guest memory at {LO:#x}+{size:#x} failed ({kr})"));
+    // replace anything (no VM_FLAGS_OVERWRITE); replaced by `take_held`.
+    let kr = unsafe { mach_vm_allocate(crate::mach::task(), &mut at, size, 0) };
+    if kr != crate::mach::KERN_SUCCESS {
+        return Err(format!("reserving guest memory at {LO:#x}+{size:#x} failed ({kr:#x})"));
     }
+    Ok(())
+}
+
+/// Make the addresses [`hold`] kept the slab: the memory object `shared`
+/// (a send right, kept), another process's, for a child that shares its
+/// maker's address space; else a new one.
+pub fn take_held(size: u64, shared: Option<Port>) -> Result<(), String> {
+    let entry = match shared {
+        Some(e) => e,
+        None => new_object(size)?,
+    };
+    map_object(entry, size, true)
+}
+
+/// A new memory object of `size` bytes (a send right to it).
+fn new_object(size: u64) -> Result<Port, String> {
+    use crate::mach::{MAP_MEM_NAMED_CREATE, VM_PROT_DEFAULT, mach_make_memory_entry_64, task};
+    let (mut len, mut entry) = (size, 0);
+    // SAFETY: a new memory object of `size` bytes, its send right ours.
+    let kr = unsafe {
+        mach_make_memory_entry_64(
+            task(),
+            &mut len,
+            0,
+            MAP_MEM_NAMED_CREATE | VM_PROT_DEFAULT,
+            &mut entry,
+            0,
+        )
+    };
+    if kr != crate::mach::KERN_SUCCESS || len < size {
+        return Err(format!("making guest memory of {size:#x} bytes failed ({kr:#x})"));
+    }
+    Ok(entry)
+}
+
+/// Map memory object `entry` (a send right, kept) at [`LO`] as the slab:
+/// over what [`hold`] kept there (`over`), else where nothing is.
+fn map_object(entry: Port, size: u64, over: bool) -> Result<(), String> {
+    use crate::mach::{
+        VM_FLAGS_FIXED, VM_FLAGS_OVERWRITE, VM_INHERIT_NONE, VM_PROT_DEFAULT, mach_port_deallocate,
+        mach_vm_map, task,
+    };
+    let mut at = LO;
+    // SAFETY: a fixed mapping in our own task, replacing only the
+    // placeholder `hold` made (`over`), never inherited (a VM process never
+    // forks on the host).
+    let kr = unsafe {
+        mach_vm_map(
+            task(),
+            &mut at,
+            size,
+            0,
+            VM_FLAGS_FIXED | if over { VM_FLAGS_OVERWRITE } else { 0 },
+            entry,
+            0,
+            0,
+            VM_PROT_DEFAULT,
+            VM_PROT_DEFAULT,
+            VM_INHERIT_NONE,
+        )
+    };
+    if kr != crate::mach::KERN_SUCCESS {
+        // SAFETY: the send right this call was given, used no more.
+        unsafe { mach_port_deallocate(task(), entry) };
+        return Err(format!("reserving guest memory at {LO:#x}+{size:#x} failed ({kr:#x})"));
+    }
+    ENTRY.store(entry, SeqCst);
     SIZE.store(size, SeqCst);
     Ok(())
+}
+
+/// The slab's memory object, for a process that joins this one's address
+/// space (a send right of this process's, kept).
+pub fn object() -> Port {
+    ENTRY.load(SeqCst)
 }
 
 /// Whether `[addr, addr + len)` lies inside the slab.
@@ -101,6 +235,7 @@ fn take(map: &mut BTreeMap<u64, u64>, start: u64, end: u64) -> Vec<(u64, u64)> {
 
 /// Mark `[start, end)` used, zeroing whatever of it held old data.
 fn claim(st: &mut State, start: u64, end: u64) {
+    log(Op::Claim(start, end));
     for (a, b) in take(&mut st.dirty, start, end) {
         // SAFETY: slab memory, now in use by the caller, which no one else
         // reaches (it was free; any translation of it was flushed before it
@@ -230,6 +365,7 @@ pub fn is_free(addr: u64, len: u64) -> bool {
 pub fn release(addr: u64, len: u64) {
     let mut st = state();
     let end = addr + len;
+    log(Op::Release(addr, end));
     for (a, b) in take(&mut st.used, addr, end) {
         add(&mut st.dirty, a, b);
     }
@@ -240,11 +376,19 @@ pub fn used_ranges() -> BTreeMap<u64, u64> {
     state().used.clone()
 }
 
-/// Take the parent's ranges, in a fork child that holds their contents.
-pub fn set_used(ranges: BTreeMap<u64, u64>) {
+/// The ranges free but holding old data, `start -> end`.
+pub fn dirty_ranges() -> BTreeMap<u64, u64> {
+    state().dirty.clone()
+}
+
+/// Take the parent's ranges in use, in a fork child that holds their
+/// contents, and those free but holding old data (none for a child given
+/// a copy of only the memory in use; the parent's, for one that shares its
+/// memory).
+pub fn set_used(ranges: BTreeMap<u64, u64>, dirty: BTreeMap<u64, u64>) {
     let mut st = state();
     st.used = ranges;
-    st.dirty.clear();
+    st.dirty = dirty;
 }
 
 #[cfg(test)]

@@ -23,7 +23,13 @@ pub(crate) const MACH_MSG_OOL_DESCRIPTOR: u32 = 1;
 pub(crate) const MACH_MSG_OOL_PORTS_DESCRIPTOR: u32 = 2;
 
 pub(crate) const VM_FLAGS_FIXED: i32 = 0;
+pub(crate) const VM_FLAGS_OVERWRITE: i32 = 0x4000;
 pub(crate) const VM_INHERIT_COPY: u32 = 1;
+pub(crate) const VM_INHERIT_NONE: u32 = 2;
+/// Read and write (`VM_PROT_DEFAULT`).
+pub(crate) const VM_PROT_DEFAULT: i32 = 3;
+/// `mach_make_memory_entry_64`: a new memory object, not one of a range.
+pub(crate) const MAP_MEM_NAMED_CREATE: i32 = 0x02_0000;
 
 /// `mach_msg_header_t`.
 #[repr(C, packed(4))]
@@ -153,6 +159,27 @@ unsafe extern "C" {
         size: u64,
         set_maximum: i32,
         prot: i32,
+    ) -> i32;
+    pub(crate) fn mach_make_memory_entry_64(
+        task: Port,
+        size: *mut u64,
+        offset: u64,
+        permission: i32,
+        entry: *mut Port,
+        parent: Port,
+    ) -> i32;
+    pub(crate) fn mach_vm_map(
+        task: Port,
+        address: *mut u64,
+        size: u64,
+        mask: u64,
+        flags: i32,
+        object: Port,
+        offset: u64,
+        copy: i32,
+        cur: i32,
+        max: i32,
+        inheritance: u32,
     ) -> i32;
     pub(crate) fn fileport_makeport(fd: i32, port: *mut Port) -> i32;
     pub(crate) fn fileport_makefd(port: Port) -> i32;

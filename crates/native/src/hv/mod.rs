@@ -22,7 +22,9 @@
 //! A VM process MUST NOT fork on the host, nor end or exec with its VM
 //! alive (see `docs/hypervisor.md`): a guest `fork` or `vfork` starts a
 //! fresh fwe process that takes a copy of the parent's memory, or for
-//! `vfork` fetches it as it goes (see [`fork`]).
+//! `vfork` fetches it as it goes (see [`fork`]); a `clone` with `CLONE_VM`
+//! and without `CLONE_THREAD` starts one that shares the parent's address
+//! space, each with a VM of its own over the one slab (see [`group`]).
 //!
 //! Under `--hv-standin` every framework call goes to a software stand-in
 //! instead ([`standin`]), which creates no VM: what the tests use unless
@@ -34,6 +36,8 @@ mod backend;
 mod ffi;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod fork;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod group;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod mem;
 // Pure table logic: unit-tested on every host.
@@ -56,6 +60,10 @@ pub use backend::run;
 /// The child side of a `fork` in the VM (`fwe --hv-fork-child`).
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use fork::child as fork_child;
+/// Make another member's change of a shared address space this VM
+/// process's (see [`group`]).
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use group::adopt_change;
 
 /// The child side of a `fork` in the VM; there is no VM on this host.
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]

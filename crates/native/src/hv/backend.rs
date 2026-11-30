@@ -65,8 +65,10 @@ impl Platform for HvPlatform {
     }
 
     fn exit(&mut self, code: i32) -> ! {
-        // Out of a descriptor table it shares, what only it holds handed on.
+        // Out of a descriptor table it shares, what only it holds handed on,
+        // and out of an address space others share.
         fwe_kernel::fdgroup::leave(true);
+        crate::mmgroup::leave();
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         mem::finish_lazy();
         teardown();
@@ -81,6 +83,7 @@ impl Platform for HvPlatform {
 
     fn kill_self(&mut self, sig: libc::c_int) -> ! {
         fwe_kernel::fdgroup::leave(true);
+        crate::mmgroup::leave();
         fwe_kernel::procreg::exiting(
             fwe_kernel::host::signal_to_linux(sig) as i32 | fwe_kernel::coredump::status_bit(),
         );
@@ -109,6 +112,10 @@ impl Platform for HvPlatform {
 
     fn memory(&mut self, call: fwe_kernel::MemCall, brk: &mut Brk) -> Option<i64> {
         Some(mem::call(call, brk))
+    }
+
+    fn share(&mut self, changes: &[fwe_kernel::mmgroup::Change]) -> Result<(), i32> {
+        super::group::share(changes)
     }
 }
 
@@ -170,9 +177,11 @@ fn hvf<T>(f: impl FnOnce() -> T) -> T {
 
 // --- Stopping the other vCPUs for a fork ----------------------------------
 
-/// A fork is taking its snapshot: vCPU threads wait before running guest
-/// code again.
-static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How many pauses are under way ([`pause_others`]): a fork taking its
+/// snapshot, a copy of memory, an address space shared with other
+/// processes settling its TLBs. vCPU threads wait before running guest code
+/// again while there is one.
+static PAUSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Threads inside, or about to enter, `hv_vcpu_run`.
 static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static PAUSE: (Mutex<()>, std::sync::Condvar) = (Mutex::new(()), std::sync::Condvar::new());
@@ -183,12 +192,12 @@ fn enter_run() {
     use std::sync::atomic::Ordering::SeqCst;
     loop {
         RUNNING.fetch_add(1, SeqCst);
-        if !PAUSED.load(SeqCst) {
+        if PAUSED.load(SeqCst) == 0 {
             return;
         }
         RUNNING.fetch_sub(1, SeqCst);
         let mut g = PAUSE.0.lock().unwrap_or_else(|e| e.into_inner());
-        while PAUSED.load(SeqCst) && !EXITING.load(SeqCst) {
+        while PAUSED.load(SeqCst) != 0 && !EXITING.load(SeqCst) {
             g = PAUSE.1.wait(g).unwrap_or_else(|e| e.into_inner());
         }
         drop(g);
@@ -198,12 +207,13 @@ fn enter_run() {
     }
 }
 
-/// Stop every other vCPU and keep them stopped until [`resume_others`]: no
-/// guest code runs meanwhile. Called with the kernel lock held, from a
-/// thread in a system call.
+/// Stop every vCPU but the calling thread's (every one, from a thread
+/// with none) and keep them stopped until [`resume_others`]: no guest code
+/// runs meanwhile. Pauses can overlap; the vCPUs run again once each has
+/// been ended.
 pub(super) fn pause_others() {
     use std::sync::atomic::Ordering::SeqCst;
-    PAUSED.store(true, SeqCst);
+    PAUSED.fetch_add(1, SeqCst);
     let own = VCPU.with(Cell::get);
     loop {
         stop_others(own);
@@ -221,10 +231,11 @@ pub(super) fn others_exist() -> bool {
     live_vcpus().iter().any(|&v| Some(v) != own)
 }
 
-/// Let the vCPUs [`pause_others`] stopped run again.
+/// End a pause [`pause_others`] began: the vCPUs run again once no other
+/// is under way.
 pub(super) fn resume_others() {
     let _g = PAUSE.0.lock().unwrap_or_else(|e| e.into_inner());
-    PAUSED.store(false, std::sync::atomic::Ordering::SeqCst);
+    PAUSED.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     PAUSE.1.notify_all();
 }
 
@@ -342,6 +353,7 @@ fn exit_thread(code: i32) -> ! {
     use std::sync::atomic::Ordering::SeqCst;
     if crate::LIVE_THREADS.fetch_sub(1, SeqCst) == 1 {
         fwe_kernel::fdgroup::leave(true);
+        crate::mmgroup::leave();
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         mem::finish_lazy();
         teardown();
@@ -1357,9 +1369,10 @@ fn exec_program(path: Vec<u8>, argv: u64, envp: u64) -> i64 {
         fwe_kernel::release_robust_lists();
         // A vfork child's changes reach its parent before it goes on.
         mem::finish_lazy();
-        // Out of the descriptor table others share: the new program's is
-        // its own.
+        // Out of the descriptor table and address space others share: the
+        // new program's are its own.
         fwe_kernel::fdgroup::leave(false);
+        crate::mmgroup::leave();
         teardown();
         record::event("execve", &path);
     };
@@ -1484,13 +1497,15 @@ fn clone_checked(vcpu: &Vcpu, parent: &Regs, a: fwe_kernel::CloneArgs) -> i64 {
     let tpidr =
         if flags & cl::CLONE_SETTLS != 0 { tls } else { vcpu.get_sys(HV_SYS_REG_TPIDR_EL0) };
     if flags & cl::CLONE_THREAD == 0 {
-        // A process sharing the memory while both run would put its pages
-        // in two VMs at once, which MUST NOT happen (see `fork`): only
-        // a vfork child, which runs while its parent waits, shares it.
-        if flags & cl::CLONE_VM != 0 && flags & cl::CLONE_VFORK == 0 {
-            return err(errno::ENOSYS);
-        }
-        return fork::fork(parent, a, tpidr, vcpu.vtimer_offset(), flags & cl::CLONE_VFORK != 0);
+        // A child of CLONE_VM shares the address space: a vfork child
+        // while its parent waits, any other from now on, as a member of
+        // its group ([`super::group`]).
+        let memory = match (flags & cl::CLONE_VM != 0, flags & cl::CLONE_VFORK != 0) {
+            (_, true) => fork::Memory::Borrowed,
+            (true, false) => fork::Memory::Shared,
+            (false, false) => fork::Memory::Copy,
+        };
+        return fork::fork(parent, a, tpidr, vcpu.vtimer_offset(), memory);
     }
     // The flags a thread can have, its stack and the task limits, as a
     // native thread's.

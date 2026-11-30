@@ -7,7 +7,11 @@
 //! builds a VM of its own around them and resumes the guest where the
 //! parent called `fork`, with `x0` = 0. No page of private memory is ever
 //! in both processes' VMs: the runtimes that run Linux programs this way
-//! without trouble never share one either.
+//! without trouble never share one either. A child that shares its
+//! parent's address space (`CLONE_VM` without `CLONE_VFORK`) is started the
+//! same way, but maps the parent's slab, a memory object of its own that
+//! both map as shared memory, and joins the parent's group
+//! ([`super::group`]).
 //!
 //! - **Memory.** The child reserves the slab at the same address
 //!   ([`super::window`]) and takes the parent's records of its mappings
@@ -279,16 +283,33 @@ fn descriptors(skip: &[i32]) -> Vec<(i32, bool)> {
 
 // --- The parent -----------------------------------------------------------
 
-/// `fork` or `vfork` (a non-thread `clone`) from the guest thread whose
-/// registers are `parent` and thread pointer `tpidr`. Returns the child's
-/// pid or a negated Linux errno.
+/// What a non-thread `clone` makes of the child's memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Memory {
+    /// A copy (`fork`).
+    Copy,
+    /// The parent's, fetched as the child goes while the parent waits
+    /// (`vfork`).
+    Borrowed,
+    /// The parent's address space, shared from now on (`CLONE_VM`
+    /// without `CLONE_VFORK`): the child joins the parent's group
+    /// ([`super::group`]).
+    Shared,
+}
+
+/// `fork`, `vfork` or a `clone` that shares the address space (a
+/// non-thread `clone`, its child's memory `memory`) from the guest thread
+/// whose registers are `parent` and thread pointer `tpidr`. Returns the
+/// child's pid or a negated Linux errno.
 pub(super) fn fork(
     parent: &Regs,
     a: fwe_kernel::CloneArgs,
     tpidr: u64,
     vtimer_offset: u64,
-    vfork: bool,
+    memory: Memory,
 ) -> i64 {
+    let vfork = memory == Memory::Borrowed;
+    let share = memory == Memory::Shared;
     let fwe_kernel::CloneArgs { flags, stack: child_stack, parent_tid, child_tid, .. } = a;
     let mut guard = backend::kernel();
     let Some(k) = guard.as_mut() else { return err(errno::EAGAIN) };
@@ -337,6 +358,33 @@ pub(super) fn fork(
             return err(e);
         }
     };
+    // A child that shares the address space joins the group (this process
+    // in one of its own if it was in none), whose lock is held until it
+    // has; no other fork of a member comes between a change and its
+    // passing on either.
+    let joining = if share {
+        match crate::mmgroup::prepare_spawned() {
+            Ok(j) => Some(j),
+            Err(e) => {
+                // SAFETY: closing the pipe and socket made above.
+                unsafe {
+                    libc::close(word[0]);
+                    libc::close(word[1]);
+                    libc::close(sv[0]);
+                    libc::close(sv[1]);
+                }
+                return err(e);
+            }
+        }
+    } else {
+        None
+    };
+    let alone = if joining.is_none() { fwe_kernel::mmgroup::lock() } else { None };
+    if share {
+        // What earlier changes gave back is given back now, so the child's
+        // records are this process's from here on.
+        vm::settle();
+    }
     let spawned = {
         // One instant of the process: every other vCPU stopped while the
         // state is captured — and, for a fork, the memory copied. The
@@ -357,9 +405,13 @@ pub(super) fn fork(
         fwe_kernel::procreg::save_line(&mut e, &line);
         fwe_kernel::procreg::save_inherit(&mut e, &inherit);
         e.bool(vfork);
+        e.bool(share);
         e.i32(word[1]);
         e.i32(sv[1]);
         e.map(&window::used_ranges());
+        if share {
+            e.map(&window::dirty_ranges());
+        }
         if let Some(m) = mem::mem().as_ref() {
             m.save(&mut e);
         }
@@ -389,13 +441,30 @@ pub(super) fn fork(
         }
         let mut state = e2.into_bytes();
         state.extend_from_slice(&e.into_bytes());
-        let r = spawn_child(&fds, &state)
-            .and_then(|pid| if vfork { Ok(pid) } else { stream_memory(sv[0]).map(|()| pid) });
+        // A child that shares the memory is given the slab's object and
+        // the port its first word to the group goes to.
+        let ports = match &joining {
+            Some(j) => vec![window::object(), j.hello()],
+            None => Vec::new(),
+        };
+        let r = spawn_child(&fds, &state, &ports).and_then(|pid| {
+            if vfork || share { Ok(pid) } else { stream_memory(sv[0]).map(|()| pid) }
+        });
         if !vfork {
             backend::resume_others();
         }
         if let Ok(pid) = r {
-            let what = if vfork { b"vfork child" } else { b"fork child " };
+            // Its tracer's from the clone on (`CLONE_PTRACE`,
+            // `PTRACE_O_TRACEFORK`), before the call returns, as Linux's
+            // `ptrace_init_task` links it: it has run no guest code yet.
+            if let Some(c) = fwe_kernel::ids::HostPid::new(pid) {
+                fwe_kernel::ptrace::link_child(c);
+            }
+            let what: &[u8] = match memory {
+                Memory::Borrowed => b"vfork child",
+                Memory::Shared => b"clone child (shared memory)",
+                Memory::Copy => b"fork child ",
+            };
             super::record::Line::new().bytes(what).s(" ").dec(pid as u64).emit();
         }
         r
@@ -406,6 +475,12 @@ pub(super) fn fork(
     unsafe { libc::close(word[1]) };
     let shown = k.fork_parent(token, *spawned.as_ref().unwrap_or(&-1));
     drop(guard);
+    // The child's first word to the group taken, every member told of it,
+    // and the lock let go.
+    if let Some(j) = joining {
+        crate::mmgroup::admit(j, spawned.as_ref().ok().copied());
+    }
+    drop(alone);
     let pid = match spawned {
         Ok(pid) => pid,
         Err(msg) => {
@@ -465,8 +540,9 @@ fn read_byte(fd: i32) -> bool {
     }
 }
 
-/// Start `fwe --hv-fork-child` with `fds` and hand it `state`.
-fn spawn_child(fds: &[(i32, bool)], state: &[u8]) -> Result<i32, String> {
+/// Start `fwe --hv-fork-child` with `fds` and hand it `state`, and send
+/// rights to `ports` after the real bootstrap port.
+fn spawn_child(fds: &[(i32, bool)], state: &[u8], ports: &[Port]) -> Result<i32, String> {
     let Some(fwe) = crate::FWE_EXE.get() else { return Err("fwe's own path is unknown".into()) };
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(fwe.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
@@ -546,7 +622,7 @@ fn spawn_child(fds: &[(i32, bool)], state: &[u8]) -> Result<i32, String> {
         destroy_rx();
         return Err(format!("posix_spawn failed: {}", std::io::Error::from_raw_os_error(rc)));
     }
-    let r = hand_off(rx, pid, state);
+    let r = hand_off(rx, pid, state, ports);
     destroy_rx();
     match r {
         Ok(()) => Ok(pid),
@@ -562,8 +638,9 @@ fn spawn_child(fds: &[(i32, bool)], state: &[u8]) -> Result<i32, String> {
     }
 }
 
-/// Wait for the child's request on `rx` and answer it.
-fn hand_off(rx: Port, pid: i32, state: &[u8]) -> Result<(), String> {
+/// Wait for the child's request on `rx` and answer it: the real bootstrap
+/// port, then `extra`, and `state`.
+fn hand_off(rx: Port, pid: i32, state: &[u8], extra: &[Port]) -> Result<(), String> {
     let mut request = Received { message: Header::default(), trailer: [0; 64] };
     let mut waited = 0;
     loop {
@@ -602,7 +679,8 @@ fn hand_off(rx: Port, pid: i32, state: &[u8]) -> Result<(), String> {
     let mut real_bootstrap: Port = 0;
     // SAFETY: reading this task's own bootstrap port.
     unsafe { task_get_special_port(task(), TASK_BOOTSTRAP_PORT, &mut real_bootstrap) };
-    let ports = [real_bootstrap];
+    let mut ports = vec![real_bootstrap];
+    ports.extend_from_slice(extra);
     let mut reply = Handoff {
         header: Header {
             bits: MACH_MSG_TYPE_MOVE_SEND_ONCE | MACH_MSGH_BITS_COMPLEX,
@@ -656,9 +734,10 @@ pub fn child() -> ! {
 }
 
 fn become_child() -> Result<std::convert::Infallible, String> {
-    // The slab first, before anything else could take its addresses.
+    // The slab's addresses first, before anything else could take them;
+    // what memory they are the parent says.
     let layout = vm::layout()?;
-    window::reserve(layout.slab)?;
+    window::hold(layout.slab)?;
     let (ports, state) = receive()?;
     let bootstrap = *ports.first().ok_or("no ports in the hand-off")?;
     // SAFETY: putting back the real bootstrap port, so services resolve.
@@ -717,14 +796,24 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     let line = fwe_kernel::procreg::load_line(&mut d);
     let inherit = fwe_kernel::procreg::load_inherit(&mut d);
     let vfork = d.bool();
+    let share = d.bool();
     let word = d.i32();
     let sock = d.i32();
     let used = d.map();
+    let dirty = if share { d.map() } else { Default::default() };
+    // A child that shares its parent's address space maps the parent's
+    // slab; any other makes its own.
+    let (slab, hello) = match (share, &ports[..]) {
+        (true, [_, slab, hello, ..]) => (Some(*slab), *hello),
+        (true, _) => return Err("the hand-off lacks the shared memory's ports".into()),
+        (false, _) => (None, 0),
+    };
+    window::take_held(layout.slab, slab)?;
     let mut m = mem::Mem::load(&mut d);
-    if !vfork {
+    if !vfork && !share {
         receive_memory(sock)?;
     }
-    window::set_used(used);
+    window::set_used(used, dirty);
 
     // The process becomes a VM process: from here every way out tears the
     // VM down first.
@@ -752,6 +841,10 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     // No vCPU has run here: nothing holds an old translation.
     vm::flushed_without_vcpus();
     *backend::kernel() = Some(k);
+    // Its records are the group's: it joins before it runs.
+    if share && !crate::mmgroup::join_spawned(hello) {
+        return Err("joining the parent's address space failed".into());
+    }
     if vfork {
         mem::start_lazy(sock);
     } else {

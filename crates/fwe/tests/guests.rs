@@ -3110,6 +3110,52 @@ fn hv_vm_option_runs_a_pie_in_the_vm() {
     }
 }
 
+/// In the VM, processes made with `CLONE_VM` and without `CLONE_THREAD`
+/// share one address space, each with a VM of its own, as on Linux and as
+/// natively ([`processes_share_an_address_space_made_after_their_clone`] and
+/// the guests after it): what one maps, unmaps or protects after the clone
+/// holds for the other before the call returns, futexes private and shared
+/// are woken across, a fork child's memory is its own and a member's exec
+/// leaves the others' memory as it was; and a traced process's
+/// `CLONE_PTRACE` child is its tracer's as the clone returns
+/// (`guests/c/sharedvm.c`, `sharedvmfutex.c`, `groupforkstop.c`,
+/// `cloneptrace.c`).
+#[test]
+fn hv_processes_share_an_address_space() {
+    for (name, want) in [
+        (
+            "sharedvm",
+            "mapped by the child: made by the child\n\
+             the child read the parent's write: 1\n\
+             in the child: write to read-only 11, read of unmapped 11, read 0\n\
+             the break moved for both: 1\n\
+             private futex woken across: 1, fork child's write its own: 1\n\
+             code the parent wrote, run by the child: 42\n\
+             mapped by a third, which ended\n\
+             child exit 7\n\
+             mapped alone: 1\n",
+        ),
+        ("sharedvmfutex", "woken through another mapping: 1, the waiter woken: 1\n"),
+        ("groupforkstop", "the child stopped: 1, exited after it was continued: 1\n"),
+        // A traced process's `CLONE_PTRACE` child, its tracer's as the
+        // clone returns (`guests/c/cloneptrace.c`).
+        (
+            "cloneptrace",
+            "the clone's child the tracer's at once: 1, its end seen by the tracer: 1, \
+             by its parent: 1\n",
+        ),
+    ] {
+        let prog = build_c_dynamic(name, Libc::Musl, true);
+        let root = libc_rootfs(Libc::Musl, &format!("vm-{name}"));
+        let Some(mut cmd) = hv_command() else { return };
+        cmd.arg("--vm").arg("--root").arg(&root).arg(&prog);
+        let out = run_hv(cmd, name);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(stdout(&out), want, "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{name}");
+    }
+}
+
 /// In the VM, an `mmap` hint whose range is free is taken as given, as
 /// Linux takes it, mappings hinted side by side read as one, and a read
 /// or write across mappings backed apart is whole (guests/c/mmaphint.c).

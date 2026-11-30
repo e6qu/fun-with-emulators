@@ -206,6 +206,27 @@ pub fn request_flush() -> u64 {
     GENERATION.fetch_add(1, SeqCst) + 1
 }
 
+/// No vCPU of this process runs guest code through a translation the
+/// tables lost, now or later: each is stopped once after the loss
+/// ([`super::backend::pause_others`]), and every one, the caller's too,
+/// takes the TLB stub before it runs guest code again (the generation is
+/// ahead of the flushed one). What the lost translations led to can be
+/// reused, and emptied tables too, at once: what a process sharing its
+/// address space with others does before a change of it returns
+/// ([`super::group`]), as Linux invalidates every CPU's TLB first.
+pub fn settle() {
+    let g = GENERATION.load(SeqCst);
+    // With every lost translation flushed already, no vCPU need stop.
+    if g != FLUSHED.load(SeqCst) {
+        super::backend::pause_others();
+        super::backend::resume_others();
+    }
+    if let Some(t) = tables().as_mut() {
+        t.flushed(g);
+    }
+    flushed_hook(g);
+}
+
 /// No vCPU can hold a translation (none has run, or none runs now): every
 /// lost translation counts as flushed.
 pub fn flushed_without_vcpus() {

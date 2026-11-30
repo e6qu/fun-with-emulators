@@ -1439,7 +1439,8 @@ fn sync(v: &Vcpu) -> Result<(), String> {
         // their own window of guest-physical space, are the memory the
         // guest shares on purpose (a file's pages, or a memory object of
         // fwe's: a System V segment, a file of fwe's store), which another
-        // process's VM maps too.
+        // process's VM maps too; and so is the slab, a memory object of its
+        // own that the processes sharing an address space map alike.
         vmr.first_run = Some(vmr.maps.iter().map(|(&s, m)| (s, m.end)).collect());
         let segments = super::vm::layout().map(|l| (l.seg_base, l.seg_end));
         let ranges: Vec<(u64, u64)> = vmr
@@ -1448,12 +1449,15 @@ fn sync(v: &Vcpu) -> Result<(), String> {
             .filter(|&(&s, m)| !segments.as_ref().is_ok_and(|&(lo, hi)| s >= lo && m.end <= hi))
             .map(|(&s, m)| (m.host, m.end - s))
             .collect();
+        let slab = host_regions(super::window::LO, super::window::HOST_PAGE)
+            .first()
+            .map_or(0, |&(_, _, obj, _, _)| obj);
         for (host, len) in ranges {
-            for (a, b, _, share, file) in host_regions(host, len) {
+            for (a, b, obj, share, file) in host_regions(host, len) {
                 // SM_SHARED, SM_TRUESHARED, SM_SHARED_ALIASED, of memory
-                // that is not a file's: private memory in two processes'
-                // VMs at once.
-                if matches!(share, 4 | 5 | 7) && !file {
+                // that is neither a file's nor the slab's object: private
+                // memory in two processes' VMs at once.
+                if matches!(share, 4 | 5 | 7) && !file && (obj == 0 || obj != slab) {
                     violation(&format!(
                         "anonymous host memory {a:#x}..{b:#x} behind the VM's stage 2 is \
                          shared with another process"

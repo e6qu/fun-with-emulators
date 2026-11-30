@@ -74,6 +74,19 @@ impl PartialEq for Area {
 }
 
 impl Source {
+    /// File `file` from `offset` on.
+    pub fn new(file: Arc<OwnedFd>, offset: u64) -> Source {
+        Source { file, offset }
+    }
+
+    pub fn file(&self) -> &Arc<OwnedFd> {
+        &self.file
+    }
+
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
     /// The same file from `offset` bytes further on.
     fn at(&self, offset: u64) -> Source {
         Source { file: self.file.clone(), offset: self.offset + offset }
@@ -142,6 +155,10 @@ pub struct Mem {
     /// generation ([`flushed`]); until then an access faults and is tried
     /// again ([`demand`]).
     deferred: Vec<(u64, u64, u64)>,
+    /// While the address space is shared ([`super::group`]): the segments
+    /// made and let go since the last change was passed on.
+    seg_added: Vec<u64>,
+    seg_gone: Vec<u64>,
 }
 
 static MEM: Mutex<Option<Mem>> = Mutex::new(None);
@@ -178,8 +195,10 @@ pub fn valid(addr: u64, len: u64, write: bool) -> bool {
     // Pages of a private file view fwe writes for the guest become copies
     // first, as the guest's own write would make them.
     if write
-        && let Some(m) = mem().as_mut()
-        && m.own_view_pages(addr, end).is_err()
+        && mem().as_ref().is_some_and(|m| m.has_writable_views(addr, end))
+        && !super::group::changing(addr, end, || {
+            mem().as_mut().is_none_or(|m| m.own_view_pages(addr, end).is_ok())
+        })
     {
         return false;
     }
@@ -232,6 +251,9 @@ fn flushed(generation: u64) {
             vm::unmap_segment(s.ipa);
             // SAFETY: the segment's own host mapping, no longer in the VM.
             unsafe { libc::munmap(s.host as *mut _, s.len as usize) };
+            if fwe_kernel::mmgroup::group() != 0 {
+                m.seg_gone.push(id);
+            }
         }
     }
 }
@@ -281,6 +303,16 @@ impl Mem {
         let ipa = self.ipa(area).ok_or(errno::ENOMEM)?;
         let prot = if is_view(area) { area.prot & !mman::PROT_WRITE } else { area.prot };
         vm::map_pages(start, end - start, ipa, vm::perms(prot))
+    }
+
+    /// Whether `[start, end)` holds pages of a private file view the guest
+    /// can write ([`Mem::own_view_pages`] has work there).
+    fn has_writable_views(&self, start: u64, end: u64) -> bool {
+        let (lo, hi) = (start & !(PAGE - 1), page_up(end));
+        self.vmas
+            .pieces(lo, hi)
+            .iter()
+            .any(|p| is_view(&p.value) && p.value.prot & mman::PROT_WRITE != 0)
     }
 
     /// The pages of private file views in `[start, end)` the guest can
@@ -573,6 +605,9 @@ impl Mem {
         let s =
             Segment { host, len: hlen, ipa, file, file_offset: base, writable, private, refs: len };
         self.segments.insert(id, s);
+        if fwe_kernel::mmgroup::group() != 0 {
+            self.seg_added.push(id);
+        }
         let area = Area { prot, back: Back::Segment { id, off: delta }, source: None };
         if let Err(e) = self.install(addr, addr + len, &area) {
             self.segments.remove(&id);
@@ -961,12 +996,16 @@ fn is_view(area: &Area) -> bool {
 /// a page of a private file view it can write, that page becomes a copy of
 /// itself, and the write is tried again (true).
 pub fn view_fault(va: u64) -> bool {
-    let mut g = mem();
-    let Some(m) = g.as_mut() else { return false };
     let page = va & !(PAGE - 1);
-    let ok =
-        m.vmas.get(page).is_some_and(|p| is_view(p.value) && p.value.prot & mman::PROT_WRITE != 0);
-    ok && m.own_view_pages(page, page + PAGE).is_ok()
+    super::group::changing(page, page + PAGE, || {
+        let mut g = mem();
+        let Some(m) = g.as_mut() else { return false };
+        let ok = m
+            .vmas
+            .get(page)
+            .is_some_and(|p| is_view(p.value) && p.value.prot & mman::PROT_WRITE != 0);
+        ok && m.own_view_pages(page, page + PAGE).is_ok()
+    })
 }
 
 /// Whether host descriptor `fd` is a host shared memory object's.
@@ -1132,6 +1171,153 @@ pub fn call(c: fwe_kernel::MemCall, brk: &mut Brk) -> i64 {
 // --- Handing memory to a fork child -----------------------------------------
 
 use fwe_kernel::snapshot::{Dec, Enc};
+
+// --- An address space shared with other processes -----------------------------
+
+impl Mem {
+    /// What the change just made did to these records in guest ranges
+    /// `ranges` (each `(start, end)`), for the other members of the group
+    /// ([`super::group::share`]); what it gave back is given back already
+    /// ([`vm::settle`]).
+    pub fn group_change(&mut self, ranges: &[(u64, u64)]) -> super::group::VmChange {
+        let added = std::mem::take(&mut self.seg_added)
+            .into_iter()
+            .filter_map(|id| {
+                let s = self.segments.get(&id)?;
+                Some(super::group::NewSegment {
+                    id,
+                    len: s.len,
+                    ipa: s.ipa,
+                    file: s.file.clone(),
+                    file_offset: s.file_offset,
+                    writable: s.writable,
+                    private: s.private,
+                })
+            })
+            .collect();
+        super::group::VmChange {
+            ops: window::take_ops(),
+            added,
+            gone: std::mem::take(&mut self.seg_gone),
+            ranges: ranges.iter().map(|&(s, e)| (s, e, self.vmas.pieces(s, e))).collect(),
+            next_segment: self.next_segment,
+            brk_range: self.brk_range,
+            brk_high: self.brk_high,
+        }
+    }
+
+    /// First half of [`adopt`]: the new segments mapped, the slab's ranges
+    /// made so, and the changed ranges emptied (out of the tables, the
+    /// segments they held let go of).
+    fn adopt_out(&mut self, c: &super::group::VmChange) -> Result<(), i32> {
+        for s in &c.added {
+            // SAFETY: a fresh mapping of the segment's file, as the member
+            // that made it mapped it.
+            let host = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    s.len as usize,
+                    libc::PROT_READ | if s.writable { libc::PROT_WRITE } else { 0 },
+                    if s.private { libc::MAP_PRIVATE } else { libc::MAP_SHARED },
+                    s.file.as_raw_fd(),
+                    s.file_offset as i64,
+                )
+            };
+            if host == libc::MAP_FAILED {
+                return Err(last_linux_errno());
+            }
+            let host = host as u64;
+            if let Err(e) = vm::map_segment_at(host, s.len, s.ipa, s.writable) {
+                // SAFETY: the mapping just made, not in the VM.
+                unsafe { libc::munmap(host as *mut _, s.len as usize) };
+                return Err(e);
+            }
+            let seg = Segment {
+                host,
+                len: s.len,
+                ipa: s.ipa,
+                file: s.file.clone(),
+                file_offset: s.file_offset,
+                writable: s.writable,
+                private: s.private,
+                refs: 0,
+            };
+            self.segments.insert(s.id, seg);
+        }
+        window::replay(&c.ops);
+        for &(start, end, _) in &c.ranges {
+            if end <= start {
+                continue;
+            }
+            vm::unmap_pages(start, end - start);
+            uaccess::remove_translation(start, end - start);
+            self.deferred.retain(|&(a, b, _)| b <= start || a >= end);
+            for p in self.vmas.remove(start, end) {
+                if let Back::Segment { id, .. } = p.value.back
+                    && let Some(s) = self.segments.get_mut(&id)
+                {
+                    s.refs = s.refs.saturating_sub(p.end - p.start);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Second half of [`adopt`], with every vCPU settled: the changed
+    /// ranges' mappings put in, and the segments let go of unmapped.
+    fn adopt_in(&mut self, c: super::group::VmChange) -> Result<(), i32> {
+        let mut result = Ok(());
+        for (_, _, pieces) in c.ranges {
+            for p in pieces {
+                match p.value.back {
+                    Back::Slab { host } if host != p.start => {
+                        uaccess::add_translation(p.start, p.end - p.start, host);
+                    }
+                    Back::Slab { .. } => {}
+                    Back::Segment { id, off } => {
+                        if let Some(s) = self.segments.get_mut(&id) {
+                            s.refs += p.end - p.start;
+                            uaccess::add_translation(p.start, p.end - p.start, s.host + off);
+                        }
+                    }
+                }
+                if let Err(e) = self.install_pages(p.start, p.end, &p.value) {
+                    result = Err(e);
+                }
+                self.vmas.insert(p.start, p.end, p.value);
+            }
+        }
+        for id in c.gone {
+            if let Some(s) = self.segments.remove(&id) {
+                vm::unmap_segment(s.ipa);
+                // SAFETY: the segment's own host mapping, no longer in the
+                // VM or the tables.
+                unsafe { libc::munmap(s.host as *mut _, s.len as usize) };
+            }
+        }
+        self.next_segment = c.next_segment;
+        self.brk_range = c.brk_range;
+        self.brk_high = c.brk_high;
+        result
+    }
+}
+
+/// Make a change another member of the group made these records, the
+/// tables and the slab's use ([`super::group::adopt_change`]): what the
+/// change took away goes out of the tables, every vCPU settles
+/// ([`vm::settle`], with the records unlocked: a flush takes them), and
+/// then what it made goes in.
+pub fn adopt(c: super::group::VmChange) -> Result<(), i32> {
+    {
+        let mut g = mem();
+        let m = g.as_mut().ok_or(errno::ENOMEM)?;
+        m.adopt_out(&c)?;
+    }
+    vm::settle();
+    let mut g = mem();
+    let m = g.as_mut().ok_or(errno::ENOMEM)?;
+    m.adopt_in(c)
+}
 
 impl Mem {
     /// The records a fork child needs (not the memory's contents, which go

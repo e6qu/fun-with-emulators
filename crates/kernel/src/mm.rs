@@ -4162,6 +4162,22 @@ pub fn adopt(changes: &[crate::mmgroup::Change], source: &dyn Source) -> Result<
     result
 }
 
+/// Make this process's records of its address space what `changes` say
+/// another member's are ([`crate::mmgroup`]): the mappings, the break and
+/// what the whole space keeps. For a backend whose guest memory is its own
+/// (the VM backend's, which [`adopt`]'s host mappings do not reach), which
+/// makes the memory so itself.
+pub fn adopt_records(changes: &[crate::mmgroup::Change]) {
+    for c in changes {
+        let mut record = crate::maps::record();
+        record.replace(c.start, c.end, c.areas.clone());
+        record.set_whole(c.reservation, c.lock_future);
+        drop(record);
+        crate::mmgroup::set_brk(c.brk);
+    }
+    crate::maps::publish();
+}
+
 impl<P: Platform> Kernel<P> {
     /// Call `n` with arguments `a`, which can change the address space,
     /// made with the group's lock `held` and passed on to the group's other
