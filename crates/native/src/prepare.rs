@@ -1076,7 +1076,7 @@ fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
     }
     if p as u64 != r.at {
         // SAFETY: the mapping just made, elsewhere.
-        unsafe { libc::munmap(p, r.size as usize) };
+        unsafe { fwe_kernel::room::unmap(p as u64, r.size) };
         return false;
     }
     note_stub_region(r.at, r.at + r.size);
@@ -1092,6 +1092,26 @@ fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
         cursor += (STUB_WORDS * 4) as u64;
     }
     true
+}
+
+/// Undo [`place_region`] for region `r` (`unmap`: one it mapped outside
+/// fwe's own reservation): forgotten, its sites with it, and with `unmap`
+/// its memory given back, to the guest's room where it is in it.
+fn unplace_region(r: &ImageRegion, unmap: bool) {
+    {
+        let mut sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
+        for &(at, _) in &r.sites {
+            sites.remove(&at);
+        }
+    }
+    sites_changed();
+    STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner()).remove(&r.at);
+    fwe_kernel::mm::untrack(r.at, r.size);
+    if unmap {
+        // SAFETY: a region `place_region` mapped, which nothing uses: its
+        // sites are forgotten and its code was never made executable.
+        unsafe { fwe_kernel::room::unmap(r.at, r.size) };
+    }
 }
 
 /// Make placed stub regions executable and visible to instruction fetch.
@@ -1172,8 +1192,7 @@ pub fn map_image(
     // The stub regions first, each only where nothing is.
     let undo = |placed: &[ImageRegion]| {
         for r in placed {
-            // SAFETY: a region this call mapped.
-            unsafe { libc::munmap(r.at as *mut libc::c_void, r.size as usize) };
+            unplace_region(r, true);
         }
     };
     for (i, r) in regions.iter().enumerate() {
@@ -1272,9 +1291,8 @@ pub fn map_load_image(
     for (i, r) in regions.iter().enumerate() {
         let ours = r.at >= start && r.at + r.size <= end;
         if !place_region(r, ours, slots) {
-            for r in regions[..i].iter().filter(|r| r.at < start || r.at + r.size > end) {
-                // SAFETY: a region this call mapped outside the reservation.
-                unsafe { libc::munmap(r.at as *mut libc::c_void, r.size as usize) };
+            for r in &regions[..i] {
+                unplace_region(r, r.at < start || r.at + r.size > end);
             }
             return None;
         }
@@ -1333,7 +1351,7 @@ fn find_region(
         }
         last_error = format!("host placed stubs at {:#x}, out of range", p as u64);
         // SAFETY: releasing the mapping just made.
-        unsafe { libc::munmap(p, size as usize) };
+        unsafe { fwe_kernel::room::unmap(p as u64, size) };
     }
     Err(last_error)
 }

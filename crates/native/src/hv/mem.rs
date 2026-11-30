@@ -262,11 +262,7 @@ fn flushed(generation: u64) {
     m.pending_segments = later;
     for (_, id) in now {
         if let Some(s) = m.segments.remove(&id) {
-            if vm::unmap_segment(s.ipa) {
-                // SAFETY: the segment's own host mapping, no longer in the
-                // VM.
-                unsafe { libc::munmap(s.host as *mut _, s.len as usize) };
-            }
+            let_go(&s);
             if fwe_kernel::mmgroup::group() != 0 {
                 m.seg_gone.push(id);
             }
@@ -622,31 +618,10 @@ impl Mem {
         // Writable whenever the guest's file is, so an `mprotect` can add
         // the write permission later: the host mapping and the VM's stay as
         // made.
-        let hprot = libc::PROT_READ | if writable { libc::PROT_WRITE } else { 0 };
-        let share = if private { libc::MAP_PRIVATE } else { libc::MAP_SHARED };
-        // SAFETY: a fresh mapping of the guest's file, fwe's own.
-        let host = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                hlen as usize,
-                hprot,
-                share,
-                file.as_raw_fd(),
-                base as i64,
-            )
-        };
-        if host == libc::MAP_FAILED {
-            return Err(last_linux_errno());
-        }
-        let host = host as u64;
-        let ipa = match vm::map_segment(host, hlen, writable) {
-            Ok(ipa) => ipa,
-            Err(e) => {
-                // SAFETY: the mapping just made.
-                unsafe { libc::munmap(host as *mut _, hlen as usize) };
-                return Err(e);
-            }
-        };
+        let map = segment_map(&file, base, hlen, writable, private)?;
+        // (Not in the VM, the mapping goes as it is dropped.)
+        let ipa = vm::map_segment(map.addr() as u64, hlen, writable)?;
+        let host = map.keep() as u64;
         let id = self.next_segment;
         self.next_segment += 1;
         let s = Segment {
@@ -666,10 +641,8 @@ impl Mem {
         }
         let area = Area { prot, back: Back::Segment { id, off: delta }, source: None };
         if let Err(e) = self.install(addr, addr + len, &area) {
-            self.segments.remove(&id);
-            if vm::unmap_segment(ipa) {
-                // SAFETY: the mapping just made, no longer in the VM.
-                unsafe { libc::munmap(host as *mut _, hlen as usize) };
+            if let Some(s) = self.segments.remove(&id) {
+                let_go(&s);
             }
             return Err(e);
         }
@@ -1165,6 +1138,35 @@ fn last_linux_errno() -> i32 {
     fwe_kernel::host::errno_to_linux(fwe_kernel::host::last_errno())
 }
 
+/// A segment's host mapping: `len` bytes of `file` from `offset`, readable
+/// (and writable with `writable`), shared or a private copy, where the host
+/// places it. Kept ([`fwe_kernel::hostmap::HostMap::keep`]) once the VM
+/// maps it, and let go only by [`let_go`].
+fn segment_map(
+    file: &OwnedFd,
+    offset: u64,
+    len: u64,
+    writable: bool,
+    private: bool,
+) -> Result<fwe_kernel::hostmap::HostMap, i32> {
+    let prot = libc::PROT_READ | if writable { libc::PROT_WRITE } else { 0 };
+    fwe_kernel::hostmap::HostMap::file(file.as_raw_fd(), offset, len as usize, prot, !private)
+        .map_err(fwe_kernel::host::errno_to_linux)
+}
+
+/// Let go of segment `s`: out of the VM first, then its host memory, which
+/// the VM no longer maps. A segment the VM keeps (its unmap refused) keeps
+/// its host memory, which is the VM's pages. Whether it went.
+fn let_go(s: &Segment) -> bool {
+    if !vm::unmap_segment(s.ipa) {
+        return false;
+    }
+    // SAFETY: the segment's host mapping, which `segment_map` made and the
+    // segment kept, in neither the VM nor the tables now.
+    drop(unsafe { fwe_kernel::hostmap::HostMap::reclaim(s.host as usize, s.len as usize) });
+    true
+}
+
 /// Make private memory at `[addr, addr + len)` with `prot`, for the loader
 /// (images, the stack, the trampoline): its host address, to fill.
 /// `ENOMEM` for a range past the guest's address space, as `mmap` fails it.
@@ -1296,27 +1298,11 @@ impl Mem {
     /// until [`Self::adopt_in`] replaces them).
     fn adopt_out(&mut self, c: &super::group::VmChange) -> Result<(), i32> {
         for s in &c.added {
-            // SAFETY: a fresh mapping of the segment's file, as the member
-            // that made it mapped it.
-            let host = unsafe {
-                libc::mmap(
-                    std::ptr::null_mut(),
-                    s.len as usize,
-                    libc::PROT_READ | if s.writable { libc::PROT_WRITE } else { 0 },
-                    if s.private { libc::MAP_PRIVATE } else { libc::MAP_SHARED },
-                    s.file.as_raw_fd(),
-                    s.file_offset as i64,
-                )
-            };
-            if host == libc::MAP_FAILED {
-                return Err(last_linux_errno());
-            }
-            let host = host as u64;
-            if let Err(e) = vm::map_segment_at(host, s.len, s.ipa, s.writable) {
-                // SAFETY: the mapping just made, not in the VM.
-                unsafe { libc::munmap(host as *mut _, s.len as usize) };
-                return Err(e);
-            }
+            // The segment's file, as the member that made it mapped it.
+            let map = segment_map(&s.file, s.file_offset, s.len, s.writable, s.private)?;
+            // (Not in the VM, the mapping goes as it is dropped.)
+            vm::map_segment_at(map.addr() as u64, s.len, s.ipa, s.writable)?;
+            let host = map.keep() as u64;
             let seg = Segment {
                 host,
                 len: s.len,
@@ -1378,12 +1364,8 @@ impl Mem {
             }
         }
         for id in c.gone {
-            if let Some(s) = self.segments.remove(&id)
-                && vm::unmap_segment(s.ipa)
-            {
-                // SAFETY: the segment's own host mapping, no longer in the
-                // VM or the tables.
-                unsafe { libc::munmap(s.host as *mut _, s.len as usize) };
+            if let Some(s) = self.segments.remove(&id) {
+                let_go(&s);
             }
         }
         self.next_segment = c.next_segment;

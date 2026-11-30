@@ -73,25 +73,12 @@ mod imp {
 
     /// Run the spike guest in a fresh VM and return what it produced.
     pub fn spike() -> Result<Spike, String> {
-        // SAFETY: a fresh anonymous RW mapping to back guest RAM.
-        let ram = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                RAM_SIZE,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
-                0,
-            )
-        };
-        if ram == libc::MAP_FAILED {
-            return Err("allocating guest RAM failed".into());
-        }
-        // SAFETY: `ram` is the writable RAM_SIZE mapping just made.
-        let result = unsafe { run(ram) };
-        // SAFETY: releasing the mapping we just made, whatever happened.
-        unsafe { libc::munmap(ram, RAM_SIZE) };
-        result
+        let ram =
+            fwe_kernel::hostmap::HostMap::anonymous(RAM_SIZE, libc::PROT_READ | libc::PROT_WRITE)
+                .map_err(|_| "allocating guest RAM failed".to_string())?;
+        // SAFETY: `ram` is a writable RAM_SIZE mapping, unmapped as it is
+        // dropped after the run, whatever happened.
+        unsafe { run(ram.ptr()) }
     }
 
     /// # Safety

@@ -5240,31 +5240,17 @@ fn drop_cached(fd: i32, offset: u64, len: u64, size: u64) {
         return;
     }
     let span = (end - start) as usize;
-    let map = |fd: i32| {
-        // SAFETY: a fresh read-only shared mapping of part of the file.
-        let m = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                span,
-                libc::PROT_READ,
-                libc::MAP_SHARED,
-                fd,
-                start as libc::off_t,
-            )
-        };
-        (m != libc::MAP_FAILED).then_some(m)
-    };
-    match map(fd) {
-        // SAFETY: the mapping made above, synced, invalidated and unmapped.
-        Some(m) => unsafe {
-            libc::msync(m, span, libc::MS_SYNC | libc::MS_INVALIDATE);
-            libc::munmap(m, span);
+    match crate::hostmap::HostMap::file(fd, start, span, libc::PROT_READ, true) {
+        // SAFETY: the mapping's own bytes, synced and invalidated; it is
+        // unmapped as it is dropped.
+        Ok(m) => unsafe {
+            libc::msync(m.ptr(), span, libc::MS_SYNC | libc::MS_INVALIDATE);
         },
         // A write-only descriptor cannot be mapped, and fwe opens no other
         // of the file ([`crate::reclocks`]): its changes are written back,
         // its pages left.
         // SAFETY: plain host call on the guest's descriptor.
-        None => unsafe {
+        Err(_) => unsafe {
             libc::fsync(fd);
         },
     }

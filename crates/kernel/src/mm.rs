@@ -1364,6 +1364,15 @@ mod tests {
         p as u64
     }
 
+    /// Let go of a test's own mapping, which the host placed.
+    fn unmap(at: u64, len: usize) {
+        // SAFETY: the test's own mapping, which nothing uses after.
+        #[expect(clippy::disallowed_methods, reason = "a test's own mapping, above the room")]
+        unsafe {
+            libc::munmap(at as *mut libc::c_void, len)
+        };
+    }
+
     /// A word of a file shared through two mappings, one of them from an
     /// offset into the file, is the same memory to both: the same object,
     /// at its offset in it.
@@ -1401,11 +1410,8 @@ mod tests {
         assert_eq!(in_whole, in_second);
         let r = region::query(second).expect("mapped");
         assert!(!r.private() && r.tag == 0, "{r:?}");
-        // SAFETY: the test's own mappings.
-        unsafe {
-            libc::munmap(whole as *mut _, 3 * page);
-            libc::munmap(second as *mut _, page);
-        }
+        unmap(whole, 3 * page);
+        unmap(second, page);
     }
 
     /// A region tells its memory tag, and whether a file backs it, from
@@ -1458,11 +1464,8 @@ mod tests {
         assert!(r.private() && !r.private_anonymous(), "{r:?}");
         let objects = region::objects(file as u64, page as u64);
         assert!(objects.len() == 1 && objects[0].file_backed && objects[0].id != 0, "{objects:?}");
-        // SAFETY: the test's own mappings.
-        unsafe {
-            libc::munmap(tagged as *mut _, 2 * page);
-            libc::munmap(file, page);
-        }
+        unmap(tagged, 2 * page);
+        unmap(file as u64, page);
     }
 
     /// Private anonymous memory reads back as zero after `MADV_DONTNEED`;
@@ -1539,8 +1542,7 @@ mod tests {
         crate::maps::record().mapped(at, len as u64, rw, false, None);
         assert!(wire(at, len as u64, true), "wired");
         assert!(wire(at, len as u64, false), "unwired");
-        // SAFETY: unmapping the test's own mapping.
-        unsafe { libc::munmap(at as *mut _, len) };
+        unmap(at, len);
         crate::maps::record().unmapped(at, len as u64);
     }
 
@@ -1576,11 +1578,8 @@ mod tests {
         region::set_shared_on_fork(private, len as u64, false);
         assert_eq!(child_writes(9), 7);
         assert!(region::query(private).unwrap().private());
-        // SAFETY: unmapping the test's own mappings.
-        unsafe {
-            libc::munmap(private as *mut _, len);
-            libc::munmap(shared as *mut _, len);
-        }
+        unmap(private, len);
+        unmap(shared, len);
     }
 
     #[test]
@@ -1606,12 +1605,9 @@ mod tests {
         let r = region::query(none).unwrap();
         assert_eq!(r.protection & 7, 0, "PROT_NONE must survive");
         assert!(r.private_anonymous());
-        // SAFETY: unmapping the test's own mappings.
-        unsafe {
-            libc::munmap(private as *mut _, len);
-            libc::munmap(shared as *mut _, len);
-            libc::munmap(none as *mut _, len);
-        }
+        unmap(private, len);
+        unmap(shared, len);
+        unmap(none, len);
     }
 }
 
@@ -1653,22 +1649,12 @@ fn parse_exec_ranges(fd: i32) -> Option<ExecFile> {
     // buffer: a library can be 100 MB, and a freed buffer that size stays
     // reserved by the host's allocator, right beside the code, where the
     // rewrite's stubs need to be placed.
-    // SAFETY: a fresh read-only private mapping of the whole file.
-    let map = unsafe {
-        libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ, libc::MAP_PRIVATE, fd, 0)
-    };
-    if map == libc::MAP_FAILED {
-        return None;
-    }
-    // SAFETY: the mapping spans `size` readable bytes until it is unmapped
-    // below, after the last use of `data`.
-    let data = unsafe { std::slice::from_raw_parts(map as *const u8, size) };
-    let ranges = fwe_elf::Elf::parse(data)
+    let map = crate::hostmap::HostMap::file(fd, 0, size, libc::PROT_READ, false).ok()?;
+    // SAFETY: a private copy of the file, read-only, which nothing writes.
+    let data = unsafe { map.bytes() };
+    fwe_elf::Elf::parse(data)
         .ok()
-        .map(|elf| (elf.exec_file_ranges(), elf.unwind_code_file_ranges()));
-    // SAFETY: unmapping the mapping made above; `data` is not used again.
-    unsafe { libc::munmap(map, size) };
-    ranges
+        .map(|elf| (elf.exec_file_ranges(), elf.unwind_code_file_ranges()))
 }
 
 /// Whether a write the host makes for the guest has anything to do first
@@ -4195,20 +4181,8 @@ pub fn copy_object(fd: i32, offset: u64, at: u64, len: u64, prot: i32) -> Result
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
     let delta = offset % page;
     let span = (delta + len) as usize;
-    // SAFETY: a new shared read-only mapping of the object, unmapped below.
-    let src = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            span,
-            libc::PROT_READ,
-            libc::MAP_SHARED,
-            fd,
-            (offset - delta) as libc::off_t,
-        )
-    };
-    if src == libc::MAP_FAILED {
-        return Err(crate::host::errno_to_linux(crate::host::last_errno()));
-    }
+    let src = crate::hostmap::HostMap::file(fd, offset - delta, span, libc::PROT_READ, true)
+        .map_err(crate::host::errno_to_linux)?;
     // SAFETY: `[at, at + len)` is the caller's new memory, made writable
     // for the copy and given its protections after; `src` maps `span`
     // bytes, `len` of them from `delta`.
@@ -4218,14 +4192,13 @@ pub fn copy_object(fd: i32, offset: u64, at: u64, len: u64, prot: i32) -> Result
             libc::mprotect(at as *mut libc::c_void, len as usize, prot | libc::PROT_WRITE);
         }
         std::ptr::copy_nonoverlapping(
-            (src as *const u8).add(delta as usize),
+            (src.addr() as *const u8).add(delta as usize),
             at as *mut u8,
             len as usize,
         );
         if !writable {
             libc::mprotect(at as *mut libc::c_void, len as usize, prot);
         }
-        libc::munmap(src, span);
     }
     Ok(())
 }

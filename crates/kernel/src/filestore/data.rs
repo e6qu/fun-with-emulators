@@ -233,7 +233,7 @@ pub fn open_object(object: u64) -> Result<OwnedFd, i32> {
 /// This process's mapping of bytes `[start, start + len)` of an extent's
 /// object, within the extent's range.
 struct View {
-    base: usize,
+    map: crate::hostmap::HostMap,
     start: u64,
     len: u64,
 }
@@ -241,14 +241,7 @@ struct View {
 impl View {
     /// The address of byte `off` of the file (within the view).
     fn at(&self, off: u64) -> *mut u8 {
-        (self.base + (off - self.start) as usize) as *mut u8
-    }
-}
-
-impl Drop for View {
-    fn drop(&mut self) {
-        // SAFETY: the mapping `view` made, used by nothing past this.
-        unsafe { libc::munmap(self.base as *mut libc::c_void, self.len as usize) };
+        (self.map.addr() + (off - self.start) as usize) as *mut u8
     }
 }
 
@@ -272,22 +265,15 @@ fn view(id: u64, k: u32, end: u64, make: bool) -> Result<Option<Arc<View>>, i32>
     }
     let len = (end - start).next_power_of_two().clamp(LEAST_VIEW.min(stop - start), stop - start);
     let Some(fd) = object(id, k, false, make)? else { return Ok(None) };
-    // SAFETY: a new shared mapping of the object's extent, where the host
-    // places it.
-    let p = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            len as usize,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_SHARED,
-            fd.as_raw_fd(),
-            start as libc::off_t,
-        )
-    };
-    if p == libc::MAP_FAILED {
-        return Err(last());
-    }
-    let v = Arc::new(View { base: p as usize, start, len });
+    let map = crate::hostmap::HostMap::file(
+        fd.as_raw_fd(),
+        start,
+        len as usize,
+        libc::PROT_READ | libc::PROT_WRITE,
+        true,
+    )
+    .map_err(crate::host::errno_to_linux)?;
+    let v = Arc::new(View { map, start, len });
     if let Some((kept, _)) = views.get_mut(&id) {
         if kept.len() <= k as usize {
             kept.resize(k as usize + 1, None);
@@ -542,22 +528,17 @@ mod tests {
         let pieces = pieces(id, 0, far + PAGE, true).unwrap();
         assert_eq!(pieces.len() as u32, k + 1);
         let map = |fd: &OwnedFd, at: u64| {
-            // SAFETY: a read-only shared mapping of an object of fwe's.
-            let p = unsafe {
-                libc::mmap(
-                    std::ptr::null_mut(),
-                    PAGE as usize,
-                    libc::PROT_READ,
-                    libc::MAP_SHARED,
-                    fd.as_raw_fd(),
-                    (at / PAGE * PAGE) as libc::off_t,
-                )
-            };
-            assert_ne!(p, libc::MAP_FAILED);
-            p as *const u8
+            crate::hostmap::HostMap::file(
+                fd.as_raw_fd(),
+                at / PAGE * PAGE,
+                PAGE as usize,
+                libc::PROT_READ,
+                true,
+            )
+            .expect("mapped")
         };
-        let first = map(&pieces[0].0, 0);
-        let last = map(&pieces[k as usize].0, far);
+        let (first_map, last_map) = (map(&pieces[0].0, 0), map(&pieces[k as usize].0, far));
+        let (first, last) = (first_map.addr() as *const u8, last_map.addr() as *const u8);
         // SAFETY: inside the mappings just made.
         unsafe {
             assert_eq!(std::slice::from_raw_parts(first.add(5), 5), b"hello");
@@ -566,11 +547,7 @@ mod tests {
         zero(id, 6, 3 * PAGE).unwrap();
         // SAFETY: as above.
         assert_eq!(unsafe { std::slice::from_raw_parts(first.add(5), 5) }, b"h\0\0\0\0");
-        // SAFETY: the mappings made above.
-        unsafe {
-            libc::munmap(first as *mut libc::c_void, PAGE as usize);
-            libc::munmap(last as *mut libc::c_void, PAGE as usize);
-        }
+        drop((first_map, last_map));
         drop(pieces);
         remove(id);
         for k in 0..=k {

@@ -530,21 +530,12 @@ fn answer_mem(caller: i32, token: u64) {
         if fd >= 0 {
             let mut st: libc::stat = std::mem::zeroed();
             let size = if libc::fstat(fd, &mut st) == 0 { st.st_size as usize } else { 0 };
-            let map = if size >= MEM_HEADER {
-                libc::mmap(
-                    std::ptr::null_mut(),
-                    size,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_SHARED,
-                    fd,
-                    0,
-                )
-            } else {
-                libc::MAP_FAILED
-            };
+            let map = (size >= MEM_HEADER).then(|| {
+                crate::hostmap::HostMap::file(fd, 0, size, libc::PROT_READ | libc::PROT_WRITE, true)
+            });
             libc::close(fd);
-            if map != libc::MAP_FAILED {
-                let m = std::slice::from_raw_parts_mut(map.cast::<u8>(), size);
+            if let Some(Ok(mut map)) = map {
+                let m = map.bytes_mut();
                 let word =
                     |m: &[u8], at: usize| u64::from_ne_bytes(m[at..at + 8].try_into().unwrap());
                 let write = u32::from_ne_bytes(m[..4].try_into().unwrap()) == 1;
@@ -599,7 +590,6 @@ fn answer_mem(caller: i32, token: u64) {
                     -i64::from(fwe_abi::errno::EFAULT)
                 };
                 m[8..16].copy_from_slice(&result.to_ne_bytes());
-                libc::munmap(map, size);
             }
         }
     }

@@ -55,19 +55,8 @@ const START: u64 = PAGE;
 /// A mapped arena.
 pub struct Arena {
     base: usize,
-}
-
-// SAFETY: the mapping is shared memory every user of it reaches under the
-// arena's lock; the struct only holds its address.
-unsafe impl Send for Arena {}
-// SAFETY: as above.
-unsafe impl Sync for Arena {}
-
-impl Drop for Arena {
-    fn drop(&mut self) {
-        // SAFETY: the mapping `open` made, which nothing uses past `self`.
-        unsafe { libc::munmap(self.base as *mut libc::c_void, SIZE) };
-    }
+    /// The mapping `base` is in, let go with the arena.
+    _mapped: crate::host::Guarded,
 }
 
 /// The host name of arena `id`.
@@ -108,10 +97,10 @@ impl Arena {
         }
         // Between guards: files every fwe process shares, which a stack
         // overflowing beside them cannot reach.
-        let base =
+        let mapped =
             crate::host::map_shared_guarded(raw, SIZE).map_err(crate::host::errno_to_linux)?;
         drop(fd);
-        let a = Arena { base };
+        let a = Arena { base: mapped.addr(), _mapped: mapped };
         let h = a.header();
         // The first to get here sets it up; another waits under the lock.
         {

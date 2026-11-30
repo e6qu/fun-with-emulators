@@ -301,17 +301,12 @@ mod tests {
     #[test]
     fn writes_owed_until_run_or_written() {
         let page = page();
-        // SAFETY: a fresh anonymous mapping of the test's own.
-        let p = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                2 * page as usize,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
-                0,
-            )
-        } as u64;
+        let map = crate::hostmap::HostMap::anonymous(
+            2 * page as usize,
+            libc::PROT_READ | libc::PROT_WRITE,
+        )
+        .expect("mapped");
+        let p = map.addr() as u64;
         owe(
             vec![(p + 8, 0, 0x1111_1111), (p + page + 4, 0, 0x2222_2222), (p + 12, 7, 0x3333_3333)],
             b"test",
@@ -336,7 +331,6 @@ mod tests {
         assert_eq!(unsafe { ((p + page + 4) as *const u32).read() }, 0x2222_2222);
         assert!(pages().owed.range(p..p + 2 * page).next().is_none());
         unmapped(p, 2 * page);
-        // SAFETY: the test's own mapping.
-        unsafe { libc::munmap(p as *mut libc::c_void, 2 * page as usize) };
+        drop(map);
     }
 }

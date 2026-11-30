@@ -128,7 +128,10 @@ pub fn release() {
     HELD.store(false, SeqCst);
     for (s, e) in room_in(BOTTOM, TOP - BOTTOM) {
         // SAFETY: the room's own reservations, which nothing uses.
-        unsafe { libc::munmap(s as *mut libc::c_void, (e - s) as usize) };
+        #[expect(clippy::disallowed_methods, reason = "the room itself, let go")]
+        unsafe {
+            libc::munmap(s as *mut libc::c_void, (e - s) as usize)
+        };
     }
 }
 
@@ -202,14 +205,16 @@ pub unsafe fn unmap(host: u64, len: u64) -> libc::c_int {
     let len = len.next_multiple_of(crate::mm::host_page_size());
     let end = host.saturating_add(len);
     let (lo, hi) = (host.max(BOTTOM), end.min(TOP));
+    // SAFETY: the caller's to let go, outside the room (or with none).
+    #[expect(clippy::disallowed_methods, reason = "memory outside the room")]
+    let outside =
+        |s: u64, e: u64| unsafe { libc::munmap(s as *mut libc::c_void, (e - s) as usize) };
     if !HELD.load(SeqCst) || lo >= hi {
-        // SAFETY: the caller's to let go.
-        return unsafe { libc::munmap(host as *mut libc::c_void, len as usize) };
+        return outside(host, end);
     }
     let mut r = 0;
     for (s, e) in [(host, lo), (hi, end)] {
-        // SAFETY: the parts outside the room, the caller's to let go.
-        if s < e && unsafe { libc::munmap(s as *mut libc::c_void, (e - s) as usize) } != 0 {
+        if s < e && outside(s, e) != 0 {
             r = -1;
         }
     }
@@ -231,7 +236,10 @@ pub unsafe fn unmap(host: u64, len: u64) -> libc::c_int {
 #[cfg(not(target_os = "macos"))]
 pub unsafe fn unmap(host: u64, len: u64) -> libc::c_int {
     // SAFETY: the caller's to let go.
-    unsafe { libc::munmap(host as *mut libc::c_void, len as usize) }
+    #[expect(clippy::disallowed_methods, reason = "no room on this host")]
+    unsafe {
+        libc::munmap(host as *mut libc::c_void, len as usize)
+    }
 }
 
 /// Without a room (another host), nothing is the room.
@@ -275,8 +283,8 @@ mod tests {
             let len = 1u64 << 30;
             let p = anywhere(len);
             assert!(p >= TOP, "the host placed {p:#x} in the room");
-            // SAFETY: the mapping just made.
-            unsafe { libc::munmap(p as *mut libc::c_void, len as usize) };
+            // SAFETY: the mapping just made, above the room.
+            unsafe { unmap(p, len) };
             // A place the guest maps at in the room (30 GiB, where a JVM's
             // heap goes).
             let at = 30u64 << 30;

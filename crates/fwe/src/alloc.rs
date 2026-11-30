@@ -60,18 +60,10 @@ unsafe impl GlobalAlloc for Allocator {
             // SAFETY: the caller's layout, as `GlobalAlloc` asks.
             return unsafe { System.alloc(l) };
         }
-        // SAFETY: a fresh anonymous mapping.
-        let p = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                l.size(),
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
-                0,
-            )
-        };
-        if p == libc::MAP_FAILED { std::ptr::null_mut() } else { p.cast() }
+        // A mapping of its own, kept as the block until `dealloc` (which
+        // allocates nothing: a `GlobalAlloc` cannot).
+        fwe_kernel::hostmap::HostMap::anonymous(l.size(), libc::PROT_READ | libc::PROT_WRITE)
+            .map_or(std::ptr::null_mut(), |m| m.keep() as *mut u8)
     }
 
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
@@ -90,8 +82,8 @@ unsafe impl GlobalAlloc for Allocator {
             // SAFETY: a block `System` made for this layout.
             return unsafe { System.dealloc(p, l) };
         }
-        // SAFETY: the block's own mapping, of its size.
-        unsafe { libc::munmap(p.cast(), l.size()) };
+        // SAFETY: the block's own mapping, of its size, which `alloc` kept.
+        drop(unsafe { fwe_kernel::hostmap::HostMap::reclaim(p as usize, l.size()) });
     }
 
     unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {

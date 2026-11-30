@@ -2145,7 +2145,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         // SAFETY: unmapping a host range this test owns.
-        unsafe { libc::munmap(rw.cast::<u8>().add(0x4000).cast(), 0x4000) };
+        #[expect(clippy::disallowed_methods, reason = "a hole the test makes in its own mapping")]
+        unsafe {
+            libc::munmap(rw.cast::<u8>().add(0x4000).cast(), 0x4000)
+        };
         // SAFETY: an address inside the (shrunk) mapping above.
         let gone = unsafe { rw.cast::<u8>().add(0x4000) }.cast();
         assert_eq!(

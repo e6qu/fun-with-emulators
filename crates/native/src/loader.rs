@@ -268,14 +268,15 @@ pub fn load(
         let p = p as u64;
         let bias = (p + front).saturating_sub(plan.start).next_multiple_of(align);
         let start = bias + plan.start - front;
-        // SAFETY: the reservation's parts outside the aligned image, let go.
+        // SAFETY: the reservation's parts outside the aligned image, let go
+        // (to the guest's room, where they are in it).
         unsafe {
             if start > p {
-                libc::munmap(p as *mut libc::c_void, (start - p) as usize);
+                fwe_kernel::room::unmap(p, start - p);
             }
             if p + whole > start + total {
                 let end = start + total;
-                libc::munmap(end as *mut libc::c_void, (p + whole - end) as usize);
+                fwe_kernel::room::unmap(end, p + whole - end);
             }
         }
         start + front

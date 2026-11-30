@@ -2709,7 +2709,8 @@ mod tests {
             libc::shm_unlink(name.as_ptr());
             assert_eq!(libc::ftruncate(fd, size as libc::off_t), 0);
         }
-        let base = map_shared_guarded(fd, size).unwrap();
+        let mapped = map_shared_guarded(fd, size).unwrap();
+        let base = mapped.addr();
         // SAFETY: the descriptor is no longer needed.
         unsafe { libc::close(fd) };
         assert_eq!(write_in_child(base), None);
@@ -3047,62 +3048,41 @@ pub const GUARD: usize = 64 << 10;
 /// [`GUARD`] inaccessible bytes below it, kept for the process's life: its
 /// lowest usable address, or `None` if the host has no room.
 pub fn map_stack(size: usize) -> Option<usize> {
-    // SAFETY: a fresh anonymous mapping, then its lowest part made
-    // inaccessible; nothing else refers to either yet.
-    unsafe {
-        let p = libc::mmap(
-            std::ptr::null_mut(),
-            GUARD + size,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANON,
-            -1,
-            0,
-        );
-        if p == libc::MAP_FAILED {
-            return None;
-        }
-        if libc::mprotect(p, GUARD, libc::PROT_NONE) != 0 {
-            libc::munmap(p, GUARD + size);
-            return None;
-        }
-        Some(p as usize + GUARD)
+    let m = crate::hostmap::HostMap::anonymous(GUARD + size, libc::PROT_READ | libc::PROT_WRITE)
+        .ok()?;
+    // SAFETY: the lowest part of the mapping just made, which nothing
+    // refers to yet, made inaccessible.
+    if unsafe { libc::mprotect(m.ptr(), GUARD, libc::PROT_NONE) } != 0 {
+        return None;
+    }
+    Some(m.keep() + GUARD)
+}
+
+/// A shared memory object mapped between two [`GUARD`]s of inaccessible
+/// room ([`map_shared_guarded`]), all of it unmapped when dropped.
+#[derive(Debug)]
+pub struct Guarded {
+    whole: crate::hostmap::HostMap,
+}
+
+impl Guarded {
+    /// The object's first byte.
+    pub fn addr(&self) -> usize {
+        self.whole.addr() + GUARD
+    }
+
+    /// Keep it for the process's life: the object's address.
+    pub fn keep(self) -> usize {
+        self.whole.keep() + GUARD
     }
 }
 
 /// `size` bytes of shared memory object `fd`, read and written, mapped
-/// between two [`GUARD`]s of inaccessible room: its address, or the host's
-/// error.
-pub fn map_shared_guarded(fd: i32, size: usize) -> Result<usize, HostErrno> {
-    // SAFETY: room reserved inaccessible, then the object mapped over its
-    // middle, which nothing else uses: the guards stay around it.
-    unsafe {
-        let room = libc::mmap(
-            std::ptr::null_mut(),
-            size + 2 * GUARD,
-            libc::PROT_NONE,
-            libc::MAP_PRIVATE | libc::MAP_ANON,
-            -1,
-            0,
-        );
-        if room == libc::MAP_FAILED {
-            return Err(last_errno());
-        }
-        let at = room as usize + GUARD;
-        let p = libc::mmap(
-            at as *mut libc::c_void,
-            size,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_SHARED | libc::MAP_FIXED,
-            fd,
-            0,
-        );
-        if p == libc::MAP_FAILED {
-            let e = last_errno();
-            libc::munmap(room, size + 2 * GUARD);
-            return Err(e);
-        }
-        Ok(at)
-    }
+/// between two [`GUARD`]s of inaccessible room, or the host's error.
+pub fn map_shared_guarded(fd: i32, size: usize) -> Result<Guarded, HostErrno> {
+    let whole = crate::hostmap::HostMap::anonymous(size + 2 * GUARD, libc::PROT_NONE)?;
+    whole.share_over(GUARD, size, fd)?;
+    Ok(Guarded { whole })
 }
 
 /// Run `f` with every signal blocked on the calling thread, its mask put

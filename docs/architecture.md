@@ -474,7 +474,11 @@ the records Linux would:
   mapping or a free hint takes part of it (`room::claim`, which
   `host::reserve_fixed` and the stub placement use too, for code there),
   and guest memory let go below its top goes back to it (`room::unmap`)
-  at once, never to the host. Group members (`mmgroup`) each hold their
+  at once, never to the host. fwe's own memory is a `hostmap::HostMap`,
+  which takes no address: the host places it above the room, and it is
+  unmapped as its owner drops it. `clippy.toml` bars `libc::munmap`
+  elsewhere, so no call can leave a hole in the room for the host to
+  fill. Group members (`mmgroup`) each hold their
   own, and count no member's room as its memory. A process that runs its
   program in the VM lets it go first (`room::release`).
 - **Linux's view** (`crates/kernel/src/maps.rs`): each successful memory

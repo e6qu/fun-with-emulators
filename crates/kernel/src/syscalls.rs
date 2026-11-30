@@ -4370,6 +4370,15 @@ fn changes_mappings(n: u64) -> bool {
 #[allow(clippy::disallowed_methods)] // tests sleep as they like
 mod tests {
     use super::*;
+
+    /// Let go of a test's own mapping, which the host placed.
+    fn unmap(at: u64, len: u64) {
+        // SAFETY: the test's own mapping, which nothing uses after.
+        #[expect(clippy::disallowed_methods, reason = "a test's own mapping, above the room")]
+        unsafe {
+            libc::munmap(at as *mut libc::c_void, len as usize)
+        };
+    }
     use crate::{Brk, Tracer};
 
     struct TestPlatform {
@@ -4469,9 +4478,9 @@ mod tests {
     /// Memory that is not the guest's (fwe's own) is unmapped space to the
     /// guest, as Linux's address space has nothing else: `munmap` leaves
     /// it (and succeeds), `mprotect` stops at it (`ENOMEM`, the mappings
-    /// before it changed), a fixed `mmap` cannot take it (`ENOMEM`);
-    /// `MAP_FIXED_NOREPLACE` refuses a guest mapping (`EEXIST`) and takes a
-    /// free place exactly.
+    /// before it changed), a fixed `mmap` cannot take it (`ENOMEM`), and to
+    /// `MAP_FIXED_NOREPLACE` it is taken (`EEXIST`), as a guest mapping is;
+    /// `MAP_FIXED_NOREPLACE` takes a free place exactly.
     #[test]
     fn fwes_memory_is_none_of_the_guests() {
         use fwe_abi::mman::*;
@@ -4479,17 +4488,12 @@ mod tests {
         let mut k = kernel();
         let page = k.page_size;
         let (anon, rw) = (MAP_PRIVATE | MAP_ANONYMOUS, PROT_READ | PROT_WRITE);
-        // SAFETY: a fresh mapping of the test's own, unmapped below.
-        let own = unsafe {
-            libc::mmap(
-                0x3000_0000_0000 as *mut libc::c_void,
-                4 * page as usize,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
-                0,
-            )
-        } as u64;
+        let own_map = crate::hostmap::HostMap::anonymous(
+            4 * page as usize,
+            libc::PROT_READ | libc::PROT_WRITE,
+        )
+        .expect("mapped");
+        let own = own_map.addr() as u64;
         assert!(crate::mm::tests_guest_pieces(own, 4 * page).is_empty());
         let byte = own as *mut u8;
         // SAFETY: the test's own memory, mapped writable above.
@@ -4497,16 +4501,16 @@ mod tests {
         let len = 4 * page;
         assert_eq!(k.syscall(nr::MUNMAP, [own, len, 0, 0, 0, 0]), 0);
         assert_eq!(k.syscall(nr::MPROTECT, [own, len, PROT_READ, 0, 0, 0]), err(errno::ENOMEM));
-        for fixed in [MAP_FIXED, MAP_FIXED_NOREPLACE] {
+        for (fixed, e) in [(MAP_FIXED, errno::ENOMEM), (MAP_FIXED_NOREPLACE, errno::EEXIST)] {
             let r = k.syscall(nr::MMAP, [own, len, rw, anon | fixed, u64::MAX, 0]);
-            assert_eq!(r, err(errno::ENOMEM), "{fixed:#x}");
+            assert_eq!(r, err(e), "{fixed:#x}");
         }
         // SAFETY: the test's own memory, still mapped writable.
         unsafe {
             assert_eq!(byte.read(), 7);
             byte.write(8);
-            libc::munmap(own as *mut libc::c_void, len as usize);
         }
+        drop(own_map);
 
         // Three pages of the guest's, the last given back: an `mprotect`
         // of all three changes the two, then fails.
@@ -4865,8 +4869,7 @@ mod tests {
             let mut v = vec![0 as libc::c_char; 8];
             // SAFETY: one byte for each page of the mapping.
             unsafe { libc::mincore(m, len, v.as_mut_ptr()) };
-            // SAFETY: unmapping the mapping made above.
-            unsafe { libc::munmap(m, len) };
+            unmap(m as u64, len as u64);
             v.iter().filter(|&&b| b & 1 != 0).count()
         };
         assert!(resident() > 0);
@@ -4925,16 +4928,14 @@ mod tests {
         assert_eq!(vec[0] & 1, 1);
         assert_eq!(vec[0] & !1, 0);
         assert_eq!(k.syscall(nr::MINCORE, [p + 1, page, v, 0, 0, 0]), err(errno::EINVAL));
-        // SAFETY: unmapping the second page of the test's mapping.
-        unsafe { libc::munmap((p + page) as *mut libc::c_void, page as usize) };
+        unmap(p + page, page);
         let before = crate::mm::mapped(p + page, page);
         let r = k.syscall(nr::MINCORE, [p, 2 * page, v, 0, 0, 0]);
         // Unless another test's thread mapped the freed page meanwhile.
         if !before && !crate::mm::mapped(p + page, page) {
             assert_eq!(r, err(errno::ENOMEM));
         }
-        // SAFETY: unmapping the rest.
-        unsafe { libc::munmap(p as *mut libc::c_void, page as usize) };
+        unmap(p, page);
     }
 
     /// `sched_getaffinity` names the caller (0), the process, or any of its
@@ -5124,19 +5125,10 @@ mod tests {
         // concurrently, so the range can be taken in between; try again.
         let mut probe = 0;
         for _ in 0..20 {
-            // SAFETY: plain host calls on a fresh mapping.
-            probe = unsafe {
-                let p = libc::mmap(
-                    std::ptr::null_mut(),
-                    size as usize,
-                    libc::PROT_NONE,
-                    libc::MAP_PRIVATE | libc::MAP_ANON,
-                    -1,
-                    0,
-                );
-                libc::munmap(p, size as usize);
-                p as u64
-            };
+            // A place the host has free, let go.
+            probe = crate::hostmap::HostMap::anonymous(size as usize, libc::PROT_NONE)
+                .expect("mapped")
+                .addr() as u64;
             k.brk = Brk::reserve(probe, size);
             // All of it: a range taken in part meanwhile is let go and
             // tried again.
@@ -5145,8 +5137,7 @@ mod tests {
             }
             if k.brk.limit > probe {
                 crate::mm::untrack(probe, k.brk.limit - probe);
-                // SAFETY: the test's own reservation, released.
-                unsafe { libc::munmap(probe as *mut libc::c_void, (k.brk.limit - probe) as usize) };
+                unmap(probe, k.brk.limit - probe);
             }
         }
         assert_eq!(k.brk.limit, probe + size);

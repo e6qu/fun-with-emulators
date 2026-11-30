@@ -235,25 +235,21 @@ fn remote_copy(
     // SAFETY: a descriptor just made, owned here.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     let result = (|| {
-        // SAFETY: plain host calls on the object just made.
-        let map = unsafe {
-            if libc::ftruncate(fd.as_raw_fd(), size as libc::off_t) != 0 {
-                return Err(errno::ENOMEM);
-            }
-            libc::mmap(
-                std::ptr::null_mut(),
-                size,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                fd.as_raw_fd(),
-                0,
-            )
-        };
-        if map == libc::MAP_FAILED {
+        // SAFETY: a plain host call on the object just made.
+        if unsafe { libc::ftruncate(fd.as_raw_fd(), size as libc::off_t) } != 0 {
             return Err(errno::ENOMEM);
         }
-        // SAFETY: the mapping just made, `size` bytes, unmapped below.
-        let m = unsafe { std::slice::from_raw_parts_mut(map.cast::<u8>(), size) };
+        let mut map = crate::hostmap::HostMap::file(
+            fd.as_raw_fd(),
+            0,
+            size,
+            libc::PROT_READ | libc::PROT_WRITE,
+            true,
+        )
+        .map_err(|_| errno::ENOMEM)?;
+        // SAFETY: the mapping just made, readable and writable, this
+        // thread's alone; the other process writes it only as it answers.
+        let m = unsafe { map.bytes_mut() };
         m[..4].copy_from_slice(&u32::from(write).to_ne_bytes());
         m[4..8].copy_from_slice(&(cut.len() as u32).to_ne_bytes());
         for (i, (base, len)) in cut.iter().enumerate() {
@@ -264,7 +260,7 @@ fn remote_copy(
         if write {
             m[data_at..].copy_from_slice(data);
         }
-        let r = (|| {
+        (|| {
             for _ in 0..1000 {
                 m[8..16].copy_from_slice(&0i64.to_ne_bytes());
                 crate::signote::request_mem(host, reply.token)?;
@@ -299,10 +295,7 @@ fn remote_copy(
                 return Ok(r);
             }
             Err(errno::EAGAIN)
-        })();
-        // SAFETY: the mapping made above, no longer used.
-        unsafe { libc::munmap(map, size) };
-        r
+        })()
     })();
     // SAFETY: a NUL-terminated name.
     unsafe { libc::shm_unlink(name.as_ptr().cast()) };

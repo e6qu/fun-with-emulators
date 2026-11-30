@@ -330,7 +330,7 @@ fn map() -> Result<Store, String> {
         let mapped = crate::host::map_shared_guarded(fd, SIZE);
         libc::close(fd);
         match mapped {
-            Ok(base) => Ok(Store { base }),
+            Ok(mapped) => Ok(Store { base: mapped.keep() }),
             Err(e) => Err(format!("mapping {name}: {e}")),
         }
     }

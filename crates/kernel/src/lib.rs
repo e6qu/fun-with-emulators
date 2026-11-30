@@ -52,6 +52,7 @@ pub mod fsshare;
 pub mod futex;
 mod handles;
 pub mod host;
+pub mod hostmap;
 pub mod ids;
 pub mod inotify;
 pub mod ipcops;
