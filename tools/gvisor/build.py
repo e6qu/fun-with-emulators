@@ -124,7 +124,7 @@ def stub_filters(fwe, cache, roots, master, go_tree, goenv, pie):
     os.makedirs(gen, exist_ok=True)
     step(["go", "build"] + pie + ["-o", os.path.join(gen, "precompile"), "./fwe-precompile"],
          "go build the stub filters' generator", cwd=go_tree, env=goenv)
-    step(ENV + [fwe, "--root", root, "/tmp/gen/precompile", "--package=systrap",
+    step(ENV + [fwe, "--root", root, os.path.join(gen, "precompile"), "--package=systrap",
                 "--out=/tmp/gen/stubfilter_precompiled.go"], "generate the stub filters")
     made = os.path.join(gen, "stubfilter_precompiled.go")
     if os.path.getsize(made) == 0:
