@@ -1350,7 +1350,7 @@ fn sync(v: &Vcpu) -> Result<(), String> {
         // process's VM maps too; and so is the slab, a memory object of its
         // own that the processes sharing an address space map alike.
         vmr.first_run = Some(vmr.maps.iter().map(|(&s, m)| (s, m.end)).collect());
-        let segments = super::vm::layout().map(|l| (l.seg_base, l.seg_end));
+        let segments = super::vm::layout().map(|l| (l.seg_base.raw(), l.seg_end.raw()));
         let ranges: Vec<(u64, u64)> = vmr
             .maps
             .iter()
@@ -2182,25 +2182,27 @@ mod tests {
         rules_of_a_running_vm();
     }
 
+    use crate::hv::pagetables::Ipa;
+
     /// Page tables for the small VMs below, in their own guest memory.
     struct TestPool {
         host: u64,
-        ipa: u64,
+        ipa: Ipa,
         next: u64,
     }
 
     impl crate::hv::pagetables::Pool for TestPool {
-        fn alloc(&mut self) -> Option<(u64, *mut u64)> {
+        fn alloc(&mut self) -> Option<(Ipa, *mut u64)> {
             self.next += 0x1000;
-            let ipa = self.ipa + self.next - 0x1000;
+            let ipa = self.ipa + (self.next - 0x1000);
             let h = self.host(ipa);
             // SAFETY: a page of the test's own memory.
             unsafe { std::ptr::write_bytes(h, 0, 512) };
             Some((ipa, h))
         }
-        fn free(&mut self, _ipa: u64) {}
-        fn host(&self, ipa: u64) -> *mut u64 {
-            (self.host + (ipa - self.ipa)) as *mut u64
+        fn free(&mut self, _ipa: Ipa) {}
+        fn host(&self, ipa: Ipa) -> *mut u64 {
+            (self.host + ipa.since(self.ipa)) as *mut u64
         }
     }
 
@@ -2231,15 +2233,15 @@ mod tests {
         }
         let all = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
         assert_eq!(vm_map(memory, 0, LEN as usize, all), HV_SUCCESS);
-        let pool = TestPool { host: host + (1 << 20), ipa: 1 << 20, next: 0 };
+        let pool = TestPool { host: host + (1 << 20), ipa: Ipa::new(1 << 20), next: 0 };
         let mut t = PageTables::new(pool).unwrap();
         let rx = Perms { read: true, write: false, exec: true, guarded: false };
-        let _ = t.map(CODE_VA, 0x1000, 0, rx).unwrap();
-        t.map_el1_code(VECTORS_VA, 0x4000).unwrap();
+        let _ = t.map(CODE_VA, 0x1000, Ipa::new(0), rx).unwrap();
+        t.map_el1_code(VECTORS_VA, Ipa::new(0x4000)).unwrap();
         let (mut id, mut exit) = (0, std::ptr::null_mut());
         assert_eq!(vcpu_create(&mut id, &mut exit, std::ptr::null_mut()), HV_SUCCESS);
         for (reg, value) in [
-            (HV_SYS_REG_TTBR0_EL1, t.root()),
+            (HV_SYS_REG_TTBR0_EL1, t.root().raw()),
             (HV_SYS_REG_TCR_EL1, crate::hv::pagetables::tcr()),
             (HV_SYS_REG_VBAR_EL1, VECTORS_VA),
             (HV_SYS_REG_SCTLR_EL1, 1),

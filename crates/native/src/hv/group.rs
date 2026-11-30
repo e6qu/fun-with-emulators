@@ -54,7 +54,7 @@ static EXTRA: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 pub struct NewSegment {
     pub id: u64,
     pub len: u64,
-    pub ipa: u64,
+    pub ipa: super::vm::Ipa,
     pub file: Arc<OwnedFd>,
     pub file_offset: u64,
     pub writable: bool,
@@ -271,7 +271,7 @@ fn encode(c: &VmChange, files: &mut Vec<Arc<OwnedFd>>) -> Vec<u8> {
     }
     e.u64(c.added.len() as u64);
     for s in &c.added {
-        for v in [s.id, s.len, s.ipa] {
+        for v in [s.id, s.len, s.ipa.raw()] {
             e.u64(v);
         }
         e.u64(file_index(files, &s.file) - base);
@@ -331,7 +331,7 @@ fn decode(bytes: &[u8], files: &[Option<Arc<OwnedFd>>]) -> Result<VmChange, Stri
         c.ops.push(if kind == 0 { window::Op::Claim(a, b) } else { window::Op::Release(a, b) });
     }
     for _ in 0..d.count(42) {
-        let (id, len, ipa) = (d.u64(), d.u64(), d.u64());
+        let (id, len, ipa) = (d.u64(), d.u64(), super::vm::Ipa::new(d.u64()));
         let f = file(d.u64())?;
         let (file_offset, writable, private) = (d.u64(), d.bool(), d.bool());
         let key = mem::load_key(&mut d);

@@ -112,7 +112,7 @@ pub struct Segment {
     /// Host mapping, host-page aligned.
     pub host: u64,
     pub len: u64,
-    pub ipa: u64,
+    pub ipa: vm::Ipa,
     /// The file whose pages these are (for anonymous memory, an unlinked
     /// one), and the file offset of `host`.
     pub file: Arc<OwnedFd>,
@@ -152,7 +152,7 @@ pub struct Mem {
     /// Guest ranges taken out of the tables since the last flush,
     /// `(start, end, ipa of start, generation)`: a TLB might still hold their
     /// translations.
-    removed: Vec<(u64, u64, u64, u64)>,
+    removed: Vec<(u64, u64, vm::Ipa, u64)>,
     /// Guest ranges whose pages wait for a flush, `(start, end,
     /// generation)`: they would lead a removed translation somewhere else,
     /// which the architecture allows only once no TLB holds the old one
@@ -296,7 +296,7 @@ fn flushed(generation: u64) {
 
 impl Mem {
     /// The IPA guest page `start` of `area` maps to.
-    fn ipa(&self, area: &Area) -> Option<u64> {
+    fn ipa(&self, area: &Area) -> Option<vm::Ipa> {
         match area.back {
             Back::Slab { host } => Some(vm::slab_ipa(host)),
             Back::Segment { id, off } => self.segments.get(&id).map(|s| s.ipa + off),
@@ -313,10 +313,7 @@ impl Mem {
             let elsewhere = self.removed.iter().any(|&(a, b, old, g)| {
                 // Not flushed yet, overlapping, at a different IPA for the
                 // same address.
-                g > flushed
-                    && a < end
-                    && b > start
-                    && old.wrapping_sub(a) != ipa.wrapping_sub(start)
+                g > flushed && a < end && b > start && old.bias(a) != ipa.bias(start)
             });
             let waiting = self.deferred.iter().any(|&(a, b, _)| a < end && b > start);
             if elsewhere || waiting {
@@ -1462,7 +1459,7 @@ impl Mem {
         for (&id, s) in live {
             e.u64(id);
             e.u64(s.len);
-            e.u64(s.ipa);
+            e.u64(s.ipa.raw());
             e.i32(s.file.as_raw_fd());
             e.u64(s.file_offset);
             e.bool(s.writable);
@@ -1506,7 +1503,7 @@ impl Mem {
             m.vmas.insert(start, end, Area { prot, back, source });
         }
         for _ in 0..d.count(46) {
-            let (id, len, ipa) = (d.u64(), d.u64(), d.u64());
+            let (id, len, ipa) = (d.u64(), d.u64(), vm::Ipa::new(d.u64()));
             let f = file(d.i32());
             let (file_offset, writable, private, refs) = (d.u64(), d.bool(), d.bool(), d.u64());
             let key = load_key(d);

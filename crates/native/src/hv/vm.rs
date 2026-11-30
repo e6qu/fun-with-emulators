@@ -26,6 +26,7 @@
 //! guest goes on (see [`Flush`]).
 
 use super::ffi::*;
+pub use super::pagetables::Ipa;
 use super::pagetables::{PAGE, PageTables, Perms, Pool, VA_LIMIT};
 use super::window;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
@@ -48,10 +49,10 @@ pub struct Layout {
     /// Bytes of slab (the window's size).
     pub slab: u64,
     /// IPA range for shared segments.
-    pub seg_base: u64,
-    pub seg_end: u64,
+    pub seg_base: Ipa,
+    pub seg_end: Ipa,
     /// IPA of fwe's region.
-    pub sys: u64,
+    pub sys: Ipa,
 }
 
 static LAYOUT: OnceLock<Layout> = OnceLock::new();
@@ -73,16 +74,16 @@ pub fn layout() -> Result<Layout, String> {
     // Slab 7/16 of the space (448 GiB of 1 TiB), segments 1/4, the rest
     // spare below fwe's region.
     let slab = space / 16 * 7;
-    let seg_base = slab;
+    let seg_base = Ipa::new(slab);
     let seg_end = seg_base + space / 4;
-    let sys = space - SYS_SIZE;
+    let sys = Ipa::new(space - SYS_SIZE);
     let l = Layout { ipa_bits: bits, slab, seg_base, seg_end, sys };
     Ok(*LAYOUT.get_or_init(|| l))
 }
 
 /// The IPA of slab address `host`.
-pub fn slab_ipa(host: u64) -> u64 {
-    host - window::LO
+pub fn slab_ipa(host: u64) -> Ipa {
+    Ipa::new(host - window::LO)
 }
 
 // --- The page-table pool ----------------------------------------------------
@@ -90,18 +91,18 @@ pub fn slab_ipa(host: u64) -> u64 {
 /// Tables in fwe's region: a bump allocator with a free list.
 struct SysPool {
     host: u64,
-    ipa: u64,
+    ipa: Ipa,
     next: u64,
-    free: Vec<u64>,
+    free: Vec<Ipa>,
 }
 
 impl Pool for SysPool {
-    fn alloc(&mut self) -> Option<(u64, *mut u64)> {
+    fn alloc(&mut self) -> Option<(Ipa, *mut u64)> {
         let ipa = match self.free.pop() {
             Some(ipa) => ipa,
             None if self.next + PAGE <= POOL_SIZE => {
                 self.next += PAGE;
-                self.ipa + self.next - PAGE
+                self.ipa + (self.next - PAGE)
             }
             None => return None,
         };
@@ -110,16 +111,13 @@ impl Pool for SysPool {
         unsafe { std::ptr::write_bytes(h, 0, 512) };
         Some((ipa, h))
     }
-    fn free(&mut self, ipa: u64) {
+    fn free(&mut self, ipa: Ipa) {
         self.free.push(ipa);
     }
-    fn host(&self, ipa: u64) -> *mut u64 {
-        (self.host + (ipa - self.ipa)) as *mut u64
+    fn host(&self, ipa: Ipa) -> *mut u64 {
+        (self.host + ipa.since(self.ipa)) as *mut u64
     }
 }
-
-// SAFETY: the pool's memory is fwe's, reached only under the TABLES lock.
-unsafe impl Send for SysPool {}
 
 static TABLES: Mutex<Option<PageTables<SysPool>>> = Mutex::new(None);
 
@@ -285,7 +283,7 @@ fn edit<T>(
 }
 
 /// Map guest pages `[va, va + len)` to IPAs from `ipa` with `p`.
-pub fn map_pages(va: u64, len: u64, ipa: u64, p: Perms) -> Result<(), i32> {
+pub fn map_pages(va: u64, len: u64, ipa: Ipa, p: Perms) -> Result<(), i32> {
     edit(|t| Ok((t.map(va, len, ipa, p).map_err(|()| fwe_abi::errno::ENOMEM)?, ())))
 }
 
@@ -297,7 +295,7 @@ pub fn unmap_pages(va: u64, len: u64) {
 // --- Shared segments ---------------------------------------------------------
 
 /// Segment IPA ranges in use, `start -> end`.
-static SEGMENTS: Mutex<std::collections::BTreeMap<u64, u64>> =
+static SEGMENTS: Mutex<std::collections::BTreeMap<Ipa, Ipa>> =
     Mutex::new(std::collections::BTreeMap::new());
 
 /// Map host memory `[host, host + len)` (host-page aligned) into the VM as
@@ -305,7 +303,7 @@ static SEGMENTS: Mutex<std::collections::BTreeMap<u64, u64>> =
 /// while the VM runs; its pages are the memory a `MAP_SHARED` mapping
 /// shares. Host memory that is not `writable` (a file opened read-only)
 /// is mapped readable and executable only: the framework refuses more.
-pub fn map_segment(host: u64, len: u64, writable: bool) -> Result<u64, i32> {
+pub fn map_segment(host: u64, len: u64, writable: bool) -> Result<Ipa, i32> {
     let l = layout().map_err(|_| fwe_abi::errno::ENOMEM)?;
     let len = len.div_ceil(HOST_PAGE) * HOST_PAGE;
     let mut segs = SEGMENTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -325,7 +323,7 @@ pub fn map_segment(host: u64, len: u64, writable: bool) -> Result<u64, i32> {
 }
 
 /// Map a fork parent's segment again in the child, at the parent's IPA.
-pub fn map_segment_at(host: u64, len: u64, ipa: u64, writable: bool) -> Result<(), i32> {
+pub fn map_segment_at(host: u64, len: u64, ipa: Ipa, writable: bool) -> Result<(), i32> {
     let mut segs = SEGMENTS.lock().unwrap_or_else(|e| e.into_inner());
     stage2_map(host, ipa, len, writable)?;
     segs.insert(ipa, ipa + len);
@@ -335,12 +333,12 @@ pub fn map_segment_at(host: u64, len: u64, ipa: u64, writable: bool) -> Result<(
 /// Map host memory `[host, host + len)` at `ipa` in stage 2, while the VM
 /// runs ([`super::backend::vm_call`]): `ENOMEM` if the framework refuses,
 /// or the process is ending.
-fn stage2_map(host: u64, ipa: u64, len: u64, writable: bool) -> Result<(), i32> {
+fn stage2_map(host: u64, ipa: Ipa, len: u64, writable: bool) -> Result<(), i32> {
     let flags = segment_flags(writable);
     let rc = super::backend::vm_call(|_alive| {
         // SAFETY: host memory the caller keeps mapped until
         // `unmap_segment`, into the VM, which stays until this returns.
-        unsafe { hv_vm_map(host as *mut _, ipa, len as usize, flags) }
+        unsafe { hv_vm_map(host as *mut _, ipa.raw(), len as usize, flags) }
     });
     if rc != Some(0) {
         return Err(fwe_abi::errno::ENOMEM);
@@ -358,13 +356,13 @@ fn segment_flags(writable: bool) -> u64 {
 /// of it). Not once the process is ending: its memory then stays mapped
 /// until the VM goes whole, as memory behind stage 2 MUST.
 #[must_use = "the segment's memory can be freed only once it is out of the VM"]
-pub fn unmap_segment(ipa: u64) -> bool {
+pub fn unmap_segment(ipa: Ipa) -> bool {
     let mut segs = SEGMENTS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(&end) = segs.get(&ipa) else { return true };
     let out = super::backend::vm_call(|_alive| {
         // SAFETY: a mapping `map_segment` made, in the VM, which stays
         // until this returns.
-        unsafe { hv_vm_unmap(ipa, (end - ipa) as usize) }
+        unsafe { hv_vm_unmap(ipa.raw(), end.since(ipa) as usize) }
     })
     .is_some();
     if out {
@@ -424,7 +422,7 @@ pub fn create() -> Result<(), String> {
     let mapped = unsafe {
         check(hv_vm_map(window::LO as *mut _, 0, l.slab as usize, flags), "hv_vm_map (slab)")
             .and_then(|()| {
-                check(hv_vm_map(sys as *mut _, l.sys, SYS_SIZE as usize, flags), "hv_vm_map")
+                check(hv_vm_map(sys as *mut _, l.sys.raw(), SYS_SIZE as usize, flags), "hv_vm_map")
             })
     };
     if mapped.is_err() {
@@ -501,7 +499,7 @@ pub fn system_registers() -> Vec<(hv_sys_reg_t, u64)> {
         _ => 0b001,
     };
     let tcr = (super::pagetables::tcr() & !(0b111 << 32)) | (ips << 32);
-    let root = tables().as_ref().map_or(0, |t| t.root());
+    let root = tables().as_ref().map_or(0, |t| t.root().raw());
     // M, C, SA0, I, DZE, UCT, nTWI, nTWE, UCI, plus the RES1 bits.
     let res1 = (1 << 11) | (1 << 20) | (1 << 22) | (1 << 23) | (1 << 28) | (1 << 29);
     let sctlr = res1
