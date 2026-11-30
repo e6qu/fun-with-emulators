@@ -146,6 +146,18 @@ pub fn share(changes: &[Change]) -> Result<(), i32> {
 /// Make a change another member sent ([`share`]) this process's: 0, or a
 /// Linux errno.
 pub fn adopt_change(ports: &[Port], data: &[u8]) -> i32 {
+    // A process ending by a way that did not leave the group first (fwe's
+    // own fatal error) maps nothing more into a VM going or gone, and its
+    // teardown waits for a change under way.
+    if !super::backend::adopting() {
+        return 0;
+    }
+    let r = adopt_now(ports, data);
+    super::backend::adopted();
+    r
+}
+
+fn adopt_now(ports: &[Port], data: &[u8]) -> i32 {
     let files: Vec<Option<Arc<OwnedFd>>> = ports
         .iter()
         .map(|&p| {

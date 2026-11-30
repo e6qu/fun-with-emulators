@@ -136,6 +136,31 @@ static VM_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// The process is ending: every vCPU thread destroys its vCPU and stops.
 static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Changes of another member of the group being made this process's
+/// ([`super::group::adopt_change`]), which map into the VM: teardown waits
+/// for them, and none begins once it has.
+static ADOPTING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Begin making another member's change this process's: false if the
+/// process is ending, when nothing more is mapped into its VM. Every true
+/// is followed by [`adopted`].
+pub(super) fn adopting() -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    // Counted before the look: teardown, which marks the end before it
+    // waits for the count, sees this one or this one sees the end.
+    ADOPTING.fetch_add(1, SeqCst);
+    if EXITING.load(SeqCst) {
+        ADOPTING.fetch_sub(1, SeqCst);
+        return false;
+    }
+    true
+}
+
+/// The change [`adopting`] began is made.
+pub(super) fn adopted() {
+    ADOPTING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+}
+
 thread_local! {
     /// This thread is inside `hv_vcpu_run`.
     static IN_RUN: Cell<bool> = const { Cell::new(false) };
@@ -322,6 +347,14 @@ pub(super) fn teardown() {
         return;
     }
     EXITING.store(true, SeqCst);
+    // No VM call of a change being adopted is under way as the VM goes.
+    for _ in 0..20_000 {
+        if ADOPTING.load(SeqCst) == 0 {
+            break;
+        }
+        // SAFETY: plain host call.
+        unsafe { libc::usleep(500) };
+    }
     let own = VCPU.with(Cell::get);
     if live_vcpus().iter().any(|&v| Some(v) != own) {
         stop_others(own);
