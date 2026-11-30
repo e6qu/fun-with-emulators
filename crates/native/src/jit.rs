@@ -3293,7 +3293,7 @@ fn followable(to: u64) -> bool {
     !in_cache(to)
         && crate::prepare::stub_region(to).is_none()
         && fwe_kernel::maps::record()
-            .areas_in(to, to + 4)
+            .areas_in(to, to.saturating_add(4))
             .first()
             .is_some_and(|a| a.value.prot & fwe_abi::mman::PROT_EXEC != 0)
 }

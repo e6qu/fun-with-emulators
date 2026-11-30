@@ -165,7 +165,11 @@ fn key_of(uaddr: u64) -> Option<[u64; 3]> {
 /// memory object's key (bit 63 alone) nor a group's (bit 62 alone).
 fn file_key(uaddr: u64) -> Option<[u64; 3]> {
     let r = crate::maps::record();
-    let p = r.areas_in(uaddr, uaddr + 4).into_iter().next().filter(|p| p.start <= uaddr)?;
+    let p = r
+        .areas_in(uaddr, uaddr.saturating_add(4))
+        .into_iter()
+        .next()
+        .filter(|p| p.start <= uaddr)?;
     let o = &p.value.object;
     let file = p.value.shared && (o.dev, o.ino) != (0, 0) && o.dev >> 62 == 0;
     file.then(|| [3 << 62 | o.dev, o.ino, o.offset + (uaddr - p.start)])

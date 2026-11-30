@@ -133,7 +133,7 @@ const COPIED_WORDS: usize = 8;
 /// The program's word at `at`, if its mappings say it is readable.
 fn readable_word(at: u64) -> Option<u32> {
     let readable = fwe_kernel::maps::record()
-        .areas_in(at, at + 4)
+        .areas_in(at, at.saturating_add(4))
         .iter()
         .any(|p| p.value.prot & fwe_abi::mman::PROT_READ != 0);
     // SAFETY: an address the program's mappings say is readable.
@@ -143,7 +143,7 @@ fn readable_word(at: u64) -> Option<u32> {
 /// Whether `to` is code of the program's: in an executable mapping of its.
 fn program_code(to: u64) -> bool {
     fwe_kernel::maps::record()
-        .areas_in(to, to + 4)
+        .areas_in(to, to.saturating_add(4))
         .iter()
         .any(|p| p.value.prot & fwe_abi::mman::PROT_EXEC != 0)
 }

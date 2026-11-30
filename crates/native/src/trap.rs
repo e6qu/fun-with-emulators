@@ -504,7 +504,7 @@ fn flush_line(addr: u64, native: bool) {
         // Code that runs as it is might be there: the host's cache line
         // too, where it is mapped (as the instruction faults elsewhere,
         // which a stub through `x18` leaves to its translations).
-        let mapped = !fwe_kernel::maps::record().areas_in(addr, addr + 1).is_empty();
+        let mapped = !fwe_kernel::maps::record().areas_in(addr, addr.saturating_add(1)).is_empty();
         if mapped {
             // SAFETY: a mapped line of the program's memory.
             unsafe { crate::prepare::flush_icache(addr & !(line - 1), line) };

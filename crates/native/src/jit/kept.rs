@@ -317,7 +317,7 @@ pub(super) fn part_of(g: u64) -> Option<Part> {
     {
         return part;
     }
-    let areas = fwe_kernel::maps::record().areas_in(g, g + 4);
+    let areas = fwe_kernel::maps::record().areas_in(g, g.saturating_add(4));
     let a = areas.first()?;
     let o = &a.value.object;
     let file = match o.name {
