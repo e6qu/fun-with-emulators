@@ -4588,7 +4588,8 @@ fn alpine_podman_runs_an_image_with_runsc() {
     alpine_oci_archive("podman", &root.join("tmp/alpine.tar"), false);
     let _workload = workload();
     let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
-    let podman = |args: &[&str]| {
+    // `step`: the subcommand, which the flags before it hide.
+    let podman = |step: &str, args: &[&str]| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
         cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
         let trace = root.join("tmp/podman.trace");
@@ -4601,30 +4602,33 @@ fn alpine_podman_runs_an_image_with_runsc() {
             out.status,
             String::from_utf8_lossy(&out.stderr)
         );
-        if !out.status.success() && (args[0] != "run" || out.status.code().is_none()) {
+        if !out.status.success() && (step != "run" || out.status.code().is_none()) {
             print_last_calls(&trace);
             let _ = std::fs::create_dir_all(&kept);
-            let _ = std::fs::copy(&trace, kept.join(format!("podman-runsc-{}.trace", args[0])));
+            let _ = std::fs::copy(&trace, kept.join(format!("podman-runsc-{step}.trace")));
         }
         out
     };
-    let loaded = podman(&["load", "-i", "/tmp/alpine.tar"]);
-    let run = podman(&[
-        "--runtime",
-        "runsc",
-        "--runtime-flag",
-        "debug",
-        "--runtime-flag",
-        "debug-log=/tmp/runsc/",
+    let loaded = podman("load", &["load", "-i", "/tmp/alpine.tar"]);
+    let run = podman(
         "run",
-        "--rm",
-        "--network=none",
-        "alpine:3.20",
-        "sh",
-        "-c",
-        IN_RUNSC,
-    ]);
-    let after = podman(&["ps", "-a", "--format", "{{.ID}}"]);
+        &[
+            "--runtime",
+            "runsc",
+            "--runtime-flag",
+            "debug",
+            "--runtime-flag",
+            "debug-log=/tmp/runsc/",
+            "run",
+            "--rm",
+            "--network=none",
+            "alpine:3.20",
+            "sh",
+            "-c",
+            IN_RUNSC,
+        ],
+    );
+    let after = podman("ps", &["ps", "-a", "--format", "{{.ID}}"]);
     // runsc's logs, for CI to keep.
     let _ = std::fs::create_dir_all(&kept);
     run_checked(Command::new("cp").arg("-R").arg(root.join("tmp/runsc")).arg(kept.join("runsc")));
