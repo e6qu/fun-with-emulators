@@ -74,6 +74,11 @@ target is neither a stub nor code of the program's is looked up among
 the words fwe wrote at sites, and where the words around one site are
 the copy's (eight at least, as far as they agree each way) it is read as
 that site's instruction, where the copy is (`prepare::copied_from`).
+Before code fwe prepared is unmapped or mapped over, the copies of its
+sites in code run by translation are found and kept as the sites'
+instructions (`prepare::keep_copies`): a gVisor stub process unmaps all
+of its Sentry's code but the stub code copied from it, and runs that
+copy's blocks for the first time afterwards.
 
 ## How it runs
 
@@ -454,7 +459,8 @@ processor that reports `DIC` clear.
   the sites recorded as stubs were made (`prepare::SITES`), checked
   against the stub's branch back, and a site's `blr` or `br` from those
   linked to call stubs (`prepare::CALL_SITES`); a copy of a site's word
-  elsewhere as that site's (`prepare::copied_from`).
+  elsewhere as that site's (`prepare::copied_from`), or as kept when the
+  site's code went (`prepare::COPIES`).
 - **Call sites:** a fetch fault whose `x30` follows a `blr xN` in code
   prepared in place, `xN` holding the target, or a `bl` to code prepared
   in place, links that site (`jit::call_site`, `jit::link_call_site`):

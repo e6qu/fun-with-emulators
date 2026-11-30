@@ -191,6 +191,70 @@ fn same_around(site: u64, at: u64) -> bool {
     same >= COPIED_WORDS
 }
 
+/// Words of code run by translation that were copied from sites whose
+/// code has since gone, by address: the word copied and the site's
+/// instruction. A copy is read as its site while the site's words are
+/// there to compare with ([`copied_from`]); before they go, the copies of
+/// them are noted here ([`keep_copies`]), as a gVisor stub process unmaps
+/// all but the stub code its Sentry copied.
+static COPIES: std::sync::Mutex<std::collections::BTreeMap<u64, (u32, u32)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The sites in `[addr, end)` are about to go: the words copied from them
+/// into code run by translation are noted in [`COPIES`] while the sites
+/// are still there to be found by.
+fn keep_copies(addr: u64, end: u64) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let sites =
+            SITES.lock().unwrap_or_else(|e| e.into_inner()).range(addr..end).next().is_some();
+        if !sites
+            && CALL_SITES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .range(addr..end)
+                .next()
+                .is_none()
+        {
+            return;
+        }
+        let mut kept = Vec::new();
+        for (s, e) in crate::jit::regions_in(0, u64::MAX) {
+            // The record's lock is not held while sites are looked up.
+            let readable: Vec<(u64, u64)> = fwe_kernel::maps::record()
+                .areas_in(s, e)
+                .iter()
+                .filter(|p| p.value.prot & fwe_abi::mman::PROT_READ != 0)
+                .map(|p| (p.start.max(s), p.end.min(e)))
+                .collect();
+            for (ps, pe) in readable {
+                for at in (ps..pe).step_by(4) {
+                    if (addr..end).contains(&at) {
+                        continue;
+                    }
+                    // SAFETY: a word of a readable mapping of the program's.
+                    let w = unsafe { (at as *const u32).read() };
+                    if w & 0x7c00_0000 != rewrite::B {
+                        continue;
+                    }
+                    let to = at.wrapping_add_signed(i64::from(((w << 6) as i32) >> 4));
+                    // A branch within the copy, or to a stub, is the copy's.
+                    if (s..e).contains(&to) || stub_region(to).is_some() {
+                        continue;
+                    }
+                    if let Some(site) = copied_from(at, w).filter(|site| (addr..end).contains(site))
+                    {
+                        kept.push((at, (w, original(site, w))));
+                    }
+                }
+            }
+        }
+        COPIES.lock().unwrap_or_else(|e| e.into_inner()).extend(kept);
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let _ = (addr, end);
+}
+
 /// What the site at `at` stood for, if it was given a stub.
 pub fn site_at(at: u64) -> Option<Site> {
     SITES.lock().unwrap_or_else(|e| e.into_inner()).get(&at).copied()
@@ -230,6 +294,11 @@ pub fn original(at: u64, w: u32) -> u32 {
     // A branch to nowhere: copied from a site, it is that site's
     // instruction.
     if stub_region(to).is_none() && !program_code(to) {
+        if let Some(&(copied, insn)) = COPIES.lock().unwrap_or_else(|e| e.into_inner()).get(&at)
+            && copied == w
+        {
+            return insn;
+        }
         return match copied_from(at, w) {
             Some(site) => original(site, w),
             None => w,
@@ -358,15 +427,19 @@ pub fn reset() {
     STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     SITES.lock().unwrap_or_else(|e| e.into_inner()).clear();
     CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    COPIES.lock().unwrap_or_else(|e| e.into_inner()).clear();
     sites_changed();
     CALL_STUBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// `[addr, addr + len)` is unmapped or mapped anew: the sites noted there
 /// go, so the words a later mapping holds there are taken as they are
-/// ([`original`]).
+/// ([`original`]), and so do the copies noted there; copies of its sites
+/// elsewhere are noted first ([`keep_copies`]).
 pub fn forget(addr: u64, len: u64) {
     let end = addr.saturating_add(len);
+    keep_copies(addr, end);
+    gone(&mut COPIES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
     gone(&mut SITES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
     gone(&mut CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
     sites_changed();

@@ -2330,10 +2330,17 @@ fn a_tracer_waits_for_its_untraced_and_foster_children() {
 /// A program that copies a piece of its own code holding a system call
 /// into memory it maps and runs the copy runs what it was built with, not
 /// the branch fwe put at the call in place (`guests/c/copiedcode.c`), as
-/// gVisor's Sentry runs its stub code in its stub processes.
+/// gVisor's Sentry runs its stub code in its stub processes; and so does
+/// a copy that first runs once the code it was copied from is unmapped, as
+/// a stub process unmaps all but its stub code.
 #[test]
 fn code_copied_from_the_program_runs_as_built() {
-    c_guest_prints_on(Libc::Musl, "copiedcode", &[], "the copy called\nit returned 42\n");
+    c_guest_prints_on(
+        Libc::Musl,
+        "copiedcode",
+        &[],
+        "the copy called\nit returned 42\nsource unmapped: 0\nthe copy called, its source gone\nit returned 43\n",
+    );
 }
 
 /// Processes made with `CLONE_FILES` and without `CLONE_VM` share one
