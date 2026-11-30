@@ -4579,18 +4579,13 @@ fn runsc_dir() -> Option<PathBuf> {
     dir
 }
 
-/// Alpine's podman (fetched: `guests/alpine/fetch/podman.txt`) running a
-/// container of the standard `alpine` image with gVisor's runsc as its
-/// runtime (ported to 16 KiB pages, `tools/gvisor/asahi-16k.patch`), on its
-/// systrap platform, as root and then rootless: as an ordinary user, in a
-/// user namespace `newuidmap` maps from `/etc/subuid`, with its storage in
-/// the user's home. The container's programs run on gVisor's kernel, its
-/// cgroup and namespaces made by runsc; the container's exit status is
-/// podman's, and `--rm` leaves no container behind.
-#[test]
-fn alpine_podman_runs_an_image_with_runsc() {
-    let Some(runsc) = runsc_dir() else { return };
-    let root = std::env::temp_dir().join(format!("fwe-podman-runsc-{}", std::process::id()));
+/// A root of Alpine's podman (fetched: `guests/alpine/fetch/podman.txt`)
+/// with gVisor's runsc at `runsc` installed as its runtime `runsc`, and an
+/// ordinary user with subordinate ids, its home and runtime directory
+/// (made its own by [`runsc_step`]'s first step, as root), and the
+/// standard `alpine` image's archive at `/tmp/alpine.tar`.
+fn runsc_podman_root(runsc: &Path, tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("fwe-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("podman")).arg(&root));
     for f in ["runsc", "gvisor-bin"] {
@@ -4611,8 +4606,6 @@ fn alpine_podman_runs_an_image_with_runsc() {
          [engine.runtimes]\nrunsc = [\"/usr/local/bin/runsc\"]\n",
     )
     .unwrap();
-    // The user, its subordinate ids, its home and its runtime directory
-    // (made its own below, as root).
     let mut passwd = std::fs::read_to_string(root.join("etc/passwd")).unwrap();
     passwd.push_str("user:x:1000:1000:user:/home/user:/bin/sh\n");
     std::fs::write(root.join("etc/passwd"), passwd).unwrap();
@@ -4625,68 +4618,107 @@ fn alpine_podman_runs_an_image_with_runsc() {
         std::fs::create_dir_all(root.join(d)).unwrap();
     }
     alpine_oci_archive("podman", &root.join("tmp/alpine.tar"), false);
-    let _workload = workload();
+    root
+}
+
+/// What the user's runs of podman in a [`runsc_podman_root`] need set.
+const ROOTLESS_ENV: &str = "export XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/user;";
+
+/// A shell command in `root`, a [`runsc_podman_root`], as root or
+/// (`user`) as its user, with `step` naming it. Its failed calls are
+/// traced: printed for a step that fails (a run's own exit status aside),
+/// and kept in `test-traces` for CI, a run's whole (its gofer's and
+/// Sentry's among them).
+fn runsc_step(root: &Path, step: &str, script: &str, user: bool) -> std::process::Output {
     let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
-    // A shell command, as root or (`user`) as the user; `step` names it.
-    let sh = |step: &str, script: &str, user: bool| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-        cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
-        let trace = root.join("tmp/podman.trace");
-        let _ = std::fs::remove_file(&trace);
-        cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
-        // BusyBox's applets, by name: `/bin/sh` and `/bin/su` are links to
-        // it, which name it by its path in the root.
-        cmd.arg("--root").arg(&root).arg(root.join("bin/busybox"));
-        if user {
-            cmd.args(["su", "-s", "/bin/sh", "user", "-c"]);
-        } else {
-            cmd.args(["sh", "-c"]);
-        }
-        cmd.arg(script);
-        let out = run_bounded_for(cmd, &[], Duration::from_secs(300));
-        eprintln!(
-            "--- {step}: {script:?} ({}) stderr:\n{}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let ran = step.ends_with("run");
-        if !out.status.success() && (!ran || out.status.code().is_none()) {
-            print_last_calls(&trace);
-        }
-        // A run's whole trace (its gofer's and Sentry's calls among it),
-        // and any failed step's, for CI to keep.
-        if ran || !out.status.success() {
-            let _ = std::fs::create_dir_all(&kept);
-            let _ = std::fs::copy(&trace, kept.join(format!("podman-runsc-{step}.trace")));
-        }
-        out
-    };
-    let run_in_runsc = format!(
-        "podman --runtime runsc --runtime-flag debug --runtime-flag debug-log=/tmp/runsc/ \
-         run --rm --network=none docker.io/library/alpine:3.20 sh -c {}",
-        shell_quote(IN_RUNSC)
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+    let trace = root.join("tmp/podman.trace");
+    let _ = std::fs::remove_file(&trace);
+    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    // BusyBox's applets, by name: `/bin/sh` and `/bin/su` are links to it,
+    // which name it by its path in the root.
+    cmd.arg("--root").arg(root).arg(root.join("bin/busybox"));
+    if user {
+        cmd.args(["su", "-s", "/bin/sh", "user", "-c"]);
+    } else {
+        cmd.args(["sh", "-c"]);
+    }
+    cmd.arg(script);
+    let out = run_bounded_for(cmd, &[], Duration::from_secs(900));
+    eprintln!(
+        "--- {step}: {script:?} ({}) stderr:\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
     );
-    let prepared = sh(
+    let ran = step.ends_with("run");
+    if !out.status.success() && (!ran || out.status.code().is_none()) {
+        print_last_calls(&trace);
+    }
+    if ran || !out.status.success() {
+        let _ = std::fs::create_dir_all(&kept);
+        let _ = std::fs::copy(&trace, kept.join(format!("podman-runsc-{step}.trace")));
+    }
+    out
+}
+
+/// The first step in a [`runsc_podman_root`]: the user's directories made
+/// its own, and runsc's log directory open to it.
+fn runsc_prepare(root: &Path) {
+    let out = runsc_step(
+        root,
         "prepare",
         "chown -R user:user /home/user /run/user/1000 && chmod 700 /run/user/1000 && \
          chmod 1777 /tmp/runsc",
         false,
     );
-    let loaded = sh("load", "podman load -q -i /tmp/alpine.tar", false);
-    let run = sh("run", &run_in_runsc, false);
-    let after = sh("ps", "podman ps -a --format '{{.ID}}'", false);
-    // Rootless, as the user.
-    let rootless_env = "export XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/user;";
-    let user_loaded =
-        sh("user-load", &format!("{rootless_env} podman load -q -i /tmp/alpine.tar"), true);
-    let user_run = sh("user-run", &format!("{rootless_env} {run_in_runsc}"), true);
-    let user_after =
-        sh("user-ps", &format!("{rootless_env} podman ps -a --format '{{{{.ID}}}}'"), true);
-    // runsc's logs, for CI to keep.
+    assert!(out.status.success());
+}
+
+/// runsc's logs from `root`, kept in `test-traces` for CI, and the root
+/// removed.
+fn runsc_done(root: &Path, tag: &str) {
+    let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
     let _ = std::fs::create_dir_all(&kept);
-    run_checked(Command::new("cp").arg("-R").arg(root.join("tmp/runsc")).arg(kept.join("runsc")));
-    let _ = std::fs::remove_dir_all(&root);
-    assert!(prepared.status.success());
+    let _ = std::fs::remove_dir_all(kept.join(tag));
+    run_checked(Command::new("cp").arg("-R").arg(root.join("tmp/runsc")).arg(kept.join(tag)));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// `podman run` with gVisor's runsc as the runtime, logging to
+/// `/tmp/runsc/`, of the rest of the command line, `args`.
+fn podman_runsc(args: &str) -> String {
+    format!(
+        "podman --runtime runsc --runtime-flag debug --runtime-flag debug-log=/tmp/runsc/ \
+         run --rm --network=none {args}"
+    )
+}
+
+/// Alpine's podman running a container of the standard `alpine` image with
+/// gVisor's runsc as its runtime (ported to 16 KiB pages,
+/// `tools/gvisor/asahi-16k.patch`), on its systrap platform, as root and
+/// then rootless: as an ordinary user, in a user namespace `newuidmap`
+/// maps from `/etc/subuid`, with its storage in the user's home. The
+/// container's programs run on gVisor's kernel, its cgroup and namespaces
+/// made by runsc; the container's exit status is podman's, and `--rm`
+/// leaves no container behind.
+#[test]
+fn alpine_podman_runs_an_image_with_runsc() {
+    let Some(runsc) = runsc_dir() else { return };
+    let root = runsc_podman_root(&runsc, "podman-runsc");
+    let _workload = workload();
+    runsc_prepare(&root);
+    let run_in_runsc =
+        podman_runsc(&format!("docker.io/library/alpine:3.20 sh -c {}", shell_quote(IN_RUNSC)));
+    let ps = "podman ps -a --format '{{.ID}}'";
+    let load = "podman load -q -i /tmp/alpine.tar";
+    let loaded = runsc_step(&root, "load", load, false);
+    let run = runsc_step(&root, "run", &run_in_runsc, false);
+    let after = runsc_step(&root, "ps", ps, false);
+    let user_loaded = runsc_step(&root, "user-load", &format!("{ROOTLESS_ENV} {load}"), true);
+    let user_run = runsc_step(&root, "user-run", &format!("{ROOTLESS_ENV} {run_in_runsc}"), true);
+    let user_after = runsc_step(&root, "user-ps", &format!("{ROOTLESS_ENV} {ps}"), true);
+    runsc_done(&root, "runsc");
     // gVisor's kernel's release and first log line, not the host's.
     let want = "3.20.10\npid 1\n0\n4.19.0-gvisor\nStarting gVisor...\nwritable\n";
     for (loaded, run, after) in [(&loaded, &run, &after), (&user_loaded, &user_run, &user_after)] {
@@ -4694,6 +4726,57 @@ fn alpine_podman_runs_an_image_with_runsc() {
         assert_eq!(stdout(run), want, "{}", String::from_utf8_lossy(&run.stderr));
         assert_eq!(run.status.code(), Some(5));
         assert_eq!(stdout(after), "");
+    }
+}
+
+/// What the JDK workload's application (`tools/bench/workloads/jdk`) prints
+/// at scale 4.
+const JDK_WORKLOAD_OUT: &str = "words: 5120000 in 1884 kinds, most sa=142941 vi=142901 ka=142853 ne=142759 lo=142580\n\
+     primes below 80000000: 4669382, sum 180946446237951\n\
+     matrix 160x160 x8: checksum 774043540\n\
+     bank: 100 accounts, 8 threads, total 100000, money moved\n\
+     done\n";
+
+/// The JDK workload in gVisor: Alpine's podman runs a container whose root
+/// is Alpine's OpenJDK 25 root (fetched: `guests/alpine/fetch/jdk.txt`,
+/// `--rootfs`) with runsc as its runtime, as root and rootless; in it
+/// `javac` compiles the benchmark's multi-threaded application and `java`
+/// runs it, HotSpot's JIT compilers at work in gVisor's stub processes.
+#[test]
+fn alpine_podman_runs_the_jdk_workload_with_runsc() {
+    let Some(runsc) = runsc_dir() else { return };
+    let root = runsc_podman_root(&runsc, "podman-runsc-jdk");
+    // The container's root, its user's own for the rootless run.
+    let jdk = root.join("home/user/jdk");
+    run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("jdk")).arg(&jdk));
+    let src = repo().join("tools/bench/workloads/jdk");
+    let mut sources: Vec<String> = std::fs::read_dir(&src)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".java"))
+        .collect();
+    sources.sort();
+    std::fs::create_dir_all(jdk.join("tmp/src")).unwrap();
+    for n in &sources {
+        std::fs::copy(src.join(n), jdk.join("tmp/src").join(n)).unwrap();
+    }
+    let _workload = workload();
+    runsc_prepare(&root);
+    let bin = "/usr/lib/jvm/java-25-openjdk/bin";
+    let files: Vec<String> = sources.iter().map(|n| format!("/tmp/src/{n}")).collect();
+    let errors = "-XX:+ErrorFileToStdout";
+    let work = format!(
+        "rm -rf /tmp/out && {bin}/javac -J{errors} -d /tmp/out {} && \
+         {bin}/java {errors} -cp /tmp/out Main 4",
+        files.join(" ")
+    );
+    let run_jdk = podman_runsc(&format!("--rootfs /home/user/jdk sh -c {}", shell_quote(&work)));
+    let run = runsc_step(&root, "jdk-run", &run_jdk, false);
+    let user_run = runsc_step(&root, "jdk-user-run", &format!("{ROOTLESS_ENV} {run_jdk}"), true);
+    runsc_done(&root, "runsc-jdk");
+    for run in [&run, &user_run] {
+        assert_eq!(stdout(run), JDK_WORKLOAD_OUT, "{}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(run.status.code(), Some(0));
     }
 }
 
@@ -5470,14 +5553,7 @@ fn alpine_jdk_compiles_and_runs_a_multithreaded_application() {
     assert!(out.status.success(), "javac failed");
     let out =
         run("java", &[errors.into(), "-cp".into(), "/tmp/out".into(), "Main".into(), "4".into()]);
-    assert_eq!(
-        stdout(&out),
-        "words: 5120000 in 1884 kinds, most sa=142941 vi=142901 ka=142853 ne=142759 lo=142580\n\
-         primes below 80000000: 4669382, sum 180946446237951\n\
-         matrix 160x160 x8: checksum 774043540\n\
-         bank: 100 accounts, 8 threads, total 100000, money moved\n\
-         done\n"
-    );
+    assert_eq!(stdout(&out), JDK_WORKLOAD_OUT);
     let _ = std::fs::remove_dir_all(&root);
 }
 
