@@ -5005,9 +5005,14 @@ fn runsc_done(root: &Path, tag: &str) {
     let gone = runsc_step(
         root,
         "cgroup-removed",
+        // What the user left running (rootless podman's pause process,
+        // which keeps its user namespace) ends, as a logout's does, before
+        // the cgroups go.
         &format!(
-            "for d in /sys/fs/cgroup/{cg}/session /sys/fs/cgroup/{cg}; do \
-             if [ -d $d ]; then rmdir $d; fi; done"
+            "c=/sys/fs/cgroup/{cg}; if [ -d $c ]; then echo 1 > $c/cgroup.kill; \
+             for i in $(seq 100); do grep -q 'populated 0' $c/cgroup.events && break; \
+             sleep 0.1; done; fi; \
+             for d in $c/session $c; do if [ -d $d ]; then rmdir $d; fi; done"
         ),
         false,
     );

@@ -144,6 +144,18 @@ fn room_in(host: u64, len: u64) -> Vec<(u64, u64)> {
         .collect()
 }
 
+/// What of `[host, host + len)` is mapped by anything but the room, as
+/// `(start, end, tag)`.
+#[cfg(target_os = "macos")]
+pub fn others_in(host: u64, len: u64) -> Vec<(u64, u64, u32)> {
+    // SAFETY: this task's own port.
+    let task = unsafe { mach::mach_task_self_ };
+    crate::mm::region::tags_of(task, host, len)
+        .into_iter()
+        .filter(|&(.., tag)| tag != TAG)
+        .collect()
+}
+
 /// Whether any of `[host, host + len)` is mapped by anything but the room.
 #[cfg(target_os = "macos")]
 pub fn taken(host: u64, len: u64) -> bool {

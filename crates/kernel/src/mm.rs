@@ -789,6 +789,30 @@ fn foreign(host: u64, len: u64) -> bool {
     false
 }
 
+/// What the host has in `[host, host + len)` besides the guest's mappings,
+/// for a trace: each piece and its memory tag.
+fn host_occupants(host: u64, len: u64) -> String {
+    let end = host.saturating_add(len);
+    let mut gaps = Vec::new();
+    let mut at = host;
+    for (s, e) in guest_pieces(host, len).into_iter().chain([(end, end)]) {
+        if s > at {
+            gaps.push((at, s));
+        }
+        at = at.max(e);
+    }
+    let mut out = Vec::new();
+    for (s, e) in gaps {
+        #[cfg(target_os = "macos")]
+        for (a, b, tag) in crate::room::others_in(s, e - s) {
+            out.push(format!("{a:#x}..{b:#x} tag {tag}"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        out.push(format!("{s:#x}..{e:#x}"));
+    }
+    out.join(", ")
+}
+
 /// The first guest address of `[start, start + len)` that no mapping of
 /// the guest's covers (Linux's view: its `vma`s), if any.
 fn first_hole(start: u64, len: u64) -> Option<u64> {
@@ -2898,7 +2922,17 @@ impl<P: Platform> Kernel<P> {
             if noreplace && !crate::maps::record().areas_in(addr, addr + len).is_empty() {
                 return err(errno::EEXIST);
             }
-            if foreign(haddr, len) || self.others_hold(haddr, len) {
+            if foreign(haddr, len) {
+                self.tracer.note(&format!(
+                    "mmap at {addr:#x}+{len:#x}: fwe's own memory there ({})",
+                    host_occupants(haddr, len)
+                ));
+                return err(errno::ENOMEM);
+            }
+            if self.others_hold(haddr, len) {
+                self.tracer.note(&format!(
+                    "mmap at {addr:#x}+{len:#x}: another process of its address space holds it"
+                ));
                 return err(errno::ENOMEM);
             }
             hflags |= libc::MAP_FIXED;
