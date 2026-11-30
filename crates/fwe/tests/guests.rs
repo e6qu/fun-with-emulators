@@ -4518,6 +4518,113 @@ fn alpine_podman_runs_an_image() {
     assert_eq!(stdout(&after), "");
 }
 
+/// What the container prints in [`alpine_podman_runs_an_image_with_runsc`]:
+/// gVisor's kernel release and the first line of its log, not the host's.
+const IN_RUNSC: &str = "cat /etc/alpine-release; echo pid $$; id -u; uname -r; \
+    dmesg | head -1 | sed 's/^\\[[^]]*\\] //'; touch /made-here && echo writable; exit 5";
+
+/// The directory holding gVisor's runsc and its `gvisor-bin`, as
+/// `tools/gvisor/build.py --asahi-16k` builds them, if `FWE_RUNSC` names
+/// one: the runsc tests run only where it does (CI's `runsc-16k` job).
+fn runsc_dir() -> Option<PathBuf> {
+    let dir = std::env::var_os("FWE_RUNSC").map(PathBuf::from);
+    if dir.is_none() {
+        eprintln!("skipped: set FWE_RUNSC to a runsc built by tools/gvisor/build.py to run them");
+    }
+    dir
+}
+
+/// Alpine's podman (fetched: `guests/alpine/fetch/podman.txt`), as root,
+/// running a container of the standard `alpine` image with gVisor's runsc
+/// as its runtime (ported to 16 KiB pages, `tools/gvisor/asahi-16k.patch`),
+/// on its systrap platform: the container's programs run on gVisor's
+/// kernel, its cgroup and namespaces made by runsc; the container's exit
+/// status is podman's, and `--rm` leaves no container behind.
+#[test]
+fn alpine_podman_runs_an_image_with_runsc() {
+    let Some(runsc) = runsc_dir() else { return };
+    let root = std::env::temp_dir().join(format!("fwe-podman-runsc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("podman")).arg(&root));
+    run_checked(
+        Command::new("cp").arg("-cpR").arg(runsc.join("runsc")).arg(root.join("usr/local/bin")),
+    );
+    run_checked(
+        Command::new("cp")
+            .arg("-cpR")
+            .arg(runsc.join("gvisor-bin"))
+            .arg(root.join("usr/local/bin")),
+    );
+    let etc = root.join("etc/containers");
+    std::fs::write(
+        etc.join("storage.conf"),
+        "[storage]\ndriver = \"overlay\"\nrunroot = \"/run/containers/storage\"\n\
+         graphroot = \"/var/lib/containers/storage\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        etc.join("containers.conf"),
+        "[engine]\ncgroup_manager = \"cgroupfs\"\nevents_logger = \"file\"\n\
+         [engine.runtimes]\nrunsc = [\"/usr/local/bin/runsc\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("root")).unwrap();
+    std::fs::create_dir_all(root.join("tmp/runsc")).unwrap();
+    alpine_oci_archive("podman", &root.join("tmp/alpine.tar"), false);
+    let _workload = workload();
+    let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
+    let podman = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+        let trace = root.join("tmp/podman.trace");
+        let _ = std::fs::remove_file(&trace);
+        cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+        cmd.arg("--root").arg(&root).arg(root.join("usr/bin/podman")).args(args);
+        let out = run_bounded_for(cmd, &[], Duration::from_secs(300));
+        eprintln!(
+            "--- podman {args:?} ({}) stderr:\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if !out.status.success() && (args[0] != "run" || out.status.code().is_none()) {
+            print_last_calls(&trace);
+            let _ = std::fs::create_dir_all(&kept);
+            let _ = std::fs::copy(&trace, kept.join(format!("podman-runsc-{}.trace", args[0])));
+        }
+        out
+    };
+    let loaded = podman(&["load", "-i", "/tmp/alpine.tar"]);
+    let run = podman(&[
+        "--runtime",
+        "runsc",
+        "--runtime-flag",
+        "debug",
+        "--runtime-flag",
+        "debug-log=/tmp/runsc/",
+        "run",
+        "--rm",
+        "--network=none",
+        "alpine:3.20",
+        "sh",
+        "-c",
+        IN_RUNSC,
+    ]);
+    let after = podman(&["ps", "-a", "--format", "{{.ID}}"]);
+    // runsc's logs, for CI to keep.
+    let _ = std::fs::create_dir_all(&kept);
+    run_checked(Command::new("cp").arg("-R").arg(root.join("tmp/runsc")).arg(kept.join("runsc")));
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(stdout(&loaded).contains("Loaded image: docker.io/library/alpine:3.20"));
+    assert_eq!(
+        stdout(&run),
+        "3.20.10\npid 1\n0\n4.4.0\nStarting gVisor...\nwritable\n",
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.status.code(), Some(5));
+    assert_eq!(stdout(&after), "");
+}
+
 /// What the container prints in [`alpine_containerd_runs_an_image`].
 const IN_CONTAINERD: &str = "cat /etc/alpine-release; echo pid $$; id -u; \
     grep -E 'NoNewPrivs|Seccomp:' /proc/self/status; touch /made-here && echo writable; \
