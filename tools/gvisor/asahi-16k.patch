@@ -1,0 +1,185 @@
+gVisor for Linux on 16 KiB pages (Asahi Linux on Apple Silicon)
+
+Upstream gVisor runs on arm64 hosts with 4 KiB or 64 KiB pages only
+(hostarch.IsSupportedPageSize), so runsc does not start on a Linux kernel
+built with 16 KiB pages, as Asahi Linux's are. This patch adds what such a
+host needs, and nothing for fwe:
+
+- 16 KiB accepted as a host page size;
+- systrap's per-thread stub memory laid out for 16 KiB pages (as for
+  64 KiB, in pages of 16 KiB: guard, private stack, shared stack with the
+  message in its last page);
+- TASK_SIZE 1 << 47, the address space 16 KiB pages give with three
+  levels of tables (CONFIG_ARM64_VA_BITS_47), probed between 48 and 39
+  bits, with Linux's values for it (mmap randomization as the 48-bit
+  space, the PIE base at two thirds);
+- the stack's randomization Linux's STACK_RND_MASK, 1 GiB whatever the
+  page size (0x3ffff >> (PAGE_SHIFT - 12) pages).
+
+It applies to gVisor's `go` branch (the Go sources `go build` takes) at
+the commit tools/gvisor/build.py pins, with `git apply`.
+
+diff --git a/pkg/abi/linux/mm_arm64.go b/pkg/abi/linux/mm_arm64.go
+index 2d36f86..a0c3a2a 100644
+--- a/pkg/abi/linux/mm_arm64.go
++++ b/pkg/abi/linux/mm_arm64.go
+@@ -17,9 +17,11 @@
+ 
+ package linux
+ 
+-// Only 4K page size is supported on arm64. In this case, TASK_SIZE can
+-// be one of three values, corresponding to 3-level, 4-level and
+-// 5-level paging.
++// TASK_SIZE is one of these values: 52, 48 and 39 bits, as 4K pages give
++// with 5-, 4- and 3-level paging, and 47 bits, as 16K pages give with
++// 3-level paging (CONFIG_ARM64_VA_BITS_47, Asahi Linux's kernels on Apple
++// Silicon). A host whose own TASK_SIZE lies between two of them is taken
++// as the smaller.
+ //
+ // The array has to be sorted in decreasing order.
+-var feasibleTaskSizes = []uintptr{1 << 52, 1 << 48, 1 << 39}
++var feasibleTaskSizes = []uintptr{1 << 52, 1 << 48, 1 << 47, 1 << 39}
+diff --git a/pkg/hostarch/hostarch_arm64.go b/pkg/hostarch/hostarch_arm64.go
+index 9a3da69..5fe5b70 100644
+--- a/pkg/hostarch/hostarch_arm64.go
++++ b/pkg/hostarch/hostarch_arm64.go
+@@ -24,7 +24,7 @@ import (
+ 	"golang.org/x/sys/unix"
+ )
+ 
+-// On arm64, the host page size (4K or 64K) is read at init, so PageShift,
++// On arm64, the host page size (4K, 16K or 64K) is read at init, so PageShift,
+ // PageSize, PageMask and the HugePage values are variables. Treat them as
+ // constants; use MinPageSize or MaxPageSize for compile-time constants.
+ const (
+@@ -58,6 +58,7 @@ const (
+ var (
+ 	// PageShift is the binary log of the system page size.
+ 	// 4K pages: 2^12 = 4096
++	// 16K pages: 2^14 = 16384
+ 	// 64K pages: 2^16 = 65536
+ 	PageShift = hostPageShift()
+ 
+@@ -124,7 +125,7 @@ func hostPageShift() uint {
+ // IsSupportedPageSize returns true if gVisor supports running on hosts with
+ // the given page size.
+ func IsSupportedPageSize(size int) bool {
+-	return size == 1<<12 || size == 1<<16
++	return size == 1<<12 || size == 1<<14 || size == 1<<16
+ }
+ 
+ var (
+diff --git a/pkg/sentry/arch/arch_arm64.go b/pkg/sentry/arch/arch_arm64.go
+index 65cf367..c35be39 100644
+--- a/pkg/sentry/arch/arch_arm64.go
++++ b/pkg/sentry/arch/arch_arm64.go
+@@ -58,6 +58,24 @@ const (
+ 	preferredPIELoadAddrVA48     hostarch.Addr = maxAddr64VA48 / 3 * 2
+ )
+ 
++// --- 47-bit VA (16K pages, 3-level page tables, 128 TB) ---
++//
++// As Linux with CONFIG_ARM64_16K_PAGES and CONFIG_ARM64_VA_BITS_47 (Asahi
++// Linux on Apple Silicon): ARCH_MMAP_RND_BITS_MIN is 16 there, and the
++// randomization is that of the 48-bit space (28 bits), well within
++// ARCH_MMAP_RND_BITS_MAX (47 - 14 - 3 = 30).
++const (
++	maxAddr64VA47                hostarch.Addr = 1 << 47
++	preferredTopDownAllocMinVA47 hostarch.Addr = 0x7e4000000000
++	preferredAllocationGapVA47   hostarch.Addr = 128 << 30 // 128 GB
++	preferredPIELoadAddrVA47     hostarch.Addr = maxAddr64VA47 / 3 * 2
++)
++
++var (
++	maxMmapRand64VA47 = hostarch.Addr((1 << 28) * hostarch.PageSize) // CONFIG_ARCH_MMAP_RND_BITS=28
++	minMmapRand64VA47 = hostarch.Addr((1 << 16) * hostarch.PageSize) // ARCH_MMAP_RND_BITS_MIN=16
++)
++
+ // --- 52-bit VA (5-level page tables, 4 PB) ---
+ //
+ // Critical notes:
+@@ -83,9 +101,10 @@ const (
+ // --- VA-width independent values ---
+ var (
+ 	// maxStackRand64 is the maximum randomization to apply to the stack.
+-	// It is defined by arch/arm64/mm/mmap.c:(STACK_RND_MASK << PAGE_SHIFT) in Linux.
+-	// Fixed across all VA widths on ARM64.
+-	maxStackRand64 = hostarch.Addr(0x3ffff) << hostarch.PageShift
++	// It is defined by arch/arm64/mm/mmap.c:(STACK_RND_MASK << PAGE_SHIFT) in
++	// Linux, where STACK_RND_MASK is 0x3ffff >> (PAGE_SHIFT - 12): 1 GB with
++	// every page size, across all VA widths.
++	maxStackRand64 = hostarch.Addr(0x3ffff>>(hostarch.PageShift-12)) << hostarch.PageShift
+ )
+ 
+ var (
+@@ -145,6 +164,13 @@ func ConfigureAddressSpace(taskSize uintptr) {
+ 		preferredTopDownAllocMin = preferredTopDownAllocMinVA39
+ 		preferredAllocationGap = preferredAllocationGapVA39
+ 		preferredPIELoadAddr = preferredPIELoadAddrVA39
++	case 1 << 47:
++		maxAddr64 = maxAddr64VA47
++		maxMmapRand64 = maxMmapRand64VA47
++		minMmapRand64 = minMmapRand64VA47
++		preferredTopDownAllocMin = preferredTopDownAllocMinVA47
++		preferredAllocationGap = preferredAllocationGapVA47
++		preferredPIELoadAddr = preferredPIELoadAddrVA47
+ 	case 1 << 48:
+ 		maxAddr64 = maxAddr64VA48
+ 		maxMmapRand64 = maxMmapRand64VA48
+diff --git a/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go b/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go
+index f689dc1..fe6634e 100644
+--- a/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go
++++ b/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go
+@@ -37,6 +37,7 @@ type threadMemLayout struct {
+ // Supported page sizes, used as threadMemLayouts indices.
+ const (
+ 	pageSize4K = iota
++	pageSize16K
+ 	pageSize64K
+ 	numPageSizes
+ )
+@@ -53,6 +54,15 @@ var threadMemLayouts = [numPageSizes]threadMemLayout{
+ 		sharedStackOffset:        4 << 12,
+ 		msgOffsetFromSharedStack: 3 << 12,
+ 	},
++	pageSize16K: {
++		memSize:                  5 << 14,
++		guardSize:                1 << 14,
++		privateStackOffset:       1 << 14,
++		privateStackSize:         1 << 14,
++		sharedStackSize:          2 << 14,
++		sharedStackOffset:        3 << 14,
++		msgOffsetFromSharedStack: 1 << 14,
++	},
+ 	pageSize64K: {
+ 		memSize:                  5 << 16,
+ 		guardSize:                1 << 16,
+@@ -70,6 +80,8 @@ func hostThreadMemLayout() threadMemLayout {
+ 	switch hostarch.PageSize {
+ 	case 1 << 12:
+ 		return threadMemLayouts[pageSize4K]
++	case 1 << 14:
++		return threadMemLayouts[pageSize16K]
+ 	case 1 << 16:
+ 		return threadMemLayouts[pageSize64K]
+ 	default:
+@@ -84,7 +96,7 @@ var layout = hostThreadMemLayout()
+ // Per-thread memory layout. See the diagram in sysmsg.go.
+ var (
+ 	// PerThreadMemSize is the size of a per-thread memory region (32KB with
+-	// 4K pages, 320KB with 64K pages).
++	// 4K pages, 80KB with 16K pages, 320KB with 64K pages).
+ 	PerThreadMemSize = layout.memSize
+ 	// GuardSize is the size of an unmapped region before the signal stack (one
+ 	// page).
+@@ -92,8 +104,8 @@ var (
+ 	PerThreadPrivateStackOffset = layout.privateStackOffset
+ 	PerThreadPrivateStackSize   = layout.privateStackSize
+ 	// PerThreadSharedStackSize is the size of a per-thread stack region,
+-	// including the stack and the sysmsg (16KB with 4K pages, 128KB with 64K
+-	// pages).
++	// including the stack and the sysmsg (16KB with 4K pages, 32KB with 16K
++	// pages, 128KB with 64K pages).
+ 	PerThreadSharedStackSize   = layout.sharedStackSize
+ 	PerThreadSharedStackOffset = layout.sharedStackOffset
+ 
