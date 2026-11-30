@@ -387,8 +387,10 @@ jobs:
   # gVisor's runsc, ported to 16 KiB pages (tools/gvisor/asahi-16k.patch,
   # built by tools/gvisor/build.py from pinned commits; nothing of gVisor is
   # kept in the repository), as Podman's runtime: an image's container, and
-  # the JDK workload, as root and rootless; then the JDK workload's
-  # benchmark beside the Linux baseline's. It runs here only (FWE_RUNSC).
+  # the JDK workload, as root and rootless; upstream runsc, unpatched, in
+  # the VM on the hypervisor stand-in; then the JDK workload's benchmark
+  # beside the Linux baseline's. They run here only (FWE_RUNSC,
+  # FWE_RUNSC_UPSTREAM).
   runsc-16k:
     name: runsc 16 KiB (macos-26)
     needs: runsc-linux
@@ -408,17 +410,30 @@ jobs:
         with:
           path: ${{ runner.temp }}/runsc
           key: runsc-16k-${{ hashFiles('tools/gvisor/**', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
-      - if: steps.runsc.outputs.cache-hit != 'true'
+      # Upstream runsc, unpatched: 4 KiB pages, so in the VM.
+      - uses: actions/cache@v4
+        id: runsc-upstream
+        with:
+          path: ${{ runner.temp }}/runsc-upstream
+          key: runsc-upstream-${{ hashFiles('tools/gvisor/build.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
+      - if: steps.runsc.outputs.cache-hit != 'true' || steps.runsc-upstream.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
         with:
           go-version: "1.27.3"
           cache: false
       - if: steps.runsc.outputs.cache-hit != 'true'
         run: python3 tools/gvisor/build.py target/release/fwe target/fetched-packages "$RUNNER_TEMP/roots" "$RUNNER_TEMP/gv" "$RUNNER_TEMP/runsc" --asahi-16k
+      - if: steps.runsc-upstream.outputs.cache-hit != 'true'
+        run: python3 tools/gvisor/build.py target/release/fwe target/fetched-packages "$RUNNER_TEMP/roots" "$RUNNER_TEMP/gv-upstream" "$RUNNER_TEMP/runsc-upstream"
       # One at a time: each runs Podman, runsc and its Sentry.
       - run: cargo test -p fwe --test guests -- with_runsc --test-threads=1 --nocapture
         env:
           FWE_RUNSC: ${{ runner.temp }}/runsc
+      # Upstream runsc in the VM, on the hypervisor stand-in (Unicorn).
+      - run: brew list unicorn >/dev/null 2>&1 || brew install unicorn
+      - run: cargo test -p fwe --test guests -- hv_upstream_runsc --test-threads=1 --nocapture
+        env:
+          FWE_RUNSC_UPSTREAM: ${{ runner.temp }}/runsc-upstream
       - uses: actions/download-artifact@v4
         with:
           name: runsc-linux

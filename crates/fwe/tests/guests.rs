@@ -4900,6 +4900,49 @@ fn delegated_user_script(root: &Path) -> String {
     )
 }
 
+/// The directory holding upstream gVisor's runsc, unpatched, and its
+/// `gvisor-bin`, as `tools/gvisor/build.py` builds them without
+/// `--asahi-16k`, if `FWE_RUNSC_UPSTREAM` names one: it runs on 4 KiB
+/// pages only, so in the VM.
+fn upstream_runsc_dir() -> Option<PathBuf> {
+    let dir = std::env::var_os("FWE_RUNSC_UPSTREAM").map(PathBuf::from);
+    if dir.is_none() {
+        eprintln!(
+            "skipped: set FWE_RUNSC_UPSTREAM to an upstream runsc built by tools/gvisor/build.py"
+        );
+    }
+    dir
+}
+
+/// Upstream gVisor's runsc in the VM, whose stage-1 pages are 4 KiB as
+/// gVisor's arm64 builds need (as Asahi Linux runs it in muvm's 4 KiB VM):
+/// `runsc do` runs a program in its sandbox, its Sentry on the systrap
+/// platform, the stub processes it makes with `CLONE_VM` sharing its
+/// address space, each a VM process of its own.
+#[test]
+fn hv_upstream_runsc_runs_a_program_in_the_vm() {
+    let Some(runsc) = upstream_runsc_dir() else { return };
+    let Some(mut cmd) = hv_command() else { return };
+    let root = runsc_podman_root(&runsc, "vm-runsc");
+    cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+    let trace = root.join("tmp/runsc/vm-runsc.trace");
+    cmd.arg("--vm").arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    cmd.arg("--root").arg(&root).arg(root.join("usr/local/bin/runsc"));
+    cmd.args(["--network=none", "--platform=systrap", "--debug", "--debug-log=/tmp/runsc/"]);
+    cmd.args(["do", "/bin/echo", "hello from gVisor in the VM"]);
+    let out = run_hv_for(cmd, "runsc do", Duration::from_secs(1800));
+    if !out.status.success() {
+        print_last_calls(&trace);
+    }
+    runsc_done(&root, "vm-runsc");
+    assert_eq!(
+        stdout(&out),
+        "hello from gVisor in the VM\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// What the user's runs of podman in a [`runsc_podman_root`] need set.
 const ROOTLESS_ENV: &str = "export XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/user;";
 
