@@ -1466,6 +1466,9 @@ impl Fs {
         if let Some(rest) = absolute.strip_prefix(b"/proc/net/") {
             return self.synthetic_entry([b"/proc/self/net/", rest].concat());
         }
+        if let Some(own) = thread_self(&absolute) {
+            return self.synthetic_entry(own);
+        }
         // /proc/<pid>: the reader's own is /proc/self; another, what fwe
         // knows of it.
         let absolute = match own_or_other(&absolute) {
@@ -4567,6 +4570,25 @@ impl OtherView {
     }
 }
 
+/// The path in `/proc/self` that `/proc/thread-self` path `p` names: the
+/// calling thread's own namespaces and status files in its task directory,
+/// its process's for the rest, which its threads share.
+fn thread_self(p: &[u8]) -> Option<Vec<u8>> {
+    let rest = p.strip_prefix(b"/proc/thread-self")?;
+    if !(rest.is_empty() || rest.starts_with(b"/")) {
+        return None;
+    }
+    let own = rest.is_empty()
+        || rest == b"/ns"
+        || rest.starts_with(b"/ns/")
+        || TASK_FILES.iter().any(|f| rest.strip_prefix(b"/") == Some(*f));
+    Some(if own {
+        [format!("/proc/self/task/{}", crate::thread::tid()).as_bytes(), rest].concat()
+    } else {
+        [&b"/proc/self"[..], rest].concat()
+    })
+}
+
 /// The files of `/proc/self/task/<tid>`.
 const TASK_FILES: &[&[u8]] = &[b"stat", b"status", b"comm"];
 
@@ -4676,6 +4698,9 @@ pub(crate) fn synthetic_ino(fs_path: &[u8]) -> u64 {
 
 /// [`Fs::proc_target`] of `p`, a path in fwe's `/proc` (`/proc/42/maps`).
 pub(crate) fn proc_target_of(p: &[u8]) -> Option<(Option<Option<crate::ids::HostPid>>, Vec<u8>)> {
+    if let Some(own) = thread_self(p) {
+        return proc_target_of(&own);
+    }
     match own_or_other(p) {
         Ok(own) => Some((None, own.strip_prefix(b"/proc/self")?.to_vec())),
         Err((host, _, sub)) => Some((Some(host), sub)),

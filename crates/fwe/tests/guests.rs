@@ -2418,6 +2418,20 @@ fn sys_buses_and_classes_as_sandboxes_bind_them() {
     );
 }
 
+/// `/proc/thread-self/ns/net`, as runsc saves a thread's network namespace
+/// before it joins a container's, reads as a link and opens, from the main
+/// thread and from another (`guests/c/threadself.c`).
+#[test]
+fn thread_self_namespace_links_open_from_any_thread() {
+    // Linux 7.0's output, on arm64.
+    c_guest_prints(
+        "threadself",
+        &[],
+        "main thread: a net link 1, opened 1 (errno 0)\n\
+         other thread: a net link 1, opened 1 (errno 0)\n",
+    );
+}
+
 /// Paths through another process's root and working directory
 /// (`/proc/PID/root`, `/proc/PID/cwd`) go on in that process's mount
 /// namespace (`guests/c/procroot.c`), as runsc reaches a container's root
