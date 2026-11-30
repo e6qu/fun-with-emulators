@@ -77,7 +77,9 @@ use super::ffi::*;
 use fwe_kernel::mm::region;
 use std::collections::{BTreeMap, VecDeque};
 use std::os::raw::{c_char, c_int, c_void};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::Relaxed, Ordering::SeqCst,
+};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -391,7 +393,15 @@ struct Vcpu {
     /// Inside `uc_emu_start`.
     running: AtomicBool,
     vtimer_offset: AtomicU64,
+    /// Blocks run since the run began ([`vcpu_run`]): one that goes on
+    /// for [`LONG_RUN`] of them without leaving guest code is reported.
+    blocks: AtomicU64,
 }
+
+/// Blocks (a few seconds' worth) after which a run that has not left guest
+/// code is reported once, with where it is: what a test that hangs in a
+/// loop of the guest's is read by.
+const LONG_RUN: u64 = 1 << 26;
 
 /// What only the owner thread (or a mapping change, under the turn) uses.
 struct Engine {
@@ -1057,6 +1067,7 @@ pub fn vcpu_create(
         guarded: Mutex::new(std::collections::BTreeSet::new()),
         any_guarded: AtomicBool::new(false),
         hook_stopped: AtomicBool::new(false),
+        blocks: AtomicU64::new(0),
         running: AtomicBool::new(false),
         vtimer_offset: AtomicU64::new(0),
     }));
@@ -1136,6 +1147,7 @@ pub fn vcpu_run(id: hv_vcpu_t) -> hv_return_t {
     // SAFETY: the vCPU's exit record, written only here.
     let exit = unsafe { &mut *v.exit };
     let me = id as usize;
+    v.blocks.store(0, Relaxed);
     loop {
         let cancelled = || v.cancel.load(SeqCst);
         if v.cancel.swap(false, SeqCst) {
@@ -1453,6 +1465,19 @@ extern "C" fn on_block(uc: Uc, addr: u64, _size: u32, d: *mut c_void) {
             unsafe { (api().emu_stop)(uc) };
             return;
         }
+    }
+    if v.blocks.fetch_add(1, Relaxed) == LONG_RUN {
+        let ttbr0 = v.ttbr0.load(SeqCst);
+        note(&format!(
+            "vcpu long in guest code: pc {addr:#x} ({:#010x}) x0 {:#x} x8 {:#x} lr {:#x} \
+             sp {:#x} pstate {:#x}",
+            fetch_va(ttbr0, addr).unwrap_or(0),
+            read(uc, xreg(0)),
+            read(uc, xreg(8)),
+            read(uc, xreg(30)),
+            read(uc, R_SP),
+            read(uc, R_PSTATE)
+        ));
     }
     if v.cancel.load(SeqCst) || v.yield_now.swap(false, SeqCst) {
         v.hook_stopped.store(true, SeqCst);
