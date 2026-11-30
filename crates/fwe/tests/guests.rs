@@ -103,6 +103,13 @@ fn run_vm_bounded_for(mut cmd: Command, limit: Duration) -> Output {
         while lingering() && start.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(20));
         }
+        // What the guest wrote before, which the failure is to be read by.
+        eprintln!(
+            "--- the guest's output ({}):\n{}\n--- its standard error:\n{}",
+            out.0.status,
+            String::from_utf8_lossy(&out.0.stdout),
+            String::from_utf8_lossy(&out.0.stderr)
+        );
         panic!("a process of a VM test outlived it (process group {pgid})");
     }
     out.0
@@ -3190,7 +3197,9 @@ fn hv_processes_share_an_address_space() {
         let prog = build_c_dynamic(name, Libc::Musl, true);
         let root = libc_rootfs(Libc::Musl, &format!("vm-{name}"));
         let Some(mut cmd) = hv_command() else { return };
-        cmd.arg("--vm").arg("--root").arg(&root).arg(&prog);
+        // Traced: every member's calls, in its standard error, for a
+        // failure to be read by.
+        cmd.arg("--vm").arg("--strace").arg("--root").arg(&root).arg(&prog);
         let out = run_hv(cmd, name);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(stdout(&out), want, "{name}: {}", String::from_utf8_lossy(&out.stderr));
