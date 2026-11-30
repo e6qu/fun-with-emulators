@@ -1015,14 +1015,19 @@ tracee, written as `/proc/self/mem` writes (code too, its instructions
 fetched afresh, in the VM as well). Its `wait4` and `waitid` report a
 tracee's stop from the mailbox before the host's children, looking again
 as tracees stop, and the end of a tracee that is not its child, which the
-tracee leaves in its mailbox. A wait for a process group matches a traced
+tracee leaves in its mailbox, and which the tracer's wait reports even
+once the tracee is gone. A wait for a process group matches a traced
 thread by its process's group; a wait for a thread looks only at its
 mailbox (it is no host child).
 
 - **Events:** a fork, vfork or clone a tracer follows
-  (`PTRACE_O_TRACEFORK` and the like) stops the parent with the event and
-  starts the child traced, stopped by `SIGSTOP`, with its parent's options
-  (in the VM through the fork's snapshot). A followed thread
+  (`PTRACE_O_TRACEFORK` and the like, or `CLONE_PTRACE`) stops the parent
+  with the event (`CLONE_PTRACE` alone raises none) and starts the child
+  traced, stopped by `SIGSTOP`, with its parent's options. The child is
+  the tracer's before the clone returns, as Linux's `ptrace_init_task`
+  links it: the native fork's parent makes its mailbox while the child
+  waits to go on (`ptrace::link_child`), and the VM's child links itself
+  from the fork's snapshot before it tells its parent it is ready. A followed thread
   (`PTRACE_O_TRACECLONE`) starts traced the same way, stops on its own
   while the process's other threads go on, and its end is reported by its
   tid. The exit event comes before a process ends, and

@@ -390,6 +390,11 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
                         let sig =
                             if flags & cl::CLONE_PARENT != 0 { 0 } else { flags & cl::CSIGNAL };
                         reaper::set_exit_signal(child, sig);
+                        // Its tracer's from the clone on (`CLONE_PTRACE`,
+                        // `PTRACE_O_TRACEFORK`), before the call returns.
+                        if let Some(c) = fwe_kernel::ids::HostPid::new(child) {
+                            fwe_kernel::ptrace::link_child(c);
+                        }
                         // Its record written here, where every page is
                         // mapped already, before it goes on.
                         if k.fork_write_child(&token, child) { WROTE } else { GO }
@@ -930,7 +935,7 @@ fn wait4_tracer(
             return i64::from(t.number());
         }
         if let Some(i) = thread {
-            if !fwe_kernel::ptrace::traces(i) {
+            if !fwe_kernel::ptrace::owes(i) {
                 return err(errno::ECHILD);
             }
             if host_options & libc::WNOHANG != 0 {
@@ -960,7 +965,7 @@ fn wait4_tracer(
         );
         // A traced process that is not a child is no host child to wait for.
         let traced_other = r == err(errno::ECHILD)
-            && (pid > 0 && tracee.is_some_and(fwe_kernel::ptrace::traces) || pid == -1);
+            && (pid > 0 && tracee.is_some_and(fwe_kernel::ptrace::owes) || pid == -1);
         if r != 0 && !(traced_other && pid > 0) {
             return r;
         }
@@ -1022,7 +1027,7 @@ fn waitid_tracer(
             return 1;
         }
         if let Some(i) = thread {
-            if !fwe_kernel::ptrace::traces(i) {
+            if !fwe_kernel::ptrace::owes(i) {
                 return err(errno::ECHILD);
             }
             if host_options & libc::WNOHANG != 0 {
@@ -1064,7 +1069,7 @@ fn waitid_tracer(
         }
         let traced_other = r == err(errno::ECHILD)
             && idtype == libc::P_PID
-            && tracee.is_some_and(fwe_kernel::ptrace::traces);
+            && tracee.is_some_and(fwe_kernel::ptrace::owes);
         if r < 0 && !traced_other {
             return r;
         }

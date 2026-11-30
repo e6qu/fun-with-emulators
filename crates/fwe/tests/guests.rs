@@ -2274,6 +2274,19 @@ fn a_shared_futex_mapped_after_a_clone_vm_is_woken_from_outside() {
     );
 }
 
+/// A traced process's clone with `CLONE_PTRACE` makes a child its tracer
+/// traces from the clone on: the tracer's wait for it as the clone returns
+/// finds its first `SIGSTOP`, then its end (`guests/c/cloneptrace.c`).
+#[test]
+fn a_clone_ptrace_child_is_the_tracers_as_the_clone_returns() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "cloneptrace",
+        &[],
+        "the clone's child the tracer's at once: 1, its end seen by the tracer: 1, by its parent: 1\n",
+    );
+}
+
 /// A child forked by a process that shares its address space with another
 /// stops itself, and its parent sees the stop and the exit after its
 /// continue: the child holds none of its parent's locks
