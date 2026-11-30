@@ -440,6 +440,21 @@ mod tests {
         assert_eq!(t.translate(VA_LIMIT + 0x10158), None);
     }
 
+    /// An IPA moves by offsets, tells how far it is past another, and
+    /// compares with a guest address by its bias; its number is only
+    /// taken out on purpose.
+    #[test]
+    fn ipas_are_offsets_apart() {
+        let base = Ipa::new(0x1000_0000);
+        let at = base + 0x2345;
+        assert_eq!(at.raw(), 0x1000_2345);
+        assert_eq!(at.since(base), 0x2345);
+        // Two mappings of the same pages from different addresses alike.
+        assert_eq!((base + 0x1000).bias(0x40_1000), base.bias(0x40_0000));
+        assert_ne!((base + 0x2000).bias(0x40_1000), base.bias(0x40_0000));
+        assert_eq!(format!("{at:#x}"), "0x10002345");
+    }
+
     #[test]
     fn descriptors_are_the_architectures() {
         let d = page_descriptor(Ipa::new(0x1234_5000), RX);

@@ -165,12 +165,11 @@ impl Drop for HostMap {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
     /// A mapping lives as long as its owner.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_host_mapping_lives_as_long_as_its_owner() {
         let page = crate::mm::host_page_size() as usize;
