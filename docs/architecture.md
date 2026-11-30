@@ -952,7 +952,10 @@ Stops (`SIGSTOP`, the default action of `SIGTSTP`, `SIGTTIN`, `SIGTTOU`,
   group's lock held for the parent (`keylock::Held::leave_held`), not as
   its own. `SIGSTOP` between fwe's processes
   goes through the mailbox for this, dated by the target's count of
-  `SIGCONT`s, so a stop sent before the latest `SIGCONT` is not taken.
+  `SIGCONT`s, so a stop sent before the latest `SIGCONT` is not taken,
+  traced or not (Linux's `do_signal_stop`). The count a pending stop
+  signal was sent at is kept beside that count, in the process's mailbox:
+  a new process starts both afresh, an `execve` keeps both.
 - The stop is fwe's (`signal::job_stop`): the stopping thread wakes the
   others, which then wait for the kernel lock it keeps (a thread in the
   program's code takes its wake under that lock, one in a host call ends

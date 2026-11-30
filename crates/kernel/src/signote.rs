@@ -284,7 +284,32 @@ const CONT_SEEN_AT: usize = CONTINUED_AT + 4;
 /// [`nudge_stopped`]), so one that comes as the process goes to sleep is
 /// not missed.
 const PARK_AT: usize = CONTINUED_AT + 5;
-const _: () = assert!(PARK_AT < crate::procstore::MAILBOX_WORDS - 1);
+/// The count of continues ([`CONTINUED_AT`]) when the latest stop signal
+/// pending for the process was sent ([`stop_sent_at`]): kept beside that
+/// count, the process's own as it is, a new process's afresh and an
+/// `execve`'s kept.
+const STOP_SENT_AT: usize = CONTINUED_AT + 6;
+const _: () = assert!(STOP_SENT_AT < crate::procstore::MAILBOX_WORDS - 1);
+
+/// A stop signal pending for this process was sent when it had been
+/// continued `count` times (the latest such count is kept). Async-signal-
+/// safe (with no mailbox, it was never continued, and nothing is kept).
+pub fn stop_sent_at(count: u64) {
+    if let Some(w) =
+        crate::procstore::mailbox(crate::host::pid_now()).and_then(|mb| mb.get(STOP_SENT_AT))
+    {
+        w.fetch_max(count, SeqCst);
+    }
+}
+
+/// How many times this process had been continued when the latest stop
+/// signal pending for it was sent ([`stop_sent_at`]): 0 with none.
+/// Async-signal-safe.
+pub fn stop_sent() -> u64 {
+    crate::procstore::mailbox(crate::host::pid_now())
+        .and_then(|mb| mb.get(STOP_SENT_AT))
+        .map_or(0, |w| w.load(SeqCst))
+}
 
 /// How many times host process `pid` has been continued ([`continuing`]): 0
 /// while it has no mailbox. Async-signal-safe once the store is mapped.
@@ -341,7 +366,7 @@ pub fn park_word() -> &'static AtomicU64 {
 /// in a mailbox it might share is not its. Async-signal-safe.
 pub fn job_reset() {
     let Some(mb) = crate::procstore::mailbox(crate::host::pid_now()) else { return };
-    for i in [STOP_AT, STOP_SEEN_AT, CONT_AT, CONT_SEEN_AT] {
+    for i in [STOP_AT, STOP_SEEN_AT, CONT_AT, CONT_SEEN_AT, STOP_SENT_AT] {
         if let Some(w) = mb.get(i) {
             w.store(0, SeqCst);
         }

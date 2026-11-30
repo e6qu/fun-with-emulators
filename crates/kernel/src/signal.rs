@@ -279,16 +279,14 @@ pub fn discarded_by_continue(sig: u64, code: i32) -> bool {
     stops(sig) && code != crate::ptrace::POKE_CODE
 }
 
-/// How many times this process had been continued
-/// ([`crate::signote::continued`]) when the latest stop signal pending for
-/// it was sent: one sent before the process was last continued is not
-/// taken, as Linux discards a pending stop signal as `SIGCONT` is sent.
-static STOP_SENT_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// A stop signal pending for this process was sent when it had been
-/// continued `count` times. Async-signal-safe.
+/// continued `count` times ([`crate::signote::continued`]): one sent
+/// before the process was last continued is not taken, as Linux discards a
+/// pending stop signal as `SIGCONT` is sent ([`stop_stands`]). The count
+/// is the process's, in its mailbox ([`crate::signote::stop_sent_at`]).
+/// Async-signal-safe.
 pub fn stop_sent_at(count: u64) {
-    STOP_SENT_AT.fetch_max(count, std::sync::atomic::Ordering::SeqCst);
+    crate::signote::stop_sent_at(count);
     // A `SIGCONT` pending goes, as Linux discards one as a stop signal is
     // sent.
     thread::discard_process(signal::SIGCONT);
@@ -303,8 +301,7 @@ pub fn stop_sent_now() {
 /// Whether the stop signal pending for this process is still to be taken:
 /// the process was not continued since it was sent.
 pub(crate) fn stop_stands() -> bool {
-    STOP_SENT_AT.load(std::sync::atomic::Ordering::SeqCst)
-        >= crate::signote::continued(host::pid_now())
+    crate::signote::stop_sent() >= crate::signote::continued(host::pid_now())
 }
 
 /// Stop fwe process `target` with stop signal `sig` (`SIGSTOP` above all,
@@ -863,15 +860,16 @@ impl<P: Platform> Kernel<P> {
                 signal::SIG_DFL if unkillable_init() && !forced_fault(sig, &info) => {}
                 signal::SIG_DFL => match signal::default_action(sig) {
                     signal::Default::Terminate => self.terminate_with(sig, Some(regs)),
+                    // One sent before the process was last continued is
+                    // gone, traced or not, as Linux's `do_signal_stop`
+                    // ignores a stop signal a `SIGCONT` came after.
+                    signal::Default::Stop if !stop_stands() => {}
                     // A traced thread's group-stop is its tracer's to see
                     // and end.
                     signal::Default::Stop if crate::ptrace::traced() => {
                         let stop = crate::ptrace::Stop::group(sig, info);
                         return Some(Met { stop, then: Then::Raise });
                     }
-                    // One sent before the process was last continued is
-                    // gone.
-                    signal::Default::Stop if !stop_stands() => {}
                     signal::Default::Stop => job_stop(&mut self.platform, sig),
                     signal::Default::Ignore | signal::Default::Continue => {}
                 },

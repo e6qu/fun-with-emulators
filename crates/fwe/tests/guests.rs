@@ -2569,6 +2569,28 @@ fn a_tracer_attaches_again_to_a_tracee_it_left_stopped() {
     );
 }
 
+/// A stop signal sent before a `SIGCONT` is not taken, by a traced process
+/// or one just detached, as Linux's `do_signal_stop` ignores it, whatever
+/// stops the process's parent took before it forked
+/// (`guests/c/stalestop.c`).
+#[test]
+fn a_stop_signal_sent_before_a_sigcont_is_not_taken() {
+    // Linux 7.0's output, on arm64.
+    c_guest_prints(
+        "stalestop",
+        &[],
+        "child stopped for its SIGSTOP: 1\n\
+         resumed with it after a SIGCONT, went on and exited: 1\n",
+    );
+    // Traced, it stops next for the SIGCONT, its tracer's to see.
+    c_guest_prints(
+        "stalestop",
+        &["traced"],
+        "child stopped for its SIGSTOP: 1\nthen stopped for: 18\n\
+         resumed with it after a SIGCONT, went on and exited: 1\n",
+    );
+}
+
 /// A tracer that detaches with SIGSTOP as the signal to deliver and at once
 /// sends a SIGCONT, as gVisor's Sentry readies a stub's system-call thread,
 /// leaves its tracee running: the SIGCONT is the later, however late the
