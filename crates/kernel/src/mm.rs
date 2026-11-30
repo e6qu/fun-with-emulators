@@ -776,8 +776,13 @@ pub(crate) fn tests_guest_pieces(host: u64, len: u64) -> Vec<(u64, u64)> {
 
 /// Whether any of host range `[host, host + len)` is host memory that is
 /// not the guest's: fwe's own, which no guest call maps over (to the
-/// guest, that place is taken).
+/// guest, that place is taken), or the low 4 GiB macOS keeps on arm64,
+/// below every mapping a process can make there.
 fn foreign(host: u64, len: u64) -> bool {
+    #[cfg(target_os = "macos")]
+    if host < crate::room::BOTTOM {
+        return true;
+    }
     let end = host.saturating_add(len);
     let mut at = host;
     for (s, e) in guest_pieces(host, len).into_iter().chain([(end, end)]) {
@@ -792,6 +797,10 @@ fn foreign(host: u64, len: u64) -> bool {
 /// What the host has in `[host, host + len)` besides the guest's mappings,
 /// for a trace: each piece and its memory tag.
 fn host_occupants(host: u64, len: u64) -> String {
+    #[cfg(target_os = "macos")]
+    if host < crate::room::BOTTOM {
+        return "the low 4 GiB, which macOS keeps".into();
+    }
     let end = host.saturating_add(len);
     let mut gaps = Vec::new();
     let mut at = host;
@@ -3098,10 +3107,12 @@ impl<P: Platform> Kernel<P> {
         let (host_fd, host_offset) =
             if anonymous || copied { (-1, 0) } else { (fd as i32, offset) };
         // A fixed place: none of fwe's own memory in it, which the guest
-        // cannot have (`ENOMEM`, as for a place past its address space);
-        // with `MAP_FIXED_NOREPLACE`, none of the guest's either
-        // (`EEXIST`), and then the place is taken exactly.
+        // cannot have: `MAP_FIXED` cannot replace it (`ENOMEM`, as for a
+        // place past its address space), and to `MAP_FIXED_NOREPLACE` the
+        // place is taken (`EEXIST`), as it is where the guest's own memory
+        // is; then the place is taken exactly.
         if fixed {
+            let taken = if noreplace { errno::EEXIST } else { errno::ENOMEM };
             if noreplace && !crate::maps::record().areas_in(addr, addr + len).is_empty() {
                 return err(errno::EEXIST);
             }
@@ -3110,13 +3121,13 @@ impl<P: Platform> Kernel<P> {
                     "mmap at {addr:#x}+{len:#x}: fwe's own memory there ({})",
                     host_occupants(haddr, len)
                 ));
-                return err(errno::ENOMEM);
+                return err(taken);
             }
             if self.others_hold(haddr, len) {
                 self.tracer.note(&format!(
                     "mmap at {addr:#x}+{len:#x}: another process of its address space holds it"
                 ));
-                return err(errno::ENOMEM);
+                return err(taken);
             }
             hflags |= libc::MAP_FIXED;
         }

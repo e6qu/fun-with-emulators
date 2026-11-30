@@ -3,7 +3,10 @@
  * as on Linux, for a process without CAP_SYS_RAWIO (the program runs as
  * nobody). Natively it is 4 GiB, which macOS reserves on arm64, so a
  * program that places its own processes' memory (gVisor's Sentry) keeps
- * it where fwe can map it. */
+ * it where fwe can map it. Root, with CAP_SYS_RAWIO, maps below it where
+ * nothing is; natively the host's reserved memory is there, and a place
+ * asked for with MAP_FIXED_NOREPLACE is taken (EEXIST), as a program that
+ * looks for room so (LTP's munmap04) expects, never out of memory. */
 typedef unsigned long size_t;
 
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off);
@@ -23,9 +26,17 @@ int setuid(unsigned uid);
 #define MAP_ANONYMOUS 0x20
 #define MAP_FIXED_NOREPLACE 0x100000
 #define FAILED ((void *)-1)
+#define EEXIST 17
+#define LOW ((void *)0x10000000UL)
+int munmap(void *addr, size_t len);
 
 int main(void) {
-    if (getuid() == 0 && (setgid(65534) != 0 || setuid(65534) != 0)) return 2;
+    if (getuid() != 0) return 3;
+    void *low = mmap(LOW, 3 << 14, 0, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    int placed = low == LOW && munmap(low, 3 << 14) == 0;
+    printf("as root, not replacing, below it: mapped or taken: %d\n",
+           placed || (low == FAILED && *__errno_location() == EEXIST));
+    if (setgid(65534) != 0 || setuid(65534) != 0) return 2;
     char buf[32] = {0};
     int fd = open("/proc/sys/vm/mmap_min_addr", 0);
     read(fd, buf, sizeof buf - 1);

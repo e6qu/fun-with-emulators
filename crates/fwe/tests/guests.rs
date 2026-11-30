@@ -2447,14 +2447,18 @@ fn proc_pid_files_are_timed_at_the_process_start() {
 /// 4 GiB, which macOS reserves on arm64. A fixed mapping below it is
 /// refused to a process without `CAP_SYS_RAWIO` and a hint below it not
 /// taken (`guests/c/mmapmin.c`), so gVisor's
-/// Sentry places its programs' memory where fwe can map it.
+/// Sentry places its programs' memory where fwe can map it. To root, a
+/// place there asked for with `MAP_FIXED_NOREPLACE` is mapped (Linux) or
+/// taken (`EEXIST`, natively), as LTP's `munmap04` expects as it looks for
+/// room.
 #[test]
 fn mappings_stay_at_or_above_mmap_min_addr() {
     // Linux 7.0's output on arm64, with `vm.mmap_min_addr` set to 4 GiB.
     c_guest_prints(
         "mmapmin",
         &[],
-        "vm.mmap_min_addr: 4294967296\nfixed below it: errno 1\n\
+        "as root, not replacing, below it: mapped or taken: 1\n\
+         vm.mmap_min_addr: 4294967296\nfixed below it: errno 1\n\
          fixed, not replacing, below it: errno 1\n\
          a hint below it, placed at or above it: 1\n",
     );
