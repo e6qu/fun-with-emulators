@@ -68,6 +68,8 @@ thread_local! {
 #[must_use = "dropped at once, it lets go at once"]
 pub struct Held {
     _lock: crate::keylock::Held,
+    /// Its place in the lock order, let go after the lock.
+    _rank: crate::lockrank::Ranked,
 }
 
 impl Drop for Held {
@@ -104,9 +106,11 @@ impl Held {
     pub fn forget_in_child(self) {
         let held = std::mem::ManuallyDrop::new(self);
         HOLDING.set(false);
-        // SAFETY: the lock is read out of `held` once; `held` itself is
-        // never dropped or used again.
+        // SAFETY: the lock and its rank are each read out of `held` once;
+        // `held` itself is never dropped or used again.
         unsafe { std::ptr::read(&held._lock) }.leave_held();
+        // SAFETY: as above.
+        drop(unsafe { std::ptr::read(&held._rank) });
     }
 }
 
@@ -119,9 +123,11 @@ pub fn lock() -> Option<Held> {
     if g == 0 || HOLDING.get() {
         return None;
     }
+    // The order checked before the lock is waited for.
+    let rank = crate::lockrank::take(crate::lockrank::Rank::Group);
     let l = crate::keylock::lock_always(crate::procstore::Area::MmGroups, (g, 0));
     HOLDING.set(true);
-    Some(Held { _lock: l })
+    Some(Held { _lock: l, _rank: rank })
 }
 
 /// Whether call `n` with arguments `a` can change the address space: what

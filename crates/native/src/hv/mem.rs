@@ -168,8 +168,32 @@ pub struct Mem {
 
 static MEM: Mutex<Option<Mem>> = Mutex::new(None);
 
-pub fn mem() -> MutexGuard<'static, Option<Mem>> {
-    MEM.lock().unwrap_or_else(|e| e.into_inner())
+/// The records, held ([`mem`]).
+pub struct MemHeld {
+    guard: MutexGuard<'static, Option<Mem>>,
+    /// Its place in the lock order (above the group's), let go after it.
+    _rank: fwe_kernel::lockrank::Ranked,
+}
+
+impl std::ops::Deref for MemHeld {
+    type Target = Option<Mem>;
+
+    fn deref(&self) -> &Option<Mem> {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for MemHeld {
+    fn deref_mut(&mut self) -> &mut Option<Mem> {
+        &mut self.guard
+    }
+}
+
+/// The records of the guest's memory, locked: taken after the group's
+/// lock, never before it ([`fwe_kernel::lockrank`]).
+pub fn mem() -> MemHeld {
+    let rank = fwe_kernel::lockrank::take(fwe_kernel::lockrank::Rank::Mem);
+    MemHeld { guard: MEM.lock().unwrap_or_else(|e| e.into_inner()), _rank: rank }
 }
 
 /// Start managing the guest's memory (after [`vm::create`]).
