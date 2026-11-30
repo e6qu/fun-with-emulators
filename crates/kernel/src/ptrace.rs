@@ -672,7 +672,7 @@ pub fn exiting(status: i32) {
         }
     }
     // A tracer that ends takes the tracees that asked it to with it
-    // (`PTRACE_O_EXITKILL`).
+    // (`PTRACE_O_EXITKILL`): those still there.
     if let Some(inbox) = open(inbox_tag(me()), None) {
         for slot in &inbox.0[1..] {
             let pid = slot.load(Ordering::Acquire) as i32;
@@ -682,7 +682,9 @@ pub fn exiting(status: i32) {
             if let Some(mb) = open(mailbox_tag(pid), None)
                 && mb.word(W_TRACER).load(Ordering::Acquire) == me() as u64
                 && mb.word(W_OPTIONS).load(Ordering::Acquire) & PTRACE_O_EXITKILL != 0
+                && !ended(&mb)
                 && let Some(pid) = HostPid::new(pid)
+                && crate::host::is_fwe(pid)
             {
                 crate::host::kill_process(pid, libc::SIGKILL);
             }

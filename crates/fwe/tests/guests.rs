@@ -2418,15 +2418,27 @@ fn sys_buses_and_classes_as_sandboxes_bind_them() {
     );
 }
 
-/// A tracer that ends without detaching leaves its tracee as Linux does.
+/// A tracer that ends without detaching leaves its tracee as Linux does;
+/// one that asked for its tracee to end with it, and outlived it, ends
+/// with nothing to kill, and fwe sends no signal.
 #[test]
 fn a_tracer_that_ends_leaves_its_tracee_as_linux_does() {
+    let prog = build_c_dynamic("tracerends", Libc::Glibc, true);
+    let root = libc_rootfs(Libc::Glibc, "glibc-tracerends");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--root").arg(&root).arg(&prog);
+    let out = run_bounded(cmd);
+    let _ = std::fs::remove_dir_all(&root);
+    let err = String::from_utf8_lossy(&out.stderr);
     // Linux 7.0's output, on arm64.
-    c_guest_prints(
-        "tracerends",
-        &[],
-        "left at the attach's stop: running\ncontinued, then left: running\n",
+    assert_eq!(
+        stdout(&out),
+        "left at the attach's stop: running\ncontinued, then left: running\n\
+         a tracer that outlived its tracee ends: 0\n",
+        "{err}"
     );
+    assert!(!err.contains("refused"), "{err}");
+    assert_eq!(out.status.code(), Some(0));
 }
 
 /// A tracer that detaches from its tracee with a SIGSTOP pending, so it
