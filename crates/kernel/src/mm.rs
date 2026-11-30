@@ -366,9 +366,24 @@ fn zero_guest(start: u64, len: u64) {
     }
 }
 
-/// `vm.mmap_min_addr`: the lowest address a mapping can be made at
-/// without `CAP_SYS_RAWIO` (Linux's arm64 default).
+/// Linux's arm64 default `vm.mmap_min_addr`.
 pub const MMAP_MIN_ADDR: u64 = 65536;
+
+/// `vm.mmap_min_addr` ([`Platform::mmap_min_addr`]), set as the kernel is
+/// made.
+static MMAP_MIN: AtomicU64 = AtomicU64::new(MMAP_MIN_ADDR);
+
+/// Set `vm.mmap_min_addr`.
+pub fn set_mmap_min_addr(addr: u64) {
+    MMAP_MIN.store(addr, Ordering::Relaxed);
+}
+
+/// `vm.mmap_min_addr`: the lowest address a mapping can be made at
+/// without `CAP_SYS_RAWIO`. Linux's default, or the backend's lowest
+/// (4 GiB natively, which macOS reserves on arm64).
+pub fn mmap_min_addr() -> u64 {
+    MMAP_MIN.load(Ordering::Relaxed)
+}
 
 impl<P: Platform> Kernel<P> {
     /// In a fork child (not one sharing the memory): the ranges given
@@ -1592,7 +1607,7 @@ impl<P: Platform> Kernel<P> {
     /// `vm.mmap_min_addr`, or with `CAP_SYS_RAWIO` in the initial user
     /// namespace, as Linux's `cap_mmap_addr` (`EPERM` otherwise).
     fn may_map_at(&self, addr: u64) -> bool {
-        addr >= MMAP_MIN_ADDR || self.creds.has(crate::caps::CAP_SYS_RAWIO)
+        addr >= mmap_min_addr() || self.creds.has(crate::caps::CAP_SYS_RAWIO)
     }
 
     pub(crate) fn sys_mmap(

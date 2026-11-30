@@ -382,6 +382,13 @@ pub trait Platform {
         1 << 47
     }
 
+    /// `vm.mmap_min_addr`: the lowest address a guest mapping can be at.
+    /// Linux's default; the native backend's own lowest, which the host
+    /// sets.
+    fn mmap_min_addr(&self) -> u64 {
+        mm::MMAP_MIN_ADDR
+    }
+
     /// Where to put a guest mapping of `len` bytes the guest did not place
     /// itself, or `None` to let the host choose. A backend that keeps guest
     /// memory in a range of its own returns an address there.
@@ -469,6 +476,7 @@ impl<P: Platform> Kernel<P> {
         };
         maps::set_page_size(page_size);
         mm::set_task_size(platform.task_size());
+        mm::set_mmap_min_addr(platform.mmap_min_addr());
         Kernel {
             platform,
             tracer,

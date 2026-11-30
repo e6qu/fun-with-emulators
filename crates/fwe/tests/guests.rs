@@ -2418,6 +2418,23 @@ fn sys_buses_and_classes_as_sandboxes_bind_them() {
     );
 }
 
+/// `vm.mmap_min_addr` is the lowest address a mapping can be at: natively
+/// 4 GiB, which macOS reserves on arm64. A fixed mapping below it is
+/// refused to a process without `CAP_SYS_RAWIO` and a hint below it not
+/// taken (`guests/c/mmapmin.c`), so gVisor's
+/// Sentry places its programs' memory where fwe can map it.
+#[test]
+fn mappings_stay_at_or_above_mmap_min_addr() {
+    // Linux 7.0's output on arm64, with `vm.mmap_min_addr` set to 4 GiB.
+    c_guest_prints(
+        "mmapmin",
+        &[],
+        "vm.mmap_min_addr: 4294967296\nfixed below it: errno 1\n\
+         fixed, not replacing, below it: errno 1\n\
+         a hint below it, placed at or above it: 1\n",
+    );
+}
+
 /// A directory of an overlay sent to another process (`SCM_RIGHTS`), as
 /// runsc's gofer sends the container's root to its Sentry: lookups
 /// relative to the received descriptor find every layer's files
@@ -2540,6 +2557,21 @@ fn a_tracer_attaches_again_to_a_tracee_it_left_stopped() {
         &["followed"],
         "made traced: stopped by 19\n\
          detached with a SIGSTOP pending and attached again, stopped for it at once: 20 of 20\n",
+    );
+}
+
+/// A tracer that detaches with SIGSTOP as the signal to deliver and at once
+/// sends a SIGCONT, as gVisor's Sentry readies a stub's system-call thread,
+/// leaves its tracee running: the SIGCONT is the later, however late the
+/// tracee takes the SIGSTOP (`guests/c/reattach.c`).
+#[test]
+fn a_sigcont_after_a_detach_with_sigstop_leaves_the_tracee_running() {
+    // Linux 7.0's output, on arm64.
+    c_guest_prints(
+        "reattach",
+        &["detachstop"],
+        "made traced: stopped by 19\n\
+         detached with SIGSTOP, then sent SIGCONT, went on: 50 of 50\n",
     );
 }
 

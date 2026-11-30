@@ -97,7 +97,7 @@ impl Layout {
     /// every address within the space a mapping can use, the pairs in
     /// order (`EINVAL`), and the break and data within the limit.
     pub fn validate(&self, data_limit: u64) -> Result<(), i32> {
-        let min = crate::mm::MMAP_MIN_ADDR;
+        let min = crate::mm::mmap_min_addr();
         if self.fields().iter().any(|&v| v >= TASK_SIZE || v < min) {
             return Err(errno::EINVAL);
         }
@@ -246,7 +246,7 @@ impl<P: Platform> Kernel<P> {
             PR_SET_MM_AUXV => return self.set_auxv(addr, arg4).map_or_else(err, |()| 0),
             _ => {}
         }
-        if !(crate::mm::MMAP_MIN_ADDR..TASK_SIZE).contains(&addr) {
+        if !(crate::mm::mmap_min_addr()..TASK_SIZE).contains(&addr) {
             return err(errno::EINVAL);
         }
         let mut l = self.layout();

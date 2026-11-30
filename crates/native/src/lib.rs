@@ -160,6 +160,14 @@ impl NativePlatform {
 }
 
 impl Platform for NativePlatform {
+    /// Nothing maps below the host's lowest address (macOS reserves the
+    /// low 4 GiB on arm64), which the guest is told as Linux's
+    /// `vm.mmap_min_addr`: a sandbox that is the kernel of its own
+    /// programs (gVisor's Sentry) places their memory above it.
+    fn mmap_min_addr(&self) -> u64 {
+        loader::host_min_address().max(fwe_kernel::mm::MMAP_MIN_ADDR)
+    }
+
     fn thread_pointer(&self) -> u64 {
         let key = (thread_pointer_slot() / 8) as libc::pthread_key_t;
         // SAFETY: `key` is the process-wide key fwe allocated for the slot.
