@@ -55,6 +55,7 @@ pub struct NewSegment {
     pub file_offset: u64,
     pub writable: bool,
     pub private: bool,
+    pub key: Option<(u64, u64, u64)>,
 }
 
 /// What a change did to the VM's records, beside the kernel's.
@@ -211,6 +212,7 @@ fn encode(c: &VmChange, files: &mut Vec<Arc<OwnedFd>>) -> Vec<u8> {
         e.u64(s.file_offset);
         e.bool(s.writable);
         e.bool(s.private);
+        mem::save_key(&mut e, s.key);
     }
     e.u64(c.gone.len() as u64);
     for &id in &c.gone {
@@ -266,7 +268,8 @@ fn decode(bytes: &[u8], files: &[Option<Arc<OwnedFd>>]) -> Result<VmChange, Stri
         let (id, len, ipa) = (d.u64(), d.u64(), d.u64());
         let f = file(d.u64())?;
         let (file_offset, writable, private) = (d.u64(), d.bool(), d.bool());
-        c.added.push(NewSegment { id, len, ipa, file: f, file_offset, writable, private });
+        let key = mem::load_key(&mut d);
+        c.added.push(NewSegment { id, len, ipa, file: f, file_offset, writable, private, key });
     }
     for _ in 0..d.count(8) {
         c.gone.push(d.u64());

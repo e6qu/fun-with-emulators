@@ -1824,9 +1824,16 @@ impl<P: Platform> Kernel<P> {
             },
         };
         let r = match &source {
-            Some(Ok(pieces)) => self.map_pieces(addr, len, prot, flags, offset, pieces, object),
+            Some(Ok(pieces)) => {
+                let ids = st.as_ref().map(|st| (st.st_dev, st.st_ino));
+                self.map_pieces(addr, len, prot, flags, offset, pieces, object, ids)
+            }
             Some(Err(e)) => err(*e),
-            None => self.mmap_call(addr, len, prot, flags, fd, offset, false),
+            None => {
+                let file =
+                    st.as_ref().map(|st| crate::FileId { dev: st.st_dev, ino: st.st_ino, offset });
+                self.mmap_call(addr, len, prot, flags, fd, offset, false, file)
+            }
         };
         let pieces: Vec<(u64, u64)> = match source {
             _ if st.is_none() => Vec::new(),
@@ -1909,21 +1916,25 @@ impl<P: Platform> Kernel<P> {
         offset: u64,
         pieces: &[FilePart],
         object: bool,
+        ids: Option<(u64, u64)>,
     ) -> i64 {
         use std::os::fd::AsRawFd;
+        let file = |p: &FilePart| ids.map(|(dev, ino)| crate::FileId { dev, ino, offset: p.from });
         if let [p] = pieces {
-            return self.mmap_call(addr, len, prot, flags, p.fd.as_raw_fd() as u64, p.at, object);
+            let fd = p.fd.as_raw_fd() as u64;
+            return self.mmap_call(addr, len, prot, flags, fd, p.at, object, file(p));
         }
         let place = mman::MAP_FIXED | mman::MAP_FIXED_NOREPLACE;
         let reserve = mman::MAP_PRIVATE | mman::MAP_ANONYMOUS | (flags & place);
-        let r = self.mmap_call(addr, len, mman::PROT_NONE, reserve, u64::MAX, 0, false);
+        let r = self.mmap_call(addr, len, mman::PROT_NONE, reserve, u64::MAX, 0, false, None);
         if r < 0 {
             return r;
         }
         for p in pieces {
             let at = r as u64 + (p.from - offset);
             let each = (flags & !place) | mman::MAP_FIXED;
-            let m = self.mmap_call(at, p.len, prot, each, p.fd.as_raw_fd() as u64, p.at, object);
+            let fd = p.fd.as_raw_fd() as u64;
+            let m = self.mmap_call(at, p.len, prot, each, fd, p.at, object, file(p));
             if m < 0 {
                 self.munmap_call(r as u64, len);
                 return m;
@@ -1965,7 +1976,8 @@ impl<P: Platform> Kernel<P> {
         if !self.may_expand(self.page_up(len), false, replaced) {
             return err(errno::ENOMEM);
         }
-        let r = self.mmap_call(addr, len, prot, flags | mman::MAP_SHARED, fd as u64, 0, false);
+        let r =
+            self.mmap_call(addr, len, prot, flags | mman::MAP_SHARED, fd as u64, 0, false, None);
         if r < 0 {
             return r;
         }
@@ -2671,7 +2683,7 @@ impl<P: Platform> Kernel<P> {
 
     /// The host's `mmap` for a guest's, `object` if `fd` is a host shared
     /// memory object (a file of fwe's store's data), which the host maps
-    /// only shared.
+    /// only shared; `file` the guest's file and where `offset` is in it.
     #[allow(clippy::too_many_arguments)]
     fn mmap_call(
         &mut self,
@@ -2682,8 +2694,9 @@ impl<P: Platform> Kernel<P> {
         fd: u64,
         offset: u64,
         object: bool,
+        file: Option<crate::FileId>,
     ) -> i64 {
-        let call = MemCall::Mmap { addr, len, prot, flags, fd: fd as i32, offset };
+        let call = MemCall::Mmap { addr, len, prot, flags, fd: fd as i32, offset, file };
         if let Some(r) = self.platform.memory(call, &mut self.brk) {
             return r;
         }

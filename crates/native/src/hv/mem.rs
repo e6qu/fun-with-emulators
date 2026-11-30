@@ -127,6 +127,11 @@ pub struct Segment {
     pub private: bool,
     /// Guest bytes mapping it; at zero it goes.
     refs: u64,
+    /// The guest's file and where in it the segment starts, as the guest
+    /// names files (device, inode, offset): a later mapping of the same
+    /// part of the file uses the segment too ([`Mem::map_shared`]). `None`
+    /// for anonymous memory.
+    pub key: Option<(u64, u64, u64)>,
 }
 
 /// The guest's memory.
@@ -544,6 +549,7 @@ impl Mem {
         prot: u64,
         file: Arc<OwnedFd>,
         offset: u64,
+        id: Option<fwe_kernel::FileId>,
     ) -> Result<(), i32> {
         const HOST_PAGE: u64 = 16 << 10;
         let base = offset & !(HOST_PAGE - 1);
@@ -557,6 +563,36 @@ impl Mem {
         let writable = mode == libc::O_RDWR;
         if prot & mman::PROT_WRITE != 0 && !writable {
             return Err(errno::EACCES);
+        }
+        // The guest's file and where the host page holding `offset` is in
+        // it: a segment of that part of the file already in the VM, as
+        // writable, is this mapping's too (gVisor maps parts of its memory
+        // file again and again), so the VM maps it once.
+        let key = id.map(|f| (f.dev, f.ino, f.offset - delta));
+        if let Some((dev, ino, at)) = key
+            && let Some((&sid, seg)) = self.segments.iter_mut().find(|(_, s)| {
+                s.refs > 0
+                    && s.writable == writable
+                    && !s.private
+                    && s.key.is_some_and(|(d, i, o)| {
+                        (d, i) == (dev, ino) && o <= at && at + hlen <= o + s.len
+                    })
+            })
+        {
+            let (_, _, start) = seg.key.expect("found by its key");
+            let off = at - start + delta;
+            seg.refs += len;
+            let host = seg.host;
+            let area = Area { prot, back: Back::Segment { id: sid, off }, source: None };
+            if let Err(e) = self.install(addr, addr + len, &area) {
+                if let Some(s) = self.segments.get_mut(&sid) {
+                    s.refs -= len;
+                }
+                return Err(e);
+            }
+            uaccess::add_translation(addr, len, host + off);
+            self.vmas.insert(addr, addr + len, area);
+            return Ok(());
         }
         // The framework maps only host memory that can be written (see
         // `standin::host_allows`), which a shared mapping of a file opened
@@ -602,8 +638,17 @@ impl Mem {
         };
         let id = self.next_segment;
         self.next_segment += 1;
-        let s =
-            Segment { host, len: hlen, ipa, file, file_offset: base, writable, private, refs: len };
+        let s = Segment {
+            host,
+            len: hlen,
+            ipa,
+            file,
+            file_offset: base,
+            writable,
+            private,
+            refs: len,
+            key,
+        };
         self.segments.insert(id, s);
         if fwe_kernel::mmgroup::group() != 0 {
             self.seg_added.push(id);
@@ -640,6 +685,8 @@ impl Mem {
         Ok(at)
     }
 
+    /// `id`: the guest's file and where `offset` is in it.
+    #[allow(clippy::too_many_arguments)]
     pub fn mmap(
         &mut self,
         addr: u64,
@@ -648,6 +695,7 @@ impl Mem {
         flags: u64,
         fd: i32,
         offset: u64,
+        id: Option<fwe_kernel::FileId>,
     ) -> i64 {
         if len == 0 || offset & (PAGE - 1) != 0 {
             return err(errno::EINVAL);
@@ -724,7 +772,7 @@ impl Mem {
             // Mapped as a read-only segment (the guest can write a private
             // mapping of a file it can only read), then given its
             // protections, which the tables give without the write.
-            self.map_shared(at, len, prot & !mman::PROT_WRITE, file, offset).and_then(|()| {
+            self.map_shared(at, len, prot & !mman::PROT_WRITE, file, offset, id).and_then(|()| {
                 self.vmas.update(at, at + len, |a| Area {
                     prot,
                     source: Some(source.at(0)),
@@ -747,7 +795,8 @@ impl Mem {
                     Err(e) => return err(e),
                 },
             };
-            self.map_shared(at, len, prot, file, if anonymous { 0 } else { offset })
+            let (offset, id) = if anonymous { (0, None) } else { (offset, id) };
+            self.map_shared(at, len, prot, file, offset, id)
         } else {
             self.map_private(at, len, prot, file.map(|file| Source { file, offset }), kept)
         };
@@ -1157,8 +1206,8 @@ pub fn call(c: fwe_kernel::MemCall, brk: &mut Brk) -> i64 {
     let Some(m) = g.as_mut() else { return err(errno::ENOSYS) };
     match c {
         C::Brk { addr } => m.brk(brk, addr),
-        C::Mmap { addr, len, prot, flags, fd, offset } => {
-            m.mmap(addr, len, prot, flags, fd, offset)
+        C::Mmap { addr, len, prot, flags, fd, offset, file } => {
+            m.mmap(addr, len, prot, flags, fd, offset, file)
         }
         C::Munmap { addr, len } => m.munmap(addr, len),
         C::Mprotect { addr, len, prot } => m.mprotect(addr, len, prot),
@@ -1171,6 +1220,22 @@ pub fn call(c: fwe_kernel::MemCall, brk: &mut Brk) -> i64 {
 // --- Handing memory to a fork child -----------------------------------------
 
 use fwe_kernel::snapshot::{Dec, Enc};
+
+/// A segment's key ([`Segment::key`]), for a fork child or a group's
+/// member.
+pub fn save_key(e: &mut Enc, key: Option<(u64, u64, u64)>) {
+    e.bool(key.is_some());
+    if let Some((dev, ino, at)) = key {
+        e.u64(dev);
+        e.u64(ino);
+        e.u64(at);
+    }
+}
+
+/// A key [`save_key`] wrote.
+pub fn load_key(d: &mut Dec) -> Option<(u64, u64, u64)> {
+    d.bool().then(|| (d.u64(), d.u64(), d.u64()))
+}
 
 // --- An address space shared with other processes -----------------------------
 
@@ -1192,6 +1257,7 @@ impl Mem {
                     file_offset: s.file_offset,
                     writable: s.writable,
                     private: s.private,
+                    key: s.key,
                 })
             })
             .collect();
@@ -1241,6 +1307,7 @@ impl Mem {
                 writable: s.writable,
                 private: s.private,
                 refs: 0,
+                key: s.key,
             };
             self.segments.insert(s.id, seg);
         }
@@ -1363,6 +1430,7 @@ impl Mem {
             e.bool(s.writable);
             e.bool(s.private);
             e.u64(s.refs);
+            save_key(e, s.key);
         }
         e.u64(self.next_segment);
         e.u64(self.brk_range.0);
@@ -1403,7 +1471,9 @@ impl Mem {
             let (id, len, ipa) = (d.u64(), d.u64(), d.u64());
             let f = file(d.i32());
             let (file_offset, writable, private, refs) = (d.u64(), d.bool(), d.bool(), d.u64());
-            let s = Segment { host: 0, len, ipa, file: f, file_offset, writable, private, refs };
+            let key = load_key(d);
+            let s =
+                Segment { host: 0, len, ipa, file: f, file_offset, writable, private, refs, key };
             m.segments.insert(id, s);
         }
         m.next_segment = d.u64();

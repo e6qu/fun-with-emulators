@@ -207,13 +207,55 @@ pub struct FpRegs {
 /// itself ([`Platform::memory`]). Addresses are guest addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemCall {
-    Brk { addr: u64 },
-    Mmap { addr: u64, len: u64, prot: u64, flags: u64, fd: i32, offset: u64 },
-    Munmap { addr: u64, len: u64 },
-    Mprotect { addr: u64, len: u64, prot: u64 },
-    Madvise { addr: u64, len: u64, advice: u64 },
-    Msync { addr: u64, len: u64, flags: u64 },
-    Mremap { old: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64 },
+    Brk {
+        addr: u64,
+    },
+    /// `file`: the guest's file `fd` holds (some of), and where `offset`
+    /// is in it, as the guest names files; `None` for anonymous memory.
+    Mmap {
+        addr: u64,
+        len: u64,
+        prot: u64,
+        flags: u64,
+        fd: i32,
+        offset: u64,
+        file: Option<FileId>,
+    },
+    Munmap {
+        addr: u64,
+        len: u64,
+    },
+    Mprotect {
+        addr: u64,
+        len: u64,
+        prot: u64,
+    },
+    Madvise {
+        addr: u64,
+        len: u64,
+        advice: u64,
+    },
+    Msync {
+        addr: u64,
+        len: u64,
+        flags: u64,
+    },
+    Mremap {
+        old: u64,
+        old_len: u64,
+        new_len: u64,
+        flags: u64,
+        new_addr: u64,
+    },
+}
+
+/// A place in a file as the guest names files: its device and inode, and
+/// an offset in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileId {
+    pub dev: u64,
+    pub ino: u64,
+    pub offset: u64,
 }
 
 /// Why [`Platform::prepare_exec`] failed: the errno the guest gets, and the

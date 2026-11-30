@@ -3156,6 +3156,47 @@ fn hv_processes_share_an_address_space() {
     }
 }
 
+/// A part of a file mapped again and again, shared, as gVisor maps parts
+/// of its memory file, shows every write through any of its mappings
+/// (`guests/c/samesegment.c`).
+#[test]
+fn a_part_of_a_file_mapped_again_and_again_shows_every_write() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "samesegment",
+        &[],
+        "201 mappings of one file show its every write: 1\n",
+    );
+}
+
+/// In the VM, a part of a file mapped again and again, shared (as gVisor
+/// maps parts of its memory file), is mapped into the VM once: a mapping
+/// of a part of the file a segment already holds uses that segment. The
+/// flight recorder counts the VM's mappings: the slab, fwe's region and
+/// the file's one segment, not one per mapping (`guests/c/samesegment.c`).
+#[test]
+fn hv_a_part_of_a_file_mapped_again_uses_its_segment() {
+    let prog = build_c_dynamic("samesegment", Libc::Musl, true);
+    let root = libc_rootfs(Libc::Musl, "vm-samesegment");
+    let Some(mut cmd) = hv_command() else { return };
+    let log = out_dir().join(format!("hv-samesegment-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    cmd.arg("--vm").arg("--hv-record").arg(format!("file:{}", log.display()));
+    cmd.arg("--root").arg(&root).arg(&prog);
+    let out = run_hv(cmd, "samesegment");
+    let _ = std::fs::remove_dir_all(&root);
+    let record = std::fs::read_to_string(&log).unwrap_or_default();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(
+        stdout(&out),
+        "201 mappings of one file show its every write: 1\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let maps = record.lines().filter(|l| l.contains("> hv_vm_map")).count();
+    assert!(maps <= 4, "{maps} mappings into the VM:\n{record}");
+}
+
 /// In the VM, an `mmap` hint whose range is free is taken as given, as
 /// Linux takes it, mappings hinted side by side read as one, and a read
 /// or write across mappings backed apart is whole (guests/c/mmaphint.c).
