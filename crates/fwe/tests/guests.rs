@@ -4579,15 +4579,15 @@ fn runsc_dir() -> Option<PathBuf> {
     dir
 }
 
-/// A root of Alpine's podman (fetched: `guests/alpine/fetch/podman.txt`)
-/// with gVisor's runsc at `runsc` installed as its runtime `runsc`, and an
+/// A root of Alpine's podman, with `newuidmap` for its rootless runs
+/// (fetched: `guests/alpine/fetch/podman-further.txt`), with gVisor's runsc at `runsc` installed as its runtime `runsc`, and an
 /// ordinary user with subordinate ids, its home and runtime directory
 /// (made its own by [`runsc_step`]'s first step, as root), and the
 /// standard `alpine` image's archive at `/tmp/alpine.tar`.
 fn runsc_podman_root(runsc: &Path, tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("fwe-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("podman")).arg(&root));
+    run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("podman-further")).arg(&root));
     for f in ["runsc", "gvisor-bin"] {
         run_checked(
             Command::new("cp").arg("-cpR").arg(runsc.join(f)).arg(root.join("usr/local/bin")),
@@ -4617,7 +4617,7 @@ fn runsc_podman_root(runsc: &Path, tag: &str) -> PathBuf {
     for d in ["root", "home/user", "run/user/1000", "tmp/runsc"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
     }
-    alpine_oci_archive("podman", &root.join("tmp/alpine.tar"), false);
+    alpine_oci_archive("podman-further", &root.join("tmp/alpine.tar"), false);
     root
 }
 
