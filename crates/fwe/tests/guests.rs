@@ -3242,11 +3242,12 @@ fn the_low_address_space_is_the_programs() {
     );
 }
 
-/// What the host keeps of the address space (macOS's range from 63 GiB) is
-/// listed in the program's maps as a mapping it cannot remove: a fixed
-/// mapping there fails as Linux fails one over such a mapping, a hint is
-/// placed elsewhere, and a fork child sees the same in its parent's
-/// listing, as gVisor's Sentry reads its stub processes'
+/// What the host keeps of the address space (macOS's range from 63 GiB,
+/// the host's window from 1 TiB) is listed in the program's maps as a
+/// mapping it cannot remove: a fixed mapping there fails as Linux fails one
+/// over such a mapping, a hint is placed elsewhere, and a fork child sees
+/// the same in its parent's listing, as gVisor's Sentry reads its stub
+/// processes'. What the listing shows free, up to the top, is free
 /// (`guests/c/hostkept.c`).
 #[test]
 fn the_hosts_kept_address_space_is_listed_as_a_mapping() {
@@ -3254,10 +3255,12 @@ fn the_hosts_kept_address_space_is_listed_as_a_mapping() {
         "hostkept",
         &[],
         "64 GiB listed: ---p (anonymous)\n\
+         2 TiB listed: ---p (anonymous)\n\
          a mapping there, not replacing: EEXIST\n\
          a fixed mapping there: ENOMEM\n\
          a hint there placed elsewhere, in a listed mapping: 1\n\
-         its fork child sees the same: 1\n",
+         its fork child sees the same: 1\n\
+         every gap the listing shows is free: 1\n",
     );
 }
 

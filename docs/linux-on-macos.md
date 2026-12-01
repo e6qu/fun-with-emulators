@@ -1007,10 +1007,10 @@ flowchart TB
         direction TB
         pz["0 – 4 GiB: __PAGEZERO, unmappable"]
         macos["fwe's binary, dyld, libSystem; the shared cache (6 – 12 GiB) and the range macOS keeps in every process (63 – 448 GiB)"]
-        room["the guest's room, 4 GiB – 1 TiB + 4 GiB: every range free as fwe starts, held for the guest"]
-        fwe["fwe's own memory and the host libraries' (heaps, file store, signal stacks, rt_sigreturn trampoline): above the room"]
-        ld["dynamic linker (where macOS places it)"]
-        mm["shared libraries, guest mmap regions: from 2 TiB up"]
+        room["the guest's room, 4 GiB – 128 TiB but the host's window: every range free as fwe starts, held for the guest"]
+        fwe["the host's window, 1 TiB + 4 GiB – 4 TiB: fwe's own memory and the host libraries' (heaps, file store views, code cache, signal stacks, rt_sigreturn trampoline)"]
+        ld["dynamic linker: from 4 TiB up, in the room"]
+        mm["shared libraries, guest mmap regions: from 4 TiB up, in the room"]
         img["guest image (ET_EXEC: at its link address ≥ 4 GiB; PIE: at 0x5555_5555_0000, free room below)"]
         stubs["stub arena right after the image (code stubs, within 128 MiB branch range)"]
         brk["break: up to 1 GiB reserved after the image and stubs"]
@@ -1019,25 +1019,39 @@ flowchart TB
     pz --- macos --- room --- fwe --- ld --- mm --- img --- stubs --- brk --- stack
 ```
 
+fwe's translation tables (at 32, 48 and 64 TiB) and `malloc`'s nano
+region (at 96 TiB) are the host's too, taken before the room.
+
+```mermaid
+flowchart LR
+    kept["kept: below the floor, the window, what the host had mapped, past the host's highest address"] --> listed["listed in /proc/pid/maps, inaccessible"]
+    rest["every other address up to 128 TiB"] --> guest["the guest's: what a listing shows free is free, now and later"]
+```
+
 Linux leaves the low part of a program's address space free, and
 programs map there at addresses of their choosing: a JVM's heap below
 32 GiB (compressed pointers without a base), gVisor's Sentry mapping its
 application's memory where the application asked. macOS, left to itself,
 places every mapping in the first gap that fits from the bottom up, so
-fwe's own memory and the host libraries' would land there. So the native
-backend holds every range of `[4 GiB, 1 TiB + 4 GiB)` free as it starts
-for the guest (the *room*, reserved inaccessible): a fixed mapping or a
-free hint there takes part of it, memory the guest lets go goes back to
-it, and the host places the rest above it. What macOS maps there before
-fwe starts (its image, dyld, the shared cache) stays macOS's: a fixed
-mapping over it fails with `ENOMEM`. So does one in `[63 GiB, 448 GiB)`,
+fwe's own memory and the host libraries' would land there, and among the
+program's own mappings anywhere above. So the native backend holds every
+range free as it starts, from 4 GiB to the top of the guest's address
+space (128 TiB), for the guest (the *room*, reserved inaccessible), but
+for a window from 1 TiB + 4 GiB to 4 TiB: there, the only free space
+left, the host places all it maps afterwards. A fixed mapping or a free
+hint takes part of the room, a mapping left to fwe goes in its first
+free place from 4 TiB up, and memory the guest lets go goes back to it.
+What macOS maps before fwe starts (its image, dyld, the shared cache,
+`malloc`'s nano region at 96 TiB) and fwe's translation tables stay the
+host's: a fixed mapping over them fails with `ENOMEM`. So does one in `[63 GiB, 448 GiB)`,
 which macOS keeps in every process (the commpage is in its first GiB):
 no mapping replaces it, and deallocating part of it leaves it in place.
 A program that needs addresses there runs in the VM (`--vm`), whose
-address space is its own. What the host keeps (below the room, and what
-it had mapped in it) is listed in the program's `/proc/<pid>/maps` as
-Linux lists any mapping: inaccessible and anonymous, one the program
-cannot remove. A `MAP_FIXED_NOREPLACE` mapping there fails with `EEXIST`
+address space is its own. What the host keeps (below the room, the
+window, what it had mapped, and anything past the highest address it
+maps) is listed in the program's `/proc/<pid>/maps` as Linux lists any
+mapping: inaccessible and anonymous, one the program cannot remove; and
+every gap the listing shows is the program's, now and later. A `MAP_FIXED_NOREPLACE` mapping there fails with `EEXIST`
 and a hint is placed elsewhere, as on Linux over a mapping that is there,
 and a program that looks in the listing for free address space (gVisor's
 Sentry, in its stub processes' listings) finds it taken.

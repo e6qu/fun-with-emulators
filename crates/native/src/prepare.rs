@@ -1382,18 +1382,27 @@ fn find_region(
             Err(e) => last_error = format!("{r:#x}: {e}"),
         }
     }
-    // Let the host pick a spot near the code.
+    // The first place free near the code: the guest's room's, where it is
+    // held (the host's window is out of every guest code's reach).
     for hint in [after, before] {
-        // SAFETY: a fresh inaccessible mapping; the address is only a hint.
-        let p = unsafe {
-            libc::mmap(
-                hint as *mut libc::c_void,
-                size as usize,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
-                0,
-            )
+        let p = if fwe_kernel::room::held() {
+            match fwe_kernel::room::place(hint, size, fwe_kernel::mm::host_page_size()) {
+                Some(p) => p as *mut libc::c_void,
+                None => continue,
+            }
+        } else {
+            // SAFETY: a fresh inaccessible mapping; the address is only a
+            // hint.
+            unsafe {
+                libc::mmap(
+                    hint as *mut libc::c_void,
+                    size as usize,
+                    libc::PROT_NONE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            }
         };
         if p == libc::MAP_FAILED {
             continue;

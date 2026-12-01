@@ -1,26 +1,37 @@
-//! The guest's room: the part of the host's address space below [`TOP`]
-//! that was free as the native backend started, held for the guest.
+//! The guest's room: the part of the host's address space below the
+//! guest's top (`TASK_SIZE`) that was free as the native backend started,
+//! held for the guest, but for the host's window [`TOP`]..[`HOST_END`].
 //!
 //! The native backend runs the guest in fwe's own address space. Left to
 //! itself, the host places every mapping it is asked for anywhere in the
 //! first gap that fits, from the bottom up: fwe's own memory (its file
-//! store's arenas) and the host libraries' (`malloc`'s reservations) would
-//! land in the low part of the address space, where Linux leaves a
-//! program's space free and programs map at addresses of their choosing (a
-//! JVM's heap below 32 GiB, for compressed pointers without a base; gVisor's
-//! Sentry mapping its application's memory where the application asked).
-//! So, as the native backend starts, every free range from the lowest
-//! address the host maps ([`floor`]) to [`TOP`] is taken: reserved inaccessible, never accessible (its maximum protection
-//! is none), with fwe's room tag ([`TAG`]). The host then places what it is
-//! asked for above it.
+//! store's views, its code) and the host libraries' (`malloc`'s regions,
+//! thread stacks) would land among the guest's, where a program maps at
+//! addresses of its choosing (a JVM's heap below 32 GiB, for compressed
+//! pointers without a base; gVisor's Sentry mapping its application's
+//! memory where the application asked, in another process whose listing
+//! it read). So, as the native backend starts, every free range from the
+//! lowest address the host maps ([`floor`]) to the guest's top is taken,
+//! but the host's window: reserved inaccessible, never accessible (its
+//! maximum protection is none), with fwe's room tag ([`TAG`]). The window
+//! is then the only free space below the top, and the host places there
+//! what it is asked for anywhere.
+//!
+//! What the host keeps of the guest's address space ([`kept`]) is so
+//! fixed as the backend starts, and `/proc/<pid>/maps` lists it: below
+//! [`floor`], the window, what the host had mapped before (fwe's image and
+//! its translation tables, the dynamic loader, the shared cache, the
+//! range macOS keeps from 63 GiB, `malloc`'s nano region at 96 TiB), and
+//! what lies past the highest address the host maps. Everything else is
+//! the guest's, and stays so: a range a program finds free there, it can
+//! map, now or later.
 //!
 //! The room is unmapped space to the guest: a guest mapping replaces part
-//! of it (a fixed address, a hint, [`claim`]), and memory the guest lets go
-//! below [`TOP`] goes back to it ([`unmap`]), never to the host. What the
-//! host had mapped there before the backend started (fwe's image, the
-//! dynamic loader, the shared cache) stays the host's. A host `fork` child
-//! inherits the room; a process that runs its program in the VM instead
-//! lets it go ([`release`]), the VM's memory being in a space of its own.
+//! of it (a fixed address, a hint, [`claim`]; a place fwe picks, [`place`]),
+//! and memory the guest lets go goes back to it ([`unmap`]), never to the
+//! host. A host `fork` child inherits the room; a process that runs its
+//! program in the VM instead lets it go ([`release`]), the VM's memory
+//! being in a space of its own.
 
 #[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -52,20 +63,49 @@ pub fn floor() -> u64 {
     *FLOOR.get_or_init(|| crate::mm::region::query(0).map_or(BOTTOM, |r| r.start.max(BOTTOM)))
 }
 
-/// The room's end: past the place a program linked below 4 GiB is moved to
-/// (1 TiB up, its 4 GiB with it, `fwe_native::loader::MOVE`), below the
-/// 2 TiB the mappings left to fwe start at.
+/// The start of the host's window: past the place a program linked below
+/// 4 GiB is moved to (1 TiB up, its 4 GiB with it,
+/// `fwe_native::loader::MOVE`).
 pub const TOP: u64 = (1 << 40) + (1 << 32);
+
+/// The end of the host's window, `[TOP, HOST_END)`: almost 3 TiB of address
+/// space for what the host maps anywhere (fwe's views of files, its code,
+/// its libraries' memory). The guest's mappings fwe places go above it
+/// ([`place`]).
+pub const HOST_END: u64 = 1 << 42;
+
+/// The parts of `[start, end)` outside the host's window.
+#[cfg(target_os = "macos")]
+fn outside_window(start: u64, end: u64) -> [(u64, u64); 2] {
+    [(start, end.min(TOP)), (start.max(HOST_END), end)]
+}
 
 /// The room is held in this process.
 #[cfg(target_os = "macos")]
 static HELD: AtomicBool = AtomicBool::new(false);
 
-/// What the host had mapped in `[floor, TOP)` as the room was taken, as
-/// `(start, end, tag)`: the host's, outside the room (a fork child's
-/// alike, as it inherits them).
+/// What the host had mapped from [`floor`] to the guest's top as the room
+/// was taken, as `(start, end, tag)`: the host's, outside the room (a fork
+/// child's alike, as it inherits them).
 #[cfg(target_os = "macos")]
 static BEFORE: std::sync::OnceLock<Vec<(u64, u64, u32)>> = std::sync::OnceLock::new();
+
+/// The end of the highest part of the address space the host let the room
+/// take ([`hold`]): past it, up to the guest's top, the host maps nothing.
+#[cfg(target_os = "macos")]
+static CEILING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether the room is held in this process.
+#[cfg(target_os = "macos")]
+pub fn held() -> bool {
+    HELD.load(SeqCst)
+}
+
+/// Without a room (another host), it is never held.
+#[cfg(not(target_os = "macos"))]
+pub fn held() -> bool {
+    false
+}
 
 /// Whether the host had `[host, host + len)`, or part of it, mapped before
 /// the room was taken ([`hold`]).
@@ -77,23 +117,31 @@ pub fn the_hosts_before(host: u64, len: u64) -> bool {
 
 /// The parts of the guest's address space from `min` up the host keeps
 /// for itself while the room is held, merged, as host addresses: below
-/// [`floor`], and what it had mapped in `[floor, TOP)` as the room was
-/// taken (fwe's image, the shared cache, the range macOS keeps in every
-/// process from 63 GiB). fwe maps nothing of the guest's there, as Linux
-/// maps nothing over a mapping a program cannot remove, so a guest's
-/// `/proc/<pid>/maps` lists them, inaccessible: a program that looks for
-/// free address space there (gVisor's Sentry, for its stub processes)
-/// finds them taken. None when the room is not held (a program in the VM,
-/// whose memory is a space of its own).
+/// [`floor`], the host's window, what it had mapped as the room was taken
+/// (fwe's image and translation tables, the shared cache, the range macOS
+/// keeps in every process from 63 GiB, `malloc`'s nano region), and what
+/// lies past the highest address it maps, up to the guest's top. fwe maps
+/// nothing of the guest's there, as Linux maps nothing over a mapping a
+/// program cannot remove, so a guest's `/proc/<pid>/maps` lists them,
+/// inaccessible: a program that looks for free address space there
+/// (gVisor's Sentry, for its stub processes) finds them taken, and what it
+/// finds free stays free of the host's. None when the room is not held (a
+/// program in the VM, whose memory is a space of its own).
 #[cfg(target_os = "macos")]
 pub fn kept(min: u64) -> Vec<(u64, u64)> {
     if !HELD.load(SeqCst) {
         return Vec::new();
     }
     let mut out: Vec<(u64, u64)> = Vec::new();
+    let top = crate::mm::task_size();
     let below = (min < floor()).then_some((min, floor()));
-    let before = BEFORE.get().into_iter().flatten().map(|&(s, e, _)| (s.max(min), e));
-    for (s, e) in below.into_iter().chain(before).filter(|&(s, e)| s < e) {
+    let mut ranges: Vec<(u64, u64)> =
+        BEFORE.get().into_iter().flatten().map(|&(s, e, _)| (s, e)).collect();
+    ranges.push((TOP, HOST_END));
+    ranges.push((CEILING.load(SeqCst), top));
+    ranges.sort_unstable();
+    let ranges = ranges.into_iter().map(|(s, e)| (s.max(min), e.min(top)));
+    for (s, e) in below.into_iter().chain(ranges).filter(|&(s, e)| s < e) {
         match out.last_mut() {
             Some(last) if last.1 >= s => last.1 = last.1.max(e),
             _ => out.push((s, e)),
@@ -108,10 +156,59 @@ pub fn kept(_min: u64) -> Vec<(u64, u64)> {
     Vec::new()
 }
 
-/// Claims of the room ([`claim`]) one at a time: two threads never take
-/// the same part of it.
+/// Claims of the room ([`claim`], [`place`]) one at a time, so two threads
+/// never take the same part of it; and what of the room is free as far as
+/// this process knows (start to end), where [`place`] looks first. It
+/// learns of what the room gives ([`hold`], [`unmap`]) and what it takes
+/// ([`claim`], [`place`]); a guest mapping made over the room otherwise (a
+/// fixed address, another member of the address space's group) it finds
+/// as it checks a place with the host, before taking it.
 #[cfg(target_os = "macos")]
-static CLAIMS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static CLAIMS: std::sync::Mutex<std::collections::BTreeMap<u64, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// `[start, end)` free in the index `free`, merged with its neighbours.
+#[cfg(target_os = "macos")]
+fn note_free(free: &mut std::collections::BTreeMap<u64, u64>, mut start: u64, mut end: u64) {
+    if start >= end {
+        return;
+    }
+    if let Some((&s, &e)) = free.range(..=start).next_back()
+        && e >= start
+    {
+        start = s;
+        end = end.max(e);
+        free.remove(&s);
+    }
+    while let Some((&s, &e)) = free.range(start..).next()
+        && s <= end
+    {
+        end = end.max(e);
+        free.remove(&s);
+    }
+    free.insert(start, end);
+}
+
+/// `[start, end)` no longer free in the index `free`.
+#[cfg(target_os = "macos")]
+fn note_taken(free: &mut std::collections::BTreeMap<u64, u64>, start: u64, end: u64) {
+    let mut cut = Vec::new();
+    if let Some((&s, &e)) = free.range(..start).next_back()
+        && e > start
+    {
+        cut.push((s, e));
+    }
+    cut.extend(free.range(start..end).map(|(&s, &e)| (s, e)));
+    for (s, e) in cut {
+        free.remove(&s);
+        if s < start {
+            free.insert(s, start);
+        }
+        if e > end {
+            free.insert(end, e);
+        }
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod mach {
@@ -194,21 +291,36 @@ pub fn allocator_band_taken() -> bool {
     crate::mm::region::query(ALLOCATOR_BAND.0).is_some_and(|r| r.start < ALLOCATOR_BAND.1)
 }
 
-/// Take every free range of `[BOTTOM, TOP)` as the guest's room, as the
-/// native backend starts, before fwe or the host libraries map more.
+/// Take every free range from [`floor`] to the guest's top, but the
+/// host's window, as the guest's room, as the native backend starts,
+/// before fwe or the host libraries map more.
 #[cfg(target_os = "macos")]
 pub fn hold() {
+    let top = crate::mm::task_size();
+    let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
     let mut at = floor();
     let mut before = Vec::new();
-    while at < TOP {
+    let mut ceiling = top;
+    while at < top {
         let next = crate::mm::region::query(at);
-        let gap_end = next.map_or(TOP, |r| r.start.min(TOP));
-        if gap_end > at {
+        let gap_end = next.map_or(top, |r| r.start.min(top));
+        for (s, e) in outside_window(at, gap_end).into_iter().filter(|&(s, e)| s < e) {
             // (A range something took meanwhile stays its.)
-            let _ = mach::reserve(at, gap_end - at, TAG, mach::VM_PROT_NONE, false);
+            if mach::reserve(s, e - s, TAG, mach::VM_PROT_NONE, false) {
+                note_free(&mut free, s, e);
+            } else if next.is_none() {
+                // The last gap, past every mapping: the host maps nothing
+                // above some address below the top. As much of it as the
+                // host takes is the room; the rest is no one's.
+                let end = highest_end(s, e);
+                if end > s && mach::reserve(s, end - s, TAG, mach::VM_PROT_NONE, false) {
+                    note_free(&mut free, s, end);
+                }
+                ceiling = end;
+            }
         }
         match next {
-            Some(r) if r.start < TOP => {
+            Some(r) if r.start < top => {
                 before.push((r.start, r.start + r.size, r.tag));
                 at = (r.start + r.size).max(gap_end);
             }
@@ -216,7 +328,31 @@ pub fn hold() {
         }
     }
     let _ = BEFORE.set(before);
+    CEILING.store(ceiling, SeqCst);
     HELD.store(true, SeqCst);
+}
+
+/// The highest end, a page boundary in `(start, end]`, the host takes a
+/// reservation from `start` to (`start` if none): the end of the address
+/// space it maps, found by halving.
+#[cfg(target_os = "macos")]
+fn highest_end(start: u64, end: u64) -> u64 {
+    let page = crate::mm::host_page_size();
+    let (mut ok, mut no) = (start, end);
+    while no - ok > page {
+        let mid = (ok + (no - ok) / 2).next_multiple_of(page).min(no - page).max(ok + page);
+        if mach::reserve(start, mid - start, TAG, mach::VM_PROT_NONE, false) {
+            // SAFETY: the trial reservation just made, nothing else.
+            #[expect(clippy::disallowed_methods, reason = "a trial reservation of the room's")]
+            unsafe {
+                libc::munmap(start as *mut libc::c_void, (mid - start) as usize)
+            };
+            ok = mid;
+        } else {
+            no = mid;
+        }
+    }
+    ok
 }
 
 /// Let the room go: the program runs in the VM, whose memory is in a space
@@ -224,7 +360,9 @@ pub fn hold() {
 #[cfg(target_os = "macos")]
 pub fn release() {
     HELD.store(false, SeqCst);
-    for (s, e) in room_in(floor(), TOP - floor()) {
+    CLAIMS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let top = crate::mm::task_size();
+    for (s, e) in room_in(floor(), top - floor()) {
         // SAFETY: the room's own reservations, which nothing uses.
         #[expect(clippy::disallowed_methods, reason = "the room itself, let go")]
         unsafe {
@@ -284,15 +422,73 @@ pub fn all_room(host: u64, len: u64) -> bool {
 /// it (`MAP_FIXED`). Whether it was taken.
 #[cfg(target_os = "macos")]
 pub fn claim(host: u64, len: u64) -> bool {
-    if !HELD.load(SeqCst) || host < floor() || host.saturating_add(len) > TOP {
+    let end = host.saturating_add(len);
+    if !HELD.load(SeqCst) || host < floor() || end > CEILING.load(SeqCst) {
         return false;
     }
-    let _one = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
-    all_room(host, len) && mach::reserve(host, len, PLACE_TAG, mach::VM_PROT_ALL, true)
+    let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+    let taken = all_room(host, len) && mach::reserve(host, len, PLACE_TAG, mach::VM_PROT_ALL, true);
+    if taken {
+        note_taken(&mut free, host, end);
+    }
+    taken
 }
 
-/// Let `[host, host + len)` go, as `munmap` does: below [`TOP`], where the
-/// room is held, it goes back to the room. 0, or -1 with `errno` set.
+/// A place of `len` bytes on an `align` boundary (a power of two, at
+/// least the host's page) taken from the room, the first free at or above
+/// `hint`, else the first above [`floor`]: an inaccessible reservation of
+/// fwe's, as [`claim`] leaves one, for a mapping made over it. None if the
+/// room is not held or has no such place.
+#[cfg(target_os = "macos")]
+pub fn place(hint: u64, len: u64, align: u64) -> Option<u64> {
+    if !HELD.load(SeqCst) || len == 0 {
+        return None;
+    }
+    let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut checks = 0;
+    for from in [hint.max(floor()), floor()] {
+        let mut cursor = from;
+        loop {
+            let range = free
+                .range(..=cursor)
+                .next_back()
+                .filter(|&(_, &e)| e > cursor)
+                .or_else(|| free.range(cursor..).next())
+                .map(|(&s, &e)| (s, e));
+            let Some((s, e)) = range else { break };
+            let at = s.max(cursor).next_multiple_of(align);
+            if at.checked_add(len).is_none_or(|end| end > e) {
+                cursor = e;
+                continue;
+            }
+            if all_room(at, len) && mach::reserve(at, len, PLACE_TAG, mach::VM_PROT_ALL, true) {
+                note_taken(&mut free, at, at + len);
+                return Some(at);
+            }
+            // Taken otherwise meanwhile: what of it is still the room, as
+            // the host has it.
+            checks += 1;
+            if checks > 1024 {
+                return None;
+            }
+            note_taken(&mut free, s, e);
+            for (a, b) in room_in(s, e - s) {
+                note_free(&mut free, a.max(s), b.min(e));
+            }
+        }
+    }
+    None
+}
+
+/// Without a room (another host), no place of it.
+#[cfg(not(target_os = "macos"))]
+pub fn place(_hint: u64, _len: u64, _align: u64) -> Option<u64> {
+    None
+}
+
+/// Let `[host, host + len)` go, as `munmap` does: where the room is held
+/// (from [`floor`] up, but the host's window), it goes back to the room. 0,
+/// or -1 with `errno` set.
 ///
 /// # Safety
 ///
@@ -302,26 +498,48 @@ pub fn claim(host: u64, len: u64) -> bool {
 pub unsafe fn unmap(host: u64, len: u64) -> libc::c_int {
     let len = len.next_multiple_of(crate::mm::host_page_size());
     let end = host.saturating_add(len);
-    let (lo, hi) = (host.max(floor()), end.min(TOP));
     // SAFETY: the caller's to let go, outside the room (or with none).
     #[expect(clippy::disallowed_methods, reason = "memory outside the room")]
     let outside =
         |s: u64, e: u64| unsafe { libc::munmap(s as *mut libc::c_void, (e - s) as usize) };
-    if !HELD.load(SeqCst) || lo >= hi {
+    if !HELD.load(SeqCst) {
         return outside(host, end);
     }
+    let (lo, hi) = (host.max(floor()), end.min(CEILING.load(SeqCst)));
+    let room: Vec<(u64, u64)> = if lo < hi {
+        outside_window(lo, hi).into_iter().filter(|&(s, e)| s < e).collect()
+    } else {
+        Vec::new()
+    };
+    // What is not the room's: below the floor, the window, past the ceiling.
+    let mut rest = Vec::new();
+    let mut at = host;
+    for &(s, e) in &room {
+        if s > at {
+            rest.push((at, s));
+        }
+        at = e;
+    }
+    if at < end {
+        rest.push((at, end));
+    }
     let mut r = 0;
-    for (s, e) in [(host, lo), (hi, end)] {
-        if s < e && outside(s, e) != 0 {
+    for (s, e) in rest {
+        if outside(s, e) != 0 {
             r = -1;
         }
     }
     // The rest is the room again, in place of what was there, at once:
     // nothing else can be placed there meanwhile.
-    if !mach::reserve(lo, hi - lo, TAG, mach::VM_PROT_NONE, true) {
-        // SAFETY: errno is this thread's.
-        unsafe { *libc::__error() = libc::EINVAL };
-        r = -1;
+    let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+    for (s, e) in room {
+        if mach::reserve(s, e - s, TAG, mach::VM_PROT_NONE, true) {
+            note_free(&mut free, s, e);
+        } else {
+            // SAFETY: errno is this thread's.
+            unsafe { *libc::__error() = libc::EINVAL };
+            r = -1;
+        }
     }
     r
 }
@@ -366,13 +584,14 @@ mod tests {
         p as u64
     }
 
-    /// With the room held, the host places what it is asked for above it;
-    /// a claimed part of it is fwe's, and let go it is the room again.
+    /// With the room held, the host places what it is asked for in its
+    /// window, which the room lists as kept; a claimed or placed part of the
+    /// room is fwe's, and let go it is the room again.
     #[test]
-    fn the_room_keeps_the_host_above_it_and_takes_back_what_the_guest_lets_go() {
+    fn the_room_keeps_the_host_in_its_window_and_takes_back_what_the_guest_lets_go() {
         if !crate::alone::in_own_process(
             module_path!(),
-            "the_room_keeps_the_host_above_it_and_takes_back_what_the_guest_lets_go",
+            "the_room_keeps_the_host_in_its_window_and_takes_back_what_the_guest_lets_go",
         ) {
             return;
         }
@@ -381,9 +600,26 @@ mod tests {
             hold();
             let len = 1u64 << 30;
             let p = anywhere(len);
-            assert!(p >= TOP, "the host placed {p:#x} in the room");
-            // SAFETY: the mapping just made, above the room.
+            assert!(TOP <= p && p + len <= HOST_END, "the host placed {p:#x} outside its window");
+            // SAFETY: the mapping just made, in the host's window.
             unsafe { unmap(p, len) };
+            assert!(!all_room(p, len), "the host's window is not the room");
+            let k = kept(crate::mm::mmap_min_addr());
+            assert!(k.iter().any(|&(s, e)| s <= TOP && HOST_END <= e), "the window kept: {k:x?}");
+            assert!(k.iter().all(|&(s, e)| s < e && e <= crate::mm::task_size()), "{k:x?}");
+            // Far above the window, the room: a place fwe takes there for
+            // the guest is the room again once let go.
+            assert!(all_room(5 << 40, len));
+            let q = place(HOST_END, len, 1 << 21).expect("a place above the window");
+            assert!(q >= HOST_END && q.is_multiple_of(1 << 21), "{q:#x}");
+            assert!(taken(q, len) && !all_room(q, len));
+            let r = place(HOST_END, len, 1 << 21);
+            assert!(r.is_some() && r != Some(q), "placed twice");
+            // SAFETY: the second place, nothing else.
+            assert_eq!(unsafe { unmap(r.unwrap_or(0), len) }, 0);
+            // SAFETY: the place just taken, nothing else.
+            assert_eq!(unsafe { unmap(q, len) }, 0);
+            assert!(all_room(q, len), "the room again");
             // The band macOS's allocator would take is the room: this
             // process started as fwe's do (`crate::alone`).
             assert!(all_room(ALLOCATOR_BAND.0, ALLOCATOR_BAND.1 - ALLOCATOR_BAND.0));

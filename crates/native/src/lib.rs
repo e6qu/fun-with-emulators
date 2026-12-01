@@ -1373,14 +1373,19 @@ pub fn load_image(
     // an inaccessible guard page below it, ending at `loader::STACK_TOP`
     // where that is free.
     let stack = stack_size(stack_limit, page);
-    // SAFETY: a fresh mapping owned by the guest; not MAP_FIXED, the
-    // address is only a hint.
+    let hint = loader::STACK_TOP - stack - page;
+    // In the guest's room where it is held (the first place free from the
+    // hint up), else where the host puts it.
+    let (at, fixed) = fwe_kernel::room::place(hint, stack + page, fwe_kernel::mm::host_page_size())
+        .map_or((hint, 0), |p| (p, libc::MAP_FIXED));
+    // SAFETY: a fresh mapping owned by the guest, over the place just taken
+    // from the room, or with the address only a hint.
     let stack_base = unsafe {
         libc::mmap(
-            (loader::STACK_TOP - stack - page) as *mut libc::c_void,
+            at as *mut libc::c_void,
             (stack + page) as usize,
             libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANON,
+            libc::MAP_PRIVATE | libc::MAP_ANON | fixed,
             -1,
             0,
         )
@@ -1448,8 +1453,11 @@ fn start(
             "the native backend runs only on macOS on Apple Silicon".into(),
         ));
     }
-    // The low part of the address space is the guest's from here on, before
-    // fwe's file store or the host's libraries map more there.
+    // The address space is the guest's from here on, but the host's window
+    // and what is mapped already (fwe's translation tables among it), before
+    // fwe's file store or the host's libraries map more.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    crate::jit::reserve_table();
     #[cfg(target_os = "macos")]
     fwe_kernel::room::hold();
     // fwe's own descriptors go above the guest's range from here on.

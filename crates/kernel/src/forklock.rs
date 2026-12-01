@@ -118,6 +118,9 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &epoll::WRITES,
         &scm::PENDING,
     ]);
+    // The room's claims and free ranges (a guest's `munmap` takes them).
+    #[cfg(target_os = "macos")]
+    v.push(&room::CLAIMS);
     v.extend([
         &fdstate::STATES as &'static dyn ForkLock,
         &fdstate::PIPES,

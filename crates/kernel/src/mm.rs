@@ -789,10 +789,28 @@ impl MapsView {
     /// Bytes of guest range `[start, end)` resident.
     pub(crate) fn resident(&self, start: u64, end: u64) -> u64 {
         // What the host keeps holds none of the guest's memory (and is not
-        // asked about page by page: it spans hundreds of GiB).
-        if self.kept.iter().any(|&(s, e)| s <= start && end <= e) {
-            return 0;
+        // asked about page by page: it spans TiBs): only the parts of the
+        // range outside it are, an area listed being a kept range and a
+        // guest mapping beside it alike.
+        let mut cuts: Vec<(u64, u64)> =
+            self.kept.iter().copied().filter(|&(s, e)| s < end && e > start).collect();
+        if !cuts.is_empty() {
+            cuts.sort_unstable();
+            let mut total = 0;
+            let mut at = start;
+            for (s, e) in cuts.into_iter().chain([(end, end)]) {
+                if s > at {
+                    total += self.resident_of(at, s.min(end));
+                }
+                at = at.max(e);
+            }
+            return total;
         }
+        self.resident_of(start, end)
+    }
+
+    /// Bytes of guest range `[start, end)`, none of it kept, resident.
+    fn resident_of(&self, start: u64, end: u64) -> u64 {
         match &self.other {
             None => resident(start, end),
             Some((pid, p)) => {
@@ -3017,10 +3035,11 @@ fn populate(start: u64, len: u64, page: u64) {
     }
 }
 
-/// Where the host is asked to put a mapping the guest left to it (2 TiB):
-/// above the program, its break and fwe's own memory, below the top of
-/// the address space a guest can use.
-const MMAP_HINT: u64 = 0x200_0000_0000;
+/// Where a mapping the guest left to fwe goes, the first place free from
+/// here up (4 TiB, [`crate::room::HOST_END`]): above the program, its
+/// break and the host's window, below the top of the address space a
+/// guest can use.
+const MMAP_HINT: u64 = crate::room::HOST_END;
 
 /// The descriptor argument of an anonymous `mmap` of a place fwe holds
 /// for a mapping it is about to make: on macOS its memory tag
@@ -3188,9 +3207,13 @@ impl<P: Platform> Kernel<P> {
                 // free.
                 haddr = MMAP_HINT;
             }
-            // The host places on its own pages: on the guest's, larger, a
-            // place is reserved, as roomy ones are.
-            if !placed && !placed_roomy && self.page_size > host_page_size() {
+            // The host places on its own pages, and only in its window
+            // where the guest's room is held: on the guest's pages, or in
+            // the room, a place is reserved, as roomy ones are.
+            if !placed
+                && !placed_roomy
+                && (self.page_size > host_page_size() || crate::room::held())
+            {
                 match Self::aligned_place(haddr & !(self.page_size - 1), len, self.page_size) {
                     Some(at) => {
                         haddr = at;
@@ -3539,6 +3562,11 @@ impl<P: Platform> Kernel<P> {
     /// `hint`: a mapping is then made over it (`MAP_FIXED`), so no other
     /// thread's can take it meanwhile. None if the host has no such place.
     fn aligned_place(hint: u64, len: u64, align: u64) -> Option<u64> {
+        // The guest's room, where it is held: the host would place it in
+        // its window, which is the host's.
+        if crate::room::held() {
+            return crate::room::place(hint, len, align.max(host_page_size()));
+        }
         let slack = align.saturating_sub(host_page_size());
         let whole = len.checked_add(slack)?;
         // SAFETY: a fresh inaccessible mapping of fwe's; what lies outside

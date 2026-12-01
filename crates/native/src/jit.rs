@@ -235,10 +235,11 @@ pub fn configure() {
 /// Whether this process holds the translation table.
 static TABLE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Take the translation table's place, as fwe starts, before the program
-/// maps anything: a mapping the program asks for there with a hint goes
-/// elsewhere. (Its pages are the host's only as they are first written.)
-fn reserve_table() {
+/// Take the translation table's place, as fwe starts, before the guest's
+/// room is taken ([`fwe_kernel::room::hold`]): so the room leaves it the
+/// host's, and a guest's `/proc/<pid>/maps` lists it as kept. (Its pages
+/// are the host's only as they are first written.)
+pub(crate) fn reserve_table() {
     if TABLE_HELD.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -964,8 +965,10 @@ impl Chunk {
     /// segment if they fit, else in the next. Each part 8-byte aligned, as
     /// a system call's stub needs for its literal.
     fn fit(&self, hot: u64, cold: u64) -> Option<(u64, u64, u64)> {
+        // (A cold part longer than all below `top` does not fit: in the
+        // first segment, `top` is a small offset.)
         let place = |start: u64, top: u64, end: u64| {
-            let c = (top - cold) & !7;
+            let c = top.checked_sub(cold)? & !7;
             (start + hot <= c).then_some((start, c, end))
         };
         place(self.hot, self.cold, self.end).or_else(|| {

@@ -250,22 +250,30 @@ pub fn load(
             .fold(page_size, u64::max);
         let slack = align.saturating_sub(fwe_kernel::mm::host_page_size());
         let whole = total + slack;
-        // SAFETY: a fresh inaccessible reservation; not MAP_FIXED, `at` is
-        // only a hint.
-        let p = unsafe {
-            libc::mmap(
-                at.unwrap_or(0) as *mut libc::c_void,
-                whole as usize,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
-                0,
-            )
+        // Taken from the guest's room where it is held (the first place
+        // free at `at`, or above the host's window); else the host's.
+        let hint = at.unwrap_or(fwe_kernel::room::HOST_END);
+        let p = if fwe_kernel::room::held() {
+            fwe_kernel::room::place(hint, whole, fwe_kernel::mm::host_page_size())
+                .ok_or_else(|| LoadError::Map(std::io::Error::from_raw_os_error(libc::ENOMEM)))?
+        } else {
+            // SAFETY: a fresh inaccessible reservation; not MAP_FIXED, the
+            // address is only a hint.
+            let p = unsafe {
+                libc::mmap(
+                    hint as *mut libc::c_void,
+                    whole as usize,
+                    libc::PROT_NONE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            if p == libc::MAP_FAILED {
+                return Err(LoadError::Map(std::io::Error::last_os_error()));
+            }
+            p as u64
         };
-        if p == libc::MAP_FAILED {
-            return Err(LoadError::Map(std::io::Error::last_os_error()));
-        }
-        let p = p as u64;
         let bias = (p + front).saturating_sub(plan.start).next_multiple_of(align);
         let start = bias + plan.start - front;
         // SAFETY: the reservation's parts outside the aligned image, let go

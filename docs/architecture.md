@@ -291,9 +291,10 @@ knows from the file's sections and unwind table. The pieces:
   `vmmap`, which the benchmarks count as fwe's). The stubs are written,
   each site pointed at its stub, and the instruction cache invalidated.
 - **Keeping stub regions reachable** (`crates/kernel/src/mm.rs`): a
-  mapping the guest leaves to the host is asked for at 2 TiB, above the
-  program, its break and fwe's own memory, so mappings fill upwards with
-  free space past the latest (in the gaps below, a library's code could
+  mapping the guest leaves to fwe goes in the first free place of the
+  guest's room from 4 TiB up (`room::place`), above the program, its
+  break and the host's window, so mappings fill upwards with free space
+  past the latest (in the gaps below, a library's code could
   find no stub region in reach); code mapped without a fixed address that
   still finds none is mapped again where there is room. A large mapping
   (64 MiB or more) that can hold code (a file's; an inaccessible one, as a
@@ -481,17 +482,33 @@ the records Linux would:
   unmapped; fwe's own memory never is, so `execve` discards exactly the
   old program.
 - **The guest's room** (`crates/kernel/src/room.rs`, native only): as the
-  native backend starts, every free range from the host's floor to
-  1 TiB + 4 GiB is reserved inaccessible (its maximum protection none) with tag 242, before
-  fwe's file store or the host's libraries map more; the host then places
-  their memory above it. To the guest it is unmapped space: a fixed
-  mapping or a free hint takes part of it (`room::claim`, which
-  `host::reserve_fixed` and the stub placement use too, for code there;
-  a place held so for a mapping about to be made carries tag 243, which
-  the mapping made over it replaces),
-  and guest memory let go below its top goes back to it (`room::unmap`)
-  at once, never to the host. fwe's own memory is a `hostmap::HostMap`,
-  which takes no address: the host places it above the room, and it is
+  native backend starts, every free range from the host's floor to the
+  guest's top (`TASK_SIZE`, 128 TiB) but the host's window, 1 TiB + 4 GiB
+  to 4 TiB, is reserved inaccessible (its maximum protection none) with
+  tag 242, before fwe's file store or the host's libraries map more. The
+  window is then the only free space below the top, and the host places
+  there what it maps anywhere (fwe's views of files, its code cache,
+  thread stacks, `malloc`'s regions). fwe's translation tables take their
+  fixed places first, so the room leaves them the host's. What the host
+  keeps is so fixed as the backend starts (`room::kept`): below the floor,
+  the window, what it had mapped (fwe's image and tables, the shared
+  cache, macOS's range from 63 GiB and its GPU carveout, `malloc`'s nano
+  region at 96 TiB, whose later regions fall to its other zones), and
+  whatever lies past the highest address the host maps. `/proc/<pid>/maps`
+  lists all of it as inaccessible anonymous mappings, and every other
+  address is the guest's for good: what a program finds free in its
+  listing, or in another process's (gVisor's Sentry, for its stub
+  processes), it can map. To the guest the room is unmapped space: a
+  fixed mapping or a free hint takes part of it (`room::claim`, which
+  `host::reserve_fixed` and the stub placement use too, for code there),
+  and a mapping it leaves to fwe, a program's interpreter, its stack and
+  a stub region near code are placed in it (`room::place`: the first
+  free place at a hint or above it, from an index of the room's free
+  ranges, checked with the host before it is taken; a place held so for
+  a mapping about to be made carries tag 243, which the mapping made over
+  it replaces). Guest memory let go goes back to it (`room::unmap`) at
+  once, never to the host. fwe's own memory is a `hostmap::HostMap`,
+  which takes no address: the host places it in its window, and it is
   unmapped as its owner drops it; its anonymous memory carries tag 240,
   where the guest's carries none. `clippy.toml` bars `libc::munmap`
   elsewhere, so no call can leave a hole in the room for the host to
