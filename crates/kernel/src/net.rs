@@ -3295,7 +3295,26 @@ pub unsafe fn shutdown(fd: u64, how: u64) -> i64 {
     let r = ret(unsafe { libc::shutdown(fd as i32, how as i32) } as i64);
     if r == err(errno::ENOTCONN) && is_unix(fd as i32) {
         // macOS refuses once the peer has gone; Linux's Unix sockets shut
-        // down whatever their peer.
+        // down whatever their peer. (Noted, with what a read finds: a
+        // poller of the socket learns of its end from the host alone.)
+        let mut b = 0u8;
+        // SAFETY: a peek of at most a byte, not waited for.
+        let peek = unsafe {
+            libc::recv(
+                fd as i32,
+                (&mut b as *mut u8).cast(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        let read = if peek < 0 {
+            format!("errno {}", crate::host::last_errno())
+        } else {
+            peek.to_string()
+        };
+        crate::trace::note_to_file(&format!(
+            "shutdown({fd}, {how}): the host's socket is not connected; a read peeks {read}"
+        ));
         return 0;
     }
     r

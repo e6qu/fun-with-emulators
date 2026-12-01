@@ -155,6 +155,13 @@ fn sample_strays(cmd: &Command, pgid: u32) {
         }
         let Ok(pid) = pid.parse::<i32>() else { continue };
         sample_process(pid, &command, "fwe_");
+        // Its Unix sockets as the host has them: each one's address and
+        // its peer's (`->0x…`), or none where the peer has gone.
+        if let Ok(out) =
+            Command::new("lsof").args(["-a", "-U", "-p", &pid.to_string()]).output_alone()
+        {
+            eprintln!("    host Unix sockets:\n{}", String::from_utf8_lossy(&out.stdout));
+        }
     }
     if let Some(root) = root {
         print_guest_view(root);
