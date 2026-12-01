@@ -166,6 +166,41 @@ pages, such as Wine. CI's machines offer no hypervisor, so CI tests the
 VM backend only on a software stand-in for Hypervisor.framework
 ([roadmap](../ROADMAP.md)).
 
+### Programs in gVisor
+
+`fwe --gvisor` runs a program in [gVisor](https://gvisor.dev), Google's
+Linux kernel in user space, as a container runtime's sandbox runs it:
+runsc's `runsc do`, its Sentry on the systrap platform. The program is a
+path in the root, and the sandbox has no network unless
+`--gvisor-network=host` (or `sandbox`) gives it one:
+
+```sh
+fwe --gvisor --root ~/alpine /bin/sh -c "uname -r; dmesg | head -1 | sed 's/^\[[^]]*\] //'"
+```
+
+```text
+4.19.0-gvisor
+Starting gVisor...
+```
+
+Upstream gVisor runs on 4 KiB pages only, and `fwe` runs programs on
+16 KiB pages, as Linux on Apple Silicon does. So natively `--gvisor` runs
+gVisor's 16 KiB port (fwe's patch to it, `tools/gvisor/asahi-16k.patch`),
+and with `--vm`, whose pages are 4 KiB, upstream gVisor. `--runsc` asks
+for upstream (with `--vm` only) and `--runsc-patched` for the port
+(natively or with `--vm`).
+
+`fwe` fetches the build the first time, from the release page of its own
+version, checked against the SHA-256s the release lists, and keeps it in
+`~/Library/Caches/fwe/gvisor`. A build of `fwe` whose version has no
+release MUST be given builds made by `tools/gvisor/build.py` (`upstream/`
+and `asahi-16k/` in one directory) through `FWE_GVISOR`. runsc runs as the program's root user,
+with gVisor's cgroups, and keeps its state in the root's `/var/run/runsc`.
+
+For containers, runsc is podman's runtime as on Linux
+([Containers](#containers)): `podman --runtime runsc`, with
+`--runtime-flag ignore-cgroups` for a rootless run, as on Linux.
+
 ### Windows programs
 
 Windows programs built for ARM64 run through Alpine's Wine, in the VM.

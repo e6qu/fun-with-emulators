@@ -9,6 +9,7 @@
 #[cfg(target_os = "macos")]
 mod alloc;
 
+mod gvisor;
 mod json;
 mod pull;
 mod tarlist;
@@ -51,6 +52,17 @@ options:
                record the hypervisor backend's VM calls, synchronously, to
                file:PATH and/or udp:HOST:PORT (comma separated; also
                FWE_HV_RECORD; goes first; see docs/hypervisor.md)
+  --gvisor     run the program in gVisor (runsc do, its systrap platform):
+               natively gVisor's 16 KiB port, with --vm upstream gVisor.
+               The program is a path in the root; runsc comes from fwe's
+               release (fetched once into ~/Library/Caches/fwe) or from
+               FWE_GVISOR, a directory of builds
+  --runsc      run it in upstream gVisor, which needs --vm (4 KiB pages)
+  --runsc-patched
+               run it in gVisor's 16 KiB port, natively or with --vm
+  --gvisor-network=MODE
+               the sandbox's network, runsc's --network (none by default;
+               host, sandbox)
   -h, --help   show this help
   -V, --version
 ";
@@ -134,8 +146,15 @@ fn main() -> ExitCode {
     // The Mac's sound server and its user's cookie, likewise.
     let mut host_pulse: Option<OsString> = None;
     let mut host_pulse_cookie: Option<OsString> = None;
+    // The options asking for gVisor, and its sandbox's network.
+    let mut asked: Vec<gvisor::Asked> = Vec::new();
+    let mut network = String::from("none");
     while let Some(arg) = args.peek() {
         match arg.as_bytes() {
+            a if gvisor::Asked::of(a).is_some() => asked.extend(gvisor::Asked::of(a)),
+            a if a.starts_with(b"--gvisor-network=") => {
+                network = String::from_utf8_lossy(&a[b"--gvisor-network=".len()..]).into_owned();
+            }
             b"--strace" => options.strace.enabled = true,
             b"--strace=failures" => {
                 options.strace.enabled = true;
@@ -285,12 +304,35 @@ fn main() -> ExitCode {
         }
         args.next();
     }
-    let guest_args: Vec<OsString> = args.collect();
-    let Some(program) = guest_args.first() else {
+    let mut guest_args: Vec<OsString> = args.collect();
+    if guest_args.is_empty() {
         eprint!("{USAGE}");
         return ExitCode::from(2);
+    }
+    // In gVisor: runsc runs the program, from the build shown at its
+    // guest path.
+    let in_gvisor = match gvisor::choose(&asked, vm) {
+        Ok(build) => build,
+        Err(e) => {
+            eprintln!("fwe: {e}");
+            return ExitCode::from(2);
+        }
     };
-    let path = PathBuf::from(program);
+    if let Some(build) = in_gvisor {
+        let dir = match gvisor::locate(build) {
+            Ok(dir) => dir,
+            Err(e) => {
+                eprintln!("fwe: gVisor's runsc ({}): {e}", build.name());
+                return ExitCode::from(2);
+            }
+        };
+        options.bind_read_only = Some((dir, gvisor::POINT.to_vec()));
+        guest_args = gvisor::argv(&network, guest_args);
+    } else if network != "none" {
+        eprintln!("fwe: --gvisor-network is for a program run in gVisor\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    let path = PathBuf::from(&guest_args[0]);
     // The host display and its authorizations' file: fwe's `DISPLAY` and
     // `XAUTHORITY`; the Mac's sound server and its cookie's file: fwe's
     // `PULSE_SERVER` (a Unix socket's) and `PULSE_COOKIE`. For an fwe
@@ -339,6 +381,11 @@ fn main() -> ExitCode {
         })
         .collect();
 
+    // runsc's path is the guest's, in its build's mount (after the choices
+    // above, which take a re-executed fwe's program path as theirs).
+    if in_gvisor.is_some() {
+        options.guest_path = true;
+    }
     let error = fwe_native::run(&path, &guest_args, &env, &options);
     eprintln!("fwe: {}: {error}", path.display());
     // The shell's "cannot execute" status.

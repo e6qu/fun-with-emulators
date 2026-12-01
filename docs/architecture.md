@@ -85,6 +85,20 @@ from an earlier one only in case is left out and listed. It writes
 `/etc/resolv.conf` with the host's name servers, and `/etc/hosts` where
 the image has none, as a container runtime does.
 
+### Programs in gVisor
+
+`--gvisor`, `--runsc` and `--runsc-patched` (`crates/fwe/src/gvisor.rs`)
+choose a build of gVisor's runsc by the backend (upstream runs on 4 KiB
+pages only, so in the VM; the 16 KiB port natively), take it from
+`FWE_GVISOR` or from fwe's release of its version (`curl`, the archive's
+SHA-256 checked against the release's list, unpacked into the user's
+cache and put in place whole), and run `runsc do` with the program. The
+build's directory is shown to the guest read-only at `/.fwe/gvisor`
+(`Options::bind_read_only`, `Fs::bind_host_read_only`): a mount of the
+host directory in a copy of the rootfs's mount namespace, so other runs
+on the same root do not see it, and a mount point the root needs no
+directory for, as a path crosses into a mount by its name.
+
 ## System calls
 
 A backend catches the guest's `svc` (the native backend's gate or trap

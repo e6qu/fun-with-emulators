@@ -361,6 +361,11 @@ pub struct Options {
     /// The file of fwe's store that descriptor is of (a memfd's), and its
     /// description's id.
     pub exe_store: Option<(fwe_kernel::filestore::desc::File, u64)>,
+    /// A host directory shown read-only to the program at a guest path,
+    /// in a mount namespace of its own ([`fwe_kernel::Fs::bind_host_read_only`]):
+    /// gVisor's runsc for `--gvisor`, run from there. A program an `execve`
+    /// re-executes fwe for keeps it with the rest of its namespace.
+    pub bind_read_only: Option<(std::path::PathBuf, Vec<u8>)>,
 }
 
 /// What `--exe-store` names: a file of fwe's store and a description's id,
@@ -431,6 +436,14 @@ fn open_fs(options: &Options) -> Result<fwe_kernel::Fs, Error> {
     let mut fs = fwe_kernel::Fs::new(root_bytes.as_deref()).map_err(|e| {
         Error::Unsupported(format!("opening the root filesystem failed: errno {e}"))
     })?;
+    if let Some((host, point)) = &options.bind_read_only {
+        fs.bind_host_read_only(host.as_os_str().as_bytes(), point).map_err(|e| {
+            Error::Unsupported(format!(
+                "showing {} at its guest path failed: errno {e}",
+                host.display()
+            ))
+        })?;
+    }
     if let Some(text) = &options.exec_state {
         // The mount namespace and root the program is found in.
         let state =

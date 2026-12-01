@@ -4971,44 +4971,87 @@ fn delegated_user_script(root: &Path) -> String {
     )
 }
 
-/// The directory holding upstream gVisor's runsc, unpatched, and its
-/// `gvisor-bin`, as `tools/gvisor/build.py` builds them without
-/// `--asahi-16k`, if `FWE_RUNSC_UPSTREAM` names one: it runs on 4 KiB
-/// pages only, so in the VM.
-fn upstream_runsc_dir() -> Option<PathBuf> {
-    let dir = std::env::var_os("FWE_RUNSC_UPSTREAM").map(PathBuf::from);
+/// Upstream gVisor's runsc in the VM, whose stage-1 pages are 4 KiB as
+/// gVisor's arm64 builds need (as Asahi Linux runs it in muvm's 4 KiB VM),
+/// as `--vm --gvisor` chooses it: `runsc do` runs a program in its
+/// sandbox, its Sentry on the systrap platform, the stub processes it
+/// makes with `CLONE_VM` sharing its address space, each a VM process of
+/// its own.
+#[test]
+fn hv_upstream_runsc_runs_a_program_in_the_vm() {
+    let Some(builds) = gvisor_builds() else { return };
+    let Some(mut cmd) = hv_command() else { return };
+    let root = gvisor_root("vm-runsc");
+    cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+    cmd.env("FWE_GVISOR", &builds);
+    let trace = root.join("tmp/vm-runsc.trace");
+    cmd.arg("--vm").arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    cmd.args(["--gvisor", "--root"]).arg(&root);
+    cmd.args(["/bin/echo", "hello from gVisor in the VM"]);
+    let out = run_hv_for(cmd, "runsc do", Duration::from_secs(1800));
+    if !out.status.success() {
+        print_last_calls(&trace);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stdout(&out),
+        "hello from gVisor in the VM\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The directory of gVisor's builds `--gvisor` takes in place of fwe's
+/// release's (`upstream/` and `asahi-16k/`, as `tools/gvisor/build.py`
+/// makes each), if `FWE_GVISOR` names one (CI's `runsc-16k` job).
+fn gvisor_builds() -> Option<PathBuf> {
+    let dir = std::env::var_os("FWE_GVISOR").map(PathBuf::from);
     if dir.is_none() {
         eprintln!(
-            "skipped: set FWE_RUNSC_UPSTREAM to an upstream runsc built by tools/gvisor/build.py"
+            "skipped: set FWE_GVISOR to a directory of runsc builds made by tools/gvisor/build.py"
         );
     }
     dir
 }
 
-/// Upstream gVisor's runsc in the VM, whose stage-1 pages are 4 KiB as
-/// gVisor's arm64 builds need (as Asahi Linux runs it in muvm's 4 KiB VM):
-/// `runsc do` runs a program in its sandbox, its Sentry on the systrap
-/// platform, the stub processes it makes with `CLONE_VM` sharing its
-/// address space, each a VM process of its own.
+/// A root of Alpine's (`podman-further`'s packages) for a program run in
+/// gVisor: nothing of gVisor's in it, as `--gvisor` shows runsc to the
+/// program from outside.
+fn gvisor_root(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("fwe-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("podman-further")).arg(&root));
+    root
+}
+
+/// `--gvisor` runs a program in gVisor natively, in its 16 KiB port: runsc,
+/// from the builds `FWE_GVISOR` names, shown read-only at its guest path,
+/// runs it with `runsc do` in the root fwe was given, as root, its sandbox
+/// without a network (loopback only); the option's choice of build, and
+/// its refusals, are the `fwe` binary's unit tests'.
 #[test]
-fn hv_upstream_runsc_runs_a_program_in_the_vm() {
-    let Some(runsc) = upstream_runsc_dir() else { return };
-    let Some(mut cmd) = hv_command() else { return };
-    let root = runsc_podman_root(&runsc, "vm-runsc");
+fn the_gvisor_option_runs_a_program_with_runsc() {
+    let Some(builds) = gvisor_builds() else { return };
+    let root = gvisor_root("gvisor-option");
+    let trace = root.join("tmp/gvisor-option.trace");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
     cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
-    let trace = root.join("tmp/runsc/vm-runsc.trace");
-    cmd.arg("--vm").arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
-    cmd.arg("--root").arg(&root).arg(root.join("usr/local/bin/runsc"));
-    cmd.args(["--network=none", "--platform=systrap", "--debug", "--debug-log=/tmp/runsc/"]);
-    cmd.args(["do", "/bin/echo", "hello from gVisor in the VM"]);
-    let out = run_hv_for(cmd, "runsc do", Duration::from_secs(1800));
+    cmd.env("FWE_GVISOR", &builds);
+    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    cmd.args(["--gvisor", "--root"]).arg(&root).args([
+        "/bin/sh",
+        "-c",
+        "id -u; uname -r; dmesg | head -1 | sed 's/^\\[[^]]*\\] //'; \
+         tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '",
+    ]);
+    let out = run_bounded_for(cmd, &[], Duration::from_secs(900));
     if !out.status.success() {
         print_last_calls(&trace);
     }
-    runsc_done(&root, "vm-runsc");
+    let _ = std::fs::remove_dir_all(&root);
     assert_eq!(
         stdout(&out),
-        "hello from gVisor in the VM\n",
+        "0\n4.19.0-gvisor\nStarting gVisor...\nlo\n",
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

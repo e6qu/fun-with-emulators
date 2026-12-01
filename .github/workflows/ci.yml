@@ -273,10 +273,11 @@ jobs:
           done
       - name: The display and sound tests
         run: |
-          export XVFB="$(brew --prefix)/bin/Xvfb"
-          export LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
-          export FWE_VULKAN_DRIVER="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
-          export PULSEAUDIO="$(brew --prefix pulseaudio)/bin/pulseaudio"
+          XVFB="$(brew --prefix)/bin/Xvfb"
+          LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
+          FWE_VULKAN_DRIVER="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
+          PULSEAUDIO="$(brew --prefix pulseaudio)/bin/pulseaudio"
+          export XVFB LIBX11 FWE_VULKAN_DRIVER PULSEAUDIO
           cargo test -p fwe --test guests -- display_ sound_ --skip sound_ --skip with_its_sound --nocapture
           # The tests whose sound is checked, one at a time and after the
           # rest: what they check keeps time (an audio graph's quantum, the
@@ -319,14 +320,15 @@ jobs:
           for i in $(seq 60); do [ -S /tmp/.X11-unix/X4 ] && break; sleep 1; done
           if [ ! -S /tmp/.X11-unix/X4 ]; then
             echo "::error::no XQuartz server after 60 s"
-            ps -axo pid,etime,command | grep -i -E "[x]quartz|[X]11" || true
+            pgrep -ilf "xquartz|X11" || true
             ls -la /tmp/.X11-unix || true
             cat xquartz.log
             exit 1
           fi
           echo "XQuartz's socket after $i s"
-          export LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
-          export PULSEAUDIO="$(brew --prefix pulseaudio)/bin/pulseaudio"
+          LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
+          PULSEAUDIO="$(brew --prefix pulseaudio)/bin/pulseaudio"
+          export LIBX11 PULSEAUDIO
           cargo test -p fwe --test guests -- --exact readme_examples --nocapture
         env:
           FWE_README_DISPLAY: ":4"
@@ -406,16 +408,17 @@ jobs:
           key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
       # Release, for the benchmark (the tests build their own).
       - run: cargo build --release -p fwe
+      # The builds --gvisor takes (FWE_GVISOR): the 16 KiB port, and
+      # upstream runsc, unpatched, which runs on 4 KiB pages, so in the VM.
       - uses: actions/cache@v4
         id: runsc
         with:
-          path: ${{ runner.temp }}/runsc
+          path: ${{ runner.temp }}/gvisor/asahi-16k
           key: runsc-16k-${{ hashFiles('tools/gvisor/**', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
-      # Upstream runsc, unpatched: 4 KiB pages, so in the VM.
       - uses: actions/cache@v4
         id: runsc-upstream
         with:
-          path: ${{ runner.temp }}/runsc-upstream
+          path: ${{ runner.temp }}/gvisor/upstream
           key: runsc-upstream-${{ hashFiles('tools/gvisor/build.py', 'guests/alpine/fetch/gvisor-cc.txt', 'guests/alpine/fetch/crun.txt') }}
       - if: steps.runsc.outputs.cache-hit != 'true' || steps.runsc-upstream.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
@@ -423,22 +426,23 @@ jobs:
           go-version: "1.27.3"
           cache: false
       - if: steps.runsc.outputs.cache-hit != 'true'
-        run: python3 tools/gvisor/build.py target/release/fwe target/fetched-packages "$RUNNER_TEMP/roots" "$RUNNER_TEMP/gv" "$RUNNER_TEMP/runsc" --asahi-16k
+        run: python3 tools/gvisor/build.py target/release/fwe target/fetched-packages "$RUNNER_TEMP/roots" "$RUNNER_TEMP/gv" "$RUNNER_TEMP/gvisor/asahi-16k" --asahi-16k
       - if: steps.runsc-upstream.outputs.cache-hit != 'true'
-        run: python3 tools/gvisor/build.py target/release/fwe target/fetched-packages "$RUNNER_TEMP/roots" "$RUNNER_TEMP/gv-upstream" "$RUNNER_TEMP/runsc-upstream"
+        run: python3 tools/gvisor/build.py target/release/fwe target/fetched-packages "$RUNNER_TEMP/roots" "$RUNNER_TEMP/gv-upstream" "$RUNNER_TEMP/gvisor/upstream"
       # One at a time: each runs Podman, runsc and its Sentry.
       - run: cargo test -p fwe --test guests -- with_runsc --test-threads=1 --nocapture
         env:
-          FWE_RUNSC: ${{ runner.temp }}/runsc
+          FWE_RUNSC: ${{ runner.temp }}/gvisor/asahi-16k
+          FWE_GVISOR: ${{ runner.temp }}/gvisor
       # Upstream runsc in the VM, on the hypervisor stand-in (Unicorn).
       - run: brew list unicorn >/dev/null 2>&1 || brew install unicorn
       - run: cargo test -p fwe --test guests -- hv_upstream_runsc --test-threads=1 --nocapture
         env:
-          FWE_RUNSC_UPSTREAM: ${{ runner.temp }}/runsc-upstream
+          FWE_GVISOR: ${{ runner.temp }}/gvisor
       - uses: actions/download-artifact@v4
         with:
           name: runsc-linux
-      - run: python3 tools/bench/run.py runsc --runsc "$RUNNER_TEMP/runsc" --fwe target/release/fwe --cache target/fetched-packages --roots "$RUNNER_TEMP/roots" --linux runsc-linux.json --out runsc-macos.json
+      - run: python3 tools/bench/run.py runsc --runsc "$RUNNER_TEMP/gvisor/asahi-16k" --fwe target/release/fwe --cache target/fetched-packages --roots "$RUNNER_TEMP/roots" --linux runsc-linux.json --out runsc-macos.json
       # Each step's failed calls (a run's in full) and runsc's logs.
       - if: always()
         uses: actions/upload-artifact@v4
@@ -639,9 +643,11 @@ jobs:
               tail -n 60 "$log"
             fi
           done
-          echo "panic reports:"; ls -lt /Library/Logs/DiagnosticReports/ | grep -iE "panic|ResetCounter" | head -10 || true
+          echo "panic reports:"
+          find /Library/Logs/DiagnosticReports -maxdepth 1 \( -iname '*panic*' -o -iname '*ResetCounter*' \) \
+            -exec ls -lt {} + 2>/dev/null | head -10 || true
           # The tests skip while another hypervisor client runs.
-          ps -axco comm= | grep -iE "krunkit|vfkit|qemu-system|Virtualization|limactl|UTM|VirtualBoxVM|prl_vm" || echo "no other hypervisor client"
+          pgrep -il "krunkit|vfkit|qemu-system|Virtualization|limactl|UTM|VirtualBoxVM|prl_vm" || echo "no other hypervisor client"
       - run: sysctl kern.hv_support
       - run: brew list unicorn >/dev/null 2>&1 || brew install unicorn
       - run: cargo build --release -p fwe

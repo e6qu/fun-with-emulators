@@ -906,6 +906,30 @@ impl Fs {
         })
     }
 
+    /// Show host directory `host` read-only at `point` (an absolute path
+    /// the root needs no directory for: a path crosses into a mount by its
+    /// name), in a mount namespace of the process's own, a copy of the
+    /// rootfs's: other runs on the same root do not see it. For a program
+    /// fwe runs from outside the root (gVisor's runsc, and the files it
+    /// looks for beside itself).
+    pub fn bind_host_read_only(&mut self, host: &[u8], point: &[u8]) -> Result<(), i32> {
+        let owner = self.mnt.table().owner.clone();
+        let ns = self.mnt.copy(&owner)?;
+        ns.update(|t| {
+            Ok(t.mount(
+                point,
+                FsType::Ext4,
+                Source::Host(host.to_vec()),
+                b"/".to_vec(),
+                mounts::ms::RDONLY | mounts::ms::NOSUID | mounts::ms::NODEV,
+                host.to_vec(),
+                b"ro".to_vec(),
+            ))
+        })?;
+        self.mnt = Arc::new(ns);
+        Ok(())
+    }
+
     /// Set the per-process information the synthetic `/proc` files draw on.
     /// Record what `/proc/self` reports: the program `exe` (a relative one
     /// is taken against the guest's working directory: `/proc/self/exe` is
@@ -5246,6 +5270,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A host directory bound read-only into a process's view is there
+    /// for it, read-only, at a path the root has no directory for; a view
+    /// of the same root made afresh does not have it.
+    #[test]
+    fn a_host_directory_bound_read_only_is_only_this_views() {
+        let base = std::env::temp_dir().join(format!("fwe-fs-hostbind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, host) = (base.join("root"), base.join("host"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(host.join("bin")).unwrap();
+        std::fs::write(host.join("bin/tool"), b"x").unwrap();
+        let root_bytes = root.to_str().unwrap().as_bytes();
+        let mut fs = Fs::new(Some(root_bytes)).unwrap();
+        fs.bind_host_read_only(host.to_str().unwrap().as_bytes(), b"/.fwe/bound").unwrap();
+        let r = fs.resolve(fcntl::AT_FDCWD as i32, b"/.fwe/bound/bin/tool", true).unwrap();
+        assert!(r.lstat().is_some(), "the file is there");
+        assert_eq!(r.writable(), Err(errno::EROFS));
+        let other = Fs::new(Some(root_bytes)).unwrap();
+        let r = other.resolve(fcntl::AT_FDCWD as i32, b"/.fwe/bound/bin/tool", true);
+        assert!(r.map_or(true, |r| r.lstat().is_none()), "not in a fresh view");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
