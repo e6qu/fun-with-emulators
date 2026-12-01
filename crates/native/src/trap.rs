@@ -1433,8 +1433,10 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         return;
     }
     // Below a stack that grows down (`MAP_GROWSDOWN`): it grows, and the
-    // access is retried.
-    if sig == libc::SIGSEGV && !exec && kernel().as_mut().is_some_and(|k| k.stack_fault(addr)) {
+    // access is retried. The guest's records decide, not the host's
+    // signal: below the stack is the guest's room, reserved without
+    // access, where macOS raises `SIGBUS` rather than `SIGSEGV`.
+    if !exec && kernel().as_mut().is_some_and(|k| k.stack_fault(addr)) {
         fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Grown, began);
         return;
     }

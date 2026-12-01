@@ -2721,6 +2721,19 @@ fn a_shutdown_wakes_a_thread_polling_for_the_hangup() {
     );
 }
 
+/// A `MAP_GROWSDOWN` mapping in space the program freed grows as it is
+/// written below, to its limit, and a write is a `SIGSEGV` where another
+/// mapping is within the guard gap (guests/c/growsdown.c), as LTP's
+/// `mmap18` checks.
+#[test]
+fn a_grows_down_mapping_grows_into_freed_space() {
+    c_guest_prints(
+        "growsdown",
+        &[],
+        "grew to its limit: yes\nwith a mapping in its guard gap: SIGSEGV\n",
+    );
+}
+
 /// A thread takes its pending signals in Linux's order: its own before the
 /// process's, and a synchronous one (a fault's, seccomp's `SIGSYS`) before
 /// any other, for its handlers, `sigtimedwait` and a signalfd's reads
