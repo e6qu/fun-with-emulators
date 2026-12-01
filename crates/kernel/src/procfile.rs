@@ -6,8 +6,10 @@
 //! open for what the guest asked (reading, writing or both): a number the
 //! guest's other descriptors cannot take, closed as any is, and a position
 //! (`lseek`) macOS keeps in the open file, shared by every duplicate and
-//! fork child of it as Linux shares an open file's. An open costs a
-//! descriptor, not a file made on disk.
+//! fork child of it as Linux shares an open file's. A fork child and the
+//! program an `execve` runs keep the records of what they keep open
+//! ([`save`], [`save_exec`]): the guest's `O_CLOEXEC` is the host
+//! descriptor's. An open costs a descriptor, not a file made on disk.
 //!
 //! What the guest sees is a file of `/proc`'s: `fstat` reports what its
 //! path does ([`path_of`]); `poll` and `select` find it ready to read and
@@ -90,6 +92,24 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc) {
     })
 }
 
+/// Write into an exec state the files an `execve` keeps: those whose
+/// descriptor is not close-on-exec, which the host's exec leaves open (as
+/// `/dev/null`, which the record makes the file again), as Linux keeps an
+/// open file across it.
+pub(crate) fn save_exec(e: &mut crate::snapshot::Enc) {
+    // SAFETY: F_GETFD only queries the descriptor.
+    let survives = |fd: i32| unsafe { libc::fcntl(fd, libc::F_GETFD) } == 0;
+    with(|m| {
+        let kept: HashMap<i32, &File> =
+            m.iter().filter(|&(&fd, _)| survives(fd)).map(|(&fd, f)| (fd, f)).collect();
+        crate::snapshot::fd_map(e, &kept, |e, f| {
+            e.bytes(&f.contents);
+            e.bytes(&f.path);
+            e.bool(f.write_only);
+        })
+    })
+}
+
 /// Rebuild the registry in a fork child, or after `execve`.
 pub(crate) fn restore(d: &mut crate::snapshot::Dec) {
     let reg = crate::snapshot::read_fd_map(d, |d| File {
@@ -111,8 +131,10 @@ pub fn open(path: &[u8], contents: Vec<u8>, flags: u64) -> i64 {
         fcntl::O_RDWR => libc::O_RDWR,
         _ => libc::O_RDONLY,
     };
+    // Closed by an exec if the guest asked so, as any descriptor is.
+    let cloexec = if flags & fcntl::O_CLOEXEC != 0 { libc::O_CLOEXEC } else { 0 };
     // SAFETY: a constant NUL-terminated path and plain open flags.
-    let fd = unsafe { libc::open(c"/dev/null".as_ptr(), mode) };
+    let fd = unsafe { libc::open(c"/dev/null".as_ptr(), mode | cloexec) };
     if fd < 0 {
         return crate::host::last_error();
     }

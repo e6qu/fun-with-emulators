@@ -1136,6 +1136,10 @@ impl<P: Platform> Kernel<P> {
         specialfd::save_exec(&mut e);
         signalfd::save_exec(&mut e);
         epoll::save_exec(&mut e);
+        // Open files of `/proc` and `/sys` and their directories, which
+        // fwe alone knows (the host's descriptors are `/dev/null`).
+        procfile::save_exec(&mut e);
+        synthdir::save_exec(&mut e);
         // The parent-death signal, whose watch the exec ends.
         pdeath::save(&mut e);
         // The message queues' descriptors the exec closes: their
@@ -1194,6 +1198,8 @@ impl<P: Platform> Kernel<P> {
         specialfd::restore(&mut d, snapshot::Restoring::NewProcess);
         signalfd::restore(&mut d);
         epoll::restore(&mut d);
+        procfile::restore(&mut d);
+        synthdir::restore(&mut d);
         pdeath::restore(&mut d);
         seccomp::load_state(&mut d);
         let nnp = d.bool();

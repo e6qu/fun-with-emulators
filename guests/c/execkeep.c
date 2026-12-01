@@ -1,7 +1,9 @@
 /* Descriptors without O_CLOEXEC keep working across execve, as Linux keeps
  * them: an epoll set (and a duplicate of it) watching a pipe, a timerfd
- * armed before, an eventfd holding a count, and a signalfd for SIGUSR1,
- * which is blocked and pending (both kept across execve too). The first run makes them
+ * armed before, an eventfd holding a count, a signalfd for SIGUSR1,
+ * which is blocked and pending (both kept across execve too), and a file
+ * of /proc, which reads as it did when it was opened (a shell's
+ * redirection from one, for the program it runs). The first run makes them
  * and runs itself again; with `threaded` it does so with a second thread
  * alive, which makes fwe re-execute itself for the execve rather than
  * load the program in place. The second run reports what it finds, and
@@ -46,6 +48,7 @@ int sigemptyset(void *set);
 int sigaddset(void *set, int sig);
 int sigprocmask(int how, const void *set, void *old);
 int signalfd(int fd, const void *mask, int flags);
+int open(const char *path, int flags, ...);
 int raise(int sig);
 
 #define EPOLL_CTL_ADD 1
@@ -72,7 +75,7 @@ static long ready(int ep) {
 extern char **environ;
 
 int main(int argc, char **argv) {
-    if (argc == 7) {
+    if (argc == 8) {
         int entries = 0;
         for (char **e = environ; *e; e++)
             entries += strncmp(*e, "MallocZeroOnFree=", 17) == 0;
@@ -80,6 +83,7 @@ int main(int argc, char **argv) {
         int ep = strtol(argv[1], 0, 10), copy = strtol(argv[2], 0, 10);
         int tfd = strtol(argv[3], 0, 10), efd = strtol(argv[4], 0, 10);
         int w = strtol(argv[5], 0, 10), sfd = strtol(argv[6], 0, 10);
+        int pfd = strtol(argv[7], 0, 10);
         write(w, "x", 1);
         long seen = ready(ep);
         long through_copy = ready(copy);
@@ -91,6 +95,9 @@ int main(int argc, char **argv) {
         printf("after execve: epoll sees %ld, its duplicate %ld; timerfd %ld bytes, %lu expiry; "
                "eventfd %ld bytes, count %lu; signalfd %ld bytes, signal %u\n",
                seen, through_copy, (long)t, expiries, (long)e, count, (long)si, info[0]);
+        char status[64] = {0};
+        ssize_t got = read(pfd, status, 14);
+        printf("/proc file: %ld bytes, %s\n", (long)got, status);
         return 0;
     }
     int p[2];
@@ -113,14 +120,16 @@ int main(int argc, char **argv) {
         long thread;
         pthread_create(&thread, 0, idle, 0);
     }
-    char a[6][16];
-    int v[6] = {ep, copy, tfd, efd, p[1], sfd};
-    char *args[8] = {argv[0]};
-    for (int i = 0; i < 6; i++) {
+    /* Its first line names this program, as it was when opened. */
+    int pfd = open("/proc/self/status", 0);
+    char a[7][16];
+    int v[7] = {ep, copy, tfd, efd, p[1], sfd, pfd};
+    char *args[9] = {argv[0]};
+    for (int i = 0; i < 7; i++) {
         snprintf(a[i], sizeof a[i], "%d", v[i]);
         args[i + 1] = a[i];
     }
-    args[7] = 0;
+    args[8] = 0;
     /* The timer expires before the new program reads it. */
     usleep(100000);
     fflush(0);

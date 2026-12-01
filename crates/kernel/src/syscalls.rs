@@ -4604,6 +4604,36 @@ mod tests {
         assert_eq!(bad.creds.resuid(), kernel().creds.resuid());
     }
 
+    /// A file of `/proc` open across an `execve` that re-executes fwe reads
+    /// as it did (its descriptor is the host's `/dev/null`, which only the
+    /// record makes the file), as a shell's redirection reads in the program
+    /// it runs; one opened close-on-exec goes with the exec.
+    #[test]
+    fn exec_state_carries_open_proc_files() {
+        // Restoring loads the process's tables of a re-executed fwe.
+        if !crate::alone::in_own_process(module_path!(), "exec_state_carries_open_proc_files") {
+            return;
+        }
+        use fwe_abi::fcntl::{O_CLOEXEC, O_RDONLY};
+        let k = kernel();
+        let open = |path: &[u8], text: &[u8], flags| {
+            crate::procfile::open(path, text.to_vec(), flags) as i32
+        };
+        let kept = open(b"/proc/1/status", b"Name:\tsh\n", O_RDONLY);
+        let closing = open(b"/proc/1/stat", b"1 (sh) S\n", O_RDONLY | O_CLOEXEC);
+        assert!(kept >= 0 && closing >= 0);
+        let state = k.exec_state();
+        // The new process knows nothing of them but what the state says.
+        crate::procfile::closed(kept);
+        crate::procfile::closed(closing);
+        kernel().restore_exec_state(&state).unwrap();
+        let mut buf = [0u8; 64];
+        let n = crate::procfile::read_into(kept, &mut buf, Some(0));
+        assert_eq!(n, Some(Ok(9)));
+        assert_eq!(&buf[..9], b"Name:\tsh\n");
+        assert_eq!(crate::procfile::path_of(closing), None);
+    }
+
     /// A set-user-ID program run by re-executing fwe: its auxiliary vector,
     /// read from the exec state before its kernel exists, and its kernel's
     /// credentials agree, and the exec is a secure one.
