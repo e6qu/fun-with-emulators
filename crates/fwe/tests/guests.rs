@@ -4914,22 +4914,34 @@ fn delegated_cgroup(root: &Path) -> String {
 /// the command run as the user in a leaf of it, `session`; as a Linux
 /// system delegates a cgroup to a user (systemd's `Delegate=yes`, a
 /// container's private cgroup namespace). The user's runtime then makes
-/// its containers' cgroups in its own subtree.
+/// its containers' cgroups in its own subtree, and enables controllers for
+/// them in the user's cgroup, which from then on takes no process (cgroup
+/// v2's rule: `EBUSY`). So the namespace is made once, from the user's
+/// cgroup while it is fresh, and held by a process parked in a leaf of it,
+/// `holder`; each command joins it from `session`, as a user's login
+/// joins the session its manager holds.
 fn delegated_user_script(root: &Path) -> String {
     let cg = delegated_cgroup(root);
     format!(
         "set -e\n\
+         c=/sys/fs/cgroup/{cg}\n\
+         held=/run/delegated-{cg}.pid\n\
+         if ! {{ [ -s $held ] && kill -0 $(cat $held) 2>/dev/null; }}; then\n\
          echo '+cpu +io +memory +pids' > /sys/fs/cgroup/cgroup.subtree_control\n\
-         mkdir -p /sys/fs/cgroup/{cg}\n\
-         chown -R user:user /sys/fs/cgroup/{cg}\n\
-         echo $$ > /sys/fs/cgroup/{cg}/cgroup.procs\n\
-         exec /usr/bin/unshare --cgroup --mount /bin/sh -c '\n\
+         mkdir -p $c/holder $c/session\n\
+         chown -R user:user $c\n\
+         /bin/sh -c 'echo $$ > \"$0/cgroup.procs\"; exec /usr/bin/unshare --cgroup /bin/sh -c \
+         \"echo \\$\\$ > $0/holder/cgroup.procs; exec sleep 2147483647\"' $c \
+         </dev/null >/dev/null 2>&1 &\n\
+         echo $! > $held\n\
+         for i in $(seq 100); do grep -qx $! $c/holder/cgroup.procs && break; sleep 0.1; done\n\
+         grep -qx $! $c/holder/cgroup.procs\n\
+         fi\n\
+         echo $$ > $c/session/cgroup.procs\n\
+         exec /usr/bin/nsenter --cgroup --target $(cat $held) /usr/bin/unshare --mount /bin/sh -c '\n\
          set -e\n\
          umount -l /sys/fs/cgroup\n\
          mount -t cgroup2 cgroup2 /sys/fs/cgroup\n\
-         mkdir -p /sys/fs/cgroup/session\n\
-         chown -R user:user /sys/fs/cgroup/session\n\
-         echo $$ > /sys/fs/cgroup/session/cgroup.procs\n\
          exec su -s /bin/sh user -c \"$1\"' sh \"$1\"\n"
     )
 }
@@ -5046,7 +5058,7 @@ fn runsc_done(root: &Path, tag: &str) {
             "c=/sys/fs/cgroup/{cg}; if [ -d $c ]; then echo 1 > $c/cgroup.kill; \
              for i in $(seq 100); do grep -q 'populated 0' $c/cgroup.events && break; \
              sleep 0.1; done; fi; \
-             for d in $c/session $c; do if [ -d $d ]; then rmdir $d; fi; done"
+             for d in $c/session $c/holder $c; do if [ -d $d ]; then rmdir $d; fi; done"
         ),
         false,
     );
