@@ -5053,12 +5053,15 @@ fn runsc_done(root: &Path, tag: &str) {
         "cgroup-removed",
         // What the user left running (rootless podman's pause process,
         // which keeps its user namespace) ends, as a logout's does, before
-        // the cgroups go.
+        // the cgroups go: the user's and every one made under it (the
+        // wrapper's, and rootless podman's own), the deepest first. One
+        // that stays busy is shown with the processes left in the tree.
         &format!(
             "c=/sys/fs/cgroup/{cg}; if [ -d $c ]; then echo 1 > $c/cgroup.kill; \
              for i in $(seq 100); do grep -q 'populated 0' $c/cgroup.events && break; \
-             sleep 0.1; done; fi; \
-             for d in $c/session $c/holder $c; do if [ -d $d ]; then rmdir $d; fi; done"
+             sleep 0.1; done; \
+             find $c -depth -type d | while read d; do rmdir $d || \
+             {{ find $c -name cgroup.procs -exec grep -H . {{}} +; exit 1; }}; done; fi"
         ),
         false,
     );
