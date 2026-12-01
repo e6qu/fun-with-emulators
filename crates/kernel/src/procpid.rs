@@ -436,8 +436,41 @@ pub struct Creds {
     pub tracer: i32,
 }
 
-/// `/proc/<pid>/status`.
-pub fn status(pid: i32, comm: &[u8], h: &HostInfo, c: &Creds) -> Vec<u8> {
+/// A process's numbers in each pid namespace from the reader's down to its
+/// own (`/proc/<pid>/status`'s `NStgid`, `NSpid`, `NSpgid` and `NSsid`),
+/// the reader's first: its `Tgid` and `Pid`.
+pub struct NsNumbers {
+    pub tgid: Vec<i32>,
+    pub pid: Vec<i32>,
+    pub pgid: Vec<i32>,
+    pub sid: Vec<i32>,
+}
+
+impl NsNumbers {
+    /// Those of host process `host` (its thread `thread` other than its main
+    /// one, for that thread's own `status`), whose namespace records are
+    /// `dirs`, with `h` what the host tells of it.
+    pub fn of(host: i32, thread: Option<crate::ids::Tid>, h: &HostInfo, dirs: &[Vec<u8>]) -> Self {
+        let levels = crate::pidns::levels_of(dirs);
+        let list = |who: i32, thread: Option<crate::ids::Tid>| {
+            levels.iter().map(|l| crate::pidns::number_in(l, who, thread)).collect()
+        };
+        NsNumbers {
+            tgid: list(host, None),
+            pid: list(host, thread),
+            pgid: list(h.pgid, None),
+            sid: list(h.sid, None),
+        }
+    }
+}
+
+/// `numbers` as `status` lists them: tab-separated.
+fn tabbed(numbers: &[i32]) -> String {
+    numbers.iter().map(i32::to_string).collect::<Vec<_>>().join("\t")
+}
+
+/// `/proc/<pid>/status` (or `/proc/<pid>/task/<tid>/status`).
+pub fn status(comm: &[u8], h: &HostInfo, c: &Creds, ns: &NsNumbers) -> Vec<u8> {
     let g = crate::pidns::to_guest;
     let state = match h.state {
         b'R' => "R (running)",
@@ -461,18 +494,22 @@ pub fn status(pid: i32, comm: &[u8], h: &HostInfo, c: &Creds) -> Vec<u8> {
         |k| k.status(),
     );
     format!(
-        "Name:\t{}\nUmask:\t{:04o}\nState:\t{state}\nTgid:\t{pid}\nNgid:\t0\nPid:\t{pid}\nPPid:\t{}\nTracerPid:\t{}\n\
-         Uid:\t{}\nGid:\t{}\nFDSize:\t64\nGroups:\t{groups}\nNStgid:\t{pid}\nNSpid:\t{pid}\nNSpgid:\t{}\nNSsid:\t{}\n\
+        "Name:\t{}\nUmask:\t{:04o}\nState:\t{state}\nTgid:\t{}\nNgid:\t0\nPid:\t{}\nPPid:\t{}\nTracerPid:\t{}\n\
+         Uid:\t{}\nGid:\t{}\nFDSize:\t64\nGroups:\t{groups}\nNStgid:\t{}\nNSpid:\t{}\nNSpgid:\t{}\nNSsid:\t{}\n\
          VmSize:\t{} kB\nVmLck:\t{} kB\nVmRSS:\t{} kB\nVmSwap:\t0 kB\nThreads:\t{}\nSigQ:\t0/63448\n{caps}NoNewPrivs:\t{}\nSeccomp:\t{}\n\
          Seccomp_filters:\t{}\nCpus_allowed_list:\t0-{}\nvoluntary_ctxt_switches:\t0\nnonvoluntary_ctxt_switches:\t0\n",
         String::from_utf8_lossy(comm),
         c.umask,
+        ns.tgid[0],
+        ns.pid[0],
         g(h.ppid),
         c.tracer,
         ids(&c.uids),
         ids(&c.gids),
-        g(h.pgid),
-        g(h.sid),
+        tabbed(&ns.tgid),
+        tabbed(&ns.pid),
+        tabbed(&ns.pgid),
+        tabbed(&ns.sid),
         h.vsize / 1024,
         c.locked / 1024,
         h.rss_bytes / 1024,
@@ -629,7 +666,7 @@ pub fn entry(host: HostPid, pid: i32, sub: &[u8]) -> Entry {
                     groups: k.groups.iter().map(|&id| g(id)).collect(),
                     ..Creds::default()
                 };
-                Entry::File(status(pid, &k.comm, &h, &creds))
+                Entry::File(status(&k.comm, &h, &creds, &NsNumbers::of(host.get(), None, &h, &[])))
             }
             _ => Entry::Missing(fwe_abi::errno::ENOENT),
         };
@@ -665,7 +702,12 @@ pub fn entry(host: HostPid, pid: i32, sub: &[u8]) -> Entry {
     match sub {
         b"" | b"/ns" | b"/task" => Entry::Dir,
         b"/stat" => Entry::File(stat_line(pid, &rec.comm, &h)),
-        b"/status" => Entry::File(status(pid, &rec.comm, &h, &creds())),
+        b"/status" => Entry::File(status(
+            &rec.comm,
+            &h,
+            &creds(),
+            &NsNumbers::of(host.get(), None, &h, &rec.ns),
+        )),
         b"/maps" | b"/smaps" => match crate::mm::MapsView::of(host) {
             Some(v) => Entry::File(v.render(sub == b"/smaps")),
             None => Entry::Missing(fwe_abi::errno::ENOENT),
@@ -750,7 +792,12 @@ pub fn entry(host: HostPid, pid: i32, sub: &[u8]) -> Entry {
                     b"" => Entry::Dir,
                     b"/comm" => Entry::File([&comm[..], b"\n"].concat()),
                     b"/stat" => Entry::File(stat_line(n, &comm, &h)),
-                    b"/status" => Entry::File(status(n, &comm, &h, &creds())),
+                    b"/status" => {
+                        let main = thread == crate::ids::Tid::main_of(host);
+                        let t = if main { None } else { Some(thread) };
+                        let ns = NsNumbers::of(host.get(), t, &h, &rec.ns);
+                        Entry::File(status(&comm, &h, &creds(), &ns))
+                    }
                     _ => Entry::Missing(fwe_abi::errno::ENOENT),
                 };
             }

@@ -159,13 +159,17 @@ def patch_tests(fwe, cache, roots, go_tree, goenv, pie):
     root = run.alpine_root("crun", cache, roots)
     tests = os.path.join(root, "tmp/gvtests")
     os.makedirs(tests, exist_ok=True)
-    step(["go", "test", "-c"] + pie + ["-o", os.path.join(tests, "mm.test"), "./pkg/sentry/mm"],
-         "go test -c the memory manager", cwd=go_tree, env=goenv)
-    r = step(in_root(fwe, root, "/tmp/gvtests/mm.test", ["-test.run", "HostKept", "-test.v"]),
-             "the patch's tests of the memory manager")
-    print(r.stdout[-2000:], flush=True)
-    if "--- PASS: TestPlacementAvoidsHostKept" not in r.stdout:
-        sys.exit(f"the patch's placement test did not run:\n{r.stdout[-4000:]}")
+    for name, pkg, test in (("mm", "./pkg/sentry/mm", "TestPlacementAvoidsHostKept"),
+                            ("systrap", "./pkg/sentry/platform/systrap",
+                             "TestChildProcDirHostKept")):
+        step(["go", "test", "-c"] + pie + ["-o", os.path.join(tests, f"{name}.test"), pkg],
+             f"go test -c {pkg}", cwd=go_tree, env=goenv)
+        r = step(in_root(fwe, root, f"/tmp/gvtests/{name}.test", ["-test.run", "HostKept",
+                                                                   "-test.v"]),
+                 f"the patch's tests of {pkg}")
+        print(r.stdout[-2000:], flush=True)
+        if f"--- PASS: {test}" not in r.stdout:
+            sys.exit(f"the patch's tests of {pkg} did not run:\n{r.stdout[-4000:]}")
     shutil.rmtree(tests)
 
 

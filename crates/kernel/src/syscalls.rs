@@ -2426,7 +2426,8 @@ impl<P: Platform> Kernel<P> {
                 t => crate::pidns::to_guest(t),
             },
         };
-        crate::procpid::status(thread::tgid(), &comm, &h, &creds)
+        let ns = crate::procpid::NsNumbers::of(host.get(), None, &h, &self.fs().ns_dirs());
+        crate::procpid::status(&comm, &h, &creds, &ns)
     }
 
     /// `sysinfo`: the host's uptime and load, and the memory `/proc/meminfo`

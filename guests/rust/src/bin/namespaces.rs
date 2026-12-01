@@ -355,6 +355,16 @@ fn mounted(point: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The value of line `key` of a `status` file at `path`, as written (its
+/// numbers tab-separated), or "none".
+fn status_field(path: &str, key: &str) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let prefix = format!("{key}:\t");
+    text.lines()
+        .find_map(|l| l.strip_prefix(&prefix))
+        .map_or_else(|| "none".to_string(), str::to_string)
+}
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
         // A new UTS namespace: its own host name, which the parent's does
@@ -388,10 +398,27 @@ fn main() {
         // own children are numbered from there, and the parent sees the
         // child by a pid of its own.
         Some("pid") => {
+            // The child says when its parent can look at it, and waits.
+            let (mut look, mut looked) = ([0i32; 2], [0i32; 2]);
+            // SAFETY: valid out-arrays.
+            unsafe {
+                pipe(look.as_mut_ptr());
+                pipe(looked.as_mut_ptr());
+            }
             let pid = clone_child(CLONE_NEWPID, || {
                 // SAFETY: plain calls.
                 unsafe {
                     println!("child: pid {} ppid {}", getpid(), getppid());
+                    println!(
+                        "its status: Tgid {} Pid {} NSpid {}",
+                        status_field("/proc/self/status", "Tgid"),
+                        status_field("/proc/self/status", "Pid"),
+                        status_field("/proc/self/status", "NSpid")
+                    );
+                    std::io::Write::flush(&mut std::io::stdout()).unwrap();
+                    let mut b = 0u8;
+                    write(look[1], b"x".as_ptr(), 1);
+                    read(looked[0], &mut b, 1);
                     let mut ready = [0i32; 2];
                     pipe(ready.as_mut_ptr());
                     let grandchild = fork();
@@ -401,9 +428,14 @@ fn main() {
                         pause();
                         _exit(0);
                     }
-                    let mut b = 0u8;
                     read(ready[0], &mut b, 1);
                     println!("forked {grandchild}");
+                    let at = format!("/proc/{grandchild}/status");
+                    println!(
+                        "its child's status: Tgid {} NSpid {}",
+                        status_field(&at, "Tgid"),
+                        status_field(&at, "NSpid")
+                    );
                     println!("kill: {}", kill(grandchild, SIGKILL));
                     let mut status = 0;
                     let w = waitpid(grandchild, &mut status, 0);
@@ -413,6 +445,20 @@ fn main() {
                 std::io::Write::flush(&mut std::io::stdout()).unwrap();
                 7
             });
+            let mut b = 0u8;
+            // SAFETY: a valid buffer.
+            unsafe { read(look[0], &mut b, 1) };
+            // The child's pid in each namespace, from the parent's down.
+            let at = format!("/proc/{pid}/status");
+            println!(
+                "parent sees its status: Tgid as its pid {}, NSpid its pid then 1 {}, NSsid 2 long {}",
+                status_field(&at, "Tgid") == pid.to_string(),
+                status_field(&at, "NSpid") == format!("{pid}\t1"),
+                status_field(&at, "NSsid").split('\t').count() == 2
+            );
+            std::io::Write::flush(&mut std::io::stdout()).unwrap();
+            // SAFETY: a valid buffer.
+            unsafe { write(looked[1], b"x".as_ptr(), 1) };
             let mut status = 0;
             // SAFETY: a valid out-parameter.
             let w = unsafe { waitpid(pid, &mut status, 0) };

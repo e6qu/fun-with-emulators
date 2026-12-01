@@ -24,9 +24,12 @@ And, for a host that keeps parts of every process's address space for
 itself (macOS, under which fwe runs Linux programs, keeps 63 GiB to
 448 GiB; Linux keeps none):
 
-- systrap reads them from its source stub process's /proc/[pid]/maps,
-  where they stay listed once the stub has unmapped everything but its
-  own region, and offers them (platform.HostKeeper);
+- systrap reads them from its source stub process's maps, where they
+  stay listed once the stub has unmapped everything but its own region,
+  and offers them (platform.HostKeeper). The stub's entry is found in the
+  procfs the Sentry's /proc/self leads into (in its chroot, a procfs
+  mounted below /proc, which can number processes in an outer pid
+  namespace) by its parent and the last of its NSpid;
 - the memory manager places no application mapping there: a hint is
   placed elsewhere, MAP_FIXED fails with ENOMEM, MAP_FIXED_NOREPLACE with
   EEXIST, as over a mapping no application can remove. Without this, a
@@ -487,10 +490,10 @@ index 65f1246..e29cdc8 100644
  	// Platform support AddressSpaceIO methods.
 diff --git a/pkg/sentry/platform/systrap/host_kept.go b/pkg/sentry/platform/systrap/host_kept.go
 new file mode 100644
-index 0000000..dabf694
+index 0000000..45e375a
 --- /dev/null
 +++ b/pkg/sentry/platform/systrap/host_kept.go
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,144 @@
 +// Copyright 2026 The gVisor Authors.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -510,6 +513,7 @@ index 0000000..dabf694
 +import (
 +	"fmt"
 +	"os"
++	"path/filepath"
 +	"strconv"
 +	"strings"
 +
@@ -518,26 +522,89 @@ index 0000000..dabf694
 +)
 +
 +// hostKept are the ranges of the application address space the host keeps
-+// for itself: what a stub process still has mapped once it has unmapped
-+// everything but its own region (subprocess.unmap). A Linux host keeps
-+// none. A host that runs Linux programs on another kernel can (macOS keeps
-+// ranges of every process's address space, which no mapping replaces), and
-+// lists them in the process's maps as mappings it cannot remove; an
-+// application mapping placed there could never be mapped into a stub.
++// for itself, in address order. A Linux host keeps none. A host that runs
++// Linux programs on another kernel can (macOS keeps ranges of every
++// process's address space, which no mapping replaces), and lists them in
++// each process's maps as mappings it cannot remove; an application mapping
++// placed there could never be mapped into a stub.
 +//
 +// It is set once, from the source stub process, before any address space
 +// is made, and read only after.
 +var hostKept []hostarch.AddrRange
 +
-+// readHostKept returns what stub process pid has mapped outside its own
-+// region, from its /proc/[pid]/maps, in address order.
-+func readHostKept(pid int32) ([]hostarch.AddrRange, error) {
-+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/maps", pid))
++// readHostKept returns what the host keeps of the address space of stub
++// process tgid, a child of this process that has unmapped everything but
++// its own region (subprocess.unmap): what its maps still list beyond that.
++func readHostKept(tgid int32) ([]hostarch.AddrRange, error) {
++	dir, err := childProcDir("/proc", tgid)
 +	if err != nil {
 +		return nil, err
 +	}
++	data, err := os.ReadFile(filepath.Join(dir, "maps"))
++	if err != nil {
++		return nil, err
++	}
++	stub := hostarch.AddrRange{Start: hostarch.Addr(stubStart), End: hostarch.Addr(stubEnd)}
++	kept, err := keptOf(string(data), stub, maximumUserAddress)
++	if err != nil {
++		return nil, err
++	}
++	for _, r := range kept {
++		log.Infof("systrap: the host keeps %#x-%#x of every address space", r.Start, r.End)
++	}
++	return kept, nil
++}
++
++// childProcDir returns the directory of this process's child tgid (its
++// pid in this process's pid namespace) in the procfs proc/self leads to.
++//
++// That procfs can be another than proc's own, and number processes in
++// another pid namespace than this process's: in the Sentry's chroot,
++// proc/self is a link into a procfs mounted below proc, a new instance or
++// a bind mount of one of an ancestor namespace (setupMinimalProcfs). So
++// the child's entry is found there as the one whose parent is this process
++// and whose pid in its own namespace, the last of its NSpid (this
++// process's namespace, as the child was made in it), is tgid.
++func childProcDir(proc string, tgid int32) (string, error) {
++	self, err := filepath.EvalSymlinks(filepath.Join(proc, "self"))
++	if err != nil {
++		return "", err
++	}
++	root, me := filepath.Dir(self), filepath.Base(self)
++	entries, err := os.ReadDir(root)
++	if err != nil {
++		return "", err
++	}
++	want := strconv.Itoa(int(tgid))
++	for _, e := range entries {
++		if _, err := strconv.Atoi(e.Name()); err != nil {
++			continue
++		}
++		status, err := os.ReadFile(filepath.Join(root, e.Name(), "status"))
++		if err != nil {
++			continue // Gone since it was listed.
++		}
++		var ppid string
++		var nspid []string
++		for _, line := range strings.Split(string(status), "\n") {
++			if v, ok := strings.CutPrefix(line, "PPid:"); ok {
++				ppid = strings.TrimSpace(v)
++			} else if v, ok := strings.CutPrefix(line, "NSpid:"); ok {
++				nspid = strings.Fields(v)
++			}
++		}
++		if ppid == me && len(nspid) > 0 && nspid[len(nspid)-1] == want {
++			return filepath.Join(root, e.Name()), nil
++		}
++	}
++	return "", fmt.Errorf("no child %d of process %s in %s", tgid, me, root)
++}
++
++// keptOf returns the ranges a stub process's maps listing, maps, holds but
++// the stub region and what lies from top up, merged where they touch.
++func keptOf(maps string, stub hostarch.AddrRange, top uintptr) ([]hostarch.AddrRange, error) {
 +	var kept []hostarch.AddrRange
-+	for _, line := range strings.Split(string(data), "\n") {
++	for _, line := range strings.Split(maps, "\n") {
 +		fields := strings.Fields(line)
 +		if len(fields) == 0 {
 +			continue
@@ -554,16 +621,15 @@ index 0000000..dabf694
 +		if err != nil {
 +			return nil, fmt.Errorf("malformed maps line %q: %w", line, err)
 +		}
-+		if uintptr(start) >= stubStart && uintptr(end) <= stubEnd {
-+			continue // The stub's own.
++		r := hostarch.AddrRange{Start: hostarch.Addr(start), End: hostarch.Addr(end)}
++		if r.Overlaps(stub) || uintptr(start) >= top {
++			continue // The stub's own, or beyond any application's reach.
 +		}
-+		if uintptr(start) >= maximumUserAddress {
-+			continue // Beyond any application's reach.
++		if n := len(kept); n > 0 && kept[n-1].End == r.Start {
++			kept[n-1].End = r.End
++			continue
 +		}
-+		kept = append(kept, hostarch.AddrRange{Start: hostarch.Addr(start), End: hostarch.Addr(end)})
-+	}
-+	for _, r := range kept {
-+		log.Infof("systrap: the host keeps %#x-%#x of every address space", r.Start, r.End)
++		kept = append(kept, r)
 +	}
 +	return kept, nil
 +}
@@ -571,6 +637,97 @@ index 0000000..dabf694
 +// HostKept implements platform.HostKeeper.HostKept.
 +func (*Systrap) HostKept() []hostarch.AddrRange {
 +	return hostKept
++}
+diff --git a/pkg/sentry/platform/systrap/host_kept_test.go b/pkg/sentry/platform/systrap/host_kept_test.go
+new file mode 100644
+index 0000000..784ad99
+--- /dev/null
++++ b/pkg/sentry/platform/systrap/host_kept_test.go
+@@ -0,0 +1,85 @@
++// Copyright 2026 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package systrap
++
++import (
++	"os"
++	"path/filepath"
++	"reflect"
++	"testing"
++
++	"gvisor.dev/gvisor/pkg/hostarch"
++)
++
++// TestChildProcDirHostKept: the stub's entry is found in the procfs
++// proc/self leads into, by its parent and its pid in its own namespace,
++// where the procfs numbers processes in an outer one.
++func TestChildProcDirHostKept(t *testing.T) {
++	proc := t.TempDir()
++	inner := filepath.Join(proc, "host-proc")
++	for pid, status := range map[string]string{
++		"40": "Name:\tsentry\nPPid:\t30\nNSpid:\t40\t1\n",
++		// Another namespace's process with the same inner number.
++		"41": "Name:\tother\nPPid:\t31\nNSpid:\t41\t9\n",
++		// Another child of the Sentry.
++		"42": "Name:\tgofer\nPPid:\t40\nNSpid:\t42\t8\n",
++		"43": "Name:\tstub\nPPid:\t40\nNSpid:\t43\t9\n",
++	} {
++		if err := os.MkdirAll(filepath.Join(inner, pid), 0o755); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(filepath.Join(inner, pid, "status"), []byte(status), 0o644); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if err := os.Symlink("40", filepath.Join(inner, "self")); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Symlink("host-proc/self", filepath.Join(proc, "self")); err != nil {
++		t.Fatal(err)
++	}
++	dir, err := childProcDir(proc, 9)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if want := filepath.Join(inner, "43"); dir != want {
++		t.Errorf("childProcDir: got %s, want %s", dir, want)
++	}
++	if _, err := childProcDir(proc, 7); err == nil {
++		t.Errorf("childProcDir found a child that is not there")
++	}
++}
++
++// TestKeptOfHostKept: what a stub's maps list beyond its own region and
++// below the top, merged where it touches.
++func TestKeptOfHostKept(t *testing.T) {
++	const gib = 1 << 30
++	maps := "fc0000000-1000000000 ---p 00000000 00:00 0 \n" +
++		"1000000000-7000000000 ---p 00000000 00:00 0 \n" +
++		"7fe096b08000-7fe097b94000 r-xp 00000000 00:00 0 \n" +
++		"ffffffffff000-fffffffff0000 r--p 00000000 00:00 0 [vvar]\n"
++	stub := hostarch.AddrRange{Start: 0x7fe096b08000, End: 0x7fe097b94000}
++	kept, err := keptOf(maps, stub, 1<<47)
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := []hostarch.AddrRange{{Start: 63 * gib, End: 448 * gib}}
++	if !reflect.DeepEqual(kept, want) {
++		t.Errorf("keptOf: got %v, want %v", kept, want)
++	}
++	if _, err := keptOf("not a line\n", stub, 1<<47); err == nil {
++		t.Errorf("keptOf took a malformed line")
++	}
 +}
 diff --git a/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go b/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go
 index f689dc1..fe6634e 100644

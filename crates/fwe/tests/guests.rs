@@ -7756,12 +7756,15 @@ fn uts_namespace_has_its_own_name() {
 
 /// A pid namespace numbers its processes from 1: its init has parent 0,
 /// its children are numbered and reaped there, and its parent sees it by
-/// a pid of its own.
+/// a pid of its own. `/proc/<pid>/status` lists a process's pid in each
+/// namespace from the reader's down to its own (`NSpid` and its kin).
 #[test]
 fn pid_namespace_numbers_from_one() {
     assert_eq!(
         namespaces("pid"),
-        "child: pid 1 ppid 0\ngrandchild: pid 2 ppid 1\nforked 2\nkill: 0\n\
+        "child: pid 1 ppid 0\nits status: Tgid 1 Pid 1 NSpid 1\n\
+         parent sees its status: Tgid as its pid true, NSpid its pid then 1 true, NSsid 2 long true\n\
+         grandchild: pid 2 ppid 1\nforked 2\nits child's status: Tgid 2 NSpid 2\nkill: 0\n\
          reaped 2, killed by 9\nno such pid: -1 errno 3\n\
          parent: child true reaped as itself, exited 7\n"
     );
@@ -13672,7 +13675,8 @@ fn credentials_name_each_messages_sender() {
 }
 
 /// `/proc/<tid>` of a thread not its process's leader: not listed, but
-/// opened, from the process and from another, as Linux serves it.
+/// opened, from the process and from another, as Linux serves it; the
+/// thread's `status` names its process in `Tgid` and itself in `Pid`.
 #[test]
 fn proc_serves_a_threads_own_directory() {
     // Linux 7.0's output, on arm64.
@@ -13682,6 +13686,7 @@ fn proc_serves_a_threads_own_directory() {
         "the thread is not listed in /proc\n\
          the process: /proc/<tid>/stat: read, names the thread\n\
          the process: /proc/<pid>/task/<tid>/stat: opened\n\
+         the thread's status: Tgid the process 1, Pid the thread 1\n\
          a child: /proc/<tid>/stat: read, names the thread\n",
     );
 }

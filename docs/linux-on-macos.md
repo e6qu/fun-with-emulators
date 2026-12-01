@@ -1815,7 +1815,7 @@ a native one is.
 
 | Namespace | What fwe does |
 |---|---|
-| pid (`pidns.rs`) | nested; numbers processes and threads from 1 in a record mapping each to its host pid; `getpid`, `kill`, `wait`, process groups and `siginfo` senders are translated; when its init ends, the rest are killed; its init's signals as under [Sending a signal](#sending-a-signal) |
+| pid (`pidns.rs`) | nested; numbers processes and threads from 1 in a record mapping each to its host pid; `getpid`, `kill`, `wait`, process groups and `siginfo` senders are translated; `/proc/<pid>/status` lists a process's pid in each namespace from the reader's down (`NSpid`, `NStgid`, `NSpgid`, `NSsid`); when its init ends, the rest are killed; its init's signals as under [Sending a signal](#sending-a-signal) |
 | mount (`mounts.rs`) | a mount table per namespace; see [Mounts](#mounts) |
 | user (`userns.rs`) | ids kept as the initial namespace's and seen through `uid_map`/`gid_map` (below); the creator has every capability in it, over what it owns only ([Credentials and capabilities](#credentials-and-capabilities)) |
 | UTS | `uname`, `sethostname`, `setdomainname` use its names ([System-wide calls](#system-wide-calls)) |
