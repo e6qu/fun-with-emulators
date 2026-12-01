@@ -1031,6 +1031,14 @@ free hint there takes part of it, memory the guest lets go goes back to
 it, and the host places the rest above it. What macOS maps there before
 fwe starts (its image, dyld, the shared cache, the shared region from
 63 GiB) stays macOS's: a fixed mapping over it fails with `ENOMEM`.
+macOS 26's allocator on Apple Silicon (xzone malloc) reserves 24 GiB at a
+random place in `[16 GiB, 63 GiB)` as a process starts, before the
+process's own code runs, and ends the process if that place is taken. It
+is the allocator only under its default zero-on-free policy, so fwe's
+processes start under `MallocZeroOnFree=0`, with the allocator macOS 15
+has, which reserves nothing there. An fwe started with that band taken
+starts again under it, and an fwe started by fwe starts under it. The
+guest's environment does not show it.
 
 The loader reserves the image's whole span, then copies each segment in,
 so gaps stay inaccessible. fwe records every guest range and none of its

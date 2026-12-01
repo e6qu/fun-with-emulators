@@ -2,10 +2,13 @@
  * JVM's heap below 32 GiB (compressed pointers without a base), taken at a
  * fixed address; its archive's heap region hinted there; a memory file
  * mapped over it, shared and fixed, as gVisor maps its memory file; and
- * the same in a fork child. fwe's own memory and the host libraries' are
- * elsewhere, though the file store is in use: eight tmpfs filesystems are
- * mounted first (in namespaces of the program's own), as a container
- * runtime mounts them, each with fwe's memory for its metadata. */
+ * the same in a fork child; and the whole of [16 GiB, 63 GiB), where
+ * macOS's allocator places its ranges. fwe's own memory and the host
+ * libraries' are elsewhere, though the file store is in use: eight tmpfs
+ * filesystems are mounted first (in namespaces of the program's own), as
+ * a container runtime mounts them, each with fwe's memory for its
+ * metadata. The environment is the one the program was given, without
+ * the entry fwe's process starts under (MallocZeroOnFree). */
 typedef unsigned long size_t;
 int printf(const char *format, ...);
 int memfd_create(const char *name, unsigned flags);
@@ -37,6 +40,8 @@ int mount(const char *source, const char *target, const char *type, unsigned lon
 #define HEAP ((char *)0x790000000UL)
 #define HEAP_LEN 0x70000000UL
 #define ARCHIVED ((char *)0x7ffe00000UL)
+#define BAND ((char *)(16UL << 30))
+#define BAND_LEN (47UL << 30)
 
 static int maps_low(void) {
     char *heap = mmap(HEAP, HEAP_LEN, PROT_NONE,
@@ -54,10 +59,24 @@ static int maps_low(void) {
     if (shared != ARCHIVED || shared[16] != 0) return 5;
     shared[16] = 9;
     close(fd);
-    return munmap(shared, 1 << 20) == 0 ? 0 : 6;
+    if (munmap(shared, 1 << 20) != 0) return 6;
+    char *band = mmap(BAND, BAND_LEN, PROT_NONE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (band != BAND) return 7;
+    return munmap(band, BAND_LEN) == 0 ? 0 : 8;
 }
 
-int main(void) {
+static int starts(const char *s, const char *with) {
+    while (*with)
+        if (*s++ != *with++) return 0;
+    return 1;
+}
+
+int main(int argc, char **argv, char **envp) {
+    int entries = 0;
+    for (char **e = envp; *e; e++)
+        entries += starts(*e, "MallocZeroOnFree=");
+    printf("MallocZeroOnFree entries: %d\n", entries);
     if (unshare(0x10000000 /* CLONE_NEWUSER */ | 0x20000 /* CLONE_NEWNS */) != 0) return 11;
     char dir[] = "/m0";
     for (int i = 0; i < 8; i++) {

@@ -2795,10 +2795,12 @@ fn file_status_flags_are_linuxs_for_each_kind() {
 /// (guests/c/execkeep.c): an epoll set and its duplicate, a timerfd that
 /// expired meanwhile, an eventfd's count, a signalfd with its blocked
 /// signal pending; loaded in place, and with a
-/// second thread alive, so fwe re-executes itself. Linux prints the same.
+/// second thread alive, so fwe re-executes itself. The environment is the
+/// one `execve` gave, without the entry the new fwe starts under. Linux
+/// prints the same.
 #[test]
 fn event_descriptors_survive_execve() {
-    let want = "after execve: epoll sees 42, its duplicate 42; timerfd 8 bytes, 1 expiry; \
+    let want = "MallocZeroOnFree entries: 0\nafter execve: epoll sees 42, its duplicate 42; timerfd 8 bytes, 1 expiry; \
                 eventfd 8 bytes, count 5; signalfd 128 bytes, signal 10\n";
     c_guest_prints("execkeep", &[], want);
     c_guest_prints("execkeep", &["threaded"], want);
@@ -3211,7 +3213,9 @@ fn hv_processes_share_an_address_space() {
 /// The low part of the address space is the program's, as on Linux, with
 /// fwe's file store in use: a JVM's heap at a fixed address below 32 GiB,
 /// a hint there taken, a memory file mapped over it fixed (as gVisor maps
-/// its memory file), in the program and in a fork child
+/// its memory file), and the whole band macOS's allocator places its
+/// ranges in, in the program and in a fork child; the program's
+/// environment is without the entry fwe's process starts under
 /// (`guests/c/lowheap.c`).
 #[test]
 fn the_low_address_space_is_the_programs() {
@@ -3219,7 +3223,8 @@ fn the_low_address_space_is_the_programs() {
         Libc::Musl,
         "lowheap",
         &[],
-        "the program maps below 32 GiB: 0\nso does its fork child: 0\n",
+        "MallocZeroOnFree entries: 0\nthe program maps below 32 GiB: 0\n\
+         so does its fork child: 0\n",
     );
 }
 

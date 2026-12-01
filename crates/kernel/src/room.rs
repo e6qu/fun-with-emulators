@@ -134,6 +134,33 @@ mod mach {
     }
 }
 
+/// The band macOS's allocator on Apple Silicon (libmalloc's xzone malloc)
+/// places its ranges in, `[16 GiB, 63 GiB)`: as a process starts, before
+/// its own code runs, it reserves 24 GiB at a random place in it for its
+/// pointer range, at that address or not at all (it ends the process when
+/// the address is taken), and later maps its memory over parts of that
+/// reservation. The band is the guest's room, where Linux programs map at
+/// addresses of their choosing (a JVM's heap at 30 GiB).
+#[cfg(target_os = "macos")]
+pub const ALLOCATOR_BAND: (u64, u64) = (16 << 30, 63 << 30);
+
+/// The environment entry fwe's processes start with: under it macOS's
+/// allocator is the one macOS 15 has (libmalloc runs xzone malloc only
+/// under its default zero-on-free policy, which `MallocZeroOnFree=0`
+/// turns off), which reserves nothing in [`ALLOCATOR_BAND`]. Freed memory
+/// of fwe's own is then not cleared; the guest's memory is the guest's
+/// allocator's, which this does not touch.
+#[cfg(target_os = "macos")]
+pub const HOST_ALLOCATOR_ENV: &str = "MallocZeroOnFree=0";
+
+/// Whether the host has anything mapped in [`ALLOCATOR_BAND`]: as a
+/// process starts, before it maps anything itself, macOS's allocator's
+/// reservation ([`HOST_ALLOCATOR_ENV`] keeps it out).
+#[cfg(target_os = "macos")]
+pub fn allocator_band_taken() -> bool {
+    crate::mm::region::query(ALLOCATOR_BAND.0).is_some_and(|r| r.start < ALLOCATOR_BAND.1)
+}
+
 /// Take every free range of `[BOTTOM, TOP)` as the guest's room, as the
 /// native backend starts, before fwe or the host libraries map more.
 #[cfg(target_os = "macos")]
@@ -317,12 +344,16 @@ mod tests {
             return;
         }
         {
+            assert!(!allocator_band_taken(), "macOS's allocator in the guest's band");
             hold();
             let len = 1u64 << 30;
             let p = anywhere(len);
             assert!(p >= TOP, "the host placed {p:#x} in the room");
             // SAFETY: the mapping just made, above the room.
             unsafe { unmap(p, len) };
+            // The band macOS's allocator would take is the room: this
+            // process started as fwe's do (`crate::alone`).
+            assert!(all_room(ALLOCATOR_BAND.0, ALLOCATOR_BAND.1 - ALLOCATOR_BAND.0));
             // A place the guest maps at in the room (30 GiB, where a JVM's
             // heap goes).
             let at = 30u64 << 30;

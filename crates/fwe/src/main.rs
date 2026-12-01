@@ -57,9 +57,17 @@ options:
 
 fn main() -> ExitCode {
     fwe_kernel::timing::init();
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Whether the environment's first entry is fwe's, not the guest's.
+    #[cfg(target_os = "macos")]
+    let hosts_first = match host_allocator(&mut args) {
+        Ok(given) => given,
+        Err(code) => return code,
+    };
+    #[cfg(not(target_os = "macos"))]
+    let hosts_first = false;
     fwe_native::install_kill_relay();
     fwe_native::remember_exe();
-    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // These come first, as fwe passes them on to every process it starts
     // for the guest.
     let mut record = std::env::var("FWE_HV_RECORD").ok().filter(|s| !s.is_empty());
@@ -313,6 +321,7 @@ fn main() -> ExitCode {
     // itself: their paths are the Mac's, which the guest's root does not
     // have.
     let env: Vec<OsString> = std::env::vars_os()
+        .skip(usize::from(hosts_first))
         .filter(|(k, _)| options.guest_path || (k != "XAUTHORITY" && k != "PULSE_COOKIE"))
         .map(|(k, v)| {
             use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -334,6 +343,78 @@ fn main() -> ExitCode {
     eprintln!("fwe: {}: {error}", path.display());
     // The shell's "cannot execute" status.
     ExitCode::from(126)
+}
+
+/// The option an fwe starting another fwe gives first: the first entry of
+/// the environment is [`fwe_kernel::room::HOST_ALLOCATOR_ENV`], fwe's,
+/// not the guest's.
+#[cfg(target_os = "macos")]
+const HOST_ALLOCATOR: &str = "--host-allocator";
+
+/// fwe's process with macOS's allocator kept out of the guest's room
+/// ([`fwe_kernel::room::ALLOCATOR_BAND`]): when the host's allocator has
+/// reserved part of it as the process started, fwe starts again in its
+/// place under [`fwe_kernel::room::HOST_ALLOCATOR_ENV`], put first in the
+/// environment and taken out of the guest's. Whether the environment's
+/// first entry is fwe's ([`HOST_ALLOCATOR`] given, and taken out of
+/// `args`).
+#[cfg(target_os = "macos")]
+fn host_allocator(args: &mut Vec<OsString>) -> Result<bool, ExitCode> {
+    use fwe_kernel::room::{HOST_ALLOCATOR_ENV, allocator_band_taken};
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStringExt;
+    let entry = |(k, v): (OsString, OsString)| {
+        let mut kv = k;
+        kv.push("=");
+        kv.push(v);
+        kv
+    };
+    if args.first().is_some_and(|a| a == HOST_ALLOCATOR) {
+        args.remove(0);
+        if std::env::vars_os().next().map(entry).as_deref() != Some(HOST_ALLOCATOR_ENV.as_ref()) {
+            eprintln!(
+                "fwe: {HOST_ALLOCATOR} without {HOST_ALLOCATOR_ENV} first in the environment"
+            );
+            return Err(ExitCode::from(2));
+        }
+        return Ok(true);
+    }
+    if !allocator_band_taken() {
+        return Ok(false);
+    }
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            eprintln!("fwe: its own path, to start under {HOST_ALLOCATOR_ENV}: {e}");
+            return Err(ExitCode::from(126));
+        }
+    };
+    let argv0 = std::env::args_os().next().unwrap_or_else(|| exe.clone().into_os_string());
+    let argv: Vec<OsString> =
+        [argv0, HOST_ALLOCATOR.into()].into_iter().chain(args.iter().cloned()).collect();
+    let env: Vec<OsString> =
+        std::iter::once(HOST_ALLOCATOR_ENV.into()).chain(std::env::vars_os().map(entry)).collect();
+    let c = |v: Vec<OsString>| -> Option<Vec<CString>> {
+        v.into_iter().map(|s| CString::new(s.into_vec()).ok()).collect()
+    };
+    let (Some(cargv), Some(cenv), Ok(cexe)) =
+        (c(argv), c(env), CString::new(exe.into_os_string().into_vec()))
+    else {
+        eprintln!("fwe: an argument or environment entry with a NUL byte");
+        return Err(ExitCode::from(2));
+    };
+    let ptrs = |v: &[CString]| -> Vec<*const libc::c_char> {
+        v.iter().map(|s| s.as_ptr()).chain(std::iter::once(std::ptr::null())).collect()
+    };
+    let (pargv, penv) = (ptrs(&cargv), ptrs(&cenv));
+    // SAFETY: NUL-terminated strings in NULL-terminated arrays, all alive
+    // across the call; on success this process is replaced.
+    unsafe { libc::execve(cexe.as_ptr(), pargv.as_ptr(), penv.as_ptr()) };
+    eprintln!(
+        "fwe: starting again under {HOST_ALLOCATOR_ENV}: {}",
+        std::io::Error::last_os_error()
+    );
+    Err(ExitCode::from(126))
 }
 
 /// `--vm`, `--hv-standin` or `--hv-record` among fwe's own options after the first

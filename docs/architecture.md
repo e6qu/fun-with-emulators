@@ -489,6 +489,12 @@ the records Linux would:
   `__PAGEZERO` nor the slide ASLR leaves between 4 GiB and the image. To
   the guest everything below is the host's: a fixed mapping there is
   `ENOMEM`, and `MAP_FIXED_NOREPLACE` finds the place taken (`EEXIST`).
+  macOS's allocator would take part of the room before fwe runs
+  (`room::ALLOCATOR_BAND`); fwe's processes start under
+  `room::HOST_ALLOCATOR_ENV`, which keeps it out. `fwe`'s `main` starts
+  fwe again under it when the band is taken (`--host-allocator`, the
+  entry first in the environment), `reexec` starts every fwe it starts
+  so, and the entry is taken out of the guest's environment.
 - **Linux's view** (`crates/kernel/src/maps.rs`): each successful memory
   call, with the guest's protections and sharing and the file and offset
   mapped. The loaders add the program, its dynamic linker (file-backed as

@@ -4,7 +4,9 @@
  * which is blocked and pending (both kept across execve too). The first run makes them
  * and runs itself again; with `threaded` it does so with a second thread
  * alive, which makes fwe re-execute itself for the execve rather than
- * load the program in place. The second run reports what it finds.
+ * load the program in place. The second run reports what it finds, and
+ * that its environment is the one execve gave it, without the entry an
+ * fwe started by fwe starts under (MallocZeroOnFree).
  *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */
@@ -26,6 +28,7 @@ int snprintf(char *s, size_t n, const char *fmt, ...);
 int fflush(void *f);
 long strtol(const char *s, char **end, int base);
 int strcmp(const char *a, const char *b);
+int strncmp(const char *a, const char *b, size_t n);
 int pipe(int fds[2]);
 ssize_t read(int fd, void *buf, size_t n);
 ssize_t write(int fd, const void *buf, size_t n);
@@ -66,8 +69,14 @@ static long ready(int ep) {
     return epoll_wait(ep, ev, 2, 1000) == 1 ? (long)ev[0].data : -1;
 }
 
+extern char **environ;
+
 int main(int argc, char **argv) {
     if (argc == 7) {
+        int entries = 0;
+        for (char **e = environ; *e; e++)
+            entries += strncmp(*e, "MallocZeroOnFree=", 17) == 0;
+        printf("MallocZeroOnFree entries: %d\n", entries);
         int ep = strtol(argv[1], 0, 10), copy = strtol(argv[2], 0, 10);
         int tfd = strtol(argv[3], 0, 10), efd = strtol(argv[4], 0, 10);
         int w = strtol(argv[5], 0, 10), sfd = strtol(argv[6], 0, 10);
