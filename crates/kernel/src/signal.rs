@@ -600,9 +600,12 @@ pub fn restarts_always(nr: u64, args: &[u64; 6]) -> bool {
 /// watches onto that `signalfd`, as Linux queues them there.
 pub fn drain_to_signalfd() {
     route_io_signal();
-    let mut ready = thread::pending() & thread::mask() & crate::signalfd::watched();
-    while ready != 0 {
-        let sig = ready.trailing_zeros() as u64 + 1;
+    let mut ready = thread::mask() & crate::signalfd::watched();
+    loop {
+        let sig = thread::next_pending(ready);
+        if sig == 0 {
+            break;
+        }
         ready &= !bit(sig);
         if let Some(info) = thread::take_pending(sig) {
             let record = crate::signalfd::siginfo_full(
@@ -769,9 +772,12 @@ impl<P: Platform> Kernel<P> {
     /// The handler the next pending signal will enter, if a handler (rather
     /// than a default action or nothing) is next.
     pub(crate) fn next_handler(&self) -> Option<Sigaction> {
-        let mut ready = thread::deliverable();
-        while ready != 0 {
-            let sig = ready.trailing_zeros() as u64 + 1;
+        let mut ready = !thread::mask();
+        loop {
+            let sig = thread::next_pending(ready);
+            if sig == 0 {
+                break;
+            }
             ready &= !bit(sig);
             let action = self.sigactions[(sig - 1) as usize];
             if action.handler != signal::SIG_DFL && action.handler != signal::SIG_IGN {
@@ -821,11 +827,10 @@ impl<P: Platform> Kernel<P> {
             let (sig, info) = match carried.take() {
                 Some(c) => c,
                 None => {
-                    let ready = thread::deliverable();
-                    if ready == 0 {
+                    let sig = thread::next_pending(!thread::mask());
+                    if sig == 0 {
                         break;
                     }
-                    let sig = ready.trailing_zeros() as u64 + 1;
                     let Some(info) = thread::take_pending(sig) else { continue };
                     if sig == signal::SIGCHLD && crate::trace::file().is_some() {
                         crate::trace::note_to_file(&format!(
@@ -1548,10 +1553,9 @@ pub unsafe fn sigtimedwait(set: u64, info: u64, timeout: u64, size: u64) -> i64 
         // Block everything while checking, so a signal arriving between the
         // check and the wait is not lost: pselect unblocks atomically.
         let checking = host::MaskGuard::block(&host::host_sigset(u64::MAX));
-        let ready = thread::pending() & want;
-        if ready != 0 {
+        let sig = thread::next_pending(want);
+        if sig != 0 {
             drop(checking);
-            let sig = ready.trailing_zeros() as u64 + 1;
             let Some(i) = thread::take_pending(sig) else { continue };
             if info != 0 {
                 let mut b = Buf::zeroed(SIGINFO_SIZE);

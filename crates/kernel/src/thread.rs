@@ -1944,6 +1944,33 @@ pub fn deliverable() -> u64 {
     pending() & !mask()
 }
 
+/// The signals of a fault or of seccomp, raised by the instruction the
+/// thread stopped at: Linux's `SYNCHRONOUS_MASK`.
+const SYNCHRONOUS: u64 = 1 << (signal::SIGSEGV - 1)
+    | 1 << (signal::SIGBUS - 1)
+    | 1 << (signal::SIGILL - 1)
+    | 1 << (signal::SIGTRAP - 1)
+    | 1 << (signal::SIGFPE - 1)
+    | 1 << (signal::SIGSYS - 1);
+
+/// Of the signals in `set`, the one Linux's `next_signal` takes first: a
+/// synchronous one before any other, so that a handler sees the
+/// registers of the instruction that raised it (a trapped system call's,
+/// say, before a `SIGCHLD` handler takes them as they stand), and the
+/// lowest numbered of those. 0 for an empty set.
+pub fn first_of(set: u64) -> u64 {
+    let s = if set & SYNCHRONOUS != 0 { set & SYNCHRONOUS } else { set };
+    if s == 0 { 0 } else { u64::from(s.trailing_zeros()) + 1 }
+}
+
+/// The pending signal of those in `want` that Linux's `dequeue_signal`
+/// takes next: the thread's own before the process's, each set by
+/// [`first_of`]; [`take_pending`] takes it from the same set. 0 if none.
+pub fn next_pending(want: u64) -> u64 {
+    let own = with_own(Pending::bits) & want;
+    first_of(if own != 0 { own } else { PROCESS.bits() & want })
+}
+
 /// The calling thread's blocked-signal mask.
 pub fn mask() -> u64 {
     HOT.with(|h| h.mask.get())
@@ -1985,6 +2012,18 @@ pub(crate) fn signals_held() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fault's or seccomp's signal is taken before others, the lowest
+    /// numbered first within each kind, as Linux's `next_signal`.
+    #[test]
+    fn a_synchronous_signal_is_taken_first() {
+        let b = |sig: u64| 1u64 << (sig - 1);
+        assert_eq!(first_of(b(signal::SIGCHLD) | b(signal::SIGSYS)), signal::SIGSYS);
+        assert_eq!(first_of(b(signal::SIGSYS) | b(signal::SIGSEGV)), signal::SIGSEGV);
+        assert_eq!(first_of(b(signal::SIGUSR1) | b(signal::SIGCHLD)), signal::SIGUSR1);
+        assert_eq!(first_of(b(signal::SIGRTMIN) | b(signal::SIGTRAP)), signal::SIGTRAP);
+        assert_eq!(first_of(0), 0);
+    }
 
     /// A thread's number is no host process's (macOS's pids end at
     /// 99999), and no two are given out alike.

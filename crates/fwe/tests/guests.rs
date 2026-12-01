@@ -2721,6 +2721,21 @@ fn a_shutdown_wakes_a_thread_polling_for_the_hangup() {
     );
 }
 
+/// A thread takes its pending signals in Linux's order: its own before the
+/// process's, and a synchronous one (a fault's, seccomp's `SIGSYS`) before
+/// any other, for its handlers, `sigtimedwait` and a signalfd's reads
+/// (guests/c/sigorder.c). gVisor's systrap stub hands a trapped system
+/// call back without its result if its `SIGCHLD` handler runs first.
+#[test]
+fn pending_signals_are_taken_in_linuxs_order() {
+    c_guest_prints(
+        "sigorder",
+        &[],
+        "handlers: SIGSYS then SIGCHLD\nown before the process's: SIGUSR2 then SIGUSR1\n\
+         sigtimedwait: SIGSYS then SIGCHLD\nsignalfd: SIGSYS then SIGCHLD\n",
+    );
+}
+
 /// A pipe several processes' epoll sets watch with `EPOLLEXCLUSIVE` wakes
 /// exactly one of them for each byte written, as LTP's `epoll_wait16`
 /// checks.
