@@ -4594,7 +4594,8 @@ fn alpine_crun_runs_an_image() {
     let want = "pid 1 host crun\n0::/\n1\nCapEff:\t0000000020000420\nNoNewPrivs:\t1\nSeccomp:\t2\n\
          Read-only file system\nOperation not permitted\n\
          core fd full mqueue null ptmx pts random shm stderr stdin stdout tty urandom zero\n\
-         / /proc /dev /dev/pts /dev/shm /dev/mqueue /sys /sys/fs/cgroup /proc/keys /proc/sys\n3.20.10\n";
+         / /proc /dev /dev/pts /dev/shm /dev/mqueue /sys /sys/fs/cgroup /proc/keys /proc/fs \
+         /proc/sys\n3.20.10\n";
     if stdout(&out) != want {
         print_last_calls(&run_trace);
         // And every call that moved a process or made its namespaces.
@@ -4884,7 +4885,7 @@ fn a_cgroup_delegated_to_a_user_is_its_own_to_divide() {
     cmd.arg("--root").arg(&root).arg(root.join("bin/busybox")).args([
         "sh",
         "-c",
-        &format!("rmdir /sys/fs/cgroup/{cg}/session /sys/fs/cgroup/{cg}"),
+        &delegated_removal(&cg),
     ]);
     let removed = run_bounded(cmd);
     let _ = std::fs::remove_dir_all(&root);
@@ -5044,27 +5045,28 @@ fn runsc_prepare(root: &Path) {
     assert!(out.status.success());
 }
 
+/// A script that removes the cgroup delegated to the user, `cg` under
+/// `/sys/fs/cgroup`. What the user left running (the wrapper's holder of
+/// the cgroup namespace, rootless podman's pause process, which keeps its
+/// user namespace) ends first, as a logout's does; then the cgroups go,
+/// the user's and every one made under it (the wrapper's, and rootless
+/// podman's own), the deepest first. One that stays busy is shown with
+/// the processes left in the tree.
+fn delegated_removal(cg: &str) -> String {
+    format!(
+        "c=/sys/fs/cgroup/{cg}; if [ -d $c ]; then echo 1 > $c/cgroup.kill; \
+         for i in $(seq 100); do grep -q 'populated 0' $c/cgroup.events && break; \
+         sleep 0.1; done; \
+         find $c -depth -type d | while read d; do rmdir $d || \
+         {{ find $c -name cgroup.procs -exec grep -H . {{}} +; exit 1; }}; done; fi"
+    )
+}
+
 /// runsc's logs from `root`, kept in `test-traces` for CI, the user's
 /// cgroup removed, and the root removed.
 fn runsc_done(root: &Path, tag: &str) {
     let cg = delegated_cgroup(root);
-    let gone = runsc_step(
-        root,
-        "cgroup-removed",
-        // What the user left running (rootless podman's pause process,
-        // which keeps its user namespace) ends, as a logout's does, before
-        // the cgroups go: the user's and every one made under it (the
-        // wrapper's, and rootless podman's own), the deepest first. One
-        // that stays busy is shown with the processes left in the tree.
-        &format!(
-            "c=/sys/fs/cgroup/{cg}; if [ -d $c ]; then echo 1 > $c/cgroup.kill; \
-             for i in $(seq 100); do grep -q 'populated 0' $c/cgroup.events && break; \
-             sleep 0.1; done; \
-             find $c -depth -type d | while read d; do rmdir $d || \
-             {{ find $c -name cgroup.procs -exec grep -H . {{}} +; exit 1; }}; done; fi"
-        ),
-        false,
-    );
+    let gone = runsc_step(root, "cgroup-removed", &delegated_removal(&cg), false);
     let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
     let _ = std::fs::create_dir_all(&kept);
     let _ = std::fs::remove_dir_all(kept.join(tag));
