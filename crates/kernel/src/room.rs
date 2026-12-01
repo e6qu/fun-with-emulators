@@ -27,9 +27,10 @@
 //! map, now or later.
 //!
 //! The room is unmapped space to the guest: a guest mapping replaces part
-//! of it (a fixed address, a hint, [`claim`]; a place fwe picks, [`place`]),
-//! and memory the guest lets go goes back to it ([`unmap`]), never to the
-//! host. A host `fork` child inherits the room; a process that runs its
+//! of it (a fixed address, a hint, [`claim`]; a place fwe picks, [`place`],
+//! or for a guest's mapping left to it, [`take`], which asks the host
+//! nothing), and memory the guest lets go goes back to it ([`unmap`]),
+//! never to the host. A host `fork` child inherits the room; a process that runs its
 //! program in the VM instead lets it go ([`release`]), the VM's memory
 //! being in a space of its own.
 
@@ -447,20 +448,7 @@ pub fn place(hint: u64, len: u64, align: u64) -> Option<u64> {
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
     let mut checks = 0;
     for from in [hint.max(floor()), floor()] {
-        let mut cursor = from;
-        loop {
-            let range = free
-                .range(..=cursor)
-                .next_back()
-                .filter(|&(_, &e)| e > cursor)
-                .or_else(|| free.range(cursor..).next())
-                .map(|(&s, &e)| (s, e));
-            let Some((s, e)) = range else { break };
-            let at = s.max(cursor).next_multiple_of(align);
-            if at.checked_add(len).is_none_or(|end| end > e) {
-                cursor = e;
-                continue;
-            }
+        while let Some((at, (s, e))) = first_fit(&free, from, len, align) {
             if all_room(at, len) && mach::reserve(at, len, PLACE_TAG, mach::VM_PROT_ALL, true) {
                 note_taken(&mut free, at, at + len);
                 return Some(at);
@@ -477,6 +465,90 @@ pub fn place(hint: u64, len: u64, align: u64) -> Option<u64> {
             }
         }
     }
+    None
+}
+
+/// The first place of `len` bytes on an `align` boundary at or above
+/// `from` that the index `free` has free, with the free range it is in.
+#[cfg(target_os = "macos")]
+fn first_fit(
+    free: &std::collections::BTreeMap<u64, u64>,
+    from: u64,
+    len: u64,
+    align: u64,
+) -> Option<(u64, (u64, u64))> {
+    let mut cursor = from;
+    loop {
+        let (s, e) = free
+            .range(..=cursor)
+            .next_back()
+            .filter(|&(_, &e)| e > cursor)
+            .or_else(|| free.range(cursor..).next())
+            .map(|(&s, &e)| (s, e))?;
+        let at = s.max(cursor).next_multiple_of(align);
+        if at.checked_add(len).is_some_and(|end| end <= e) {
+            return Some((at, (s, e)));
+        }
+        cursor = e;
+    }
+}
+
+/// A place of `len` bytes on an `align` boundary taken from the room as
+/// [`place`] takes one, but from what this process's index has free alone,
+/// with no host call: for the guest's mapping the caller makes over it at
+/// once (`MAP_FIXED`, over the room, which nothing uses). `guest` gives the
+/// parts of a range the guest's own mappings hold (its record of them,
+/// [`crate::maps`]): the only memory the index can miss in the room, as
+/// the guest maps at addresses of its choosing, every other taking of it
+/// going through [`claim`] and [`place`]. A place they hold is left taken,
+/// the rest of it free again, and another looked for.
+///
+/// The caller MUST make no other mapping in the address space between
+/// this and its own (the kernel's mapping calls are one at a time), and
+/// MUST NOT be in an address space other processes share
+/// ([`crate::mmgroup`]), whose members map in this process's space
+/// without its index knowing.
+#[cfg(target_os = "macos")]
+pub fn take(
+    hint: u64,
+    len: u64,
+    align: u64,
+    guest: impl Fn(u64, u64) -> Vec<(u64, u64)>,
+) -> Option<u64> {
+    if !HELD.load(SeqCst) || len == 0 {
+        return None;
+    }
+    for _ in 0..1024 {
+        let at = {
+            let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+            let (at, _) = first_fit(&free, hint.max(floor()), len, align)
+                .or_else(|| first_fit(&free, floor(), len, align))?;
+            note_taken(&mut free, at, at + len);
+            at
+        };
+        // (The guest's record is read without the index's lock: what takes
+        // the record's lock MAY take the index's.)
+        let held = guest(at, at + len);
+        if held.is_empty() {
+            return Some(at);
+        }
+        let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+        note_free(&mut free, at, at + len);
+        for (s, e) in held {
+            note_taken(&mut free, s, e);
+        }
+    }
+    None
+}
+
+/// Without a room (another host), no place of it.
+#[cfg(not(target_os = "macos"))]
+pub fn take(
+    _hint: u64,
+    _len: u64,
+    _align: u64,
+    _guest: impl Fn(u64, u64) -> Vec<(u64, u64)>,
+) -> Option<u64> {
     None
 }
 
@@ -620,6 +692,28 @@ mod tests {
             // SAFETY: the place just taken, nothing else.
             assert_eq!(unsafe { unmap(q, len) }, 0);
             assert!(all_room(q, len), "the room again");
+            // Taken from the index alone: the host has the room there
+            // still, for the guest's mapping to go over. A place the
+            // guest's record holds part of is passed by, the rest of it
+            // free again.
+            let t = take(HOST_END, len, 1 << 21, |_, _| Vec::new()).expect("a place to take");
+            assert!(t >= HOST_END && t.is_multiple_of(1 << 21) && all_room(t, len), "{t:#x}");
+            let page = crate::mm::host_page_size();
+            let guest = (t + len + 4 * page, t + len + 8 * page);
+            let u = take(HOST_END, len, 1 << 21, |s, e| {
+                if s < guest.1 && guest.0 < e { vec![guest] } else { Vec::new() }
+            })
+            .expect("another place");
+            assert!(
+                u >= guest.1 && u.is_multiple_of(1 << 21),
+                "{u:#x} over the guest's {guest:x?}"
+            );
+            let v = take(t + len, 4 * page, page, |_, _| Vec::new());
+            assert_eq!(v, Some(t + len), "the rest of the place passed by is free");
+            for (at, n) in [(t, len), (u, len), (t + len, 4 * page)] {
+                // SAFETY: places just taken, nothing else.
+                assert_eq!(unsafe { unmap(at, n) }, 0);
+            }
             // The band macOS's allocator would take is the room: this
             // process started as fwe's do (`crate::alone`).
             assert!(all_room(ALLOCATOR_BAND.0, ALLOCATOR_BAND.1 - ALLOCATOR_BAND.0));

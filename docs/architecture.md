@@ -295,7 +295,7 @@ knows from the file's sections and unwind table. The pieces:
   each site pointed at its stub, and the instruction cache invalidated.
 - **Keeping stub regions reachable** (`crates/kernel/src/mm.rs`): a
   mapping the guest leaves to fwe goes in the first free place of the
-  guest's room from 4 TiB up (`room::place`), above the program, its
+  guest's room from 4 TiB up (`room::take`), above the program, its
   break and the host's window, so mappings fill upwards with free space
   past the latest (in the gaps below, a library's code could
   find no stub region in reach); code mapped without a fixed address that
@@ -504,12 +504,18 @@ the records Linux would:
   processes), it can map. To the guest the room is unmapped space: a
   fixed mapping or a free hint takes part of it (`room::claim`, which
   `host::reserve_fixed` and the stub placement use too, for code there),
-  and a mapping it leaves to fwe, a program's interpreter, its stack and
-  a stub region near code are placed in it (`room::place`: the first
-  free place at a hint or above it, from an index of the room's free
-  ranges, checked with the host before it is taken; a place held so for
-  a mapping about to be made carries tag 243, which the mapping made over
-  it replaces). Guest memory let go goes back to it (`room::unmap`) at
+  a program's interpreter, its stack and a stub region near code are
+  placed in it (`room::place`: the first free place at a hint or above
+  it, from an index of the room's free ranges, checked with the host
+  before it is taken; a place held so for a mapping about to be made
+  carries tag 243, which the mapping made over it replaces). A mapping
+  the guest leaves to fwe is placed from the index alone, with no host
+  call (`room::take`): the guest's mapping goes over the room at once,
+  the kernel's mapping calls being one at a time, and the only memory
+  the index can miss there, the guest's own mappings at addresses of its
+  choosing, the guest's record of its mappings (`maps`) lists (a process
+  whose address space others share places with `room::place`, as they
+  map in it too). Guest memory let go goes back to it (`room::unmap`) at
   once, never to the host. fwe's own memory is a `hostmap::HostMap`,
   which takes no address: the host places it in its window, and it is
   unmapped as its owner drops it; its anonymous memory carries tag 240,

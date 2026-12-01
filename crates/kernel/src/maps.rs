@@ -661,6 +661,19 @@ impl Record {
             .collect()
     }
 
+    /// The parts of `[start, end)` mappings are recorded in, merged.
+    pub fn held_in(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        let mut held: Vec<(u64, u64)> = Vec::new();
+        for p in self.areas.overlapping(start, end) {
+            let (s, e) = (p.start.max(start), p.end.min(end));
+            match held.last_mut() {
+                Some(last) if last.1 >= s => last.1 = last.1.max(e),
+                _ => held.push((s, e)),
+            }
+        }
+        held
+    }
+
     /// The parts of `[start, end)` no mapping is recorded in.
     pub fn unrecorded(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
         let mut gaps = Vec::new();

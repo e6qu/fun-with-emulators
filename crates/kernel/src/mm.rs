@@ -3210,10 +3210,38 @@ impl<P: Platform> Kernel<P> {
             // The host places on its own pages, and only in its window
             // where the guest's room is held: on the guest's pages, or in
             // the room, a place is reserved, as roomy ones are.
-            if !placed
-                && !placed_roomy
-                && (self.page_size > host_page_size() || crate::room::held())
-            {
+            if !placed && !placed_roomy && crate::room::held() {
+                // In the room, where nothing is mapped over the place
+                // before this call's own mapping (the kernel's mapping
+                // calls are one at a time; this process's address space is
+                // its own alone): taken as the room's index and the
+                // guest's record have it free, with no host call.
+                let guest = |s: u64, e: u64| {
+                    // The record has guest addresses: a host range's own,
+                    // and those translated to it (a program moved up).
+                    let r = crate::maps::record();
+                    let mut held = r.held_in(s, e);
+                    for (lo, n, host) in crate::uaccess::translations() {
+                        let (a, b) = (s.max(host), e.min(host + n));
+                        if a < b {
+                            let moved = r.held_in(a - host + lo, b - host + lo);
+                            held.extend(
+                                moved.into_iter().map(|(x, y)| (x - lo + host, y - lo + host)),
+                            );
+                        }
+                    }
+                    held
+                };
+                let align = self.page_size.max(host_page_size());
+                match crate::room::take(haddr & !(self.page_size - 1), len, align, guest) {
+                    Some(at) => {
+                        haddr = at;
+                        hflags |= libc::MAP_FIXED;
+                        placed_roomy = true;
+                    }
+                    None => return err(errno::ENOMEM),
+                }
+            } else if !placed && !placed_roomy && self.page_size > host_page_size() {
                 match Self::aligned_place(haddr & !(self.page_size - 1), len, self.page_size) {
                     Some(at) => {
                         haddr = at;
