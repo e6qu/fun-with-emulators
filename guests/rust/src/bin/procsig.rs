@@ -184,7 +184,11 @@ fn main() {
         let t = Timespec { sec: 10, nsec: 0 };
         let sig = sigtimedwait(&usr2, &mut got, &t);
         let reaped = waitpid(pid, &mut status, WALL) == pid;
-        println!("end told with: {}, reaped {reaped}", if sig == SIGUSR2 { "SIGUSR2" } else { "other" });
+        // (Anything else named, with its sender: a SIGCHLD of an earlier
+        // child, reaped before it was blocked, or the wait's timeout, -1.)
+        let from = i32::from_ne_bytes(got[16..20].try_into().unwrap());
+        let other = format!("other: {sig} from {from}");
+        println!("end told with: {}, reaped {reaped}", if sig == SIGUSR2 { "SIGUSR2" } else { &other });
         sigprocmask(1, &usr2, std::ptr::null_mut());
 
         // A child whose exit signal is no signal (`clone` takes any number
