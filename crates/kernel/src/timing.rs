@@ -21,11 +21,49 @@ static LAST: AtomicU64 = AtomicU64::new(0);
 static LAST_FAULTS: AtomicU64 = AtomicU64::new(0);
 
 /// Take `FWE_TIMING` from the environment; the process's time counts from
-/// here.
+/// here. Its first mark, `began`, says how long the process had run by
+/// then, from the host's start of it: its loading and its libraries'
+/// start, and every image it ran before this one (fwe's own start again
+/// under the host's allocator, [`crate::room::HOST_ALLOCATOR_ENV`]).
 pub fn init() {
     let start = *START.get_or_init(Instant::now);
     let _ = start;
     ON.store(std::env::var_os("FWE_TIMING").is_some(), Relaxed);
+    if ON.load(Relaxed) {
+        match since_process_start_us() {
+            Some(us) => write_mark(&format!("began {us}us after the host started the process")),
+            None => write_mark("began (the host's start of the process unknown)"),
+        }
+    }
+}
+
+/// Microseconds from the host's start of this process (its first image,
+/// kept across an `execve`) to now, by the wall clock it is recorded in.
+fn since_process_start_us() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: zeroed bytes are a valid `proc_bsdinfo`.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // SAFETY: a valid out-parameter of `size` bytes.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut info as *mut libc::proc_bsdinfo).cast(),
+                size,
+            )
+        };
+        if got != size {
+            return None;
+        }
+        let began = info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+        (now.as_micros() as u64).checked_sub(began)
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 /// Mark the end of phase `name`.

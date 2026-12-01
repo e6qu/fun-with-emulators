@@ -687,6 +687,13 @@ def micro_pair(fwe, guest, native):
         return min(a), min(b)
 
     runs = [("startup (ms)", lambda p, b: startup_ms_once(p + [b, "exit"]))]
+    # The same with macOS's allocator chosen before fwe starts: where the
+    # host's own allocator takes part of the guest's room as a process
+    # starts (macOS 26), fwe starts again under the one that does not
+    # (`fwe_kernel::room::HOST_ALLOCATOR_ENV`); this row has it chosen
+    # already, so the two rows' difference is that second start.
+    runs.append(("startup, the host's allocator chosen beforehand (ms)",
+                 lambda p, b: startup_ms_once(p + [b, "exit"], env=HOST_ALLOCATOR_ENV)))
     for name, args, unit in MICRO:
         runs.append((f"{name} ({unit})", lambda p, b, args=args: run_bench(p, b, args)))
     # fork + exec of the benchmark itself (under fwe without a root, the
@@ -711,11 +718,19 @@ def micro_pair(fwe, guest, native):
     return ours, theirs
 
 
-def startup_ms_once(cmd, n=30):
+def startup_ms_once(cmd, n=30, env=None):
+    """The mean time of `n` runs of `cmd`, in milliseconds, with `env` (a
+    dict) added to the environment."""
+    full = dict(os.environ, **env) if env else None
     start = time.perf_counter()
     for _ in range(n):
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, check=True, env=full)
     return (time.perf_counter() - start) / n * 1e3
+
+
+# The host allocator fwe starts under on a host whose default one takes part
+# of the guest's room (`fwe_kernel::room::HOST_ALLOCATOR_ENV`).
+HOST_ALLOCATOR_ENV = {"MallocZeroOnFree": "0"}
 
 
 def unpack_lua(tarball, into):
