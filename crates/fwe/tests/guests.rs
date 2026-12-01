@@ -156,6 +156,64 @@ fn sample_strays(cmd: &Command, pgid: u32) {
         let Ok(pid) = pid.parse::<i32>() else { continue };
         sample_process(pid, &command, "fwe_");
     }
+    if let Some(root) = root {
+        print_guest_view(root);
+    }
+}
+
+/// What the guest's processes are as the guest sees them, read from fwe's
+/// `/proc` by a shell run in root `root`: each one's command line, state,
+/// pending and blocked signals, descriptors and threads (each with the
+/// call it is in), and the Unix sockets. Bounded at 60 s, the shell killed
+/// past it.
+fn print_guest_view(root: &str) {
+    const VIEW: &str = r#"for d in /proc/[0-9]*; do
+  p=${d#/proc/}
+  echo "== $p: $(tr '\0' ' ' < $d/cmdline 2>/dev/null)"
+  grep -E '^(State|PPid|NSpid|SigPnd|ShdPnd|SigBlk|SigCgt):' $d/status 2>/dev/null | tr '\n\t' '  '
+  echo
+  ls -l $d/fd 2>/dev/null | sed -n '2,40p'
+  for t in $d/task/*; do
+    echo "  task ${t##*/}: $(cut -d' ' -f3 $t/stat 2>/dev/null) $(cat $t/syscall 2>/dev/null)"
+  done
+done
+echo '== /proc/net/unix'
+cat /proc/net/unix"#;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+    // The shell by its host path: BusyBox's applet where the root has
+    // BusyBox (its `/bin/sh` names it by its path in the root).
+    let busybox = Path::new(root).join("bin/busybox");
+    cmd.args(["--root", root]);
+    if busybox.exists() {
+        cmd.arg(&busybox).arg("sh");
+    } else {
+        cmd.arg(Path::new(root).join("bin/sh"));
+    }
+    cmd.args(["-c", VIEW]);
+    // Into a file, which never fills as a pipe would.
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("guest-view-{}.txt", std::process::id()));
+    let Ok(out) = std::fs::File::create(&file) else { return };
+    let Ok(err) = out.try_clone() else { return };
+    cmd.stdin(Stdio::null()).stdout(out).stderr(err);
+    let Ok(mut child) = cmd.spawn_alone() else { return };
+    let start = Instant::now();
+    while child.try_wait().ok().flatten().is_none() {
+        if start.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            eprintln!("--- the guest's view took over 60 s; killed");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.wait();
+    let view = std::fs::read(&file).unwrap_or_default();
+    let _ = std::fs::remove_file(&file);
+    eprintln!(
+        "--- the guest's processes as the guest sees them:\n{}",
+        String::from_utf8_lossy(&view)
+    );
 }
 
 /// Process `pid` (`command`) sampled: its host threads' stacks, kept in
@@ -2848,14 +2906,16 @@ fn file_status_flags_are_linuxs_for_each_kind() {
 /// Descriptors without `O_CLOEXEC` keep working across `execve`
 /// (guests/c/execkeep.c): an epoll set and its duplicate, a timerfd that
 /// expired meanwhile, an eventfd's count, a signalfd with its blocked
-/// signal pending; loaded in place, and with a
+/// signal pending, a file of `/proc` as it read when opened; loaded in
+/// place, and with a
 /// second thread alive, so fwe re-executes itself. The environment is the
 /// one `execve` gave, without the entry the new fwe starts under. Linux
 /// prints the same.
 #[test]
 fn event_descriptors_survive_execve() {
     let want = "MallocZeroOnFree entries: 0\nafter execve: epoll sees 42, its duplicate 42; timerfd 8 bytes, 1 expiry; \
-                eventfd 8 bytes, count 5; signalfd 128 bytes, signal 10\n";
+                eventfd 8 bytes, count 5; signalfd 128 bytes, signal 10\n\
+                /proc file: 14 bytes, Name:\texeckeep\n";
     c_guest_prints("execkeep", &[], want);
     c_guest_prints("execkeep", &["threaded"], want);
 }
@@ -5248,8 +5308,14 @@ fn alpine_podman_runs_an_image_with_runsc() {
         runsc_step(&root, "user-run", &format!("{ROOTLESS_ENV} {}", in_runsc(true)), true);
     let user_after = runsc_step(&root, "user-ps", &format!("{ROOTLESS_ENV} {ps}"), true);
     runsc_done(&root, "runsc");
-    // 300 MiB, in KiB.
+    // 300 MiB, in KiB; and the container's end, which podman waits for.
     assert_eq!(stdout(&memory), "307200\n", "{}", String::from_utf8_lossy(&memory.stderr));
+    assert!(
+        memory.status.success(),
+        "{}: {}",
+        memory.status,
+        String::from_utf8_lossy(&memory.stderr)
+    );
     // gVisor's kernel's release and first log line, not the host's.
     let want = "3.20.10\npid 1\n0\n4.19.0-gvisor\nStarting gVisor...\nwritable\n";
     for (loaded, run, after) in [(&loaded, &run, &after), (&user_loaded, &user_run, &user_after)] {
