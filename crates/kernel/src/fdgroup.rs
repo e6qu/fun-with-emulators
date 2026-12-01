@@ -544,6 +544,9 @@ fn placeholder() -> i32 {
 fn drop_copy(n: i32, serial: u64) {
     let h = held();
     if h.get(&n) == Some(&serial) {
+        crate::trace::note_to_file(&format!(
+            "fdgroup: number {n} (serial {serial}) closed by another process: this copy replaced"
+        ));
         let p = placeholder();
         if p >= 0 {
             // SAFETY: replaces this process's copy of a descriptor closed
@@ -751,6 +754,9 @@ impl<P: Platform> Kernel<P> {
             .map(|(&n, _)| n)
             .collect();
         for n in stale {
+            crate::trace::note_to_file(&format!(
+                "fdgroup: number {n} closed or reused by another process: this copy closed"
+            ));
             held().remove(&n);
             self.dispatch_call(nr::CLOSE, [n as u64, 0, 0, 0, 0, 0]);
         }
@@ -782,7 +788,12 @@ impl<P: Platform> Kernel<P> {
         let me = me();
         let mut gone = Vec::new();
         for &from in x.holders.iter().filter(|&&h| h != me) {
-            match fetch_from(from, n, x.serial) {
+            let got = fetch_from(from, n, x.serial);
+            crate::trace::note_to_file(&format!(
+                "fdgroup: number {n} (serial {}) fetched from {}: {got:?}",
+                x.serial, from.0
+            ));
+            match got {
                 Ok(fd) => {
                     self.put_at(fd, n, x.cloexec);
                     let mut current = false;
