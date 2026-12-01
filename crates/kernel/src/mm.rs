@@ -827,7 +827,23 @@ fn host_occupants(addr: u64, host: u64, len: u64) -> String {
                     format!("object {:#x} share {}{file}", o.id, o.share_mode)
                 })
                 .collect();
-            out.push(format!("{a:#x}..{b:#x} tag {tag}: {}", objects.join(", ")));
+            // The whole region, past the range asked for, its protections,
+            // and whether the host had it as the room was taken.
+            let whole = region::query(a).map_or(String::new(), |r| {
+                format!(
+                    " (region {:#x}..{:#x} prot {} max {})",
+                    r.start,
+                    r.start + r.size,
+                    r.protection,
+                    r.max_protection
+                )
+            });
+            let before = if crate::room::the_hosts_before(a, b - a) {
+                ", the host's before the room"
+            } else {
+                ""
+            };
+            out.push(format!("{a:#x}..{b:#x} tag {tag}{whole}{before}: {}", objects.join(", ")));
         }
         #[cfg(not(target_os = "macos"))]
         out.push(format!("{s:#x}..{e:#x}"));

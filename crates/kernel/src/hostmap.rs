@@ -8,9 +8,15 @@
 //! where the guest then finds its own place taken. fwe's own memory is a
 //! [`HostMap`], which takes no address. The host places it above the room,
 //! which is held, and the map is unmapped once, by its owner. `libc::munmap`
-//! is not called elsewhere (`clippy.toml`).
+//! is not called elsewhere (`clippy.toml`). Its anonymous memory carries
+//! fwe's own tag ([`OWN_TAG`]), so a host map (`vmmap`) or fwe's own notes
+//! tell it from the guest's, which is untagged.
 
 use crate::host::{HostErrno, last_errno};
+
+/// The memory tag of fwe's own anonymous memory (`vmmap`'s "Memory Tag
+/// 240"; the guest's room is 242, fwe's stubs 241).
+pub const OWN_TAG: u8 = 240;
 
 /// A mapping of fwe's own, where the host placed it, unmapped when dropped
 /// unless kept past its owner ([`HostMap::keep`]). Two are equal when they
@@ -40,8 +46,12 @@ impl HostMap {
         Ok(HostMap { at: p as usize, len })
     }
 
-    /// `len` bytes of fresh zeroed memory, private, with protection `prot`.
+    /// `len` bytes of fresh zeroed memory, private, with protection `prot`,
+    /// tagged as fwe's own ([`OWN_TAG`]).
     pub fn anonymous(len: usize, prot: libc::c_int) -> Result<HostMap, HostErrno> {
+        #[cfg(target_os = "macos")]
+        return HostMap::tagged(len, prot, OWN_TAG);
+        #[cfg(not(target_os = "macos"))]
         HostMap::map(len, prot, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0)
     }
 

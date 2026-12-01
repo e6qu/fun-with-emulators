@@ -61,6 +61,20 @@ pub const TOP: u64 = (1 << 40) + (1 << 32);
 #[cfg(target_os = "macos")]
 static HELD: AtomicBool = AtomicBool::new(false);
 
+/// What the host had mapped in `[floor, TOP)` as the room was taken, as
+/// `(start, end, tag)`: the host's, outside the room (a fork child's
+/// alike, as it inherits them).
+#[cfg(target_os = "macos")]
+static BEFORE: std::sync::OnceLock<Vec<(u64, u64, u32)>> = std::sync::OnceLock::new();
+
+/// Whether the host had `[host, host + len)`, or part of it, mapped before
+/// the room was taken ([`hold`]).
+#[cfg(target_os = "macos")]
+pub fn the_hosts_before(host: u64, len: u64) -> bool {
+    let end = host.saturating_add(len);
+    BEFORE.get().is_some_and(|b| b.iter().any(|&(s, e, _)| s < end && e > host))
+}
+
 /// Claims of the room ([`claim`]) one at a time: two threads never take
 /// the same part of it.
 #[cfg(target_os = "macos")]
@@ -125,6 +139,7 @@ mod mach {
 #[cfg(target_os = "macos")]
 pub fn hold() {
     let mut at = floor();
+    let mut before = Vec::new();
     while at < TOP {
         let next = crate::mm::region::query(at);
         let gap_end = next.map_or(TOP, |r| r.start.min(TOP));
@@ -133,10 +148,14 @@ pub fn hold() {
             let _ = mach::reserve(at, gap_end - at, TAG, mach::VM_PROT_NONE, false);
         }
         match next {
-            Some(r) if r.start < TOP => at = (r.start + r.size).max(gap_end),
+            Some(r) if r.start < TOP => {
+                before.push((r.start, r.start + r.size, r.tag));
+                at = (r.start + r.size).max(gap_end);
+            }
             _ => break,
         }
     }
+    let _ = BEFORE.set(before);
     HELD.store(true, SeqCst);
 }
 
