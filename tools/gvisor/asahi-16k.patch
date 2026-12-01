@@ -26,7 +26,9 @@ itself (macOS, under which fwe runs Linux programs, keeps 63 GiB to
 
 - systrap reads them from its source stub process's maps, where they
   stay listed once the stub has unmapped everything but its own region,
-  and offers them (platform.HostKeeper). The stub's entry is found in the
+  and offers them (Platform.HostKept, which the other platforms answer
+  with none: the memory manager asks the kernel, which holds its platform
+  as an embedded interface). The stub's entry is found in the
   procfs the Sentry's /proc/self leads into (in its chroot, a procfs
   mounted below /proc, which can number processes in an outer pid
   namespace) by its parent and the last of its NSpid;
@@ -226,10 +228,10 @@ index 65cf367..7371db5 100644
  		maxMmapRand64 = maxMmapRand64VA48
 diff --git a/pkg/sentry/mm/host_kept_test.go b/pkg/sentry/mm/host_kept_test.go
 new file mode 100644
-index 0000000..d3f4618
+index 0000000..13c1a94
 --- /dev/null
 +++ b/pkg/sentry/mm/host_kept_test.go
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,119 @@
 +// Copyright 2026 The gVisor Authors.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -263,11 +265,18 @@ index 0000000..d3f4618
 +
 +func (k keeper) HostKept() []hostarch.AddrRange { return k.kept }
 +
++// kernelLike holds its platform as the kernel does (kernel.Kernel embeds
++// platform.Platform, and is the platform its memory managers are given):
++// what it answers is its platform's.
++type kernelLike struct {
++	platform.Platform
++}
++
 +// The range macOS keeps in every process from 64 GiB (its GPU carveout).
 +var carveout = hostarch.AddrRange{Start: 64 << 30, End: 448 << 30}
 +
 +func keepingMM(dir arch.MmapDirection) *MemoryManager {
-+	mm := &MemoryManager{p: keeper{kept: []hostarch.AddrRange{carveout}}}
++	mm := &MemoryManager{p: kernelLike{keeper{kept: []hostarch.AddrRange{carveout}}}}
 +	mm.layout = arch.MmapLayout{
 +		MinAddr:          1 << 16,
 +		MaxAddr:          1 << 47,
@@ -343,18 +352,10 @@ index 0000000..d3f4618
 +	}
 +}
 diff --git a/pkg/sentry/mm/vma.go b/pkg/sentry/mm/vma.go
-index adcd20d..7df4924 100644
+index adcd20d..bfd510a 100644
 --- a/pkg/sentry/mm/vma.go
 +++ b/pkg/sentry/mm/vma.go
-@@ -26,6 +26,7 @@ import (
- 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
- 	"gvisor.dev/gvisor/pkg/sentry/limits"
- 	"gvisor.dev/gvisor/pkg/sentry/memmap"
-+	"gvisor.dev/gvisor/pkg/sentry/platform"
- )
- 
- // Caller provides the droppedIDs slice to collect dropped mapping
-@@ -190,9 +191,18 @@ func (mm *MemoryManager) findAvailableLocked(length uint64, opts findAvailableOp
+@@ -190,9 +190,18 @@ func (mm *MemoryManager) findAvailableLocked(length uint64, opts findAvailableOp
  		allowedAR = allowedAR.Intersect(hostarch.AddrRange{map32Start, map32End})
  	}
  
@@ -374,17 +375,14 @@ index adcd20d..7df4924 100644
  			if opts.Unmap {
  				return ar.Start, nil
  			}
-@@ -249,6 +259,48 @@ func (mm *MemoryManager) applicationAddrRange() hostarch.AddrRange {
+@@ -249,6 +258,45 @@ func (mm *MemoryManager) applicationAddrRange() hostarch.AddrRange {
  	return hostarch.AddrRange{mm.layout.MinAddr, mm.layout.MaxAddr}
  }
  
 +// hostKept returns the ranges of the application address space the host
-+// keeps for itself (platform.HostKeeper), in address order.
++// keeps for itself (platform.Platform.HostKept), in address order.
 +func (mm *MemoryManager) hostKept() []hostarch.AddrRange {
-+	if k, ok := mm.p.(platform.HostKeeper); ok {
-+		return k.HostKept()
-+	}
-+	return nil
++	return mm.p.HostKept()
 +}
 +
 +// overlapsAny returns true if ar overlaps any of ranges.
@@ -423,7 +421,7 @@ index adcd20d..7df4924 100644
  // +checklocksread:mm.mappingMu
  func (mm *MemoryManager) findAlignedAvailableLocked(length, alignment uint64, allowedAR hostarch.AddrRange, opts findAvailableOpts) (hostarch.Addr, error) {
  	if opts.Map32Bit {
-@@ -262,8 +314,12 @@ func (mm *MemoryManager) findAlignedAvailableLocked(length, alignment uint64, al
+@@ -262,8 +310,12 @@ func (mm *MemoryManager) findAlignedAvailableLocked(length, alignment uint64, al
  
  // +checklocksread:mm.mappingMu
  func (mm *MemoryManager) findLowestAvailableLocked(length, alignment uint64, bounds hostarch.AddrRange) (hostarch.Addr, error) {
@@ -437,7 +435,7 @@ index adcd20d..7df4924 100644
  			// Can we shift up to match the alignment?
  			if offset := uint64(gr.Start) % alignment; offset != 0 {
  				if uint64(gr.Length()) >= length+alignment-offset {
-@@ -281,8 +337,14 @@ func (mm *MemoryManager) findLowestAvailableLocked(length, alignment uint64, bou
+@@ -281,8 +333,14 @@ func (mm *MemoryManager) findLowestAvailableLocked(length, alignment uint64, bou
  
  // +checklocksread:mm.mappingMu
  func (mm *MemoryManager) findHighestAvailableLocked(length, alignment uint64, bounds hostarch.AddrRange) (hostarch.Addr, error) {
@@ -454,10 +452,19 @@ index adcd20d..7df4924 100644
  			start := gr.End - hostarch.Addr(length)
  			if offset := uint64(start) % alignment; offset != 0 {
 diff --git a/pkg/sentry/platform/kvm/kvm.go b/pkg/sentry/platform/kvm/kvm.go
-index 55d8118..e6fdfb5 100644
+index 55d8118..4256828 100644
 --- a/pkg/sentry/platform/kvm/kvm.go
 +++ b/pkg/sentry/platform/kvm/kvm.go
-@@ -81,6 +81,9 @@ func New(deviceFile *fd.FD, config Config) (*KVM, error) {
+@@ -64,6 +64,8 @@ type runData struct {
+ 
+ // KVM represents a lightweight VM context.
+ type KVM struct {
++	platform.HostKeepsNothing
++
+ 	// KVM never changes mm_structs.
+ 	platform.UseHostProcessMemoryBarrier
+ 
+@@ -81,6 +83,9 @@ func New(deviceFile *fd.FD, config Config) (*KVM, error) {
  	if err := hostarch.CheckHostPageSize(); err != nil {
  		return nil, fmt.Errorf("KVM platform: %w", err)
  	}
@@ -468,29 +475,67 @@ index 55d8118..e6fdfb5 100644
  	fd := deviceFile.FD()
  
 diff --git a/pkg/sentry/platform/platform.go b/pkg/sentry/platform/platform.go
-index 65f1246..e29cdc8 100644
+index 65f1246..78b4eb3 100644
 --- a/pkg/sentry/platform/platform.go
 +++ b/pkg/sentry/platform/platform.go
-@@ -38,6 +38,16 @@ import (
- 
+@@ -39,6 +39,13 @@ import (
  // Platform provides abstractions for execution contexts (Context,
  // AddressSpace).
-+// HostKeeper is implemented by a platform whose host keeps parts of every
-+// application address space for itself: ranges no application mapping can
-+// be placed in or replace. A Linux host keeps none; a host that runs Linux
-+// programs on another kernel can (macOS keeps ranges of every process's
-+// address space for itself).
-+type HostKeeper interface {
-+	// HostKept returns those ranges, in address order.
-+	HostKept() []hostarch.AddrRange
-+}
-+
  type Platform interface {
++	// HostKept returns the parts of every application address space the
++	// host keeps for itself, in address order: ranges no application
++	// mapping can be placed in or replace. A Linux host keeps none; a host
++	// that runs Linux programs on another kernel can (macOS keeps ranges of
++	// every process's address space for itself).
++	HostKept() []hostarch.AddrRange
++
  	// SupportsAddressSpaceIO returns true if AddressSpaces returned by this
  	// Platform support AddressSpaceIO methods.
+ 	//
+@@ -132,6 +139,15 @@ type TSCAdjustablePlatform interface {
+ 	TSCFrequency() (uint64, bool)
+ }
+ 
++// HostKeepsNothing implements Platform.HostKept for platforms whose host
++// keeps no part of an application's address space.
++type HostKeepsNothing struct{}
++
++// HostKept implements Platform.HostKept.
++func (HostKeepsNothing) HostKept() []hostarch.AddrRange {
++	return nil
++}
++
+ // NoCPUPreemptionDetection implements Platform.DetectsCPUPreemption and
+ // dependent methods for Platforms that do not support this feature.
+ type NoCPUPreemptionDetection struct{}
+diff --git a/pkg/sentry/platform/ptrace/ptrace.go b/pkg/sentry/platform/ptrace/ptrace.go
+index faa6c39..973813b 100644
+--- a/pkg/sentry/platform/ptrace/ptrace.go
++++ b/pkg/sentry/platform/ptrace/ptrace.go
+@@ -237,6 +237,7 @@ func (*context) PrepareExit() {}
+ 
+ // PTrace represents a collection of ptrace subprocesses.
+ type PTrace struct {
++	platform.HostKeepsNothing
+ 	platform.MMapMinAddr
+ 	platform.NoCPUPreemptionDetection
+ 	platform.UseHostGlobalMemoryBarrier
+diff --git a/pkg/sentry/platform/slimvm/slimvm.go b/pkg/sentry/platform/slimvm/slimvm.go
+index 9fa9f47..03d759a 100644
+--- a/pkg/sentry/platform/slimvm/slimvm.go
++++ b/pkg/sentry/platform/slimvm/slimvm.go
+@@ -30,6 +30,8 @@ import (
+ 
+ // SlimVM represents a lightweight VM context.
+ type SlimVM struct {
++	platform.HostKeepsNothing
++
+ 	// TODO: b/529809802 - Enable nogo. support CPU preemption detection.
+ 	platform.NoCPUPreemptionDetection
+ 
 diff --git a/pkg/sentry/platform/systrap/host_kept.go b/pkg/sentry/platform/systrap/host_kept.go
 new file mode 100644
-index 0000000..45e375a
+index 0000000..ec15bbd
 --- /dev/null
 +++ b/pkg/sentry/platform/systrap/host_kept.go
 @@ -0,0 +1,144 @@
@@ -634,7 +679,7 @@ index 0000000..45e375a
 +	return kept, nil
 +}
 +
-+// HostKept implements platform.HostKeeper.HostKept.
++// HostKept implements platform.Platform.HostKept.
 +func (*Systrap) HostKept() []hostarch.AddrRange {
 +	return hostKept
 +}
