@@ -666,7 +666,10 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
     // A socket watched only for its reading side's shutting
     // (`EPOLLRDHUP`): the read filter, at a low-water mark no read reaches,
     // so it fires only at the end of the stream.
-    let hangup_only = events & EPOLLRDHUP != 0 && !want_read && is_socket(fd as i32);
+    // What it is, recorded as its filters are registered (a deletion
+    // registers none).
+    let kind = if op == EPOLL_CTL_DEL { Kind::Other } else { note_kind(fd as i32) };
+    let hangup_only = events & EPOLLRDHUP != 0 && !want_read && kind == Kind::Socket;
     let extra = (if events & EPOLLONESHOT != 0 { libc::EV_ONESHOT } else { 0 })
         | (if events & EPOLLET != 0 { libc::EV_CLEAR } else { 0 });
     if crate::mqueue::is_queue(fd as i32) {
@@ -1146,13 +1149,71 @@ fn pipe_grew(epfd: i32, fd: i32, bytes: i64, before: &[(i32, u64)]) -> bool {
     }
 }
 
-/// Whether `fd` is a pipe or FIFO.
+/// What a watched descriptor is, as far as what a set reports of it
+/// depends on it.
 #[cfg(not(target_os = "linux"))]
-fn is_pipe(fd: i32) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Socket,
+    /// A pipe or FIFO.
+    Pipe,
+    Other,
+}
+
+/// The kind of each descriptor a set of this process watches, as it was
+/// when its filters were registered ([`ctl_kqueue`], which every
+/// registration goes through): a set reports a descriptor only through
+/// filters registered on it, and the host's `close` drops those, so the
+/// kind recorded then is the kind of the descriptor a report names. Kept
+/// so a wait's reports do not each look at their descriptor again (an
+/// `fstat` a report, which a browser's edge-triggered loops made the
+/// bulk of its page load's host calls).
+#[cfg(not(target_os = "linux"))]
+static KINDS: std::sync::Mutex<Option<std::collections::HashMap<i32, Kind>>> =
+    std::sync::Mutex::new(None);
+
+/// What `fd` is, looked at now.
+#[cfg(not(target_os = "linux"))]
+fn kind_now(fd: i32) -> Kind {
     // SAFETY: an all-zero `stat` is a valid out-parameter.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: as above.
-    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFIFO }
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return Kind::Other;
+    }
+    match st.st_mode & libc::S_IFMT {
+        libc::S_IFSOCK => Kind::Socket,
+        libc::S_IFIFO => Kind::Pipe,
+        _ => Kind::Other,
+    }
+}
+
+/// Record what `fd` is, as its filters are registered.
+#[cfg(not(target_os = "linux"))]
+fn note_kind(fd: i32) -> Kind {
+    let k = kind_now(fd);
+    KINDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(fd, k);
+    k
+}
+
+/// What the watched `fd` a report names is ([`KINDS`]; looked at once if
+/// this process has not registered it, as a new program's sets were
+/// registered before it).
+#[cfg(not(target_os = "linux"))]
+fn watched_kind(fd: i32) -> Kind {
+    let known =
+        KINDS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&fd).copied());
+    known.unwrap_or_else(|| note_kind(fd))
+}
+
+/// Whether the watched `fd` a report names is a pipe or FIFO.
+#[cfg(not(target_os = "linux"))]
+fn is_pipe(fd: i32) -> bool {
+    watched_kind(fd) == Kind::Pipe
 }
 
 /// Whether `fd`'s entry in set `epfd` still reports (a one-shot entry stops
@@ -1183,14 +1244,11 @@ fn disarm(epfd: i32, fd: i32) {
     unsafe { ctl_kqueue(epfd as u64, EPOLL_CTL_DEL, fd as u64, (0, data)) };
 }
 
-/// Whether `fd` is a socket (what `EPOLLRDHUP` and a stream's end mean
-/// differently for).
+/// Whether the watched `fd` a report names is a socket (what `EPOLLRDHUP`
+/// and a stream's end mean differently for).
 #[cfg(not(target_os = "linux"))]
 fn is_socket(fd: i32) -> bool {
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFSOCK }
+    watched_kind(fd) == Kind::Socket
 }
 
 /// Whether `fd` is a TCP socket (an IP stream one), whose urgent data the

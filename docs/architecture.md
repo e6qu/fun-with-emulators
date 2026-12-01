@@ -509,8 +509,16 @@ the records Linux would:
   buffer the host placed (not `MAP_FIXED`), mapped and unmapped at once,
   with no range marked by `madvise`, `MAP_GROWSDOWN` or a file view, so
   takes neither lock and changes neither record.
+- **What the host keeps:** natively, the parts of the guest's address
+  space the host keeps (below the guest's room, and what it had mapped in
+  it as the room was taken, `room::kept`) are listed as inaccessible
+  anonymous mappings where the record has none, for the guest's
+  addresses no translation backs elsewhere; they hold no resident pages
+  and are not asked about. Only the parts of fwe's tracked ranges the
+  record leaves (code stubs, a guard page) are looked up region by region
+  for a listing.
 - **Other processes:** each process publishes its record, with its start
-  time, in an entry of its own in the
+  time and what the host keeps of its address space, in an entry of its own in the
   [process store](#process-records-and-the-process-store) before its next
   system call that is not a memory call, and before a `fork`, so a run of
   mapping calls publishes once; it removes it as it ends. Another
@@ -1559,7 +1567,11 @@ The Linux event descriptors are built on kqueues and pipes (mapping in
   events, with the disarming of the one-shot entries they report, are
   made one at a time (`SETS`), as Linux's epoll lock makes them: an
   `EPOLL_CTL_MOD` that re-arms an entry while another thread takes the
-  set's events stays armed. A mounts file
+  set's events stays armed. What a watched descriptor is (a socket, a
+  pipe or FIFO, or another file), which what a report says of it depends
+  on, is recorded as its filters are registered (`KINDS`): the host's
+  `close` drops the filters, so a report always names the descriptor
+  recorded, and a wait's reports look nothing up. A mounts file
   (`/proc/<pid>/mounts`, `mountinfo`) reports
   `POLLERR | POLLPRI` once its namespace's mounts changed since it was
   opened or last polled (`crates/kernel/src/mountwatch.rs`: the namespace
@@ -1598,7 +1610,10 @@ The Linux event descriptors are built on kqueues and pipes (mapping in
   inode; an overlay's file is named by the overlay and its lower file (a
   copy-up records that), so watches survive a copy-up. A count in the
   process store of the times the record was made lets a file call cost
-  one word's read while nothing is watched. Shared words of each instance
+  one word's read while nothing is watched, and the events the watches
+  ask for, all together (`watched_events`, read again only when the
+  record changes), let a call that raises none of them (a close or an
+  open while only creations are watched) skip finding what it acts on. Shared words of each instance
   (a cell of the process store) count what is queued (to
   `fs.inotify.max_queued_events`, then `IN_Q_OVERFLOW` once the rest is
   read) and keep the last event, so an identical one is merged.

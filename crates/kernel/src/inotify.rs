@@ -197,23 +197,32 @@ pub(crate) fn make_registry() -> Option<&'static Record<Registry>> {
     REGISTRY.get()
 }
 
-/// Whether anything is watched: the generation of the registry last
-/// looked at, and what it said.
+/// What is watched: the generation of the registry last looked at, and
+/// the events its watches asked for, all of them together.
 static SEEN_GEN: AtomicU64 = AtomicU64::new(u64::MAX);
-static SEEN_ANY: AtomicU32 = AtomicU32::new(0);
+static SEEN_EVENTS: AtomicU32 = AtomicU32::new(0);
 
-/// Whether any file is watched, by any process (cheap: a shared word is
-/// read, the registry only when it changed).
-pub fn watching() -> bool {
-    let Some(r) = registry() else { return false };
+/// The events any watch of any process asks for, together (none: nothing
+/// is watched). Cheap: a shared word is read, the registry only when it
+/// changed. An event no watch asks for is raised to none, so the work of
+/// finding what a call acts on is left undone for it.
+pub fn watched_events() -> u32 {
+    let Some(r) = registry() else { return 0 };
     let g = r.generation();
     if g == SEEN_GEN.load(Ordering::Relaxed) {
-        return SEEN_ANY.load(Ordering::Relaxed) != 0;
+        return SEEN_EVENTS.load(Ordering::Relaxed);
     }
-    let any = !r.get().watches.is_empty();
-    SEEN_ANY.store(u32::from(any), Ordering::Relaxed);
+    // Every watch's mask has an event in it (`inotify_add_watch` refuses
+    // one without), so the union is none only with no watch at all.
+    let events = r.get().watches.iter().fold(0, |m, w| m | w.mask);
+    SEEN_EVENTS.store(events, Ordering::Relaxed);
     SEEN_GEN.store(g, Ordering::Relaxed);
-    any
+    events
+}
+
+/// Whether any file is watched, by any process ([`watched_events`]).
+pub fn watching() -> bool {
+    watched_events() != 0
 }
 
 /// This process's instances, by mark number: the socket path.
@@ -1026,7 +1035,10 @@ impl<P: Platform> Kernel<P> {
         match n {
             nr::CLOSE => {
                 let fd = a[0] as i32;
-                if instance_of(fd).is_some() || fdmarks::shared_elsewhere(fd) {
+                if watched_events() & (IN_CLOSE_WRITE | IN_CLOSE_NOWRITE) == 0
+                    || instance_of(fd).is_some()
+                    || fdmarks::shared_elsewhere(fd)
+                {
                     return None;
                 }
                 let s = subject_of_fd(fd)?;
@@ -1036,7 +1048,9 @@ impl<P: Platform> Kernel<P> {
             }
             nr::OPENAT | nr::OPENAT2 => {
                 let flags = if n == nr::OPENAT { a[2] } else { uaccess::read::<u64>(a[2]).ok()? };
-                if flags & (fcntl::O_CREAT | fcntl::O_TRUNC) == 0 {
+                if flags & (fcntl::O_CREAT | fcntl::O_TRUNC) == 0
+                    || watched_events() & (IN_CREATE | IN_MODIFY) == 0
+                {
                     return None;
                 }
                 let p = path(a[1])?;
@@ -1094,6 +1108,9 @@ impl<P: Platform> Kernel<P> {
                 raise(&s, if wrote { IN_CLOSE_WRITE } else { IN_CLOSE_NOWRITE }, 0);
             }
             (nr::OPENAT | nr::OPENAT2, plan) => {
+                if watched_events() & (IN_OPEN | IN_CREATE | IN_MODIFY) == 0 {
+                    return;
+                }
                 let Some(s) = subject_of_fd(r as i32) else { return };
                 if let Some(Plan::Open { existed: false, .. }) = plan {
                     raise(&s, IN_CREATE, 0);

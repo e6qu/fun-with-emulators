@@ -1034,7 +1034,13 @@ mapping over it fails with `ENOMEM`. So does one in `[63 GiB, 448 GiB)`,
 which macOS keeps in every process (the commpage is in its first GiB):
 no mapping replaces it, and deallocating part of it leaves it in place.
 A program that needs addresses there runs in the VM (`--vm`), whose
-address space is its own.
+address space is its own. What the host keeps (below the room, and what
+it had mapped in it) is listed in the program's `/proc/<pid>/maps` as
+Linux lists any mapping: inaccessible and anonymous, one the program
+cannot remove. A `MAP_FIXED_NOREPLACE` mapping there fails with `EEXIST`
+and a hint is placed elsewhere, as on Linux over a mapping that is there,
+and a program that looks in the listing for free address space (gVisor's
+Sentry, in its stub processes' listings) finds it taken.
 macOS 26's allocator on Apple Silicon (xzone malloc) reserves 24 GiB at a
 random place in `[16 GiB, 63 GiB)` as a process starts, before the
 process's own code runs, and ends the process if that place is taken. It

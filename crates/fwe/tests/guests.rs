@@ -3228,6 +3228,25 @@ fn the_low_address_space_is_the_programs() {
     );
 }
 
+/// What the host keeps of the address space (macOS's range from 63 GiB) is
+/// listed in the program's maps as a mapping it cannot remove: a fixed
+/// mapping there fails as Linux fails one over such a mapping, a hint is
+/// placed elsewhere, and a fork child sees the same in its parent's
+/// listing, as gVisor's Sentry reads its stub processes'
+/// (`guests/c/hostkept.c`).
+#[test]
+fn the_hosts_kept_address_space_is_listed_as_a_mapping() {
+    c_guest_prints(
+        "hostkept",
+        &[],
+        "64 GiB listed: ---p (anonymous)\n\
+         a mapping there, not replacing: EEXIST\n\
+         a fixed mapping there: ENOMEM\n\
+         a hint there placed elsewhere, in a listed mapping: 1\n\
+         its fork child sees the same: 1\n",
+    );
+}
+
 /// A part of a file mapped again and again, shared, as gVisor maps parts
 /// of its memory file, shows every write through any of its mappings
 /// (`guests/c/samesegment.c`).

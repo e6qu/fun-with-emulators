@@ -585,14 +585,18 @@ pub fn release_guest_memory() {
     }
 }
 
-/// The memory fwe mapped for the guest, as `(start, end, Linux prot)` by
-/// the host's protections: the native backend's, whose guest addresses are
-/// host addresses (the VM's guest memory is not tracked here).
+/// The memory fwe mapped for the guest that `record` does not have (code
+/// stubs, a guard page), as `(start, end, Linux prot)` by the host's
+/// protections: the native backend's, whose guest addresses are host
+/// addresses (the VM's guest memory is not tracked here). Only the parts
+/// of the tracked ranges the record leaves are looked at, region by
+/// region: the rest is the record's, and a program's thousands of
+/// mappings would be as many host calls a read of its `maps`.
 #[cfg(target_os = "macos")]
-pub(crate) fn host_guest_memory() -> Vec<(u64, u64, u64)> {
+pub(crate) fn host_guest_memory(record: &crate::maps::Record) -> Vec<(u64, u64, u64)> {
     let mut out = Vec::new();
-    for (start, len) in tracked() {
-        let end = start + len;
+    let gaps = tracked().into_iter().flat_map(|(start, len)| record.unrecorded(start, start + len));
+    for (start, end) in gaps {
         let mut at = start;
         while at < end {
             let Some(r) = region::query(at) else { break };
@@ -619,7 +623,7 @@ pub(crate) fn host_guest_memory() -> Vec<(u64, u64, u64)> {
 
 /// No backend runs guests on other hosts (the kernel's unit tests do).
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn host_guest_memory() -> Vec<(u64, u64, u64)> {
+pub(crate) fn host_guest_memory(_record: &crate::maps::Record) -> Vec<(u64, u64, u64)> {
     Vec::new()
 }
 
@@ -716,31 +720,79 @@ pub(crate) struct MapsView {
     pub areas: Vec<crate::vmas::Piece<crate::maps::Area>>,
     pub record: crate::maps::Record,
     pub page: u64,
+    /// The guest ranges the host keeps ([`kept_guest`]).
+    kept: Vec<(u64, u64)>,
     other: Option<(crate::ids::HostPid, crate::maps::Published)>,
+}
+
+/// The guest ranges whose host memory the host keeps (`kept`, host ranges,
+/// [`crate::room::kept`]): a guest address is its own host address but
+/// where a translation backs it elsewhere (`translations`, as
+/// [`crate::uaccess::translations`] gives them), whose range is the
+/// guest's to map.
+fn kept_guest(kept: &[(u64, u64)], translations: &[(u64, u64, u64)]) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    for &(start, end) in kept {
+        let mut at = start;
+        let mut cuts: Vec<(u64, u64)> = translations
+            .iter()
+            .map(|&(g, l, _)| (g, g.saturating_add(l)))
+            .filter(|&(g, e)| g < end && e > start)
+            .collect();
+        cuts.sort_unstable();
+        for (g, e) in cuts {
+            if g > at {
+                out.push((at, g));
+            }
+            at = at.max(e);
+        }
+        if at < end {
+            out.push((at, end));
+        }
+    }
+    out
 }
 
 impl MapsView {
     pub(crate) fn of(pid: crate::ids::HostPid) -> Option<MapsView> {
         if pid == crate::host::pid() {
-            // The host's view first: its lock comes before the record's.
-            let extra = host_guest_memory();
+            // (The tracked ranges are copied out under their lock, then the
+            // record under its own: neither is held taking the other.)
             let record = crate::maps::record().clone();
+            let kept =
+                kept_guest(&crate::room::kept(mmap_min_addr()), &crate::uaccess::translations());
+            let mut extra = host_guest_memory(&record);
+            extra.extend(kept.iter().map(|&(s, e)| (s, e, 0)));
             let areas = record.with_extra(&extra);
-            return Some(MapsView { areas, record, page: crate::maps::page_size(), other: None });
+            let page = crate::maps::page_size();
+            return Some(MapsView { areas, record, page, kept, other: None });
         }
         let p = crate::maps::of_process(pid)?;
+        let kept = kept_guest(&p.kept, &p.translations);
         let extra: Vec<(u64, u64, u64)> = p
             .tracked
             .iter()
             .flat_map(|&(s, l)| regions_of(pid.get(), s, s + l))
             .map(|(lo, hi, prot, _)| (lo, hi, prot))
+            .chain(kept.iter().map(|&(s, e)| (s, e, 0)))
             .collect();
         let areas = p.record.with_extra(&extra);
-        Some(MapsView { areas, record: p.record.clone(), page: p.page, other: Some((pid, p)) })
+        Some(MapsView {
+            areas,
+            record: p.record.clone(),
+            page: p.page,
+            kept,
+            other: Some((pid, p)),
+        })
     }
 
     /// Bytes of guest range `[start, end)` resident.
     pub(crate) fn resident(&self, start: u64, end: u64) -> u64 {
+        // What the host keeps holds none of the guest's memory (and is not
+        // asked about page by page: it spans hundreds of GiB).
+        if self.kept.iter().any(|&(s, e)| s <= start && end <= e) {
+            return 0;
+        }
         match &self.other {
             None => resident(start, end),
             Some((pid, p)) => {

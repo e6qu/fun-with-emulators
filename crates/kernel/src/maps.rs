@@ -661,6 +661,22 @@ impl Record {
             .collect()
     }
 
+    /// The parts of `[start, end)` no mapping is recorded in.
+    pub fn unrecorded(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        let mut gaps = Vec::new();
+        let mut at = start;
+        for p in self.areas.pieces(start, end) {
+            if p.start > at {
+                gaps.push((at, p.start));
+            }
+            at = at.max(p.end);
+        }
+        if at < end {
+            gaps.push((at, end));
+        }
+        gaps
+    }
+
     /// The mappings with `extra` — memory fwe mapped for the guest that the
     /// record does not have, as `(start, end, Linux prot)` — added where
     /// nothing is recorded, as anonymous memory, outside the break's
@@ -871,6 +887,9 @@ pub struct Published {
     /// Its guest addresses backed elsewhere, `(guest, len, host)` (see
     /// [`crate::uaccess::translations`]).
     pub translations: Vec<(u64, u64, u64)>,
+    /// What of its address space the host keeps, host `(start, end)` (see
+    /// [`crate::room::kept`]).
+    pub kept: Vec<(u64, u64)>,
 }
 
 impl Published {
@@ -916,6 +935,7 @@ fn snapshot_into(e: &mut crate::snapshot::Enc) {
     // The host's view first: its lock comes before the record's.
     let tracked = crate::mm::tracked();
     let translations = crate::uaccess::translations();
+    let kept = crate::room::kept(crate::mm::mmap_min_addr());
     record().encode(e);
     e.u64(page_size());
     e.u64(tracked.len() as u64);
@@ -928,6 +948,11 @@ fn snapshot_into(e: &mut crate::snapshot::Enc) {
         for v in [g, l, h] {
             e.u64(v);
         }
+    }
+    e.u64(kept.len() as u64);
+    for (s, end) in kept {
+        e.u64(s);
+        e.u64(end);
     }
 }
 
@@ -1014,8 +1039,10 @@ fn decode_published(body: &[u8]) -> Option<Published> {
     let tracked = (0..n).map(|_| (d.u64(), d.u64())).collect();
     let n = d.count(24);
     let translations = (0..n).map(|_| (d.u64(), d.u64(), d.u64())).collect();
+    let n = d.count(16);
+    let kept = (0..n).map(|_| (d.u64(), d.u64())).collect();
     d.finish().ok()?;
-    Some(Published { record, page, tracked, translations })
+    Some(Published { record, page, tracked, translations, kept })
 }
 
 /// How many bytes host process `pid` has mapped, if it is a process of

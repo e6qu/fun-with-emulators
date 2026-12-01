@@ -75,6 +75,39 @@ pub fn the_hosts_before(host: u64, len: u64) -> bool {
     BEFORE.get().is_some_and(|b| b.iter().any(|&(s, e, _)| s < end && e > host))
 }
 
+/// The parts of the guest's address space from `min` up the host keeps
+/// for itself while the room is held, merged, as host addresses: below
+/// [`floor`], and what it had mapped in `[floor, TOP)` as the room was
+/// taken (fwe's image, the shared cache, the range macOS keeps in every
+/// process from 63 GiB). fwe maps nothing of the guest's there, as Linux
+/// maps nothing over a mapping a program cannot remove, so a guest's
+/// `/proc/<pid>/maps` lists them, inaccessible: a program that looks for
+/// free address space there (gVisor's Sentry, for its stub processes)
+/// finds them taken. None when the room is not held (a program in the VM,
+/// whose memory is a space of its own).
+#[cfg(target_os = "macos")]
+pub fn kept(min: u64) -> Vec<(u64, u64)> {
+    if !HELD.load(SeqCst) {
+        return Vec::new();
+    }
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    let below = (min < floor()).then_some((min, floor()));
+    let before = BEFORE.get().into_iter().flatten().map(|&(s, e, _)| (s.max(min), e));
+    for (s, e) in below.into_iter().chain(before).filter(|&(s, e)| s < e) {
+        match out.last_mut() {
+            Some(last) if last.1 >= s => last.1 = last.1.max(e),
+            _ => out.push((s, e)),
+        }
+    }
+    out
+}
+
+/// Another host keeps no part of the guest's address space.
+#[cfg(not(target_os = "macos"))]
+pub fn kept(_min: u64) -> Vec<(u64, u64)> {
+    Vec::new()
+}
+
 /// Claims of the room ([`claim`]) one at a time: two threads never take
 /// the same part of it.
 #[cfg(target_os = "macos")]
