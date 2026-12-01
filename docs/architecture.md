@@ -1423,8 +1423,11 @@ and of the cgroup tree.
   them (reading nothing), reporting `POLLHUP` once the buffered data is
   read (once to an edge-triggered or one-shot `epoll` entry). Each slice
   is an ordinary wait, which a signal ends and which moves a signal
-  blocked for a `signalfd` onto it. An open that waits for the other end
-  runs without the kernel lock.
+  blocked for a `signalfd` onto it. An anonymous pipe, whose writers'
+  going the host reports, is told from a named FIFO by its `fstat` (the
+  host gives it no device), and an epoll set skips the sockets and pipes
+  it recorded as such. An open that waits for the other end runs without
+  the kernel lock.
 
 ### Other file state
 

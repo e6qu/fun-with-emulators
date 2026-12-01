@@ -1489,7 +1489,7 @@ pub fn after_io(nr: u64, a: &[u64; 6], r: i64) {
 }
 
 fn raise_fd(fd: i32, mask: u32) {
-    if instance_of(fd).is_some() {
+    if watched_events() & mask == 0 || instance_of(fd).is_some() {
         return;
     }
     if let Some(s) = subject_of_fd(fd) {

@@ -641,12 +641,14 @@ unsafe fn pwait_ns(epfd: u64, events: u64, maxevents: u64, ns: i64) -> i64 {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        // SAFETY: plain host call; F_GETFD only queries.
-        if unsafe { libc::fcntl(epfd as i32, libc::F_GETFD) } < 0 {
-            return fwe_abi::err(fwe_abi::errno::EBADF);
-        }
+        // A set the tables know is open (`close`, `dup2` and `dup3` take it
+        // out of them; one gone another way fails the host's wait with
+        // `EBADF`, as Linux fails it). Anything else is closed (`EBADF`) or
+        // another file (`EINVAL`).
         if !is_epoll(epfd as i32) {
-            return fwe_abi::err(fwe_abi::errno::EINVAL);
+            // SAFETY: plain host call; F_GETFD only queries.
+            let open = unsafe { libc::fcntl(epfd as i32, libc::F_GETFD) } >= 0;
+            return fwe_abi::err(if open { fwe_abi::errno::EINVAL } else { fwe_abi::errno::EBADF });
         }
         // A duplicate waits on its set, under the set's number.
         let epfd = set_of(epfd as i32) as u64;
@@ -819,7 +821,11 @@ unsafe fn pwait_kqueue(epfd: u64, events: u64, maxevents: u64, ns: i64) -> i64 {
         })
     })
     .into_iter()
-    .filter(|&(fd, ..)| crate::fifo::watched(fd))
+    // (A socket or an anonymous pipe never is: the host reports their
+    // ends.)
+    .filter(|&(fd, ..)| {
+        !matches!(watched_kind(fd), Kind::Socket | Kind::Pipe) && crate::fifo::watched(fd)
+    })
     .collect();
     let mounts: Vec<(i32, u64, u32)> = interest(|m| {
         m.get(&ep).map_or_else(Vec::new, |l| {
@@ -1155,8 +1161,10 @@ fn pipe_grew(epfd: i32, fd: i32, bytes: i64, before: &[(i32, u64)]) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     Socket,
-    /// A pipe or FIFO.
+    /// An anonymous pipe (the host gives it no device).
     Pipe,
+    /// A named FIFO.
+    Fifo,
     Other,
 }
 
@@ -1183,7 +1191,8 @@ fn kind_now(fd: i32) -> Kind {
     }
     match st.st_mode & libc::S_IFMT {
         libc::S_IFSOCK => Kind::Socket,
-        libc::S_IFIFO => Kind::Pipe,
+        libc::S_IFIFO if st.st_dev == 0 => Kind::Pipe,
+        libc::S_IFIFO => Kind::Fifo,
         _ => Kind::Other,
     }
 }
@@ -1213,7 +1222,7 @@ fn watched_kind(fd: i32) -> Kind {
 /// Whether the watched `fd` a report names is a pipe or FIFO.
 #[cfg(not(target_os = "linux"))]
 fn is_pipe(fd: i32) -> bool {
-    watched_kind(fd) == Kind::Pipe
+    matches!(watched_kind(fd), Kind::Pipe | Kind::Fifo)
 }
 
 /// Whether `fd`'s entry in set `epfd` still reports (a one-shot entry stops
