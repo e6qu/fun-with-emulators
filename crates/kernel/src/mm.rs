@@ -796,9 +796,13 @@ fn foreign(host: u64, len: u64) -> bool {
     false
 }
 
-/// What the host has in `[host, host + len)` besides the guest's mappings,
-/// for a trace: each piece and its memory tag.
-fn host_occupants(host: u64, len: u64) -> String {
+/// What the host has in `[host, host + len)` (guest `[addr, addr + len)`)
+/// besides the guest's mappings,
+/// for a trace: each piece, its memory tag, and each memory object behind
+/// it (Mach's id, share mode, whether a file backs it); then what the
+/// guest's record holds there, and the address space's group: memory a
+/// member adopted from another without its record would show so.
+fn host_occupants(addr: u64, host: u64, len: u64) -> String {
     #[cfg(target_os = "macos")]
     if host < crate::room::BOTTOM {
         return "the low 4 GiB, which macOS keeps".into();
@@ -816,12 +820,24 @@ fn host_occupants(host: u64, len: u64) -> String {
     for (s, e) in gaps {
         #[cfg(target_os = "macos")]
         for (a, b, tag) in crate::room::others_in(s, e - s) {
-            out.push(format!("{a:#x}..{b:#x} tag {tag}"));
+            let objects: Vec<String> = region::objects(a, b - a)
+                .iter()
+                .map(|o| {
+                    let file = if o.file_backed { " file" } else { "" };
+                    format!("object {:#x} share {}{file}", o.id, o.share_mode)
+                })
+                .collect();
+            out.push(format!("{a:#x}..{b:#x} tag {tag}: {}", objects.join(", ")));
         }
         #[cfg(not(target_os = "macos"))]
         out.push(format!("{s:#x}..{e:#x}"));
     }
-    out.join(", ")
+    let recorded = crate::maps::record().areas_in(addr, addr.saturating_add(len)).len();
+    format!(
+        "{}; the record has {recorded} mappings there; group {:#x}",
+        out.join(", "),
+        crate::mmgroup::group()
+    )
 }
 
 /// The first guest address of `[start, start + len)` that no mapping of
@@ -3107,7 +3123,7 @@ impl<P: Platform> Kernel<P> {
             if foreign(haddr, len) {
                 self.tracer.note(&format!(
                     "mmap at {addr:#x}+{len:#x}: fwe's own memory there ({})",
-                    host_occupants(haddr, len)
+                    host_occupants(addr, haddr, len)
                 ));
                 return err(taken);
             }
@@ -4062,7 +4078,14 @@ impl<P: Platform> Kernel<P> {
                 // None of fwe's own memory there, which the guest cannot
                 // have (as for a fixed `mmap`).
                 let to = crate::uaccess::g2h(new_addr);
-                if foreign(to, new_len) || self.others_hold(to, new_len) {
+                if foreign(to, new_len) {
+                    self.tracer.note(&format!(
+                        "mremap to {new_addr:#x}+{new_len:#x}: fwe's own memory there ({})",
+                        host_occupants(new_addr, to, new_len)
+                    ));
+                    return err(errno::ENOMEM);
+                }
+                if self.others_hold(to, new_len) {
                     return err(errno::ENOMEM);
                 }
                 let r = self.munmap_call(new_addr, new_len);
