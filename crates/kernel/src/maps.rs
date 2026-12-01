@@ -624,10 +624,15 @@ impl Record {
         self.areas.iter().map(|p| p.end - p.start).sum()
     }
 
-    /// The mappings, cut to `[start, end)`.
     /// The mapping `addr` is in, whole: its start and end.
     pub fn span_at(&self, addr: u64) -> Option<(u64, u64)> {
         self.areas.get(addr).map(|p| (p.start, p.end))
+    }
+
+    /// The protection of the mapping `addr` is in, if one is: a look at
+    /// one mapping, copying nothing of it.
+    pub fn prot_at(&self, addr: u64) -> Option<u64> {
+        self.areas.get(addr).map(|p| p.value.prot)
     }
 
     /// Whether file `dev`, `ino` is mapped shared and writable.
@@ -643,6 +648,7 @@ impl Record {
         self.areas.len()
     }
 
+    /// The mappings, cut to `[start, end)`.
     pub fn areas_in(&self, start: u64, end: u64) -> Vec<Piece<Area>> {
         self.areas.pieces(start, end)
     }

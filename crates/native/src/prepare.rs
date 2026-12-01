@@ -188,22 +188,7 @@ static SITES: Noted<Site> = Noted::new();
 
 fn note_site(at: u64, site: Site) {
     SITES.lock().insert(at, site);
-    sites_changed();
 }
-
-/// Changes of [`SITES`] and [`CALL_SITES`], counted: [`BY_WORD`] is as of
-/// one count.
-static SITES_CHANGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn sites_changed() {
-    SITES_CHANGED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// The sites (of [`SITES`] and [`CALL_SITES`]) by the word fwe wrote at
-/// each, as of a count of [`SITES_CHANGED`]: where code copied from code
-/// fwe prepared took a word from ([`copied_from`]).
-type ByWord = (u64, std::collections::HashMap<u32, Vec<u64>>);
-static BY_WORD: std::sync::Mutex<Option<ByWord>> = std::sync::Mutex::new(None);
 
 /// The words around a site that a copy of it holds too, at least, for the
 /// copy to be taken as one ([`copied_from`]).
@@ -212,19 +197,15 @@ const COPIED_WORDS: usize = 8;
 /// The program's word at `at`, if its mappings say it is readable.
 fn readable_word(at: u64) -> Option<u32> {
     let readable = fwe_kernel::maps::record()
-        .areas_in(at, at.saturating_add(4))
-        .iter()
-        .any(|p| p.value.prot & fwe_abi::mman::PROT_READ != 0);
+        .prot_at(at)
+        .is_some_and(|prot| prot & fwe_abi::mman::PROT_READ != 0);
     // SAFETY: an address the program's mappings say is readable.
     readable.then(|| unsafe { (at as *const u32).read() })
 }
 
 /// Whether `to` is code of the program's: in an executable mapping of its.
 fn program_code(to: u64) -> bool {
-    fwe_kernel::maps::record()
-        .areas_in(to, to.saturating_add(4))
-        .iter()
-        .any(|p| p.value.prot & fwe_abi::mman::PROT_EXEC != 0)
+    fwe_kernel::maps::record().prot_at(to).is_some_and(|prot| prot & fwe_abi::mman::PROT_EXEC != 0)
 }
 
 /// The site of code fwe prepared that the word `w` at `at` was copied from,
@@ -232,23 +213,34 @@ fn program_code(to: u64) -> bool {
 /// the copy (gVisor's Sentry its stub's code) copies fwe's branches to
 /// stubs, whose targets are then nowhere. The site holds `w`, and the
 /// words around it are the copy's, [`COPIED_WORDS`] of them at least.
+///
+/// `w` is a branch, relative to where it is: at the site it was copied
+/// from, it leads into a region of stubs. So the sites it can have been
+/// copied from are those `w` leads from into one, a range of the sites
+/// for each region (few) looked up, not every site.
 fn copied_from(at: u64, w: u32) -> Option<u64> {
-    let mut by_word = BY_WORD.lock().unwrap_or_else(|e| e.into_inner());
-    let now = SITES_CHANGED.load(std::sync::atomic::Ordering::SeqCst);
-    if by_word.as_ref().is_none_or(|(of, _)| *of != now) {
-        let mut sites: Vec<u64> = SITES.lock().keys().copied().collect();
-        sites.extend(CALL_SITES.lock().keys().copied());
-        let mut m: std::collections::HashMap<u32, Vec<u64>> = std::collections::HashMap::new();
-        for site in sites {
-            if let Some(x) = readable_word(site) {
-                m.entry(x).or_default().push(site);
-            }
+    let offset = i64::from(((w << 6) as i32) >> 4);
+    let mut regions: Vec<(u64, u64)> = STUB_REGIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(&s, &e)| (s, e))
+        .collect();
+    regions.extend(
+        CALL_STUBS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|&(s, e, _)| (s, e)),
+    );
+    let mut candidates = Vec::new();
+    for (s, e) in regions {
+        let (from, to) = (s.wrapping_add_signed(-offset), e.wrapping_add_signed(-offset));
+        if from >= to {
+            continue;
         }
-        *by_word = Some((now, m));
+        candidates.extend(SITES.lock().range(from..to).map(|(&site, _)| site));
+        candidates.extend(CALL_SITES.lock().range(from..to).map(|(&site, _)| site));
     }
-    let candidates = by_word.as_ref()?.1.get(&w)?.clone();
-    drop(by_word);
-    candidates.into_iter().find(|&site| site != at && same_around(site, at))
+    candidates
+        .into_iter()
+        .find(|&site| site != at && readable_word(site) == Some(w) && same_around(site, at))
 }
 
 /// Whether the words around `site` and `at` are the same, [`COPIED_WORDS`]
@@ -332,7 +324,6 @@ static CALL_SITES: Noted<u32> = Noted::new();
 /// Site `at`, which held `w`, made a `bl` or `b` to a call stub.
 pub fn note_call_site(at: u64, w: u32) {
     CALL_SITES.lock().insert(at, w);
-    sites_changed();
 }
 
 /// The instruction the program wrote at `at` in code fwe prepared, which
@@ -492,7 +483,6 @@ pub fn reset() {
     SITES.lock().clear();
     CALL_SITES.lock().clear();
     COPIES.lock().clear();
-    sites_changed();
     CALL_STUBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
@@ -513,7 +503,6 @@ pub fn forget(addr: u64, len: u64) {
         keep_copies(addr, end);
         SITES.lock().gone(addr, end);
         CALL_SITES.lock().gone(addr, end);
-        sites_changed();
     }
     COPIES.lock().gone(addr, end);
 }
@@ -818,7 +807,6 @@ pub unsafe fn prepare(
         let mut sites = SITES.lock();
         sites.retain(|&at, _| !translated(at));
         drop(sites);
-        sites_changed();
     }
     if let Some(d) = defer {
         // The pages earlier runs wrote as they first ran are written now,
@@ -1170,7 +1158,6 @@ fn unplace_region(r: &ImageRegion, unmap: bool) {
             sites.remove(&at);
         }
     }
-    sites_changed();
     STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner()).remove(&r.at);
     fwe_kernel::mm::untrack(r.at, r.size);
     if unmap {
