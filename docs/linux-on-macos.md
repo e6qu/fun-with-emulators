@@ -1006,7 +1006,7 @@ flowchart TB
     subgraph host["fwe process address space (macOS, 16 KiB pages)"]
         direction TB
         pz["0 – 4 GiB: __PAGEZERO, unmappable"]
-        macos["fwe's binary, dyld, libSystem; the shared cache (6 – 12 GiB) and macOS's shared region (63 – 448 GiB)"]
+        macos["fwe's binary, dyld, libSystem; the shared cache (6 – 12 GiB) and the range macOS keeps in every process (63 – 448 GiB)"]
         room["the guest's room, 4 GiB – 1 TiB + 4 GiB: every range free as fwe starts, held for the guest"]
         fwe["fwe's own memory and the host libraries' (heaps, file store, signal stacks, rt_sigreturn trampoline): above the room"]
         ld["dynamic linker (where macOS places it)"]
@@ -1029,8 +1029,12 @@ backend holds every range of `[4 GiB, 1 TiB + 4 GiB)` free as it starts
 for the guest (the *room*, reserved inaccessible): a fixed mapping or a
 free hint there takes part of it, memory the guest lets go goes back to
 it, and the host places the rest above it. What macOS maps there before
-fwe starts (its image, dyld, the shared cache, the shared region from
-63 GiB) stays macOS's: a fixed mapping over it fails with `ENOMEM`.
+fwe starts (its image, dyld, the shared cache) stays macOS's: a fixed
+mapping over it fails with `ENOMEM`. So does one in `[63 GiB, 448 GiB)`,
+which macOS keeps in every process (the commpage is in its first GiB):
+no mapping replaces it, and deallocating part of it leaves it in place.
+A program that needs addresses there runs in the VM (`--vm`), whose
+address space is its own.
 macOS 26's allocator on Apple Silicon (xzone malloc) reserves 24 GiB at a
 random place in `[16 GiB, 63 GiB)` as a process starts, before the
 process's own code runs, and ends the process if that place is taken. It
