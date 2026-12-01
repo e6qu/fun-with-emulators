@@ -1634,7 +1634,9 @@ macOS has no `/proc` or `/sys`; fwe serves them as filesystems of its own:
   through another process's `/proc/PID/root` or `cwd` goes on in that
   process's mount namespace, from its root or working directory, for a
   reader that could trace it (runsc reaches a container's root so,
-  through its gofer's). `/proc/thread-self` is the calling thread's
+  through its gofer's). `/proc/self` and `/proc/thread-self` are links,
+  in any `proc` mount, to the reader's pid and to `<pid>/task/<tid>`,
+  listed as links. `/proc/thread-self` leads to the calling thread's
   directory: its own namespaces, `stat`, `status` and `comm`, and its
   process's other files, which its threads share. The files of
   `/proc/<pid>` are owned by the process's effective user and timed at

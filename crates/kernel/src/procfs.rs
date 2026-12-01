@@ -323,7 +323,8 @@ const DIRS: &[DirDef] = &[
     (
         b"/proc",
         &[
-            (b"self", DT_DIR),
+            (b"self", DT_LNK),
+            (b"thread-self", DT_LNK),
             (b"version", DT_REG),
             (b"cpuinfo", DT_REG),
             (b"meminfo", DT_REG),

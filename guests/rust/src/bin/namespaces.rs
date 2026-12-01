@@ -35,6 +35,7 @@ const CLD_CONTINUED: i32 = 6;
 const SIGCHLD: u64 = 17;
 const SYS_CLONE: i64 = 220;
 const SYS_PIVOT_ROOT: i64 = 41;
+const SYS_GETTID: i64 = 178;
 const EROFS: i32 = 30;
 
 #[repr(C)]
@@ -527,6 +528,57 @@ fn main() {
                 std::path::Path::new("/mnt/file").exists(),
                 mounted("/mnt")
             );
+        }
+        // A procfs mounted elsewhere than /proc (as gVisor's Sentry mounts
+        // one in its chroot): its `self` and `thread-self` are links, to
+        // this process's directory and its thread's, there as in /proc,
+        // and are listed as links.
+        Some("procself") => {
+            let code = in_child(|| {
+                // SAFETY: plain calls with NUL-terminated strings.
+                unsafe {
+                    unshare(CLONE_NEWNS);
+                    mount(
+                        c"none".as_ptr(),
+                        c"/".as_ptr(),
+                        std::ptr::null(),
+                        MS_REC | MS_PRIVATE,
+                        std::ptr::null(),
+                    );
+                    let r = mount(
+                        c"proc".as_ptr(),
+                        c"/mnt".as_ptr(),
+                        c"proc".as_ptr(),
+                        0,
+                        std::ptr::null(),
+                    );
+                    println!("mount proc: {r}");
+                }
+                // SAFETY: plain calls.
+                let (pid, tid) = unsafe { (getpid(), syscall(SYS_GETTID) as i32) };
+                for dir in ["/proc", "/mnt"] {
+                    let own = format!("{dir}/self");
+                    let link = std::fs::symlink_metadata(&own).map(|m| m.file_type().is_symlink());
+                    let to = std::fs::read_link(&own).map(|p| p.display().to_string());
+                    let real = std::fs::canonicalize(&own).map(|p| p.display().to_string());
+                    let listed = std::fs::read_dir(dir).unwrap().flatten().find(|e| e.file_name() == "self");
+                    println!(
+                        "{dir}/self: a link {}, to its pid {}, resolves to {dir}/<pid> {}, listed as a link {}",
+                        link.unwrap_or(false),
+                        to.as_deref().ok() == Some(&pid.to_string()),
+                        real.as_deref().ok() == Some(&format!("{dir}/{pid}")),
+                        listed.is_some_and(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+                    );
+                    let thread = std::fs::read_link(format!("{dir}/thread-self"))
+                        .map(|p| p.display().to_string());
+                    println!(
+                        "{dir}/thread-self: to <pid>/task/<tid> {}",
+                        thread.as_deref().ok() == Some(&format!("{pid}/task/{tid}"))
+                    );
+                }
+                0
+            });
+            println!("child exited {code}");
         }
         // A container's root, as crun makes it: a bind mount of the new
         // root onto itself, `pivot_root(".", ".")`, and the old root

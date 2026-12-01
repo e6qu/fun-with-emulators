@@ -1343,14 +1343,22 @@ impl Fs {
             && let Some((fstype, root)) = crate::mountapi::detached_synthetic(dirfd)
         {
             let base = if fstype == FsType::Proc { &b"/proc"[..] } else { &b"/sys"[..] };
-            return self.synthetic_entry(mounts::join(base, &normalize(&root, path)));
+            let absolute = mounts::join(base, &normalize(&root, path));
+            if let Some(link) = own_link(&absolute, path) {
+                return Some(link);
+            }
+            return self.synthetic_entry(absolute);
         }
         // Relative to a synthetic directory its path no longer leads to:
         // its own filesystem's file.
         if path.first() != Some(&b'/')
             && let Some(fs) = self.synthetic_dir_off_path(dirfd)
         {
-            return self.synthetic_entry(within_synthetic(&fs, path));
+            let absolute = within_synthetic(&fs, path);
+            if let Some(link) = own_link(&absolute, path) {
+                return Some(link);
+            }
+            return self.synthetic_entry(absolute);
         }
         let ns = self.absolute_ns(dirfd, path)?;
         let (m, fs_path) = self.mount_of_ns(&ns);
@@ -1457,7 +1465,13 @@ impl Fs {
                 let Source::Ns(n) = &m.source else { return None };
                 return Some(crate::procfs::Entry::Ns(n.clone()));
             }
-            FsType::Proc => mounts::join(b"/proc", &fs_path),
+            FsType::Proc => {
+                let absolute = mounts::join(b"/proc", &fs_path);
+                if let Some(link) = own_link(&absolute, &fs_path) {
+                    return Some(link);
+                }
+                absolute
+            }
             FsType::Sysfs => mounts::join(b"/sys", &fs_path),
             FsType::Devpts | FsType::Mqueue => {
                 // Directories of their own: the message queues' holds a file
@@ -4597,6 +4611,31 @@ impl OtherView {
 /// The path in `/proc/self` that `/proc/thread-self` path `p` names: the
 /// calling thread's own namespaces and status files in its task directory,
 /// its process's for the rest, which its threads share.
+/// The link `/proc/self` or `/proc/thread-self` is, where `absolute` (a
+/// path in fwe's `/proc`) is one of them and `named` (the path it was
+/// asked by) names it itself, not a directory it leads to: `self` to the
+/// reader's pid, `thread-self` to its thread's directory, in the reader's
+/// pid namespace, as Linux's links read in any `proc` mount. (fwe keeps a
+/// process's own directory as `/proc/self` internally, so `/proc/<pid>`
+/// of the reader is folded into it later, and stays a directory.)
+fn own_link(absolute: &[u8], named: &[u8]) -> Option<crate::procfs::Entry> {
+    // A trailing slash follows the link to the directory.
+    if named.ends_with(b"/") {
+        return None;
+    }
+    let last = components(named).pop()?;
+    let tgid = crate::thread::tgid();
+    match (absolute, &last[..]) {
+        (b"/proc/self", b"self") => {
+            Some(crate::procfs::Entry::Symlink(tgid.to_string().into_bytes()))
+        }
+        (b"/proc/thread-self", b"thread-self") => Some(crate::procfs::Entry::Symlink(
+            format!("{tgid}/task/{}", crate::thread::tid()).into_bytes(),
+        )),
+        _ => None,
+    }
+}
+
 fn thread_self(p: &[u8]) -> Option<Vec<u8>> {
     let rest = p.strip_prefix(b"/proc/thread-self")?;
     if !(rest.is_empty() || rest.starts_with(b"/")) {

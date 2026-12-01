@@ -7781,6 +7781,22 @@ fn mounts_stay_in_their_namespace() {
     );
 }
 
+/// A procfs mounted elsewhere than `/proc`, as gVisor's Sentry mounts one in
+/// its chroot: `self` and `thread-self` are links there as in `/proc`, read,
+/// resolved and listed as Linux has them.
+#[test]
+fn procfs_self_is_a_link_wherever_procfs_is_mounted() {
+    let mut want = String::from("mount proc: 0\n");
+    for dir in ["/proc", "/mnt"] {
+        want += &format!(
+            "{dir}/self: a link true, to its pid true, resolves to {dir}/<pid> true, \
+             listed as a link true\n{dir}/thread-self: to <pid>/task/<tid> true\n"
+        );
+    }
+    want += "child exited 0\n";
+    assert_eq!(namespaces("procself"), want);
+}
+
 /// The root a container runtime makes: `pivot_root(".", ".")` onto a bind
 /// mount of the new root, then the old root unmounted.
 #[test]
