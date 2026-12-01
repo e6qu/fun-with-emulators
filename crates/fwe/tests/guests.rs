@@ -2707,6 +2707,20 @@ fn a_blocked_signal_goes_to_a_thread_that_takes_it() {
     c_guest_prints("blockedwake", &["sleeping"], "taken by the other thread\n");
 }
 
+/// A thread waiting in `ppoll` for a hang-up on a Unix stream socket is
+/// woken with `POLLHUP | POLLRDHUP` when the socket is shut down, every
+/// time (guests/c/shutpoll.c), and once its peer has closed too: gVisor's
+/// Sentry ends its sandbox so.
+#[test]
+fn a_shutdown_wakes_a_thread_polling_for_the_hangup() {
+    c_guest_prints(
+        "shutpoll",
+        &[],
+        "a waiting thread woken by the shutdown: POLLHUP|POLLRDHUP\nevery round: yes\n\
+         with its peer closed: POLLHUP|POLLRDHUP\n",
+    );
+}
+
 /// A pipe several processes' epoll sets watch with `EPOLLEXCLUSIVE` wakes
 /// exactly one of them for each byte written, as LTP's `epoll_wait16`
 /// checks.
