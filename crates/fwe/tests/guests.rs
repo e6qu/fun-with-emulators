@@ -2749,6 +2749,18 @@ fn pending_signals_are_taken_in_linuxs_order() {
     );
 }
 
+/// A parent-death signal the host has no signal for (`SIGPWR`, which
+/// PostgreSQL's processes ask for) reaches the handler of a process
+/// blocked in `epoll_wait` as its parent ends, which fails the wait with
+/// `EINTR` (guests/c/pdeathpwr.c), with either C library (musl's waits at
+/// a cancellation point). Linux prints the same.
+#[test]
+fn a_parent_death_signal_the_host_lacks_reaches_its_handler() {
+    for libc in [Libc::Glibc, Libc::Musl] {
+        c_guest_prints_on(libc, "pdeathpwr", &[], "the handler ran: yes\nepoll_wait: EINTR\n");
+    }
+}
+
 /// A pipe several processes' epoll sets watch with `EPOLLEXCLUSIVE` wakes
 /// exactly one of them for each byte written, as LTP's `epoll_wait16`
 /// checks.
