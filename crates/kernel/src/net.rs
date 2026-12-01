@@ -3291,32 +3291,35 @@ fn host_peercred(fd: i32) -> Result<(i32, u32, u32), i32> {
 /// # Safety
 /// No pointer arguments.
 pub unsafe fn shutdown(fd: u64, how: u64) -> i64 {
+    let unix = is_unix(fd as i32);
+    // (Noted for a Unix socket, which few calls shut down: its peer's
+    // host pid before, and what a read finds after, so a trace shows which
+    // connection each shutdown reached.)
+    #[cfg(target_os = "macos")]
+    let peer = if unix { host_peercred(fd as i32).map(|(pid, ..)| pid).unwrap_or(-1) } else { -1 };
+    #[cfg(not(target_os = "macos"))]
+    let peer = -1;
     // SAFETY: plain host call.
-    let r = ret(unsafe { libc::shutdown(fd as i32, how as i32) } as i64);
-    if r == err(errno::ENOTCONN) && is_unix(fd as i32) {
-        // macOS refuses once the peer has gone; Linux's Unix sockets shut
-        // down whatever their peer. (Noted, with what a read finds: a
-        // poller of the socket learns of its end from the host alone.)
-        let mut b = 0u8;
-        // SAFETY: a peek of at most a byte, not waited for.
-        let peek = unsafe {
-            libc::recv(
-                fd as i32,
-                (&mut b as *mut u8).cast(),
-                1,
-                libc::MSG_PEEK | libc::MSG_DONTWAIT,
-            )
-        };
-        let read = if peek < 0 {
-            format!("errno {}", crate::host::last_errno())
-        } else {
-            peek.to_string()
-        };
-        crate::trace::note_to_file(&format!(
-            "shutdown({fd}, {how}): the host's socket is not connected; a read peeks {read}"
-        ));
-        return 0;
+    let mut r = ret(unsafe { libc::shutdown(fd as i32, how as i32) } as i64);
+    if !unix {
+        return r;
     }
+    let host = if r == err(errno::ENOTCONN) { "not connected" } else { "done" };
+    if r == err(errno::ENOTCONN) {
+        // macOS refuses once the peer has gone; Linux's Unix sockets shut
+        // down whatever their peer.
+        r = 0;
+    }
+    let mut b = 0u8;
+    // SAFETY: a peek of at most a byte, not waited for.
+    let peek = unsafe {
+        libc::recv(fd as i32, (&mut b as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT)
+    };
+    let read =
+        if peek < 0 { format!("errno {}", crate::host::last_errno()) } else { peek.to_string() };
+    crate::trace::note_to_file(&format!(
+        "shutdown({fd}, {how}) = {r}: the host's {host}, its peer host pid {peer}; a read peeks {read}"
+    ));
     r
 }
 

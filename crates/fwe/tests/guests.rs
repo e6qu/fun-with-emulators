@@ -179,7 +179,7 @@ fn print_guest_view(root: &str) {
   echo "== $p: $(tr '\0' ' ' < $d/cmdline 2>/dev/null)"
   grep -E '^(State|PPid|NSpid|SigPnd|ShdPnd|SigBlk|SigCgt):' $d/status 2>/dev/null | tr '\n\t' '  '
   echo
-  ls -l $d/fd 2>/dev/null | sed -n '2,40p'
+  ls $d/fd 2>/dev/null | sort -n | head -200 | while read f; do echo "  fd $f -> $(readlink $d/fd/$f)"; done
   for t in $d/task/*; do
     echo "  task ${t##*/}: $(cut -d' ' -f3 $t/stat 2>/dev/null) $(cat $t/syscall 2>/dev/null)"
   done
@@ -2782,7 +2782,8 @@ fn a_shutdown_wakes_a_thread_polling_for_the_hangup() {
         "shutpoll",
         &[],
         "a waiting thread woken by the shutdown: POLLHUP|POLLRDHUP\nevery round: yes\n\
-         with its peer closed: POLLHUP|POLLRDHUP\n",
+         with its peer closed: POLLHUP|POLLRDHUP\nSOCK_SEQPACKET, every round: yes\n\
+         with a fork child holding it: POLLHUP|POLLRDHUP\n",
     );
 }
 

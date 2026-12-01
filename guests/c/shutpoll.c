@@ -17,6 +17,10 @@ struct pollfd {
 };
 
 int socketpair(int domain, int type, int protocol, int sv[2]);
+int fork(void);
+int pause(void);
+int kill(int pid, int sig);
+int waitpid(int pid, int *status, int options);
 int shutdown(int fd, int how);
 int close(int fd);
 int ppoll(struct pollfd *fds, unsigned long n, const void *timeout, const void *sigmask);
@@ -30,6 +34,8 @@ int fflush(void *stream);
 
 #define AF_UNIX 1
 #define SOCK_STREAM 1
+#define SOCK_SEQPACKET 5
+#define SIGKILL 9
 #define SHUT_RDWR 2
 #define POLLHUP 0x10
 #define POLLRDHUP 0x2000
@@ -87,6 +93,28 @@ int main(int argc, char **argv) {
     close(sv[1]);
     printf("with its peer closed: %s\n", says(woken(sv[0], 1000)));
     close(sv[0]);
+    /* A SOCK_SEQPACKET pair, as gVisor's gofer connection is. */
+    all = 1;
+    for (int i = 0; i < rounds; i++) {
+        socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv);
+        long seen = woken(sv[0], i % 2 ? 1000 : 0);
+        all &= (seen & (POLLHUP | POLLRDHUP)) == (POLLHUP | POLLRDHUP) && seen > 0;
+        close(sv[0]);
+        close(sv[1]);
+    }
+    printf("SOCK_SEQPACKET, every round: %s\n", all ? "yes" : "no");
+    /* With a fork child holding both ends too, as the Sentry's stub
+     * processes hold its gofer connections. */
+    socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv);
+    int child = fork();
+    if (child == 0) {
+        for (;;) pause();
+    }
+    printf("with a fork child holding it: %s\n", says(woken(sv[0], 1000)));
+    kill(child, SIGKILL);
+    waitpid(child, 0, 0);
+    close(sv[0]);
+    close(sv[1]);
     fflush(0);
     return 0;
 }
