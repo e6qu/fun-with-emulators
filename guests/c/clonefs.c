@@ -156,5 +156,7 @@ int main(int argc, char **argv) {
     if (fchdir(proc) != 0) return 1;
     printf("in /proc: cwd %s\n", getcwd(cwd, sizeof cwd) ? cwd : strerror(errno));
     printf("in /proc: self %s\n", stat("self", st) == 0 ? "found" : strerror(errno));
+    /* The link is followed from its own directory, outside the root. */
+    printf("in /proc: self %s\n", open("self", O_DIRECTORY | O_CLOEXEC) >= 0 ? "opened" : strerror(errno));
     return 0;
 }

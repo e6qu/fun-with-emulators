@@ -13996,7 +13996,9 @@ fn threads_have_names_of_their_own() {
 /// umask, across `execve` too; one made without it has its own. Chromium's
 /// sandbox empties its root so: a `CLONE_FS` child's `chroot` to its own
 /// `/proc/self/fdinfo` leaves the parent's root in a directory of a process
-/// that has ended; a descriptor of `/proc` opened before still reaches it.
+/// that has ended; a descriptor of `/proc` opened before still reaches it,
+/// and from a working directory there, `self` leads to the process's
+/// directory, the link followed from the directory it is in.
 /// The program is in its root, as a program is on Linux: its child runs it
 /// again.
 #[test]
@@ -14025,7 +14027,8 @@ fn clone_fs_shares_the_root_working_directory_and_umask() {
          /proc's self/fd: listed\n\
          /proc's self/status: Name\n\
          in /proc: cwd No such file or directory\n\
-         in /proc: self found\n",
+         in /proc: self found\n\
+         in /proc: self opened\n",
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

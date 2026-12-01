@@ -1241,14 +1241,22 @@ impl Fs {
         from_ns(&self.proc_root, ns)
     }
 
-    /// Where the synthetic link `path` (relative to `dirfd`) to `target`
-    /// leads: `target` itself if absolute, else from the link's directory.
-    pub fn link_target(&self, dirfd: i32, path: &[u8], target: &[u8]) -> Vec<u8> {
+    /// Where the walk goes on from the synthetic link `path` (relative to
+    /// `dirfd`) to `target`, as a directory descriptor and a path from
+    /// it: `target` from the root if absolute, else from the link's own
+    /// directory, as Linux's walk goes on. That directory can be outside
+    /// the root (`self` in a `/proc` a `chroot` left the working directory
+    /// in), where no path from the root leads.
+    pub fn link_target(&self, dirfd: i32, path: &[u8], target: &[u8]) -> (i32, Vec<u8>) {
         if target.first() == Some(&b'/') {
-            return target.to_vec();
+            return (fcntl::AT_FDCWD as i32, target.to_vec());
         }
-        let link = self.absolute(dirfd, path).unwrap_or_else(|| path.to_vec());
-        normalize(&normalize(&link, b".."), target)
+        let named = path.strip_suffix(b"/").unwrap_or(path);
+        let dir = match named.iter().rposition(|&b| b == b'/') {
+            Some(i) => &named[..=i],
+            None => &b""[..],
+        };
+        (dirfd, [dir, target].concat())
     }
 
     /// The mount the absolute guest path `path` is in (taken lexically),

@@ -817,8 +817,8 @@ impl<P: Platform> Kernel<P> {
                         return self.open_proc_link(dirfd as i32, &path, flags);
                     }
                     // Follow the link, from the directory it is in.
-                    let target = self.fs().link_target(dirfd as i32, &path, &target);
-                    self.open_path(fcntl::AT_FDCWD as u64, target, flags, mode)
+                    let (at, target) = self.fs().link_target(dirfd as i32, &path, &target);
+                    self.open_path(at as u64, target, flags, mode)
                 }
                 crate::procfs::Entry::Fd { fd, target } => {
                     if flags & fcntl::O_NOFOLLOW != 0 {
@@ -1739,8 +1739,8 @@ impl<P: Platform> Kernel<P> {
                         return Err(errno::ELOOP);
                     }
                     // /proc/self/exe and the like follow to the real target.
-                    let target = self.fs().link_target(dirfd, path, &t);
-                    return self.linux_stat_attrs(fcntl::AT_FDCWD as i32, &target, true, depth + 1);
+                    let (at, target) = self.fs().link_target(dirfd, path, &t);
+                    return self.linux_stat_attrs(at, &target, true, depth + 1);
                 }
                 Entry::Symlink(t) => synth_stat(st::S_IFLNK | 0o777, t.len() as u64),
                 Entry::Fd { fd, .. } if follow => {
