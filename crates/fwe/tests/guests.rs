@@ -7777,15 +7777,16 @@ fn uts_namespace_has_its_own_name() {
 /// namespace from the reader's down to its own (`NSpid` and its kin).
 #[test]
 fn pid_namespace_numbers_from_one() {
-    assert_eq!(
-        namespaces("pid"),
-        "child: pid 1 ppid 0\nits status: Tgid 1 Pid 1 NSpid 1\n\
-         parent sees its status: Tgid as its pid true, NSpid its pid then 1 true, NSsid 2 long true\n\
-         grandchild: pid 2 ppid 1\nforked 2\nits child's status: Tgid 2 NSpid 2\nkill: 0\n\
-         reaped 2, killed by 9\nno such pid: -1 errno 3\n\
-         parent: child true reaped as itself, exited 7\n"
-    );
+    assert_eq!(namespaces("pid"), PID_NAMESPACE);
 }
+
+/// What the `namespaces` guest's `pid` scenario prints, natively and in
+/// the VM.
+const PID_NAMESPACE: &str = "child: pid 1 ppid 0\nits status: Tgid 1 Pid 1 NSpid 1\n\
+    parent sees its status: Tgid as its pid true, NSpid its pid then 1 true, NSsid 2 long true\n\
+    grandchild: pid 2 ppid 1\nforked 2\nits child's status: Tgid 2 NSpid 2\nkill: 0\n\
+    reaped 2, killed by 9\nno such pid: -1 errno 3\n\
+    parent: child true reaped as itself, exited 7\n";
 
 /// A mount made in a mount namespace is seen there only; a read-only bind
 /// mount refuses writes.
@@ -9451,12 +9452,7 @@ fn userns_clone_from_a_thread() {
 fn hv_namespaces() {
     let run = |scenario: &str| fwe_hv(&rust_low_guest("namespaces"), &[scenario]);
     let Some(out) = run("pid") else { return };
-    assert_eq!(
-        stdout(&out),
-        "child: pid 1 ppid 0\ngrandchild: pid 2 ppid 1\nforked 2\nkill: 0\n\
-         reaped 2, killed by 9\nno such pid: -1 errno 3\n\
-         parent: child true reaped as itself, exited 7\n"
-    );
+    assert_eq!(stdout(&out), PID_NAMESPACE);
     let out = run("uts").unwrap();
     assert!(
         stdout(&out)
