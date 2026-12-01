@@ -200,24 +200,12 @@ fn same_around(site: u64, at: u64) -> bool {
 static COPIES: std::sync::Mutex<std::collections::BTreeMap<u64, (u32, u32)>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-/// The sites in `[addr, end)` are about to go: the words copied from them
-/// into code run by translation are noted in [`COPIES`] while the sites
-/// are still there to be found by.
+/// The sites in `[addr, end)` (there are some) are about to go: the words
+/// copied from them into code run by translation are noted in [`COPIES`]
+/// while the sites are still there to be found by.
 fn keep_copies(addr: u64, end: u64) {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        let sites =
-            SITES.lock().unwrap_or_else(|e| e.into_inner()).range(addr..end).next().is_some();
-        if !sites
-            && CALL_SITES
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .range(addr..end)
-                .next()
-                .is_none()
-        {
-            return;
-        }
         let mut kept = Vec::new();
         for (s, e) in crate::jit::regions_in(0, u64::MAX) {
             // The record's lock is not held while sites are looked up.
@@ -438,11 +426,21 @@ pub fn reset() {
 /// elsewhere are noted first ([`keep_copies`]).
 pub fn forget(addr: u64, len: u64) {
     let end = addr.saturating_add(len);
-    keep_copies(addr, end);
+    // Memory let go seldom held prepared code (every `munmap` comes here):
+    // the sites, their copies and the index of them by word are seen to
+    // only where there were sites.
+    if held(&SITES, addr, end) || held(&CALL_SITES, addr, end) {
+        keep_copies(addr, end);
+        gone(&mut SITES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
+        gone(&mut CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
+        sites_changed();
+    }
     gone(&mut COPIES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
-    gone(&mut SITES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
-    gone(&mut CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
-    sites_changed();
+}
+
+/// Whether `m` has an entry from `addr` to `end`.
+fn held<V>(m: &std::sync::Mutex<std::collections::BTreeMap<u64, V>>, addr: u64, end: u64) -> bool {
+    m.lock().unwrap_or_else(|e| e.into_inner()).range(addr..end).next().is_some()
 }
 
 /// The entries of `m` from `addr` to `end` gone, at the cost of those
