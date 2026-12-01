@@ -654,6 +654,27 @@ fn fetch_fault_report(regs: &Regs) {
     for (i, x) in regs.x.iter().enumerate() {
         r.push_str(&format!(" x{i}={x:#x}"));
     }
+    // What the pc is in: the guest's mapping there, the host's
+    // protections, the code fwe runs by translation, and the address
+    // space's group (whose code runs by translation).
+    let pc = regs.pc;
+    let areas = fwe_kernel::maps::record().areas_in(pc, pc.saturating_add(4));
+    match areas.first() {
+        Some(a) => r.push_str(&format!(
+            "; mapped {:#x}..{:#x} prot {:#x} shared {} ino {} offset {:#x}",
+            a.start, a.end, a.value.prot, a.value.shared, a.value.object.ino, a.value.object.offset
+        )),
+        None => r.push_str("; not mapped"),
+    }
+    match fwe_kernel::mm::region::query(pc).filter(|h| h.start <= pc) {
+        Some(h) => {
+            r.push_str(&format!("; host prot {:#x} max {:#x}", h.protection, h.max_protection))
+        }
+        None => r.push_str("; host: none"),
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    r.push_str(&format!("; translated: {}", !crate::jit::regions_in(pc, 4).is_empty()));
+    r.push_str(&format!("; group {:#x}", fwe_kernel::mmgroup::group()));
     let lr = regs.x[30];
     r.push_str(&format!("; before lr: {}", dump(lr.wrapping_sub(32), 10)));
     if let Some(w) = word(lr.wrapping_sub(4)) {
