@@ -279,6 +279,14 @@ MICRO_LINUX = [
     ("eventfd write+read", ["ipc", "eventfd", "200000"], "ns"),
     # A wake of a futex in memory processes share, no one waiting.
     ("shared futex wake", ["ipc", "futex", "200000"], "ns"),
+    # A pipe in an edge-triggered epoll set (an event loop's): a byte
+    # written, the wait reporting it, the byte read.
+    ("epoll wait of a pipe, edge-triggered", ["ipc", "epollet", "100000"], "ns"),
+    # A file opened and closed while an inotify watch is kept on another
+    # directory (a browser keeps some).
+    ("open+close beside an inotify watch", ["file", "watched", "50000"], "ns"),
+    # A program's own mappings read whole (/proc/self/maps), 2000 of them.
+    ("/proc/self/maps read, 2000 mappings", ["file", "maps", "2000"], "us"),
     # A synthetic file (/proc/self/stat) opened, read whole and closed.
     ("/proc file open+read+close", ["file", "proc", "20000"], "ns"),
     # Files in memory (fwe's store; Linux's tmpfs), beside the same on the
