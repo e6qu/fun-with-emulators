@@ -99,7 +99,10 @@ position-independent program (`ET_DYN`, a PIE) goes wherever macOS has
 room, and an `ET_EXEC` program linked at or above 4 GiB at its own
 address. The guest sees the 4 GiB as `vm.mmap_min_addr`, the lowest
 address a mapping can be at
-([Security](#security)).
+([Security](#security)). macOS maps nothing between 4 GiB and fwe's own
+image either, which ASLR slides some way above 4 GiB: to the guest that
+space is the host's, as below 4 GiB (a fixed mapping there is `ENOMEM`,
+and `MAP_FIXED_NOREPLACE` finds it taken, `EEXIST`).
 
 A static `ET_EXEC` program linked below 4 GiB can still run natively,
 moved 1 TiB higher (a multiple of 4 GiB), when its link kept its
@@ -3394,7 +3397,7 @@ modules](#security-modules-selinux-apparmor-landlock), [eBPF](#ebpf),
 | Kernel modules, `kexec` | **refused** | [Not available](#not-available) |
 | Lockdown | **refused** | no `/sys/kernel/security/lockdown` (`ENOENT`), as without the lockdown module |
 | Address-space randomisation | **host** | natively where macOS's `mmap` places things; in the VM none: first fit, the same every run; `kernel.randomize_va_space` `ENOENT`, `ADDR_NO_RANDOMIZE` **kept** |
-| `vm.mmap_min_addr` | **enforced** | natively 4 GiB, the low space macOS reserves; in the VM 65536: a fixed `mmap` or `mremap` below it is `EPERM` without `CAP_SYS_RAWIO`, and a hint below it is not taken. Natively nothing maps below it even with `CAP_SYS_RAWIO` (`ENOMEM`). A kernel of its own programs that reads it (gVisor's Sentry) keeps their memory above it |
+| `vm.mmap_min_addr` | **enforced** | natively 4 GiB, the low space macOS reserves; in the VM 65536: a fixed `mmap` or `mremap` below it is `EPERM` without `CAP_SYS_RAWIO`, and a hint below it is not taken. Natively nothing maps below it even with `CAP_SYS_RAWIO` (`ENOMEM`; `EEXIST` for `MAP_FIXED_NOREPLACE`), nor between it and fwe's own image, which ASLR slides above 4 GiB. A kernel of its own programs that reads it (gVisor's Sentry) keeps their memory above it |
 
 ### Identity and processes
 

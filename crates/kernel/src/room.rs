@@ -9,8 +9,8 @@
 //! program's space free and programs map at addresses of their choosing (a
 //! JVM's heap below 32 GiB, for compressed pointers without a base; gVisor's
 //! Sentry mapping its application's memory where the application asked).
-//! So, as the native backend starts, every free range of `[4 GiB, TOP)` is
-//! taken: reserved inaccessible, never accessible (its maximum protection
+//! So, as the native backend starts, every free range from the lowest
+//! address the host maps ([`floor`]) to [`TOP`] is taken: reserved inaccessible, never accessible (its maximum protection
 //! is none), with fwe's room tag ([`TAG`]). The host then places what it is
 //! asked for above it.
 //!
@@ -29,9 +29,22 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 /// stubs are 241).
 pub const TAG: u32 = 242;
 
-/// The lowest address the room starts at: macOS arm64 reserves the low
-/// 4 GiB of every process.
-pub const BOTTOM: u64 = 1 << 32;
+/// The lowest address the room can start at: macOS arm64 reserves the
+/// low 4 GiB of every process.
+#[cfg(target_os = "macos")]
+const BOTTOM: u64 = 1 << 32;
+
+/// The lowest address the host maps anything at, where the room starts:
+/// macOS arm64 refuses every mapping below the main executable's image
+/// (its 4 GiB `__PAGEZERO`, and the slide below the image, which ASLR
+/// places some way above 4 GiB), so the image is the
+/// task's lowest region. What lies below is the host's, to the guest as
+/// to fwe.
+#[cfg(target_os = "macos")]
+pub fn floor() -> u64 {
+    static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| crate::mm::region::query(0).map_or(BOTTOM, |r| r.start.max(BOTTOM)))
+}
 
 /// The room's end: past the place a program linked below 4 GiB is moved to
 /// (1 TiB up, its 4 GiB with it, `fwe_native::loader::MOVE`), below the
@@ -105,7 +118,7 @@ mod mach {
 /// native backend starts, before fwe or the host libraries map more.
 #[cfg(target_os = "macos")]
 pub fn hold() {
-    let mut at = BOTTOM;
+    let mut at = floor();
     while at < TOP {
         let next = crate::mm::region::query(at);
         let gap_end = next.map_or(TOP, |r| r.start.min(TOP));
@@ -126,7 +139,7 @@ pub fn hold() {
 #[cfg(target_os = "macos")]
 pub fn release() {
     HELD.store(false, SeqCst);
-    for (s, e) in room_in(BOTTOM, TOP - BOTTOM) {
+    for (s, e) in room_in(floor(), TOP - floor()) {
         // SAFETY: the room's own reservations, which nothing uses.
         #[expect(clippy::disallowed_methods, reason = "the room itself, let go")]
         unsafe {
@@ -186,7 +199,7 @@ pub fn all_room(host: u64, len: u64) -> bool {
 /// it (`MAP_FIXED`). Whether it was taken.
 #[cfg(target_os = "macos")]
 pub fn claim(host: u64, len: u64) -> bool {
-    if !HELD.load(SeqCst) || host < BOTTOM || host.saturating_add(len) > TOP {
+    if !HELD.load(SeqCst) || host < floor() || host.saturating_add(len) > TOP {
         return false;
     }
     let _one = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
@@ -204,7 +217,7 @@ pub fn claim(host: u64, len: u64) -> bool {
 pub unsafe fn unmap(host: u64, len: u64) -> libc::c_int {
     let len = len.next_multiple_of(crate::mm::host_page_size());
     let end = host.saturating_add(len);
-    let (lo, hi) = (host.max(BOTTOM), end.min(TOP));
+    let (lo, hi) = (host.max(floor()), end.min(TOP));
     // SAFETY: the caller's to let go, outside the room (or with none).
     #[expect(clippy::disallowed_methods, reason = "memory outside the room")]
     let outside =

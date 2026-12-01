@@ -467,8 +467,8 @@ the records Linux would:
   unmapped; fwe's own memory never is, so `execve` discards exactly the
   old program.
 - **The guest's room** (`crates/kernel/src/room.rs`, native only): as the
-  native backend starts, every free range of `[4 GiB, 1 TiB + 4 GiB)` is
-  reserved inaccessible (its maximum protection none) with tag 242, before
+  native backend starts, every free range from the host's floor to
+  1 TiB + 4 GiB is reserved inaccessible (its maximum protection none) with tag 242, before
   fwe's file store or the host's libraries map more; the host then places
   their memory above it. To the guest it is unmapped space: a fixed
   mapping or a free hint takes part of it (`room::claim`, which
@@ -480,7 +480,12 @@ the records Linux would:
   elsewhere, so no call can leave a hole in the room for the host to
   fill. Group members (`mmgroup`) each hold their
   own, and count no member's room as its memory. A process that runs its
-  program in the VM lets it go first (`room::release`).
+  program in the VM lets it go first (`room::release`). The floor
+  (`room::floor`) is the start of fwe's own image, the task's lowest
+  region: macOS arm64 maps nothing below it, neither its 4 GiB
+  `__PAGEZERO` nor the slide ASLR leaves between 4 GiB and the image. To
+  the guest everything below is the host's: a fixed mapping there is
+  `ENOMEM`, and `MAP_FIXED_NOREPLACE` finds the place taken (`EEXIST`).
 - **Linux's view** (`crates/kernel/src/maps.rs`): each successful memory
   call, with the guest's protections and sharing and the file and offset
   mapped. The loaders add the program, its dynamic linker (file-backed as

@@ -782,7 +782,7 @@ pub(crate) fn tests_guest_pieces(host: u64, len: u64) -> Vec<(u64, u64)> {
 /// below every mapping a process can make there.
 fn foreign(host: u64, len: u64) -> bool {
     #[cfg(target_os = "macos")]
-    if host < crate::room::BOTTOM {
+    if host < crate::room::floor() {
         return true;
     }
     let end = host.saturating_add(len);
@@ -804,8 +804,8 @@ fn foreign(host: u64, len: u64) -> bool {
 /// member adopted from another without its record would show so.
 fn host_occupants(addr: u64, host: u64, len: u64) -> String {
     #[cfg(target_os = "macos")]
-    if host < crate::room::BOTTOM {
-        return "the low 4 GiB, which macOS keeps".into();
+    if host < crate::room::floor() {
+        return format!("below {:#x}, which macOS keeps", crate::room::floor());
     }
     let end = host.saturating_add(len);
     let mut gaps = Vec::new();

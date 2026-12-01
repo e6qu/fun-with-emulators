@@ -4,10 +4,11 @@
  * nobody). Natively it is 4 GiB, which macOS reserves on arm64, so a
  * program that places its own processes' memory (gVisor's Sentry) keeps
  * it where fwe can map it. Root, with CAP_SYS_RAWIO, maps below it where
- * nothing is; natively the host's reserved memory is there, and a place
- * asked for with MAP_FIXED_NOREPLACE is taken (EEXIST), as a program that
- * looks for room so (LTP's munmap04, from a fork child) expects, never out
- * of memory. */
+ * nothing is; natively the host's reserved memory is there, and so is the
+ * space from 4 GiB to fwe's own image, which ASLR slides above it: a
+ * place there asked for with MAP_FIXED_NOREPLACE is taken (EEXIST), as a
+ * program that looks for room so (LTP's munmap04, from a fork child, from
+ * 256 MiB up past 4 GiB) expects, never out of memory. */
 typedef unsigned long size_t;
 
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off);
@@ -34,11 +35,16 @@ int fork(void);
 int waitpid(int pid, int *status, int options);
 void _exit(int status);
 
-/* A place below 4 GiB asked for without replacing: mapped, or taken. */
+/* A place asked for without replacing: mapped, or taken. */
+static int mapped_or_taken(void *at) {
+    void *p = mmap(at, 3 << 14, 0, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    int placed = p == at && munmap(p, 3 << 14) == 0;
+    return placed || (p == FAILED && *__errno_location() == EEXIST);
+}
+
+/* Below 4 GiB, and at 4 GiB, where the host's reserved part ends. */
 static int low_mapped_or_taken(void) {
-    void *low = mmap(LOW, 3 << 14, 0, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-    int placed = low == LOW && munmap(low, 3 << 14) == 0;
-    return placed || (low == FAILED && *__errno_location() == EEXIST);
+    return mapped_or_taken(LOW) && mapped_or_taken((void *)0x100000000UL);
 }
 
 int main(void) {
