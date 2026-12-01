@@ -25,7 +25,10 @@ What is built:
   fwe as Bazel runs it on the target;
 - the C sidecars (the Sentry's prewarmer, fd-parking and the /proc
   unmounter) from `master`, with gVisor's own flags, as static PIEs that
-  need no relocation (readelf shows none).
+  need no relocation (readelf shows none);
+- with the patch, its own tests (the memory manager's placements around
+  what the host keeps), built by `go test -c` and run in an Alpine root
+  before runsc is built: a failure ends the build.
 """
 import importlib.util
 import os
@@ -151,6 +154,21 @@ def stub_filters(fwe, cache, roots, master, go_tree, goenv, pie):
     shutil.rmtree(gen_dir)
 
 
+def patch_tests(fwe, cache, roots, go_tree, goenv, pie):
+    """Run the patch's own tests (gVisor's `go` branch carries none)."""
+    root = run.alpine_root("crun", cache, roots)
+    tests = os.path.join(root, "tmp/gvtests")
+    os.makedirs(tests, exist_ok=True)
+    step(["go", "test", "-c"] + pie + ["-o", os.path.join(tests, "mm.test"), "./pkg/sentry/mm"],
+         "go test -c the memory manager", cwd=go_tree, env=goenv)
+    r = step(in_root(fwe, root, "/tmp/gvtests/mm.test", ["-test.run", "HostKept", "-test.v"]),
+             "the patch's tests of the memory manager")
+    print(r.stdout[-2000:], flush=True)
+    if "--- PASS: TestPlacementAvoidsHostKept" not in r.stdout:
+        sys.exit(f"the patch's placement test did not run:\n{r.stdout[-4000:]}")
+    shutil.rmtree(tests)
+
+
 def main():
     args = [a for a in sys.argv[1:] if a != "--asahi-16k"]
     asahi = len(args) != len(sys.argv) - 1
@@ -170,6 +188,8 @@ def main():
     goenv = dict(os.environ, GOOS="linux", GOARCH="arm64", CGO_ENABLED="0")
     # Natively on Linux, static, as gVisor releases it.
     pie = ["-buildmode=pie", "-ldflags=-I /lib/ld-musl-aarch64.so.1"] if fwe else []
+    if asahi:
+        patch_tests(fwe, cache, roots, go_tree, goenv, pie)
     stub_filters(fwe, cache, roots, master, go_tree, goenv, pie)
     for what, pkg in (("runsc", "./runsc"), ("gvisor-bin/gvisor_sentry", "./runsc/cmd/sentry")):
         step(["go", "build"] + pie + ["-o", os.path.join(out, what), pkg], f"go build {what}",

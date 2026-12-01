@@ -3,7 +3,7 @@ gVisor for Linux on 16 KiB pages (Asahi Linux on Apple Silicon)
 Upstream gVisor runs on arm64 hosts with 4 KiB or 64 KiB pages only
 (hostarch.IsSupportedPageSize), so runsc does not start on a Linux kernel
 built with 16 KiB pages, as Asahi Linux's are. This patch adds what such a
-host needs, and nothing for fwe:
+host needs:
 
 - 16 KiB accepted as a host page size;
 - systrap's per-thread stub memory laid out for 16 KiB pages (as for
@@ -19,6 +19,19 @@ host needs, and nothing for fwe:
   layout for 16 KiB pages: the package loads (runsc links it whatever the
   platform), and the KVM platform refuses such a host with an error.
   runsc runs there with systrap, its default platform.
+
+And, for a host that keeps parts of every process's address space for
+itself (macOS, under which fwe runs Linux programs, keeps 63 GiB to
+448 GiB; Linux keeps none):
+
+- systrap reads them from its source stub process's /proc/[pid]/maps,
+  where they stay listed once the stub has unmapped everything but its
+  own region, and offers them (platform.HostKeeper);
+- the memory manager places no application mapping there: a hint is
+  placed elsewhere, MAP_FIXED fails with ENOMEM, MAP_FIXED_NOREPLACE with
+  EEXIST, as over a mapping no application can remove. Without this, a
+  JVM's class space, attached at a random address, could be granted
+  there, and the stub could never map it.
 
 It applies to gVisor's `go` branch (the Go sources `go build` takes) at
 the commit tools/gvisor/build.py pins, with `git apply`.
@@ -208,6 +221,235 @@ index 65cf367..7371db5 100644
  	case 1 << 48:
  		maxAddr64 = maxAddr64VA48
  		maxMmapRand64 = maxMmapRand64VA48
+diff --git a/pkg/sentry/mm/host_kept_test.go b/pkg/sentry/mm/host_kept_test.go
+new file mode 100644
+index 0000000..d3f4618
+--- /dev/null
++++ b/pkg/sentry/mm/host_kept_test.go
+@@ -0,0 +1,112 @@
++// Copyright 2026 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package mm
++
++import (
++	"testing"
++
++	"gvisor.dev/gvisor/pkg/errors/linuxerr"
++	"gvisor.dev/gvisor/pkg/hostarch"
++	"gvisor.dev/gvisor/pkg/sentry/arch"
++	"gvisor.dev/gvisor/pkg/sentry/platform"
++)
++
++// keeper is a platform whose host keeps kept (only HostKept is called).
++type keeper struct {
++	platform.Platform
++	kept []hostarch.AddrRange
++}
++
++func (k keeper) HostKept() []hostarch.AddrRange { return k.kept }
++
++// The range macOS keeps in every process from 64 GiB (its GPU carveout).
++var carveout = hostarch.AddrRange{Start: 64 << 30, End: 448 << 30}
++
++func keepingMM(dir arch.MmapDirection) *MemoryManager {
++	mm := &MemoryManager{p: keeper{kept: []hostarch.AddrRange{carveout}}}
++	mm.layout = arch.MmapLayout{
++		MinAddr:          1 << 16,
++		MaxAddr:          1 << 47,
++		BottomUpBase:     1 << 16,
++		TopDownBase:      1 << 47,
++		DefaultDirection: dir,
++	}
++	return mm
++}
++
++func TestFreeOfHostKept(t *testing.T) {
++	kept := []hostarch.AddrRange{{Start: 0x3000, End: 0x5000}, {Start: 0x8000, End: 0x9000}}
++	for _, c := range []struct {
++		ar   hostarch.AddrRange
++		want []hostarch.AddrRange
++	}{
++		{hostarch.AddrRange{Start: 0x1000, End: 0x3000}, []hostarch.AddrRange{{Start: 0x1000, End: 0x3000}}},
++		{hostarch.AddrRange{Start: 0x1000, End: 0xa000}, []hostarch.AddrRange{{Start: 0x1000, End: 0x3000}, {Start: 0x5000, End: 0x8000}, {Start: 0x9000, End: 0xa000}}},
++		{hostarch.AddrRange{Start: 0x4000, End: 0x8800}, []hostarch.AddrRange{{Start: 0x5000, End: 0x8000}}},
++		{hostarch.AddrRange{Start: 0x3000, End: 0x5000}, nil},
++	} {
++		got := freeOf(c.ar, kept)
++		if len(got) != len(c.want) {
++			t.Fatalf("freeOf(%v) = %v, want %v", c.ar, got, c.want)
++		}
++		for i := range got {
++			if got[i] != c.want[i] {
++				t.Fatalf("freeOf(%v) = %v, want %v", c.ar, got, c.want)
++			}
++		}
++	}
++}
++
++func TestPlacementAvoidsHostKept(t *testing.T) {
++	const length = 1 << 16
++	for _, dir := range []arch.MmapDirection{arch.MmapBottomUp, arch.MmapTopDown} {
++		mm := keepingMM(dir)
++		mm.mappingMu.RLock()
++		in := carveout.Start + (62 << 30) // A JVM's class space, as it was granted.
++		find := func(opts findAvailableOpts) (hostarch.Addr, error) {
++			return mm.findAvailableLocked(length, opts)
++		}
++		if _, err := find(findAvailableOpts{Addr: in, Fixed: true, NoReplace: true}); err != linuxerr.EEXIST {
++			t.Errorf("direction %v: MAP_FIXED_NOREPLACE there: got %v, want EEXIST", dir, err)
++		}
++		if _, err := find(findAvailableOpts{Addr: in, Fixed: true, Unmap: true}); err != linuxerr.ENOMEM {
++			t.Errorf("direction %v: MAP_FIXED there: got %v, want ENOMEM", dir, err)
++		}
++		// A hint there, or one that runs into it, is placed elsewhere.
++		for _, hint := range []hostarch.Addr{in, carveout.Start - length/2} {
++			got, err := find(findAvailableOpts{Addr: hint})
++			if err != nil {
++				t.Fatalf("direction %v: hint %#x: %v", dir, hint, err)
++			}
++			if ar, _ := got.ToRange(length); ar.Overlaps(carveout) {
++				t.Errorf("direction %v: hint %#x placed at %#x, in %v", dir, hint, got, carveout)
++			}
++		}
++		// A hint below it, clear of it, is taken.
++		if got, err := find(findAvailableOpts{Addr: carveout.Start - length}); err != nil || got != carveout.Start-length {
++			t.Errorf("direction %v: hint clear of it: got %#x, %v", dir, got, err)
++		}
++		// A search over bounds it splits finds the parts outside it.
++		lo, err := mm.findLowestAvailableLocked(length, uint64(hostarch.PageSize), hostarch.AddrRange{Start: carveout.Start - length/2, End: carveout.End + length})
++		if err != nil || lo != carveout.End {
++			t.Errorf("direction %v: lowest: got %#x, %v, want %#x", dir, lo, err, carveout.End)
++		}
++		hi, err := mm.findHighestAvailableLocked(length, uint64(hostarch.PageSize), hostarch.AddrRange{Start: carveout.Start - length, End: carveout.End + length/2})
++		if err != nil || hi != carveout.Start-length {
++			t.Errorf("direction %v: highest: got %#x, %v, want %#x", dir, hi, err, carveout.Start-length)
++		}
++		mm.mappingMu.RUnlock()
++	}
++}
+diff --git a/pkg/sentry/mm/vma.go b/pkg/sentry/mm/vma.go
+index adcd20d..7df4924 100644
+--- a/pkg/sentry/mm/vma.go
++++ b/pkg/sentry/mm/vma.go
+@@ -26,6 +26,7 @@ import (
+ 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+ 	"gvisor.dev/gvisor/pkg/sentry/limits"
+ 	"gvisor.dev/gvisor/pkg/sentry/memmap"
++	"gvisor.dev/gvisor/pkg/sentry/platform"
+ )
+ 
+ // Caller provides the droppedIDs slice to collect dropped mapping
+@@ -190,9 +191,18 @@ func (mm *MemoryManager) findAvailableLocked(length uint64, opts findAvailableOp
+ 		allowedAR = allowedAR.Intersect(hostarch.AddrRange{map32Start, map32End})
+ 	}
+ 
++	kept := mm.hostKept()
++
+ 	// Does the provided suggestion work?
+ 	if ar, ok := opts.Addr.ToRange(length); ok {
+-		if allowedAR.IsSupersetOf(ar) {
++		if allowedAR.IsSupersetOf(ar) && overlapsAny(ar, kept) {
++			// The host keeps part of it: as a mapping no application can
++			// remove, MAP_FIXED_NOREPLACE fails with EEXIST, MAP_FIXED
++			// (below) with ENOMEM, and a hint is placed elsewhere.
++			if opts.NoReplace {
++				return 0, linuxerr.EEXIST
++			}
++		} else if allowedAR.IsSupersetOf(ar) {
+ 			if opts.Unmap {
+ 				return ar.Start, nil
+ 			}
+@@ -249,6 +259,48 @@ func (mm *MemoryManager) applicationAddrRange() hostarch.AddrRange {
+ 	return hostarch.AddrRange{mm.layout.MinAddr, mm.layout.MaxAddr}
+ }
+ 
++// hostKept returns the ranges of the application address space the host
++// keeps for itself (platform.HostKeeper), in address order.
++func (mm *MemoryManager) hostKept() []hostarch.AddrRange {
++	if k, ok := mm.p.(platform.HostKeeper); ok {
++		return k.HostKept()
++	}
++	return nil
++}
++
++// overlapsAny returns true if ar overlaps any of ranges.
++func overlapsAny(ar hostarch.AddrRange, ranges []hostarch.AddrRange) bool {
++	for _, r := range ranges {
++		if r.Overlaps(ar) {
++			return true
++		}
++	}
++	return false
++}
++
++// freeOf returns the parts of ar outside kept (in address order, as kept
++// is), in address order.
++func freeOf(ar hostarch.AddrRange, kept []hostarch.AddrRange) []hostarch.AddrRange {
++	if !overlapsAny(ar, kept) {
++		return []hostarch.AddrRange{ar}
++	}
++	var out []hostarch.AddrRange
++	at := ar.Start
++	for _, k := range kept {
++		if k.End <= at || k.Start >= ar.End {
++			continue
++		}
++		if k.Start > at {
++			out = append(out, hostarch.AddrRange{Start: at, End: k.Start})
++		}
++		at = k.End
++	}
++	if at < ar.End {
++		out = append(out, hostarch.AddrRange{Start: at, End: ar.End})
++	}
++	return out
++}
++
+ // +checklocksread:mm.mappingMu
+ func (mm *MemoryManager) findAlignedAvailableLocked(length, alignment uint64, allowedAR hostarch.AddrRange, opts findAvailableOpts) (hostarch.Addr, error) {
+ 	if opts.Map32Bit {
+@@ -262,8 +314,12 @@ func (mm *MemoryManager) findAlignedAvailableLocked(length, alignment uint64, al
+ 
+ // +checklocksread:mm.mappingMu
+ func (mm *MemoryManager) findLowestAvailableLocked(length, alignment uint64, bounds hostarch.AddrRange) (hostarch.Addr, error) {
++	kept := mm.hostKept()
+ 	for gap := mm.vmas.LowerBoundGap(bounds.Start); gap.Ok() && gap.Start() < bounds.End; gap = gap.NextLargeEnoughGap(hostarch.Addr(length)) {
+-		if gr := gap.availableRange().Intersect(bounds); uint64(gr.Length()) >= length {
++		for _, gr := range freeOf(gap.availableRange().Intersect(bounds), kept) {
++			if uint64(gr.Length()) < length {
++				continue
++			}
+ 			// Can we shift up to match the alignment?
+ 			if offset := uint64(gr.Start) % alignment; offset != 0 {
+ 				if uint64(gr.Length()) >= length+alignment-offset {
+@@ -281,8 +337,14 @@ func (mm *MemoryManager) findLowestAvailableLocked(length, alignment uint64, bou
+ 
+ // +checklocksread:mm.mappingMu
+ func (mm *MemoryManager) findHighestAvailableLocked(length, alignment uint64, bounds hostarch.AddrRange) (hostarch.Addr, error) {
++	kept := mm.hostKept()
+ 	for gap := mm.vmas.UpperBoundGap(bounds.End); gap.Ok() && gap.End() > bounds.Start; gap = gap.PrevLargeEnoughGap(hostarch.Addr(length)) {
+-		if gr := gap.availableRange().Intersect(bounds); uint64(gr.Length()) >= length {
++		free := freeOf(gap.availableRange().Intersect(bounds), kept)
++		for i := len(free) - 1; i >= 0; i-- {
++			gr := free[i]
++			if uint64(gr.Length()) < length {
++				continue
++			}
+ 			// Can we shift down to match the alignment?
+ 			start := gr.End - hostarch.Addr(length)
+ 			if offset := uint64(start) % alignment; offset != 0 {
 diff --git a/pkg/sentry/platform/kvm/kvm.go b/pkg/sentry/platform/kvm/kvm.go
 index 55d8118..e6fdfb5 100644
 --- a/pkg/sentry/platform/kvm/kvm.go
@@ -222,6 +464,114 @@ index 55d8118..e6fdfb5 100644
  	mbCh := hostmm.Probe(true)
  	fd := deviceFile.FD()
  
+diff --git a/pkg/sentry/platform/platform.go b/pkg/sentry/platform/platform.go
+index 65f1246..e29cdc8 100644
+--- a/pkg/sentry/platform/platform.go
++++ b/pkg/sentry/platform/platform.go
+@@ -38,6 +38,16 @@ import (
+ 
+ // Platform provides abstractions for execution contexts (Context,
+ // AddressSpace).
++// HostKeeper is implemented by a platform whose host keeps parts of every
++// application address space for itself: ranges no application mapping can
++// be placed in or replace. A Linux host keeps none; a host that runs Linux
++// programs on another kernel can (macOS keeps ranges of every process's
++// address space for itself).
++type HostKeeper interface {
++	// HostKept returns those ranges, in address order.
++	HostKept() []hostarch.AddrRange
++}
++
+ type Platform interface {
+ 	// SupportsAddressSpaceIO returns true if AddressSpaces returned by this
+ 	// Platform support AddressSpaceIO methods.
+diff --git a/pkg/sentry/platform/systrap/host_kept.go b/pkg/sentry/platform/systrap/host_kept.go
+new file mode 100644
+index 0000000..dabf694
+--- /dev/null
++++ b/pkg/sentry/platform/systrap/host_kept.go
+@@ -0,0 +1,81 @@
++// Copyright 2026 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package systrap
++
++import (
++	"fmt"
++	"os"
++	"strconv"
++	"strings"
++
++	"gvisor.dev/gvisor/pkg/hostarch"
++	"gvisor.dev/gvisor/pkg/log"
++)
++
++// hostKept are the ranges of the application address space the host keeps
++// for itself: what a stub process still has mapped once it has unmapped
++// everything but its own region (subprocess.unmap). A Linux host keeps
++// none. A host that runs Linux programs on another kernel can (macOS keeps
++// ranges of every process's address space, which no mapping replaces), and
++// lists them in the process's maps as mappings it cannot remove; an
++// application mapping placed there could never be mapped into a stub.
++//
++// It is set once, from the source stub process, before any address space
++// is made, and read only after.
++var hostKept []hostarch.AddrRange
++
++// readHostKept returns what stub process pid has mapped outside its own
++// region, from its /proc/[pid]/maps, in address order.
++func readHostKept(pid int32) ([]hostarch.AddrRange, error) {
++	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/maps", pid))
++	if err != nil {
++		return nil, err
++	}
++	var kept []hostarch.AddrRange
++	for _, line := range strings.Split(string(data), "\n") {
++		fields := strings.Fields(line)
++		if len(fields) == 0 {
++			continue
++		}
++		bounds := strings.SplitN(fields[0], "-", 2)
++		if len(bounds) != 2 {
++			return nil, fmt.Errorf("malformed maps line %q", line)
++		}
++		start, err := strconv.ParseUint(bounds[0], 16, 64)
++		if err != nil {
++			return nil, fmt.Errorf("malformed maps line %q: %w", line, err)
++		}
++		end, err := strconv.ParseUint(bounds[1], 16, 64)
++		if err != nil {
++			return nil, fmt.Errorf("malformed maps line %q: %w", line, err)
++		}
++		if uintptr(start) >= stubStart && uintptr(end) <= stubEnd {
++			continue // The stub's own.
++		}
++		if uintptr(start) >= maximumUserAddress {
++			continue // Beyond any application's reach.
++		}
++		kept = append(kept, hostarch.AddrRange{Start: hostarch.Addr(start), End: hostarch.Addr(end)})
++	}
++	for _, r := range kept {
++		log.Infof("systrap: the host keeps %#x-%#x of every address space", r.Start, r.End)
++	}
++	return kept, nil
++}
++
++// HostKept implements platform.HostKeeper.HostKept.
++func (*Systrap) HostKept() []hostarch.AddrRange {
++	return hostKept
++}
 diff --git a/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go b/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go
 index f689dc1..fe6634e 100644
 --- a/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go
@@ -279,3 +629,21 @@ index f689dc1..fe6634e 100644
  	PerThreadSharedStackSize   = layout.sharedStackSize
  	PerThreadSharedStackOffset = layout.sharedStackOffset
  
+diff --git a/pkg/sentry/platform/systrap/systrap.go b/pkg/sentry/platform/systrap/systrap.go
+index 3e31921..95af8e1 100644
+--- a/pkg/sentry/platform/systrap/systrap.go
++++ b/pkg/sentry/platform/systrap/systrap.go
+@@ -345,6 +345,13 @@ func New(opts platform.Options) (*Systrap, error) {
+ 
+ 		globalPool.source = source
+ 
++		// What the host keeps of every address space, as the source stub
++		// has it with everything but its own region unmapped.
++		if hostKept, err = readHostKept(source.syscallThread.thread.tgid); err != nil {
++			stubErr = fmt.Errorf("read what the host keeps of a stub's address space: %w", err)
++			return
++		}
++
+ 		initSysmsgThreadPriority()
+ 
+ 		initSeccompNotify()
