@@ -6,7 +6,8 @@
  * it where fwe can map it. Root, with CAP_SYS_RAWIO, maps below it where
  * nothing is; natively the host's reserved memory is there, and a place
  * asked for with MAP_FIXED_NOREPLACE is taken (EEXIST), as a program that
- * looks for room so (LTP's munmap04) expects, never out of memory. */
+ * looks for room so (LTP's munmap04, from a fork child) expects, never out
+ * of memory. */
 typedef unsigned long size_t;
 
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off);
@@ -29,13 +30,26 @@ int setuid(unsigned uid);
 #define EEXIST 17
 #define LOW ((void *)0x10000000UL)
 int munmap(void *addr, size_t len);
+int fork(void);
+int waitpid(int pid, int *status, int options);
+void _exit(int status);
+
+/* A place below 4 GiB asked for without replacing: mapped, or taken. */
+static int low_mapped_or_taken(void) {
+    void *low = mmap(LOW, 3 << 14, 0, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    int placed = low == LOW && munmap(low, 3 << 14) == 0;
+    return placed || (low == FAILED && *__errno_location() == EEXIST);
+}
 
 int main(void) {
     if (getuid() != 0) return 3;
-    void *low = mmap(LOW, 3 << 14, 0, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-    int placed = low == LOW && munmap(low, 3 << 14) == 0;
-    printf("as root, not replacing, below it: mapped or taken: %d\n",
-           placed || (low == FAILED && *__errno_location() == EEXIST));
+    printf("as root, not replacing, below it: mapped or taken: %d\n", low_mapped_or_taken());
+    int pid = fork();
+    if (pid == 0)
+        _exit(low_mapped_or_taken() ? 0 : 1);
+    int status = -1;
+    waitpid(pid, &status, 0);
+    printf("so in a fork child: %d\n", status == 0);
     if (setgid(65534) != 0 || setuid(65534) != 0) return 2;
     char buf[32] = {0};
     int fd = open("/proc/sys/vm/mmap_min_addr", 0);

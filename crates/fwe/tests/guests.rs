@@ -2485,6 +2485,7 @@ fn mappings_stay_at_or_above_mmap_min_addr() {
         "mmapmin",
         &[],
         "as root, not replacing, below it: mapped or taken: 1\n\
+         so in a fork child: 1\n\
          vm.mmap_min_addr: 4294967296\nfixed below it: errno 1\n\
          fixed, not replacing, below it: errno 1\n\
          a hint below it, placed at or above it: 1\n",
