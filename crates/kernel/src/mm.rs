@@ -2884,6 +2884,14 @@ fn populate(start: u64, len: u64, page: u64) {
 /// the address space a guest can use.
 const MMAP_HINT: u64 = 0x200_0000_0000;
 
+/// The descriptor argument of an anonymous `mmap` of a place fwe holds
+/// for a mapping it is about to make: on macOS its memory tag
+/// ([`crate::room::PLACE_TAG`]), elsewhere none.
+#[cfg(target_os = "macos")]
+const PLACE_FD: libc::c_int = (crate::room::PLACE_TAG << 24) as libc::c_int;
+#[cfg(not(target_os = "macos"))]
+const PLACE_FD: libc::c_int = -1;
+
 /// The size from which a mapping left to fwe is placed with room on both
 /// sides ([`Kernel::roomy_place`]): code within it can be longer than a
 /// branch reaches, once its stubs' reach is counted.
@@ -3392,7 +3400,7 @@ impl<P: Platform> Kernel<P> {
                 whole as usize,
                 libc::PROT_NONE,
                 libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
+                PLACE_FD,
                 0,
             );
             if p == libc::MAP_FAILED {

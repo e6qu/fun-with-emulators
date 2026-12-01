@@ -2165,12 +2165,13 @@ pub fn reserve_fixed(addr: u64, len: u64) -> Result<(), ReserveError> {
         fn mach_vm_allocate(task: u32, addr: *mut u64, size: u64, flags: i32) -> i32;
     }
     const VM_FLAGS_FIXED: i32 = 0;
+    const PLACE: i32 = (crate::room::PLACE_TAG << 24) as i32;
     const KERN_INVALID_ADDRESS: i32 = 1;
     const KERN_NO_SPACE: i32 = 3;
     let mut at = addr;
     // SAFETY: allocating fresh memory in our own task; VM_FLAGS_FIXED without
     // VM_FLAGS_OVERWRITE fails rather than replacing existing mappings.
-    let kr = unsafe { mach_vm_allocate(mach_task_self_, &mut at, len, VM_FLAGS_FIXED) };
+    let kr = unsafe { mach_vm_allocate(mach_task_self_, &mut at, len, VM_FLAGS_FIXED | PLACE) };
     match kr {
         0 => {
             // SAFETY: the range was just allocated by us.

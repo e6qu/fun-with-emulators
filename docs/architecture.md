@@ -472,7 +472,9 @@ the records Linux would:
   fwe's file store or the host's libraries map more; the host then places
   their memory above it. To the guest it is unmapped space: a fixed
   mapping or a free hint takes part of it (`room::claim`, which
-  `host::reserve_fixed` and the stub placement use too, for code there),
+  `host::reserve_fixed` and the stub placement use too, for code there;
+  a place held so for a mapping about to be made carries tag 243, which
+  the mapping made over it replaces),
   and guest memory let go below its top goes back to it (`room::unmap`)
   at once, never to the host. fwe's own memory is a `hostmap::HostMap`,
   which takes no address: the host places it above the room, and it is

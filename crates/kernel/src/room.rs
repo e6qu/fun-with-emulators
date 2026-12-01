@@ -29,6 +29,12 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 /// stubs are 241).
 pub const TAG: u32 = 242;
 
+/// The memory tag of a place fwe holds for a mapping it is about to make
+/// there ([`claim`], and the places `fwe_kernel::mm` and
+/// [`crate::host::reserve_fixed`] reserve): the mapping made over it takes
+/// its own, so one still tagged so is a place held and never filled.
+pub const PLACE_TAG: u32 = 243;
+
 /// The lowest address the room can start at: macOS arm64 reserves the
 /// low 4 GiB of every process.
 #[cfg(target_os = "macos")]
@@ -203,7 +209,7 @@ pub fn claim(host: u64, len: u64) -> bool {
         return false;
     }
     let _one = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
-    all_room(host, len) && mach::reserve(host, len, 0, mach::VM_PROT_ALL, true)
+    all_room(host, len) && mach::reserve(host, len, PLACE_TAG, mach::VM_PROT_ALL, true)
 }
 
 /// Let `[host, host + len)` go, as `munmap` does: below [`TOP`], where the
@@ -306,6 +312,16 @@ mod tests {
             assert!(claim(at, len));
             assert!(taken(at, len));
             assert!(!claim(at, len), "claimed twice");
+            // SAFETY: this task's own port.
+            let task = unsafe { mach::mach_task_self_ };
+            let pieces = crate::mm::region::tags_of(task, at, len);
+            assert!(
+                pieces.first().is_some_and(|p| p.0 == at)
+                    && pieces.windows(2).all(|w| w[0].1 == w[1].0)
+                    && pieces.last().is_some_and(|p| p.1 == at + len)
+                    && pieces.iter().all(|&(.., tag)| tag == PLACE_TAG),
+                "a held place, known as one: {pieces:x?}"
+            );
             // SAFETY: the claimed place, mapped over and written.
             unsafe {
                 let m = libc::mmap(
