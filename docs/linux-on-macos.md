@@ -1258,6 +1258,8 @@ sequenceDiagram
     end
     C->>C: rebuild kernel and kqueues, make its VM, fill page tables
     C-->>P: one byte: ready
+    P->>P: record the child: its exit signal, its tracer, its group
+    P-->>C: one byte: go on
     opt vfork
         C->>P: fetch 64 KiB chunks on first touch
         P-->>C: serve pages until the child execs or exits, then take back its changes
@@ -1265,6 +1267,10 @@ sequenceDiagram
     C->>C: resume after svc with x0 = 0
 ```
 
+- The child runs no guest code before the parent's second byte, which
+  the parent sends once it has recorded the child, as the native fork
+  child waits for its parent's: a child that ends at once is told of with
+  its own exit signal, and its tracer has it from its first instruction.
 - No private page is ever in two VMs. Shared segments go to the child as
   their files, which it maps, so those pages are shared as on Linux.
 - A `vfork` child fetches only the slab ranges the parent had in use, and

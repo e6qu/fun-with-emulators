@@ -29,7 +29,10 @@
 //! - **Hand-off.** The parent gives the child a receive right of its own as
 //!   its bootstrap port. The child sends a request there; the reply carries
 //!   the real bootstrap port (which the child puts back) and the state as
-//!   out-of-line data. The memory goes over a socket pair.
+//!   out-of-line data. The memory goes over a socket pair. The child
+//!   writes a byte once it is ready to run, and runs no guest code before
+//!   the parent's answer on the socket ([`GO`]), sent once the parent has
+//!   recorded it (its exit signal, its tracer, its group).
 //! - **State.** The kernel's own ([`fwe_kernel::Kernel::save_for_fork`]),
 //!   then what the backend holds: the forking thread's registers and thread
 //!   pointer, the memory records and the slab's use.
@@ -505,7 +508,11 @@ pub(super) fn fork(
             return err(errno::EAGAIN);
         }
     };
-    let ready = read_byte(word[0]);
+    // The child runs no guest code before this byte: its exit signal
+    // (`fork_parent`), its tracer (`link_child`) and its group (`admit`)
+    // are recorded by now, so an end it comes to at once is told with its
+    // own signal, as Linux tells it.
+    let ready = read_byte(word[0]) && write_all(sv[0], &[GO]);
     if ready && waits {
         // Linux suspends a vfork parent until the child execs or exits;
         // meanwhile it serves the memory of a child that fetches it, and
@@ -540,6 +547,12 @@ fn note(msg: &str) {
     // SAFETY: writing a diagnostic to standard error.
     unsafe { libc::write(2, line.as_ptr().cast(), line.len()) };
 }
+
+/// The byte a fork's parent sends its child on the memory's channel once
+/// it has recorded the child (its exit signal, its tracer, its group):
+/// until then the child runs no guest code, as a native fork child waits
+/// for its parent's byte.
+const GO: u8 = b'g';
 
 /// Read one byte from `fd`, retrying on `EINTR`: false at end of file.
 fn read_byte(fd: i32) -> bool {
@@ -865,13 +878,6 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     if share && !crate::mmgroup::join_spawned(hello) {
         return Err("joining the parent's address space failed".into());
     }
-    if vfork {
-        mem::start_lazy(sock);
-    } else {
-        // SAFETY: the memory has arrived; the channel is done.
-        unsafe { libc::close(sock) };
-    }
-
     // SAFETY: the word's write end is ours: close-on-exec, so a vfork parent
     // also sees it close when the child execs.
     unsafe { libc::fcntl(word, libc::F_SETFD, libc::FD_CLOEXEC) };
@@ -887,6 +893,17 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     // any access to guest memory: a vfork child's first one asks the
     // parent, which serves it only once it has this byte.
     unsafe { libc::write(word, b"1".as_ptr().cast(), 1) };
+    // Until the parent has recorded what its end is told with ([`GO`]).
+    if !read_byte(sock) {
+        return Err("the parent did not let the child go".into());
+    }
+    if vfork {
+        mem::start_lazy(sock);
+    } else {
+        // SAFETY: the memory and the parent's byte have arrived; the
+        // channel is done.
+        unsafe { libc::close(sock) };
+    }
     fwe_kernel::timing::mark("vm fork child: runs");
     if flags & cl::CLONE_CHILD_SETTID != 0 && child_tid != 0 {
         let _ = uaccess::write(child_tid, thread::tid());
