@@ -536,6 +536,7 @@ jobs:
             macos.json
             bench-*.sample
             bench-*.sockets
+            bench-*.guests
             bench-*.vmmap
             bench-*.pcs
             bench-*.trace

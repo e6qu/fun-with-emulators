@@ -1178,6 +1178,8 @@ def run_limited(cmd, name, env=None):
             print(f"{name}: process {pid} after {LIMIT} s, on top of its stacks:\n"
                   + "\n".join(top), file=sys.stderr)
         hung_sockets(slug, name, pids)
+        if "--root" in cmd:
+            hung_guests(cmd[0], cmd[cmd.index("--root") + 1], slug, name, pids, env)
         os.killpg(p.pid, signal.SIGKILL)
         for pid in pids:
             try:
@@ -1188,6 +1190,28 @@ def run_limited(cmd, name, env=None):
         sys.exit(f"{name}: still running after {LIMIT} s: {cmd}\nits error output's end: "
                  f"{err[-3000:]}")
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+def hung_guests(fwe, root, slug, name, pids, env):
+    """What the guests of `pids` are, as a guest on the same `root` sees
+    them through fwe's `/proc` (kept as `bench-<slug>-hung.guests`,
+    uploaded with the results): each one's command line and descriptors,
+    and the Unix sockets' table, whose inodes the descriptors' links name.
+    Run under fwe `fwe`, for at most 60 seconds."""
+    script = ("for p in " + " ".join(str(p) for p in pids) + "; do "
+              "[ -d /proc/$p ] || continue; "
+              "echo \"== $p: $(tr '\\0' ' ' < /proc/$p/cmdline)\"; ls -l /proc/$p/fd; done; "
+              "echo '== /proc/net/unix'; cat /proc/net/unix")
+    try:
+        r = subprocess.run([fwe, "--root", root, "/bin/sh", "-c", script], capture_output=True,
+                           text=True, errors="replace", timeout=60, env=env,
+                           stdin=subprocess.DEVNULL)
+        text = r.stdout + r.stderr
+    except subprocess.TimeoutExpired as e:
+        text = f"(no answer in 60 s) {e.stdout or ''}"
+    with open(os.path.abspath(f"bench-{slug}-hung.guests"), "w") as f:
+        f.write(text)
+    print(f"{name}: its guests, as fwe's /proc shows them:\n{text[-6000:]}", file=sys.stderr)
 
 
 def hung_sockets(slug, name, pids):
@@ -1202,13 +1226,14 @@ def hung_sockets(slug, name, pids):
         f.write(r.stdout)
     rows = [l.split() for l in r.stdout.splitlines()[1:]]
     # COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME: DEVICE is the
-    # socket, NAME `->0x...` its peer.
+    # socket, NAME `->0x...` its peer. A Unix socket's NODE is empty, so
+    # its row has eight fields.
     holders = collections.defaultdict(set)
     for row in rows:
         if len(row) >= 6:
             holders[row[5]].add(f"{row[0]} {row[1]} fd {row[3]}")
     for row in rows:
-        if len(row) >= 9 and row[1].isdigit() and int(row[1]) in pids and row[-1].startswith("->"):
+        if len(row) >= 8 and row[1].isdigit() and int(row[1]) in pids and row[-1].startswith("->"):
             peer = row[-1][2:]
             print(f"{name}: process {row[1]} fd {row[3]} (socket {row[5]}): its peer {peer} "
                   f"held by {sorted(holders.get(peer, [])) or 'no process'}", file=sys.stderr)
