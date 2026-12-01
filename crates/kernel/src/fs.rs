@@ -907,12 +907,23 @@ impl Fs {
     }
 
     /// Show host directory `host` read-only at `point` (an absolute path
-    /// the root needs no directory for: a path crosses into a mount by its
-    /// name), in a mount namespace of the process's own, a copy of the
-    /// rootfs's: other runs on the same root do not see it. For a program
-    /// fwe runs from outside the root (gVisor's runsc, and the files it
-    /// looks for beside itself).
+    /// whose parent is a directory; the root needs no directory for the
+    /// point itself, as a path crosses into a mount by its name), in a
+    /// mount namespace of the process's own, a copy of the rootfs's: other
+    /// runs on the same root do not see it. For a program fwe runs from
+    /// outside the root (gVisor's runsc, and the files it looks for beside
+    /// itself).
+    ///
+    /// A point below a directory that is not there is refused (`ENOENT`),
+    /// as Linux's `mount` refuses it: each name on the way to a mount is a
+    /// directory a walk finds, one name at a time (Go's `EvalSymlinks`
+    /// takes each with `lstat`).
     pub fn bind_host_read_only(&mut self, host: &[u8], point: &[u8]) -> Result<(), i32> {
+        let parent = normalize(point, b"..");
+        let dir = self.resolve(fcntl::AT_FDCWD as i32, &parent, true)?;
+        if dir.lstat().is_none_or(|s| s.st_mode & libc::S_IFMT != libc::S_IFDIR) {
+            return Err(errno::ENOENT);
+        }
         let owner = self.mnt.table().owner.clone();
         let ns = self.mnt.copy(&owner)?;
         ns.update(|t| {
@@ -5320,8 +5331,10 @@ mod tests {
     }
 
     /// A host directory bound read-only into a process's view is there
-    /// for it, read-only, at a path the root has no directory for; a view
-    /// of the same root made afresh does not have it.
+    /// for it, read-only, at a path the root has no directory for, which a
+    /// walk finds name by name; a view of the same root made afresh does
+    /// not have it. A point below a directory that is not there is
+    /// refused, as Linux's `mount` refuses it.
     #[test]
     fn a_host_directory_bound_read_only_is_only_this_views() {
         let base = std::env::temp_dir().join(format!("fwe-fs-hostbind-{}", std::process::id()));
@@ -5332,12 +5345,19 @@ mod tests {
         std::fs::write(host.join("bin/tool"), b"x").unwrap();
         let root_bytes = root.to_str().unwrap().as_bytes();
         let mut fs = Fs::new(Some(root_bytes)).unwrap();
-        fs.bind_host_read_only(host.to_str().unwrap().as_bytes(), b"/.fwe/bound").unwrap();
-        let r = fs.resolve(fcntl::AT_FDCWD as i32, b"/.fwe/bound/bin/tool", true).unwrap();
+        let host = host.to_str().unwrap().as_bytes();
+        assert_eq!(fs.bind_host_read_only(host, b"/.fwe/bound"), Err(errno::ENOENT));
+        fs.bind_host_read_only(host, b"/.fwe-bound").unwrap();
+        for path in [&b"/.fwe-bound"[..], b"/.fwe-bound/bin"] {
+            let r = fs.resolve(fcntl::AT_FDCWD as i32, path, false).unwrap();
+            let st = r.lstat().expect("each name on the way is there");
+            assert_eq!(st.st_mode & libc::S_IFMT, libc::S_IFDIR);
+        }
+        let r = fs.resolve(fcntl::AT_FDCWD as i32, b"/.fwe-bound/bin/tool", true).unwrap();
         assert!(r.lstat().is_some(), "the file is there");
         assert_eq!(r.writable(), Err(errno::EROFS));
         let other = Fs::new(Some(root_bytes)).unwrap();
-        let r = other.resolve(fcntl::AT_FDCWD as i32, b"/.fwe/bound/bin/tool", true);
+        let r = other.resolve(fcntl::AT_FDCWD as i32, b"/.fwe-bound/bin/tool", true);
         assert!(r.map_or(true, |r| r.lstat().is_none()), "not in a fresh view");
         let _ = std::fs::remove_dir_all(&base);
     }

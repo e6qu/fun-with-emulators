@@ -96,8 +96,10 @@ pub fn choose(asked: &[Asked], vm: bool) -> Result<Option<Build>, String> {
     }
 }
 
-/// The guest path the build's directory is shown at.
-pub const POINT: &[u8] = b"/.fwe/gvisor";
+/// The guest path the build's directory is shown at: a name in `/`, as
+/// [`fwe_kernel::Fs::bind_host_read_only`] takes no point below a
+/// directory the root lacks.
+pub const POINT: &[u8] = b"/.fwe-gvisor";
 
 /// The environment variable naming a directory of builds made locally.
 pub const LOCAL_ENV: &str = "FWE_GVISOR";
@@ -327,7 +329,7 @@ mod tests {
         let v: Vec<&str> = v.iter().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(
             v,
-            ["/.fwe/gvisor/runsc", "--network=none", "--platform=systrap", "do", "/bin/echo", "hi"]
+            ["/.fwe-gvisor/runsc", "--network=none", "--platform=systrap", "do", "/bin/echo", "hi"]
         );
     }
 }

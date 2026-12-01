@@ -93,11 +93,14 @@ pages only, so in the VM; the 16 KiB port natively), take it from
 `FWE_GVISOR` or from fwe's release of its version (`curl`, the archive's
 SHA-256 checked against the release's list, unpacked into the user's
 cache and put in place whole), and run `runsc do` with the program. The
-build's directory is shown to the guest read-only at `/.fwe/gvisor`
+build's directory is shown to the guest read-only at `/.fwe-gvisor`
 (`Options::bind_read_only`, `Fs::bind_host_read_only`): a mount of the
 host directory in a copy of the rootfs's mount namespace, so other runs
-on the same root do not see it, and a mount point the root needs no
-directory for, as a path crosses into a mount by its name.
+on the same root do not see it. Its point is a name in `/`, which the
+root needs no directory for, as a path crosses into a mount by its name;
+a point below a directory the root lacks is refused, as Linux's `mount`
+refuses it, so each name on the way is one a walk finds (runsc resolves
+its own path name by name to find its Sentry beside it).
 
 ## System calls
 
