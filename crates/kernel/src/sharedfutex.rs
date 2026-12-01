@@ -17,6 +17,11 @@
 //! knows exactly whom it woke, as Linux reports it, which the host's own
 //! address waits cannot say. A requeue moves a slot to another key.
 //!
+//! A waiter is seen in its slot before it reads the word again, and a
+//! waker's change of the word is seen before it looks at the slots (a
+//! full fence on each side, the word's store being a plain one): so a wake
+//! never misses a waiter that read the word before the change.
+//!
 //! A slot's state carries a generation, which every change of what the
 //! slot stands for bumps (freeing it, moving it to another futex): a wake
 //! claims a slot only in the state it saw it in, so never one freed and
@@ -243,6 +248,10 @@ fn take_slot(t: &[Slot], key: [u64; 3], bits: u32, tid: u32) -> Option<(usize, u
             h.high.fetch_max(i as u32 + 1, SeqCst);
             let waiting = with_state(cur, WAITING);
             s.state.store(waiting, SeqCst);
+            // Seen waiting before the futex's word is read again: the
+            // store above, a release, could otherwise be seen after that
+            // plain read (the [`wake`] side's fence is the other half).
+            std::sync::atomic::fence(SeqCst);
             return Some((i, waiting));
         }
     }
@@ -418,6 +427,8 @@ fn pi_waiters(t: &[Slot], key: [u64; 3]) -> Vec<(usize, u32)> {
 /// waits on the shared futex at guest `uaddr`; `None` where the word's
 /// memory has no shared identity.
 pub fn pi_waiting(uaddr: u64, mine: Option<usize>) -> Option<bool> {
+    // The word's change seen before the slots are looked at ([`wake`]).
+    std::sync::atomic::fence(SeqCst);
     let (t, key) = (table()?, key_of(uaddr)?);
     Some(pi_waiters(t, key).iter().any(|&(i, _)| Some(i) != mine))
 }
@@ -460,6 +471,15 @@ pub fn leave(i: usize) -> bool {
 /// Wake up to `count` waiters of the futex at guest `uaddr` waiting for
 /// any of `bits`, oldest first: the number woken.
 pub fn wake(uaddr: u64, count: u32, bits: u32) -> i64 {
+    // The futex's word, which the waker changed with a plain store (the
+    // guest's, or fwe's for it), seen changed before the slots are looked
+    // at: a store can otherwise be seen after a later load, even an
+    // acquiring one, and a waiter that took its slot in between would
+    // read the old word and sleep, with this wake finding no slot (two
+    // processes in one address space lost a wake so). [`take_slot`]'s
+    // fence is the other half: of the waiter's slot and the waker's word,
+    // each sees the other's.
+    std::sync::atomic::fence(SeqCst);
     // No slot waiting: nothing to wake, and no key to work out (two looks
     // at the host's regions). A waiter takes its slot before it looks at
     // the word again, so one that comes after this look sees the word the
@@ -557,4 +577,73 @@ fn claim(
         }
     }
     taken
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+    use std::time::Duration;
+
+    /// Two threads hand a word back and forth through it, each changing
+    /// the word, then waking the other, then waiting for its turn: every
+    /// wake finds the waiter that read the word before the change, or the
+    /// waiter sees the change (a wait that runs to its deadline is a wake
+    /// lost between them).
+    #[test]
+    fn a_wake_never_misses_a_waiter_that_read_the_old_word() {
+        if !crate::alone::in_own_process(
+            module_path!(),
+            "a_wake_never_misses_a_waiter_that_read_the_old_word",
+        ) {
+            return;
+        }
+        // SAFETY: new shared anonymous memory, as a process-shared lock's.
+        let p = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                16 << 10,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(p, libc::MAP_FAILED);
+        let at = p as u64;
+        // Touched, so the page has its memory object, its identity.
+        // SAFETY: the mapping above, aligned.
+        unsafe { (*(p as *const AtomicU32)).store(0, SeqCst) };
+        assert!(key_of(at).is_some_and(|k| k[0] >> 63 == 1), "the word's memory object is its key");
+        let other = std::thread::spawn(move || turn(at, 1));
+        let lost = turn(at, 0) + other.join().unwrap();
+        assert_eq!(lost, 0, "waits that ran to their deadline");
+    }
+
+    /// Thread `me` (0 or 1) of [`a_wake_never_misses_a_waiter_that_read_the_old_word`]:
+    /// its turns at the word at `at`, and the waits of it that ran to their
+    /// deadline.
+    fn turn(at: u64, me: u32) -> u32 {
+        const ROUNDS: u32 = 20_000;
+        // SAFETY: the test's shared mapping, aligned, alive while it runs.
+        let word = unsafe { &*(at as *const AtomicU32) };
+        let mut lost = 0;
+        for round in 0..ROUNDS {
+            // Its turn: the word is `round * 2 + me`.
+            let mine = round * 2 + me;
+            loop {
+                let seen = word.load(SeqCst);
+                if seen == mine {
+                    break;
+                }
+                let deadline = Instant::now() + Duration::from_secs(2);
+                if wait(at, seen, Some(deadline), u32::MAX) == err(errno::ETIMEDOUT) {
+                    lost += 1;
+                }
+            }
+            word.store(mine + 1, SeqCst);
+            wake(at, 1, u32::MAX);
+        }
+        lost
+    }
 }
