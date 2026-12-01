@@ -102,13 +102,92 @@ fn note_stub_region(start: u64, end: u64) {
     STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner()).insert(start, end);
 }
 
+/// The lowest address any [`Noted`] map ever held, and one past the
+/// highest: memory let go outside them holds no prepared code, and
+/// [`forget`] looks at no map for it (most `munmap`s).
+static NOTED_LOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+static NOTED_HIGH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a [`Noted`] map could hold an entry in `[addr, end)`.
+fn noted_in(addr: u64, end: u64) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    addr < NOTED_HIGH.load(SeqCst) && end > NOTED_LOW.load(SeqCst)
+}
+
+/// A map of prepared code's addresses ([`SITES`], [`CALL_SITES`],
+/// [`COPIES`]), whose every entry, ever, lies between [`NOTED_LOW`] and
+/// [`NOTED_HIGH`]: it is written only through [`NotedHeld`], which widens
+/// them before an entry goes in.
+struct Noted<V>(std::sync::Mutex<std::collections::BTreeMap<u64, V>>);
+
+impl<V> Noted<V> {
+    const fn new() -> Self {
+        Noted(std::sync::Mutex::new(std::collections::BTreeMap::new()))
+    }
+
+    fn lock(&self) -> NotedHeld<'_, V> {
+        NotedHeld(self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// A [`Noted`] map, locked: read as a map; entries go in through
+/// [`NotedHeld::insert`] and [`NotedHeld::extend`] alone.
+struct NotedHeld<'a, V>(std::sync::MutexGuard<'a, std::collections::BTreeMap<u64, V>>);
+
+impl<V> std::ops::Deref for NotedHeld<'_, V> {
+    type Target = std::collections::BTreeMap<u64, V>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<V> NotedHeld<'_, V> {
+    fn insert(&mut self, at: u64, v: V) {
+        use std::sync::atomic::Ordering::SeqCst;
+        NOTED_LOW.fetch_min(at, SeqCst);
+        NOTED_HIGH.fetch_max(at.saturating_add(4), SeqCst);
+        self.0.insert(at, v);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn extend(&mut self, entries: impl IntoIterator<Item = (u64, V)>) {
+        for (at, v) in entries {
+            self.insert(at, v);
+        }
+    }
+
+    fn remove(&mut self, at: &u64) -> Option<V> {
+        self.0.remove(at)
+    }
+
+    fn retain(&mut self, keep: impl FnMut(&u64, &mut V) -> bool) {
+        self.0.retain(keep);
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The entries from `addr` to `end` gone, at the cost of those there
+    /// (most unmapped memory held no code): a split and a rejoin would
+    /// cost every site of the program at each `munmap`.
+    fn gone(&mut self, addr: u64, end: u64) {
+        self.0.extract_if(addr..end, |_, _| true).for_each(drop);
+    }
+
+    /// Whether it has an entry from `addr` to `end`.
+    fn holds(&self, addr: u64, end: u64) -> bool {
+        self.0.range(addr..end).next().is_some()
+    }
+}
+
 /// The sites given stubs, by address: what each stood for, so code read
 /// through its site (to be translated) is had as the program wrote it.
-static SITES: std::sync::Mutex<std::collections::BTreeMap<u64, Site>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
+static SITES: Noted<Site> = Noted::new();
 
 fn note_site(at: u64, site: Site) {
-    SITES.lock().unwrap_or_else(|e| e.into_inner()).insert(at, site);
+    SITES.lock().insert(at, site);
     sites_changed();
 }
 
@@ -157,9 +236,8 @@ fn copied_from(at: u64, w: u32) -> Option<u64> {
     let mut by_word = BY_WORD.lock().unwrap_or_else(|e| e.into_inner());
     let now = SITES_CHANGED.load(std::sync::atomic::Ordering::SeqCst);
     if by_word.as_ref().is_none_or(|(of, _)| *of != now) {
-        let mut sites: Vec<u64> =
-            SITES.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
-        sites.extend(CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()).keys().copied());
+        let mut sites: Vec<u64> = SITES.lock().keys().copied().collect();
+        sites.extend(CALL_SITES.lock().keys().copied());
         let mut m: std::collections::HashMap<u32, Vec<u64>> = std::collections::HashMap::new();
         for site in sites {
             if let Some(x) = readable_word(site) {
@@ -197,8 +275,7 @@ fn same_around(site: u64, at: u64) -> bool {
 /// there to compare with ([`copied_from`]); before they go, the copies of
 /// them are noted here ([`keep_copies`]), as a gVisor stub process unmaps
 /// all but the stub code its Sentry copied.
-static COPIES: std::sync::Mutex<std::collections::BTreeMap<u64, (u32, u32)>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
+static COPIES: Noted<(u32, u32)> = Noted::new();
 
 /// The sites in `[addr, end)` (there are some) are about to go: the words
 /// copied from them into code run by translation are noted in [`COPIES`]
@@ -237,7 +314,7 @@ fn keep_copies(addr: u64, end: u64) {
                 }
             }
         }
-        COPIES.lock().unwrap_or_else(|e| e.into_inner()).extend(kept);
+        COPIES.lock().extend(kept);
     }
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     let _ = (addr, end);
@@ -245,17 +322,16 @@ fn keep_copies(addr: u64, end: u64) {
 
 /// What the site at `at` stood for, if it was given a stub.
 pub fn site_at(at: u64) -> Option<Site> {
-    SITES.lock().unwrap_or_else(|e| e.into_inner()).get(&at).copied()
+    SITES.lock().get(&at).copied()
 }
 
 /// Call sites made a `bl` to a call stub ([`call_stub`]), by address: the
 /// word the program wrote there.
-static CALL_SITES: std::sync::Mutex<std::collections::BTreeMap<u64, u32>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
+static CALL_SITES: Noted<u32> = Noted::new();
 
 /// Site `at`, which held `w`, made a `bl` or `b` to a call stub.
 pub fn note_call_site(at: u64, w: u32) {
-    CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()).insert(at, w);
+    CALL_SITES.lock().insert(at, w);
     sites_changed();
 }
 
@@ -271,7 +347,7 @@ pub fn original(at: u64, w: u32) -> u32 {
         return rewrite::SVC0;
     }
     if w & 0x7c00_0000 == rewrite::B
-        && let Some(&own) = CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()).get(&at)
+        && let Some(&own) = CALL_SITES.lock().get(&at)
     {
         return own;
     }
@@ -282,7 +358,7 @@ pub fn original(at: u64, w: u32) -> u32 {
     // A branch to nowhere: copied from a site, it is that site's
     // instruction.
     if stub_region(to).is_none() && !program_code(to) {
-        if let Some(&(copied, insn)) = COPIES.lock().unwrap_or_else(|e| e.into_inner()).get(&at)
+        if let Some(&(copied, insn)) = COPIES.lock().get(&at)
             && copied == w
         {
             return insn;
@@ -295,7 +371,7 @@ pub fn original(at: u64, w: u32) -> u32 {
     if w & 0xfc00_0000 != rewrite::B || stub_region(to).is_none() {
         return w;
     }
-    let Some(site) = SITES.lock().unwrap_or_else(|e| e.into_inner()).get(&at).copied() else {
+    let Some(site) = SITES.lock().get(&at).copied() else {
         return w;
     };
     let back = (0..STUB_WORDS as u64).any(|i| {
@@ -413,9 +489,9 @@ pub fn call_stub(site: u64, words: &[u32]) -> Option<u64> {
 /// (sites, room for call stubs).
 pub fn reset() {
     STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    SITES.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    COPIES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    SITES.lock().clear();
+    CALL_SITES.lock().clear();
+    COPIES.lock().clear();
     sites_changed();
     CALL_STUBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
@@ -427,27 +503,19 @@ pub fn reset() {
 pub fn forget(addr: u64, len: u64) {
     let end = addr.saturating_add(len);
     // Memory let go seldom held prepared code (every `munmap` comes here):
-    // the sites, their copies and the index of them by word are seen to
-    // only where there were sites.
-    if held(&SITES, addr, end) || held(&CALL_SITES, addr, end) {
+    // outside every address noted, no map is looked at; the sites, their
+    // copies and the index of them by word are seen to only where there
+    // were sites.
+    if !noted_in(addr, end) {
+        return;
+    }
+    if SITES.lock().holds(addr, end) || CALL_SITES.lock().holds(addr, end) {
         keep_copies(addr, end);
-        gone(&mut SITES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
-        gone(&mut CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
+        SITES.lock().gone(addr, end);
+        CALL_SITES.lock().gone(addr, end);
         sites_changed();
     }
-    gone(&mut COPIES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
-}
-
-/// Whether `m` has an entry from `addr` to `end`.
-fn held<V>(m: &std::sync::Mutex<std::collections::BTreeMap<u64, V>>, addr: u64, end: u64) -> bool {
-    m.lock().unwrap_or_else(|e| e.into_inner()).range(addr..end).next().is_some()
-}
-
-/// The entries of `m` from `addr` to `end` gone, at the cost of those
-/// there (most unmapped memory held no code): a split and a rejoin would
-/// cost every site of the program at each `munmap`.
-fn gone<V>(m: &mut std::collections::BTreeMap<u64, V>, addr: u64, end: u64) {
-    m.extract_if(addr..end, |_, _| true).for_each(drop);
+    COPIES.lock().gone(addr, end);
 }
 
 /// The stub region holding `pc`, if any: (start, end).
@@ -747,7 +815,7 @@ pub unsafe fn prepare(
                 unsafe { ((start + off) as *mut u32).write(orig) };
             }
         }
-        let mut sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sites = SITES.lock();
         sites.retain(|&at, _| !translated(at));
         drop(sites);
         sites_changed();
@@ -1097,7 +1165,7 @@ fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
 /// its memory given back, to the guest's room where it is in it.
 fn unplace_region(r: &ImageRegion, unmap: bool) {
     {
-        let mut sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sites = SITES.lock();
         for &(at, _) in &r.sites {
             sites.remove(&at);
         }
@@ -1380,13 +1448,26 @@ mod tests {
 
     #[test]
     fn forgetting_a_range_keeps_what_is_outside_it() {
-        let mut m: std::collections::BTreeMap<u64, u32> =
-            [(0x1000, 1), (0x2000, 2), (0x2ffc, 3), (0x3000, 4)].into();
-        super::gone(&mut m, 0x2000, 0x3000);
-        assert_eq!(m.into_iter().collect::<Vec<_>>(), [(0x1000, 1), (0x3000, 4)]);
-        let mut empty: std::collections::BTreeMap<u64, u32> = [(0x1000, 1)].into();
-        super::gone(&mut empty, 0x5000, 0x6000);
-        assert_eq!(empty.len(), 1);
+        let m: Noted<u32> = Noted::new();
+        for (at, v) in [(0x1000, 1), (0x2000, 2), (0x2ffc, 3), (0x3000, 4)] {
+            m.lock().insert(at, v);
+        }
+        m.lock().gone(0x2000, 0x3000);
+        let left: Vec<(u64, u32)> = m.lock().iter().map(|(&a, &v)| (a, v)).collect();
+        assert_eq!(left, [(0x1000, 1), (0x3000, 4)]);
+        m.lock().gone(0x5000, 0x6000);
+        assert_eq!(m.lock().len(), 2);
+    }
+
+    /// Every address a noted map takes lies within the bounds [`forget`]
+    /// looks at; a range past every one is outside them.
+    #[test]
+    fn noted_addresses_are_within_the_bounds() {
+        let m: Noted<u32> = Noted::new();
+        m.lock().insert(0x7000, 1);
+        assert!(noted_in(0x7000, 0x7004));
+        assert!(noted_in(0x6000, 0x8000));
+        assert!(!noted_in(u64::MAX - 0x1000, u64::MAX));
     }
 
     #[test]

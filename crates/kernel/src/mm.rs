@@ -191,19 +191,40 @@ impl Space {
     /// The guest unmapped `len` bytes at host address `host` and guest
     /// address `guest`: forgotten in every set. The latest mapping, unmapped
     /// whole, never goes in; placed where nothing was, with nothing
-    /// marked, it is in no set, and the lock is not taken.
+    /// marked, it is in no set, and the lock is not taken. (`munmap` takes
+    /// the latest mapping back first, to know the memory it unmaps:
+    /// [`Space::take_latest`], [`Space::unmapped_after`].)
+    #[cfg(all(test, target_os = "macos"))]
     fn unmapped(&self, host: u64, guest: u64, len: u64) {
+        let taken = self.take_latest(host, len);
+        self.unmapped_after(host, guest, len, taken);
+    }
+
+    /// The latest mapping taken back, without the lock, if it is `len`
+    /// bytes at host address `host`, about to be unmapped whole: whether
+    /// it was placed where nothing was ([`Latest::fresh`]). The range is
+    /// then the guest's memory, all of it.
+    fn take_latest(&self, host: u64, len: u64) -> Option<bool> {
         let mut fresh = false;
         let taken = self.latest.take_back(|l| {
             fresh = l.fresh;
             (l.host, l.len) == (host, len)
         });
-        if taken && fresh && !self.marked.load(Ordering::Acquire) {
+        taken.then_some(fresh)
+    }
+
+    /// The guest unmapped `len` bytes at host address `host` and guest
+    /// address `guest`, the latest mapping already taken back (`taken`, as
+    /// [`Space::take_latest`] gave it): forgotten in every set; the latest
+    /// mapping, placed where nothing was, with nothing marked, in none,
+    /// and the lock not taken.
+    fn unmapped_after(&self, host: u64, guest: u64, len: u64, taken: Option<bool>) {
+        if taken == Some(true) && !self.marked.load(Ordering::Acquire) {
             return;
         }
         // (What it replaced goes all the same, as it would with it put in
         // and taken out.)
-        let mut r = if taken { self.lock_as_they_are() } else { self.lock() };
+        let mut r = if taken.is_some() { self.lock_as_they_are() } else { self.lock() };
         r.forget(host, guest, len);
     }
 }
@@ -330,11 +351,60 @@ fn any_poisoned(start: u64, end: u64) -> bool {
 }
 
 /// The pieces of the ranges of `set` within `[start, end)`.
-fn pieces_of(set: &BTreeMap<u64, u64>, start: u64, end: u64) -> Vec<(u64, u64)> {
-    set.range(..end)
-        .filter(|&(_, &e)| e > start)
-        .map(|(&s, &e)| (s.max(start), e.min(end)))
-        .collect()
+/// The ranges of a set do not overlap ([`add_range`]), so those within it
+/// are found from its end down, as far as the first that ends at or below
+/// its start: as many looks as there are pieces, whatever the set holds
+/// below. Most often there are none or one, held with no allocation.
+fn pieces_of(set: &BTreeMap<u64, u64>, start: u64, end: u64) -> Pieces {
+    let mut down = set
+        .range(..end)
+        .rev()
+        .take_while(|&(_, &e)| e > start)
+        .map(|(&s, &e)| (s.max(start), e.min(end)));
+    let Some(last) = down.next() else { return Pieces::One(None) };
+    let Some(before) = down.next() else { return Pieces::One(Some(last)) };
+    let mut all: Vec<(u64, u64)> = [last, before].into_iter().chain(down).collect();
+    all.reverse();
+    Pieces::Many(all)
+}
+
+/// Pieces of a set of ranges within a range ([`pieces_of`]), in address
+/// order: none or one held in place, more in a vector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Pieces {
+    One(Option<(u64, u64)>),
+    Many(Vec<(u64, u64)>),
+}
+
+impl Pieces {
+    /// They, as a slice.
+    pub(crate) fn as_slice(&self) -> &[(u64, u64)] {
+        match self {
+            Pieces::One(one) => one.as_slice(),
+            Pieces::Many(v) => v,
+        }
+    }
+
+    /// They, as a vector.
+    pub(crate) fn into_vec(self) -> Vec<(u64, u64)> {
+        match self {
+            Pieces::One(one) => one.into_iter().collect(),
+            Pieces::Many(v) => v,
+        }
+    }
+}
+
+impl IntoIterator for Pieces {
+    type Item = (u64, u64);
+    type IntoIter =
+        std::iter::Chain<std::option::IntoIter<(u64, u64)>, std::vec::IntoIter<(u64, u64)>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        match self {
+            Pieces::One(one) => one.into_iter().chain(Vec::new()),
+            Pieces::Many(v) => None.into_iter().chain(v),
+        }
+    }
 }
 
 /// Whether guest address `addr` is in memory `MADV_HWPOISON` poisoned.
@@ -766,14 +836,14 @@ fn map_fixed_anon(addr: u64, len: u64, prot: libc::c_int) -> bool {
 
 /// The pieces of host range `[host, host + len)` that are guest memory
 /// ([`Ranges::guest`]), in address order.
-fn guest_pieces(host: u64, len: u64) -> Vec<(u64, u64)> {
+fn guest_pieces(host: u64, len: u64) -> Pieces {
     pieces_of(&lock_ranges().guest, host, host.saturating_add(len))
 }
 
 /// [`guest_pieces`], for the tests of other modules.
 #[cfg(test)]
 pub(crate) fn tests_guest_pieces(host: u64, len: u64) -> Vec<(u64, u64)> {
-    guest_pieces(host, len)
+    guest_pieces(host, len).into_vec()
 }
 
 /// Whether any of host range `[host, host + len)` is host memory that is
@@ -3365,20 +3435,31 @@ impl<P: Platform> Kernel<P> {
             return err(errno::EINVAL);
         }
         let host = crate::uaccess::g2h(addr);
+        let len = self.page_up(len);
         // The VM lets go of the memory before the host frees it.
-        self.platform.unmap_guest(addr, self.page_up(len));
+        self.platform.unmap_guest(addr, len);
         // Only the guest's memory goes: the rest of the range is unmapped
         // space to the guest (which Linux unmaps without complaint), or
-        // fwe's own, which stays.
+        // fwe's own, which stays. The latest mapping, unmapped whole (an
+        // allocator's, at once), is the guest's, with no set looked at.
+        let latest = SPACE.take_latest(host, len);
+        let pieces = if latest.is_some() {
+            Pieces::One(Some((host, host + len)))
+        } else {
+            guest_pieces(host, len)
+        };
         let mut r = 0;
-        for (s, e) in guest_pieces(host, self.page_up(len)) {
+        for (s, e) in pieces {
             let x = self.unmap_host(s, e - s);
             if x != 0 {
                 r = x;
             }
         }
         if r == 0 {
-            SPACE.unmapped(host, addr, self.page_up(len));
+            SPACE.unmapped_after(host, addr, len, latest);
+        } else if latest.is_some() {
+            // Still mapped: the guest's, in the set.
+            track(host, len);
         }
         r
     }
@@ -4349,11 +4430,11 @@ impl Ranges {
         let (hend, gend) = (host.saturating_add(len), guest.saturating_add(len));
         let mut v = Vec::with_capacity(8);
         for set in [&self.guest, &self.file_views, &self.wipe_on_fork] {
-            v.push(pieces_of(set, host, hend));
+            v.push(pieces_of(set, host, hend).into_vec());
         }
         for set in [&self.grows_down, &self.poisoned, &self.dont_dump, &self.dont_fork, &self.guard]
         {
-            v.push(pieces_of(set, guest, gend));
+            v.push(pieces_of(set, guest, gend).into_vec());
         }
         v
     }
@@ -4611,7 +4692,7 @@ impl<P: Platform> Kernel<P> {
     /// guest's mapping would have to replace.
     fn others_hold(&self, host: u64, len: u64) -> bool {
         crate::mmgroup::group() != 0
-            && self.platform.others_hold(host, len, &guest_pieces(host, len))
+            && self.platform.others_hold(host, len, guest_pieces(host, len).as_slice())
     }
 
     /// A place for `len` bytes on an `align` boundary near `hint`, reserved
@@ -4685,5 +4766,36 @@ mod limit_tests {
         let valgrind = Memory { data: 0, ..data };
         assert!(fits(valgrind, page, 0, 0, 8 * page, true));
         assert!(!fits(valgrind, page, 0, 0, 9 * page, true));
+    }
+}
+
+#[cfg(test)]
+mod pieces_tests {
+    use super::{BTreeMap, Pieces, add_range, pieces_of};
+
+    /// A set's pieces within a range: in address order, clipped to it,
+    /// whatever the set holds below and above, the same as every range of
+    /// the set looked at in turn.
+    #[test]
+    fn the_pieces_within_a_range_are_found_from_its_end_down() {
+        let mut set = BTreeMap::new();
+        for (at, len) in [(0x1000, 0x1000), (0x3000, 0x2000), (0x6000, 0x1000), (0x9000, 0x1000)] {
+            add_range(&mut set, at, len);
+        }
+        let every = |start: u64, end: u64| -> Vec<(u64, u64)> {
+            set.iter()
+                .filter(|&(&s, &e)| s < end && e > start)
+                .map(|(&s, &e)| (s.max(start), e.min(end)))
+                .collect()
+        };
+        for (start, end) in
+            [(0, 0x1_0000), (0x3800, 0x6800), (0x2000, 0x3000), (0x6000, 0x7000), (0x4000, 0x4800)]
+        {
+            let found = pieces_of(&set, start, end);
+            assert_eq!(found.as_slice(), every(start, end).as_slice(), "{start:#x}..{end:#x}");
+            assert_eq!(found.clone().into_iter().collect::<Vec<_>>(), every(start, end));
+        }
+        assert_eq!(pieces_of(&set, 0x2000, 0x3000), Pieces::One(None));
+        assert_eq!(pieces_of(&set, 0x6000, 0x7000), Pieces::One(Some((0x6000, 0x7000))));
     }
 }
