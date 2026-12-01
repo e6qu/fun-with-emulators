@@ -181,6 +181,9 @@ fn block(sigs: &[i32]) {
     unsafe { sigprocmask(SIG_BLOCK, &set(sigs), std::ptr::null_mut()) };
 }
 
+/// Wait until a handler has run. The signal waited for MUST be blocked
+/// here: `sigsuspend` unblocks it atomically, where an unblocked one that
+/// lands between the check and the wait is waited for in vain.
 fn suspend_until_hit() {
     let empty = set(&[]);
     while HITS.load(Ordering::SeqCst) == 0 {
@@ -333,14 +336,18 @@ fn main() {
         }
         "notify-parent" => {
             // The child may signal before the parent's `fork` returns, while
-            // musl's `fork` blocks every signal: the sender is kept either
-            // way. If it arrives before the wait, the wait returns at once.
+            // musl's `fork` blocks every signal, or after it, to a handler
+            // it reaches unblocked: the sender is kept either way. Then the
+            // parent blocks it, so one not yet come waits for `sigsuspend`,
+            // which unblocks it atomically (unblocked, one that came between
+            // the check and the wait would be waited for in vain).
             catch(SIGUSR1, 0);
             let pid = child(|| {
                 // SAFETY: plain calls.
                 unsafe { kill(getppid(), SIGUSR1) };
                 0
             });
+            block(&[SIGUSR1]);
             suspend_until_hit();
             println!("SIGUSR1 from child: {}", LAST_PID.load(Ordering::SeqCst) == pid);
             println!("{}", describe(wait_status(pid)));

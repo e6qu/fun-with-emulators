@@ -24,7 +24,9 @@ unsigned alarm(unsigned s);
 #define ETIMEDOUT 110
 
 static char stack[1 << 16] __attribute__((aligned(16)));
-static volatile unsigned *word;
+/* The pointer itself is volatile: the waiter reads it until its partner
+ * sets it, which a compiler would otherwise read once. */
+static volatile unsigned *volatile word;
 
 /* The CLONE_VM process: woken (0) or not (1) within five seconds. */
 static int waiter(void *arg) {
