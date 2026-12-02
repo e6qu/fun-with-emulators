@@ -266,6 +266,14 @@ static int urgent(void) {
     send(cli, "!", 1, 1);
     int after = epoll_wait(ep, &out, 1, 1000);
     printf("urgent: before %d, after %d events %#x\n", before, after, out.events);
+    /* Edge-triggered, then changed to level-triggered: reported while the
+     * urgent byte waits. */
+    struct epoll_event edge = {0x80000002u, 0, 9};
+    epoll_ctl(ep, 3, conn, &edge);
+    epoll_wait(ep, &out, 1, 0);
+    epoll_ctl(ep, 3, conn, &ev);
+    int one = epoll_wait(ep, &out, 1, 0), two = epoll_wait(ep, &out, 1, 0);
+    printf("level-triggered after a change: %d %d\n", one, two);
     return 0;
 }
 

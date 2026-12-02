@@ -3181,10 +3181,15 @@ fn unix_connect_to_a_full_queue_waits() {
     );
 }
 
-/// A TCP socket's urgent data reaches `epoll` as `EPOLLPRI`.
+/// A TCP socket's urgent data reaches `epoll` as `EPOLLPRI`, at every
+/// wait while it waits once its entry is changed to level-triggered.
 #[test]
 fn urgent_data_is_epollpri() {
-    c_guest_prints("sockopts", &["urgent"], "urgent: before 0, after 1 events 0x2\n");
+    c_guest_prints(
+        "sockopts",
+        &["urgent"],
+        "urgent: before 0, after 1 events 0x2\nlevel-triggered after a change: 1 1\n",
+    );
 }
 
 /// `MSG_TRUNC` returns a datagram's whole length, and `SO_LINGER` is in

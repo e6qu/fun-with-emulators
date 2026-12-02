@@ -694,7 +694,10 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
     // edge-triggered; and Linux looks at a changed entry's readiness
     // afresh, as a filter added anew does.
     if op == EPOLL_CTL_MOD {
-        for filter in [libc::EVFILT_READ, libc::EVFILT_WRITE] {
+        let urgent = tcp_socket(fd as i32).then_some(libc::EVFILT_EXCEPT);
+        for filter in
+            [Some(libc::EVFILT_READ), Some(libc::EVFILT_WRITE), urgent].into_iter().flatten()
+        {
             changes.push(libc::kevent {
                 ident: fd as libc::uintptr_t,
                 filter,
