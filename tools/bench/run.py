@@ -1507,12 +1507,17 @@ def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False
             r = run_limited(cmd, f"{name} {side}")
             times[side].append(time.perf_counter() - start)
             if r.returncode != 0:
-                # The head of the output holds a crash report's summary (a
-                # JVM's), its end what led to the failure.
+                # The whole output kept for CI's artifact (a JVM's crash
+                # report, its instructions and heap among it); the log has
+                # its head, which holds the report's summary, and its end,
+                # what led to the failure.
+                kept = os.path.abspath(f"bench-{name.split()[0].lower()}-{side}-failed.txt")
+                with open(kept, "w") as f:
+                    f.write(f"exit {r.returncode}\n--- stdout\n{r.stdout}\n--- stderr\n{r.stderr}")
                 out = r.stdout if len(r.stdout) <= 12000 else (
                     f"{r.stdout[:6000]}\n[...]\n{r.stdout[-6000:]}")
-                sys.exit(f"{name} {side} failed ({r.returncode}): {r.stderr[-3000:]}\n"
-                         f"its output: {out}")
+                sys.exit(f"{name} {side} failed ({r.returncode}), all of it in {kept}: "
+                         f"{r.stderr[-3000:]}\nits output: {out}")
             outs[side] = r.stdout
     if outs["fwe"] != outs["macOS"]:
         sys.exit(f"{name}: fwe printed {outs['fwe']!r}, macOS {outs['macOS']!r}")
