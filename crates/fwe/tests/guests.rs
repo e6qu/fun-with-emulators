@@ -7841,6 +7841,18 @@ fn fault_signals_from_another_process_reach_handlers() {
     }
 }
 
+/// A signal that comes while fwe emulates an `mrs` macOS traps, at an
+/// instruction naming `x18`, is delivered with the program's registers,
+/// not those of fwe's stub for the instruction: its handler's system call
+/// leaves the interrupted code's registers as they were
+/// (guests/c/mrsx18.c), with either C library.
+#[test]
+fn a_signal_at_an_emulated_read_of_x18_keeps_the_registers() {
+    for libc in [Libc::Glibc, Libc::Musl] {
+        c_guest_prints_on(libc, "mrsx18", &["3000"], "signals handled: yes\nreads left wrong: 0\n");
+    }
+}
+
 /// guests/c/faultsfrom.c's output, as on Linux.
 const FAULTS_FROM_OTHER: &str = "signal 11: handled 11, from its sender: yes\n\
      signal 7: handled 7, from its sender: yes\n\

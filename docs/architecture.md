@@ -322,6 +322,9 @@ knows from the file's sections and unwind table. The pieces:
   has not taken back read from its slot (`rewrite::undo`); after it, the
   rest of the stub is carried out on its registers (`rewrite::step`) and
   it is past it. Translations do the same with the words they hold.
+  Every delivery goes through this (`trap::to_program`), a signal that
+  came while a handler ran included (`trap::settle`): an `mrs` emulated in
+  a stub leaves the thread in it.
 - **The guest's `x18`:** the trap handler reads it into `Regs` and writes
   it back on return. Correctness never depends on the host preserving
   `x18`. macOS 26.4's custom-`x18` ABI is only probed

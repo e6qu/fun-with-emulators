@@ -703,15 +703,27 @@ fn is_brk(word: u32) -> bool {
 fn settle(regs: &mut Regs) {
     reblock();
     if thread::deliverable() != 0 {
-        // Going on in a translation (a way out's target): a handler's frame
-        // holds the guest's state, as at the instruction it stands for, not
-        // fwe's code, which might be gone when the handler returns.
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        if crate::jit::stands_for_program(regs.pc) {
-            crate::jit::to_guest(regs);
-        }
+        // Going on in a stub (past an `mrs` emulated in one) or in a
+        // translation (a way out's target): a handler's frame holds the
+        // program's state, as at the instruction fwe's code stands for. A
+        // stub's own state would hold a register in a scratch slot, which
+        // the handler's own stubs use, and a translation might be gone
+        // when the handler returns.
+        to_program(regs);
         KERNEL.deliver_pending(regs);
     }
+}
+
+/// `regs` stopped in fwe's code for the program (a stub fwe prepared, a
+/// translation): made the program's state, as at the instruction that code
+/// stands for. Unchanged elsewhere.
+fn to_program(regs: &mut Regs) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if !prepared_to_guest(regs) && crate::jit::stands_for_program(regs.pc) {
+        crate::jit::to_guest(regs);
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let _ = regs;
 }
 
 extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
@@ -1084,10 +1096,7 @@ fn take_async(
     // In a stub, or a translation: the guest's state as at the instruction
     // it stands for, which is what a tracer, a handler's frame or a core
     // sees.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    if !prepared_to_guest(&mut regs) && crate::jit::stands_for_program(regs.pc) {
-        crate::jit::to_guest(&mut regs);
-    }
+    to_program(&mut regs);
     KERNEL.deliver_pending(&mut regs);
     settle(&mut regs);
     regs_to(mc, &regs);
@@ -1466,12 +1475,9 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     }
     // A fault in a stub is the program's own instruction's, at its site
     // (a JIT's null checks fault on purpose, and its handler looks for
-    // the instruction it wrote).
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    if !prepared_to_guest(&mut regs) {
-        // In a translation: the guest's instruction it stands for.
-        crate::jit::to_guest(&mut regs);
-    }
+    // the instruction it wrote); in a translation, the guest's instruction
+    // it stands for.
+    to_program(&mut regs);
     // Memory `MADV_HWPOISON` poisoned fails with a bus error, and so does
     // a misaligned `sp` or `pc`, at it (macOS gives a `SIGSEGV` without
     // an address for `sp`).
