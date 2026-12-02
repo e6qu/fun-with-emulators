@@ -41,7 +41,9 @@
 //!   not held here and leave the table with copies of all, as Linux gives
 //!   the process a copy of the table; a fork child that does not share
 //!   it gets the same copy (its parent fetches them first). A process that
-//!   ends hands each descriptor no other process holds to one that stays.
+//!   ends hands each descriptor no other process holds to one that stays,
+//!   and waits until that one's server has taken it in before the table
+//!   lists it as the holder.
 //!
 //! A server never takes the kernel lock, so no process waits for another
 //! that waits for it.
@@ -468,8 +470,17 @@ fn serve(sock: i32) {
                     .into_iter()
                     .filter_map(|fd| crate::fdtable::reserve(fd).ok())
                     .collect();
-                if !fds.is_empty() {
+                let got = !fds.is_empty();
+                if got {
                     adopted().push((n, serial, fds));
+                }
+                // Told it is here, the process that handed it on lists
+                // this one as holding it ([`leave`]).
+                if token != 0
+                    && let Some(path) = crate::signote::reply_socket_path(caller, token)
+                {
+                    let status = if got { 0 } else { errno::EBADF };
+                    let _ = send_to(&path, &status.to_ne_bytes(), &[]);
                 }
             }
             _ => {}
@@ -570,8 +581,41 @@ fn fetch_from(from: Member, n: i32, serial: u64) -> Result<i32, i32> {
     let reply = crate::signote::fd_reply_socket().ok_or(errno::EMFILE)?;
     let path = crate::signote::service_path(from.0).ok_or(errno::ESRCH)?;
     send_to(&path, &request(FETCH, n, serial, reply.token), &[])?;
+    let mut b = [0u8; 4];
+    let (len, ctl) = await_reply(reply.sock, from, &mut b)?;
+    let status = if len == 4 { i32::from_ne_bytes(b) } else { errno::EIO };
+    let got = scm::receive(&ctl, 1, false);
+    if status != 0 {
+        close_all(&got.fds);
+        return Err(status);
+    }
+    got.fds.first().copied().ok_or(errno::EIO)
+}
+
+/// Hand this process's copy of number `n` (serial `serial`) to process
+/// `to`, as this one ends, and wait until its server has taken it in.
+fn hand_over(to: Member, n: i32, serial: u64) -> Result<(), i32> {
+    let reply = crate::signote::fd_reply_socket().ok_or(errno::EMFILE)?;
+    let path = crate::signote::service_path(to.0).ok_or(errno::ESRCH)?;
+    let p = scm::prepare(&[n], None, false)?;
+    if let Err(e) = send_to(&path, &request(ADOPT, n, serial, reply.token), &p.buf) {
+        p.unsent();
+        return Err(e);
+    }
+    let mut b = [0u8; 4];
+    let (len, _) = await_reply(reply.sock, to, &mut b)?;
+    match if len == 4 { i32::from_ne_bytes(b) } else { errno::EIO } {
+        0 => Ok(()),
+        e => Err(e),
+    }
+}
+
+/// The answer to a request on reply socket `sock`, into `data`, with its
+/// control bytes: waited for while process `from`, which answers it,
+/// lives.
+fn await_reply(sock: i32, from: Member, data: &mut [u8]) -> Result<(usize, Vec<u8>), i32> {
     loop {
-        let mut p = libc::pollfd { fd: reply.sock, events: libc::POLLIN, revents: 0 };
+        let mut p = libc::pollfd { fd: sock, events: libc::POLLIN, revents: 0 };
         // SAFETY: one valid pollfd.
         let r = unsafe { libc::poll(&mut p, 1, 200) };
         if r == 0 {
@@ -586,15 +630,7 @@ fn fetch_from(from: Member, n: i32, serial: u64) -> Result<i32, i32> {
             }
             return Err(errno::EIO);
         }
-        let mut b = [0u8; 4];
-        let (len, ctl) = receive(reply.sock, &mut b).ok_or(errno::EIO)?;
-        let status = if len == 4 { i32::from_ne_bytes(b) } else { errno::EIO };
-        let got = scm::receive(&ctl, 1, false);
-        if status != 0 {
-            close_all(&got.fds);
-            return Err(status);
-        }
-        return got.fds.first().copied().ok_or(errno::EIO);
+        return receive(sock, data).ok_or(errno::EIO);
     }
 }
 
@@ -741,6 +777,9 @@ impl<P: Platform> Kernel<P> {
                     self.put_at(fd, n, x.cloexec);
                     held().insert(n, serial);
                 }
+                // Fetched meanwhile from the process that handed it over:
+                // the copy here stays, the one handed over goes.
+                (Some(_), _) if held().get(&n) == Some(&serial) => close_all(&got.fds),
                 _ => {
                     close_all(&got.fds);
                     let_go(r, n, serial);
@@ -994,43 +1033,50 @@ fn let_go(r: &Record<Table>, n: i32, serial: u64) {
 }
 
 /// This process leaves the table it shares: as it ends (`ending`), each
-/// descriptor no other process holds goes to one that stays.
+/// descriptor no other process holds goes to one that stays. Each is
+/// handed over, and taken in there, before the table lists that process
+/// as holding it: a call of its meanwhile finds it held here still, and
+/// fetched from here, never listed as its own and missing.
 pub fn leave(ending: bool) {
     let Some(r) = active().then(record).flatten() else { return };
     let me = me();
     let mine = held().clone();
-    let mut handed: Vec<(i32, u64, Member)> = Vec::new();
+    let (heir, alone) = {
+        let t = r.get();
+        let heir = t.members.iter().copied().find(|&m| m != me && alive_kept(m));
+        let alone: Vec<(i32, u64)> = mine
+            .iter()
+            .filter(|&(n, s)| {
+                t.open.get(n).is_some_and(|x| x.serial == *s && x.holders.iter().all(|h| *h == me))
+            })
+            .map(|(&n, &s)| (n, s))
+            .collect();
+        (heir.filter(|_| ending), alone)
+    };
+    let handed: Vec<(i32, u64)> = match heir {
+        Some(h) => alone.into_iter().filter(|&(n, s)| hand_over(h, n, s).is_ok()).collect(),
+        None => Vec::new(),
+    };
     let _ = r.update(|t| {
         t.members.retain(|m| *m != me && alive_kept(*m));
-        let heir = t.members.first().copied();
         for (&n, &serial) in &mine {
             let Some(x) = t.open.get_mut(&n) else { continue };
             if x.serial != serial {
                 continue;
             }
             x.holders.retain(|h| *h != me);
+            if let Some(h) = heir
+                && handed.contains(&(n, serial))
+                && !x.holders.contains(&h)
+            {
+                x.holders.push(h);
+            }
             if x.holders.is_empty() {
-                match heir {
-                    Some(h) if ending => {
-                        x.holders.push(h);
-                        handed.push((n, serial, h));
-                    }
-                    _ => {
-                        t.open.remove(&n);
-                    }
-                }
+                t.open.remove(&n);
             }
         }
         Ok(())
     });
-    for (n, serial, h) in handed {
-        let Some(path) = crate::signote::service_path(h.0) else { continue };
-        if let Ok(p) = scm::prepare(&[n], None, false)
-            && send_to(&path, &request(ADOPT, n, serial, 0), &p.buf).is_err()
-        {
-            p.unsent();
-        }
-    }
     // The server's thread, woken by a request of no kind, sees its socket
     // is no longer the server's, closes it and ends.
     if SERVER.swap(-1, Ordering::SeqCst) >= 0 {
