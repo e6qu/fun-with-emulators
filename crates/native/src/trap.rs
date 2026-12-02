@@ -714,18 +714,26 @@ fn settle(regs: &mut Regs) {
     }
 }
 
-extern "C" fn on_sigtrap(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     fwe_kernel::timing::signal(sig);
     let in_guest = IN_GUEST.with(Cell::get);
     // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
     let pc = unsafe { (*(*(ctx as *mut Ucontext)).uc_mcontext).ss.pc };
     // macOS's siginfo does not tell a trap from a sent SIGTRAP (both have
-    // code 0), so look at the instruction: anything but a `brk` means the
-    // signal was sent by another process, a signal for the guest.
+    // code 0), so look at the instruction. Anything but a `brk` is a trap
+    // the host left pending (a thread's `brk` trapped as another signal was
+    // being delivered to it, and this one came once that handler unblocked
+    // signals, somewhere else), or a signal from a process fwe did not
+    // start, which is taken as a fault: dropped. The `brk` traps again when
+    // its thread gets back to it. fwe's own processes never send each other
+    // the host's SIGTRAP: theirs goes through the mailbox, and a process's
+    // own is recorded directly (`Kernel::sys_kill`).
     // SAFETY: the thread was executing at `pc`, so it is mapped.
     if !unsafe { insn(pc) }.is_some_and(is_brk) {
-        // SAFETY: `info` is valid for SA_SIGINFO handlers.
-        take_async(sig, || unsafe { host::signal_info(sig, info) }, ctx, guest_interrupted(ctx));
+        fwe_kernel::timing::faulted(
+            fwe_kernel::timing::Fault::Sent,
+            fwe_kernel::timing::call_began(),
+        );
         return;
     }
     // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.

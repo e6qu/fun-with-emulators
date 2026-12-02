@@ -2927,6 +2927,21 @@ fn a_parent_death_signal_the_host_lacks_reaches_its_handler() {
     }
 }
 
+/// A fault signal as the parent-death signal (`SIGSEGV`, `SIGTRAP`)
+/// reaches the handler too, as on Linux, though the host's form of it
+/// would look like a fault of the process's own.
+#[test]
+fn a_parent_death_fault_signal_reaches_its_handler() {
+    for sig in ["11", "5"] {
+        c_guest_prints_on(
+            Libc::Musl,
+            "pdeathpwr",
+            &[sig],
+            "the handler ran: yes\nepoll_wait: EINTR\n",
+        );
+    }
+}
+
 /// A pipe several processes' epoll sets watch with `EPOLLEXCLUSIVE` wakes
 /// exactly one of them for each byte written, as LTP's `epoll_wait16`
 /// checks.

@@ -537,6 +537,13 @@ jobs:
       # The Vulkan benchmark for macOS, with Homebrew's headers.
       - run: clang -O2 -I"$(brew --prefix)/include" -o vkbench-mac tools/bench/vkbench.c
       - run: chmod +x bench vkbench && python3 tools/bench/run.py macos --fwe target/release/fwe --bench ./bench --native ./bench-mac --brew "$(brew --prefix)" --cache target/bench-cache --roots "$RUNNER_TEMP/bench-roots" --xvfb "$(brew --prefix)/bin/Xvfb" --vkbench ./vkbench --vkbench-native ./vkbench-mac --linux linux.json --out macos.json
+      # fwe processes that died of a signal during the run, failed or not:
+      # a guest program killed by one nobody sent is a bug of fwe's.
+      - if: always()
+        run: |
+          mkdir -p crash-reports
+          cp ~/Library/Logs/DiagnosticReports/fwe* crash-reports/ 2>/dev/null || true
+          echo "fwe crash reports: $(find crash-reports -type f | wc -l)"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -549,10 +556,9 @@ jobs:
             bench-*.vmmap
             bench-*.pcs
             bench-*.trace
+            crash-reports
       - if: failure()
         run: |
-          mkdir -p crash-reports
-          cp ~/Library/Logs/DiagnosticReports/fwe* crash-reports/ 2>/dev/null || true
           /usr/bin/log show --last 30m --style compact --predicate 'eventMessage CONTAINS[c] "fwe" AND NOT eventMessage CONTAINS "CT signature"' | grep -i -E 'kill|crash|exception|unrecoverable' | tail -40 || true
       - if: failure()
         uses: actions/upload-artifact@v4

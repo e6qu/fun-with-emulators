@@ -3107,7 +3107,7 @@ fwe's own traps rather than faults meant for the guest:
 | `SIGTRAP` at the gate's `brk #0x4c5a` | a system call the gate does not finish itself | the call's result, a signal delivered |
 | `SIGSEGV`/`SIGBUS` at a system-call stub's first store | the guest's `sp` takes no store: the system call, run as the trap runs it | the call's result |
 | `SIGTRAP` at any other `brk` | the guest's own breakpoint | `SIGTRAP`, `si_addr` the `brk` |
-| `SIGTRAP` where the pc holds no `brk` | sent by another process | a relayed `SIGTRAP` |
+| `SIGTRAP` where the pc holds no `brk` | a `brk`'s trap the host left pending while it delivered another signal (fwe's processes send each other `SIGTRAP` through the mailbox, never the host's), or one from a process fwe did not start: dropped, the `brk` traps again when its thread gets back to it | nothing |
 | `SIGILL` at `mrs <Xt>, ctr_el0` | emulated | the value, as Linux lets EL0 read it |
 | `SIGSEGV`/`SIGBUS` fetching code made executable at run time, or writing a page code was translated from; `SIGTRAP` at a translation's way out | the block translated, the translations dropped and the write retried, or the way out followed ([jit.md](jit.md)) | nothing |
 | `SIGBUS` for an access the page's protection forbids (macOS reports some so) | turned into Linux's signal for it | `SIGSEGV` |

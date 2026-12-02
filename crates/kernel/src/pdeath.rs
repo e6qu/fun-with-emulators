@@ -8,7 +8,8 @@
 //! parent for the first process of a run) and then sends the signal to
 //! this process: through the host for a signal it has (a
 //! `SIGKILL` as the kill relay, so a VM process tears its VM down first),
-//! or recorded for one it lacks. A parent that had ended already when the
+//! or recorded for one it lacks and for a fault signal, which the host
+//! could not tell from a fault. A parent that had ended already when the
 //! signal was set sends none, as on Linux. A fork child starts without one
 //! ([`forked`]); an `execve` keeps it ([`save`], [`restore`]) unless it
 //! raises privilege, and a change of credentials clears it, as on Linux.
@@ -178,13 +179,18 @@ fn wait(kq: i32) {
 #[cfg(not(target_os = "macos"))]
 fn wait(_: i32) {}
 
-/// Send `sig` (a Linux signal) to this process, as the parent's end does.
+/// Send `sig` (a Linux signal) to this process, as the parent's end does:
+/// through the host if it has the signal, recorded if it lacks it or it is
+/// a fault signal, whose host form the process could not tell from a
+/// fault of its own (as its own `kill` of one is recorded).
 #[cfg(target_os = "macos")]
 fn deliver(sig: u64) {
+    use fwe_abi::signal as s;
     if sig == 0 {
         return;
     }
-    match crate::host::signal_to_host(sig) {
+    let fault = matches!(sig, s::SIGSEGV | s::SIGBUS | s::SIGILL | s::SIGFPE | s::SIGTRAP);
+    match crate::host::signal_to_host(sig).filter(|_| !fault) {
         Some(h) => {
             crate::host::kill_process(crate::host::pid(), h);
         }
