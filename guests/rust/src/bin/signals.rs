@@ -711,62 +711,6 @@ fn main() {
             wait_status(pid);
             println!("SIGTRAP from another process: lost {lost} of 100");
         }
-        // The fault signals another process sends: each reaches the
-        // child's handler, from its sender, and the child runs on.
-        "faults-from-other" => {
-            static ACK: AtomicI32 = AtomicI32::new(-1);
-            extern "C" fn acked(sig: i32, info: *mut SigInfo, _ctx: *mut u8) {
-                // SAFETY: SA_SIGINFO handlers get a valid siginfo; plain
-                // system call.
-                let from_parent = unsafe { (*info).pid == getppid() };
-                let b = [sig as u8, u8::from(from_parent)];
-                // SAFETY: a pipe's write end and a valid buffer.
-                unsafe { write(ACK.load(Ordering::SeqCst), b.as_ptr().cast(), 2) };
-            }
-            const SIGILL: i32 = 4;
-            const SIGBUS: i32 = 7;
-            let sigs = [SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP];
-            let mut p = [0i32; 2];
-            // SAFETY: a valid out-array.
-            unsafe { pipe(p.as_mut_ptr()) };
-            ACK.store(p[1], Ordering::SeqCst);
-            let pid = child(|| {
-                let act = SigAction {
-                    handler: acked as *const () as usize,
-                    mask: SigSet([0; 16]),
-                    flags: SA_SIGINFO,
-                    restorer: 0,
-                };
-                // SAFETY: a valid sigaction; plain calls.
-                unsafe {
-                    for sig in sigs {
-                        sigaction(sig, &act, std::ptr::null_mut());
-                    }
-                    write(p[1], b"rr".as_ptr().cast(), 2);
-                    loop {
-                        pause();
-                    }
-                }
-            });
-            let mut b = [0u8; 2];
-            // SAFETY: plain calls on the pipe and the child.
-            unsafe {
-                read(p[0], b.as_mut_ptr().cast(), 2);
-                for sig in sigs {
-                    kill(pid, sig);
-                    let mut fds = [libc_pollfd { fd: p[0], events: 1, revents: 0 }];
-                    if poll(fds.as_mut_ptr(), 1, 30_000) == 1
-                        && read(p[0], b.as_mut_ptr().cast(), 2) == 2
-                    {
-                        println!("signal {sig}: handled {}, from its sender: {}", b[0], b[1] == 1);
-                    } else {
-                        println!("signal {sig}: not handled");
-                    }
-                }
-                kill(pid, SIGKILL);
-            }
-            println!("the child: {}", describe(wait_status(pid)));
-        }
         // A real-time signal sent to the process itself.
         "rt-self" => {
             catch(SIGRT, 0);

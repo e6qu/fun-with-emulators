@@ -3498,9 +3498,12 @@ fn hv_processes_share_a_descriptor_table() {
 /// guest, never for a fault, which would end the process.
 #[test]
 fn hv_fault_signals_from_another_process_reach_handlers() {
+    let prog = build_c_dynamic("faultsfrom", Libc::Musl, true);
+    let root = libc_rootfs(Libc::Musl, "vm-faultsfrom");
     let Some(mut cmd) = hv_command() else { return };
-    cmd.arg("--vm").arg("--strace").arg(rust_guest("signals")).arg("faults-from-other");
-    let out = run_hv(cmd, "faults-from-other");
+    cmd.arg("--vm").arg("--strace").arg("--root").arg(&root).arg(&prog);
+    let out = run_hv(cmd, "faultsfrom");
+    let _ = std::fs::remove_dir_all(&root);
     assert_eq!(stdout(&out), FAULTS_FROM_OTHER, "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0));
 }
@@ -7829,18 +7832,21 @@ fn sent_fault_signals_reach_handlers() {
 
 /// The fault signals (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGTRAP`)
 /// another process sends reach the handlers of the one they are sent to,
-/// with their sender, though the host cannot tell them from faults.
+/// with their sender, though the host cannot tell them from faults
+/// (guests/c/faultsfrom.c), with either C library.
 #[test]
 fn fault_signals_from_another_process_reach_handlers() {
-    assert_eq!(signals("faults-from-other"), FAULTS_FROM_OTHER);
+    for libc in [Libc::Glibc, Libc::Musl] {
+        c_guest_prints_on(libc, "faultsfrom", &[], FAULTS_FROM_OTHER);
+    }
 }
 
-/// [`fault_signals_from_another_process_reach_handlers`]' output.
-const FAULTS_FROM_OTHER: &str = "signal 11: handled 11, from its sender: true\n\
-     signal 7: handled 7, from its sender: true\n\
-     signal 4: handled 4, from its sender: true\n\
-     signal 8: handled 8, from its sender: true\n\
-     signal 5: handled 5, from its sender: true\n\
+/// guests/c/faultsfrom.c's output, as on Linux.
+const FAULTS_FROM_OTHER: &str = "signal 11: handled 11, from its sender: yes\n\
+     signal 7: handled 7, from its sender: yes\n\
+     signal 4: handled 4, from its sender: yes\n\
+     signal 8: handled 8, from its sender: yes\n\
+     signal 5: handled 5, from its sender: yes\n\
      the child: killed by 9\n";
 
 /// A real-time signal sent to the process wakes the thread that waits for
