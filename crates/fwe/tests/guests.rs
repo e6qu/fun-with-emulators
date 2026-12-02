@@ -5203,8 +5203,12 @@ fn hv_upstream_runsc_runs_a_program_in_the_vm() {
     cmd.arg("--vm").arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
     cmd.args(["--gvisor", "--runsc-debug-log=/tmp/runsc", "--root"]).arg(&root);
     cmd.args(["/bin/echo", "hello from gVisor in the VM"]);
-    let out = run_hv_for(cmd, "runsc do", Duration::from_secs(1800));
-    if !out.status.success() {
+    // A run that fails its checks (a timeout, a rule the stand-in saw
+    // broken) panics: its logs are kept first.
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_hv_for(cmd, "runsc do", Duration::from_secs(1800))
+    }));
+    if !run.as_ref().is_ok_and(|out| out.status.success()) {
         print_last_calls(&trace);
     }
     // runsc's logs and the run's failed calls, kept in `test-traces` for CI.
@@ -5216,6 +5220,7 @@ fn hv_upstream_runsc_runs_a_program_in_the_vm() {
     );
     let _ = std::fs::copy(&trace, kept.join("runsc-vm.trace"));
     let _ = std::fs::remove_dir_all(&root);
+    let out = run.unwrap_or_else(|e| std::panic::resume_unwind(e));
     assert_eq!(
         stdout(&out),
         "hello from gVisor in the VM\n",
