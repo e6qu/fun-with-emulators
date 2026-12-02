@@ -255,14 +255,22 @@ fn main() {
             let mut b = 0u8;
             // SAFETY: a valid buffer of one byte.
             unsafe { read(ready[0], (&raw mut b).cast(), 1) };
-            let mut listed: Vec<i32> = std::fs::read_dir(format!("/proc/{child}/fd"))
-                .unwrap()
-                .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
-                .collect();
-            listed.sort_unstable();
-            println!("the child's descriptors: {listed:?}");
-            // Any more, named by what they are open on (none, on Linux).
-            for fd in listed.iter().filter(|&&fd| fd > 6) {
+            let list = |pid: &str| -> Vec<i32> {
+                let mut l: Vec<i32> = std::fs::read_dir(format!("/proc/{pid}/fd"))
+                    .unwrap()
+                    .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+                    .collect();
+                l.sort_unstable();
+                l
+            };
+            // A fork's table is its parent's (with whatever both were
+            // given by those that started them): the child's listing holds
+            // nothing the parent's own does not.
+            let own = list("self");
+            let beyond: Vec<i32> =
+                list(&child.to_string()).into_iter().filter(|fd| !own.contains(fd)).collect();
+            println!("the child's descriptors beyond the parent's: {beyond:?}");
+            for fd in &beyond {
                 let to = std::fs::read_link(format!("/proc/{child}/fd/{fd}"));
                 println!("  {fd}: {to:?}");
             }

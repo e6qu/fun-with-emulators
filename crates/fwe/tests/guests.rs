@@ -9099,10 +9099,12 @@ fn descriptor_limit_bounds_the_guest() {
 }
 
 /// Another process's `/proc/<pid>/fd` lists its own descriptors, none of
-/// fwe's (its root directory's among them), whatever limit it set itself.
+/// fwe's (its root directory's among them), whatever limit it set itself:
+/// a forked child's are its parent's own (with any that whatever started
+/// the test passed down to both).
 #[test]
 fn another_process_lists_only_its_own_descriptors() {
-    assert_eq!(fds("others"), "the child's descriptors: [0, 1, 2, 3, 4, 5, 6]\n");
+    assert_eq!(fds("others"), "the child's descriptors beyond the parent's: []\n");
 }
 
 /// The numbers past the guest's soft `RLIMIT_NOFILE` are none of its
