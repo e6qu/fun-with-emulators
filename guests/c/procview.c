@@ -1,7 +1,8 @@
 /* What each process is, as /proc shows it: its command line, state,
  * parent, pid in its namespace and signal masks, its descriptors (the
- * first 200, by number) with what each names, and each thread's state and
- * the call it is in; then the Unix sockets. The test harness prints it for
+ * first 200, by number) with what each names, and each thread's state;
+ * then the Unix sockets. (fwe has no /proc/<pid>/syscall: the host's
+ * samples of a timed-out run tell where each thread waits.) The test harness prints it for
  * a run that timed out, run in the run's own root, whatever that root
  * holds besides its libc (a shell or none).
  *
@@ -142,11 +143,7 @@ static void one(int pid) {
     for (int i = 0; i < ntasks; i++) {
         snprintf(path, sizeof path, "/proc/%d/task/%d/stat", pid, tasks[i]);
         slurp(path);
-        char state = stat_state();
-        snprintf(path, sizeof path, "/proc/%d/task/%d/syscall", pid, tasks[i]);
-        long m = slurp(path);
-        if (m > 0 && buf[m - 1] == '\n') buf[m - 1] = 0;
-        printf("  task %d: %c %s\n", tasks[i], state, buf);
+        printf("  task %d: %c\n", tasks[i], stat_state());
     }
 }
 
