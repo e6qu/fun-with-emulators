@@ -37,9 +37,18 @@
 //! takes it (one runs whenever a Unix socket goes away). Linux collects
 //! only cycles no process can reach. So a message that passes sockets
 //! gets a bundle that holds them too (*keeps*), and the sender holds the
-//! bundle until its receiver has read it ([`PENDING`]): reachable through
-//! it, the sockets are left alone. The receiver closes the keeps as it
-//! takes the message, so no reference outlives it.
+//! bundle until the message has left flight ([`PENDING`]): reachable
+//! through it, the sockets are left alone. The receiver closes the keeps
+//! as it takes the message, so no reference outlives it. A message never
+//! read goes with its receiver's socket, as on Linux, and what it passed
+//! with it: one end of a stream socket pair, the *lifeline*, goes last in
+//! the message, and the receiver closes it as it takes the message, as the
+//! host does as it disposes of one never taken; either way the other end,
+//! the sender's, reads end-of-file, and the sender lets go of the bundle
+//! then ([`watch`]), whatever its threads are doing. (A datagram pair's
+//! end reads no end-of-file as its peer closes, so the bundle cannot be
+//! its own lifeline.) A process forked meanwhile holds none of its
+//! parent's bundles.
 
 use crate::snapshot::{Dec, Enc};
 use fwe_abi::errno;
@@ -52,6 +61,8 @@ const UCRED: usize = 12;
 /// A bundle's send buffer size: what marks one (an odd size no socket of
 /// fwe's or a program's is given).
 const BUNDLE_MARK: libc::c_int = 196_613;
+/// A lifeline's send buffer size: what marks one ([`watch`]).
+const LIFELINE_MARK: libc::c_int = 196_617;
 /// The manifest's first word.
 const MAGIC: u64 = 0x6677_655f_7363_6d32;
 /// Descriptors per datagram of companions in the bundle.
@@ -147,13 +158,15 @@ pub fn parse(ctl: &[u8]) -> Result<Outgoing, i32> {
     Ok(out)
 }
 
-/// A message's host control data, ready to send: the `SCM_RIGHTS` message
-/// and the bundle that goes with it. Once dropped, the bundle's end that
-/// was sent is kept until the receiver has taken what it holds
-/// ([`PENDING`]); the other is closed.
+/// A message's host control data, ready to send: the `SCM_RIGHTS` message,
+/// and the bundle and lifeline that go with it (each `[kept, sent]`, the
+/// bundle's kept end the one written to). Once dropped, the sender keeps
+/// the bundle and its lifeline's other end until the message has left
+/// flight ([`PENDING`]).
 pub struct Prepared {
     pub buf: Vec<u8>,
     bundle: Option<[i32; 2]>,
+    lifeline: Option<[i32; 2]>,
     /// The host objects sent in place of descriptors to a process of the
     /// host's ([`prepare`]), closed once sent.
     objects: Vec<std::os::fd::OwnedFd>,
@@ -168,8 +181,8 @@ impl Prepared {
     /// held of the store's files goes.
     pub fn unsent(mut self) {
         self.objects.clear();
-        for fd in self.bundle.take().into_iter().flatten() {
-            // SAFETY: the bundle's ends, made by `prepare`.
+        for fd in self.bundle.take().into_iter().chain(self.lifeline.take()).flatten() {
+            // SAFETY: the bundle's and the lifeline's ends, made by `prepare`.
             unsafe { libc::close(fd) };
         }
         for state in self.stored.drain(..) {
@@ -180,21 +193,160 @@ impl Prepared {
 
 impl Drop for Prepared {
     fn drop(&mut self) {
-        let Some([w, r]) = self.bundle else { return };
-        // SAFETY: the end written to, made by `prepare`.
-        unsafe { libc::close(w) };
+        let (Some([w, r]), Some([life, sent])) = (self.bundle, self.lifeline) else { return };
+        // SAFETY: the bundle's end written to, and the lifeline's end sent
+        // (its copy in flight stays), made by `prepare`.
+        unsafe {
+            libc::close(w);
+            libc::close(sent);
+        }
         let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        p.push(r);
         sweep(&mut p);
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if watch(life, serial) {
+            p.push(Pending { bundle: r, life, serial });
+        } else {
+            // Unwatched, it would outlive the message: let go at once (as a
+            // sender that ends does, the manifest kept for the receiver).
+            settle(r);
+            // SAFETY: the bundle's and the lifeline's ends, no longer
+            // anyone's here.
+            unsafe {
+                libc::close(r);
+                libc::close(life);
+            }
+        }
     }
 }
 
-/// The bundles sent and not yet emptied by their receivers. The host
-/// collects descriptors in flight that no process holds, and a collection
-/// that runs while a message is on its way can take a bundle held only
-/// in flight for unreachable and empty it, so the sender holds each until
-/// its receiver has read it (or the sender ends).
-pub(crate) static PENDING: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+/// The next pending bundle's serial: what tells a bundle from a later one
+/// given the same descriptor number ([`watch`]).
+static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The kqueue the watcher thread ([`watch`]) waits on (-1 before it
+/// starts, and in a fork child, which has neither).
+static WATCHER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// Watch the lifeline end `life` kept for pending bundle `serial`: its
+/// other end's closing (its message gone from flight, taken or disposed
+/// of) makes it read end-of-file, and the watcher thread then lets go of
+/// the bundle. Whether it is watched.
+fn watch(life: i32, serial: u64) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut kq = WATCHER.load(SeqCst);
+    if kq < 0 {
+        // SAFETY: a new kqueue, moved into the reserved range.
+        let made = unsafe { libc::kqueue() };
+        let Ok(made) = crate::fdtable::reserve(made) else { return false };
+        // Started under PENDING's lock, held by the caller: one watcher.
+        // Signals are for the guest's threads, never this one: it starts
+        // with them all blocked.
+        let started = crate::host::with_signals_blocked(|| {
+            std::thread::Builder::new().name("fwe-bundles".into()).spawn(move || watcher(made))
+        });
+        if started.is_err() {
+            // SAFETY: the kqueue made above, unused.
+            unsafe { libc::close(made) };
+            return false;
+        }
+        WATCHER.store(made, SeqCst);
+        kq = made;
+    }
+    // Nothing is ever written to it: it is readable at its end only.
+    let change = libc::kevent {
+        ident: life as libc::uintptr_t,
+        filter: libc::EVFILT_READ,
+        flags: libc::EV_ADD | libc::EV_CLEAR,
+        fflags: 0,
+        data: 0,
+        udata: serial as *mut libc::c_void,
+    };
+    // SAFETY: one change, no events asked for.
+    let r = unsafe { libc::kevent(kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+    if crate::trace::file().is_some() {
+        crate::trace::note_to_file(&format!("bundle {serial}: its lifeline {life} watched: {r}"));
+    }
+    r == 0
+}
+
+/// The watcher thread: closes each pending bundle whose lifeline closed.
+fn watcher(kq: i32) {
+    loop {
+        // SAFETY: zeroed bytes are a valid `kevent`.
+        let mut ev: [libc::kevent; 16] = unsafe { std::mem::zeroed() };
+        // SAFETY: room for 16 events, no timeout.
+        let n =
+            unsafe { libc::kevent(kq, std::ptr::null(), 0, ev.as_mut_ptr(), 16, std::ptr::null()) };
+        if n < 0 {
+            if crate::host::last_errno().is(libc::EINTR) {
+                continue;
+            }
+            return;
+        }
+        let gone: Vec<(i32, u64)> = ev[..n as usize]
+            .iter()
+            .filter(|e| e.flags & libc::EV_EOF != 0)
+            .map(|e| (e.ident as i32, e.udata as u64))
+            .collect();
+        if gone.is_empty() {
+            continue;
+        }
+        let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        p.retain(|e| {
+            if !gone.contains(&(e.life, e.serial)) {
+                return true;
+            }
+            if crate::trace::file().is_some() {
+                crate::trace::note_to_file(&format!(
+                    "bundle {}: its message left flight, let go",
+                    e.serial
+                ));
+            }
+            e.close();
+            false
+        });
+    }
+}
+
+/// A fork child: the bundles it inherited are its parent's to hold, and
+/// it has no watcher.
+#[cfg(not(target_os = "linux"))]
+pub fn forked_child() {
+    WATCHER.store(-1, std::sync::atomic::Ordering::SeqCst);
+    let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    for e in p.drain(..) {
+        e.close();
+    }
+}
+
+/// A bundle whose message is in flight still ([`PENDING`]).
+pub(crate) struct Pending {
+    /// The bundle's end sent, held.
+    bundle: i32,
+    /// The lifeline's end kept, watched ([`watch`]).
+    life: i32,
+    /// What tells this bundle from a later one given the same numbers.
+    serial: u64,
+}
+
+impl Pending {
+    /// Let go of the bundle and its lifeline.
+    fn close(&self) {
+        // SAFETY: the pending bundle's and lifeline's ends, this process's.
+        unsafe {
+            libc::close(self.bundle);
+            libc::close(self.life);
+        }
+    }
+}
+
+/// The bundles sent whose messages are in flight still, each with its
+/// serial ([`watch`]). The host collects descriptors in flight that no
+/// process holds, and a collection that runs while a message is on its
+/// way can take a bundle held only in flight for unreachable and empty
+/// it, so the sender holds each until its message has left flight
+/// (taken, or disposed of with its receiver's socket), or ends.
+pub(crate) static PENDING: std::sync::Mutex<Vec<Pending>> = std::sync::Mutex::new(Vec::new());
 
 /// The manifests of bundles whose senders ended, or changed program,
 /// before their receivers read them ([`settle_pending`]): each by its
@@ -241,38 +393,45 @@ fn settled() -> Option<&'static crate::shared::Record<Settled>> {
 /// receiver reading at once finds one or the other).
 pub fn settle_pending() {
     let p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-    for &b in p.iter() {
-        let Some((data, _)) = take_datagram(b, true) else { continue };
-        if !data.starts_with(&MAGIC.to_le_bytes()) {
-            continue;
-        }
-        let (Some(r), Some(id)) = (settled(), crate::net::socket_id(b)) else {
-            if crate::trace::file().is_some() {
-                crate::trace::note_to_file(&format!(
-                    "bundle {b}: unread as its sender ends, and its manifest not kept (no store, \
-                     or no identity)"
-                ));
-            }
-            continue;
-        };
+    for e in p.iter() {
+        settle(e.bundle);
+    }
+}
+
+/// Keep bundle `b`'s manifest for its receiver ([`Settled`]), and take
+/// the manifest and what it holds out of it: its sender lets go of it
+/// before its message has left flight.
+fn settle(b: i32) {
+    let Some((data, _)) = take_datagram(b, true) else { return };
+    if !data.starts_with(&MAGIC.to_le_bytes()) {
+        return;
+    }
+    let (Some(r), Some(id)) = (settled(), crate::net::socket_id(b)) else {
         if crate::trace::file().is_some() {
             crate::trace::note_to_file(&format!(
-                "bundle {b} ({id:#x}): unread as its sender ends, its manifest kept"
+                "bundle {b}: unread as its sender ends, and its manifest not kept (no store, \
+                 or no identity)"
             ));
         }
-        let _ = r.update(|s| {
-            s.count += 1;
-            let at = s.count;
-            s.by_id.insert(id, (at, data));
-            while s.by_id.len() > SETTLED_MOST {
-                let oldest = s.by_id.iter().min_by_key(|(_, (at, _))| *at).map(|(&id, _)| id);
-                oldest.map(|id| s.by_id.remove(&id));
-            }
-            Ok(())
-        });
-        if let Some((_, fds)) = recv_datagram(b) {
-            close_all(fds);
+        return;
+    };
+    if crate::trace::file().is_some() {
+        crate::trace::note_to_file(&format!(
+            "bundle {b} ({id:#x}): unread as its sender ends, its manifest kept"
+        ));
+    }
+    let _ = r.update(|s| {
+        s.count += 1;
+        let at = s.count;
+        s.by_id.insert(id, (at, data));
+        while s.by_id.len() > SETTLED_MOST {
+            let oldest = s.by_id.iter().min_by_key(|(_, (at, _))| *at).map(|(&id, _)| id);
+            oldest.map(|id| s.by_id.remove(&id));
         }
+        Ok(())
+    });
+    if let Some((_, fds)) = recv_datagram(b) {
+        close_all(fds);
     }
 }
 
@@ -307,8 +466,9 @@ fn forget_settled(b: i32) {
 }
 
 /// Close the pending bundles their receivers have emptied.
-fn sweep(p: &mut Vec<i32>) {
-    p.retain(|&b| {
+fn sweep(p: &mut Vec<Pending>) {
+    p.retain(|e| {
+        let b = e.bundle;
         let mut n: libc::c_int = 0;
         let mut l = 4 as libc::socklen_t;
         // SAFETY: valid out-parameters on fwe's own descriptor.
@@ -323,8 +483,7 @@ fn sweep(p: &mut Vec<i32>) {
         };
         let keep = r == 0 && n > 0;
         if !keep {
-            // SAFETY: as above, no longer needed.
-            unsafe { libc::close(b) };
+            e.close();
         }
         keep
     });
@@ -387,7 +546,7 @@ pub fn prepare(fds: &[i32], creds: Option<Creds>, host_peer: bool) -> Result<Pre
             .filter_map(|(i, &fd)| Some((i, crate::sockstate::export(fd)?)))
             .collect()
     };
-    let mut p = Prepared { buf: Vec::new(), bundle: None, objects, stored };
+    let mut p = Prepared { buf: Vec::new(), bundle: None, lifeline: None, objects, stored };
     if creds.is_some()
         || exports.iter().any(Option::is_some)
         || !files.is_empty()
@@ -413,6 +572,16 @@ pub fn prepare(fds: &[i32], creds: Option<Creds>, host_peer: bool) -> Result<Pre
             }
         }
         host.push(ends[1]);
+        match make_lifeline() {
+            Ok(life) => {
+                p.lifeline = Some(life);
+                host.push(life[1]);
+            }
+            Err(e) => {
+                p.unsent();
+                return Err(e);
+            }
+        }
     }
     if !host.is_empty() {
         p.buf = host_rights(&host);
@@ -649,6 +818,66 @@ fn take_datagram(b: i32, peek: bool) -> Option<(Vec<u8>, Vec<i32>)> {
 }
 
 /// Whether `fd` is a bundle: a datagram socket with the bundle's mark.
+/// Descriptor `fd`, if any, closed as this is dropped.
+struct Closing(Option<i32>);
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        if let Some(fd) = self.0 {
+            // SAFETY: a descriptor received for fwe, taken by nothing else.
+            unsafe { libc::close(fd) };
+        }
+    }
+}
+
+/// Whether `fd` is a bundle's lifeline ([`LIFELINE_MARK`]).
+fn is_lifeline(fd: i32) -> bool {
+    let opt = |name: libc::c_int| {
+        let mut v: libc::c_int = 0;
+        let mut l = 4 as libc::socklen_t;
+        // SAFETY: valid out-parameters.
+        let r = unsafe {
+            libc::getsockopt(fd, libc::SOL_SOCKET, name, (&mut v as *mut i32).cast(), &mut l)
+        };
+        if r == 0 { v } else { -1 }
+    };
+    opt(libc::SO_TYPE) == libc::SOCK_STREAM && opt(libc::SO_SNDBUF) == LIFELINE_MARK
+}
+
+/// A lifeline: a stream socket pair in the reserved range, `[kept, sent]`,
+/// the end sent marked ([`LIFELINE_MARK`]).
+fn make_lifeline() -> Result<[i32; 2], i32> {
+    let mut sv = [0i32; 2];
+    // SAFETY: a valid out-array of two descriptors.
+    if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) } != 0 {
+        return Err(last());
+    }
+    let mut ends = [-1i32; 2];
+    for (i, fd) in sv.into_iter().enumerate() {
+        match crate::fdtable::reserve(fd) {
+            Ok(r) => ends[i] = r,
+            Err(e) => {
+                for &f in ends.iter().chain(&sv[i + 1..]).filter(|&&f| f >= 0) {
+                    // SAFETY: descriptors made above.
+                    unsafe { libc::close(f) };
+                }
+                return Err(e);
+            }
+        }
+    }
+    // SAFETY: a valid option value on the end made above.
+    unsafe {
+        libc::setsockopt(
+            ends[1],
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&LIFELINE_MARK as *const i32).cast(),
+            4,
+        )
+    };
+    Ok(ends)
+}
+
 fn is_bundle(fd: i32) -> bool {
     let opt = |name: libc::c_int| {
         let mut v: libc::c_int = 0;
@@ -768,6 +997,13 @@ pub fn receive(ctl: &[u8], room: usize, peek: bool) -> Incoming {
     // Received without the kernel lock: where a plug put them, in the
     // guest's range once it is gone.
     let mut fds: Vec<i32> = host_fds(ctl).into_iter().map(crate::fdtable::into_range).collect();
+    // The lifeline, closed once the bundle is read: its sender then lets
+    // go of the bundle.
+    let lifeline = fds.last().copied().filter(|&l| is_lifeline(l));
+    if lifeline.is_some() {
+        fds.pop();
+    }
+    let _lifeline = Closing(lifeline);
     let mut manifest = None;
     if let Some(&b) = fds.last()
         && is_bundle(b)

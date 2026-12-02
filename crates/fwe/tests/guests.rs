@@ -3172,6 +3172,21 @@ fn a_socket_hangs_up_once_shut_both_ways() {
     );
 }
 
+/// A message passing a socket, never read because its receiver ended,
+/// goes with the receiver's socket, and the passed socket with it: its
+/// peer reads end-of-file, as Chromium's zygote sees the browser go (fwe
+/// holds what a message passes until it is read or gone, never longer,
+/// and a forked child holds none of it).
+#[test]
+fn a_socket_passed_in_a_message_never_read_closes_with_it() {
+    c_guest_prints_traced(
+        "unreadsend",
+        &[],
+        "the sender alone: sent 1, the answer's end read end-of-file\n\
+         a child forked after sending: sent 1, the answer's end read end-of-file\n",
+    );
+}
+
 /// An epoll entry changed to level-triggered `EPOLLIN` is reported at
 /// every wait while data waits, whether it was added asking for nothing
 /// (as the X server adds its clients) or edge-triggered.

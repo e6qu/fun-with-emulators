@@ -2688,11 +2688,19 @@ references only in sockets that are themselves in flight; one collection
 runs whenever a Unix socket goes away. Linux collects only cycles no
 process can reach. So:
 
-- The sender holds the bundle's end until the receiver has emptied it. A
-  sender that ends or changes program first moves the manifest of each
-  bundle not yet read into a record every fwe process sees, by the
-  bundle's host identity, where its receiver finds it; a bundle that
-  comes empty never reaches the guest.
+- The sender holds the bundle's end until the message has left flight:
+  taken by its receiver, or disposed of with the receiver's socket, as a
+  message never read is on Linux, together with what it passed (a socket
+  passed that way closes, and its peer reads end of file: Chromium's
+  zygote sees the browser go so). A second descriptor goes last in the
+  message, one end of a stream socket pair, which the receiver closes
+  as it takes the message and the host closes as it disposes of it; the
+  sender's end then reads end of file, and a thread of fwe's lets go of
+  the bundle. A process forked meanwhile holds none of its parent's
+  bundles. A sender that ends or changes program first moves the
+  manifest of each bundle not yet read into a record every fwe process
+  sees, by the bundle's host identity, where its receiver finds it; a
+  bundle that comes empty never reaches the guest.
 - A message that passes sockets always gets a bundle, which holds them
   too: a socket passed and then closed by its sender (Firefox's fork
   server's exec socket) would otherwise be emptied before its receiver
@@ -2704,8 +2712,8 @@ process can reach. So:
   the message gets them.
 
 An epoll descriptor (a kqueue) cannot be passed (`EINVAL`), nor can a
-receiver that is not an fwe process use a bundle (it sees one more
-descriptor). What fwe keeps per process of other descriptors stays with
+receiver that is not an fwe process use a bundle (it sees two more
+descriptors). What fwe keeps per process of other descriptors stays with
 their maker: a passed inotify instance receives its events but takes no
 watches (`EINVAL`), and a message queue, namespace, mount API, Landlock
 ruleset, loop device, pseudo-terminal master or synthesized `/proc`

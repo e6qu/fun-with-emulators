@@ -1202,8 +1202,12 @@ def hung_guests(fwe, root, slug, name, pids, env):
               "[ -d /proc/$p ] || continue; "
               "echo \"== $p: $(tr '\\0' ' ' < /proc/$p/cmdline)\"; ls -l /proc/$p/fd; done; "
               "echo '== /proc/net/unix'; cat /proc/net/unix")
+    # The program is named by its path on the Mac: BusyBox's (Alpine's
+    # /bin/sh names it by its path in the root), else the root's /bin/sh.
+    busybox = os.path.join(root, "bin/busybox")
+    shell = [busybox, "sh"] if os.path.exists(busybox) else [os.path.join(root, "bin/sh")]
     try:
-        r = subprocess.run([fwe, "--root", root, "/bin/sh", "-c", script], capture_output=True,
+        r = subprocess.run([fwe, "--root", root] + shell + ["-c", script], capture_output=True,
                            text=True, errors="replace", timeout=60, env=env,
                            stdin=subprocess.DEVNULL)
         text = r.stdout + r.stderr

@@ -1764,9 +1764,13 @@ Sockets and terminals are the host's; fwe translates their interfaces
   under the socket's lock for that direction (a mutex within a process, a
   lock in the process store between processes).
 - **Control messages** (`crates/kernel/src/scm.rs`): a descriptor fwe
-  stands in for travels with a bundle, a host datagram socket sent last
-  that holds a manifest and the host objects behind it, which the
-  receiver takes before the guest sees the message
+  stands in for travels with a bundle, a host datagram socket sent with
+  it that holds a manifest and the host objects behind it, which the
+  receiver takes before the guest sees the message; the sender holds the
+  bundle until the message has left flight, which a lifeline sent last
+  (a stream socket pair's end, closed by the receiver as it takes the
+  message and by the host as it disposes of one never read) tells a
+  thread of its, `fwe-bundles`, waiting on the other end
   ([linux-on-macos.md](linux-on-macos.md#socket-calls)). The manifest
   also carries what fwe keeps of a file sent: the overlay it is a file of,
   its mount's flags and type, its path and whether it is `O_PATH`, so a
@@ -2578,7 +2582,8 @@ mark what holds in one backend only.
   (`EINVAL`); a message queue, namespace, mount API, Landlock ruleset,
   loop device, pseudo-terminal master or synthesized `/proc` directory
   descriptor arrives as the host object behind it; a receiver that is not
-  an fwe process sees one more descriptor (the bundle) with any of the
+  an fwe process sees two more descriptors (the bundle and its
+  lifeline) with any of the
   descriptors fwe stands in for; `MSG_PEEK` gives no descriptors (Linux
   gives copies), as macOS gives none on a peek; a socket passed by a
   sender that ends before its receiver takes it can lose what it held,

@@ -163,6 +163,8 @@ pub fn init_main(pid: i32) {
     crate::tmpfile::forked_child();
     crate::posixtimer::forked_child();
     crate::ptrace::forked_child();
+    #[cfg(not(target_os = "linux"))]
+    crate::scm::forked_child();
     register_current();
     if name.is_some() {
         set_name_of(pid, name);
