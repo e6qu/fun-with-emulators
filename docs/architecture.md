@@ -491,12 +491,13 @@ the records Linux would:
   protection, a guest's `mprotect` of unmapped space failing before the
   host is asked), before
   fwe's file store or the host's libraries map more. Its maximum
-  protection is none as first held, and all where a `munmap` gives memory
-  back: the host's `mach_vm_map` is a trap only with maximum protection
-  all (a Mach message, several times as long, otherwise), but it spends
-  time in proportion to the size of every range that can be made
+  protection is none as first held (`mach_vm_map`, a Mach message, once
+  per process), and all where a `munmap` gives memory back (a BSD `mmap`
+  with `MAP_FIXED` over the mapping, its tag in place of a descriptor,
+  several times quicker than the `mach_vm_map` trap over one): the host
+  spends time in proportion to the size of every range that can be made
   accessible as a process forks, execs and ends, most of a second for
-  the whole room. The
+  the whole room at all. The
   window is then the only free space below the top, and the host places
   there what it maps anywhere (fwe's views of files, its code cache,
   thread stacks, `malloc`'s regions). fwe's translation tables take their
@@ -643,7 +644,11 @@ is a host `fork` with the kernel's locks held:
   credentials, descriptor limits, every descriptor registry and the
   translated guest ranges, then the backend's registers, thread pointer,
   PAC keys, mapping records and slab use. The format is private to one fwe
-  binary.
+  binary. The child is handed the parent's host descriptors but kqueues
+  and those of fwe's own a native fork child closes as it starts
+  (`Kernel::fork_private_fds`: threads' wake pipes, the POSIX timers',
+  FIFOs opened ahead, a shared table's server and what it was handed,
+  the bundles of messages in flight and their lifelines).
 
 A re-exec carries its state the same way (`Kernel::exec_state`); what
 crosses is listed under
@@ -800,7 +805,9 @@ process with its own host table (model in
   `close_range`'s `CLOSE_RANGE_UNSHARE`) fetch each number not held here
   (the close-on-exec ones but for `execve`) and leave with copies of
   all; a fork child that does not share the table gets the same copies,
-  fetched by its parent before the fork. A process that ends hands each
+  fetched by its parent before the fork. A VM fork child, a fresh
+  process, is handed the table's record and the serials of what it holds
+  in its state, and joins the table as it starts. A process that ends hands each
   number only it holds to another member, queued at that member's server
   before the table names the member as its holder; a call of the
   member's that finds itself named and the number not yet taken in waits

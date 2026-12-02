@@ -365,6 +365,58 @@ pub(crate) fn forked_child(shares: bool) {
     start_server();
 }
 
+/// Whether the fork under way shares the table with its child.
+static FORK_SHARES: AtomicBool = AtomicBool::new(false);
+
+/// The fork under way shares the table with its child (`CLONE_FILES`), or
+/// no longer does (it is over).
+pub(crate) fn fork_shares(on: bool) {
+    FORK_SHARES.store(on, Ordering::SeqCst);
+}
+
+/// Write the record the child of the fork under way shares the table
+/// through, if it does, and the serials of the numbers this process holds
+/// (the child's copies, handed to it), into the state a VM child is given.
+pub(crate) fn save_for_fork(e: &mut Enc) {
+    let r = FORK_SHARES.load(Ordering::SeqCst).then(record).flatten();
+    crate::shared::save_opt(e, &r);
+    if r.is_some() {
+        let h = held();
+        e.u64(h.len() as u64);
+        for (&n, &serial) in h.iter() {
+            e.i32(n);
+            e.u64(serial);
+        }
+    }
+}
+
+/// What [`save_for_fork`] wrote, in the VM child as it starts, its
+/// descriptors in place: a member of its parent's table, as a fork child
+/// made with `CLONE_FILES` is ([`forked_child`]), or the owner of a table
+/// of its own.
+pub(crate) fn load_for_fork(d: &mut Dec) {
+    let r = crate::shared::load_opt::<Table>(d).ok().flatten();
+    let Some(r) = r else { return };
+    let n = d.count(12);
+    let mine: BTreeMap<i32, u64> = (0..n).map(|_| (d.i32(), d.u64())).collect();
+    *held() = mine;
+    set(Some(r));
+    forked_child(true);
+}
+
+/// fwe's own descriptors of the table's, which a fork child does not keep
+/// ([`forked_child`] closes them): the server's socket, and descriptors
+/// handed over and not yet taken in.
+pub(crate) fn own_fds(out: &mut Vec<i32>) {
+    let s = SERVER.load(Ordering::SeqCst);
+    if s >= 0 {
+        out.push(s);
+    }
+    for (_, _, fds) in adopted().iter() {
+        out.extend_from_slice(fds);
+    }
+}
+
 // --- The server --------------------------------------------------------------
 
 /// A request's kinds.

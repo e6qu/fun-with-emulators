@@ -4138,6 +4138,12 @@ pub(crate) fn thread_reused() {
 /// them.
 pub(crate) static PREOPENED: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
 
+/// The FIFOs opened ahead, which a fork child does not keep
+/// ([`forked_child_fifos`] closes them).
+pub(crate) fn own_fifo_fds(out: &mut Vec<i32>) {
+    out.extend_from_slice(&PREOPENED.lock().unwrap_or_else(|e| e.into_inner()));
+}
+
 /// In a fork child: close the FIFOs other threads of the parent opened
 /// ahead of their `openat` ([`open_fifo_unlocked`]).
 pub(crate) fn forked_child_fifos() {

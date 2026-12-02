@@ -682,7 +682,13 @@ pub fn vm_unmap(ipa: u64, size: usize) -> hv_return_t {
         let (h, hl) = (m.host + (lo - s), hi - lo);
         v.objects.retain(|&(a, b, _)| b <= h || a >= h + hl);
     }
-    if let Some(first) = &v.first_run
+    // Shared segments come and go while the VM runs, those a process
+    // mapped before it first ran too (a fork child's, a group member's,
+    // mapped as its parent had them).
+    let segments = super::vm::layout().map(|l| (l.seg_base.raw(), l.seg_end.raw()));
+    let in_segments = segments.is_ok_and(|(lo, hi)| ipa >= lo && end <= hi);
+    if !in_segments
+        && let Some(first) = &v.first_run
         && first.iter().any(|&(a, b)| ipa < b && end > a)
     {
         violation(&format!(
@@ -2310,6 +2316,20 @@ mod tests {
         // Stage 2 MUST NOT change once the VM has run.
         assert_eq!(vm_unmap(0, LEN as usize), HV_SUCCESS);
         assert_eq!(broken(), before + 1, "the VM's stage 2 changed while it ran");
+        end(id);
+
+        // But a shared segment comes and goes while the VM runs, one mapped
+        // before it first ran too (a fork child's, mapped as its parent had
+        // it).
+        let (_, id) = small_vm(0xd400_0042, fresh_memory());
+        let seg = crate::hv::vm::layout().unwrap().seg_base.raw();
+        let segment = fresh_memory();
+        let all = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
+        assert_eq!(vm_map(segment, seg, 0x4000, all), HV_SUCCESS);
+        let before = broken();
+        assert_eq!(vcpu_run(id), HV_SUCCESS);
+        assert_eq!(vm_unmap(seg, 0x4000), HV_SUCCESS);
+        assert_eq!(broken(), before, "a segment unmapped while the VM runs");
         end(id);
 
         // `hvc #0` in the vector: refused.

@@ -534,6 +534,20 @@ impl<P: Platform> Kernel<P> {
         }
     }
 
+    /// fwe's own host descriptors that a fork child does not keep, as a
+    /// fork child's start closes them ([`thread`]'s): those a VM child,
+    /// made afresh and handed the parent's descriptors, is not given.
+    pub fn fork_private_fds() -> Vec<i32> {
+        let mut fds = Vec::new();
+        thread::own_fds(&mut fds);
+        posixtimer::own_fds(&mut fds);
+        fs::own_fifo_fds(&mut fds);
+        fdgroup::own_fds(&mut fds);
+        #[cfg(not(target_os = "linux"))]
+        scm::own_fds(&mut fds);
+        fds
+    }
+
     /// Write everything a `fork` child started as a fresh process needs to
     /// continue as this process's copy: the kernel's fields, the calling
     /// thread's signal mask and alternate stack, the descriptor registries
@@ -617,6 +631,9 @@ impl<P: Platform> Kernel<P> {
         // A tracer that follows the child ([`ptrace::fork_event`]).
         ptrace::save_fork(e);
         landlock::save(e);
+        // Last: a child that shares the table joins it with its
+        // descriptors in place.
+        fdgroup::save_for_fork(e);
     }
 
     /// The kernel [`Kernel::save_for_fork`] described, in the fork child,
@@ -694,6 +711,7 @@ impl<P: Platform> Kernel<P> {
         pidfd::restore(d, false);
         ptrace::load_fork(d);
         landlock::load(d);
+        fdgroup::load_for_fork(d);
         acct::forked_child();
         reclocks::forked_child();
         aio::forget_all();

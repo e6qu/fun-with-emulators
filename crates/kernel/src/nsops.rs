@@ -499,6 +499,7 @@ impl<P: Platform> Kernel<P> {
             self.fds_fetch_all(true);
         }
         crate::fsshare::fork_shares(shares_fs);
+        crate::fdgroup::fork_shares(shares_files);
         Ok(ForkNs {
             saved,
             chain,
@@ -569,6 +570,7 @@ impl<P: Platform> Kernel<P> {
     pub fn fork_parent(&mut self, t: ForkNs, child: i32) -> i32 {
         CLEAR_SIGHAND.store(false, std::sync::atomic::Ordering::SeqCst);
         crate::fsshare::fork_shares(false);
+        crate::fdgroup::fork_shares(false);
         if let Some(caps) = t.caps {
             self.creds.caps = caps;
         }
@@ -710,6 +712,7 @@ impl<P: Platform> Kernel<P> {
         }
         CLEAR_SIGHAND.store(false, std::sync::atomic::Ordering::SeqCst);
         crate::fsshare::fork_shares(false);
+        crate::fdgroup::fork_shares(false);
         crate::reaper::forked_child();
         crate::fs::forked_child_fifos();
         // A reaper: a pid namespace's init, or one its record makes one (the

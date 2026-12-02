@@ -261,6 +261,20 @@ fn drop_wait_pipe() {
     }
 }
 
+/// The threads' wake pipes, which a fork child does not keep
+/// ([`forget_wait_pipes`] closes them).
+pub(crate) fn own_fds(out: &mut Vec<i32>) {
+    for (t, r, w, _) in &WAIT_PIPES {
+        if t.load(Ordering::SeqCst) != 0 {
+            out.extend(
+                [r.load(Ordering::SeqCst), w.load(Ordering::SeqCst)]
+                    .into_iter()
+                    .filter(|&fd| fd >= 0),
+            );
+        }
+    }
+}
+
 /// In a fork child: the parent's wake pipes are its own (the forking
 /// thread's is shared with the parent), so they go; this thread makes its
 /// own when it next waits. (Their timer kqueues the host did not pass on;

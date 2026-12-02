@@ -264,10 +264,11 @@ pub(crate) fn load_for_fork(d: &mut Dec) {
     forked_child(shares);
 }
 
-/// A VM fork child's record is written ([`load_for_fork`] ran before it
-/// was): the record of the view it shares is among what it holds.
+/// A VM fork child's record is written ([`load_for_fork`] and
+/// [`crate::fdgroup`]'s ran before it was): the records of the view and the
+/// descriptor table it shares are among what it holds.
 pub fn record_written() {
-    if active() {
+    if active() || crate::fdgroup::active() {
         crate::threadfs::publish_held();
     }
 }

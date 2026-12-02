@@ -435,7 +435,11 @@ pub(super) fn fork(
             // parent's other threads go on meanwhile, as on Linux.
             backend::resume_others();
         }
-        let fds = descriptors(&[word[0], sv[0]]);
+        // Not fwe's own that a fork child does not keep (a native one
+        // closes them as it starts).
+        let mut skip = vec![word[0], sv[0]];
+        skip.extend(Kernel::<HvPlatform>::fork_private_fds());
+        let fds = descriptors(&skip);
         let mut e2 = Enc::new();
         e2.u64(STATE_MAGIC);
         e2.u64(build_id());

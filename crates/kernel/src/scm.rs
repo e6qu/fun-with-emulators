@@ -319,6 +319,18 @@ pub fn forked_child() {
     }
 }
 
+/// The bundles and lifelines this process holds, which a fork child does
+/// not keep ([`forked_child`] closes them).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn own_fds(out: &mut Vec<i32>) {
+    for e in PENDING.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        out.push(e.bundle);
+        if e.life >= 0 {
+            out.push(e.life);
+        }
+    }
+}
+
 /// A bundle whose message is in flight still ([`PENDING`]).
 pub(crate) struct Pending {
     /// The bundle's end sent, held.

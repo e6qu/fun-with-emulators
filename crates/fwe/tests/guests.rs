@@ -3370,6 +3370,57 @@ fn hv_vm_option_runs_a_pie_in_the_vm() {
     }
 }
 
+/// In the VM, processes made with `CLONE_FILES` share one descriptor
+/// table as they do natively ([`processes_share_a_descriptor_table`],
+/// [`a_shutdown_wakes_a_poller_in_a_shared_descriptor_table`]): each VM
+/// child, a fresh process, joins its parent's table; and a fork child is
+/// not handed fwe's own descriptors of its parent's, the bundles of
+/// messages in flight among them, so a socket passed in a message never
+/// read closes with its receiver
+/// ([`a_socket_passed_in_a_message_never_read_closes_with_it`]).
+#[test]
+fn hv_processes_share_a_descriptor_table() {
+    for (libc, name, want) in [
+        (
+            Libc::Musl,
+            "sharedfiles",
+            "opened after the clone, read by the other: 1\n\
+             the number as a pid, not fetched: 1\n\
+             the other's eventfd, its count: 5\n\
+             lowest free across both: 1\n\
+             closed by one, gone for the other: 1\n\
+             the other wrote 1; read 1 then 0 at the end\n\
+             dup2 over the other's number: 1\n\
+             close-on-exec the table's: 1\n\
+             the exec'd child read it: 7\n\
+             opened by one that ended: 1\n",
+        ),
+        (
+            Libc::Glibc,
+            "sharedpoll",
+            "descriptors received meanwhile: yes\nthe waiting thread: POLLHUP|POLLRDHUP\n\
+             the gofer ended: 1\n",
+        ),
+        (
+            Libc::Glibc,
+            "unreadsend",
+            "the sender alone: sent 1, the answer's end read end-of-file\n\
+             a child forked after sending: sent 1, the answer's end read end-of-file\n",
+        ),
+    ] {
+        let prog = build_c_dynamic(name, libc, true);
+        let root = libc_rootfs(libc, &format!("vm-{name}"));
+        let Some(mut cmd) = hv_command() else { return };
+        // Traced: every process's calls, in its standard error, for a
+        // failure to be read by.
+        cmd.arg("--vm").arg("--strace").arg("--root").arg(&root).arg(&prog);
+        let out = run_hv(cmd, name);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(stdout(&out), want, "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{name}");
+    }
+}
+
 /// In the VM, processes made with `CLONE_VM` and without `CLONE_THREAD`
 /// share one address space, each with a VM of its own, as on Linux and as
 /// natively ([`processes_share_an_address_space_made_after_their_clone`] and
