@@ -22,7 +22,7 @@ current limitations, in
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
 | M6 Native speed and coverage | Under way: PRs 1 and 2 done |
-| M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3 and 7 done |
+| M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3, 5 and 7 done |
 | M8 Virtual networking | After 1.0 |
 
 ## Done
@@ -74,6 +74,13 @@ current limitations, in
   under fwe, drawing through WebKitGTK; Chromium's page load and video
   frames benchmarked against Chrome for Testing on macOS, Electron's
   start-up against its macOS build.
+- **M7 PR 5 — gVisor:** Podman runs containers in gVisor's `runsc` on its
+  systrap platform, as root with gVisor's cgroups and rootless: natively
+  in runsc's port to Linux's 16 KiB pages (`tools/gvisor`), and upstream
+  `runsc` in the VM, whose pages are 4 KiB (`fwe --gvisor`); processes
+  made with `CLONE_VM` or `CLONE_FILES` and without `CLONE_THREAD` share
+  their address space or descriptor table, natively and in the VM; the
+  JDK workload runs in gVisor, benchmarked against `runsc` on Linux.
 - **M7 PR 7 — Sound:** PulseAudio's, ALSA's (through ALSA's PulseAudio
   plugin) and PipeWire's (through its PulseAudio tunnel) programs play
   on a PulseAudio server on the Mac, which a guest reaches at the system
@@ -224,14 +231,6 @@ Natively, so after M6 PRs 6 and 7 (the VM has no GPU).
 
 **Done when:** they draw in CI, the demo on the GPU, and the probe's
 findings are in the docs.
-
-#### PR 5 — gVisor on fwe
-
-- [ ] `runsc` on its `systrap` or `ptrace` platform, started by Podman or
-  Docker, running a JDK workload, benchmarked against `runsc` on Linux.
-
-**Done when:** CI runs the JDK workload through `runsc` on fwe, its
-benchmark beside `runsc` on Linux.
 
 #### PR 6 — Applications on the GPU through MoltenVK
 

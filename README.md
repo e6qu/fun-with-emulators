@@ -3,7 +3,7 @@
 `fwe` runs unmodified Linux arm64 programs on macOS on Apple Silicon:
 command-line programs and toolchains, language runtimes, containers
 (Docker, Podman), graphical programs and their sound, Windows programs through Linux's
-Wine and, by 1.0, gVisor's sandbox. It implements the Linux kernel's
+Wine, and gVisor's sandbox. It implements the Linux kernel's
 user-space ABI instead of running a Linux kernel, as Wine does for
 Windows. It is written in Rust. This page says what runs and how to
 install, run and test `fwe`; the [documents](#documentation) hold the
@@ -68,10 +68,13 @@ What runs unmodified, its output checked in CI:
   their sandboxes, showing pages and playing video; Electron, Visual
   Studio Code and Zed editing files; Tauri and Wails apps, built under fwe,
   drawing through WebKitGTK.
+- **gVisor:** Podman runs containers in gVisor's `runsc`, rootless too,
+  the JDK at work in one: natively in runsc's port to 16 KiB pages, and
+  upstream `runsc` in the VM (on the stand-in).
 - **Conformance:** every LTP system-call test that applies passes.
 
-Native speed, graphical Wine natively, gVisor and programs on the GPU
-through MoltenVK are left to 1.0 ([ROADMAP.md](ROADMAP.md)).
+Native speed, graphical Wine natively and programs on the GPU through
+MoltenVK are left to 1.0 ([ROADMAP.md](ROADMAP.md)).
 
 ## Usage
 

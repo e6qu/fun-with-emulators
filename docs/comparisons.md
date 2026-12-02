@@ -185,8 +185,10 @@ purpose is compatibility on a macOS host: in the native backend the
 program shares fwe's address space, so fwe is no sandbox against a
 hostile program (see
 [Isolation and security](linux-on-macos.md#isolation-and-security)).
-The two compose: `runsc` is a Linux program, and running it on fwe, its
-`systrap` platform included, is a 1.0 goal (M7).
+The two compose: `runsc` is a Linux program, and fwe runs it on its
+`systrap` platform, Podman's runtime as on Linux: natively in its port to
+Linux's 16 KiB pages, and unmodified in fwe's VM, whose pages are 4 KiB
+([user guide](user-guide.md#programs-in-gvisor)).
 
 ### User-Mode Linux and LKL
 
