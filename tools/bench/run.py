@@ -2778,10 +2778,13 @@ def runsc(a):
             # The whole output and runsc's logs kept for CI's artifact.
             kept = os.path.abspath(f"bench-runsc-{side.lower()}-failed")
             removed(kept)
-            if a.fwe is None:
-                # Written by runsc as root.
-                subprocess.run(["sudo", "chmod", "-R", "a+rX", logs], check=True)
-            shutil.copytree(logs, os.path.join(kept, "runsc-logs"), dirs_exist_ok=True)
+            os.makedirs(kept)
+            # (None where the run ended before runsc started.)
+            if os.path.isdir(logs):
+                if a.fwe is None:
+                    # Written by runsc as root.
+                    subprocess.run(["sudo", "chmod", "-R", "a+rX", logs], check=True)
+                shutil.copytree(logs, os.path.join(kept, "runsc-logs"))
             with open(os.path.join(kept, "output.txt"), "w") as f:
                 f.write(f"exit {r.returncode}\n--- stdout\n{r.stdout}\n--- stderr\n{r.stderr}")
             sys.exit(f"{RUNSC_ROW} {side} failed ({r.returncode}), all of it in {kept}: "
