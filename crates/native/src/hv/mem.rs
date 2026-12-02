@@ -1406,10 +1406,30 @@ impl Mem {
 /// records unlocked: what is given back takes them).
 pub fn adopt(c: super::group::VmChange) -> Result<(), i32> {
     super::backend::pause_others();
+    // What the change was, for a note if it fails (only when traced).
+    let what = fwe_kernel::trace::file().map(|_| {
+        format!(
+            "ops {:?}, segments made {}, let go {:?}, ranges {:x?}",
+            c.ops,
+            c.added.len(),
+            c.gone,
+            c.ranges.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>()
+        )
+    });
     let r = match mem().as_mut() {
-        Some(m) => m.adopt_out(&c).and_then(|()| m.adopt_in(c)),
-        None => Err(errno::ENOMEM),
+        Some(m) => m
+            .adopt_out(&c)
+            .map_err(|e| ("taking out", e))
+            .and_then(|()| m.adopt_in(c).map_err(|e| ("putting in", e))),
+        None => Err(("finding the records", errno::ENOMEM)),
     };
+    let r = r.map_err(|(step, e)| {
+        fwe_kernel::trace::note_to_file(&format!(
+            "a change of the shared address space failed {step}, errno {e}: {}",
+            what.as_deref().unwrap_or_default()
+        ));
+        e
+    });
     if r.is_err() {
         // Half made, the records are not the group's: the vCPUs stay
         // stopped for good, and the process is killed

@@ -206,15 +206,15 @@ pub(super) fn stop_guest() -> GuestStopped {
 /// End the process as Linux's `SIGKILL` ends it, from any thread, because
 /// its records of the address space it shares can no longer be kept alike
 /// the group's (a change could not be made here, errno `e`): its vCPUs
-/// stop first, so none runs on through what it could not take away. 0, if
-/// the process was ending anyway.
-pub(super) fn killed_by_group(e: i32) -> i32 {
-    use std::sync::atomic::Ordering::SeqCst;
-    if EXITING.swap(true, SeqCst) {
-        stop_guest();
-        return 0;
-    }
+/// stop first, so none runs on through what it could not take away. Its
+/// vCPUs might be stopped for good already (the change's own failure stops
+/// them); a process another thread is ending meanwhile ends once, as
+/// [`teardown`] lets one thread tear down and parks the other.
+pub(super) fn killed_by_group(e: i32) -> ! {
     stop_guest();
+    fwe_kernel::trace::note_to_file(&format!(
+        "killed: a change of the address space shared with other processes failed here, errno {e}"
+    ));
     record::Line::new()
         .s("killed: a change of the shared address space failed here, errno ")
         .dec(e as u64)
