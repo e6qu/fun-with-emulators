@@ -101,7 +101,6 @@ unsafe extern "C" {
     fn epoll_wait(ep: i32, evs: *mut EpollEvent, n: i32, timeout: i32) -> i32;
     fn readlink(path: *const c_char, buf: *mut c_char, len: usize) -> isize;
     fn sigaction(sig: i32, act: *const SigAction, old: *mut SigAction) -> i32;
-    fn pause() -> i32;
     fn unshare(flags: i32) -> i32;
     fn sethostname(name: *const c_char, len: usize) -> i32;
     fn gethostname(name: *mut c_char, len: usize) -> i32;
@@ -126,7 +125,8 @@ fn readable(fd: i32, ms: i32) -> bool {
 fn waitid_pidfd(fd: i32, options: i64) -> (i64, i32) {
     let mut info = [0i32; 32];
     // SAFETY: a 128-byte siginfo_t.
-    let r = unsafe { syscall(SYS_WAITID, P_PIDFD, i64::from(fd), info.as_mut_ptr(), options, 0i64) };
+    let r =
+        unsafe { syscall(SYS_WAITID, P_PIDFD, i64::from(fd), info.as_mut_ptr(), options, 0i64) };
     (if r < 0 { -i64::from(errno()) } else { r }, info[6])
 }
 
@@ -254,7 +254,8 @@ fn main() {
                 }
                 usleep(10_000);
             }
-            let ok = VALUE.load(Ordering::SeqCst) == 0x51 && CODE.load(Ordering::SeqCst) == SI_QUEUE;
+            let ok =
+                VALUE.load(Ordering::SeqCst) == 0x51 && CODE.load(Ordering::SeqCst) == SI_QUEUE;
             _exit(if ok { 3 } else { 4 });
         }
         close(ready[1]);

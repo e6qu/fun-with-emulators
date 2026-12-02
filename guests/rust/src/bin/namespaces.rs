@@ -82,8 +82,8 @@ unsafe extern "C" {
     fn ioctl(fd: i32, req: u64, ...) -> i32;
     fn close(fd: i32) -> i32;
     fn open(path: *const std::ffi::c_char, flags: i32, ...) -> i32;
-    fn read(fd: i32, buf: *mut u8, len: usize) -> isize;
-    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn __errno_location() -> *mut i32;
     fn prctl(option: i32, ...) -> i32;
     fn sigaction(sig: i32, act: *const Sigaction, old: *mut Sigaction) -> i32;
@@ -114,7 +114,8 @@ static CHLD_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::n
 extern "C" fn on_chld(_sig: i32, info: *const u8, _ctx: *const u8) {
     // SAFETY: a `siginfo_t`, whose `si_code` is at offset 8 and `si_pid`
     // at 16.
-    let (code, pid) = unsafe { (info.add(8).cast::<i32>().read(), info.add(16).cast::<i32>().read()) };
+    let (code, pid) =
+        unsafe { (info.add(8).cast::<i32>().read(), info.add(16).cast::<i32>().read()) };
     CHLD_CODE.store(code, std::sync::atomic::Ordering::SeqCst);
     CHLD_PID.store(pid, std::sync::atomic::Ordering::SeqCst);
 }
@@ -157,20 +158,20 @@ fn read_i32(fd: i32) -> i32 {
     let mut b = [0u8; 4];
     // Again when a signal (a child's SIGCHLD) interrupts it.
     // SAFETY: a valid buffer.
-    while unsafe { read(fd, b.as_mut_ptr(), 4) } < 0 && errno() == 4 {}
+    while unsafe { read(fd, b.as_mut_ptr().cast(), 4) } < 0 && errno() == 4 {}
     i32::from_ne_bytes(b)
 }
 
 fn write_i32(fd: i32, v: i32) {
     // SAFETY: a valid buffer.
-    unsafe { write(fd, v.to_ne_bytes().as_ptr(), 4) };
+    unsafe { write(fd, v.to_ne_bytes().as_ptr().cast(), 4) };
 }
 
 /// Block until `fd` reaches its end (every writer closed it).
 fn drain(fd: i32) {
     let mut b = 0u8;
     // SAFETY: a valid buffer.
-    while unsafe { read(fd, &mut b, 1) } > 0 {}
+    while unsafe { read(fd, (&raw mut b).cast(), 1) } > 0 {}
 }
 
 /// Make a child that makes a grandchild and exits, leaving the grandchild
@@ -233,13 +234,13 @@ fn init_with_member(stay: bool) -> (i32, i32) {
             {
                 if fork() == 0 {
                     close(hold[0]);
-                    write(ready[1], b"x".as_ptr(), 1);
+                    write(ready[1], b"x".as_ptr().cast(), 1);
                     pause();
                     _exit(0);
                 }
                 let mut b = 0u8;
-                read(ready[0], &mut b, 1);
-                write(up[1], b"x".as_ptr(), 1);
+                read(ready[0], (&raw mut b).cast(), 1);
+                write(up[1], b"x".as_ptr().cast(), 1);
                 if stay {
                     pause();
                 }
@@ -250,7 +251,7 @@ fn init_with_member(stay: bool) -> (i32, i32) {
             close(fd);
         }
         let mut b = 0u8;
-        read(up[0], &mut b, 1);
+        read(up[0], (&raw mut b).cast(), 1);
         close(up[0]);
         (init, hold[0])
     }
@@ -263,7 +264,7 @@ fn ended_now(fd: i32, ms: i32) -> bool {
     let mut b = 0u8;
     // SAFETY: plain calls with valid arguments.
     unsafe {
-        let r = poll(&mut pfd, 1, ms) == 1 && read(fd, &mut b, 1) == 0;
+        let r = poll(&mut pfd, 1, ms) == 1 && read(fd, (&raw mut b).cast(), 1) == 0;
         close(fd);
         r
     }
@@ -418,18 +419,18 @@ fn main() {
                     );
                     std::io::Write::flush(&mut std::io::stdout()).unwrap();
                     let mut b = 0u8;
-                    write(look[1], b"x".as_ptr(), 1);
-                    read(looked[0], &mut b, 1);
+                    write(look[1], b"x".as_ptr().cast(), 1);
+                    read(looked[0], (&raw mut b).cast(), 1);
                     let mut ready = [0i32; 2];
                     pipe(ready.as_mut_ptr());
                     let grandchild = fork();
                     if grandchild == 0 {
                         println!("grandchild: pid {} ppid {}", getpid(), getppid());
-                        write(ready[1], b"x".as_ptr(), 1);
+                        write(ready[1], b"x".as_ptr().cast(), 1);
                         pause();
                         _exit(0);
                     }
-                    read(ready[0], &mut b, 1);
+                    read(ready[0], (&raw mut b).cast(), 1);
                     println!("forked {grandchild}");
                     let at = format!("/proc/{grandchild}/status");
                     println!(
@@ -448,7 +449,7 @@ fn main() {
             });
             let mut b = 0u8;
             // SAFETY: a valid buffer.
-            unsafe { read(look[0], &mut b, 1) };
+            unsafe { read(look[0], (&raw mut b).cast(), 1) };
             // The child's pid in each namespace, from the parent's down.
             let at = format!("/proc/{pid}/status");
             println!(
@@ -459,7 +460,7 @@ fn main() {
             );
             std::io::Write::flush(&mut std::io::stdout()).unwrap();
             // SAFETY: a valid buffer.
-            unsafe { write(looked[1], b"x".as_ptr(), 1) };
+            unsafe { write(looked[1], b"x".as_ptr().cast(), 1) };
             let mut status = 0;
             // SAFETY: a valid out-parameter.
             let w = unsafe { waitpid(pid, &mut status, 0) };
@@ -487,7 +488,7 @@ fn main() {
                         c"/mnt".as_ptr(),
                         c"tmpfs".as_ptr(),
                         0,
-                        b"mode=755\0".as_ptr(),
+                        c"mode=755".as_ptr(),
                     );
                     println!("mount tmpfs: {r}");
                 }
@@ -561,7 +562,8 @@ fn main() {
                     let link = std::fs::symlink_metadata(&own).map(|m| m.file_type().is_symlink());
                     let to = std::fs::read_link(&own).map(|p| p.display().to_string());
                     let real = std::fs::canonicalize(&own).map(|p| p.display().to_string());
-                    let listed = std::fs::read_dir(dir).unwrap().flatten().find(|e| e.file_name() == "self");
+                    let listed =
+                        std::fs::read_dir(dir).unwrap().flatten().find(|e| e.file_name() == "self");
                     println!(
                         "{dir}/self: a link {}, to its pid {}, resolves to {dir}/<pid> {}, listed as a link {}",
                         link.unwrap_or(false),
@@ -710,7 +712,13 @@ fn main() {
                     let to = std::ffi::CString::new(at.clone()).unwrap();
                     // SAFETY: NUL-terminated strings.
                     let bound = unsafe {
-                        mount(from.as_ptr(), to.as_ptr(), std::ptr::null(), MS_BIND, std::ptr::null())
+                        mount(
+                            from.as_ptr(),
+                            to.as_ptr(),
+                            std::ptr::null(),
+                            MS_BIND,
+                            std::ptr::null(),
+                        )
                     };
                     // SAFETY: as above.
                     let remounted = unsafe {
@@ -909,11 +917,9 @@ fn main() {
                     unshare(CLONE_NEWNET);
                     set_lo_up();
                     let tid = syscall(178);
-                    let src = std::ffi::CString::new(format!(
-                        "/proc/{}/task/{tid}/ns/net",
-                        getpid()
-                    ))
-                    .unwrap();
+                    let src =
+                        std::ffi::CString::new(format!("/proc/{}/task/{tid}/ns/net", getpid()))
+                            .unwrap();
                     let link = std::fs::read_link(src.to_str().unwrap()).unwrap();
                     let m = mount(
                         src.as_ptr(),
@@ -932,7 +938,11 @@ fn main() {
                 use std::os::unix::fs::MetadataExt;
                 std::fs::metadata("/tmp/netns").unwrap().ino()
             };
-            let id = link.to_string_lossy().trim_start_matches("net:[").trim_end_matches(']').to_string();
+            let id = link
+                .to_string_lossy()
+                .trim_start_matches("net:[")
+                .trim_end_matches(']')
+                .to_string();
             println!("inode is the namespace's: {}", ino.to_string() == id);
             println!(
                 "mountinfo: {}",
@@ -982,7 +992,9 @@ fn main() {
                         c"/tmp/o".as_ptr(),
                         c"overlay".as_ptr(),
                         0,
-                        c"lowerdir=/tmp/lower,upperdir=/tmp/upper,workdir=/tmp/work".as_ptr().cast(),
+                        c"lowerdir=/tmp/lower,upperdir=/tmp/upper,workdir=/tmp/work"
+                            .as_ptr()
+                            .cast(),
                     );
                     let b = mount(
                         c"/tmp/o".as_ptr(),
@@ -1046,7 +1058,10 @@ fn main() {
                 (ppid == getpid(), ns, st)
             });
             let (parent_ok, ns, st) = t.join().unwrap();
-            println!("child's parent ours: {parent_ok}, its namespace seen: {ns}, killed by {}", st & 0x7f);
+            println!(
+                "child's parent ours: {parent_ok}, its namespace seen: {ns}, killed by {}",
+                st & 0x7f
+            );
         }
         // A child killed as soon as it is made, before it has run.
         Some("kill-at-once") => {
@@ -1054,7 +1069,8 @@ fn main() {
             for _ in 0..20 {
                 // SAFETY: plain calls; the child only waits.
                 unsafe {
-                    let child = syscall(SYS_CLONE, CLONE_NEWUSER as i64 | SIGCHLD as i64, 0, 0, 0, 0);
+                    let child =
+                        syscall(SYS_CLONE, CLONE_NEWUSER as i64 | SIGCHLD as i64, 0, 0, 0, 0);
                     if child == 0 {
                         loop {
                             syscall(73, 0i64, 0i64, 0i64, 0i64, 0i64);
@@ -1082,13 +1098,13 @@ fn main() {
                     let l = std::net::TcpListener::bind("127.0.0.1:18082").unwrap();
                     println!("inside: {}", l.local_addr().unwrap());
                     std::io::Write::flush(&mut std::io::stdout()).unwrap();
-                    write(ready[1], b"x".as_ptr(), 1);
+                    write(ready[1], b"x".as_ptr().cast(), 1);
                     pause();
                     _exit(0);
                 }
                 // Once the child holds its port.
                 let mut b = 0u8;
-                read(ready[0], &mut b, 1);
+                read(ready[0], (&raw mut b).cast(), 1);
                 let outside = std::net::TcpListener::bind("127.0.0.1:18082");
                 println!("outside too: {}", outside.is_ok());
                 kill(pid, SIGKILL);
@@ -1140,8 +1156,8 @@ fn main() {
                 let mut b = 0u8;
                 // SAFETY: plain calls on the pipes.
                 unsafe {
-                    write(ready[1], b"x".as_ptr(), 1);
-                    read(go[0], &mut b, 1);
+                    write(ready[1], b"x".as_ptr().cast(), 1);
+                    read(go[0], (&raw mut b).cast(), 1);
                     println!(
                         "in child: uid {}, setuid(5) {}, uid {}",
                         getuid(),
@@ -1153,12 +1169,12 @@ fn main() {
             });
             let mut b = 0u8;
             // SAFETY: plain calls on the pipes.
-            unsafe { read(ready[0], &mut b, 1) };
+            unsafe { read(ready[0], (&raw mut b).cast(), 1) };
             let map = std::fs::write(format!("/proc/{pid}/uid_map"), "0 0 1\n1 100000 1000\n");
             println!("parent wrote the map: {}", map.is_ok());
             // SAFETY: plain calls.
             unsafe {
-                write(go[1], b"x".as_ptr(), 1);
+                write(go[1], b"x".as_ptr().cast(), 1);
                 let mut status = 0;
                 waitpid(pid, &mut status, 0);
             }
@@ -1177,9 +1193,12 @@ fn main() {
                 pipe(report.as_mut_ptr());
                 let first = fork();
                 if first == 0 {
-                    let second = syscall(SYS_CLONE, CLONE_PARENT as i64 | SIGCHLD as i64, 0, 0, 0, 0);
+                    let second =
+                        syscall(SYS_CLONE, CLONE_PARENT as i64 | SIGCHLD as i64, 0, 0, 0, 0);
                     if second == 0 {
-                        unshare(CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWPID | CLONE_NEWNET);
+                        unshare(
+                            CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWPID | CLONE_NEWNET,
+                        );
                         let init =
                             syscall(SYS_CLONE, CLONE_PARENT as i64 | SIGCHLD as i64, 0, 0, 0, 0);
                         if init == 0 {
@@ -1350,7 +1369,7 @@ fn main() {
                         woke = false;
                         break;
                     }
-                    while read(sfd, info.as_mut_ptr(), info.len()) == 128 {
+                    while read(sfd, info.as_mut_ptr().cast(), info.len()) == 128 {
                         // `ssi_pid` at offset 12.
                         told |= i32::from_le_bytes(info[12..16].try_into().unwrap()) == g;
                     }
@@ -1368,7 +1387,10 @@ fn main() {
                 let mut fds = [[reader, 1], [efd, 4]]; // POLLIN, POLLOUT
                 let ts = [2i64, 0];
                 let n = syscall(73, fds.as_mut_ptr(), 2i64, ts.as_ptr(), 0i64, 8i64);
-                println!("with the FIFO, an eventfd writable: {}", n == 1 && (fds[1][1] >> 16) & 4 != 0);
+                println!(
+                    "with the FIFO, an eventfd writable: {}",
+                    n == 1 && (fds[1][1] >> 16) & 4 != 0
+                );
                 close(efd);
                 close(reader);
                 close(writer);
@@ -1452,7 +1474,11 @@ fn main() {
                 println!("nothing yet: {}", waitpid(g, &mut status, WNOHANG | WUNTRACED) == 0);
                 kill(g, SIGSTOP);
                 let w = waitpid(g, &mut status, WUNTRACED);
-                println!("stopped: {}, by {}", w == g && status & 0xff == 0x7f, (status >> 8) & 0xff);
+                println!(
+                    "stopped: {}, by {}",
+                    w == g && status & 0xff == 0x7f,
+                    (status >> 8) & 0xff
+                );
                 println!("SIGCHLD for the stop: {}", sigchld_coded(g, CLD_STOPPED));
                 println!("reported once: {}", waitpid(g, &mut status, WNOHANG | WUNTRACED) == 0);
                 kill(g, SIGCONT);

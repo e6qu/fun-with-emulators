@@ -78,8 +78,8 @@ struct Stat {
 unsafe extern "C" {
     fn open(path: *const c_char, flags: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
-    fn read(fd: i32, buf: *mut u8, len: usize) -> isize;
-    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn pread(fd: i32, buf: *mut u8, len: usize, off: i64) -> isize;
     fn pwrite(fd: i32, buf: *const u8, len: usize, off: i64) -> isize;
     fn lseek(fd: i32, off: i64, whence: i32) -> i64;
@@ -139,7 +139,7 @@ fn main() {
         let cpath = c(&path);
         let file = open(cpath.as_ptr(), O_RDWR | O_CREAT | O_TRUNC, 0o600);
         let data: Vec<u8> = (0..FILE_SIZE).map(pattern).collect();
-        assert_eq!(write(file, data.as_ptr(), data.len()), FILE_SIZE as isize);
+        assert_eq!(write(file, data.as_ptr().cast(), data.len()), FILE_SIZE as isize);
 
         // A free device, from the control device.
         let ctl = open(c("/dev/loop-control").as_ptr(), O_RDWR);
@@ -148,7 +148,8 @@ fn main() {
         let dev_path = format!("/dev/loop{n}");
         let mut st: Stat = std::mem::zeroed();
         let r = stat(c(&dev_path).as_ptr(), &mut st);
-        let (major, minor) = ((st.st_rdev >> 8) & 0xfff, (st.st_rdev & 0xff) | ((st.st_rdev >> 12) & !0xff));
+        let (major, minor) =
+            ((st.st_rdev >> 8) & 0xfff, (st.st_rdev & 0xff) | ((st.st_rdev >> 12) & !0xff));
         println!(
             "node: {r}, block device: {}, 7:N: {}",
             st.st_mode & S_IFMT == S_IFBLK,
@@ -162,7 +163,7 @@ fn main() {
             "unattached: status {}, size {}, read {}",
             status(dev).err() == Some(ENXIO),
             size64(dev),
-            read(dev, buf.as_mut_ptr(), buf.len())
+            read(dev, buf.as_mut_ptr().cast(), buf.len())
         );
 
         // Attached: the file's whole sectors.
@@ -179,7 +180,7 @@ fn main() {
             "sys backing file: {}",
             read_file(&format!("{sys}/loop/backing_file")).trim() == real.to_str().unwrap()
         );
-        let got = read(dev, buf.as_mut_ptr(), 100);
+        let got = read(dev, buf.as_mut_ptr().cast(), 100);
         println!("read: {got}, the file's: {}", buf[..100] == data[..100]);
         let end = FILE_SIZE / 512 * 512;
         let got = pread(dev, buf.as_mut_ptr(), 200, end as i64 - 84);
@@ -193,7 +194,10 @@ fn main() {
         println!("set status: {}", ioctl(dev, LOOP_SET_STATUS64, &info));
         println!("size: {}", size64(dev));
         let got = pread(dev, buf.as_mut_ptr(), 16, 0);
-        println!("read at 0: {got}, the file's at the offset: {}", buf[..16] == data[OFFSET..OFFSET + 16]);
+        println!(
+            "read at 0: {got}, the file's at the offset: {}",
+            buf[..16] == data[OFFSET..OFFSET + 16]
+        );
         println!("write: {}", pwrite(dev, b"xyz".as_ptr(), 3, 10));
         let mut back = [0u8; 3];
         pread(file, back.as_mut_ptr(), 3, OFFSET as i64 + 10);
@@ -228,15 +232,22 @@ fn main() {
         let pid = fork();
         if pid == 0 {
             let mut b = [0u8; 10];
-            let ok = read(dev, b.as_mut_ptr(), 10) == 10 && b[..] == expect[..10];
+            let ok = read(dev, b.as_mut_ptr().cast(), 10) == 10 && b[..] == expect[..10];
             _exit(if ok { 0 } else { 1 });
         }
         let mut wstatus = 0;
         waitpid(pid, &mut wstatus, 0);
-        println!("fork: child read {}, position shared {}", wstatus == 0, lseek(dev, 0, SEEK_CUR) == 10);
+        println!(
+            "fork: child read {}, position shared {}",
+            wstatus == 0,
+            lseek(dev, 0, SEEK_CUR) == 10
+        );
 
         // A device attached cannot be removed; detached, it has no status.
-        println!("remove attached: {}", res(ioctl(ctl, LOOP_CTL_REMOVE, n) as i64) == -(EBUSY as i64));
+        println!(
+            "remove attached: {}",
+            res(ioctl(ctl, LOOP_CTL_REMOVE, n) as i64) == -(EBUSY as i64)
+        );
         println!("detach: {}", ioctl(dev, LOOP_CLR_FD, 0));
         println!(
             "detached: again {}, status {}, size {}",
@@ -272,9 +283,16 @@ fn main() {
         let shown = stat(c(&added).as_ptr(), &mut st) == 0
             && read_file(&format!("/sys/block/loop{m}/dev")).trim() == format!("7:{m}");
         println!("added: {}, shown {shown}", m >= 0);
-        println!("removed: {}, gone {}", ioctl(ctl, LOOP_CTL_REMOVE, m), stat(c(&added).as_ptr(), &mut st) != 0);
+        println!(
+            "removed: {}, gone {}",
+            ioctl(ctl, LOOP_CTL_REMOVE, m),
+            stat(c(&added).as_ptr(), &mut st) != 0
+        );
         let ro = open(c("/dev/loop-control").as_ptr(), O_RDONLY);
-        println!("control read: {}", res(read(ro, buf.as_mut_ptr(), 1) as i64) == -(EINVAL as i64));
+        println!(
+            "control read: {}",
+            res(read(ro, buf.as_mut_ptr().cast(), 1) as i64) == -(EINVAL as i64)
+        );
 
         close(ctl);
         close(file);

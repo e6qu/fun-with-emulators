@@ -62,8 +62,14 @@ unsafe extern "C" {
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
     fn setrlimit(res: i32, lim: *const Rlimit) -> i32;
     fn prctl(op: i32, ...) -> i32;
-    fn clone(f: extern "C" fn(*mut c_void) -> i32, stack: *mut c_void, flags: i32, arg: *mut c_void) -> i32;
-    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
+    fn clone(
+        f: extern "C" fn(*mut c_void) -> i32,
+        stack: *mut c_void,
+        flags: i32,
+        arg: *mut c_void,
+    ) -> i32;
+    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64)
+    -> *mut c_void;
     fn chdir(path: *const c_char) -> i32;
     fn pipe(fds: *mut i32) -> i32;
     fn usleep(us: u32) -> i32;
@@ -87,7 +93,11 @@ fn set(sigs: &[i32]) -> u64 {
 /// How a child ended: its signal and whether it dumped core, or its exit
 /// status as a negative number.
 fn ended(status: i32) -> (i32, bool) {
-    if status & 0x7f == 0 { (-((status >> 8) & 0xff), false) } else { (status & 0x7f, status & 0x80 != 0) }
+    if status & 0x7f == 0 {
+        (-((status >> 8) & 0xff), false)
+    } else {
+        (status & 0x7f, status & 0x80 != 0)
+    }
 }
 
 static SHARED: AtomicI32 = AtomicI32::new(0);
@@ -130,7 +140,10 @@ fn main() {
         info[24..28].copy_from_slice(&42i32.to_ne_bytes());
         let sent = syscall(SYS_RT_SIGQUEUEINFO, i64::from(pid), i64::from(SIGRT1), info.as_ptr());
         waitpid(pid, &mut status, 0);
-        println!("real-time to another: sent {sent}, taken with its value {}", ended(status) == (-1, false));
+        println!(
+            "real-time to another: sent {sent}, taken with its value {}",
+            ended(status) == (-1, false)
+        );
         sigprocmask(1, &rt, std::ptr::null_mut());
 
         // Signals sent the moment a child is forked: one the host lacks,
@@ -188,7 +201,10 @@ fn main() {
         // child, reaped before it was blocked, or the wait's timeout, -1.)
         let from = i32::from_ne_bytes(got[16..20].try_into().unwrap());
         let other = format!("other: {sig} from {from}");
-        println!("end told with: {}, reaped {reaped}", if sig == SIGUSR2 { "SIGUSR2" } else { &other });
+        println!(
+            "end told with: {}, reaped {reaped}",
+            if sig == SIGUSR2 { "SIGUSR2" } else { &other }
+        );
         sigprocmask(1, &usr2, std::ptr::null_mut());
 
         // A child whose exit signal is no signal (`clone` takes any number

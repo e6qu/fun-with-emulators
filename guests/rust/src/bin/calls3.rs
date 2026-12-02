@@ -110,8 +110,8 @@ unsafe extern "C" {
     fn syscall(n: i64, ...) -> i64;
     fn open(path: *const c_char, flags: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
-    fn read(fd: i32, buf: *mut u8, len: usize) -> isize;
-    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn pipe(fds: *mut i32) -> i32;
     fn fork() -> i32;
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
@@ -185,13 +185,15 @@ fn main() {
         let mut p = [0i32; 2];
         pipe(p.as_mut_ptr());
         let efd = syscall(SYS_EVENTFD2, 0i64, 0i64) as i32;
-        let mut poll = Iocb { data: 3, opcode: 5, fd: p[0] as u32, buf: POLLIN, ..Default::default() };
+        let mut poll =
+            Iocb { data: 3, opcode: 5, fd: p[0] as u32, buf: POLLIN, ..Default::default() };
         (poll.flags, poll.resfd) = (1, efd as u32);
         let list = [&mut poll as *mut Iocb];
         syscall(SYS_IO_SUBMIT, ctx, 1i64, list.as_ptr());
         let zero = Timespec { sec: 0, nsec: 0 };
-        let before = syscall(SYS_IO_GETEVENTS, ctx, 1i64, 1i64, ev.as_mut_ptr(), &zero as *const Timespec);
-        write(p[1], b"x".as_ptr(), 1);
+        let before =
+            syscall(SYS_IO_GETEVENTS, ctx, 1i64, 1i64, ev.as_mut_ptr(), &zero as *const Timespec);
+        write(p[1], b"x".as_ptr().cast(), 1);
         let after = syscall(SYS_IO_GETEVENTS, ctx, 1i64, 1i64, ev.as_mut_ptr(), 0i64);
         let mut count = 0u64;
         read(efd, (&mut count as *mut u64).cast(), 8);
@@ -224,9 +226,10 @@ fn main() {
                 waitpid(child, &mut 0, 0);
                 let off = syscall(SYS_ACCT, 0i64);
                 let rec = std::fs::read(&file).unwrap_or_default();
-                let found = rec.chunks_exact(64).find(|r| {
-                    u32::from_le_bytes(r[16..20].try_into().unwrap()) == child as u32
-                });
+                let found =
+                    rec.as_chunks::<64>().0.iter().find(|r| {
+                        u32::from_le_bytes(r[16..20].try_into().unwrap()) == child as u32
+                    });
                 let (version, exit, forked) = found.map_or((0, 0, false), |r| {
                     (r[1], u32::from_le_bytes(r[4..8].try_into().unwrap()), r[0] & 1 != 0)
                 });
@@ -277,7 +280,12 @@ fn main() {
             let mut info = SigInfo { signo: rt, errno: 0, code: -1, _pad: 0, words: [0; 14] };
             info.words[0] = u64::from(getpid() as u32);
             info.words[1] = v;
-            syscall(SYS_RT_SIGQUEUEINFO, i64::from(getpid()), i64::from(rt), &info as *const SigInfo);
+            syscall(
+                SYS_RT_SIGQUEUEINFO,
+                i64::from(getpid()),
+                i64::from(rt),
+                &info as *const SigInfo,
+            );
         }
         let mut values = Vec::new();
         let mut info = SigInfo { signo: 0, errno: 0, code: 0, _pad: 0, words: [0; 14] };
@@ -295,7 +303,10 @@ fn main() {
         let set_r = syscall(SYS_FILE_SETATTR, AT_FDCWD, p.as_ptr(), attr.as_ptr(), 24i64, 0i64);
         let mut back = [0u64; 3];
         let get_r = syscall(SYS_FILE_GETATTR, AT_FDCWD, p.as_ptr(), back.as_mut_ptr(), 24i64, 0i64);
-        println!("file attributes: set {set_r}, get {get_r}, no-dump {}", back[0] & FS_XFLAG_NODUMP != 0);
+        println!(
+            "file attributes: set {set_r}, get {get_r}, no-dump {}",
+            back[0] & FS_XFLAG_NODUMP != 0
+        );
 
         // The security modules: capabilities alone.
         let mut ids = [0u64; 4];
@@ -331,22 +342,38 @@ fn main() {
         let child = fork();
         if child == 0 {
             WORD.store(0x1234, Ordering::SeqCst);
-            write(up[1], b"x".as_ptr(), 1);
+            write(up[1], b"x".as_ptr().cast(), 1);
             let mut b = 0u8;
-            read(down[0], &mut b, 1);
+            read(down[0], (&raw mut b).cast(), 1);
             _exit((WORD.load(Ordering::SeqCst) & 0xff) as i32);
         }
         let mut b = 0u8;
-        read(up[0], &mut b, 1);
+        read(up[0], (&raw mut b).cast(), 1);
         let at = WORD.as_ptr() as u64;
         let mut got = 0u64;
         let local = [(&mut got as *mut u64 as u64), 8u64];
         let remote = [at, 8u64];
-        let read_n = syscall(SYS_PROCESS_VM_READV, i64::from(child), local.as_ptr(), 1i64, remote.as_ptr(), 1i64, 0i64);
+        let read_n = syscall(
+            SYS_PROCESS_VM_READV,
+            i64::from(child),
+            local.as_ptr(),
+            1i64,
+            remote.as_ptr(),
+            1i64,
+            0i64,
+        );
         let new = 0x99u64;
         let local = [(&new as *const u64 as u64), 8u64];
-        let wrote_n = syscall(SYS_PROCESS_VM_WRITEV, i64::from(child), local.as_ptr(), 1i64, remote.as_ptr(), 1i64, 0i64);
-        write(down[1], b"x".as_ptr(), 1);
+        let wrote_n = syscall(
+            SYS_PROCESS_VM_WRITEV,
+            i64::from(child),
+            local.as_ptr(),
+            1i64,
+            remote.as_ptr(),
+            1i64,
+            0i64,
+        );
+        write(down[1], b"x".as_ptr().cast(), 1);
         let mut st = 0;
         waitpid(child, &mut st, 0);
         println!(
@@ -372,7 +399,7 @@ fn main() {
             let mut stat = [0u32; 32];
             let statted = syscall(SYS_FSTAT, rs, stat.as_mut_ptr(), 0i64) == 0 && stat[4] == 0o600;
             let mut byte = 0u8;
-            let refused = read(rs as i32, &mut byte, 1) == -1 && errno() == 22;
+            let refused = read(rs as i32, (&raw mut byte).cast(), 1) == -1 && errno() == 22;
             let parent = open(c(&inside).as_ptr(), O_PATH);
             let rule: [u8; 12] = {
                 let mut r = [0u8; 12];
@@ -422,7 +449,8 @@ fn low_port() {
     // One of its own, beside other runs of this guest.
     // SAFETY: getpid cannot fail.
     let port = 200 + (unsafe { getpid() } % 700) as u16;
-    let (v4, v6) = match (TcpListener::bind(("127.0.0.1", port)), TcpListener::bind(("::1", port))) {
+    let (v4, v6) = match (TcpListener::bind(("127.0.0.1", port)), TcpListener::bind(("::1", port)))
+    {
         (Ok(a), Ok(b)) => (a, b),
         (a, b) => {
             println!("low port: bind {:?} {:?}", a.err(), b.err());
@@ -447,9 +475,7 @@ fn low_port() {
     unsafe { waitpid(child, &mut st, 0) };
     let bits = (st >> 8) & 0xff;
     // The child's connections, queued.
-    let accepted = [&v4, &v6]
-        .iter()
-        .all(|l| l.set_nonblocking(true).is_ok() && l.accept().is_ok());
+    let accepted = [&v4, &v6].iter().all(|l| l.set_nonblocking(true).is_ok() && l.accept().is_ok());
     drop((v4, v6));
     let again = TcpListener::bind(("127.0.0.1", port)).is_ok();
     println!(

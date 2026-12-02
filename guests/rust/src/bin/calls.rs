@@ -53,8 +53,8 @@ struct Utsname {
 unsafe extern "C" {
     fn open(path: *const c_char, flags: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
-    fn read(fd: i32, buf: *mut u8, len: usize) -> isize;
-    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn lseek(fd: i32, off: i64, whence: i32) -> i64;
     fn pipe(fds: *mut i32) -> i32;
     fn unlink(path: *const c_char) -> i32;
@@ -84,7 +84,7 @@ fn main() {
     unsafe {
         let path = CString::new(format!("/tmp/fwe-calls-{}", getpid())).unwrap();
         let file = open(path.as_ptr(), O_RDWR | O_CREAT | O_TRUNC, 0o600);
-        write(file, b"0123456789".as_ptr(), 10);
+        write(file, b"0123456789".as_ptr().cast(), 10);
         let (mut a, mut b) = ([0i32; 2], [0i32; 2]);
         pipe(a.as_mut_ptr());
         pipe(b.as_mut_ptr());
@@ -97,17 +97,25 @@ fn main() {
         // Copied into a second pipe and left in the first.
         let t = syscall(SYS_TEE, a[0], b[1], 3usize, 0u32);
         let mut buf = [0u8; 16];
-        let (x, y) = (read(a[0], buf.as_mut_ptr(), 5), read(b[0], buf[5..].as_mut_ptr(), 3));
-        println!("tee: {t}; first pipe {}, second {}", String::from_utf8_lossy(&buf[..x as usize]), String::from_utf8_lossy(&buf[5..5 + y as usize]));
+        let (x, y) =
+            (read(a[0], buf.as_mut_ptr().cast(), 5), read(b[0], buf[5..].as_mut_ptr().cast(), 3));
+        println!(
+            "tee: {t}; first pipe {}, second {}",
+            String::from_utf8_lossy(&buf[..x as usize]),
+            String::from_utf8_lossy(&buf[5..5 + y as usize])
+        );
         // From memory into a pipe; an empty pipe, asked not to wait.
         let data = *b"vmsplice";
         let iov = [data.as_ptr() as usize, data.len()];
         let v = syscall(SYS_VMSPLICE, a[1], iov.as_ptr(), 1usize, 0u32);
-        let got = read(a[0], buf.as_mut_ptr(), 16);
+        let got = read(a[0], buf.as_mut_ptr().cast(), 16);
         println!("vmsplice: {v}, read {}", String::from_utf8_lossy(&buf[..got as usize]));
         let e = res(syscall(SYS_SPLICE, a[0], 0usize, file, 0usize, 1usize, SPLICE_F_NONBLOCK));
         println!("splice from an empty pipe: {}", e == -(EAGAIN as i64));
-        println!("splice between files: {}", res(syscall(SYS_SPLICE, file, 0usize, file, 0usize, 1usize, 0u32)) == -(EINVAL as i64));
+        println!(
+            "splice between files: {}",
+            res(syscall(SYS_SPLICE, file, 0usize, file, 0usize, 1usize, 0u32)) == -(EINVAL as i64)
+        );
 
         // The personality: set, read back, and seen by uname.
         let old = syscall(SYS_PERSONALITY, UNAME26);
@@ -115,7 +123,10 @@ fn main() {
         let mut u: Utsname = std::mem::zeroed();
         uname(&mut u);
         let release = &u.fields[2];
-        println!("personality: was {old}, now {now:#x}, release 2.6: {}", release.starts_with(b"2.6."));
+        println!(
+            "personality: was {old}, now {now:#x}, release 2.6: {}",
+            release.starts_with(b"2.6.")
+        );
         syscall(SYS_PERSONALITY, 0u64);
 
         // A round-robin policy at priority 10, read back, and inherited.
@@ -143,8 +154,13 @@ fn main() {
         let mut sf = [0i64; 15];
         let r = fstatfs(a[0], sf.as_mut_ptr());
         let mut sx = [0u8; 256];
-        let bad = res(syscall(SYS_STATX, -100i64, c"/".as_ptr(), 0, 0x8000_0000u32, sx.as_mut_ptr()));
-        println!("pipe's filesystem: {r}, pipefs {}; statx reserved bit refused {}", sf[0] == 0x5049_5045, bad == -(EINVAL as i64));
+        let bad =
+            res(syscall(SYS_STATX, -100i64, c"/".as_ptr(), 0, 0x8000_0000u32, sx.as_mut_ptr()));
+        println!(
+            "pipe's filesystem: {r}, pipefs {}; statx reserved bit refused {}",
+            sf[0] == 0x5049_5045,
+            bad == -(EINVAL as i64)
+        );
 
         // The working directory moves with its directory.
         let wd = format!("/tmp/fwe-calls-wd-{}", getpid());
@@ -172,7 +188,8 @@ fn main() {
         let target = std::fs::read_link("/proc/self/exe").unwrap();
         let reads = n > 0 && buf[..n as usize] == *target.as_os_str().as_encoded_bytes();
         close(link);
-        let bad = res(syscall(79, -100i64, c"/".as_ptr(), st.as_mut_ptr(), 9999)) == -(EINVAL as i64);
+        let bad =
+            res(syscall(79, -100i64, c"/".as_ptr(), st.as_mut_ptr(), 9999)) == -(EINVAL as i64);
         println!(
             "a /proc link's O_PATH descriptor: a link {}, reads it {reads}; unknown fstatat flag refused {bad}",
             mode & 0o170000 == 0o120000

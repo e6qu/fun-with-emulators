@@ -95,7 +95,8 @@ unsafe extern "C" {
     fn getpriority(which: i32, who: u32) -> i32;
     fn setpriority(which: i32, who: u32, prio: i32) -> i32;
     fn gettid() -> i32;
-    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
+    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64)
+    -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> i32;
     fn mlock(addr: *const c_void, len: usize) -> i32;
     fn mlockall(flags: i32) -> i32;
@@ -193,7 +194,15 @@ fn host_process(pid: i32) {
         let mut buf = [0u8; 8];
         let local = [buf.as_mut_ptr() as u64, 8];
         let remote = [0x1_0000u64, 8];
-        let r = syscall(SYS_PROCESS_VM_READV, i64::from(pid), local.as_ptr(), 1i64, remote.as_ptr(), 1i64, 0i64);
+        let r = syscall(
+            SYS_PROCESS_VM_READV,
+            i64::from(pid),
+            local.as_ptr(),
+            1i64,
+            remote.as_ptr(),
+            1i64,
+            0i64,
+        );
         println!("process_vm_readv: {}", outcome(r));
         let path = CString::new(format!("/proc/{pid}/mem")).unwrap();
         let mem = open(path.as_ptr(), O_RDONLY);
@@ -250,7 +259,10 @@ fn init_signals() {
             let mut b = 0u8;
             read(go[0], (&mut b as *mut u8).cast(), 1);
             usleep(200_000);
-            println!("init lives, handled SIGUSR1 {}", HANDLED.load(std::sync::atomic::Ordering::SeqCst));
+            println!(
+                "init lives, handled SIGUSR1 {}",
+                HANDLED.load(std::sync::atomic::Ordering::SeqCst)
+            );
             write(ready[1], b"r".as_ptr().cast(), 1);
             loop {
                 usleep(1_000_000);
@@ -277,14 +289,20 @@ fn sigqueue(pid: i32, sig: i32, value: i32) -> i32 {
     unsafe {
         let mut info = queued_info(sig, SI_QUEUE, getpid(), 0);
         info[24..28].copy_from_slice(&value.to_ne_bytes());
-        if syscall(SYS_RT_SIGQUEUEINFO, i64::from(pid), i64::from(sig), info.as_ptr()) == 0 { 0 } else { errno() }
+        if syscall(SYS_RT_SIGQUEUEINFO, i64::from(pid), i64::from(sig), info.as_ptr()) == 0 {
+            0
+        } else {
+            errno()
+        }
     }
 }
 
 /// The values of the queued `sig` taken, in order, waiting up to `ms`
 /// for each.
 fn take_all(sig: i32, ms: i64) -> Vec<i32> {
-    std::iter::from_fn(|| wait_for(sig, ms)).map(|i| i32::from_ne_bytes(i[24..28].try_into().unwrap())).collect()
+    std::iter::from_fn(|| wait_for(sig, ms))
+        .map(|i| i32::from_ne_bytes(i[24..28].try_into().unwrap()))
+        .collect()
 }
 
 /// `RLIMIT_SIGPENDING` counts each signal queued: past it, `sigqueue`
@@ -446,7 +464,9 @@ fn nproc_threads() {
             for t in threads {
                 let _ = t.join();
             }
-            println!("two more threads: fork at the least limit refused {refused}, two more allowed {again}");
+            println!(
+                "two more threads: fork at the least limit refused {refused}, two more allowed {again}"
+            );
             _exit(0);
         }
         reap(child);
@@ -457,7 +477,9 @@ fn nproc_threads() {
 fn limit_of(pid: i32, res: i32) -> (u64, u64) {
     let mut old = Rlimit { cur: 0, max: 0 };
     // SAFETY: a valid out-parameter.
-    unsafe { syscall(SYS_PRLIMIT64, i64::from(pid), i64::from(res), 0i64, &mut old as *mut Rlimit) };
+    unsafe {
+        syscall(SYS_PRLIMIT64, i64::from(pid), i64::from(res), 0i64, &mut old as *mut Rlimit)
+    };
     (old.cur, old.max)
 }
 
@@ -489,7 +511,13 @@ fn prlimit_other() {
         let mut b = 0u8;
         read(ready[0], (&mut b as *mut u8).cast(), 1);
         let new = Rlimit { cur: 64, max: 64 };
-        let set = syscall(SYS_PRLIMIT64, i64::from(child), i64::from(RLIMIT_NOFILE), &new as *const Rlimit, 0i64);
+        let set = syscall(
+            SYS_PRLIMIT64,
+            i64::from(child),
+            i64::from(RLIMIT_NOFILE),
+            &new as *const Rlimit,
+            0i64,
+        );
         let own = Rlimit { cur: 128, max: limit_of(0, RLIMIT_NOFILE).1 };
         setrlimit(RLIMIT_NOFILE, &own);
         println!(
@@ -570,7 +598,11 @@ fn affinity() {
         let mut b = 0u8;
         read(ready[0], (&mut b as *mut u8).cast(), 1);
         let set = set_affinity(child, 0b10);
-        println!("set another's {set}: it reads {:#x}, own unchanged {}", affinity_of(child), affinity_of(0) == all);
+        println!(
+            "set another's {set}: it reads {:#x}, own unchanged {}",
+            affinity_of(child),
+            affinity_of(0) == all
+        );
         close(go[1]);
         reap(child);
         let mut buf = [0u8; 128];
@@ -593,7 +625,11 @@ fn in_child(f: impl FnOnce() -> i32) -> String {
         }
         let mut status = 0;
         waitpid(pid, &mut status, 0);
-        if status & 0x7f != 0 { format!("killed by {}", status & 0x7f) } else { format!("exit {}", (status >> 8) & 0xff) }
+        if status & 0x7f != 0 {
+            format!("killed by {}", status & 0x7f)
+        } else {
+            format!("exit {}", (status >> 8) & 0xff)
+        }
     }
 }
 
@@ -612,7 +648,8 @@ fn madvise_controls() {
         let p = anon(k, MAP_PRIVATE_ANON);
         *p = 7;
         let dont = madvise(p.cast(), k, MADV_DONTFORK);
-        let without = in_child(|| i32::from(madvise(p.cast(), k, MADV_NORMAL) == -1 && errno() == 12));
+        let without =
+            in_child(|| i32::from(madvise(p.cast(), k, MADV_NORMAL) == -1 && errno() == 12));
         madvise(p.cast(), k, MADV_DOFORK);
         let with = in_child(|| i32::from(*p));
         println!("dontfork {dont}: child has it unmapped {without}; dofork: child reads {with}");
@@ -633,14 +670,35 @@ fn madvise_controls() {
         let l = anon(k, MAP_PRIVATE_ANON);
         mlock(l.cast(), k);
         let guard_locked = madvise(l.cast(), k, MADV_GUARD_INSTALL);
-        let guard_locked = if guard_locked == -1 && errno() == 22 { "EINVAL".to_string() } else { guard_locked.to_string() };
+        let guard_locked = if guard_locked == -1 && errno() == 22 {
+            "EINVAL".to_string()
+        } else {
+            guard_locked.to_string()
+        };
         *l = 3;
         let dontneed = madvise(l.cast(), k, MADV_DONTNEED);
-        let dontneed = if dontneed == -1 && errno() == 22 { "EINVAL".to_string() } else { dontneed.to_string() };
+        let dontneed = if dontneed == -1 && errno() == 22 {
+            "EINVAL".to_string()
+        } else {
+            dontneed.to_string()
+        };
         let locked = madvise(l.cast(), k, MADV_DONTNEED_LOCKED);
-        println!("locked: guard {guard_locked}, dontneed {dontneed}, dontneed_locked {locked} reads {}", *l);
+        println!(
+            "locked: guard {guard_locked}, dontneed {dontneed}, dontneed_locked {locked} reads {}",
+            *l
+        );
 
-        let errno_of = |r: i32| if r == 0 { "0".to_string() } else { match errno() { 13 => "EACCES".into(), 22 => "EINVAL".into(), e => format!("errno {e}") } };
+        let errno_of = |r: i32| {
+            if r == 0 {
+                "0".to_string()
+            } else {
+                match errno() {
+                    13 => "EACCES".into(),
+                    22 => "EINVAL".into(),
+                    e => format!("errno {e}"),
+                }
+            }
+        };
         let private = anon(k, MAP_PRIVATE_ANON);
         let private_anon = errno_of(madvise(private.cast(), k, MADV_REMOVE));
         let shared = anon(k, MAP_SHARED_ANON);
@@ -674,7 +732,8 @@ fn dontneed_locked() {
         *p = 3;
         let locked = mlock(p.cast(), k);
         let plain = madvise(p.cast(), k, MADV_DONTNEED);
-        let plain = if plain == -1 && errno() == 22 { "EINVAL".to_string() } else { plain.to_string() };
+        let plain =
+            if plain == -1 && errno() == 22 { "EINVAL".to_string() } else { plain.to_string() };
         let r = madvise(p.cast(), k, MADV_DONTNEED_LOCKED);
         println!("locked {locked}: dontneed {plain}, dontneed_locked {r}, reads {}", *p);
     }
@@ -708,7 +767,11 @@ fn memlock() {
             );
             munlockall();
             let p = mmap(std::ptr::null_mut(), 3 * k, PROT_RW, MAP_PRIVATE_ANON, -1, 0);
-            println!("unlocked: 48 KiB mapped {}, mlock of 16 KiB {}", p as isize != -1, mlock(p, k));
+            println!(
+                "unlocked: 48 KiB mapped {}, mlock of 16 KiB {}",
+                p as isize != -1,
+                mlock(p, k)
+            );
             munmap(p, 3 * k);
             _exit(0);
         }
@@ -790,10 +853,17 @@ fn priorities() {
             write(fd, b"500 43211 1".as_ptr().cast(), 11);
             close(fd);
             let mapped = getpriority(PRIO_USER, 500);
-            let mapped = if mapped == -1 { format!("errno {}", errno()) } else { mapped.to_string() };
+            let mapped =
+                if mapped == -1 { format!("errno {}", errno()) } else { mapped.to_string() };
             let unmapped = getpriority(PRIO_USER, 43211);
-            let unmapped = if unmapped == -1 && errno() == 3 { "ESRCH".to_string() } else { unmapped.to_string() };
-            let line = format!("user namespace: user 500 (43211 outside) {mapped}, user 43211 {unmapped}\n");
+            let unmapped = if unmapped == -1 && errno() == 3 {
+                "ESRCH".to_string()
+            } else {
+                unmapped.to_string()
+            };
+            let line = format!(
+                "user namespace: user 500 (43211 outside) {mapped}, user 43211 {unmapped}\n"
+            );
             write(report[1], line.as_ptr().cast(), line.len());
             _exit(0);
         }
@@ -865,7 +935,8 @@ fn sender_ids() {
             let info = queued_info(SIGRT2, SI_QUEUE, getpid(), 1000);
             syscall(SYS_RT_SIGQUEUEINFO, i64::from(receiver), i64::from(SIGRT2), info.as_ptr());
             let info = queued_info(SIGRT2, SI_USER, getpid(), 1000);
-            let r = syscall(SYS_RT_SIGQUEUEINFO, i64::from(receiver), i64::from(SIGRT2), info.as_ptr());
+            let r =
+                syscall(SYS_RT_SIGQUEUEINFO, i64::from(receiver), i64::from(SIGRT2), info.as_ptr());
             _exit(i32::from(r == -1 && errno() == 1));
         }
         let refused = reap(from);
@@ -888,7 +959,11 @@ fn sender_ids() {
         let chld = wait_for(SIGCHLD, 5000).map(|i| sender(&i));
         let mut info = [0u8; 128];
         waitid(P_PID, c as u32, &mut info, WEXITED);
-        println!("child's SIGCHLD: {}, waitid: {}", chld == Some((c, 1000)), sender(&info) == (c, 1000));
+        println!(
+            "child's SIGCHLD: {}, waitid: {}",
+            chld == Some((c, 1000)),
+            sender(&info) == (c, 1000)
+        );
     }
 }
 
@@ -913,7 +988,9 @@ fn group_kill() {
             let own = kill(0, SIGUSR1) == 0;
             let r = kill(-other, SIGUSR1);
             let refused = r == -1 && errno() == 1;
-            i32::from(own) | i32::from(refused) << 1 | i32::from(wait_for(SIGUSR1, 1500).is_some()) << 2
+            i32::from(own)
+                | i32::from(refused) << 1
+                | i32::from(wait_for(SIGUSR1, 1500).is_some()) << 2
         });
         close(go[1]);
         let s = reap(sender);

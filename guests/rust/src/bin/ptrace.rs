@@ -73,8 +73,8 @@ unsafe extern "C" {
     fn syscall(n: c_long, ...) -> c_long;
     fn _exit(code: c_int) -> !;
     fn pipe(fds: *mut c_int) -> c_int;
-    fn read(fd: c_int, buf: *mut u8, n: usize) -> isize;
-    fn write(fd: c_int, buf: *const u8, n: usize) -> isize;
+    fn read(fd: c_int, buf: *mut std::ffi::c_void, n: usize) -> isize;
+    fn write(fd: c_int, buf: *const std::ffi::c_void, n: usize) -> isize;
 }
 
 static SECRET: AtomicU64 = AtomicU64::new(0x1122_3344_5566_7788);
@@ -297,7 +297,12 @@ fn main() {
         let (mut head, mut len) = (0u64, 0u64);
         // SAFETY: valid out-pointers.
         let r = unsafe {
-            syscall(SYS_GET_ROBUST_LIST, pid as c_long, &mut head as *mut u64 as c_long, &mut len as *mut u64 as c_long)
+            syscall(
+                SYS_GET_ROBUST_LIST,
+                pid as c_long,
+                &mut head as *mut u64 as c_long,
+                &mut len as *mut u64 as c_long,
+            )
         };
         if r == 0 { (head, len) } else { (0, 0) }
     }
@@ -312,7 +317,7 @@ fn main() {
             std::thread::spawn(move || {
                 set_robust(&THREAD_HEAD);
                 let tid = syscall(SYS_GETTID) as i32;
-                write(w, tid.to_ne_bytes().as_ptr(), 4);
+                write(w, tid.to_ne_bytes().as_ptr().cast(), 4);
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
@@ -325,7 +330,7 @@ fn main() {
     };
     let mut b = [0u8; 4];
     // SAFETY: a valid buffer.
-    unsafe { read(fds[0], b.as_mut_ptr(), 4) };
+    unsafe { read(fds[0], b.as_mut_ptr().cast(), 4) };
     let tid = i32::from_ne_bytes(b);
     let listed = std::fs::read_dir(format!("/proc/{c}/task"))
         .map(|d| d.filter_map(Result::ok).any(|e| e.file_name().to_str() == Some(&tid.to_string())))

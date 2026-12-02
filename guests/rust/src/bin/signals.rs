@@ -106,8 +106,8 @@ unsafe extern "C" {
     fn getrusage(who: i32, usage: *mut Rusage) -> i32;
     fn pipe(fds: *mut i32) -> i32;
     fn poll(fds: *mut libc_pollfd, n: u64, timeout: i32) -> i32;
-    fn read(fd: i32, buf: *mut u8, len: usize) -> isize;
-    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn close(fd: i32) -> i32;
     fn pause() -> i32;
     fn setitimer(which: i32, new: *const Itimerval, old: *mut Itimerval) -> i32;
@@ -241,7 +241,7 @@ fn blocked_reader() -> (i32, std::sync::mpsc::Receiver<String>) {
         tid_tx.send(gettid()).unwrap();
         let mut b = 0u8;
         // SAFETY: a 1-byte buffer.
-        let r = unsafe { read(fds[0], &mut b, 1) };
+        let r = unsafe { read(fds[0], (&raw mut b).cast(), 1) };
         let e = errno();
         tx.send(if r < 0 && e == EINTR { "EINTR".into() } else { format!("read {r} errno {e}") })
             .unwrap();
@@ -285,7 +285,9 @@ fn main() {
                         let mut i = 0u32;
                         while start.elapsed() < std::time::Duration::from_secs(4) {
                             // SAFETY: plain calls.
-                            unsafe { kill(me, if i % 2 == 0 { SIGUSR1 } else { SIGUSR2 }) };
+                            unsafe {
+                                kill(me, if i.is_multiple_of(2) { SIGUSR1 } else { SIGUSR2 })
+                            };
                             i = i.wrapping_add(1);
                         }
                         0
@@ -301,7 +303,6 @@ fn main() {
                     std::thread::spawn(move || {
                         // SAFETY: plain system calls.
                         TIDS[k].store(unsafe { syscall(SYS_GETTID) } as i32, Ordering::SeqCst);
-                        let mut n = 0u64;
                         while !STOP.load(Ordering::SeqCst) {
                             // SAFETY: plain calls with valid arguments.
                             unsafe { syscall(48, -100i64, c"/no/such/file".as_ptr(), 0i64, 0i64) };
@@ -310,7 +311,6 @@ fn main() {
                                 // SAFETY: tgkill to a thread of this process.
                                 unsafe { syscall(131, me as i64, other as i64, SIGUSR2 as i64) };
                             }
-                            n += 1;
                         }
                     })
                 })
@@ -489,7 +489,7 @@ fn main() {
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(300));
                 // SAFETY: a 1-byte buffer.
-                unsafe { write(writer, b"x".as_ptr(), 1) };
+                unsafe { write(writer, b"x".as_ptr().cast(), 1) };
             });
             let timer = Itimerval {
                 interval: Timeval { sec: 0, usec: 0 },
@@ -499,7 +499,7 @@ fn main() {
             unsafe { setitimer(0, &timer, std::ptr::null_mut()) };
             let mut b = 0u8;
             // SAFETY: a 1-byte buffer.
-            let r = unsafe { read(fds[0], &mut b, 1) };
+            let r = unsafe { read(fds[0], (&raw mut b).cast(), 1) };
             let what = if r < 0 { format!("errno {}", errno()) } else { format!("{r} byte") };
             println!("read: {what}, handler ran {} time(s)", HITS.load(Ordering::SeqCst));
         }
@@ -669,7 +669,7 @@ fn main() {
             static ACK: AtomicI32 = AtomicI32::new(-1);
             extern "C" fn acked(_: i32) {
                 // SAFETY: a pipe's write end, written once.
-                unsafe { write(ACK.load(Ordering::SeqCst), b"a".as_ptr(), 1) };
+                unsafe { write(ACK.load(Ordering::SeqCst), b"a".as_ptr().cast(), 1) };
             }
             let mut p = [0i32; 2];
             // SAFETY: a valid out-array.
@@ -685,7 +685,7 @@ fn main() {
                 // SAFETY: a valid sigaction; plain calls.
                 unsafe {
                     sigaction(SIGTRAP, &act, std::ptr::null_mut());
-                    write(p[1], b"r".as_ptr(), 1);
+                    write(p[1], b"r".as_ptr().cast(), 1);
                     loop {
                         getppid();
                     }
@@ -694,13 +694,13 @@ fn main() {
             let mut b = [0u8; 1];
             // SAFETY: plain calls on the pipe and the child.
             let lost = unsafe {
-                read(p[0], b.as_mut_ptr(), 1);
+                read(p[0], b.as_mut_ptr().cast(), 1);
                 let mut lost = 0;
                 for _ in 0..100 {
                     kill(pid, SIGTRAP);
                     let mut fds = [libc_pollfd { fd: p[0], events: 1, revents: 0 }];
                     if poll(fds.as_mut_ptr(), 1, 2000) == 1 {
-                        read(p[0], b.as_mut_ptr(), 1);
+                        read(p[0], b.as_mut_ptr().cast(), 1);
                     } else {
                         lost += 1;
                     }
@@ -732,7 +732,7 @@ fn main() {
             unsafe {
                 pipe(fds.as_mut_ptr());
                 close(fds[0]);
-                write(fds[1], b"x".as_ptr(), 1);
+                write(fds[1], b"x".as_ptr().cast(), 1);
             }
             println!("still alive");
         }
@@ -797,7 +797,7 @@ fn main() {
             let exe = std::env::current_exe().unwrap();
             let mut path = exe.into_os_string().into_encoded_bytes();
             path.push(0);
-            let argv = [path.as_ptr(), b"handler-after-exec\0".as_ptr(), std::ptr::null()];
+            let argv = [path.as_ptr(), c"handler-after-exec".as_ptr(), std::ptr::null()];
             let envp = [std::ptr::null()];
             // SAFETY: valid NUL-terminated arrays.
             unsafe { execve(path.as_ptr(), argv.as_ptr(), envp.as_ptr()) };
@@ -823,7 +823,13 @@ fn main() {
             const SYS_RT_SIGACTION: i64 = 134;
             // SAFETY: a valid kernel sigaction, no old one asked for.
             let r = unsafe {
-                syscall(SYS_RT_SIGACTION, SIGUSR1 as i64, &act as *const KernelSigaction, 0i64, 8i64)
+                syscall(
+                    SYS_RT_SIGACTION,
+                    SIGUSR1 as i64,
+                    &act as *const KernelSigaction,
+                    0i64,
+                    8i64,
+                )
             };
             assert_eq!(r, 0);
             for _ in 0..3 {
@@ -839,7 +845,7 @@ fn main() {
             let exe = std::env::current_exe().unwrap();
             let mut path = exe.into_os_string().into_encoded_bytes();
             path.push(0);
-            let argv = [path.as_ptr(), b"spawned\0".as_ptr(), std::ptr::null()];
+            let argv = [path.as_ptr(), c"spawned".as_ptr(), std::ptr::null()];
             let envp = [std::ptr::null()];
             // SAFETY: valid NUL-terminated arrays.
             unsafe { execve(path.as_ptr(), argv.as_ptr(), envp.as_ptr()) };
@@ -853,7 +859,7 @@ fn main() {
             let exe = std::env::current_exe().unwrap();
             let mut path = exe.into_os_string().into_encoded_bytes();
             path.push(0);
-            let argv = [path.as_ptr(), b"spawned\0".as_ptr(), std::ptr::null()];
+            let argv = [path.as_ptr(), c"spawned".as_ptr(), std::ptr::null()];
             let envp = [std::ptr::null()];
             // SAFETY: the child only execs or exits.
             let pid = unsafe { vfork() };
@@ -884,7 +890,7 @@ fn main() {
                         let mut slowest = std::time::Duration::ZERO;
                         let mut pids = Vec::new();
                         for _ in 0..6 {
-                            let argv = [path.as_ptr(), b"linger\0".as_ptr(), std::ptr::null()];
+                            let argv = [path.as_ptr(), c"linger".as_ptr(), std::ptr::null()];
                             let envp = [std::ptr::null()];
                             let start = std::time::Instant::now();
                             // SAFETY: the child only execs or exits.
@@ -1012,11 +1018,11 @@ fn main() {
             let byte = |fd: i32| {
                 let mut b = 0u8;
                 // SAFETY: one byte into a local.
-                unsafe { read(fd, &mut b, 1) };
+                unsafe { read(fd, (&raw mut b).cast(), 1) };
             };
             let send = |fd: i32| {
                 // SAFETY: one byte from a constant.
-                unsafe { write(fd, b"x".as_ptr(), 1) };
+                unsafe { write(fd, b"x".as_ptr().cast(), 1) };
             };
             let last = heap.len() - 1;
             let pid = {
@@ -1061,7 +1067,7 @@ fn main() {
                     close(p[1]);
                     let (mut got, mut b) = (0, [0u8; 16]);
                     loop {
-                        let n = read(p[0], b.as_mut_ptr(), b.len());
+                        let n = read(p[0], b.as_mut_ptr().cast(), b.len());
                         if n <= 0 {
                             break;
                         }
@@ -1074,7 +1080,7 @@ fn main() {
             // SAFETY: the parent's own descriptors.
             unsafe {
                 close(p[0]);
-                write(p[1], b"hello".as_ptr(), 5);
+                write(p[1], b"hello".as_ptr().cast(), 5);
                 close(p[1]);
             }
             println!("{}", describe(wait_status(pid)));
@@ -1143,7 +1149,7 @@ fn main() {
                 0
             });
             // SAFETY: one byte from a constant.
-            unsafe { write(p[1], b"x".as_ptr(), 1) };
+            unsafe { write(p[1], b"x".as_ptr().cast(), 1) };
             println!("{}", describe(wait_status(pid)));
         }
         // A one-shot timer that expired before the fork, unread, is read in
@@ -1208,7 +1214,7 @@ fn main() {
             // SAFETY: NUL-terminated paths; O_RDONLY (with O_DIRECTORY).
             let (dfd, efd) = unsafe { (open(dir.as_ptr(), 0o200000), open(whole.as_ptr(), 0)) };
             assert!(dfd >= 0 && efd >= 0);
-            let argv = [whole.as_ptr(), b"spawned\0".as_ptr(), std::ptr::null()];
+            let argv = [whole.as_ptr(), c"spawned".as_ptr(), std::ptr::null()];
             let envp: [*const u8; 1] = [std::ptr::null()];
             let execveat = |fd: i64, path: *const u8, flags: i64| {
                 // SAFETY: valid NUL-terminated strings and arrays.
@@ -1216,7 +1222,7 @@ fn main() {
             };
             for (label, fd, path, flags) in [
                 ("relative to a directory", dfd as i64, base.as_ptr(), 0),
-                ("the open file itself", efd as i64, b"\0".as_ptr(), AT_EMPTY_PATH),
+                ("the open file itself", efd as i64, c"".as_ptr(), AT_EMPTY_PATH),
             ] {
                 let pid = child(|| {
                     execveat(fd, path, flags);
@@ -1267,7 +1273,7 @@ fn main() {
             }
             let mut path = std::env::current_exe().unwrap().into_os_string().into_encoded_bytes();
             path.push(0);
-            let argv = [path.as_ptr(), b"report-ids\0".as_ptr(), std::ptr::null()];
+            let argv = [path.as_ptr(), c"report-ids".as_ptr(), std::ptr::null()];
             let envp = [std::ptr::null()];
             // SAFETY: valid NUL-terminated arrays.
             unsafe { execve(path.as_ptr(), argv.as_ptr(), envp.as_ptr()) };
@@ -1379,7 +1385,7 @@ fn main() {
             let reader = std::thread::spawn(move || {
                 let mut b = [0u8; 128];
                 // SAFETY: a 128-byte buffer.
-                let r = unsafe { read(fd, b.as_mut_ptr(), 128) };
+                let r = unsafe { read(fd, b.as_mut_ptr().cast(), 128) };
                 (r, b[0])
             });
             let pid = child(|| {

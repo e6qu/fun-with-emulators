@@ -82,9 +82,26 @@ struct Msghdr {
 }
 
 unsafe extern "C" {
-    fn setxattr(p: *const std::ffi::c_char, n: *const std::ffi::c_char, v: *const u8, s: usize, f: i32) -> i32;
-    fn lsetxattr(p: *const std::ffi::c_char, n: *const std::ffi::c_char, v: *const u8, s: usize, f: i32) -> i32;
-    fn getxattr(p: *const std::ffi::c_char, n: *const std::ffi::c_char, v: *mut u8, s: usize) -> isize;
+    fn setxattr(
+        p: *const std::ffi::c_char,
+        n: *const std::ffi::c_char,
+        v: *const u8,
+        s: usize,
+        f: i32,
+    ) -> i32;
+    fn lsetxattr(
+        p: *const std::ffi::c_char,
+        n: *const std::ffi::c_char,
+        v: *const u8,
+        s: usize,
+        f: i32,
+    ) -> i32;
+    fn getxattr(
+        p: *const std::ffi::c_char,
+        n: *const std::ffi::c_char,
+        v: *mut u8,
+        s: usize,
+    ) -> isize;
     fn listxattr(p: *const std::ffi::c_char, l: *mut u8, s: usize) -> isize;
     fn removexattr(p: *const std::ffi::c_char, n: *const std::ffi::c_char) -> i32;
     fn symlink(t: *const std::ffi::c_char, p: *const std::ffi::c_char) -> i32;
@@ -93,8 +110,8 @@ unsafe extern "C" {
     fn fchmod(fd: i32, m: u32) -> i32;
     fn open(p: *const std::ffi::c_char, f: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
-    fn read(fd: i32, b: *mut u8, n: usize) -> isize;
-    fn write(fd: i32, b: *const u8, n: usize) -> isize;
+    fn read(fd: i32, b: *mut std::ffi::c_void, n: usize) -> isize;
+    fn write(fd: i32, b: *const std::ffi::c_void, n: usize) -> isize;
     fn fork() -> i32;
     fn waitpid(pid: i32, st: *mut i32, o: i32) -> i32;
     fn setuid(u: u32) -> i32;
@@ -126,7 +143,13 @@ unsafe extern "C" {
     fn getsockopt(fd: i32, l: i32, o: i32, v: *mut i32, len: *mut u32) -> i32;
     fn epoll_ctl(ep: i32, op: i32, fd: i32, ev: *mut EpollEvent) -> i32;
     fn epoll_wait(ep: i32, ev: *mut EpollEvent, n: i32, t: i32) -> i32;
-    fn mount(s: *const std::ffi::c_char, t: *const std::ffi::c_char, f: *const std::ffi::c_char, fl: u64, d: *const u8) -> i32;
+    fn mount(
+        s: *const std::ffi::c_char,
+        t: *const std::ffi::c_char,
+        f: *const std::ffi::c_char,
+        fl: u64,
+        d: *const u8,
+    ) -> i32;
     fn umount2(t: *const std::ffi::c_char, f: i32) -> i32;
     fn statfs(p: *const std::ffi::c_char, b: *mut u64) -> i32;
     fn rmdir(p: *const std::ffi::c_char) -> i32;
@@ -146,13 +169,19 @@ unsafe extern "C" {
     fn poll(fds: *mut [i32; 2], n: u64, t: i32) -> i32;
     fn fstatfs(fd: i32, b: *mut u64) -> i32;
     fn stat(p: *const std::ffi::c_char, b: *mut u64) -> i32;
-    fn linkat(a: i32, p: *const std::ffi::c_char, b: i32, q: *const std::ffi::c_char, f: i32) -> i32;
+    fn linkat(
+        a: i32,
+        p: *const std::ffi::c_char,
+        b: i32,
+        q: *const std::ffi::c_char,
+        f: i32,
+    ) -> i32;
     fn fchownat(d: i32, p: *const std::ffi::c_char, u: u32, g: u32, f: i32) -> i32;
     fn prlimit(pid: i32, r: i32, n: *const [u64; 2], o: *mut [u64; 2]) -> i32;
     fn getrlimit(r: i32, o: *mut [u64; 2]) -> i32;
     fn pipe(fds: *mut i32) -> i32;
     fn _exit(code: i32) -> !;
-    fn signal(sig: i32, h: extern "C" fn(i32)) -> usize;
+    fn signal(sig: i32, h: usize) -> usize;
     fn __errno_location() -> *mut i32;
 }
 
@@ -246,7 +275,8 @@ fn io<T>(r: std::io::Result<T>) -> &'static str {
 }
 
 fn text(p: &str) -> String {
-    std::fs::read_to_string(p).unwrap_or_else(|e| format!("<{}>", name(e.raw_os_error().unwrap_or(0))))
+    std::fs::read_to_string(p)
+        .unwrap_or_else(|e| format!("<{}>", name(e.raw_os_error().unwrap_or(0))))
 }
 
 /// The names `getdents64` gives for `fd`, `size` bytes at a time, until
@@ -302,7 +332,13 @@ unsafe fn overlay_scenario(lower: &str, upper: &str) {
             std::fs::write(format!("{lower}/{f}"), text).unwrap();
         }
         let opts = format!("lowerdir={lower}/l1:{lower}/l2,upperdir={upper}/u,workdir={upper}/w\0");
-        let r = mount(c("overlay").as_ptr(), c("/tmp/m").as_ptr(), c("overlay").as_ptr(), 0, opts.as_ptr());
+        let r = mount(
+            c("overlay").as_ptr(),
+            c("/tmp/m").as_ptr(),
+            c("overlay").as_ptr(),
+            0,
+            opts.as_ptr(),
+        );
         println!("mount: {}", res(r as i64));
         println!("a: {}", text("/tmp/m/a"));
         println!("d: {}", names("/tmp/m/d"));
@@ -310,7 +346,12 @@ unsafe fn overlay_scenario(lower: &str, upper: &str) {
         let mut f = std::fs::OpenOptions::new().append(true).open("/tmp/m/a").unwrap();
         f.write_all(b"+").unwrap();
         drop(f);
-        println!("a written: {} lower: {} upper: {}", text("/tmp/m/a"), text(&format!("{lower}/l1/a")), text(&format!("{upper}/u/a")));
+        println!(
+            "a written: {} lower: {} upper: {}",
+            text("/tmp/m/a"),
+            text(&format!("{lower}/l1/a")),
+            text(&format!("{upper}/u/a"))
+        );
         println!("unlink: {}", io(std::fs::remove_file("/tmp/m/gone")));
         let w = std::fs::symlink_metadata(format!("{upper}/u/gone")).unwrap();
         println!(
@@ -323,33 +364,63 @@ unsafe fn overlay_scenario(lower: &str, upper: &str) {
         println!("rename a lower dir: {}", io(std::fs::rename("/tmp/m/d", "/tmp/m/e")));
         println!("rename a file: {}", io(std::fs::rename("/tmp/m/d/x", "/tmp/m/d/x2")));
         println!("d: {} lower: {}", names("/tmp/m/d"), names(&format!("{lower}/l1/d")));
-        println!("rmdir full: {}", name(if rmdir(c("/tmp/m/sub").as_ptr()) == 0 { 0 } else { errno() }));
+        println!(
+            "rmdir full: {}",
+            name(if rmdir(c("/tmp/m/sub").as_ptr()) == 0 { 0 } else { errno() })
+        );
         std::fs::remove_file("/tmp/m/sub/f").unwrap();
         println!("rmdir: {}", res(rmdir(c("/tmp/m/sub").as_ptr()) as i64));
-        println!("made again: {} holds: [{}]", io(std::fs::create_dir("/tmp/m/sub")), names("/tmp/m/sub"));
+        println!(
+            "made again: {} holds: [{}]",
+            io(std::fs::create_dir("/tmp/m/sub")),
+            names("/tmp/m/sub")
+        );
         let mut buf = [0u8; 8];
-        let n = getxattr(c(&format!("{upper}/u/sub")).as_ptr(), c("trusted.overlay.opaque").as_ptr(), buf.as_mut_ptr(), 8);
+        let n = getxattr(
+            c(&format!("{upper}/u/sub")).as_ptr(),
+            c("trusted.overlay.opaque").as_ptr(),
+            buf.as_mut_ptr(),
+            8,
+        );
         println!("opaque in upper: {}", String::from_utf8_lossy(&buf[..n.max(0) as usize]));
-        let n = getxattr(c("/tmp/m/sub").as_ptr(), c("trusted.overlay.opaque").as_ptr(), buf.as_mut_ptr(), 8);
+        let n = getxattr(
+            c("/tmp/m/sub").as_ptr(),
+            c("trusted.overlay.opaque").as_ptr(),
+            buf.as_mut_ptr(),
+            8,
+        );
         println!("opaque through the overlay: {}", res(n as i64));
         // A file opened in a lower layer, then changed through it.
         let fd = open(c("/tmp/m/deep/e").as_ptr(), O_RDONLY);
         println!("fchmod: {}", res(fchmod(fd, 0o600) as i64));
         close(fd);
-        let mode = |p: &str| std::fs::metadata(p).map(|m| format!("{:o}", m.permissions().mode() & 0o777)).unwrap_or_default();
-        println!("e: {} lower: {} upper: {}", mode("/tmp/m/deep/e"), mode(&format!("{lower}/l2/deep/e")), mode(&format!("{upper}/u/deep/e")));
+        let mode = |p: &str| {
+            std::fs::metadata(p)
+                .map(|m| format!("{:o}", m.permissions().mode() & 0o777))
+                .unwrap_or_default()
+        };
+        println!(
+            "e: {} lower: {} upper: {}",
+            mode("/tmp/m/deep/e"),
+            mode(&format!("{lower}/l2/deep/e")),
+            mode(&format!("{upper}/u/deep/e"))
+        );
         let mut sf = [0u64; 15];
         statfs(c("/tmp/m").as_ptr(), sf.as_mut_ptr());
         println!("f_type: {:#x}", sf[0]);
         let info = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
-        println!("mountinfo: {}", info.lines().any(|l| l.contains(" /tmp/m ") && l.contains(" - overlay ")));
+        println!(
+            "mountinfo: {}",
+            info.lines().any(|l| l.contains(" /tmp/m ") && l.contains(" - overlay "))
+        );
         let fs = std::fs::read_to_string("/proc/filesystems").unwrap();
         println!("filesystems: {}", fs.lines().any(|l| l == "nodev\toverlay"));
         // A socket bound where a whiteout is takes its place.
         let s = socket(1, 1, 0);
         let (addr, len) = unix_addr("/tmp/m/gone");
         let r = bind(s, &addr, len);
-        let socket_there = std::fs::symlink_metadata("/tmp/m/gone").is_ok_and(|m| m.file_type().is_socket());
+        let socket_there =
+            std::fs::symlink_metadata("/tmp/m/gone").is_ok_and(|m| m.file_type().is_socket());
         println!("bind over a whiteout: {} a socket: {}", res(r as i64), socket_there);
         close(s);
         std::fs::remove_file("/tmp/m/gone").unwrap();
@@ -358,11 +429,23 @@ unsafe fn overlay_scenario(lower: &str, upper: &str) {
         println!("umount: {}", res(umount2(c("/tmp/m").as_ptr(), 0) as i64));
         // Lower layers only: read-only.
         let opts = format!("lowerdir={upper}/u:{lower}/l1\0");
-        let r = mount(c("overlay").as_ptr(), c("/tmp/ro").as_ptr(), c("overlay").as_ptr(), 0, opts.as_ptr());
+        let r = mount(
+            c("overlay").as_ptr(),
+            c("/tmp/ro").as_ptr(),
+            c("overlay").as_ptr(),
+            0,
+            opts.as_ptr(),
+        );
         println!("read-only mount: {} a: {}", res(r as i64), text("/tmp/ro/a"));
         println!("write: {}", io(std::fs::write("/tmp/ro/new", "x")));
         let bad = b"lowerdir=/tmp/l1,metacopy=on\0";
-        let r = mount(c("overlay").as_ptr(), c("/tmp/m").as_ptr(), c("overlay").as_ptr(), 0, bad.as_ptr());
+        let r = mount(
+            c("overlay").as_ptr(),
+            c("/tmp/m").as_ptr(),
+            c("overlay").as_ptr(),
+            0,
+            bad.as_ptr(),
+        );
         println!("metacopy: {}", res(r as i64));
     }
 }
@@ -397,13 +480,13 @@ fn main() {
                 if holder == 0 {
                     setuid(1000);
                     unshare(0x1000_0000);
-                    write(ready[1], b"r".as_ptr(), 1);
+                    write(ready[1], b"r".as_ptr().cast(), 1);
                     let mut b = 0u8;
-                    read(go[0], &mut b, 1);
+                    read(go[0], (&raw mut b).cast(), 1);
                     _exit(0);
                 }
                 let mut b = 0u8;
-                read(ready[0], &mut b, 1);
+                read(ready[0], (&raw mut b).cast(), 1);
                 for (uid, who) in [(1000, "its maker"), (2000, "another user")] {
                     std::io::Write::flush(&mut std::io::stdout()).unwrap();
                     if fork() == 0 {
@@ -416,7 +499,7 @@ fn main() {
                     }
                     waitpid(-1, std::ptr::null_mut(), 0);
                 }
-                write(go[1], b"g".as_ptr(), 1);
+                write(go[1], b"g".as_ptr().cast(), 1);
                 waitpid(holder, std::ptr::null_mut(), 0);
             }
             // A user's own user namespace holds every capability, over what
@@ -454,13 +537,32 @@ fn main() {
                     let attr = [2u32, 4, 4, 1, 0, 0, 0, 0];
                     println!("bpf: {}", res(syscall(280, 0, attr.as_ptr(), 32)));
                     let tmpfs = c("tmpfs");
-                    let r = mount(tmpfs.as_ptr(), c("/tmp").as_ptr(), tmpfs.as_ptr(), 0, std::ptr::null());
+                    let r = mount(
+                        tmpfs.as_ptr(),
+                        c("/tmp").as_ptr(),
+                        tmpfs.as_ptr(),
+                        0,
+                        std::ptr::null(),
+                    );
                     println!("mount: {}", res(r as i64));
-                    let r = mount(std::ptr::null(), c("/proc").as_ptr(), std::ptr::null(), 32, std::ptr::null());
+                    let r = mount(
+                        std::ptr::null(),
+                        c("/proc").as_ptr(),
+                        std::ptr::null(),
+                        32,
+                        std::ptr::null(),
+                    );
                     println!("remount clearing nosuid: {}", res(r as i64));
-                    println!("umount a given mount: {}", res(umount2(c("/proc").as_ptr(), 0) as i64));
+                    println!(
+                        "umount a given mount: {}",
+                        res(umount2(c("/proc").as_ptr(), 0) as i64)
+                    );
                     let r = unshare(0x0400_0000);
-                    println!("own UTS: {} host name: {}", res(r as i64), res(syscall(161, b"x".as_ptr(), 1)));
+                    println!(
+                        "own UTS: {} host name: {}",
+                        res(r as i64),
+                        res(syscall(161, b"x".as_ptr(), 1))
+                    );
                     let uts = open(c("/proc/self/ns/uts").as_ptr(), O_RDONLY);
                     let owner = syscall(29, uts, 0xb701);
                     let link = std::fs::read_link(format!("/proc/self/fd/{owner}")).ok();
@@ -476,7 +578,9 @@ fn main() {
             // as it starts, run by root and by a user: plainly, set-user-ID
             // root, and with file capabilities, the last two in secure mode.
             Some("secure-exec") => {
-                for (to, m) in [("/tmp/plain", 0o755), ("/tmp/suid", 0o4755), ("/tmp/capped", 0o755)] {
+                for (to, m) in
+                    [("/tmp/plain", 0o755), ("/tmp/suid", 0o4755), ("/tmp/capped", 0o755)]
+                {
                     std::fs::copy("/secure", to).unwrap();
                     chmod(c(to).as_ptr(), m);
                 }
@@ -522,13 +626,13 @@ fn main() {
                         let pid = fork();
                         if pid == 0 {
                             setup();
-                            write(ready[1], b"r".as_ptr(), 1);
+                            write(ready[1], b"r".as_ptr().cast(), 1);
                             loop {
                                 usleep(100_000);
                             }
                         }
                         let mut b = 0u8;
-                        read(ready[0], &mut b, 1);
+                        read(ready[0], (&raw mut b).cast(), 1);
                         pid
                     };
                     let attach = |pid: i32| {
@@ -567,7 +671,7 @@ fn main() {
                         let tracer = fork();
                         if tracer == 0 {
                             let mut pid = [0u8; 4];
-                            read(go[0], pid.as_mut_ptr(), 4);
+                            read(go[0], pid.as_mut_ptr().cast(), 4);
                             let label = if named { "named by it" } else { "unnamed" };
                             println!("a sibling, {label}: {}", attach(i32::from_ne_bytes(pid)).0);
                             _exit(0);
@@ -577,7 +681,7 @@ fn main() {
                                 prctl(0x5961_6d61, tracer as u64, 0, 0, 0);
                             }
                         });
-                        write(go[1], target.to_ne_bytes().as_ptr(), 4);
+                        write(go[1], target.to_ne_bytes().as_ptr().cast(), 4);
                         waitpid(tracer, std::ptr::null_mut(), 0);
                         kill(target);
                     }
@@ -635,7 +739,11 @@ fn main() {
                     let r = restrict(
                         handled,
                         0,
-                        &[("/tmp", READ | WRITE), ("/dev/shm", READ | WRITE), ("/dev/null", READ | WRITE)],
+                        &[
+                            ("/tmp", READ | WRITE),
+                            ("/dev/shm", READ | WRITE),
+                            ("/dev/null", READ | WRITE),
+                        ],
                     );
                     println!("restricted: {}", res(r));
                     let fd = open(c("/tmp/t").as_ptr(), O_WRONLY);
@@ -673,7 +781,13 @@ fn main() {
                     let fioclex = res(syscall(29, null, 0x5451, 0));
                     println!("a device's ioctl: {fionread}, FIOCLEX {fioclex}");
                     let tmpfs = c("tmpfs");
-                    let r = mount(tmpfs.as_ptr(), c("/tmp").as_ptr(), tmpfs.as_ptr(), 0, std::ptr::null());
+                    let r = mount(
+                        tmpfs.as_ptr(),
+                        c("/tmp").as_ptr(),
+                        tmpfs.as_ptr(),
+                        0,
+                        std::ptr::null(),
+                    );
                     println!("mount: {}", res(r as i64));
                     _exit(0);
                 }
@@ -699,18 +813,18 @@ fn main() {
                 std::io::Write::flush(&mut std::io::stdout()).unwrap();
                 if fork() == 0 {
                     syscall(154, 0, 0);
-                    signal(10, on_alarm);
+                    signal(10, on_alarm as extern "C" fn(i32) as usize);
                     let mut ready = [0i32; 2];
                     pipe2(ready.as_mut_ptr(), 0);
                     let outside = fork();
                     if outside == 0 {
                         // Ended by the signal's default action if it comes.
-                        signal(10, std::mem::transmute::<usize, extern "C" fn(i32)>(0));
-                        write(ready[1], b"r".as_ptr(), 1);
+                        signal(10, 0);
+                        write(ready[1], b"r".as_ptr().cast(), 1);
                         usleep(500_000);
                         _exit(0);
                     }
-                    read(ready[0], &mut b, 1);
+                    read(ready[0], (&raw mut b).cast(), 1);
                     restrict(0, 2, &[]);
                     let group = syscall(129, 0, 10);
                     let every = syscall(129, -1, 10);
@@ -765,7 +879,9 @@ fn main() {
                     out
                 };
                 let v2 = v(0x0200_0001, &[1 << 7, 0, 0, 0]);
-                let set = |p: &str, val: &[u8]| res(setxattr(c(p).as_ptr(), cap.as_ptr(), val.as_ptr(), val.len(), 0) as i64);
+                let set = |p: &str, val: &[u8]| {
+                    res(setxattr(c(p).as_ptr(), cap.as_ptr(), val.as_ptr(), val.len(), 0) as i64)
+                };
                 let has = |p: &str| {
                     let mut buf = [0u8; 32];
                     let n = getxattr(c(p).as_ptr(), cap.as_ptr(), buf.as_mut_ptr(), buf.len());
@@ -783,7 +899,7 @@ fn main() {
                 println!("after chown: {}", has("/tmp/f"));
                 set("/tmp/f", &v2);
                 let fd = open(c("/tmp/f").as_ptr(), O_WRONLY);
-                write(fd, b"y".as_ptr(), 1);
+                write(fd, b"y".as_ptr().cast(), 1);
                 close(fd);
                 println!("after a write: {}", has("/tmp/f"));
                 chmod(c("/tmp").as_ptr(), 0o1777);
@@ -795,7 +911,11 @@ fn main() {
                     std::fs::write("/proc/self/uid_map", "0 1000 1").unwrap();
                     std::fs::write("/proc/self/gid_map", "0 0 1").unwrap();
                     std::fs::write("/tmp/u", "x").unwrap();
-                    println!("in a user namespace: set {} read {}", set("/tmp/u", &v2), has("/tmp/u"));
+                    println!(
+                        "in a user namespace: set {} read {}",
+                        set("/tmp/u", &v2),
+                        has("/tmp/u")
+                    );
                     _exit(0);
                 }
                 waitpid(-1, std::ptr::null_mut(), 0);
@@ -823,21 +943,33 @@ fn main() {
                     let fprog = [(raw.len() / 8) as u64, raw.as_ptr() as u64];
                     syscall(277, 1, 0, fprog.as_ptr())
                 };
-                let log_ppid = prog(&[(0x20, 0, 0, 0), (0x15, 0, 1, 173), (6, 0, 0, 0x7ffc_0000), (6, 0, 0, 0x7fff_0000)]);
-                let trace_pid = prog(&[(0x20, 0, 0, 0), (0x15, 0, 1, 172), (6, 0, 0, 0x7ff0_0000 | 42), (6, 0, 0, 0x7fff_0000)]);
+                let log_ppid = prog(&[
+                    (0x20, 0, 0, 0),
+                    (0x15, 0, 1, 173),
+                    (6, 0, 0, 0x7ffc_0000),
+                    (6, 0, 0, 0x7fff_0000),
+                ]);
+                let trace_pid = prog(&[
+                    (0x20, 0, 0, 0),
+                    (0x15, 0, 1, 172),
+                    (6, 0, 0, 0x7ff0_0000 | 42),
+                    (6, 0, 0, 0x7fff_0000),
+                ]);
                 std::io::Write::flush(&mut std::io::stdout()).unwrap();
                 if fork() == 0 {
                     prctl(38, 1, 0, 0, 0);
                     install(&log_ppid);
                     install(&trace_pid);
                     let status = text("/proc/self/status");
-                    let line = status.lines().find(|l| l.starts_with("Seccomp_filters:")).unwrap_or("");
+                    let line =
+                        status.lines().find(|l| l.starts_with("Seccomp_filters:")).unwrap_or("");
                     println!("{line}");
                     syscall(173);
                     let mut buf = vec![0u8; 1 << 17];
                     let n = syscall(116, 3, buf.as_mut_ptr(), buf.len());
                     let log = String::from_utf8_lossy(&buf[..n.max(0) as usize]).into_owned();
-                    let logged = log.lines().any(|l| l.contains("type=1326") && l.contains("syscall=173"));
+                    let logged =
+                        log.lines().any(|l| l.contains("type=1326") && l.contains("syscall=173"));
                     println!("logged in the kernel log: {logged}");
                     println!("traced, no tracer: {}", res(syscall(172)));
                     _exit(0);
@@ -862,7 +994,11 @@ fn main() {
                 waitpid(child, &mut st, 0);
                 let mut msg = 0u64;
                 syscall(117, 0x4201, child, 0, &mut msg as *mut u64);
-                println!("seccomp stop: event {} signal {} data {msg}", (st >> 16) & 0xff, (st >> 8) & 0xff);
+                println!(
+                    "seccomp stop: event {} signal {} data {msg}",
+                    (st >> 16) & 0xff,
+                    (st >> 8) & 0xff
+                );
                 // On to its end, past any other stop.
                 loop {
                     syscall(117, 7, child, 0, 0);
@@ -879,13 +1015,13 @@ fn main() {
                     let hdr = [0x2008_0522u32, 0];
                     let data = [0u32; 6];
                     syscall(91, hdr.as_ptr(), data.as_ptr());
-                    write(ready[1], b"r".as_ptr(), 1);
+                    write(ready[1], b"r".as_ptr().cast(), 1);
                     loop {
                         usleep(100_000);
                     }
                 }
                 let mut b = 0u8;
-                read(ready[0], &mut b, 1);
+                read(ready[0], (&raw mut b).cast(), 1);
                 let hdr = [0x2008_0522u32, other as u32];
                 let mut data = [0u32; 6];
                 let r = syscall(90, hdr.as_ptr(), data.as_mut_ptr());
@@ -911,7 +1047,11 @@ fn main() {
                     _exit(0);
                 }
                 waitpid(-1, std::ptr::null_mut(), 0);
-                for s in ["kernel/unprivileged_bpf_disabled", "kernel/yama/ptrace_scope", "fs/suid_dumpable"] {
+                for s in [
+                    "kernel/unprivileged_bpf_disabled",
+                    "kernel/yama/ptrace_scope",
+                    "fs/suid_dumpable",
+                ] {
                     println!("{s}: {}", text(&format!("/proc/sys/{s}")).trim());
                 }
             }
@@ -954,8 +1094,10 @@ fn main() {
                 let send_iov = |data: &[u8], how: &str| {
                     let mut iov = Iovec { base: data.as_ptr() as *mut u8, len: data.len() };
                     let n = match how {
-                        "write" => write(sv[0], data.as_ptr(), data.len()),
-                        "sendto" => syscall(206, sv[0], data.as_ptr(), data.len(), 0, 0, 0) as isize,
+                        "write" => write(sv[0], data.as_ptr().cast(), data.len()),
+                        "sendto" => {
+                            syscall(206, sv[0], data.as_ptr(), data.len(), 0, 0, 0) as isize
+                        }
                         "writev" => syscall(66, sv[0], &mut iov as *mut Iovec, 1) as isize,
                         _ => {
                             let m = Msghdr {
@@ -1013,23 +1155,25 @@ fn main() {
                     res(bpf(cmd, &a))
                 };
                 let link = std::fs::read_link(format!("/proc/self/fd/{map}")).unwrap();
-                let file = std::mem::ManuallyDrop::new(unsafe {
-                    <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(map)
-                });
-                let mode = std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions());
+                let file = std::mem::ManuallyDrop::new(
+                    <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(map),
+                );
+                let mode = std::os::unix::fs::PermissionsExt::mode(
+                    &file.metadata().unwrap().permissions(),
+                );
                 println!("map: {} {} mode {mode:o}", map >= 0, link.display());
                 let insns = [
                     ins(0x18, 1, 1, 0, map), // r1 = map
                     ins(0, 0, 0, 0, 0),
-                    ins(0xb7, 2, 0, 0, 0),   // r2 = 0
-                    ins(0x63, 10, 2, -4, 0), // *(u32 *)(fp - 4) = r2
-                    ins(0xbf, 2, 10, 0, 0),  // r2 = fp
-                    ins(0x07, 2, 0, 0, -4),  // r2 -= 4
-                    ins(0x85, 0, 0, 0, 1),   // r0 = lookup(r1, r2)
-                    ins(0x15, 0, 0, 3, 0),   // if r0 == 0 goto out
-                    ins(0x79, 1, 0, 0, 0),   // r1 = *(u64 *)r0
-                    ins(0x07, 1, 0, 0, 1),   // r1 += 1
-                    ins(0x7b, 0, 1, 0, 0),   // *(u64 *)r0 = r1
+                    ins(0xb7, 2, 0, 0, 0),      // r2 = 0
+                    ins(0x63, 10, 2, -4, 0),    // *(u32 *)(fp - 4) = r2
+                    ins(0xbf, 2, 10, 0, 0),     // r2 = fp
+                    ins(0x07, 2, 0, 0, -4),     // r2 -= 4
+                    ins(0x85, 0, 0, 0, 1),      // r0 = lookup(r1, r2)
+                    ins(0x15, 0, 0, 3, 0),      // if r0 == 0 goto out
+                    ins(0x79, 1, 0, 0, 0),      // r1 = *(u64 *)r0
+                    ins(0x07, 1, 0, 0, 1),      // r1 += 1
+                    ins(0x7b, 0, 1, 0, 0),      // *(u64 *)r0 = r1
                     ins(0xb7, 0, 0, 0, 0xffff), // out: keep it all
                     ins(0x95, 0, 0, 0, 0),
                 ];
@@ -1046,7 +1190,7 @@ fn main() {
                 socketpair(AF_UNIX, 2, 0, sv.as_mut_ptr());
                 println!("attached: {}", res(syscall(208, sv[1], 1, 50, &prog as *const i32, 4)));
                 for _ in 0..3 {
-                    write(sv[0], b"m".as_ptr(), 1);
+                    write(sv[0], b"m".as_ptr().cast(), 1);
                 }
                 let mut v = 0u64;
                 println!("counted: {} {v}", elem(map, 1, &mut v));
@@ -1080,7 +1224,9 @@ fn main() {
                     (r, u32::from_ne_bytes(a[4..8].try_into().unwrap()))
                 };
                 let w = |b: &[u8], at: usize| u32::from_ne_bytes(b[at..at + 4].try_into().unwrap());
-                let name = |b: &[u8]| String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap()).into_owned();
+                let name = |b: &[u8]| {
+                    String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap()).into_owned()
+                };
                 // A hash map named `counts`, with BPF_F_NO_PREALLOC.
                 let mut attr = [0u8; 72];
                 for (i, v) in [1u32, 8, 8, 4, 1].iter().enumerate() {
@@ -1092,7 +1238,13 @@ fn main() {
                 let (r, len) = info(map, &mut mi, 88);
                 println!(
                     "map info: {r} len {len} type {} sizes {} {} entries {} flags {} name {} id set {}",
-                    w(&mi, 0), w(&mi, 8), w(&mi, 12), w(&mi, 16), w(&mi, 20), name(&mi[24..40]), w(&mi, 4) != 0
+                    w(&mi, 0),
+                    w(&mi, 8),
+                    w(&mi, 12),
+                    w(&mi, 16),
+                    w(&mi, 20),
+                    name(&mi[24..40]),
+                    w(&mi, 4) != 0
                 );
                 attr[28..34].copy_from_slice(b"no-way");
                 println!("a map named with a dash: {}", res(bpf(0, &attr)));
@@ -1116,12 +1268,20 @@ fn main() {
                 pi[32..40].copy_from_slice(&(xlated.as_mut_ptr() as u64).to_ne_bytes());
                 let (r, len) = info(prog, &mut pi, 232);
                 let id = w(&pi, 4);
-                let finfo = std::fs::read_to_string(format!("/proc/self/fdinfo/{prog}")).unwrap_or_default();
+                let finfo = std::fs::read_to_string(format!("/proc/self/fdinfo/{prog}"))
+                    .unwrap_or_default();
                 let tag: String = pi[8..16].iter().map(|b| format!("{b:02x}")).collect();
                 println!(
                     "program info: {r} len {len} type {} name {} gpl {} uid {} xlated {} same {} tag as fdinfo {} loaded {}",
-                    w(&pi, 0), name(&pi[64..80]), w(&pi, 84) & 1, w(&pi, 48), w(&pi, 20),
-                    xlated[..] == insns.iter().flat_map(|i| i.to_ne_bytes()).collect::<Vec<u8>>()[..], finfo.contains(&format!("prog_tag:\t{tag}")), u64::from_ne_bytes(pi[40..48].try_into().unwrap()) != 0
+                    w(&pi, 0),
+                    name(&pi[64..80]),
+                    w(&pi, 84) & 1,
+                    w(&pi, 48),
+                    w(&pi, 20),
+                    xlated[..]
+                        == insns.iter().flat_map(|i| i.to_ne_bytes()).collect::<Vec<u8>>()[..],
+                    finfo.contains(&format!("prog_tag:\t{tag}")),
+                    u64::from_ne_bytes(pi[40..48].try_into().unwrap()) != 0
                 );
                 let mut short = [0u8; 8];
                 println!("a shorter structure: {:?}", info(prog, &mut short, 8));
@@ -1152,7 +1312,10 @@ fn main() {
                 info(found, &mut fi, 232);
                 println!(
                     "found by identity: {} same id {} name {} load time {}",
-                    found >= 0, w(&fi, 4) == id, name(&fi[64..80]), fi[40..48] == pi[40..48]
+                    found >= 0,
+                    w(&fi, 4) == id,
+                    name(&fi[64..80]),
+                    fi[40..48] == pi[40..48]
                 );
                 let next = load(b"dev_filter2");
                 println!("replace without multi: {}", attach(next, 4, found));
@@ -1170,7 +1333,9 @@ fn main() {
                 info(next, &mut ni, 232);
                 println!(
                     "query: {} count {} the new one {}",
-                    res(bpf(16, &q)), w(&q, 24), ids[0] == w(&ni, 4)
+                    res(bpf(16, &q)),
+                    w(&q, 24),
+                    ids[0] == w(&ni, 4)
                 );
                 let mut d = [0u8; 32];
                 d[0..4].copy_from_slice(&cg.to_ne_bytes());
@@ -1286,15 +1451,19 @@ fn main() {
                     // storage does), not a device.
                     let wh = mknod(c("/tmp/wh").as_ptr(), 0o20000 | 0o644, 0);
                     let dev = mknod(c("/tmp/null").as_ptr(), 0o20000 | 0o644, (1 << 8) | 3);
-                    println!("a user's mknod: whiteout {}, device {}", res(wh as i64), res(dev as i64));
+                    println!(
+                        "a user's mknod: whiteout {}, device {}",
+                        res(wh as i64),
+                        res(dev as i64)
+                    );
                     std::io::Write::flush(&mut std::io::stdout()).unwrap();
-                    write(ready[1], b"r".as_ptr(), 1);
+                    write(ready[1], b"r".as_ptr().cast(), 1);
                     let mut b = 0u8;
-                    read(go[0], &mut b, 1);
+                    read(go[0], (&raw mut b).cast(), 1);
                     _exit(0);
                 }
                 let mut b = 0u8;
-                read(ready[0], &mut b, 1);
+                read(ready[0], (&raw mut b).cast(), 1);
                 use std::os::unix::fs::MetadataExt;
                 let theirs = std::fs::metadata(format!("/proc/{child}")).map(|m| m.uid());
                 let own = std::fs::metadata("/proc/self/status").map(|m| m.uid());
@@ -1302,7 +1471,7 @@ fn main() {
                 let dir = std::fs::File::open(format!("/proc/{child}/")).unwrap();
                 let opened = dir.metadata().map(|m| m.uid());
                 println!("/proc owners: theirs {theirs:?}, opened {opened:?}, own {own:?}");
-                write(go[1], b"g".as_ptr(), 1);
+                write(go[1], b"g".as_ptr().cast(), 1);
                 waitpid(child, std::ptr::null_mut(), 0);
             }
             // Extended attributes by namespace, as container images carry
@@ -1319,7 +1488,12 @@ fn main() {
                 println!("acl: {}", set("system.posix_acl_access", "", 0));
                 println!("no namespace: {}", set("foo", "1", 0));
                 let mut buf = [0u8; 64];
-                let n = getxattr(f.as_ptr(), c("trusted.overlay.opaque").as_ptr(), buf.as_mut_ptr(), 64);
+                let n = getxattr(
+                    f.as_ptr(),
+                    c("trusted.overlay.opaque").as_ptr(),
+                    buf.as_mut_ptr(),
+                    64,
+                );
                 println!("get: {}", String::from_utf8_lossy(&buf[..n.max(0) as usize]));
                 let size = getxattr(f.as_ptr(), c("user.a").as_ptr(), std::ptr::null_mut(), 0);
                 println!("size: {size}");
@@ -1383,7 +1557,7 @@ fn main() {
                     }
                     let mut b = 0u8;
                     // Until the parent has read them all.
-                    read(s, &mut b, 1);
+                    read(s, (&raw mut b).cast(), 1);
                     _exit(0);
                 }
                 let conn = accept(l, std::ptr::null_mut(), std::ptr::null_mut());
@@ -1498,7 +1672,7 @@ fn main() {
                 println!("take: {n} same {}", buf[..n.max(0) as usize] == big[..]);
                 println!("nothing left: {}", recv(sv[1], buf.as_mut_ptr(), 10, MSG_DONTWAIT));
                 send(sv[0], b"x".as_ptr(), 1, 0);
-                let r = read(sv[1], 8 as *mut u8, 2);
+                let r = read(sv[1], (8 as *mut u8).cast(), 2);
                 println!("bad buffer: {} {}", r, name(errno()));
                 // Pass one end of a second pair over the first.
                 let mut pair = [0i32; 2];
@@ -1553,7 +1727,13 @@ fn main() {
             // file up; with `-tmpfs`, every layer in a tmpfs.
             Some(s @ ("overlay-inotify" | "overlay-inotify-tmpfs")) => {
                 if s == "overlay-inotify-tmpfs" {
-                    let r = mount(c("tmpfs").as_ptr(), c("/tmp").as_ptr(), c("tmpfs").as_ptr(), 0, std::ptr::null());
+                    let r = mount(
+                        c("tmpfs").as_ptr(),
+                        c("/tmp").as_ptr(),
+                        c("tmpfs").as_ptr(),
+                        0,
+                        std::ptr::null(),
+                    );
                     assert_eq!(r, 0, "tmpfs");
                 }
                 for d in ["l/d", "u", "w", "m"] {
@@ -1563,22 +1743,35 @@ fn main() {
                 std::fs::write("/tmp/l/f", "f").unwrap();
                 std::fs::write("/tmp/l/h", "").unwrap();
                 let opts = b"lowerdir=/tmp/l,upperdir=/tmp/u,workdir=/tmp/w\0";
-                let r = mount(c("overlay").as_ptr(), c("/tmp/m").as_ptr(), c("overlay").as_ptr(), 0, opts.as_ptr());
+                let r = mount(
+                    c("overlay").as_ptr(),
+                    c("/tmp/m").as_ptr(),
+                    c("overlay").as_ptr(),
+                    0,
+                    opts.as_ptr(),
+                );
                 println!("mount: {}", res(r as i64));
                 const IN_MODIFY: u32 = 0x2;
                 const IN_ATTRIB: u32 = 0x4;
                 let ino = syscall(26, 0o4000i64) as i32;
-                let wd_dir = syscall(27, ino as i64, c("/tmp/m/d").as_ptr(), (IN_ATTRIB | IN_MODIFY) as i64);
-                let wd_file = syscall(27, ino as i64, c("/tmp/m/f").as_ptr(), (IN_ATTRIB | IN_MODIFY) as i64);
+                let wd_dir =
+                    syscall(27, ino as i64, c("/tmp/m/d").as_ptr(), (IN_ATTRIB | IN_MODIFY) as i64);
+                let wd_file =
+                    syscall(27, ino as i64, c("/tmp/m/f").as_ptr(), (IN_ATTRIB | IN_MODIFY) as i64);
                 // As LTP's inotify08: a lower file watched for its
                 // attributes, opens and closes, copied up by a chmod, then
                 // written whole.
                 const IN_CLOSE_WRITE: u32 = 0x8;
                 const IN_OPEN: u32 = 0x20;
-                let wd_h = syscall(27, ino as i64, c("/tmp/m/h").as_ptr(), (IN_ATTRIB | IN_OPEN | IN_CLOSE_WRITE) as i64);
+                let wd_h = syscall(
+                    27,
+                    ino as i64,
+                    c("/tmp/m/h").as_ptr(),
+                    (IN_ATTRIB | IN_OPEN | IN_CLOSE_WRITE) as i64,
+                );
                 chmod(c("/tmp/m/d/x").as_ptr(), 0o600);
                 let fd = open(c("/tmp/m/f").as_ptr(), 1);
-                write(fd, b"g".as_ptr(), 1);
+                write(fd, b"g".as_ptr().cast(), 1);
                 close(fd);
                 chmod(c("/tmp/m/h").as_ptr(), 0o600);
                 chmod(c("/tmp/m/h").as_ptr(), 0o644);
@@ -1589,13 +1782,14 @@ fn main() {
                 close(fd);
                 close(again);
                 let mut buf = [0u8; 4096];
-                let n = read(ino, buf.as_mut_ptr(), buf.len());
+                let n = read(ino, buf.as_mut_ptr().cast(), buf.len());
                 let mut events = Vec::new();
                 let mut at = 0;
                 while at + 16 <= n.max(0) as usize {
                     let wd = i32::from_ne_bytes(buf[at..at + 4].try_into().unwrap());
                     let mask = u32::from_ne_bytes(buf[at + 4..at + 8].try_into().unwrap());
-                    let len = u32::from_ne_bytes(buf[at + 12..at + 16].try_into().unwrap()) as usize;
+                    let len =
+                        u32::from_ne_bytes(buf[at + 12..at + 16].try_into().unwrap()) as usize;
                     let name = std::ffi::CStr::from_bytes_until_nul(&buf[at + 16..at + 16 + len])
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
@@ -1616,10 +1810,18 @@ fn main() {
             }
             // An overlay of host directories, of a tmpfs's (fwe's store),
             // and of each over the other.
-            Some(s @ ("overlay" | "overlay-tmpfs" | "overlay-upper-tmpfs" | "overlay-lower-tmpfs")) => {
+            Some(
+                s @ ("overlay" | "overlay-tmpfs" | "overlay-upper-tmpfs" | "overlay-lower-tmpfs"),
+            ) => {
                 std::fs::create_dir_all("/tmp/t").unwrap();
                 if s != "overlay" {
-                    let r = mount(c("tmpfs").as_ptr(), c("/tmp/t").as_ptr(), c("tmpfs").as_ptr(), 0, std::ptr::null());
+                    let r = mount(
+                        c("tmpfs").as_ptr(),
+                        c("/tmp/t").as_ptr(),
+                        c("tmpfs").as_ptr(),
+                        0,
+                        std::ptr::null(),
+                    );
                     assert_eq!(r, 0, "tmpfs");
                 }
                 let (lower, upper) = match s {
@@ -1646,7 +1848,7 @@ fn main() {
                         let (mut whole, mut torn) = (0i32, 0i32);
                         let mut buf = vec![0u8; LEN + 16];
                         loop {
-                            let n = read(sv[1], buf.as_mut_ptr(), buf.len());
+                            let n = read(sv[1], buf.as_mut_ptr().cast(), buf.len());
                             if n <= 0 {
                                 break;
                             }
@@ -1665,7 +1867,7 @@ fn main() {
                 close(counts[1]);
                 for i in 0..COUNT {
                     let msg = vec![i as u8; LEN];
-                    write(sv[0], msg.as_ptr(), LEN);
+                    write(sv[0], msg.as_ptr().cast(), LEN);
                 }
                 close(sv[0]);
                 let (mut whole, mut torn) = (0, 0);
@@ -1683,18 +1885,18 @@ fn main() {
                 let r = sv[1];
                 let waiting = std::thread::spawn(move || {
                     let mut b = [0u8; 16];
-                    read(r, b.as_mut_ptr(), 16)
+                    read(r, b.as_mut_ptr().cast(), 16)
                 });
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 let child = fork();
                 if child == 0 {
                     alarm(10);
                     let mut b = [0u8; 16];
-                    let n = read(r, b.as_mut_ptr(), 16);
+                    let n = read(r, b.as_mut_ptr().cast(), 16);
                     _exit(if n == 5 { 0 } else { 1 });
                 }
-                write(sv[0], b"first".as_ptr(), 5);
-                write(sv[0], b"other".as_ptr(), 5);
+                write(sv[0], b"first".as_ptr().cast(), 5);
+                write(sv[0], b"other".as_ptr().cast(), 5);
                 let mut status = 0;
                 waitpid(child, &mut status, 0);
                 println!("thread got: {}", waiting.join().unwrap());
@@ -1707,10 +1909,17 @@ fn main() {
             // layer in a tmpfs (fwe's store).
             Some(s @ ("overlay-edges" | "overlay-edges-tmpfs")) => {
                 if s == "overlay-edges-tmpfs" {
-                    let r = mount(c("tmpfs").as_ptr(), c("/tmp").as_ptr(), c("tmpfs").as_ptr(), 0, std::ptr::null());
+                    let r = mount(
+                        c("tmpfs").as_ptr(),
+                        c("/tmp").as_ptr(),
+                        c("tmpfs").as_ptr(),
+                        0,
+                        std::ptr::null(),
+                    );
                     assert_eq!(r, 0, "tmpfs");
                 }
-                for d in ["l1/d", "l1/e", "l1/lst", "l1/h", "u", "w", "m", "ro/up", "ro/work", "rm"] {
+                for d in ["l1/d", "l1/e", "l1/lst", "l1/h", "u", "w", "m", "ro/up", "ro/work", "rm"]
+                {
                     std::fs::create_dir_all(format!("/tmp/{d}")).unwrap();
                 }
                 std::fs::write("/tmp/l1/a", "lower").unwrap();
@@ -1719,16 +1928,32 @@ fn main() {
                     std::fs::write(format!("/tmp/l1/lst/e{i}"), "").unwrap();
                 }
                 let opts = b"lowerdir=/tmp/l1,upperdir=/tmp/u,workdir=/tmp/w\0";
-                let mnt = || mount(c("overlay").as_ptr(), c("/tmp/m").as_ptr(), c("overlay").as_ptr(), 0, opts.as_ptr());
+                let mnt = || {
+                    mount(
+                        c("overlay").as_ptr(),
+                        c("/tmp/m").as_ptr(),
+                        c("overlay").as_ptr(),
+                        0,
+                        opts.as_ptr(),
+                    )
+                };
                 println!("mount: {}", res(mnt() as i64));
                 // A layer's directory, opened as itself.
                 let fd = open(c("/tmp/l1/d").as_ptr(), O_RDONLY | O_DIRECTORY);
                 close(openat(fd, c("own").as_ptr(), O_WRONLY | O_CREAT, 0o644));
                 close(fd);
-                println!("layer's own: {} not upper: {}", std::path::Path::new("/tmp/l1/d/own").exists(), !std::path::Path::new("/tmp/u/d/own").exists());
+                println!(
+                    "layer's own: {} not upper: {}",
+                    std::path::Path::new("/tmp/l1/d/own").exists(),
+                    !std::path::Path::new("/tmp/u/d/own").exists()
+                );
                 // O_PATH makes nothing.
                 let r = open(c("/tmp/m/zz").as_ptr(), O_PATH | O_CREAT, 0o644);
-                println!("O_PATH|O_CREAT: {} then: {}", res(r as i64), res(open(c("/tmp/m/d/zz").as_ptr(), O_RDONLY) as i64));
+                println!(
+                    "O_PATH|O_CREAT: {} then: {}",
+                    res(r as i64),
+                    res(open(c("/tmp/m/d/zz").as_ptr(), O_RDONLY) as i64)
+                );
                 // A directory moved, then one made in its place.
                 std::fs::create_dir("/tmp/m/n").unwrap();
                 let fd = open(c("/tmp/m/n").as_ptr(), O_RDONLY | O_DIRECTORY);
@@ -1736,7 +1961,11 @@ fn main() {
                 std::fs::create_dir("/tmp/m/n").unwrap();
                 close(openat(fd, c("f").as_ptr(), O_WRONLY | O_CREAT, 0o644));
                 close(fd);
-                println!("moved dir: {}", std::path::Path::new("/tmp/m/n2/f").exists() && !std::path::Path::new("/tmp/m/n/f").exists());
+                println!(
+                    "moved dir: {}",
+                    std::path::Path::new("/tmp/m/n2/f").exists()
+                        && !std::path::Path::new("/tmp/m/n/f").exists()
+                );
                 // A lower file renamed over, then changed through its own
                 // descriptor.
                 let fd = open(c("/tmp/m/a").as_ptr(), O_RDONLY);
@@ -1746,7 +1975,11 @@ fn main() {
                 let mut buf = [0u8; 16];
                 let n = pread(fd, buf.as_mut_ptr(), 16, 0);
                 close(fd);
-                println!("renamed over: {} still reads: {}", res(r as i64), String::from_utf8_lossy(&buf[..n.max(0) as usize]));
+                println!(
+                    "renamed over: {} still reads: {}",
+                    res(r as i64),
+                    String::from_utf8_lossy(&buf[..n.max(0) as usize])
+                );
                 // A listing read on across its directory's copy-up, then
                 // sought.
                 let fd = open(c("/tmp/m/lst").as_ptr(), O_RDONLY | O_DIRECTORY);
@@ -1756,7 +1989,11 @@ fn main() {
                 let mut sorted = seen.clone();
                 sorted.sort();
                 sorted.dedup();
-                println!("listing across copy-up: {} entries, {} distinct", seen.len(), sorted.len());
+                println!(
+                    "listing across copy-up: {} entries, {} distinct",
+                    seen.len(),
+                    sorted.len()
+                );
                 lseek(fd, 0, 0);
                 lseek(fd, 3, 0);
                 let after = dents(fd, 4096, 1);
@@ -1767,21 +2004,53 @@ fn main() {
                 std::fs::remove_dir("/tmp/m/h").unwrap();
                 std::fs::write("/tmp/m/h", "file").unwrap();
                 std::fs::create_dir("/tmp/m/k").unwrap();
-                let r = syscall(276, -100i64, c("/tmp/m/k").as_ptr(), -100i64, c("/tmp/m/h").as_ptr(), 2u32);
+                let r = syscall(
+                    276,
+                    -100i64,
+                    c("/tmp/m/k").as_ptr(),
+                    -100i64,
+                    c("/tmp/m/h").as_ptr(),
+                    2u32,
+                );
                 println!("exchange: {} h holds: [{}]", res(r), names("/tmp/m/h"));
                 // A whiteout of one's own.
-                println!("mknod 0:0: {}", res(mknod(c("/tmp/m/wh").as_ptr(), 0o20000 | 0o644, 0) as i64));
+                println!(
+                    "mknod 0:0: {}",
+                    res(mknod(c("/tmp/m/wh").as_ptr(), 0o20000 | 0o644, 0) as i64)
+                );
                 // A descriptor that outlives its mount.
                 let fd = open(c("/tmp/m/e").as_ptr(), O_RDONLY | O_DIRECTORY);
                 umount2(c("/tmp/m").as_ptr(), 2);
                 close(openat(fd, c("late").as_ptr(), O_WRONLY | O_CREAT, 0o644));
                 close(fd);
-                println!("after unmount: upper {} lower {}", std::path::Path::new("/tmp/u/e/late").exists(), std::path::Path::new("/tmp/l1/e/late").exists());
+                println!(
+                    "after unmount: upper {} lower {}",
+                    std::path::Path::new("/tmp/u/e/late").exists(),
+                    std::path::Path::new("/tmp/l1/e/late").exists()
+                );
                 // An upper layer in a read-only mount.
-                mount(c("/tmp/ro").as_ptr(), c("/tmp/rm").as_ptr(), std::ptr::null(), 4096, std::ptr::null());
-                mount(std::ptr::null(), c("/tmp/rm").as_ptr(), std::ptr::null(), 4096 | 32 | 1, std::ptr::null());
+                mount(
+                    c("/tmp/ro").as_ptr(),
+                    c("/tmp/rm").as_ptr(),
+                    std::ptr::null(),
+                    4096,
+                    std::ptr::null(),
+                );
+                mount(
+                    std::ptr::null(),
+                    c("/tmp/rm").as_ptr(),
+                    std::ptr::null(),
+                    4096 | 32 | 1,
+                    std::ptr::null(),
+                );
                 let opts = b"lowerdir=/tmp/l1,upperdir=/tmp/rm/up,workdir=/tmp/rm/work\0";
-                let r = mount(c("overlay").as_ptr(), c("/tmp/m").as_ptr(), c("overlay").as_ptr(), 0, opts.as_ptr());
+                let r = mount(
+                    c("overlay").as_ptr(),
+                    c("/tmp/m").as_ptr(),
+                    c("overlay").as_ptr(),
+                    0,
+                    opts.as_ptr(),
+                );
                 println!("read-only upper: {}", res(r as i64));
             }
             // What container runtimes ask beyond the namespaces: FIFOs
@@ -1798,7 +2067,7 @@ fn main() {
                 let w = open(c("/tmp/ff").as_ptr(), O_WRONLY | O_NONBLOCK);
                 println!("writer with only an O_PATH: {}", r(w as i64));
                 syscall(80, p, st.as_mut_ptr());
-                println!("O_PATH fstat is a FIFO: {}", (st[2] as u32 >> 0) & 0o170000 == 0o010000);
+                println!("O_PATH fstat is a FIFO: {}", (st[2] as u32) & 0o170000 == 0o010000);
                 let mut buf = [0u8; 64];
                 let n = readlink(c(&format!("/proc/self/fd/{p}")).as_ptr(), buf.as_mut_ptr(), 64);
                 println!("its link: {}", String::from_utf8_lossy(&buf[..n.max(0) as usize]));
@@ -1811,7 +2080,7 @@ fn main() {
                 if fork() == 0 {
                     usleep(400_000);
                     let w = open(c("/tmp/ff").as_ptr(), O_WRONLY);
-                    write(w, b"x".as_ptr(), 1);
+                    write(w, b"x".as_ptr().cast(), 1);
                     usleep(200_000);
                     _exit(0);
                 }
@@ -1824,13 +2093,13 @@ fn main() {
                 let mut got = EpollEvent { events: 0, data: 0 };
                 epoll_wait(ep, &mut got, 1, 5000);
                 let mut b = [0u8; 4];
-                println!("data: {}", read(fd, b.as_mut_ptr(), 4));
+                println!("data: {}", read(fd, b.as_mut_ptr().cast(), 4));
                 let n = epoll_wait(ep, &mut got, 1, 5000);
                 println!("writer gone: {} hup {}", n, got.events & EPOLLHUP != 0);
                 let mut pf = [fd, 1]; // POLLIN
                 poll(&mut pf, 1, 1000);
                 println!("poll: hup {}", (pf[1] >> 16) & 0x10 != 0);
-                println!("then: {}", read(fd, b.as_mut_ptr(), 4));
+                println!("then: {}", read(fd, b.as_mut_ptr().cast(), 4));
                 waitpid(-1, std::ptr::null_mut(), 0);
                 // /proc: namespace links stat as the namespace, fdinfo,
                 // and /proc is procfs to fstatfs.
@@ -1855,9 +2124,9 @@ fn main() {
                 if child == 0 {
                     let marker = open(c("/etc/marker").as_ptr(), O_RDONLY);
                     dup2(marker, 9);
-                    write(cp[1], b"r".as_ptr(), 1);
+                    write(cp[1], b"r".as_ptr().cast(), 1);
                     let mut x = [0u8; 1];
-                    read(pp[0], x.as_mut_ptr(), 1);
+                    read(pp[0], x.as_mut_ptr().cast(), 1);
                     let mut l = [0u64; 2];
                     getrlimit(7, &mut l);
                     let inherited = std::fs::read_to_string("/proc/self/oom_score_adj").unwrap();
@@ -1865,11 +2134,18 @@ fn main() {
                     _exit(0);
                 }
                 let mut x = [0u8; 1];
-                read(cp[0], x.as_mut_ptr(), 1);
+                read(cp[0], x.as_mut_ptr().cast(), 1);
                 let n = readlink(c(&format!("/proc/{child}/fd/9")).as_ptr(), buf.as_mut_ptr(), 64);
-                println!("oom: {} child's fd 9: {}", own.trim(), String::from_utf8_lossy(&buf[..n.max(0) as usize]));
-                println!("prlimit of the child: {}", r(prlimit(child, 7, &[100, 200], std::ptr::null_mut()) as i64));
-                write(pp[1], b"g".as_ptr(), 1);
+                println!(
+                    "oom: {} child's fd 9: {}",
+                    own.trim(),
+                    String::from_utf8_lossy(&buf[..n.max(0) as usize])
+                );
+                println!(
+                    "prlimit of the child: {}",
+                    r(prlimit(child, 7, &[100, 200], std::ptr::null_mut()) as i64)
+                );
+                write(pp[1], b"g".as_ptr().cast(), 1);
                 waitpid(child, std::ptr::null_mut(), 0);
                 // A socket's peer, and a shutdown after it has gone.
                 let mut sv = [0i32; 2];
@@ -1895,8 +2171,14 @@ fn main() {
                 waitpid(-1, std::ptr::null_mut(), 0);
                 // AT_EMPTY_PATH.
                 let f = open(c("/tmp/linked").as_ptr(), O_WRONLY | O_CREAT, 0o644);
-                println!("linkat AT_EMPTY_PATH: {}", r(linkat(f, c("").as_ptr(), -100, c("/tmp/again").as_ptr(), 0x1000) as i64));
-                println!("fchownat AT_EMPTY_PATH: {}", r(fchownat(f, c("").as_ptr(), 0, 0, 0x1000) as i64));
+                println!(
+                    "linkat AT_EMPTY_PATH: {}",
+                    r(linkat(f, c("").as_ptr(), -100, c("/tmp/again").as_ptr(), 0x1000) as i64)
+                );
+                println!(
+                    "fchownat AT_EMPTY_PATH: {}",
+                    r(fchownat(f, c("").as_ptr(), 0, 0, 0x1000) as i64)
+                );
                 // BPF: a program of another type loads, as programs
                 // probe for one, but is not attached.
                 let insns: [u64; 2] = [0x0000_0000_0000_00b7, 0x0000_0000_0000_0095];
@@ -1907,8 +2189,13 @@ fn main() {
                 let lic = c("MIT");
                 attr[16..24].copy_from_slice(&(lic.as_ptr() as u64).to_ne_bytes());
                 let prog = syscall(280, 5, attr.as_ptr(), 128) as i32;
-                let finfo = std::fs::read_to_string(format!("/proc/self/fdinfo/{prog}")).unwrap_or_default();
-                println!("skb program loads: {} type 8: {}", prog >= 0, finfo.contains("prog_type:\t8"));
+                let finfo = std::fs::read_to_string(format!("/proc/self/fdinfo/{prog}"))
+                    .unwrap_or_default();
+                println!(
+                    "skb program loads: {} type 8: {}",
+                    prog >= 0,
+                    finfo.contains("prog_type:\t8")
+                );
                 let cg = open(c("/sys/fs/cgroup").as_ptr(), O_RDONLY | O_DIRECTORY);
                 let mut at = [0u8; 32];
                 at[0..4].copy_from_slice(&cg.to_ne_bytes());
@@ -1919,7 +2206,7 @@ fn main() {
                 // no interface; lo in one's own.
                 let link = |nl: i32, up: Option<bool>| -> u32 {
                     // RTM_GETLINK of index 1, or RTM_NEWLINK setting IFF_UP.
-                    let mut m = vec![0u8; 32];
+                    let mut m = [0u8; 32];
                     m[0..4].copy_from_slice(&32u32.to_ne_bytes());
                     let (ty, flags): (u16, u16) = if up.is_some() { (16, 5) } else { (18, 1) };
                     m[4..6].copy_from_slice(&ty.to_ne_bytes());
@@ -1956,7 +2243,7 @@ fn main() {
                 // an address to lo, as bubblewrap gives it its own: the
                 // acknowledgement's error.
                 let addr = |nl: i32, a: [u8; 4]| -> i32 {
-                    let mut m = vec![0u8; 40];
+                    let mut m = [0u8; 40];
                     m[0..4].copy_from_slice(&40u32.to_ne_bytes());
                     m[4..6].copy_from_slice(&20u16.to_ne_bytes());
                     m[6..8].copy_from_slice(&0x605u16.to_ne_bytes());
@@ -1990,32 +2277,42 @@ fn main() {
                 let n = syscall(78, l, c("").as_ptr(), buf.as_mut_ptr(), 64);
                 println!("readlinkat \"\": {}", String::from_utf8_lossy(&buf[..n.max(0) as usize]));
                 let f = open(c("/etc/marker").as_ptr(), O_RDONLY);
-                println!("readlinkat \"\" of a file: {}", r(syscall(78, f, c("").as_ptr(), buf.as_mut_ptr(), 64)));
+                println!(
+                    "readlinkat \"\" of a file: {}",
+                    r(syscall(78, f, c("").as_ptr(), buf.as_mut_ptr(), 64))
+                );
                 let lc = open(c("/tmp/sl").as_ptr(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
                 println!("cloexec: {} {}", fcntl(l, 1), fcntl(lc, 1));
-                let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{l}")).unwrap_or_default();
+                let info =
+                    std::fs::read_to_string(format!("/proc/self/fdinfo/{l}")).unwrap_or_default();
                 let flags = info
                     .lines()
                     .find_map(|x| x.strip_prefix("flags:\t"))
                     .and_then(|x| u64::from_str_radix(x, 8).ok())
                     .unwrap_or(0);
                 println!("fdinfo O_PATH: {}", flags & 0o10000000 != 0);
-                println!("faccessat2 \"\": {} bad flags: {}",
+                println!(
+                    "faccessat2 \"\": {} bad flags: {}",
                     r(syscall(439, l, c("").as_ptr(), 4, 0x1000)),
-                    r(syscall(439, f, c("").as_ptr(), 4, 0x8000)));
+                    r(syscall(439, f, c("").as_ptr(), 4, 0x8000))
+                );
                 let times: [i64; 4] = [1000, 0, 2000, 0];
-                println!("utimensat \"\": {}", r(syscall(88, l, c("").as_ptr(), times.as_ptr(), 0x1000)));
+                println!(
+                    "utimensat \"\": {}",
+                    r(syscall(88, l, c("").as_ptr(), times.as_ptr(), 0x1000))
+                );
                 syscall(79, -100, c("/tmp/sl").as_ptr(), st.as_mut_ptr(), 0x100);
                 println!("link's mtime: {}", st[11]);
                 // One event per descriptor; a one-shot entry reports once,
                 // until re-armed.
                 let mut sv = [0i32; 2];
                 socketpair(AF_UNIX, SOCK_STREAM, 0, sv.as_mut_ptr());
-                write(sv[1], b"x".as_ptr(), 1);
+                write(sv[1], b"x".as_ptr().cast(), 1);
                 let ep = epoll_create1(0);
                 let mut ev = EpollEvent { events: EPOLLIN | EPOLLOUT, data: 1 };
                 epoll_ctl(ep, EPOLL_CTL_ADD, sv[0], &mut ev);
-                let mut got: [EpollEvent; 4] = std::array::from_fn(|_| EpollEvent { events: 0, data: 0 });
+                let mut got: [EpollEvent; 4] =
+                    std::array::from_fn(|_| EpollEvent { events: 0, data: 0 });
                 let n = epoll_wait(ep, got.as_mut_ptr(), 4, 1000);
                 println!("events: {} bits {:#x}", n, got[0].events);
                 let mut ev = EpollEvent { events: EPOLLIN | EPOLLOUT | EPOLLONESHOT, data: 1 };
@@ -2064,7 +2361,7 @@ fn main() {
                     let ep = epoll_create1(0);
                     let mut ev = EpollEvent { events: EPOLLIN | EPOLLET, data: 4 };
                     epoll_ctl(ep, EPOLL_CTL_ADD, h, &mut ev);
-                    write(ready[1], b"r".as_ptr(), 1);
+                    write(ready[1], b"r".as_ptr().cast(), 1);
                     let mut pf = [done[0], 1];
                     while poll(&mut pf, 1, 0) == 0 {
                         let mut got = EpollEvent { events: 0, data: 0 };
@@ -2073,12 +2370,12 @@ fn main() {
                     _exit(0);
                 }
                 let mut x = [0u8; 1];
-                read(ready[0], x.as_mut_ptr(), 1);
+                read(ready[0], x.as_mut_ptr().cast(), 1);
                 let reader = open(c("/tmp/f3").as_ptr(), O_RDONLY | O_NONBLOCK);
                 if fork() == 0 {
                     let w = open(c("/tmp/f3").as_ptr(), O_WRONLY);
                     for _ in 0..200 {
-                        write(w, b"y".as_ptr(), 1);
+                        write(w, b"y".as_ptr().cast(), 1);
                         usleep(1000);
                     }
                     _exit(0);
@@ -2087,18 +2384,18 @@ fn main() {
                 let mut pf = [reader, 1];
                 while total < 200 && poll(&mut pf, 1, 2000) > 0 {
                     let mut b = [0u8; 64];
-                    let n = read(reader, b.as_mut_ptr(), 64);
+                    let n = read(reader, b.as_mut_ptr().cast(), 64);
                     if n <= 0 && pf[1] >> 16 & 0x10 != 0 {
                         break;
                     }
                     total += n.max(0);
                 }
-                write(done[1], b"d".as_ptr(), 1);
+                write(done[1], b"d".as_ptr().cast(), 1);
                 waitpid(-1, std::ptr::null_mut(), 0);
                 waitpid(-1, std::ptr::null_mut(), 0);
                 println!("reader got: {total}");
                 // A signal ends a wait on a FIFO.
-                signal(14, on_alarm);
+                signal(14, on_alarm as extern "C" fn(i32) as usize);
                 let rw = open(c("/tmp/f2").as_ptr(), O_RDWR);
                 alarm(1);
                 let mut pf = [rw, 1];
@@ -2113,8 +2410,15 @@ fn main() {
                 // oom_adj scales by 17/1000; a privileged write sets the
                 // floor an unprivileged one may not go below; another
                 // user's file is not to be written.
-                let set = |file: &str, v: &str| -> &'static str { io(std::fs::write(format!("/proc/self/{file}"), v)) };
-                let get = |file: &str| std::fs::read_to_string(format!("/proc/self/{file}")).unwrap_or_default().trim().to_string();
+                let set = |file: &str, v: &str| -> &'static str {
+                    io(std::fs::write(format!("/proc/self/{file}"), v))
+                };
+                let get = |file: &str| {
+                    std::fs::read_to_string(format!("/proc/self/{file}"))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string()
+                };
                 set("oom_adj", "15");
                 let top = get("oom_score_adj");
                 set("oom_score_adj", "500");
@@ -2131,20 +2435,26 @@ fn main() {
                     setuid(1000);
                     let below = set("oom_score_adj", "-600");
                     let above = set("oom_score_adj", "-400");
-                    let theirs = open(c(&format!("/proc/{parent}/oom_score_adj")).as_ptr(), O_WRONLY);
-                    println!("user: below the floor {below} above {above} parent's {}", r(theirs as i64));
-                    write(cp[1], b"r".as_ptr(), 1);
+                    let theirs =
+                        open(c(&format!("/proc/{parent}/oom_score_adj")).as_ptr(), O_WRONLY);
+                    println!(
+                        "user: below the floor {below} above {above} parent's {}",
+                        r(theirs as i64)
+                    );
+                    write(cp[1], b"r".as_ptr().cast(), 1);
                     let mut x = [0u8; 1];
-                    read(pp[0], x.as_mut_ptr(), 1);
+                    read(pp[0], x.as_mut_ptr().cast(), 1);
                     _exit(0);
                 }
                 let mut x = [0u8; 1];
-                read(cp[0], x.as_mut_ptr(), 1);
-                let status = std::fs::read_to_string(format!("/proc/{child}/status")).unwrap_or_default();
-                let uid = status.lines().find(|l| l.starts_with("Uid:")).unwrap_or("").replace('\t', " ");
+                read(cp[0], x.as_mut_ptr().cast(), 1);
+                let status =
+                    std::fs::read_to_string(format!("/proc/{child}/status")).unwrap_or_default();
+                let uid =
+                    status.lines().find(|l| l.starts_with("Uid:")).unwrap_or("").replace('\t', " ");
                 let theirs = open(c(&format!("/proc/{child}/oom_score_adj")).as_ptr(), O_WRONLY);
                 println!("child's {uid}; root opens its oom_score_adj: {}", r(theirs as i64));
-                write(pp[1], b"g".as_ptr(), 1);
+                write(pp[1], b"g".as_ptr().cast(), 1);
                 waitpid(child, std::ptr::null_mut(), 0);
             }
             other => panic!("unknown scenario {other:?}"),

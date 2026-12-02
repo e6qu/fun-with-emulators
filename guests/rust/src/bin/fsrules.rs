@@ -11,8 +11,6 @@ const O_RDONLY: i32 = 0;
 const O_WRONLY: i32 = 1;
 const O_RDWR: i32 = 2;
 const O_CREAT: i32 = 0o100;
-const O_TRUNC: i32 = 0o1000;
-const O_NONBLOCK: i32 = 0o4000;
 const O_DIRECTORY: i32 = 0o40000;
 const O_PATH: i32 = 0o10000000;
 const O_TMPFILE: i32 = 0o20040000;
@@ -50,8 +48,8 @@ unsafe extern "C" {
     fn ioctl(fd: i32, req: u64, ...) -> i32;
     fn mknod(p: *const c_char, m: u32, d: u64) -> i32;
     fn chdir(p: *const c_char) -> i32;
-    fn read(fd: i32, b: *mut u8, n: usize) -> isize;
-    fn write(fd: i32, b: *const u8, n: usize) -> isize;
+    fn read(fd: i32, b: *mut std::ffi::c_void, n: usize) -> isize;
+    fn write(fd: i32, b: *const std::ffi::c_void, n: usize) -> isize;
     fn mount(
         s: *const c_char,
         t: *const c_char,
@@ -306,7 +304,9 @@ fn tmpfile_sgid_scenario() {
             let word = |i: usize| (st[i / 2] >> (32 * (i % 2))) as u32;
             let path = format!("/proc/self/fd/{fd}");
             // SAFETY: NUL-terminated paths; linkat is call 37.
-            let r = unsafe { syscall(37, -100i64, c(&path).as_ptr(), d as i64, c("open.tmp").as_ptr(), 0x400i64) };
+            let r = unsafe {
+                syscall(37, -100i64, c(&path).as_ptr(), d as i64, c("open.tmp").as_ptr(), 0x400i64)
+            };
             println!(
                 "{dir}: made {} mode {:o} {}:{}, linked {}",
                 res(fd as i64),
@@ -336,7 +336,7 @@ fn devnode_scenario() {
         let fd = unsafe { open(c(p).as_ptr(), O_RDONLY) };
         let mut buf = [1u8; 4];
         // SAFETY: a buffer of 4 bytes.
-        let n = unsafe { read(fd, buf.as_mut_ptr(), 4) };
+        let n = unsafe { read(fd, buf.as_mut_ptr().cast(), 4) };
         println!("{p}: {n} {buf:?}");
         // SAFETY: the descriptor just opened.
         unsafe { close(fd) };
@@ -377,7 +377,7 @@ fn open_handle(dir: &str, h: &[u8; 136], flags: i32) -> i64 {
 fn read_all(fd: i64) -> String {
     let mut buf = [0u8; 64];
     // SAFETY: a buffer of 64 bytes.
-    let n = unsafe { read(fd as i32, buf.as_mut_ptr(), 64) };
+    let n = unsafe { read(fd as i32, buf.as_mut_ptr().cast(), 64) };
     if n < 0 {
         return name(errno());
     }
@@ -399,7 +399,7 @@ fn handles_scenario(outside: u64) {
     let fd = unsafe { open(c("/tmp/h").as_ptr(), O_RDWR) };
     // SAFETY: five bytes.
     unsafe {
-        write(fd, b"hello".as_ptr(), 5);
+        write(fd, b"hello".as_ptr().cast(), 5);
         close(fd);
         mkdir(c("/tmp/ro").as_ptr(), 0o755);
     }
@@ -785,10 +785,10 @@ fn host_peer_scenario(path: &str) {
         assert_eq!(connect(s, addr.as_ptr(), 110), 0, "connect: {}", errno());
         let m = syscall(SYS_MEMFD_CREATE, c("drawn").as_ptr(), 0) as i32;
         let text = b"drawn by the guest";
-        write(m, text.as_ptr(), text.len());
+        write(m, text.as_ptr().cast(), text.len());
         // One byte, with the memfd: a control message of one descriptor
         // (`SOL_SOCKET`, `SCM_RIGHTS`).
-        let byte = [b'x'];
+        let byte = *b"x";
         let iov = [byte.as_ptr() as usize, 1];
         let mut ctl = [0u8; 24];
         ctl[0..8].copy_from_slice(&20u64.to_ne_bytes());
@@ -806,7 +806,7 @@ fn host_peer_scenario(path: &str) {
         };
         println!("sent: {}", res(sendmsg(s, &msg, 0) as i64));
         let mut buf = [0u8; 64];
-        let n = read(s, buf.as_mut_ptr(), buf.len());
+        let n = read(s, buf.as_mut_ptr().cast(), buf.len());
         println!("the host read: {}", String::from_utf8_lossy(&buf[..n.max(0) as usize]));
     }
 }
@@ -1034,7 +1034,7 @@ fn atime_scenario() {
         sleep(2);
         let fd = open(c("/tmp/s/f").as_ptr(), O_RDONLY);
         let mut b = [0u8; 1];
-        read(fd, b.as_mut_ptr(), 1);
+        read(fd, b.as_mut_ptr().cast(), 1);
         close(fd);
     }
     let (atime, after) = times_of("/tmp/s/f");
@@ -1061,7 +1061,7 @@ fn setid_scenario() {
     // SAFETY: a NUL-terminated path; a byte written to the descriptor.
     unsafe {
         let fd = open(c("/tmp/src").as_ptr(), O_WRONLY);
-        write(fd, b"x".as_ptr(), 1);
+        write(fd, b"x".as_ptr().cast(), 1);
         close(fd);
     }
     in_child(|| {
@@ -1080,7 +1080,7 @@ fn setid_scenario() {
                 match n {
                     "dup" => {
                         let d = dup(fd);
-                        write(d, b"x".as_ptr(), 1);
+                        write(d, b"x".as_ptr().cast(), 1);
                     }
                     "ftruncate" => {
                         ftruncate(fd, 100);
@@ -1178,7 +1178,7 @@ fn tmpfs_size_scenario() {
     // SAFETY: NUL-terminated paths, buffers of their lengths.
     let (copied, written, spliced) = unsafe {
         let src = open(c("/tmp/src").as_ptr(), O_RDWR);
-        write(src, big.as_ptr(), big.len());
+        write(src, big.as_ptr().cast(), big.len());
         let a = open(c("/tmp/m/a").as_ptr(), O_CREAT | O_RDWR, 0o644);
         let mut off = 0i64;
         let copied =
@@ -1188,7 +1188,7 @@ fn tmpfs_size_scenario() {
         let written = res(syscall(SYS_PWRITEV, b, iov.as_ptr(), 1, 0));
         let mut p = [0i32; 2];
         pipe(p.as_mut_ptr());
-        write(p[1], big.as_ptr(), 60_000);
+        write(p[1], big.as_ptr().cast(), 60_000);
         let s = open(c("/tmp/m/s").as_ptr(), O_CREAT | O_RDWR, 0o644);
         let spliced = res(syscall(
             SYS_SPLICE,
@@ -1216,7 +1216,7 @@ fn tmpfs_size_scenario() {
     // SAFETY: a NUL-terminated path, a buffer of its length.
     let n = unsafe {
         let d = open(c("/tmp/m/d").as_ptr(), O_CREAT | O_RDWR, 0o644);
-        write(d, big.as_ptr(), 65_536)
+        write(d, big.as_ptr().cast(), 65_536)
     };
     println!("remount: {} then a write of 64k: {n}", res(r.into()));
 }
@@ -1245,7 +1245,7 @@ fn meet_at_fifo(dir: i32, name: &'static str, path: &str) -> String {
         let fd = unsafe { openat(dir, c(name).as_ptr(), O_RDONLY) };
         let mut b = [0u8; 2];
         // SAFETY: a buffer of two bytes.
-        let n = unsafe { read(fd, b.as_mut_ptr(), 2) };
+        let n = unsafe { read(fd, b.as_mut_ptr().cast(), 2) };
         String::from_utf8_lossy(&b[..n.max(0) as usize]).into_owned()
     });
     // The reader waiting, a call of this thread's that takes fwe's lock
@@ -1260,7 +1260,7 @@ fn meet_at_fifo(dir: i32, name: &'static str, path: &str) -> String {
     let w = unsafe { open(c(path).as_ptr(), O_WRONLY) };
     // SAFETY: two bytes.
     unsafe {
-        write(w, b"ok".as_ptr(), 2);
+        write(w, b"ok".as_ptr().cast(), 2);
         close(w);
     }
     reader.join().unwrap()
@@ -1343,7 +1343,7 @@ fn sysctl(p: &str, v: &str) {
     unsafe {
         let fd = open(c(p).as_ptr(), O_WRONLY);
         assert!(fd >= 0, "{p}: {}", errno());
-        write(fd, v.as_ptr(), v.len());
+        write(fd, v.as_ptr().cast(), v.len());
         close(fd);
     }
 }
@@ -1558,7 +1558,7 @@ fn noatime_flag_scenario() {
         unsafe {
             let fd = open(c(p).as_ptr(), O_RDONLY);
             let mut b = [0u8; 1];
-            read(fd, b.as_mut_ptr(), 1);
+            read(fd, b.as_mut_ptr().cast(), 1);
             close(fd);
         }
     }
@@ -1676,9 +1676,9 @@ fn store_scenario() {
         let mut pl = 110u32;
         getpeername(cl, pa.as_mut_ptr(), &mut pl);
         let a = accept(srv, std::ptr::null_mut(), std::ptr::null_mut());
-        write(cl, b"x".as_ptr(), 1);
+        write(cl, b"x".as_ptr().cast(), 1);
         let mut x = [0u8; 1];
-        read(a, x.as_mut_ptr(), 1);
+        read(a, x.as_mut_ptr().cast(), 1);
         let end = pa[2..].iter().position(|&b| b == 0).map_or(pl as usize, |e| e + 2);
         (bound, again, connected, String::from_utf8_lossy(&pa[2..end]).into_owned())
     };
@@ -1709,7 +1709,7 @@ fn store_scenario() {
         // SAFETY: a NUL-terminated path; two bytes.
         unsafe {
             let w = open(c("/tmp/s/fifo").as_ptr(), O_WRONLY);
-            write(w, b"hi".as_ptr(), 2);
+            write(w, b"hi".as_ptr().cast(), 2);
             _exit(0);
         }
     }
@@ -1841,7 +1841,7 @@ fn store_scenario() {
         let size = getpagesize() as usize;
         let page = vec![7u8; size];
         for _ in 0..3 {
-            write(fd, page.as_ptr(), page.len());
+            write(fd, page.as_ptr().cast(), page.len());
         }
         ftruncate(fd, 5 * size as i64);
         let mut cs = [0u64; 5];
@@ -1860,10 +1860,10 @@ fn store_scenario() {
     // SAFETY: a NUL-terminated path; buffers of the sizes given.
     let (n, atime) = unsafe {
         let fd = open(c("/tmp/s/at-end").as_ptr(), 0o102, 0o644);
-        write(fd, b"x".as_ptr(), 1);
+        write(fd, b"x".as_ptr().cast(), 1);
         utimensat(AT_FDCWD, c("/tmp/s/at-end").as_ptr(), &old, 0);
         let mut b = [0u8; 8];
-        let n = read(fd, b.as_mut_ptr(), b.len());
+        let n = read(fd, b.as_mut_ptr().cast(), b.len());
         close(fd);
         (n, times_of("/tmp/s/at-end").0)
     };
@@ -1936,16 +1936,16 @@ fn proc_options_scenario() {
         // SAFETY: plain calls on the pipes above; a byte buffer.
         unsafe {
             setuid(1000);
-            write(ready[1], b"1".as_ptr(), 1);
+            write(ready[1], b"1".as_ptr().cast(), 1);
             let mut b = [0u8; 1];
             close(hold[1]);
-            read(hold[0], b.as_mut_ptr(), 1);
+            read(hold[0], b.as_mut_ptr().cast(), 1);
             _exit(0);
         }
     }
     let mut b = [0u8; 1];
     // SAFETY: the pipe above; a byte buffer.
-    unsafe { read(ready[0], b.as_mut_ptr(), 1) };
+    unsafe { read(ready[0], b.as_mut_ptr().cast(), 1) };
     // SAFETY: NUL-terminated paths.
     unsafe {
         mkdir(c("/tmp/p").as_ptr(), 0o755);

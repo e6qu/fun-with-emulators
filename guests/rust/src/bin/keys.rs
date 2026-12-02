@@ -48,7 +48,9 @@ fn c(s: &str) -> CString {
 fn add_user_key(desc: &str, payload: &[u8], ring: i64) -> i64 {
     let d = c(desc);
     // SAFETY: valid strings and a payload of its length.
-    unsafe { syscall(SYS_ADD_KEY, c"user".as_ptr(), d.as_ptr(), payload.as_ptr(), payload.len(), ring) }
+    unsafe {
+        syscall(SYS_ADD_KEY, c"user".as_ptr(), d.as_ptr(), payload.as_ptr(), payload.len(), ring)
+    }
 }
 
 /// `KEYCTL_READ` of `key` into a fresh buffer.
@@ -63,7 +65,16 @@ fn read_key(key: i64) -> Result<Vec<u8>, i32> {
 fn search(desc: &str) -> i64 {
     let d = c(desc);
     // SAFETY: valid strings.
-    unsafe { syscall(SYS_KEYCTL, KEYCTL_SEARCH, KEY_SPEC_SESSION_KEYRING, c"user".as_ptr(), d.as_ptr(), 0) }
+    unsafe {
+        syscall(
+            SYS_KEYCTL,
+            KEYCTL_SEARCH,
+            KEY_SPEC_SESSION_KEYRING,
+            c"user".as_ptr(),
+            d.as_ptr(),
+            0,
+        )
+    }
 }
 
 fn main() {
@@ -74,7 +85,10 @@ fn main() {
             // The session keyring stayed, the process keyring went.
             let session_key = search("held") > 0;
             let process = syscall(SYS_KEYCTL, KEYCTL_GET_KEYRING_ID, KEY_SPEC_PROCESS_KEYRING, 0);
-            println!("after exec: session key {session_key}, process keyring gone {}", process == -1 && errno() == ENOKEY);
+            println!(
+                "after exec: session key {session_key}, process keyring gone {}",
+                process == -1 && errno() == ENOKEY
+            );
             return;
         }
 
@@ -101,10 +115,20 @@ fn main() {
         }
         let mut status = 0;
         waitpid(pid, &mut status, 0);
-        println!("child shares the session {}, its key here {}", status == 0, search("from-child") > 0);
+        println!(
+            "child shares the session {}, its key here {}",
+            status == 0,
+            search("from-child") > 0
+        );
 
         // A key no helper instantiates: negative.
-        let r = syscall(SYS_REQUEST_KEY, c"user".as_ptr(), c"wanted".as_ptr(), c"info".as_ptr(), KEY_SPEC_PROCESS_KEYRING);
+        let r = syscall(
+            SYS_REQUEST_KEY,
+            c"user".as_ptr(),
+            c"wanted".as_ptr(),
+            c"info".as_ptr(),
+            KEY_SPEC_PROCESS_KEYRING,
+        );
         let refused = r == -1 && errno() == ENOKEY;
         let mut id = [0i32; 1];
         syscall(SYS_KEYCTL, KEYCTL_READ, KEY_SPEC_PROCESS_KEYRING, id.as_mut_ptr(), 4usize);
@@ -118,7 +142,13 @@ fn main() {
 
         // /proc/keys lists the session's key.
         let listed = std::fs::read_to_string("/proc/keys")
-            .map(|t| t.lines().any(|l| l.starts_with(&format!("{key:08x} ")) && l.contains(" user ") && l.ends_with("held: 6")))
+            .map(|t| {
+                t.lines().any(|l| {
+                    l.starts_with(&format!("{key:08x} "))
+                        && l.contains(" user ")
+                        && l.ends_with("held: 6")
+                })
+            })
             .unwrap_or(false);
         println!("listed {listed}");
 

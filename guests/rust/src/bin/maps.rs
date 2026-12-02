@@ -41,7 +41,7 @@ struct ProcmapQuery {
 
 unsafe extern "C" {
     fn memfd_create(name: *const c_char, flags: u32) -> i32;
-    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     fn munmap(addr: *mut u8, len: usize) -> i32;
     fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
@@ -52,7 +52,7 @@ unsafe extern "C" {
     fn getpagesize() -> i32;
     fn pipe(fds: *mut i32) -> i32;
     fn fork() -> i32;
-    fn read(fd: i32, buf: *mut u8, len: usize) -> isize;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
     fn waitpid(pid: i32, status: *mut i32, flags: i32) -> i32;
     fn _exit(code: i32) -> !;
     fn pwrite(fd: i32, buf: *const u8, len: usize, off: i64) -> isize;
@@ -78,7 +78,13 @@ fn maps_of(who: &str) -> Vec<(u64, u64, String, u64, String)> {
             let _dev = f.next();
             let _ino = f.next();
             let name = f.collect::<Vec<_>>().join(" ");
-            (u64::from_str_radix(s, 16).unwrap(), u64::from_str_radix(e, 16).unwrap(), perms, offset, name)
+            (
+                u64::from_str_radix(s, 16).unwrap(),
+                u64::from_str_radix(e, 16).unwrap(),
+                perms,
+                offset,
+                name,
+            )
         })
         .collect()
 }
@@ -130,7 +136,10 @@ fn reserve_and_map_over() {
         let again = mmap(a, len, PROT_RW, PRIVATE_ANON | FIXED, -1, 0);
         (*again.add(len / 2) == 0 && *again.add(len - 1) == 0, rss_kb())
     };
-    println!("reserved 4 GiB, mapped over twice: zero {zero}, under 256 MiB resident {}", rss < 256 << 10);
+    println!(
+        "reserved 4 GiB, mapped over twice: zero {zero}, under 256 MiB resident {}",
+        rss < 256 << 10
+    );
 }
 
 /// A private view of a file with no name (a memfd), as Wine maps the shared
@@ -169,8 +178,8 @@ fn private_view() {
         *w = b'G';
         let mut p = [0i32; 2];
         pipe(p.as_mut_ptr());
-        write(p[1], b"H".as_ptr(), 1);
-        read(p[0], w.add(2 * page), 1);
+        write(p[1], b"H".as_ptr().cast(), 1);
+        read(p[0], (w.add(2 * page)).cast(), 1);
         pwrite(fd, b"I".as_ptr(), 1, 0);
         pwrite(fd, b"J".as_ptr(), 1, page as i64);
         pwrite(fd, b"K".as_ptr(), 1, 2 * page as i64);
@@ -233,7 +242,7 @@ fn main() {
         // A file mapped from its second page.
         let name = CString::new("maps-test").unwrap();
         let fd = memfd_create(name.as_ptr(), 0);
-        write(fd, vec![7u8; 3 * page].as_ptr(), 3 * page);
+        write(fd, (vec![7u8; 3 * page].as_ptr()).cast(), 3 * page);
         let f = mmap(std::ptr::null_mut(), 2 * page, PROT_READ, MAP_PRIVATE, fd, page as i64);
         let line = maps().into_iter().find(|m| m.0 == f as u64).unwrap();
         println!(
@@ -294,19 +303,26 @@ fn main() {
         // The build ID, as the program's file has it in its note.
         let file = std::fs::read("/proc/self/exe").unwrap();
         let head = [4u8, 0, 0, 0];
-        let note = file.windows(16).position(|w| {
-            w[..4] == head && w[8..12] == [3, 0, 0, 0] && &w[12..] == b"GNU\0"
-        });
+        let note = file
+            .windows(16)
+            .position(|w| w[..4] == head && w[8..12] == [3, 0, 0, 0] && &w[12..] == b"GNU\0");
         let own = note.map(|at| {
             let n = u32::from_le_bytes(file[at + 4..at + 8].try_into().unwrap()) as usize;
             file[at + 16..at + 16 + n].to_vec()
         });
         let got = id[..q.build_id_size as usize].to_vec();
-        println!("query: build ID of {} bytes, the file's: {}", got.len(), own == Some(got.clone()));
+        println!(
+            "query: build ID of {} bytes, the file's: {}",
+            got.len(),
+            own == Some(got.clone())
+        );
         // A buffer too small for it.
         q.build_id_size = 4;
         let short = ioctl(maps_fd, PROCMAP_QUERY, &mut q as *mut ProcmapQuery);
-        println!("query: a short build ID buffer: {short} {}", std::io::Error::last_os_error().raw_os_error() == Some(36));
+        println!(
+            "query: a short build ID buffer: {short} {}",
+            std::io::Error::last_os_error().raw_os_error() == Some(36)
+        );
 
         // Unmapped: gone from the list.
         munmap(s, 3 * page);
@@ -318,12 +334,13 @@ fn main() {
         let idle = fork();
         if idle == 0 {
             let mut b = 0u8;
-            read(hold[0], &mut b, 1);
+            read(hold[0], (&raw mut b).cast(), 1);
             _exit(0);
         }
-        let inherited = maps_of(&idle.to_string()).into_iter().any(|m| m.0 == f as u64 && m.2 == "r--p");
+        let inherited =
+            maps_of(&idle.to_string()).into_iter().any(|m| m.0 == f as u64 && m.2 == "r--p");
         println!("other: an idle fork child lists what it inherited: {inherited}");
-        write(hold[1], b"x".as_ptr(), 1);
+        write(hold[1], b"x".as_ptr().cast(), 1);
         let mut status = 0;
         waitpid(idle, &mut status, 0);
 
@@ -336,14 +353,14 @@ fn main() {
         if child == 0 {
             let name = CString::new("maps-other").unwrap();
             let fd = memfd_create(name.as_ptr(), 0);
-            write(fd, vec![7u8; 3 * page].as_ptr(), 3 * page);
+            write(fd, (vec![7u8; 3 * page].as_ptr()).cast(), 3 * page);
             let f = mmap(std::ptr::null_mut(), 2 * page, PROT_READ, MAP_PRIVATE, fd, page as i64);
             let m = mmap(std::ptr::null_mut(), 4 * page, rw, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             std::ptr::write_bytes(m, 1, 4 * page);
             let addrs = [f as u64, m as u64];
             write(up[1], addrs.as_ptr().cast(), 16);
             let mut b = 0u8;
-            read(down[0], &mut b, 1);
+            read(down[0], (&raw mut b).cast(), 1);
             _exit(0);
         }
         let mut addrs = [0u64; 2];
@@ -352,9 +369,17 @@ fn main() {
         let line = maps_of(&who).into_iter().find(|m| m.0 == addrs[0]);
         println!(
             "other: {}",
-            line.map_or("not listed".into(), |l| format!("{} {}, from page {}", l.2, l.4, l.3 / page as u64))
+            line.map_or("not listed".into(), |l| format!(
+                "{} {}, from page {}",
+                l.2,
+                l.4,
+                l.3 / page as u64
+            ))
         );
-        println!("other: its filled memory resident: {}", smaps_field_of(&who, addrs[1], "Rss") > 0);
+        println!(
+            "other: its filled memory resident: {}",
+            smaps_field_of(&who, addrs[1], "Rss") > 0
+        );
         let fd = open(CString::new(format!("/proc/{who}/maps")).unwrap().as_ptr(), 0);
         let mut buf = [0u8; 256];
         let mut q = ProcmapQuery {
@@ -365,9 +390,10 @@ fn main() {
             ..ProcmapQuery::default()
         };
         let r = ioctl(fd, PROCMAP_QUERY, &mut q as *mut ProcmapQuery);
-        let name = std::ffi::CStr::from_bytes_until_nul(&buf).unwrap().to_str().unwrap().to_string();
+        let name =
+            std::ffi::CStr::from_bytes_until_nul(&buf).unwrap().to_str().unwrap().to_string();
         println!("other: query {r}: {name}, offset {} pages", q.vma_offset / page as u64);
-        write(down[1], b"x".as_ptr(), 1);
+        write(down[1], b"x".as_ptr().cast(), 1);
         let mut status = 0;
         waitpid(child, &mut status, 0);
         let gone = std::fs::read_to_string(format!("/proc/{who}/maps")).is_err();
