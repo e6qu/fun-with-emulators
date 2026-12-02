@@ -390,6 +390,12 @@ jobs:
         with:
           name: runsc-linux
           path: runsc-linux.json
+      # A failed run's whole output and runsc's logs.
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runsc-linux-failed
+          path: bench-runsc-linux-failed
 
   # gVisor's runsc, ported to 16 KiB pages (tools/gvisor/asahi-16k.patch,
   # built by tools/gvisor/build.py from pinned commits; nothing of gVisor is
@@ -458,6 +464,7 @@ jobs:
           path: |
             target/tmp/test-traces
             target/tmp/samples
+            bench-runsc-fwe-failed
 
   # The Homebrew formula (Formula/fwe.rb), built from this commit's source
   # in place of a release's, installed and tested as a user would.

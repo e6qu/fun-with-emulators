@@ -38,7 +38,9 @@ macOS and natively on Linux.
         compiles the application and `java` runs it. On arm64 Linux
         natively (as root: `sudo podman`), with upstream runsc; with FWE,
         under fwe in an Alpine root of Podman's, with runsc's port to 16
-        KiB pages, and with the Linux results, a table of the two.
+        KiB pages, and with the Linux results, a table of the two. A run
+        that fails keeps its output and runsc's logs in
+        bench-runsc-<side>-failed.
 
 The X benchmarks talk to an X server run here (XVFB, an Xvfb), the same
 one for fwe's side and the native one.
@@ -2724,12 +2726,16 @@ def runsc(a):
     files = " ".join(f"/tmp/jdksrc/{f}" for f in sources)
     work = (f"rm -rf /tmp/jdkout && {bindir}/javac -J-XX:+ErrorFileToStdout -d /tmp/jdkout "
             f"{files} && {bindir}/java -XX:+ErrorFileToStdout -cp /tmp/jdkout Main {JDK_SCALE}")
-    run_args = "run --rm --network=none --rootfs {rootfs} sh -c " + shlex.quote(work)
+    # runsc's log, at its own level (`--debug` left off: a few hundred lines
+    # a run), in `{logs}`: what the Sentry did, a task it killed among it.
+    run_args = ("--runtime-flag debug-log={logs}/ run --rm --network=none --rootfs {rootfs} "
+                "sh -c " + shlex.quote(work))
     if a.fwe is None:
         # Natively: the JDK's root itself, as root.
         rootfs = jdk
+        logs = tempfile.mkdtemp()
         cmd = ["sudo", "podman", "--runtime", os.path.join(os.path.abspath(a.runsc), "runsc")]
-        cmd += shlex.split(run_args.format(rootfs=rootfs))
+        cmd += shlex.split(run_args.format(rootfs=rootfs, logs=logs))
         side = "Linux"
     else:
         # Under fwe: a root of Podman's with runsc installed, the JDK's root
@@ -2751,7 +2757,9 @@ def runsc(a):
         os.makedirs(os.path.join(root, "root"), exist_ok=True)
         rootfs = os.path.join(root, "var/jdk")
         subprocess.run(["cp", "-cpR", jdk, rootfs], check=True)
-        script = "podman --runtime runsc " + run_args.format(rootfs="/var/jdk")
+        logs = os.path.join(root, "tmp/runsc-logs")
+        script = "podman --runtime runsc " + run_args.format(rootfs="/var/jdk",
+                                                             logs="/tmp/runsc-logs")
         cmd = ["env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root",
                os.path.abspath(a.fwe), "--root", root, os.path.join(root, "bin/busybox"),
                "sh", "-c", script]
@@ -2767,8 +2775,17 @@ def runsc(a):
                            errors="replace", timeout=RUNSC_LIMIT)
         times.append(time.perf_counter() - start)
         if r.returncode != 0 or not r.stdout.endswith("done\n"):
-            sys.exit(f"{RUNSC_ROW} {side} failed ({r.returncode}): {r.stderr[-3000:]}\n"
-                     f"its output: {r.stdout[-6000:]}")
+            # The whole output and runsc's logs kept for CI's artifact.
+            kept = os.path.abspath(f"bench-runsc-{side.lower()}-failed")
+            removed(kept)
+            if a.fwe is None:
+                # Written by runsc as root.
+                subprocess.run(["sudo", "chmod", "-R", "a+rX", logs], check=True)
+            shutil.copytree(logs, os.path.join(kept, "runsc-logs"), dirs_exist_ok=True)
+            with open(os.path.join(kept, "output.txt"), "w") as f:
+                f.write(f"exit {r.returncode}\n--- stdout\n{r.stdout}\n--- stderr\n{r.stderr}")
+            sys.exit(f"{RUNSC_ROW} {side} failed ({r.returncode}), all of it in {kept}: "
+                     f"{r.stderr[-3000:]}\nits output: {r.stdout[-6000:]}")
     print(f"{RUNSC_ROW}: rounds " + ", ".join(f"{t:.2f}" for t in times), file=sys.stderr)
     results = {side: {RUNSC_ROW: min(times)}}
     if a.linux:
