@@ -434,6 +434,24 @@ pub struct Creds {
     pub locked: u64,
     /// Its tracer's pid in the reader's pid namespace (0: none).
     pub tracer: i32,
+    /// Its signal sets, where the reader knows them (its own process's).
+    pub signals: Option<Signals>,
+}
+
+/// A thread's signal sets as `status` lists them, bit `n - 1` for signal
+/// `n`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Signals {
+    /// Pending against the thread (`SigPnd`), and against its process
+    /// (`ShdPnd`).
+    pub pending: u64,
+    pub shared: u64,
+    /// Blocked by the thread (`SigBlk`).
+    pub blocked: u64,
+    /// Ignored, and caught by a handler, by the process (`SigIgn`,
+    /// `SigCgt`).
+    pub ignored: u64,
+    pub caught: u64,
 }
 
 /// A process's numbers in each pid namespace from the reader's down to its
@@ -493,10 +511,16 @@ pub fn status(comm: &[u8], h: &HostInfo, c: &Creds, ns: &NsNumbers) -> Vec<u8> {
         },
         |k| k.status(),
     );
+    let signals = c.signals.map_or_else(String::new, |s| {
+        format!(
+            "SigPnd:\t{:016x}\nShdPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{:016x}\nSigCgt:\t{:016x}\n",
+            s.pending, s.shared, s.blocked, s.ignored, s.caught
+        )
+    });
     format!(
         "Name:\t{}\nUmask:\t{:04o}\nState:\t{state}\nTgid:\t{}\nNgid:\t0\nPid:\t{}\nPPid:\t{}\nTracerPid:\t{}\n\
          Uid:\t{}\nGid:\t{}\nFDSize:\t64\nGroups:\t{groups}\nNStgid:\t{}\nNSpid:\t{}\nNSpgid:\t{}\nNSsid:\t{}\n\
-         VmSize:\t{} kB\nVmLck:\t{} kB\nVmRSS:\t{} kB\nVmSwap:\t0 kB\nThreads:\t{}\nSigQ:\t0/63448\n{caps}NoNewPrivs:\t{}\nSeccomp:\t{}\n\
+         VmSize:\t{} kB\nVmLck:\t{} kB\nVmRSS:\t{} kB\nVmSwap:\t0 kB\nThreads:\t{}\nSigQ:\t0/63448\n{signals}{caps}NoNewPrivs:\t{}\nSeccomp:\t{}\n\
          Seccomp_filters:\t{}\nCpus_allowed_list:\t0-{}\nvoluntary_ctxt_switches:\t0\nnonvoluntary_ctxt_switches:\t0\n",
         String::from_utf8_lossy(comm),
         c.umask,

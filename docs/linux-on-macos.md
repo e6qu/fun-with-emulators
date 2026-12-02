@@ -3617,7 +3617,7 @@ Details: [/proc, /sys and /dev](#proc-sys-and-dev),
 | Mechanism | Status | Notes |
 |---|---|---|
 | `/proc/<pid>` | **emulated** | in the initial pid namespace only fwe's processes (another host process: its `stat` only) |
-| `stat`, `status`, `statm`, `io` | **host** with **emulated** | state, times and the resident set from the host; the size (`VmSize`) of the guest's mappings, ids, capabilities, tracer and seccomp from fwe; `io` storage bytes only |
+| `stat`, `status`, `statm`, `io` | **host** with **emulated** | state, times and the resident set from the host; the size (`VmSize`) of the guest's mappings, ids, capabilities, tracer and seccomp from fwe; a process's own `status` (and its threads') with its signal sets (`SigPnd`, `ShdPnd`, `SigBlk`, `SigIgn`, `SigCgt`) from fwe, another process's without them; `io` storage bytes only |
 | `cmdline`, `environ`, `auxv`, `maps`, `smaps`, `mem`, `fd`, `fdinfo`, `ns`, `cgroup`, `limits`, `mountinfo`, `cwd`, `root`, `task` | **emulated** | |
 | `uid_map`, `gid_map`, `setgroups` | **enforced** | |
 | `oom_score_adj`, `timerslack_ns` | **kept** | |

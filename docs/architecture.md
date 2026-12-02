@@ -2514,6 +2514,10 @@ mark what holds in one backend only.
 
 ### Signal delivery and timing
 
+- Another process's `/proc/<pid>/status` lists no signal sets (`SigPnd`,
+  `ShdPnd`, `SigBlk`, `SigIgn`, `SigCgt`): its threads' masks and pending
+  signals are its own process's to know. A process's own `status`, and
+  its threads', list them.
 - `RLIMIT_SIGPENDING` counts the signals pending in each process, not in
   all of a user's processes as Linux does, and a process queues at most
   4096 real-time signals whatever its limit. A process at its limit

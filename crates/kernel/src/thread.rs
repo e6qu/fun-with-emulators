@@ -1093,6 +1093,9 @@ const TAKING: u32 = 3;
 /// posted with. `bits` mirrors the full slots, for a look without them.
 pub struct Pending {
     bits: AtomicU64,
+    /// The mask of the thread whose set this is, as it last set it: what
+    /// its `/proc/<pid>/task/<tid>/status` shows (`SigBlk`).
+    blocked: AtomicU64,
     state: [AtomicU32; signal::NSIG as usize],
     info: [SigSlot; signal::NSIG as usize],
 }
@@ -1101,6 +1104,7 @@ impl Pending {
     pub const fn new() -> Pending {
         Pending {
             bits: AtomicU64::new(0),
+            blocked: AtomicU64::new(0),
             state: [const { AtomicU32::new(EMPTY) }; signal::NSIG as usize],
             info: [const { SigSlot::new() }; signal::NSIG as usize],
         }
@@ -1655,7 +1659,10 @@ pub fn set_thread_nice(t: Tid, nice: i32) {
 
 /// Make `pending` (from [`register`]) the calling thread's own set.
 pub fn adopt(pending: &Arc<Pending>) {
-    HOT.with(|h| h.own.set(Arc::as_ptr(pending)));
+    HOT.with(|h| {
+        pending.blocked.store(h.mask.get(), Ordering::Relaxed);
+        h.own.set(Arc::as_ptr(pending));
+    });
     crate::threadfs::enter(tid());
 }
 
@@ -2040,7 +2047,41 @@ pub fn mask() -> u64 {
 /// Replace the calling thread's mask; `SIGKILL` and `SIGSTOP` cannot be
 /// blocked.
 pub fn set_mask(mask: u64) {
-    HOT.with(|h| h.mask.set(mask & !UNBLOCKABLE));
+    HOT.with(|h| {
+        let mask = mask & !UNBLOCKABLE;
+        h.mask.set(mask);
+        let own = h.own.get();
+        if !own.is_null() {
+            // SAFETY: the pointer is cleared before the registry drops its
+            // Arc.
+            unsafe { &*own }.blocked.store(mask, Ordering::Relaxed);
+        }
+    });
+}
+
+/// Thread `tid` of this process's pending set and mask, as its `status`
+/// shows them (`SigPnd`, `SigBlk`): the calling thread's own, or another
+/// registered thread's as it last set its mask. None for no such thread.
+pub fn signals_of(tid: i32) -> Option<(u64, u64)> {
+    if tid == self::tid() {
+        // A thread with no set of its own has no signals of its own: what
+        // [`with_own`] gives it then is the process's.
+        let own = HOT.with(|h| h.own.get());
+        // SAFETY: the pointer is cleared before the registry drops its Arc.
+        let bits = if own.is_null() { 0 } else { unsafe { &*own }.bits() };
+        return Some((bits, mask()));
+    }
+    let threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
+    threads
+        .iter()
+        .find(|r| r.tid == tid)
+        .map(|r| (r.pending.bits(), r.pending.blocked.load(Ordering::Relaxed)))
+}
+
+/// Signals pending against the process as a whole (`ShdPnd`), those the
+/// host holds for it among them.
+pub fn shared_pending() -> u64 {
+    PROCESS.bits() | crate::host::pending_signals()
 }
 
 /// Remember the mask to restore when `rt_sigsuspend` ends.

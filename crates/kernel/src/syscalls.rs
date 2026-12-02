@@ -2383,7 +2383,7 @@ impl<P: Platform> Kernel<P> {
     /// `/proc/self/task/<tid>/status`: the process's, as thread `tid` of
     /// it shows it (its own id as `Pid`).
     pub(crate) fn task_status(&self, tid: i32) -> Vec<u8> {
-        let status = String::from_utf8_lossy(&self.self_status()).into_owned();
+        let status = String::from_utf8_lossy(&self.status_of(tid)).into_owned();
         status
             .lines()
             .map(
@@ -2399,7 +2399,14 @@ impl<P: Platform> Kernel<P> {
             .into_bytes()
     }
 
+    /// `/proc/self/status`: the process's, its signal sets its main
+    /// thread's, as Linux shows the thread group's leader's.
     pub(crate) fn self_status(&self) -> Vec<u8> {
+        self.status_of(thread::tgid())
+    }
+
+    /// The process's status, with thread `tid`'s signal sets.
+    fn status_of(&self, tid: i32) -> Vec<u8> {
         let host = crate::host::pid();
         let comm = thread::name()
             .map(|n| n[..n.iter().position(|&b| b == 0).unwrap_or(n.len())].to_vec())
@@ -2425,9 +2432,33 @@ impl<P: Platform> Kernel<P> {
                 0 => 0,
                 t => crate::pidns::to_guest(t),
             },
+            signals: Some(self.signals_of(tid)),
         };
         let ns = crate::procpid::NsNumbers::of(host.get(), None, &h, &self.fs().ns_dirs());
         crate::procpid::status(&comm, &h, &creds, &ns)
+    }
+
+    /// Thread `tid`'s signal sets with the process's, as `status` shows
+    /// them: its pending set and mask (none of either for a thread that
+    /// is gone), the process's pending set, and which signals its
+    /// dispositions ignore and catch.
+    fn signals_of(&self, tid: i32) -> crate::procpid::Signals {
+        let (pending, blocked) = thread::signals_of(tid).unwrap_or_default();
+        let (mut ignored, mut caught) = (0, 0);
+        for (i, a) in self.sigactions.iter().enumerate() {
+            match a.handler {
+                fwe_abi::signal::SIG_DFL => {}
+                fwe_abi::signal::SIG_IGN => ignored |= 1 << i,
+                _ => caught |= 1 << i,
+            }
+        }
+        crate::procpid::Signals {
+            pending,
+            shared: thread::shared_pending(),
+            blocked,
+            ignored,
+            caught,
+        }
     }
 
     /// `sysinfo`: the host's uptime and load, and the memory `/proc/meminfo`

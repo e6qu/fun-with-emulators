@@ -192,35 +192,20 @@ fn sample_strays(cmd: &Command, pgid: u32) {
 }
 
 /// What the guest's processes are as the guest sees them, read from fwe's
-/// `/proc` by a shell run in root `root`: each one's command line, state,
-/// pending and blocked signals, descriptors and threads (each with the
-/// call it is in), and the Unix sockets. Bounded at 60 s, the shell killed
-/// past it.
+/// `/proc` in root `root` (`guests/c/procview.c`, built for the root's
+/// libc, which runs in any root): each one's command line, state, pending
+/// and blocked signals, descriptors and threads (each with the call it is
+/// in), and the Unix sockets. Bounded at 60 s, the viewer killed past it.
 fn print_guest_view(root: &str) {
-    const VIEW: &str = r#"for d in /proc/[0-9]*; do
-  p=${d#/proc/}
-  echo "== $p: $(tr '\0' ' ' < $d/cmdline 2>/dev/null)"
-  grep -E '^(State|PPid|NSpid|SigPnd|ShdPnd|SigBlk|SigCgt):' $d/status 2>/dev/null | tr '\n\t' '  '
-  echo
-  ls $d/fd 2>/dev/null | sort -n | head -200 | while read f; do echo "  fd $f -> $(readlink $d/fd/$f)"; done
-  for t in $d/task/*; do
-    echo "  task ${t##*/}: $(cut -d' ' -f3 $t/stat 2>/dev/null) $(cat $t/syscall 2>/dev/null)"
-  done
-done
-echo '== /proc/net/unix'
-cat /proc/net/unix"#;
+    let libc = if Path::new(root).join("lib/ld-musl-aarch64.so.1").exists() {
+        Libc::Musl
+    } else {
+        Libc::Glibc
+    };
+    let viewer = build_c_dynamic("procview", libc, true);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
     cmd.env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
-    // The shell by its host path: BusyBox's applet where the root has
-    // BusyBox (its `/bin/sh` names it by its path in the root).
-    let busybox = Path::new(root).join("bin/busybox");
-    cmd.args(["--root", root]);
-    if busybox.exists() {
-        cmd.arg(&busybox).arg("sh");
-    } else {
-        cmd.arg(Path::new(root).join("bin/sh"));
-    }
-    cmd.args(["-c", VIEW]);
+    cmd.args(["--root", root]).arg(&viewer);
     // Into a file, which never fills as a pipe would.
     let file = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("guest-view-{}.txt", std::process::id()));
@@ -2263,6 +2248,53 @@ fn c_guest_prints_on(libc: Libc, name: &str, args: &[&str], want: &str) {
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(stdout(&out), want, "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0));
+}
+
+/// A process's signal sets in its `status`, and a thread's in its own, as
+/// Linux lists them: what is pending against the main thread and against
+/// the process, each thread's mask, and what the process ignores and
+/// catches (`guests/c/statussigs.c`).
+#[test]
+fn status_lists_each_threads_signal_sets() {
+    // Linux's sets: SIGUSR1 (bit 9) raised at the main thread, SIGTERM
+    // (bit 14) sent to the process, both blocked by both threads, the
+    // thread blocking SIGHUP (bit 0) too; SIGPIPE (bit 12) ignored and
+    // SIGUSR2 (bit 11) caught.
+    c_guest_prints_on(
+        Libc::Musl,
+        "statussigs",
+        &[],
+        "process: SigPnd: 0000000000000200 ShdPnd: 0000000000004000 SigBlk: 0000000000004200 \
+         SigIgn: 0000000000001000 SigCgt: 0000000000000800\n\
+         thread: SigPnd: 0000000000000000 ShdPnd: 0000000000004000 SigBlk: 0000000000004201 \
+         SigIgn: 0000000000001000 SigCgt: 0000000000000800\n",
+    );
+}
+
+/// The viewer a timed-out run's processes are shown with
+/// ([`print_guest_view`], `guests/c/procview.c`) runs in a root that holds
+/// only its libc, each libc's, and shows itself: its command line, state
+/// and descriptors, a thread, and the Unix sockets' table.
+#[test]
+fn the_process_viewer_shows_itself_in_a_root_without_a_shell() {
+    for libc in [Libc::Glibc, Libc::Musl] {
+        let prog = build_c_dynamic("procview", libc, true);
+        let root = libc_rootfs(libc, &format!("{}-procview", name_suffix(libc)));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("--root").arg(&root).arg(&prog);
+        let out = run_bounded(cmd);
+        let _ = std::fs::remove_dir_all(&root);
+        let text = stdout(&out);
+        let own = text
+            .split("\n== ")
+            .find(|p| p.lines().next().is_some_and(|l| l.contains("procview")))
+            .unwrap_or_else(|| panic!("{libc:?}: no entry of its own: {text}"));
+        assert!(own.contains("State: R (running)"), "{libc:?}: {own}");
+        assert!(own.contains("  fd 1 -> "), "{libc:?}: {own}");
+        assert!(own.contains("  task "), "{libc:?}: {own}");
+        assert!(text.contains("== /proc/net/unix\nNum "), "{libc:?}: {text}");
+        assert_eq!(out.status.code(), Some(0), "{libc:?}");
+    }
 }
 
 /// Every memory call in the page size the guest is shown, the Mac's 16 KiB,
