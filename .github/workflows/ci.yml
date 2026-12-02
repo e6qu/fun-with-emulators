@@ -438,15 +438,17 @@ jobs:
         env:
           FWE_RUNSC: ${{ runner.temp }}/gvisor/asahi-16k
           FWE_GVISOR: ${{ runner.temp }}/gvisor
+      # The 16 KiB port natively against runsc on Linux, before the VM's
+      # run of upstream runsc, which measures nothing of it.
+      - uses: actions/download-artifact@v4
+        with:
+          name: runsc-linux
+      - run: python3 tools/bench/run.py runsc --runsc "$RUNNER_TEMP/gvisor/asahi-16k" --fwe target/release/fwe --cache target/fetched-packages --roots "$RUNNER_TEMP/roots" --linux runsc-linux.json --out runsc-macos.json
       # Upstream runsc in the VM, on the hypervisor stand-in (Unicorn).
       - run: brew list unicorn >/dev/null 2>&1 || brew install unicorn
       - run: cargo test -p fwe --test guests -- hv_upstream_runsc --test-threads=1 --nocapture
         env:
           FWE_GVISOR: ${{ runner.temp }}/gvisor
-      - uses: actions/download-artifact@v4
-        with:
-          name: runsc-linux
-      - run: python3 tools/bench/run.py runsc --runsc "$RUNNER_TEMP/gvisor/asahi-16k" --fwe target/release/fwe --cache target/fetched-packages --roots "$RUNNER_TEMP/roots" --linux runsc-linux.json --out runsc-macos.json
       # Each step's failed calls (a run's in full) and runsc's logs.
       - if: always()
         uses: actions/upload-artifact@v4
