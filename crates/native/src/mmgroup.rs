@@ -341,18 +341,18 @@ pub fn others_hold(addr: u64, len: u64, guest: &[(u64, u64)]) -> bool {
 struct Remote(Port);
 
 impl fwe_kernel::mm::Source for Remote {
-    fn map(&self, host: u64, len: u64) -> Result<(), i32> {
+    fn map(&self, host: u64, len: u64, mine: &[(u64, u64)]) -> Result<(), i32> {
         let mut at = host;
         let (mut cur, mut max) = (0, 0);
-        // Where the guest's memory went back to the guest's room, over it.
-        let flags = if fwe_kernel::room::all_room(host, len) {
-            VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE
-        } else {
-            VM_FLAGS_FIXED
-        };
+        // Over this process's guest memory and the room at once; where
+        // anything else is (fwe's own), not over it: the remap fails.
+        let over = fwe_kernel::mm::uncovered(host, host + len, mine)
+            .into_iter()
+            .all(|(s, e)| !fwe_kernel::room::taken(s, e - s));
+        let flags = if over { VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE } else { VM_FLAGS_FIXED };
         // SAFETY: maps the source task's memory at the same address here,
-        // shared, where this process's guest memory was just unmapped (to
-        // nothing, or to the room, which nothing uses).
+        // shared, over this process's guest memory there, which the other
+        // member replaced, and the room, which nothing uses.
         let kr = unsafe {
             mach_vm_remap(
                 task(),

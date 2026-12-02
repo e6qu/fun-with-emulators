@@ -428,7 +428,10 @@ mapping (`Kernel::view_fault`) or below a `MAP_GROWSDOWN` mapping
 (`Kernel::stack_fault`), recovered checked copies), faults for the guest
 (rewound to their site from a stub or translation) and fatal faults in
 fwe's own code. Each case, and what the guest sees, is in
-[linux-on-macos.md](linux-on-macos.md#faults-in-guest-code).
+[linux-on-macos.md](linux-on-macos.md#faults-in-guest-code). A fault it
+takes as fatal ends the process as the handler returns
+(`trap::end_by_fault`), not left to the instruction faulting again: one
+whose cause went meanwhile would run on without fwe's fault handler.
 
 A handler is entered with every signal blocked. For a system call it
 unblocks the guest's signals while the call runs, so a wait can be
@@ -697,10 +700,14 @@ processes form a group (`crates/kernel/src/mmgroup.rs`,
   alone, the protections, the memory), then sends each member a
   `mmgroup::Change` per range: the record's areas there (the files they
   hold travel as file ports), fwe's sets of ranges, the break and the
-  ranges whose code runs by translation. The member's helper drops what
-  it translated there, maps the sender's memory over its own guest memory
-  in the range (`mach_vm_remap` from the sender's task, shared), gives it
-  the sender's protections and inheritance (a `MAP_SHARED` mapping's is
+  ranges whose code runs by translation (a failed `MAP_FIXED_NOREPLACE`
+  changed nothing, and sends none). The member's helper drops what it
+  translated there, maps the sender's memory over its own guest memory in
+  the range at once (`mach_vm_remap` from the sender's task, shared, with
+  `VM_FLAGS_OVERWRITE`), so its threads, and the host calls fwe makes for
+  them, see the range before the change or after it, never a hole; what
+  the sender unmapped goes back to the room. It gives the memory the
+  sender's protections and inheritance (a `MAP_SHARED` mapping's is
   sharing, which keys a futex in it by its memory, as the sender's and
   every other mapper's are), and takes the record
   (`mm::adopt`). The call returns once each member has answered; a member

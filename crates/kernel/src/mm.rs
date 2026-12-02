@@ -4579,11 +4579,33 @@ impl Ranges {
 /// ([`adopt`]): the address space of the member that made it.
 pub trait Source {
     /// Map host range `[host, host + len)` of the source here, at the same
-    /// address, shared, with its protections: the range is free here.
-    fn map(&self, host: u64, len: u64) -> Result<(), i32>;
+    /// address, shared, with its protections, over what is there at once:
+    /// this process's guest memory (`mine`, the pieces of the range it
+    /// has) and the room. Anything else there (fwe's own) is not mapped
+    /// over, and the call fails.
+    fn map(&self, host: u64, len: u64, mine: &[(u64, u64)]) -> Result<(), i32>;
     /// The source's host protections in `[host, host + len)`, as `(start,
     /// end, prot)` pieces.
     fn protections(&self, host: u64, len: u64) -> Result<Vec<(u64, u64, libc::c_int)>, i32>;
+}
+
+/// The parts of `[start, end)` outside `by` (ranges in address order).
+pub fn uncovered(start: u64, end: u64, by: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    let mut at = start;
+    for &(s, e) in by {
+        if e <= at || s >= end {
+            continue;
+        }
+        if s > at {
+            out.push((at, s));
+        }
+        at = at.max(e);
+    }
+    if at < end {
+        out.push((at, end));
+    }
+    out
 }
 
 /// Make this process's address space what `changes` say another member's
@@ -4600,16 +4622,30 @@ pub fn adopt(changes: &[crate::mmgroup::Change], source: &dyn Source) -> Result<
         let mut ranges = lock_ranges();
         match c.kind {
             Kind::Memory => {
-                // This member's guest memory there goes (fwe's own stays),
-                // and the other's takes its place.
-                for (s, e) in pieces_of(&ranges.guest, host, host + len) {
-                    // SAFETY: guest memory the other member unmapped or
-                    // replaced, as this one's now is.
-                    unsafe { crate::room::unmap(s, e - s) };
+                // The other member's memory takes the place of this one's
+                // at once, mapped over it, as Linux's other threads see a
+                // change: before it or after, never with nothing there (a
+                // fetch there would fault, a copy fail). Where the other has
+                // none (it unmapped), this one's goes back to the room.
+                // fwe's own stays.
+                let mine: Vec<(u64, u64)> =
+                    pieces_of(&ranges.guest, host, host + len).into_iter().collect();
+                let new = c.guest();
+                for &(s, e) in &mine {
+                    for (gs, ge) in uncovered(s, e, new) {
+                        // SAFETY: guest memory the other member unmapped,
+                        // as this one's now is.
+                        unsafe { crate::room::unmap(gs, ge - gs) };
+                    }
                 }
                 crate::lazycode::unmapped(host, len);
-                for &(s, e) in c.guest() {
-                    if let Err(e) = source.map(s, e - s) {
+                for &(s, e) in new {
+                    let over: Vec<(u64, u64)> = mine
+                        .iter()
+                        .map(|&(ms, me)| (ms.max(s), me.min(e)))
+                        .filter(|&(a, b)| a < b)
+                        .collect();
+                    if let Err(e) = source.map(s, e - s, &over) {
                         result = Err(e);
                     }
                 }
@@ -4712,7 +4748,9 @@ impl<P: Platform> Kernel<P> {
             }
             (_, None) => {}
             (nr::MMAP, Some(r)) => {
-                let fixed = a[3] & (mman::MAP_FIXED | mman::MAP_FIXED_NOREPLACE) != 0;
+                // A failed `MAP_FIXED` might have unmapped what was there; a
+                // failed `MAP_FIXED_NOREPLACE` changed nothing.
+                let fixed = a[3] & mman::MAP_FIXED != 0;
                 if r >= 0 {
                     let (s, e) = span(r as u64, a[1]);
                     v.push((s, e, Memory));
@@ -4847,6 +4885,22 @@ fn madvise_kind(advice: u64) -> crate::mmgroup::Kind {
             Kind::Protections
         }
         _ => Kind::Records,
+    }
+}
+
+#[cfg(test)]
+mod uncovered_tests {
+    use super::uncovered;
+
+    /// The parts of a range that ranges in address order leave: before,
+    /// between and after them, none where they cover it.
+    #[test]
+    fn the_parts_left() {
+        assert_eq!(uncovered(10, 50, &[]), vec![(10, 50)]);
+        assert_eq!(uncovered(10, 50, &[(0, 15), (20, 30), (45, 60)]), vec![(15, 20), (30, 45)]);
+        assert_eq!(uncovered(10, 50, &[(0, 100)]), vec![]);
+        assert_eq!(uncovered(10, 50, &[(0, 10), (50, 60)]), vec![(10, 50)]);
+        assert_eq!(uncovered(10, 50, &[(20, 30), (25, 40)]), vec![(10, 20), (40, 50)]);
     }
 }
 

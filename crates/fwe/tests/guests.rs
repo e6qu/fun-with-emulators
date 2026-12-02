@@ -7875,6 +7875,20 @@ fn a_fatal_fault_is_reported_in_the_trace_file() {
     assert!(report.contains("[fwe] not delivered: signal 11, handler 0x0 flags 0x0"), "{report}");
 }
 
+/// A process sharing its address space (`CLONE_VM`) sees a page another
+/// replaces with `MAP_FIXED` before the change or after it, never nothing:
+/// no fault, no `EFAULT` from a call given it; a `MAP_FIXED_NOREPLACE`
+/// over it fails, changing nothing (guests/c/sharedremap.c).
+#[test]
+fn a_shared_address_space_changes_without_a_hole() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "sharedremap",
+        &[],
+        "replaced: 3000, refused: 3000\nchild read: yes, ended: 0\nfaults: 0, EFAULT: 0\n",
+    );
+}
+
 /// guests/c/faultsfrom.c's output, as on Linux.
 const FAULTS_FROM_OTHER: &str = "signal 11: handled 11, from its sender: yes\n\
      signal 7: handled 7, from its sender: yes\n\
