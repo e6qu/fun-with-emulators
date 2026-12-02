@@ -240,16 +240,21 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
 
 /// The guest's arguments for running `program` (with its arguments) in
 /// gVisor: runsc, at its guest path, with `network` its sandbox's network
-/// (runsc's `--network`), on the systrap platform, its `do`.
-pub fn argv(network: &str, program: Vec<OsString>) -> Vec<OsString> {
+/// (runsc's `--network`), its debug log in guest directory `debug_log` if
+/// one is given (runsc's `--debug --debug-log`, a file for each of its
+/// processes), on the systrap platform, its `do`.
+pub fn argv(network: &str, debug_log: Option<&str>, program: Vec<OsString>) -> Vec<OsString> {
     let mut runsc = POINT.to_vec();
     runsc.extend_from_slice(b"/runsc");
     let mut v: Vec<OsString> = vec![
         std::os::unix::ffi::OsStringExt::from_vec(runsc),
         format!("--network={network}").into(),
-        "--platform=systrap".into(),
-        "do".into(),
     ];
+    if let Some(dir) = debug_log {
+        v.push("--debug".into());
+        v.push(format!("--debug-log={}/", dir.trim_end_matches('/')).into());
+    }
+    v.extend(["--platform=systrap".into(), "do".into()]);
     v.extend(program);
     v
 }
@@ -325,11 +330,26 @@ mod tests {
 
     #[test]
     fn runsc_runs_the_program_with_do() {
-        let v = argv("none", vec!["/bin/echo".into(), "hi".into()]);
-        let v: Vec<&str> = v.iter().map(|a| a.to_str().unwrap()).collect();
+        let words = |v: Vec<OsString>| -> Vec<String> {
+            v.iter().map(|a| a.to_str().unwrap().to_owned()).collect()
+        };
+        let v = words(argv("none", None, vec!["/bin/echo".into(), "hi".into()]));
         assert_eq!(
             v,
             ["/.fwe-gvisor/runsc", "--network=none", "--platform=systrap", "do", "/bin/echo", "hi"]
+        );
+        let v = words(argv("none", Some("/tmp/runsc"), vec!["/bin/true".into()]));
+        assert_eq!(
+            v,
+            [
+                "/.fwe-gvisor/runsc",
+                "--network=none",
+                "--debug",
+                "--debug-log=/tmp/runsc/",
+                "--platform=systrap",
+                "do",
+                "/bin/true"
+            ]
         );
     }
 }

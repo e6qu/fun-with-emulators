@@ -196,6 +196,9 @@ version, checked against the SHA-256s the release lists, and keeps it in
 release MUST be given builds made by `tools/gvisor/build.py` (`upstream/`
 and `asahi-16k/` in one directory) through `FWE_GVISOR`. runsc runs as the program's root user,
 with gVisor's cgroups, and keeps its state in the root's `/var/run/runsc`.
+`--runsc-debug-log=DIR` has runsc write its debug log, a file for each
+of its processes, into `DIR`, a directory in the root (runsc's `--debug
+--debug-log`).
 
 For containers, runsc is podman's runtime as on Linux
 ([Containers](#containers)): `podman --runtime runsc`, with

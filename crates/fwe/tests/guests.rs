@@ -5133,7 +5133,8 @@ fn delegated_user_script(root: &Path) -> String {
 /// as `--vm --gvisor` chooses it: `runsc do` runs a program in its
 /// sandbox, its Sentry on the systrap platform, the stub processes it
 /// makes with `CLONE_VM` sharing its address space, each a VM process of
-/// its own.
+/// its own. runsc's debug log (`--runsc-debug-log`) is kept with the
+/// run's failed calls.
 #[test]
 fn hv_upstream_runsc_runs_a_program_in_the_vm() {
     let Some(builds) = gvisor_builds() else { return };
@@ -5142,13 +5143,22 @@ fn hv_upstream_runsc_runs_a_program_in_the_vm() {
     cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
     cmd.env("FWE_GVISOR", &builds);
     let trace = root.join("tmp/vm-runsc.trace");
+    std::fs::create_dir_all(root.join("tmp/runsc")).unwrap();
     cmd.arg("--vm").arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
-    cmd.args(["--gvisor", "--root"]).arg(&root);
+    cmd.args(["--gvisor", "--runsc-debug-log=/tmp/runsc", "--root"]).arg(&root);
     cmd.args(["/bin/echo", "hello from gVisor in the VM"]);
     let out = run_hv_for(cmd, "runsc do", Duration::from_secs(1800));
     if !out.status.success() {
         print_last_calls(&trace);
     }
+    // runsc's logs and the run's failed calls, kept in `test-traces` for CI.
+    let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
+    let _ = std::fs::create_dir_all(&kept);
+    let _ = std::fs::remove_dir_all(kept.join("runsc-vm"));
+    run_checked(
+        Command::new("cp").arg("-R").arg(root.join("tmp/runsc")).arg(kept.join("runsc-vm")),
+    );
+    let _ = std::fs::copy(&trace, kept.join("runsc-vm.trace"));
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(
         stdout(&out),

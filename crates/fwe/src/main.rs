@@ -63,6 +63,9 @@ options:
   --gvisor-network=MODE
                the sandbox's network, runsc's --network (none by default;
                host, sandbox)
+  --runsc-debug-log=DIR
+               runsc's debug log, a file for each of its processes, in DIR,
+               a directory in the root (runsc's --debug --debug-log)
   -h, --help   show this help
   -V, --version
 ";
@@ -149,11 +152,16 @@ fn main() -> ExitCode {
     // The options asking for gVisor, and its sandbox's network.
     let mut asked: Vec<gvisor::Asked> = Vec::new();
     let mut network = String::from("none");
+    let mut debug_log: Option<String> = None;
     while let Some(arg) = args.peek() {
         match arg.as_bytes() {
             a if gvisor::Asked::of(a).is_some() => asked.extend(gvisor::Asked::of(a)),
             a if a.starts_with(b"--gvisor-network=") => {
                 network = String::from_utf8_lossy(&a[b"--gvisor-network=".len()..]).into_owned();
+            }
+            a if a.starts_with(b"--runsc-debug-log=") => {
+                let dir = String::from_utf8_lossy(&a[b"--runsc-debug-log=".len()..]).into_owned();
+                debug_log = Some(dir);
             }
             b"--strace" => options.strace.enabled = true,
             b"--strace=failures" => {
@@ -327,9 +335,10 @@ fn main() -> ExitCode {
             }
         };
         options.bind_read_only = Some((dir, gvisor::POINT.to_vec()));
-        guest_args = gvisor::argv(&network, guest_args);
-    } else if network != "none" {
-        eprintln!("fwe: --gvisor-network is for a program run in gVisor\n{USAGE}");
+        guest_args = gvisor::argv(&network, debug_log.as_deref(), guest_args);
+    } else if network != "none" || debug_log.is_some() {
+        let which = if network != "none" { "--gvisor-network" } else { "--runsc-debug-log" };
+        eprintln!("fwe: {which} is for a program run in gVisor\n{USAGE}");
         return ExitCode::from(2);
     }
     let path = PathBuf::from(&guest_args[0]);
