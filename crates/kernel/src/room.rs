@@ -239,12 +239,19 @@ mod mach {
     }
 
     /// Fresh inaccessible memory at exactly `[at, at + len)`: over what is
-    /// there with `overwrite`, else only where nothing is; tagged `tag`.
-    /// Whether it was made. (Its maximum protection all and its
-    /// inheritance the default, the host's `mach_vm_map` is a trap, where
-    /// any other is a Mach message several times as long: one each
-    /// `munmap`.)
-    pub fn reserve(at: u64, len: u64, tag: u32, overwrite: bool) -> bool {
+    /// there with `overwrite`, else only where nothing is; tagged `tag`,
+    /// accessible at most as `max`. Whether it was made.
+    ///
+    /// The two maximums cost the host differently. With [`VM_PROT_ALL`]
+    /// (and the default inheritance) the host's `mach_vm_map` is a trap;
+    /// with any other it is a Mach message, several times as long. But the
+    /// host spends time in proportion to the size of every range that can
+    /// be made accessible as a process forks, execs and ends: the room as
+    /// first held (most of the guest's 128 TiB) at all would cost each
+    /// process most of a second. So that is held at [`VM_PROT_NONE`], once
+    /// per process, and only what a guest gives back (`munmap`, no larger
+    /// than what it mapped) at all, through the trap.
+    pub fn reserve(at: u64, len: u64, tag: u32, max: i32, overwrite: bool) -> bool {
         let flags =
             VM_FLAGS_FIXED | if overwrite { VM_FLAGS_OVERWRITE } else { 0 } | (tag << 24) as i32;
         let mut addr = at;
@@ -261,7 +268,7 @@ mod mach {
                 0,
                 0,
                 VM_PROT_NONE,
-                VM_PROT_ALL,
+                max,
                 VM_INHERIT_DEFAULT,
             )
         };
@@ -311,14 +318,14 @@ pub fn hold() {
         let gap_end = next.map_or(top, |r| r.start.min(top));
         for (s, e) in outside_window(at, gap_end).into_iter().filter(|&(s, e)| s < e) {
             // (A range something took meanwhile stays its.)
-            if mach::reserve(s, e - s, TAG, false) {
+            if mach::reserve(s, e - s, TAG, mach::VM_PROT_NONE, false) {
                 note_free(&mut free, s, e);
             } else if next.is_none() {
                 // The last gap, past every mapping: the host maps nothing
                 // above some address below the top. As much of it as the
                 // host takes is the room; the rest is no one's.
                 let end = highest_end(s, e);
-                if end > s && mach::reserve(s, end - s, TAG, false) {
+                if end > s && mach::reserve(s, end - s, TAG, mach::VM_PROT_NONE, false) {
                     note_free(&mut free, s, end);
                 }
                 ceiling = end;
@@ -346,7 +353,7 @@ fn highest_end(start: u64, end: u64) -> u64 {
     let (mut ok, mut no) = (start, end);
     while no - ok > page {
         let mid = (ok + (no - ok) / 2).next_multiple_of(page).min(no - page).max(ok + page);
-        if mach::reserve(start, mid - start, TAG, false) {
+        if mach::reserve(start, mid - start, TAG, mach::VM_PROT_NONE, false) {
             // SAFETY: the trial reservation just made, nothing else.
             #[expect(clippy::disallowed_methods, reason = "a trial reservation of the room's")]
             unsafe {
@@ -432,7 +439,7 @@ pub fn claim(host: u64, len: u64) -> bool {
         return false;
     }
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
-    let taken = all_room(host, len) && mach::reserve(host, len, PLACE_TAG, true);
+    let taken = all_room(host, len) && mach::reserve(host, len, PLACE_TAG, mach::VM_PROT_ALL, true);
     if taken {
         note_taken(&mut free, host, end);
     }
@@ -453,7 +460,7 @@ pub fn place(hint: u64, len: u64, align: u64) -> Option<u64> {
     let mut checks = 0;
     for from in [hint.max(floor()), floor()] {
         while let Some((at, (s, e))) = first_fit(&free, from, len, align) {
-            if all_room(at, len) && mach::reserve(at, len, PLACE_TAG, true) {
+            if all_room(at, len) && mach::reserve(at, len, PLACE_TAG, mach::VM_PROT_ALL, true) {
                 note_taken(&mut free, at, at + len);
                 return Some(at);
             }
@@ -609,7 +616,7 @@ pub unsafe fn unmap(host: u64, len: u64) -> libc::c_int {
     // nothing else can be placed there meanwhile.
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
     for (s, e) in room {
-        if mach::reserve(s, e - s, TAG, true) {
+        if mach::reserve(s, e - s, TAG, mach::VM_PROT_ALL, true) {
             note_free(&mut free, s, e);
         } else {
             // SAFETY: errno is this thread's.
