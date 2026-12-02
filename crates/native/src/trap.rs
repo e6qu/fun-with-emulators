@@ -1444,7 +1444,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
             ),
         );
         report(line.as_str());
-        restore_default(sig);
+        end_by_fault(sig);
         return;
     }
     let _host = HostCode::enter();
@@ -1630,15 +1630,9 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         code.push('\n');
         report(&code);
     }
-    // Returning re-executes the faulting instruction under the default action.
+    // It dies of the signal Linux would send.
     restore_default(sig);
-    if lsig != fault_signal(sig) {
-        // It dies of the signal Linux would send: taken as the handler
-        // returns, before the instruction runs again.
-        restore_default(libc::SIGSEGV);
-        // SAFETY: plain host call.
-        unsafe { libc::raise(libc::SIGSEGV) };
-    }
+    end_by_fault(if lsig != fault_signal(sig) { libc::SIGSEGV } else { sig });
 }
 
 extern "C" fn on_probe_signal(
@@ -1675,6 +1669,19 @@ pub fn install_probe_reporter() {
 fn restore_default(sig: libc::c_int) {
     // SAFETY: resetting a signal disposition.
     unsafe { libc::signal(sig, libc::SIG_DFL) };
+}
+
+/// End the process of fault signal `sig`, from its handler: with its
+/// default action, taken as the handler returns, before the faulting
+/// instruction runs again. Not left to that instruction faulting again:
+/// one whose cause went meanwhile (memory mapped again) would run on, the
+/// process left without its fault handler, and die of its next fault, one
+/// fwe would have handled.
+fn end_by_fault(sig: libc::c_int) {
+    restore_default(sig);
+    // SAFETY: plain host call; the signal is blocked in its own handler,
+    // and taken as it returns.
+    unsafe { libc::raise(sig) };
 }
 
 fn install(

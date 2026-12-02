@@ -358,6 +358,11 @@ processor that reports `DIC` clear.
     if the program's words are as it saw them and no other thread placed
     that block meanwhile; otherwise it is made again. A flush landing
     meanwhile finds nothing to drop, and the check sees the change.
+  - The program's words are read as a copy from the guest is
+    (`jit::words_at`), its fault recovered: code can go while it is read
+    (another thread, or another process sharing the address space,
+    unmaps it). Words not there to read make no translation, and the
+    thread goes there itself, its fetch faulting as the program's.
   - A new block's direct ways out are linked to targets already
     translated, and ways out waiting for it to it (`jit::link_waiting`).
   - The lock is held for microseconds at a time, so a thread that finds
