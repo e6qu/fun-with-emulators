@@ -2175,6 +2175,14 @@ fn peer_wants_creds(fd: i32) -> bool {
         },
     };
     let wanted = peer != 0 && crate::scm::creds_wanted(crate::scm::Asker::Sock(peer));
+    if crate::trace::file().is_some() {
+        crate::trace::note_to_file(&format!(
+            "credentials: socket {fd}, made by {maker:?}, sends to peer {peer:#x} ({}), which \
+             {} them (generation {generation})",
+            if known.is_some() { "as recorded" } else { "looked up" },
+            if wanted { "asked for" } else { "did not ask for" },
+        ));
+    }
     crate::sockstate::update(fd, |s| {
         s.peer_id = Some(peer);
         s.peer_wants = Some((generation, wanted));
@@ -3832,6 +3840,13 @@ pub unsafe fn recvmsg(fd: u64, msg: u64, flags: u64) -> i64 {
             room.saturating_sub(CMSG_HDR) / 4,
             flags & MSG_PEEK != 0,
         );
+        if passcred && inc.creds.is_none() && crate::trace::file().is_some() {
+            crate::trace::note_to_file(&format!(
+                "credentials: a message received on {fd} came with none of its sender's \
+                 ({} descriptors, {got} bytes of control data)",
+                inc.fds.len()
+            ));
+        }
         let creds = passcred.then(|| match inc.creds {
             // No sender: Linux's empty credentials, pid 0 and ids 0.
             _ if ended == Ended::Stream => guest_ucred(0, 0, 0),

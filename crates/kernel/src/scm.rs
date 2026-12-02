@@ -246,7 +246,20 @@ pub fn settle_pending() {
         if !data.starts_with(&MAGIC.to_le_bytes()) {
             continue;
         }
-        let (Some(r), Some(id)) = (settled(), crate::net::socket_id(b)) else { continue };
+        let (Some(r), Some(id)) = (settled(), crate::net::socket_id(b)) else {
+            if crate::trace::file().is_some() {
+                crate::trace::note_to_file(&format!(
+                    "bundle {b}: unread as its sender ends, and its manifest not kept (no store, \
+                     or no identity)"
+                ));
+            }
+            continue;
+        };
+        if crate::trace::file().is_some() {
+            crate::trace::note_to_file(&format!(
+                "bundle {b} ({id:#x}): unread as its sender ends, its manifest kept"
+            ));
+        }
         let _ = r.update(|s| {
             s.count += 1;
             let at = s.count;
@@ -677,7 +690,18 @@ fn read_bundle(b: i32) -> Option<Manifest> {
             forget_settled(b);
             (data, Vec::new())
         }
-        other => (take_settled(b)?, other.map(|(_, fds)| fds).unwrap_or_default()),
+        other => {
+            let kept = take_settled(b);
+            if crate::trace::file().is_some() {
+                crate::trace::note_to_file(&format!(
+                    "bundle {:#x}: received emptied ({}), its manifest {}",
+                    crate::net::socket_id(b).unwrap_or(0),
+                    if other.is_some() { "a datagram but no manifest" } else { "nothing" },
+                    if kept.is_some() { "kept by its sender" } else { "not kept" }
+                ));
+            }
+            (kept?, other.map(|(_, fds)| fds).unwrap_or_default())
+        }
     };
     let mut d = Dec::new(&data);
     if d.u64() != MAGIC {

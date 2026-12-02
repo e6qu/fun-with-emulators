@@ -261,6 +261,11 @@ fn main() {
                 .collect();
             listed.sort_unstable();
             println!("the child's descriptors: {listed:?}");
+            // Any more, named by what they are open on (none, on Linux).
+            for fd in listed.iter().filter(|&&fd| fd > 6) {
+                let to = std::fs::read_link(format!("/proc/{child}/fd/{fd}"));
+                println!("  {fd}: {to:?}");
+            }
             let mut status = 0;
             // SAFETY: the pipe's write end; a valid out-parameter.
             unsafe {

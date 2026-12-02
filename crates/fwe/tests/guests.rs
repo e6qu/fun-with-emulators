@@ -2200,6 +2200,34 @@ fn c_guest_prints(name: &str, args: &[&str], want: &str) {
     c_guest_prints_on(Libc::Glibc, name, args, want);
 }
 
+/// [`c_guest_prints`], with fwe's notes (`--strace=failures`) kept and
+/// shown when the output is not `want`.
+fn c_guest_prints_traced(name: &str, args: &[&str], want: &str) {
+    let prog = build_c_dynamic(name, Libc::Glibc, true);
+    let tag = [name_suffix(Libc::Glibc), name, "traced"]
+        .iter()
+        .chain(args)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("-");
+    let root = libc_rootfs(Libc::Glibc, &tag);
+    let trace = root.with_extension("trace");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    cmd.arg("--root").arg(&root).arg(&prog).args(args);
+    let out = run_bounded(cmd);
+    let report = std::fs::read_to_string(&trace).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_file(&trace);
+    assert_eq!(
+        stdout(&out),
+        want,
+        "{}\n--- fwe's notes:\n{report}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0));
+}
+
 /// [`c_guest_prints`] on the C library `libc`.
 fn c_guest_prints_on(libc: Libc, name: &str, args: &[&str], want: &str) {
     let prog = build_c_dynamic(name, libc, true);
@@ -13867,7 +13895,7 @@ fn credentials_at_the_end_of_a_unix_socket() {
 #[test]
 fn credentials_name_each_messages_sender() {
     // Linux 7.0's output, on arm64.
-    c_guest_prints(
+    c_guest_prints_traced(
         "credsender",
         &[],
         "stream, sender alive: 5 bytes, credentials pid the sender's, peer pid mine\n\
