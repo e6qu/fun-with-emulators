@@ -3144,6 +3144,14 @@ fn a_socket_hangs_up_once_shut_both_ways() {
     );
 }
 
+/// An epoll entry changed to level-triggered `EPOLLIN` is reported at
+/// every wait while data waits, whether it was added asking for nothing
+/// (as the X server adds its clients) or edge-triggered.
+#[test]
+fn an_epoll_entry_changed_to_level_triggered_stays_so() {
+    c_guest_prints("sockopts", &["changed"], "level-triggered after a change: 2 2 2\n");
+}
+
 /// `SO_PEERCRED` names the peer by the ids it has in the guest,
 /// `SO_PASSCRED` brings the sender's credentials, and a sender cannot
 /// claim credentials it lacks (`EPERM`).

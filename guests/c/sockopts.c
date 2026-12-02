@@ -219,6 +219,29 @@ static int hangups(void) {
     return 0;
 }
 
+/* An entry changed (EPOLL_CTL_MOD) to level-triggered EPOLLIN is reported
+ * at every wait while data waits, whether it was added asking for nothing
+ * (as the X server adds its clients) or edge-triggered. */
+static int changed(void) {
+    int d[2], e[2];
+    socketpair(1, SOCK_STREAM, 0, d);
+    socketpair(1, SOCK_STREAM, 0, e);
+    int ep = epoll_create1(0);
+    struct epoll_event nothing = {0, 0, 1}, edge = {0x80000001u, 0, 2}, level, out[2];
+    epoll_ctl(ep, 1, d[0], &nothing);
+    epoll_ctl(ep, 1, e[0], &edge);
+    write(d[1], "x", 1);
+    write(e[1], "x", 1);
+    epoll_wait(ep, out, 2, 0);
+    level = (struct epoll_event){0x1, 0, 1};
+    epoll_ctl(ep, 3, d[0], &level);
+    level = (struct epoll_event){0x1, 0, 2};
+    epoll_ctl(ep, 3, e[0], &level);
+    int a = epoll_wait(ep, out, 2, 0), b = epoll_wait(ep, out, 2, 0), c = epoll_wait(ep, out, 2, 0);
+    printf("level-triggered after a change: %d %d %d\n", a, b, c);
+    return 0;
+}
+
 int connect(int fd, const void *addr, socklen_t len);
 long send(int fd, const void *buf, size_t n, int flags);
 
@@ -275,6 +298,8 @@ int main(int argc, char **argv) {
         return events();
     if (!strcmp(argv[1], "hangups"))
         return hangups();
+    if (!strcmp(argv[1], "changed"))
+        return changed();
     if (!strcmp(argv[1], "protocol"))
         return protocol();
     if (!strcmp(argv[1], "fastopen"))

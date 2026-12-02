@@ -687,7 +687,24 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
     // enabled; an unwanted one is deleted so a MOD that drops a direction takes
     // effect. For DEL both filters are removed. EV_RECEIPT makes `kevent` report
     // per-change status in the event list without reporting readiness.
-    let mut changes: Vec<libc::kevent> = Vec::with_capacity(2);
+    let mut changes: Vec<libc::kevent> = Vec::with_capacity(4);
+    // A change drops the filters first: the host keeps a filter's edge
+    // (`EV_CLEAR`) through a later add of it, so a level-triggered entry
+    // that was edge-triggered (or watched only for its hang-up) would stay
+    // edge-triggered; and Linux looks at a changed entry's readiness
+    // afresh, as a filter added anew does.
+    if op == EPOLL_CTL_MOD {
+        for filter in [libc::EVFILT_READ, libc::EVFILT_WRITE] {
+            changes.push(libc::kevent {
+                ident: fd as libc::uintptr_t,
+                filter,
+                flags: libc::EV_DELETE | libc::EV_RECEIPT,
+                fflags: 0,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            });
+        }
+    }
     let mut push = |filter: i16, want: bool, lowat: Option<isize>| {
         let flags = if op != EPOLL_CTL_DEL && want {
             // The hang-up-only filter fires again only on a change (the
