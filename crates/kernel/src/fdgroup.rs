@@ -344,11 +344,16 @@ pub(crate) fn forked_child(shares: bool) {
         Ok(())
     });
     {
-        // Closed by another process since the fork: dropped at the next
-        // call.
+        // Closed by another process since the fork, or made by a call of
+        // another of the parent's threads not yet in the table (which the
+        // table names as the parent's once it is, and this process fetches
+        // as it needs it): this process's copy goes at the next call.
         let mut h = held();
         for n in stale {
             h.insert(n, 0);
+        }
+        for n in crate::fdtable::open_fds() {
+            h.entry(n).or_insert(0);
         }
     }
     SEEN.store(0, Ordering::Release);

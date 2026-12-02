@@ -757,7 +757,10 @@ process with its own host table (model in
   (`HELD`).
 - **Forming:** `fork_begin` makes the record from the maker's
   descriptors when it is in none; the child, as it starts, enters itself
-  as a holder of each copy the fork gave it that is still current.
+  as a holder of each copy the fork gave it that is still current, and
+  closes at its first call the others (closed since, or made by a call of
+  another of the parent's threads not yet entered, which it fetches once
+  the table names it).
 - **A server per process:** a thread on a Unix datagram socket at the
   process's reply path 0 (`signote::service_path`) answers a request for
   a number (`FETCH`: its copy, as `SCM_RIGHTS` with what fwe keeps for
@@ -790,7 +793,10 @@ process with its own host table (model in
   (the close-on-exec ones but for `execve`) and leave with copies of
   all; a fork child that does not share the table gets the same copies,
   fetched by its parent before the fork. A process that ends hands each
-  number only it holds to another member.
+  number only it holds to another member, and waits until that member's
+  server has taken it in (`ADOPT` answered) before the table names that
+  member as its holder: a call of the member's meanwhile fetches it from
+  the ending process instead.
 
 ### Process records and the process store
 
