@@ -12,8 +12,9 @@
 //! memory where the application asked, in another process whose listing
 //! it read). So, as the native backend starts, every free range from the
 //! lowest address the host maps ([`floor`]) to the guest's top is taken,
-//! but the host's window: reserved inaccessible, never accessible (its
-//! maximum protection is none), with fwe's room tag ([`TAG`]). The window
+//! but the host's window: reserved inaccessible, with fwe's room tag
+//! ([`TAG`]), its protection never changed (a guest's `mprotect` of
+//! unmapped space fails before the host is asked). The window
 //! is then the only free space below the top, and the host places there
 //! what it is asked for anywhere.
 //!
@@ -217,7 +218,7 @@ mod mach {
     pub const VM_FLAGS_OVERWRITE: i32 = 0x4000;
     pub const VM_PROT_NONE: i32 = 0;
     pub const VM_PROT_ALL: i32 = 7;
-    pub const VM_INHERIT_COPY: u32 = 1;
+    pub const VM_INHERIT_DEFAULT: u32 = 1;
 
     unsafe extern "C" {
         pub static mach_task_self_: u32;
@@ -238,9 +239,12 @@ mod mach {
     }
 
     /// Fresh inaccessible memory at exactly `[at, at + len)`: over what is
-    /// there with `overwrite`, else only where nothing is; tagged `tag`,
-    /// accessible at most as `max`. Whether it was made.
-    pub fn reserve(at: u64, len: u64, tag: u32, max: i32, overwrite: bool) -> bool {
+    /// there with `overwrite`, else only where nothing is; tagged `tag`.
+    /// Whether it was made. (Its maximum protection all and its
+    /// inheritance the default, the host's `mach_vm_map` is a trap, where
+    /// any other is a Mach message several times as long: one each
+    /// `munmap`.)
+    pub fn reserve(at: u64, len: u64, tag: u32, overwrite: bool) -> bool {
         let flags =
             VM_FLAGS_FIXED | if overwrite { VM_FLAGS_OVERWRITE } else { 0 } | (tag << 24) as i32;
         let mut addr = at;
@@ -257,8 +261,8 @@ mod mach {
                 0,
                 0,
                 VM_PROT_NONE,
-                max,
-                VM_INHERIT_COPY,
+                VM_PROT_ALL,
+                VM_INHERIT_DEFAULT,
             )
         };
         kr == 0 && addr == at
@@ -307,14 +311,14 @@ pub fn hold() {
         let gap_end = next.map_or(top, |r| r.start.min(top));
         for (s, e) in outside_window(at, gap_end).into_iter().filter(|&(s, e)| s < e) {
             // (A range something took meanwhile stays its.)
-            if mach::reserve(s, e - s, TAG, mach::VM_PROT_NONE, false) {
+            if mach::reserve(s, e - s, TAG, false) {
                 note_free(&mut free, s, e);
             } else if next.is_none() {
                 // The last gap, past every mapping: the host maps nothing
                 // above some address below the top. As much of it as the
                 // host takes is the room; the rest is no one's.
                 let end = highest_end(s, e);
-                if end > s && mach::reserve(s, end - s, TAG, mach::VM_PROT_NONE, false) {
+                if end > s && mach::reserve(s, end - s, TAG, false) {
                     note_free(&mut free, s, end);
                 }
                 ceiling = end;
@@ -342,7 +346,7 @@ fn highest_end(start: u64, end: u64) -> u64 {
     let (mut ok, mut no) = (start, end);
     while no - ok > page {
         let mid = (ok + (no - ok) / 2).next_multiple_of(page).min(no - page).max(ok + page);
-        if mach::reserve(start, mid - start, TAG, mach::VM_PROT_NONE, false) {
+        if mach::reserve(start, mid - start, TAG, false) {
             // SAFETY: the trial reservation just made, nothing else.
             #[expect(clippy::disallowed_methods, reason = "a trial reservation of the room's")]
             unsafe {
@@ -428,7 +432,7 @@ pub fn claim(host: u64, len: u64) -> bool {
         return false;
     }
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
-    let taken = all_room(host, len) && mach::reserve(host, len, PLACE_TAG, mach::VM_PROT_ALL, true);
+    let taken = all_room(host, len) && mach::reserve(host, len, PLACE_TAG, true);
     if taken {
         note_taken(&mut free, host, end);
     }
@@ -449,7 +453,7 @@ pub fn place(hint: u64, len: u64, align: u64) -> Option<u64> {
     let mut checks = 0;
     for from in [hint.max(floor()), floor()] {
         while let Some((at, (s, e))) = first_fit(&free, from, len, align) {
-            if all_room(at, len) && mach::reserve(at, len, PLACE_TAG, mach::VM_PROT_ALL, true) {
+            if all_room(at, len) && mach::reserve(at, len, PLACE_TAG, true) {
                 note_taken(&mut free, at, at + len);
                 return Some(at);
             }
@@ -605,7 +609,7 @@ pub unsafe fn unmap(host: u64, len: u64) -> libc::c_int {
     // nothing else can be placed there meanwhile.
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
     for (s, e) in room {
-        if mach::reserve(s, e - s, TAG, mach::VM_PROT_NONE, true) {
+        if mach::reserve(s, e - s, TAG, true) {
             note_free(&mut free, s, e);
         } else {
             // SAFETY: errno is this thread's.

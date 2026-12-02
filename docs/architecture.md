@@ -487,8 +487,11 @@ the records Linux would:
 - **The guest's room** (`crates/kernel/src/room.rs`, native only): as the
   native backend starts, every free range from the host's floor to the
   guest's top (`TASK_SIZE`, 128 TiB) but the host's window, 1 TiB + 4 GiB
-  to 4 TiB, is reserved inaccessible (its maximum protection none) with
-  tag 242, before fwe's file store or the host's libraries map more. The
+  to 4 TiB, is reserved inaccessible with tag 242 (its maximum protection
+  all, so that the host's `mach_vm_map` of it is a trap, not a Mach
+  message: one each `munmap`; nothing changes its protection, a guest's
+  `mprotect` of unmapped space failing before the host is asked), before
+  fwe's file store or the host's libraries map more. The
   window is then the only free space below the top, and the host places
   there what it maps anywhere (fwe's views of files, its code cache,
   thread stacks, `malloc`'s regions). fwe's translation tables take their
