@@ -491,13 +491,12 @@ the records Linux would:
   protection, a guest's `mprotect` of unmapped space failing before the
   host is asked), before
   fwe's file store or the host's libraries map more. Its maximum
-  protection is none as first held (`mach_vm_map`, a Mach message, once
-  per process), and all where a `munmap` gives memory back (a BSD `mmap`
-  with `MAP_FIXED` over the mapping, its tag in place of a descriptor,
-  several times quicker than the `mach_vm_map` trap over one): the host
-  spends time in proportion to the size of every range that can be made
+  protection is none as first held, and all where a `munmap` gives memory
+  back: the host's `mach_vm_map` is a trap only with maximum protection
+  all (a Mach message, several times as long, otherwise), but it spends
+  time in proportion to the size of every range that can be made
   accessible as a process forks, execs and ends, most of a second for
-  the whole room at all. The
+  the whole room. The
   window is then the only free space below the top, and the host places
   there what it maps anywhere (fwe's views of files, its code cache,
   thread stacks, `malloc`'s regions). fwe's translation tables take their
