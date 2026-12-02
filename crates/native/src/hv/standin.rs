@@ -2248,7 +2248,10 @@ mod tests {
     /// set to run the guest code. Its host memory and vCPU.
     fn small_vm(entry: u32, memory: *mut c_void) -> (u64, hv_vcpu_t) {
         use crate::hv::pagetables::{PageTables, Perms};
-        assert_eq!(vm_create(std::ptr::null_mut()), HV_SUCCESS);
+        // 40-bit IPAs, as fwe makes its VMs: the segments' window in it.
+        let cfg = vm_config_create();
+        assert_eq!(vm_config_set_ipa_size(cfg, 40), HV_SUCCESS);
+        assert_eq!(vm_create(cfg), HV_SUCCESS);
         let host = memory as u64;
         // SAFETY: writing the test's own memory.
         unsafe {
