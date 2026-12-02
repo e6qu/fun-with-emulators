@@ -314,7 +314,13 @@ MICRO_NATIVE = [
 # child starts a fresh fwe, as macOS's libraries work only in a process
 # exec'd since its fork).
 BUDGETS = {
-    "startup (ms)": 3.0,
+    # A start on macOS 26 starts fwe twice: the host's allocator there
+    # takes part of the guest's room before fwe runs, so fwe starts again
+    # under the one that does not (`fwe_kernel::room::HOST_ALLOCATOR_ENV`),
+    # about 5 ms. fwe's own start is held at 3x by the row with that
+    # allocator chosen beforehand.
+    "startup (ms)": 4.0,
+    "startup, the host's allocator chosen beforehand (ms)": 3.0,
     "getpid (ns)": 1.5,
     "getppid (ns)": 1.5,
     "getppid, 3 threads (ns)": 1.5,
@@ -322,7 +328,12 @@ BUDGETS = {
     "pread 4 KiB (ns)": 1.5,
     "stat (ns)": 1.5,
     "open+close (ns)": 1.5,
-    "mmap+munmap (ns)": 1.5,
+    # Each guest mapping is made over, and given back as, a place reserved
+    # in the guest's room: two host mappings replaced in a round where
+    # macOS makes one and removes one. A place's host tag, which tells
+    # the room from guest memory, changes only with a new mapping, so no
+    # protection change can stand in for either.
+    "mmap+munmap (ns)": 2.5,
     "thread create+join (us)": 3.0,
     "fork+exit+wait (us)": 3.0,
     "fork+exec+wait (us)": 4.0,

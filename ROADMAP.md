@@ -101,8 +101,10 @@ Budgets, held in CI against native macOS on the same runner:
 
 | Benchmark | Budget |
 |---|---|
-| a system call (`getpid`, `fstat`, `stat`, `open`+`close`, `pread`, `mmap`+`munmap`; one thread and several) | 1.5× |
-| thread create and join; `fork` + exit + wait; start-up | 3× |
+| a system call (`getpid`, `fstat`, `stat`, `open`+`close`, `pread`; one thread and several) | 1.5× |
+| `mmap`+`munmap` (each a host mapping replaced: the guest's over a place reserved in its room, and the place back over it) | 2.5× |
+| thread create and join; `fork` + exit + wait; start-up with the host's allocator chosen beforehand | 3× |
+| start-up (on macOS 26 fwe starts again, under the host allocator that leaves the guest's room alone) | 4× |
 | `fork` + `exec` + wait (each `execve` in a fork child starts a fresh fwe) | 4× |
 | git (its commands run by `fork` and `exec`) | 2× |
 | SQLite, a JDK at work, Node.js, LuaJIT, an X frame and round trip | 1.5× |
