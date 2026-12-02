@@ -93,10 +93,45 @@ fn kernel() -> fwe_kernel::klock::Exclusive<'static, Option<fwe_kernel::Kernel<N
     KERNEL.lock()
 }
 
-/// Write a diagnostic directly to the host's standard error.
+/// Write a diagnostic directly to the host's standard error, and to the
+/// trace file when the run traces to one (a process's standard error can
+/// lead nowhere: a sandbox's stub's). Async-signal-safe.
 fn report(message: &str) {
     // SAFETY: `message` is a valid buffer of its length.
     unsafe { libc::write(2, message.as_ptr().cast(), message.len()) };
+    fwe_kernel::trace::write_raw(message.as_bytes());
+}
+
+/// A line of at most [`Line::CAP`] bytes made without allocating, for a
+/// report from where the allocator might be held.
+struct Line {
+    buf: [u8; Line::CAP],
+    len: usize,
+}
+
+impl Line {
+    const CAP: usize = 192;
+
+    fn new() -> Line {
+        Line { buf: [0; Line::CAP], len: 0 }
+    }
+
+    fn as_str(&self) -> &str {
+        // Only whole `str`s are written into it ([`std::fmt::Write`]).
+        std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl std::fmt::Write for Line {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.len + s.len();
+        if end > Line::CAP {
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
 }
 
 /// Read an instruction word, if `addr` is the address of one.
@@ -1395,7 +1430,20 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
             return;
         }
         // Anywhere else in fwe's own code (the kernel lock might be held):
-        // fatal.
+        // fatal, reported without allocating (the allocator might be held).
+        let pc = ss.pc;
+        // SAFETY: `info` is valid for SA_SIGINFO handlers, and the kernel
+        // passes a valid ucontext for them.
+        let (addr, esr) =
+            unsafe { ((*info).si_addr() as u64, (*(*(ctx as *mut Ucontext)).uc_mcontext).es.esr) };
+        let mut line = Line::new();
+        let _ = std::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(
+                "fwe: signal {sig} in fwe's own code at pc {pc:#x}, address {addr:#x}, esr {esr:#x}\n"
+            ),
+        );
+        report(line.as_str());
         restore_default(sig);
         return;
     }
@@ -1529,6 +1577,19 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
             mc.ss.fp, mc.ss.lr, mc.ss.sp
         ));
         report(&regs);
+        // What the delivery went by: the handler, the mask, the stack.
+        let action = kernel().as_ref().map(|k| k.action_of(lsig)).unwrap_or_default();
+        let alt = thread::altstack();
+        report(&format!(
+            "[fwe] not delivered: signal {lsig}, handler {:#x} flags {:#x}, blocked {}, \
+             alternate stack {:#x}+{:#x} flags {:#x}\n",
+            action.handler,
+            action.flags,
+            thread::mask() & 1 << (lsig - 1) != 0,
+            alt.ss_sp,
+            alt.ss_size,
+            alt.ss_flags
+        ));
         // Where the program was: pc, lr, and the frames' return addresses.
         let mut places = format!(
             "[fwe] pc in {}, lr in {}",

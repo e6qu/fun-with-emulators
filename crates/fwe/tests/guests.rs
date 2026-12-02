@@ -7853,6 +7853,28 @@ fn a_signal_at_an_emulated_read_of_x18_keeps_the_registers() {
     }
 }
 
+/// A fault that ends its process is reported in the trace file
+/// (`--strace=failures`), with why no handler took it, whatever the
+/// process's standard error leads to (guests/c/faultdies.c).
+#[test]
+fn a_fatal_fault_is_reported_in_the_trace_file() {
+    use std::os::unix::process::ExitStatusExt;
+    let prog = build_c_dynamic("faultdies", Libc::Musl, true);
+    let root = libc_rootfs(Libc::Musl, "faultdies");
+    let trace = root.with_extension("trace");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    cmd.arg("--root").arg(&root).arg(&prog);
+    let out = run_bounded(cmd);
+    let report = std::fs::read_to_string(&trace).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_file(&trace);
+    assert_eq!(out.status.signal(), Some(libc::SIGSEGV), "{report}");
+    let fault = report.lines().find(|l| l.contains("] [fwe] guest fault: signal 11 at pc"));
+    assert!(fault.is_some_and(|l| l.contains("address 0x8")), "{report}");
+    assert!(report.contains("[fwe] not delivered: signal 11, handler 0x0 flags 0x0"), "{report}");
+}
+
 /// guests/c/faultsfrom.c's output, as on Linux.
 const FAULTS_FROM_OTHER: &str = "signal 11: handled 11, from its sender: yes\n\
      signal 7: handled 7, from its sender: yes\n\

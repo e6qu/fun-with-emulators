@@ -696,6 +696,12 @@ fn own_info(code: i32) -> SigInfo {
 }
 
 impl<P: Platform> Kernel<P> {
+    /// The process's action for signal `sig` (1 to 64), for a report of
+    /// why a fault was not delivered.
+    pub fn action_of(&self, sig: u64) -> fwe_abi::Sigaction {
+        self.sigactions[(sig - 1) as usize]
+    }
+
     /// Mark `sig` pending against the calling thread (a signal the kernel
     /// raises itself).
     #[cfg(test)]

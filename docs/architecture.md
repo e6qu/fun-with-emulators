@@ -183,12 +183,18 @@ guest's mappings (`set_validator`) and translated (`g2h`, `host_arg`)
 - `--strace` prints each call with its arguments (paths and names as
   strings) and result, and the backend's notes (what was loaded and
   prepared), to standard error. `--strace=failures` prints only failing
-  calls and the notes, cheap enough to keep a run's timing.
+  calls and the notes, cheap enough to keep a run's timing. Under
+  either, a guest fault that ends its process is reported: where it was,
+  the registers, the code there, and why no handler took it (the
+  signal's action, whether the thread blocks it, its alternate stack). A
+  fault in fwe's own code is reported traced or not: its signal, `pc`,
+  address and syndrome, written without allocating.
 - `--strace-file=PATH` appends the trace of every process of the run to
-  `PATH`, each line naming its process. Alone (without `--strace`) it
-  holds fwe's notes only, among them a file's times around each read
-  whose access time fwe keeps or sets, and at the close of one opened
-  with `O_NOATIME`.
+  `PATH`, each line naming its process; a fault's report goes there as
+  well as to standard error, which can lead nowhere (a sandbox stub's).
+  Alone (without `--strace`) it holds fwe's notes only, among them a
+  file's times around each read whose access time fwe keeps or sets, and
+  at the close of one opened with `O_NOATIME`.
 - `FWE_TIMING=1` prints to standard error how long each phase of a start,
   an `execve`, a `fork` (in parent and child) and a `wait` took, and the
   page faults each took (in a fork's child every page touched is one; in
