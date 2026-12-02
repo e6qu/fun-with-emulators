@@ -796,10 +796,11 @@ process with its own host table (model in
   (the close-on-exec ones but for `execve`) and leave with copies of
   all; a fork child that does not share the table gets the same copies,
   fetched by its parent before the fork. A process that ends hands each
-  number only it holds to another member, and waits until that member's
-  server has taken it in (`ADOPT` answered) before the table names that
-  member as its holder: a call of the member's meanwhile fetches it from
-  the ending process instead.
+  number only it holds to another member, queued at that member's server
+  before the table names the member as its holder; a call of the
+  member's that finds itself named and the number not yet taken in waits
+  for its own server to take it in (never for the ending process, or for
+  a member that is stopped).
 
 ### Process records and the process store
 

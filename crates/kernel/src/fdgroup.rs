@@ -42,8 +42,9 @@
 //!   the process a copy of the table; a fork child that does not share
 //!   it gets the same copy (its parent fetches them first). A process that
 //!   ends hands each descriptor no other process holds to one that stays,
-//!   and waits until that one's server has taken it in before the table
-//!   lists it as the holder.
+//!   queued at that one's server before the table lists it as the holder;
+//!   a call there that finds it listed and not yet taken in waits for its
+//!   own server to take it in.
 //!
 //! A server never takes the kernel lock, so no process waits for another
 //! that waits for it.
@@ -224,6 +225,9 @@ static HELD: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
 /// not yet taken as what they stand for ([`crate::scm::receive`] does that
 /// under the kernel lock). Locked before [`HELD`].
 static ADOPTED: Mutex<Vec<(i32, u64, Vec<i32>)>> = Mutex::new(Vec::new());
+
+/// Signalled as the server takes in what was handed over ([`ADOPTED`]).
+static ADOPTED_CAME: std::sync::Condvar = std::sync::Condvar::new();
 
 fn adopted() -> std::sync::MutexGuard<'static, Vec<(i32, u64, Vec<i32>)>> {
     ADOPTED.lock().unwrap_or_else(|e| e.into_inner())
@@ -475,18 +479,12 @@ fn serve(sock: i32) {
                     .into_iter()
                     .filter_map(|fd| crate::fdtable::reserve(fd).ok())
                     .collect();
-                let got = !fds.is_empty();
-                if got {
+                if !fds.is_empty() {
                     adopted().push((n, serial, fds));
                 }
-                // Told it is here, the process that handed it on lists
-                // this one as holding it ([`leave`]).
-                if token != 0
-                    && let Some(path) = crate::signote::reply_socket_path(caller, token)
-                {
-                    let status = if got { 0 } else { errno::EBADF };
-                    let _ = send_to(&path, &status.to_ne_bytes(), &[]);
-                }
+                // A call waiting for what it is listed as holding
+                // ([`Kernel::fds_fetch`]) looks again.
+                ADOPTED_CAME.notify_all();
             }
             _ => {}
         }
@@ -598,21 +596,16 @@ fn fetch_from(from: Member, n: i32, serial: u64) -> Result<i32, i32> {
 }
 
 /// Hand this process's copy of number `n` (serial `serial`) to process
-/// `to`, as this one ends, and wait until its server has taken it in.
+/// `to`, as this one ends: queued at its server, which takes it in when it
+/// next reads (never waited for: `to` can be stopped).
 fn hand_over(to: Member, n: i32, serial: u64) -> Result<(), i32> {
-    let reply = crate::signote::fd_reply_socket().ok_or(errno::EMFILE)?;
     let path = crate::signote::service_path(to.0).ok_or(errno::ESRCH)?;
     let p = scm::prepare(&[n], None, false)?;
-    if let Err(e) = send_to(&path, &request(ADOPT, n, serial, reply.token), &p.buf) {
+    if let Err(e) = send_to(&path, &request(ADOPT, n, serial, 0), &p.buf) {
         p.unsent();
         return Err(e);
     }
-    let mut b = [0u8; 4];
-    let (len, _) = await_reply(reply.sock, to, &mut b)?;
-    match if len == 4 { i32::from_ne_bytes(b) } else { errno::EIO } {
-        0 => Ok(()),
-        e => Err(e),
-    }
+    Ok(())
 }
 
 /// The answer to a request on reply socket `sock`, into `data`, with its
@@ -820,6 +813,25 @@ impl<P: Platform> Kernel<P> {
         self.dispatch_call(nr::CLOSE, [fd as u64, 0, 0, 0, 0, 0]);
     }
 
+    /// Wait for this process's server to take in number `n` (serial
+    /// `serial`), handed over by a process that ended, and put it at its
+    /// number: whether it is held now. Bounded: the server reads what is
+    /// queued at once, unless what was sent never came.
+    fn fds_await_adopted(&mut self, r: &Record<Table>, n: i32, serial: u64) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut a = adopted();
+        while !a.iter().any(|(an, s, _)| *an == n && *s == serial) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            a = ADOPTED_CAME.wait_timeout(a, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        drop(a);
+        self.fds_sync(r);
+        held().get(&n) == Some(&serial)
+    }
+
     /// Fetch number `n` from a process that holds it, and put it there.
     fn fds_fetch(&mut self, r: &Record<Table>, n: i32) {
         let t = r.get();
@@ -830,6 +842,11 @@ impl<P: Platform> Kernel<P> {
             return;
         }
         let me = me();
+        // Listed as its holder, handed it by a process that ended: queued
+        // at this process's server, taken in once it has read it.
+        if x.holders.contains(&me) && self.fds_await_adopted(r, n, x.serial) {
+            return;
+        }
         let mut gone = Vec::new();
         for &from in x.holders.iter().filter(|&&h| h != me) {
             let got = fetch_from(from, n, x.serial);
@@ -1039,9 +1056,10 @@ fn let_go(r: &Record<Table>, n: i32, serial: u64) {
 
 /// This process leaves the table it shares: as it ends (`ending`), each
 /// descriptor no other process holds goes to one that stays. Each is
-/// handed over, and taken in there, before the table lists that process
-/// as holding it: a call of its meanwhile finds it held here still, and
-/// fetched from here, never listed as its own and missing.
+/// queued at that process's server before the table lists it as the
+/// holder: a call of its that finds itself listed and the descriptor not
+/// yet taken in waits for its own server to take it in
+/// ([`Kernel::fds_fetch`]), never for this process.
 pub fn leave(ending: bool) {
     let Some(r) = active().then(record).flatten() else { return };
     let me = me();
