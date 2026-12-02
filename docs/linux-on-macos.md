@@ -2540,8 +2540,9 @@ too. `epoll` takes `EPOLLRDNORM` as `EPOLLIN`, `EPOLLWRNORM` and
 `EPOLLWRBAND` when writable, as Linux's).
 
 **`epoll_ctl` and the waits** (`crates/kernel/src/epoll.rs`): a socket
-watched only for `EPOLLRDHUP` gets a read filter with a low-water mark no
-read reaches. A TCP socket watched for `EPOLLPRI` gets the exception
+watched only for `EPOLLRDHUP`, or for nothing it reads or writes (its
+hang-up and error, which Linux reports whatever was asked), gets a read
+filter with a low-water mark no read reaches. A TCP socket watched for `EPOLLPRI` gets the exception
 filter for out-of-band data (`NOTE_OOB`), which also reports the end of
 the peer's stream, with no `NOTE_OOB`, for as long as it lasts: no urgent
 data can follow it, so that event turns the filter off until the socket's
@@ -2568,11 +2569,24 @@ the answer is corrected where macOS's differs from Linux's:
   `EVFILT_EXCEPT`/`NOTE_OOB` (as `epoll` does), and the wait ends when it
   fires: a look of the host's own, an out-of-band `MSG_PEEK`, would take
   the socket off its mark.
-- macOS reports `POLLHUP` on a TCP socket whose peer has shut its writing
-  side; Linux only once the socket is shut both ways or closed, which fwe
-  reads from its TCP state (`TCP_CONNECTION_INFO`). Such a socket not
-  asked to read, which the host's `poll` would report at once each time,
-  is looked at each millisecond instead.
+- macOS reports `POLLHUP` on a socket once the way it is asked of is
+  shut (its reading side once its peer shut its writing, its writing side
+  once its own is), and with it none of the other way's events; Linux
+  only once the socket is shut both ways or closed. fwe asks the host of
+  each way alone (a TCP socket's state, `TCP_CONNECTION_INFO`, telling
+  whether it sent the end of its stream), keeps `POLLHUP` only then, and
+  reports `POLLOUT` asked of a socket with room or with its writing side
+  shut (a write fails at once). A socket the host reports hung up and
+  nothing asked of is ready for, which the host's `poll` would report at
+  once each time, is looked at each millisecond instead.
+- macOS's `poll` watches a descriptor asked for neither reading nor
+  writing (`POLLHUP`, `POLLRDHUP` alone, or nothing) with a one-shot read
+  filter, which data arriving fires and spends without an event asked
+  for: a hang-up after it never ends the wait (gVisor's file client waits
+  so on its gofer connection as its sandbox ends). Linux reports a hang-up
+  whatever was asked. While `ppoll` waits, the thread's kqueue watches each
+  such descriptor with a read filter cleared once taken, which data fires
+  once and a hang-up again, and the wait ends when one has hung up.
 - A hung-up FIFO with nothing left to read is not readable, and an
   eventfd that can be written is writable (its pipe's read end never is
   to the host).
@@ -3312,7 +3326,7 @@ for each kind of descriptor:
 |---|---|---|
 | a `kqueue` read filter fires | `EVFILT_READ` → `EPOLLIN` | `EPOLLIN` |
 | a write filter fires | `EVFILT_WRITE` → `EPOLLOUT` | `EPOLLOUT` |
-| `EV_EOF` on a socket's read filter (peer shut its writing side) | readable, and so marked | `EPOLLIN \| EPOLLRDHUP`, with `EPOLLHUP` for a Unix socket (Linux shuts both ways) |
+| `EV_EOF` on a socket's read filter (peer shut its writing side) | readable, and so marked; hung up if its writing side is shut too (its peer gone, or its own shutdown), as `poll` asked of that way alone tells | `EPOLLIN \| EPOLLRDHUP`, with `EPOLLHUP` once shut both ways |
 | `EV_EOF` on both of a socket's filters | hung up | `EPOLLHUP` added |
 | `EV_EOF` on a pipe's or terminal's read filter | hung up, readable while data is left | `EPOLLHUP`, `EPOLLIN` while data is left |
 | `EV_EOF` on a pipe's write filter (readers gone) | an error to write | `EPOLLOUT \| EPOLLERR` |

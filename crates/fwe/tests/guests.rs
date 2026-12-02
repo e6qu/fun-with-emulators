@@ -2774,16 +2774,33 @@ fn a_blocked_signal_goes_to_a_thread_that_takes_it() {
 
 /// A thread waiting in `ppoll` for a hang-up on a Unix stream socket is
 /// woken with `POLLHUP | POLLRDHUP` when the socket is shut down, every
-/// time (guests/c/shutpoll.c), and once its peer has closed too: gVisor's
-/// Sentry ends its sandbox so.
+/// time (guests/c/shutpoll.c), once its peer has closed too, and once data
+/// has come meanwhile (which macOS's `poll` takes as the end of a wait for
+/// a hang-up alone): gVisor's Sentry ends its sandbox so.
 #[test]
 fn a_shutdown_wakes_a_thread_polling_for_the_hangup() {
     c_guest_prints(
         "shutpoll",
         &[],
         "a waiting thread woken by the shutdown: POLLHUP|POLLRDHUP\nevery round: yes\n\
-         with its peer closed: POLLHUP|POLLRDHUP\nSOCK_SEQPACKET, every round: yes\n\
+         with its peer closed: POLLHUP|POLLRDHUP\nwith data come first: POLLHUP|POLLRDHUP\n\
+         SOCK_SEQPACKET, every round: yes\n\
          with a fork child holding it: POLLHUP|POLLRDHUP\n",
+    );
+}
+
+/// A thread waiting in `ppoll` for a hang-up on a `SOCK_SEQPACKET` socket
+/// is woken by its shutdown while the process shares its descriptor table
+/// with others made meanwhile (guests/c/sharedpoll.c), and descriptors
+/// are received, opened and closed around the wait: gVisor's Sentry and
+/// its stub processes so wait on each gofer connection.
+#[test]
+fn a_shutdown_wakes_a_poller_in_a_shared_descriptor_table() {
+    c_guest_prints(
+        "sharedpoll",
+        &[],
+        "descriptors received meanwhile: yes\nthe waiting thread: POLLHUP|POLLRDHUP\n\
+         the gofer ended: 1\n",
     );
 }
 
@@ -3110,6 +3127,21 @@ fn socket_protocol_and_error_queue_are_linuxs() {
 #[test]
 fn poll_events_are_linuxs() {
     c_guest_prints("sockopts", &["events"], "poll 3: 0x100 0x200 0x2001\nepoll 1: 0x40\n");
+}
+
+/// A Unix stream socket has hung up (`POLLHUP`) only once shut both ways,
+/// as Linux reports it: its peer's shut writing is `POLLRDHUP` and
+/// readable, its own shut writing writable; `epoll` reports the hang-up of
+/// a socket asked for nothing, and `EPOLLRDHUP` alone before it.
+#[test]
+fn a_socket_hangs_up_once_shut_both_ways() {
+    c_guest_prints(
+        "sockopts",
+        &["hangups"],
+        "peer shut writing: 0x2005\nown writing shut: 0x4\nshut both ways: 0x14\n\
+         peer closed: 0x2011\nepoll, a peer shut writing: 1, 2 0x2000\n\
+         epoll, the peers closed: nothing asked 0x10, EPOLLRDHUP 0x2010\n",
+    );
 }
 
 /// `SO_PEERCRED` names the peer by the ids it has in the guest,

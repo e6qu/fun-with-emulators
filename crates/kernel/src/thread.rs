@@ -293,7 +293,7 @@ pub fn wait_ready(fds: &mut [libc::pollfd], ms: i32) -> Result<i32, i32> {
 /// timers, can end a millisecond or more late (macOS coalesces timers),
 /// where Linux wakes within its timer slack.
 pub fn wait_ready_ns(fds: &mut [libc::pollfd], ns: i64) -> Result<i32, i32> {
-    wait_ready_urgent_ns(fds, &[], ns).map(|(n, _)| n)
+    wait_ready_urgent_ns(fds, &[], &[], ns).map(|(n, _)| n)
 }
 
 /// [`wait_ready_ns`], ended as well by urgent data on any of the TCP
@@ -303,9 +303,19 @@ pub fn wait_ready_ns(fds: &mut [libc::pollfd], ns: i64) -> Result<i32, i32> {
 /// wait lasts. Returns as well those of `urgent` that have urgent data.
 /// (A look of the host's own, an out-of-band `MSG_PEEK`, would spend it:
 /// XNU's `tcp_usr_rcvoob` takes the socket off its mark even then.)
+///
+/// Ended as well by the hang-up of any of `hangup`, entries of `fds` the
+/// host is asked nothing to read or write of (their `POLLHUP` reported
+/// in their `revents`): macOS's `poll` watches such a descriptor with a
+/// one-shot read filter, which data arriving fires and spends without an
+/// event asked for, so that a hang-up after it never ends the wait, where
+/// Linux reports a hang-up whatever was asked. The thread's kqueue
+/// watches them with a read filter cleared once taken, which data fires
+/// once and a hang-up again; each time, what has hung up is looked at.
 pub fn wait_ready_urgent_ns(
     fds: &mut [libc::pollfd],
     urgent: &[i32],
+    hangup: &[i32],
     ns: i64,
 ) -> Result<(i32, Vec<i32>), i32> {
     use std::time::{Duration, Instant};
@@ -332,38 +342,50 @@ pub fn wait_ready_urgent_ns(
     // for urgent data (which spends what the kqueue held first): one an
     // earlier wait left fired (its event unread) keeps it readable until
     // it is armed again, which an unbounded wait never does.
-    let watch = timer >= 0 && !urgent.is_empty();
-    if timer >= 0 && (deadline.is_some() || watch) {
+    let watching = timer >= 0 && !(urgent.is_empty() && hangup.is_empty());
+    if timer >= 0 && (deadline.is_some() || watching) {
         all.push(libc::pollfd { fd: timer, events: libc::POLLIN, revents: 0 });
     }
-    if !watch {
+    if !watching {
         return wait_on(fds, &mut all, deadline, wake, timer, false);
     }
-    watch_urgent(timer, urgent, true);
-    // Urgent data there already: what else is ready, without waiting.
-    let mut fired = urgent_fired(timer);
-    let deadline = if fired.is_empty() { deadline } else { Some(Instant::now()) };
+    watch(timer, urgent, hangup, true);
+    // Urgent data, or a hang-up, there already: what else is ready,
+    // without waiting.
+    let (mut fired, read) = kqueue_fired(timer);
+    let hung: Vec<(usize, libc::c_short)> = (0..fds.len())
+        .filter(|&i| read.contains(&fds[i].fd))
+        .map(|i| (i, hung_up_now(fds[i].fd)))
+        .filter(|&(_, r)| r != 0)
+        .collect();
+    let deadline =
+        if fired.is_empty() && hung.is_empty() { deadline } else { Some(Instant::now()) };
     let r = wait_on(fds, &mut all, deadline, wake, timer, true);
-    let r = r.map(|(n, during)| {
+    let r = r.map(|(mut n, during)| {
+        for &(i, r) in &hung {
+            n += i32::from(fds[i].revents == 0);
+            fds[i].revents |= r;
+        }
         fired.extend(during);
-        fired.extend(urgent_fired(timer));
+        fired.extend(kqueue_fired(timer).0);
         (n, fired)
     });
-    watch_urgent(timer, urgent, false);
+    watch(timer, urgent, hangup, false);
     r
 }
 
 /// The wait of [`wait_ready_urgent_ns`] on `all` (`fds`, then the wake
 /// pipe, then the timer kqueue if it is watched): it ends too when the
-/// kqueue, watching for urgent data (`urgent`), finds some, with the
-/// sockets it found it on.
+/// kqueue, watching (`watched`) for urgent data and hang-ups, finds
+/// urgent data, with the sockets it found it on, or an entry of `fds` has
+/// hung up, its `POLLHUP` in its `revents`.
 fn wait_on(
     fds: &mut [libc::pollfd],
     all: &mut [libc::pollfd],
     deadline: Option<std::time::Instant>,
     wake: i32,
     timer: i32,
-    urgent: bool,
+    watched: bool,
 ) -> Result<(i32, Vec<i32>), i32> {
     use std::time::Instant;
     loop {
@@ -384,7 +406,7 @@ fn wait_on(
             None => -1,
             Some(l) if l.is_zero() => 0,
             Some(l) if timer >= 0 => {
-                arm_timer(timer, l, urgent);
+                arm_timer(timer, l, watched);
                 -1
             }
             Some(l) => l.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32,
@@ -404,12 +426,17 @@ fn wait_on(
             }
             return Ok((ready, Vec::new()));
         }
-        // Urgent data, or else the deadline's timer or a socket's end of
-        // stream, taken from the kqueue.
-        if urgent && all.last().is_some_and(|p| p.revents != 0) {
-            let fired = urgent_fired(timer);
-            if !fired.is_empty() {
-                return Ok((0, fired));
+        // Urgent data, a hang-up or data come (looked at for a hang-up),
+        // or else the deadline's timer, taken from the kqueue.
+        if watched && all.last().is_some_and(|p| p.revents != 0) {
+            let (fired, read) = kqueue_fired(timer);
+            let mut hung = 0;
+            for f in fds.iter_mut().filter(|f| read.contains(&f.fd)) {
+                f.revents = hung_up_now(f.fd);
+                hung += i32::from(f.revents != 0);
+            }
+            if hung > 0 || !fired.is_empty() {
+                return Ok((hung, fired));
             }
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
@@ -498,25 +525,30 @@ fn spend(kq: i32) {
     }
 }
 
-/// Watch (`on`) or stop watching TCP sockets `fds` for urgent data on the
-/// thread's timer kqueue `kq` ([`wait_ready_urgent_ns`]); what it held
-/// before is spent first, and what fired after.
+/// Watch (`on`) or stop watching TCP sockets `urgent` for urgent data, and
+/// descriptors `hangup` for a hang-up, on the thread's timer kqueue `kq`
+/// ([`wait_ready_urgent_ns`]); what it held before is spent first, and
+/// what fired after.
 #[cfg(target_os = "macos")]
-fn watch_urgent(kq: i32, fds: &[i32], on: bool) {
+fn watch(kq: i32, urgent: &[i32], hangup: &[i32], on: bool) {
     spend(kq);
-    // Cleared once taken: the filter fires as well at the end of the
-    // socket's stream (`EV_EOF`, no `NOTE_OOB`), which is not urgent data.
+    // Cleared once taken: the exception filter fires as well at the end of
+    // the socket's stream (`EV_EOF`, no `NOTE_OOB`), which is not urgent
+    // data; the read filter fires once for data come, and again for a
+    // hang-up.
     let flags = if on { libc::EV_ADD | libc::EV_CLEAR } else { libc::EV_DELETE };
-    let changes: Vec<libc::kevent> = fds
+    let event = |fd: i32, filter, fflags| libc::kevent {
+        ident: fd as libc::uintptr_t,
+        filter,
+        flags: flags | libc::EV_RECEIPT,
+        fflags,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    let changes: Vec<libc::kevent> = urgent
         .iter()
-        .map(|&fd| libc::kevent {
-            ident: fd as libc::uintptr_t,
-            filter: libc::EVFILT_EXCEPT,
-            flags: flags | libc::EV_RECEIPT,
-            fflags: libc::NOTE_OOB,
-            data: 0,
-            udata: std::ptr::null_mut(),
-        })
+        .map(|&fd| event(fd, libc::EVFILT_EXCEPT, libc::NOTE_OOB))
+        .chain(hangup.iter().map(|&fd| event(fd, libc::EVFILT_READ, 0)))
         .collect();
     // SAFETY: zeroed kevents are valid out-parameters, one per change
     // (`EV_RECEIPT` reports each, a gone one's deletion too).
@@ -534,15 +566,16 @@ fn watch_urgent(kq: i32, fds: &[i32], on: bool) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn watch_urgent(_: i32, _: &[i32], _: bool) {}
+fn watch(_: i32, _: &[i32], _: &[i32], _: bool) {}
 
 /// The sockets the thread's timer kqueue `kq` saw urgent data on
-/// (`NOTE_OOB`, [`watch_urgent`]), taken from it (with whatever else it
-/// held).
+/// (`NOTE_OOB`), and the descriptors its read filter fired for ([`watch`]),
+/// taken from it (with whatever else it held).
 #[cfg(target_os = "macos")]
-fn urgent_fired(kq: i32) -> Vec<i32> {
+fn kqueue_fired(kq: i32) -> (Vec<i32>, Vec<i32>) {
     let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     let mut fired = Vec::new();
+    let mut read = Vec::new();
     // SAFETY: zeroed kevents are valid out-parameters; a plain host call on
     // the thread's own kqueue.
     unsafe {
@@ -553,17 +586,29 @@ fn urgent_fired(kq: i32) -> Vec<i32> {
                 if e.filter == libc::EVFILT_EXCEPT && e.fflags & libc::NOTE_OOB != 0 {
                     fired.push(e.ident as i32);
                 }
+                if e.filter == libc::EVFILT_READ {
+                    read.push(e.ident as i32);
+                }
             }
             if n < 16 {
-                return fired;
+                return (fired, read);
             }
         }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn urgent_fired(_: i32) -> Vec<i32> {
-    Vec::new()
+fn kqueue_fired(_: i32) -> (Vec<i32>, Vec<i32>) {
+    (Vec::new(), Vec::new())
+}
+
+/// What of a hang-up descriptor `fd` reports now (`POLLHUP`, `POLLERR`,
+/// `POLLNVAL`): none if it has not hung up.
+fn hung_up_now(fd: i32) -> libc::c_short {
+    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid entry; no wait.
+    unsafe { libc::poll(&mut p, 1, 0) };
+    p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)
 }
 
 /// A kqueue for the calling thread's timed waits (-1 where the host has

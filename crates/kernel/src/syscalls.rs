@@ -2892,8 +2892,11 @@ pub(crate) unsafe fn pselect6(nfds: u64, sets: [u64; 3], timeout: u64) -> i64 {
 /// know: it is looked at each millisecond until it has room. So is a TCP
 /// socket the host reports hung up where Linux has nothing to report (its
 /// peer's end of the stream come, and not asked to read): the host's
-/// `poll` would end at once each time.
-fn poll_linux(set: &mut [libc::pollfd], ns: i64) -> Result<i32, i32> {
+/// `poll` would end at once each time. With `hangups` (`ppoll`'s), a
+/// descriptor asked nothing to read or write of ends the wait as it hangs
+/// up, as Linux's `poll` reports a hang-up whatever was asked
+/// ([`crate::thread::wait_ready_urgent_ns`]); `select` has no such event.
+fn poll_linux(set: &mut [libc::pollfd], ns: i64, hangups: bool) -> Result<i32, i32> {
     use std::time::{Duration, Instant};
     let deadline = (ns >= 0).then(|| Instant::now() + Duration::from_nanos(ns as u64));
     let mut quiet = vec![false; set.len()];
@@ -2950,7 +2953,16 @@ fn poll_linux(set: &mut [libc::pollfd], ns: i64) -> Result<i32, i32> {
         } else {
             left
         };
-        let (_, fired) = crate::thread::wait_ready_urgent_ns(&mut ask, &urgent, wait)?;
+        let ways = libc::POLLIN | libc::POLLRDNORM | libc::POLLOUT | libc::POLLWRNORM;
+        let hangup: Vec<i32> = if hangups {
+            ask.iter()
+                .filter(|p| p.fd >= 0 && p.events & (ways | libc::POLLWRBAND) == 0)
+                .map(|p| p.fd)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (_, fired) = crate::thread::wait_ready_urgent_ns(&mut ask, &urgent, &hangup, wait)?;
         for (i, p) in set.iter_mut().enumerate() {
             let host = if quiet[i] { poll_now(p) } else { ask[i].revents };
             p.revents = if synthetic[i] {
@@ -3466,9 +3478,12 @@ fn host_events(p: &mut libc::pollfd) {
 /// nothing of these files is `POLLRDBAND`: macOS gives both to a regular
 /// file, to a pipe holding data, and to a pipe or socket that has hung up
 /// (NSPR takes `POLLPRI` on its pipe for an error, and Firefox's socket
-/// thread then remakes the pipe for ever). A pipe or FIFO whose writers have gone with nothing left
-/// to read has hung up (`POLLHUP`) but is not readable; a TCP socket has
-/// hung up only once shut both ways ([`crate::net::hung_up`]).
+/// thread then remakes the pipe for ever). A pipe or FIFO whose writers
+/// have gone with nothing left to read has hung up (`POLLHUP`) but is not
+/// readable; a socket has hung up only once shut both ways
+/// ([`crate::net::hung_up`]), and one with room to write, or whose
+/// writing side is shut (a write fails at once), is writable, which the
+/// host's hang-up hides.
 fn linux_revents(p: &mut libc::pollfd) {
     if p.revents == 0 || p.revents & libc::POLLNVAL != 0 {
         return;
@@ -3496,8 +3511,14 @@ fn linux_revents(p: &mut libc::pollfd) {
         // thread's wait saw it ([`crate::thread::wait_ready_urgent_ns`]).
         libc::S_IFSOCK => {
             p.revents &= !(libc::POLLPRI | libc::POLLRDBAND);
-            if p.revents & libc::POLLHUP != 0 && !crate::net::hung_up(p.fd) {
-                p.revents &= !libc::POLLHUP;
+            if p.revents & libc::POLLHUP != 0 {
+                let (_, w) = crate::net::ways(p.fd);
+                if p.events & libc::POLLOUT != 0 && w & (libc::POLLOUT | libc::POLLHUP) != 0 {
+                    p.revents |= libc::POLLOUT;
+                }
+                if !crate::net::hung_up(p.fd) {
+                    p.revents &= !libc::POLLHUP;
+                }
             }
         }
         _ => {}
@@ -3576,7 +3597,7 @@ unsafe fn pselect6_wait(nfds: u64, sets: [u64; 3], timeout: u64) -> i64 {
         };
         first = false;
         // On time, and ended by a signal however soon it lands.
-        let n = match poll_linux(&mut fds, wait) {
+        let n = match poll_linux(&mut fds, wait, false) {
             Ok(n) => n,
             Err(e) => return err(e),
         };
@@ -3699,7 +3720,7 @@ unsafe fn ppoll_wait(fds: u64, nfds: u64, timeout: u64) -> i64 {
             })
         };
         first = false;
-        if let Err(e) = poll_linux(&mut set, wait) {
+        if let Err(e) = poll_linux(&mut set, wait, true) {
             return err(e);
         }
         for &i in &fifos {

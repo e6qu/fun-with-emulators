@@ -2493,19 +2493,25 @@ pub(crate) fn urgent_possible(fd: i32) -> bool {
 }
 
 /// Whether socket `fd`, which the host reported hung up, has on Linux:
-/// any but a TCP socket has, and a TCP one once it is shut both ways or
-/// closed (Linux's `tcp_poll`), where the host reports it once its
-/// reading side is shut (the peer's end of the stream).
+/// once it is shut both ways or closed (Linux's `unix_poll`, `tcp_poll`),
+/// where the host reports a hang-up once the way it was asked of is shut.
+/// A socket whose peer only shut its writing side has its reading side
+/// shut, and one that shut its own writing side its writing side, neither
+/// hung up; one whose peer has gone is shut both ways. A TCP socket has
+/// hung up once closed, or its reading side shut and the end of its own
+/// stream sent (its state); any other once the host's `poll` finds it shut
+/// each way.
 pub(crate) fn hung_up(fd: i32) -> bool {
+    let (r, w) = ways(fd);
+    let (reading, writing) = (r & libc::POLLHUP != 0, w & libc::POLLHUP != 0);
     if !ip_stream(fd) {
-        return true;
+        return reading && writing;
     }
     #[cfg(target_os = "macos")]
     {
         // `struct tcp_connection_info`'s first byte, the state: closed (0),
-        // FIN_WAIT_1 (6), CLOSING (7), LAST_ACK (8), FIN_WAIT_2 (9) and
-        // TIME_WAIT (10) have sent the end of their stream; the reading
-        // side is shut, as the host reports.
+        // or FIN_WAIT_1 (6), CLOSING (7), LAST_ACK (8), FIN_WAIT_2 (9) and
+        // TIME_WAIT (10), which have sent the end of their stream.
         let mut info = [0u8; 128];
         let mut len = info.len() as libc::socklen_t;
         // SAFETY: a valid out-parameter of its length.
@@ -2518,10 +2524,28 @@ pub(crate) fn hung_up(fd: i32) -> bool {
                 &mut len,
             )
         };
-        r != 0 || matches!(info[0], 0 | 6..=10)
+        if r != 0 {
+            return reading && writing;
+        }
+        info[0] == 0 || reading && matches!(info[0], 6..=10)
     }
     #[cfg(not(target_os = "macos"))]
-    true
+    {
+        reading && writing
+    }
+}
+
+/// What the host's `poll` reports of socket `fd` asked of each way alone,
+/// at once: (reading, writing). A hang-up (`POLLHUP`) of a way is that way
+/// shut; the host reports none of the other way's events with it.
+pub(crate) fn ways(fd: i32) -> (libc::c_short, libc::c_short) {
+    let ask = |events| {
+        let mut p = libc::pollfd { fd, events, revents: 0 };
+        // SAFETY: one valid entry; no wait.
+        unsafe { libc::poll(&mut p, 1, 0) };
+        p.revents
+    };
+    (ask(libc::POLLIN), ask(libc::POLLOUT))
 }
 
 /// Socket `fd`'s host family and type (`None` if it is not a socket).

@@ -3,8 +3,8 @@
  * reading and writing (shutdown(SHUT_RDWR)): as gVisor's file client waits
  * for its gofer socket to be shut down as its sandbox ends. Linux shuts a
  * Unix socket down whatever its peer, so the same holds once the peer has
- * closed its end, and a wait that begins after the shutdown returns at
- * once. The blocked case runs many times, a lost wake-up ending the run
+ * closed its end, and once data has come meanwhile, and a wait that
+ * begins after the shutdown returns at once. The blocked case runs many times, a lost wake-up ending the run
  * (alarm()) rather than hanging it.
  *
  * Built freestanding and linked against the target libc's shared library
@@ -23,6 +23,7 @@ int kill(int pid, int sig);
 int waitpid(int pid, int *status, int options);
 int shutdown(int fd, int how);
 int close(int fd);
+long write(int fd, const void *buf, unsigned long n);
 int ppoll(struct pollfd *fds, unsigned long n, const void *timeout, const void *sigmask);
 int pthread_create(pthread_t *t, const void *attr, void *(*f)(void *), void *arg);
 int pthread_join(pthread_t t, void **ret);
@@ -66,6 +67,23 @@ static long woken(int fd, unsigned delay_us) {
     return r == 0 ? (long)seen : -2;
 }
 
+/* As woken(), with a byte from the peer `peer` come while it waits, and
+ * left unread, before the shutdown. */
+static long woken_after_data(int fd, int peer) {
+    pthread_t t;
+    waiting_on = fd;
+    entering = 0;
+    pthread_create(&t, 0, waits, 0);
+    while (!entering) usleep(10);
+    usleep(1000);
+    write(peer, "x", 1);
+    usleep(1000);
+    int r = shutdown(fd, SHUT_RDWR);
+    void *seen;
+    pthread_join(t, &seen);
+    return r == 0 ? (long)seen : -2;
+}
+
 static const char *says(long seen) {
     if (seen == -2) return "shutdown failed";
     if (seen < 0) return "ppoll failed";
@@ -93,6 +111,12 @@ int main(int argc, char **argv) {
     close(sv[1]);
     printf("with its peer closed: %s\n", says(woken(sv[0], 1000)));
     close(sv[0]);
+    /* Data come first, which macOS's poll() takes as the end of a wait
+     * for a hang-up alone. */
+    socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+    printf("with data come first: %s\n", says(woken_after_data(sv[0], sv[1])));
+    close(sv[0]);
+    close(sv[1]);
     /* A SOCK_SEQPACKET pair, as gVisor's gofer connection is. */
     all = 1;
     for (int i = 0; i < rounds; i++) {

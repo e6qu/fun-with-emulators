@@ -666,12 +666,15 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
     let want_read = events & (EPOLLIN | EPOLLRDNORM) != 0;
     let want_write = events & (EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND) != 0;
     // A socket watched only for its reading side's shutting
-    // (`EPOLLRDHUP`): the read filter, at a low-water mark no read reaches,
-    // so it fires only at the end of the stream.
+    // (`EPOLLRDHUP`), or for nothing the host's filters tell (no reading
+    // and no writing: its hang-up and error, which Linux reports
+    // whatever was asked): the read filter, at a low-water mark no read
+    // reaches, so it fires only at the end of the stream.
     // What it is, recorded as its filters are registered (a deletion
     // registers none).
     let kind = if op == EPOLL_CTL_DEL { Kind::Other } else { note_kind(fd as i32) };
-    let hangup_only = events & EPOLLRDHUP != 0 && !want_read && kind == Kind::Socket;
+    let hangup_only =
+        (events & EPOLLRDHUP != 0 || !want_write) && !want_read && kind == Kind::Socket;
     let extra = (if events & EPOLLONESHOT != 0 { libc::EV_ONESHOT } else { 0 })
         | (if events & EPOLLET != 0 { libc::EV_CLEAR } else { 0 });
     if crate::mqueue::is_queue(fd as i32) {
@@ -1424,10 +1427,10 @@ fn kevent_take(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
             // is shut is readable (reads return 0) and says so; a pipe or
             // terminal whose writers have gone has hung up, readable only
             // while data is left.
-            // A Unix socket's peer has gone altogether (Linux shuts both
-            // ways of it), so it has hung up too.
+            // Hung up too once shut both ways, as a Unix socket whose peer
+            // has gone is ([`crate::net::hung_up`]).
             libc::EVFILT_READ if eof && is_socket(fd) => {
-                bits |= READ | EPOLLRDHUP | if is_unix(fd) { EPOLLHUP } else { 0 }
+                bits |= READ | EPOLLRDHUP | if crate::net::hung_up(fd) { EPOLLHUP } else { 0 }
             }
             libc::EVFILT_READ if eof => bits |= EPOLLHUP | if ev.data > 0 { READ } else { 0 },
             // Edge-triggered, a pipe is readable anew only once written to.
