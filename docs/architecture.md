@@ -2535,7 +2535,8 @@ mark what holds in one backend only.
   `epoll` waits, `rt_sigsuspend` and `rt_sigtimedwait`; a futex wait
   notices one within 20 ms; a call rerun after an interruption the guest
   does not see starts its timeout over.
-- A fault signal sent by a process fwe did not start is taken as a fault.
+- A fault signal sent by a process fwe did not start is taken as a fault:
+  in the VM it ends the process, with the signal's default action.
 - A process-wide signal left at its default action and sent while every
   thread blocks it stays with the thread macOS parked it on rather than
   acting when another thread unblocks it (a caught one is handed on,

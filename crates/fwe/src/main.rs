@@ -81,6 +81,7 @@ fn main() -> ExitCode {
     };
     #[cfg(not(target_os = "macos"))]
     let hosts_first = false;
+    fwe_native::end_on_panic();
     fwe_native::install_kill_relay();
     fwe_native::remember_exe();
     // These come first, as fwe passes them on to every process it starts

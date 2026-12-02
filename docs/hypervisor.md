@@ -63,7 +63,8 @@ keep these rules as it changes:
   nothing.
 - **Every way out MUST tear the VM down first:** `exit_group`, the last
   thread's `exit`, a fatal signal's default action, fwe's own fatal
-  errors, faults and panics, a start that fails once the VM exists (a
+  errors, faults and panics (a panic on any thread ends the whole
+  process), a start that fails once the VM exists (a
   program it cannot place), and `execve`. Teardown stops every vCPU, has
   each thread destroy its own (the framework requires that), then
   destroys the VM.

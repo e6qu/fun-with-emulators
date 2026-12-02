@@ -773,6 +773,29 @@ pub fn install_kill_relay() {
     }
 }
 
+/// End the whole process on a panic, on whichever thread it comes: a
+/// panic is a bug in fwe, and a process that lost one of its threads to it
+/// (the descriptor table's server, an address space group's helper, a
+/// guest thread inside a system call) would run on without it, leaving
+/// the processes that wait on that thread waiting for good. The panic is
+/// shown as Rust shows it, noted in the trace file (a process whose
+/// standard error goes nowhere shows it there), the VM, if there is one,
+/// taken down ([`hv::on_panic`]), and the process ends of `SIGABRT`.
+/// Installed first thing in every fwe process.
+pub fn end_on_panic() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        fwe_kernel::trace::note_to_file(&format!("fwe panicked: {info}"));
+        hv::on_panic();
+        // SAFETY: the default action of SIGABRT, which `abort` raises, ends
+        // the process; the guest's handler of it, if any, is not fwe's to
+        // run.
+        unsafe { libc::signal(libc::SIGABRT, libc::SIG_DFL) };
+        std::process::abort()
+    }));
+}
+
 #[derive(Debug)]
 pub enum Error {
     Read(std::io::Error),
@@ -1096,6 +1119,12 @@ pub fn probe(name: &str) -> Result<String, String> {
         .map(|_| "waited in mode".into()),
         // Creates a VM unless under --hv-standin (see hv::probe).
         "hv-map-rules" => hv::map_rules_probe(),
+        // A panic on a thread other than the main one ends the whole
+        // process ([`end_on_panic`]): the join never returns.
+        "panic-on-thread" => {
+            let _ = std::thread::spawn(|| panic!("the probe's panic on a helper thread")).join();
+            Err("the process outlived a panic on another thread".into())
+        }
         _ => Err(format!("unknown probe {name}")),
     }
 }

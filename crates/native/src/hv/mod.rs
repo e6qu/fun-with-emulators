@@ -65,6 +65,13 @@ pub use fork::child as fork_child;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use group::adopt_change;
 
+/// A panic is ending the process ([`crate::end_on_panic`]): its VM, if it
+/// has one, goes first.
+pub fn on_panic() {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    backend::on_panic();
+}
+
 /// The child side of a `fork` in the VM; there is no VM on this host.
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 pub fn fork_child() -> ! {

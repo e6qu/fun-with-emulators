@@ -3476,6 +3476,20 @@ fn hv_processes_share_a_descriptor_table() {
     }
 }
 
+/// In the VM too, the fault signals another process sends reach the
+/// handlers of the one they are sent to, as natively
+/// ([`fault_signals_from_another_process_reach_handlers`]): the VM
+/// process's handler of the faults in fwe's own code takes them for the
+/// guest, never for a fault, which would end the process.
+#[test]
+fn hv_fault_signals_from_another_process_reach_handlers() {
+    let Some(mut cmd) = hv_command() else { return };
+    cmd.arg("--vm").arg("--strace").arg(rust_guest("signals")).arg("faults-from-other");
+    let out = run_hv(cmd, "faults-from-other");
+    assert_eq!(stdout(&out), FAULTS_FROM_OTHER, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0));
+}
+
 /// In the VM, processes made with `CLONE_VM` and without `CLONE_THREAD`
 /// share one address space, each with a VM of its own, as on Linux and as
 /// natively ([`processes_share_an_address_space_made_after_their_clone`] and
@@ -7798,6 +7812,22 @@ fn sent_fault_signals_reach_handlers() {
     );
 }
 
+/// The fault signals (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGTRAP`)
+/// another process sends reach the handlers of the one they are sent to,
+/// with their sender, though the host cannot tell them from faults.
+#[test]
+fn fault_signals_from_another_process_reach_handlers() {
+    assert_eq!(signals("faults-from-other"), FAULTS_FROM_OTHER);
+}
+
+/// [`fault_signals_from_another_process_reach_handlers`]' output.
+const FAULTS_FROM_OTHER: &str = "signal 11: handled 11, from its sender: true\n\
+     signal 7: handled 7, from its sender: true\n\
+     signal 4: handled 4, from its sender: true\n\
+     signal 8: handled 8, from its sender: true\n\
+     signal 5: handled 5, from its sender: true\n\
+     the child: killed by 9\n";
+
 /// A real-time signal sent to the process wakes the thread that waits for
 /// it.
 #[test]
@@ -10397,6 +10427,21 @@ fn hv_standin_map_rules() {
     cmd.args(["--hv-standin", "--probe", "hv-map-rules"]);
     let out = run_hv(cmd, "hv-map-rules");
     assert_eq!(stdout(&out), STANDIN_MAP_RULES);
+}
+
+/// A panic in fwe on a thread other than the main one ends the whole
+/// process, of `SIGABRT`, with the panic shown: a process that lost a
+/// helper thread to one would leave the processes waiting on it waiting
+/// for good.
+#[test]
+fn a_panic_on_any_thread_ends_the_process() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.args(["--probe", "panic-on-thread"]);
+    let out = run_vm_bounded_for(cmd, GUEST_TIMEOUT);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.signal(), Some(libc::SIGABRT), "{out:?}");
+    assert!(err.contains("the probe's panic on a helper thread"), "{err}");
 }
 
 /// A signal blocked while its handler runs is delivered as soon as the

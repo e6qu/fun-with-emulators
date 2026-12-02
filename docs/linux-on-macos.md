@@ -3305,7 +3305,7 @@ what they mean to fwe (`kill -INFO` and `kill -EMT` as under
 | `kill -9` of a native process | none: the host ends it at once | its parent sees death by `SIGKILL`; a reaper that finds it gone records it |
 | `kill -9` of a VM process | none: it ends with its VM alive, which can bring the machine down ([hypervisor.md](hypervisor.md#never-end-a-vm-process-abnormally)) | — |
 | `kill -STOP`, `kill -CONT` | `SIGSTOP` the host's own, which stops the process on the host; `SIGCONT` caught, the guest's, ending a stop of the host's or of fwe's | the process stops and continues; a parent's `wait` with `WUNTRACED` sees the stop by `SIGSTOP` (19) |
-| `kill -SEGV <pid>` (a fault signal) from a process fwe does not run | macOS gives it the thread's last fault, and no note says it was sent | taken as a fault ([limitations](architecture.md#known-limitations)) |
+| `kill -SEGV <pid>` (a fault signal) from a process fwe does not run | macOS gives it the thread's last fault, and no note says it was sent | taken as a fault: a VM process tears its VM down and ends of the signal ([limitations](architecture.md#known-limitations)) |
 
 ### Files changing on the host
 

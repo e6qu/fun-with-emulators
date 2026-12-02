@@ -551,6 +551,15 @@ fn park() -> ! {
 /// The handler for every signal the guest catches, and the wake signal:
 /// record it and stop this thread's vCPU, so the run loop delivers it.
 extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
+    // SAFETY: `info` is valid for SA_SIGINFO handlers.
+    landed(sig, || unsafe { host::signal_info(sig, info) });
+}
+
+/// Host signal `sig` came for the guest, `info` what the guest is told of
+/// it, made once it is known to be one ([`on_signal`], and [`on_fault`]
+/// for a fault signal another process sent): recorded, and this thread's
+/// vCPU stopped, so the run loop delivers it. In a signal handler.
+fn landed(sig: libc::c_int, info: impl FnOnce() -> thread::SigInfo) {
     if EXITING.load(std::sync::atomic::Ordering::SeqCst) {
         // The process is ending: a thread not running guest code gives up
         // its vCPU now (one inside hv_vcpu_run does as the run returns).
@@ -578,8 +587,7 @@ extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, _ctx: *mut
         if sig == host::KILL_RELAY && !host::kill_relayed() {
             return;
         }
-        // SAFETY: `info` is valid for SA_SIGINFO handlers.
-        let info = unsafe { host::signal_info(sig, info) };
+        let info = info();
         // The relayed form of a guest's SIGKILL (see host::KILL_RELAY).
         let lsig = if sig == host::KILL_RELAY {
             fwe_abi::signal::SIGKILL
@@ -662,20 +670,44 @@ fn prot_of(flags: u32) -> u64 {
     p
 }
 
-/// A fault in fwe's own code: the kernel's checked copies recover from it
-/// (EFAULT); anything else is fatal.
+/// The fault signals: a fault in fwe's own code raises them on the host,
+/// and another process can send them. (The guest's own faults are VM
+/// exits.)
+const FAULT_SIGNALS: [libc::c_int; 5] =
+    [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGTRAP];
+
+/// A fault signal ([`FAULT_SIGNALS`]). macOS's siginfo does not tell a
+/// fault from one of these another process sent: a sent one comes with a
+/// fault's code and no sender. Another fwe process leaves a note before it
+/// sends one ([`fwe_kernel::signote`]), which makes it the guest's, as any
+/// other signal ([`landed`]); a genuine fault that coincides with a note
+/// faults again, without one. Anything else is a fault in fwe's own code,
+/// which the kernel's checked copies recover from (`EFAULT`), or a signal
+/// from outside fwe: either way the VM goes, and the process ends of the
+/// signal's default action. It never runs on without its VM.
 extern "C" fn on_fault(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    if let Some(note) = fwe_kernel::signote::take(sig) {
+        let lsig = host::signal_to_linux(sig);
+        landed(sig, || host::sent_info(lsig, note));
+        return;
+    }
     // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
     let ss = unsafe { &mut (*(*(ctx as *mut crate::trap::Ucontext)).uc_mcontext).ss };
     if let Some(resume) = uaccess::fixup(ss.pc) {
         ss.pc = resume;
         return;
     }
-    // A bug in fwe itself: take the VM down before dying of it.
+    // A bug in fwe itself, or a signal from outside: take the VM down
+    // before dying of it.
     teardown();
-    // SAFETY: resetting to the default action, which the re-executed
-    // instruction then takes.
-    unsafe { libc::signal(sig, libc::SIG_DFL) };
+    // SAFETY: the default action, and the signal raised again on this
+    // thread, which blocks it until the handler returns: the process ends
+    // of it then, whether or not an instruction faults again (a signal
+    // another process sent has none).
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
 }
 
 /// Block every signal a guest can receive, the wake signal and the kill
@@ -759,11 +791,12 @@ fn place(elf: &Elf<'_>, bti: bool) -> Result<Placed, Error> {
 const SIGRETURN: [u32; 2] = [0xd280_1168, 0xd400_0001];
 
 /// Create this process's VM, and from then on make every way out of the
-/// process tear it down first: no host fork, a panic hook, fwe's own fault
-/// handlers. Hypervisor.framework runs threads of its own, which inherit
-/// the mask of the thread that creates the VM: with every guest signal
-/// blocked there, the host delivers signals only to the vCPU threads, whose
-/// masks follow the guest's.
+/// process tear it down first: no host fork, fwe's own fault handlers (and
+/// the panic hook every fwe has, [`crate::end_on_panic`]).
+/// Hypervisor.framework runs threads of its own, which inherit the mask of
+/// the thread that creates the VM: with every guest signal blocked there,
+/// the host delivers signals only to the vCPU threads, whose masks follow
+/// the guest's.
 pub(super) fn become_vm_process() -> Result<(), String> {
     block_guest_signals();
     // Code fwe writes (a tracer's breakpoint) is fetched afresh by the VM,
@@ -799,20 +832,17 @@ pub(super) fn become_vm_process() -> Result<(), String> {
     // The guest's memory is the VM's, not the process's the Mac's Vulkan
     // driver works in.
     fwe_kernel::vulkan::device::absent();
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        default_hook(info);
-        teardown();
-    }));
     install(host::WAKE_SIGNAL, 0);
     install(host::KILL_RELAY, 0);
-    for sig in [libc::SIGSEGV, libc::SIGBUS] {
+    for sig in FAULT_SIGNALS {
         // SAFETY: installing a fully initialized sigaction.
         unsafe {
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = on_fault as *const () as usize;
             sa.sa_flags = libc::SA_SIGINFO;
-            libc::sigemptyset(&mut sa.sa_mask);
+            // As for the guest's signals ([`install`]): one that is the
+            // guest's is recorded with every other blocked.
+            libc::sigfillset(&mut sa.sa_mask);
             libc::sigaction(sig, &sa, std::ptr::null_mut());
         }
     }
@@ -1468,6 +1498,15 @@ fn fault(regs: &mut Regs, sig: u64, addr: u64, esr: Option<u64>) {
         }
         // Its core first, as Linux dumps it; the VM goes as it ends.
         k.terminate_with(sig, Some(regs));
+    }
+}
+
+/// A panic is ending the process ([`crate::end_on_panic`]): recorded, and
+/// the VM, if there is one, torn down before the process ends.
+pub(super) fn on_panic() {
+    if VM_LIVE.load(std::sync::atomic::Ordering::SeqCst) {
+        record::Line::new().s("fatal: fwe panicked").emit_unsynced();
+        teardown();
     }
 }
 
