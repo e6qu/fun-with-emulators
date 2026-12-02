@@ -242,16 +242,32 @@ mod mach {
     /// there with `overwrite`, else only where nothing is; tagged `tag`,
     /// accessible at most as `max`. Whether it was made.
     ///
-    /// The two maximums cost the host differently. With [`VM_PROT_ALL`]
-    /// (and the default inheritance) the host's `mach_vm_map` is a trap;
-    /// with any other it is a Mach message, several times as long. But the
-    /// host spends time in proportion to the size of every range that can
-    /// be made accessible as a process forks, execs and ends: the room as
-    /// first held (most of the guest's 128 TiB) at all would cost each
-    /// process most of a second. So that is held at [`VM_PROT_NONE`], once
-    /// per process, and only what a guest gives back (`munmap`, no larger
-    /// than what it mapped) at all, through the trap.
+    /// The two maximums cost the host differently. The host spends time
+    /// in proportion to the size of every range that can be made
+    /// accessible as a process forks, execs and ends: the room as first
+    /// held (most of the guest's 128 TiB) at [`VM_PROT_ALL`] would cost
+    /// each process most of a second. So that is held at [`VM_PROT_NONE`]
+    /// (`mach_vm_map`, a Mach message), once per process, and only places
+    /// taken and what a guest gives back (`munmap`, no larger than what it
+    /// mapped) at all, over what is there: a BSD `mmap` with `MAP_FIXED`,
+    /// its tag given in place of a descriptor, whose maximum is all (the
+    /// host's `mach_vm_map` trap, which makes the same, takes several
+    /// times as long over a mapping).
     pub fn reserve(at: u64, len: u64, tag: u32, max: i32, overwrite: bool) -> bool {
+        if overwrite && max == VM_PROT_ALL {
+            // SAFETY: new anonymous memory over a range the caller owns.
+            let p = unsafe {
+                libc::mmap(
+                    at as *mut libc::c_void,
+                    len as usize,
+                    libc::PROT_NONE,
+                    libc::MAP_FIXED | libc::MAP_PRIVATE | libc::MAP_ANON,
+                    (tag << 24) as i32,
+                    0,
+                )
+            };
+            return p as u64 == at;
+        }
         let flags =
             VM_FLAGS_FIXED | if overwrite { VM_FLAGS_OVERWRITE } else { 0 } | (tag << 24) as i32;
         let mut addr = at;
