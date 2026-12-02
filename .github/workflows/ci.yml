@@ -449,12 +449,15 @@ jobs:
       - run: cargo test -p fwe --test guests -- hv_upstream_runsc --test-threads=1 --nocapture
         env:
           FWE_GVISOR: ${{ runner.temp }}/gvisor
-      # Each step's failed calls (a run's in full) and runsc's logs.
+      # Each step's failed calls (a run's in full), runsc's logs, and the
+      # host stacks of a run's processes sampled at a timeout.
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: runsc-traces
-          path: target/tmp/test-traces
+          path: |
+            target/tmp/test-traces
+            target/tmp/samples
 
   # The Homebrew formula (Formula/fwe.rb), built from this commit's source
   # in place of a release's, installed and tested as a user would.

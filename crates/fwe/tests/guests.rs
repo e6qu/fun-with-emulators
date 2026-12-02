@@ -137,24 +137,47 @@ fn run_bounded_for(cmd: Command, input: &[u8], limit: Duration) -> Output {
 fn sample_strays(cmd: &Command, pgid: u32) {
     let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     let root = args.iter().position(|a| a == "--root").and_then(|i| args.get(i + 1));
-    let Ok(ps) = Command::new("ps").args(["-A", "-o", "pid=,pgid=,command="]).output_alone() else {
+    let Ok(ps) = Command::new("ps").args(["-A", "-o", "pid=,ppid=,pgid=,command="]).output_alone()
+    else {
         return;
     };
-    for line in String::from_utf8_lossy(&ps.stdout).lines() {
-        let mut f = line.split_whitespace();
-        let (Some(pid), Some(group), command) =
-            (f.next(), f.next(), f.collect::<Vec<_>>().join(" "))
-        else {
-            continue;
-        };
-        // The guest's group (a VM's fork children name no root), and any
-        // process of its root that left the group.
-        let ours = group == pgid.to_string() || root.is_some_and(|r| command.contains(r.as_str()));
+    let listing = String::from_utf8_lossy(&ps.stdout);
+    let procs: Vec<(i32, i32, i32, String)> = listing
+        .lines()
+        .filter_map(|line| {
+            let mut f = line.split_whitespace();
+            let pid = f.next()?.parse().ok()?;
+            let ppid = f.next()?.parse().ok()?;
+            let group = f.next()?.parse().ok()?;
+            Some((pid, ppid, group, f.collect::<Vec<_>>().join(" ")))
+        })
+        .collect();
+    // The guest's first process's descendants: a VM's fork children name
+    // no root, and one that made a session of its own (runsc's sandbox,
+    // and the stubs it makes) has left the group.
+    let mut descendants = std::collections::BTreeSet::from([pgid as i32]);
+    loop {
+        let more: Vec<i32> = procs
+            .iter()
+            .filter(|p| descendants.contains(&p.1) && !descendants.contains(&p.0))
+            .map(|p| p.0)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        descendants.extend(more);
+    }
+    for (pid, _, group, command) in &procs {
+        // The guest's group and descendants, and any process of its root
+        // that left both (one reparented as its parent ended).
+        let ours = *group == pgid as i32
+            || descendants.contains(pid)
+            || root.is_some_and(|r| command.contains(r.as_str()));
         if !ours || !command.contains("fwe") {
             continue;
         }
-        let Ok(pid) = pid.parse::<i32>() else { continue };
-        sample_process(pid, &command, "fwe_");
+        let (pid, command) = (*pid, command.as_str());
+        sample_process(pid, command, "fwe_");
         // Its Unix sockets as the host has them: each one's address and
         // its peer's (`->0x…`), or none where the peer has gone.
         if let Ok(out) =
@@ -2752,7 +2775,7 @@ fn a_sigcont_after_a_detach_with_sigstop_leaves_the_tracee_running() {
 #[test]
 fn a_tracer_attaches_to_each_thread_of_a_stopped_process() {
     // Linux 7.0's output, on arm64.
-    c_guest_prints(
+    c_guest_prints_traced(
         "attachthreads",
         &[],
         "process: stopped by 19\nthread in ppoll: stopped by 19\nthread sleeping: stopped by 19\n\

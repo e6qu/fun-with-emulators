@@ -63,6 +63,9 @@ static void report(const char *who, int r, int status) {
     if (r < 0) printf("%s: wait failed\n", who);
     else if ((status & 0xff) == 0x7f) printf("%s: stopped by %d\n", who, (status >> 8) & 0xff);
     else printf("%s: status %#x\n", who, status);
+    /* Each step out at once: a wait that never returns, which the alarm
+     * ends, shows after the steps that came before it. */
+    fflush(0);
 }
 
 int main(void) {
@@ -86,6 +89,7 @@ int main(void) {
         for (int i = 0; i < 2; i++) {
             if (ptrace(PTRACE_ATTACH, ids[i], 0, 0) != 0) {
                 printf("%s: attach failed\n", names[i]);
+                fflush(0);
                 continue;
             }
             report(names[i], waitpid(ids[i], &status, WALL), status);
