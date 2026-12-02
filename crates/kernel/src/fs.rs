@@ -876,9 +876,9 @@ impl Fs {
         if fd < 0 {
             return Err(e());
         }
-        // The root is fwe's: out of the guest's reach, low while the
-        // guest's limit is ([`crate::fdtable::reserve_root`]).
-        let root = crate::fdtable::reserve_root(fd, 0);
+        // The root is fwe's: in the reserved range, out of the guest's
+        // reach ([`crate::fdtable::reserve_root`]).
+        let root = crate::fdtable::reserve_root(fd);
         // SAFETY: closing the descriptor just opened, now moved.
         unsafe { libc::close(fd) };
         // SAFETY: `root` is a fresh owned directory descriptor.
@@ -1115,27 +1115,6 @@ impl Fs {
     /// The mount table as it is now.
     pub fn mounts(&self) -> Arc<Table> {
         self.mnt.table()
-    }
-
-    /// Move the root directory descriptor at or above `soft`, a soft
-    /// `RLIMIT_NOFILE` about to be set, if it is the process's and below
-    /// it ([`crate::fdtable::root_below`]): the guest can then be given
-    /// any number below `soft`. The view published for the socket calls
-    /// follows it.
-    pub(crate) fn keep_root_above(&mut self, soft: u64) -> Result<(), i32> {
-        let old = self.root.as_raw_fd();
-        if !crate::fdtable::root_below(old, soft) {
-            return Ok(());
-        }
-        let new = crate::fdtable::reserve_root(old, soft)?;
-        // SAFETY: a fresh descriptor of fwe's, owned by nothing else; the
-        // old one closes as it is replaced.
-        self.root = unsafe { OwnedFd::from_raw_fd(new) };
-        if let Some(v) = published().as_mut().filter(|v| v.root == old) {
-            VIEW_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
-            v.root = new;
-        }
-        Ok(())
     }
 
     /// A copy of this view, for a thread to have as its own

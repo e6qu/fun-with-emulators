@@ -9047,12 +9047,19 @@ fn descriptor_limit_bounds_the_guest() {
     assert_eq!(fds("limits"), FDS_LIMITS);
 }
 
-/// fwe's root directory descriptor sits above the guest's soft
-/// `RLIMIT_NOFILE`, out of its reach, and moves when the limit is raised
-/// past it: the numbers above the old limit are then the guest's, given in
-/// turn, and paths still resolve, in the process and in a child it forks.
+/// Another process's `/proc/<pid>/fd` lists its own descriptors, none of
+/// fwe's (its root directory's among them), whatever limit it set itself.
 #[test]
-fn raising_the_descriptor_limit_moves_fwes_root_out_of_the_way() {
+fn another_process_lists_only_its_own_descriptors() {
+    assert_eq!(fds("others"), "the child's descriptors: [0, 1, 2, 3, 4, 5, 6]\n");
+}
+
+/// The numbers past the guest's soft `RLIMIT_NOFILE` are none of its
+/// own, and once the limit is raised are the guest's, given in turn, with
+/// fwe's root directory descriptor out of their way: paths still resolve,
+/// in the process and in a child it forks.
+#[test]
+fn raising_the_descriptor_limit_gives_the_numbers_past_it() {
     assert_eq!(
         fds("raised"),
         "close at the soft limit: -1 EBADF\nF_GETFD there: -1 EBADF\nraised by 64: 0\n\

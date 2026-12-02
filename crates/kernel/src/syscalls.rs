@@ -2687,15 +2687,9 @@ impl<P: Platform> Kernel<P> {
         0
     }
 
-    /// Set the guest's `RLIMIT_NOFILE` ([`crate::fdtable::limit_of`]), the
-    /// process's root directory descriptor moved at or above the new soft
-    /// limit first ([`crate::fs::Fs::keep_root_above`]): no thread is given its number
-    /// meanwhile.
+    /// Set the guest's `RLIMIT_NOFILE` ([`crate::fdtable::limit_of`]).
     pub(crate) fn set_nofile(&mut self, soft: u64, hard: u64) -> Result<(), i32> {
         let (soft, hard) = crate::fdtable::limit_of(soft, hard)?;
-        if let Some(fs) = self.fs.as_mut() {
-            fs.keep_root_above(soft)?;
-        }
         crate::fdtable::set_limit(soft, hard)
     }
 
