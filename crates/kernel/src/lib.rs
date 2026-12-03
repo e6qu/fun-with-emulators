@@ -28,6 +28,7 @@ pub mod bpfcheck;
 pub mod bpfmap;
 pub mod calls;
 pub mod caps;
+pub mod cbpf;
 pub mod cgroupfs;
 mod clockset;
 pub mod cloneargs;
@@ -46,6 +47,8 @@ pub mod fdtable;
 pub mod fifo;
 pub mod filestore;
 mod forklock;
+#[cfg(not(target_os = "linux"))]
+pub mod forward;
 pub mod fs;
 mod fsops;
 pub mod fsshare;
@@ -82,7 +85,10 @@ pub mod mountwatch;
 pub mod mqueue;
 pub mod net;
 pub mod netlink;
+pub mod netlinks;
 pub mod netns;
+pub mod nfeval;
+pub mod nftables;
 pub mod ns;
 pub mod nsfd;
 pub mod nsops;
@@ -127,6 +133,7 @@ pub mod signote;
 pub mod snapshot;
 #[cfg(target_os = "macos")]
 pub mod socketowners;
+pub mod sockfilter;
 pub mod sockopt;
 mod sockstate;
 pub mod specialfd;
@@ -1254,6 +1261,12 @@ impl<P: Platform> Kernel<P> {
         // The limits carried across, for other processes to read.
         syscalls::publish_limits();
         self.ids_changed(0);
+        // The listening sockets it holds whose connections are forwarded.
+        #[cfg(not(target_os = "linux"))]
+        forward::inherited();
+        // What it holds now: no thread of the old program's, and only the
+        // descriptors the exec kept.
+        threadfs::publish_held();
         Ok(())
     }
 
@@ -2061,7 +2074,8 @@ fn copy_between(
         }
         // A socket whose peer filters what arrives: what it lets in is
         // written, the rest dropped as if sent.
-        let limit = bpf::filter_send(output, &buf[..n as usize]).map_or(n as usize, |k| k as usize);
+        let limit = crate::sockfilter::sending(output, None, &buf[..n as usize])
+            .map_or(n as usize, |k| k as usize);
         let mut sent = 0usize;
         while sent < limit {
             if let Some(w) = filestore::io::write_at_pos(
@@ -2248,14 +2262,24 @@ fn vectored_at(
     r as i64
 }
 
-/// A vectored read (or `write`) of no buffers: nothing moves, but the
-/// descriptor needs to be open for it, as on Linux (the host refuses the
-/// call outright).
-/// The `n` bytes from byte `at` of the buffers `iov`.
+/// The `n` host iovecs at `at`: none when `n` is 0, whatever `at` is (a
+/// message of no buffers can name none).
+///
+/// # Safety
+/// With `n` above 0, `at` MUST point to `n` valid iovecs.
+pub(crate) unsafe fn host_iovecs<'a>(at: *const libc::iovec, n: usize) -> &'a [libc::iovec] {
+    if n == 0 || at.is_null() {
+        return &[];
+    }
+    // SAFETY: the caller's guarantee.
+    unsafe { std::slice::from_raw_parts(at, n) }
+}
+
 /// The bytes host buffers `iov` hold, in order.
 pub(crate) fn iovecs_bytes(iov: &[libc::iovec]) -> Vec<u8> {
     let mut out = Vec::new();
-    for v in iov {
+    // (An empty one's base can be anything, null among them.)
+    for v in iov.iter().filter(|v| v.iov_len > 0) {
         // SAFETY: the iovecs are checked host buffers of their lengths.
         out.extend_from_slice(unsafe {
             std::slice::from_raw_parts(v.iov_base.cast::<u8>(), v.iov_len)
@@ -2264,6 +2288,7 @@ pub(crate) fn iovecs_bytes(iov: &[libc::iovec]) -> Vec<u8> {
     out
 }
 
+/// The `n` bytes from byte `at` of the buffers `iov`.
 pub(crate) fn iovecs_part(iov: &[libc::iovec], at: u64, n: u64) -> Vec<libc::iovec> {
     let (mut skip, mut left) = (at as usize, n as usize);
     let mut out = Vec::new();
@@ -2285,6 +2310,9 @@ pub(crate) fn iovecs_part(iov: &[libc::iovec], at: u64, n: u64) -> Vec<libc::iov
     out
 }
 
+/// A vectored read (or `write`) of no buffers: nothing moves, but the
+/// descriptor needs to be open for it, as on Linux (the host refuses the
+/// call outright).
 fn no_buffers(fd: i32, write: bool) -> i64 {
     // SAFETY: plain host call on the guest's descriptor.
     let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -2497,6 +2525,12 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                     Err(e) => fwe_abi::err(e),
                 });
             }
+            // What a socket's filter lets in ([`crate::sockfilter`]).
+            #[cfg(not(target_os = "linux"))]
+            let len = match net::read_cap(fd) {
+                Ok(c) => c.map_or(len, |c| len.min(c as u64)),
+                Err(e) => return Some(e),
+            };
             // SAFETY: the host validates the guest buffer.
             host::ret(unsafe { libc::read(fd, buf as *mut _, len as usize) } as i64)
         }
@@ -2552,9 +2586,9 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
             }
             // A socket whose peer filters what arrives: none of it (dropped
             // as if sent), or its first part.
-            let filtered = if bpf::filtering() {
+            let filtered = if crate::sockfilter::any() {
                 match uaccess::read_bytes(buf, len as usize) {
-                    Ok(data) => bpf::filter_send(fd, &data),
+                    Ok(data) => crate::sockfilter::sending(fd, None, &data),
                     Err(e) => return Some(fwe_abi::err(e)),
                 }
             } else {
@@ -2591,6 +2625,13 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                 if let Some(r) = pty::before_read(a[0] as i32) {
                     return Some(r);
                 }
+                // What a socket's filter lets in ([`crate::sockfilter`]).
+                #[cfg(not(target_os = "linux"))]
+                let iov = match net::read_cap(a[0] as i32) {
+                    Ok(Some(c)) => iovecs_part(&iov, 0, c as u64),
+                    Ok(None) => iov,
+                    Err(e) => return Some(e),
+                };
                 // SAFETY: the iovecs are translated host buffers; the host
                 // checks them.
                 let r = unsafe { libc::readv(a[0] as i32, iov.as_ptr(), iov.len() as i32) };
@@ -2619,8 +2660,8 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                 }
                 let total = specialwrite::total(&iov);
                 // A socket whose peer filters what arrives: what it lets in.
-                let (iov, total, dropped) = match bpf::filtering()
-                    .then(|| bpf::filter_send(a[0] as i32, &iovecs_bytes(&iov)))
+                let (iov, total, dropped) = match crate::sockfilter::any()
+                    .then(|| crate::sockfilter::sending(a[0] as i32, None, &iovecs_bytes(&iov)))
                     .flatten()
                 {
                     Some(keep) => (iovecs_part(&iov, 0, keep), keep, total - keep),
@@ -2913,5 +2954,27 @@ mod write_tests {
         }
         assert_eq!(std::fs::read(&dir).unwrap(), b"abcXY");
         let _ = std::fs::remove_file(&dir);
+    }
+}
+
+#[cfg(test)]
+mod iovec_tests {
+    use super::{host_iovecs, iovecs_bytes, iovecs_part};
+
+    /// Empty buffers can have any base, null among them, as Linux takes
+    /// them, and a message of no buffers can name none.
+    #[test]
+    fn empty_buffers_may_be_null() {
+        let mut data = *b"abcdef";
+        let iov = [
+            libc::iovec { iov_base: std::ptr::null_mut(), iov_len: 0 },
+            libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: 3 },
+            libc::iovec { iov_base: std::ptr::null_mut(), iov_len: 0 },
+            libc::iovec { iov_base: data[3..].as_mut_ptr().cast(), iov_len: 3 },
+        ];
+        assert_eq!(iovecs_bytes(&iov), b"abcdef");
+        assert_eq!(iovecs_bytes(&iovecs_part(&iov, 2, 3)), b"cde");
+        // SAFETY: no iovecs are read for a count of 0.
+        assert!(unsafe { host_iovecs(std::ptr::null(), 0) }.is_empty());
     }
 }

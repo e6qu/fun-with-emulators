@@ -63,7 +63,7 @@ pub use fork::child as fork_child;
 /// Make another member's change of a shared address space this VM
 /// process's (see [`group`]).
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use group::adopt_change;
+pub use group::{adopt_change, forming};
 
 /// A panic is ending the process ([`crate::end_on_panic`]): its VM, if it
 /// has one, goes first.

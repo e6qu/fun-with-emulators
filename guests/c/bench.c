@@ -63,6 +63,15 @@
  *                        with no name made in DIR, `O_TMPFILE`, 4 KiB
  *                        written and read back, closed) and `memfd` (the
  *                        same of a memfd; DIR unused)
+ *   bench net WHAT N     on Linux, TCP between two processes in a network
+ *                        namespace of their own (a user namespace's):
+ *                        `lo-rtt` and `veth-rtt` (N one-byte round trips),
+ *                        microseconds each; `lo-stream` and `veth-stream`
+ *                        (N MiB sent in writes of 64 KiB, then answered),
+ *                        microseconds per MiB. `lo-` is over the
+ *                        namespace's loopback; `veth-` between two
+ *                        namespaces, each joined to a third by a veth
+ *                        pair whose ends there are ports of one bridge
  *   bench exit           returns at once (for startup time)
  */
 #ifdef __linux__
@@ -644,6 +653,278 @@ static void step_past(int sig, siginfo_t *si, void *ctx) {
     faults++;
 }
 
+#ifdef __linux__
+#include <arpa/inet.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sched.h>
+
+/* A netlink socket's address (Linux's `struct sockaddr_nl`). */
+struct nl_address {
+    unsigned short family;
+    unsigned short pad;
+    unsigned pid;
+    unsigned groups;
+};
+
+/* A netlink request being built (rtnetlink, as `ip link` sends it). */
+struct nlreq {
+    unsigned char b[512];
+    unsigned len;
+};
+
+static void nl_start(struct nlreq *m, unsigned short type, unsigned short flags) {
+    memset(m, 0, sizeof *m);
+    m->len = 16;
+    /* NLM_F_REQUEST | NLM_F_ACK */
+    flags |= 1 | 4;
+    memcpy(m->b + 4, &type, 2);
+    memcpy(m->b + 6, &flags, 2);
+}
+
+static unsigned nl_fixed(struct nlreq *m, unsigned n) {
+    unsigned o = m->len;
+    m->len += (n + 3) & ~3u;
+    return o;
+}
+
+static void nl_attr(struct nlreq *m, unsigned short type, const void *v, unsigned n) {
+    unsigned short l = (unsigned short)(4 + n);
+    memcpy(m->b + m->len, &l, 2);
+    memcpy(m->b + m->len + 2, &type, 2);
+    memcpy(m->b + m->len + 4, v, n);
+    m->len += (4 + n + 3) & ~3u;
+}
+
+static unsigned nl_nest(struct nlreq *m, unsigned short type) {
+    unsigned o = m->len;
+    memcpy(m->b + o + 2, &type, 2);
+    m->len += 4;
+    return o;
+}
+
+static void nl_end(struct nlreq *m, unsigned o) {
+    unsigned short l = (unsigned short)(m->len - o);
+    memcpy(m->b + o, &l, 2);
+}
+
+/* Send the request; 0 or the error it was answered with. */
+static int nl_send(struct nlreq *m) {
+    int fd = socket(AF_NETLINK, SOCK_RAW, 0);
+    if (fd < 0) return -1;
+    memcpy(m->b, &m->len, 4);
+    struct nl_address k = {.family = AF_NETLINK};
+    unsigned char r[1024];
+    int e = -1;
+    if (sendto(fd, m->b, m->len, 0, (struct sockaddr *)&k, sizeof k) >= 0 &&
+        recv(fd, r, sizeof r, 0) >= 20)
+        memcpy(&e, r + 16, 4);
+    close(fd);
+    return e;
+}
+
+/* `ip link add NAME type veth peer name PEER netns PID`. */
+static int nl_veth(const char *name, const char *peer, int pid) {
+    struct nlreq m;
+    nl_start(&m, 16, 0x400 | 0x200);
+    nl_fixed(&m, 16);
+    nl_attr(&m, 3, name, strlen(name) + 1);
+    unsigned info = nl_nest(&m, 18);
+    nl_attr(&m, 1, "veth", 4);
+    unsigned data = nl_nest(&m, 2);
+    unsigned p = nl_nest(&m, 1);
+    nl_fixed(&m, 16);
+    nl_attr(&m, 3, peer, strlen(peer) + 1);
+    nl_attr(&m, 19, &pid, 4);
+    nl_end(&m, p);
+    nl_end(&m, data);
+    nl_end(&m, info);
+    return nl_send(&m);
+}
+
+/* `ip link add NAME type bridge`. */
+static int nl_bridge(const char *name) {
+    struct nlreq m;
+    nl_start(&m, 16, 0x400 | 0x200);
+    nl_fixed(&m, 16);
+    nl_attr(&m, 3, name, strlen(name) + 1);
+    unsigned info = nl_nest(&m, 18);
+    nl_attr(&m, 1, "bridge", 6);
+    nl_end(&m, info);
+    return nl_send(&m);
+}
+
+/* `ip link set NAME up [master MASTER]`. */
+static int nl_up(const char *name, const char *master) {
+    struct nlreq m;
+    nl_start(&m, 16, 0);
+    unsigned h = nl_fixed(&m, 16);
+    unsigned index = if_nametoindex(name), up = 1;
+    memcpy(m.b + h + 4, &index, 4);
+    memcpy(m.b + h + 8, &up, 4);
+    memcpy(m.b + h + 12, &up, 4);
+    if (master) {
+        unsigned b = if_nametoindex(master);
+        nl_attr(&m, 10, &b, 4);
+    }
+    return nl_send(&m);
+}
+
+/* `ip addr add ADDR/24 dev NAME`. */
+static int nl_addr(const char *name, in_addr_t addr) {
+    struct nlreq m;
+    nl_start(&m, 20, 0x400 | 0x200);
+    unsigned h = nl_fixed(&m, 8);
+    unsigned index = if_nametoindex(name);
+    m.b[h] = AF_INET;
+    m.b[h + 1] = 24;
+    memcpy(m.b + h + 4, &index, 4);
+    nl_attr(&m, 2, &addr, 4);
+    nl_attr(&m, 1, &addr, 4);
+    return nl_send(&m);
+}
+
+static int net_wait(int fd) {
+    char c;
+    return read(fd, &c, 1) == 1 ? 0 : -1;
+}
+
+static void net_signal(int fd) {
+    char c = 1;
+    if (write(fd, &c, 1) != 1) _exit(3);
+}
+
+/* The server's side: one connection at `addr`, answered per `stream`. */
+static void net_server(in_addr_t addr, int ready, int stream) {
+    int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(7200), .sin_addr = {addr}};
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (bind(s, (struct sockaddr *)&a, sizeof a) != 0 || listen(s, 1) != 0) _exit(4);
+    net_signal(ready);
+    int c = accept(s, NULL, NULL);
+    setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    static char buf[65536];
+    long got;
+    if (stream) {
+        while ((got = recv(c, buf, sizeof buf, 0)) > 0) {
+        }
+        send(c, "k", 1, 0);
+    } else {
+        while (recv(c, buf, 1, 0) == 1)
+            send(c, buf, 1, 0);
+    }
+    _exit(0);
+}
+
+/* The client's side: connected to `addr`, N round trips or N MiB; each's
+   microseconds, or -1. */
+static double net_client(in_addr_t addr, long n, int stream) {
+    int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(7200), .sin_addr = {addr}};
+    if (connect(s, (struct sockaddr *)&a, sizeof a) != 0) return -1;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    static char buf[65536];
+    double start = now_ns();
+    if (stream) {
+        for (long i = 0; i < n * 16; i++)
+            for (long sent = 0; sent < (long)sizeof buf;) {
+                long w = send(s, buf + sent, sizeof buf - sent, 0);
+                if (w <= 0) return -1;
+                sent += w;
+            }
+        shutdown(s, SHUT_WR);
+        if (recv(s, buf, 1, 0) != 1) return -1;
+    } else {
+        for (long i = 0; i < n; i++)
+            if (send(s, "p", 1, 0) != 1 || recv(s, buf, 1, 0) != 1) return -1;
+    }
+    double each = (now_ns() - start) / n / 1e3;
+    close(s);
+    return each;
+}
+
+/* A child that unshares a network namespace, tells `made`, and waits on
+   `go`; its pid. */
+static int net_child(int made, int go) {
+    int pid = fork();
+    if (pid != 0) return pid;
+    if (unshare(CLONE_NEWNET) != 0) _exit(5);
+    net_signal(made);
+    if (net_wait(go) != 0) _exit(6);
+    return 0;
+}
+
+/* Bring `lo` up in the caller's namespace. */
+static int net_lo_up(void) {
+    struct nlreq m;
+    nl_start(&m, 16, 0);
+    unsigned h = nl_fixed(&m, 16), index = 1, up = 1;
+    memcpy(m.b + h + 4, &index, 4);
+    memcpy(m.b + h + 8, &up, 4);
+    memcpy(m.b + h + 12, &up, 4);
+    return nl_send(&m);
+}
+
+/* `bench net WHAT N`. */
+static double net(const char *what, long n) {
+    int veth = strncmp(what, "veth-", 5) == 0;
+    int stream = strstr(what, "-stream") != NULL;
+    if (!veth && strncmp(what, "lo-", 3) != 0) return -1;
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0 || net_lo_up() != 0) return -1;
+    int made[2], go[2], ready[2], out[2];
+    if (pipe(made) || pipe(go) || pipe(ready) || pipe(out)) return -1;
+    in_addr_t server_addr = htonl(veth ? 0x0a030002 : 0x7f000001);
+    int server, client;
+    if (!veth) {
+        server = fork();
+        if (server == 0) net_server(server_addr, ready[1], stream);
+        if (net_wait(ready[0]) != 0) return -1;
+        double each = net_client(server_addr, n, stream);
+        waitpid(server, NULL, 0);
+        return each;
+    }
+    server = net_child(made[1], go[0]);
+    if (server == 0) {
+        if (net_lo_up() || nl_addr("eth0", server_addr) || nl_up("eth0", NULL)) _exit(7);
+        net_server(server_addr, ready[1], stream);
+    }
+    client = net_child(made[1], go[0]);
+    if (client == 0) {
+        in_addr_t own = htonl(0x0a030001);
+        if (net_lo_up() || nl_addr("eth0", own) || nl_up("eth0", NULL)) _exit(7);
+        if (net_wait(ready[0]) != 0) _exit(8);
+        double each = net_client(server_addr, n, stream);
+        if (write(out[1], &each, sizeof each) != sizeof each) _exit(9);
+        _exit(0);
+    }
+    if (net_wait(made[0]) || net_wait(made[0]) || nl_veth("ps", "eth0", server) ||
+        nl_veth("pc", "eth0", client) || nl_bridge("br0") || nl_up("ps", "br0") ||
+        nl_up("pc", "br0") || nl_up("br0", NULL)) {
+        /* The children wait for a go that will not come (each holds the
+           pipe's other end too): they end here. */
+        kill(server, SIGKILL);
+        kill(client, SIGKILL);
+        waitpid(client, NULL, 0);
+        waitpid(server, NULL, 0);
+        return -1;
+    }
+    net_signal(go[1]);
+    net_signal(go[1]);
+    double each = -1;
+    if (read(out[0], &each, sizeof each) != sizeof each) each = -1;
+    waitpid(client, NULL, 0);
+    waitpid(server, NULL, 0);
+    return each;
+}
+#else
+static double net(const char *what, long n) {
+    (void)what;
+    (void)n;
+    return -1;
+}
+#endif
+
 int main(int argc, char **argv) {
     if (argc < 2 || strcmp(argv[1], "exit") == 0) {
         return 0;
@@ -828,6 +1109,13 @@ int main(int argc, char **argv) {
             return 1;
         }
         printf("%.1f\n", each);
+    } else if (strcmp(argv[1], "net") == 0) {
+        double each = net(argv[2], argc > 3 ? atol(argv[3]) : 1000);
+        if (each < 0) {
+            fprintf(stderr, "net %s: failed, or not offered here\n", argv[2]);
+            return 1;
+        }
+        printf("%.2f\n", each);
     } else if (strcmp(argv[1], "x11") == 0) {
         double each = x11(argv[2], argc > 3 ? atol(argv[3]) : 1000);
         if (each < 0) {

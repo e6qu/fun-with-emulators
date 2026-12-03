@@ -571,6 +571,21 @@ pub fn made(nr: u64, a: &[u64; 6], result: i64) -> Vec<i32> {
         }
         // A new signalfd, not an existing one changed.
         n::SIGNALFD4 if a[0] as i32 == -1 => vec![result as i32],
+        // A namespace's descriptor: its owner's or parent's
+        // (`NS_GET_USERNS`, `NS_GET_PARENT`), or a process's
+        // (`PIDFD_GET_*_NAMESPACE`).
+        n::IOCTL if matches!(a[1], crate::nsfd::NS_GET_USERNS | crate::nsfd::NS_GET_PARENT) => {
+            vec![result as i32]
+        }
+        n::IOCTL
+            if (a[1] >> 8) & 0xff == fwe_abi::pidfd::PIDFS_IOCTL_MAGIC
+                && (a[1] >> 16) & 0x3fff == 0
+                && (fwe_abi::pidfd::PIDFD_GET_CGROUP_NAMESPACE
+                    ..=fwe_abi::pidfd::PIDFD_GET_TIME_FOR_CHILDREN_NAMESPACE)
+                    .contains(&(a[1] & 0xff)) =>
+        {
+            vec![result as i32]
+        }
         n::FCNTL if matches!(a[1], fcntl::F_DUPFD | fcntl::F_DUPFD_CLOEXEC) => {
             vec![result as i32]
         }

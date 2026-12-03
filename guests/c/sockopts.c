@@ -29,6 +29,8 @@ int close(int fd);
 int open(const char *path, int flags, ...);
 int unshare(int flags);
 int socketpair(int domain, int type, int protocol, int sv[2]);
+void *memcpy(void *d, const void *s, size_t n);
+int connect(int fd, const void *addr, socklen_t len);
 int pipe(int fds[2]);
 long write(int fd, const void *buf, size_t n);
 int shutdown(int fd, int how);
@@ -134,21 +136,52 @@ static int fastopen(void) {
 /* SO_PROTOCOL is the protocol a socket was made with (ICMP for a ping
  * socket, which takes a group in net.ipv4.ping_group_range: set in a
  * network namespace of its own); a Unix socket's error queue is empty
- * (EAGAIN). */
+ * (EAGAIN); SO_ACCEPTCONN tells whether a socket listens (a TCP one
+ * before and after listen, its accepted connection, a Unix one). */
 static int protocol(void) {
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr = 0x0100007f;
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    bind(srv, &a, sizeof a);
+    socklen_t al = sizeof a;
+    getsockname(srv, &a, &al);
+    int before = -1, after = -1, conn = -1, unix_listens = -1;
+    socklen_t len = sizeof before;
+    getsockopt(srv, 1, 30, &before, &len);
+    listen(srv, 1);
+    getsockopt(srv, 1, 30, &after, &len);
+    int cli = socket(AF_INET, SOCK_STREAM, 0);
+    connect(cli, &a, sizeof a);
+    int acc = accept(srv, 0, 0);
+    getsockopt(acc, 1, 30, &conn, &len);
+    int u = socket(1, SOCK_STREAM, 0);
+    /* An abstract name: Linux listens on no unbound Unix socket. */
+    struct {
+        unsigned short family;
+        char path[32];
+    } un;
+    memset(&un, 0, sizeof un);
+    un.family = 1;
+    memcpy(un.path + 1, "fwe-acceptconn", 14);
+    bind(u, &un, 2 + 15);
+    listen(u, 1);
+    getsockopt(u, 1, 30, &unix_listens, &len);
     unshare(0x40000000);
     int range = open("/proc/sys/net/ipv4/ping_group_range", 1);
     write(range, "0 2147483647", 12);
     close(range);
     int ping = socket(AF_INET, SOCK_DGRAM, 1);
     int p = -1;
-    socklen_t len = sizeof p;
+    len = sizeof p;
     getsockopt(ping, 1, 38, &p, &len);
     int sv[2];
     socketpair(1, SOCK_DGRAM, 0, sv);
     char b[4];
     long r = recv(sv[0], b, sizeof b, 0x2000);
     printf("ping protocol %d, unix error queue %ld errno %d\n", p, r, errno);
+    printf("listens: tcp %d then %d, accepted %d, unix %d\n", before, after, conn, unix_listens);
     return 0;
 }
 
@@ -242,7 +275,6 @@ static int changed(void) {
     return 0;
 }
 
-int connect(int fd, const void *addr, socklen_t len);
 long send(int fd, const void *buf, size_t n, int flags);
 
 /* A TCP socket's urgent data is EPOLLPRI. */

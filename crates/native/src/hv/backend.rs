@@ -67,7 +67,7 @@ impl Platform for HvPlatform {
     fn exit(&mut self, code: i32) -> ! {
         // Out of a descriptor table it shares, what only it holds handed on,
         // and out of an address space others share.
-        fwe_kernel::fdgroup::leave(true);
+        fwe_kernel::fdgroup::leave();
         super::group::leave(&stop_guest());
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         mark_exits();
@@ -83,7 +83,7 @@ impl Platform for HvPlatform {
     }
 
     fn kill_self(&mut self, sig: libc::c_int) -> ! {
-        fwe_kernel::fdgroup::leave(true);
+        fwe_kernel::fdgroup::leave();
         super::group::leave(&stop_guest());
         fwe_kernel::procreg::exiting(
             fwe_kernel::host::signal_to_linux(sig) as i32 | fwe_kernel::coredump::status_bit(),
@@ -222,7 +222,7 @@ pub(super) fn killed_by_group(e: i32) -> ! {
     let msg = b"fwe: a change of an address space shared with other processes could not be made in this one: killed\n";
     // SAFETY: writing a diagnostic to standard error.
     unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
-    fwe_kernel::fdgroup::leave(true);
+    fwe_kernel::fdgroup::leave();
     fwe_kernel::procreg::exiting(fwe_kernel::host::signal_to_linux(libc::SIGKILL) as i32);
     mem::finish_lazy();
     teardown();
@@ -476,7 +476,15 @@ pub(super) fn teardown() {
     let me = unsafe { libc::pthread_self() } as u64;
     match TEARING.compare_exchange(0, me, SeqCst, SeqCst) {
         Ok(_) => {}
-        Err(t) if t == me => return,
+        // This thread faulted (or panicked) tearing down: the teardown
+        // goes on from here once more, before the process can end; a fault
+        // in that too gives up.
+        Err(t) if t == me => {
+            thread_local!(static AGAIN: Cell<bool> = const { Cell::new(false) });
+            if AGAIN.replace(true) {
+                return;
+            }
+        }
         Err(_) => park(),
     }
     stop_guest();
@@ -502,10 +510,15 @@ pub(super) fn teardown() {
         }
     }
     retire_vcpu();
+    destroy_vm();
+}
+
+/// Destroy the VM, its vCPUs gone ([`teardown`]).
+fn destroy_vm() {
     // SAFETY: destroying this process's VM, every vCPU gone.
     let rc = unsafe { hv_vm_destroy() };
     if rc == 0 {
-        VM_LIVE.store(false, SeqCst);
+        VM_LIVE.store(false, std::sync::atomic::Ordering::SeqCst);
     } else {
         let msg = b"fwe: the VM could not be destroyed before exit\n";
         // SAFETY: writing a diagnostic to standard error.
@@ -517,7 +530,7 @@ pub(super) fn teardown() {
 fn exit_thread(code: i32) -> ! {
     use std::sync::atomic::Ordering::SeqCst;
     if crate::LIVE_THREADS.fetch_sub(1, SeqCst) == 1 {
-        fwe_kernel::fdgroup::leave(true);
+        fwe_kernel::fdgroup::leave();
         super::group::leave(&stop_guest());
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         mark_exits();
@@ -685,11 +698,31 @@ const FAULT_SIGNALS: [libc::c_int; 5] =
 /// which the kernel's checked copies recover from (`EFAULT`), or a signal
 /// from outside fwe: either way the VM goes, and the process ends of the
 /// signal's default action. It never runs on without its VM.
-extern "C" fn on_fault(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     if let Some(note) = fwe_kernel::signote::take(sig) {
         let lsig = host::signal_to_linux(sig);
         landed(sig, || host::sent_info(lsig, note));
         return;
+    }
+    // A fault signal whose syndrome is no abort of the instruction it
+    // interrupts is no fault of fwe's here (the guest's faults are the
+    // VM's exits, never the host's signals): one a process that is not
+    // fwe's sent, a signal for the guest, or one the host left pending
+    // from a fault already handled, whose instruction faults again if it
+    // still does ([`crate::trap`]'s handler tells them apart so too).
+    if matches!(sig, libc::SIGSEGV | libc::SIGBUS) {
+        // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
+        let esr = unsafe { (*(*(ctx as *mut crate::trap::Ucontext)).uc_mcontext).es.esr };
+        if !matches!((esr >> 26) & 0x3f, 0x20 | 0x21 | 0x22 | 0x24 | 0x25 | 0x26) {
+            // SAFETY: `info` is valid for SA_SIGINFO handlers.
+            let code = unsafe { (*info).si_code };
+            if code > 0 && code < 0x10000 {
+                return;
+            }
+            // SAFETY: `info` is valid for SA_SIGINFO handlers.
+            landed(sig, || unsafe { host::signal_info(sig, info) });
+            return;
+        }
     }
     // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
     let ss = unsafe { &mut (*(*(ctx as *mut crate::trap::Ucontext)).uc_mcontext).ss };
@@ -1588,7 +1621,7 @@ fn exec_program(path: Vec<u8>, argv: u64, envp: u64) -> i64 {
         mem::finish_lazy();
         // Out of the descriptor table and address space others share: the
         // new program's are its own.
-        fwe_kernel::fdgroup::leave(false);
+        fwe_kernel::fdgroup::leave();
         super::group::leave(&stop_guest());
         teardown();
         record::event("execve", &path);

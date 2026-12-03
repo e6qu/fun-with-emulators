@@ -96,7 +96,7 @@ fn kernel() -> fwe_kernel::klock::Exclusive<'static, Option<fwe_kernel::Kernel<N
 /// Write a diagnostic directly to the host's standard error, and to the
 /// trace file when the run traces to one (a process's standard error can
 /// lead nowhere: a sandbox's stub's). Async-signal-safe.
-fn report(message: &str) {
+pub(crate) fn report(message: &str) {
     // SAFETY: `message` is a valid buffer of its length.
     unsafe { libc::write(2, message.as_ptr().cast(), message.len()) };
     fwe_kernel::trace::write_raw(message.as_bytes());
@@ -971,7 +971,13 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
             }
             Err(e) => fwe_abi::err(e),
         };
-        kernel().as_mut().unwrap().complete_syscall(&mut regs, nr, &args, r);
+        let mut guard = kernel();
+        let k = guard.as_mut().unwrap();
+        // A `CLONE_PIDFD` descriptor, in a table shared with other
+        // processes ([`fwe_kernel::fdgroup`]).
+        let r = if fwe_kernel::fdgroup::active() { k.fds_after(nr, &args, r) } else { r };
+        k.complete_syscall(&mut regs, nr, &args, r);
+        drop(guard);
         // The parent's event stop, the child's pid its message, before
         // what is pending is delivered, as Linux's in the call.
         if r > 0
@@ -1500,8 +1506,13 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     // Below a stack that grows down (`MAP_GROWSDOWN`): it grows, and the
     // access is retried. The guest's records decide, not the host's
     // signal: below the stack is the guest's room, reserved without
-    // access, where macOS raises `SIGBUS` rather than `SIGSEGV`.
-    if !exec && kernel().as_mut().is_some_and(|k| k.stack_fault(addr)) {
+    // access, where macOS raises `SIGBUS` rather than `SIGSEGV`. (Only
+    // an access's fault: an instruction's, `SIGILL` or `SIGFPE`, has its
+    // `pc` for an address.)
+    if matches!(sig, libc::SIGSEGV | libc::SIGBUS)
+        && !exec
+        && kernel().as_mut().is_some_and(|k| k.stack_fault(addr))
+    {
         fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Grown, began);
         return;
     }

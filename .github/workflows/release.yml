@@ -97,8 +97,10 @@ jobs:
           fi
           mkdir -p "gvisor-dist/v$version"
           for b in asahi-16k upstream; do
+            # The build whole: runsc, gvisor-bin, the licenses and NOTICE
+            # (and the port's patch).
             tar -czf "gvisor-dist/v$version/fwe-$version-gvisor-$b.tar.gz" \
-              -C "$RUNNER_TEMP/gvisor/$b" runsc gvisor-bin
+              -C "$RUNNER_TEMP/gvisor/$b" .
           done
           (cd "gvisor-dist/v$version" && shasum -a 256 fwe-*-gvisor-*.tar.gz > "fwe-$version-gvisor.sha256")
           cat "gvisor-dist/v$version/fwe-$version-gvisor.sha256"
@@ -116,7 +118,7 @@ jobs:
           [ "$GITHUB_REF_TYPE" = tag ] || version="0.0.0-${GITHUB_SHA::7}"
           name="fwe-$version-macos-arm64"
           mkdir -p "dist/$name"
-          cp target/release/fwe LICENSE README.md "dist/$name/"
+          cp target/release/fwe tools/fwe-fetch LICENSE README.md "dist/$name/"
           # ditto keeps the signature; zip, as notarytool takes.
           (cd dist && ditto -c -k --keepParent "$name" "$name.zip")
           echo "name=$name" >> "$GITHUB_OUTPUT"

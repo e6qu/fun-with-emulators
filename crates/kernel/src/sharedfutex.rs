@@ -298,10 +298,17 @@ pub fn wait(uaddr: u64, val: u32, deadline: Option<Instant>, bits: u32) -> i64 {
     let (Some(t), Some(key)) = (table(), key_of(uaddr)) else {
         return crate::futex::wait_private_bits(uaddr, val, deadline, bits);
     };
-    let Some((i, _)) = take_slot(t, key, bits, 0) else {
+    let Some((i, waiting)) = take_slot(t, key, bits, 0) else {
         return err(errno::ENOMEM);
     };
     let slot = &t[i];
+    // Keyed by this process before a group formed for its address space,
+    // and taken after the group's waiters were moved to its key
+    // ([`group_formed`]): moved so itself.
+    let g = crate::mmgroup::group();
+    if g != 0 && key[0] == u64::from(me()) && key[2] == 0 {
+        rekey(slot, waiting, [g, key[1], 0]);
+    }
     // Waiting before the word is read again: a waker that changed it first
     // is seen here, and one that changes it after finds this slot.
     match crate::futex::load(uaddr) {
@@ -505,6 +512,44 @@ pub fn wake(uaddr: u64, count: u32, bits: u32) -> i64 {
     })
 }
 
+/// Move waiting slot `s` (in `state`) to key `to`, as a requeue moves one:
+/// held while its key changes, so no wake claims it half moved, and in a
+/// new generation. Whether it was moved (not claimed first).
+fn rekey(s: &Slot, state: u32, to: [u64; 3]) -> bool {
+    if s.state.compare_exchange(state, with_state(state, MOVING), SeqCst, SeqCst).is_err() {
+        return false;
+    }
+    s.key[0].store(to[0], SeqCst);
+    s.key[1].store(to[1], SeqCst);
+    s.key[2].store(to[2], SeqCst);
+    s.state.store(next(state, WAITING), SeqCst);
+    // SAFETY: as in [`wake`]: the waiter goes back to sleep on the new
+    // state.
+    unsafe { __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0) };
+    true
+}
+
+/// This process's private memory is group `g`'s from now on
+/// ([`crate::mmgroup`]): its waiters on futexes there, keyed by the
+/// process ([`key_of`]), are keyed by the group, as later ones are, so a
+/// wake from any member finds them.
+pub fn group_formed(g: u64) {
+    let Some(t) = table() else { return };
+    let (pid, start) = me_proc();
+    for s in in_use(t) {
+        let state = s.state.load(SeqCst);
+        if st(state) == WAITING
+            && s.owner.load(SeqCst) == pid
+            && s.owner_start.load(SeqCst) == start
+            && s.key[0].load(SeqCst) == u64::from(pid)
+            && s.key[2].load(SeqCst) == 0
+        {
+            let host = s.key[1].load(SeqCst);
+            rekey(s, state, [g, host, 0]);
+        }
+    }
+}
+
 /// `FUTEX_CMP_REQUEUE` (and `FUTEX_REQUEUE`) of shared futexes: wake up
 /// to `wake` waiters of the futex at guest `uaddr`, then move up to
 /// `requeue` of the rest to the futex at `uaddr2`: the number woken and
@@ -517,21 +562,7 @@ pub fn requeue(uaddr: u64, wake_n: u32, requeue_n: u32, uaddr2: u64) -> i64 {
     // A waiter sleeps on its slot, not the word: moving it is changing its
     // key, while it is held so no wake claims it half moved, and in a new
     // generation, so a wake that saw it on `from` does not claim it after.
-    let moved = claim(t, from, u32::MAX, requeue_n, |s, state| {
-        if s.state.compare_exchange(state, with_state(state, MOVING), SeqCst, SeqCst).is_err() {
-            return false;
-        }
-        s.key[0].store(to[0], SeqCst);
-        s.key[1].store(to[1], SeqCst);
-        s.key[2].store(to[2], SeqCst);
-        s.state.store(next(state, WAITING), SeqCst);
-        // SAFETY: as in [`wake`]: the waiter goes back to sleep on the new
-        // state.
-        unsafe {
-            __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0)
-        };
-        true
-    });
+    let moved = claim(t, from, u32::MAX, requeue_n, |s, state| rekey(s, state, to));
     woken + moved
 }
 

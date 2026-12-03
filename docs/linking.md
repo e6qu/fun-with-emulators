@@ -1,46 +1,43 @@
 # How programs are built and loaded: Linux and macOS on arm64
 
-This document is background, not fwe: how a program is built and
-started on Linux and on macOS, both on arm64. It covers object files,
-relocations, static and dynamic linking, position independence and the
-code each kind of build makes, virtual memory, `__PAGEZERO`, ASLR,
-thread-local storage, and how a kernel and a loader start a program.
-The instruction set and the calling conventions, `x18` among them, are
-in [arm64.md](arm64.md); what fwe does with all of this is in
-[linux-on-macos.md](linux-on-macos.md), and how it is built in
-[architecture.md](architecture.md).
+Background, not fwe: how a program is built and started on Linux and on
+macOS, both on arm64. The instruction set and the calling conventions,
+`x18` among them, are in [arm64.md](arm64.md); what fwe does with all of
+this is in [linux-on-macos.md](linux-on-macos.md), and how fwe is built
+in [architecture.md](architecture.md).
 
 ## From source to a running program
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
 flowchart LR
-    src["source (.c, .rs, .go)"] -- compile --> obj["object files (.o): code, data, symbols, relocations"]
+    src["source<br/>(.c, .rs, .go)"] -- compile --> obj["object files (.o):<br/>code, data, symbols,<br/>relocations"]
     obj -- archive --> ar["static library (.a)"]
     obj -- link --> exe["executable"]
     ar -- link --> exe
-    obj -- link --> so["shared library (.so / .dylib)"]
-    exe -- "execve / posix_spawn" --> proc["process: the kernel maps the file, a loader finishes the job"]
-    so -- "loaded by the dynamic linker" --> proc
+    obj -- link --> so["shared library<br/>(.so / .dylib)"]
+    exe -- "execve / posix_spawn" --> proc["process: the kernel<br/>maps the file, a loader<br/>finishes the job"]
+    so -- "loaded by the<br/>dynamic linker" --> proc
 ```
 
-- **Compiling** turns each source file into an object file: machine code
-  and data in *sections* (`.text` for code, `.data` and `.bss` for
-  variables, `.rodata` for constants), a *symbol table* naming what the
-  file defines and what it needs, and *relocations*: notes saying "this
-  instruction or word is to hold the address of that symbol, once it is
-  known".
-- **Linking** puts object files together into one image: it lays the
-  sections out at addresses, resolves each symbol to an address, and
-  applies the relocations it can. Whatever it cannot resolve yet (an
-  address that depends on where the image will be loaded, or a symbol in
-  a shared library) it leaves as a *dynamic relocation* for the loader.
-- **Loading** maps the image into a process and applies those remaining
-  relocations, then jumps to the entry point.
+- **Compiling** turns each source file into an object file holding:
+  - machine code and data in *sections*: `.text` (code), `.data` and
+    `.bss` (variables), `.rodata` (constants);
+  - a *symbol table*: what the file defines and what it needs;
+  - *relocations*: notes saying "this instruction or word is to hold the
+    address of that symbol, once it is known".
+- **Linking** joins object files into one image: it lays the sections
+  out at addresses, resolves each symbol to an address and applies the
+  relocations it can. What it cannot resolve yet (an address that
+  depends on where the image is loaded, or a symbol in a shared library)
+  it leaves as a *dynamic relocation* for the loader.
+- **Loading** maps the image into a process, applies the remaining
+  relocations and jumps to the entry point.
 
 ## File formats: ELF and Mach-O
 
-Linux uses ELF (Executable and Linkable Format); macOS uses Mach-O. They
-carry the same kinds of thing under different names.
+Linux uses ELF (Executable and Linkable Format), macOS Mach-O: the same
+kinds of thing under different names.
 
 | | ELF (Linux) | Mach-O (macOS) |
 |---|---|---|
@@ -55,17 +52,17 @@ carry the same kinds of thing under different names.
 | Symbol names | as written: `main` | with a leading underscore: `_main` |
 | Inspect with | `readelf`, `objdump`, `file`, `ldd` | `otool -l`, `otool -L`, `dyld_info`, `nm`, `file`, `vmmap` |
 
-An ELF file has two views: *sections* for the linker and *segments* for
-the loader. The loader never needs the section headers, so a stripped
-binary can drop them along with its symbol table. Each `PT_LOAD` segment
-says where in memory a range of the file goes and with which
-protections (read, write, execute).
+An ELF file has two views: *sections* for the linker, *segments* for the
+loader. Each `PT_LOAD` segment says where in memory a range of the file
+goes and with which protections (read, write, execute). The loader never
+reads the section headers, so a stripped binary can drop them along with
+its symbol table.
 
 ## Relocations and how arm64 code reaches addresses
 
-arm64 instructions are 32 bits wide, so no single instruction holds a
-64-bit address. Code reaches an address in one of these ways, and each
-has its relocation kind (ELF's `R_AARCH64_*` names):
+Instructions are 32 bits wide, so none holds a 64-bit address. Code
+reaches an address in one of these ways, each with its relocation kind
+(ELF's `R_AARCH64_*` names):
 
 | Form | Instructions | Reach | Relocation |
 |---|---|---|---|
@@ -77,21 +74,19 @@ has its relocation kind (ELF's `R_AARCH64_*` names):
 | A pointer through the GOT | `adrp` + `ldr` of a GOT slot | any | `ADR_GOT_PAGE`, `LD64_GOT_LO12_NC` |
 
 Compilers use the PC-relative forms by default (the *small code model*:
-code and data within 4 GiB of each other). Code built so reaches its own
-code and data relative to where it runs, and its only absolute addresses
-are the pointers stored in its data: function-pointer tables, string
-tables, constructor lists (`.init_array`), vtables. The *large code
-model* (`-mcmodel=large`) builds addresses with `movz`/`movk` instead.
+code and data within 4 GiB of each other). Such code reaches its own code
+and data relative to where it runs; its only absolute addresses are the
+pointers stored in its data: function-pointer tables, string tables,
+constructor lists (`.init_array`), vtables. The *large code model*
+(`-mcmodel=large`) builds addresses with `movz`/`movk` instead.
 
-**The GOT** (global offset table) is a table of pointers the loader
-fills in. Code that needs the address of something whose location is
-not known at link time (a symbol in another library, or one that can be
-interposed) loads it from a GOT slot rather than computing it.
-
-**The PLT** (procedure linkage table) holds small stubs for calls into
-other libraries: `bl printf` goes to a stub that jumps through a GOT
-slot. macOS calls the same stubs `__stubs` and their slots `__got` (or
-`__auth_got`, signed pointers, in Apple's own `arm64e` binaries).
+- **The GOT** (global offset table): pointers the loader fills in. Code
+  that needs an address unknown at link time (a symbol in another
+  library, or one that can be interposed) loads it from a GOT slot.
+- **The PLT** (procedure linkage table): stubs for calls into other
+  libraries. `bl printf` goes to a stub that jumps through a GOT slot.
+  macOS calls the stubs `__stubs` and their slots `__got` (`__auth_got`,
+  signed pointers, in Apple's own `arm64e` binaries).
 
 **Dynamic relocations** are what the linker leaves for the loader:
 
@@ -103,27 +98,26 @@ slot. macOS calls the same stubs `__stubs` and their slots `__got` (or
 | `.rela.dyn`, `.rela.plt` tables | chained fixups (`LC_DYLD_CHAINED_FIXUPS`), or rebase and bind opcodes in older binaries | where they are kept |
 
 macOS's *chained fixups* encode each place to fix inside the pointer
-slot itself, linking the slots of a page into a chain, so the file needs
-no separate table and `dyld` touches only pages that hold pointers.
+slot itself and link a page's slots into a chain: the file needs no
+separate table, and `dyld` touches only the pages that hold pointers.
 
 **Relocations a link keeps.** A linked executable normally holds only
-the dynamic relocations; the linker drops the rest once it has applied
-them. `ld --emit-relocs` (`-Wl,--emit-relocs`) keeps them all as
-`.rela.text`, `.rela.data` and so on: tools that rearrange code after
-linking (BOLT, for one) need them, and a whole image can then be moved
-to another address with every absolute address it holds updated.
+its dynamic relocations; the linker drops the rest once applied.
+`ld --emit-relocs` (`-Wl,--emit-relocs`) keeps them all as `.rela.text`,
+`.rela.data` and so on. Tools that rearrange code after linking (BOLT,
+for one) need them, and with them a whole image can be moved to another
+address with every absolute address it holds updated.
 
 ## Static and dynamic linking
 
-**Static linking** copies the code the program uses out of static
-libraries (`.a` archives of object files) into the executable. The
-result needs nothing else at run time: no loader, no libraries.
-
-**Dynamic linking** leaves the code in shared libraries, loaded when the
-program starts. Many processes share one copy of a library's pages, a
-fixed library reaches every program that uses it, and the executable
-stays small. The price is a loader that runs before `main`, and a
-program that depends on the libraries present on the system.
+- **Static linking** copies the code the program uses out of static
+  libraries (`.a` archives of object files) into the executable. The
+  result needs no loader and no libraries at run time.
+- **Dynamic linking** leaves the code in shared libraries, loaded when
+  the program starts. Processes share one copy of a library's pages, a
+  fixed library reaches every program that uses it, and the executable
+  stays small. The price: a loader runs before `main`, and the program
+  depends on the libraries present on the system.
 
 | | Linux | macOS |
 |---|---|---|
@@ -131,15 +125,15 @@ program that depends on the libraries present on the system.
 | Fully static executables | supported: the kernel loads them, and the system call interface is stable | not supported: every program links `libSystem.dylib`, the only stable interface to the kernel |
 | A library's name | its *soname* (`libc.so.6`), recorded in each program's `DT_NEEDED` | its *install name* (`/usr/lib/libSystem.B.dylib`, `@rpath/libfoo.dylib`), recorded in `LC_LOAD_DYLIB` |
 | Where libraries are searched | `DT_RUNPATH`/`DT_RPATH`, `LD_LIBRARY_PATH`, `/etc/ld.so.cache`, default directories | the install name's path; `@rpath`, `@executable_path` and `@loader_path` expand against the program |
-| Symbol lookup | one global scope: the first library that defines a name wins for everyone (*interposition*; `LD_PRELOAD` puts a library first) | *two-level namespace*: each import names the library it comes from; interposing takes an `__interpose` section or `DYLD_INSERT_LIBRARIES`, which macOS ignores for protected programs |
+| Symbol lookup | one global scope: the first library that defines a name wins for everyone (*interposition*; `LD_PRELOAD` puts a library first) | *two-level namespace*: each import names its library; interposing takes an `__interpose` section or `DYLD_INSERT_LIBRARIES`, which macOS ignores for protected programs |
 | Versions | glibc's *symbol versioning* (`memcpy@GLIBC_2.17`) keeps old behaviour for old programs | a library's compatibility version, checked at load |
-| Binding | lazily by default (a PLT slot is resolved on its first call), or all at start with `-z now` / `BIND_NOW`; `RELRO` then makes the GOT read-only | at load; binaries with chained fixups have no lazy binding |
+| Binding | lazy by default (a PLT slot is resolved on its first call), or all at start with `-z now` / `BIND_NOW`; `RELRO` then makes the GOT read-only | at load; binaries with chained fixups have no lazy binding |
 | System libraries | files on disk, mapped one by one | the *dyld shared cache*: all system libraries pre-linked into one image, mapped into every process; the individual files are not on disk |
 
 ## Position independence
 
-Where an image can be loaded decides how much fixing up it needs, and
-by whom:
+Where an image can be loaded decides how much fixing up it needs, and by
+whom:
 
 | Kind | ELF type | Loads at | Fixed up by | Built with |
 |---|---|---|---|---|
@@ -148,30 +142,29 @@ by whom:
 | Static PIE | `ET_DYN` without `PT_INTERP` | anywhere | itself: its start-up code (`rcrt1.o`) applies its own `RELATIVE` relocations before the C library starts | `-static-pie` |
 | Shared library (PIC) | `ET_DYN`, usually with `DT_SONAME` | anywhere | the dynamic linker | `-fPIC -shared` |
 
-`file` names them: "dynamically linked, interpreter …" for a PIE,
-"static-pie linked" for a static PIE, "statically linked" for a
-fixed-address static executable. A static PIE and a shared library are
-both `ET_DYN` without an interpreter; the `DF_1_PIE` flag in the dynamic
-section marks the executable.
-
-On arm64 position independence costs almost nothing: code already reaches
-its own code and data PC-relatively, so a PIE differs from a
-fixed-address build mainly in the pointers stored in its data, which the
-loader adjusts once. On 32-bit x86, which has no PC-relative data
-access, it costs a register and several percent, which is why some
-packages opt out; how distributions build theirs is in
-[linux-on-macos.md](linux-on-macos.md#how-distributions-build-their-programs).
-
-**Link addresses.** A fixed-address executable goes where its linker put
-it: GNU ld at `0x400000` (4 MiB), LLVM's lld at `0x200000`, Go's linker
-at `0x10000` (64 KiB). macOS's linker produces only position-independent
-arm64 executables, and every arm64 process keeps its lowest 4 GiB
-unmapped ([`__PAGEZERO`](#__pagezero-the-unmapped-bottom-of-a-macos-process)).
+- **Telling them apart.** `file` says "dynamically linked, interpreter
+  …" for a PIE, "static-pie linked" for a static PIE, "statically
+  linked" for a fixed-address static executable. A static PIE and a
+  shared library are both `ET_DYN` without an interpreter; the
+  `DF_1_PIE` flag in the dynamic section marks the executable.
+- **Cost.** On arm64 almost none: code reaches its own code and data
+  PC-relatively anyway, so a PIE differs from a fixed-address build
+  mainly in the pointers stored in its data, which the loader adjusts
+  once. On 32-bit x86, which has no PC-relative data access, it costs a
+  register and several percent, which is why some packages opt out; how
+  distributions build theirs is in
+  [linux-on-macos.md](linux-on-macos.md#how-distributions-build-their-programs).
+- **Link addresses.** A fixed-address executable goes where its linker
+  put it: GNU ld at `0x400000` (4 MiB), LLVM's lld at `0x200000`, Go's
+  linker at `0x10000` (64 KiB). macOS's linker makes only
+  position-independent arm64 executables, and every arm64 process keeps
+  its lowest 4 GiB unmapped
+  ([`__PAGEZERO`](#__pagezero-the-unmapped-bottom-of-a-macos-process)).
 
 ## What the code looks like: fixed-address, PIE and static PIE
 
-One small program, compiled and linked three ways, then disassembled.
-The output below is real, cut to the lines that matter.
+One small program, built three ways and disassembled. The output is
+real, cut to the lines that matter.
 
 ```c
 /* demo.c */
@@ -218,14 +211,14 @@ records what it still needs as relocations. `main` from `-fPIE`,
 34:  ldrb  w8, [x8]
 ```
 
-- `counter`, defined in this file, is reached PC-relatively: `adrp` to
-  its 4 KiB page, then a load at the low 12 bits.
-- `other_value` might live in a shared library, at an address no one knows
+- `counter`, defined here, is reached PC-relatively: `adrp` to its
+  4 KiB page, then a load at the low 12 bits.
+- `other_value` might live in a shared library, at an address unknown
   until the program runs, so `-fPIE` reaches it through a GOT slot: the
-  first `ldr` fetches its address, the second its value. With
-  `-fno-pic` the compiler reaches it directly instead, as it does
-  `counter` (were it then in a shared library, the linker would copy it
-  into the executable: a *copy relocation*).
+  first `ldr` fetches its address, the second its value. With `-fno-pic`
+  the compiler reaches it directly, like `counter` (were it then in a
+  shared library, the linker would copy it into the executable: a *copy
+  relocation*).
 - `other_func` is a plain `bl`; the linker decides whether it lands on
   the function or on a PLT stub.
 - `names[1]` is loaded from data: a pointer stored in the image.
@@ -245,16 +238,16 @@ ldr  x8,  [x8, #0xd08]  ; names[1] ldr  x8,  [x8, #0x268] ; names[1]   ldr  x8, 
 ```
 
 The three are the same code. Every address is reached PC-relatively
-(`adrp` prints the page it will reach when the image runs where it was
-linked), so none of these instructions changes when the image is loaded
-elsewhere. What differs:
+(`adrp` prints the page it reaches when the image runs where it was
+linked), so no instruction changes when the image loads elsewhere. They
+differ in:
 
-- **`other_value`.** The fixed-address build loads it directly, one load.
-  Both PIEs go through the GOT, two loads.
+- **`other_value`.** The fixed-address build loads it directly, one
+  load; both PIEs go through the GOT, two loads.
 - **`other_func`.** In the static builds the call lands on the function
   itself. In the dynamic PIE it lands on a PLT stub, which jumps through
-  a GOT slot the dynamic linker fills (`x16` and `x17` are the
-  registers the arm64 ABI sets aside for such stubs):
+  a GOT slot the dynamic linker fills (`x16` and `x17` are the registers
+  the arm64 ABI sets aside for such stubs):
 
   ```
   other_func@plt:
@@ -275,19 +268,19 @@ elsewhere. What differs:
 A fixed-address image is finished at link time: its pointers are final
 and nothing runs before `_start`. A PIE's pointers are written at load
 time: each `R_AARCH64_RELATIVE` says "store the load address plus this
-addend here" (the addend is in the relocation, `RELA`, so the slot in
+addend here" (`RELA`: the addend is in the relocation, so the slot in
 the file stays zero).
 
 ### Who applies them
 
-In the **dynamic PIE**, the dynamic linker does: it is mapped by the
-kernel, relocates itself, maps `libother.so`, applies the `RELATIVE`
-entries, finds `other_value` and `other_func` in the library for the
-`GLOB_DAT` and `JUMP_SLOT` slots, and jumps to the program's entry.
+**In the dynamic PIE, the dynamic linker.** The kernel maps it; it
+relocates itself, maps `libother.so`, applies the `RELATIVE` entries,
+finds `other_value` and `other_func` in the library for the `GLOB_DAT`
+and `JUMP_SLOT` slots, and jumps to the program's entry.
 
-In the **static PIE**, the program does it itself. Its `_start` (from
+**In the static PIE, the program itself.** Its `_start` (from
 `rcrt1.o`) finds its own dynamic section PC-relatively and hands it to
-the start-up code, before any other code runs:
+the start-up code before any other code runs:
 
 ```
 _start:
@@ -309,8 +302,8 @@ for each entry in .rela.dyn:
 /* then start the C library and call main, as a non-PIE would */
 ```
 
-The relocating code itself uses no pointer stored in data, only
-PC-relative addressing, because none has been fixed yet.
+The relocating code uses only PC-relative addressing, no pointer stored
+in data, because none is fixed yet.
 
 ### The same function on macOS
 
@@ -328,62 +321,61 @@ clang for `arm64-apple-macos`, the object file:
 34:  ldrsb w8, [x8]
 ```
 
-The same instructions under other names: Mach-O's relocations are
-`PAGE21`/`PAGEOFF12` for `adrp` and its low 12 bits, `GOT_LOAD_*` for a
-GOT slot, symbols carry a leading underscore, and in assembly source the
-forms are written `_counter@PAGE`, `_counter@PAGEOFF` and
-`_other_value@GOTPAGE`. One ABI difference shows: `char` is signed on
-Apple's platforms (`ldrsb`) and unsigned on Linux arm64 (`ldrb`).
+The same instructions under other names:
+
+- Mach-O's relocations are `PAGE21`/`PAGEOFF12` for `adrp` and its low
+  12 bits, and `GOT_LOAD_*` for a GOT slot.
+- Symbols carry a leading underscore; in assembly source the forms are
+  written `_counter@PAGE`, `_counter@PAGEOFF` and
+  `_other_value@GOTPAGE`.
+- One ABI difference shows: `char` is signed on Apple's platforms
+  (`ldrsb`) and unsigned on Linux arm64 (`ldrb`).
 
 ### Why this matters for moving a program
 
 All three builds reach their own code and data PC-relatively, so the
-instructions are right wherever the image goes, as long as code and
-data move together. Only the pointers stored in data, and any address
-built with `movz`/`movk`, depend on where the image is. A PIE lists
-those places in its dynamic relocations; a fixed-address executable
-throws the list away at link time, unless it was linked with
-`--emit-relocs`.
+instructions are right wherever the image goes, as long as code and data
+move together. Only the pointers stored in data, and any address built
+with `movz`/`movk`, depend on where the image is. A PIE lists those
+places in its dynamic relocations; a fixed-address executable throws the
+list away at link time, unless linked with `--emit-relocs`.
 
 ## Virtual memory on arm64
 
 Every address a program uses is *virtual*: the CPU's memory management
 unit (MMU) translates it to a physical address through page tables the
 kernel builds. The hardware is the same under both kernels; how each
-kernel fills in the tables, and what it lets programs ask for, differs.
+fills in the tables, and what it lets programs ask for, differs.
 
 ### Translation
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
 flowchart LR
-    va["virtual address from a load, store or fetch"] --> tlb{"in the TLB?"}
-    tlb -- yes --> pa["physical address, with permissions checked"]
-    tlb -- no --> walk["hardware walks the page tables from TTBR0 (user) or TTBR1 (kernel)"]
-    walk -- "entry valid" --> fill["entry cached in the TLB"] --> pa
-    walk -- "no entry, or not permitted" --> fault["exception to the kernel: a page fault"]
-    fault --> fix["kernel maps the page (demand paging, copy-on-write) and retries"]
-    fault --> sig["or delivers SIGSEGV / SIGBUS"]
+    va["virtual address from<br/>a load, store or fetch"] --> tlb{"in the TLB?"}
+    tlb -- yes --> pa["physical address,<br/>permissions checked"]
+    tlb -- no --> walk["hardware walks the<br/>page tables from TTBR0<br/>(user) or TTBR1 (kernel)"]
+    walk -- "entry valid" --> fill["entry cached<br/>in the TLB"] --> pa
+    walk -- "no entry, or<br/>not permitted" --> fault["exception to the kernel:<br/>a page fault"]
+    fault --> fix["kernel maps the page<br/>(demand paging,<br/>copy-on-write), retries"]
+    fault --> sig["or delivers<br/>SIGSEGV / SIGBUS"]
 ```
 
-- **Two halves.** arm64 splits the address space: the lower half
-  (addresses starting `0x0000…`) is translated through `TTBR0_EL1`, the
-  upper half (`0xffff…`) through `TTBR1_EL1`. Linux and XNU both put user
-  space in the lower half, one table per process, and the kernel in the
-  upper half, shared by all. A context switch changes `TTBR0` only.
+- **Two halves.** The lower half of the address space (addresses
+  starting `0x0000…`) is translated through `TTBR0_EL1`, the upper half
+  (`0xffff…`) through `TTBR1_EL1`. Linux and XNU both put user space in
+  the lower half, one table per process, and the kernel in the upper
+  half, shared by all. A context switch changes `TTBR0` only.
 - **Page tables** are trees: each level's entry points to the next
   level's table, the last to a page. An entry can also stop early and
-  map a whole *block* at once.
-- **The TLB** caches translations. Entries are tagged with an ASID
-  (address space ID), so a switch between processes need not flush it;
-  when the kernel changes a mapping it invalidates the stale entries
-  (`tlbi`).
+  map a whole *block*.
+- **The TLB** caches translations, tagged with an ASID (address space
+  ID), so a switch between processes need not flush it; when the kernel
+  changes a mapping it invalidates the stale entries (`tlbi`).
 - **Permissions** live in each entry: readable, writable, executable for
-  user code (`UXN`) and for the kernel (`PXN`). The kernel is barred
-  from touching user memory except through its explicit copy routines
-  (`PAN`), and from executing it at all.
-- **A fault** on a missing or forbidden page traps to the kernel, which
-  either supplies the page and retries the instruction, or sends the
-  process a signal.
+  user code (`UXN`) and for the kernel (`PXN`). The kernel cannot touch
+  user memory except through its explicit copy routines (`PAN`), nor
+  execute it at all.
 
 ### Page sizes
 
@@ -395,14 +387,15 @@ The *granule* sets the page size and the shape of the tree:
 | 16 KiB | 2048 | 4 (3 for 47 bits) | 32 MiB | 128 pages (2 MiB) | macOS; Linux on Apple Silicon (Asahi) and some servers |
 | 64 KiB | 8192 | 3 | 512 MiB | 32 pages (2 MiB) | some Linux server distributions |
 
-The page size is a kernel choice, fixed for each process. Apple's CPUs
-offer the 4 KiB granule as well as 16 KiB, and macOS runs Rosetta 2's
-x86 processes with it; its own arm64 processes always have 16 KiB pages.
-A Linux program asks for the page size (`sysconf(_SC_PAGESIZE)`,
-`AT_PAGESZ`) rather than assuming 4 KiB, and ELF segments are aligned
-to 64 KiB by default (`p_align`, from GNU ld and lld on arm64), so most
-binaries load under any of the three; the exceptions are programs that
-assumed 4 KiB pages when built (some memory allocators, for one).
+- The page size is a kernel choice, fixed for each process. Apple's CPUs
+  offer the 4 KiB granule as well as 16 KiB: macOS runs Rosetta 2's x86
+  processes with 4 KiB pages, its own arm64 processes always with
+  16 KiB.
+- A Linux program asks for the page size (`sysconf(_SC_PAGESIZE)`,
+  `AT_PAGESZ`) rather than assuming 4 KiB, and GNU ld and lld on arm64
+  align ELF segments to 64 KiB by default (`p_align`), so most binaries
+  load under all three. The exceptions are programs that assumed 4 KiB
+  pages when built (some memory allocators, for one).
 
 ### What each kernel provides
 
@@ -414,7 +407,7 @@ assumed 4 KiB pages when built (some memory allocators, for one).
 | `fork` | copies the page tables, marks private pages copy-on-write | the same, through Mach's copy-on-write objects |
 | Growing a mapping in place | `mremap`, which can also move it | no `mremap`; `mach_vm_remap` maps the same pages elsewhere |
 | Heap | `brk` grows a data segment; `malloc` uses it and `mmap` | no `brk`; `malloc` uses `mach_vm_allocate` |
-| Giving pages back | `madvise(MADV_DONTNEED)` drops the pages at once: private anonymous ones read back as zero | `MADV_DONTNEED` and `MADV_FREE` are hints that let the kernel reclaim the pages later; until it does they might keep their contents |
+| Giving pages back | `madvise(MADV_DONTNEED)` drops the pages at once: private anonymous ones read back as zero | `MADV_DONTNEED` and `MADV_FREE` are hints letting the kernel reclaim the pages later; until it does they can keep their contents |
 | Shared memory without a file | `memfd_create`, `shm_open`, a shared anonymous mapping across `fork` | `shm_open`, Mach memory entries passed over Mach ports |
 | Large pages | transparent huge pages (2 MiB with 4 KiB pages), `hugetlbfs` | no user-visible large pages |
 | Code | any mapping can be executable, even writable and executable at once, unless a security module forbids it | every executable page needs a code signature covering it (an ad-hoc one will do; the linker adds it) |
@@ -425,63 +418,64 @@ assumed 4 KiB pages when built (some memory allocators, for one).
 
 ### Two stages: virtual machines
 
-A virtual machine adds a second translation. The guest's own page
-tables translate its virtual addresses to what it believes are physical
-addresses (*intermediate physical addresses*, IPAs, stage 1); the
-hypervisor's tables translate those to real physical memory (stage 2),
-which the guest cannot see or change. The TLB caches the combined
-result. On a Mac, Hypervisor.framework manages stage 2: `hv_vm_map` maps
-a range of the host process's memory at an IPA in the VM, so a guest's
-"physical" memory is ordinary memory of the process that runs the VM.
+A virtual machine adds a second translation:
+
+- **Stage 1**: the guest's own page tables translate its virtual
+  addresses to what it believes are physical addresses (*intermediate
+  physical addresses*, IPAs).
+- **Stage 2**: the hypervisor's tables, which the guest cannot see or
+  change, translate those to real physical memory.
+
+The TLB caches the combined result. On a Mac, Hypervisor.framework
+manages stage 2: `hv_vm_map` maps a range of the host process's memory
+at an IPA in the VM, so a guest's "physical" memory is ordinary memory
+of the process that runs the VM.
 
 ## `__PAGEZERO`: the unmapped bottom of a macOS process
 
 Every macOS executable starts with a segment named `__PAGEZERO`: no file
-contents and no access at all (its protections are none), covering the
-lowest addresses of the process. The kernel maps it like any segment, so
-nothing else can be placed there, and any load, store or jump into it
-faults (`SIGSEGV`, or `EXC_BAD_ACCESS` in a crash report).
+contents and no access (protections none), covering the lowest addresses
+of the process. The kernel maps it like any segment, so nothing else can
+go there, and any load, store or jump into it faults (`SIGSEGV`, or
+`EXC_BAD_ACCESS` in a crash report). On arm64 it spans the whole lowest
+4 GiB, `0` to `0x1_0000_0000`; the kernel kills at `exec` any executable
+whose `__PAGEZERO` is smaller. What that buys:
 
-On arm64 it spans the whole lowest 4 GiB, `0` to `0x1_0000_0000`, and
-the kernel refuses to run an executable whose `__PAGEZERO` is smaller:
-it kills the process at `exec`. What that buys:
-
-- **Null pointers fault.** Dereferencing `NULL`, or a field or array
-  element a long way past it (`p->x` with `p == NULL`, `a[i]` with a
-  huge `i`), lands in unmapped memory and crashes at once, instead of
-  reading or writing whatever happened to be mapped low.
+- **Null pointers fault.** Dereferencing `NULL`, or a field or element a
+  long way past it (`p->x` with `p == NULL`, `a[i]` with a huge `i`),
+  crashes at once instead of reading or writing whatever was mapped low.
 - **Truncated pointers fault.** A 64-bit pointer squeezed through a
   32-bit integer and back keeps only its low 32 bits, an address below
   4 GiB. With nothing ever mapped there, such a bug crashes at its first
-  use rather than silently touching other memory: a whole class of
-  porting bugs from 32-bit code shows up at once.
+  use: a whole class of porting bugs from 32-bit code shows up at once.
 - **Exploits lose a foothold.** An attacker who can make code follow a
   null or truncated pointer cannot first map their own data at that low
-  address, because nothing can be mapped there.
+  address.
 
-Linux has a smaller version of the same guard: `vm.mmap_min_addr`
-(usually 32 or 64 KiB) keeps the lowest pages from being mapped by
-unprivileged programs, mainly to stop null-pointer bugs in the kernel
-being exploited from user space. Above that, a Linux process owns its
-whole lower address space, which is why Linux toolchains link
-fixed-address executables at `0x400000`, `0x200000` or `0x10000`,
-addresses inside macOS's `__PAGEZERO`:
+Linux has a smaller guard: `vm.mmap_min_addr` (usually 32 or 64 KiB)
+keeps unprivileged programs from mapping the lowest pages, mainly so
+null-pointer bugs in the kernel cannot be exploited from user space.
+Above that a Linux process owns its whole lower address space, so Linux
+toolchains link fixed-address executables at `0x400000`, `0x200000` or
+`0x10000`, inside macOS's `__PAGEZERO`. Both layouts, high addresses at
+the top:
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
 flowchart LR
-    subgraph linux["Linux arm64 process, high addresses at the top"]
+    subgraph linux["Linux arm64 process"]
         direction TB
         lstack["stack"]
-        lmmap["mmap area: the dynamic linker, libraries, anonymous mappings, below the stack"]
-        lpie["a PIE and its brk heap, about two thirds up"]
-        lfixed["a fixed-address executable and its brk heap: 0x10000 (Go), 0x200000 (lld), 0x400000 (GNU ld)"]
-        lzero["below vm.mmap_min_addr: unmapped"]
+        lmmap["mmap area, below the stack:<br/>dynamic linker, libraries,<br/>anonymous mappings"]
+        lpie["a PIE and its brk heap,<br/>about two thirds up"]
+        lfixed["fixed-address executable<br/>and its brk heap:<br/>0x10000 Go, 0x200000 lld,<br/>0x400000 GNU ld"]
+        lzero["below vm.mmap_min_addr:<br/>unmapped"]
         lstack ~~~ lmmap ~~~ lpie ~~~ lfixed ~~~ lzero
     end
-    subgraph mac["macOS arm64 process, high addresses at the top"]
+    subgraph mac["macOS arm64 process"]
         direction TB
-        mabove["above 4 GiB: the executable, dyld, libraries, the shared cache, stacks, heap, each randomized"]
-        mzero["0 to 4 GiB: __PAGEZERO, no access"]
+        mabove["above 4 GiB: executable,<br/>dyld, libraries, shared cache,<br/>stacks, heap; each randomized"]
+        mzero["0 to 4 GiB: __PAGEZERO,<br/>no access"]
         mabove ~~~ mzero
     end
 ```
@@ -521,13 +515,14 @@ from a *thread pointer* register.
 On Linux:
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
 sequenceDiagram
     participant K as Linux kernel
-    participant L as dynamic linker (ld-linux)
+    participant L as dynamic linker<br/>(ld-linux)
     participant P as program
     K->>K: execve maps the PT_LOAD segments (a PIE at a random base)
     K->>K: maps the interpreter named in PT_INTERP, if there is one
-    K->>K: builds the stack with argc, argv, envp and the auxiliary vector
+    K->>K: builds the stack: argc, argv, envp, the auxiliary vector
     K->>L: starts at the interpreter's entry (a static program starts at its own)
     L->>L: loads the DT_NEEDED libraries, applies relocations, sets up TLS
     L->>L: runs the libraries' constructors (glibc: musl leaves them to __libc_start_main)
@@ -538,6 +533,7 @@ sequenceDiagram
 On macOS:
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
 sequenceDiagram
     participant K as XNU kernel
     participant D as dyld
@@ -549,30 +545,20 @@ sequenceDiagram
     D->>P: calls main (LC_MAIN)
 ```
 
-**The auxiliary vector** is how a Linux kernel tells the loader and the
-C library about the process: `AT_PHDR` (where the program's headers are
-mapped), `AT_ENTRY`, `AT_BASE` (where the interpreter is), `AT_PAGESZ`,
-`AT_RANDOM` (16 random bytes for stack guards), `AT_HWCAP` (CPU
-features), `AT_SYSINFO_EHDR` (the vDSO). macOS passes its equivalents to
-`dyld` as `apple[]` strings after the environment.
+What each kernel gives the program besides its image:
 
-**Fast kernel services.** Linux maps a *vDSO*, a small shared library
-the kernel provides, so `clock_gettime` and similar calls run without
-entering the kernel. macOS maps a *commpage* with the time and CPU
-facts, which `libSystem` reads.
-
-**System calls.** Linux's interface is the stable boundary: `svc #0`
-with the call number in `x8`, the same in every release, so a static
-program runs on any later kernel. macOS's boundary is `libSystem`: its
-kernel calls (`svc #0x80`, number in `x16`) change between releases and
-are not for programs to make themselves.
+| | Linux | macOS |
+|---|---|---|
+| Facts about the process | the *auxiliary vector*, for the loader and the C library: `AT_PHDR` (where the program's headers are mapped), `AT_ENTRY`, `AT_BASE` (where the interpreter is), `AT_PAGESZ`, `AT_RANDOM` (16 random bytes for stack guards), `AT_HWCAP` (CPU features), `AT_SYSINFO_EHDR` (the vDSO) | the equivalents, passed to `dyld` as `apple[]` strings after the environment |
+| Fast kernel services | a *vDSO*, a small shared library the kernel provides, so `clock_gettime` and similar calls run without entering the kernel | a *commpage* with the time and CPU facts, which `libSystem` reads |
+| The stable boundary | system calls: `svc #0` with the call number in `x8`, the same in every release, so a static program runs on any later kernel | `libSystem`: its kernel calls (`svc #0x80`, number in `x16`) change between releases and are not for programs to make themselves |
 
 ## Unwinding and debug information
 
 Both use DWARF for debug information and for the call-frame information
-that unwinding (C++ exceptions, Rust panics, backtraces) reads. Linux
-keeps the unwind tables in `.eh_frame` (indexed by `.eh_frame_hdr`,
-`PT_GNU_EH_FRAME`); macOS uses a compact encoding (`__unwind_info`),
-falling back to `__eh_frame` for functions it cannot describe, and keeps
-full debug information in a separate `.dSYM` bundle rather than in the
-binary.
+that unwinding (C++ exceptions, Rust panics, backtraces) reads.
+
+| | Linux | macOS |
+|---|---|---|
+| Unwind tables | `.eh_frame`, indexed by `.eh_frame_hdr` (`PT_GNU_EH_FRAME`) | a compact encoding (`__unwind_info`), falling back to `__eh_frame` for functions it cannot describe |
+| Full debug information | in the binary | in a separate `.dSYM` bundle |

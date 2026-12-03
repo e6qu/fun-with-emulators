@@ -2360,10 +2360,11 @@ fn write_zeros(fd: i32, mut from: i64, to: i64) -> Result<(), i32> {
     Ok(())
 }
 
-/// A host network interface as Linux describes one: its name (the host's
+/// A network interface as Linux describes one: its name (the host's
 /// `lo0` is `lo`), index, `IFF_*` flags, MTU, hardware type (`ARPHRD_*`)
-/// and address, and its IP addresses.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// and address, its IP addresses, and for a virtual link of fwe's
+/// ([`crate::netlinks`]) its kind and the links it is tied to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Interface {
     pub name: Vec<u8>,
     pub index: u32,
@@ -2372,6 +2373,14 @@ pub struct Interface {
     pub hw_type: u16,
     pub hw_addr: Vec<u8>,
     pub addrs: Vec<IfAddr>,
+    /// Its kind (`IFLA_INFO_KIND`: `veth`, `bridge`), none for a host's.
+    pub kind: Vec<u8>,
+    /// A veth end's other end's index (`IFLA_LINK`; 0: none), and the id
+    /// its namespace has here when it is in another (`IFLA_LINK_NETNSID`).
+    pub link: u32,
+    pub link_netnsid: Option<i32>,
+    /// A bridge port's bridge's index (`IFLA_MASTER`; 0: none).
+    pub master: u32,
 }
 
 /// An IP address of an interface: 4 bytes for IPv4, 16 for IPv6, its
@@ -2459,6 +2468,7 @@ pub fn interfaces() -> Vec<Interface> {
                         hw_type: if loopback { ARPHRD_LOOPBACK } else { ARPHRD_NONE },
                         hw_addr: vec![0; 6],
                         addrs: Vec::new(),
+                        ..Default::default()
                     });
                     out.len() - 1
                 }

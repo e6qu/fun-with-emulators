@@ -1,24 +1,72 @@
-# Alpine Linux 3.20 aarch64 files the podman test fetches from
+# Alpine Linux 3.24 aarch64 files the podman test fetches from
 # https://dl-cdn.alpinelinux.org/alpine/: the minirootfs (the root filesystem
-# of the standard `alpine` image), podman, conmon, crun, netavark and their
-# libraries and configuration. Each line is a path under that URL and the
-# file's SHA-256. 3.20 is past its end of life, so these files no longer
-# change.
-v3.20/releases/aarch64/alpine-minirootfs-3.20.10-aarch64.tar.gz 61ac877fdbcee6914731bc22a4ed5668ea3470f201f97a7078931c48b71bbeec
-v3.20/community/aarch64/podman-5.2.5-r0.apk 4c3c21547cdccf3dd2aa04e68f6eafbacdb962d79ddf54010b039490038ab930
-v3.20/community/aarch64/conmon-2.1.12-r0.apk c2072be66e323967b196756be4bb9956200be24dac2e3355fd09c38ca51d6e05
-v3.20/community/aarch64/crun-1.17-r0.apk f18a1b72e250fab6f390aba8946efb3722aa46064c9f43bb6b4ed2ec272059bf
-v3.20/community/aarch64/netavark-1.12.2-r0.apk 4ca538b1ae84637e2dca38516fa44b9b3fbd898324070bd09d075badbefd1043
-v3.20/community/aarch64/containers-common-0.60.4-r0.apk 3b4ed4456ec922eb5a583d7439fa48d72e8f680ce6fb4a18755cbc3a68c39010
-v3.20/community/aarch64/catatonit-0.2.0-r0.apk a5fc7dd9e7fb40e85f1f708671000367dd864b4ebb715787719e7aa94f97d773
-v3.20/community/aarch64/gpgme-1.23.2-r1.apk 2f62da5ae0b3a91c7d79fa07749b04b6f333d70effb732f6818b4c0c1e8ae377
-v3.20/main/aarch64/libassuan-2.5.7-r0.apk 2f052bd96427b6a45c3b549c9be3509bfb5e8910adb0702c0a3534bf409aaa87
-v3.20/main/aarch64/libgpg-error-1.49-r0.apk 50dd7ede7ad9e5565193fde28492271cfe91d31b801f48a8a713ee46a292055d
-v3.20/main/aarch64/sqlite-libs-3.45.3-r3.apk 917e36789a41dcafec178eeb4a789abd25bc845f6d081e9ace93de87df359ae6
-v3.20/main/aarch64/glib-2.80.5-r0.apk c73624c9decab3b38cec73626c2a1d6331342642330c21c4119d7311bedf5e89
-v3.20/main/aarch64/pcre2-10.43-r0.apk eb3924e37469c5b679e35cc3c44180abf5a45503b86e9d21961319feffc0e356
-v3.20/main/aarch64/libintl-0.22.5-r0.apk 404a9c3aa7a56d73f7560917fe0bad50a9c795ec7207538646fc17308125059a
-v3.20/main/aarch64/libgcc-13.2.1_git20240309-r1.apk 0d6aabf922c91c8bfc62cf625366a6669d67048c3a4fef2318a1246f152de2c0
-v3.20/main/aarch64/libcap2-2.78-r0.apk 80cfbaffa9b278a4a4cbb0ebe0290232925dcaa9d6b45673b2b1cd6c6d92b200
-v3.20/main/aarch64/libseccomp-2.5.5-r1.apk 8ccd1bd0dbe018a5b4f07ee9c2ffb4fe2805ecfe22e004dd301870d47e14618b
-v3.20/main/aarch64/yajl-2.1.0-r9.apk 1a6ec6ae73d7f5452eb3d779795c90d65b1f5de0aa6ab83ad1d4d8cc849fe2ed
+# of the standard `alpine` image), podman, conmon, crun, netavark with
+# aardvark-dns and nftables, iproute2, and their libraries and
+# configuration. Each line is a path under that URL and the file's SHA-256.
+v3.24/releases/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz 4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de
+v3.24/community/aarch64/podman-5.8.11-r0.apk d217ee44249922f6c2d1d346496558f257d021d3d5fdf657bf9aba0e6f408ca9
+v3.24/community/aarch64/conmon-2.2.1-r0.apk edfa718c01aa7b389b87767468f7e2839afce5f7463a9146246b04b194374a1c
+v3.24/community/aarch64/crun-1.31-r0.apk 1ac362ab58d71e94c6f54880fb1f997268af159dd6c12851cff0d2242623c639
+v3.24/community/aarch64/netavark-1.17.2-r0.apk afda7687cd15e0bb341787e82f6b34a01531346d50d23d7e5d9a7a7a07d5ca77
+v3.24/community/aarch64/aardvark-dns-1.17.1-r0.apk 6a799469a66b9a12cdc6df69fd7fc0fea170fb0c9729433877da507c29526162
+v3.24/community/aarch64/containers-common-0.64.2-r0.apk b25d3d1f12c1cb97e172ea1ff56d22d8172bcd2fa1e5f75a4fcc50b5153ac27a
+v3.24/community/aarch64/catatonit-0.2.1-r0.apk a968939ced4b3b48f0251b3642adbe9176cd5072581827f009518118239b2b4e
+v3.24/main/aarch64/nftables-1.1.6-r1.apk e350dc0ae7667486f925a6719add6df562055799baf0e402077ef2b11839ac9e
+v3.24/main/aarch64/iproute2-7.0.0-r0.apk fbcfeece6ecf0d8273e946dcfbafc22c5a86982273f6e7763db06a52a329786b
+v3.24/community/aarch64/passt-2026.05.26-r0.apk dd1659d6b13229af53d6c0816ebafe55f2f2ba4b38d69e3087b2470329fe55ab
+v3.24/community/aarch64/shadow-subids-4.20.4-r0.apk 207508b08af4cab0cd5f2405960b4dc8e4248bf2a1de892adbdc945ae2578e36
+v3.24/community/aarch64/gpgme-2.3.1-r0.apk 4b717db4898460e986092c464b860ef5d73c00407393243edc0b934dad691207
+v3.24/main/aarch64/libseccomp-2.6.1-r0.apk 9a2a2a5ff3b17ca394a484a5905bceaa57c7d4d392079f07d68a03e44cdcdcd6
+v3.24/main/aarch64/sqlite-libs-3.53.4-r0.apk b39d8d73c1208838a436f2d481ba605b52a095f8d6ff781556eafc81cd1a13e9
+v3.24/main/aarch64/glib-2.88.4-r0.apk 0605a48319f3cca14b3d026175fd7c41a28c854632cda48fc12d1a1318ab5919
+v3.24/main/aarch64/libcap2-2.78-r0.apk e13be383f18b1fcfe895361d816ff7cfd2b3c265e442bb371c4a234b29b0e4a9
+v3.24/main/aarch64/json-c-0.18-r1.apk 2b9ac9f748f4c7b8a19edd51f3ae4cdf4275541763058381627f55a8bbf71ae6
+v3.24/main/aarch64/libgcc-15.2.0-r5.apk 369aaa6e9d099a737bad6dd3e6c2fe7bb1547ca26d22b94ee0411228f709b403
+v3.24/main/aarch64/gmp-6.3.0-r4.apk 4dab6e86b850fe1b5bc0cf2fac17efa4d7f648bea44f3d9019694cc1e1cb12b7
+v3.24/main/aarch64/jansson-2.15.0-r0.apk a13822f5ca1772cced4bb7d3d178ec5dee770d8accba5b4816b2ddc413e6f055
+v3.24/main/aarch64/libmnl-1.0.5-r2.apk 0ca382c70f78affef3a4a28016aab25ad8c3ccf1bcdad59f3968d4536a7b2478
+v3.24/main/aarch64/libnftnl-1.3.1-r0.apk 8b31395671e910c294d7f0e29d3ac3c7efe9d89264db255f39aa9944dd4b6cac
+v3.24/main/aarch64/readline-8.3.3-r1.apk 9f0ae0923c02b0d6aba62e9173542b65396ba3f0efefcbf087ea32f1120e7b34
+v3.24/main/aarch64/iproute2-minimal-7.0.0-r0.apk 5ef23a7fd11df32dae739de6f3faca463711809eeab0391c38ad268636ee0b70
+v3.24/main/aarch64/iproute2-tc-7.0.0-r0.apk 748f12e0d0f13503f113e36fe4f8e287541c5d51d8c9c8fae1e2dcf31a7db903
+v3.24/main/aarch64/iproute2-ss-7.0.0-r0.apk aedabd90cdd393d3c90c3dd71d60d25722ab229e6b6e3e112c820f20c9b778dc
+v3.24/main/aarch64/libbsd-0.12.2-r0.apk 1c4129bef0862afa2a7414217e8c3a50609abfe2e264b6f7ba6a5452ed6c3b35
+v3.24/community/aarch64/shadow-libs-4.20.4-r0.apk 2ee21e6af6ee01f3855770bfba95805652f67775ea14bf3a97ee48abe1b04b90
+v3.24/main/aarch64/gpg-2.4.9-r1.apk d2d56001b3fe1be14491eefb3961e74d9921ac07f1f76831e2d196dd152773a7
+v3.24/main/aarch64/gpg-agent-2.4.9-r1.apk 9e27f6b99a0b51daf20a1a814c50bf55111737e38183236fcb9d15fefdf48f10
+v3.24/main/aarch64/gpgsm-2.4.9-r1.apk af35cd2cec3fa528efeaba1db7ebdef76036fc80651988a8068126cefe75a052
+v3.24/main/aarch64/libassuan-3.0.2-r0.apk cdb29e97ead73ea599d5e771d02ecef1ac3314775ed9a0d73f24020e25c0a403
+v3.24/main/aarch64/libgpg-error-1.61-r0.apk 73a31c0615677702ae183724d3c322eb3c75f687d3d5dc77bc28e06cae28745d
+v3.24/main/aarch64/libffi-3.8.2-r0.apk 231d78957b26072bee17deab6cfc26c6ad3336ab52435f479ad63a2af1e6d1d4
+v3.24/main/aarch64/libintl-1.0-r0.apk d106a13e3e68103d3a8217406aae6186289baf352d0f3d10fc21938d2dd8adb1
+v3.24/main/aarch64/libmount-2.42.3-r1.apk a2a6fc6aab7a59c70ec060f5fb8c950be42d1a017934bf32e5dd6984eaab15cc
+v3.24/main/aarch64/pcre2-10.49-r0.apk 03efd0b29f7f38deb10a9ccb54f56e19683eb7ac27eb1f347e6dbd2e59ea000d
+v3.24/main/aarch64/libncursesw-6.6_p20260516-r0.apk 51a7aa4b3ec40b144d0801c0544e0a9f62e2a41d04b6067bb5e95786040741c6
+v3.24/main/aarch64/libelf-0.195-r0.apk 1c108314af454a885ac0b053201db57027470c4f2309412c016897e2a2bf5d0e
+v3.24/main/aarch64/libxtables-1.8.13-r0.apk 7535f18d9c7229178bc5e3809e5fea171033e33dfa054d88846512e1f25eefa8
+v3.24/main/aarch64/libmd-1.2.0-r0.apk cb94430ebc45dbd5dd6882bfd296bb73ea3c337691f469bd1438e696a6e867eb
+v3.24/main/aarch64/linux-pam-1.7.1-r2.apk bc60d95c8a0fd16fbd72d41bc1e40510b9bd085f088a63ca1ad28778b0712efc
+v3.24/main/aarch64/gnupg-dirmngr-2.4.9-r1.apk fb68aea6c0ae04fbf2596cb2b7f4ffb81c2ff2ef40f021b1e923f3e5f41f9db4
+v3.24/main/aarch64/gnupg-gpgconf-2.4.9-r1.apk 8f0e02084eeb6c74882ce93d567cbb3afab324c16fc23718c6af07f9a330f516
+v3.24/main/aarch64/gnupg-keyboxd-2.4.9-r1.apk c74a165915276ba46e4a0aabe1089a98bff12261974c3a4400c421d8d39303bf
+v3.24/main/aarch64/libbz2-1.0.8-r6.apk 28cb76bb6d11d2a55c3061b5fcb2ab84996412a248b2c9fe52bb710d0a2a84e7
+v3.24/main/aarch64/libgcrypt-1.12.2-r0.apk ba0fc2b29691a0faefb0a10aa4ab6d3f490acc2cd7ac69b984e6cb5599cb8d96
+v3.24/main/aarch64/npth-1.8-r0.apk 5c86144c3d17bff10fa9ff68f9fb3de1c591cd37fd73d02bd9f041e62b394f7b
+v3.24/main/aarch64/libksba-1.7.0-r0.apk 4883f60845115c70f9137ac834c24d92781235b8f29e96b34b1767914bea2180
+v3.24/main/aarch64/libblkid-2.42.3-r1.apk 9d0f24976c575c53c12526b6e078edf34c980c153bc8e5f1c1053cbece5b8cfa
+v3.24/main/aarch64/ncurses-terminfo-base-6.6_p20260516-r0.apk e0c546b9461bdce206a90bc720cb69aa4628b5a5b8d908c3e5084e00f28f6a9d
+v3.24/main/aarch64/zstd-libs-1.6.0-r1.apk 923a9b5fffbc8272ce65b67fa7f768a9e3ea55c395b36030dc11635f29645eae
+v3.24/main/aarch64/utmps-libs-0.1.3.3-r0.apk d6487b6f260728969191314f6706d4cc62527370e757ec3ac6f7fee8ed38cf88
+v3.24/main/aarch64/gnutls-3.8.14-r0.apk 08b57e617c3e829736103d62178bf88d7abb5eb0e52e7e98dce65bacf87066a7
+v3.24/main/aarch64/libldap-2.6.15-r0.apk 2cb81082866cc8571a89fd9c29c8d3cf0bde83d604275492a24bb9563c9466bf
+v3.24/main/aarch64/pinentry-1.3.2-r0.apk c747cb22f8efbb8d49005a25a16f99762bf4c2c71a8c5a0f0c57ac14902ffa89
+v3.24/main/aarch64/libeconf-0.8.3-r0.apk cf0899d49ded0a6891e3cdf1b37887f2ecd77293afe1d8f3cb8937763c83f183
+v3.24/main/aarch64/skalibs-libs-2.15.0.0-r0.apk 7ea58fb512067402b519079fcce8a48381eb2b9c690341c4a017aa15f719c198
+v3.24/main/aarch64/brotli-libs-1.2.1-r0.apk f802b9d5a329c216f02e73607cb8f662c434767e41686367ac0afcf6d0d45d64
+v3.24/main/aarch64/nettle-3.10.2-r0.apk 573c54ecb55b157d9cd5323eb3a9bb9d87b375ee20392a6a9d16c0ba098af9e5
+v3.24/main/aarch64/libidn2-2.3.8-r0.apk d02ffda4510652f89c5fb89cd2e7ff721afb0c74e7d75476ad60bebe7ac0ae20
+v3.24/main/aarch64/p11-kit-0.26.2-r0.apk 0ad7cbbc011491b604b4d8fb8aafb6ce2a271c19eb8b785dd51f1704c61c58a5
+v3.24/main/aarch64/libtasn1-4.21.0-r0.apk c9fcd102c576a05675ebf4d61f147e5209fd4518e8627f229032240afaf7624b
+v3.24/main/aarch64/libunistring-1.4.2-r0.apk 58abfcbce2459071c505771a572a79953d6043d72b643ed0d5285ca39cdaf85c
+v3.24/main/aarch64/libsasl-2.1.28-r9.apk 0be9020fdb51705c6f393bad6e533bbcd70f68c148ab0b88d35ef39a4ce8959f
+v3.24/main/aarch64/gdbm-1.26-r0.apk bad50eb26533e2f58e014fbcd3c1744f2fdb79954af6e3c188ccd059251c7790

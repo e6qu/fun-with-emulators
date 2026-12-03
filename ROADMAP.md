@@ -1,15 +1,17 @@
 # Roadmap
 
-The status of each milestone, what is done, and the path to
+The status of each milestone, what is done, the path to
 [PLAN.md](PLAN.md)'s 1.0 as pull requests in order
-([AGENTS.md](AGENTS.md#development-process)), with what is not planned. A
-pull request is done when its **Done when** criteria pass as end-to-end
-tests and benchmarks in CI; a milestone, when its pull requests are
-merged. What runs unmodified is in [README.md](README.md#status); what
-each Linux mechanism becomes under fwe, in
-[docs/linux-on-macos.md](docs/linux-on-macos.md#what-fwe-enforces); the
-current limitations, in
-[docs/architecture.md](docs/architecture.md#known-limitations).
+([AGENTS.md](AGENTS.md#development-process)), and what is not planned.
+A pull request is done when its **Done when** criteria pass as
+end-to-end tests and benchmarks in CI; a milestone, when its pull
+requests are merged. Elsewhere:
+
+- what runs unmodified: [README.md](README.md#status);
+- what each Linux mechanism becomes under fwe:
+  [docs/linux-on-macos.md](docs/linux-on-macos.md#what-fwe-enforces);
+- the current limitations:
+  [docs/architecture.md](docs/architecture.md#known-limitations).
 
 ## Status
 
@@ -23,7 +25,7 @@ current limitations, in
 | M5 Release | Done but for the first release (the owner's) |
 | M6 Native speed and coverage | Under way: PRs 1 and 2 done |
 | M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3, 5 and 7 done |
-| M8 Virtual networking | After 1.0 |
+| M8 Virtual networking | Done |
 
 ## Done
 
@@ -90,6 +92,15 @@ current limitations, in
   sounds in the VM, checked in CI by what the server's null sink
   records; a stream's latency and underruns benchmarked against the same
   PulseAudio release's client on macOS.
+- **M8 — Virtual networking:** veth pairs and bridges as fwe's records,
+  with the links, addresses and routes netlink shows, and nf_tables rules
+  (`nft`, `iptables-nft`) run on each connection's first packet; a
+  socket stays a host socket, so no packet passes through fwe, and a
+  link between namespaces runs within 1.5× of a namespace's loopback.
+  Docker's bridge networks and Compose's, a Podman pod on its own
+  network, and runsc's network as root work as on Linux: containers
+  reach each other by name, published ports listen on the Mac, and
+  connections out leave as the Mac's.
 
 ## Left to 1.0
 
@@ -152,8 +163,8 @@ hold 0.5× macOS (unless the directory cache is not planned), and
   room made on first use, in as few host regions as they can be.
 - [ ] **`rt_sigreturn` through the gate,** without a host signal.
 - [ ] **A fork child's `execve` started faster:** the fresh fwe it starts
-  takes what it needs from its parent without looking it up again, and the
-  forked address space it leaves is small to tear down.
+  takes what it needs from its parent without looking it up again, and
+  the forked address space it leaves is small to tear down.
 
 **Done when:** `fork` + exit + wait holds 2× macOS, `fork` + `exec` + wait
 3×, git 1.5× (its budget back from 2×), and a handled `SIGSEGV` 2×.
@@ -250,9 +261,9 @@ programs need on the GPU is made to work on it.
   translation to Metal passes a structure's array member where a
   function takes `spvUnsafeArray` (Metal's compiler refuses it).
 - [ ] **Games' OpenGL on the GPU:** Extreme Tux Racer and Xonotic
-  through Zink, one of Tux Racer's shaders not building on MoltenVK
-  now, so the README's examples draw on the GPU rather than in Xephyr
-  on the CPU.
+  through Zink (one of Tux Racer's shaders does not build on MoltenVK),
+  so the README's examples draw on the GPU rather than in Xephyr on the
+  CPU.
 
 **Done when:** both browsers' WebGL names the Mac's GPU and draws the
 test page in CI, antialiased, Chromium composites on the GPU, Zed edits
@@ -270,45 +281,17 @@ a file on the GPU, and the README's games draw on it.
 
 **Done when:** ten consecutive full CI runs pass with no job run again.
 
-## After 1.0
-
-### M8 — Virtual networking
-
-Applications on networks of their own, as on a Linux host, the host's
-TCP/IP stack carrying the traffic. Packet-level features (iptables,
-packet sockets, TUN) would need a TCP/IP stack in fwe; they stay out
-unless one proves cheap enough.
-
-#### PR 1 — Addresses per network namespace
-
-- [ ] veth pairs and bridges as fwe's records, with the interfaces,
-  addresses and routes netlink shows; a socket on a namespace's address
-  mapped to a host endpoint through a table all fwe processes share, so no
-  packet passes through fwe.
-
-**Done when:** two namespaces reach each other through veth pairs and a
-bridge at loopback speed within 1.5×.
-
-#### PR 2 — Container networks
-
-- [ ] Podman's netavark and Docker's bridge driver set networks up through
-  those calls; containers reach each other by name; published ports
-  listen on the Mac; outgoing connections leave as the Mac's.
-
-**Done when:** Docker Compose with a bridge network and a Podman pod run,
-reaching each other by name, with a published port reachable from the Mac.
-
 ## Not planned for 1.0
 
 Calls for these are refused (`ENOSYS`, `EINVAL` or `EPERM`) unless noted,
 so programs that probe for them fall back.
 
 - **io_uring.**
-- **Networking beyond loopback and the host's sockets** (veth, bridges,
-  firewalling, packet sockets, SCTP, RDS, TUN, kernel TLS): a new network
-  namespace has loopback only; other families fail with `EAFNOSUPPORT`.
-  Raw IP sockets need `CAP_NET_RAW` and fwe running as root. M8 adds
-  namespace addresses and container networks.
+- **Networking at the packet level** (packet sockets, TUN, macvlan,
+  SCTP, RDS, kernel TLS): no packet passes through fwe, and firewall
+  rules see a connection's first packet only; other families fail with
+  `EAFNOSUPPORT`. Raw IP sockets need `CAP_NET_RAW` and fwe running as
+  root.
 - **Chosen pids in the initial pid namespace:** its pids are the host's;
   `set_tid` works in fwe's own pid namespaces.
 - **`fanotify`:** its permission events would hold every process's file

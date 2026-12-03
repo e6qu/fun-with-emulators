@@ -364,14 +364,16 @@ pub fn host_continued(sender: i32) -> bool {
 /// and its parent learns of it through fwe (an adopter, through its
 /// watcher). One whose parent is a
 /// living process that is not fwe's (the first process of a run, under a
-/// shell that needs to see it stop) stops on the host.
-fn job_stop(platform: &mut impl crate::Platform, sig: u64) {
+/// shell that needs to see it stop) stops on the host. Whether a tracer
+/// seized it meanwhile: its stop is then a group-stop of the tracer's.
+fn job_stop(platform: &mut impl crate::Platform, sig: u64) -> bool {
     if !crate::procreg::stops_in_fwe() {
         if let Some(h) = host::signal_to_host(sig) {
             crate::procstore::stop_holding_nothing(|| platform.stop_self(h));
         }
-        return;
+        return false;
     }
+    let mut seized = false;
     crate::procstore::stop_holding_nothing(|| {
         let word = crate::signote::park_word();
         let at = crate::signote::continued(host::pid_now());
@@ -392,20 +394,29 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) {
             // the wake signal that came with it was handled yet.
             take_notes();
             let pending = thread::pending();
+            let attach = crate::ptrace::attach_waiting();
             if crate::signote::continued(host::pid_now()) != at
                 || pending & bit(signal::SIGKILL) != 0
-                || pending & bit(signal::SIGSTOP) != 0 && crate::ptrace::attach_waiting()
+                || pending & bit(signal::SIGSTOP) != 0 && attach == Some(false)
             {
+                break;
+            }
+            if attach == Some(true) {
+                seized = true;
                 break;
             }
             crate::shared::guest_wait_word(word, seen, std::time::Duration::from_secs(60));
         }
-        crate::signote::job_continued();
-        // Killed: no continue to tell of.
-        if crate::signote::continued(host::pid_now()) != at {
+        // Killed, or attached to (the stop a tracer's from here): no
+        // continue to tell of.
+        let continued = crate::signote::continued(host::pid_now()) != at;
+        seized &= !continued;
+        crate::signote::job_continued(continued);
+        if continued {
             notify_parent(fwe_abi::wait::CLD_CONTINUED, signal::SIGCONT as i32);
         }
     });
+    seized
 }
 
 /// Tell this process's parent (one of fwe's) that it stopped or continued
@@ -881,7 +892,14 @@ impl<P: Platform> Kernel<P> {
                         let stop = crate::ptrace::Stop::group(sig, info);
                         return Some(Met { stop, then: Then::Raise });
                     }
-                    signal::Default::Stop => job_stop(&mut self.platform, sig),
+                    // Seized while stopped: the stop goes on as a
+                    // group-stop its tracer sees.
+                    signal::Default::Stop => {
+                        if job_stop(&mut self.platform, sig) && crate::ptrace::attached(sig) {
+                            let stop = crate::ptrace::Stop::group(sig, info);
+                            return Some(Met { stop, then: Then::Raise });
+                        }
+                    }
                     signal::Default::Ignore | signal::Default::Continue => {}
                 },
                 _ => {

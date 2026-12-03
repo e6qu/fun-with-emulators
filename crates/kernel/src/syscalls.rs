@@ -406,6 +406,7 @@ impl<P: Platform> Kernel<P> {
             nr::CLOSE => {
                 let fd = a[0] as i32;
                 let _numbers = crate::fdtable::numbers_held();
+                crate::fdgroup::closing(fd);
                 crate::epoll::closed(fd);
                 crate::mountwatch::closed(fd);
                 crate::atime::closed(fd);
@@ -508,7 +509,11 @@ impl<P: Platform> Kernel<P> {
             nr::SOCKET if a[0] == crate::netlink::AF_NETLINK => crate::netlink::socket(
                 a[1],
                 a[2],
-                self.creds.has_in(&crate::netns::owner(), crate::caps::CAP_NET_ADMIN),
+                crate::netlink::Opener {
+                    userns: crate::userns::own_dir(),
+                    euid: self.creds.euid,
+                    net_admin: self.creds.caps.has(crate::caps::CAP_NET_ADMIN),
+                },
             ),
             nr::SOCKET if let Err(e) = self.may_open_socket(a[0], a[1], a[2]) => err(e),
             // SAFETY: socket takes no pointers.
@@ -1363,6 +1368,9 @@ impl<P: Platform> Kernel<P> {
         let numbers = crate::fdtable::numbers_held();
         // SAFETY: plain host calls.
         let r = unsafe { libc::dup2(old as i32, new as i32) };
+        if r >= 0 {
+            crate::fdgroup::closing(new as i32);
+        }
         drop(numbers);
         if r >= 0 {
             crate::fdmarks::duplicated(old as i32, r);
@@ -2086,9 +2094,10 @@ impl<P: Platform> Kernel<P> {
     }
 
     /// The network interface requests on a socket (`struct ifreq`: a
-    /// 16-byte name, then the value). In a network namespace of fwe's the
-    /// one interface is `lo`, index 1, up as the namespace says; in the
-    /// initial one they are the host's, with Linux's `lo` for its `lo0`.
+    /// 16-byte name, then the value). In a network namespace of fwe's they
+    /// are its own, `lo` (index 1) and its links ([`crate::netlinks`]); in
+    /// the initial one they are the host's, with Linux's `lo` for its
+    /// `lo0`.
     fn interface_ioctl(&mut self, fd: i32, req: u64, arg: u64) -> i64 {
         use ioctl::*;
         // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
@@ -2106,9 +2115,34 @@ impl<P: Platform> Kernel<P> {
         let net = crate::netns::of(fd);
         if req == SIOCGIFCONF {
             let addrs = match &net {
-                Some(n) if n.get().lo_v4 => vec![(b"lo".to_vec(), [127, 0, 0, 1], [255, 0, 0, 0])],
-                Some(_) => Vec::new(),
-                None => host_ipv4_addrs(),
+                Some(n) => crate::netlink::namespace_interfaces(&n.get(), n.dir())
+                    .into_iter()
+                    .flat_map(|f| {
+                        f.addrs
+                            .iter()
+                            .filter_map(|a| {
+                                let addr: [u8; 4] = a.addr[..].try_into().ok()?;
+                                let mask = (u32::MAX.checked_shl(32 - u32::from(a.prefix)))
+                                    .unwrap_or(0)
+                                    .to_be_bytes();
+                                Some((f.name.clone(), addr, mask))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect(),
+                None => {
+                    let mut v = host_ipv4_addrs();
+                    for f in crate::netlinks::interfaces(b"") {
+                        for a in f.addrs.iter() {
+                            let Ok(addr) = <[u8; 4]>::try_from(&a.addr[..]) else { continue };
+                            let mask = (u32::MAX.checked_shl(32 - u32::from(a.prefix)))
+                                .unwrap_or(0)
+                                .to_be_bytes();
+                            v.push((f.name.clone(), addr, mask));
+                        }
+                    }
+                    v
+                }
             };
             return ifconf(arg, &addrs);
         }
@@ -2126,80 +2160,100 @@ impl<P: Platform> Kernel<P> {
             sin[4..8].copy_from_slice(&a);
             uaccess::write(arg + 16, sin)
         };
-        if let Some(net) = net {
-            let is_lo = name == b"lo";
+        // A namespace of fwe's, or a link of fwe's in the initial one.
+        let link_named = || {
+            let index = u32::from_ne_bytes(ifr[16..20].try_into().unwrap());
+            crate::netlinks::interfaces(b"")
+                .into_iter()
+                .any(|f| if req == SIOCGIFNAME { f.index == index } else { f.name == name })
+        };
+        if net.is_some() || link_named() {
+            let dir = net.as_ref().map_or(Vec::new(), |n| n.dir().to_vec());
+            let ifs = match &net {
+                Some(n) => crate::netlink::namespace_interfaces(&n.get(), n.dir()),
+                None => crate::netlinks::interfaces(b""),
+            };
+            let owner = if dir.is_empty() { Vec::new() } else { crate::ns::owner_dir(&dir) };
+            let admin = |s: &Self| s.creds.has_in(&owner, crate::caps::CAP_NET_ADMIN);
+            if req == SIOCGIFNAME {
+                let index = u32::from_ne_bytes(ifr[16..20].try_into().unwrap());
+                let Some(f) = ifs.iter().find(|f| f.index == index) else {
+                    return err(errno::ENODEV);
+                };
+                let mut out = [0u8; 16];
+                out[..f.name.len()].copy_from_slice(&f.name);
+                guest!(uaccess::write(arg, out));
+                return 0;
+            }
+            let Some(f) = ifs.iter().find(|f| f.name == name) else { return err(errno::ENODEV) };
+            let is_lo = f.kind.is_empty();
+            let first_v4 = f.addrs.iter().find(|a| a.addr.len() == 4);
             return match req {
-                SIOCGIFNAME => {
-                    let index = u32::from_ne_bytes(ifr[16..20].try_into().unwrap());
-                    if index != 1 {
-                        return err(errno::ENODEV);
-                    }
-                    let mut out = [0u8; 16];
-                    out[..2].copy_from_slice(b"lo");
-                    guest!(uaccess::write(arg, out));
-                    0
-                }
-                _ if !is_lo => err(errno::ENODEV),
                 SIOCGIFFLAGS => {
-                    let up = net.get().lo_up;
-                    let flags = IFF_LOOPBACK | if up { IFF_UP | IFF_RUNNING } else { 0 };
-                    guest!(put16(flags));
+                    // (The low 16 bits: `IFF_LOWER_UP` is not among them.)
+                    guest!(put16(f.flags as u16));
                     0
                 }
+                SIOCSIFFLAGS | SIOCSIFMTU if !admin(self) => err(errno::EPERM),
                 SIOCSIFFLAGS => {
-                    if !self
-                        .creds
-                        .has_in(&crate::ns::owner_dir(net.dir()), crate::caps::CAP_NET_ADMIN)
-                    {
-                        return err(errno::EPERM);
-                    }
-                    let flags = u16::from_ne_bytes(ifr[16..18].try_into().unwrap());
-                    match net.update(|n| {
-                        n.set_lo_up(flags & IFF_UP != 0);
-                        Ok(())
-                    }) {
+                    let up = u16::from_ne_bytes(ifr[16..18].try_into().unwrap()) & IFF_UP != 0;
+                    let r = match (&net, is_lo) {
+                        (Some(net), true) => net.update(|n| {
+                            n.set_lo_up(up);
+                            Ok(())
+                        }),
+                        _ => crate::netlinks::change(
+                            &dir,
+                            f.index,
+                            &[crate::netlinks::Change::Up(up)],
+                        ),
+                    };
+                    match r {
                         Ok(()) => 0,
                         Err(e) => err(e),
                     }
                 }
                 SIOCGIFINDEX => {
-                    guest!(put32(1));
+                    guest!(put32(f.index as i32));
                     0
                 }
                 SIOCGIFMTU => {
-                    let mtu = net.get().lo_mtu;
-                    guest!(put32(if mtu == 0 { 65536 } else { mtu as i32 }));
+                    guest!(put32(f.mtu as i32));
                     0
                 }
                 SIOCSIFMTU => {
-                    if !self
-                        .creds
-                        .has_in(&crate::ns::owner_dir(net.dir()), crate::caps::CAP_NET_ADMIN)
-                    {
-                        return err(errno::EPERM);
-                    }
                     // At least an Ethernet frame's minimum (ETH_MIN_MTU).
                     let mtu = i32::from_ne_bytes(ifr[16..20].try_into().unwrap());
                     if mtu < 68 {
                         return err(errno::EINVAL);
                     }
-                    match net.update(|n| {
-                        n.lo_mtu = mtu as u32;
-                        Ok(())
-                    }) {
+                    let r = match (&net, is_lo) {
+                        (Some(net), true) => net.update(|n| {
+                            n.lo_mtu = mtu as u32;
+                            Ok(())
+                        }),
+                        _ => crate::netlinks::change(
+                            &dir,
+                            f.index,
+                            &[crate::netlinks::Change::Mtu(mtu as u32)],
+                        ),
+                    };
+                    match r {
                         Ok(()) => 0,
                         Err(e) => err(e),
                     }
                 }
-                // Before its first time up, and unless given one, `lo` has
-                // no address.
-                SIOCGIFADDR | SIOCGIFNETMASK if !net.get().lo_v4 => err(errno::EADDRNOTAVAIL),
+                // An interface without an IPv4 address (`lo` before its
+                // first time up, unless given one) has none to show.
+                SIOCGIFADDR | SIOCGIFNETMASK if first_v4.is_none() => err(errno::EADDRNOTAVAIL),
                 SIOCGIFADDR => {
-                    guest!(put_addr([127, 0, 0, 1]));
+                    let a = first_v4.unwrap();
+                    guest!(put_addr(a.addr[..].try_into().unwrap()));
                     0
                 }
                 SIOCGIFNETMASK => {
-                    guest!(put_addr([255, 0, 0, 0]));
+                    let p = u32::from(first_v4.unwrap().prefix);
+                    guest!(put_addr(u32::MAX.checked_shl(32 - p).unwrap_or(0).to_be_bytes()));
                     0
                 }
                 _ => err(errno::EINVAL),
@@ -3608,8 +3662,15 @@ unsafe fn pselect6_wait(nfds: u64, sets: [u64; 3], timeout: u64) -> i64 {
     let deadline =
         (ns >= 0).then(|| std::time::Instant::now() + std::time::Duration::from_nanos(ns as u64));
     let mut first = true;
+    // Whether the last wait's readiness was all of sockets whose filters
+    // let nothing in ([`screen_readable`]).
+    let mut screened = false;
     loop {
-        let wait = if watched.is_empty() {
+        let wait = if watched.is_empty() && screened {
+            deadline.map_or(-1, |d| {
+                d.saturating_duration_since(std::time::Instant::now()).as_nanos() as i64
+            })
+        } else if watched.is_empty() {
             ns
         } else if first {
             0
@@ -3622,10 +3683,14 @@ unsafe fn pselect6_wait(nfds: u64, sets: [u64; 3], timeout: u64) -> i64 {
         };
         first = false;
         // On time, and ended by a signal however soon it lands.
-        let n = match poll_linux(&mut fds, wait, false) {
+        let mut n = match poll_linux(&mut fds, wait, false) {
             Ok(n) => n,
             Err(e) => return err(e),
         };
+        screened = screen_readable(&mut fds);
+        if screened {
+            n = fds.iter().filter(|p| p.revents != 0).count() as i32;
+        }
         let mut hung = false;
         for &i in &watched {
             if fds[i].revents & libc::POLLHUP == 0 && crate::fifo::hung_up(fds[i].fd) {
@@ -3635,7 +3700,7 @@ unsafe fn pselect6_wait(nfds: u64, sets: [u64; 3], timeout: u64) -> i64 {
         }
         if n > 0
             || hung
-            || watched.is_empty()
+            || (watched.is_empty() && !screened)
             || deadline.is_some_and(|d| std::time::Instant::now() >= d)
         {
             break;
@@ -3729,11 +3794,21 @@ unsafe fn ppoll_wait(fds: u64, nfds: u64, timeout: u64) -> i64 {
     let deadline =
         (ns >= 0).then(|| std::time::Instant::now() + std::time::Duration::from_nanos(ns as u64));
     let mut first = true;
+    // Whether the last wait's readiness was all of sockets whose filters
+    // let nothing in: waited for again, for what is left of the time.
+    let mut screened = false;
     loop {
         // Each slice is a wait as any other (a signal ends it, one for a
         // signalfd is moved onto it), only shorter; the first looks at the
         // FIFOs before waiting at all.
-        let wait = if fifos.is_empty() {
+        let left = || {
+            deadline.map_or(-1, |d| {
+                d.saturating_duration_since(std::time::Instant::now()).as_nanos() as i64
+            })
+        };
+        let wait = if fifos.is_empty() && screened {
+            left()
+        } else if fifos.is_empty() {
             ns
         } else if first {
             0
@@ -3754,13 +3829,16 @@ unsafe fn ppoll_wait(fds: u64, nfds: u64, timeout: u64) -> i64 {
                 p.revents |= libc::POLLHUP;
             }
         }
+        screened = screen_readable(&mut set);
         let revents: Vec<i16> = set
             .iter()
             .zip(&asked)
             .map(|(p, &a)| read_hangup(p.fd, a, host::poll_revents_to_linux(p.revents, a)))
             .collect();
         let ready = revents.iter().filter(|&&r| r != 0).count() as i64;
-        if ready > 0 || fifos.is_empty() || deadline.is_some_and(|d| std::time::Instant::now() >= d)
+        if ready > 0
+            || (fifos.is_empty() && !screened)
+            || deadline.is_some_and(|d| std::time::Instant::now() >= d)
         {
             for (i, r) in revents.iter().enumerate() {
                 let at = fds + (i * size_of::<Pollfd>() + 6) as u64;
@@ -3768,6 +3846,35 @@ unsafe fn ppoll_wait(fds: u64, nfds: u64, timeout: u64) -> i64 {
             }
             return ready;
         }
+    }
+}
+
+/// Sockets of `set` the host found readable whose filters let in nothing
+/// of what arrived ([`crate::net::filtered_readable`]): not readable, and
+/// one whose stream ended holding bytes back (which the host would report
+/// readable for good) no longer asked whether it is. Whether any was.
+fn screen_readable(set: &mut [libc::pollfd]) -> bool {
+    #[cfg(not(target_os = "linux"))]
+    {
+        if !crate::sockfilter::any() {
+            return false;
+        }
+        let mut any = false;
+        for p in set.iter_mut().filter(|p| p.revents & libc::POLLIN != 0) {
+            if let Some((false, ended)) = crate::net::filtered_readable(p.fd) {
+                p.revents &= !(libc::POLLIN | libc::POLLRDNORM);
+                if ended {
+                    p.events &= !(libc::POLLIN | libc::POLLRDNORM);
+                }
+                any = true;
+            }
+        }
+        any
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = set;
+        false
     }
 }
 
@@ -4420,8 +4527,8 @@ mod tests {
 
     /// Let go of a test's own mapping, which the host placed.
     fn unmap(at: u64, len: u64) {
+        #[expect(clippy::disallowed_methods, reason = "a test's own, host-placed mapping")]
         // SAFETY: the test's own mapping, which nothing uses after.
-        #[expect(clippy::disallowed_methods, reason = "a test's own mapping, above the room")]
         unsafe {
             libc::munmap(at as *mut libc::c_void, len as usize)
         };

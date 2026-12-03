@@ -4,6 +4,7 @@ pinned commits, unmodified, or with the patch that ports it to Linux on
 natively); nothing of gVisor is kept in fwe's repository.
 
     python3 tools/gvisor/build.py (FWE | --chroot) CACHE ROOTS WORK OUT [--asahi-16k]
+    python3 tools/gvisor/build.py FWE CACHE ROOTS WORK --patch-tests
 
 `FWE` is the fwe binary that runs the steps that need Linux (Alpine's clang
 for the C sidecars, gVisor's generator of systrap's stub filters); on arm64
@@ -12,7 +13,9 @@ for the benchmarks' baseline of upstream runsc; `CACHE`
 and `ROOTS` are where fetched files and unpacked Alpine roots go, as for
 tools/bench/run.py; `WORK` is where gVisor's sources are fetched; `OUT`
 receives `runsc` and `gvisor-bin/` (the Sentry and the sidecars), laid out
-as runsc looks for them beside itself.
+as runsc looks for them beside itself, and the licenses of what is built
+into them (`licenses/`: gVisor's, each Go module's and Go's own) with a
+`NOTICE` of what was built from what, the port's patch beside it.
 
 What is built:
 
@@ -28,7 +31,12 @@ What is built:
   need no relocation (readelf shows none);
 - with the patch, its own tests (the memory manager's placements around
   what the host keeps), built by `go test -c` and run in an Alpine root
-  before runsc is built: a failure ends the build.
+  before runsc is built: a failure ends the build. `--patch-tests` runs
+  them alone, under the fwe given, which they test as much as the patch
+  (CI runs them each time, a cached build or not).
+
+Each step is given at most `STEP_LIMIT` seconds: one that hangs ends the
+build, with what it printed.
 """
 import importlib.util
 import os
@@ -56,19 +64,34 @@ SIDECARS = (
 )
 
 
+# The longest one step is given: a Go build of runsc from nothing takes a
+# few minutes on CI's runners.
+STEP_LIMIT = 3600
+
+
 def step(cmd, what, **kw):
-    """Run `cmd`; its failure ends the build with what it printed."""
+    """Run `cmd`; its failure, or its running past `STEP_LIMIT`, ends the
+    build with what it printed."""
     print(f"== {what}", flush=True)
-    r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                       errors="replace", **kw)
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           errors="replace", timeout=STEP_LIMIT, **kw)
+    except subprocess.TimeoutExpired as e:
+        # (What it printed comes as bytes here, `text` or not.)
+        out, err = (x.decode(errors="replace") if isinstance(x, bytes) else x or ""
+                    for x in (e.stdout, e.stderr))
+        sys.exit(f"{what}: still running after {STEP_LIMIT} s, ended\n{out[-4000:]}\n"
+                 f"{err[-8000:]}")
     if r.returncode != 0:
         sys.exit(f"{what}: exit {r.returncode}\n{r.stdout[-4000:]}\n{r.stderr[-8000:]}")
     return r
 
 
 def fetched(commit, into):
-    """gVisor at `commit`, fetched alone into `into` (once)."""
-    if os.path.exists(os.path.join(into, ".fwe-fetched")):
+    """gVisor at `commit`, fetched alone into `into` (once: again where
+    what is there is another commit's)."""
+    marker = os.path.join(into, ".fwe-fetched")
+    if os.path.exists(marker) and open(marker).read().strip() == commit:
         return into
     run.removed(into)
     os.makedirs(into)
@@ -173,25 +196,75 @@ def patch_tests(fwe, cache, roots, go_tree, goenv, pie):
     shutil.rmtree(tests)
 
 
+def licenses(go_tree, goenv, out, asahi):
+    """Into `out`: the license files of every module built into runsc and
+    the Sentry (gVisor's among them, which covers the sidecars too) and of
+    Go, whose runtime is in both, under `licenses/`; a `NOTICE` of what
+    was built from what, and with the port, its patch, as Apache 2.0's
+    section 4 asks of a changed work."""
+    listed = step(["go", "list", "-deps", "-f", "{{with .Module}}{{.Path}}\t{{.Dir}}{{end}}",
+                   "./runsc", "./runsc/cmd/sentry"], "list the modules built in",
+                  cwd=go_tree, env=goenv).stdout
+    modules = {}
+    for line in listed.splitlines():
+        if "\t" in line:
+            path, d = line.split("\t", 1)
+            modules[path] = d
+    goroot = step(["go", "env", "GOROOT"], "go env GOROOT", env=goenv).stdout.strip()
+    modules["go"] = goroot
+    for path, d in sorted(modules.items()):
+        found = [f for f in sorted(os.listdir(d))
+                 if f.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "PATENTS"))]
+        if not found:
+            sys.exit(f"{path}: no license file in {d}")
+        into = os.path.join(out, "licenses", path)
+        os.makedirs(into, exist_ok=True)
+        for f in found:
+            shutil.copy(os.path.join(d, f), os.path.join(into, f))
+    notice = [
+        "gVisor (https://github.com/google/gvisor), Copyright The gVisor Authors,",
+        "under the Apache License 2.0 (licenses/gvisor.dev/gvisor/LICENSE).",
+        f"runsc and the Sentry: built from its `go` branch at {GO_COMMIT}, with",
+        "its stub filters for arm64 made by its own generator;",
+        f"the sidecars in gvisor-bin: built from `master` at {MASTER_COMMIT}.",
+    ]
+    if asahi:
+        shutil.copy(PATCH, os.path.join(out, "asahi-16k.patch"))
+        notice += ["",
+                   "Modified: runsc and the Sentry are built from the sources changed by",
+                   "asahi-16k.patch (here), fwe's port of gVisor to Linux on 16 KiB pages."]
+    else:
+        notice += ["", "Unmodified."]
+    notice += ["", "The licenses of the Go modules built in, and of Go, are in licenses/."]
+    with open(os.path.join(out, "NOTICE"), "w") as f:
+        f.write("\n".join(notice) + "\n")
+
+
 def main():
-    args = [a for a in sys.argv[1:] if a != "--asahi-16k"]
-    asahi = len(args) != len(sys.argv) - 1
-    if len(args) != 5:
+    flags = {"--asahi-16k", "--patch-tests"}
+    args = [a for a in sys.argv[1:] if a not in flags]
+    asahi = "--asahi-16k" in sys.argv[1:]
+    tests_only = "--patch-tests" in sys.argv[1:]
+    if len(args) != (4 if tests_only else 5) or (tests_only and args[0] == "--chroot"):
         sys.exit(__doc__)
     fwe = None if args[0] == "--chroot" else os.path.abspath(args[0])
-    cache, roots, work, out = (os.path.abspath(a) for a in args[1:])
-    master = fetched(MASTER_COMMIT, os.path.join(work, "master"))
+    cache, roots, work = (os.path.abspath(a) for a in args[1:4])
     # The `go` tree is changed (patched, filters made): fetched afresh.
     go_tree = os.path.join(work, "go")
     run.removed(go_tree)
     fetched(GO_COMMIT, go_tree)
-    if asahi:
+    if asahi or tests_only:
         step(["git", "apply", PATCH], "apply asahi-16k.patch", cwd=go_tree)
-    run.removed(out)
-    os.makedirs(os.path.join(out, "gvisor-bin"))
     goenv = dict(os.environ, GOOS="linux", GOARCH="arm64", CGO_ENABLED="0")
     # Natively on Linux, static, as gVisor releases it.
     pie = ["-buildmode=pie", "-ldflags=-I /lib/ld-musl-aarch64.so.1"] if fwe else []
+    if tests_only:
+        patch_tests(fwe, cache, roots, go_tree, goenv, pie)
+        return
+    out = os.path.abspath(args[4])
+    master = fetched(MASTER_COMMIT, os.path.join(work, "master"))
+    run.removed(out)
+    os.makedirs(os.path.join(out, "gvisor-bin"))
     if asahi:
         patch_tests(fwe, cache, roots, go_tree, goenv, pie)
     stub_filters(fwe, cache, roots, master, go_tree, goenv, pie)
@@ -199,6 +272,7 @@ def main():
         step(["go", "build"] + pie + ["-o", os.path.join(out, what), pkg], f"go build {what}",
              cwd=go_tree, env=goenv)
     sidecars(fwe, cache, roots, master, out)
+    licenses(go_tree, goenv, out, asahi)
     print(f"built: {sorted(os.listdir(out))} {sorted(os.listdir(os.path.join(out, 'gvisor-bin')))}")
 
 

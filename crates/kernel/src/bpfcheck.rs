@@ -1,10 +1,12 @@
-//! A socket filter's map accesses checked as it is loaded, as Linux's
-//! verifier checks them: each path through the program is followed with
-//! what is known of each register (a constant, a map, a value of a map
-//! at an offset), and an access through a map value at a known offset
-//! outside the value is refused (`EACCES`, with a line for the verifier
-//! log). What an offset only the run knows reaches is checked by the
-//! interpreter as the program runs ([`crate::bpf`]).
+//! A socket filter's map and context accesses checked as it is loaded, as
+//! Linux's verifier checks them: each path through the program is followed
+//! with what is known of each register (a constant, a map, a value of a
+//! map at an offset, the context at an offset), and an access through a
+//! map value at a known offset outside the value, or to a field of the
+//! context (`struct __sk_buff`) a socket filter cannot read or write, is
+//! refused (`EACCES`, with a line for the verifier log). What an offset
+//! only the run knows reaches in a map value is checked by the interpreter
+//! as the program runs ([`crate::bpf`]).
 
 use crate::bpf::Insn;
 
@@ -18,6 +20,8 @@ enum Val {
     ValueOrNull(u32),
     /// A value of `size` bytes, at offset `off` into it if known.
     Value(u32, Option<i64>),
+    /// The context, at offset `off` into it if known.
+    Ctx(Option<i64>),
 }
 
 type State = [Val; 11];
@@ -29,7 +33,9 @@ const BUDGET: usize = 100_000;
 /// Check `insns` (`value_size` gives each map descriptor's value size):
 /// the verifier's message for an access it refuses.
 pub fn check(insns: &[Insn], value_size: impl Fn(i32) -> Option<u32>) -> Result<(), String> {
-    let mut work: Vec<(usize, State)> = vec![(0, [Val::Unknown; 11])];
+    let mut first = [Val::Unknown; 11];
+    first[1] = Val::Ctx(Some(0));
+    let mut work: Vec<(usize, State)> = vec![(0, first)];
     let mut seen = std::collections::HashSet::new();
     let mut spent = 0;
     while let Some((mut pc, mut r)) = work.pop() {
@@ -42,6 +48,19 @@ pub fn check(insns: &[Insn], value_size: impl Fn(i32) -> Option<u32>) -> Result<
             let class = ins.code & 7;
             let (d, s) = (ins.dst as usize, ins.src as usize);
             match class {
+                // A packet load (`BPF_ABS`, `BPF_IND`), through the
+                // context in r6; r1-r5 clobbered.
+                0 if matches!(ins.code & 0xe0, 0x20 | 0x40) => {
+                    if r[6] != Val::Ctx(Some(0)) {
+                        return Err(format!(
+                            "{pc}: at the time of BPF_LD_ABS|IND R6 != pointer to skb\n"
+                        ));
+                    }
+                    r[0] = Val::Unknown;
+                    for x in &mut r[1..=5] {
+                        *x = Val::Unknown;
+                    }
+                }
                 // The 64-bit immediate load: a map, or a constant.
                 0 => {
                     let hi = insns.get(pc + 1).map_or(0, |n| n.imm as u32 as u64);
@@ -63,6 +82,18 @@ pub fn check(insns: &[Insn], value_size: impl Fn(i32) -> Option<u32>) -> Result<
                             return Err(format!(
                                 "{pc}: invalid access to map value, value_size={vs} off={at} size={size}\n\
                                  R{base} min value is outside of the allowed memory range\n"
+                            ));
+                        }
+                    }
+                    if let Val::Ctx(off) = r[base] {
+                        let at = off.map(|o| o + i64::from(ins.off));
+                        let ok = at.is_some_and(|at| {
+                            crate::bpf::ctx_access_ok(at, size as usize, class != 1)
+                        });
+                        if !ok {
+                            return Err(format!(
+                                "{pc}: invalid bpf_context access off={} size={size}\n",
+                                at.unwrap_or(0)
                             ));
                         }
                     }
@@ -165,6 +196,11 @@ fn alu(ins: &Insn, dst: Val, src: Val) -> Val {
         (Val::Value(vs, _), Val::Unknown) if wide && (op == 0x00 || op == 0x10) => {
             Val::Value(vs, None)
         }
+        (Val::Ctx(off), Val::Const(b)) if wide && (op == 0x00 || op == 0x10) => {
+            let b = b as i64;
+            Val::Ctx(off.and_then(|o| if op == 0x00 { o.checked_add(b) } else { o.checked_sub(b) }))
+        }
+        (Val::Ctx(_), _) if wide && (op == 0x00 || op == 0x10) => Val::Ctx(None),
         _ => Val::Unknown,
     }
 }
@@ -192,6 +228,31 @@ mod tests {
             ins(0xb7, 0, 0, 0, 0),  // r0 = 0
             ins(0x95, 0, 0, 0, 0),  // exit
         ]
+    }
+
+    /// A socket filter reads the context's fields it can and writes only
+    /// `cb`: `data` and `family` are not its to read, `len` not its to
+    /// write.
+    #[test]
+    fn context_accesses_are_checked() {
+        let size = |_| None;
+        let read = |off: i16| vec![ins(0x61, 0, 1, off, 0), ins(0x95, 0, 0, 0, 0)];
+        assert!(check(&read(0), size).is_ok(), "len");
+        assert!(check(&read(16), size).is_ok(), "protocol");
+        assert!(check(&read(76), size).is_err(), "data");
+        assert!(check(&read(88), size).is_err(), "family");
+        assert!(check(&read(2), size).is_err(), "misaligned");
+        let write = |off: i16| vec![ins(0x62, 1, 0, off, 1), ins(0x95, 0, 0, 0, 0)];
+        assert!(check(&write(48), size).is_ok(), "cb[0]");
+        assert!(check(&write(0), size).is_err(), "len");
+        // Through a moved copy of the context, at a known offset.
+        let moved = vec![
+            ins(0xbf, 6, 1, 0, 0),
+            ins(0x07, 6, 0, 0, 40),
+            ins(0x61, 0, 6, 0, 0),
+            ins(0x95, 0, 0, 0, 0),
+        ];
+        assert!(check(&moved, size).is_ok(), "ifindex");
     }
 
     #[test]

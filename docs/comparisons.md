@@ -30,10 +30,13 @@ Running a Linux program elsewhere comes down to two questions.
   program's system interface (Wine's approach, for Windows).
 
 fwe runs code natively and answers system calls with a userspace
-kernel. Its native backend runs the program inside the `fwe` process and
-diverts each `svc` to fwe's code. Its VM backend runs the program in a
-Hypervisor.framework VM with no kernel in it, so each system call leaves
-the VM for the same userspace kernel.
+kernel:
+
+- its native backend runs the program inside the `fwe` process and
+  diverts each `svc` to fwe's code;
+- its VM backend runs the program in a Hypervisor.framework VM with no
+  kernel in it, so each system call leaves the VM for the same userspace
+  kernel.
 
 | | Code runs | System calls answered by | A Linux kernel? | One Linux process is one host process | Host files |
 |---|---|---|---|---|---|
@@ -60,25 +63,27 @@ the VM for the same userspace kernel.
 
 ## Running Windows programs: Wine
 
-Wine runs Windows programs on Linux and macOS. It loads a Windows
-program (a PE file) into an ordinary Unix process and runs its code
-natively when the processor matches. Windows' stable interface is not
-its system calls, whose numbers change between Windows releases, but the
-functions its system DLLs export (`ntdll`, `kernel32`, `user32` and the
-rest), so Wine reimplements those DLLs. A program's call into Windows is
-then an ordinary function call into Wine's code, which calls the host.
-What processes share (handles, synchronisation objects, the registry) is
-kept by `wineserver`, a separate process every Wine process talks to.
+- **What it does:** runs Windows programs on Linux and macOS. It loads a
+  Windows program (a PE file) into an ordinary Unix process and runs its
+  code natively when the processor matches.
+- **Where it intercepts:** Windows' stable interface is not its system
+  calls, whose numbers change between Windows releases, but the
+  functions its system DLLs export (`ntdll`, `kernel32`, `user32` and the
+  rest). Wine reimplements those DLLs, so a program's call into Windows
+  is an ordinary function call into Wine's code, which calls the host.
+- **Shared state:** what processes share (handles, synchronisation
+  objects, the registry) is kept by `wineserver`, a separate process
+  every Wine process talks to.
 
 **How fwe differs.** Linux's stable interface is the system-call
 instruction itself: static binaries, Go programs and musl make system
-calls directly, with no library in between. fwe therefore intercepts at
-the instruction (`svc`) and implements the kernel, not a library. What
+calls directly, with no library in between. So fwe intercepts at the
+instruction (`svc`) and implements the kernel, not a library. What
 processes share (process records, the futex table, namespaces) lives in
-memory every fwe process maps, so there is no server process.
+memory every fwe process maps, with no server process.
 
 **In common.** Both run code natively in-process, make one host process
-per guest process, and contend with macOS for low addresses. Wine
+per guest process, and contend with macOS for low addresses: Wine
 reserves them with a preloader before macOS takes them; fwe moves a
 static program linked below 4 GiB whose link kept its relocations, and
 runs any other in its VM backend. fwe also runs Linux's Wine itself, in
@@ -96,14 +101,17 @@ builds on Lima to offer Docker, containerd or Kubernetes, the runtime
 running in the VM and its socket forwarded to macOS. Docker Desktop,
 Podman Machine and OrbStack follow the same pattern with their own VMs.
 
-**How fwe differs.** A Linux program under fwe is a macOS process: it
-shows in Activity Monitor, uses the Mac's files in place rather than
-through a shared filesystem, uses the Mac's network stack and ports, and
-takes memory as it needs it rather than from a VM's fixed allotment.
-There is no VM to boot, so a program starts in milliseconds. The price is
-compatibility: a VM runs the real Linux kernel, whose behaviour is right
-by definition; fwe is as faithful as its implementation, measured by LTP
-([ROADMAP.md](../ROADMAP.md#status)).
+**How fwe differs.** A Linux program under fwe is a macOS process:
+
+- it shows in Activity Monitor;
+- it uses the Mac's files in place, not through a shared filesystem, and
+  the Mac's network stack and ports;
+- it takes memory as it needs it, not from a VM's fixed allotment;
+- it starts in milliseconds, with no VM to boot.
+
+The price is compatibility: a VM runs the real Linux kernel, whose
+behaviour is right by definition; fwe is as faithful as its
+implementation, measured by LTP ([ROADMAP.md](../ROADMAP.md#status)).
 
 ### WSL1 and WSL2
 
@@ -124,17 +132,18 @@ resolves each path (mounts, overlays, the root).
 
 ### QEMU and KVM
 
-QEMU emulates a whole machine; with a hypervisor accelerator (KVM on
-Linux, Hypervisor.framework on macOS) it runs the guest's code natively
-and emulates only the devices. It runs a complete Linux kernel and
-userland. KVM is Linux's interface for running VMs: a process creates a
-VM and its virtual CPUs and runs them until they exit to it.
+QEMU emulates a whole machine and runs a complete Linux kernel and
+userland; with a hypervisor accelerator (KVM on Linux,
+Hypervisor.framework on macOS) it runs the guest's code natively and
+emulates only the devices. KVM is Linux's interface for running VMs: a
+process creates a VM and its virtual CPUs and runs them until they exit
+to it.
 
 **For fwe.** fwe's VM backend uses Hypervisor.framework as a KVM user
 would, but runs no kernel in the VM: the guest runs at EL0, and its
 system calls and faults exit to fwe, which answers them with the same
-code the native backend uses (see
-[linux-on-macos.md](linux-on-macos.md#how-the-vm-is-actually-used)).
+code the native backend uses
+([linux-on-macos.md](linux-on-macos.md#how-the-vm-is-actually-used)).
 
 ### Apple's `container`
 
@@ -151,70 +160,74 @@ is weaker: see
 
 ## A userspace Linux kernel
 
+How each of these does each part of a kernel's job is in
+[A Linux kernel outside Linux, part by part](#a-linux-kernel-outside-linux-part-by-part).
+
 ### Noah
 
 Noah (2016–2017) ran Linux x86-64 programs on Intel Macs by putting each
 process in a Hypervisor.framework VM with no kernel and handling its
-system calls, which exit the VM, in a macOS process. It is the direct
+system calls, which exit the VM, in a macOS process: the direct
 predecessor of fwe's VM backend.
 
-**How fwe differs.** fwe runs most programs natively in-process, without
-a VM, and keeps the VM for those that need it; it runs on Apple Silicon;
-and its kernel goes much further (namespaces, cgroups, ptrace, seccomp,
-containers).
+**How fwe differs.** fwe runs most programs natively in-process, keeping
+the VM for those that need it; it runs on Apple Silicon; and its kernel
+goes much further (namespaces, cgroups, ptrace, seccomp, containers).
 
 ### gVisor
 
 gVisor is a Linux kernel written in Go, the Sentry, that runs Linux
-programs on Linux hosts as a security sandbox: their system calls go to
-the Sentry instead of the host kernel, which they reach only through a
-small set of the Sentry's own calls, and files through a separate
-process (the Gofer), or with the Sentry's own descriptor-relative calls
-on the mounts the Gofer hands it (directfs). Its "platforms" divert the
-calls: KVM (the program runs in a VM, as in fwe's VM backend, the Sentry
-acting as its guest kernel and its VMM), and `systrap`, the default,
-which uses seccomp to turn each call into a `SIGSYS` its stub hands to
-the Sentry and, on x86-64 only, patches the `syscall` sequence into a
-jump to a trampoline, as fwe's native backend rewrites `svc` into a
-branch to its gate. On arm64 every call takes the signal. The older
-`ptrace` platform is no longer supported.
+programs on Linux hosts as a security sandbox:
+
+- **Calls** go to the Sentry instead of the host kernel, which the
+  Sentry reaches only through a small set of its own calls.
+- **Files** go through a separate process (the Gofer), or through the
+  Sentry's own descriptor-relative calls on the mounts the Gofer hands it
+  (directfs).
+- **Platforms** divert the calls:
+  - KVM: the program runs in a VM, as in fwe's VM backend, the Sentry
+    acting as its guest kernel and its VMM;
+  - `systrap`, the default: seccomp turns each call into a `SIGSYS` its
+    stub hands to the Sentry. On x86-64 only, it also patches the
+    `syscall` sequence into a jump to a trampoline, as fwe's native
+    backend rewrites `svc` into a branch to its gate; on arm64 every call
+    takes the signal.
+  - The older `ptrace` platform is unsupported.
 
 **How fwe differs.** gVisor's purpose is isolation on a Linux host, so it
 keeps the program away from the host kernel and its memory. fwe's
 purpose is compatibility on a macOS host: in the native backend the
 program shares fwe's address space, so fwe is no sandbox against a
-hostile program (see
-[Isolation and security](linux-on-macos.md#isolation-and-security)).
+hostile program
+([Isolation and security](linux-on-macos.md#isolation-and-security)).
+
 The two compose: `runsc` is a Linux program, and fwe runs it on its
-`systrap` platform, Podman's runtime as on Linux: natively in its port to
-Linux's 16 KiB pages, and unmodified in fwe's VM, whose pages are 4 KiB
-([user guide](user-guide.md#programs-in-gvisor)).
+`systrap` platform as Podman's runtime, as on Linux: natively in its
+port to Linux's 16 KiB pages, and unmodified in fwe's VM, whose pages
+are 4 KiB ([user guide](user-guide.md#programs-in-gvisor)).
 
 ### User-Mode Linux and LKL
 
-User-Mode Linux is Linux itself ported to run as host processes (the
-`um` architecture): the guest's programs run in host processes it traces
-with ptrace's `PTRACE_SYSEMU`, or since 2025 under a seccomp filter of a
-stub's, and every system call is Linux's own code. It boots a
-distribution, whose init is its process 1. LKL builds Linux as a library
-an application links and calls, with no guest processes at all.
+- **User-Mode Linux** is Linux itself ported to run as host processes
+  (the `um` architecture). The guest's programs run in host processes it
+  traces with ptrace's `PTRACE_SYSEMU`, or (since 2025) under a stub's
+  seccomp filter, and every system call is Linux's own code. It boots a
+  distribution, whose init is its process 1.
+- **LKL** builds Linux as a library an application links and calls, with
+  no guest processes at all.
 
 **How fwe differs.** Both get Linux's behaviour exactly by running
-Linux's code, at the price of running a second kernel with its own
-memory management and scheduler over the host's. fwe's processes,
-threads, memory and files are the host's own, with Linux's semantics
-added where they differ.
+Linux's code, at the price of a second kernel with its own memory
+management and scheduler over the host's. fwe's processes, threads,
+memory and files are the host's own, with Linux's semantics added where
+they differ.
 
 ### Gramine
 
 Gramine (formerly Graphene) is a library OS: a Linux kernel interface
 inside each process, reached through a patched glibc or musl (or seccomp
-trapping a raw `syscall`), over a narrow host interface; its main use is
-running Linux programs in Intel SGX enclaves. Each guest process is a
-host process; `fork` sends a checkpoint of the process to a new one, the
-first process hands out the virtual pids, and the files a program sees
-are the mounts its manifest declares. Shared futexes, System V shared
-memory and `unshare` are not implemented.
+trapping a raw `syscall`), over a narrow host interface. Its main use is
+running Linux programs in Intel SGX enclaves.
 
 **How fwe differs.** fwe needs no patched C library: it catches the
 `svc` instruction itself, so static programs, Go's and any raw system
@@ -224,12 +237,14 @@ messages.
 
 ### Darling: the reverse direction
 
-Darling runs macOS programs on Linux. Its own `libsystem_kernel` turns
-BSD calls into Linux's, and Mach traps become messages to
-`darlingserver`, a user-space server built from XNU's source (it
-replaced a Linux kernel module in 2022). A macOS program's raw system
-call, made without the library, fails. Its programs run in a Linux
-container whose process 1 is macOS's `launchd`.
+Darling runs macOS programs on Linux:
+
+- its own `libsystem_kernel` turns BSD calls into Linux's;
+- Mach traps become messages to `darlingserver`, a user-space server
+  built from XNU's source (it replaced a Linux kernel module in 2022);
+- a macOS program's raw system call, made without the library, fails;
+- its programs run in a Linux container whose process 1 is macOS's
+  `launchd`.
 
 **How fwe differs.** macOS's stable interface is its C library, as
 Windows' is its DLLs, so Darling intercepts there, as Wine does; Linux's
@@ -240,14 +255,14 @@ is the instruction, so fwe intercepts there.
 ### QEMU user mode
 
 `qemu-aarch64` and its kin run a Linux program built for one processor
-on a Linux host of another, translating its code as it runs (QEMU's TCG)
-and passing its system calls to the host Linux kernel, converting
-structures where the two architectures lay them out differently. It
-needs a Linux host: the kernel interface stays Linux's.
+on a Linux host of another: they translate its code as it runs (QEMU's
+TCG) and pass its system calls to the host Linux kernel, converting
+structures where the two architectures lay them out differently. The
+host has to be Linux: the kernel interface stays Linux's.
 
-**For fwe.** The host's kernel is macOS's, so passing calls through is
-not possible; the processor is the same, so translation is not needed.
-fwe does the opposite half of QEMU user mode's job.
+**For fwe.** macOS's kernel rules out passing calls through, and the
+same processor makes translation unneeded: fwe does the opposite half of
+QEMU user mode's job.
 
 ### DynamoRIO
 
@@ -259,13 +274,13 @@ Valgrind work alike.
 **For fwe.** Running everything from a cache would find every system
 call with certainty, at the cost of a large engine and typically tens of
 percent of speed. fwe does it only for code a program makes at run time
-(a JIT compiler's): when the program jumps there, the block is translated
-into fwe's code cache and run from there, and the program's memory stays
-as it wrote it. Code loaded from files it rewrites in place instead,
-guided by the program's unwind tables and symbols, and traps where it
-cannot rewrite (see
-[linux-on-macos.md](linux-on-macos.md#which-instructions-get-translated-and-how)).
-How its translation, and DynamoRIO's, QEMU's, FEX's and Box64's, learn
+(a JIT compiler's): when the program jumps there, the block is
+translated into fwe's code cache and run from there, and the program's
+memory stays as it wrote it. Code loaded from files it rewrites in
+place instead, guided by the program's unwind tables and symbols, and
+traps where it cannot rewrite
+([linux-on-macos.md](linux-on-macos.md#which-instructions-get-translated-and-how)).
+How its translation and DynamoRIO's, QEMU's, FEX's and Box64's learn
 that code changed and share their code caches is in
 [jit.md](jit.md#how-others-do-it).
 
@@ -303,16 +318,18 @@ allowed where it is feasible and sound ([PLAN.md](../PLAN.md#principles)).
 ## A Linux personality in another kernel: FreeBSD's Linuxulator
 
 FreeBSD runs Linux programs with the Linuxulator (`linux.ko`,
-`linux64.ko`, on arm64 too). The kernel recognises a Linux
-ELF at `execve` and gives the process a second system-call table; Linux
-code runs natively, and its system calls go to `linux_*` functions in the
-kernel that translate arguments, structures, errno values and signals to
-FreeBSD's implementation. A Linux userland is installed under
-`/compat/linux`, which path lookups try first, so a Linux program finds
-its `ld.so` and libraries there; `linprocfs` and `linsysfs` provide
-`/proc` and `/sys`. Linux threads are FreeBSD threads, and services
-are FreeBSD's: its init and `rc` stay process 1. Namespaces are not
-emulated (`unshare` and `setns` are stubs); jails isolate instead.
+`linux64.ko`, on arm64 too):
+
+- The kernel recognises a Linux ELF at `execve` and gives the process a
+  second system-call table. Linux code runs natively; its system calls
+  go to `linux_*` functions in the kernel that translate arguments,
+  structures, errno values and signals to FreeBSD's implementation.
+- A Linux userland is installed under `/compat/linux`, which path
+  lookups try first, so a Linux program finds its `ld.so` and libraries
+  there.
+- Linux threads are FreeBSD threads; `/proc`, `/sys`, services and
+  namespaces are compared
+  [part by part](#a-linux-kernel-outside-linux-part-by-part).
 
 NetBSD's `compat_linux` works the same way, on aarch64 too, its Linux
 tree under `/emul/linux`. OpenBSD removed its i386-only version in
@@ -320,8 +337,8 @@ OpenBSD 6.0 (2016), unmaintained and little used.
 
 **How fwe differs.** fwe is this design moved out of the kernel, because
 macOS does not let a program add a system-call table (kernel extensions
-are deprecated, and none could). What a kernel personality gets for free,
-fwe builds:
+are deprecated, and none could). What a kernel personality gets for
+free, fwe builds:
 
 | | Linuxulator | fwe |
 |---|---|---|
@@ -335,30 +352,32 @@ fwe builds:
 
 ### illumos lx branded zones
 
-illumos runs a Linux distribution in a zone with the lx brand: a Linux
-call traps into the illumos kernel, whose brand module serves what it
-can and sends the rest back out to a user-space library in the process,
-on a stack of its own. The brand has its own `/proc`, `/sys` and
-cgroups, and the zone is the container (Joyent's Docker service ran
-images as lx zones). Its `lxinit` sets up the zone and then runs the
-distribution's own `/sbin/init`, systemd included, telling it that it is
-in a container. Sun added lx in 2006 and removed it in 2010; Joyent
-revived it in 2014, and it is maintained; it runs x86 programs.
+illumos runs a Linux distribution in a zone with the lx brand:
+
+- A Linux call traps into the illumos kernel, whose brand module serves
+  what it can and sends the rest back out to a user-space library in the
+  process, on a stack of its own.
+- The zone is the container (Joyent's Docker service ran images as lx
+  zones), with the brand's own `/proc`, `/sys` and cgroups.
+- Its `lxinit` sets up the zone, then runs the distribution's own init,
+  telling it that it is in a container.
+- Sun added lx in 2006 and removed it in 2010; Joyent revived it in
+  2014, and maintains it. It runs x86 programs.
 
 **For fwe.** lx is the nearest design to fwe's: a Linux personality with
 containers built in, part of it in user space. fwe puts all of it in user
-space, and runs no Linux init (see [init and services](#init-and-services)).
+space, and runs no Linux init ([init and services](#init-and-services)).
 
 ## Rebuilding for macOS: Homebrew and Nix
 
 Homebrew and Nix build programs for macOS from source (or install builds
 made so), so they run as macOS programs with no translation at all: the
-fastest way to run what has been ported. What has not been ported
-(anything that needs namespaces, cgroups, `/proc`, Linux's system calls:
-container runtimes, much server software, Linux-only tools) cannot be
-had this way, and neither can a given binary, such as a vendor's build
-or a container image. Nix builds
-Linux packages on a Mac with a Linux VM (its `linux-builder`).
+fastest way to run what has been ported. Two things cannot be had this
+way: what has not been ported (anything that needs namespaces, cgroups,
+`/proc`, Linux's system calls: container runtimes, much server software,
+Linux-only tools), and a given binary, such as a vendor's build or a
+container image. Nix builds Linux packages on a Mac with a Linux VM (its
+`linux-builder`).
 
 **For fwe.** fwe is for the other case: running the Linux build itself.
 Homebrew's builds are also what fwe's benchmarks compare against, and how
@@ -367,10 +386,10 @@ fwe is installed (`Formula/fwe.rb`).
 ## A Linux kernel outside Linux, part by part
 
 How the systems that answer Linux's system calls without Linux's kernel
-do each part of a kernel's job: fwe; gVisor; WSL1; the BSDs' Linux
-personalities (FreeBSD's Linuxulator, NetBSD's `compat_linux`); illumos's
-lx zones; Noah; Gramine. Wine and Darling appear where they show another
-way. fwe's side is detailed in [linux-on-macos.md](linux-on-macos.md) and
+do each part of a kernel's job: fwe, gVisor, WSL1, the BSDs' Linux
+personalities (FreeBSD's Linuxulator, NetBSD's `compat_linux`), illumos's
+lx zones, Noah and Gramine; Wine and Darling where they show another way.
+fwe's side is detailed in [linux-on-macos.md](linux-on-macos.md) and
 [architecture.md](architecture.md).
 
 ### Where the kernel is, and how a call reaches it

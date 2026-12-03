@@ -133,6 +133,39 @@ fn complete(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `Ok` if `root`, the guest's root, has the dynamic linker runsc in
+/// `dir` names as its interpreter: a build's runsc is a Go PIE, which
+/// relocates itself only through one (musl's, in an Alpine root; `apk add
+/// musl` or an Alpine root elsewhere).
+pub fn runnable_in(dir: &Path, root: &Path) -> Result<(), String> {
+    use std::io::Read;
+    let runsc = dir.join("runsc");
+    let mut f = std::fs::File::open(&runsc).map_err(|e| format!("{}: {e}", runsc.display()))?;
+    let len = f.metadata().map_err(|e| format!("{}: {e}", runsc.display()))?.len();
+    let mut head = vec![0u8; 64 * 1024];
+    let mut got = 0;
+    while got < head.len() {
+        match f.read(&mut head[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) => return Err(format!("{}: {e}", runsc.display())),
+        }
+    }
+    let h = fwe_elf::Head::parse(&head[..got], len)
+        .map_err(|e| format!("{}: {e:?}", runsc.display()))?;
+    let Some(interp) = h.interpreter() else { return Ok(()) };
+    let interp = String::from_utf8_lossy(interp).into_owned();
+    // In the root, as the guest finds it (a symbolic link there counts:
+    // its target is the root's, not the host's).
+    if root.join(interp.trim_start_matches('/')).symlink_metadata().is_err() {
+        return Err(format!(
+            "runsc needs {interp}, musl's dynamic linker, which {} lacks (an Alpine root has it)",
+            root.display()
+        ));
+    }
+    Ok(())
+}
+
 /// The archive of `build` in release `version`.
 pub fn archive_name(build: Build, version: &str) -> String {
     format!("fwe-{version}-gvisor-{}.tar.gz", build.name())
@@ -203,11 +236,14 @@ fn fetch_into(
 
 /// Fetch `url` into `out` with the host's `curl`, following redirects
 /// (a release's files are served from elsewhere), over HTTPS (or a local
-/// file).
+/// file). A connection not made in 30 s, or a transfer slower than 1 KiB/s
+/// for a minute, fails it (after its retries), never hangs it.
 fn download(url: &str, out: &Path) -> Result<(), String> {
     run(
         Command::new("curl")
-            .args(["-fsSL", "--proto", "=https,file", "--retry", "3", "-o"])
+            .args(["-fsSL", "--proto", "=https,file", "--retry", "3"])
+            .args(["--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60"])
+            .arg("-o")
             .arg(out)
             .arg(url),
         &format!("fetching {url}"),
@@ -238,18 +274,43 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
     Err(format!("{what}: {} {}", out.status, String::from_utf8_lossy(&out.stderr).trim()))
 }
 
+/// The sandbox's network `--gvisor-network` names: `none` (loopback
+/// alone) or `host` (the host's sockets, through fwe's). gVisor's own
+/// network stack (`sandbox`) is refused: it sends and receives the
+/// sandbox's packets on its `veth` end through a packet socket
+/// (`AF_PACKET`), which fwe has none of.
+pub fn network(mode: &str) -> Result<&'static str, String> {
+    match mode {
+        "none" => Ok("none"),
+        "host" => Ok("host"),
+        "sandbox" => {
+            Err("--gvisor-network=sandbox: gVisor's own network stack needs packet sockets \
+             (AF_PACKET), which fwe has none of; none or host"
+                .into())
+        }
+        m => Err(format!("--gvisor-network={m}: none or host")),
+    }
+}
+
 /// The guest's arguments for running `program` (with its arguments) in
 /// gVisor: runsc, at its guest path, with `network` its sandbox's network
 /// (runsc's `--network`), its debug log in guest directory `debug_log` if
 /// one is given (runsc's `--debug --debug-log`, a file for each of its
 /// processes), on the systrap platform, its `do`.
+///
+/// The host's network is runsc's rootless mode's (`--rootless`): only
+/// there does `runsc do` give the sandbox its caller's network; as root
+/// it makes the sandbox a network of its own behind a `veth` pair and NAT.
+/// In that mode the sandbox runs as `nobody` in a user namespace of its
+/// own.
 pub fn argv(network: &str, debug_log: Option<&str>, program: Vec<OsString>) -> Vec<OsString> {
     let mut runsc = POINT.to_vec();
     runsc.extend_from_slice(b"/runsc");
-    let mut v: Vec<OsString> = vec![
-        std::os::unix::ffi::OsStringExt::from_vec(runsc),
-        format!("--network={network}").into(),
-    ];
+    let mut v: Vec<OsString> = vec![std::os::unix::ffi::OsStringExt::from_vec(runsc)];
+    if network == "host" {
+        v.push("--rootless".into());
+    }
+    v.push(format!("--network={network}").into());
     if let Some(dir) = debug_log {
         v.push("--debug".into());
         v.push(format!("--debug-log={}/", dir.trim_end_matches('/')).into());
@@ -262,6 +323,72 @@ pub fn argv(network: &str, debug_log: Option<&str>, program: Vec<OsString>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An arm64 PIE whose interpreter is `interp`: its ELF header, a
+    /// `PT_INTERP` and a `PT_LOAD` of the whole file, then the path.
+    fn pie_with_interpreter(interp: &str) -> Vec<u8> {
+        let path = [interp.as_bytes(), b"\0"].concat();
+        let at = 64 + 2 * 56;
+        let len = (at + path.len()) as u64;
+        let mut f = Vec::new();
+        f.extend_from_slice(b"\x7fELF\x02\x01\x01");
+        f.resize(16, 0);
+        f.extend_from_slice(&3u16.to_le_bytes()); // ET_DYN
+        f.extend_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+        f.extend_from_slice(&1u32.to_le_bytes());
+        f.extend_from_slice(&0u64.to_le_bytes()); // entry
+        f.extend_from_slice(&64u64.to_le_bytes()); // phoff
+        f.extend_from_slice(&0u64.to_le_bytes()); // shoff
+        f.extend_from_slice(&0u32.to_le_bytes());
+        for v in [64u16, 56, 2, 64, 0, 0] {
+            f.extend_from_slice(&v.to_le_bytes());
+        }
+        for (kind, flags, off, size) in [(3u32, 4u32, at as u64, path.len() as u64), (1, 5, 0, len)]
+        {
+            f.extend_from_slice(&kind.to_le_bytes());
+            f.extend_from_slice(&flags.to_le_bytes());
+            for v in [off, off, off, size, size, 1] {
+                f.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        f.extend_from_slice(&path);
+        f
+    }
+
+    /// runsc runs only in a root that has its interpreter (as a file or a
+    /// symbolic link of the root's).
+    #[test]
+    fn runsc_needs_its_interpreter_in_the_root() {
+        let base = std::env::temp_dir().join(format!("fwe-gvisor-interp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (build, alpine, debian) =
+            (base.join("build"), base.join("alpine"), base.join("debian"));
+        for d in [&build, &alpine.join("lib"), &debian.join("lib")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(build.join("runsc"), pie_with_interpreter("/lib/ld-musl-aarch64.so.1"))
+            .unwrap();
+        std::os::unix::fs::symlink(
+            "/lib/libc.musl-aarch64.so.1",
+            alpine.join("lib/ld-musl-aarch64.so.1"),
+        )
+        .unwrap();
+        let ok = runnable_in(&build, &alpine);
+        let refused = runnable_in(&build, &debian);
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(ok, Ok(()));
+        assert!(refused.unwrap_err().contains("/lib/ld-musl-aarch64.so.1"));
+    }
+
+    /// The networks `--gvisor-network` takes, and those it refuses.
+    #[test]
+    fn the_network_is_none_or_the_hosts() {
+        assert_eq!(network("none"), Ok("none"));
+        assert_eq!(network("host"), Ok("host"));
+        assert!(network("sandbox").unwrap_err().contains("AF_PACKET"));
+        assert!(network("bridge").is_err());
+        assert!(network("").is_err());
+    }
 
     /// Each option, natively and in the VM, as the module documents.
     #[test]
@@ -337,6 +464,19 @@ mod tests {
         assert_eq!(
             v,
             ["/.fwe-gvisor/runsc", "--network=none", "--platform=systrap", "do", "/bin/echo", "hi"]
+        );
+        // The host's network is the rootless mode's.
+        let v = words(argv("host", None, vec!["/bin/true".into()]));
+        assert_eq!(
+            v,
+            [
+                "/.fwe-gvisor/runsc",
+                "--rootless",
+                "--network=host",
+                "--platform=systrap",
+                "do",
+                "/bin/true"
+            ]
         );
         let v = words(argv("none", Some("/tmp/runsc"), vec!["/bin/true".into()]));
         assert_eq!(

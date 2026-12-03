@@ -2442,6 +2442,19 @@ fn shared_futexes_are_keyed_by_their_offset_in_the_file() {
 /// `self/fd` bound into the tmpfs reopens a descriptor by its number, an
 /// `O_PATH` directory's as a directory to list (`guests/c/proclink.c`).
 #[test]
+fn a_mountpoint_reopened_in_its_root_names_the_same_path() {
+    for args in [&[][..], &["overlay"][..]] {
+        c_guest_prints_on(
+            Libc::Musl,
+            "mountfd",
+            args,
+            "mounted: 0 0, reopened 1, the same path: 1\n\
+             reopened through its link 1, the same path: 1\n",
+        );
+    }
+}
+
+#[test]
 fn proc_inside_a_tmpfs_is_reached_through_its_link() {
     c_guest_prints_on(
         Libc::Musl,
@@ -3169,11 +3182,181 @@ fn fast_open_connects_and_sends() {
     c_guest_prints("sockopts", &["fastopen"], "fast open: sent 5, read 5, again -1 errno 106\n");
 }
 
+/// The guest's initial network namespace, which every fwe process shares:
+/// a test that changes its links holds this for writing, one that compares
+/// what it lists, for reading.
+#[allow(clippy::disallowed_types)] // the test process forks only to run a program
+static INITIAL_NET: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Links of the guest's initial namespace (guests/c/veth.c `initial`), as
+/// rootful Podman makes its network's and aardvark-dns serves it: servers
+/// bound to a bridge's address there answer a namespace on the bridge, by
+/// datagram from that address and port (as a resolver checks), and by
+/// stream; the pair to the namespace goes with it (`ENODEV` deleting it).
+#[test]
+fn links_of_the_initial_namespace_serve_a_namespace() {
+    let _changing = INITIAL_NET.write().unwrap_or_else(|e| e.into_inner());
+    c_guest_prints_on(
+        Libc::Glibc,
+        "veth",
+        &["initial"],
+        "initial: setup 0 0 0 0 0, bound 0 1\n\
+         namespace: setup 0, answer a from the gateway's port 1\n\
+         namespace: stream from the gateway: s\n\
+         initial: datagram q from the client's address 1; namespace exited 0\n\
+         initial: deleted -19 0\n",
+    );
+}
+
+/// Where a datagram was sent (`IP_PKTINFO`, `IPV6_RECVPKTINFO`), as
+/// Docker's embedded resolver asks it of each query on 127.0.0.11 and
+/// answers from there: in a namespace, by the address a socket is bound to
+/// or reached at, an IPv4 datagram to a dual-stack socket told both ways;
+/// an answer from an address or interface the namespace has not refused;
+/// in the initial namespace, as the Mac tells it.
+#[test]
+fn datagrams_tell_where_they_were_sent() {
+    c_guest_prints_on(
+        Libc::Glibc,
+        "pktinfo",
+        &[],
+        "initial: to 127.0.0.1: 1 bytes, from 127.0.0.1; IP_PKTINFO on 1, local 127.0.0.1 to 127.0.0.1\n\
+         namespace: bound 0, IP_PKTINFO 0 reads 1, IPV6_RECVPKTINFO on IPv4 -92\n\
+         namespace: to 127.0.0.11: 5 bytes, from 127.0.0.1; IP_PKTINFO on 1, local 127.0.0.11 to 127.0.0.11\n\
+         namespace: answered from 127.0.0.11 0, got 1 from 127.0.0.11:5353\n\
+         namespace: answering from another address -22, through no interface -19\n\
+         namespace: IPv4 to 127.0.0.5: 4 bytes, from ::ffff:127.0.0.1; IPV6_PKTINFO on 1 to ::ffff:127.0.0.5 \
+         IP_PKTINFO on 1, local 127.0.0.5 to 127.0.0.5\n\
+         namespace: IPv6 to ::1: 3 bytes, from ::1; IPV6_PKTINFO on 1 to ::1\n\
+         namespace: not asked: 1 bytes, from 127.0.0.1; nothing told\n",
+    );
+}
+
+/// Socket filters as Linux keeps them, a socket's own in every process
+/// that has it: the options (`SO_GET_FILTER`, `SO_LOCK_FILTER`,
+/// `SO_BPF_EXTENSIONS`, the checks); a Unix datagram socket's filter on
+/// what a fork child sends, a new image sends, and what is sent to it once
+/// passed to another process; an eBPF filter counting in a map the sender
+/// has no descriptor of; an accepted TCP connection with its listener's
+/// filter and lock, bytes held back until it is taken off, bytes trimmed
+/// read in pieces; a listener's filter dropping SYNs, the connection held
+/// until the next SYN after it is taken off, ending at a send timeout or
+/// with `ETIMEDOUT` once `TCP_SYNCNT`'s are spent; UDP filters reading the
+/// IP and UDP headers, dropping and trimming, an eBPF one reading the
+/// packet's protocol and device, one loading it (`BPF_ABS`); and a
+/// netlink socket's.
+#[test]
+fn socket_filters_are_linuxs() {
+    c_guest_prints_on(
+        Libc::Glibc,
+        "sockfilter",
+        &[],
+        "options: short -22, none 0, detach none -2, attached 0, count 4, too small -22, \
+         got 4 the same 1, extensions 64\n\
+         locked: 0 reads 1, unlock -1, attach -1, detach -1\n\
+         checked: no return -22, unknown ancillary -22, protocol 0\n\
+         child sent: 2 2\n\
+         from a fork child: k1\n\
+         after execve: k2\n\
+         passed: k3\n\
+         eBPF on a Unix socket: attached 0, dump -13, counted 2 by a process without the map\n\
+         received: a b\n\
+         accepted: filter of 10, locked 1\n\
+         held back: ready 0, receive -11; taken off 0: ready 1, got xdata\n\
+         trimmed: abc def gh\n\
+         UDP: attached 0\n\
+         UDP: k1 k2\n\
+         UDP dropped: ready 0, receive -11\n\
+         UDP trimmed: 3 bytes abc, truncated 0\n\
+         UDP eBPF: attached 0, reading data refused -13\n\
+         UDP eBPF: e1\n\
+         UDP eBPF packet loads: k9\n\
+         SYN dropped: connect -115, again -114, writable 0; taken off: writable 1 at the third \
+         SYN 1, error 0, accepted 1\n\
+         waiting: timed out -115 after a second 1\n\
+         TCP_SYNCNT 6, 0 -22, 1 0 reads 1: connect -110 after 7 seconds 1\n\
+         netlink: all dropped -11; only the end: type 3, then -11\n",
+    );
+}
+
+/// A connection from a process of the Mac's (this test) to a guest's
+/// listener whose filter drops SYNs: held back from `accept` while it
+/// drops them, and accepted, with what was sent on it, at the next SYN
+/// once the filter is taken off.
+#[test]
+fn a_listeners_filter_holds_back_the_macs_connections() {
+    use std::io::{BufRead, Write};
+    let prog = build_c_dynamic("sockfilter", Libc::Glibc, true);
+    let root = libc_rootfs(Libc::Glibc, "glibc-sockfilter-mac");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--root").arg(&root).arg(&prog).arg("mac");
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    out.read_line(&mut first).unwrap();
+    let port: u16 = first.trim().strip_prefix("port ").and_then(|p| p.parse().ok()).expect(&first);
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    c.write_all(b"hello").unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if child.try_wait().unwrap().is_none() {
+        let _ = child.kill();
+    }
+    let status = child.wait().unwrap();
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut out, &mut rest).unwrap();
+    let mut err = String::new();
+    let _ = std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        rest, "held: accepted 0, -11\ntaken off: accepted from 127.0.0.1, got hello\n",
+        "{err}"
+    );
+    assert_eq!(status.code(), Some(0));
+}
+
+/// An IPv6 socket on the wildcard in a namespace takes IPv4 too, as a
+/// pod's server listens (busybox `nc -l`): reached over a bridge of the
+/// initial namespace by IPv4, its peer named as an IPv4-mapped address,
+/// and on the namespace's loopback by IPv4 and IPv6, an IPv6 client and
+/// its peer naming each other `::1`; an `IPV6_V6ONLY` one refuses IPv4,
+/// and shares a port with an IPv4 socket, each reached by its family; a
+/// dual-stack socket's port is not an IPv4 socket's to bind; and
+/// `IPV6_V6ONLY` reads back as set, and is refused once bound.
+#[test]
+fn a_dual_stack_socket_in_a_namespace_takes_ipv4() {
+    let _changing = INITIAL_NET.write().unwrap_or_else(|e| e.into_inner());
+    c_guest_prints_on(
+        Libc::Glibc,
+        "veth",
+        &["dual"],
+        "initial: setup 0 0 0 0 0\n\
+         namespace: setup 0, servers 1 1\n\
+         namespace: accepted by IPv4 1, its peer the gateway, mapped 1\n\
+         initial: IPv4 over the bridge: d (0)\n\
+         namespace: IPv4 loopback: 4 (0)\n\
+         namespace: IPv6 loopback: 6 (0)\n\
+         namespace: IPv6 names: client ::1 1, its peer [::1]:8080 1, accepted from it 1, \
+         at [::1]:8080 1\n\
+         namespace: accepted 1 1; IPv6 only, by IPv4: -111, by IPv6: 1\n\
+         namespace: port 8082 by IPv4 and by IPv6 only: 1 1\n\
+         namespace: 8082 by IPv4: a (0)\n\
+         namespace: 8082 by IPv6: b (0)\n\
+         namespace: IPv4 on the dual-stack port: -98; IPV6_V6ONLY reads 1, changed once \
+         bound -22\n\
+         initial: namespace exited 0; deleted -19 0\n",
+    );
+}
+
 /// Netlink (what `getifaddrs` reads) and `SIOCGIFCONF` list the same
 /// interfaces and addresses, the host's in the initial network namespace
 /// and `lo` in a new one, whose MTU netlink reports as `SIOCSIFMTU` set it.
 #[test]
 fn interface_views_agree() {
+    let _comparing = INITIAL_NET.read().unwrap_or_else(|e| e.into_inner());
     c_guest_prints(
         "ifaces",
         &[],
@@ -3213,10 +3396,16 @@ fn a_signal_is_read_once_across_signalfds() {
 
 /// `SO_PROTOCOL` reports the protocol a socket was made with (ICMP for a
 /// ping socket, made where `net.ipv4.ping_group_range` lets every group),
-/// and a Unix socket's error queue reads as empty.
+/// a Unix socket's error queue reads as empty, and `SO_ACCEPTCONN` (which
+/// the host does not answer) tells a listening socket.
 #[test]
 fn socket_protocol_and_error_queue_are_linuxs() {
-    c_guest_prints("sockopts", &["protocol"], "ping protocol 1, unix error queue -1 errno 11\n");
+    c_guest_prints(
+        "sockopts",
+        &["protocol"],
+        "ping protocol 1, unix error queue -1 errno 11\n\
+         listens: tcp 0 then 1, accepted 0, unix 1\n",
+    );
 }
 
 /// `poll` and `epoll` take and report events by Linux's numbers:
@@ -4260,6 +4449,16 @@ fn mark_completed(root: &Path, list: &str) {
 
 /// The minirootfs of an Alpine manifest: the standard `alpine` image's
 /// root filesystem, for a container to run.
+/// The Alpine release of manifest `manifest_name`'s minirootfs: in full
+/// (`3.24.4`), and the image's tag (`alpine:3.24`).
+fn alpine_release(manifest_name: &str) -> (String, String) {
+    let (_, packages) = manifest_in("alpine", manifest_name);
+    let file = packages.iter().map(|(p, _)| p).find(|p| p.contains("minirootfs")).unwrap();
+    let full = file.split("alpine-minirootfs-").nth(1).unwrap().split('-').next().unwrap();
+    let minor: Vec<&str> = full.split('.').take(2).collect();
+    (full.to_string(), format!("alpine:{}", minor.join(".")))
+}
+
 fn alpine_image(manifest_name: &str) -> PathBuf {
     fetched_alpine(manifest_name)
         .into_iter()
@@ -4689,7 +4888,8 @@ fn sound_clients_play_on_the_macs_pulseaudio_server() {
 /// display `FWE_README_DISPLAY` names (`:N`, a server running already):
 /// each block marked `<!-- example: NAME, window "SEARCH"[ WxH][, vm][,
 /// sound] -->` runs in `bash`, in order, sharing a home directory, with
-/// `fwe` on the `PATH`, until a window xdotool finds by `--name SEARCH`
+/// `fwe` and `fwe-fetch` (`tools/fwe-fetch`) on the `PATH`, until a
+/// window xdotool finds by `--name SEARCH`
 /// (of that size, if given) has drawn; then its processes are ended. A
 /// block marked `vm` runs only where `FWE_README_VM` is set (CI), its
 /// `fwe` on the hypervisor stand-in: VM programs are not run on a
@@ -4757,6 +4957,8 @@ fn readme_examples() {
         std::fs::write(&fwe, format!("#!/bin/sh\n{names}{line}\n")).unwrap();
         std::fs::set_permissions(&fwe, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
+        // `fwe-fetch` beside it, as Homebrew and the release install it.
+        std::fs::copy(repo().join("tools/fwe-fetch"), bin.join("fwe-fetch")).unwrap();
         let mut cmd = Command::new("bash");
         cmd.args(["-euo", "pipefail", "-c", script]);
         cmd.env_clear().env("HOME", &home).env("DISPLAY", x.display());
@@ -4786,7 +4988,7 @@ fn readme_examples() {
     run_checked(Command::new("chmod").arg("-R").arg("u+rwX").arg(&home));
     let _ = std::fs::remove_dir_all(&home);
     let want: &[&str] = if vm {
-        &["tuxracer", "xonotic", "vkcube", "putty", "openttd"]
+        &["tuxracer", "xonotic", "vkcube", "putty", "openttd", "winfile", "winemine"]
     } else {
         &["tuxracer", "xonotic", "vkcube"]
     };
@@ -4987,12 +5189,13 @@ fn alpine_crun_runs_an_image() {
 }
 
 /// The standard `alpine` image as an OCI archive at `out`, made from its
-/// one layer, the minirootfs, as the official image is: named
-/// `docker.io/library/alpine:3.20`. With `docker`, it also has the
+/// one layer, the minirootfs, as the official image is: named for its
+/// release (`docker.io/library/alpine:3.24`). With `docker`, it also has the
 /// `manifest.json` that `docker save` writes beside the OCI layout.
 fn alpine_oci_archive(manifest_name: &str, out: &Path, docker: bool) {
     let dir = out.with_extension("layout");
     let _ = std::fs::remove_dir_all(&dir);
+    let (_, tag) = alpine_release(manifest_name);
     let blobs = dir.join("blobs/sha256");
     std::fs::create_dir_all(&blobs).unwrap();
     let blob = |bytes: &[u8]| {
@@ -5021,7 +5224,7 @@ fn alpine_oci_archive(manifest_name: &str, out: &Path, docker: bool) {
     std::fs::write(
         dir.join("index.json"),
         format!(
-            r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:{manifest_digest}","size":{manifest_size},"annotations":{{"org.opencontainers.image.ref.name":"docker.io/library/alpine:3.20"}}}}]}}"#
+            r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:{manifest_digest}","size":{manifest_size},"annotations":{{"org.opencontainers.image.ref.name":"docker.io/library/{tag}"}}}}]}}"#
         ),
     )
     .unwrap();
@@ -5031,7 +5234,7 @@ fn alpine_oci_archive(manifest_name: &str, out: &Path, docker: bool) {
         std::fs::write(
             dir.join("manifest.json"),
             format!(
-                r#"[{{"Config":"blobs/sha256/{config_digest}","RepoTags":["alpine:3.20"],"Layers":["blobs/sha256/{layer_digest}"]}}]"#
+                r#"[{{"Config":"blobs/sha256/{config_digest}","RepoTags":["{tag}"],"Layers":["blobs/sha256/{layer_digest}"]}}]"#
             ),
         )
         .unwrap();
@@ -5142,18 +5345,153 @@ fn alpine_podman_runs_an_image() {
     let loaded = podman(&["load", "-i", "/tmp/alpine.tar"]);
     let images = podman(&["images", "--format", "{{.Repository}}:{{.Tag}}"]);
     let driver = podman(&["info", "--format", "{{.Store.GraphDriverName}}"]);
-    let run = podman(&["run", "--rm", "--network=none", "alpine:3.20", "sh", "-c", IN_PODMAN]);
+    let (release, tag) = alpine_release("podman");
+    let run = podman(&["run", "--rm", "--network=none", &tag, "sh", "-c", IN_PODMAN]);
     let after = podman(&["ps", "-a", "--format", "{{.ID}}"]);
     let _ = std::fs::remove_dir_all(&root);
-    assert!(stdout(&loaded).contains("Loaded image: docker.io/library/alpine:3.20"));
-    assert_eq!(stdout(&images), "docker.io/library/alpine:3.20\n");
+    assert!(stdout(&loaded).contains(&format!("Loaded image: docker.io/library/{tag}")));
+    assert_eq!(stdout(&images), format!("docker.io/library/{tag}\n"));
     assert_eq!(stdout(&driver), "overlay\n");
     assert_eq!(
         stdout(&run),
-        "3.20.10\npid 1\n0\nNoNewPrivs:\t0\nSeccomp:\t2\n1\nwritable\nroot on overlay\n"
+        format!("{release}\npid 1\n0\nNoNewPrivs:\t0\nSeccomp:\t2\n1\nwritable\nroot on overlay\n")
     );
     assert_eq!(run.status.code(), Some(3));
     assert_eq!(stdout(&after), "");
+}
+
+/// The server [`alpine_podman_runs_a_pod_on_a_network`] runs in its pod:
+/// HTTP on port 8080, one connection at a time.
+const POD_SERVER: &str = "while :; do printf 'HTTP/1.0 200 OK\\r\\n\\r\\nfrom the pod\\n' | nc -l -p 8080 >/dev/null; done";
+
+/// Alpine's podman (fetched: `guests/alpine/fetch/podman.txt`), as root,
+/// with netavark, its nftables rules and aardvark-dns, only where
+/// `FWE_PODMAN_TESTS` is set (CI's `podman` job): a network of its own, a
+/// pod on it with a port published on the Mac's loopback and a server in
+/// it, and a container on the network that reaches the pod by its name;
+/// a client on the Mac reaches the server through the published port,
+/// and before the server starts (the pod started, its port published) is
+/// reset. Taking the pod and network down leaves nothing behind.
+#[test]
+fn alpine_podman_runs_a_pod_on_a_network() {
+    if !fetched_program_tests("FWE_PODMAN_TESTS") {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("fwe-podnet-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("podman")).arg(&root));
+    let etc = root.join("etc/containers");
+    std::fs::write(
+        etc.join("storage.conf"),
+        "[storage]\ndriver = \"overlay\"\nrunroot = \"/run/containers/storage\"\n\
+         graphroot = \"/var/lib/containers/storage\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        etc.join("containers.conf"),
+        // netavark's rules through `nft`, the root's nftables.
+        "[engine]\ncgroup_manager = \"cgroupfs\"\nevents_logger = \"file\"\n\
+         [network]\nfirewall_driver = \"nftables\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("root")).unwrap();
+    // The name servers a system has (`--pull` writes the Mac's so), which
+    // aardvark-dns forwards to.
+    std::fs::write(root.join("etc/resolv.conf"), std::fs::read("/etc/resolv.conf").unwrap())
+        .unwrap();
+    alpine_oci_archive("podman", &root.join("tmp/alpine.tar"), false);
+    let (_, image) = alpine_release("podman");
+    let port = free_port();
+    let _workload = workload();
+    let step = std::cell::Cell::new(0);
+    let podman = |args: &[&str]| {
+        step.set(step.get() + 1);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+        // Each process's calls, for a step that fails.
+        let trace = root.join(format!("tmp/podnet-{}-{}.trace", step.get(), args[0]));
+        let _ = std::fs::remove_file(&trace);
+        cmd.arg("--strace").arg(format!("--strace-file={}", trace.display()));
+        cmd.arg("--root").arg(&root).arg(root.join("usr/bin/podman")).args(args);
+        let out = run_bounded_for(cmd, &[], Duration::from_secs(300));
+        eprintln!(
+            "--- podman {args:?} ({}) stdout:\n{}stderr:\n{}",
+            out.status,
+            stdout(&out),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if !out.status.success() {
+            print_last_calls(&trace);
+        }
+        out
+    };
+    // What the steps and the daemons they started did, and the network's
+    // name configuration, kept for a failing test: a step's daemon (conmon,
+    // aardvark-dns) goes on writing its step's trace.
+    let keep = |what: &Path| {
+        let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("podman-traces");
+        let _ = std::fs::create_dir_all(&kept);
+        let _ = Command::new("cp").arg("-R").arg(what).arg(&kept).status();
+    };
+    let loaded = podman(&["load", "-i", "/tmp/alpine.tar"]);
+    let network = podman(&["network", "create", "fwenet"]);
+    let published = format!("127.0.0.1:{port}:8080");
+    let pod = podman(&["pod", "create", "--name", "web", "--network", "fwenet", "-p", &published]);
+    let started = podman(&["pod", "start", "web"]);
+    let before = mac_connection_ends(port);
+    let server =
+        podman(&["run", "-d", "--pod", "web", "--name", "server", &image, "sh", "-c", POD_SERVER]);
+    let by_name =
+        podman(&["run", "--rm", "--network", "fwenet", &image, "wget", "-qO-", "http://web:8080/"]);
+    let from_mac = http_get_from_the_mac(port);
+    let passed =
+        stdout(&by_name) == "from the pod\n" && from_mac == "from the pod\n" && before == "reset";
+    if !passed {
+        keep(&root.join("run/containers/networks"));
+        // The rules netavark made, as the initial namespace has them.
+        let mut nft = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        nft.env_clear().arg("--root").arg(&root).arg(root.join("usr/sbin/nft"));
+        nft.args(["list", "ruleset"]);
+        let rules = run_bounded_for(nft, &[], Duration::from_secs(60));
+        eprintln!(
+            "--- nft list ruleset:\n{}{}",
+            stdout(&rules),
+            String::from_utf8_lossy(&rules.stderr)
+        );
+        let containers = root.join("var/lib/containers/storage/overlay-containers");
+        for c in std::fs::read_dir(&containers).into_iter().flatten().flatten() {
+            let resolv = c.path().join("userdata/resolv.conf");
+            let name = c.file_name().to_string_lossy().chars().take(12).collect::<String>();
+            let at = Path::new(env!("CARGO_TARGET_TMPDIR")).join("podman-traces").join(name);
+            let _ = std::fs::create_dir_all(&at);
+            let _ = std::fs::copy(&resolv, at.join("resolv.conf"));
+        }
+    }
+    let pod_rm = podman(&["pod", "rm", "-f", "-t", "0", "web"]);
+    let network_rm = podman(&["network", "rm", "fwenet"]);
+    let left = podman(&["ps", "-a", "--format", "{{.ID}}"]);
+    if !passed
+        || [&network, &pod, &server, &pod_rm, &network_rm].iter().any(|o| !o.status.success())
+    {
+        for t in std::fs::read_dir(root.join("tmp")).into_iter().flatten().flatten() {
+            if t.file_name().to_string_lossy().ends_with(".trace") {
+                keep(&t.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(stdout(&loaded).contains(&image), "{}", stdout(&loaded));
+    for (what, out) in
+        [("network", &network), ("pod", &pod), ("started", &started), ("server", &server)]
+    {
+        assert_eq!(out.status.code(), Some(0), "{what}");
+    }
+    assert_eq!(before, "reset", "a connection with no server behind the port");
+    assert_eq!(stdout(&by_name), "from the pod\n");
+    assert_eq!(from_mac, "from the pod\n");
+    assert_eq!(pod_rm.status.code(), Some(0));
+    assert_eq!(network_rm.status.code(), Some(0));
+    assert_eq!(stdout(&left), "");
 }
 
 /// What the container prints in [`alpine_podman_runs_an_image_with_runsc`]:
@@ -5369,7 +5707,8 @@ fn hv_upstream_runsc_runs_a_program_in_the_vm() {
 
 /// The directory of gVisor's builds `--gvisor` takes in place of fwe's
 /// release's (`upstream/` and `asahi-16k/`, as `tools/gvisor/build.py`
-/// makes each), if `FWE_GVISOR` names one (CI's `runsc-16k` job).
+/// makes each), if `FWE_GVISOR` names one (CI's `runsc-16k` job, and the
+/// self-hosted `hypervisor` job's upstream runsc).
 fn gvisor_builds() -> Option<PathBuf> {
     let dir = std::env::var_os("FWE_GVISOR").map(PathBuf::from);
     if dir.is_none() {
@@ -5391,10 +5730,12 @@ fn gvisor_root(tag: &str) -> PathBuf {
 }
 
 /// `--gvisor` runs a program in gVisor natively, in its 16 KiB port: runsc,
-/// from the builds `FWE_GVISOR` names, shown read-only at its guest path,
-/// runs it with `runsc do` in the root fwe was given, as root, its sandbox
-/// without a network (loopback only); the option's choice of build, and
-/// its refusals, are the `fwe` binary's unit tests'.
+/// from the builds `FWE_GVISOR` names, shown at its guest path, runs it
+/// with `runsc do` in the root fwe was given, as root, its sandbox without
+/// a network (loopback only). The option's choice of build and its
+/// refusals are the `fwe` binary's unit tests'; that the directory is
+/// shown read-only is the kernel's
+/// (`a_host_directory_bound_read_only_is_only_this_views`).
 #[test]
 fn the_gvisor_option_runs_a_program_with_runsc() {
     let Some(builds) = gvisor_builds() else { return };
@@ -5421,6 +5762,174 @@ fn the_gvisor_option_runs_a_program_with_runsc() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// `--gvisor-network=host` gives the sandbox the Mac's network, through
+/// fwe's sockets: a program in gVisor connects to a server of the test's
+/// on the Mac's loopback and sends it a line, which the server answers by
+/// closing.
+#[test]
+fn the_gvisor_option_reaches_the_host_network_with_runsc() {
+    use std::io::BufRead;
+    let Some(builds) = gvisor_builds() else { return };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Bounded: a program that never connects leaves it nothing.
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(900);
+        let stream = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(_) => return String::new(),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(600))).unwrap();
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(&stream).read_line(&mut line);
+        line
+    });
+    let root = gvisor_root("gvisor-host-net");
+    let trace = root.join("tmp/gvisor-host-net.trace");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+    cmd.env("FWE_GVISOR", &builds);
+    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    cmd.args(["--gvisor", "--gvisor-network=host", "--root"]).arg(&root).args([
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        format!("echo through gVisor | nc 127.0.0.1 {port}; echo sent"),
+    ]);
+    let out = run_bounded_for(cmd, &[], Duration::from_secs(900));
+    if !out.status.success() {
+        print_last_calls(&trace);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(stdout(&out), "sent\n", "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(server.join().unwrap(), "through gVisor\n");
+}
+
+/// The Mac's own address on its network (the one its default route
+/// leaves from), as a client of the guest's names it: found without
+/// sending anything.
+fn mac_address() -> std::net::IpAddr {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    s.connect("192.0.2.1:9").unwrap();
+    s.local_addr().unwrap().ip()
+}
+
+/// gVisor's runsc (the 16 KiB port `FWE_RUNSC` names) as root, sharing a
+/// network of its own with its sandbox (`runsc --network=host do`): runsc
+/// makes it in the guest's initial namespace as on Linux, with BusyBox's
+/// `sysctl` and the root's `ip` and `iptables`: a veth pair, one end in a
+/// namespace it names (`ip netns`), routes by the other end, forwarding,
+/// and masquerading out by the default route's interface. A program in
+/// the sandbox reaches a server of the test's at the Mac's own address
+/// through it, and sends it a line.
+#[test]
+fn runsc_do_makes_its_network_as_root_with_runsc() {
+    use std::io::BufRead;
+    let Some(runsc) = runsc_dir() else { return };
+    let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(900);
+        let stream = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50))
+                }
+                Err(_) => return String::new(),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(600))).unwrap();
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(&stream).read_line(&mut line);
+        line
+    });
+    let root = std::env::temp_dir().join(format!("fwe-runsc-net-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("docker")).arg(&root));
+    for f in ["runsc", "gvisor-bin"] {
+        run_checked(
+            Command::new("cp").arg("-cpR").arg(runsc.join(f)).arg(root.join("usr/local/bin")),
+        );
+    }
+    let mac = mac_address();
+    let trace = root.join("tmp/runsc-net.trace");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.env_clear()
+        .env("HOME", "/root")
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin");
+    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    // BusyBox's shell, by its path in the root ([`runsc_step`]).
+    cmd.arg("--root").arg(&root).arg(root.join("bin/busybox")).args([
+        "sh".to_owned(),
+        "-c".to_owned(),
+        format!(
+            "runsc --network=host --platform=systrap do /bin/sh -c \
+             'echo through its network | nc {mac} {port}; echo sent'; \
+             iptables -t nat -S POSTROUTING | grep -c MASQUERADE"
+        ),
+    ]);
+    let out = run_bounded_for(cmd, &[], Duration::from_secs(900));
+    if !out.status.success() {
+        print_last_calls(&trace);
+        let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
+        let _ = std::fs::create_dir_all(&kept);
+        let _ = std::fs::copy(&trace, kept.join("runsc-net.trace"));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    // runsc takes its rules away as it ends.
+    assert_eq!(stdout(&out), "sent\n0\n", "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(server.join().unwrap(), "through its network\n");
+}
+
+/// A reply to a datagram a DNAT rule moved comes from the address it was
+/// sent to, as conntrack undoes the DNAT (what Docker's embedded resolver
+/// and musl's resolver need): in a network namespace of its own whose
+/// `nat` `OUTPUT` rule (the root's `iptables`) moves UDP to
+/// 127.0.0.11:53 to port 5353 there, a client sending to port 53, and one
+/// connected there, are answered from 127.0.0.11:53
+/// (`guests/c/dnatreply.c`). On the Docker root (fetched), only where
+/// `FWE_DOCKER_TESTS` is set (CI's `docker` job).
+#[test]
+fn alpine_docker_dnat_replies_come_from_where_they_were_sent() {
+    if !fetched_program_tests("FWE_DOCKER_TESTS") {
+        return;
+    }
+    let prog = build_c_dynamic("dnatreply", Libc::Musl, true);
+    let root = std::env::temp_dir().join(format!("fwe-dnat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("docker")).arg(&root));
+    std::fs::copy(&prog, root.join("usr/local/bin/dnatreply")).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin");
+    // BusyBox's shell, by its path in the root ([`runsc_step`]).
+    cmd.arg("--root").arg(&root).arg(root.join("bin/busybox")).args([
+        "sh",
+        "-c",
+        "exec unshare -n sh -c 'ip link set lo up && \
+         iptables -t nat -A OUTPUT -d 127.0.0.11 -p udp --dport 53 \
+         -j DNAT --to-destination 127.0.0.11:5353 && exec dnatreply'",
+    ]);
+    let out = run_bounded_for(cmd, &[], Duration::from_secs(120));
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stdout(&out),
+        "sent to: sent 1, served 1, answered 1 from 127.0.0.11:53\n\
+         connected: sent 1, served 1, answered 1 from 127.0.0.11:53\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0));
 }
 
 /// What the user's runs of podman in a [`runsc_podman_root`] need set.
@@ -5749,19 +6258,20 @@ const IN_DOCKER: &str = "cat /etc/alpine-release; echo pid $$; id -u; \
     touch /made-here && echo writable; \
     awk '$5 == \"/\" && / - overlay / {print \"root on overlay\"}' /proc/self/mountinfo; exit 5";
 
-/// The Dockerfile [`alpine_docker_runs_and_builds_images`] builds.
-const DOCKERFILE: &str = "FROM alpine:3.20\n\
+/// The Dockerfile [`alpine_docker_runs_and_builds_images`] builds (from
+/// the image `@IMAGE@` names).
+const DOCKERFILE: &str = "FROM @IMAGE@\n\
     RUN echo built > /built && mkdir /data\n\
     COPY greeting.txt /data/\n\
     CMD [\"sh\", \"-c\", \"cat /built /data/greeting.txt\"]\n";
 
 /// The Compose project [`alpine_docker_runs_and_builds_images`] brings up:
 /// a service that writes to a named volume, and one built from the
-/// Dockerfile (with no network: the daemon has no bridge) that reads it
-/// once the first has completed.
+/// Dockerfile (with no network) that reads it once the first has
+/// completed.
 const COMPOSE: &str = "services:\n\
     \x20 store:\n\
-    \x20   image: alpine:3.20\n\
+    \x20   image: @IMAGE@\n\
     \x20   network_mode: none\n\
     \x20   volumes: [\"shared:/data\"]\n\
     \x20   command: [\"sh\", \"-c\", \"echo stored > /data/f\"]\n\
@@ -5778,19 +6288,98 @@ const COMPOSE: &str = "services:\n\
     volumes:\n\
     \x20 shared: {}\n";
 
+/// What a container on Docker's default bridge prints in
+/// [`alpine_docker_runs_and_builds_images`]: its address, and whether its
+/// default route goes by the bridge's gateway.
+const BRIDGED: &str = "ip -4 -o addr show eth0 | awk '{print $4}'; \
+    ip route | grep -c '^default via 172.17.0.1 dev eth0'";
+
+/// The Compose project of [`alpine_docker_runs_and_builds_images`] on a
+/// bridge network: `web` answers HTTP on port 8080, published on the
+/// Mac's loopback at `@PORT@`; `client` reaches it by its name.
+const COMPOSE_NET: &str = "services:\n\
+    \x20 web:\n\
+    \x20   image: @IMAGE@\n\
+    \x20   networks: [front]\n\
+    \x20   ports: [\"127.0.0.1:@PORT@:8080\"]\n\
+    \x20   command: [\"sh\", \"-c\", \"while :; do printf 'HTTP/1.0 200 OK\\\\r\\\\n\\\\r\\\\nfrom web\\\\n' | nc -l -p 8080 >/dev/null; done\"]\n\
+    \x20 client:\n\
+    \x20   image: @IMAGE@\n\
+    \x20   networks: [front]\n\
+    \x20   command: [\"wget\", \"-qO-\", \"http://web:8080/\"]\n\
+    networks:\n\
+    \x20 front: {}\n";
+
+/// An HTTP GET of `/` from `127.0.0.1:port`, as a client on the Mac makes
+/// it: the response's body, once one comes (within a minute).
+fn http_get_from_the_mac(port: u16) -> String {
+    use std::io::{Read, Write};
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let got = std::net::TcpStream::connect(("127.0.0.1", port)).and_then(|mut c| {
+            c.set_read_timeout(Some(Duration::from_secs(10)))?;
+            c.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
+            let mut r = String::new();
+            c.read_to_string(&mut r)?;
+            Ok(r)
+        });
+        match got {
+            Ok(r) if r.contains("\r\n\r\n") => {
+                return r.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+            }
+            other if Instant::now() > until => return format!("{other:?}"),
+            _ => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+}
+
+/// How a connection from the Mac to `127.0.0.1:port` with a request on
+/// it ends: `reset`, `closed` (end of file), `answered`, or the error.
+fn mac_connection_ends(port: u16) -> String {
+    use std::io::{Read, Write};
+    let got = std::net::TcpStream::connect(("127.0.0.1", port)).and_then(|mut c| {
+        c.set_read_timeout(Some(Duration::from_secs(10)))?;
+        c.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
+        let mut b = [0u8; 64];
+        c.read(&mut b)
+    });
+    match got {
+        Ok(0) => "closed".into(),
+        Ok(_) => "answered".into(),
+        // (A write after the reset is `EPIPE`.)
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            "reset".into()
+        }
+        Err(e) => format!("{e:?}"),
+    }
+}
+
+/// A port of the Mac's loopback nothing listens on now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+}
+
 /// Alpine's Docker Engine (fetched: `guests/alpine/fetch/docker.txt`), as
 /// root, only where `FWE_DOCKER_TESTS` is set (CI's `docker` job): `dockerd`
-/// starts its own containerd, with its `overlay2` storage, no bridge and no
-/// iptables; the `docker` CLI loads the standard `alpine` image from an
-/// archive, runs containers of it through containerd's runc shim and runc,
-/// with no network and with the host's, and builds an image from a
+/// starts its own containerd, with its `overlay2` storage, its bridge and
+/// its iptables rules; the `docker` CLI loads the standard `alpine` image
+/// from an archive, runs containers of it through containerd's runc shim
+/// and runc, with no network, the host's and the default bridge's, and
+/// builds an image from a
 /// Dockerfile with BuildKit (through the buildx plugin), whose `RUN` step
 /// runs in a container and whose `COPY` takes a file of the build context;
 /// a container of the built image runs. Docker Compose (the CLI's plugin)
 /// brings up a project of two services sharing a named volume, one built,
 /// the second started once the first completed, each with its own exit
-/// status, and takes it down with its volume. Each container's
-/// exit status is `docker`'s, and nothing is left behind.
+/// status, and takes it down with its volume; a second project's services
+/// on a bridge network reach each other by name (Docker's DNS), and one's
+/// port, published on the Mac's loopback, answers a client on the Mac.
+/// Each container's exit status is `docker`'s, and nothing is left behind.
 #[test]
 fn alpine_docker_runs_and_builds_images() {
     if !fetched_program_tests("FWE_DOCKER_TESTS") {
@@ -5802,10 +6391,19 @@ fn alpine_docker_runs_and_builds_images() {
     alpine_oci_archive("docker", &root.join("tmp/alpine.tar"), true);
     let context = root.join("tmp/context");
     std::fs::create_dir_all(&context).unwrap();
-    std::fs::write(context.join("Dockerfile"), DOCKERFILE).unwrap();
+    let (release, image) = alpine_release("docker");
+    std::fs::write(context.join("Dockerfile"), DOCKERFILE.replace("@IMAGE@", &image)).unwrap();
     std::fs::write(context.join("greeting.txt"), "from the context\n").unwrap();
     std::fs::create_dir_all(root.join("tmp/compose")).unwrap();
-    std::fs::write(root.join("tmp/compose/compose.yaml"), COMPOSE).unwrap();
+    std::fs::write(root.join("tmp/compose/compose.yaml"), COMPOSE.replace("@IMAGE@", &image))
+        .unwrap();
+    let port = free_port();
+    std::fs::create_dir_all(root.join("tmp/net")).unwrap();
+    std::fs::write(
+        root.join("tmp/net/compose.yaml"),
+        COMPOSE_NET.replace("@IMAGE@", &image).replace("@PORT@", &port.to_string()),
+    )
+    .unwrap();
     std::fs::create_dir_all(root.join("root")).unwrap();
     let _workload = workload();
     // Each process's calls, for a step that fails: the daemon's (containerd's,
@@ -5821,8 +6419,7 @@ fn alpine_docker_runs_and_builds_images() {
     };
     let log = std::fs::File::create(root.join("tmp/dockerd.log")).unwrap();
     let mut daemon = fwe("usr/bin/dockerd", "dockerd.trace")
-        .args(["--debug", "--bridge=none", "--iptables=false", "--ip6tables=false"])
-        .args(["--storage-driver=overlay2"])
+        .args(["--debug", "--storage-driver=overlay2"])
         .stdin(Stdio::null())
         .stdout(log.try_clone().unwrap())
         .stderr(log)
@@ -5860,8 +6457,11 @@ fn alpine_docker_runs_and_builds_images() {
     let info = docker(&["info", "--format", "{{.Driver}} {{.CgroupVersion}} {{.Name}}"], 0);
     let loaded = docker(&["load", "-i", "/tmp/alpine.tar"], 0);
     let images = docker(&["images", "--format", "{{.Repository}}:{{.Tag}}"], 0);
-    let run = docker(&["run", "--rm", "--network=none", "alpine:3.20", "sh", "-c", IN_DOCKER], 5);
-    let host = docker(&["run", "--rm", "--network=host", "alpine:3.20", "hostname"], 0);
+    let run = docker(&["run", "--rm", "--network=none", &image, "sh", "-c", IN_DOCKER], 5);
+    let host = docker(&["run", "--rm", "--network=host", &image, "hostname"], 0);
+    // The default bridge: an address of its network, a route by its
+    // gateway.
+    let bridged = docker(&["run", "--rm", &image, "sh", "-c", BRIDGED], 0);
     let built = docker(&["build", "--network=none", "-t", "fwe-built:1", "/tmp/context"], 0);
     let ran = docker(&["run", "--rm", "--network=none", "fwe-built:1"], 0);
     let compose = ["compose", "-p", "fwe", "-f", "/tmp/compose/compose.yaml"];
@@ -5871,6 +6471,12 @@ fn alpine_docker_runs_and_builds_images() {
         0,
     );
     let down = docker(&[&compose[..], &["down", "--volumes"]].concat(), 0);
+    let net = ["compose", "-p", "fwenet", "-f", "/tmp/net/compose.yaml"];
+    let web = docker(&[&net[..], &["up", "-d", "web"]].concat(), 0);
+    let by_name = docker(&[&net[..], &["run", "--rm", "client"]].concat(), 0);
+    let from_mac = http_get_from_the_mac(port);
+    let net_down = docker(&[&net[..], &["down"]].concat(), 0);
+    let networks = docker(&["network", "ls", "--format", "{{.Name}}"], 0);
     let after = docker(&["ps", "-a", "--format", "{{.ID}}"], 0);
     let volumes = docker(&["volume", "ls", "-q"], 0);
     // SAFETY: plain call, to the daemon this test started.
@@ -5903,16 +6509,17 @@ fn alpine_docker_runs_and_builds_images() {
     let info = stdout(&info);
     let name = info.split_whitespace().nth(2).unwrap_or_default().to_string();
     assert!(info.starts_with("overlay2 2 "), "{info}");
-    assert!(stdout(&loaded).contains("Loaded image: alpine:3.20"), "{}", stdout(&loaded));
-    assert_eq!(stdout(&images), "alpine:3.20\n");
+    assert!(stdout(&loaded).contains(&format!("Loaded image: {image}")), "{}", stdout(&loaded));
+    assert_eq!(stdout(&images), format!("{image}\n"));
     // Docker's default seccomp profile, and no `no_new_privs`.
     assert_eq!(
         stdout(&run),
-        "3.20.10\npid 1\n0\nNoNewPrivs:\t0\nSeccomp:\t2\n1\nwritable\nroot on overlay\n"
+        format!("{release}\npid 1\n0\nNoNewPrivs:\t0\nSeccomp:\t2\n1\nwritable\nroot on overlay\n")
     );
     assert_eq!(run.status.code(), Some(5));
     // The host's network, and with it its name.
     assert_eq!(stdout(&host), format!("{name}\n"));
+    assert_eq!(stdout(&bridged), "172.17.0.2/16\n1\n");
     assert_eq!(built.status.code(), Some(0));
     assert_eq!(stdout(&ran), "built\nfrom the context\n");
     let up = stdout(&up);
@@ -5921,6 +6528,14 @@ fn alpine_docker_runs_and_builds_images() {
     codes.sort();
     assert_eq!(codes, ["reader 6", "store 0"]);
     assert_eq!(down.status.code(), Some(0));
+    assert_eq!(web.status.code(), Some(0));
+    assert_eq!(stdout(&by_name), "from web\n");
+    assert_eq!(from_mac, "from web\n");
+    assert_eq!(net_down.status.code(), Some(0));
+    let networks = stdout(&networks);
+    let mut networks: Vec<&str> = networks.lines().collect();
+    networks.sort();
+    assert_eq!(networks, ["bridge", "host", "none"]);
     assert_eq!(stdout(&after), "");
     assert_eq!(stdout(&volumes), "");
     assert!(ended.is_some_and(|s| s.success()), "dockerd did not end cleanly: {ended:?}");
@@ -6213,8 +6828,9 @@ fn debian_podman_runs_in_the_vm() {
         let _ = std::fs::copy(root.join("tmp/podman.trace"), kept.join("debian-run.trace"));
     }
     let _ = std::fs::remove_dir_all(&root);
-    assert!(stdout(&loaded).contains("alpine:3.20"), "{}", stdout(&loaded));
-    assert_eq!(stdout(&run), "3.20.10\npid 1\n0\n");
+    let (release, tag) = alpine_release("podman");
+    assert!(stdout(&loaded).contains(&tag), "{}", stdout(&loaded));
+    assert_eq!(stdout(&run), format!("{release}\npid 1\n0\n"));
     assert_eq!(run.status.code(), Some(3));
 }
 
@@ -7889,6 +8505,40 @@ fn a_shared_address_space_changes_without_a_hole() {
     );
 }
 
+/// What a process's address space holds as it comes to share it
+/// (`CLONE_VM`): a futex wait begun before, keyed by the process then, is
+/// woken by the partner after; a memfd's private mapping, mapped before or
+/// after, holds what the partner reads into it, seen by both, the file
+/// unchanged (guests/c/groupformed.c).
+#[test]
+fn an_address_space_keeps_its_waits_and_views_as_it_is_shared() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "groupformed",
+        &[],
+        "a waiter from before the clone, woken by the partner: yes\n\
+         read into a memfd's private mapping before the clone: partner ok, seen: yes, \
+         the file unchanged: yes\n\
+         read into a memfd's private mapping after the clone: partner ok, seen: yes, \
+         the file unchanged: yes\n",
+    );
+}
+
+/// A tracer attaching to a child in a job-control stop sees the stop:
+/// `PTRACE_ATTACH`'s as its SIGSTOP's, `PTRACE_SEIZE`'s as a group-stop
+/// (`PTRACE_EVENT_STOP`), and no continue is reported to the parent, as
+/// on Linux (guests/c/stopseize.c).
+#[test]
+fn a_tracer_sees_a_stopped_child_stop_for_it() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "stopseize",
+        &[],
+        "attach: stopped 1, signal 19, event 0, a continue reported: no\n\
+         seize: stopped 1, signal 19, event 128, a continue reported: no\n",
+    );
+}
+
 /// guests/c/faultsfrom.c's output, as on Linux.
 const FAULTS_FROM_OTHER: &str = "signal 11: handled 11, from its sender: yes\n\
      signal 7: handled 7, from its sender: yes\n\
@@ -8274,6 +8924,53 @@ fn network_namespace_has_its_own_loopback() {
          served: ping\ntaken: true\nelsewhere: true\nnobody there: true\nchild exited 0\n"
     );
     assert_eq!(namespaces("net-outside"), "inside: 127.0.0.1:18082\noutside too: true\n");
+}
+
+/// Network namespaces joined by veth pairs and a bridge (guests/c/veth.c):
+/// made through rtnetlink as `ip link` makes them, the other end of a pair
+/// moved by pid; a namespace reaches another through the bridge, and the
+/// hub through a direct pair, by stream and datagram, each side seeing the
+/// other's address on the link; an unbound port and a port bound to the
+/// loopback alone are refused, an address nothing has is unreachable, a
+/// network no route goes to is too, and an address the namespace does not
+/// have takes no bind; deleting one end deletes the other, and `lo` is not
+/// deleted; a peer goes to a namespace by the descriptor of a file a
+/// thread bound its own to, and another process finds it through a socket
+/// it made there, as netavark sends and finds a container's; the pair
+/// lasts while a mount or a descriptor holds that namespace.
+#[test]
+fn veth_pairs_and_a_bridge_join_namespaces() {
+    c_guest_prints_on(
+        Libc::Glibc,
+        "veth",
+        &[],
+        "hub: veth to A 0, to B 0, direct 0, bridge 0\n\
+         hub: name taken -17\n\
+         hub: ports 0 0, bridge up 0\n\
+         hub: direct 0 0\n\
+         hub: MTU set 0, of no link -19\n\
+         A setup: 0 0 0 0 0\n\
+         A eth0 running: 1\n\
+         A connected to 10.1.0.2:7000 from 10.1.0.1:0: pong\n\
+         A datagram back from 10.1.0.2:7001: u2\n\
+         A reached the hub at 10.2.0.1:7100: hub\n\
+         unbound port: -111\n\
+         loopback-only server: -111\n\
+         no such host: -113\n\
+         no route: -101\n\
+         bind to an address not here: -1 errno 99\n\
+         hub accepted 10.2.0.2:0\n\
+         hub: deleted pa 0, lo -95\n\
+         A eth0 after the hub's end went: index 0\n\
+         A exited 0\n\
+         B setup: 0 0 0 0, lo-only server 1\n\
+         B accepted 10.1.0.1:0 at 10.1.0.2:7000: ping\n\
+         B datagram from 10.1.0.1:0: u1\n\
+         B exited 0\n\
+         hub: namespace bound to a file 0\n\
+         netavark: joined 0, back 0, made 0, peer there 1, here 0\n\
+         hub: pc while bound 1, held by a descriptor 1, held by nothing 0\n",
+    );
 }
 
 /// A thread's own root, mounts and network namespace: a thread that
@@ -8942,12 +9639,15 @@ fn hv_process_signals_and_ends() {
 
 /// What the `calls2` guest prints.
 const CALLS2: &str = "openat2: plain true, beneath ../ true, no symlinks true, in root true\n\
+    openat2: /proc's thread-self/fd from /proc true, its link to /proc true, \
+    reopened as a directory true\n\
     epoll_pwait2: none 0 after the timeout true, then 1 with 7\n\
     mseal: 0, munmap refused true, mprotect refused true\n\
     futex_waitv: woken on 1\n\
     remap_file_pages: 0, first page showed 0, now 3\n";
 
-/// Newer calls: `openat2`'s resolve rules, `epoll_pwait2`, `mseal`,
+/// Newer calls: `openat2`'s resolve rules (from a directory of `/proc`
+/// too), `epoll_pwait2`, `mseal`,
 /// `futex_waitv` and `remap_file_pages`.
 #[test]
 fn newer_calls() {
@@ -10905,6 +11605,19 @@ fn socket_filters_read_packets_on_every_send() {
          sendto of x-sendto: 8\nsendto of k-sendto: 8\nwritev of x-writev: 8\n\
          writev of k-writev: 8\nsendmsg of x-sendmsg: 9\nsendmsg of k-sendmsg: 9\n\
          received: k-write k-sendto k-writev k-sendmsg\n"
+    );
+}
+
+/// A classic socket filter (`SO_ATTACH_FILTER`) keeps what it returns of
+/// each message, one returning 0 drops everything (as Docker reserves a
+/// port with), `SO_DETACH_FILTER` takes it off, and a malformed one is
+/// refused.
+#[test]
+fn classic_socket_filters_drop_what_they_refuse() {
+    assert_eq!(
+        containers("classic-filter"),
+        "no x: ok\nreceived: k-first\ndrop all: ok\nreceived: \ndetached: ok\n\
+         received: x-third k-third\nmalformed: EINVAL\n"
     );
 }
 

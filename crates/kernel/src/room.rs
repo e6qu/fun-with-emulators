@@ -538,7 +538,7 @@ pub fn take(
             at
         };
         // (The guest's record is read without the index's lock: what takes
-        // the record's lock MAY take the index's.)
+        // the record's lock can take the index's.)
         let held = guest(at, at + len);
         if held.is_empty() {
             return Some(at);

@@ -828,6 +828,15 @@ impl<P: Platform> Kernel<P> {
                     if crate::fdmarks::proc_link(fd).is_some() {
                         return self.open_proc_link(dirfd as i32, &path, flags);
                     }
+                    // A directory of fwe's `/proc` or `/sys` (a listing,
+                    // or a path descriptor of one): opened again by its
+                    // path, as Linux opens the directory again.
+                    if matches!(
+                        self.fs().synthetic(fcntl::AT_FDCWD as i32, &target),
+                        Some(crate::procfs::Entry::Dir)
+                    ) {
+                        return self.open_path(fcntl::AT_FDCWD as u64, target, flags, mode);
+                    }
                     // A file of fwe's store (a memfd's, a tmpfs's): a new
                     // description of it, as Linux opens the file again.
                     if let Some(file) = crate::filestore::desc::of(fd) {
@@ -1814,53 +1823,46 @@ impl<P: Platform> Kernel<P> {
     }
 
     pub(crate) fn sys_fstat(&self, fd: u64, buf: u64) -> i64 {
-        if let Some(link) = self.proc_link_path(fd as i32) {
-            return match self.linux_stat(fcntl::AT_FDCWD as i32, &link, false, 0) {
-                Ok(st) => {
-                    guest!(uaccess::write(buf, st));
-                    0
-                }
-                Err(e) => err(e),
-            };
+        match self.fstat_any(fd as i32) {
+            Ok(st) => {
+                guest!(uaccess::write(buf, st));
+                0
+            }
+            Err(e) => err(e),
         }
-        if let Some(n) = crate::nsfd::of(fd as i32) {
-            guest!(uaccess::write(buf, ns_stat(n.id)));
-            return 0;
+    }
+
+    /// The Linux status of whatever descriptor `fd` is, as `fstat` gives
+    /// it: a file's, or what fwe stands in for (a `/proc` link, a
+    /// namespace, a pidfd, a synthetic file or directory, a device node, a
+    /// message queue).
+    pub(crate) fn fstat_any(&self, fd: i32) -> Result<Stat, i32> {
+        if let Some(link) = self.proc_link_path(fd) {
+            return self.linux_stat(fcntl::AT_FDCWD as i32, &link, false, 0);
         }
-        if let Some(t) = crate::pidfd::of(fd as i32) {
-            guest!(uaccess::write(buf, pidfd_stat(t.host.get())));
-            return 0;
+        if let Some(n) = crate::nsfd::of(fd) {
+            return Ok(ns_stat(n.id));
+        }
+        if let Some(t) = crate::pidfd::of(fd) {
+            return Ok(pidfd_stat(t.host.get()));
         }
         // A synthetic file: what its path is.
-        if let Some(path) = crate::procfile::path_of(fd as i32) {
-            return match self.linux_stat(fcntl::AT_FDCWD as i32, &path, true, 0) {
-                Ok(st) => {
-                    guest!(uaccess::write(buf, st));
-                    0
-                }
-                Err(e) => err(e),
-            };
+        if let Some(path) = crate::procfile::path_of(fd) {
+            return self.linux_stat(fcntl::AT_FDCWD as i32, &path, true, 0);
         }
-        if crate::synthdir::fstat_is_dir(fd as i32) {
-            let stat = self.synth_dir_stat(fd as i32, b".");
+        if crate::synthdir::fstat_is_dir(fd) {
+            let stat = self.synth_dir_stat(fd, b".");
             // A process's directory is its user's (newuidmap checks so).
-            let stat = self.proc_owned(fd as i32, b".", stat);
-            guest!(uaccess::write(buf, stat));
-            return 0;
+            return Ok(self.proc_owned(fd, b".", stat));
         }
-        let (out, stored) = match stat_fd_of(fd as i32) {
-            Ok(s) => s,
-            Err(e) => return err(e),
-        };
-        let node =
-            crate::devnodes::marked(&out).then(|| crate::devnodes::node_of(fd as i32)).flatten();
-        let mut st = as_node(stat_to_linux_fd(fd as i32, &out, stored), node);
-        if let Some((mode, uid, gid)) = crate::mqueue::owner_of(fd as i32) {
+        let (out, stored) = stat_fd_of(fd)?;
+        let node = crate::devnodes::marked(&out).then(|| crate::devnodes::node_of(fd)).flatten();
+        let mut st = as_node(stat_to_linux_fd(fd, &out, stored), node);
+        if let Some((mode, uid, gid)) = crate::mqueue::owner_of(fd) {
             // A message queue's descriptor: the queue's owner and mode.
             (st.st_mode, st.st_uid, st.st_gid) = (fwe_abi::stat::S_IFREG | mode, uid, gid);
         }
-        guest!(uaccess::write(buf, st));
-        0
+        Ok(st)
     }
 
     pub(crate) fn sys_statx(&self, dirfd: u64, path: u64, flags: u64, mask: u64, buf: u64) -> i64 {
@@ -4486,6 +4488,14 @@ impl<P: Platform> Kernel<P> {
             Ok(new) => new,
             Err(e) => return err(e),
         };
+        // The same file where it was opened: its link names it as the
+        // old descriptor's does.
+        if let Some(o) = crate::fdmarks::origin(fd) {
+            crate::fdmarks::opened(new, o.ns_path, o.mount, o.flags, o.fstype, o.ovl);
+        }
+        if let Some((dir, name)) = crate::filestore::desc::place(fd) {
+            crate::filestore::desc::set_place(new, dir, &name);
+        }
         if flags & fcntl::O_TRUNC != 0 && flags & fcntl::O_ACCMODE != fcntl::O_RDONLY {
             let r = crate::filestore::io::ftruncate(new, 0).unwrap_or(0);
             if r < 0 {

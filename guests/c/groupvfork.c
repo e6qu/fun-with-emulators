@@ -9,7 +9,7 @@ int printf(const char *fmt, ...);
 void perror(const char *s);
 int clone(int (*fn)(void *), void *stack, int flags, void *arg, ...);
 int waitpid(int pid, int *status, int options);
-void _exit(int status);
+__attribute__((noreturn)) void _exit(int status);
 long syscall(long n, ...);
 void *mmap(void *addr, unsigned long len, int prot, int flags, int fd, long off);
 int mprotect(void *addr, unsigned long len, int prot);
@@ -54,9 +54,12 @@ static void on_fault(int sig, void *info, void *uc) {
     _exit(3);
 }
 
+/* Waits until `phase` reaches `n`, the value waited on the one looked at:
+ * read again, it could be one a step already woke for. */
 static void wait_for(int n) {
-    while (phase < n)
-        syscall(SYS_futex, &phase, FUTEX_WAIT_PRIVATE, phase, NULL, NULL, 0);
+    int now;
+    while ((now = phase) < n)
+        syscall(SYS_futex, &phase, FUTEX_WAIT_PRIVATE, now, NULL, NULL, 0);
 }
 
 static void step(int n) {

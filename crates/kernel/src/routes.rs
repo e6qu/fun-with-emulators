@@ -55,7 +55,7 @@ pub struct Route {
 }
 
 /// Whether `a` is in the network `net`/`prefix`.
-fn within(a: &[u8], net: &[u8], prefix: u8) -> bool {
+pub fn within(a: &[u8], net: &[u8], prefix: u8) -> bool {
     a.len() == net.len()
         && a.iter().zip(net).enumerate().all(|(i, (x, y))| {
             let bits = (prefix as usize).saturating_sub(i * 8).min(8);
@@ -199,6 +199,7 @@ mod tests {
                 IfAddr { addr: vec![127, 0, 0, 1], prefix: 8, broadcast: None },
                 IfAddr { addr: [vec![0; 15], vec![1]].concat(), prefix: 128, broadcast: None },
             ],
+            ..Default::default()
         }
     }
 
@@ -242,6 +243,7 @@ mod tests {
                 prefix: 20,
                 broadcast: Some([10, 1, 15, 255]),
             }],
+            ..Default::default()
         };
         let host = [
             HostRoute {

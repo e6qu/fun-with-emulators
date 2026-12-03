@@ -143,7 +143,7 @@ pub fn hash(bytes: &[u8]) -> u64 {
 /// name, so a record written by another fwe build is never read as this
 /// one's. Raised whenever a record's encoding, a namespace's initial
 /// contents or the stubs a kept image of prepared code holds change.
-pub const FORMAT: u32 = 63;
+pub const FORMAT: u32 = 69;
 
 /// A number no other call of any process gives: for the names of host
 /// objects of fwe's (a System V segment's memory, an eventfd's counter).
@@ -681,6 +681,62 @@ fn earlier_boot_ipc(name: &[u8]) -> bool {
         .is_some_and(|boot| boot != crate::host::boot_time().to_string().as_bytes())
 }
 
+/// The records of the initial mount tables, one per rootfs (`base` is
+/// the directory records are named in): records in the process store,
+/// which no listing of `base` on the host shows.
+fn initial_tables(base: &[u8]) -> Vec<Vec<u8>> {
+    let prefix = [base, b"/", format!("v{FORMAT}-mnt-init-").as_bytes()].concat();
+    named::all().into_iter().map(|(name, _)| name).filter(|n| n.starts_with(&prefix)).collect()
+}
+
+/// The kind of record at `dir` (`mnt`, `net`, ...), from its name.
+pub(crate) fn kind_of(dir: &[u8]) -> &[u8] {
+    let name = dir.rsplit(|&b| b == b'/').next().unwrap_or(&[]);
+    let rest = name.strip_prefix(format!("v{FORMAT}-").as_bytes()).unwrap_or(&[]);
+    rest.split(|&b| b == b'-').next().unwrap_or(&[])
+}
+
+/// Each mount of the live mount tables, with its table's record: those of
+/// the namespaces among `live` (records' directories) and every rootfs's
+/// initial table, which lasts while its rootfs does (`base`: the directory
+/// records are named in).
+fn each_live_mount<'a>(
+    live: impl IntoIterator<Item = &'a Vec<u8>>,
+    base: &[u8],
+    mut f: impl FnMut(&[u8], &crate::mounts::Mount),
+) {
+    let mut tables: Vec<Vec<u8>> =
+        live.into_iter().filter(|d| kind_of(d) == b"mnt").cloned().collect();
+    tables.extend(initial_tables(base));
+    tables.sort();
+    tables.dedup();
+    for d in tables {
+        if let Ok(ns) = crate::mounts::store::Ns::join(&d, 0) {
+            ns.table().mounts.iter().for_each(|m| f(&d, m));
+        }
+    }
+}
+
+/// The namespaces bound to paths (nsfs mounts) in the mount tables of the
+/// namespaces among `live` and in the initial tables, each with its
+/// table's record: a mount holds what it binds, as Linux's do.
+pub fn bound_namespaces<'a>(
+    live: impl IntoIterator<Item = &'a Vec<u8>>,
+) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let Ok(base) = crate::fs::shm::user_dir() else { return Vec::new() };
+    let mut bound = Vec::new();
+    each_live_mount(live, &base, |table, m| {
+        if let crate::mounts::Source::Ns(n) = &m.source
+            && let Some(d) = &n.dir
+        {
+            bound.push((d.clone(), table.to_vec()));
+        }
+    });
+    bound.sort();
+    bound.dedup();
+    bound
+}
+
 /// [`collect`]'s work, in fwe's private directory `base`.
 fn collect_in(base: &[u8]) {
     use std::collections::HashSet;
@@ -693,6 +749,15 @@ fn collect_in(base: &[u8]) {
     // The owners of socket nodes that are gone.
     #[cfg(target_os = "macos")]
     crate::socketowners::collect();
+    // Socket filters of sockets that are gone, and the eBPF objects no one
+    // can reach.
+    #[cfg(target_os = "macos")]
+    {
+        let kept = crate::sockfilter::collect();
+        crate::memobj::collect(&kept, |m| {
+            m.read(0, m.len()).map_or_else(Vec::new, |b| crate::bpf::Loaded::image_maps(&b))
+        });
+    }
     let mut live: HashSet<Vec<u8>> = HashSet::new();
     for (_, r) in crate::procreg::all() {
         live.extend(r.ns);
@@ -725,60 +790,40 @@ fn collect_in(base: &[u8]) {
     let mut shown: HashSet<Vec<u8>> = HashSet::new();
     // The filesystems of fwe's store they show.
     let mut stores: HashSet<u64> = HashSet::new();
-    let kind_of = |d: &[u8]| -> Vec<u8> {
-        let name = d.rsplit(|&b| b == b'/').next().unwrap_or(&[]);
-        let rest = name.strip_prefix(format!("v{FORMAT}-").as_bytes()).unwrap_or(&[]);
-        rest.split(|&b| b == b'-').next().unwrap_or(&[]).to_vec()
-    };
-    // The initial tables are kept for the next fwe on their rootfs, and
-    // their mounts with them.
-    let init_tables: Vec<Vec<u8>> = std::fs::read_dir(os(&base))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| [&base[..], b"/", e.file_name().as_bytes()].concat())
-        .filter(|p| {
-            p.rsplit(|&b| b == b'/')
-                .next()
-                .is_some_and(|n| n.starts_with(format!("v{FORMAT}-mnt-init-").as_bytes()))
-        })
-        .collect();
     // A namespace bound to a path in a live table (an nsfs mount) is live.
+    // (The initial tables are kept for the next fwe on their rootfs, and
+    // their mounts with them: the rootfs's `/dev/shm` among them.)
     let mut bound: Vec<Vec<u8>> = Vec::new();
-    for d in live.iter().filter(|d| kind_of(d) == b"mnt").chain(init_tables.iter()) {
-        if let Ok(ns) = crate::mounts::store::Ns::join(d, 0) {
-            for m in &ns.table().mounts {
-                match &m.source {
-                    crate::mounts::Source::Ns(n) => bound.extend(n.dir.clone()),
-                    crate::mounts::Source::Host(h) => {
-                        shown.insert(h.clone());
-                    }
-                    // An overlay keeps the tmpfs its layers are in, even
-                    // once that is unmounted.
-                    crate::mounts::Source::Overlay(l) => {
-                        for place in l.places().chain(l.work.as_ref()) {
-                            let p = match place {
-                                crate::overlay::Place::Host(p) => p,
-                                crate::overlay::Place::Store { fs, .. } => {
-                                    stores.insert(*fs);
-                                    continue;
-                                }
-                            };
-                            let Some(rest) = p.strip_prefix(&base[..]) else { continue };
-                            let top = rest.split(|&b| b == b'/').find(|c| !c.is_empty());
-                            if let Some(top) = top {
-                                shown.insert([&base[..], b"/", top].concat());
-                            }
+    each_live_mount(&live, &base, |_, m| {
+        match &m.source {
+            crate::mounts::Source::Ns(n) => bound.extend(n.dir.clone()),
+            crate::mounts::Source::Host(h) => {
+                shown.insert(h.clone());
+            }
+            // An overlay keeps the tmpfs its layers are in, even
+            // once that is unmounted.
+            crate::mounts::Source::Overlay(l) => {
+                for place in l.places().chain(l.work.as_ref()) {
+                    let p = match place {
+                        crate::overlay::Place::Host(p) => p,
+                        crate::overlay::Place::Store { fs, .. } => {
+                            stores.insert(*fs);
+                            continue;
                         }
+                    };
+                    let Some(rest) = p.strip_prefix(&base[..]) else { continue };
+                    let top = rest.split(|&b| b == b'/').find(|c| !c.is_empty());
+                    if let Some(top) = top {
+                        shown.insert([&base[..], b"/", top].concat());
                     }
-                    crate::mounts::Source::Store(id) => {
-                        stores.insert(*id);
-                    }
-                    crate::mounts::Source::Synthetic => {}
                 }
             }
+            crate::mounts::Source::Store(id) => {
+                stores.insert(*id);
+            }
+            crate::mounts::Source::Synthetic => {}
         }
-    }
+    });
     live.extend(bound);
     // Each record and each entry of the directory, by name: when it was
     // made (or last changed, for a file), and whether it is a directory.
@@ -905,5 +950,15 @@ mod collect_tests {
         assert!(!earlier_boot_ipc(now.as_bytes()));
         assert!(earlier_boot_ipc(b"ipc-initial-1"));
         assert!(!earlier_boot_ipc(b"ipc-1234-5678-0"));
+    }
+
+    /// A rootfs's initial mount table is found among the records, so the
+    /// filesystems it mounts (its `/dev/shm`) outlive the processes.
+    #[test]
+    fn initial_mount_tables_are_found() {
+        let root = format!("/fwe-test-root-collect-{}", std::process::id());
+        let ns = crate::mounts::store::Ns::initial(root.as_bytes(), None).unwrap();
+        let base = crate::fs::shm::user_dir().unwrap();
+        assert!(initial_tables(&base).iter().any(|t| t == ns.dir()));
     }
 }

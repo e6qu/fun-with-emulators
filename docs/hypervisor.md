@@ -6,9 +6,9 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
 [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)
 when, and only when, they appear in all capitals, as shown here.
 
-This document holds the rules the VM backend keeps and why misusing
-Hypervisor.framework is dangerous, how to run the backend, how its code
-is laid out, and how it is tested: on a [stand-in](#the-stand-in), on
+The rules the VM backend keeps and why misusing Hypervisor.framework is
+dangerous, how to run the backend, how its code is laid out, and how it
+is tested: on a [stand-in](#the-stand-in), on
 [real hardware](#real-hardware-runs-and-the-flight-recorder) and in
 [CI](#tests-and-ci). How the VM is used (vCPUs, fwe's exception vector,
 the two stages of translation, system calls, timers, signals, memory,
@@ -19,24 +19,22 @@ where the backend differs from Linux, in
 
 ## Summary
 
-fwe runs a non-position-independent executable linked below 4 GiB that
-it cannot move in a small Hypervisor.framework VM, and picks this
-backend for it by itself: Debian's `python3.13` and GCC and Alpine's
-`sbcl` at `0x400000`, static Go programs at `0x10000`. macOS reserves
-the low 4 GiB of every arm64 process (`__PAGEZERO`, which Apple's loader
-does not let a program shrink on Apple Silicon); in the VM the guest has
-an address space of its own. Which programs can be moved instead is in
-[linux-on-macos.md](linux-on-macos.md#the-low-4-gib).
-
-The VM holds only the guest's CPU and memory, no Linux kernel. Every
-system call leaves the VM for the kernel crate the native backend uses,
-so a program in the VM has the same processes, namespaces, cgroups,
-mounts and files as a native one.
-
-The framework needs the `com.apple.security.hypervisor` entitlement (an
-ad-hoc signature carrying it is enough) but no root. fwe loads it
-(`dlopen`, every entry point at once) when a process first uses it, so a
-process that runs no VM never pays for it.
+- **What runs in it:** a non-position-independent executable linked
+  below 4 GiB that fwe cannot move; fwe picks this backend for it by
+  itself. Debian's `python3.13` and GCC and Alpine's `sbcl` are linked at
+  `0x400000`, static Go programs at `0x10000`. macOS reserves the low
+  4 GiB of every arm64 process (`__PAGEZERO`, which Apple's loader does
+  not let a program shrink on Apple Silicon); in the VM the guest has an
+  address space of its own. Which programs can be moved instead is in
+  [linux-on-macos.md](linux-on-macos.md#the-low-4-gib).
+- **What the VM holds:** only the guest's CPU and memory, no Linux
+  kernel. Every system call leaves the VM for the kernel crate the native
+  backend uses, so a program in the VM has the same processes,
+  namespaces, cgroups, mounts and files as a native one.
+- **What it needs:** the `com.apple.security.hypervisor` entitlement (an
+  ad-hoc signature carrying it is enough), no root. fwe loads the
+  framework (`dlopen`, every entry point at once) when a process first
+  uses it, so a process that runs no VM never pays for it.
 
 ## Never end a VM process abnormally
 
@@ -49,13 +47,16 @@ reset or a kernel panic with no useful report. The suspects:
 - private memory mapped into two VMs at once.
 
 The runtimes that run Linux programs this way without such trouble
-(hyper-linux, elfuse, Carrick) all map guest memory into the VM once,
-never change stage 2 or the host memory behind it while the VM runs, and
-give a fork child a copy rather than pages mapped into two VMs. fwe does
-the same; the memory it maps into several VMs at once is shared memory
-only: shared segments, and the slab of a group of processes made with
-`CLONE_VM`, one named memory object every member maps. The backend MUST
-keep these rules as it changes:
+(hyper-linux, elfuse, Carrick) all:
+
+- map guest memory into the VM once;
+- never change stage 2, or the host memory behind it, while the VM runs;
+- give a fork child a copy rather than pages mapped into two VMs.
+
+fwe does the same. The only memory it maps into several VMs at once is
+shared memory: shared segments, and the slab of a group of processes
+made with `CLONE_VM`, one named memory object every member maps. The
+backend MUST keep these rules as it changes:
 
 - **A plain `cargo test` MUST NOT start a VM.** The VM tests run on the
   [stand-in](#the-stand-in), and on the real framework only with
@@ -89,23 +90,25 @@ keep these rules as it changes:
   segment leaves the VM before its host mapping goes.
 - **A group's change MUST be settled in every member before it
   returns.** Each member's VM has TLBs of its own, which another member's
-  flush does not reach: the maker and every member stop each vCPU once
-  and have it flush before it runs guest code again (`vm::settle`), and
-  memory or tables a change freed are reused only after that. A member
-  that cannot make a change its own stops its vCPUs for good and is
-  killed before it answers (`backend::killed_by_group`), so no vCPU runs
-  on through what the change took away; one that is ending stops its
-  vCPUs before it answers. A member leaves the group only with its vCPUs
-  stopped for good (`backend::stop_guest`, whose token `group::leave`
-  takes).
-- **No call on the whole VM MUST be under way as it is destroyed.**
-  `hv_vm_map` and `hv_vm_unmap` while the VM runs, from any thread (a
-  member's helper among them), go through `backend::vm_call`, which
-  counts them and refuses once the process is ending; teardown waits for
-  the count. A segment whose `hv_vm_unmap` was refused keeps its host
-  memory until the process ends: memory behind stage 2 is never freed
-  while mapped. One thread tears down; another that ends the process
-  meanwhile gives up its vCPU and waits.
+  flush does not reach:
+  - the maker and every member stop each vCPU once and have it flush
+    before it runs guest code again (`vm::settle`); memory or tables a
+    change freed are reused only after that;
+  - a member that cannot make a change its own stops its vCPUs for good
+    and is killed before it answers (`backend::killed_by_group`), so no
+    vCPU runs on through what the change took away; one that is ending
+    stops its vCPUs before it answers;
+  - a member leaves the group only with its vCPUs stopped for good
+    (`backend::stop_guest`, whose token `group::leave` takes).
+- **The VM MUST NOT be destroyed while a call on it is under way.**
+  - `hv_vm_map` and `hv_vm_unmap` while the VM runs, from any thread (a
+    member's helper among them), go through `backend::vm_call`, which
+    counts them and refuses once the process is ending; teardown waits
+    for the count.
+  - A segment whose `hv_vm_unmap` was refused keeps its host memory until
+    the process ends: memory behind stage 2 is never freed while mapped.
+  - One thread tears down; another that ends the process meanwhile gives
+    up its vCPU and waits.
 - **A vCPU MUST NOT be destroyed under a call on it.** At the end each
   thread destroys its own vCPU, from the wake signal's handler if it is
   blocked elsewhere, but never in the middle of a framework call on it
@@ -114,10 +117,10 @@ keep these rules as it changes:
 - **The VM tests MUST run one at a time**, never several in parallel. A
   `fork` test has the parent's and the child's VM processes alive
   together, as any forking program does; each ends through teardown.
-  Each VM test's processes form a process group: a timeout sends it
-  `SIGTERM` (caught, so every VM is torn down), `SIGKILL` only to a
-  test's first process still alive 5 s later, and a process outliving its
-  test gets `SIGTERM` and fails the test.
+  Each VM test's processes form a process group:
+  - a timeout sends it `SIGTERM` (caught, so every VM is torn down), and
+    `SIGKILL` only to a test's first process still alive 5 s later;
+  - a process outliving its test gets `SIGTERM` and fails the test.
 - **A VM MUST NOT run alongside another hypervisor client.** The VM tests
   skip while one runs (`krunkit`, `vfkit`, QEMU, Lima, UTM, VirtualBox,
   Parallels, Virtualization.framework VMs); for Podman, `podman machine
@@ -155,15 +158,20 @@ NOT outlive its process. So the VM's memory is mapped once, and then
 only the guest's own page tables change. A VM process's life:
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
 flowchart TD
-    start["fwe starts a low-linked program, or any under --vm"] --> make["VM made: the slab and fwe's region mapped once (stage 2 fixed)"]
-    make --> first["first vCPU created, program loaded"]
-    first --> loop["each guest thread runs its own vCPU in the run loop"]
-    loop -- "clone" --> thr["new host thread creates its own vCPU"] --> loop
-    loop -- "fork, vfork" --> child["a fresh fwe --hv-fork-child builds a VM of its own"]
-    loop -- "exit_group, last thread's exit, fatal or caught signal, fwe error or panic, execve" --> td["teardown: every vCPU stopped (hv_vcpus_exit), each thread destroys its own, hv_vm_destroy"]
-    td --> gone["the process ends with the guest's status, or re-executes fwe (execve)"]
+    start["low-linked program,<br/>or any under --vm"] --> make["VM made: slab and<br/>fwe's region mapped once;<br/>stage 2 fixed"]
+    make --> first["first vCPU created,<br/>program loaded"]
+    first --> loop["each guest thread runs<br/>its vCPU in the run loop"]
+    loop -- clone --> thr["new host thread<br/>creates its own vCPU"] --> loop
+    loop -- "fork, vfork" --> child["fresh fwe --hv-fork-child<br/>builds its own VM"]
+    loop -- "a way out" --> td["teardown: vCPUs stopped,<br/>each thread destroys<br/>its own, hv_vm_destroy"]
+    td --> gone["process ends with the<br/>guest's status, or<br/>re-executes fwe"]
 ```
+
+A way out is `exit_group`, the last thread's `exit`, a fatal or caught
+signal, an fwe error or panic, or `execve` (which re-executes fwe).
+Teardown stops the vCPUs with `hv_vcpus_exit`.
 
 - **The VM** (`vm.rs`): stage 2 is set up once, when the VM is made, and
   does not change while it runs: the slab (`window.rs`, all private guest
@@ -192,56 +200,57 @@ flowchart TD
   - A hint whose range is free is taken as a fixed mapping, as Linux
     takes it, where the result can read as one with the translated
     ranges beside it: a mapping that continues a translated range (or
-    that one continues) gets its memory right beside the other's, and
-    the two become one, so a buffer across them is one host buffer.
-    Where that memory is taken, the mapping goes where the VM places
-    mappings, as a hint allows, and a read or write across it is cut at
-    its edge (a shorter count).
-  - The framework maps only host memory that is writable, which a
-    shared mapping of a file opened read-only is not. Such a segment is
-    made of the same file opened again for writing (checked to be the
-    same file; an `mprotect` asking to write fails with `EACCES`), or,
-    for a file the user cannot write, of a private copy.
+    that one continues) gets its memory right beside the other's, and the
+    two become one, so a buffer across them is one host buffer. Where
+    that memory is taken, the mapping goes where the VM places mappings,
+    as a hint allows, and a read or write across it is cut at its edge (a
+    shorter count).
+  - The framework maps only host memory that is writable, which a shared
+    mapping of a file opened read-only is not. Such a segment is made of
+    the same file opened again for writing (checked to be the same file;
+    an `mprotect` asking to write fails with `EACCES`), or, for a file the
+    user cannot write, of a private copy.
 - **Pointer authentication and BTI**, where the vCPUs' ID registers offer
-  them (see [linux-on-macos.md](linux-on-macos.md#cache-maintenance-pac-and-bti)).
-- **Signals, threads, `execve` and `fork`:** a signal stops the vCPU with
-  `hv_vcpus_exit` and the run loop delivers it, while the framework's own
-  threads block every guest signal
-  ([Signals into a running vCPU](linux-on-macos.md#signals-into-a-running-vcpu));
-  each guest thread has its own vCPU, created on it
-  ([Threads](linux-on-macos.md#threads)); `execve` always re-executes fwe,
-  and `fork` starts a fresh `fwe --hv-fork-child` (`fork.rs`), never a
-  host fork ([fork](linux-on-macos.md#fork)).
+  them ([linux-on-macos.md](linux-on-macos.md#cache-maintenance-pac-and-bti)).
+- **Signals:** a signal stops the vCPU with `hv_vcpus_exit` and the run
+  loop delivers it; the framework's own threads block every guest signal
+  ([Signals into a running vCPU](linux-on-macos.md#signals-into-a-running-vcpu)).
+- **Threads:** each guest thread has its own vCPU, created on it
+  ([Threads](linux-on-macos.md#threads)).
+- **`execve` and `fork`:** `execve` always re-executes fwe; `fork` starts
+  a fresh `fwe --hv-fork-child` (`fork.rs`), never a host fork
+  ([fork](linux-on-macos.md#fork)).
 
 ### The run loop
 
-Each vCPU thread loops: run the vCPU until it exits, find out why, act,
-run it again. Every exception the guest takes at EL0 enters fwe's vector,
-which runs `hvc #2` (not `hvc #0`, which the framework might take for a
+Each vCPU thread runs its vCPU until it exits, acts on why, and runs it
+again. Every exception the guest takes at EL0 enters fwe's vector, which
+runs `hvc #2` (not `hvc #0`, which the framework might take for a
 firmware call), so the vCPU exits and the backend reads `ESR_EL1`. A few
 things exit the vCPU directly, and a signal for the guest exits it as
 *canceled*:
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
 flowchart TD
-    run["hv_vcpu_run (TLB stub first if a flush is owed)"] --> why{"exit reason"}
-    why -- "exception: HVC64 (from fwe's vector)" --> esr{"ESR_EL1 class"}
-    esr -- "SVC64" --> sys["kernel crate system call"]
+    run["hv_vcpu_run"] --> why{"exit reason"}
+    why -- "HVC64 from<br/>fwe's vector" --> esr{"ESR_EL1 class"}
+    esr -- "SVC64" --> sys["kernel crate<br/>system call"]
     esr -- "BRK64" --> trap["SIGTRAP"]
-    esr -- "PC / SP alignment" --> bus["SIGBUS"]
-    esr -- "data / instruction abort" --> abort{"page not mapped yet (vfork fetch, break-before-make)? stale TLB permission?"}
-    abort -- yes --> retry["fetch or map the page / flush, retry"]
+    esr -- "PC or SP<br/>alignment" --> bus["SIGBUS"]
+    esr -- "data or<br/>instruction abort" --> abort{"page not there yet,<br/>or stale TLB?"}
+    abort -- yes --> retry["fetch or map the page,<br/>or flush; retry"]
     abort -- no --> segv["SIGSEGV"]
-    esr -- "BTI, unknown, other" --> ill["SIGILL"]
-    why -- "exception: stage-2 abort" --> segv
-    why -- "exception: wfi / wfe" --> next["step past it"]
-    why -- "exception: trapped system register" --> sr{"CNTPCT_EL0 read?"}
-    sr -- yes --> cnt["emulate from the virtual counter"]
+    esr -- "BTI, unknown,<br/>other" --> ill["SIGILL"]
+    why -- "stage-2 abort" --> segv
+    why -- "wfi, wfe" --> next["step past it"]
+    why -- "trapped system<br/>register" --> sr{"CNTPCT_EL0 read?"}
+    sr -- yes --> cnt["emulate from the<br/>virtual counter"]
     sr -- no --> ill
-    why -- "anything else" --> fatal["fwe's fatal error, VM torn down"]
-    why -- "canceled (hv_vcpus_exit)" --> sig["deliver pending signals"]
+    why -- "anything else" --> fatal["fwe's fatal error,<br/>VM torn down"]
+    why -- "canceled" --> sig["deliver pending<br/>signals"]
     why -- "virtual timer" --> run
-    sys --> deliver["deliver any deliverable signal"]
+    sys --> deliver["deliver any<br/>deliverable signal"]
     trap --> deliver
     bus --> deliver
     segv --> deliver
@@ -252,6 +261,12 @@ flowchart TD
     sig --> deliver
     deliver --> run
 ```
+
+- A vCPU owed a flush runs the TLB stub first.
+- A page not there yet is one a `vfork` child has not fetched, or one
+  held back for break-before-make; a stale TLB faults on a permission
+  the tables give (old permissions kept after `mprotect` widened them).
+- A canceled exit is one `hv_vcpus_exit` caused.
 
 ## The stand-in
 
@@ -279,17 +294,21 @@ What it models:
   for an unguarded source page, so a `br` through a register other than
   x16 or x17 also accepts `bti c` or `paciasp`).
 
-Only one vCPU emulates at a time, handed on at the next block when
-another waits, and each Unicorn engine is driven only by its own thread:
-Unicorn's API, `uc_emu_stop` included, races with an engine running on
-another thread (its JIT write-protection bookkeeping is unsynchronised on
-Apple Silicon), and Unicorn runs hooks inside its own memory calls, so no
-lock a hook takes is held across them. fwe's own atomic operations on
-guest memory (a futex's compare-and-swap) take a turn too: Unicorn's
-compare-and-swap is a load and then a store, and a host one between them
-would be lost (two threads would hold one lock). Emulation is several
-times slower than the CPU, so stand-in guests get a longer test time
-limit.
+How it runs vCPUs:
+
+- **One vCPU emulates at a time**, handed on at the next block when
+  another waits, and each Unicorn engine is driven only by its own
+  thread: Unicorn's API, `uc_emu_stop` included, races with an engine
+  running on another thread (its JIT write-protection bookkeeping is
+  unsynchronised on Apple Silicon).
+- **No lock a hook takes is held across Unicorn's memory calls**, since
+  Unicorn runs hooks inside them.
+- **fwe's own atomic operations on guest memory** (a futex's
+  compare-and-swap) take a turn too: Unicorn's compare-and-swap is a load
+  and then a store, and a host one between them would be lost (two
+  threads would hold one lock).
+- **Emulation is several times slower** than the CPU, so stand-in guests
+  get a longer test time limit.
 
 The stand-in also checks the rules the backend MUST keep, printing a line
 with `fwe hv stand-in: VIOLATION:`, on which the tests fail:
@@ -322,6 +341,14 @@ hardware.
   fault outside the exclusive and atomic instructions, stack-pointer
   alignment checks, and code one vCPU writes for another without a
   mapping change.
+- **Not modelled across a group:** each member's engine is its own, in
+  its own process, and the turns that make a compare-and-swap atomic are
+  taken within a process. So an atomic operation of one member's and
+  another's on the same word can interleave (a lock two members take at
+  once can be held by both), and code one member writes for another runs
+  from the other's old translation until fwe flushes it there. A group's
+  tests on the stand-in prove its memory and records alike, not its
+  atomics.
 - **To confirm on real hardware:** the 4 KiB stage-1 granule on every
   M-series chip, PAC and BTI as the vCPUs' ID registers offer them, and
   how the framework treats cache maintenance and `dc zva` at EL0
@@ -335,18 +362,20 @@ Mac), and MUST be instrumented. A crash leaves no stackshot and loses
 the last seconds of the system log, so fwe keeps the evidence itself:
 
 - **The flight recorder** (`--hv-record DEST` or `FWE_HV_RECORD=DEST`;
-  `crates/native/src/hv/record.rs`) writes a line before and after every
-  framework call that changes a VM (`hv_vm_create`, `hv_vm_map`,
-  `hv_vm_unmap`, `hv_vcpu_create`, `hv_vcpu_destroy`, `hv_vm_destroy`)
-  with its arguments and result, each process's start, `execve`, fork
-  children and end, and every half second a heartbeat with the count of
-  `hv_vcpu_run` calls. Each line is written synchronously: to `file:PATH`
-  with `F_FULLFSYNC` (a vCPU's destruction and a fatal error are synced
-  by the VM's destruction that follows), and/or to `udp:HOST:PORT` as a
-  datagram, which a reset cannot take back (`tools/hv-record-listen.py
-  PORT` collects them). The setting reaches every fwe a guest starts. A
-  call begun and never ended names what was running when the machine
-  went down.
+  `crates/native/src/hv/record.rs`) writes a line:
+  - before and after every framework call that changes a VM
+    (`hv_vm_create`, `hv_vm_map`, `hv_vm_unmap`, `hv_vcpu_create`,
+    `hv_vcpu_destroy`, `hv_vm_destroy`), with its arguments and result;
+  - at each process's start, `execve`, fork children and end;
+  - every half second, a heartbeat with the count of `hv_vcpu_run` calls.
+
+  Each line is written synchronously: to `file:PATH` with `F_FULLFSYNC`
+  (a vCPU's destruction and a fatal error are synced by the VM's
+  destruction that follows), and/or to `udp:HOST:PORT` as a datagram,
+  which a reset cannot take back (`tools/hv-record-listen.py PORT`
+  collects them). The setting reaches every fwe a guest starts. A call
+  begun and never ended names what was running when the machine went
+  down.
 - **The `hypervisor` job** records every run to a file outside its
   workspace (and to `FWE_HV_RECORD_UDP` if set), marks the record
   finished at the end, and at its start reports any earlier record that
@@ -370,9 +399,9 @@ The end-to-end tests named `hv_*` run programs in the VM backend
   and pass.
 
 GitHub's hosted macOS runners are VMs without nested virtualization, so
-the framework is unavailable there (`macos-15` has no `kern.hv_support`
+the framework is unavailable there: `macos-15` has no `kern.hv_support`
 OID, `macos-26` reports `0`, and on both `hv_vm_create` returns
-`0xfae9400f`, `HV_UNSUPPORTED`, even when correctly signed); the `macos`
+`0xfae9400f` (`HV_UNSUPPORTED`), even when correctly signed. The `macos`
 jobs report it in an informational step. Hosted CI runs the backend's
 tests on the stand-in; the real framework runs only on a **self-hosted
 Apple Silicon runner**, in the `hypervisor` job.
@@ -393,7 +422,8 @@ Apple Silicon runner**, in the `hypervisor` job.
    (`Settings → Secrets and variables → Actions → Variables`). Without
    it the job is skipped, so it never blocks PRs; with it the job runs
    the `hv_` tests with `FWE_HV_TESTS=1` and `fwe --hv-spike` on every
-   push.
+   push, and builds upstream gVisor's runsc for its test in the VM
+   (`tools/gvisor/build.py`, with Go from `actions/setup-go`, cached).
 5. To stream the record off the machine as well, run
    `tools/hv-record-listen.py PORT` elsewhere and set the repository
    variable `FWE_HV_RECORD_UDP` to `udp:HOST:PORT`.

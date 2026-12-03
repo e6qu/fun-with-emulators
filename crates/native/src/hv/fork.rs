@@ -391,6 +391,8 @@ pub(super) fn fork(
         None
     };
     let alone = if joining.is_none() { fwe_kernel::mmgroup::lock() } else { None };
+    // The child's break is the group's.
+    k.take_group_brk();
     if fwe_kernel::mmgroup::group() != 0 {
         // What earlier changes gave back is given back now, and what is
         // not yet passed on goes to the members there are: the child's
@@ -398,6 +400,10 @@ pub(super) fn fork(
         // passed on to it again.
         super::group::pass_on_now();
     }
+    // A `vfork` child whose parent's memory it fetches as it goes: all of
+    // it here first, as its own child copies or maps the slab, which holds
+    // none it has not fetched.
+    mem::prepare_access(0, 1 << 48);
     let spawned = {
         // One instant of the process: every other vCPU stopped while the
         // state is captured — and, for a fork, the memory copied. The

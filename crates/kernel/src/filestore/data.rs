@@ -527,6 +527,12 @@ mod tests {
         // file's offsets.
         let pieces = pieces(id, 0, far + PAGE, true).unwrap();
         assert_eq!(pieces.len() as u32, k + 1);
+        // Each piece's object says it is this file's extent.
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            crate::memobj::identify(pieces[0].0.as_raw_fd()).map(|(kind, o, _)| (kind, o)),
+            Some((KIND, object_id(id, 0)))
+        );
         let map = |fd: &OwnedFd, at: u64| {
             crate::hostmap::HostMap::file(
                 fd.as_raw_fd(),

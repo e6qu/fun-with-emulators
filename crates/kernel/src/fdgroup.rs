@@ -37,14 +37,16 @@
 //!   descriptor that reads and writes nothing in its place, closed at its
 //!   next call), as a close ends a pipe's or socket's last reference.
 //!   `F_SETFD`'s close-on-exec is the table's.
-//! - **Leaving:** `execve` and `unshare(CLONE_FILES)` fetch every number
-//!   not held here and leave the table with copies of all, as Linux gives
-//!   the process a copy of the table; a fork child that does not share
-//!   it gets the same copy (its parent fetches them first). A process that
-//!   ends hands each descriptor no other process holds to one that stays,
-//!   queued at that one's server before the table lists it as the holder;
-//!   a call there that finds it listed and not yet taken in waits for its
-//!   own server to take it in.
+//! - **Leaving:** `unshare(CLONE_FILES)` fetches every number not held
+//!   here, and `execve` every one not close-on-exec, and leaves the table
+//!   with copies of them, as Linux gives the process a copy of the table;
+//!   a fork child that does not share it gets the same copy (its parent
+//!   fetches them first). A process that leaves (it ends, execs or
+//!   unshares) hands each descriptor no other process holds to one that
+//!   stays, as the others keep every descriptor of the table: queued at
+//!   that one's server before the table lists it as the holder; a call
+//!   there that finds it listed and not yet taken in waits for its own
+//!   server to take it in.
 //!
 //! A server never takes the kernel lock, so no process waits for another
 //! that waits for it.
@@ -143,12 +145,6 @@ impl Table {
         self.next = d.u64();
         let n = d.count(12);
         self.members = (0..n).map(|_| (d.i32(), d.u64())).collect();
-    }
-
-    /// The lowest number at or above `from` free in the table and here.
-    fn lowest_free(&self, from: i32) -> Option<i32> {
-        let limit = crate::fdtable::limit().0.min(crate::fdtable::GUEST_CAP as u64) as i32;
-        (from..limit).find(|&n| !self.open.contains_key(&n) && !host_open(n))
     }
 }
 
@@ -250,6 +246,21 @@ fn record() -> Option<Arc<Record<Table>>> {
 fn held() -> std::sync::MutexGuard<'static, BTreeMap<i32, u64>> {
     HELD.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// A guest call closes or replaces number `fd`, holding the numbers
+/// ([`crate::fdtable::numbers_held`]): this process holds what was there
+/// no more, before the number can be taken again (the server, holding
+/// them, never answers or drops a copy that is not there).
+pub(crate) fn closing(fd: i32) {
+    if active() {
+        held().remove(&fd);
+    }
+}
+
+/// The close-on-exec flag this process's copy of each number it holds was
+/// last given from the table, with the serial it was for: only a flag the
+/// table changed since costs a host call ([`Kernel::fds_sync`]).
+static CLOEXEC_SET: Mutex<BTreeMap<i32, (u64, bool)>> = Mutex::new(BTreeMap::new());
 
 fn set(r: Option<Arc<Record<Table>>>) {
     let mut g = RECORD.lock().unwrap_or_else(|e| e.into_inner());
@@ -440,12 +451,25 @@ fn request(kind: u8, n: i32, serial: u64, token: u64) -> [u8; REQUEST] {
 /// Send datagram `data`, with host control data `ctl`, to the socket at
 /// `path`.
 fn send_to(path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), i32> {
+    let s = sending_socket()?;
+    let r = send_on(s, path, data, ctl);
+    // SAFETY: the socket made above.
+    unsafe { libc::close(s) };
+    r
+}
+
+/// A datagram socket to send with, out of the guest's range: made aside
+/// ([`crate::fdtable::made_aside`]), as the server, which makes it, holds
+/// no kernel lock.
+fn sending_socket() -> Result<i32, i32> {
     // SAFETY: plain host call.
-    let s = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0) };
-    if s < 0 {
-        return Err(errno::EMFILE);
-    }
-    let s = crate::fdtable::reserve(s)?;
+    crate::fdtable::made_aside(|| unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0) })
+        .map_err(|_| errno::EMFILE)
+}
+
+/// Send datagram `data`, with host control data `ctl`, on socket `s` to
+/// the socket at `path`.
+fn send_on(s: i32, path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), i32> {
     let r = crate::net::at_unix_path(path, |a, l| {
         let mut iov =
             libc::iovec { iov_base: data.as_ptr() as *mut libc::c_void, iov_len: data.len() };
@@ -462,17 +486,15 @@ fn send_to(path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), i32> {
         // SAFETY: a message whose buffers live across the call.
         unsafe { libc::sendmsg(s, &m, 0) as i32 }
     });
-    // SAFETY: the socket made above.
-    unsafe { libc::close(s) };
     match r {
         Ok(n) if n >= 0 => Ok(()),
         _ => Err(errno::ESRCH),
     }
 }
 
-/// Receive a datagram on `s` into `data`, with its host control data:
-/// the bytes' count and the control bytes.
-fn receive(s: i32, data: &mut [u8]) -> Option<(usize, Vec<u8>)> {
+/// Receive a datagram on `s` into `data` (with host `flags`), with its
+/// host control data: the bytes' count and the control bytes.
+fn receive(s: i32, data: &mut [u8], flags: libc::c_int) -> Option<(usize, Vec<u8>)> {
     let mut ctl = vec![0u8; 4096];
     let mut iov = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
     // SAFETY: zeroed bytes are a valid `msghdr`.
@@ -482,7 +504,7 @@ fn receive(s: i32, data: &mut [u8]) -> Option<(usize, Vec<u8>)> {
     m.msg_control = ctl.as_mut_ptr().cast();
     m.msg_controllen = ctl.len() as _;
     // SAFETY: a message whose buffers live across the call.
-    let n = unsafe { libc::recvmsg(s, &mut m, 0) };
+    let n = unsafe { libc::recvmsg(s, &mut m, flags) };
     if n < 0 {
         return None;
     }
@@ -508,13 +530,43 @@ fn start_server() {
 /// process's server's.
 fn serve(sock: i32) {
     while SERVER.load(Ordering::SeqCst) == sock {
-        let mut b = [0u8; REQUEST];
-        let Some((len, ctl)) = receive(sock, &mut b) else {
+        // Waited for without the numbers held, then taken with them held:
+        // descriptors handed over arrive at the lowest free numbers, the
+        // guest's, and leave its range before a guest call can close or
+        // replace a number ([`crate::fdtable::NUMBERS`]).
+        let mut p = libc::pollfd { fd: sock, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd.
+        if unsafe { libc::poll(&mut p, 1, -1) } < 0 {
             if crate::host::last_errno().is(libc::EINTR) {
                 continue;
             }
             break;
+        }
+        let mut b = [0u8; REQUEST];
+        let (got, fds) = {
+            let _numbers = crate::fdtable::NUMBERS.write().unwrap_or_else(|e| e.into_inner());
+            let got = receive(sock, &mut b, libc::MSG_DONTWAIT);
+            let fds: Vec<i32> = got
+                .as_ref()
+                .map(|(_, ctl)| scm::host_fds(ctl))
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|fd| crate::fdtable::reserve(fd).ok())
+                .collect();
+            (got, fds)
         };
+        let Some((len, _)) = got else {
+            if crate::host::last_errno().is(libc::EINTR)
+                || crate::host::last_errno().is(libc::EAGAIN)
+            {
+                continue;
+            }
+            break;
+        };
+        if len != REQUEST || b[0] != ADOPT {
+            // Only a descriptor handed over comes with descriptors.
+            close_all(&fds);
+        }
         if len != REQUEST {
             continue;
         }
@@ -526,11 +578,7 @@ fn serve(sock: i32) {
             FETCH => answer(n, serial, caller, token),
             DROP => drop_copy(n, serial),
             ADOPT => {
-                // Out of the guest's range at once, as they came.
-                let fds: Vec<i32> = scm::host_fds(&ctl)
-                    .into_iter()
-                    .filter_map(|fd| crate::fdtable::reserve(fd).ok())
-                    .collect();
+                // (Out of the guest's range at once, as they came.)
                 if !fds.is_empty() {
                     adopted().push((n, serial, fds));
                 }
@@ -555,9 +603,13 @@ fn answer(n: i32, serial: u64, caller: i32, token: u64) {
     if let Some(i) = a.iter().position(|(an, s, _)| *an == n && *s == serial) {
         let (_, _, fds) = a.remove(i);
         drop(a);
-        if send_to(&path, &0i32.to_ne_bytes(), &scm::host_rights(&fds)).is_ok()
-            && let Some(r) = record()
-        {
+        if send_to(&path, &0i32.to_ne_bytes(), &scm::host_rights(&fds)).is_err() {
+            // The only copy, kept for the next asker or this process's own
+            // next call.
+            adopted().push((n, serial, fds));
+            return;
+        }
+        if let Some(r) = record() {
             let me = me();
             let _ = r.update(|t| {
                 if let Some(x) = t.open.get_mut(&n)
@@ -571,22 +623,31 @@ fn answer(n: i32, serial: u64, caller: i32, token: u64) {
         close_all(&fds);
         return;
     }
-    let held_here = held().get(&n) == Some(&serial);
     drop(a);
-    if !held_here {
-        let _ = send_to(&path, &errno::EBADF.to_ne_bytes(), &[]);
-        return;
-    }
-    match scm::prepare(&[n], None, false) {
-        Ok(p) => {
-            if send_to(&path, &0i32.to_ne_bytes(), &p.buf).is_err() {
-                p.unsent();
+    let Ok(s) = sending_socket() else { return };
+    {
+        // Number `n` is what the table says it is from the look to the
+        // send: a guest call closing or replacing it, which lets go of it
+        // here as it does ([`closing`]), waits; what it makes aside
+        // ([`scm::prepare`]) leaves the guest's range before it can.
+        let _numbers = crate::fdtable::NUMBERS.write().unwrap_or_else(|e| e.into_inner());
+        if held().get(&n) != Some(&serial) {
+            let _ = send_on(s, &path, &errno::EBADF.to_ne_bytes(), &[]);
+        } else {
+            match scm::prepare(&[n], None, false) {
+                Ok(p) => {
+                    if send_on(s, &path, &0i32.to_ne_bytes(), &p.buf).is_err() {
+                        p.unsent();
+                    }
+                }
+                Err(e) => {
+                    let _ = send_on(s, &path, &e.to_ne_bytes(), &[]);
+                }
             }
         }
-        Err(e) => {
-            let _ = send_to(&path, &e.to_ne_bytes(), &[]);
-        }
     }
+    // SAFETY: the socket made above.
+    unsafe { libc::close(s) };
 }
 
 /// A descriptor that reads and writes nothing, which a dropped copy's
@@ -600,20 +661,25 @@ fn placeholder() -> i32 {
         #[cfg(not(target_os = "macos"))]
         let flags = libc::O_PATH | libc::O_CLOEXEC;
         // SAFETY: a NUL-terminated path.
-        let fd = unsafe { libc::open(c"/dev/null".as_ptr(), flags) };
-        crate::fdtable::reserve(fd).unwrap_or(-1)
+        crate::fdtable::made_aside(|| unsafe { libc::open(c"/dev/null".as_ptr(), flags) })
+            .unwrap_or(-1)
     })
 }
 
 /// Another process closed number `n` (serial `serial`): this process's
 /// copy goes at once.
 fn drop_copy(n: i32, serial: u64) {
+    // Made before the numbers are held (it holds them as it is made).
+    let p = placeholder();
+    // Number `n` is the copy the table names until it is replaced: a guest
+    // call closing or replacing it lets go of it here as it does
+    // ([`closing`]).
+    let numbers = crate::fdtable::NUMBERS.write().unwrap_or_else(|e| e.into_inner());
     let h = held();
     if h.get(&n) == Some(&serial) {
         crate::trace::note_to_file(&format!(
             "fdgroup: number {n} (serial {serial}) closed by another process: this copy replaced"
         ));
-        let p = placeholder();
         if p >= 0 {
             // SAFETY: replaces this process's copy of a descriptor closed
             // in the table; the number stays taken until the next call
@@ -623,6 +689,7 @@ fn drop_copy(n: i32, serial: u64) {
         return;
     }
     drop(h);
+    drop(numbers);
     let mut a = adopted();
     if let Some(i) = a.iter().position(|(an, s, _)| *an == n && *s == serial) {
         let (_, _, fds) = a.remove(i);
@@ -631,7 +698,9 @@ fn drop_copy(n: i32, serial: u64) {
 }
 
 /// Ask process `from` for its copy of number `n` (serial `serial`): the
-/// descriptor received, out of the table's numbers, or an errno.
+/// descriptor received, at a number of the host's choosing that
+/// [`Kernel::fds_fetch`] then moves to `n`, or an errno (`EAGAIN`: `from`
+/// stopped on the host before it answered).
 fn fetch_from(from: Member, n: i32, serial: u64) -> Result<i32, i32> {
     let reply = crate::signote::fd_reply_socket().ok_or(errno::EMFILE)?;
     let path = crate::signote::service_path(from.0).ok_or(errno::ESRCH)?;
@@ -647,8 +716,14 @@ fn fetch_from(from: Member, n: i32, serial: u64) -> Result<i32, i32> {
     got.fds.first().copied().ok_or(errno::EIO)
 }
 
+/// Whether process `from` is stopped on the host (by a stop signal its
+/// parent, not fwe's, sees), with every thread, its server's too.
+fn host_stopped(from: Member) -> bool {
+    crate::ids::HostPid::new(from.0).is_some_and(crate::procreg::host_stopped)
+}
+
 /// Hand this process's copy of number `n` (serial `serial`) to process
-/// `to`, as this one ends: queued at its server, which takes it in when it
+/// `to`, as this one leaves the table: queued at its server, which takes it in when it
 /// next reads (never waited for: `to` can be stopped).
 fn hand_over(to: Member, n: i32, serial: u64) -> Result<(), i32> {
     let path = crate::signote::service_path(to.0).ok_or(errno::ESRCH)?;
@@ -662,7 +737,8 @@ fn hand_over(to: Member, n: i32, serial: u64) -> Result<(), i32> {
 
 /// The answer to a request on reply socket `sock`, into `data`, with its
 /// control bytes: waited for while process `from`, which answers it,
-/// lives.
+/// lives and runs (`EAGAIN` once it is stopped on the host, where its
+/// server answers nothing until it is continued).
 fn await_reply(sock: i32, from: Member, data: &mut [u8]) -> Result<(usize, Vec<u8>), i32> {
     loop {
         let mut p = libc::pollfd { fd: sock, events: libc::POLLIN, revents: 0 };
@@ -672,6 +748,9 @@ fn await_reply(sock: i32, from: Member, data: &mut [u8]) -> Result<(usize, Vec<u
             if !alive_kept(from) {
                 return Err(errno::ESRCH);
             }
+            if host_stopped(from) {
+                return Err(errno::EAGAIN);
+            }
             continue;
         }
         if r < 0 {
@@ -680,7 +759,7 @@ fn await_reply(sock: i32, from: Member, data: &mut [u8]) -> Result<(usize, Vec<u
             }
             return Err(errno::EIO);
         }
-        return receive(sock, data).ok_or(errno::EIO);
+        return receive(sock, data, 0).ok_or(errno::EIO);
     }
 }
 
@@ -769,6 +848,22 @@ fn made_in_memory(n: u64, a: &[u64; 6], r: i64) -> Vec<(u64, i32)> {
         }
         nr::RECVMSG => rights_in(a[1]),
         nr::RECVMMSG => (0..r as u64).flat_map(|i| rights_in(a[1] + i * 64)).collect(),
+        // A process descriptor `CLONE_PIDFD` made, in the parent: where the
+        // call's parent tid goes (`clone`), or where `clone_args.pidfd`
+        // points (`clone3`).
+        nr::CLONE | nr::CLONE3 if r > 0 => {
+            let at = if n == nr::CLONE {
+                (a[0] & fwe_abi::clone::CLONE_PIDFD != 0).then_some(a[2])
+            } else {
+                crate::uaccess::read::<u64>(a[0])
+                    .ok()
+                    .filter(|f| f & fwe_abi::clone::CLONE_PIDFD != 0)
+                    .and_then(|_| crate::uaccess::read::<u64>(a[0] + 8).ok())
+            };
+            at.and_then(|at| Some((at, crate::uaccess::read::<i32>(at).ok()?)))
+                .into_iter()
+                .collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -818,8 +913,9 @@ impl<P: Platform> Kernel<P> {
         let t = r.get();
         for (n, serial, fds) in std::mem::take(&mut *a) {
             let entry = t.open.get(&n).filter(|x| x.serial == serial);
+            // (Taken by the receive: each moved into the guest's range,
+            // its reserved number closed, or closed.)
             let got = scm::receive(&scm::host_rights(&fds), 1, false);
-            close_all(&fds);
             match (entry, got.fds.first()) {
                 // (A number this process holds open meanwhile is one a call
                 // of another thread made, not yet in the table.)
@@ -849,6 +945,57 @@ impl<P: Platform> Kernel<P> {
             held().remove(&n);
             self.dispatch_call(nr::CLOSE, [n as u64, 0, 0, 0, 0, 0]);
         }
+        // Close-on-exec is the table's, as it is the shared `files_struct`'s
+        // on Linux: each copy held here takes what another process set.
+        let mine = held().clone();
+        let mut set = CLOEXEC_SET.lock().unwrap_or_else(|e| e.into_inner());
+        set.retain(|n, (s, _)| mine.get(n) == Some(s));
+        for (&n, &serial) in &mine {
+            let Some(x) = t.open.get(&n).filter(|x| x.serial == serial) else { continue };
+            if set.get(&n) == Some(&(serial, x.cloexec)) {
+                continue;
+            }
+            if host_cloexec(n) != x.cloexec {
+                let flags = if x.cloexec { fcntl::FD_CLOEXEC } else { 0 };
+                self.dispatch_call(nr::FCNTL, [n as u64, fcntl::F_SETFD, flags, 0, 0, 0]);
+            }
+            set.insert(n, (serial, x.cloexec));
+        }
+    }
+
+    /// Move descriptor `fd`, made at a number another process holds, to the
+    /// lowest number above it free both in the table and here: by
+    /// `F_DUPFD`, which takes the lowest free here at once (a call of
+    /// another thread's that makes a descriptor meanwhile takes another,
+    /// never this one's), again past each number the table has. The
+    /// number, or `None` with `fd` left as it is.
+    fn move_free(&mut self, t: &Table, fd: i32) -> Option<i32> {
+        let limit = crate::fdtable::limit().0.min(crate::fdtable::GUEST_CAP as u64) as i32;
+        let cmd = if host_cloexec(fd) { fcntl::F_DUPFD_CLOEXEC } else { fcntl::F_DUPFD };
+        let mut taken = Vec::new();
+        let mut from = fd;
+        let found = loop {
+            let Some(m) = (from..limit).find(|n| !t.open.contains_key(n)) else { break None };
+            let got = self.dispatch_call(nr::FCNTL, [fd as u64, cmd, m as u64, 0, 0, 0]);
+            if got < 0 {
+                break None;
+            }
+            let got = got as i32;
+            if !t.open.contains_key(&got) {
+                break Some(got);
+            }
+            // A number another process holds, free here: kept taken while
+            // the next is looked for.
+            taken.push(got);
+            from = got + 1;
+        };
+        for n in taken {
+            self.dispatch_call(nr::CLOSE, [n as u64, 0, 0, 0, 0, 0]);
+        }
+        if found.is_some() {
+            self.dispatch_call(nr::CLOSE, [fd as u64, 0, 0, 0, 0, 0]);
+        }
+        found
     }
 
     /// Move descriptor `fd` (out of the table's numbers) to number `n`, with
@@ -900,42 +1047,77 @@ impl<P: Platform> Kernel<P> {
             return;
         }
         let mut gone = Vec::new();
-        for &from in x.holders.iter().filter(|&&h| h != me) {
-            let got = fetch_from(from, n, x.serial);
-            crate::trace::note_to_file(&format!(
-                "fdgroup: number {n} (serial {}) fetched from {}: {got:?}",
-                x.serial, from.0
-            ));
-            match got {
-                Ok(fd) => {
-                    self.put_at(fd, n, x.cloexec);
-                    let mut current = false;
-                    let _ = r.update(|t| {
-                        if let Some(e) = t.open.get_mut(&n)
-                            && e.serial == x.serial
-                        {
-                            e.holders.push(me);
-                            current = true;
-                        }
-                        Ok(())
-                    });
-                    if current {
-                        held().insert(n, x.serial);
-                    } else {
-                        self.dispatch_call(nr::CLOSE, [n as u64, 0, 0, 0, 0, 0]);
-                    }
-                    return;
+        // Holders stopped on the host answer only once continued: asked
+        // after every other, and waited for only while all are stopped.
+        loop {
+            let mut stopped = false;
+            for &from in &x.holders {
+                if from == me || gone.contains(&from) {
+                    continue;
                 }
-                Err(_) if !alive_kept(from) => gone.push(from),
-                Err(_) => {}
+                if host_stopped(from) {
+                    stopped = true;
+                    continue;
+                }
+                match self.fds_fetch_from(r, n, &x, from) {
+                    Ok(()) => return,
+                    Err(errno::EAGAIN) => stopped = true,
+                    Err(_) if !alive_kept(from) => gone.push(from),
+                    Err(_) => {}
+                }
             }
+            if !stopped {
+                break;
+            }
+            crate::procstore::Busy::new().sleep(std::time::Duration::from_millis(20));
         }
+        self.fds_forget(r, n, x.serial, &gone);
+    }
+
+    /// [`Self::fds_fetch`] from holder `from` of entry `x` at number `n`.
+    fn fds_fetch_from(
+        &mut self,
+        r: &Record<Table>,
+        n: i32,
+        x: &Entry,
+        from: Member,
+    ) -> Result<(), i32> {
+        let got = fetch_from(from, n, x.serial);
+        crate::trace::note_to_file(&format!(
+            "fdgroup: number {n} (serial {}) fetched from {}: {got:?}",
+            x.serial, from.0
+        ));
+        let fd = got?;
+        self.put_at(fd, n, x.cloexec);
+        let me = me();
+        let mut current = false;
+        let _ = r.update(|t| {
+            if let Some(e) = t.open.get_mut(&n)
+                && e.serial == x.serial
+            {
+                e.holders.push(me);
+                current = true;
+            }
+            Ok(())
+        });
+        if current {
+            held().insert(n, x.serial);
+        } else {
+            self.dispatch_call(nr::CLOSE, [n as u64, 0, 0, 0, 0, 0]);
+        }
+        Ok(())
+    }
+
+    /// Number `n` (serial `serial`), which no holder handed over: the
+    /// holders in `gone` hold it no more.
+    fn fds_forget(&mut self, r: &Record<Table>, n: i32, serial: u64, gone: &[Member]) {
+        let me = me();
         // The processes that held it and are gone (ended by `SIGKILL`) hold
         // it no more; held by none (none left, or this one listed though it
         // does not hold it), what was open there is.
         let _ = r.update(|t| {
             if let Some(e) = t.open.get_mut(&n)
-                && e.serial == x.serial
+                && e.serial == serial
             {
                 e.holders.retain(|h| *h != me && !gone.contains(h));
                 if e.holders.is_empty() {
@@ -1022,8 +1204,7 @@ impl<P: Platform> Kernel<P> {
                 if t.open.contains_key(&k) {
                     // Another process holds the number: the lowest free in
                     // the table.
-                    let Some(free) = t.lowest_free(k) else { continue };
-                    self.put_at(k, free, host_cloexec(k));
+                    let Some(free) = self.move_free(t, k) else { continue };
                     moved.push((k, free));
                     at = free;
                 }
@@ -1045,8 +1226,17 @@ impl<P: Platform> Kernel<P> {
         }
         let mut r = r;
         for &(from, to) in &moved {
+            // (A `clone`'s result is a pid, not the descriptor.)
             if r == from as i64
-                && !matches!(n, nr::PIPE2 | nr::SOCKETPAIR | nr::RECVMSG | nr::RECVMMSG)
+                && !matches!(
+                    n,
+                    nr::PIPE2
+                        | nr::SOCKETPAIR
+                        | nr::RECVMSG
+                        | nr::RECVMMSG
+                        | nr::CLONE
+                        | nr::CLONE3
+                )
             {
                 r = to as i64;
             }
@@ -1085,7 +1275,7 @@ impl<P: Platform> Kernel<P> {
             return;
         }
         self.fds_fetch_all(all);
-        leave(false);
+        leave();
     }
 }
 
@@ -1106,13 +1296,14 @@ fn let_go(r: &Record<Table>, n: i32, serial: u64) {
     });
 }
 
-/// This process leaves the table it shares: as it ends (`ending`), each
-/// descriptor no other process holds goes to one that stays. Each is
+/// This process leaves the table it shares (it ends, execs, or unshares
+/// it): each descriptor no other process holds goes to one that stays, as
+/// Linux's others keep every descriptor of the table. Each is
 /// queued at that process's server before the table lists it as the
 /// holder: a call of its that finds itself listed and the descriptor not
 /// yet taken in waits for its own server to take it in
 /// ([`Kernel::fds_fetch`]), never for this process.
-pub fn leave(ending: bool) {
+pub fn leave() {
     let Some(r) = active().then(record).flatten() else { return };
     let me = me();
     let mine = held().clone();
@@ -1126,7 +1317,7 @@ pub fn leave(ending: bool) {
             })
             .map(|(&n, &s)| (n, s))
             .collect();
-        (heir.filter(|_| ending), alone)
+        (heir, alone)
     };
     let handed: Vec<(i32, u64)> = match heir {
         Some(h) => alone.into_iter().filter(|&(n, s)| hand_over(h, n, s).is_ok()).collect(),

@@ -117,6 +117,7 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &epoll::HELD,
         &epoll::WRITES,
         &scm::PENDING,
+        &forward::LISTENERS,
     ]);
     // The room's claims and free ranges (a guest's `munmap` takes them).
     #[cfg(target_os = "macos")]
@@ -161,8 +162,6 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &modes::READ,
         &tmpfile::NAMES,
         &aio::CTXS,
-        &bpf::FILTERS,
-        &bpf::PROG_MAPS,
         &landlock::DOMAIN,
         &landlock::RULESETS,
         &mountapi::CONTEXTS,

@@ -11,6 +11,7 @@ description = "Run Linux arm64 binaries natively on macOS"
 workspace = true
 
 [dependencies]
+fwe-elf.workspace = true
 fwe-kernel.workspace = true
 fwe-native.workspace = true
 libc.workspace = true

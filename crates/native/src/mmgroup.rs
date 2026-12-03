@@ -19,8 +19,9 @@
 use crate::mach::{
     Header, KERN_SUCCESS, MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND,
     MACH_MSG_TYPE_MAKE_SEND_ONCE, MACH_MSG_TYPE_MOVE_SEND_ONCE, MACH_MSGH_BITS_COMPLEX,
-    MACH_PORT_RIGHT_RECEIVE, MACH_RCV_MSG, MACH_RCV_TIMED_OUT, MACH_RCV_TIMEOUT, MACH_SEND_MSG,
-    MACH_SEND_TIMEOUT, Ool, Port, Received, TASK_BOOTSTRAP_PORT, VM_FLAGS_FIXED,
+    MACH_PORT_RIGHT_RECEIVE, MACH_RCV_INVALID_NAME, MACH_RCV_MSG, MACH_RCV_PORT_CHANGED,
+    MACH_RCV_PORT_DIED, MACH_RCV_TIMED_OUT, MACH_RCV_TIMEOUT, MACH_SEND_INVALID_DEST,
+    MACH_SEND_MSG, MACH_SEND_TIMEOUT, Ool, Port, Received, TASK_BOOTSTRAP_PORT, VM_FLAGS_FIXED,
     VM_FLAGS_OVERWRITE, VM_INHERIT_COPY, bootstrap_port, fileport_makefd, fileport_makeport,
     mach_msg, mach_port_allocate, mach_port_deallocate, mach_port_insert_right, mach_port_mod_refs,
     mach_vm_protect, mach_vm_remap, task, task_get_special_port, task_set_special_port,
@@ -120,10 +121,28 @@ fn drop_send(p: Port) {
 
 /// Send `to` a message `id` carrying `ports` and `data`, and wait for its
 /// answer: its result, or `None` if `to`'s holder ended without one (or
-/// before it could be sent). `pid` is that member's, looked at while
-/// waiting.
+/// before it could be sent, or left the group, its right gone). `pid` is
+/// that member's, looked at while waiting. A member that cannot be told
+/// otherwise is killed, and is `None` too: one that ran on without the
+/// change would no longer have the group's address space.
 fn call(to: Port, id: i32, ports: &[Port], data: &[u8], pid: i32) -> Option<i32> {
-    let reply = new_port().ok()?;
+    let not_told = || {
+        if !ended(pid)
+            && let Some(p) = fwe_kernel::ids::HostPid::new(pid)
+        {
+            fwe_kernel::host::kill_process(p, libc::SIGKILL);
+        }
+        None
+    };
+    // (A port short a moment: tried again.)
+    let Some(reply) = (0..100).find_map(|_| {
+        new_port().ok().or_else(|| {
+            fwe_kernel::procstore::Busy::new().sleep(std::time::Duration::from_millis(1));
+            None
+        })
+    }) else {
+        return not_told();
+    };
     let mut m = Message {
         header: Header {
             bits: MACH_MSG_TYPE_COPY_SEND
@@ -146,7 +165,7 @@ fn call(to: Port, id: i32, ports: &[Port], data: &[u8], pid: i32) -> Option<i32>
         unsafe { mach_msg(&mut m.header, MACH_SEND_MSG, size_of::<Message>() as u32, 0, 0, 0, 0) };
     if kr != KERN_SUCCESS {
         drop_port(reply);
-        return None;
+        return if kr == MACH_SEND_INVALID_DEST { None } else { not_told() };
     }
     let result = loop {
         let mut a = Received::<Answer>::new();
@@ -406,6 +425,11 @@ fn serve(rx: Port) {
                 0,
             )
         };
+        // Its receive right destroyed: this process left the group
+        // ([`leave`]), and the helper ends.
+        if matches!(kr, MACH_RCV_INVALID_NAME | MACH_RCV_PORT_DIED | MACH_RCV_PORT_CHANGED) {
+            return;
+        }
         if kr != KERN_SUCCESS {
             continue;
         }
@@ -442,10 +466,20 @@ fn serve(rx: Port) {
                 answer(&m, 0);
             }
             JOIN_ID => {
-                if let [t, h] = ports[..]
-                    && let Some(g) = group().as_mut()
-                {
-                    g.members.push(Member { pid: m.pid, task: t, helper: h });
+                // The new member's pid is in the bytes: the message's is its
+                // maker's, which sends it.
+                let joined = data.as_chunks::<4>().0.first().map(|p| i32::from_le_bytes(*p));
+                match (&ports[..], joined, group().as_mut()) {
+                    (&[t, h], Some(pid), Some(g)) => {
+                        g.members.push(Member { pid, task: t, helper: h });
+                    }
+                    _ => {
+                        for &p in &ports {
+                            if p != 0 {
+                                drop_send(p);
+                            }
+                        }
+                    }
                 }
                 answer(&m, 0);
             }
@@ -505,13 +539,29 @@ fn adopt(ports: &[Port], data: &[u8]) -> i32 {
     }
     let r = fwe_kernel::mm::adopt(&changes, &Remote(source));
     for c in &changes {
+        // A block another thread made meanwhile, of the words before the
+        // change, goes too.
+        if c.kind != fwe_kernel::mmgroup::Kind::Records {
+            let _ = crate::jit::changed(fwe_kernel::uaccess::g2h(c.start), c.end - c.start);
+        }
         for &(s, e) in &c.code {
             crate::jit::code(s, e - s);
         }
     }
     match r {
         Ok(()) => 0,
-        Err(e) => e,
+        // Its address space no longer the sender's, which goes on as if it
+        // were (reusing what the change let go): the process ends, as a VM
+        // member that cannot make a change does.
+        Err(e) => {
+            crate::trap::report(&format!(
+                "fwe: a change of the shared address space failed here (errno {e}): this \
+                 process ends\n"
+            ));
+            // SAFETY: ends this process.
+            unsafe { libc::raise(libc::SIGKILL) };
+            e
+        }
     }
 }
 
@@ -571,13 +621,21 @@ pub fn prepare_spawned() -> Result<Joining, i32> {
 
 fn prepare_as(swap: bool) -> Result<Joining, i32> {
     if fwe_kernel::mmgroup::group() == 0 {
+        // A group keeps no file views ([`fwe_kernel::mm::own_all_views`]).
+        fwe_kernel::mm::own_all_views()?;
         let rx = new_port()?;
         if !start_helper(rx) {
             drop_port(rx);
             return Err(fwe_abi::errno::EAGAIN);
         }
         *group() = Some(Group { members: Vec::new(), rx });
-        fwe_kernel::mmgroup::set_group(fwe_kernel::mmgroup::new_group());
+        // (A VM process's threads changing its slab as one in no group
+        // finish first.)
+        crate::hv::forming(|| {
+            let g = fwe_kernel::mmgroup::new_group();
+            fwe_kernel::mmgroup::set_group(g);
+            fwe_kernel::sharedfutex::group_formed(g);
+        });
     }
     let held = fwe_kernel::mmgroup::lock();
     // No member owes another's pages writes: each writes its own stubs.
@@ -629,7 +687,12 @@ fn welcome(j: &Joining, pid: i32) {
             )
         };
         if kr == KERN_SUCCESS && { r.message.header.id } == HELLO_ID {
-            break r.message;
+            // Its descriptors read only if it has them.
+            let m = r.message;
+            if m.header.bits & MACH_MSGH_BITS_COMPLEX == 0 || { m.descriptors } != 2 {
+                return;
+            }
+            break m;
         }
         waited += LOOK_MS;
         if kr != MACH_RCV_TIMED_OUT || ended(pid) || waited >= HANDOFF_MS {
@@ -642,7 +705,8 @@ fn welcome(j: &Joining, pid: i32) {
     let members = group().as_ref().map(|g| g.members.clone()).unwrap_or_default();
     let mut gone = Vec::new();
     for m in &members {
-        if call(m.helper, JOIN_ID, &[child_task, child_helper], &[], m.pid).is_none() {
+        if call(m.helper, JOIN_ID, &[child_task, child_helper], &pid.to_le_bytes(), m.pid).is_none()
+        {
             gone.push(m.pid);
         }
     }
@@ -719,7 +783,10 @@ pub fn join_spawned(maker: Port) -> bool {
 
 fn join(maker: Port, take_bootstrap: bool) -> bool {
     let Ok(rx) = new_port() else { return false };
-    let Ok(reply) = new_port() else { return false };
+    let Ok(reply) = new_port() else {
+        drop_port(rx);
+        return false;
+    };
     let mut hello = Message {
         header: Header {
             bits: MACH_MSG_TYPE_COPY_SEND
@@ -751,6 +818,8 @@ fn join(maker: Port, take_bootstrap: bool) -> bool {
     };
     drop_send(maker);
     if kr != KERN_SUCCESS {
+        drop_port(reply);
+        drop_port(rx);
         return false;
     }
     let mut r = Received::<Message>::new();
@@ -769,13 +838,21 @@ fn join(maker: Port, take_bootstrap: bool) -> bool {
     drop_port(reply);
     let m = r.message;
     let (bits, id) = (m.header.bits, m.header.id);
-    if kr != KERN_SUCCESS || bits & MACH_MSGH_BITS_COMPLEX == 0 || id != HELLO_ID {
+    if kr != KERN_SUCCESS
+        || bits & MACH_MSGH_BITS_COMPLEX == 0
+        || { m.descriptors } != 2
+        || id != HELLO_ID
+    {
+        drop_port(rx);
         return false;
     }
     // SAFETY: the descriptors of the message just received, read once.
     let (ports, bytes) = unsafe { (m.ports.take_ports(), m.data.take_bytes()) };
     let pids: Vec<i32> = bytes.as_chunks::<4>().0.iter().map(|&c| i32::from_le_bytes(c)).collect();
-    let Some((&real_bootstrap, pairs)) = ports.split_first() else { return false };
+    let Some((&real_bootstrap, pairs)) = ports.split_first() else {
+        drop_port(rx);
+        return false;
+    };
     if take_bootstrap {
         // SAFETY: the real bootstrap port back, as this task's and the
         // runtime's.
@@ -823,12 +900,19 @@ pub fn leave() {
         return;
     }
     let held = fwe_kernel::mmgroup::lock();
-    let members = group().take().map(|g| g.members).unwrap_or_default();
+    let Some(Group { members, rx }) = group().take() else {
+        fwe_kernel::mmgroup::set_group(0);
+        return;
+    };
     for m in &members {
         let _ = call(m.helper, LEAVE_ID, &[], &[], m.pid);
         drop_send(m.task);
         drop_send(m.helper);
     }
+    // The helper's right: its receive fails and it ends, adopting nothing
+    // into what this process becomes (no member sends it a change: each
+    // was told, under the lock, that it left).
+    drop_port(rx);
     fwe_kernel::mmgroup::set_group(0);
     drop(held);
 }

@@ -51,6 +51,10 @@ pub fn group() -> u64 {
 /// This process is in group `id` (0: none) from now on.
 pub fn set_group(id: u64) {
     GROUP.store(id, Ordering::Release);
+    if id == 0 {
+        // No group's break is this process's any more.
+        BRK.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
 }
 
 /// A name for a new group, no other group's, and none of a process's or
@@ -155,6 +159,8 @@ pub fn changes_memory(n: u64, a: &[u64; 6]) -> bool {
             | nr::REMAP_FILE_PAGES
             | nr::SHMAT
             | nr::SHMDT
+            | nr::IO_SETUP
+            | nr::IO_DESTROY
     )
 }
 

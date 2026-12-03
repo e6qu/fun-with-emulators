@@ -29,8 +29,8 @@ pub struct NsRef {
 }
 
 /// The `ioctl` requests on a namespace descriptor (`linux/nsfs.h`).
-const NS_GET_USERNS: u64 = 0xb701;
-const NS_GET_PARENT: u64 = 0xb702;
+pub(crate) const NS_GET_USERNS: u64 = 0xb701;
+pub(crate) const NS_GET_PARENT: u64 = 0xb702;
 const NS_GET_NSTYPE: u64 = 0xb703;
 const NS_GET_OWNER_UID: u64 = 0xb704;
 const NS_GET_MNTNS_ID: u64 = 0x8008_b705;
@@ -110,8 +110,25 @@ pub fn closed(fd: i32) {
         return;
     };
     if !fdmarks::shared_elsewhere(fd) {
-        with(|m| m.remove(&k));
+        let gone = with(|m| {
+            let dir = m.remove(&k)?.dir?;
+            (!m.values().any(|n| n.dir.as_ref() == Some(&dir))).then_some(())
+        });
+        if gone.is_some() {
+            crate::threadfs::publish_held();
+        }
     }
+}
+
+/// The namespaces this process's namespace descriptors hold (records'
+/// directories): a namespace lasts while a descriptor of it is open.
+pub(crate) fn held_dirs() -> Vec<Vec<u8>> {
+    with(|m| {
+        let mut v: Vec<Vec<u8>> = m.values().filter_map(|n| n.dir.clone()).collect();
+        v.sort();
+        v.dedup();
+        v
+    })
 }
 
 /// A new descriptor of namespace `n`, close-on-exec if `cloexec`.
@@ -121,8 +138,15 @@ pub fn open(n: NsRef, cloexec: bool) -> i64 {
         Err(e) => return err(e),
     };
     let k = NEXT.fetch_add(1, Ordering::Relaxed);
-    with(|m| m.insert(k, n));
+    let new = with(|m| {
+        let new = n.dir.as_ref().is_some_and(|d| !m.values().any(|o| o.dir.as_ref() == Some(d)));
+        m.insert(k, n);
+        new
+    });
     fdmarks::mark(fd, Mark::Ns(k));
+    if new {
+        crate::threadfs::publish_held();
+    }
     fd as i64
 }
 

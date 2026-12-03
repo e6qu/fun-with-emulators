@@ -1381,6 +1381,17 @@ fn kevent_once(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
             }
         }
     }
+    // A socket whose filter lets in nothing of what arrived is not
+    // readable ([`crate::net::filtered_readable`]); reported by the host
+    // still, it is looked at again as [`kevent_wait`] looks.
+    if crate::sockfilter::any() {
+        for r in ready.iter_mut().filter(|r| r.1 & READ != 0) {
+            if matches!(crate::net::filtered_readable(r.0), Some((false, _))) {
+                r.1 &= !READ;
+            }
+        }
+        ready.retain(|r| r.1 != 0);
+    }
     Ok((ready, reported))
 }
 

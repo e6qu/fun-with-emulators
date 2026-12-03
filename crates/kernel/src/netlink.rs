@@ -58,10 +58,14 @@ const ROUTE_GROUPS: u32 = 36;
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
 const RTM_NEWLINK: u16 = 16;
+const RTM_DELLINK: u16 = 17;
 const RTM_GETLINK: u16 = 18;
+const RTM_SETLINK: u16 = 19;
 const RTM_NEWADDR: u16 = 20;
+const RTM_DELADDR: u16 = 21;
 const RTM_GETADDR: u16 = 22;
 const RTM_NEWROUTE: u16 = 24;
+const RTM_DELROUTE: u16 = 25;
 const RTM_GETROUTE: u16 = 26;
 const RTM_NEWNEIGH: u16 = 28;
 const RTM_GETNEIGH: u16 = 30;
@@ -92,6 +96,7 @@ const NLM_F_DUMP: u16 = 0x300;
 /// A new request's flags: replace what is there, or fail if it is there.
 const NLM_F_REPLACE: u16 = 0x100;
 const NLM_F_EXCL: u16 = 0x200;
+const NLM_F_CREATE: u16 = 0x400;
 
 const IFF_UP: u32 = 0x1;
 const IFF_LOOPBACK: u32 = 0x8;
@@ -107,8 +112,20 @@ const IFLA_ADDRESS: u16 = 1;
 const IFLA_BROADCAST: u16 = 2;
 const IFLA_IFNAME: u16 = 3;
 const IFLA_MTU: u16 = 4;
+const IFLA_LINK: u16 = 5;
+const IFLA_MASTER: u16 = 10;
 const IFLA_TXQLEN: u16 = 13;
 const IFLA_OPERSTATE: u16 = 16;
+const IFLA_LINKINFO: u16 = 18;
+const IFLA_NET_NS_PID: u16 = 19;
+const IFLA_NET_NS_FD: u16 = 28;
+const IFLA_LINK_NETNSID: u16 = 37;
+/// `IFLA_LINKINFO`'s: the kind, its data, and a veth's peer in that.
+const IFLA_INFO_KIND: u16 = 1;
+const IFLA_INFO_DATA: u16 = 2;
+const VETH_INFO_PEER: u16 = 1;
+/// An attribute holding attributes (`NLA_F_NESTED`).
+const NLA_F_NESTED: u16 = 0x8000;
 
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
@@ -123,8 +140,11 @@ pub(crate) struct Sock {
     peer: i32,
     port: u32,
     ty: i32,
-    /// Its opener had `CAP_NET_ADMIN`, which changing a link needs.
-    admin: bool,
+    /// Its family: `NETLINK_ROUTE`, or `NETLINK_NETFILTER`
+    /// ([`crate::nftables`]).
+    protocol: u8,
+    /// Who opened it, whose `CAP_NET_ADMIN` changing a link needs.
+    opener: Opener,
     /// The network namespace it was made in, which it answers for (none:
     /// the initial one).
     net: Option<std::sync::Arc<crate::shared::Record<crate::ns::Net>>>,
@@ -135,6 +155,36 @@ pub(crate) struct Sock {
     bound: Option<(Vec<u8>, i32)>,
     /// Its `SOL_NETLINK` options.
     opts: Opts,
+}
+
+/// The credentials a netlink socket was opened with, which Linux asks a
+/// capability of (`netlink_ns_capable`): the opener's user namespace (its
+/// record's directory), effective uid, and whether its effective set had
+/// `CAP_NET_ADMIN`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Opener {
+    pub userns: Vec<u8>,
+    pub euid: u32,
+    pub net_admin: bool,
+}
+
+impl Opener {
+    fn encode(&self, e: &mut crate::snapshot::Enc) {
+        e.bytes(&self.userns);
+        e.u32(self.euid);
+        e.bool(self.net_admin);
+    }
+
+    fn decode(d: &mut crate::snapshot::Dec) -> Opener {
+        Opener { userns: d.bytes(), euid: d.u32(), net_admin: d.bool() }
+    }
+
+    /// Whether it has `CAP_NET_ADMIN` over network namespace `net` (its
+    /// record's directory; empty: the initial one).
+    fn admin_over(&self, net: &[u8]) -> bool {
+        let owner = if net.is_empty() { Vec::new() } else { crate::ns::owner_dir(net) };
+        crate::userns::capable_of(&self.userns, &owner, self.euid, self.net_admin)
+    }
 }
 
 /// A netlink socket's own options, as Linux keeps them.
@@ -197,7 +247,7 @@ pub fn is(fd: i32) -> bool {
 
 /// `socket(AF_NETLINK, type_, protocol)`: `type_` with its
 /// `SOCK_NONBLOCK` and `SOCK_CLOEXEC`.
-pub fn socket(type_: u64, protocol: u64, admin: bool) -> i64 {
+pub(crate) fn socket(type_: u64, protocol: u64, opener: Opener) -> i64 {
     use fwe_abi::socket::{SOCK_CLOEXEC, SOCK_NONBLOCK};
     let net = crate::netns::current();
     let base = (type_ & !(SOCK_NONBLOCK | SOCK_CLOEXEC)) as i32;
@@ -205,7 +255,7 @@ pub fn socket(type_: u64, protocol: u64, admin: bool) -> i64 {
     if base != 3 && base != 2 {
         return err(errno::ESOCKTNOSUPPORT);
     }
-    if protocol != NETLINK_ROUTE {
+    if protocol != NETLINK_ROUTE && protocol != crate::nftables::NETLINK_NETFILTER {
         return err(errno::EPROTONOSUPPORT);
     }
     let mut pair = [0i32; 2];
@@ -238,7 +288,16 @@ pub fn socket(type_: u64, protocol: u64, admin: bool) -> i64 {
     socks(|m| {
         m.insert(
             ino,
-            Sock { peer, port: 0, ty: base, admin, net, bound: None, opts: Opts::default() },
+            Sock {
+                peer,
+                port: 0,
+                ty: base,
+                protocol: protocol as u8,
+                opener,
+                net,
+                bound: None,
+                opts: Opts::default(),
+            },
         )
     });
     fd as i64
@@ -605,7 +664,9 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc, exec: bool) {
             e.i32(s.peer);
             e.u32(s.port);
             e.i32(s.ty);
-            e.bool(s.admin);
+            e.u8(s.protocol);
+            s.opener.encode(e);
+            crate::shared::save_opt(e, &s.net);
             e.bool(s.bound.is_some());
             let (path, by) = s.bound.clone().unwrap_or_default();
             e.bytes(&path);
@@ -615,23 +676,27 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc, exec: bool) {
     });
 }
 
-/// What [`save`] wrote, in the new process (in the namespace it runs in,
-/// which an exec or fork keeps).
+/// What [`save`] wrote, in the new process: each socket keeps the
+/// namespace it was made in.
 pub(crate) fn load(d: &mut crate::snapshot::Dec) {
     let n = d.count(34);
     let mut read = Vec::new();
     for _ in 0..n {
-        let (ino, peer, port, ty, admin) = (d.u64(), d.i32(), d.u32(), d.i32(), d.bool());
+        let (ino, peer, port, ty, protocol) = (d.u64(), d.i32(), d.u32(), d.i32(), d.u8());
+        let opener = Opener::decode(d);
+        let net = crate::shared::load_opt(d).ok().flatten();
         let (some, path, by) = (d.bool(), d.bytes(), d.i32());
         let opts = Opts::decode(d);
-        read.push((ino, peer, port, ty, admin, some.then_some((path, by)), opts));
+        read.push((
+            ino,
+            Sock { peer, port, ty, protocol, opener, net, bound: some.then_some((path, by)), opts },
+        ));
     }
-    let net = crate::netns::current();
     socks(|m| {
-        for (ino, peer, port, ty, admin, bound, opts) in read {
+        for (ino, s) in read {
             // SAFETY: plain host call on fwe's own descriptor.
-            if unsafe { libc::fcntl(peer, libc::F_SETFD, libc::FD_CLOEXEC) } == 0 {
-                m.insert(ino, Sock { peer, port, ty, admin, net: net.clone(), bound, opts });
+            if unsafe { libc::fcntl(s.peer, libc::F_SETFD, libc::FD_CLOEXEC) } == 0 {
+                m.insert(ino, s);
             }
         }
     });
@@ -651,7 +716,8 @@ pub(crate) fn export(fd: i32) -> Option<crate::scm::Export> {
         let mut e = crate::snapshot::Enc::new();
         e.u32(s.port);
         e.i32(s.ty);
-        e.bool(s.admin);
+        e.u8(s.protocol);
+        s.opener.encode(&mut e);
         crate::shared::save_opt(&mut e, &s.net);
         let (path, by) = s.bound.clone().unwrap_or_default();
         e.bool(s.bound.is_some());
@@ -679,7 +745,8 @@ pub(crate) fn import(fd: i32, d: &mut crate::snapshot::Dec, companions: Vec<i32>
         return false;
     };
     let Ok(peer) = crate::fdtable::reserve(peer) else { return false };
-    let (port, ty, admin) = (d.u32(), d.i32(), d.bool());
+    let (port, ty, protocol) = (d.u32(), d.i32(), d.u8());
+    let opener = Opener::decode(d);
     let net = crate::shared::load_opt(d).ok().flatten();
     let (some, path, by) = (d.bool(), d.bytes(), d.i32());
     let opts = Opts::decode(d);
@@ -690,7 +757,7 @@ pub(crate) fn import(fd: i32, d: &mut crate::snapshot::Dec, companions: Vec<i32>
     };
     fdmarks::mark(fd, Mark::Netlink);
     let bound = some.then_some((path, by));
-    socks(|m| m.insert(ino, Sock { peer, port, ty, admin, net, bound, opts }));
+    socks(|m| m.insert(ino, Sock { peer, port, ty, protocol, opener, net, bound, opts }));
     true
 }
 
@@ -715,7 +782,7 @@ pub fn closed(fd: i32) {
 }
 
 /// A message: its header for `seq` and `port`, then `body`.
-fn message(ty: u16, flags: u16, seq: u32, port: u32, body: &[u8]) -> Vec<u8> {
+pub(crate) fn message(ty: u16, flags: u16, seq: u32, port: u32, body: &[u8]) -> Vec<u8> {
     let mut m = Vec::with_capacity(HEADER + body.len());
     m.extend_from_slice(&((HEADER + body.len()) as u32).to_ne_bytes());
     m.extend_from_slice(&ty.to_ne_bytes());
@@ -727,7 +794,7 @@ fn message(ty: u16, flags: u16, seq: u32, port: u32, body: &[u8]) -> Vec<u8> {
 }
 
 /// An attribute: its length and type, its value, padded to 4 bytes.
-fn attr(out: &mut Vec<u8>, ty: u16, value: &[u8]) {
+pub(crate) fn attr(out: &mut Vec<u8>, ty: u16, value: &[u8]) {
     out.extend_from_slice(&((4 + value.len()) as u16).to_ne_bytes());
     out.extend_from_slice(&ty.to_ne_bytes());
     out.extend_from_slice(value);
@@ -738,7 +805,7 @@ fn attr(out: &mut Vec<u8>, ty: u16, value: &[u8]) {
 
 /// The attributes of the message body `b` after its fixed part of `fixed`
 /// bytes, as (type, value).
-fn attrs(b: &[u8], fixed: usize) -> Vec<(u16, &[u8])> {
+pub(crate) fn attrs(b: &[u8], fixed: usize) -> Vec<(u16, &[u8])> {
     let mut out = Vec::new();
     let mut at = fixed;
     while at + 4 <= b.len() {
@@ -753,26 +820,38 @@ fn attrs(b: &[u8], fixed: usize) -> Vec<(u16, &[u8])> {
     out
 }
 
-/// The interfaces a socket of namespace `net` sees: in one of fwe's, `lo`
-/// alone, up or not as the namespace has it, with the MTU `SIOCSIFMTU`
-/// gave it; in the initial one, the host's, as `SIOCGIFCONF` and the
-/// other interface requests see them.
+/// The interfaces a socket of namespace `net` sees: in one of fwe's, its
+/// own ([`namespace_interfaces`]); in the initial one, the host's, as
+/// `SIOCGIFCONF` and the other interface requests see them.
 fn interfaces(
     net: &Option<std::sync::Arc<crate::shared::Record<crate::ns::Net>>>,
 ) -> Vec<Interface> {
     match net {
-        Some(net) => namespace_interfaces(&net.get()),
-        None => crate::host::interfaces(),
+        Some(net) => namespace_interfaces(&net.get(), net.dir()),
+        None => crate::netlinks::interfaces_of(b""),
     }
 }
 
-/// The interfaces of a namespace of fwe's (`n`): its `lo`.
-pub(crate) fn namespace_interfaces(n: &crate::ns::Net) -> Vec<Interface> {
-    vec![lo(n)]
+/// The interfaces of a namespace of fwe's (`n`, whose record is `dir`):
+/// its `lo`, up or not as the namespace has it, with the MTU `SIOCSIFMTU`
+/// gave it, then its links ([`crate::netlinks`]).
+pub(crate) fn namespace_interfaces(n: &crate::ns::Net, dir: &[u8]) -> Vec<Interface> {
+    let mut v = vec![lo(n)];
+    v.extend(crate::netlinks::interfaces(dir));
+    v
+}
+
+/// The routes of namespace `net`, whose interfaces are `ifs`, beside each
+/// address's own ([`crate::netlinks::main_routes`]).
+fn main_routes(
+    net: &Option<std::sync::Arc<crate::shared::Record<crate::ns::Net>>>,
+    ifs: &[Interface],
+) -> Vec<crate::host::HostRoute> {
+    crate::netlinks::main_routes(net.as_ref().map_or(&b""[..], |n| n.dir()), ifs)
 }
 
 /// `::1`.
-const LOOPBACK_V6: [u8; 16] = {
+pub(crate) const LOOPBACK_V6: [u8; 16] = {
     let mut a = [0u8; 16];
     a[15] = 1;
     a
@@ -797,6 +876,7 @@ fn lo(n: &crate::ns::Net) -> Interface {
         hw_type: ARPHRD_LOOPBACK,
         hw_addr: vec![0; 6],
         addrs,
+        ..Default::default()
     }
 }
 
@@ -876,17 +956,37 @@ fn link_body(f: &Interface) -> Vec<u8> {
     attr(&mut b, IFLA_MTU, &f.mtu.to_ne_bytes());
     attr(&mut b, IFLA_TXQLEN, &1000u32.to_ne_bytes());
     // IF_OPER_UNKNOWN as Linux reports for an up loopback, UP for another
-    // running, else DOWN.
-    let state =
-        match (f.flags & IFF_UP != 0, f.flags & IFF_LOOPBACK != 0, f.flags & IFF_RUNNING != 0) {
-            (true, true, _) => 0,
-            (true, false, true) => 6,
-            _ => 2,
-        };
+    // running, LOWERLAYERDOWN for a virtual link up whose other end is
+    // not, else DOWN.
+    let state = match (
+        f.flags & IFF_UP != 0,
+        f.flags & IFF_LOOPBACK != 0,
+        f.flags & IFF_RUNNING != 0,
+        f.kind.is_empty(),
+    ) {
+        (true, true, ..) => 0,
+        (true, false, true, _) => 6,
+        (true, false, false, false) => 5,
+        _ => 2,
+    };
     attr(&mut b, IFLA_OPERSTATE, &[state]);
     attr(&mut b, IFLA_ADDRESS, &f.hw_addr);
     let ether = f.hw_type == ARPHRD_ETHER;
     attr(&mut b, IFLA_BROADCAST, &vec![if ether { 0xff } else { 0 }; f.hw_addr.len()]);
+    if f.link != 0 {
+        attr(&mut b, IFLA_LINK, &f.link.to_ne_bytes());
+    }
+    if let Some(id) = f.link_netnsid {
+        attr(&mut b, IFLA_LINK_NETNSID, &id.to_ne_bytes());
+    }
+    if f.master != 0 {
+        attr(&mut b, IFLA_MASTER, &f.master.to_ne_bytes());
+    }
+    if !f.kind.is_empty() {
+        let mut info = Vec::new();
+        attr(&mut info, IFLA_INFO_KIND, &f.kind);
+        attr(&mut b, IFLA_LINKINFO | NLA_F_NESTED, &info);
+    }
     b
 }
 
@@ -937,11 +1037,20 @@ pub fn send(fd: i32, data: &[u8]) -> i64 {
     }
     let Some(ino) = inode(fd) else { return err(errno::EBADF) };
     let port = port_of(fd);
-    let Some((peer, admin, net, opts)) =
-        socks(|m| m.get(&ino).map(|s| (s.peer, s.admin, s.net.clone(), s.opts)))
-    else {
+    let Some((peer, opener, net, opts, protocol)) = socks(|m| {
+        m.get(&ino).map(|s| (s.peer, s.opener.clone(), s.net.clone(), s.opts, s.protocol))
+    }) else {
         return err(errno::EBADF);
     };
+    let here = net.as_ref().map(|n| n.dir().to_vec()).unwrap_or_default();
+    let admin = opener.admin_over(&here);
+    if u64::from(protocol) == crate::nftables::NETLINK_NETFILTER {
+        let cap = opts.has(NETLINK_CAP_ACK);
+        for r in crate::nftables::request(&here, admin, port, cap, data) {
+            reply(fd, peer, &r);
+        }
+        return data.len() as i64;
+    }
     let mut replies: Vec<Vec<u8>> = Vec::new();
     let mut at = 0;
     while at + HEADER <= data.len() {
@@ -972,7 +1081,16 @@ pub fn send(fd: i32, data: &[u8]) -> i64 {
         let dump = flags & NLM_F_DUMP == NLM_F_DUMP;
         let links = if matches!(
             ty,
-            RTM_GETLINK | RTM_NEWLINK | RTM_GETADDR | RTM_GETROUTE | RTM_GETNEIGH
+            RTM_GETLINK
+                | RTM_NEWLINK
+                | RTM_SETLINK
+                | RTM_DELLINK
+                | RTM_GETADDR
+                | RTM_NEWADDR
+                | RTM_DELADDR
+                | RTM_NEWROUTE
+                | RTM_GETROUTE
+                | RTM_GETNEIGH
         ) {
             interfaces(&net)
         } else {
@@ -992,33 +1110,27 @@ pub fn send(fd: i32, data: &[u8]) -> i64 {
                 Some(f) => Ok(vec![message(RTM_NEWLINK, 0, seq, port, &link_body(f))]),
                 None => Err(errno::ENODEV),
             },
-            RTM_NEWLINK if body.len() >= 16 => {
-                let change = u32::from_ne_bytes(body[12..16].try_into().unwrap());
-                let want = u32::from_ne_bytes(body[8..12].try_into().unwrap());
-                let target = named(&links, body);
-                if target.is_none() {
-                    Err(errno::ENODEV)
-                } else if !admin {
-                    Err(errno::EPERM)
-                } else if target.is_some_and(|f| f.flags & IFF_LOOPBACK == 0) {
-                    // The host's interfaces are not the guest's to change.
-                    Err(errno::EPERM)
-                } else if change & IFF_UP != 0 || change == 0 {
-                    match &net {
-                        Some(net) => net
-                            .update(|n| {
-                                n.set_lo_up(want & IFF_UP != 0);
-                                Ok(())
-                            })
-                            .map(|()| Vec::new()),
-                        // The host's stays up.
-                        None if want & IFF_UP != 0 => Ok(Vec::new()),
-                        None => Err(errno::EPERM),
-                    }
-                } else {
-                    Ok(Vec::new())
-                }
+            // Every change needs `CAP_NET_ADMIN` over the namespace, which
+            // Linux asks first.
+            RTM_NEWLINK | RTM_SETLINK | RTM_DELLINK | RTM_NEWADDR | RTM_DELADDR | RTM_NEWROUTE
+            | RTM_DELROUTE
+                if !admin =>
+            {
+                Err(errno::EPERM)
             }
+            RTM_NEWLINK => new_link(&net, &opener, flags, body, &links, false),
+            // A change to a link that is there, as Linux's `rtnl_setlink`:
+            // never a new one, whatever kind or flags it names.
+            RTM_SETLINK => match named(&links, body) {
+                None => Err(errno::ENODEV),
+                Some(_) => new_link(&net, &opener, 0, body, &links, true),
+            },
+            RTM_DELLINK => match named(&links, body) {
+                None => Err(errno::ENODEV),
+                // Neither `lo` nor a host's interface has a way to go.
+                Some(f) if f.kind.is_empty() => Err(errno::EOPNOTSUPP),
+                Some(f) => crate::netlinks::delete(&here, f.index).map(|()| Vec::new()),
+            },
             RTM_GETADDR => {
                 let family = dump_family(body.first().copied().unwrap_or(0));
                 let mut out: Vec<Vec<u8>> = links
@@ -1029,9 +1141,12 @@ pub fn send(fd: i32, data: &[u8]) -> i64 {
                 out.push(done());
                 Ok(out)
             }
-            RTM_NEWADDR => new_addr(&net, admin, flags, body),
+            RTM_NEWADDR => new_addr(&net, flags, body, &links),
+            RTM_DELADDR => del_addr(&net, body, &links),
+            RTM_NEWROUTE => new_route(&here, flags, body, &links),
+            RTM_DELROUTE => del_route(&here, body),
             RTM_GETROUTE => {
-                let host = if net.is_none() { crate::host::routes() } else { Vec::new() };
+                let host = main_routes(&net, &links);
                 let routes = crate::routes::table(&links, &host);
                 let family = dump_family(body.first().copied().unwrap_or(0));
                 if dump {
@@ -1116,43 +1231,91 @@ pub fn send(fd: i32, data: &[u8]) -> i64 {
         at += (len + 3) & !3;
     }
     for r in replies {
-        // SAFETY: a valid buffer; the host end is fwe's.
-        unsafe { libc::send(peer, r.as_ptr().cast(), r.len(), 0) };
+        reply(fd, peer, &r);
     }
     data.len() as i64
 }
 
-/// `RTM_NEWADDR`, its `ifaddrmsg` body `body`: one of `lo`'s own addresses
-/// given to it in one of fwe's namespaces, as Linux gives an address:
-/// `EEXIST` if it has it, unless replaced (`NLM_F_REPLACE` without
-/// `NLM_F_EXCL`). Another address is one fwe's `lo` cannot serve
-/// (`EOPNOTSUPP`); the host's interfaces are not the guest's to change.
-fn new_addr(
-    net: &Option<std::sync::Arc<crate::shared::Record<crate::ns::Net>>>,
-    admin: bool,
-    flags: u16,
-    body: &[u8],
-) -> Result<Vec<Vec<u8>>, i32> {
+/// Send message `r` to the guest's netlink socket `fd` from its host end
+/// `peer`, through the socket's filter, as the kernel's `netlink_unicast`
+/// runs it ([`crate::sockfilter`]): one it drops is not sent, one it trims
+/// is sent cut.
+fn reply(fd: i32, peer: i32, r: &[u8]) {
+    let keep = match crate::sockfilter::own_entry(fd) {
+        Some((h, entry)) => {
+            let mut p = crate::sockfilter::Packet::plain(r);
+            p.cookie = h;
+            p.uid = entry.uid;
+            p.pass(&entry, 1) as usize
+        }
+        None => r.len(),
+    };
+    if keep > 0 {
+        // SAFETY: a valid buffer of at least `keep` bytes; the host end is
+        // fwe's.
+        unsafe { libc::send(peer, r.as_ptr().cast(), keep, 0) };
+    }
+}
+
+/// An `ifaddrmsg` request body's interface index and address
+/// (`IFA_LOCAL`, else `IFA_ADDRESS`), which is its family's length.
+fn addr_of(body: &[u8]) -> Result<(u32, Vec<u8>), i32> {
     if body.len() < 8 {
         return Err(errno::EINVAL);
     }
-    let Some(net) = net.as_ref().filter(|_| admin) else { return Err(errno::EPERM) };
-    if u32::from_ne_bytes(body[4..8].try_into().unwrap()) != 1 {
-        return Err(errno::ENODEV);
-    }
+    let index = u32::from_ne_bytes(body[4..8].try_into().unwrap());
     let all = attrs(body, 8);
-    let local = all
+    let a = all
         .iter()
         .find(|(t, _)| *t == IFA_LOCAL)
-        .or_else(|| all.iter().find(|(t, _)| *t == IFA_ADDRESS));
-    let v4 = match (body[0], body[1], local.map(|(_, a)| *a)) {
-        (2, 8, Some([127, 0, 0, 1])) => true,
-        (10, 128, Some(a)) if a == LOOPBACK_V6 => false,
+        .or_else(|| all.iter().find(|(t, _)| *t == IFA_ADDRESS))
+        .map(|(_, a)| a.to_vec())
+        .ok_or(errno::EINVAL)?;
+    match (body[0], a.len()) {
+        (2, 4) | (10, 16) => Ok((index, a)),
+        (2 | 10, _) => Err(errno::EINVAL),
+        _ => Err(errno::EAFNOSUPPORT),
+    }
+}
+
+/// `RTM_NEWADDR`, its `ifaddrmsg` body `body`, in a namespace whose
+/// interfaces are `links`, as Linux gives an address: `EEXIST` if the
+/// interface has it, unless replaced (`NLM_F_REPLACE` without
+/// `NLM_F_EXCL`). `lo` takes only its own addresses, 127.0.0.1/8 and
+/// ::1/128 (another is one fwe's `lo` cannot serve: `EOPNOTSUPP`); a link
+/// of fwe's ([`crate::netlinks`]) any. The host's interfaces are not the
+/// guest's to change.
+fn new_addr(
+    net: &Option<std::sync::Arc<crate::shared::Record<crate::ns::Net>>>,
+    flags: u16,
+    body: &[u8],
+    links: &[Interface],
+) -> Result<Vec<Vec<u8>>, i32> {
+    let (index, local) = addr_of(body)?;
+    let f = links.iter().find(|f| f.index == index).ok_or(errno::ENODEV)?;
+    let here = net.as_ref().map_or(&b""[..], |n| n.dir());
+    let replace = flags & NLM_F_REPLACE != 0 && flags & NLM_F_EXCL == 0;
+    if !f.kind.is_empty() {
+        let prefix = body[1];
+        if prefix as usize > local.len() * 8 {
+            return Err(errno::EINVAL);
+        }
+        let broadcast = attrs(body, 8)
+            .into_iter()
+            .find(|(t, v)| *t == IFA_BROADCAST && v.len() == 4)
+            .map(|(_, v)| [v[0], v[1], v[2], v[3]]);
+        let a = IfAddr { addr: local, prefix, broadcast };
+        return crate::netlinks::add_addr(here, index, a, replace).map(|()| Vec::new());
+    }
+    let Some(net) = net.as_ref() else { return Err(errno::EPERM) };
+    let v4 = match (body[1], &local[..]) {
+        (8, [127, 0, 0, 1]) => true,
+        (128, a) if a == LOOPBACK_V6 => false,
         _ => return Err(errno::EOPNOTSUPP),
     };
     net.update(|n| {
         let has = if v4 { n.lo_v4 } else { n.lo_v6 };
-        if has && (flags & NLM_F_EXCL != 0 || flags & NLM_F_REPLACE == 0) {
+        if has && !replace {
             return Err(errno::EEXIST);
         }
         if v4 {
@@ -1165,8 +1328,319 @@ fn new_addr(
     .map(|()| Vec::new())
 }
 
-/// Whether an `ifinfomsg` request body names `lo`: its index 1, or the
-/// name `lo` with no index.
+/// `RTM_DELADDR`, its `ifaddrmsg` body `body`, in a namespace whose
+/// interfaces are `links`: the address taken from the interface
+/// (`EADDRNOTAVAIL` if it has it not). The host's interfaces are not the
+/// guest's to change.
+fn del_addr(
+    net: &Option<std::sync::Arc<crate::shared::Record<crate::ns::Net>>>,
+    body: &[u8],
+    links: &[Interface],
+) -> Result<Vec<Vec<u8>>, i32> {
+    let (index, local) = addr_of(body)?;
+    let f = links.iter().find(|f| f.index == index).ok_or(errno::ENODEV)?;
+    if !f.kind.is_empty() {
+        let here = net.as_ref().map_or(&b""[..], |n| n.dir());
+        return crate::netlinks::del_addr(here, index, &local).map(|()| Vec::new());
+    }
+    let Some(net) = net.as_ref() else { return Err(errno::EPERM) };
+    net.update(|n| {
+        match &local[..] {
+            [127, 0, 0, 1] if n.lo_v4 => n.lo_v4 = false,
+            a if a == LOOPBACK_V6 && n.lo_v6 => n.lo_v6 = false,
+            _ => return Err(errno::EADDRNOTAVAIL),
+        }
+        Ok(())
+    })
+    .map(|()| Vec::new())
+}
+
+/// An `rtmsg` request body's route: its family, destination and prefix,
+/// gateway, interface and metric (`RTA_PRIORITY`; Linux's default for
+/// the family where none is given).
+fn route_of(body: &[u8]) -> Result<(crate::host::HostRoute, Option<u32>), i32> {
+    if body.len() < 12 {
+        return Err(errno::EINVAL);
+    }
+    let (family, prefix) = (body[0], body[1]);
+    let n = match family {
+        2 => 4,
+        10 => 16,
+        _ => return Err(errno::EAFNOSUPPORT),
+    };
+    if prefix as usize > n * 8 {
+        return Err(errno::EINVAL);
+    }
+    let all = attrs(body, 12);
+    let get = |t: u16| all.iter().find(|(x, _)| *x == t).map(|(_, v)| *v);
+    let word = |v: &[u8]| v.get(..4).map(|b| u32::from_ne_bytes(b.try_into().unwrap()));
+    let dst = match get(RTA_DST) {
+        Some(d) if d.len() == n => d.to_vec(),
+        Some(_) => return Err(errno::EINVAL),
+        None => vec![0; n],
+    };
+    let gateway = match get(RTA_GATEWAY) {
+        Some(g) if g.len() == n => Some(g.to_vec()),
+        Some(_) => return Err(errno::EINVAL),
+        None => None,
+    };
+    let index = get(RTA_OIF).and_then(word).unwrap_or(0);
+    let metric = get(RTA_PRIORITY).and_then(word);
+    let route = crate::host::HostRoute { family: u16::from(family), dst, prefix, gateway, index };
+    Ok((route, metric))
+}
+
+/// The table an `rtmsg` request body names (`RTA_TABLE` over its own
+/// byte): the main one, or none (`RT_TABLE_UNSPEC`), which is the main one
+/// too. A namespace of fwe's has no other (`EOPNOTSUPP`).
+fn main_table(body: &[u8]) -> Result<(), i32> {
+    let table = attrs(body, 12)
+        .into_iter()
+        .find(|(t, _)| *t == RTA_TABLE)
+        .and_then(|(_, v)| v.get(..4).map(|b| u32::from_ne_bytes(b.try_into().unwrap())))
+        .unwrap_or(u32::from(body[4]));
+    if table == 0 || table == u32::from(crate::routes::MAIN) {
+        Ok(())
+    } else {
+        Err(errno::EOPNOTSUPP)
+    }
+}
+
+/// `RTM_NEWROUTE`, its `rtmsg` body `body`, in the namespace whose record
+/// is `here` (empty: the initial one), whose interfaces are `links`: a
+/// unicast route added to its main table ([`crate::netlinks::add_route`]);
+/// `EEXIST` for one it has with `NLM_F_EXCL`, or without
+/// `NLM_F_REPLACE`; `ENOENT` for one it has not without `NLM_F_CREATE`.
+/// Other kinds of route (`blackhole`, `unreachable`...) and other tables
+/// fwe has none of (`EOPNOTSUPP`).
+fn new_route(
+    here: &[u8],
+    flags: u16,
+    body: &[u8],
+    links: &[Interface],
+) -> Result<Vec<Vec<u8>>, i32> {
+    let (route, metric) = route_of(body)?;
+    main_table(body)?;
+    if body[7] != crate::routes::RTN_UNICAST {
+        return Err(errno::EOPNOTSUPP);
+    }
+    let metric = metric.unwrap_or(if route.family == 10 { 1024 } else { 0 });
+    let has = crate::netlinks::routes_of(here)
+        .iter()
+        .any(|r| r.family == route.family && r.dst == route.dst && r.prefix == route.prefix);
+    if !has && flags & NLM_F_CREATE == 0 {
+        return Err(errno::ENOENT);
+    }
+    let replace = flags & NLM_F_REPLACE != 0 && flags & NLM_F_EXCL == 0;
+    crate::netlinks::add_route(here, links, route, metric, replace).map(|()| Vec::new())
+}
+
+/// `RTM_DELROUTE`, its `rtmsg` body `body`, in the namespace whose record
+/// is `here`: a route added there taken away (`ESRCH` for none).
+fn del_route(here: &[u8], body: &[u8]) -> Result<Vec<Vec<u8>>, i32> {
+    let (route, metric) = route_of(body)?;
+    main_table(body)?;
+    let index = (route.index != 0).then_some(route.index);
+    crate::netlinks::del_route(here, route.family, &route.dst, route.prefix, index, metric)
+        .map(|()| Vec::new())
+}
+
+/// A string attribute's value, without its terminator.
+fn text(v: &[u8]) -> &[u8] {
+    v.split(|&b| b == 0).next().unwrap_or_default()
+}
+
+/// The network namespace `IFLA_NET_NS_PID` or `IFLA_NET_NS_FD` among
+/// attributes `all` names (its record's directory; empty: the initial
+/// one), if one does.
+fn target_ns(all: &[(u16, &[u8])]) -> Result<Option<Vec<u8>>, i32> {
+    let get = |t: u16| all.iter().find(|(x, _)| *x == t).map(|(_, v)| *v);
+    let word = |v: &[u8]| v.get(..4).map(|b| i32::from_ne_bytes(b.try_into().unwrap()));
+    if let Some(v) = get(IFLA_NET_NS_PID) {
+        let pid = word(v).ok_or(errno::EINVAL)?;
+        let host = (pid > 0).then(|| crate::pidns::to_host(pid)).flatten().ok_or(errno::ESRCH)?;
+        let rec = crate::procreg::read(host).ok_or(errno::ESRCH)?;
+        return Ok(Some(crate::nsfd::dir_among(b"net", &rec.ns).unwrap_or_default()));
+    }
+    if let Some(v) = get(IFLA_NET_NS_FD) {
+        let fd = word(v).ok_or(errno::EINVAL)?;
+        let n = crate::nsfd::of(fd).filter(|n| n.kind == fwe_abi::clone::CLONE_NEWNET);
+        return Ok(Some(n.ok_or(errno::EINVAL)?.dir.unwrap_or_default()));
+    }
+    Ok(None)
+}
+
+/// The `IFF_UP` an `ifinfomsg` (`flags`, `change`) gives an interface up
+/// or not (`was`), as Linux combines them: none if both are 0, the flags
+/// alone if `change` is 0, else what `change` covers.
+fn combined_up(flags: u32, change: u32, was: bool) -> Option<bool> {
+    if flags == 0 && change == 0 {
+        None
+    } else if change == 0 || change & IFF_UP != 0 {
+        Some(flags & IFF_UP != 0)
+    } else {
+        Some(was)
+    }
+}
+
+/// `RTM_NEWLINK` (or, `set`, `RTM_SETLINK`), its `ifinfomsg` body
+/// `body`, in a namespace whose interfaces are `links`, its caller allowed
+/// to change it:
+///
+/// - **An interface that is** is changed: `lo` brought up or down, its
+///   MTU set; a link of fwe's brought up or down, renamed, its MTU set,
+///   made a bridge's port (`IFLA_MASTER`) or moved to another namespace
+///   (`IFLA_NET_NS_PID`, `IFLA_NET_NS_FD`, over which `opener` needs
+///   `CAP_NET_ADMIN`). `EEXIST` with `NLM_F_EXCL`; for `RTM_NEWLINK`,
+///   `EOPNOTSUPP` for another kind than its own. A host's: only up,
+///   which it is.
+/// - **A new one** (`NLM_F_CREATE`, never with `set`) is made of its kind
+///   (`IFLA_LINKINFO`): a veth pair, whose other end `VETH_INFO_PEER`
+///   describes, or a bridge, in the namespace or the one it names, made a
+///   bridge's port (`IFLA_MASTER`) and brought up as asked; any other
+///   kind is `EOPNOTSUPP`.
+fn new_link(
+    net: &Option<std::sync::Arc<crate::shared::Record<crate::ns::Net>>>,
+    opener: &Opener,
+    flags: u16,
+    body: &[u8],
+    links: &[Interface],
+    set: bool,
+) -> Result<Vec<Vec<u8>>, i32> {
+    if body.len() < 16 {
+        return Err(errno::EINVAL);
+    }
+    let here = net.as_ref().map(|n| n.dir().to_vec()).unwrap_or_default();
+    let want = u32::from_ne_bytes(body[8..12].try_into().unwrap());
+    let change = u32::from_ne_bytes(body[12..16].try_into().unwrap());
+    let all = attrs(body, 16);
+    let get = |t: u16| all.iter().find(|(x, _)| *x == t).map(|(_, v)| *v);
+    let info = get(IFLA_LINKINFO).map(|v| attrs(v, 0)).unwrap_or_default();
+    let kind = info.iter().find(|(t, _)| *t == IFLA_INFO_KIND).map(|(_, v)| text(v));
+    let name = get(IFLA_IFNAME).map(text).filter(|n| !n.is_empty());
+    let mtu =
+        get(IFLA_MTU).and_then(|v| v.get(..4)).map(|b| u32::from_ne_bytes(b.try_into().unwrap()));
+    let to = target_ns(&all)?;
+    if let Some(t) = &to
+        && !opener.admin_over(t)
+    {
+        return Err(errno::EPERM);
+    }
+    let Some(f) = named(links, body) else {
+        if flags & NLM_F_CREATE == 0 {
+            return Err(errno::ENODEV);
+        }
+        let ns = to.unwrap_or(here);
+        let mtu = mtu.unwrap_or(crate::netlinks::MTU);
+        let made = match kind {
+            Some(b"veth") => {
+                let data = info.iter().find(|(t, _)| *t == IFLA_INFO_DATA).map(|(_, v)| *v);
+                let peer = data.map(|d| attrs(d, 0)).and_then(|a| {
+                    a.into_iter().find(|(t, _)| *t == VETH_INFO_PEER).map(|(_, v)| v)
+                });
+                let (pname, pns, pmtu) = match peer {
+                    Some(p) if p.len() >= 16 => {
+                        let pa = attrs(p, 16);
+                        let pget = |t: u16| pa.iter().find(|(x, _)| *x == t).map(|(_, v)| *v);
+                        let pns = target_ns(&pa)?;
+                        if let Some(t) = &pns
+                            && !opener.admin_over(t)
+                        {
+                            return Err(errno::EPERM);
+                        }
+                        let pname = pget(IFLA_IFNAME).map(text).filter(|n| !n.is_empty());
+                        let pmtu = pget(IFLA_MTU)
+                            .and_then(|v| v.get(..4))
+                            .map(|b| u32::from_ne_bytes(b.try_into().unwrap()));
+                        (pname, pns, pmtu)
+                    }
+                    Some(_) => return Err(errno::EINVAL),
+                    None => (None, None, None),
+                };
+                let pns = pns.unwrap_or_else(|| ns.clone());
+                crate::netlinks::add_veth(&ns, name, &pns, pname, mtu, pmtu.unwrap_or(mtu))?.0
+            }
+            Some(b"bridge") => crate::netlinks::add_bridge(&ns, name, mtu)?,
+            _ => return Err(errno::EOPNOTSUPP),
+        };
+        // As Linux's `rtnl_newlink`: made a bridge's port (`IFLA_MASTER`),
+        // as netavark makes a container's veth, and brought up; the new
+        // link gone again if that fails.
+        let mut then = Vec::new();
+        if let Some(m) = get(IFLA_MASTER).and_then(|v| v.get(..4)) {
+            then.push(crate::netlinks::Change::Master(u32::from_ne_bytes(m.try_into().unwrap())));
+        }
+        if let Some(up) = combined_up(want, change, false) {
+            then.push(crate::netlinks::Change::Up(up));
+        }
+        if !then.is_empty()
+            && let Err(e) = crate::netlinks::change(&ns, made, &then)
+        {
+            let _ = crate::netlinks::delete(&ns, made);
+            return Err(e);
+        }
+        return Ok(Vec::new());
+    };
+    if flags & NLM_F_EXCL != 0 {
+        return Err(errno::EEXIST);
+    }
+    if !set && kind.is_some_and(|k| k != &f.kind[..]) {
+        return Err(errno::EOPNOTSUPP);
+    }
+    let up = combined_up(want, change, f.flags & IFF_UP != 0);
+    if f.kind.is_empty() {
+        // `lo`, or a host's interface.
+        let Some(net) = net else {
+            // The host's are not the guest's to change; up, they stay.
+            return match up {
+                None | Some(true) if mtu.is_none() && to.is_none() => Ok(Vec::new()),
+                _ => Err(errno::EPERM),
+            };
+        };
+        if to.is_some_and(|t| t != here) {
+            // A namespace's `lo` stays in it.
+            return Err(errno::EINVAL);
+        }
+        if mtu.is_some_and(|m| m < 68) {
+            return Err(errno::EINVAL);
+        }
+        return net
+            .update(|n| {
+                if let Some(up) = up {
+                    n.set_lo_up(up);
+                }
+                if let Some(m) = mtu {
+                    n.lo_mtu = m;
+                }
+                Ok(())
+            })
+            .map(|()| Vec::new());
+    }
+    use crate::netlinks::Change;
+    let mut changes = Vec::new();
+    // As Linux's `do_setlink`: the move first, then the rest, there.
+    if let Some(t) = to {
+        changes.push(Change::Move(t));
+    }
+    if let Some(m) = mtu {
+        changes.push(Change::Mtu(m));
+    }
+    if let Some(n) = name
+        && n != &f.name[..]
+    {
+        changes.push(Change::Name(n.to_vec()));
+    }
+    if let Some(m) = get(IFLA_MASTER).and_then(|v| v.get(..4)) {
+        changes.push(Change::Master(u32::from_ne_bytes(m.try_into().unwrap())));
+    }
+    if let Some(up) = up {
+        changes.push(Change::Up(up));
+    }
+    crate::netlinks::change(&here, f.index, &changes).map(|()| Vec::new())
+}
+
+/// The interface an `ifinfomsg` request body names: by its index, or with
+/// none by its name (`IFLA_IFNAME`).
 fn named<'a>(links: &'a [Interface], body: &[u8]) -> Option<&'a Interface> {
     if body.len() < 16 {
         return None;
@@ -1234,7 +1708,7 @@ mod tests {
     /// the groups joined read back as Linux lists them.
     #[test]
     fn options_are_linuxs() {
-        let fd = socket(3, 0, true) as i32;
+        let fd = socket(3, 0, Opener { net_admin: true, ..Opener::default() }) as i32;
         assert!(fd >= 0);
         let set = |name: u64, v: u32, len: u64, broadcast: bool| {
             setsockopt(fd, SOL_NETLINK, name, (&raw const v) as u64, len, broadcast)

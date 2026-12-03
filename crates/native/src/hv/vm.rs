@@ -359,12 +359,13 @@ fn segment_flags(writable: bool) -> u64 {
 pub fn unmap_segment(ipa: Ipa) -> bool {
     let mut segs = SEGMENTS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(&end) = segs.get(&ipa) else { return true };
+    // Out only if the framework took it out: one it refused stays
+    // behind stage 2, its memory kept.
     let out = super::backend::vm_call(|_alive| {
         // SAFETY: a mapping `map_segment` made, in the VM, which stays
         // until this returns.
         unsafe { hv_vm_unmap(ipa.raw(), end.since(ipa) as usize) }
-    })
-    .is_some();
+    }) == Some(0);
     if out {
         segs.remove(&ipa);
     }

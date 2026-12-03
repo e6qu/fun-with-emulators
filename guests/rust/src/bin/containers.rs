@@ -1129,6 +1129,59 @@ fn main() {
                 }
                 println!("received: {}", got.join(" "));
             }
+            // A classic socket filter (`SO_ATTACH_FILTER`): one that drops
+            // messages starting with `x`, one that drops everything (as
+            // Docker reserves a port), taken off (`SO_DETACH_FILTER`), and
+            // a malformed one refused.
+            Some("classic-filter") => {
+                // `struct sock_filter`: code, jt, jf, k.
+                let ins = |code: u16, jt: u8, jf: u8, k: u32| -> u64 {
+                    u64::from(code) | u64::from(jt) << 16 | u64::from(jf) << 24 | u64::from(k) << 32
+                };
+                let attach = |fd: i32, prog: &[u64]| {
+                    // `struct sock_fprog`: the count, then where they are.
+                    let mut fprog = [0u8; 16];
+                    fprog[0..2].copy_from_slice(&(prog.len() as u16).to_ne_bytes());
+                    fprog[8..16].copy_from_slice(&(prog.as_ptr() as u64).to_ne_bytes());
+                    res(syscall(208, fd, 1, 26, fprog.as_ptr(), 16))
+                };
+                let mut sv = [0i32; 2];
+                socketpair(AF_UNIX, 2, 0, sv.as_mut_ptr());
+                let send_all = |tag: &str| {
+                    for m in [format!("x-{tag}"), format!("k-{tag}")] {
+                        write(sv[0], m.as_ptr().cast(), m.len());
+                    }
+                };
+                let received = || {
+                    let mut got = Vec::new();
+                    loop {
+                        let mut buf = [0u8; 64];
+                        let n = recv(sv[1], buf.as_mut_ptr(), 64, MSG_DONTWAIT);
+                        if n <= 0 {
+                            break;
+                        }
+                        got.push(String::from_utf8_lossy(&buf[..n as usize]).into_owned());
+                    }
+                    got.join(" ")
+                };
+                let no_x = [
+                    ins(0x30, 0, 0, 0),    // ldb [0]
+                    ins(0x15, 0, 1, 0x78), // jeq 'x'
+                    ins(0x06, 0, 0, 0),    // ret 0
+                    ins(0x06, 0, 0, 0xffff),
+                ];
+                println!("no x: {}", attach(sv[1], &no_x));
+                send_all("first");
+                println!("received: {}", received());
+                println!("drop all: {}", attach(sv[1], &[ins(0x06, 0, 0, 0)]));
+                send_all("second");
+                println!("received: {}", received());
+                println!("detached: {}", res(syscall(208, sv[1], 1, 27, &0i32 as *const i32, 4)));
+                send_all("third");
+                println!("received: {}", received());
+                // Ends in no return.
+                println!("malformed: {}", attach(sv[1], &[ins(0x00, 0, 0, 1)]));
+            }
             // An array map a socket filter counts messages in, through the
             // pointer its lookup returns: read back through the map's
             // descriptor, a duplicate of it and a fork child's, which the

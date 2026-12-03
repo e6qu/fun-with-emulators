@@ -83,9 +83,11 @@ struct Iface {
     counters: [u64; 8],
 }
 
-/// The interfaces of namespace `net`.
+/// The interfaces of namespace `net`: in one of fwe's its `lo`, then its
+/// links ([`crate::netlinks`]); in the initial one the host's, then fwe's
+/// links there.
 fn ifaces(net: Option<&Record<Net>>) -> Vec<Iface> {
-    match net {
+    let mut v = match net {
         Some(n) => {
             let n = n.get();
             let mut v6 = [0u8; 16];
@@ -98,7 +100,16 @@ fn ifaces(net: Option<&Record<Net>>) -> Vec<Iface> {
             }]
         }
         None => host_ifaces(),
+    };
+    for f in crate::netlinks::interfaces(net.map_or(&b""[..], |n| n.dir())) {
+        let v6 = f
+            .addrs
+            .iter()
+            .filter_map(|a| <[u8; 16]>::try_from(&a.addr[..]).ok().map(|x| (x, a.prefix)))
+            .collect();
+        v.push(Iface { name: f.name, index: f.index, v6, counters: [0; 8] });
     }
+    v
 }
 
 #[cfg(target_os = "macos")]
@@ -227,8 +238,16 @@ fn if_inet6(net: Option<&Record<Net>>) -> Vec<u8> {
 /// The namespace's routes ([`crate::routes`]), and its interfaces.
 fn routes(net: Option<&Record<Net>>) -> (Vec<crate::routes::Route>, Vec<crate::host::Interface>) {
     let (ifs, host) = match net {
-        Some(n) => (crate::netlink::namespace_interfaces(&n.get()), Vec::new()),
-        None => (crate::host::interfaces(), crate::host::routes()),
+        Some(n) => {
+            let ifs = crate::netlink::namespace_interfaces(&n.get(), n.dir());
+            let main = crate::netlinks::main_routes(n.dir(), &ifs);
+            (ifs, main)
+        }
+        None => {
+            let ifs = crate::netlinks::interfaces_of(b"");
+            let main = crate::netlinks::main_routes(b"", &ifs);
+            (ifs, main)
+        }
     };
     (crate::routes::table(&ifs, &host), ifs)
 }
@@ -434,7 +453,10 @@ fn sockets(net: Option<&Record<Net>>, guest: GuestPath) -> Vec<Sock> {
                 let proto = if s.kind == fwe_abi::socket::SOCK_STREAM { 6 } else { 17 };
                 for end in [&mut s.local, &mut s.remote] {
                     if let Some(((_, p), _)) =
-                        ports.iter().find(|((pr, _), host)| *pr == proto && **host == end.1)
+                        // (A port of IPv6's is keyed with 0x80.)
+                        ports
+                            .iter()
+                            .find(|((pr, _), host)| *pr & !0x80 == proto && **host == end.1)
                     {
                         end.1 = *p;
                     }
