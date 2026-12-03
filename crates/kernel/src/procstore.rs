@@ -288,7 +288,7 @@ static STORE: OnceLock<Store> = OnceLock::new();
 /// The store's name: a POSIX shared memory object of the user's (memory
 /// only: a file's dirty pages would be written back to its disk as each
 /// process holding them ends, milliseconds on a virtual machine's).
-fn name() -> String {
+pub(crate) fn name() -> String {
     // Its size too: an object's size is set once, so a layout of another
     // size is another object. (macOS allows names of 31 bytes.)
     format!("/fwe{}v{}p{:x}", crate::host::euid(), crate::shared::FORMAT, SIZE)

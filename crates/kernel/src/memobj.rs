@@ -7,7 +7,8 @@
 //! inode, path or attribute: `fstat` reports a mode of no file type and
 //! inode 0), but keeps the name the object was made with for its life,
 //! and tells it for a descriptor (`proc_pidfdinfo`). That name says what
-//! the object is: `/fwe<euid>v<FORMAT><kind><id>`, the id in hex. What else it
+//! the object is: `/fwe<euid><kind><id>`, the id in hex (a map's or
+//! program's `<kind><FORMAT>-<id>`, of this build's records). What else it
 //! holds is in its memory, which [`Mapping`] maps.
 //!
 //! **Reached by name.** A socket's filter runs in whichever process sends
@@ -155,18 +156,13 @@ fn named() -> Option<&'static crate::shared::Record<Named>> {
     R.get_or_init(|| crate::shared::Record::named("bpfobjects", 0, Named::default).ok()).as_ref()
 }
 
-/// What every object's host name starts with: the user's, and of this
-/// build's records ([`crate::shared::FORMAT`]), whose counts give the
-/// identities.
-#[cfg(target_os = "macos")]
-fn prefix() -> String {
-    format!("/fwe{}v{}", crate::host::euid(), crate::shared::FORMAT)
-}
-
-/// The host name of object `id` of `kind`.
+/// The host name of object `id` of `kind` (a map's or program's): the
+/// user's, and of this build's records ([`crate::shared::FORMAT`]), whose
+/// counts give the identities.
 #[cfg(target_os = "macos")]
 fn name_of(kind: u8, id: u64) -> Result<std::ffi::CString, i32> {
-    let name = format!("{}{}{id:x}", prefix(), kind as char);
+    let name =
+        format!("/fwe{}{}{}-{id:x}", crate::host::euid(), kind as char, crate::shared::FORMAT);
     std::ffi::CString::new(name).map_err(|_| fwe_abi::errno::EINVAL)
 }
 
@@ -327,13 +323,47 @@ fn identify_in(host: crate::ids::HostPid, fd: i32) -> Option<(u8, u64, usize)> {
     let size = i64::from_le_bytes(info[112..120].try_into().ok()?);
     let name = &info[168..];
     let name = &name[..name.iter().position(|&b| b == 0)?];
-    let rest = name.strip_prefix(prefix().as_bytes())?;
-    let (&kind, hex) = rest.split_first()?;
-    let id = u64::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+    let (kind, id) = parse_name(name)?;
     Some((kind, id, usize::try_from(size).ok()?))
+}
+
+/// The kind and identity a host object's name says (the user's): `None`
+/// for a name of another kind of object of fwe's, or a map's or program's
+/// of another build's records.
+fn parse_name(name: &[u8]) -> Option<(u8, u64)> {
+    let rest = name.strip_prefix(format!("/fwe{}", crate::host::euid()).as_bytes())?;
+    let (&kind, hex) = rest.split_first()?;
+    let hex = if matches!(kind, MAP | PROG) {
+        hex.strip_prefix(format!("{}-", crate::shared::FORMAT).as_bytes())?
+    } else {
+        hex
+    };
+    let id = u64::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+    Some((kind, id))
 }
 
 #[cfg(not(target_os = "macos"))]
 pub fn identify(_fd: i32) -> Option<(u8, u64, usize)> {
     None
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    /// Each kind of object's name says its kind and identity; a map's or
+    /// program's of another build's records, and the process store's, say
+    /// none.
+    #[test]
+    fn names_say_what_objects_are() {
+        let me = |rest: &str| format!("/fwe{}{rest}", crate::host::euid()).into_bytes();
+        let f = crate::shared::FORMAT;
+        let name = name_of(MAP, 0x2a).unwrap();
+        assert_eq!(parse_name(name.as_bytes()), Some((MAP, 0x2a)));
+        assert_eq!(parse_name(&me(&format!("p{f}-7"))), Some((PROG, 7)));
+        assert_eq!(parse_name(&me(&format!("p{}-7", f + 1))), None);
+        assert_eq!(parse_name(&me("p7")), None);
+        assert_eq!(parse_name(&me("d1f")), Some((b'd', 0x1f)));
+        assert_eq!(parse_name(crate::procstore::name().as_bytes()), None);
+    }
 }
