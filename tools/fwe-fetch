@@ -1,0 +1,111 @@
+#!/bin/sh
+# fwe-fetch: fetch a Windows program that runs through Wine under fwe, from
+# its publisher's own site, checked against the SHA-256 pinned here.
+#
+#   fwe-fetch NAME DIR     fetch program NAME into DIR/NAME (DIR: a
+#                          directory of a Linux userland, e.g. ~/alpine/root)
+#   fwe-fetch --list       the programs it knows, and where each comes from
+#
+# Each file is fetched over HTTPS and checked before anything is unpacked
+# or kept; a file whose SHA-256 differs from the pinned one is deleted and
+# the fetch fails. Nothing of these programs is kept in fwe's repository:
+# only where they come from and their hashes. Each is a build for Windows
+# on Arm (ARM64), the only kind Wine runs here.
+#
+# Programs (name, publisher, license):
+#   putty    PuTTY 0.83, Simon Tatham, MIT
+#   openttd  OpenTTD 15.3 with OpenGFX 8.0 and OpenSFX 1.0.3, GPL-2.0
+#   winfile  Windows File Manager 10.4.0.0, Microsoft, MIT
+#
+# The key words "MUST" and "MUST NOT" in this file are to be interpreted as
+# described in BCP 14 (RFC 2119, RFC 8174) when, and only when, they appear
+# in all capitals.
+
+set -eu
+
+list() {
+	cat <<'EOF'
+putty    PuTTY 0.83                         https://www.chiark.greenend.org.uk/~sgtatham/putty/
+openttd  OpenTTD 15.3, OpenGFX, OpenSFX     https://www.openttd.org/
+winfile  Windows File Manager 10.4.0.0      https://github.com/microsoft/winfile
+EOF
+}
+
+die() {
+	echo "fwe-fetch: $*" >&2
+	exit 1
+}
+
+sha256() {
+	if command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$1" | cut -d' ' -f1
+	else
+		sha256sum "$1" | cut -d' ' -f1
+	fi
+}
+
+# get URL SHA256 FILE: fetch URL into FILE (in the work directory), and
+# keep it only if its SHA-256 is SHA256.
+get() {
+	echo "fwe-fetch: $1" >&2
+	curl -fsSL --proto =https --retry 3 --connect-timeout 30 \
+		--speed-limit 1024 --speed-time 60 -o "$work/$3" "$1" </dev/null ||
+		die "could not fetch $1"
+	got=$(sha256 "$work/$3")
+	if [ "$got" != "$2" ]; then
+		rm -f "$work/$3"
+		die "$3: SHA-256 $got, but $2 is pinned: not kept"
+	fi
+}
+
+[ "${1:-}" = "--list" ] && { list; exit 0; }
+[ $# -eq 2 ] || die "usage: fwe-fetch NAME DIR, or fwe-fetch --list"
+name=$1
+dir=$2
+[ -d "$dir" ] || die "$dir: no such directory"
+command -v curl >/dev/null 2>&1 || die "curl is needed"
+command -v unzip >/dev/null 2>&1 || die "unzip is needed"
+
+# A work directory of its own beside the program's, removed however the
+# fetch ends; the program is put in place whole.
+work=$(mktemp -d "$dir/.fwe-fetch.XXXXXX")
+trap 'rm -rf "$work"' EXIT INT TERM
+out="$work/$name"
+mkdir "$out"
+
+case $name in
+putty)
+	get https://the.earth.li/~sgtatham/putty/0.83/wa64/putty.exe \
+		19a81aee36bcfcc5f9bb3401529458bbe8ea88a8478291ce2300058f4cb64a00 putty.exe
+	mv "$work/putty.exe" "$out/"
+	exe=putty.exe
+	;;
+openttd)
+	get https://cdn.openttd.org/openttd-releases/15.3/openttd-15.3-windows-arm64.zip \
+		8b4eb443e425ed3046ca94336008fef78ce7c535fd607ae2ec79630e6d6dba96 openttd.zip
+	get https://cdn.openttd.org/opengfx-releases/8.0/opengfx-8.0-all.zip \
+		43a0c1dabf39cb865394f3a6cc36d4da5c10ecfaaf55652043104806810903be opengfx.zip
+	get https://cdn.openttd.org/opensfx-releases/1.0.3/opensfx-1.0.3-all.zip \
+		e0a218b7dd9438e701503b0f84c25a97c1c11b7c2f025323fb19d6db16ef3759 opensfx.zip
+	unzip -q "$work/openttd.zip" -d "$work/u"
+	mv "$work/u/openttd-15.3-windows-arm64/"* "$out/"
+	# The free graphics and sounds, which it reads from its baseset.
+	unzip -q -o -d "$out/baseset" "$work/opengfx.zip"
+	unzip -q -o -d "$out/baseset" "$work/opensfx.zip"
+	exe=openttd.exe
+	;;
+winfile)
+	get https://github.com/microsoft/winfile/releases/download/v10.4.0.0/Winfile_v10.4.0.0.zip \
+		5c7f9504fce89ceb2d127529e4157869bea7a5a0114fb400f49905e0203dd3ba winfile.zip
+	unzip -q "$work/winfile.zip" -d "$work/u"
+	mv "$work/u/Winfile_v10.4.0.0/arm64/Winfile.exe" "$out/"
+	exe=Winfile.exe
+	;;
+*)
+	die "$name: not a program fwe-fetch knows (fwe-fetch --list)"
+	;;
+esac
+
+rm -rf "${dir:?}/$name"
+mv "$out" "$dir/$name"
+echo "$dir/$name/$exe"

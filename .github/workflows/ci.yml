@@ -36,6 +36,26 @@ jobs:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private-intra-doc-links
       - run: cargo test
 
+  # The documents: every Mermaid diagram renders with room in each label
+  # for a wider font than it was laid out in (tools/check-mermaid.mjs),
+  # every link between them names a file and heading that exist
+  # (tools/check-links.py), and fwe-fetch passes shellcheck.
+  docs:
+    name: Documents (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --prefix "$RUNNER_TEMP/mmdc" @mermaid-js/mermaid-cli@11.12.0
+      - run: node tools/check-mermaid.mjs README.md PLAN.md ROADMAP.md docs/*.md
+        env:
+          MERMAID_CLI: ${{ runner.temp }}/mmdc/node_modules/@mermaid-js/mermaid-cli
+      - run: python3 tools/check-links.py
+      - run: shellcheck tools/fwe-fetch
+
   macos:
     name: Test (${{ matrix.os }})
     strategy:

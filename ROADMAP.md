@@ -1,15 +1,17 @@
 # Roadmap
 
-The status of each milestone, what is done, and the path to
+The status of each milestone, what is done, the path to
 [PLAN.md](PLAN.md)'s 1.0 as pull requests in order
-([AGENTS.md](AGENTS.md#development-process)), with what is not planned. A
-pull request is done when its **Done when** criteria pass as end-to-end
-tests and benchmarks in CI; a milestone, when its pull requests are
-merged. What runs unmodified is in [README.md](README.md#status); what
-each Linux mechanism becomes under fwe, in
-[docs/linux-on-macos.md](docs/linux-on-macos.md#what-fwe-enforces); the
-current limitations, in
-[docs/architecture.md](docs/architecture.md#known-limitations).
+([AGENTS.md](AGENTS.md#development-process)), and what is not planned.
+A pull request is done when its **Done when** criteria pass as
+end-to-end tests and benchmarks in CI; a milestone, when its pull
+requests are merged. Elsewhere:
+
+- what runs unmodified: [README.md](README.md#status);
+- what each Linux mechanism becomes under fwe:
+  [docs/linux-on-macos.md](docs/linux-on-macos.md#what-fwe-enforces);
+- the current limitations:
+  [docs/architecture.md](docs/architecture.md#known-limitations).
 
 ## Status
 
@@ -152,8 +154,8 @@ hold 0.5× macOS (unless the directory cache is not planned), and
   room made on first use, in as few host regions as they can be.
 - [ ] **`rt_sigreturn` through the gate,** without a host signal.
 - [ ] **A fork child's `execve` started faster:** the fresh fwe it starts
-  takes what it needs from its parent without looking it up again, and the
-  forked address space it leaves is small to tear down.
+  takes what it needs from its parent without looking it up again, and
+  the forked address space it leaves is small to tear down.
 
 **Done when:** `fork` + exit + wait holds 2× macOS, `fork` + `exec` + wait
 3×, git 1.5× (its budget back from 2×), and a handled `SIGSEGV` 2×.
@@ -250,9 +252,9 @@ programs need on the GPU is made to work on it.
   translation to Metal passes a structure's array member where a
   function takes `spvUnsafeArray` (Metal's compiler refuses it).
 - [ ] **Games' OpenGL on the GPU:** Extreme Tux Racer and Xonotic
-  through Zink, one of Tux Racer's shaders not building on MoltenVK
-  now, so the README's examples draw on the GPU rather than in Xephyr
-  on the CPU.
+  through Zink (one of Tux Racer's shaders does not build on MoltenVK),
+  so the README's examples draw on the GPU rather than in Xephyr on the
+  CPU.
 
 **Done when:** both browsers' WebGL names the Mac's GPU and draws the
 test page in CI, antialiased, Chromium composites on the GPU, Zed edits
@@ -274,17 +276,17 @@ a file on the GPU, and the README's games draw on it.
 
 ### M8 — Virtual networking
 
-Applications on networks of their own, as on a Linux host, the host's
-TCP/IP stack carrying the traffic. Packet-level features (iptables,
-packet sockets, TUN) would need a TCP/IP stack in fwe; they stay out
+Applications on networks of their own, as on a Linux host, with the
+host's TCP/IP stack carrying the traffic. Packet-level features
+(iptables, packet sockets, TUN) need a TCP/IP stack in fwe and stay out
 unless one proves cheap enough.
 
 #### PR 1 — Addresses per network namespace
 
 - [ ] veth pairs and bridges as fwe's records, with the interfaces,
   addresses and routes netlink shows; a socket on a namespace's address
-  mapped to a host endpoint through a table all fwe processes share, so no
-  packet passes through fwe.
+  mapped to a host endpoint through a table all fwe processes share, so
+  no packet passes through fwe.
 
 **Done when:** two namespaces reach each other through veth pairs and a
 bridge at loopback speed within 1.5×.

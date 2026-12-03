@@ -19,6 +19,7 @@ own and provides what macOS lacks (namespaces, cgroups, epoll, inotify,
 System V IPC, keyrings and more).
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
 flowchart TB
     prog["unmodified Linux arm64 program"]
     subgraph proc["one fwe process per Linux process"]
@@ -55,8 +56,9 @@ What runs unmodified, its output checked in CI:
   Docker Engine runs and builds images (BuildKit) and brings up Docker
   Compose projects.
 - **Windows:** Wine runs ARM64 Windows console programs in the VM
-  (`fwe --vm`, on the stand-in), and Notepad, PuTTY and OpenTTD, with
-  its sounds, on an X display.
+  (`fwe --vm`, on the stand-in), and Notepad, PuTTY, OpenTTD with its
+  sounds, Microsoft's File Manager and Wine's Minesweeper on an X
+  display.
 - **Graphical, natively:** X11 clients, GTK, Qt, Tk and software OpenGL
   on an X server on the Mac; Weston with Wayland clients and Xwayland;
   Vulkan (`vkcube`) and OpenGL (`glxgears`, through Zink) on the Mac's
@@ -169,11 +171,15 @@ Hypervisor.framework. Once Wine runs natively
 [ -d ~/alpine ] || fwe --pull alpine:3.24 ~/alpine
 env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin "$(command -v fwe)" --root ~/alpine ~/alpine/bin/sh -c \
   'apk add -q wine font-dejavu libxcursor libxi libxinerama libxrandr libxcomposite'
-curl -fsSL -o ~/alpine/root/putty.exe https://the.earth.li/~sgtatham/putty/0.83/wa64/putty.exe
-echo "19a81aee36bcfcc5f9bb3401529458bbe8ea88a8478291ce2300058f4cb64a00  $HOME/alpine/root/putty.exe" | shasum -a 256 -c
+fwe-fetch putty ~/alpine/root
 env -i HOME=/root PATH=/usr/bin:/bin DISPLAY="$DISPLAY" WINEDLLOVERRIDES="mscoree,mshtml=" \
-  "$(command -v fwe)" --vm --root ~/alpine ~/alpine/bin/sh -c 'wine /root/putty.exe'
+  "$(command -v fwe)" --vm --root ~/alpine ~/alpine/bin/sh -c 'wine /root/putty/putty.exe'
 ```
+
+`fwe-fetch`, installed with `fwe`, fetches a Windows program from its
+publisher and checks it against the SHA-256 it pins before keeping it
+(`fwe-fetch --list` names the programs it knows); nothing of these
+programs is kept in this repository.
 
 ### OpenTTD, a Windows game with sound
 
@@ -188,22 +194,38 @@ which Wine has none of here.
 [ -d ~/alpine ] || fwe --pull alpine:3.24 ~/alpine
 env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin "$(command -v fwe)" --root ~/alpine ~/alpine/bin/sh -c \
   'apk add -q wine font-dejavu libpulse libxcursor libxi libxinerama libxrandr libxcomposite'
-(
-  cd ~/alpine/root
-  curl -fsSLO https://cdn.openttd.org/openttd-releases/15.3/openttd-15.3-windows-arm64.zip
-  curl -fsSLO https://cdn.openttd.org/opengfx-releases/8.0/opengfx-8.0-all.zip
-  curl -fsSLO https://cdn.openttd.org/opensfx-releases/1.0.3/opensfx-1.0.3-all.zip
-  shasum -a 256 -c <<'SUMS'
-8b4eb443e425ed3046ca94336008fef78ce7c535fd607ae2ec79630e6d6dba96  openttd-15.3-windows-arm64.zip
-43a0c1dabf39cb865394f3a6cc36d4da5c10ecfaaf55652043104806810903be  opengfx-8.0-all.zip
-e0a218b7dd9438e701503b0f84c25a97c1c11b7c2f025323fb19d6db16ef3759  opensfx-1.0.3-all.zip
-SUMS
-  unzip -oq openttd-15.3-windows-arm64.zip
-  unzip -oq -d openttd-15.3-windows-arm64/baseset opengfx-8.0-all.zip
-  unzip -oq -d openttd-15.3-windows-arm64/baseset opensfx-1.0.3-all.zip
-)
+fwe-fetch openttd ~/alpine/root
 env -i HOME=/root PATH=/usr/bin:/bin DISPLAY="$DISPLAY" WINEDLLOVERRIDES="mscoree,mshtml=" \
-  "$(command -v fwe)" --vm --root ~/alpine ~/alpine/bin/sh -c 'wine /root/openttd-15.3-windows-arm64/openttd.exe'
+  "$(command -v fwe)" --vm --root ~/alpine ~/alpine/bin/sh -c 'wine /root/openttd/openttd.exe'
+```
+
+### Windows File Manager and Minesweeper
+
+Microsoft's File Manager, open source since 2018 (MIT), in its build for
+Windows on Arm, fetched from Microsoft's GitHub releases:
+
+<!-- example: winfile, window "File Manager", vm -->
+```sh
+[ -d ~/alpine ] || fwe --pull alpine:3.24 ~/alpine
+env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin "$(command -v fwe)" --root ~/alpine ~/alpine/bin/sh -c \
+  'apk add -q wine font-dejavu libxcursor libxi libxinerama libxrandr libxcomposite'
+fwe-fetch winfile ~/alpine/root
+env -i HOME=/root PATH=/usr/bin:/bin DISPLAY="$DISPLAY" WINEDLLOVERRIDES="mscoree,mshtml=" \
+  "$(command -v fwe)" --vm --root ~/alpine ~/alpine/bin/sh -c 'wine /root/winfile/Winfile.exe'
+```
+
+Microsoft's own Minesweeper, Solitaire and WordPad have no legal source
+outside Windows. Wine brings its own, built for ARM64 with it:
+Minesweeper (`winemine`), WordPad (`wordpad`), Notepad (`notepad`) and a
+file manager (`winefile`):
+
+<!-- example: winemine, window "WineMine", vm -->
+```sh
+[ -d ~/alpine ] || fwe --pull alpine:3.24 ~/alpine
+env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin "$(command -v fwe)" --root ~/alpine ~/alpine/bin/sh -c \
+  'apk add -q wine font-dejavu libxcursor libxi libxinerama libxrandr libxcomposite'
+env -i HOME=/root PATH=/usr/bin:/bin DISPLAY="$DISPLAY" WINEDLLOVERRIDES="mscoree,mshtml=" \
+  "$(command -v fwe)" --vm --root ~/alpine ~/alpine/bin/sh -c 'wine winemine'
 ```
 
 ## Testing
@@ -212,23 +234,25 @@ env -i HOME=/root PATH=/usr/bin:/bin DISPLAY="$DISPLAY" WINEDLLOVERRIDES="mscore
 cargo test
 ```
 
-On Apple Silicon macOS this runs the end-to-end tests too: they build the
-programs in `guests/` (with `clang` from the Xcode command line tools)
-and run them under `fwe`. Tests of distribution programs download them
-first (`guests/*/fetch`). The container, Wine, JDK, debugger, display and
-image tests run only where their variable is set (`FWE_PODMAN_TESTS` and
-the like), as CI sets it. The hypervisor backend's tests run on a
-software stand-in (`brew install unicorn`), and on the real framework
-only with `FWE_HV_TESTS=1`, on a machine meant for it
-([docs/hypervisor.md](docs/hypervisor.md#tests-and-ci)). On other hosts
-only the unit tests run. [AGENTS.md](AGENTS.md) lists every check CI
-runs.
+- **On Apple Silicon macOS** it runs the end-to-end tests too: they build
+  the programs in `guests/` (with the Xcode command line tools' `clang`)
+  and run them under `fwe`, downloading distribution programs first
+  (`guests/*/fetch`).
+- **Container, Wine, JDK, debugger, display and image tests** run only
+  where their variable is set (`FWE_PODMAN_TESTS` and the like), as CI
+  sets it.
+- **The hypervisor backend's tests** run on a software stand-in (`brew
+  install unicorn`), and on the real framework only with
+  `FWE_HV_TESTS=1`, on a machine meant for it
+  ([docs/hypervisor.md](docs/hypervisor.md#tests-and-ci)).
+- **On other hosts** only the unit tests run.
+- **Host memory:** the tests, LTP's runner and the benchmarks
+  (`tools/hostmem.py`) start no guest with less than 20% of memory
+  available or more than 50% wired, and a run that crosses either ends
+  its processes and fails, naming what holds the memory, before the Mac
+  runs short and panics.
 
-The tests, and LTP's runner and the benchmarks through
-`tools/hostmem.py`, watch the host's memory: with less than 20% of it
-available or more than 50% wired, no guest starts, and a run ends its
-processes and fails, naming what holds the memory, before the Mac runs
-short and panics.
+[AGENTS.md](AGENTS.md) lists every check CI runs.
 
 LTP's system-call tests run under `fwe` against `tools/ltp/baseline.txt`;
 CI fails if a test in the baseline stops passing:
@@ -266,7 +290,10 @@ tools/ltp/run.py --fwe target/checked/fwe --root target/ltp/root
 | `driver/vulkan` | fwe's Linux Vulkan driver, which fwe builds with `clang` and serves to guests |
 | `guests/asm`, `guests/c`, `guests/rust`, `guests/windows` | Test programs the tests build |
 | `guests/musl`, `guests/glibc`, `guests/debian`, `guests/alpine`, `guests/ioccc`, `guests/apps` | Vendored or fetched programs the tests run, with their provenance |
-| `tools/gen-abi.py`, `tools/gen-vulkan.py` | Generate the ABI tables from Linux's UAPI headers, and the Vulkan driver's calls from Vulkan's registry |
+| `tools/gen-abi.py`, `tools/gen-cpuid.py`, `tools/gen-vulkan.py` | Generate the ABI tables from Linux's UAPI headers, the ID registers from Linux's sources, and the Vulkan driver's calls from Vulkan's registry |
+| `tools/fwe-fetch` | Fetches the Windows programs the examples run, checked against pinned SHA-256s |
+| `tools/gvisor` | Builds gVisor's runsc, upstream and ported to 16 KiB pages |
+| `tools/check-mermaid.mjs`, `tools/check-links.py` | Check the documents' diagrams and links |
 | `tools/debian-manifest.py` | Makes the Debian manifests in `guests/debian/fetch` from Debian's package index |
 | `tools/ltp` | Builds LTP and runs its system-call tests against the baseline |
 | `tools/bench` | The benchmarks and their budgets (`run.py`, run in CI), and `vm.sh`, which runs them beside a Linux VM on your Mac |

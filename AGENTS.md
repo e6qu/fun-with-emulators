@@ -46,6 +46,8 @@ cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
 (cd guests/rust && cargo fmt --check && cargo clippy --release -- -D warnings)
 RUSTDOCFLAGS="-D warnings -A rustdoc::private-intra-doc-links" cargo doc --workspace --no-deps --document-private-items --target aarch64-apple-darwin
 cargo test                      # end-to-end tests run on macOS arm64 only
+node tools/check-mermaid.mjs README.md PLAN.md ROADMAP.md docs/*.md  # needs @mermaid-js/mermaid-cli
+python3 tools/check-links.py    # links and #anchors between the documents
 python3 tools/gen-abi.py        # regenerate crates/abi/src/generated.rs
 python3 tools/gen-cpuid.py LINUX_SOURCE_DIR  # regenerate crates/abi/src/cpuid.rs
 ```
@@ -104,6 +106,14 @@ where how fwe maps a Linux feature, or passes a host event to the guest,
 changes, and keeps module-level doc comments in the code consistent with
 what the code now does. Docs MUST state what is true now, with no history
 of how it got there.
+
+### Diagrams
+
+Diagrams are Mermaid, in the document. Each MUST start with
+`tools/check-mermaid.mjs`'s init directive, which lays its text out in the
+font GitHub shows it in, and pass that check: no label without room for a
+wider font. Labels stay short (about 30 characters a line, `<br/>` between
+lines); detail goes in the prose.
 
 ### Requirement language
 

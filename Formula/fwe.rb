@@ -26,10 +26,14 @@ class Fwe < Formula
     system "cargo", "install", *std_cargo_args(path: "crates/fwe")
     system "codesign", "--sign", "-", "--force", "--options", "runtime",
            "--entitlements", "hypervisor.entitlements", bin/"fwe"
+    # Fetches the Windows programs the README runs, checked against their
+    # pinned SHA-256s.
+    bin.install "tools/fwe-fetch"
   end
 
   test do
     assert_match "fwe ", shell_output("#{bin}/fwe --version")
+    assert_match "winfile", shell_output("#{bin}/fwe-fetch --list")
     # A static Linux program: guests/asm/hello.S, assembled and linked as the
     # repository's tests do. It writes a line and exits.
     hello = testpath/"hello"

@@ -1,13 +1,9 @@
 # arm64 assembly
 
-This document is background, not fwe: the arm64 (AArch64) instruction
-set as far as fwe's work needs it. It covers registers, how instructions
-are encoded, exception levels, the procedure call standard and how
-Linux's and Apple's differ, branches, loads, stores and atomics, the
-memory model and its barriers, system registers, and pointer
-authentication and branch targets. How code reaches addresses, and
-thread-local storage, are in [linking.md](linking.md); what fwe does with
-each instruction is in
+Background, not fwe: the arm64 (AArch64) instruction set as far as
+fwe's work needs it. How code reaches addresses, and thread-local
+storage, are in [linking.md](linking.md); what fwe does with each
+instruction is in
 [linux-on-macos.md](linux-on-macos.md#which-instructions-get-translated-and-how)
 and, for code made at run time, in [jit.md](jit.md). The encodings below
 are what `clang` assembles and `llvm-objdump -d` prints.
@@ -27,21 +23,22 @@ are what `clang` assembles and `llvm-objdump -d` prints.
 | `FPCR`, `FPSR` | floating-point control (rounding, flush to zero) and status (exceptions raised) |
 
 Register number 31 means `sp` where an instruction takes a base address
-or adds to the stack (`add x0, sp, #16`, `ldr x0, [sp, #8]`) and `xzr`
+or adds to the stack (`add x0, sp, #16`, `ldr x0, [sp, #8]`), and `xzr`
 everywhere else (`orr x0, xzr, x1` is `mov x0, x1`; `subs xzr, x0, x1`
-is `cmp x0, x1`). A decoder needs to know which, instruction by instruction.
+is `cmp x0, x1`): a decoder tells them apart instruction by instruction.
 
 ## How instructions are encoded
 
-Every instruction is one 32-bit little-endian word, aligned to 4 bytes.
-There are no prefixes and no variable lengths, so the instructions of a
-range of code are exactly its aligned words: scanning code finds every
-instruction, and the only confusion is data that sits among code and
-happens to encode one (a literal pool, a jump table).
+- Every instruction is one 32-bit little-endian word, aligned to 4
+  bytes, with no prefixes and no variable lengths. A range of code's
+  instructions are exactly its aligned words, so a scan finds every one;
+  the only confusion is data among code that happens to encode one (a
+  literal pool, a jump table).
+- Register operands sit in fixed fields: `Rd` or `Rt` in bits 4–0, `Rn`
+  in bits 9–5, `Rm` in bits 20–16, `Rt2` (a pair's second register) in
+  bits 14–10.
 
-Register operands sit in fixed fields: `Rd` or `Rt` in bits 4–0, `Rn`
-in bits 9–5, `Rm` in bits 20–16 and `Rt2` (a pair's second register) in
-bits 14–10. Two words, field by field:
+Two words, field by field:
 
 ```
 8b120020  add x0, x1, x18          Rm = 18 (bits 20-16), Rn = 1, Rd = 0
@@ -50,9 +47,9 @@ a9bf7bfd  stp x29, x30, [sp, #-16]!
           imm7 = -2 (scaled by 8: -16), Rt2 = 30, Rn = 31 (sp), Rt = 29
 ```
 
-So whether an instruction names `x18` is a matter of reading the fields
-its encoding has, not of reading every 5-bit group: an immediate's bits
-can look like a register number.
+Whether an instruction names `x18` therefore takes reading the fields
+its encoding has, not every 5-bit group: an immediate's bits can look
+like a register number.
 
 Instructions fwe meets, as encoded:
 
@@ -72,28 +69,30 @@ Instructions fwe meets, as encoded:
 | `d50b7b20` | `dc cvau, x0` | clean a data cache line |
 | `d5033b9f`, `d5033bbf`, `d5033fdf` | `dsb ish`, `dmb ish`, `isb` | barriers |
 
-`mrs`, `msr`, `ic`, `dc` and the barriers are all *system* instructions:
+`mrs`, `msr`, `ic`, `dc` and the barriers are *system* instructions:
 one encoding with fields `op0`, `op1`, `CRn`, `CRm` and `op2` naming the
 register or operation (`ic ivau` is `op1` 3, `CRn` 7, `CRm` 5, `op2` 1;
 `tpidr_el0` is 3, 3, 13, 0, 2).
 
 ## Exception levels
 
-The processor runs at one of four exception levels: EL0 for programs,
-EL1 for an operating system's kernel, EL2 for a hypervisor, EL3 for
-firmware. An *exception* (a system call, a fault, an interrupt, a trap)
-takes the processor up a level and into that level's vector, with the
-cause in its `ESR` (exception syndrome register), a faulting address in
-`FAR`, and where it happened in `ELR`; `eret` goes back. A program
-reaches the level above it with `svc` (EL0 to EL1) and `hvc` (EL1 to
-EL2), and traps with `brk` or `udf`. Which system registers and
-instructions EL0 can use is the kernel's choice (bits of `SCTLR_EL1`),
-which is why Linux and macOS differ on a few of them.
+| Level | Runs | Entered from below with |
+|---|---|---|
+| EL0 | programs (under Linux and macOS alike) | |
+| EL1 | an operating system's kernel (Linux, XNU) | `svc` |
+| EL2 | a hypervisor | `hvc` |
+| EL3 | firmware | |
 
-Under Linux and macOS alike, programs run at EL0 and the kernel at EL1.
-A Hypervisor.framework VM has an EL1 and EL0 of its own under macOS's
-kernel; how fwe's VM uses them is in
-[linux-on-macos.md](linux-on-macos.md#how-the-vm-is-actually-used).
+- An *exception* (a system call, a fault, an interrupt, a trap) takes
+  the processor up a level into that level's vector, with the cause in
+  its `ESR` (exception syndrome register), a faulting address in `FAR`
+  and where it happened in `ELR`; `eret` goes back. `brk` and `udf`
+  trap.
+- Which system registers and instructions EL0 can use is the kernel's
+  choice (bits of `SCTLR_EL1`), so Linux and macOS differ on a few.
+- A Hypervisor.framework VM has an EL1 and EL0 of its own under macOS's
+  kernel; how fwe's VM uses them is in
+  [linux-on-macos.md](linux-on-macos.md#how-the-vm-is-actually-used).
 
 ## The procedure call standard
 
@@ -123,18 +122,17 @@ ldp  x29, x30, [sp], #32     // restore them, drop the frame
 ret
 ```
 
-The standard binds only calls between functions. Code the compiler or a
-JIT writes for itself can keep anything anywhere: HotSpot calls its own
-atomic stubs saying they change only `x8`, `x9` and `x30`, so the caller
-keeps other temporaries live across the call.
+The standard binds only calls between functions; code a compiler or JIT
+writes for itself can keep anything anywhere. HotSpot, for one, calls its
+own atomic stubs as changing only `x8`, `x9` and `x30`, and keeps other
+temporaries live across the call.
 
 ## Linux and macOS: two variants of the standard
 
-Linux follows AAPCS64 as Arm publishes it. Apple's platforms follow it
-with changes of their own (Apple's *Writing ARM64 code for Apple
-platforms*), and the C types differ too, so code built for one is not
-callable from the other without care: a call between them would pass
-variadic arguments, small integers and `long double` differently.
+Linux follows AAPCS64 as Arm publishes it; Apple's platforms change it
+(Apple's *Writing ARM64 code for Apple platforms*), and the C types
+differ too. A call between code built for each would pass variadic
+arguments, small integers and `long double` differently.
 
 | | Linux (AAPCS64) | macOS (Apple arm64) |
 |---|---|---|
@@ -155,26 +153,27 @@ variadic arguments, small integers and `long double` differently.
 
 Symbol names and thread-local storage are compared in linking.md
 ([File formats](linking.md#file-formats-elf-and-mach-o),
-[Thread-local storage](linking.md#thread-local-storage)). What fwe
-does with these differences is in linux-on-macos.md:
-[`x18` and the thread pointer](linux-on-macos.md#registers-and-the-thread-pointer),
-[stubs that keep registers in TSD slots, not below `sp`](linux-on-macos.md#x18-a-stub-per-use)
-(Linux's lack of a red zone lets only a signal frame write there),
-[system calls](linux-on-macos.md#system-call-entry) and
-[signal frames](linux-on-macos.md#dispositions-masks-and-frames). A
-Linux program under fwe calls only Linux code (its own libraries,
+[Thread-local storage](linking.md#thread-local-storage)). What fwe does
+with these differences is in linux-on-macos.md:
+
+- [`x18` and the thread pointer](linux-on-macos.md#registers-and-the-thread-pointer);
+- [stubs that keep registers in TSD slots, not below `sp`](linux-on-macos.md#x18-a-stub-per-use)
+  (with no red zone on Linux, only a signal frame writes there);
+- [system calls](linux-on-macos.md#system-call-entry);
+- [signal frames](linux-on-macos.md#dispositions-masks-and-frames).
+
+A Linux program under fwe calls only Linux code (its own libraries,
 inside its root), never a macOS library.
 
 ### x18, the platform register
 
 The procedure call standard leaves `x18` to the platform:
 
-- **Linux** treats `x18` as an ordinary temporary register. Most
-  toolchains avoid it anyway, but hand-written code and some compilers'
-  output use it, and Windows code (under Wine) keeps its thread block
-  there.
-- **macOS** reserves `x18`: the kernel can change it at any time, so
-  macOS code never uses it.
+- **Linux**: an ordinary temporary. Most toolchains avoid it anyway,
+  but hand-written code and some compilers' output use it, and Windows
+  code (under Wine) keeps its thread block there.
+- **macOS**: reserved. The kernel can change it at any time, so macOS
+  code never uses it.
 
 ## Branches and reach
 
@@ -187,7 +186,7 @@ A direct branch's target is an offset from the branch, in words:
 | `tbz`, `tbnz` (test one bit) | ±32 KiB |
 | `br`, `blr`, `ret` (through a register) | anywhere |
 
-Code that needs to reach further goes through a register: a linker inserts a
+To reach further, code goes through a register: a linker inserts a
 *veneer* (`adrp x16, target; add x16, x16, :lo12:target; br x16`),
 which is why `x16` and `x17` are the standard's scratch registers. How
 code reaches data addresses (`adr`, `adrp`, literal loads, `movz` and
@@ -224,19 +223,19 @@ Each has its store (`str`, `stur`, `stp`) and its sizes (`ldrb`,
 
 ## The memory model and barriers
 
-arm64 is weakly ordered: a core's loads and stores can be seen by other
-cores in another order than the program's, except where the program
-orders them: acquire and release accesses, address and data
-dependencies, and barriers:
+arm64 is weakly ordered: other cores can see a core's loads and stores
+in another order than the program's, except where the program orders
+them with acquire and release accesses, address and data dependencies,
+or barriers:
 
 - **`dmb`** (data memory barrier): accesses before it are seen before
   accesses after it. `dmb ish` covers the inner shareable domain, every
   core that runs the program's threads.
-- **`dsb`** (data synchronization barrier): stronger: nothing after it
-  runs until the accesses and cache maintenance before it are complete.
+- **`dsb`** (data synchronization barrier), stronger: nothing after it
+  runs until the accesses and cache maintenance before it complete.
 - **`isb`** (instruction synchronization barrier): this core drops the
-  instructions it has already fetched and fetches again; needed after
-  changing code, or a system register that changes how code runs.
+  instructions it has fetched and fetches again; needed after changing
+  code, or a system register that changes how code runs.
 
 Writing code and running it takes the cache maintenance described in
 [jit.md](jit.md#why-a-program-flushes-the-instruction-cache): `dc cvau`,
@@ -260,11 +259,11 @@ What fwe does with each is in
 
 - **Pointer authentication** (PAC, Armv8.3) puts a signature in a
   pointer's unused top bits, made from the pointer, a key the kernel
-  keeps, and a modifier such as `sp`. `paciasp` (`d503233f`) signs `x30`
-  as a function starts, `autiasp` (`d50323bf`) checks it before `ret`,
-  and a pointer whose check fails faults when used. Both are in the
-  *hint* space, so a processor or kernel without PAC runs them as `nop`.
-  `blraa`, `retaa` and the other combined forms are not hints.
+  keeps and a modifier such as `sp`. `paciasp` (`d503233f`) signs `x30`
+  as a function starts, `autiasp` (`d50323bf`) checks it before `ret`;
+  a pointer that fails the check faults when used. Both are *hints*, run
+  as `nop` by a processor or kernel without PAC; `blraa`, `retaa` and
+  the other combined forms are not.
 - **Branch target identification** (BTI, Armv8.5) marks the places an
   indirect branch can land: `bti c` (`d503245f`) for calls, `bti j` for
   jumps; on a page mapped *guarded*, an indirect branch to anything else

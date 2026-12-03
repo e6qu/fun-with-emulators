@@ -29,13 +29,15 @@ brew install --HEAD fwe   # the main branch
 
 Homebrew builds `fwe` from source and signs it for this Mac with the
 entitlements it needs (the hypervisor's, for programs that run in a VM;
-see [Programs linked below 4 GiB](#programs-linked-below-4-gib)). Once a
-release is published, `brew install fwe` installs that instead.
+see [Programs linked below 4 GiB](#programs-linked-below-4-gib)), and
+installs `fwe-fetch` beside it ([Windows programs](#windows-programs)).
+Once a release is published, `brew install fwe` installs that instead.
 
 ### From a release
 
-A release's archive on GitHub holds a signed `fwe`: unpack it and put
-`fwe` on your `PATH`. A release signed without a Developer ID is not
+A release's archive on GitHub holds a signed `fwe` and `fwe-fetch`
+([Windows programs](#windows-programs)): unpack it and put both on your
+`PATH`. A release signed without a Developer ID is not
 notarized, and macOS refuses to run it while it carries its quarantine
 mark, so the mark MUST be removed first:
 
@@ -169,12 +171,9 @@ VM backend only on a software stand-in for Hypervisor.framework
 ### Programs in gVisor
 
 `fwe --gvisor` runs a program in [gVisor](https://gvisor.dev), Google's
-Linux kernel in user space, as a container runtime's sandbox runs it:
-runsc's `runsc do`, its Sentry on the systrap platform. The program is a
-path in the root, and the sandbox has no network (loopback alone) unless
-`--gvisor-network=host` gives it the Mac's, through fwe's sockets
-(gVisor's own network stack, `sandbox`, needs a `veth` pair, which fwe
-does not make):
+Linux kernel in user space, as a container runtime's sandbox does
+(`runsc do`, its Sentry on the systrap platform). The program is a path
+in the root:
 
 ```sh
 fwe --gvisor --root ~/alpine /bin/sh -c "uname -r; dmesg | head -1 | sed 's/^\[[^]]*\] //'"
@@ -185,33 +184,39 @@ fwe --gvisor --root ~/alpine /bin/sh -c "uname -r; dmesg | head -1 | sed 's/^\[[
 Starting gVisor...
 ```
 
-Upstream gVisor runs on 4 KiB pages only, and `fwe` runs programs on
-16 KiB pages, as Linux on Apple Silicon does. So natively `--gvisor` runs
-gVisor's 16 KiB port (fwe's patch to it, `tools/gvisor/asahi-16k.patch`),
-and with `--vm`, whose pages are 4 KiB, upstream gVisor. `--runsc` asks
-for upstream (with `--vm` only) and `--runsc-patched` for the port
-(natively or with `--vm`).
-
-`fwe` fetches the build the first time, from the release page of its own
-version, checked against the SHA-256s the release lists, and keeps it in
-`~/Library/Caches/fwe/gvisor`, with gVisor's license (Apache 2.0) and
-those of the Go modules built into it (`licenses/`, and a `NOTICE` of
-what was built from what). A build of `fwe` whose version has no
-release MUST be given builds made by `tools/gvisor/build.py` (`upstream/`
-and `asahi-16k/` in one directory) through `FWE_GVISOR`. runsc runs as the program's root user,
-with gVisor's cgroups, and keeps its state in the root's `/var/run/runsc`.
-`--runsc-debug-log=DIR` has runsc write its debug log, a file for each
-of its processes, into `DIR`, a directory in the root (runsc's `--debug
---debug-log`).
-
-runsc's build is a Go PIE whose dynamic linker is musl's
-(`/lib/ld-musl-aarch64.so.1`): an Alpine root has it, and `--gvisor`
-refuses a root without it.
+- **Which gVisor:** upstream gVisor runs on 4 KiB pages only, and `fwe`
+  runs programs on 16 KiB pages, as Linux on Apple Silicon does. So
+  natively `--gvisor` runs gVisor's 16 KiB port (fwe's patch to it,
+  `tools/gvisor/asahi-16k.patch`), and with `--vm` (4 KiB pages) upstream
+  gVisor. `--runsc` asks for upstream (with `--vm` only),
+  `--runsc-patched` for the port (natively or with `--vm`).
+- **Where it comes from:** `fwe` fetches the build the first time from
+  the release page of its own version, checked against the SHA-256s the
+  release lists, into `~/Library/Caches/fwe/gvisor`, with gVisor's
+  license (Apache 2.0), those of the Go modules built into it
+  (`licenses/`) and a `NOTICE` of what was built from what. A build of
+  `fwe` whose version has no release MUST be given builds made by
+  `tools/gvisor/build.py` (`upstream/` and `asahi-16k/` in one
+  directory) through `FWE_GVISOR`.
+- **The root:** runsc is a Go PIE whose dynamic linker is musl's
+  (`/lib/ld-musl-aarch64.so.1`): an Alpine root has it, and `--gvisor`
+  refuses a root without it. runsc runs as the root's root user, with
+  gVisor's cgroups, its state in the root's `/var/run/runsc`.
+- **Network:** none but loopback, unless `--gvisor-network=host` gives
+  the sandbox the Mac's, through fwe's sockets. That is runsc's rootless
+  mode (`runsc --rootless`), the one in which `runsc do` shares its
+  caller's network; the sandbox then runs as `nobody` in a user
+  namespace of its own.
+- **gVisor's own network stack** (`sandbox`) is refused: as root,
+  `runsc do` sets it up through a `veth` pair in the host's namespace and
+  an iptables NAT rule, which fwe does not make there.
+- **Debugging:** `--runsc-debug-log=DIR` has runsc write its debug log, a
+  file per process, into `DIR`, a directory in the root.
 
 For containers, runsc is podman's runtime as on Linux
-([Containers](#containers)), installed in the root with its
-`gvisor-bin` beside it and named in its `containers.conf`. The 16 KiB
-port, from `fwe`'s cache once a `--gvisor` run has fetched it (or from
+([Containers](#containers)): installed in the root with its `gvisor-bin`
+beside it and named in its `containers.conf`. The 16 KiB port, from
+`fwe`'s cache once a `--gvisor` run has fetched it (or from
 `FWE_GVISOR`'s `asahi-16k/`), into the Alpine root of the
 [Podman recipe](#containers):
 
@@ -235,8 +240,20 @@ env -i HOME=/root PATH=/usr/bin:/bin DISPLAY="$DISPLAY" \
   "$(command -v fwe)" --vm --root ~/alpine ~/alpine/bin/sh -c 'wine notepad'
 ```
 
-A program of your own runs as `wine /path/in/the/root/program.exe`; the
-[README's examples](../README.md#examples) run PuTTY and OpenTTD so.
+A program of your own runs as `wine /path/in/the/root/program.exe`.
+Wine runs ARM64 programs only: an x86 or x64 one (Total Commander's
+builds, for one) needs an x86 emulator Alpine's Wine does not have.
+Paint.NET's ARM64 build for Wine needs Wine 11.21 or later (Alpine 3.24
+has 11.0), and each of its builds stops working 12 weeks after it was
+made, so no pinned copy stays usable.
+
+`fwe-fetch NAME DIR` fetches a Windows program the
+[README's examples](../README.md#examples) run (PuTTY, OpenTTD,
+Microsoft's File Manager) from its publisher into `DIR/NAME`, checked
+against the SHA-256 it pins: a file that does not match is deleted and
+the fetch fails, so there is nothing to check by hand. `fwe-fetch --list`
+names them. Wine's own Minesweeper (`winemine`), WordPad (`wordpad`),
+Notepad and file manager (`winefile`) come with it.
 `zig cc -target aarch64-windows-gnu` builds such a program from C (CI's
 `wine` job runs `guests/windows/winprog.c` this way). Windows programs
 draw through Wine's X11 driver and play sound through its PulseAudio

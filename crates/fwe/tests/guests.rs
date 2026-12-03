@@ -4689,7 +4689,8 @@ fn sound_clients_play_on_the_macs_pulseaudio_server() {
 /// display `FWE_README_DISPLAY` names (`:N`, a server running already):
 /// each block marked `<!-- example: NAME, window "SEARCH"[ WxH][, vm][,
 /// sound] -->` runs in `bash`, in order, sharing a home directory, with
-/// `fwe` on the `PATH`, until a window xdotool finds by `--name SEARCH`
+/// `fwe` and `fwe-fetch` (`tools/fwe-fetch`) on the `PATH`, until a
+/// window xdotool finds by `--name SEARCH`
 /// (of that size, if given) has drawn; then its processes are ended. A
 /// block marked `vm` runs only where `FWE_README_VM` is set (CI), its
 /// `fwe` on the hypervisor stand-in: VM programs are not run on a
@@ -4757,6 +4758,8 @@ fn readme_examples() {
         std::fs::write(&fwe, format!("#!/bin/sh\n{names}{line}\n")).unwrap();
         std::fs::set_permissions(&fwe, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
+        // `fwe-fetch` beside it, as Homebrew and the release install it.
+        std::fs::copy(repo().join("tools/fwe-fetch"), bin.join("fwe-fetch")).unwrap();
         let mut cmd = Command::new("bash");
         cmd.args(["-euo", "pipefail", "-c", script]);
         cmd.env_clear().env("HOME", &home).env("DISPLAY", x.display());
@@ -4786,7 +4789,7 @@ fn readme_examples() {
     run_checked(Command::new("chmod").arg("-R").arg("u+rwX").arg(&home));
     let _ = std::fs::remove_dir_all(&home);
     let want: &[&str] = if vm {
-        &["tuxracer", "xonotic", "vkcube", "putty", "openttd"]
+        &["tuxracer", "xonotic", "vkcube", "putty", "openttd", "winfile", "winemine"]
     } else {
         &["tuxracer", "xonotic", "vkcube"]
     };

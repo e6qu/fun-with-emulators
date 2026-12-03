@@ -1,9 +1,7 @@
 # Plan
 
-What fwe is for, how it gets there, what it covers, what 1.0 means, the
-principles the work follows and how progress is measured. What is done
-and the pull requests left are in [ROADMAP.md](ROADMAP.md); how the work
-is delivered is in [AGENTS.md](AGENTS.md).
+What is done and the pull requests left are in [ROADMAP.md](ROADMAP.md);
+how the work is delivered, in [AGENTS.md](AGENTS.md).
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
 "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and
@@ -24,10 +22,9 @@ Linux's Wine, and gVisor's sandbox.
 fwe implements Linux's user-space ABI on macOS, as Wine implements
 Windows' and WSL1 implemented Linux's on Windows. A program's code runs
 directly on the CPU inside an `fwe` process, one per Linux process; its
-system calls go to fwe's kernel layer: processes, threads, memory, files, signals, networking,
-namespaces and cgroups, with fwe's own `/proc`, `/sys` and `/dev`.
-
-Two backends share that layer:
+system calls go to fwe's kernel layer (processes, threads, memory, files,
+signals, networking, namespaces and cgroups, with fwe's own `/proc`,
+`/sys` and `/dev`). Two backends share that layer:
 
 - **Native**, in-process: every position-independent program, and
   executables whose link kept their relocations, moved above the 4 GiB
@@ -36,17 +33,20 @@ Two backends share that layer:
   for the other executables linked below 4 GiB and for programs that need
   4 KiB pages.
 
-A VM running a Linux kernel is a non-goal.
-[docs/architecture.md](docs/architecture.md) describes how each part works.
+A VM running a Linux kernel is a non-goal. How each part works is in
+[docs/architecture.md](docs/architecture.md).
 
 ## Scope
 
-In scope: Linux's user-space ABI on arm64 (system calls, ELF loading,
-signals, `/proc`, `/sys`, `/dev`, ioctls, namespaces, cgroups);
-distributions' userlands (Debian, Alpine); container engines and standard
-images; gVisor's `runsc`; Wine for ARM64 Windows programs, console and
-graphical; graphical Linux programs on an X server on the Mac, with OpenGL
-and Vulkan on its GPU, and their sound played by the Mac.
+In scope:
+
+- Linux's user-space ABI on arm64: system calls, ELF loading, signals,
+  `/proc`, `/sys`, `/dev`, ioctls, namespaces, cgroups;
+- distributions' userlands (Debian, Alpine);
+- container engines and standard images; gVisor's `runsc`;
+- Wine for ARM64 Windows programs, console and graphical;
+- graphical Linux programs on an X server on the Mac, with OpenGL and
+  Vulkan on its GPU, and their sound played by the Mac.
 
 Out of scope: kernel modules and private kernel interfaces, hardware
 drivers, and x86 binaries (Linux or Windows).
@@ -77,19 +77,19 @@ Reached when, as [ROADMAP.md](ROADMAP.md)'s pull requests define them:
   forces (system calls, thread-pointer accesses and `x18` uses, each one
   instruction branched to a stub); code made at run time runs from
   translations in fwe's code cache ([docs/jit.md](docs/jit.md)).
-- **The VM is the last resort:** it is only for a program that cannot run
-  in-process, and MUST NOT be used to make one faster.
+- **The VM is the last resort:** only for a program that cannot run
+  in-process; it MUST NOT be used to make one faster.
 - **Native speed:** fwe's cost is what the layer adds, held to budgets in
   CI.
 - **Work placed explicitly, in fwe or in macOS:** each mechanism either
   does its work in fwe (in the process's memory, or memory every fwe
   process maps) or hands it to macOS (a host call or a host object). Both
-  are valid; the mechanism's documentation MUST say which it uses, and its
-  tests and benchmarks decide which. What Linux keeps in kernel memory MUST
+  are valid: its tests and benchmarks decide which, and its documentation
+  MUST say which it uses. What Linux keeps in kernel memory MUST
   stay in memory, not in files on disk.
 - **Skip work before speeding it up:** work kept between runs and shared
   between processes, work done only when needed, answers from fwe's own
-  caches kept correct against the host. Then what is left is made
+  caches kept correct against the host; then what is left is made
   cheaper.
 - **Counted, not assumed:** a cause MUST be found by counting and
   reproducing; instrumentation, tests and benchmarks MUST be built before

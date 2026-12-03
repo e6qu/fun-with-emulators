@@ -118,7 +118,7 @@ jobs:
           [ "$GITHUB_REF_TYPE" = tag ] || version="0.0.0-${GITHUB_SHA::7}"
           name="fwe-$version-macos-arm64"
           mkdir -p "dist/$name"
-          cp target/release/fwe LICENSE README.md "dist/$name/"
+          cp target/release/fwe tools/fwe-fetch LICENSE README.md "dist/$name/"
           # ditto keeps the signature; zip, as notarytool takes.
           (cd dist && ditto -c -k --keepParent "$name" "$name.zip")
           echo "name=$name" >> "$GITHUB_OUTPUT"
