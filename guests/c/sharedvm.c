@@ -76,8 +76,11 @@ static int faults(volatile char *p, int write) {
 }
 
 static void wait_for(int n) {
-    while (phase < n)
-        syscall(SYS_futex, &phase, FUTEX_WAIT_PRIVATE, phase, NULL, NULL, 0);
+    /* The value waited on is the one looked at: read again, it could be
+       one a step already woke for. */
+    int now;
+    while ((now = phase) < n)
+        syscall(SYS_futex, &phase, FUTEX_WAIT_PRIVATE, now, NULL, NULL, 0);
 }
 
 static void step(int n) {
