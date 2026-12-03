@@ -497,9 +497,12 @@ const SYSCTLS: &[Sysctl] = &[
 /// `net/ipv4/conf/<interface>/` and `net/ipv6/conf/<interface>/`, with
 /// `all` (every interface's) and `default` (what a new one takes): their
 /// names, Linux's defaults and what they take. fwe keeps what is written;
-/// of their effects, it has `forwarding`'s ([`crate::netlinks::reach`]).
-/// IPv4's `all/forwarding` is `net.ipv4.ip_forward`, and an interface's
-/// `forwarding` follows `all`'s until it is set itself.
+/// of their effects, it has `forwarding`'s ([`forwarding`]). As on Linux:
+///
+/// - a new interface (made, or moved into the namespace) takes
+///   `default`'s values ([`interface_made`]);
+/// - IPv4's `all/forwarding` is `net.ipv4.ip_forward`, and writing it (or
+///   IPv6's) sets `default`'s and every interface's `forwarding` too.
 const CONF4: &[(&[u8], &str, Kind)] = &[
     (b"accept_local", "0", Kind::Int(0, 1)),
     (b"accept_redirects", "1", Kind::Int(0, 1)),
@@ -528,6 +531,9 @@ const CONF6: &[(&[u8], &str, Kind)] = &[
 /// The index [`Mark::NetConf`] gives `all`, and `default`.
 const ALL: u32 = u32::MAX;
 const DEFAULT: u32 = u32::MAX - 1;
+/// [`DEFAULT`], for tests elsewhere.
+#[cfg(test)]
+pub(crate) const DEFAULT_INDEX: u32 = DEFAULT;
 
 /// The interfaces the caller's network namespace has settings of: `all`,
 /// `default`, and each of its own (`lo` among them, in the initial one
@@ -563,23 +569,36 @@ fn conf_table(v6: bool) -> &'static [(&'static [u8], &'static str, Kind)] {
     if v6 { CONF6 } else { CONF4 }
 }
 
-/// The setting at `rel` (`net/ipv4/conf/<interface>/<key>`): whether
-/// IPv6's, the interface's name and index, and the key's index.
-fn conf_setting(rel: &[u8]) -> Option<(bool, Vec<u8>, u32, usize)> {
+/// The index of key `forwarding` in [`conf_table`].
+fn forwarding_key(v6: bool) -> usize {
+    conf_table(v6).iter().position(|(n, ..)| *n == b"forwarding").unwrap_or(0)
+}
+
+/// The setting at `rel` (`net/ipv4/conf/<interface>/<key>`), of the
+/// caller's namespace: whether IPv6's, the interface's index, and the
+/// key's index.
+fn conf_setting(rel: &[u8]) -> Option<(bool, u32, usize)> {
     let (v6, rest) = conf_split(rel)?;
     let slash = rest.iter().position(|&b| b == b'/')?;
     let (iface, key) = (&rest[..slash], &rest[slash + 1..]);
     let k = conf_table(v6).iter().position(|(n, ..)| *n == key)?;
     let index = conf_interfaces().into_iter().find(|(n, _)| n == iface)?.1;
-    Some((v6, iface.to_vec(), index, k))
+    Some((v6, index, k))
 }
 
-/// The name the namespace keeps a setting under.
-fn conf_name(v6: bool, iface: &[u8], k: usize) -> String {
+/// The name a namespace keeps setting `k` of interface `index` under:
+/// `all`'s and `default`'s by name, an interface's by its index, so that
+/// it follows the interface through a rename and never passes to another
+/// that takes its name.
+fn conf_name(v6: bool, index: u32, k: usize) -> String {
+    let who = match index {
+        ALL => "all".to_string(),
+        DEFAULT => "default".to_string(),
+        i => format!("@{i}"),
+    };
     format!(
-        "net/ipv{}/conf/{}/{}",
+        "net/ipv{}/conf/{who}/{}",
         if v6 { 6 } else { 4 },
-        String::from_utf8_lossy(iface),
         String::from_utf8_lossy(conf_table(v6)[k].0)
     )
 }
@@ -593,25 +612,128 @@ fn net_kept(net: Option<&crate::shared::Record<crate::ns::Net>>, name: &str) -> 
     }
 }
 
-/// The value of setting `k` of interface `iface` in the namespace `net`
-/// is.
+/// Change the settings namespace `net` keeps (`None`: the initial one's)
+/// with `f`.
+fn net_update(
+    net: Option<&crate::shared::Record<crate::ns::Net>>,
+    f: impl FnOnce(&mut std::collections::BTreeMap<String, String>),
+) -> Result<(), i32> {
+    match net {
+        Some(n) => n.update(|n| {
+            f(&mut n.sysctls);
+            Ok(())
+        }),
+        None => globals().ok_or(errno::ENOMEM)?.update(|t| {
+            f(&mut t.0);
+            Ok(())
+        }),
+    }
+}
+
+/// The value setting `k` of interface `index` has in the namespace `net`.
 fn conf_value(
     net: Option<&crate::shared::Record<crate::ns::Net>>,
     v6: bool,
-    iface: &[u8],
+    index: u32,
     k: usize,
 ) -> String {
-    let key = conf_table(v6)[k].0;
-    if !v6 && key == b"forwarding" && iface == b"all" {
+    if !v6 && k == forwarding_key(false) && index == ALL {
         return net_number(net, b"net/ipv4/ip_forward").unwrap_or(0).to_string();
     }
-    if let Some(v) = net_kept(net, &conf_name(v6, iface, k)) {
-        return v;
-    }
-    if key == b"forwarding" && iface != b"all" && iface != b"default" {
-        return conf_value(net, v6, b"all", k);
-    }
-    conf_table(v6)[k].1.to_string()
+    net_kept(net, &conf_name(v6, index, k)).unwrap_or_else(|| conf_table(v6)[k].1.to_string())
+}
+
+/// Keep `kept` as setting `k` of interface `index` of namespace `net`,
+/// whose interfaces are `ifaces` (their indexes); `all`'s `forwarding` sets
+/// `default`'s and each interface's too, as Linux's
+/// `inet_forward_change` and `addrconf_forward_change` do.
+fn set_conf(
+    net: Option<&crate::shared::Record<crate::ns::Net>>,
+    v6: bool,
+    index: u32,
+    k: usize,
+    kept: String,
+    ifaces: &[u32],
+) -> Result<(), i32> {
+    net_update(net, |m| {
+        if k == forwarding_key(v6) && index == ALL {
+            for &i in ifaces.iter().filter(|&&i| i != ALL) {
+                m.insert(conf_name(v6, i, k), kept.clone());
+            }
+        }
+        let name = if !v6 && k == forwarding_key(false) && index == ALL {
+            "net/ipv4/ip_forward".to_string()
+        } else {
+            conf_name(v6, index, k)
+        };
+        m.insert(name, kept);
+    })
+}
+
+/// Interface `index` was made in (or moved into) the namespace whose
+/// record is `ns` (empty: the initial one): its settings are `default`'s
+/// there, as Linux gives a new device.
+pub fn interface_made(ns: &[u8], index: u32) {
+    let rec = if ns.is_empty() {
+        None
+    } else {
+        match crate::shared::Record::<crate::ns::Net>::join(ns, 0) {
+            Ok(r) => Some(r),
+            Err(_) => return,
+        }
+    };
+    let _ = net_update(rec.as_ref(), |m| {
+        for v6 in [false, true] {
+            for k in 0..conf_table(v6).len() {
+                let from = conf_name(v6, DEFAULT, k);
+                let to = conf_name(v6, index, k);
+                match m.get(&from).cloned() {
+                    Some(v) => m.insert(to, v),
+                    None => m.remove(&to),
+                };
+            }
+        }
+    });
+}
+
+/// Setting `key` of interface `index` (`None`: `all`) of the namespace
+/// `net` written with `value`, as a write to its file makes it.
+#[cfg(test)]
+pub(crate) fn conf_write(
+    net: &crate::shared::Record<crate::ns::Net>,
+    v6: bool,
+    index: Option<u32>,
+    key: &[u8],
+    value: &str,
+) {
+    let k = conf_table(v6).iter().position(|(n, ..)| *n == key).unwrap();
+    let ifaces: Vec<u32> = crate::netlinks::interfaces_of(net.dir())
+        .iter()
+        .map(|f| f.index)
+        .chain([DEFAULT])
+        .collect();
+    set_conf(Some(net), v6, index.unwrap_or(ALL), k, value.into(), &ifaces).unwrap();
+}
+
+/// The value of setting `key` of interface `index` (`None`: `default`) of
+/// the namespace `net`.
+#[cfg(test)]
+pub(crate) fn conf_read(
+    net: &crate::shared::Record<crate::ns::Net>,
+    v6: bool,
+    index: Option<u32>,
+    key: &[u8],
+) -> String {
+    let k = conf_table(v6).iter().position(|(n, ..)| *n == key).unwrap();
+    conf_value(Some(net), v6, index.unwrap_or(DEFAULT), k)
+}
+
+/// Whether the namespace `net` forwards what arrives on interface `iif`:
+/// for IPv4 by that interface's `forwarding`, for IPv6 by `all`'s, as
+/// Linux decides; any value but 0 is on.
+pub fn forwarding(net: Option<&crate::shared::Record<crate::ns::Net>>, v6: bool, iif: u32) -> bool {
+    let index = if v6 { ALL } else { iif };
+    conf_value(net, v6, index, forwarding_key(v6)).trim().parse::<i64>().is_ok_and(|v| v != 0)
 }
 
 fn index(path: &[u8]) -> Option<usize> {
@@ -652,14 +774,7 @@ fn value(i: usize) -> String {
 /// Network namespace sysctl `path` (`net/ipv4/ip_forward`) as a number,
 /// in the namespace `net` is (`None`: the initial one), if fwe keeps it.
 pub fn net_number(net: Option<&crate::shared::Record<crate::ns::Net>>, path: &[u8]) -> Option<i64> {
-    let Some(s) = SYSCTLS.iter().find(|s| s.path == path && s.space == Space::Net) else {
-        // An interface's setting (`all`'s, `default`'s, or `lo`'s, which
-        // every namespace has).
-        let (v6, rest) = conf_split(path)?;
-        let slash = rest.iter().position(|&b| b == b'/')?;
-        let k = conf_table(v6).iter().position(|(n, ..)| *n == &rest[slash + 1..])?;
-        return conf_value(net, v6, &rest[..slash], k).trim().parse().ok();
-    };
+    let s = SYSCTLS.iter().find(|s| s.path == path && s.space == Space::Net)?;
     let name = String::from_utf8_lossy(s.path).into_owned();
     let set = match net {
         Some(n) => n.get().sysctls.get(&name).cloned(),
@@ -720,9 +835,9 @@ pub fn read(path: &[u8]) -> Option<Vec<u8>> {
     if let Some(i) = index(path) {
         return Some(format!("{}\n", value(i)).into_bytes());
     }
-    let (v6, iface, _, k) = conf_setting(path.strip_prefix(b"/proc/sys/")?)?;
+    let (v6, index, k) = conf_setting(path.strip_prefix(b"/proc/sys/")?)?;
     let net = crate::netns::current();
-    Some(format!("{}\n", conf_value(net.as_deref(), v6, &iface, k)).into_bytes())
+    Some(format!("{}\n", conf_value(net.as_deref(), v6, index, k)).into_bytes())
 }
 
 /// The entries of `/proc/sys` directory `dir` that are sysctls fwe keeps
@@ -796,7 +911,7 @@ pub fn open_for_write(path: &[u8], creds: &crate::creds::Creds) -> Option<Result
         creds.has_in(&owner, CAP_NET_ADMIN) || creds.euid == crate::userns::root_of(&owner).0
     };
     let Some(i) = index(path) else {
-        let (v6, _, index, k) = conf_setting(path.strip_prefix(b"/proc/sys/")?)?;
+        let (v6, index, k) = conf_setting(path.strip_prefix(b"/proc/sys/")?)?;
         let key = k as u8 | if v6 { 0x80 } else { 0 };
         return Some(if net_allowed() {
             Ok(Mark::NetConf { index, key })
@@ -840,12 +955,14 @@ pub fn try_write(fd: i32, data: &[u8], len: u64) -> Option<i64> {
 }
 
 /// Keep `data`, written to the setting [`Mark::NetConf`] names (`len`
-/// bytes in all): `ENODEV` if its interface went.
+/// bytes in all): `ENOENT` if its interface went, as Linux's file goes
+/// with it.
 fn write_conf(index: u32, key: u8, data: &[u8], len: u64) -> i64 {
     let (v6, k) = (key & 0x80 != 0, (key & 0x7f) as usize);
-    let Some((iface, _)) = conf_interfaces().into_iter().find(|(_, i)| *i == index) else {
-        return fwe_abi::err(errno::ENODEV);
-    };
+    let ifaces: Vec<u32> = conf_interfaces().into_iter().map(|(_, i)| i).collect();
+    if !ifaces.contains(&index) {
+        return fwe_abi::err(errno::ENOENT);
+    }
     let Some(&(name, default, kind)) = conf_table(v6).get(k) else {
         return fwe_abi::err(errno::EINVAL);
     };
@@ -854,26 +971,8 @@ fn write_conf(index: u32, key: u8, data: &[u8], len: u64) -> i64 {
         Ok(k) => k,
         Err(e) => return fwe_abi::err(e),
     };
-    // IPv4's `all/forwarding` is `ip_forward`.
-    let name = if !v6 && name == b"forwarding" && iface == b"all" {
-        "net/ipv4/ip_forward".to_string()
-    } else {
-        conf_name(v6, &iface, k)
-    };
-    let r = match crate::netns::current() {
-        Some(net) => net.update(|n| {
-            n.sysctls.insert(name, kept);
-            Ok(())
-        }),
-        None => match globals() {
-            Some(g) => g.update(|t| {
-                t.0.insert(name, kept);
-                Ok(())
-            }),
-            None => Err(errno::ENOMEM),
-        },
-    };
-    match r {
+    let net = crate::netns::current();
+    match set_conf(net.as_deref(), v6, index, k, kept, &ifaces) {
         Ok(()) => len as i64,
         Err(e) => fwe_abi::err(e),
     }
@@ -949,6 +1048,17 @@ fn write_value(fd: i32, data: &[u8], len: u64) -> Option<i64> {
         Err(e) => return Some(fwe_abi::err(e)),
     };
     let name = String::from_utf8_lossy(s.path).into_owned();
+    if s.path == b"net/ipv4/ip_forward" {
+        // `all/forwarding`, with every interface's.
+        let ifaces: Vec<u32> = conf_interfaces().into_iter().map(|(_, i)| i).collect();
+        let net = crate::netns::current();
+        return Some(
+            match set_conf(net.as_deref(), false, ALL, forwarding_key(false), kept, &ifaces) {
+                Ok(()) => len as i64,
+                Err(e) => fwe_abi::err(e),
+            },
+        );
+    }
     if s.space == Space::Pid {
         let v: i32 = kept.parse().unwrap_or(0);
         return Some(match set_last_pid(v) {

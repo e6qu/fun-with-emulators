@@ -576,7 +576,7 @@ pub fn add_veth(
     mtu: u32,
     peer_mtu: u32,
 ) -> Result<(u32, u32), i32> {
-    update(|t| {
+    let made = update(|t| {
         let mut a = new_link(t, ns, name, VETH, mtu)?;
         // The other end's name, free in its namespace beside this one's.
         let same = (peer_ns == ns).then(|| a.name.clone());
@@ -597,18 +597,23 @@ pub fn add_veth(
         t.links.push(a);
         t.links.push(b);
         Ok(made)
-    })
+    })?;
+    crate::sysctl::interface_made(ns, made.0);
+    crate::sysctl::interface_made(peer_ns, made.1);
+    Ok(made)
 }
 
 /// Make a bridge named `name` (or a free name) in namespace `ns`, down.
 /// Its index.
 pub fn add_bridge(ns: &[u8], name: Option<&[u8]>, mtu: u32) -> Result<u32, i32> {
-    update(|t| {
+    let index = update(|t| {
         let l = new_link(t, ns, name, BRIDGE, mtu)?;
         let index = l.index;
         t.links.push(l);
         Ok(index)
-    })
+    })?;
+    crate::sysctl::interface_made(ns, index);
+    Ok(index)
 }
 
 /// A change to a link.
@@ -626,6 +631,8 @@ pub enum Change {
 
 /// Make `changes` to link `index` of namespace `ns`, all or none.
 pub fn change(ns: &[u8], index: u32, changes: &[Change]) -> Result<(), i32> {
+    // Where a move took the link: a new interface there.
+    let mut moved = None;
     update(|t| {
         let at =
             t.links.iter().position(|l| l.ns == ns && l.index == index).ok_or(errno::ENODEV)?;
@@ -697,11 +704,16 @@ pub fn change(ns: &[u8], index: u32, changes: &[Change]) -> Result<(), i32> {
                     l.up = false;
                     l.addrs.clear();
                     l.master = 0;
+                    moved = Some((to.clone(), index));
                 }
             }
         }
         Ok(())
-    })
+    })?;
+    if let Some((to, index)) = moved {
+        crate::sysctl::interface_made(&to, index);
+    }
+    Ok(())
 }
 
 /// Delete link `index` of namespace `ns`: a veth end with its other end,
@@ -800,15 +812,14 @@ fn route_in(ns: &[u8], ifs: &[Interface], dst: &[u8]) -> Result<crate::routes::R
 }
 
 /// Whether the namespace whose record is `ns` forwards IPv4 or IPv6
-/// (`v6`) packets not its own (`net.ipv4.ip_forward`,
-/// `net.ipv6.conf.all.forwarding`).
-fn forwards(ns: &[u8], v6: bool) -> bool {
-    let path: &[u8] = if v6 { b"net/ipv6/conf/all/forwarding" } else { b"net/ipv4/ip_forward" };
+/// (`v6`) packets not its own that arrive on interface `iif`
+/// ([`crate::sysctl::forwarding`]).
+fn forwards(ns: &[u8], v6: bool, iif: u32) -> bool {
     let rec = if ns.is_empty() { None } else { Record::<crate::ns::Net>::join(ns, 0).ok() };
     if !ns.is_empty() && rec.is_none() {
         return false;
     }
-    crate::sysctl::net_number(rec.as_ref(), path) == Some(1)
+    crate::sysctl::forwarding(rec.as_ref(), v6, iif)
 }
 
 /// The interface of `ifs` whose index is `index`, as a hook sees it.
@@ -935,7 +946,7 @@ pub fn reach(
     bound: Option<&[u8]>,
     sport: u16,
 ) -> Result<Reach, i32> {
-    use crate::nfeval::{FORWARD, INPUT, OUTPUT, POSTROUTING, PREROUTING};
+    use crate::nfeval::{INPUT, OUTPUT, POSTROUTING, PREROUTING};
     let v6 = dst.len() == 16;
     let mut p = crate::nfeval::Packet {
         v6,
@@ -945,8 +956,8 @@ pub fn reach(
         sport,
         ..Default::default()
     };
-    let mut at = ns.to_vec();
-    let mut ifs = interfaces_of(&at);
+    let at = ns.to_vec();
+    let ifs = interfaces_of(&at);
     let mut r = route_in(&at, &ifs, dst)?;
     let local = |r: &crate::routes::Route| r.kind == crate::routes::RTN_LOCAL;
     let src = match bound {
@@ -989,6 +1000,95 @@ pub fn reach(
         }
         return Ok(done(at, false, &p));
     }
+    travel(at, r, p, done)
+}
+
+/// Where a connection of `proto` from `src`, port `sport`, to `dst`, port
+/// `dport`, goes that arrives at the initial namespace from the Mac's
+/// networks (a client elsewhere on them reaching the Mac): in by the
+/// interface its replies would leave by, through the namespace's
+/// `prerouting` hook, then to the namespace that has the address it is
+/// sent to, as [`reach`] finds it.
+pub fn arrive(proto: u8, dst: &[u8], dport: u16, src: &[u8], sport: u16) -> Result<Reach, i32> {
+    let v6 = dst.len() == 16;
+    let mut p = crate::nfeval::Packet {
+        v6,
+        proto,
+        saddr: src.to_vec(),
+        daddr: dst.to_vec(),
+        dport,
+        sport,
+        ..Default::default()
+    };
+    let ifs = interfaces_of(b"");
+    let back = route_in(b"", &ifs, src)?;
+    let done = |at: Vec<u8>, beyond: bool, p: &crate::nfeval::Packet| Reach {
+        ns: at,
+        beyond,
+        src: src.to_vec(),
+        seen: p.saddr.clone(),
+        dst: p.daddr.clone(),
+        dport: p.dport,
+        sport: (p.sport != sport).then_some(p.sport),
+    };
+    match enter(b"", &ifs, back.oif, &mut p)? {
+        None => Ok(done(Vec::new(), false, &p)),
+        Some(r) => travel(Vec::new(), r, p, done),
+    }
+}
+
+/// Packet `p` arriving at the namespace whose record is `at`, of
+/// interfaces `ifs`, on interface `iif`: its `prerouting` hook, then its
+/// route. `None` if it is the namespace's own (its `input` hook passed),
+/// else the route it is forwarded by (its `forward` and `postrouting`
+/// hooks passed); `ETIMEDOUT` where the namespace does not forward it, or
+/// a rule drops it.
+fn enter(
+    at: &[u8],
+    ifs: &[Interface],
+    iif: u32,
+    p: &mut crate::nfeval::Packet,
+) -> Result<Option<crate::routes::Route>, i32> {
+    use crate::nfeval::{FORWARD, INPUT, POSTROUTING, PREROUTING};
+    // A connection of this namespace's own, as its conntrack sees it.
+    p.iif = iface(ifs, iif);
+    p.oif = None;
+    p.orig = (p.saddr.clone(), p.daddr.clone(), p.sport, p.dport);
+    p.dnat = false;
+    // (A packet's mark stays in the namespace that set it.)
+    p.mark = 0;
+    let rules = crate::nftables::any(at);
+    if rules {
+        run_hook(at, ifs, PREROUTING, true, p, errno::ETIMEDOUT)?;
+    }
+    let r = route_in(at, ifs, &p.daddr)?;
+    if r.kind == crate::routes::RTN_LOCAL {
+        if rules {
+            run_hook(at, ifs, INPUT, true, p, errno::ETIMEDOUT)?;
+        }
+        return Ok(None);
+    }
+    if !forwards(at, p.v6, iif) {
+        return Err(errno::ETIMEDOUT);
+    }
+    p.oif = iface(ifs, r.oif);
+    if rules {
+        run_hook(at, ifs, FORWARD, false, p, errno::ETIMEDOUT)?;
+        run_hook(at, ifs, POSTROUTING, true, p, errno::ETIMEDOUT)?;
+    }
+    Ok(Some(r))
+}
+
+/// Packet `p` leaving the namespace whose record is `at` by route `r`, hop
+/// by hop ([`HOPS`] at most) to the namespace that takes it ([`enter`]),
+/// or out by one of the Mac's interfaces to its networks; `done` makes the
+/// result of where it ends.
+fn travel(
+    mut at: Vec<u8>,
+    mut r: crate::routes::Route,
+    mut p: crate::nfeval::Packet,
+    done: impl Fn(Vec<u8>, bool, &crate::nfeval::Packet) -> Reach,
+) -> Result<Reach, i32> {
     let all = all();
     for _ in 0..HOPS {
         let Some(link) = all.iter().find(|l| l.ns == at && l.index == r.oif) else {
@@ -1013,31 +1113,10 @@ pub fn reach(
             })
             .ok_or(errno::EHOSTUNREACH)?;
         at = owner.ns.clone();
-        ifs = interfaces_of(&at);
-        // A connection of this namespace's own, as its conntrack sees it.
-        p.iif = iface(&ifs, owner.index);
-        p.oif = None;
-        p.orig = (p.saddr.clone(), p.daddr.clone(), p.sport, p.dport);
-        p.dnat = false;
-        // (A packet's mark stays in the namespace that set it.)
-        p.mark = 0;
-        if rules(&at) {
-            run_hook(&at, &ifs, PREROUTING, true, &mut p, errno::ETIMEDOUT)?;
-        }
-        r = route_in(&at, &ifs, &p.daddr)?;
-        if local(&r) {
-            if rules(&at) {
-                run_hook(&at, &ifs, INPUT, true, &mut p, errno::ETIMEDOUT)?;
-            }
-            return Ok(done(at, false, &p));
-        }
-        if !forwards(&at, v6) {
-            return Err(errno::ETIMEDOUT);
-        }
-        p.oif = iface(&ifs, r.oif);
-        if rules(&at) {
-            run_hook(&at, &ifs, FORWARD, false, &mut p, errno::ETIMEDOUT)?;
-            run_hook(&at, &ifs, POSTROUTING, true, &mut p, errno::ETIMEDOUT)?;
+        let ifs = interfaces_of(&at);
+        match enter(&at, &ifs, owner.index, &mut p)? {
+            None => return Ok(done(at, false, &p)),
+            Some(next) => r = next,
         }
     }
     Err(errno::EHOSTUNREACH)
@@ -1378,11 +1457,7 @@ mod tests {
         add_route(&a, &interfaces_of(&a), default, 0, false).unwrap();
         // The gateway does not forward: it drops the connection.
         assert_eq!(reach(&a, 6, &[10, 4, 0, 2], 80, None, 0), Err(errno::ETIMEDOUT));
-        rg.update(|n| {
-            n.sysctls.insert("net/ipv4/ip_forward".into(), "1".into());
-            Ok(())
-        })
-        .unwrap();
+        crate::sysctl::conf_write(&rg, false, None, b"forwarding", "1");
         assert_eq!(
             reach(&a, 6, &[10, 4, 0, 2], 80, None, 0),
             Ok(reached(&s, [10, 3, 0, 2], [10, 4, 0, 2]))
@@ -1420,6 +1495,41 @@ mod tests {
                 ..reached(&s, [10, 3, 0, 2], [10, 4, 0, 2])
             })
         );
+    }
+
+    /// Interface settings as Linux keeps them: a new interface takes
+    /// `default`'s, `all`'s `forwarding` sets every interface's and
+    /// `default`'s, and IPv4 forwards by the interface a packet comes in
+    /// on.
+    #[test]
+    fn interfaces_take_their_settings_as_linux_gives_them() {
+        use crate::sysctl::{conf_read, conf_write, forwarding};
+        if !crate::alone::in_own_process(
+            module_path!(),
+            "interfaces_take_their_settings_as_linux_gives_them",
+        ) {
+            return;
+        }
+        let (r, n) = ns();
+        let old = add_bridge(&n, Some(b"old"), MTU).unwrap();
+        conf_write(&r, false, Some(old), b"rp_filter", "2");
+        conf_write(&r, false, Some(crate::sysctl::DEFAULT_INDEX), b"arp_ignore", "1");
+        let new = add_bridge(&n, Some(b"new"), MTU).unwrap();
+        // The new one has `default`'s, not the old one's.
+        assert_eq!(conf_read(&r, false, Some(new), b"arp_ignore"), "1");
+        assert_eq!(conf_read(&r, false, Some(new), b"rp_filter"), "0");
+        assert_eq!(conf_read(&r, false, Some(old), b"arp_ignore"), "0");
+        assert!(!forwarding(Some(&r), false, old));
+        conf_write(&r, false, None, b"forwarding", "1");
+        for i in [Some(old), Some(new), None] {
+            assert_eq!(conf_read(&r, false, i, b"forwarding"), "1");
+        }
+        // One interface's own, set apart from the rest.
+        conf_write(&r, false, Some(old), b"forwarding", "0");
+        assert!(!forwarding(Some(&r), false, old) && forwarding(Some(&r), false, new));
+        // IPv6 forwards by `all`'s, any value but 0.
+        conf_write(&r, true, None, b"forwarding", "2");
+        assert!(forwarding(Some(&r), true, old));
     }
 
     /// A namespace's links go with it, and a veth end in another with them.

@@ -684,12 +684,15 @@ fn connect_link(
 /// Where a connection from the Mac goes that comes to a socket of the
 /// initial namespace listening at host address `local` from `peer`
 /// ([`crate::forward`]): the host address to connect to (`to`, of `len`
-/// bytes), and the path to record for the socket that does (its protocol
-/// key, the namespace it reaches, and the path).
+/// bytes); whether that is a host address (the Mac's own, or one beyond
+/// it), which a host connection reaches as any program's does; else the
+/// path to record for the socket that connects (its protocol key, the
+/// namespace it reaches, and the path).
 #[cfg(not(target_os = "linux"))]
 pub(crate) struct Inbound {
     pub to: [u8; 28],
     pub len: usize,
+    pub host: bool,
     pub key: u8,
     pub ns: Vec<u8>,
     pub path: crate::netlinks::Path,
@@ -697,9 +700,12 @@ pub(crate) struct Inbound {
 
 /// [`Inbound`] of a TCP connection from `peer` to `local`, if the initial
 /// namespace's rules translate it (`None`: they do not, and the listening
-/// socket's own it is). A Mac's client is, as Linux sees it, a process of
-/// the initial namespace: its connection goes through that namespace's
-/// `output` and `postrouting` hooks ([`crate::netlinks::reach`]).
+/// socket's own it is). A client on the Mac itself (from its loopback or
+/// one of its addresses) is, as Linux sees it, a process of the initial
+/// namespace: its connection goes through that namespace's `output` and
+/// `postrouting` hooks ([`crate::netlinks::reach`]). One from elsewhere on
+/// the Mac's networks arrives: through `prerouting`
+/// ([`crate::netlinks::arrive`]).
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn inbound(local: &[u8], peer: &[u8]) -> Result<Option<Inbound>, i32> {
     let (Some(l), Some(p)) = (parse(local), parse(peer)) else { return Ok(None) };
@@ -708,7 +714,13 @@ pub(crate) fn inbound(local: &[u8], peer: &[u8]) -> Result<Option<Inbound>, i32>
     to[..len].copy_from_slice(&local[..len]);
     let dst = addr_of(local, l.v6);
     let src = addr_of(peer, p.v6);
-    let r = crate::netlinks::reach(b"", TCP, &dst, l.port, Some(&src), p.port)?;
+    let here = p.loopback
+        || crate::host::interfaces().iter().any(|f| f.addrs.iter().any(|a| a.addr == src));
+    let r = if here {
+        crate::netlinks::reach(b"", TCP, &dst, l.port, Some(&src), p.port)?
+    } else {
+        crate::netlinks::arrive(TCP, &dst, l.port, &src, p.port)?
+    };
     if r.dst == dst && r.dport == l.port {
         return Ok(None);
     }
@@ -737,7 +749,7 @@ pub(crate) fn inbound(local: &[u8], peer: &[u8]) -> Result<Option<Inbound>, i32>
         owner: (0, 0),
     };
     let key = TCP | if l.v6 { V6 } else { 0 };
-    Ok(Some(Inbound { to, len, key, ns: r.ns, path }))
+    Ok(Some(Inbound { to, len, host: mac, key, ns: r.ns, path }))
 }
 
 /// Whether the initial namespace's rules translate a connection from the
