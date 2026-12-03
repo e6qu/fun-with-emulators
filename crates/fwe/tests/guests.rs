@@ -5205,6 +5205,10 @@ fn alpine_podman_runs_a_pod_on_a_network() {
     )
     .unwrap();
     std::fs::create_dir_all(root.join("root")).unwrap();
+    // The name servers a system has (`--pull` writes the Mac's so), which
+    // aardvark-dns forwards to.
+    std::fs::write(root.join("etc/resolv.conf"), std::fs::read("/etc/resolv.conf").unwrap())
+        .unwrap();
     alpine_oci_archive("podman", &root.join("tmp/alpine.tar"), false);
     let (_, image) = alpine_release("podman");
     let port = free_port();
