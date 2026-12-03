@@ -212,6 +212,49 @@ pub fn atime_files() -> bool {
     ATIME_FILES.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
+/// The network namespaces this process's sockets are in (records'
+/// directories), with how many records name each: a namespace a socket is
+/// in lasts while it does, as Linux's sockets hold theirs.
+static NET_HELD: Mutex<BTreeMap<Vec<u8>, usize>> = Mutex::new(BTreeMap::new());
+
+/// A namespace came to be held by a socket, or stopped being: the
+/// process's record shows it at the call's end ([`published`]).
+static NET_HELD_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Count record `rec` in [`NET_HELD`], or out of it (`up` false).
+fn hold_net(rec: Option<&Record>, up: bool) {
+    let Some(net) = rec.and_then(|r| r.net.as_ref()) else { return };
+    let mut h = NET_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = net.0.dir();
+    let n = h.get(dir).copied().unwrap_or(0);
+    let now = if up { n + 1 } else { n.saturating_sub(1) };
+    if now == 0 {
+        h.remove(dir);
+    } else {
+        h.insert(dir.to_vec(), now);
+    }
+    if (n == 0) != (now == 0) {
+        NET_HELD_CHANGED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Show in the process's record the namespaces its sockets hold, if they
+/// changed ([`crate::threadfs::publish_held`]); called with no record
+/// locked.
+fn published() {
+    if NET_HELD_CHANGED.load(std::sync::atomic::Ordering::SeqCst) {
+        crate::threadfs::publish_held();
+    }
+}
+
+/// The namespaces this process's sockets hold, as the process's record is
+/// about to show them: no change is left to show.
+pub(crate) fn take_held_nets() -> Vec<Vec<u8>> {
+    let h = NET_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    NET_HELD_CHANGED.store(false, std::sync::atomic::Ordering::SeqCst);
+    h.keys().cloned().collect()
+}
+
 fn insert(r: &mut BTreeMap<i32, Record>, fd: i32, rec: Record) {
     // A mark however it came: made here, duplicated, or inherited through
     // a VM fork or a re-execution ([`load`]).
@@ -226,12 +269,17 @@ fn insert(r: &mut BTreeMap<i32, Record>, fd: i32, rec: Record) {
     }
     forget_identity(fd);
     count(Some(&rec), true);
-    count(r.insert(fd, rec).as_ref(), false);
+    hold_net(Some(&rec), true);
+    let old = r.insert(fd, rec);
+    count(old.as_ref(), false);
+    hold_net(old.as_ref(), false);
 }
 
 fn take(r: &mut BTreeMap<i32, Record>, fd: i32) {
     forget_identity(fd);
-    count(r.remove(&fd).as_ref(), false);
+    let old = r.remove(&fd);
+    count(old.as_ref(), false);
+    hold_net(old.as_ref(), false);
 }
 
 /// The tmpfs mount `fd` was opened in, if it is the file of host identity
@@ -638,6 +686,8 @@ pub fn pin_net(fd: i32, net: Option<std::sync::Arc<crate::shared::Record<crate::
     let (origin, mark, open) =
         had.map_or((None, None, None), |rec| (rec.origin, rec.mark, rec.open));
     insert(&mut r, fd, Record { dev, ino, origin, mark, net: net.map(Net), open });
+    drop(r);
+    published();
 }
 
 /// The network namespace of fwe's socket `fd` belongs to (`None`: the
@@ -701,6 +751,7 @@ pub fn marks() -> Vec<(i32, Mark)> {
 /// `fd` was closed.
 pub fn closed(fd: i32) {
     take(&mut records(), fd);
+    published();
     crate::overlay::closed(fd);
     crate::fdstate::closed(fd);
     crate::procfile::closed(fd);
@@ -737,6 +788,8 @@ pub fn forget_closed() {
     for fd in gone {
         take(&mut r, fd);
     }
+    drop(r);
+    published();
 }
 
 /// `new` is a duplicate of `old`.
@@ -760,6 +813,7 @@ pub fn duplicated(old: i32, new: i32) {
         }
     };
     drop(r);
+    published();
     // One more descriptor of a message queue or a file of fwe's store: its
     // holders count it.
     match mark {
@@ -790,6 +844,7 @@ pub fn reopened(old: i32, new: i32) {
         }
     };
     drop(r);
+    published();
     // One more descriptor of a message queue: its holders count it.
     if let Some(Mark::Mq(_)) = mark {
         crate::mqueue::sync_holdings(&[]);

@@ -2015,8 +2015,10 @@ follows:
   thread's under `task/<tid>`, or a descriptor of one) bound to a file is
   an `nsfs` mount that names the namespace: opening the path gives a
   descriptor of it, `stat` shows its inode, and it keeps the namespace
-  from being collected until unmounted (Docker and `ip netns` keep network
-  namespaces so).
+  from being collected until unmounted (Docker, Podman and `ip netns` keep
+  network namespaces so). A network namespace keeps its links while the
+  mount, a process or thread in it, a descriptor of it or a socket of it
+  holds it, as Linux's references do; once none does, its veth pairs go.
 
 ### Credentials and capabilities
 

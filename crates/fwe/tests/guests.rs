@@ -8632,7 +8632,10 @@ fn network_namespace_has_its_own_loopback() {
 /// loopback alone are refused, an address nothing has is unreachable, a
 /// network no route goes to is too, and an address the namespace does not
 /// have takes no bind; deleting one end deletes the other, and `lo` is not
-/// deleted.
+/// deleted; a peer goes to a namespace by the descriptor of a file a
+/// thread bound its own to, and another process finds it through a socket
+/// it made there, as netavark sends and finds a container's; the pair
+/// lasts while a mount or a descriptor holds that namespace.
 #[test]
 fn veth_pairs_and_a_bridge_join_namespaces() {
     c_guest_prints_on(
@@ -8661,7 +8664,10 @@ fn veth_pairs_and_a_bridge_join_namespaces() {
          B setup: 0 0 0 0, lo-only server 1\n\
          B accepted 10.1.0.1:0 at 10.1.0.2:7000: ping\n\
          B datagram from 10.1.0.1:0: u1\n\
-         B exited 0\n",
+         B exited 0\n\
+         hub: namespace bound to a file 0\n\
+         netavark: joined 0, back 0, made 0, peer there 1, here 0\n\
+         hub: pc while bound 1, held by a descriptor 1, held by nothing 0\n",
     );
 }
 

@@ -91,8 +91,9 @@ pub struct ProcRecord {
     /// The auxiliary vector its program started with (`/proc/<pid>/auxv`,
     /// where a debugger finds where the program was loaded).
     pub auxv: Vec<u8>,
-    /// The namespaces its threads are in apart from its own (records'
-    /// directories), which they hold as the process does its own.
+    /// The namespaces it holds apart from its own (records' directories):
+    /// those its threads are in, and those its namespace descriptors and
+    /// sockets are of, which they hold as the process does its own.
     pub held: Vec<Vec<u8>>,
     /// Its parent (the head of its line) is not its parent on the host:
     /// it was made with `CLONE_PARENT`, so its parent waits for it as a
@@ -937,8 +938,8 @@ pub fn own_auxv(auxv: &[u8]) {
     change_own(move |r| r.auxv = auxv.clone());
 }
 
-/// This process's threads are in the namespaces whose records are `held`
-/// besides its own.
+/// This process holds the namespaces and records whose directories are
+/// `held` besides its own namespaces ([`ProcRecord::held`]).
 pub fn own_held(held: Vec<Vec<u8>>) {
     let _ = change(me(), |r| r.held = held);
 }

@@ -700,6 +700,8 @@ impl<P: Platform> Kernel<P> {
         crate::fsshare::forked_child(t.fs);
         // Its descriptor table: its parent's still, or a copy.
         crate::fdgroup::forked_child(t.files);
+        // The namespaces its inherited descriptors hold.
+        crate::threadfs::forked_child();
         if t.clear_sighand {
             self.clear_handlers();
         }

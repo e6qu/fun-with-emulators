@@ -91,6 +91,10 @@ pub struct Links {
     /// The routes added to each namespace's main table (`RTM_NEWROUTE`),
     /// each through a link of fwe's (or a namespace's `lo`).
     routes: Vec<Added>,
+    /// The namespaces bound to paths in the live mount tables, each with
+    /// its table's record, as they were at the last change of the links or
+    /// of a binding ([`crate::shared::bound_namespaces`]).
+    bound: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// A route added to namespace `ns`, with its metric.
@@ -158,6 +162,11 @@ impl Data for Links {
             e.u32(r.route.index);
             e.u32(r.metric);
         }
+        e.u64(self.bound.len() as u64);
+        for (ns, table) in &self.bound {
+            e.bytes(ns);
+            e.bytes(table);
+        }
     }
 
     fn decode(d: &mut Dec) -> Self {
@@ -186,7 +195,9 @@ impl Data for Links {
                 Added { ns, route: HostRoute { family, dst, prefix, gateway, index }, metric }
             })
             .collect();
-        Links { next_id, indexes, links, nsids, routes }
+        let n = d.count(16);
+        let bound = (0..n).map(|_| (d.bytes(), d.bytes())).collect();
+        Links { next_id, indexes, links, nsids, routes, bound }
     }
 }
 
@@ -205,9 +216,12 @@ fn record() -> Option<&'static Record<Links>> {
     R.get_or_init(|| Record::named(&shared_name("netlinks"), 0, Links::default).ok()).as_ref()
 }
 
-/// The namespaces that are: the initial one, those a process is in, or
-/// one of its threads ([`crate::procreg`]), and the caller's own.
-fn live_namespaces() -> BTreeSet<Vec<u8>> {
+/// The namespaces that are, as Linux keeps one while anything holds it:
+/// the initial one, those a process is in or holds (by a thread, a
+/// namespace descriptor or a socket: [`crate::procreg`]), the caller's
+/// own, and those bound to paths (`bound`, [`fresh_bound`]) in a table
+/// that is (a live namespace's, or an initial one).
+fn live_namespaces(bound: &[(Vec<u8>, Vec<u8>)]) -> BTreeSet<Vec<u8>> {
     let mut live: BTreeSet<Vec<u8>> = BTreeSet::from([Vec::new()]);
     for (_, r) in crate::procreg::all() {
         live.extend(r.ns);
@@ -216,9 +230,33 @@ fn live_namespaces() -> BTreeSet<Vec<u8>> {
     if let Some(n) = crate::netns::current() {
         live.insert(n.dir().to_vec());
     }
+    let initial = format!("v{}-mnt-init-", crate::shared::FORMAT).into_bytes();
+    let held = bound.iter().filter(|(_, table)| {
+        live.contains(table)
+            || table.rsplit(|&b| b == b'/').next().is_some_and(|n| n.starts_with(&initial))
+    });
+    let held: Vec<Vec<u8>> = held.map(|(ns, _)| ns.clone()).collect();
+    live.extend(held);
     #[cfg(test)]
     live.extend(tests::LIVE.lock().unwrap().iter().cloned());
     live
+}
+
+/// A mount that bound a network namespace to a path went: the links take
+/// the bindings as they are now, and those of a namespace nothing holds
+/// any more go.
+pub fn bindings_changed() {
+    let _ = update(|_| Ok(()));
+}
+
+/// The namespaces bound to paths in the mount tables of the namespaces
+/// processes are in or hold, and in the initial tables, now.
+fn fresh_bound() -> Vec<(Vec<u8>, Vec<u8>)> {
+    let held: BTreeSet<Vec<u8>> = crate::procreg::all()
+        .into_iter()
+        .flat_map(|(_, r)| r.ns.into_iter().chain(r.held))
+        .collect();
+    crate::shared::bound_namespaces(&held)
 }
 
 /// The links that still are, of `all`, in namespaces `alive`: those of a
@@ -244,7 +282,7 @@ fn all() -> Vec<Link> {
     if t.links.is_empty() {
         return Vec::new();
     }
-    live(&t.links, &live_namespaces())
+    live(&t.links, &live_namespaces(&t.bound))
 }
 
 /// The id namespace `ns` has for namespace `other`, if it has one.
@@ -256,8 +294,10 @@ fn nsid(ns: &[u8], other: &[u8]) -> Option<i32> {
 /// dropped first.
 fn update<R>(f: impl FnOnce(&mut Links) -> Result<R, i32>) -> Result<R, i32> {
     let r = record().ok_or(errno::ENOMEM)?;
-    let alive = live_namespaces();
+    let bound = fresh_bound();
+    let alive = live_namespaces(&bound);
     r.update(|t| {
+        t.bound = bound;
         t.links = live(&t.links, &alive);
         t.indexes.retain(|ns, _| alive.contains(ns));
         t.nsids.retain(|(a, b), _| alive.contains(a) && alive.contains(b));

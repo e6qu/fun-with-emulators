@@ -2214,6 +2214,12 @@ Sockets and terminals are the host's; fwe translates their interfaces
     is empty), index, name, kind, state, MTU, addresses and routes. A
     veth end names its peer, a bridge port its bridge; a link goes with
     its namespace.
+    - A namespace lasts while a process or thread is in it, or holds it
+      by a namespace descriptor or a socket (each process's record lists
+      what it holds), or a live mount table binds it to a path.
+    - The bindings are taken from the mount tables at each change of the
+      links and as a binding goes, with the table each is in: one counts
+      while its table's namespace lasts (an initial table always).
   - **Reaching an address** (`netlinks::reach`): hop by hop, at most 16,
     the namespace's routes find the link and the segment the veth pairs
     and bridges that are up join, and the namespace on it with the

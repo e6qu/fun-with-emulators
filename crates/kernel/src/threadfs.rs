@@ -54,13 +54,33 @@ fn owners<R>(f: impl FnOnce(&mut HashMap<i32, Own>) -> R) -> R {
 }
 
 /// Show in the process's record the shared state it holds besides its
-/// namespaces: those the threads' own views are in, and the record of the
-/// view it shares with other processes ([`crate::fsshare`]).
+/// namespaces: those the threads' own views are in, those its namespace
+/// descriptors and sockets hold, and the records of the view and the
+/// descriptor table it shares with other processes ([`crate::fsshare`],
+/// [`crate::fdgroup`]).
 pub(crate) fn publish_held() {
+    crate::procreg::own_held(held());
+}
+
+/// What [`publish_held`] shows.
+fn held() -> Vec<Vec<u8>> {
     let mut held: Vec<Vec<u8>> = owners(|o| o.values().flat_map(|w| w.fs.ns_dirs()).collect());
+    held.extend(crate::nsfd::held_dirs());
+    held.extend(crate::fdmarks::take_held_nets());
     held.extend(crate::fsshare::dir());
     held.extend(crate::fdgroup::dir());
-    crate::procreg::own_held(held);
+    held.sort();
+    held.dedup();
+    held
+}
+
+/// A fork child, whose record holds nothing yet: it shows what it holds
+/// through the descriptors it inherited, if anything.
+pub(crate) fn forked_child() {
+    let held = held();
+    if !held.is_empty() {
+        crate::procreg::own_held(held);
+    }
 }
 
 /// Run `f` (a host `fork`) with the registry's lock held, released in both

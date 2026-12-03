@@ -1589,18 +1589,38 @@ pub mod store {
         pub fn update<R>(&self, f: impl FnOnce(&mut Table) -> Result<R, i32>) -> Result<R, i32> {
             let mut out = Vec::new();
             let before = OWN.with(|o| o.replace(Some(self.dir().to_vec())));
+            let mut unbound = false;
             let r = self.0.update(|t| {
+                let had = bound_nets(t);
                 let r = f(t);
                 out = std::mem::take(&mut t.outbox);
+                let has = bound_nets(t);
+                unbound = had.iter().any(|d| !has.contains(d));
                 r
             });
             OWN.with(|o| o.replace(before));
+            // A network namespace no mount holds now can have gone, and
+            // its links with it.
+            if unbound {
+                crate::netlinks::bindings_changed();
+            }
             let r = r?;
             for ev in out {
                 spread(self.dir(), &ev);
             }
             Ok(r)
         }
+    }
+
+    /// The network namespaces table `t` binds to paths (nsfs mounts).
+    fn bound_nets(t: &Table) -> Vec<Vec<u8>> {
+        t.mounts
+            .iter()
+            .filter_map(|m| match &m.source {
+                super::Source::Ns(n) if n.kind == fwe_abi::clone::CLONE_NEWNET => n.dir.clone(),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The count of peer groups, which every namespace's share.

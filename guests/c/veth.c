@@ -9,7 +9,12 @@
  * then A reaches B through the bridge and the hub through the pair, by
  * TCP and UDP, each side seeing the other's address, and is refused where
  * Linux refuses. Last, the hub deletes its end of A's bridge pair, which
- * takes A's end with it.
+ * takes A's end with it. Then, as Podman and netavark do: a thread
+ * unshares a network namespace and binds it to a file; another process
+ * opens the file, makes a netlink socket there and comes back, makes a
+ * pair whose peer goes there by the file's descriptor, and finds the peer
+ * through that socket. The pair lasts while the mount or a descriptor
+ * holds the namespace, and goes with it.
  *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */
@@ -58,6 +63,15 @@ int fork(void);
 int waitpid(int pid, int *status, int options);
 void _exit(int status);
 int unshare(int flags);
+int setns(int fd, int type);
+int open(const char *path, int flags, ...);
+int unlink(const char *path);
+int mount(const char *source, const char *target, const char *type, unsigned long flags,
+          const void *data);
+int umount2(const char *target, int flags);
+typedef unsigned long pthread_t;
+int pthread_create(pthread_t *t, const void *attr, void *(*f)(void *), void *arg);
+int pthread_join(pthread_t t, void **result);
 int ioctl(int fd, unsigned long req, ...);
 unsigned if_nametoindex(const char *name);
 int *__errno_location(void);
@@ -76,6 +90,12 @@ int strcmp(const char *a, const char *b);
 #define SOCK_RAW 3
 #define CLONE_NEWNET 0x40000000
 #define CLONE_NEWUSER 0x10000000
+#define CLONE_NEWNS 0x00020000
+#define O_RDONLY 0
+#define O_CREAT 0100
+#define O_CLOEXEC 02000000
+#define MS_BIND 4096
+#define MNT_DETACH 2
 #define SIOCGIFFLAGS 0x8913
 #define SIOCSIFFLAGS 0x8914
 #define IFF_UP 1
@@ -83,6 +103,7 @@ int strcmp(const char *a, const char *b);
 #define errno (*__errno_location())
 
 #define RTM_NEWLINK 16
+#define RTM_GETLINK 18
 #define RTM_SETLINK 19
 #define RTM_DELLINK 17
 #define RTM_NEWADDR 20
@@ -96,6 +117,7 @@ int strcmp(const char *a, const char *b);
 #define IFLA_MASTER 10
 #define IFLA_LINKINFO 18
 #define IFLA_NET_NS_PID 19
+#define IFLA_NET_NS_FD 28
 #define IFLA_INFO_KIND 1
 #define IFLA_INFO_DATA 2
 #define VETH_INFO_PEER 1
@@ -208,8 +230,9 @@ static int request(struct msg *m) {
     return e;
 }
 
-/* `ip link add NAME type veth peer name PEER [netns PID]` (`pid` 0: here). */
-static int add_veth(const char *name, const char *peer, int pid) {
+/* `ip link add NAME type veth peer name PEER`, the peer in the namespace
+   of process `pid` (0: here) or of descriptor `nsfd` (-1: none). */
+static int add_veth_to(const char *name, const char *peer, int pid, int nsfd) {
     struct msg m;
     start(&m, RTM_NEWLINK, NLM_F_CREATE | NLM_F_EXCL);
     fixed(&m, 16);
@@ -221,10 +244,37 @@ static int add_veth(const char *name, const char *peer, int pid) {
     fixed(&m, 16);
     attr(&m, IFLA_IFNAME, peer, (unsigned)strlen(peer) + 1);
     if (pid) attr(&m, IFLA_NET_NS_PID, &pid, 4);
+    if (nsfd >= 0) attr(&m, IFLA_NET_NS_FD, &nsfd, 4);
     end(&m, p);
     end(&m, data);
     end(&m, info);
     return request(&m);
+}
+
+/* `ip link add NAME type veth peer name PEER [netns PID]` (`pid` 0: here). */
+static int add_veth(const char *name, const char *peer, int pid) {
+    return add_veth_to(name, peer, pid, -1);
+}
+
+/* The index of link NAME, asked through netlink socket `fd` (in its
+   namespace): the index, or a negative errno. */
+static int index_on(int fd, const char *name) {
+    struct msg m;
+    start(&m, RTM_GETLINK, 0);
+    fixed(&m, 16);
+    attr(&m, IFLA_IFNAME, name, (unsigned)strlen(name) + 1);
+    put32(m.b, m.len);
+    struct sockaddr_nl k;
+    memset(&k, 0, sizeof k);
+    k.nl_family = AF_NETLINK;
+    if (sendto(fd, m.b, m.len, 0, &k, sizeof k) < 0) return -errno;
+    unsigned char r[1024];
+    long n = recv(fd, r, sizeof r, 0);
+    unsigned short type;
+    memcpy(&type, r + 4, 2);
+    int v;
+    memcpy(&v, r + (type == NLMSG_ERROR ? 16 : 20), 4);
+    return n < 24 ? -1000 : v;
 }
 
 /* `ip link add NAME type bridge`. */
@@ -431,8 +481,16 @@ static void child_a(int go, int b_ready, int hub_ready, int deleted, int done) {
     _exit(0);
 }
 
+/* A thread's own network namespace, bound to the file `path` names, as
+   Podman makes a container's: 0, or the step that failed. */
+static void *bind_own_net(void *path) {
+    if (unshare(CLONE_NEWNET) != 0) return (void *)1;
+    if (mount("/proc/thread-self/ns/net", path, 0, MS_BIND, 0) != 0) return (void *)2;
+    return 0;
+}
+
 int main(void) {
-    if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0) {
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS) != 0) {
         printf("unshare: errno %d\n", errno);
         return 1;
     }
@@ -485,5 +543,37 @@ int main(void) {
     signal_to(report[1]);
     waitpid(b, &st, 0);
     printf("B exited %d\n", st);
+    const char *path = "/veth-netns";
+    close(open(path, O_CREAT | O_CLOEXEC, 0600));
+    pthread_t t;
+    void *bound = (void *)9;
+    pthread_create(&t, 0, bind_own_net, (void *)path);
+    pthread_join(t, &bound);
+    printf("hub: namespace bound to a file %ld\n", (long)bound);
+    fflush(0);
+    int nv = fork();
+    if (nv == 0) {
+        int nsfd = open(path, O_RDONLY | O_CLOEXEC);
+        int home = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
+        int joined = setns(nsfd, CLONE_NEWNET);
+        int there = socket(AF_NETLINK, SOCK_DGRAM | O_CLOEXEC, 0);
+        int back = setns(home, CLONE_NEWNET);
+        int made = add_veth_to("pc", "eth0", 0, nsfd);
+        printf("netavark: joined %d, back %d, made %d, peer there %d, here %d\n", joined, back,
+               made, index_on(there, "eth0") > 0, if_nametoindex("eth0") != 0);
+        fflush(0);
+        _exit(0);
+    }
+    waitpid(nv, &st, 0);
+    /* The namespace lasts while a mount or a descriptor holds it, and its
+       links with it: the hub's end of the pair goes once nothing does. */
+    int while_bound = if_nametoindex("pc") != 0;
+    int nsfd = open(path, O_RDONLY | O_CLOEXEC);
+    umount2(path, MNT_DETACH);
+    int held = if_nametoindex("pc") != 0;
+    close(nsfd);
+    printf("hub: pc while bound %d, held by a descriptor %d, held by nothing %d\n", while_bound, held,
+           if_nametoindex("pc") != 0);
+    unlink(path);
     return 0;
 }

@@ -1262,6 +1262,9 @@ impl<P: Platform> Kernel<P> {
         // The listening sockets it holds whose connections are forwarded.
         #[cfg(not(target_os = "linux"))]
         forward::inherited();
+        // What it holds now: no thread of the old program's, and only the
+        // descriptors the exec kept.
+        threadfs::publish_held();
         Ok(())
     }
 
