@@ -61,8 +61,8 @@ options:
   --runsc-patched
                run it in gVisor's 16 KiB port, natively or with --vm
   --gvisor-network=MODE
-               the sandbox's network, runsc's --network (none by default;
-               host, sandbox)
+               the sandbox's network, runsc's --network: none (loopback
+               alone, the default) or host (the Mac's, through fwe)
   --runsc-debug-log=DIR
                runsc's debug log, a file for each of its processes, in DIR,
                a directory in the root (runsc's --debug --debug-log)
@@ -158,7 +158,14 @@ fn main() -> ExitCode {
         match arg.as_bytes() {
             a if gvisor::Asked::of(a).is_some() => asked.extend(gvisor::Asked::of(a)),
             a if a.starts_with(b"--gvisor-network=") => {
-                network = String::from_utf8_lossy(&a[b"--gvisor-network=".len()..]).into_owned();
+                let mode = String::from_utf8_lossy(&a[b"--gvisor-network=".len()..]).into_owned();
+                match gvisor::network(&mode) {
+                    Ok(m) => network = m.into(),
+                    Err(e) => {
+                        eprintln!("fwe: {e}\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
             }
             a if a.starts_with(b"--runsc-debug-log=") => {
                 let dir = String::from_utf8_lossy(&a[b"--runsc-debug-log=".len()..]).into_owned();
@@ -335,6 +342,11 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
+        let root = options.root.clone().unwrap_or_else(|| PathBuf::from("/"));
+        if let Err(e) = gvisor::runnable_in(&dir, &root) {
+            eprintln!("fwe: gVisor's runsc ({}): {e}", build.name());
+            return ExitCode::from(2);
+        }
         options.bind_read_only = Some((dir, gvisor::POINT.to_vec()));
         guest_args = gvisor::argv(&network, debug_log.as_deref(), guest_args);
     } else if network != "none" || debug_log.is_some() {

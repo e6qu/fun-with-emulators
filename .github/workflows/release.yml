@@ -97,8 +97,10 @@ jobs:
           fi
           mkdir -p "gvisor-dist/v$version"
           for b in asahi-16k upstream; do
+            # The build whole: runsc, gvisor-bin, the licenses and NOTICE
+            # (and the port's patch).
             tar -czf "gvisor-dist/v$version/fwe-$version-gvisor-$b.tar.gz" \
-              -C "$RUNNER_TEMP/gvisor/$b" runsc gvisor-bin
+              -C "$RUNNER_TEMP/gvisor/$b" .
           done
           (cd "gvisor-dist/v$version" && shasum -a 256 fwe-*-gvisor-*.tar.gz > "fwe-$version-gvisor.sha256")
           cat "gvisor-dist/v$version/fwe-$version-gvisor.sha256"

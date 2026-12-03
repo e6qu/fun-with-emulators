@@ -5369,7 +5369,8 @@ fn hv_upstream_runsc_runs_a_program_in_the_vm() {
 
 /// The directory of gVisor's builds `--gvisor` takes in place of fwe's
 /// release's (`upstream/` and `asahi-16k/`, as `tools/gvisor/build.py`
-/// makes each), if `FWE_GVISOR` names one (CI's `runsc-16k` job).
+/// makes each), if `FWE_GVISOR` names one (CI's `runsc-16k` job, and the
+/// self-hosted `hypervisor` job's upstream runsc).
 fn gvisor_builds() -> Option<PathBuf> {
     let dir = std::env::var_os("FWE_GVISOR").map(PathBuf::from);
     if dir.is_none() {
@@ -5391,10 +5392,12 @@ fn gvisor_root(tag: &str) -> PathBuf {
 }
 
 /// `--gvisor` runs a program in gVisor natively, in its 16 KiB port: runsc,
-/// from the builds `FWE_GVISOR` names, shown read-only at its guest path,
-/// runs it with `runsc do` in the root fwe was given, as root, its sandbox
-/// without a network (loopback only); the option's choice of build, and
-/// its refusals, are the `fwe` binary's unit tests'.
+/// from the builds `FWE_GVISOR` names, shown at its guest path, runs it
+/// with `runsc do` in the root fwe was given, as root, its sandbox without
+/// a network (loopback only). The option's choice of build and its
+/// refusals are the `fwe` binary's unit tests'; that the directory is
+/// shown read-only is the kernel's
+/// (`a_host_directory_bound_read_only_is_only_this_views`).
 #[test]
 fn the_gvisor_option_runs_a_program_with_runsc() {
     let Some(builds) = gvisor_builds() else { return };
@@ -5421,6 +5424,55 @@ fn the_gvisor_option_runs_a_program_with_runsc() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// `--gvisor-network=host` gives the sandbox the Mac's network, through
+/// fwe's sockets: a program in gVisor connects to a server of the test's
+/// on the Mac's loopback and sends it a line, which the server answers by
+/// closing.
+#[test]
+fn the_gvisor_option_reaches_the_host_network_with_runsc() {
+    use std::io::BufRead;
+    let Some(builds) = gvisor_builds() else { return };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Bounded: a program that never connects leaves it nothing.
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(900);
+        let stream = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(_) => return String::new(),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(600))).unwrap();
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(&stream).read_line(&mut line);
+        line
+    });
+    let root = gvisor_root("gvisor-host-net");
+    let trace = root.join("tmp/gvisor-host-net.trace");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+    cmd.env("FWE_GVISOR", &builds);
+    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    cmd.args(["--gvisor", "--gvisor-network=host", "--root"]).arg(&root).args([
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        format!("echo through gVisor | nc 127.0.0.1 {port}; echo sent"),
+    ]);
+    let out = run_bounded_for(cmd, &[], Duration::from_secs(900));
+    if !out.status.success() {
+        print_last_calls(&trace);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(stdout(&out), "sent\n", "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(server.join().unwrap(), "through gVisor\n");
 }
 
 /// What the user's runs of podman in a [`runsc_podman_root`] need set.
@@ -7886,6 +7938,40 @@ fn a_shared_address_space_changes_without_a_hole() {
         "sharedremap",
         &[],
         "replaced: 3000, refused: 3000\nchild read: yes, ended: 0\nfaults: 0, EFAULT: 0\n",
+    );
+}
+
+/// What a process's address space holds as it comes to share it
+/// (`CLONE_VM`): a futex wait begun before, keyed by the process then, is
+/// woken by the partner after; a memfd's private mapping, mapped before or
+/// after, holds what the partner reads into it, seen by both, the file
+/// unchanged (guests/c/groupformed.c).
+#[test]
+fn an_address_space_keeps_its_waits_and_views_as_it_is_shared() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "groupformed",
+        &[],
+        "a waiter from before the clone, woken by the partner: yes\n\
+         read into a memfd's private mapping before the clone: partner ok, seen: yes, \
+         the file unchanged: yes\n\
+         read into a memfd's private mapping after the clone: partner ok, seen: yes, \
+         the file unchanged: yes\n",
+    );
+}
+
+/// A tracer attaching to a child in a job-control stop sees the stop:
+/// `PTRACE_ATTACH`'s as its SIGSTOP's, `PTRACE_SEIZE`'s as a group-stop
+/// (`PTRACE_EVENT_STOP`), and no continue is reported to the parent, as
+/// on Linux (guests/c/stopseize.c).
+#[test]
+fn a_tracer_sees_a_stopped_child_stop_for_it() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "stopseize",
+        &[],
+        "attach: stopped 1, signal 19, event 0, a continue reported: no\n\
+         seize: stopped 1, signal 19, event 128, a continue reported: no\n",
     );
 }
 

@@ -1165,19 +1165,21 @@ def jit_runtime(a, fwe, guest_env, results, name, manifest, program, script):
 LIMIT = 300
 
 
-def run_limited(cmd, name, env=None):
+def run_limited(cmd, name, env=None, limit=LIMIT, keep=None):
     """`cmd` run as `subprocess.run` with its output captured as text (in
-    environment `env`, or this one's), for at most LIMIT seconds. Past
+    environment `env`, or this one's), for at most `limit` seconds. Past
     them, each of its processes is sampled
     (`bench-<name>-hung-<pid>.sample`, uploaded with the results; what is
     on top of its threads' stacks printed), the host's Unix sockets are
-    listed ([`hung_sockets`]), they are ended, and the benchmarks fail. Its processes are its descendants and, for a run under
+    listed ([`hung_sockets`]), they are ended, `keep` (if given) is handed
+    what they wrote, and the benchmarks fail. Its processes are its
+    descendants and, for a run under
     fwe, every process of fwe's on its root: a daemon a guest started (a
     database's server) has left the session and its parent."""
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          errors="replace", start_new_session=True, env=env)
     try:
-        out, err = p.communicate(timeout=LIMIT)
+        out, err = p.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
         slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
         pids = processes_of(p, cmd[cmd.index("--root") + 1] if "--root" in cmd else None)
@@ -1190,11 +1192,14 @@ def run_limited(cmd, name, env=None):
             except OSError:
                 continue
             top = text.split("Sort by top of stack", 1)[-1].split("\n\n", 1)[0].splitlines()[1:25]
-            print(f"{name}: process {pid} after {LIMIT} s, on top of its stacks:\n"
+            print(f"{name}: process {pid} after {limit} s, on top of its stacks:\n"
                   + "\n".join(top), file=sys.stderr)
         hung_sockets(slug, name, pids)
         if "--root" in cmd:
-            hung_guests(cmd[0], cmd[cmd.index("--root") + 1], slug, name, pids, env)
+            # fwe is what comes before `--root` (`env -i ...` can come
+            # before it).
+            at = cmd.index("--root")
+            hung_guests(cmd[at - 1], cmd[at + 1], slug, name, pids, env)
         os.killpg(p.pid, signal.SIGKILL)
         for pid in pids:
             try:
@@ -1202,7 +1207,9 @@ def run_limited(cmd, name, env=None):
             except OSError:
                 pass
         out, err = p.communicate()
-        sys.exit(f"{name}: still running after {LIMIT} s: {cmd}\nits error output's end: "
+        if keep:
+            keep(out, err)
+        sys.exit(f"{name}: still running after {limit} s: {cmd}\nits error output's end: "
                  f"{err[-3000:]}")
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
@@ -2714,7 +2721,7 @@ def render(results):
     return "\n".join(lines)
 
 
-# The row of the JDK workload in gVisor, and how long one run of it may take.
+# The row of the JDK workload in gVisor, and the longest one run of it is given.
 RUNSC_ROW = "JDK in gVisor (s)"
 RUNSC_LIMIT = 1800
 
@@ -2769,26 +2776,42 @@ def runsc(a):
     src = os.path.join(rootfs, "tmp/jdksrc")
     shutil.rmtree(src, ignore_errors=True)
     shutil.copytree(JDK_SRC, src)
+    kept = os.path.abspath(f"bench-runsc-{side.lower()}-failed")
+
+    def keep(how, out, err):
+        """A failed run's whole output and runsc's logs, kept for CI's
+        artifact."""
+        removed(kept)
+        os.makedirs(kept)
+        # (None where the run ended before runsc started.)
+        if os.path.isdir(logs):
+            if a.fwe is None:
+                # Written by runsc as root.
+                subprocess.run(["sudo", "chmod", "-R", "a+rX", logs], check=True)
+            shutil.copytree(logs, os.path.join(kept, "runsc-logs"))
+        with open(os.path.join(kept, "output.txt"), "w") as f:
+            f.write(f"{how}\n--- stdout\n{out}\n--- stderr\n{err}")
+
     # Three rounds, the best kept, as the other workloads.
     times = []
     for _ in range(3):
         start = time.perf_counter()
-        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           errors="replace", timeout=RUNSC_LIMIT)
+        if a.fwe is None:
+            try:
+                r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
+                                   text=True, errors="replace", timeout=RUNSC_LIMIT)
+            except subprocess.TimeoutExpired as e:
+                keep(f"still running after {RUNSC_LIMIT} s", e.stdout or "", e.stderr or "")
+                sys.exit(f"{RUNSC_ROW} {side}: still running after {RUNSC_LIMIT} s, all of it "
+                         f"in {kept}")
+        else:
+            # Its processes sampled and ended at a hang ([`run_limited`]).
+            r = run_limited(cmd, f"{RUNSC_ROW} {side}", limit=RUNSC_LIMIT,
+                            keep=lambda out, err: keep(f"still running after {RUNSC_LIMIT} s",
+                                                       out, err))
         times.append(time.perf_counter() - start)
         if r.returncode != 0 or not r.stdout.endswith("done\n"):
-            # The whole output and runsc's logs kept for CI's artifact.
-            kept = os.path.abspath(f"bench-runsc-{side.lower()}-failed")
-            removed(kept)
-            os.makedirs(kept)
-            # (None where the run ended before runsc started.)
-            if os.path.isdir(logs):
-                if a.fwe is None:
-                    # Written by runsc as root.
-                    subprocess.run(["sudo", "chmod", "-R", "a+rX", logs], check=True)
-                shutil.copytree(logs, os.path.join(kept, "runsc-logs"))
-            with open(os.path.join(kept, "output.txt"), "w") as f:
-                f.write(f"exit {r.returncode}\n--- stdout\n{r.stdout}\n--- stderr\n{r.stderr}")
+            keep(f"exit {r.returncode}", r.stdout, r.stderr)
             sys.exit(f"{RUNSC_ROW} {side} failed ({r.returncode}), all of it in {kept}: "
                      f"{r.stderr[-3000:]}\nits output: {r.stdout[-6000:]}")
     print(f"{RUNSC_ROW}: rounds " + ", ".join(f"{t:.2f}" for t in times), file=sys.stderr)
