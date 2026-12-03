@@ -53,6 +53,9 @@ struct ifreq {
 int socket(int domain, int type, int protocol);
 int bind(int fd, const void *addr, socklen_t len);
 int listen(int fd, int backlog);
+int setsockopt(int fd, int level, int name, const void *value, socklen_t len);
+#define SOL_SOCKET 1
+#define SO_REUSEADDR 2
 int accept(int fd, void *addr, socklen_t *len);
 int connect(int fd, const void *addr, socklen_t len);
 int getsockname(int fd, void *addr, socklen_t *len);
@@ -515,15 +518,17 @@ static int initial(void) {
         wait_on(go[0]);
         int e = add_addr("eth0", cl, 24) || set_up("eth0", 0) || lo_up();
         int u = socket(AF_INET, SOCK_DGRAM, 0);
-        struct sockaddr_in to = at(gw, 5353), from;
-        sendto(u, "q", 1, 0, &to, sizeof to);
+        struct sockaddr_in to = at(gw, 53), from, any = at(0, 0);
+        /* Bound first, to any address, as musl's resolver binds. */
+        bind(u, &any, sizeof any);
+        sendto(u, "q", 1, 0x4000 /* MSG_NOSIGNAL */, &to, sizeof to);
         socklen_t n = sizeof from;
         char buf[8];
         long got = recvfrom(u, buf, sizeof buf, 0, &from, &n);
         printf("namespace: setup %d, answer %.*s from the gateway's port %d\n", e,
                (int)(got > 0 ? got : 0), buf,
-               from.sin_addr == gw && from.sin_port == htons(5353));
-        int t = dial(at(gw, 5354));
+               from.sin_addr == gw && from.sin_port == htons(53));
+        int t = dial(at(gw, 53));
         got = t < 0 ? 0 : recv(t, buf, sizeof buf, 0);
         printf("namespace: stream from the gateway: %.*s\n", (int)(got > 0 ? got : 0), buf);
         fflush(0);
@@ -533,9 +538,14 @@ static int initial(void) {
     int e1 = add_bridge(br), e2 = add_addr(br, gw, 24), e3 = set_up(br, 0);
     int e4 = add_veth(hv, "eth0", c), e5 = set_up(hv, br);
     int u = socket(AF_INET, SOCK_DGRAM, 0);
-    struct sockaddr_in a = at(gw, 5353), peer;
+    struct sockaddr_in a = at(gw, 53), peer;
     int e6 = bind(u, &a, sizeof a);
-    int t = serve(at(gw, 5354));
+    /* With SO_REUSEADDR, as aardvark-dns binds: a run before this one left
+       its connection in TIME_WAIT. */
+    int t = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    setsockopt(t, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in ta = at(gw, 53);
+    if (bind(t, &ta, sizeof ta) != 0 || listen(t, 4) != 0) t = -1;
     printf("initial: setup %d %d %d %d %d, bound %d %d\n", e1, e2, e3, e4, e5, e6, t >= 0);
     fflush(0);
     signal_to(go[1]);

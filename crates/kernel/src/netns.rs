@@ -276,8 +276,10 @@ fn host_port(net: &Record<Net>, proto: u8, port: u16) -> Option<u16> {
 }
 
 /// Whether host loopback port `host` of `proto` is still bound by someone
-/// (a mapping to it is not stale).
-fn in_use(proto: u8, v6: bool, host: u16) -> bool {
+/// (a mapping to it is not stale), as a bind with `reuse` (the binder's
+/// `SO_REUSEADDR`) sees it: Linux lets such a bind take a port that only
+/// connections in `TIME_WAIT` hold, and so does the host's probe.
+fn in_use(proto: u8, v6: bool, host: u16, reuse: bool) -> bool {
     let (fam, ty) = (
         if v6 { libc::AF_INET6 } else { libc::AF_INET },
         if proto == UDP { libc::SOCK_DGRAM } else { libc::SOCK_STREAM },
@@ -299,6 +301,7 @@ fn in_use(proto: u8, v6: bool, host: u16) -> bool {
         }
         set_port(&mut hb, host);
         set_loopback(&mut hb, v6);
+        reuse_addr(s, reuse);
         let free = libc::bind(s, hb.as_ptr().cast(), len as libc::socklen_t) == 0;
         libc::close(s);
         !free
@@ -320,8 +323,9 @@ fn host_low_ports() -> Option<&'static Record<Net>> {
 const V6: u8 = 0x80;
 
 /// Whether host port `port` of address `hb`, for `proto`, is still bound
-/// by someone (a mapping to it is not stale).
-fn in_use_at(proto: u8, hb: &[u8], port: u16) -> bool {
+/// by someone (a mapping to it is not stale), as a bind with `reuse` sees
+/// it ([`in_use`]).
+fn in_use_at(proto: u8, hb: &[u8], port: u16, reuse: bool) -> bool {
     let fam = family(hb);
     let ty = if proto & !V6 == UDP { libc::SOCK_DGRAM } else { libc::SOCK_STREAM };
     let len = if fam == libc::AF_INET6 { 28 } else { 16 };
@@ -334,10 +338,46 @@ fn in_use_at(proto: u8, hb: &[u8], port: u16) -> bool {
         if s < 0 {
             return true;
         }
+        reuse_addr(s, reuse);
         let free = libc::bind(s, a.as_ptr().cast(), len as libc::socklen_t) == 0;
         libc::close(s);
         !free
     }
+}
+
+/// Host socket `s` (a probe of fwe's own) set to bind as one with
+/// `SO_REUSEADDR` does, if `reuse`.
+fn reuse_addr(s: i32, reuse: bool) {
+    if reuse {
+        let one: libc::c_int = 1;
+        // SAFETY: a valid option value on a socket of our own.
+        unsafe {
+            libc::setsockopt(
+                s,
+                libc::SOL_SOCKET,
+                libc::SO_REUSEADDR,
+                (&one as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+    }
+}
+
+/// Whether guest socket `fd` (a host socket) binds with `SO_REUSEADDR`.
+fn reuses_addr(fd: i32) -> bool {
+    let mut v: libc::c_int = 0;
+    let mut n = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: a valid out-parameter of the size given.
+    let r = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR,
+            (&mut v as *mut libc::c_int).cast(),
+            &mut n,
+        )
+    };
+    r == 0 && v != 0
 }
 
 /// The key of a port of `fd` at `a` in [`host_low_ports`].
@@ -410,7 +450,7 @@ fn host_bind_prepare(fd: i32, hb: &mut [u8], may_low: bool) -> Result<Option<Pla
                     return Err(errno::EACCES);
                 }
                 if let Some(h) = host_port(t, proto, a.port)
-                    && in_use(proto, a.v6, h)
+                    && in_use(proto, a.v6, h, reuses_addr(fd))
                 {
                     return Err(errno::EADDRINUSE);
                 }
@@ -428,7 +468,7 @@ fn host_bind_prepare(fd: i32, hb: &mut [u8], may_low: bool) -> Result<Option<Pla
     let Some(t) = host_low_ports() else { return Ok(None) };
     let key = host_key(fd, &a);
     if let Some(h) = host_port(t, key, a.port)
-        && in_use_at(key, hb, h)
+        && in_use_at(key, hb, h, reuses_addr(fd))
     {
         return Err(errno::EADDRINUSE);
     }
@@ -472,7 +512,7 @@ pub fn bind_prepare(fd: i32, hb: &mut [u8], may_low: bool) -> Result<Option<Plan
             return Err(errno::EACCES);
         }
         if let Some(h) = host_port(&net, proto, a.port)
-            && in_use(proto, a.v6, h)
+            && in_use(proto, a.v6, h, reuses_addr(fd))
         {
             return Err(errno::EADDRINUSE);
         }
@@ -534,7 +574,7 @@ pub fn connect_prepare(fd: i32, hb: &mut [u8]) -> Result<(), i32> {
         {
             let key = host_key(fd, &a);
             if let Some(h) = host_port(t, key, a.port)
-                && in_use_at(key, hb, h)
+                && in_use_at(key, hb, h, true)
             {
                 set_port(hb, h);
             }
@@ -577,6 +617,15 @@ pub fn connect_prepare(fd: i32, hb: &mut [u8]) -> Result<(), i32> {
         }
     }
     Ok(())
+}
+
+/// Note in the trace file, when the run traces to one, where socket `fd`'s
+/// connection or datagram to `dst` port `port` went: what no system call's
+/// result shows.
+fn note_path(fd: i32, dst: &[u8], port: u16, how: &str) {
+    if crate::trace::file().is_some() {
+        crate::trace::note_to_file(&format!("socket {fd} to {dst:?} port {port}: {how}"));
+    }
 }
 
 /// [`connect_prepare`] of `fd` (of `proto`) in the namespace whose record
@@ -624,10 +673,14 @@ fn connect_link(
     let r = match crate::netlinks::reach(from, proto, &dst, a.port, bound.as_deref(), sport) {
         Ok(r) => r,
         // A datagram nothing takes is lost.
-        Err(errno::EHOSTUNREACH | errno::ETIMEDOUT) if proto == UDP => {
+        Err(e @ (errno::EHOSTUNREACH | errno::ETIMEDOUT)) if proto == UDP => {
+            note_path(fd, &dst, a.port, &format!("lost (errno {e})"));
             return sunk(hb).map(|_| ());
         }
-        Err(e) => return Err(e),
+        Err(e) => {
+            note_path(fd, &dst, a.port, &format!("refused (errno {e})"));
+            return Err(e);
+        }
     };
     let mac = r.ns.is_empty() && !r.beyond && !crate::netlinks::has_addr(b"", &r.dst);
     if r.beyond || mac {
@@ -640,6 +693,7 @@ fn connect_link(
         return Ok(());
     }
     if r.beyond {
+        note_path(fd, &dst, a.port, &format!("beyond, to {:?} port {}", r.dst, r.dport));
         return own_end_beyond(fd, own, mark, proto, a.v6, r.src);
     }
     let (_, sport, shost) = own_end(fd, own, mark, proto, a.v6, r.src)?;
@@ -664,10 +718,27 @@ fn connect_link(
                 set_port(hb, r.dport);
                 r.dport
             }
-            None if proto == TCP => return Err(errno::ECONNREFUSED),
-            None => sunk(hb)?,
+            None if proto == TCP => {
+                note_path(fd, &dst, a.port, "refused: nothing bound there");
+                return Err(errno::ECONNREFUSED);
+            }
+            None => {
+                note_path(fd, &dst, a.port, "lost: nothing bound there");
+                sunk(hb)?
+            }
         }
     };
+    note_path(
+        fd,
+        &dst,
+        a.port,
+        &format!(
+            "reached namespace {:?} at {:?} port {}, host port {dhost}",
+            String::from_utf8_lossy(&r.ns),
+            r.dst,
+            r.dport
+        ),
+    );
     let key = proto | if a.v6 { V6 } else { 0 };
     let path = crate::netlinks::Path {
         src: r.seen,
