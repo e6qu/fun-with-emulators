@@ -1460,13 +1460,17 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
     if !held {
         let len = if family(hb) == libc::AF_INET6 { 28 } else { 16 };
         let to = hb[..len].to_vec();
+        // Only a connection to a listener with a filter is looked at.
+        crate::sockfilter::at(&to, true)?;
         let dst = linux_ip_and_port(src)?;
         // The source a SYN carries: the socket's port, given one now if it
-        // has none (as Linux gives one at connect).
+        // has none (as Linux gives one at connect), on the listener's
+        // address, which is the one a connection on this Mac comes from.
         if guest_end(fd, false).is_none_or(|(_, p)| p == 0) {
-            let (any, alen) = crate::netns::host_address(family(hb) == libc::AF_INET6, false);
+            let mut at = to.clone();
+            at[2..4].copy_from_slice(&[0, 0]);
             // SAFETY: a valid address of its length on the guest's socket.
-            unsafe { libc::bind(fd, any.as_ptr().cast(), alen as libc::socklen_t) };
+            unsafe { libc::bind(fd, at.as_ptr().cast(), len as libc::socklen_t) };
         }
         let from = guest_end(fd, false)?;
         if syn_passes(fd, &to, &from, &dst)? {
