@@ -11,7 +11,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 const O_RDONLY: u64 = 0;
 const O_RDWR: i32 = 2;
 const O_CREAT: i32 = 0o100;
-const O_DIRECTORY: i32 = 0o200000;
+const O_DIRECTORY: i32 = 0o40000;
+const O_PATH: i32 = 0o10000000;
+const O_CLOEXEC: i32 = 0o2000000;
+const RESOLVE_NO_XDEV: u64 = 1;
+const RESOLVE_NO_MAGICLINKS: u64 = 2;
 const RESOLVE_NO_SYMLINKS: u64 = 4;
 const RESOLVE_BENEATH: u64 = 8;
 const RESOLVE_IN_ROOT: u64 = 0x10;
@@ -59,6 +63,7 @@ unsafe extern "C" {
     fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn pipe(fds: *mut i32) -> i32;
     fn symlink(target: *const c_char, path: *const c_char) -> i32;
+    fn readlinkat(dir: i32, path: *const c_char, buf: *mut c_char, len: usize) -> isize;
     fn epoll_create1(flags: i32) -> i32;
     fn epoll_ctl(ep: i32, op: i32, fd: i32, ev: *mut EpollEvent) -> i32;
     fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64)
@@ -83,7 +88,12 @@ fn c(s: &str) -> CString {
 /// `openat2` of `path` from `dir` with `resolve`: the descriptor, or the
 /// errno negated.
 fn openat2(dir: i32, path: &str, resolve: u64) -> i64 {
-    let how: [u64; 3] = [O_RDONLY, 0, resolve];
+    openat2_with(dir, path, O_RDONLY, resolve)
+}
+
+/// [`openat2`] with open flags `flags`.
+fn openat2_with(dir: i32, path: &str, flags: u64, resolve: u64) -> i64 {
+    let how: [u64; 3] = [flags, 0, resolve];
     let p = c(path);
     // SAFETY: a valid path and `struct open_how`.
     let r = unsafe { syscall(SYS_OPENAT2, i64::from(dir), p.as_ptr(), how.as_ptr(), 24i64) };
@@ -119,6 +129,29 @@ fn main() {
         let _ = openat2(AT_FDCWD as i32, "/", 0);
         close(d);
         std::fs::remove_dir_all(&dir).unwrap();
+        // As runc reaches its own descriptors: from a path descriptor of
+        // `/proc`, through `thread-self` (a link within it), beneath it.
+        let proc_dir = open(c("/proc").as_ptr(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+        let fds = openat2_with(
+            proc_dir,
+            "thread-self/fd/",
+            (O_PATH | O_DIRECTORY | O_CLOEXEC) as u64,
+            RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV,
+        );
+        let mut link = [0u8; 64];
+        let n = readlinkat(
+            fds as i32,
+            c(&proc_dir.to_string()).as_ptr(),
+            link.as_mut_ptr().cast(),
+            link.len(),
+        );
+        println!(
+            "openat2: /proc's thread-self/fd from /proc {}, its link to /proc {}",
+            fds >= 0,
+            n > 0 && &link[..n as usize] == b"/proc"
+        );
+        close(fds as i32);
+        close(proc_dir);
 
         // epoll_pwait2: a timeout in nanoseconds, then a ready pipe.
         let ep = epoll_create1(0);

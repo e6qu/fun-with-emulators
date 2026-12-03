@@ -1508,7 +1508,7 @@ impl Fs {
         // /proc/<pid>: the reader's own is /proc/self; another, what fwe
         // knows of it.
         let absolute = match own_or_other(&absolute) {
-            Ok(a) => a,
+            Ok(a) => task_shared(a),
             Err((host, pid, sub)) => {
                 // A path through its root or working directory is the
                 // resolver's to follow, in its view ([`resolve_other`]).
@@ -2022,7 +2022,7 @@ impl Fs {
             };
         };
         let absolute = match own_or_other(&absolute) {
-            Ok(a) => a,
+            Ok(a) => task_shared(a),
             Err((Some(h), _, sub)) if sub == b"/fd" => {
                 let mut out = vec![
                     (b".".to_vec(), crate::procfs::DT_DIR),
@@ -4656,6 +4656,26 @@ fn thread_self(p: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
+/// `p`, a path in fwe's `/proc` with the reader's own process as
+/// `/proc/self`, with what a thread's directory shows of its process's
+/// (`/proc/self/task/<tid>/fd`: the descriptors its threads share) as the
+/// process's own path: everything there but the thread's own files
+/// ([`TASK_FILES`]) and namespaces.
+fn task_shared(p: Vec<u8>) -> Vec<u8> {
+    let Some(rest) = p.strip_prefix(b"/proc/self/task/") else { return p };
+    let Some(slash) = rest.iter().position(|&b| b == b'/') else { return p };
+    let (num, sub) = (&rest[..slash], &rest[slash..]);
+    let first = sub[1..].split(|&b| b == b'/').next().unwrap_or(&[]);
+    let mine = std::str::from_utf8(num)
+        .ok()
+        .and_then(|n| n.parse::<i32>().ok())
+        .is_some_and(|t| crate::thread::tids().contains(&t));
+    if !mine || first.is_empty() || first == b"ns" || TASK_FILES.contains(&first) {
+        return p;
+    }
+    [&b"/proc/self"[..], sub].concat()
+}
+
 /// The files of `/proc/self/task/<tid>`.
 const TASK_FILES: &[&[u8]] = &[b"stat", b"status", b"comm"];
 
@@ -4769,7 +4789,7 @@ pub(crate) fn proc_target_of(p: &[u8]) -> Option<(Option<Option<crate::ids::Host
         return proc_target_of(&own);
     }
     match own_or_other(p) {
-        Ok(own) => Some((None, own.strip_prefix(b"/proc/self")?.to_vec())),
+        Ok(own) => Some((None, task_shared(own).strip_prefix(b"/proc/self")?.to_vec())),
         Err((host, _, sub)) => Some((Some(host), sub)),
     }
 }

@@ -3053,8 +3053,10 @@ mark what holds in one backend only.
   sockets.
 - `/proc/<pid>/io` counts only storage bytes, and `statm` only the size
   and resident set.
-- A thread's directory (`task/<tid>`) holds only `comm`, `stat`, `status`
-  and `mem` (the caller's own, `ns` too).
+- A thread's directory (`task/<tid>`) lists only `comm`, `stat`, `status`
+  and `mem` (the caller's own, `ns` too); through one of the caller's own
+  threads, the rest of its process's directory (`fd`, `maps`, ...) is
+  reached too, as the threads share it.
 - `/proc/<tid>` of a thread not its process's leader, which `/proc` does
   not list, is its process's directory with the thread's own `comm`,
   `stat` and `status`.

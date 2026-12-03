@@ -9331,12 +9331,14 @@ fn hv_process_signals_and_ends() {
 
 /// What the `calls2` guest prints.
 const CALLS2: &str = "openat2: plain true, beneath ../ true, no symlinks true, in root true\n\
+    openat2: /proc's thread-self/fd from /proc true, its link to /proc true\n\
     epoll_pwait2: none 0 after the timeout true, then 1 with 7\n\
     mseal: 0, munmap refused true, mprotect refused true\n\
     futex_waitv: woken on 1\n\
     remap_file_pages: 0, first page showed 0, now 3\n";
 
-/// Newer calls: `openat2`'s resolve rules, `epoll_pwait2`, `mseal`,
+/// Newer calls: `openat2`'s resolve rules (from a directory of `/proc`
+/// too), `epoll_pwait2`, `mseal`,
 /// `futex_waitv` and `remap_file_pages`.
 #[test]
 fn newer_calls() {

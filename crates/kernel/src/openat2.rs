@@ -117,8 +117,8 @@ impl<P: Platform> Kernel<P> {
         let base = if dirfd == fcntl::AT_FDCWD as i32 || path.starts_with(b"/") {
             fs.absolute_path(dirfd, b".")
         } else {
-            // A directory, to walk from.
-            let st = crate::fsops::linux_fstat(dirfd)?;
+            // A directory, to walk from (one of `/proc`'s too).
+            let st = self.fstat_any(dirfd)?;
             if st.st_mode & fwe_abi::stat::S_IFMT != fwe_abi::stat::S_IFDIR {
                 return Err(errno::ENOTDIR);
             }
