@@ -28,6 +28,7 @@ pub mod bpfcheck;
 pub mod bpfmap;
 pub mod calls;
 pub mod caps;
+pub mod cbpf;
 pub mod cgroupfs;
 mod clockset;
 pub mod cloneargs;

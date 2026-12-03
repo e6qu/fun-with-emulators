@@ -2624,6 +2624,9 @@ records they are kept in (`crates/kernel/src/shared.rs`, collected by
     `sendmmsg`, `sendfile` and `splice`, keeping what it returns of the
     data. It reads the data with `bpf_skb_load_bytes`, and of `__sk_buff`
     only `len` is filled in.
+  - A classic filter (`SO_ATTACH_FILTER`, `cbpf.rs`) is checked as Linux's
+    `bpf_check_classic` checks one and runs in the same places, on the
+    same data, which it loads in network byte order.
 - **Loop devices** (`crates/kernel/src/loopdev.rs`): eight at first.
   - An open device is its node's descriptor, marked, whose position the
     host keeps; reads and writes are in whole sectors from the attached
@@ -3085,12 +3088,15 @@ mark what holds in one backend only.
     defaults;
   - a destructive `syslog` read takes what is there without waiting for
     more.
-- eBPF socket filters run only on what the attaching process sends:
+- Socket filters (eBPF and classic) run only on what the attaching
+  process sends:
   - a filter attached by another process (or by this one before an
     `execve`) is not seen, since the filters are kept in the process that
     attached them, nor one on an unconnected socket;
-  - classic filters (`SO_ATTACH_FILTER`), `LD_ABS` and `LD_IND`, and
-    direct packet access are not taken.
+  - a filter on a listening socket does not hold back its connections,
+    and one on an accepted socket is not inherited from its listener;
+  - eBPF's `LD_ABS` and `LD_IND`, direct packet access, classic loads
+    of ancillary data (`SKF_AD_*`) and `SO_LOCK_FILTER` are not taken.
 - Landlock:
   - a domain is the process's, not the thread's that made it (the
     process's other threads are restricted with it);

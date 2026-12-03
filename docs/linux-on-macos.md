@@ -2185,7 +2185,10 @@ socket programs use (`crates/kernel/src/bpf.rs`, `bpfmap.rs`,
   filesystem are not there, so `bpftrace`, Cilium and the like do not
   work: other commands and pinning are `EINVAL` (`BPF_OBJ_PIN` too),
   mounting `bpf` `ENODEV`.
-- **Classic socket filters** (`SO_ATTACH_FILTER`, `SO_LOCK_FILTER`) are
+- **Classic socket filters** (`SO_ATTACH_FILTER`) are checked as Linux
+  checks them and run where eBPF ones run, loading the data in network
+  byte order; `SO_DETACH_FILTER` takes either kind off. Loads of Linux's
+  ancillary data (`SKF_AD_*`) are `EINVAL`, and `SO_LOCK_FILTER` is
   `ENOPROTOOPT`.
 
 ### Isolation and security
@@ -2736,7 +2739,7 @@ host; `AF_NETLINK` is fwe's; any other family (`AF_PACKET`, `AF_VSOCK`,
 | `getsockname`, `getpeername` | host address translated back; a Unix path is reported as the guest gave it; namespace ports mapped back; `IPV6_ADDRFORM` view applied | `getsockname`, `getpeername` |
 | `sendto`, `sendmsg`, `recvfrom`, `recvmsg` | flags mapped; addresses translated; control messages re-encoded; the flags the host lacks below | `sendmsg`, `recv`, `recvfrom`, `recvmsg` |
 | `sendmmsg`, `recvmmsg` | one `sendmsg` or `recvmsg` per message (below) | as above |
-| `setsockopt`, `getsockopt` | numbers and layouts translated, and what the host lacks kept or answered by fwe ([Sockets](#sockets)); `SO_PRIORITY` past 6 only with `CAP_NET_ADMIN`; `SO_LINGER` as the host's `SO_LINGER_SEC` (its `SO_LINGER` counts clock ticks), `SO_PEERCRED`, `SO_ATTACH_BPF`/`SO_DETACH_BPF`, `IPV6_ADDRFORM`, and `SO_TYPE` of a `SOCK_SEQPACKET` or netlink socket | `setsockopt`, `getsockopt` |
+| `setsockopt`, `getsockopt` | numbers and layouts translated, and what the host lacks kept or answered by fwe ([Sockets](#sockets)); `SO_PRIORITY` past 6 only with `CAP_NET_ADMIN`; `SO_LINGER` as the host's `SO_LINGER_SEC` (its `SO_LINGER` counts clock ticks), `SO_PEERCRED`, `SO_ATTACH_BPF`/`SO_DETACH_BPF`, `SO_ATTACH_FILTER`, `IPV6_ADDRFORM`, and `SO_TYPE` of a `SOCK_SEQPACKET` or netlink socket | `setsockopt`, `getsockopt` |
 | `shutdown` | passed through; a Unix socket whose peer has gone shuts down (`0`, where the host says `ENOTCONN`) | `shutdown` |
 
 **`bind`, `connect`**:
@@ -2763,7 +2766,7 @@ host; `AF_NETLINK` is fwe's; any other family (`AF_PACKET`, `AF_VSOCK`,
 - `MSG_TRUNC` on a datagram socket returns the datagram's whole length
   (waited for, then measured with `SO_NREAD`: the host takes the flag as
   an output only).
-- A peer's eBPF socket filter is applied on send.
+- A peer's socket filter (eBPF or classic) is applied on send.
 - A Unix datagram socket passing credentials sends from an autobound
   name; an unnamed Unix sender is reported as no address (length 0).
 - A ping socket's reply is received whole into a buffer of fwe's and
@@ -2858,8 +2861,9 @@ once on the other end.
     it up gives as Linux does, and `RTM_NEWADDR` gives as bubblewrap does)
     and the namespace's links.
   - A new link is a veth pair (its peer in another namespace by
-    `IFLA_NET_NS_FD` or `IFLA_NET_NS_PID`) or a bridge; any other kind is
-    `EOPNOTSUPP`. A link moves to another namespace, joins a bridge
+    `IFLA_NET_NS_FD` or `IFLA_NET_NS_PID`) or a bridge, a bridge's port
+    from the start with `IFLA_MASTER` (as netavark makes a container's
+    veth); any other kind is `EOPNOTSUPP`. A link moves to another namespace, joins a bridge
     (`IFLA_MASTER`), is renamed, brought up or down, and given addresses.
   - In the initial namespace they describe the host's interfaces and
     addresses (from `getifaddrs`, `lo0` as `lo`), as `SIOCGIFCONF` and the

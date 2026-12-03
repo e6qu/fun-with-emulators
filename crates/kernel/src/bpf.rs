@@ -764,9 +764,16 @@ fn resolve_maps(bytes: &[u8]) -> Result<FilterMaps, i32> {
     Ok(out)
 }
 
-/// Socket filters attached (`SO_ATTACH_BPF`), by the host's handle of the
-/// socket they filter what arrives at.
-pub(crate) static FILTERS: std::sync::Mutex<Vec<(u64, Program, FilterMaps)>> =
+/// A socket filter attached: an eBPF program (`SO_ATTACH_BPF`) with its
+/// maps, or a classic one (`SO_ATTACH_FILTER`).
+pub(crate) enum Attached {
+    Extended(Program, FilterMaps),
+    Classic(crate::cbpf::Classic),
+}
+
+/// Socket filters attached, by the host's handle of the socket they
+/// filter what arrives at.
+pub(crate) static FILTERS: std::sync::Mutex<Vec<(u64, Attached)>> =
     std::sync::Mutex::new(Vec::new());
 static ANY_FILTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -794,7 +801,19 @@ pub fn attach_socket(fd: i32, prog: Option<i32>) -> Result<(), i32> {
         .map(|e| e.1.clone())
         .unwrap_or_default();
     f.retain(|e| e.0 != so);
-    f.push((so, program, maps));
+    f.push((so, Attached::Extended(program, maps)));
+    ANY_FILTER.store(true, std::sync::atomic::Ordering::Release);
+    Ok(())
+}
+
+/// `setsockopt(fd, SOL_SOCKET, SO_ATTACH_FILTER)` with classic program
+/// `insns`, checked first ([`crate::cbpf::load`]).
+pub fn attach_classic(fd: i32, insns: &[crate::seccomp::Insn]) -> Result<(), i32> {
+    let program = crate::cbpf::load(insns)?;
+    let so = crate::procpid::socket_id(crate::host::pid(), fd).ok_or(errno::ENOTSOCK)?;
+    let mut f = FILTERS.lock().unwrap_or_else(|e| e.into_inner());
+    f.retain(|e| e.0 != so);
+    f.push((so, Attached::Classic(program)));
     ANY_FILTER.store(true, std::sync::atomic::Ordering::Release);
     Ok(())
 }
@@ -806,8 +825,8 @@ pub fn filtering() -> bool {
 
 /// What of the bytes `data` sent on socket `fd` the filter of the socket
 /// they reach lets in (`None`: no filter; `Some(0)`: none, the data
-/// dropped). The program sees their length in `__sk_buff` and reads them
-/// with `bpf_skb_load_bytes`.
+/// dropped). An eBPF program sees their length in `__sk_buff` and reads
+/// them with `bpf_skb_load_bytes`; a classic one loads them.
 pub fn filter_send(fd: i32, data: &[u8]) -> Option<u64> {
     if !filtering() {
         return None;
@@ -816,11 +835,15 @@ pub fn filter_send(fd: i32, data: &[u8]) -> Option<u64> {
     let me = crate::host::pid();
     let peer = crate::procpid::socket_peer(me, fd)?;
     let f = FILTERS.lock().unwrap_or_else(|e| e.into_inner());
-    let (_, prog, maps) = f.iter().find(|e| e.0 == peer)?;
-    // The context: `struct __sk_buff`, its length first.
-    let mut ctx = [0u8; 192];
-    ctx[0..4].copy_from_slice(&(len as u32).to_le_bytes());
-    let keep = exec(prog, &ctx, maps, data).unwrap_or(0);
+    let keep = match &f.iter().find(|e| e.0 == peer)?.1 {
+        Attached::Extended(prog, maps) => {
+            // The context: `struct __sk_buff`, its length first.
+            let mut ctx = [0u8; 192];
+            ctx[0..4].copy_from_slice(&(len as u32).to_le_bytes());
+            exec(prog, &ctx, maps, data).unwrap_or(0)
+        }
+        Attached::Classic(prog) => crate::cbpf::run(prog, data) as u64,
+    };
     Some(keep.min(len))
 }
 

@@ -2883,9 +2883,11 @@ fn opt_to_host(level: u64, optname: u64) -> Result<(i32, i32, Form), i64> {
     }
 }
 
-/// `SO_ATTACH_BPF` and `SO_DETACH_BPF` (also `SO_DETACH_FILTER`).
+/// `SO_ATTACH_BPF` and `SO_DETACH_BPF` (also `SO_DETACH_FILTER`), and
+/// `SO_ATTACH_FILTER`.
 const SO_ATTACH_BPF: u64 = 50;
 const SO_DETACH_BPF: u64 = 27;
+const SO_ATTACH_FILTER: u64 = 26;
 
 /// `setsockopt`.
 ///
@@ -2920,6 +2922,34 @@ pub unsafe fn setsockopt(
             None
         };
         return match crate::bpf::attach_socket(fd as i32, prog) {
+            Ok(()) => 0,
+            Err(e) => err(e),
+        };
+    }
+    // A classic socket filter: `struct sock_fprog`, a count of
+    // instructions and where they are.
+    if level == SOL_SOCKET && optname == SO_ATTACH_FILTER {
+        if optlen != 16 {
+            return err(errno::EINVAL);
+        }
+        let count = guest!(uaccess::read::<u16>(optval)) as usize;
+        let at = guest!(uaccess::read::<u64>(optval + 8));
+        if count == 0 || count > 4096 {
+            return err(errno::EINVAL);
+        }
+        let bytes = guest!(uaccess::read_bytes(at, count * 8));
+        let insns: Vec<crate::seccomp::Insn> = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| crate::seccomp::Insn {
+                code: u16::from_le_bytes([b[0], b[1]]),
+                jt: b[2],
+                jf: b[3],
+                k: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+            })
+            .collect();
+        return match crate::bpf::attach_classic(fd as i32, &insns) {
             Ok(()) => 0,
             Err(e) => err(e),
         };

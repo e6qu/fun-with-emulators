@@ -11376,6 +11376,19 @@ fn socket_filters_read_packets_on_every_send() {
     );
 }
 
+/// A classic socket filter (`SO_ATTACH_FILTER`) keeps what it returns of
+/// each message, one returning 0 drops everything (as Docker reserves a
+/// port with), `SO_DETACH_FILTER` takes it off, and a malformed one is
+/// refused.
+#[test]
+fn classic_socket_filters_drop_what_they_refuse() {
+    assert_eq!(
+        containers("classic-filter"),
+        "no x: ok\nreceived: k-first\ndrop all: ok\nreceived: \ndetached: ok\n\
+         received: x-third k-third\nmalformed: EINVAL\n"
+    );
+}
+
 /// An eBPF array map: a socket filter counts messages in it through the
 /// pointer its lookup returns; the map's descriptor, a duplicate of it and
 /// a fork child's all reach the same element, which the parent sees the
