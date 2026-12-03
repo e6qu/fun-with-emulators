@@ -1343,6 +1343,85 @@ mod tests {
         assert_eq!(of(&a).len(), 1);
     }
 
+    /// A namespace behind a gateway's is reached by a default route only
+    /// while the gateway forwards; the gateway's rules translate on the
+    /// way: a DNAT of its own address to the namespace beyond, and a
+    /// masquerade out to it.
+    #[test]
+    fn a_gateway_forwards_and_translates() {
+        use crate::nfeval::tests::{base, daddr_is, dnat, expr};
+        use crate::nfeval::{POSTROUTING, PREROUTING};
+        if !crate::alone::in_own_process(module_path!(), "a_gateway_forwards_and_translates") {
+            return;
+        }
+        let ((_ra, a), (rg, g), (_rs, s)) = (ns(), ns(), ns());
+        add_veth(&a, Some(b"eth0"), &g, Some(b"va"), MTU, MTU).unwrap();
+        add_veth(&g, Some(b"vs"), &s, Some(b"eth0"), MTU, MTU).unwrap();
+        let idx = |ns: &[u8], name: &[u8]| of(ns).iter().find(|l| l.name == name).unwrap().index;
+        for (n, name, addr) in [
+            (&a, &b"eth0"[..], [10, 3, 0, 2]),
+            (&g, b"va", [10, 3, 0, 1]),
+            (&g, b"vs", [10, 4, 0, 1]),
+            (&s, b"eth0", [10, 4, 0, 2]),
+        ] {
+            let i = idx(n, name);
+            add_addr(n, i, v4(addr, 24), false).unwrap();
+            change(n, i, &[Change::Up(true)]).unwrap();
+        }
+        let default = crate::host::HostRoute {
+            family: 2,
+            dst: vec![0; 4],
+            prefix: 0,
+            gateway: Some(vec![10, 3, 0, 1]),
+            index: 0,
+        };
+        add_route(&a, &interfaces_of(&a), default, 0, false).unwrap();
+        // The gateway does not forward: it drops the connection.
+        assert_eq!(reach(&a, 6, &[10, 4, 0, 2], 80, None, 0), Err(errno::ETIMEDOUT));
+        rg.update(|n| {
+            n.sysctls.insert("net/ipv4/ip_forward".into(), "1".into());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            reach(&a, 6, &[10, 4, 0, 2], 80, None, 0),
+            Ok(reached(&s, [10, 3, 0, 2], [10, 4, 0, 2]))
+        );
+        // Its own port 80 sent on to the namespace beyond's 8080, from its
+        // own address there.
+        let nat = crate::nftables::Table {
+            family: crate::nftables::IPV4,
+            name: b"nat".to_vec(),
+            chains: vec![
+                base(
+                    "pre",
+                    "nat",
+                    PREROUTING,
+                    -100,
+                    1,
+                    vec![[daddr_is([10, 3, 0, 1]), dnat([10, 4, 0, 2], 8080)].concat()],
+                ),
+                base("post", "nat", POSTROUTING, 100, 1, vec![expr("masq", &[])]),
+            ],
+            ..crate::nftables::Table::default()
+        };
+        crate::nftables::ruleset(&g)
+            .unwrap()
+            .update(|r| {
+                r.tables = vec![nat];
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            reach(&a, 6, &[10, 3, 0, 1], 80, None, 0),
+            Ok(Reach {
+                seen: vec![10, 4, 0, 1],
+                dport: 8080,
+                ..reached(&s, [10, 3, 0, 2], [10, 4, 0, 2])
+            })
+        );
+    }
+
     /// A namespace's links go with it, and a veth end in another with them.
     #[test]
     fn links_go_with_their_namespace() {

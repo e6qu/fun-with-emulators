@@ -1139,7 +1139,7 @@ fn chain(run: &mut Run, t: &Table, ci: usize) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::netlink::attr;
     use crate::nftables::{Chain, Hook, Rule};
@@ -1160,7 +1160,7 @@ mod tests {
         }
     }
 
-    fn expr(name: &str, data: &[u8]) -> Vec<u8> {
+    pub(crate) fn expr(name: &str, data: &[u8]) -> Vec<u8> {
         let mut e = Vec::new();
         let mut n = name.as_bytes().to_vec();
         n.push(0);
@@ -1182,7 +1182,7 @@ mod tests {
     }
 
     /// `ip daddr == addr` into register 1.
-    fn daddr_is(addr: [u8; 4]) -> Vec<u8> {
+    pub(crate) fn daddr_is(addr: [u8; 4]) -> Vec<u8> {
         let mut p = Vec::new();
         attr(&mut p, at::PAYLOAD_DREG, &be(1));
         attr(&mut p, at::PAYLOAD_BASE, &be(1));
@@ -1196,7 +1196,7 @@ mod tests {
     }
 
     /// `dnat to addr:port` through registers 1 and 2.
-    fn dnat(addr: [u8; 4], port: u16) -> Vec<u8> {
+    pub(crate) fn dnat(addr: [u8; 4], port: u16) -> Vec<u8> {
         let mut i1 = Vec::new();
         attr(&mut i1, at::IMM_DREG, &be(1));
         attr(&mut i1, at::IMM_DATA | 0x8000, &value(&addr));
@@ -1227,7 +1227,7 @@ mod tests {
         expr("immediate", &i)
     }
 
-    fn base(
+    pub(crate) fn base(
         name: &str,
         kind: &str,
         hook: u32,
