@@ -59,6 +59,7 @@ struct Waitv {
 unsafe extern "C" {
     fn syscall(n: i64, ...) -> i64;
     fn open(path: *const c_char, flags: i32, ...) -> i32;
+    fn openat(dir: i32, path: *const c_char, flags: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
     fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn pipe(fds: *mut i32) -> i32;
@@ -145,11 +146,23 @@ fn main() {
             link.as_mut_ptr().cast(),
             link.len(),
         );
-        println!(
-            "openat2: /proc's thread-self/fd from /proc {}, its link to /proc {}",
-            fds >= 0,
-            n > 0 && &link[..n as usize] == b"/proc"
+        // And reopens a path descriptor through its own link there, as a
+        // directory to read.
+        let reopened = openat(fds as i32, c(&fds.to_string()).as_ptr(), O_DIRECTORY | O_CLOEXEC);
+        let n2 = readlinkat(
+            reopened,
+            c(&proc_dir.to_string()).as_ptr(),
+            link.as_mut_ptr().cast(),
+            link.len(),
         );
+        println!(
+            "openat2: /proc's thread-self/fd from /proc {}, its link to /proc {}, \
+             reopened as a directory {}",
+            fds >= 0,
+            n > 0 && &link[..n as usize] == b"/proc",
+            reopened >= 0 && n2 == 5
+        );
+        close(reopened);
         close(fds as i32);
         close(proc_dir);
 

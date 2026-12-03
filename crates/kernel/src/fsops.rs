@@ -828,6 +828,15 @@ impl<P: Platform> Kernel<P> {
                     if crate::fdmarks::proc_link(fd).is_some() {
                         return self.open_proc_link(dirfd as i32, &path, flags);
                     }
+                    // A directory of fwe's `/proc` or `/sys` (a listing,
+                    // or a path descriptor of one): opened again by its
+                    // path, as Linux opens the directory again.
+                    if matches!(
+                        self.fs().synthetic(fcntl::AT_FDCWD as i32, &target),
+                        Some(crate::procfs::Entry::Dir)
+                    ) {
+                        return self.open_path(fcntl::AT_FDCWD as u64, target, flags, mode);
+                    }
                     // A file of fwe's store (a memfd's, a tmpfs's): a new
                     // description of it, as Linux opens the file again.
                     if let Some(file) = crate::filestore::desc::of(fd) {
