@@ -2050,6 +2050,138 @@ fn kept_value(fd: i32, key: u64) -> i32 {
         .unwrap_or(0)
 }
 
+/// The name of a datagram's sender, `hb` of `len` bytes, as IPv6 socket
+/// `fd` has it: the host names an IPv4 sender to an IPv6 datagram socket
+/// with an IPv4 address; Linux with its IPv4-mapped IPv6 one. Its length.
+fn mapped_name(fd: i32, hb: &mut [u8; SOCKADDR_MAX], len: libc::socklen_t) -> libc::socklen_t {
+    #[cfg(not(target_os = "linux"))]
+    if hb[1] as i32 == libc::AF_INET && kind(fd).is_some_and(|k| k.0 == libc::AF_INET6) {
+        let (port, addr) = ([hb[2], hb[3]], [hb[4], hb[5], hb[6], hb[7]]);
+        hb.fill(0);
+        hb[0] = 28;
+        hb[1] = libc::AF_INET6 as u8;
+        hb[2..4].copy_from_slice(&port);
+        hb[18..20].copy_from_slice(&[0xff, 0xff]);
+        hb[20..24].copy_from_slice(&addr);
+        return 28;
+    }
+    let _ = (fd, &hb);
+    len
+}
+
+/// Whether socket `fd` is an IP datagram socket that asked where each of
+/// its datagrams was sent (`IP_PKTINFO`, `IPV6_RECVPKTINFO`).
+#[cfg(not(target_os = "linux"))]
+fn pktinfo_asked(fd: i32) -> bool {
+    let asked = |k: (u64, u64)| kept_value(fd, k.0 << 32 | k.1) != 0;
+    (asked(PKTINFO_KEY) || asked(RECVPKTINFO6_KEY))
+        && matches!(kind(fd), Some((libc::AF_INET | libc::AF_INET6, libc::SOCK_DGRAM)))
+        && !crate::fdmarks::is_ping(fd)
+}
+
+/// Ask the host for where socket `fd`'s datagrams were sent (of IPv6 if
+/// `v6`), or no more: what [`pktinfo`] tells of a datagram from one of the
+/// Mac's own sockets. (The host refuses `IP_PKTINFO` on an IPv6
+/// socket, whose IPv4 datagrams then carry none, and fwe none either.)
+#[cfg(not(target_os = "linux"))]
+fn host_pktinfo(fd: i32, v6: bool, on: bool) {
+    let v: libc::c_int = on as libc::c_int;
+    let (level, name) = if v6 {
+        (libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO)
+    } else {
+        (libc::IPPROTO_IP, libc::IP_PKTINFO)
+    };
+    // SAFETY: a valid option value on the guest's socket.
+    unsafe {
+        libc::setsockopt(
+            fd,
+            level,
+            name,
+            (&v as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
+/// The control messages `IP_PKTINFO` and `IPV6_RECVPKTINFO` ask datagram
+/// socket `fd` to give with each datagram, from host address `from`: where
+/// it was sent, as Linux gives it. An IPv6 socket's IPv4 datagram
+/// (IPv4-mapped) carries `IPV6_PKTINFO` with the mapped address, then
+/// `IP_PKTINFO`; others the message of their own family. `host` is the
+/// host's control data, which tells for one of the Mac's own sockets.
+/// Each as (level, type, data).
+#[cfg(not(target_os = "linux"))]
+fn pktinfo(fd: i32, from: &[u8], host: &[u8]) -> Vec<(i32, i32, Vec<u8>)> {
+    let v4 = kept_value(fd, PKTINFO_KEY.0 << 32 | PKTINFO_KEY.1) != 0;
+    let v6 = kept_value(fd, RECVPKTINFO6_KEY.0 << 32 | RECVPKTINFO6_KEY.1) != 0;
+    if !v4 && !v6 {
+        return Vec::new();
+    }
+    let six = kind(fd).is_some_and(|k| k.0 == libc::AF_INET6);
+    let Some((dst, index)) = crate::netns::destination(fd, from).or_else(|| host_destination(host))
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if six && v6 {
+        let mut d = Vec::with_capacity(20);
+        if dst.len() == 4 {
+            d.extend_from_slice(&[0; 10]);
+            d.extend_from_slice(&[0xff, 0xff]);
+        }
+        d.extend_from_slice(&dst);
+        d.extend_from_slice(&index.to_ne_bytes());
+        out.push((41, IPV6_PKTINFO, d));
+    }
+    if dst.len() == 4 && v4 {
+        // `struct in_pktinfo`: the interface, the local address a reply
+        // goes from (the one reached, for a datagram to this host), and
+        // the destination.
+        let mut d = Vec::with_capacity(12);
+        d.extend_from_slice(&index.to_ne_bytes());
+        d.extend_from_slice(&dst);
+        d.extend_from_slice(&dst);
+        out.push((0, 8, d));
+    }
+    out
+}
+
+/// The destination the host's control data `ctl` tells (its
+/// `IP_PKTINFO` or `IPV6_PKTINFO`), and its interface's index.
+#[cfg(not(target_os = "linux"))]
+fn host_destination(ctl: &[u8]) -> Option<(Vec<u8>, u32)> {
+    let hdr = std::mem::size_of::<libc::cmsghdr>();
+    let mut at = 0usize;
+    while at + hdr <= ctl.len() {
+        // SAFETY: a header's bytes, read unaligned.
+        let c: libc::cmsghdr = unsafe { std::ptr::read_unaligned(ctl[at..].as_ptr().cast()) };
+        let len = c.cmsg_len as usize;
+        if len < hdr || at + len > ctl.len() {
+            break;
+        }
+        let data = &ctl[at + hdr..at + len];
+        let index = |b: &[u8]| u32::from_ne_bytes(b.try_into().unwrap_or([0; 4]));
+        match (c.cmsg_level, c.cmsg_type) {
+            (libc::IPPROTO_IP, libc::IP_PKTINFO) if data.len() >= 12 => {
+                return Some((data[8..12].to_vec(), index(&data[0..4])));
+            }
+            (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO) if data.len() >= 20 => {
+                let a = &data[0..16];
+                // An IPv4 datagram's mapped address is the IPv4 one.
+                let a = if a[..12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff] {
+                    &a[12..]
+                } else {
+                    a
+                };
+                return Some((a.to_vec(), index(&data[16..20])));
+            }
+            _ => {}
+        }
+        at += (len + 3) & !3;
+    }
+    None
+}
+
 /// The host path of Unix datagram socket `fd`'s own address (`peer`: its
 /// peer's), if it has one.
 #[cfg(not(target_os = "linux"))]
@@ -2534,6 +2666,7 @@ fn recvfrom_host(fd: u64, buf: u64, len: u64, hflags: i32, addr: u64, addrlen: u
         if r < 0 {
             return last_error();
         }
+        hl = mapped_name(fd as i32, &mut hb, hl);
         crate::netns::to_guest(fd as i32, &mut hb, false);
         if addrlen != 0 {
             if unnamed_unix(&hb, hl) {
@@ -2780,8 +2913,18 @@ const KEPT: [u64; 3] = [11, 12, 16];
 /// [`KEPT`] is: `IP_RECVERR` and `IPV6_RECVERR`, which glibc's resolver
 /// sets on its socket and gives up without. Linux's error queue holds the
 /// ICMP errors a socket's datagrams met; the host keeps none, so it stays
-/// empty, as on a network that returns no such errors.
-const KEPT_IP: [(u64, u64); 3] = [(0, 11), (41, 25), (SOL_RAW, ICMP_FILTER)];
+/// empty, as on a network that returns no such errors. And `IP_PKTINFO`
+/// and `IPV6_RECVPKTINFO`, which ask where each datagram was sent: an
+/// address of the socket's namespace, which fwe tells ([`pktinfo`]).
+const KEPT_IP: [(u64, u64); 5] =
+    [(0, 11), (41, 25), (SOL_RAW, ICMP_FILTER), PKTINFO_KEY, RECVPKTINFO6_KEY];
+
+/// `IP_PKTINFO` and `IPV6_RECVPKTINFO`, as (level, option), and the
+/// control messages they ask for (`IPV6_PKTINFO`'s type).
+const PKTINFO_KEY: (u64, u64) = (0, 8);
+const RECVPKTINFO6_KEY: (u64, u64) = (41, 49);
+#[cfg(not(target_os = "linux"))]
+const IPV6_PKTINFO: i32 = 50;
 
 /// `SOL_RAW` and its `ICMP_FILTER`, which filters a raw ICMP socket's
 /// types on Linux. The host has none, so it is kept as [`KEPT`] is, and
@@ -3086,7 +3229,17 @@ pub unsafe fn setsockopt(
         return r;
     }
     if let Some(key) = kept_key(level, optname) {
-        return keep(key);
+        let r = keep(key);
+        // A socket of the initial namespace can be one the Mac's own
+        // sockets reach, which only the host knows the destination of.
+        #[cfg(not(target_os = "linux"))]
+        if r == 0
+            && matches!((level, optname), PKTINFO_KEY | RECVPKTINFO6_KEY)
+            && crate::netns::of(fd as i32).is_none()
+        {
+            host_pktinfo(fd as i32, level == 41, kept_value(fd as i32, key) != 0);
+        }
+        return r;
     }
     // Multicast membership of a TCP socket, which fwe keeps.
     if crate::tcpmcast::is_membership(level, optname) && ip_stream(fd as i32) {
@@ -3832,6 +3985,13 @@ pub unsafe fn recvmsg(fd: u64, msg: u64, flags: u64) -> i64 {
     }
     let want_name = name != 0 && namelen != 0;
     let mut hb = empty_sockaddr();
+    // Where each datagram was sent, asked for ([`pktinfo`]): told by its
+    // sender's host address, which is taken for it.
+    #[cfg(not(target_os = "linux"))]
+    let want_info = controllen != 0 && pktinfo_asked(fd as i32);
+    #[cfg(target_os = "linux")]
+    let want_info = false;
+    let take_name = want_name || want_info;
 
     #[cfg(target_os = "linux")]
     let (ctl_ptr, ctl_cap) = (control as *mut libc::c_void, controllen as _);
@@ -3846,12 +4006,18 @@ pub unsafe fn recvmsg(fd: u64, msg: u64, flags: u64) -> i64 {
     };
 
     let mut hmsg = libc::msghdr {
-        msg_name: if want_name {
+        msg_name: if take_name {
             hb.as_mut_ptr() as *mut libc::c_void
         } else {
             std::ptr::null_mut()
         },
-        msg_namelen: if want_name { namelen.min(SOCKADDR_MAX as u32) } else { 0 },
+        msg_namelen: if want_info {
+            SOCKADDR_MAX as u32
+        } else if want_name {
+            namelen.min(SOCKADDR_MAX as u32)
+        } else {
+            0
+        },
         msg_iov: hiov.as_mut_ptr(),
         msg_iovlen: hiov.len() as _,
         msg_control: ctl_ptr,
@@ -3925,6 +4091,12 @@ pub unsafe fn recvmsg(fd: u64, msg: u64, flags: u64) -> i64 {
         }
         nl_whole.map_or(r, |w| w as isize)
     };
+    if take_name {
+        hmsg.msg_namelen = mapped_name(fd as i32, &mut hb, hmsg.msg_namelen);
+    }
+    // The sender's host address, before it is the guest's.
+    #[cfg(not(target_os = "linux"))]
+    let from = if want_info { hb[..hmsg.msg_namelen as usize].to_vec() } else { Vec::new() };
     if want_name && crate::netlink::is(fd as i32) {
         // From the kernel: port 0.
         let b = {
@@ -3980,8 +4152,13 @@ pub unsafe fn recvmsg(fd: u64, msg: u64, flags: u64) -> i64 {
             // start): the overflow ids, as Linux gives an id it cannot map.
             None => peer_ucred(fd as i32).unwrap_or([0, 65534, 65534]),
         });
-        let (bytes, ctrunc) =
+        let (mut bytes, mut ctrunc) =
             crate::scm::linux_control(cap, creds, &inc.fds, flags & MSG_CMSG_CLOEXEC != 0);
+        if want_info {
+            for (level, ty, data) in pktinfo(fd as i32, &from, &macbuf[..got]) {
+                ctrunc |= crate::scm::put_cmsg_of(&mut bytes, cap, level, ty, &data);
+            }
+        }
         let mut lflags = msg_flags_from_host(hmsg.msg_flags);
         if ctrunc || inc.dropped {
             lflags |= MSG_CTRUNC as i32;
@@ -4035,6 +4212,7 @@ fn send_control(
     }
     let ctl = uaccess::read_bytes(control, (len as usize).min(64 * 1024))?;
     if !is_unix(fd) {
+        sent_from(fd, &ctl)?;
         return Ok(None);
     }
     let out = crate::scm::parse(&ctl)?;
@@ -4046,6 +4224,50 @@ fn send_control(
         return Ok(None);
     }
     crate::scm::prepare(&out.fds, creds, host_peer(fd)).map(Some)
+}
+
+/// Check the source an IP socket's datagram is sent from, if control data
+/// `ctl` gives one (`IP_PKTINFO`, `IPV6_PKTINFO`), as Linux checks it: an
+/// address of the socket's namespace (`EINVAL` otherwise) and an
+/// interface it has (`ENODEV`). The datagram then goes as any of the
+/// socket's: from the address its peer knows it by
+/// ([`crate::netlinks::Path`]), which is the one a reply names.
+#[cfg(not(target_os = "linux"))]
+fn sent_from(fd: i32, ctl: &[u8]) -> Result<(), i32> {
+    let mut at = 0usize;
+    while at + CMSG_HDR <= ctl.len() {
+        let len = u64::from_ne_bytes(ctl[at..at + 8].try_into().unwrap_or([0; 8])) as usize;
+        if len < CMSG_HDR || at + len > ctl.len() {
+            return Err(errno::EINVAL);
+        }
+        let level = i32::from_ne_bytes(ctl[at + 8..at + 12].try_into().unwrap_or([0; 4]));
+        let ty = i32::from_ne_bytes(ctl[at + 12..at + 16].try_into().unwrap_or([0; 4]));
+        let data = &ctl[at + CMSG_HDR..at + len];
+        let word = |b: &[u8]| u32::from_ne_bytes(b.try_into().unwrap_or([0; 4]));
+        let (index, addr) = match (level, ty) {
+            (0, 8) if data.len() >= 12 => (word(&data[0..4]), data[4..8].to_vec()),
+            (0, 8) => return Err(errno::EINVAL),
+            (41, IPV6_PKTINFO) if data.len() >= 20 => {
+                let a = &data[0..16];
+                let a = if a[..12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff] {
+                    &a[12..]
+                } else {
+                    a
+                };
+                (word(&data[16..20]), a.to_vec())
+            }
+            (41, IPV6_PKTINFO) => return Err(errno::EINVAL),
+            _ => (0, Vec::new()),
+        };
+        if addr.iter().any(|&b| b != 0) && !crate::netns::is_local(fd, &addr) {
+            return Err(errno::EINVAL);
+        }
+        if index != 0 && !crate::netns::has_interface(fd, index) {
+            return Err(errno::ENODEV);
+        }
+        at += (len + 7) & !7;
+    }
+    Ok(())
 }
 
 /// Whether the peer of connected Unix socket `fd` is a process of the

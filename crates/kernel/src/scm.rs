@@ -1174,6 +1174,13 @@ pub fn linux_control(
 /// it does not fit, left out when not even its header does. Whether it
 /// was truncated.
 fn put_cmsg(out: &mut Vec<u8>, cap: usize, ty: i32, data: &[u8]) -> bool {
+    put_cmsg_of(out, cap, SOL_SOCKET as i32, ty, data)
+}
+
+/// Append a control message of `level` and type `ty` holding `data` to
+/// `out`, in Linux's layout, cut to the `cap` bytes the receiver has room
+/// for: whether it was cut (`MSG_CTRUNC`).
+pub fn put_cmsg_of(out: &mut Vec<u8>, cap: usize, level: i32, ty: i32, data: &[u8]) -> bool {
     let room = cap.saturating_sub(out.len());
     if room < CMSG_HDR {
         return true;
@@ -1181,7 +1188,7 @@ fn put_cmsg(out: &mut Vec<u8>, cap: usize, ty: i32, data: &[u8]) -> bool {
     let len = CMSG_HDR + data.len();
     let mut m = Vec::with_capacity((len + 7) & !7);
     m.extend_from_slice(&(len.min(room) as u64).to_ne_bytes());
-    m.extend_from_slice(&(SOL_SOCKET as i32).to_ne_bytes());
+    m.extend_from_slice(&level.to_ne_bytes());
     m.extend_from_slice(&ty.to_ne_bytes());
     m.extend_from_slice(data);
     m.resize((len + 7) & !7, 0);

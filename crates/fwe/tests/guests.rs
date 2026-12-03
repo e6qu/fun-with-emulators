@@ -3208,6 +3208,30 @@ fn links_of_the_initial_namespace_serve_a_namespace() {
     );
 }
 
+/// Where a datagram was sent (`IP_PKTINFO`, `IPV6_RECVPKTINFO`), as
+/// Docker's embedded resolver asks it of each query on 127.0.0.11 and
+/// answers from there: in a namespace, by the address a socket is bound to
+/// or reached at, an IPv4 datagram to a dual-stack socket told both ways;
+/// an answer from an address or interface the namespace has not refused;
+/// in the initial namespace, as the Mac tells it.
+#[test]
+fn datagrams_tell_where_they_were_sent() {
+    c_guest_prints_on(
+        Libc::Glibc,
+        "pktinfo",
+        &[],
+        "initial: to 127.0.0.1: 1 bytes, from 127.0.0.1; IP_PKTINFO on 1, local 127.0.0.1 to 127.0.0.1\n\
+         namespace: bound 0, IP_PKTINFO 0 reads 1, IPV6_RECVPKTINFO on IPv4 -92\n\
+         namespace: to 127.0.0.11: 5 bytes, from 127.0.0.1; IP_PKTINFO on 1, local 127.0.0.11 to 127.0.0.11\n\
+         namespace: answered from 127.0.0.11 0, got 1 from 127.0.0.11:5353\n\
+         namespace: answering from another address -22, through no interface -19\n\
+         namespace: IPv4 to 127.0.0.5: 4 bytes, from ::ffff:127.0.0.1; IPV6_PKTINFO on 1 to ::ffff:127.0.0.5 \
+         IP_PKTINFO on 1, local 127.0.0.5 to 127.0.0.5\n\
+         namespace: IPv6 to ::1: 3 bytes, from ::1; IPV6_PKTINFO on 1 to ::1\n\
+         namespace: not asked: 1 bytes, from 127.0.0.1; nothing told\n",
+    );
+}
+
 /// An IPv6 socket on the wildcard in a namespace takes IPv4 too, as a
 /// pod's server listens (busybox `nc -l`): reached over a bridge of the
 /// initial namespace by IPv4, its peer named as an IPv4-mapped address,

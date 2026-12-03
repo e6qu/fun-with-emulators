@@ -1755,7 +1755,7 @@ other arguments, and Unix-socket names macOS does not support:
 | `MSG_NOSIGNAL` | `SO_NOSIGPIPE` | every socket gets `SO_NOSIGPIPE`; fwe raises `SIGPIPE` itself for a write or send without `MSG_NOSIGNAL` |
 | `AF_UNIX` paths | 104-byte limit | resolved in the guest's root; a long one bound, connected or sent to from its directory with `pthread_fchdir_np`; connecting or sending needs write permission on the node, as fwe keeps its mode (`EACCES`) |
 | abstract `AF_UNIX` names | none | socket nodes in `fwe-abstract` in the user's temporary directory, or in an fwe network namespace's own directory, named by a hash of the name; the names and who bound each in a record in memory every fwe process maps, one per network namespace; a name whose socket is gone is free to bind again |
-| socket option numbers and layouts at `SOL_SOCKET`, `IPPROTO_IP`, `IPPROTO_IPV6`, `IPPROTO_TCP` and `IPPROTO_ICMPV6` | numbered apart (`IP_TOS` 1 and 3, `TCP_KEEPIDLE` 4 and `TCP_KEEPALIVE` 0x10, `ICMP6_FILTER` 1 and 18); `group_req` packed to 4 bytes; `ip_mreq_source` ordered apart; multicast TTL and loop a byte; an `icmp6_filter` bit blocks a type on Linux and passes it on macOS | each translated (`crates/kernel/src/sockopt.rs`); one the host lacks is `ENOPROTOOPT`, but `SO_NO_CHECK`, `SO_PRIORITY`, `SO_PASSCRED` (acted on, see [Socket calls](#socket-calls)), `IP_RECVERR`, `IPV6_RECVERR` and `SOL_RAW`'s `ICMP_FILTER` are kept and read back, and `SO_DOMAIN`/`SO_PROTOCOL` answered by fwe (the protocol from the host's `proc_pidfdinfo`, so a ping or raw socket's is its own); any other level is `ENOPROTOOPT`, so no Linux option reaches the host as another |
+| socket option numbers and layouts at `SOL_SOCKET`, `IPPROTO_IP`, `IPPROTO_IPV6`, `IPPROTO_TCP` and `IPPROTO_ICMPV6` | numbered apart (`IP_TOS` 1 and 3, `TCP_KEEPIDLE` 4 and `TCP_KEEPALIVE` 0x10, `ICMP6_FILTER` 1 and 18); `group_req` packed to 4 bytes; `ip_mreq_source` ordered apart; multicast TTL and loop a byte; an `icmp6_filter` bit blocks a type on Linux and passes it on macOS | each translated (`crates/kernel/src/sockopt.rs`); one the host lacks is `ENOPROTOOPT`, but `SO_NO_CHECK`, `SO_PRIORITY`, `SO_PASSCRED` (acted on, see [Socket calls](#socket-calls)), `IP_RECVERR`, `IPV6_RECVERR`, `IP_PKTINFO`, `IPV6_RECVPKTINFO` (acted on, see [Socket calls](#socket-calls)) and `SOL_RAW`'s `ICMP_FILTER` are kept and read back, and `SO_DOMAIN`/`SO_PROTOCOL` answered by fwe (the protocol from the host's `proc_pidfdinfo`, so a ping or raw socket's is its own); any other level is `ENOPROTOOPT`, so no Linux option reaches the host as another |
 | `SOL_UDP` options | none (macOS's one, `UDP_NOCKSUM`, has `UDP_CORK`'s number) | fwe's: `UDP_CORK` holds sends back until cleared, then sends them as one datagram; `UDP_SEGMENT` cuts a send into datagrams of its size (64 at most, `EINVAL` past them); `UDP_GRO` joins nothing, as Linux need not; `UDP_NO_CHECK6_TX`/`RX` leave checksums to the host; `UDP_ENCAP` (IPsec) and the rest `ENOPROTOOPT` |
 | `SO_SNDBUF`/`SO_RCVBUF` doubled, capped by `wmem_max`/`rmem_max`; the `FORCE` forms with `CAP_NET_ADMIN` | the size as given | Linux's arithmetic, the host's buffer given the result |
 | a level a socket has no layer for | taken or `EINVAL` | `EOPNOTSUPP` to get, `ENOPROTOOPT` to set (`EOPNOTSUPP` on a Unix socket) |
@@ -2983,6 +2983,24 @@ what is sent, so fwe does.
   datagram from a program fwe did not start has pid 0 and the overflow
   ids.
 
+**`IP_PKTINFO`, `IPV6_RECVPKTINFO`**: a receiver that asks is told each
+datagram's destination as Linux tells it, in its namespace's terms (the
+host's would be its loopback):
+
+- The address is the one the socket is bound to, else the one its sender
+  reached (the path fwe recorded as it sent, which it does for a datagram
+  to any address but 127.0.0.1), else the namespace's loopback; the
+  interface, the one that has the address. For a socket of the initial
+  namespace that none of these name, the Mac's own sockets reach it, and
+  the host's `IP_PKTINFO` tells.
+- An IPv6 socket's IPv4 datagram comes with `IPV6_PKTINFO` (its
+  IPv4-mapped address) and `IP_PKTINFO`; its sender is named by an
+  IPv4-mapped address, as Linux names it (macOS names it by the IPv4
+  one).
+- A datagram sent with `IP_PKTINFO` or `IPV6_PKTINFO` goes from an
+  address of the namespace (`EINVAL` otherwise) through an interface it
+  has (`ENODEV`); its receiver names it as it reached it.
+
 #### Other IPC calls
 
 macOS's System V IPC is one machine-wide set with small limits, and it
@@ -3767,8 +3785,9 @@ Details: [Files and descriptors](#files-and-descriptors),
 | `AF_PACKET`, `AF_VSOCK`, `AF_ALG`, `AF_XDP`, `AF_KEY` and other families | **refused** | `EAFNOSUPPORT`, as without them |
 | SCTP, MPTCP and other protocols | **refused** | `EPROTONOSUPPORT`, as without them |
 | `SO_PRIORITY`, `SO_NO_CHECK`, `IP_RECVERR`, `IPV6_RECVERR`, `ICMP_FILTER`, `UDP_GRO` | **kept** | |
+| `IP_PKTINFO`, `IPV6_RECVPKTINFO` | **emulated** | each datagram's destination as its namespace has it; a sent one's source checked |
 | `SO_REUSEPORT` | **host** | no load balancing, no same-user check |
-| `SO_BINDTODEVICE`, `SO_MARK`, timestamping, busy poll, `SO_ZEROCOPY`, `IP_PKTINFO`, `IP_RECVTTL`, `IP_FREEBIND`, `IP_TRANSPARENT`, `IPV6_RECVPKTINFO`, `TCP_INFO`, `TCP_CONGESTION`, `TCP_USER_TIMEOUT`, `TCP_ULP`, `TCP_MD5SIG`, `TCP_REPAIR` | **refused** | `ENOPROTOOPT`; Linux has most of them in every configuration |
+| `SO_BINDTODEVICE`, `SO_MARK`, timestamping, busy poll, `SO_ZEROCOPY`, `IP_RECVTTL`, `IP_FREEBIND`, `IP_TRANSPARENT`, `TCP_INFO`, `TCP_CONGESTION`, `TCP_USER_TIMEOUT`, `TCP_ULP`, `TCP_MD5SIG`, `TCP_REPAIR` | **refused** | `ENOPROTOOPT`; Linux has most of them in every configuration |
 | `NETLINK_ROUTE`, network namespaces, interfaces (`SIOCGIF*`, `SIOCSIFFLAGS`, `SIOCSIFMTU`) | **emulated** | |
 | Other netlink families (audit, generic, uevent, sock_diag, xfrm) | **refused** | `EPROTONOSUPPORT`, as without them |
 | Addresses, routes, veth pairs, bridges | **emulated** | no packet passes through fwe: connections between namespaces are host loopback connections ([Namespaces](#namespaces)) |

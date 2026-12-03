@@ -257,6 +257,89 @@ fn addr_of(hb: &[u8], v6: bool) -> Vec<u8> {
     if v6 { hb[8..24].to_vec() } else { hb[4..8].to_vec() }
 }
 
+/// Where a datagram that datagram socket `fd` received from host address
+/// `from` was sent to, as the socket's namespace has it (`IP_PKTINFO`):
+/// the address (4 bytes, or 16 for IPv6) and the index of the interface
+/// that has it. That is the address the socket is bound to, else the one
+/// the sender reached ([`crate::netlinks::Path`]), else, in a namespace of
+/// fwe's, its loopback. `None`: a socket of the initial namespace with
+/// none of these, which the Mac's own sockets reach; the host knows.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn destination(fd: i32, from: &[u8]) -> Option<(Vec<u8>, u32)> {
+    let f = parse(from)?;
+    let net = of(fd);
+    let dir: &[u8] = net.as_ref().map_or(&[][..], |n| n.dir());
+    let bound = match crate::fdmarks::marked(fd) {
+        Some(crate::fdmarks::Mark::NetBound { port, any: false, key }) => {
+            let table = match (&net, key & LINKS != 0) {
+                (Some(n), _) => Some(&**n),
+                (None, true) => host_links(),
+                (None, false) => None,
+            };
+            table.and_then(|t| t.get().at.get(&(key & !LINKS, port)).cloned())
+        }
+        _ => None,
+    };
+    // An IPv6 socket's IPv4-mapped sender is an IPv4 one, or an IPv6
+    // client of its on the IPv4-mapped loopback ([`connect_prepare`]).
+    let proto = proto(fd);
+    let keys: &[u8] = if !f.v6 {
+        &[proto]
+    } else if f.mapped {
+        &[proto, proto | V6]
+    } else {
+        &[proto | V6]
+    };
+    let reached = bound.or_else(|| {
+        keys.iter().find_map(|&k| crate::netlinks::path_to(k, f.port, dir)).map(|p| p.dst)
+    });
+    let dst = match reached {
+        Some(d) => d,
+        None if net.is_some() => {
+            if f.v6 && !f.mapped {
+                crate::netlink::LOOPBACK_V6.to_vec()
+            } else {
+                vec![127, 0, 0, 1]
+            }
+        }
+        None => return None,
+    };
+    let ifs = crate::netlinks::interfaces_of(dir);
+    let index = ifs
+        .iter()
+        .find(|i| i.addrs.iter().any(|a| a.addr == dst))
+        .or_else(|| is_loopback(&dst).then(|| ifs.iter().find(|i| i.hw_type == 772)).flatten())
+        .map_or(0, |i| i.index);
+    Some((dst, index))
+}
+
+/// Whether `addr` (4 bytes, or 16 for IPv6) is an address of socket
+/// `fd`'s namespace, which a datagram can be sent from (`IP_PKTINFO`).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn is_local(fd: i32, addr: &[u8]) -> bool {
+    let net = of(fd);
+    let dir: &[u8] = net.as_ref().map_or(&[][..], |n| n.dir());
+    is_loopback(addr)
+        || crate::netlinks::interfaces_of(dir)
+            .iter()
+            .any(|i| i.addrs.iter().any(|a| a.addr == addr))
+}
+
+/// Whether socket `fd`'s namespace has an interface of index `index`.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn has_interface(fd: i32, index: u32) -> bool {
+    let net = of(fd);
+    let dir: &[u8] = net.as_ref().map_or(&[][..], |n| n.dir());
+    crate::netlinks::interfaces_of(dir).iter().any(|i| i.index == index)
+}
+
+/// Host socket address `hb`'s address and port, for a trace note.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn shown(hb: &[u8]) -> Option<(Vec<u8>, u16)> {
+    let a = parse(hb)?;
+    Some((addr_of(hb, a.v6), a.port))
+}
+
 /// The address `hb` names as routing sees it: an IPv4-mapped IPv6 one as
 /// its IPv4 address, which its packets are.
 fn route_addr(hb: &[u8], a: &Inet) -> Vec<u8> {
@@ -727,24 +810,30 @@ pub fn connect_prepare(fd: i32, hb: &mut [u8]) -> Result<(), i32> {
     // IPv4-mapped loopback, where theirs are ([`bind_prepare`]).
     match lookup(&net.get(), proto, a.port, &dst) {
         Some(h) => {
-            if a.v6 {
-                if !a.mapped {
-                    // Of IPv6: its own end there first, its path naming
-                    // both ends by their IPv6 addresses ([`to_guest`]).
-                    let key = port_key(proto, true);
-                    let (src, sport, shost) = own_end(fd, &net, 0, key, true, true, dst.clone())?;
-                    let path = crate::netlinks::Path {
-                        src,
-                        sport,
-                        dst: dst.clone(),
-                        dport: a.port,
-                        dhost: h,
-                        owner: (0, 0),
-                    };
-                    crate::netlinks::set_path(key, shost, net.dir(), path);
-                }
-                set_mapped_loopback(hb);
+            // Of IPv6, or to another loopback address than 127.0.0.1: its
+            // own end there first, its path naming both ends as they are
+            // here ([`to_guest`]) and where it went ([`destination`]). Its
+            // source is the address Linux's route gives: ::1, or
+            // 127.0.0.1 for any IPv4 loopback address.
+            let conv6 = a.v6 && !a.mapped;
+            if conv6 || dst != [127, 0, 0, 1] {
+                let key = port_key(proto, conv6);
+                let src = if conv6 { dst.clone() } else { vec![127, 0, 0, 1] };
+                let (src, sport, shost) = own_end(fd, &net, 0, key, a.v6, a.v6, src)?;
+                let path = crate::netlinks::Path {
+                    src,
+                    sport,
+                    dst: dst.clone(),
+                    dport: a.port,
+                    dhost: h,
+                    owner: (0, 0),
+                };
+                crate::netlinks::set_path(key, shost, net.dir(), path);
             }
+            // The host socket behind it is on the host's loopback (an IPv6
+            // one at the IPv4-mapped loopback), whichever loopback address
+            // of the namespace's it was reached at.
+            set_host_loopback(hb, a.v6, a.v6);
             set_port(hb, h);
         }
         // A stream to a port nobody bound here is refused; a datagram goes
