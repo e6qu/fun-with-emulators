@@ -271,9 +271,12 @@ fn flushed(generation: u64) {
     // lock only, in the order the members make them ([`window::log`]):
     // what a vCPU's flush outside it made reusable is given back at the
     // next change's settling.
-    if fwe_kernel::mmgroup::group() != 0 && !fwe_kernel::mmgroup::holding() {
-        return;
-    }
+    let _alone = if fwe_kernel::mmgroup::holding() {
+        None
+    } else {
+        let Some(alone) = super::group::ungrouped() else { return };
+        Some(alone)
+    };
     let (now, later): (Vec<_>, Vec<_>) =
         m.pending.drain(..).partition(|&(g, _, _)| g <= generation);
     m.pending = later;
@@ -442,7 +445,8 @@ impl Mem {
 
     /// Slab memory for `len` bytes at guest address `addr`: the same host
     /// address where it is `kept` (memory of the mapping this one replaces,
-    /// zeroed now) or free in the slab, else a range elsewhere, translated.
+    /// zeroed now; not in a group) or free in the slab, else a range
+    /// elsewhere, translated.
     fn back(&mut self, addr: u64, len: u64, kept: Vec<(u64, u64)>) -> Result<u64, i32> {
         let end = addr + len;
         // The parts not kept need free memory at the same address.
@@ -460,7 +464,13 @@ impl Mem {
             gaps.push((at, end));
         }
         let mut claimed = Vec::new();
-        let mut identity = window::contains(addr, len);
+        // In a group, memory kept is not reused in place: another member's
+        // vCPUs reach it through their TLBs, with the old permissions,
+        // until they settle as the change returns. It is given back once
+        // they have ([`flushed`]), and the mapping takes memory no one
+        // reaches.
+        let mut identity =
+            window::contains(addr, len) && (sorted.is_empty() || fwe_kernel::mmgroup::group() == 0);
         if identity {
             for &(a, b) in &gaps {
                 if window::take_fixed(a, b - a) {

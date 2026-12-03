@@ -706,9 +706,11 @@ impl<P: Platform> Kernel<P> {
         crate::cgroupfs::forked();
         if t.frozen {
             // As a task forked into a frozen cgroup, it runs only once
-            // the cgroup thaws ([`crate::signal::continue_process`]).
-            crate::signal::stop_sent_now();
-            crate::host::stop_with(libc::SIGSTOP);
+            // the cgroup thaws ([`crate::signal::continue_process`]):
+            // stopped as the cgroup's other processes are, in fwe where its
+            // parent is fwe's (its helper threads answering the processes
+            // it shares an address space or descriptors with meanwhile).
+            crate::signal::stop_process(crate::host::pid(), fwe_abi::signal::SIGSTOP);
         }
         CLEAR_SIGHAND.store(false, std::sync::atomic::Ordering::SeqCst);
         crate::fsshare::fork_shares(false);

@@ -79,19 +79,73 @@ pub struct VmChange {
     pub brk_high: u64,
 }
 
+/// Threads that found this process in no group and change the slab's
+/// ranges as one not in a group ([`ungrouped`]), and whether a group is
+/// forming ([`forming`]): none forms while one of them is under way, so
+/// none of their changes falls in the group's time unlogged
+/// ([`super::window`]'s `log`).
+static UNGROUPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static FORMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// While held, this process is in no group and none forms.
+pub(super) struct Ungrouped;
+
+impl Drop for Ungrouped {
+    fn drop(&mut self) {
+        UNGROUPED.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// [`Ungrouped`] if this process is in no group (waiting out one that is
+/// forming), `None` if it is in one.
+pub(super) fn ungrouped() -> Option<Ungrouped> {
+    use std::sync::atomic::Ordering::SeqCst;
+    loop {
+        UNGROUPED.fetch_add(1, SeqCst);
+        if !FORMING.load(SeqCst) {
+            if fwe_kernel::mmgroup::group() == 0 {
+                return Some(Ungrouped);
+            }
+            UNGROUPED.fetch_sub(1, SeqCst);
+            return None;
+        }
+        UNGROUPED.fetch_sub(1, SeqCst);
+        while FORMING.load(SeqCst) {
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// Make this process a group's (`set`, which sets the group), once no
+/// thread is under way as one in no group ([`ungrouped`]).
+pub fn forming(set: impl FnOnce()) {
+    use std::sync::atomic::Ordering::SeqCst;
+    FORMING.store(true, SeqCst);
+    while UNGROUPED.load(SeqCst) != 0 {
+        std::thread::yield_now();
+    }
+    set();
+    FORMING.store(false, SeqCst);
+}
+
 /// Run `f`, a change of guest range `[start, end)` made outside a system
 /// call that changes memory, as a change of the group's address space:
 /// under its lock, passed on to the other members after. In no group,
 /// just `f`.
 pub fn changing<T>(start: u64, end: u64, f: impl FnOnce() -> T) -> T {
-    if fwe_kernel::mmgroup::group() == 0 {
+    if let Some(_alone) = ungrouped() {
         return f();
     }
     // `None` when this thread holds it already: the call it is in passes
     // the range on with its own.
     let held = fwe_kernel::mmgroup::lock();
     let r = f();
-    EXTRA.lock().unwrap_or_else(|e| e.into_inner()).push((start, end));
+    // Whole pages, as the change was made: the members' tables and records
+    // change by the page.
+    let page = super::pagetables::PAGE;
+    let whole =
+        (start & !(page - 1), end.checked_add(page - 1).map_or(!(page - 1), |e| e & !(page - 1)));
+    EXTRA.lock().unwrap_or_else(|e| e.into_inner()).push(whole);
     if held.is_some()
         && let Err(e) = share(&[])
     {

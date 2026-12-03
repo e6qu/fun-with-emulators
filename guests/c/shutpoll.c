@@ -53,7 +53,7 @@ static void *waits(void *arg) {
 }
 
 /* One wait in another thread, woken by shutting `fd` down after `delay_us`
- * (0: the shutdown may come before the wait begins). What the wait saw. */
+ * (0: the shutdown can come before the wait begins). What the wait saw. */
 static long woken(int fd, unsigned delay_us) {
     pthread_t t;
     waiting_on = fd;

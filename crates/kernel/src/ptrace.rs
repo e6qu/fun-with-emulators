@@ -434,7 +434,7 @@ fn end() {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn forked_child() {
-    let follow = FOLLOW.swap(0, Ordering::AcqRel);
+    let (follow, opts, seized) = FOLLOW.with(|f| f.replace((0, 0, false)));
     PTRACER.store(0, Ordering::Relaxed);
     TRACED.with(|t| t.set(false));
     SYSCALLS.with(|t| t.set(false));
@@ -448,8 +448,6 @@ pub fn forked_child() {
     if follow <= 0 {
         return;
     }
-    let seized = FOLLOW_SEIZED.load(Ordering::Acquire);
-    let opts = FOLLOW_OPTIONS.load(Ordering::Acquire);
     let linked = open(mailbox_tag(self_id()), None).is_some_and(|mb| {
         mb.word(W_TRACER).load(Ordering::Acquire) == follow as u64
             && mb.word(W_PROC).load(Ordering::Acquire) == me() as u64
@@ -468,16 +466,12 @@ pub fn forked_child() {
 /// Linux's `ptrace_init_task` links it inside the call, so the tracer's
 /// `wait` for it finds it the moment the clone has returned.
 pub fn link_child(child: HostPid) {
-    let tracer = FOLLOW.load(Ordering::Acquire);
+    let (tracer, opts, seized) = FOLLOW.with(std::cell::Cell::get);
     if tracer <= 0 {
         return;
     }
     if let Ok(mb) = link(child.get(), child.get(), tracer) {
-        follow_words(
-            &mb,
-            FOLLOW_OPTIONS.load(Ordering::Acquire),
-            FOLLOW_SEIZED.load(Ordering::Acquire),
-        );
+        follow_words(&mb, opts, seized);
     }
 }
 
@@ -509,11 +503,14 @@ pub fn seized() -> bool {
             .is_some_and(|mb| mb.word(W_SEIZED).load(Ordering::Acquire) == 1)
 }
 
-/// The tracer a fork child is to be traced by (0: none), set by its parent
-/// just before it forks ([`fork_event`]).
-static FOLLOW: AtomicI32 = AtomicI32::new(0);
-static FOLLOW_OPTIONS: AtomicU64 = AtomicU64::new(0);
-static FOLLOW_SEIZED: AtomicBool = AtomicBool::new(false);
+std::thread_local! {
+    /// The tracer a fork child is to be traced by (0: none), its options
+    /// and whether seized, set by the thread of its parent's that forks it
+    /// just before it does ([`fork_event`]): that thread's own, as another
+    /// thread's fork meanwhile is not followed (the child's one thread is
+    /// that thread, and has it).
+    static FOLLOW: std::cell::Cell<(i32, u64, bool)> = const { std::cell::Cell::new((0, 0, false)) };
+}
 
 /// The event a clone with `flags` raises in a traced thread, if its tracer
 /// asked for it and the clone is not `CLONE_UNTRACED`. The new process or
@@ -542,9 +539,7 @@ pub fn fork_event(flags: u64) -> Option<i32> {
     if flags & cl::CLONE_THREAD != 0 {
         NEW_THREAD.with(|n| n.set(Some((tracer(), opts, seized()))));
     } else {
-        FOLLOW_OPTIONS.store(opts, Ordering::Release);
-        FOLLOW_SEIZED.store(seized(), Ordering::Release);
-        FOLLOW.store(tracer(), Ordering::Release);
+        FOLLOW.with(|f| f.set((tracer(), opts, seized())));
     }
     reported.then_some(event)
 }
@@ -609,22 +604,22 @@ fn report_end(id: i32, tracer: i32, status: i32) {
 /// Into a fork snapshot (the VM backend's child, a fresh process): the
 /// tracer that follows the child, and its options.
 pub fn save_fork(e: &mut crate::snapshot::Enc) {
-    e.i32(FOLLOW.load(Ordering::Acquire));
-    e.u64(FOLLOW_OPTIONS.load(Ordering::Acquire));
-    e.bool(FOLLOW_SEIZED.load(Ordering::Acquire));
+    let (tracer, opts, seized) = FOLLOW.with(std::cell::Cell::get);
+    e.i32(tracer);
+    e.u64(opts);
+    e.bool(seized);
 }
 
 /// From a fork snapshot, in the child: followed as [`forked_child`] is.
 pub fn load_fork(d: &mut crate::snapshot::Dec) {
-    FOLLOW.store(d.i32(), Ordering::Release);
-    FOLLOW_OPTIONS.store(d.u64(), Ordering::Release);
-    FOLLOW_SEIZED.store(d.bool(), Ordering::Release);
+    let followed = (d.i32(), d.u64(), d.bool());
+    FOLLOW.with(|f| f.set(followed));
     forked_child();
 }
 
 /// The fork is done (in the parent): no child is to follow any more.
 pub fn fork_done() {
-    FOLLOW.store(0, Ordering::Release);
+    FOLLOW.with(|f| f.set((0, 0, false)));
     NEW_THREAD.with(std::cell::Cell::take);
 }
 
@@ -1582,16 +1577,19 @@ fn attach_id(pid: i32, proc: i32) -> Result<(), i32> {
     link(pid, proc, me()).map(|_| ())
 }
 
-/// Whether a tracer attached to this thread (`PTRACE_ATTACH`, not yet
-/// traced): a job-control stop ends for it, as Linux wakes a stopped task
-/// to stop again for its tracer, its SIGSTOP then taken ([`attached`]).
-pub fn attach_waiting() -> bool {
+/// Whether a tracer attached to this thread and it is not traced yet: by
+/// `PTRACE_ATTACH` (`Some(false)`), whose SIGSTOP it then takes
+/// ([`attached`]), or by `PTRACE_SEIZE` (`Some(true)`). A job-control stop
+/// ends for it, as Linux wakes a stopped task to stop again for its
+/// tracer: a seized one in a group-stop its tracer sees.
+pub fn attach_waiting() -> Option<bool> {
     if traced() {
-        return false;
+        return None;
     }
-    let Some(mb) = open(mailbox_tag(self_id()), None) else { return false };
+    let mb = open(mailbox_tag(self_id()), None)?;
     let tracer = mb.word(W_TRACER).load(Ordering::Acquire) as i32;
-    tracer > 0 && mb.word(W_SEIZED).load(Ordering::Acquire) == 0 && alive(tracer) && !ended(&mb)
+    (tracer > 0 && alive(tracer) && !ended(&mb))
+        .then(|| mb.word(W_SEIZED).load(Ordering::Acquire) == 1)
 }
 
 /// Whether taking `sig` begins this thread's tracing: a SIGSTOP a tracer

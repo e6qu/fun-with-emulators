@@ -1540,8 +1540,8 @@ mod tests {
 
     /// Let go of a test's own mapping, which the host placed.
     fn unmap(at: u64, len: usize) {
+        #[expect(clippy::disallowed_methods, reason = "a test's own, host-placed mapping")]
         // SAFETY: the test's own mapping, which nothing uses after.
-        #[expect(clippy::disallowed_methods, reason = "a test's own mapping, above the room")]
         unsafe {
             libc::munmap(at as *mut libc::c_void, len)
         };
@@ -1885,6 +1885,38 @@ pub fn views_written(addr: u64, len: u64) {
         unsafe { libc::mprotect(s as *mut libc::c_void, (e - s) as usize, final_prot(prot)) };
         remove_range(&mut lock_ranges().file_views, s, e - s);
     }
+}
+
+/// This process's address space is to be a group's ([`crate::mmgroup`]),
+/// which keeps no file views: each page of one becomes a copy of what it
+/// shows now, with its mapping's protections. A view's copy made outside
+/// the group's lock (a write fwe makes for the guest, a `read` into it)
+/// could reach no other member; so a group's private mappings of files
+/// with no name are copies from the start ([`Kernel::sys_mmap`]). Run with
+/// the kernel lock held, so no call maps a view meanwhile.
+pub fn own_all_views() -> Result<(), i32> {
+    let views: Vec<(u64, u64)> = lock_ranges().file_views.iter().map(|(&s, &e)| (s, e)).collect();
+    for (s, e) in views {
+        // Readable to be copied, whatever the guest made it.
+        // SAFETY: guest memory of a file view, made readable.
+        unsafe { libc::mprotect(s as *mut libc::c_void, (e - s) as usize, libc::PROT_READ) };
+        own_copy(s, e - s).map_err(|r| -r as i32)?;
+        let guest = crate::uaccess::guest_of(s);
+        for p in crate::maps::record().areas_in(guest, guest + (e - s)) {
+            let (ps, pe) = (p.start.max(guest), p.end.min(guest + (e - s)));
+            // SAFETY: the pages just copied, guest memory; their
+            // protections as the guest set them.
+            unsafe {
+                libc::mprotect(
+                    crate::uaccess::g2h(ps) as *mut libc::c_void,
+                    (pe - ps) as usize,
+                    final_prot(p.value.prot),
+                )
+            };
+        }
+        remove_range(&mut lock_ranges().file_views, s, e - s);
+    }
+    Ok(())
 }
 
 /// Make host memory `[addr, addr + len)`, a shared view of a file, a
@@ -3258,10 +3290,12 @@ impl<P: Platform> Kernel<P> {
         // mappings are made private for this, since the code is modified.
         let exec = prot & mman::PROT_EXEC != 0;
         // A private mapping of a file with no name: shared on the host,
-        // never writable there (see [`Ranges::file_views`]).
+        // never writable there (see [`Ranges::file_views`]); in a group, a
+        // copy from the start ([`own_all_views`]).
         let view = !anonymous
             && !exec
             && hflags & libc::MAP_PRIVATE != 0
+            && crate::mmgroup::group() == 0
             && crate::host::unlinked(fd as i32);
         if view {
             hflags = (hflags & !libc::MAP_PRIVATE) | libc::MAP_SHARED;
@@ -3719,6 +3753,11 @@ impl<P: Platform> Kernel<P> {
     /// down to `addr`'s page, as Linux grows a stack, and the access is
     /// retried. Whether it grew.
     pub fn stack_fault(&mut self, addr: u64) -> bool {
+        // No stack that grows down above it: nothing to grow, and no
+        // group's lock waited for (looked at again under it).
+        if lock_ranges().grows_down.range(addr..).next().is_none() {
+            return false;
+        }
         let held = crate::mmgroup::lock();
         let grown = self.grow_stack(addr);
         if let (Some(held), Some((s, e))) = (held, grown) {
@@ -4657,13 +4696,17 @@ pub fn adopt(changes: &[crate::mmgroup::Change], source: &dyn Source) -> Result<
                             for (from, to, prot) in pieces {
                                 // SAFETY: guest memory, given the
                                 // protections the other member's has.
-                                unsafe {
+                                let r = unsafe {
                                     libc::mprotect(
                                         from as *mut libc::c_void,
                                         (to - from) as usize,
                                         prot,
                                     )
                                 };
+                                if r != 0 {
+                                    result =
+                                        Err(crate::host::errno_to_linux(crate::host::last_errno()));
+                                }
                             }
                         }
                         Err(e) => result = Err(e),
@@ -4711,9 +4754,7 @@ impl<P: Platform> Kernel<P> {
         a: [u64; 6],
         held: crate::mmgroup::Held,
     ) -> i64 {
-        if let Some(b) = crate::mmgroup::take_brk() {
-            self.brk = b;
-        }
+        self.take_group_brk();
         let brk = self.brk.current;
         let before = self.touched(n, &a, None, brk);
         let r = self.dispatch(n, a);
@@ -4745,6 +4786,12 @@ impl<P: Platform> Kernel<P> {
             (nr::MREMAP, None) => {
                 let (s, e) = span(a[0], a[1]);
                 v.push((s, e, Memory));
+                // The destination of a fixed move is unmapped first, and
+                // stays so if the move then fails.
+                if a[3] & mman::MREMAP_FIXED != 0 {
+                    let (s, e) = span(a[4], a[2]);
+                    v.push((s, e, Memory));
+                }
             }
             (_, None) => {}
             (nr::MMAP, Some(r)) => {
@@ -4766,6 +4813,13 @@ impl<P: Platform> Kernel<P> {
             (nr::SHMAT, Some(r)) if r >= 0 => {
                 v.extend(mapping_at(r as u64).map(|(s, e)| (s, e, Memory)));
             }
+            // An AIO context's ring, a page mapped at its id, made or gone.
+            (nr::IO_SETUP, Some(0)) => {
+                if let Ok(id) = crate::uaccess::read::<u64>(a[1]) {
+                    v.push((id, id + self.page_size, Memory));
+                }
+            }
+            (nr::IO_DESTROY, Some(0)) => v.push((a[0], a[0] + self.page_size, Memory)),
             (nr::BRK, Some(_)) => {
                 let (old, new) = (brk, self.brk.current);
                 let (s, e) = (page(old.min(new)), self.page_up(old.max(new)));
@@ -4803,12 +4857,23 @@ impl<P: Platform> Kernel<P> {
         v
     }
 
+    /// The break another member's change set ([`crate::mmgroup::take_brk`]),
+    /// taken as this process's: with the group's lock held, before the
+    /// break is read, passed on, or given to a fork child, so none of
+    /// these sees one older than the group's.
+    pub fn take_group_brk(&mut self) {
+        if let Some(b) = crate::mmgroup::take_brk() {
+            self.brk = b;
+        }
+    }
+
     /// Pass the state of `ranges` (guest addresses, and what changed in
     /// them) on to the group's other members, which make theirs so.
     pub(crate) fn share(&mut self, ranges: &[(u64, u64, crate::mmgroup::Kind)]) {
         if ranges.is_empty() || crate::mmgroup::group() == 0 {
             return;
         }
+        self.take_group_brk();
         let (reservation, lock_future) = crate::maps::record().whole();
         let changes: Vec<crate::mmgroup::Change> = ranges
             .iter()
@@ -4880,10 +4945,12 @@ impl<P: Platform> Kernel<P> {
 fn madvise_kind(advice: u64) -> crate::mmgroup::Kind {
     use crate::mmgroup::Kind;
     match advice {
-        mman::MADV_DONTNEED | mman::MADV_DONTNEED_LOCKED | mman::MADV_REMOVE => Kind::Memory,
-        mman::MADV_GUARD_INSTALL | mman::MADV_GUARD_REMOVE | mman::MADV_HWPOISON => {
-            Kind::Protections
-        }
+        // A guard page's contents go as `MADV_DONTNEED`'s do: new memory.
+        mman::MADV_DONTNEED
+        | mman::MADV_DONTNEED_LOCKED
+        | mman::MADV_REMOVE
+        | mman::MADV_GUARD_INSTALL => Kind::Memory,
+        mman::MADV_GUARD_REMOVE | mman::MADV_HWPOISON => Kind::Protections,
         _ => Kind::Records,
     }
 }

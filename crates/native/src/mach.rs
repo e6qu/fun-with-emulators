@@ -18,6 +18,14 @@ pub(crate) const MACH_RCV_MSG: i32 = 2;
 pub(crate) const MACH_SEND_TIMEOUT: i32 = 0x10;
 pub(crate) const MACH_RCV_TIMEOUT: i32 = 0x100;
 pub(crate) const MACH_RCV_TIMED_OUT: i32 = 0x1000_4003;
+/// A send to a right whose receive right is gone (its holder ended, or
+/// destroyed it).
+pub(crate) const MACH_SEND_INVALID_DEST: i32 = 0x1000_0003;
+/// A receive on a right that is not there (destroyed) or went away while
+/// waiting.
+pub(crate) const MACH_RCV_INVALID_NAME: i32 = 0x1000_4002;
+pub(crate) const MACH_RCV_PORT_DIED: i32 = 0x1000_4009;
+pub(crate) const MACH_RCV_PORT_CHANGED: i32 = 0x1000_4006;
 pub(crate) const MACH_MSG_VIRTUAL_COPY: u32 = 1;
 pub(crate) const MACH_MSG_OOL_DESCRIPTOR: u32 = 1;
 pub(crate) const MACH_MSG_OOL_PORTS_DESCRIPTOR: u32 = 2;

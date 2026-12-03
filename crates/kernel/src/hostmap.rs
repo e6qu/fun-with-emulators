@@ -6,8 +6,9 @@
 //! the guest's room back to the room. A plain `munmap` there would leave a
 //! hole that the host fills with the next mapping it places, fwe's own,
 //! where the guest then finds its own place taken. fwe's own memory is a
-//! [`HostMap`], which takes no address. The host places it above the room,
-//! which is held, and the map is unmapped once, by its owner. `libc::munmap`
+//! [`HostMap`], which takes no address. The host places it in its window
+//! of the space, the only part below the guest's top the room leaves free
+//! ([`crate::room`]), and the map is unmapped once, by its owner. `libc::munmap`
 //! is not called elsewhere (`clippy.toml`). Its anonymous memory carries
 //! fwe's own tag ([`OWN_TAG`]), so a host map (`vmmap`) or fwe's own notes
 //! tell it from the guest's, which is untagged.
@@ -168,7 +169,7 @@ impl HostMap {
 impl Drop for HostMap {
     fn drop(&mut self) {
         // SAFETY: the mapping `map` made, which nothing uses past its owner.
-        #[expect(clippy::disallowed_methods, reason = "fwe's own mapping, above the room")]
+        #[expect(clippy::disallowed_methods, reason = "fwe's own mapping, in the host's window")]
         unsafe {
             libc::munmap(self.at as *mut libc::c_void, self.len)
         };

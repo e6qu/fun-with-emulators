@@ -29,8 +29,8 @@ pub struct NsRef {
 }
 
 /// The `ioctl` requests on a namespace descriptor (`linux/nsfs.h`).
-const NS_GET_USERNS: u64 = 0xb701;
-const NS_GET_PARENT: u64 = 0xb702;
+pub(crate) const NS_GET_USERNS: u64 = 0xb701;
+pub(crate) const NS_GET_PARENT: u64 = 0xb702;
 const NS_GET_NSTYPE: u64 = 0xb703;
 const NS_GET_OWNER_UID: u64 = 0xb704;
 const NS_GET_MNTNS_ID: u64 = 0x8008_b705;

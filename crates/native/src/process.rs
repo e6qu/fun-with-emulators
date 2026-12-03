@@ -93,7 +93,7 @@ fn start_fresh(
     // the exec is certain: the new program's are its own.
     let leave = || {
         crate::mmgroup::leave();
-        fwe_kernel::fdgroup::leave(false);
+        fwe_kernel::fdgroup::leave();
     };
     crate::reexec(crate::Program { path, named: &named, args, env }, fs, k.tracer, &state, leave)
 }
@@ -189,7 +189,7 @@ fn exec_program(path: Vec<u8>, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<
     // letting go of this process's view of them: the new program's are its
     // own.
     crate::mmgroup::leave();
-    fwe_kernel::fdgroup::leave(false);
+    fwe_kernel::fdgroup::leave();
     fwe_kernel::mm::release_guest_memory();
     crate::jit::reset();
     crate::prepare::reset();
@@ -357,6 +357,8 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             None
         };
         let alone = if joining.is_none() { fwe_kernel::mmgroup::lock() } else { None };
+        // The child's break is the group's.
+        k.take_group_brk();
         // A child of CLONE_VM shares the guest's memory: its private parts
         // are shared for the fork, then copied again by any later one (in
         // either process). The kernel lock keeps the guest's mappings as

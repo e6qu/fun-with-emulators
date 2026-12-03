@@ -383,12 +383,16 @@ pub fn job_stopped(sig: u64) {
     }
 }
 
-/// This process comes back from its job-control stop.
-pub fn job_continued() {
+/// This process comes back from its job-control stop (`continued`: a
+/// `SIGCONT` ended it, which its parent's `wait` reports), or leaves it
+/// for a tracer's stop (an attach, which Linux reports to no parent).
+pub fn job_continued(continued: bool) {
     let Some(mb) = crate::procstore::mailbox(crate::host::pid_now()) else { return };
     if let (Some(stop), Some(cont)) = (mb.get(STOP_AT), mb.get(CONT_AT)) {
         stop.fetch_and(!0xff, SeqCst);
-        cont.fetch_add(1, SeqCst);
+        if continued {
+            cont.fetch_add(1, SeqCst);
+        }
     }
 }
 

@@ -406,6 +406,7 @@ impl<P: Platform> Kernel<P> {
             nr::CLOSE => {
                 let fd = a[0] as i32;
                 let _numbers = crate::fdtable::numbers_held();
+                crate::fdgroup::closing(fd);
                 crate::epoll::closed(fd);
                 crate::mountwatch::closed(fd);
                 crate::atime::closed(fd);
@@ -1363,6 +1364,9 @@ impl<P: Platform> Kernel<P> {
         let numbers = crate::fdtable::numbers_held();
         // SAFETY: plain host calls.
         let r = unsafe { libc::dup2(old as i32, new as i32) };
+        if r >= 0 {
+            crate::fdgroup::closing(new as i32);
+        }
         drop(numbers);
         if r >= 0 {
             crate::fdmarks::duplicated(old as i32, r);
@@ -4420,8 +4424,8 @@ mod tests {
 
     /// Let go of a test's own mapping, which the host placed.
     fn unmap(at: u64, len: u64) {
+        #[expect(clippy::disallowed_methods, reason = "a test's own, host-placed mapping")]
         // SAFETY: the test's own mapping, which nothing uses after.
-        #[expect(clippy::disallowed_methods, reason = "a test's own mapping, above the room")]
         unsafe {
             libc::munmap(at as *mut libc::c_void, len as usize)
         };
