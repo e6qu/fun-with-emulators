@@ -46,6 +46,8 @@ pub mod fdtable;
 pub mod fifo;
 pub mod filestore;
 mod forklock;
+#[cfg(not(target_os = "linux"))]
+pub mod forward;
 pub mod fs;
 mod fsops;
 pub mod fsshare;
@@ -1223,6 +1225,8 @@ impl<P: Platform> Kernel<P> {
         synthdir::restore(&mut d);
         pdeath::restore(&mut d);
         seccomp::load_state(&mut d);
+        #[cfg(not(target_os = "linux"))]
+        forward::inherited();
         let nnp = d.bool();
         let persona = d.u32();
         let thp = d.bool();

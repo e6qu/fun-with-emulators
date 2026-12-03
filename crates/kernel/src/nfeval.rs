@@ -82,6 +82,9 @@ pub struct Packet {
     pub orig: (Vec<u8>, Vec<u8>, u16, u16),
     /// Whether this namespace translated its destination already.
     pub dnat: bool,
+    /// Its mark (`meta mark`), which rules set; none as it comes into a
+    /// namespace.
+    pub mark: u32,
 }
 
 /// What the namespace knows of addresses, for `fib` and `addrtype`.
@@ -252,6 +255,7 @@ pub fn xt_revisions(name: &[u8], target: bool) -> Option<&'static [u32]> {
         (b"tcp", false) | (b"udp", false) => Some(&[0]),
         (b"MASQUERADE", true) | (b"REDIRECT", true) => Some(&[0]),
         (b"SNAT", true) | (b"DNAT", true) => Some(&[0, 1, 2]),
+        (b"MARK", true) => Some(&[2]),
         _ => None,
     }
 }
@@ -273,8 +277,10 @@ pub fn check(list: &[u8]) -> Result<(), i32> {
                 }
             }
             b"meta" => {
-                if e.get(at::META_SREG).is_some()
-                    || e.u32(at::META_KEY).is_none_or(|k| !META_KEYS.contains(&k))
+                // Of what a rule sets, the mark.
+                let key = e.u32(at::META_KEY);
+                if e.get(at::META_SREG).is_some() && key != Some(3)
+                    || key.is_none_or(|k| !META_KEYS.contains(&k))
                 {
                     return Err(errno::EOPNOTSUPP);
                 }
@@ -508,6 +514,8 @@ struct Run<'a> {
     regs: [u8; REGS],
     nat: Option<Nat>,
     reject: i32,
+    /// The packet's mark, as rules set it.
+    mark: u32,
 }
 
 /// What an expression does: nothing more (`None`), a verdict and the
@@ -605,13 +613,21 @@ impl Run<'_> {
                 let v = src.get(off..off + len).ok_or(())?.to_vec();
                 self.store(r, &v).then_some(None).ok_or(())
             }
+            b"meta" if e.get(at::META_SREG).is_some() => {
+                // `meta mark set`.
+                let r = e.reg(at::META_SREG).ok_or(())?;
+                let v = self.load(r, 4).ok_or(())?;
+                self.mark = u32::from_ne_bytes(v.try_into().unwrap());
+                Ok(None)
+            }
             b"meta" => {
                 let r = e.reg(at::META_DREG).ok_or(())?;
                 let name_of = |i: &Option<Iface>| i.as_ref().map(|i| ifname(&i.name).to_vec());
                 let v: Vec<u8> = match e.u32(at::META_KEY).ok_or(())? {
                     0 => ((self.h.nh.len() + self.h.th.len()) as u32).to_ne_bytes().to_vec(),
                     1 => (if p.v6 { 0x86ddu16 } else { 0x0800 }).to_be_bytes().to_vec(),
-                    3 | 21 | 22 => 0u32.to_ne_bytes().to_vec(),
+                    3 => self.mark.to_ne_bytes().to_vec(),
+                    21 | 22 => 0u32.to_ne_bytes().to_vec(),
                     4 => p.iif.as_ref().ok_or(())?.index.to_ne_bytes().to_vec(),
                     5 => p.oif.as_ref().ok_or(())?.index.to_ne_bytes().to_vec(),
                     6 => name_of(&p.iif).ok_or(())?,
@@ -831,6 +847,16 @@ impl Run<'_> {
                 let name = e.get(at::XT_NAME).map(text).ok_or(())?;
                 let rev = e.u32(at::XT_REV).ok_or(())?;
                 let info = e.get(at::XT_INFO).unwrap_or_default();
+                if name == b"MARK" {
+                    // `xt_mark_tginfo2`: the mark and the bits it sets; the
+                    // packet goes on (`XT_CONTINUE`).
+                    let w = |o: usize| {
+                        info.get(o..o + 4).map(|b| u32::from_ne_bytes(b.try_into().unwrap()))
+                    };
+                    let (mark, mask) = (w(0).ok_or(())?, w(4).ok_or(())?);
+                    self.mark = (self.mark & !mask) ^ mark;
+                    return Ok(None);
+                }
                 self.nat = Some(xt_target(&name, rev, info, p.v6).ok_or(())?);
                 Ok(Some((NF_ACCEPT, None)))
             }
@@ -1008,7 +1034,7 @@ fn find_elem<'s>(set: &'s Set, key: &[u8]) -> Option<&'s crate::nftables::Elem> 
 /// Run hook `hook` of ruleset `rs` over packet `p`: its filter chains,
 /// and its NAT chains if `nat` (the connection's translation of that kind
 /// is not bound yet).
-pub fn hook(rs: &Ruleset, hook: u32, p: &Packet, nat: bool, routes: &dyn Routes) -> Outcome {
+pub fn hook(rs: &Ruleset, hook: u32, p: &mut Packet, nat: bool, routes: &dyn Routes) -> Outcome {
     let fam = if p.v6 { crate::nftables::IPV6 } else { crate::nftables::IPV4 };
     let mut chains: Vec<(i32, usize, usize)> = Vec::new();
     for (ti, t) in rs.tables.iter().enumerate() {
@@ -1025,8 +1051,18 @@ pub fn hook(rs: &Ruleset, hook: u32, p: &Packet, nat: bool, routes: &dyn Routes)
         }
     }
     chains.sort_by_key(|c| c.0);
-    let mut run = Run { p, h: headers(p), routes, regs: [0; REGS], nat: None, reject: 0 };
+    let seen: &Packet = p;
+    let mut run = Run {
+        p: seen,
+        h: headers(seen),
+        routes,
+        regs: [0; REGS],
+        nat: None,
+        reject: 0,
+        mark: seen.mark,
+    };
     let mut bound: Option<Nat> = None;
+    let mut outcome = None;
     for (_, ti, ci) in chains {
         let t = &rs.tables[ti];
         let is_nat = t.chains[ci].kind == b"nat";
@@ -1040,11 +1076,19 @@ pub fn hook(rs: &Ruleset, hook: u32, p: &Packet, nat: bool, routes: &dyn Routes)
                     bound = run.nat.take();
                 }
             }
-            _ if run.reject != 0 => return Outcome::Reject(run.reject),
-            _ => return Outcome::Drop,
+            _ if run.reject != 0 => {
+                outcome = Some(Outcome::Reject(run.reject));
+                break;
+            }
+            _ => {
+                outcome = Some(Outcome::Drop);
+                break;
+            }
         }
     }
-    Outcome::Accept(bound)
+    let mark = run.mark;
+    p.mark = mark;
+    outcome.unwrap_or(Outcome::Accept(bound))
 }
 
 /// Run base chain `ci` of table `t`: its verdict, `NF_ACCEPT` or
@@ -1253,20 +1297,23 @@ mod tests {
             assert_eq!(check(e), Ok(()));
         }
         assert_eq!(
-            hook(&rs, OUTPUT, &packet([127, 0, 0, 11], 53), true, &NoRoutes),
+            hook(&rs, OUTPUT, &mut packet([127, 0, 0, 11], 53), true, &NoRoutes),
             Outcome::Accept(Some(Nat::Dnat(Some(vec![127, 0, 0, 11]), Some(5353))))
         );
         // Bound before: the NAT chains are not run again.
         assert_eq!(
-            hook(&rs, OUTPUT, &packet([127, 0, 0, 11], 53), false, &NoRoutes),
+            hook(&rs, OUTPUT, &mut packet([127, 0, 0, 11], 53), false, &NoRoutes),
             Outcome::Accept(None)
         );
         // Elsewhere: the later NAT chain translates, the filter drops it.
-        assert_eq!(hook(&rs, OUTPUT, &packet([10, 0, 0, 2], 80), true, &NoRoutes), Outcome::Drop);
+        assert_eq!(
+            hook(&rs, OUTPUT, &mut packet([10, 0, 0, 2], 80), true, &NoRoutes),
+            Outcome::Drop
+        );
         let mut only_nat = rs.clone();
         only_nat.tables.pop();
         assert_eq!(
-            hook(&only_nat, OUTPUT, &packet([10, 0, 0, 2], 80), true, &NoRoutes),
+            hook(&only_nat, OUTPUT, &mut packet([10, 0, 0, 2], 80), true, &NoRoutes),
             Outcome::Accept(Some(Nat::Dnat(Some(vec![1, 1, 1, 1]), Some(1))))
         );
         assert_eq!(check(&expr("osf", &[])), Err(errno::ENOENT));
@@ -1301,11 +1348,11 @@ mod tests {
             ..Ruleset::default()
         };
         assert_eq!(
-            hook(&rs, POSTROUTING, &packet([10, 0, 0, 1], 80), true, &NoRoutes),
+            hook(&rs, POSTROUTING, &mut packet([10, 0, 0, 1], 80), true, &NoRoutes),
             Outcome::Accept(Some(Nat::Masquerade(None)))
         );
         assert_eq!(
-            hook(&rs, POSTROUTING, &packet([10, 0, 0, 2], 80), true, &NoRoutes),
+            hook(&rs, POSTROUTING, &mut packet([10, 0, 0, 2], 80), true, &NoRoutes),
             Outcome::Accept(None)
         );
     }

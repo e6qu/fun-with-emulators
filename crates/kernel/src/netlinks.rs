@@ -1019,6 +1019,8 @@ pub fn reach(
         p.oif = None;
         p.orig = (p.saddr.clone(), p.daddr.clone(), p.sport, p.dport);
         p.dnat = false;
+        // (A packet's mark stays in the namespace that set it.)
+        p.mark = 0;
         if rules(&at) {
             run_hook(&at, &ifs, PREROUTING, true, &mut p, errno::ETIMEDOUT)?;
         }

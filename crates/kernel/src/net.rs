@@ -1264,7 +1264,12 @@ pub unsafe fn listen(fd: u64, backlog: u64) -> i64 {
     let b = backlog as i32;
     let b = if (0..=max).contains(&b) { b } else { max };
     // SAFETY: plain host call.
-    ret(unsafe { libc::listen(fd as i32, b + 1) } as i64)
+    let r = ret(unsafe { libc::listen(fd as i32, b + 1) } as i64);
+    #[cfg(not(target_os = "linux"))]
+    if r == 0 {
+        crate::forward::listening(fd as i32);
+    }
+    r
 }
 
 /// `connect(fd, addr, addrlen)`.
@@ -1931,6 +1936,8 @@ fn take_corked(fd: i32) -> Option<Held> {
 /// in [`crate::sockstate`] and fwe's following of its bytes
 /// ([`crate::x11`], [`crate::pulse`]) go.
 pub fn closed(fd: i32) {
+    #[cfg(not(target_os = "linux"))]
+    crate::forward::closed(fd);
     let last = crate::sockstate::closed(fd);
     if let Some((n, _)) = last {
         crate::x11::gone(n);

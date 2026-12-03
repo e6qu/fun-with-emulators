@@ -681,9 +681,85 @@ fn connect_link(
     Ok(())
 }
 
+/// Where a connection from the Mac goes that comes to a socket of the
+/// initial namespace listening at host address `local` from `peer`
+/// ([`crate::forward`]): the host address to connect to (`to`, of `len`
+/// bytes), and the path to record for the socket that does (its protocol
+/// key, the namespace it reaches, and the path).
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct Inbound {
+    pub to: [u8; 28],
+    pub len: usize,
+    pub key: u8,
+    pub ns: Vec<u8>,
+    pub path: crate::netlinks::Path,
+}
+
+/// [`Inbound`] of a TCP connection from `peer` to `local`, if the initial
+/// namespace's rules translate it (`None`: they do not, and the listening
+/// socket's own it is). A Mac's client is, as Linux sees it, a process of
+/// the initial namespace: its connection goes through that namespace's
+/// `output` and `postrouting` hooks ([`crate::netlinks::reach`]).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn inbound(local: &[u8], peer: &[u8]) -> Result<Option<Inbound>, i32> {
+    let (Some(l), Some(p)) = (parse(local), parse(peer)) else { return Ok(None) };
+    let mut to = [0u8; 28];
+    let len = if l.v6 { 28 } else { 16 };
+    to[..len].copy_from_slice(&local[..len]);
+    let dst = addr_of(local, l.v6);
+    let src = addr_of(peer, p.v6);
+    let r = crate::netlinks::reach(b"", TCP, &dst, l.port, Some(&src), p.port)?;
+    if r.dst == dst && r.dport == l.port {
+        return Ok(None);
+    }
+    let mac = r.beyond || r.ns.is_empty() && !crate::netlinks::has_addr(b"", &r.dst);
+    let dhost = if mac {
+        set_addr(&mut to, &r.dst);
+        r.dport
+    } else {
+        let there = table_of(&r.ns)?;
+        let found = host_port(&there, TCP, r.dport)
+            .filter(|_| bound_at(&there.get(), TCP, r.dport, &r.dst));
+        set_loopback(&mut to, l.v6);
+        match found {
+            Some(h) => h,
+            None if r.ns.is_empty() => r.dport,
+            None => return Err(errno::ECONNREFUSED),
+        }
+    };
+    set_port(&mut to, dhost);
+    let path = crate::netlinks::Path {
+        src: r.seen,
+        sport: r.sport.unwrap_or(p.port),
+        dst,
+        dport: l.port,
+        dhost,
+        owner: (0, 0),
+    };
+    let key = TCP | if l.v6 { V6 } else { 0 };
+    Ok(Some(Inbound { to, len, key, ns: r.ns, path }))
+}
+
+/// Whether the initial namespace's rules translate a connection from the
+/// Mac's loopback to a socket listening at host address `local` (on the
+/// wildcard: one to the loopback).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn translated(local: &[u8]) -> bool {
+    let Some(l) = parse(local) else { return false };
+    let mut at = local.to_vec();
+    if l.any {
+        set_loopback(&mut at, l.v6);
+    }
+    let mut peer = at.clone();
+    set_loopback(&mut peer, l.v6);
+    // (An ephemeral port of the Mac's.)
+    set_port(&mut peer, 49152);
+    matches!(inbound(&at, &peer), Ok(Some(_)))
+}
+
 /// A host socket address of the wildcard or the loopback (`loopback`) of
 /// IPv6 if `v6`, port 0, and its length.
-fn host_address(v6: bool, loopback: bool) -> ([u8; 28], usize) {
+pub(crate) fn host_address(v6: bool, loopback: bool) -> ([u8; 28], usize) {
     let fam = if v6 { libc::AF_INET6 } else { libc::AF_INET };
     let mut hb = [0u8; 28];
     let len = if v6 { 28 } else { 16 };

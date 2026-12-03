@@ -165,6 +165,8 @@ pub fn init_main(pid: i32) {
     crate::ptrace::forked_child();
     #[cfg(not(target_os = "linux"))]
     crate::scm::forked_child();
+    #[cfg(not(target_os = "linux"))]
+    crate::forward::forked_child();
     register_current();
     if name.is_some() {
         set_name_of(pid, name);
