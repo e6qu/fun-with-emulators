@@ -1013,10 +1013,16 @@ pub unsafe fn bind(fd: u64, addr: u64, addrlen: u64, may_low: bool, umask: u32) 
     };
     // A Unix socket given its family alone takes a name of the kernel's
     // choosing, as Linux's `unix_bind` has it.
-    if src.len() == 2 && src[..2] == (AF_UNIX as u16).to_ne_bytes() && is_unix(fd as i32) {
-        return autobind(fd as i32);
+    let r = if src.len() == 2 && src[..2] == (AF_UNIX as u16).to_ne_bytes() && is_unix(fd as i32) {
+        autobind(fd as i32)
+    } else {
+        bind_name(fd, src, may_low, umask)
+    };
+    // A filtered socket is found where it is bound.
+    if r == 0 {
+        crate::sockfilter::bound(fd as i32);
     }
-    bind_name(fd, src, may_low, umask)
+    r
 }
 
 /// Unix socket `fd` bound, unless it is bound already, to an abstract name
@@ -1269,6 +1275,9 @@ pub unsafe fn listen(fd: u64, backlog: u64) -> i64 {
     if r == 0 {
         crate::forward::listening(fd as i32);
     }
+    if r == 0 {
+        crate::sockfilter::bound(fd as i32);
+    }
     r
 }
 
@@ -1308,6 +1317,11 @@ pub unsafe fn connect(fd: u64, addr: u64, addrlen: u64) -> i64 {
     if let Err(e) = may_write_socket(&hb, &a) {
         return err(e);
     }
+    // A listener whose filter drops the SYN: the connection waits.
+    #[cfg(not(target_os = "linux"))]
+    if let Some(r) = syn_held(fd as i32, &hb, &src) {
+        return r;
+    }
     let r = connect_host(fd as i32, &hb, &a);
     if r == 0 && a.dir.is_some() {
         remember_name(fd as i32, false, &a.guest);
@@ -1331,6 +1345,557 @@ pub unsafe fn connect(fd: u64, addr: u64, addrlen: u64) -> i64 {
         crate::netns::used(fd as i32);
     }
     r
+}
+
+// --- connections a listener's filter holds back -----------------------------
+
+/// `IPPROTO_TCP` as a level, `TCP_SYNCNT`, and the key fwe keeps it by
+/// ([`crate::sockstate::State::kept`]).
+const IPPROTO_TCP_LEVEL: u64 = 6;
+const TCP_SYNCNT: u64 = 7;
+const SYNCNT_KEY: u64 = IPPROTO_TCP_LEVEL << 32 | TCP_SYNCNT;
+
+/// Socket `fd`'s `TCP_SYNCNT`, Linux's `tcp_syn_retries` (6) unless set.
+fn syn_retries(fd: i32) -> u32 {
+    match kept_value(fd, SYNCNT_KEY) {
+        0 => 6,
+        v => v as u32,
+    }
+}
+
+/// When Linux sends a SYN again that got no answer, in seconds from the
+/// first, for `retries` (`TCP_SYNCNT`): `tcp_syn_linear_timeouts` (4) at
+/// one second, then `retries` more, each after twice the wait before; and
+/// when it gives up (`ETIMEDOUT`), a wait after the last. With the
+/// defaults: 1, 2, 3, 4, 5, 7, 11, 19, 35 and 67 seconds, giving up at 131.
+#[cfg(not(target_os = "linux"))]
+fn syn_schedule(retries: u32) -> (Vec<u64>, u64) {
+    const LINEAR: u32 = 4;
+    let (mut t, mut rto) = (0u64, 1u64);
+    let mut at = Vec::new();
+    for i in 1..=retries + LINEAR {
+        t += rto;
+        at.push(t);
+        if i > LINEAR {
+            rto *= 2;
+        }
+    }
+    (at, t + rto)
+}
+
+/// A connection a listener's filter holds back: the guest's descriptor and
+/// its socket's number ([`crate::sockstate::number`]), fwe's duplicate of
+/// it, where it goes (the host's address) and the guest's addresses, when
+/// it started, and which of its SYN's sendings ([`syn_schedule`]) is next.
+#[cfg(not(target_os = "linux"))]
+struct HeldSyn {
+    fd: i32,
+    number: Option<u32>,
+    own: i32,
+    to: Vec<u8>,
+    from: (Vec<u8>, u16),
+    dst: (Vec<u8>, u16),
+    start: std::time::Instant,
+    next: usize,
+    /// [`syn_schedule`] for the socket's `TCP_SYNCNT`.
+    retries: Vec<u64>,
+    give_up: u64,
+}
+
+#[cfg(not(target_os = "linux"))]
+static HELD_SYNS: std::sync::Mutex<Vec<HeldSyn>> = std::sync::Mutex::new(Vec::new());
+#[cfg(not(target_os = "linux"))]
+static SYN_THREAD: std::sync::Condvar = std::sync::Condvar::new();
+#[cfg(not(target_os = "linux"))]
+static SYN_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The guest's address in its `sockaddr` `src` (Linux's layout): the IP
+/// address and port.
+#[cfg(not(target_os = "linux"))]
+fn linux_ip_and_port(src: &[u8]) -> Option<(Vec<u8>, u16)> {
+    let fam = u64::from(u16::from_ne_bytes([*src.first()?, *src.get(1)?]));
+    let port = u16::from_be_bytes([*src.get(2)?, *src.get(3)?]);
+    match fam {
+        AF_INET => Some((src.get(4..8)?.to_vec(), port)),
+        AF_INET6 => {
+            let a = src.get(8..24)?;
+            let mapped = a[..10].iter().all(|&b| b == 0) && a[10..12] == [0xff, 0xff];
+            Some((if mapped { a[12..].to_vec() } else { a.to_vec() }, port))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the filter of the listener at host address `to` lets in a SYN
+/// from `from` to `dst` (the guest's view): `None` with no filter there.
+#[cfg(not(target_os = "linux"))]
+fn syn_passes(fd: i32, to: &[u8], from: &(Vec<u8>, u16), dst: &(Vec<u8>, u16)) -> Option<bool> {
+    let (h, entry) = crate::sockfilter::at(to, true)?;
+    let dst_addr = same_family(dst.0.clone(), &from.0);
+    let dev = crate::netns::device(fd, 0, &dst_addr);
+    let mut p = crate::sockfilter::Packet::tcp(&from.0, from.1, &dst_addr, dst.1, 0x02, &[], dev);
+    p.cookie = h;
+    p.uid = entry.uid;
+    p.sock = bpf_sock(libc::SOCK_STREAM, 6, &(dst_addr.clone(), dst.1), None, 10);
+    let header = p.len() as u64;
+    Some(p.pass(&entry, header) > 0)
+}
+
+/// `connect` of TCP socket `fd` to host address `hb` (the guest's `src`)
+/// where the listener's filter drops its SYN: held back
+/// ([`crate::sockstate::Syn::Held`]), its SYN sent again on Linux's
+/// schedule by a thread of fwe's (`fwe-syn`), each time through the
+/// filter as it is then, until one passes (the host connects it) or Linux
+/// would give up (`ETIMEDOUT`). Meanwhile the socket is neither readable
+/// nor writable, as a host socket not connected is not. A connect that
+/// does not wait returns `EINPROGRESS` (`EALREADY` again); one that does
+/// waits for the outcome, ended by a signal (`EINTR`) or its send timeout
+/// (`EINPROGRESS`) with the connection still under way. `None`: not held.
+#[cfg(not(target_os = "linux"))]
+fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
+    if !crate::sockfilter::any() || !ip_stream(fd) {
+        return None;
+    }
+    let held = crate::sockstate::with(fd, |s| s.syn).flatten() == Some(crate::sockstate::Syn::Held);
+    if !held {
+        let len = if family(hb) == libc::AF_INET6 { 28 } else { 16 };
+        let to = hb[..len].to_vec();
+        let dst = linux_ip_and_port(src)?;
+        // The source a SYN carries: the socket's port, given one now if it
+        // has none (as Linux gives one at connect).
+        if guest_end(fd, false).is_none_or(|(_, p)| p == 0) {
+            let (any, alen) = crate::netns::host_address(family(hb) == libc::AF_INET6, false);
+            // SAFETY: a valid address of its length on the guest's socket.
+            unsafe { libc::bind(fd, any.as_ptr().cast(), alen as libc::socklen_t) };
+        }
+        let from = guest_end(fd, false)?;
+        if syn_passes(fd, &to, &from, &dst)? {
+            note_syn_passed(fd);
+            return None;
+        }
+        // SAFETY: a duplicate of the guest's socket, made aside.
+        let own = crate::fdtable::made_aside(|| unsafe { libc::dup(fd) }).ok()?;
+        crate::sockstate::update(fd, |s| s.syn = Some(crate::sockstate::Syn::Held));
+        let number = crate::sockstate::number(fd);
+        let (retries, give_up) = syn_schedule(syn_retries(fd));
+        let mut l = HELD_SYNS.lock().unwrap_or_else(|e| e.into_inner());
+        l.push(HeldSyn {
+            fd,
+            number,
+            own,
+            to,
+            from,
+            dst,
+            start: std::time::Instant::now(),
+            next: 0,
+            retries,
+            give_up,
+        });
+        drop(l);
+        start_syn_thread();
+        SYN_THREAD.notify_all();
+    }
+    // SAFETY: plain host call on the guest's descriptor.
+    if unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0 {
+        return Some(err(if held { errno::EALREADY } else { errno::EINPROGRESS }));
+    }
+    // Waited for: writable once connected, failed once it gave up.
+    let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
+    let mut l = std::mem::size_of::<libc::timeval>() as libc::socklen_t;
+    // SAFETY: a `timeval` option of the guest's socket.
+    unsafe {
+        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&raw mut tv).cast(), &mut l)
+    };
+    let ms = tv.tv_sec * 1000 + i64::from(tv.tv_usec) / 1000;
+    let deadline =
+        (ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms as u64));
+    loop {
+        if crate::sockstate::with(fd, |s| s.syn).flatten() != Some(crate::sockstate::Syn::Held) {
+            break;
+        }
+        let wait = deadline.map_or(-1, |d| {
+            d.saturating_duration_since(std::time::Instant::now()).as_millis().min(i32::MAX as u128)
+                as i32
+        });
+        if wait == 0 {
+            return Some(err(errno::EINPROGRESS));
+        }
+        let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+        // SAFETY: one descriptor of the guest's; a slice of the wait, so
+        // that the thread's outcome is looked at.
+        let r = unsafe { libc::poll(&mut p, 1, if wait < 0 { 100 } else { wait.min(100) }) };
+        if r < 0 {
+            return Some(last_error());
+        }
+    }
+    Some(syn_outcome(fd))
+}
+
+/// The connection of socket `fd` (its host address) had its SYN let in:
+/// the listener's `accept` takes it as it is ([`crate::sockfilter::syn_passed`]).
+#[cfg(not(target_os = "linux"))]
+fn note_syn_passed(fd: i32) {
+    let mut hb = empty_sockaddr();
+    let mut hl = SOCKADDR_MAX as libc::socklen_t;
+    // SAFETY: valid out-parameters of their lengths.
+    if unsafe { libc::getsockname(fd, hb.as_mut_ptr().cast(), &mut hl) } == 0 {
+        crate::sockfilter::syn_passed(&hb[..hl as usize]);
+    }
+}
+
+/// The host's error left on socket `fd` (by fwe's ending a held
+/// connection), taken: Linux's socket has only the one fwe tells.
+#[cfg(not(target_os = "linux"))]
+fn take_host_error(fd: i32) {
+    let mut e: libc::c_int = 0;
+    let mut len = 4 as libc::socklen_t;
+    // SAFETY: a valid out-parameter of its length.
+    unsafe {
+        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ERROR, (&raw mut e).cast(), &mut len)
+    };
+}
+
+/// A connection held back from the guest's `accept` by its listener's
+/// filter, which dropped its SYN (one not of fwe's: from the Mac): fwe's
+/// accepted socket for it, the listener (the guest's descriptor, its
+/// number, its host address), the SYN's ends as the guest sees them, when
+/// it was accepted and which of its SYN's sendings ([`syn_schedule`]) is
+/// next.
+#[cfg(not(target_os = "linux"))]
+struct HeldAccept {
+    conn: i32,
+    listener: i32,
+    number: Option<u32>,
+    at: Vec<u8>,
+    from: (Vec<u8>, u16),
+    to: (Vec<u8>, u16),
+    start: std::time::Instant,
+    next: usize,
+}
+
+#[cfg(not(target_os = "linux"))]
+static HELD_ACCEPTS: std::sync::Mutex<Vec<HeldAccept>> = std::sync::Mutex::new(Vec::new());
+
+/// Held connections whose SYN passed at last, by the host address of the
+/// connection of fwe's that stands for each in the listener's queue: the
+/// held socket, and fwe's end of the stand-in.
+#[cfg(not(target_os = "linux"))]
+static STAND_INS: std::sync::Mutex<Vec<(Vec<u8>, i32, i32)>> = std::sync::Mutex::new(Vec::new());
+
+/// Connection `conn` just accepted from listener `fd`, from host address
+/// `hb` of `hl` bytes: whether the guest's `accept` takes it. One that
+/// stands in for a held connection is that connection (taken in its
+/// place, `hb` its peer); one of fwe's whose SYN the listener's filter let
+/// in ([`crate::sockfilter::took_passed`]) is taken; any other goes
+/// through the filter as its SYN: dropped, it is held back ([`HeldAccept`])
+/// and its SYN looked at again on Linux's schedule, as its sender sends it
+/// again; and with the last, closed.
+#[cfg(not(target_os = "linux"))]
+fn syn_at_accept(
+    fd: i32,
+    conn: i32,
+    hb: &mut [u8; SOCKADDR_MAX],
+    hl: &mut libc::socklen_t,
+) -> bool {
+    // A stand-in is known whatever the listener's filter is now (it was
+    // taken off, say, which let the held connection in).
+    let peer = hb[..*hl as usize].to_vec();
+    let mut stand = STAND_INS.lock().unwrap_or_else(|e| e.into_inner());
+    let key = if stand.is_empty() { None } else { crate::sockfilter::addr_key(&peer, true) };
+    if let Some(i) = key.and_then(|k| stand.iter().position(|s| s.0 == k)) {
+        let (_, held, end) = stand.remove(i);
+        drop(stand);
+        // SAFETY: the held socket takes the stand-in's place; fwe's own
+        // descriptors closed.
+        unsafe {
+            libc::dup2(held, conn);
+            libc::close(held);
+            libc::close(end);
+        }
+        *hl = SOCKADDR_MAX as libc::socklen_t;
+        // SAFETY: valid out-parameters of their lengths.
+        unsafe { libc::getpeername(conn, hb.as_mut_ptr().cast(), hl) };
+        return true;
+    }
+    drop(stand);
+    if !crate::sockfilter::any() || !ip_stream(fd) || crate::sockfilter::own(fd).is_none() {
+        return true;
+    }
+    if crate::sockfilter::took_passed(&peer) {
+        return true;
+    }
+    let mut g = *hb;
+    let gl = mapped_name(conn, &mut g, *hl);
+    crate::netns::to_guest(conn, &mut g, false);
+    let (Some(from), Some(to)) = (ip_and_port(&g[..gl as usize]), guest_end(conn, false)) else {
+        return true;
+    };
+    let mut at = empty_sockaddr();
+    let mut al = SOCKADDR_MAX as libc::socklen_t;
+    // SAFETY: valid out-parameters of their lengths.
+    unsafe { libc::getsockname(fd, at.as_mut_ptr().cast(), &mut al) };
+    let at = at[..al as usize].to_vec();
+    if syn_passes(conn, &at, &from, &to) != Some(false) {
+        return true;
+    }
+    // Held back, out of the guest's range.
+    let Ok(own) = crate::fdtable::made_aside(|| conn) else { return true };
+    crate::fdmarks::pin_net(conn, None);
+    let mut l = HELD_ACCEPTS.lock().unwrap_or_else(|e| e.into_inner());
+    l.push(HeldAccept {
+        conn: own,
+        listener: fd,
+        number: crate::sockstate::number(fd),
+        at,
+        from,
+        to,
+        start: std::time::Instant::now(),
+        next: 0,
+    });
+    drop(l);
+    start_syn_thread();
+    SYN_THREAD.notify_all();
+    false
+}
+
+/// Held connections due ([`HeldAccept`]): one whose listener is gone, or
+/// that Linux would give up on, closed; one whose SYN passes now, put in
+/// the listener's queue again by a connection of fwe's that stands in for
+/// it ([`STAND_INS`]). When the next is due.
+#[cfg(not(target_os = "linux"))]
+fn held_accepts_due() -> Option<std::time::Instant> {
+    let now = std::time::Instant::now();
+    // (The Mac's client sends its SYN again on Linux's schedule, as fwe
+    // takes it: the defaults.)
+    let (retries, give_up) = syn_schedule(6);
+    let due = |h: &HeldAccept| {
+        let at = retries.get(h.next).copied().unwrap_or(give_up);
+        h.start + std::time::Duration::from_secs(at)
+    };
+    let mut l = HELD_ACCEPTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut i = 0;
+    while i < l.len() {
+        let h = &l[i];
+        let gone = crate::sockstate::number(h.listener) != h.number;
+        if !gone && due(h) > now {
+            i += 1;
+            continue;
+        }
+        if gone || h.next >= retries.len() {
+            let h = l.remove(i);
+            // SAFETY: fwe's own socket for the connection.
+            unsafe { libc::close(h.conn) };
+            continue;
+        }
+        if syn_passes(h.conn, &h.at, &h.from, &h.to) == Some(false) {
+            l[i].next += 1;
+            i += 1;
+            continue;
+        }
+        let h = l.remove(i);
+        let v6 = h.at.get(1).is_some_and(|&f| i32::from(f) == libc::AF_INET6);
+        // SAFETY: fwe's own socket, made aside, connected to the listener.
+        let end = crate::fdtable::made_aside(|| unsafe {
+            libc::socket(if v6 { libc::AF_INET6 } else { libc::AF_INET }, libc::SOCK_STREAM, 0)
+        });
+        let mut at = h.at.clone();
+        // A listener on the wildcard is reached on the loopback.
+        if crate::sockfilter::addr_key(&at, true).is_some_and(|k| k[3..].iter().all(|&b| b == 0)) {
+            let (lo, _) = crate::netns::host_address(v6, true);
+            at[4..if v6 { 24 } else { 8 }].copy_from_slice(&lo[4..if v6 { 24 } else { 8 }]);
+        }
+        // Bound and recorded before it connects, so that the listener's
+        // `accept` knows it for what it is however soon it comes.
+        let Ok(e) = end else {
+            // SAFETY: fwe's own socket for the connection.
+            unsafe { libc::close(h.conn) };
+            continue;
+        };
+        let (lo, ll) = crate::netns::host_address(v6, true);
+        let mut name = empty_sockaddr();
+        let mut nl = SOCKADDR_MAX as libc::socklen_t;
+        // SAFETY: fwe's own socket; addresses and out-parameters of their
+        // lengths.
+        let named = unsafe {
+            libc::bind(e, lo.as_ptr().cast(), ll as libc::socklen_t) == 0
+                && libc::getsockname(e, name.as_mut_ptr().cast(), &mut nl) == 0
+        };
+        let key = crate::sockfilter::addr_key(&name[..nl as usize], true).filter(|_| named);
+        if let Some(key) = &key {
+            STAND_INS.lock().unwrap_or_else(|e| e.into_inner()).push((key.clone(), h.conn, e));
+        }
+        // SAFETY: a host address of its length.
+        let joined = key.is_some()
+            && unsafe { libc::connect(e, at.as_ptr().cast(), at.len() as libc::socklen_t) } == 0;
+        if !joined {
+            let mut stand = STAND_INS.lock().unwrap_or_else(|e| e.into_inner());
+            stand.retain(|s| s.2 != e);
+            drop(stand);
+            // SAFETY: fwe's own sockets.
+            unsafe {
+                libc::close(h.conn);
+                libc::close(e);
+            }
+        }
+    }
+    l.iter().map(due).min()
+}
+
+/// What a held connection of socket `fd` came to: 0 once connected, or
+/// its error (told once, as `SO_ERROR` tells it).
+#[cfg(not(target_os = "linux"))]
+fn syn_outcome(fd: i32) -> i64 {
+    if let Some(crate::sockstate::Syn::Failed(e)) = crate::sockstate::with(fd, |s| s.syn).flatten()
+    {
+        crate::sockstate::update(fd, |s| s.syn = None);
+        take_host_error(fd);
+        return err(e);
+    }
+    let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+    // SAFETY: one descriptor of the guest's; the connection under way.
+    unsafe { libc::poll(&mut p, 1, -1) };
+    let mut so_error: libc::c_int = 0;
+    let mut len = 4 as libc::socklen_t;
+    // SAFETY: a valid out-parameter of its length.
+    unsafe {
+        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ERROR, (&raw mut so_error).cast(), &mut len)
+    };
+    if so_error != 0 { err(crate::host::HostErrno::new(so_error).linux()) } else { 0 }
+}
+
+/// The `SO_ERROR` a held connection's end left on socket `fd`, told once.
+#[cfg(not(target_os = "linux"))]
+fn syn_error(fd: i32) -> Option<i32> {
+    match crate::sockstate::with(fd, |s| s.syn).flatten()? {
+        crate::sockstate::Syn::Failed(e) => {
+            crate::sockstate::update(fd, |s| s.syn = None);
+            take_host_error(fd);
+            Some(e)
+        }
+        crate::sockstate::Syn::Held => None,
+    }
+}
+
+/// The thread that sends held SYNs again, started if it has not been.
+#[cfg(not(target_os = "linux"))]
+fn start_syn_thread() {
+    use std::sync::atomic::Ordering::SeqCst;
+    if SYN_STARTED.swap(true, SeqCst) {
+        return;
+    }
+    // Signals are for the guest's threads, never this one.
+    let started = crate::host::with_signals_blocked(|| {
+        std::thread::Builder::new().name("fwe-syn".into()).spawn(syn_thread)
+    });
+    if started.is_err() {
+        SYN_STARTED.store(false, SeqCst);
+    }
+}
+
+/// [`start_syn_thread`]'s thread: each held connection's SYN sent again
+/// when Linux sends it, through the listener's filter as it is then.
+#[cfg(not(target_os = "linux"))]
+fn syn_thread() {
+    let mut l = HELD_SYNS.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let now = std::time::Instant::now();
+        let due = |h: &HeldSyn| {
+            let at = h.retries.get(h.next).copied().unwrap_or(h.give_up);
+            h.start + std::time::Duration::from_secs(at)
+        };
+        let mut i = 0;
+        while i < l.len() {
+            let h = &l[i];
+            // The guest's socket gone, or another in its place.
+            if crate::sockstate::number(h.fd) != h.number {
+                let h = l.remove(i);
+                // SAFETY: fwe's own duplicate.
+                unsafe { libc::close(h.own) };
+                continue;
+            }
+            if due(h) > now {
+                i += 1;
+                continue;
+            }
+            if h.next >= h.retries.len() {
+                let h = l.remove(i);
+                syn_gave_up(&h);
+                continue;
+            }
+            let passes = syn_passes(h.fd, &h.to, &h.from, &h.dst).unwrap_or(true);
+            if passes {
+                let h = l.remove(i);
+                note_syn_passed(h.own);
+                syn_connect(h);
+                continue;
+            }
+            l[i].next += 1;
+            i += 1;
+        }
+        drop(l);
+        let accepts = held_accepts_due();
+        l = HELD_SYNS.lock().unwrap_or_else(|e| e.into_inner());
+        let next = l.iter().map(due).chain(accepts).min();
+        l = match next {
+            Some(t) => {
+                let wait = t.saturating_duration_since(std::time::Instant::now());
+                SYN_THREAD.wait_timeout(l, wait).unwrap_or_else(|e| e.into_inner()).0
+            }
+            None => SYN_THREAD.wait(l).unwrap_or_else(|e| e.into_inner()),
+        };
+    }
+}
+
+/// A held connection's SYN passed: the host connects fwe's duplicate of
+/// the socket (on a thread of its own, as the connection takes), and the
+/// guest's socket is writable once it is connected.
+#[cfg(not(target_os = "linux"))]
+fn syn_connect(h: HeldSyn) {
+    let fd = h.fd;
+    crate::sockstate::update(fd, |s| s.syn = None);
+    let go = move || {
+        // SAFETY: fwe's duplicate of the guest's socket and a host address
+        // of its length.
+        unsafe {
+            libc::connect(h.own, h.to.as_ptr().cast(), h.to.len() as libc::socklen_t);
+            libc::close(h.own);
+        }
+    };
+    let _ = crate::host::with_signals_blocked(|| {
+        std::thread::Builder::new().name("fwe-syn".into()).spawn(go)
+    });
+}
+
+/// A held connection Linux gives up on: its socket fails as one that got
+/// no answer (`ETIMEDOUT`, which `SO_ERROR` tells once), readable and in
+/// error, as a socket whose connection failed is (made so by connecting
+/// it to a connection that a listener of fwe's resets).
+#[cfg(not(target_os = "linux"))]
+fn syn_gave_up(h: &HeldSyn) {
+    crate::sockstate::update(h.fd, |s| {
+        s.syn = Some(crate::sockstate::Syn::Failed(errno::ETIMEDOUT))
+    });
+    let v6 = h.to.get(1).is_some_and(|&f| i32::from(f) == libc::AF_INET6);
+    let (mut at, len) = crate::netns::host_address(v6, true);
+    // SAFETY: fwe's own listener, made aside and closed below; plain host
+    // calls on the address of its length.
+    unsafe {
+        let made = crate::fdtable::made_aside(|| {
+            libc::socket(if v6 { libc::AF_INET6 } else { libc::AF_INET }, libc::SOCK_STREAM, 0)
+        });
+        if let Ok(l) = made {
+            let mut al = len as libc::socklen_t;
+            if libc::bind(l, at.as_ptr().cast(), al) == 0
+                && libc::listen(l, 1) == 0
+                && libc::getsockname(l, at.as_mut_ptr().cast(), &mut al) == 0
+            {
+                libc::connect(h.own, at.as_ptr().cast(), al);
+            }
+            // The connection waiting on it is reset.
+            libc::close(l);
+        }
+        libc::close(h.own);
+    }
 }
 
 /// Sockets, by descriptor and inode, whose connection the host is still
@@ -1603,27 +2168,35 @@ pub unsafe fn accept4(fd: u64, addr: u64, addrlen: u64, flags: u64) -> i64 {
         return err(errno::EINVAL);
     }
     let mut hb = empty_sockaddr();
-    let mut hl: libc::socklen_t = SOCKADDR_MAX as libc::socklen_t;
+    let mut hl: libc::socklen_t;
     let want = addr != 0;
-    // SAFETY: valid out parameters or NULL.
-    let r = unsafe {
-        if want {
-            libc::accept(fd as i32, hb.as_mut_ptr() as *mut libc::sockaddr, &mut hl)
-        } else {
-            libc::accept(fd as i32, std::ptr::null_mut(), std::ptr::null_mut())
+    let r = loop {
+        hl = SOCKADDR_MAX as libc::socklen_t;
+        // SAFETY: valid out parameters (the peer's name is taken for a
+        // filtered listener, [`syn_at_accept`]).
+        let r = unsafe { libc::accept(fd as i32, hb.as_mut_ptr() as *mut libc::sockaddr, &mut hl) };
+        if r < 0 {
+            return last_error();
+        }
+        // Made without the kernel lock: where a plug put it, in the guest's
+        // range once it is gone.
+        let r = crate::fdtable::into_range(r);
+        // A connection is in its listener's namespace.
+        crate::fdmarks::pin_net(r, crate::netns::of(fd as i32));
+        // One a filtered listener holds back is not the guest's to take.
+        #[cfg(not(target_os = "linux"))]
+        let taken = syn_at_accept(fd as i32, r, &mut hb, &mut hl);
+        #[cfg(target_os = "linux")]
+        let taken = true;
+        if taken {
+            break r;
         }
     };
-    if r < 0 {
-        return last_error();
-    }
-    // Made without the kernel lock: where a plug put it, in the guest's
-    // range once it is gone.
-    let r = crate::fdtable::into_range(r);
-    // A connection is in its listener's namespace.
-    crate::fdmarks::pin_net(r, crate::netns::of(fd as i32));
     fresh(r);
     socket_made(r, Some(own_ids()));
     made_here(r);
+    // The listener's filter and its lock are the connection's too.
+    crate::sockfilter::accepted(fd as i32, r);
     // The connecting process, as it is now.
     if family(&hb) == libc::AF_UNIX
         && let Ok(peer) = live_peer(r)
@@ -1736,20 +2309,6 @@ fn msg_flags_from_host(flags: i32) -> i32 {
 /// # Safety
 /// `buf` spans `len` readable bytes; `addr`, if non-null, a `sockaddr`.
 pub unsafe fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addrlen: u64) -> i64 {
-    // What the receiving socket's filter lets in: none, the data dropped as
-    // if sent, or the first part.
-    let sent = len;
-    let filtered = if crate::bpf::filtering() {
-        let data = guest!(uaccess::read_bytes(buf, len as usize));
-        crate::bpf::filter_send(fd as i32, &data)
-    } else {
-        None
-    };
-    let len = match filtered {
-        Some(0) => return sent as i64,
-        Some(keep) => keep,
-        None => len,
-    };
     if crate::netlink::is(fd as i32) {
         if crate::netlink::too_large(len) {
             return err(errno::EMSGSIZE);
@@ -1797,6 +2356,19 @@ pub unsafe fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addrlen
         }
     } else {
         (std::ptr::null(), 0)
+    };
+    // What the receiving socket's filter lets in: none, the datagram
+    // dropped as if sent, or its first part.
+    let sent = len;
+    let len = if crate::sockfilter::any() {
+        let data = guest!(uaccess::read_bytes(buf, len as usize));
+        match crate::sockfilter::sending(fd as i32, named.then(|| &hb[..alen as usize]), &data) {
+            Some(0) => return sent as i64,
+            Some(keep) => keep,
+            None => len,
+        }
+    } else {
+        len
     };
     let mut iov = [guest!(uaccess::host_buffer(buf, len, false))];
     // A message to a socket that asked for credentials carries them.
@@ -1939,9 +2511,12 @@ pub fn closed(fd: i32) {
     #[cfg(not(target_os = "linux"))]
     crate::forward::closed(fd);
     let last = crate::sockstate::closed(fd);
-    if let Some((n, _)) = last {
-        crate::x11::gone(n);
-        crate::pulse::gone(n);
+    if let Some((n, s)) = &last {
+        crate::x11::gone(*n);
+        crate::pulse::gone(*n);
+        if let Some(h) = s.filter {
+            crate::sockfilter::released(h);
+        }
     }
     #[cfg(not(target_os = "linux"))]
     if last.is_some_and(|(_, s)| s.kept.iter().any(|&(k, v)| k == SO_PASSCRED && v != 0)) {
@@ -2176,6 +2751,348 @@ fn pktinfo(fd: i32, from: &[u8], host: &[u8]) -> Vec<(i32, i32, Vec<u8>)> {
     out
 }
 
+// --- what a socket's filter lets in ([`crate::sockfilter`]) ----------------
+
+/// A host socket address's IP address (an IPv4-mapped one as IPv4) and
+/// port.
+#[cfg(not(target_os = "linux"))]
+fn ip_and_port(hb: &[u8]) -> Option<(Vec<u8>, u16)> {
+    let port = u16::from_be_bytes([*hb.get(2)?, *hb.get(3)?]);
+    match i32::from(*hb.get(1)?) {
+        libc::AF_INET => Some((hb.get(4..8)?.to_vec(), port)),
+        libc::AF_INET6 => {
+            let a = hb.get(8..24)?;
+            let mapped = a[..10].iter().all(|&b| b == 0) && a[10..12] == [0xff, 0xff];
+            Some((if mapped { a[12..].to_vec() } else { a.to_vec() }, port))
+        }
+        _ => None,
+    }
+}
+
+/// IP socket `fd`'s own address (`peer`: its peer's) as the guest sees it.
+#[cfg(not(target_os = "linux"))]
+fn guest_end(fd: i32, peer: bool) -> Option<(Vec<u8>, u16)> {
+    let mut hb = empty_sockaddr();
+    let mut hl = SOCKADDR_MAX as libc::socklen_t;
+    let a = hb.as_mut_ptr().cast();
+    // SAFETY: valid out-parameters of their lengths.
+    let r = unsafe {
+        if peer { libc::getpeername(fd, a, &mut hl) } else { libc::getsockname(fd, a, &mut hl) }
+    };
+    if r != 0 {
+        return None;
+    }
+    crate::netns::to_guest(fd, &mut hb, !peer);
+    ip_and_port(&hb[..hl as usize])
+}
+
+/// `a` as an address of `b`'s family: an IPv4 one for an IPv4-mapped one,
+/// the loopback of that family for any other of the other.
+#[cfg(not(target_os = "linux"))]
+fn same_family(a: Vec<u8>, b: &[u8]) -> Vec<u8> {
+    match (a.len(), b.len()) {
+        (x, y) if x == y => a,
+        (16, 4) if a[..10].iter().all(|&x| x == 0) && a[10..12] == [0xff, 0xff] => a[12..].to_vec(),
+        (_, 4) => vec![127, 0, 0, 1],
+        _ => crate::netlink::LOOPBACK_V6.to_vec(),
+    }
+}
+
+/// `struct bpf_sock` of IP socket `fd`, of `ty` and `protocol`, with its
+/// own address `local` and its peer's `remote`, in state `state`
+/// (`TCP_*`).
+#[cfg(not(target_os = "linux"))]
+fn bpf_sock(
+    ty: i32,
+    protocol: u32,
+    local: &(Vec<u8>, u16),
+    remote: Option<&(Vec<u8>, u16)>,
+    state: u32,
+) -> [u8; crate::sockfilter::SOCK] {
+    let mut s = [0u8; crate::sockfilter::SOCK];
+    let v6 = local.0.len() == 16;
+    let put = |s: &mut [u8; crate::sockfilter::SOCK], at: usize, b: &[u8]| {
+        s[at..at + b.len()].copy_from_slice(b)
+    };
+    put(&mut s, 4, &(if v6 { AF_INET6 as u32 } else { AF_INET as u32 }).to_le_bytes());
+    put(&mut s, 8, &(ty as u32).to_le_bytes());
+    put(&mut s, 12, &protocol.to_le_bytes());
+    if v6 {
+        put(&mut s, 28, &local.0);
+    } else {
+        put(&mut s, 24, &local.0);
+    }
+    put(&mut s, 44, &u32::from(local.1).to_le_bytes());
+    if let Some((addr, port)) = remote {
+        put(&mut s, 48, &port.to_be_bytes());
+        if addr.len() == 16 {
+            put(&mut s, 56, addr);
+        } else {
+            put(&mut s, 52, addr);
+        }
+    }
+    put(&mut s, 72, &state.to_le_bytes());
+    put(&mut s, 76, &u32::MAX.to_le_bytes());
+    s
+}
+
+/// Before a receive on UDP socket `fd`, which waits for a datagram unless
+/// `dontwait`, as the receive would: the datagrams its filter drops taken
+/// off and thrown away, as never arrived. `None`: no filter; else the
+/// length the next datagram has as the filter keeps it. `Err`: the wait's
+/// end (`-EAGAIN` with none there, `-EINTR`...).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn screened_datagram(fd: i32, dontwait: bool) -> Result<Option<usize>, i64> {
+    if !crate::sockfilter::any()
+        || !matches!(kind(fd), Some((libc::AF_INET | libc::AF_INET6, libc::SOCK_DGRAM)))
+        || crate::fdmarks::is_ping(fd)
+    {
+        return Ok(None);
+    }
+    let Some((h, entry)) = crate::sockfilter::own_entry(fd) else { return Ok(None) };
+    let local = guest_end(fd, false).unwrap_or((vec![0; 4], 0));
+    let mut data = vec![0u8; 65536];
+    loop {
+        let mut hb = empty_sockaddr();
+        let mut ctl = [0u8; 256];
+        let mut v = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
+        // SAFETY: an all-zero `msghdr` is valid; its buffers are set below.
+        let mut m: libc::msghdr = unsafe { std::mem::zeroed() };
+        m.msg_name = hb.as_mut_ptr().cast();
+        m.msg_namelen = SOCKADDR_MAX as libc::socklen_t;
+        m.msg_iov = &mut v;
+        m.msg_iovlen = 1;
+        m.msg_control = ctl.as_mut_ptr().cast();
+        m.msg_controllen = ctl.len() as _;
+        let flags = libc::MSG_PEEK | if dontwait { libc::MSG_DONTWAIT } else { 0 };
+        // SAFETY: local buffers of their lengths.
+        let n = unsafe { libc::recvmsg(fd, &mut m, flags) };
+        if n < 0 {
+            return Err(last_error());
+        }
+        let n = n as usize;
+        let from = hb[..m.msg_namelen as usize].to_vec();
+        let told = crate::netns::destination(fd, &from)
+            .or_else(|| host_destination(&ctl[..(m.msg_controllen as usize).min(ctl.len())]));
+        let mut g = hb;
+        let gl = mapped_name(fd, &mut g, m.msg_namelen);
+        crate::netns::to_guest(fd, &mut g, false);
+        let (src, sport) = ip_and_port(&g[..gl as usize]).unwrap_or((vec![127, 0, 0, 1], 0));
+        let (dst, index) = told.unwrap_or_else(|| (local.0.clone(), 0));
+        let dst = same_family(dst, &src);
+        let dev = crate::netns::device(fd, index, &dst);
+        let mut p = crate::sockfilter::Packet::udp(&src, sport, &dst, local.1, &data[..n], dev);
+        p.cookie = h;
+        p.uid = entry.uid;
+        p.sock = bpf_sock(libc::SOCK_DGRAM, 17, &local, None, 7);
+        let keep = p.pass(&entry, 8);
+        if keep > 0 {
+            return Ok(Some(keep as usize - 8));
+        }
+        // Dropped: taken off, as never arrived.
+        // SAFETY: a local buffer; the datagram is discarded whole.
+        unsafe { libc::recv(fd, data.as_mut_ptr().cast(), 1, libc::MSG_DONTWAIT) };
+    }
+}
+
+/// Before a receive on TCP socket `fd`, which waits unless `dontwait`: the
+/// bytes that arrived and are not yet read go through its filter as one
+/// segment. What it drops is held back, as Linux's peer sends it again and
+/// the stream waits: the host's low-water mark ([`crate::sockstate::State::lowat`])
+/// then waits for more to arrive, and the filter sees all of it; once the
+/// stream has ended no more can, and the receive waits for a signal or its
+/// timeout. `None`: no filter (or the stream's end); else how many bytes
+/// the receive can take. `Err`: the wait's end (`-EAGAIN`, `-EINTR`...).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn screened_stream(fd: i32, dontwait: bool) -> Result<Option<usize>, i64> {
+    let entry = if crate::sockfilter::any() && ip_stream(fd) {
+        crate::sockfilter::own_entry(fd)
+    } else {
+        None
+    };
+    let Some((h, entry)) = entry else {
+        // Its filter taken off: what it held back is the stream's again.
+        restore_lowat(fd);
+        return Ok(None);
+    };
+    let (Some(local), Some(remote)) = (guest_end(fd, false), guest_end(fd, true)) else {
+        return Ok(None);
+    };
+    let mut data = vec![0u8; 65536];
+    let peek = |data: &mut [u8], wait: bool| {
+        let flags = libc::MSG_PEEK | if wait { 0 } else { libc::MSG_DONTWAIT };
+        // SAFETY: a local buffer of its length.
+        unsafe { libc::recv(fd, data.as_mut_ptr().cast(), data.len(), flags) }
+    };
+    let mut n = peek(&mut data, !dontwait);
+    loop {
+        if n < 0 {
+            return Err(last_error());
+        }
+        if n == 0 {
+            restore_lowat(fd);
+            return Ok(None);
+        }
+        let got = n as usize;
+        let dst = same_family(local.0.clone(), &remote.0);
+        let dev = crate::netns::device(fd, 0, &dst);
+        let mut p = crate::sockfilter::Packet::tcp(
+            &remote.0,
+            remote.1,
+            &dst,
+            local.1,
+            0x18,
+            &data[..got],
+            dev,
+        );
+        p.cookie = h;
+        p.uid = entry.uid;
+        p.sock = bpf_sock(libc::SOCK_STREAM, 6, &local, Some(&remote), 1);
+        let header = (p.len() - got) as u64;
+        let keep = p.pass(&entry, header).saturating_sub(header) as usize;
+        if keep > 0 {
+            restore_lowat(fd);
+            return Ok(Some(keep));
+        }
+        // Held back: what comes next is needed to go on.
+        hold_lowat(fd, got);
+        if dontwait {
+            return Err(-(errno::EAGAIN as i64));
+        }
+        let more = peek(&mut data, true);
+        if more >= 0 && more as usize <= got {
+            // The stream has ended: nothing more comes.
+            return Err(wait_for_nothing(fd));
+        }
+        n = more;
+    }
+}
+
+/// TCP socket `fd` holds `got` bytes back: its host low-water mark is past
+/// them, so that a wait for it ends when more arrive.
+#[cfg(not(target_os = "linux"))]
+fn hold_lowat(fd: i32, got: usize) {
+    let own = crate::sockstate::with(fd, |s| s.lowat).flatten();
+    let lowat = |v: &mut i32, set: bool| {
+        let mut l = 4 as libc::socklen_t;
+        // SAFETY: an `int` option of the guest's socket.
+        unsafe {
+            if set {
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_RCVLOWAT,
+                    (v as *const i32).cast(),
+                    4,
+                )
+            } else {
+                libc::getsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_RCVLOWAT,
+                    (v as *mut i32).cast(),
+                    &mut l,
+                )
+            }
+        };
+    };
+    if own.is_none() {
+        let mut v = 1;
+        lowat(&mut v, false);
+        crate::sockstate::update(fd, |s| s.lowat = Some(v));
+    }
+    let mut past = got as i32 + 1;
+    lowat(&mut past, true);
+}
+
+/// Socket `fd`'s filter was attached, replaced or taken off: what a TCP
+/// socket held back goes through the filter as it is now, at the next
+/// receive or readiness check.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn filter_changed(fd: i32) {
+    restore_lowat(fd);
+}
+
+/// TCP socket `fd` holds nothing back: its own low-water mark again.
+#[cfg(not(target_os = "linux"))]
+fn restore_lowat(fd: i32) {
+    let Some(own) = crate::sockstate::with(fd, |s| s.lowat).flatten() else { return };
+    // SAFETY: an `int` option of the guest's socket.
+    unsafe {
+        libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVLOWAT, (&own as *const i32).cast(), 4)
+    };
+    crate::sockstate::update(fd, |s| s.lowat = None);
+}
+
+/// A receive on socket `fd` that nothing can end but a signal or its
+/// timeout (`SO_RCVTIMEO`): `-EINTR` or `-EAGAIN`.
+#[cfg(not(target_os = "linux"))]
+fn wait_for_nothing(fd: i32) -> i64 {
+    let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
+    let mut l = std::mem::size_of::<libc::timeval>() as libc::socklen_t;
+    // SAFETY: a `timeval` option of the guest's socket.
+    unsafe {
+        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVTIMEO, (&raw mut tv).cast(), &mut l)
+    };
+    let ms = tv.tv_sec * 1000 + i64::from(tv.tv_usec) / 1000;
+    let ms = if ms == 0 { -1 } else { ms.min(i32::MAX as i64) as i32 };
+    // SAFETY: no descriptors: a wait for a signal or the time.
+    let r = unsafe { libc::poll(std::ptr::null_mut(), 0, ms) };
+    if r < 0 { last_error() } else { -(errno::EAGAIN as i64) }
+}
+
+/// Whether socket `fd`, which the host reports readable, is on Linux,
+/// where its filter has run on what arrived ([`screened_datagram`],
+/// [`screened_stream`]): `None` for a socket without one; `Some(false)`
+/// when nothing passed (a datagram it dropped is gone; bytes it dropped
+/// are held back), and with `Some(false)` for a stream that has ended too,
+/// which the host reports readable for good, `ended`.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn filtered_readable(fd: i32) -> Option<(bool, bool)> {
+    if !crate::sockfilter::any() {
+        return None;
+    }
+    let r = if ip_stream(fd) { screened_stream(fd, true) } else { screened_datagram(fd, true) };
+    match r {
+        Ok(None) => None,
+        Ok(Some(_)) => Some((true, false)),
+        // A stream that ended with bytes held back: the host's poll
+        // reports it readable for good.
+        Err(e) if e == -(errno::EAGAIN as i64) => Some((false, ip_stream(fd) && stream_ended(fd))),
+        Err(_) => Some((true, false)),
+    }
+}
+
+/// Whether TCP socket `fd`, holding bytes back, has ended: readable to the
+/// host though its low-water mark is past what it holds.
+#[cfg(not(target_os = "linux"))]
+fn stream_ended(fd: i32) -> bool {
+    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one descriptor of the guest's, not waited for.
+    unsafe { libc::poll(&mut p, 1, 0) == 1 && p.revents & libc::POLLIN != 0 }
+}
+
+/// What a `read` of socket `fd` can take, as its filter lets it in
+/// ([`filtered_cap`]).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn read_cap(fd: i32) -> Result<Option<usize>, i64> {
+    filtered_cap(fd, 0)
+}
+
+/// What a receive with `flags` on socket `fd` can take, as its filter lets
+/// it in ([`screened_datagram`], [`screened_stream`]): `None` for a
+/// socket without one.
+#[cfg(not(target_os = "linux"))]
+fn filtered_cap(fd: i32, flags: u64) -> Result<Option<usize>, i64> {
+    if !crate::sockfilter::any() {
+        return Ok(None);
+    }
+    // SAFETY: plain host call on the guest's descriptor.
+    let nonblocking = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0;
+    let dontwait = flags & MSG_DONTWAIT != 0 || nonblocking;
+    if ip_stream(fd) { screened_stream(fd, dontwait) } else { screened_datagram(fd, dontwait) }
+}
+
 /// The destination the host's control data `ctl` tells (its
 /// `IP_PKTINFO` or `IPV6_PKTINFO`), and its interface's index.
 #[cfg(not(target_os = "linux"))]
@@ -2291,8 +3208,11 @@ pub fn received(fd: i32) {
 }
 
 /// A `fork` child holds every socket its parent had that asks for
-/// credentials ([`crate::scm::holds`]): it asks while the child has it.
+/// credentials ([`crate::scm::holds`]): it asks while the child has it;
+/// and every socket whose filter entry its parent held
+/// ([`crate::sockfilter::forked`]).
 pub fn forked() {
+    crate::sockfilter::forked();
     #[cfg(not(target_os = "linux"))]
     {
         if !crate::scm::any_wanted() {
@@ -2639,8 +3559,18 @@ pub unsafe fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addrl
         }
         return r;
     }
+    // What the socket's filter lets in: a datagram cut, a stream's bytes
+    // up to those it holds back.
+    #[cfg(not(target_os = "linux"))]
+    let cap = match filtered_cap(fd as i32, flags) {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
+    #[cfg(target_os = "linux")]
+    let cap: Option<usize> = None;
+    let len = cap.map_or(len, |c| len.min(c as u64));
     let whole = match datagram_whole(fd as i32, flags) {
-        Ok(w) => w,
+        Ok(w) => w.map(|w| cap.map_or(w, |c| w.min(c))),
         Err(e) => return e,
     };
     let r = recvfrom_host(fd, buf, len, hflags, addr, addrlen);
@@ -3117,6 +4047,9 @@ fn opt_to_host(level: u64, optname: u64) -> Result<(i32, i32, Form), i64> {
 /// `SO_ATTACH_FILTER`.
 const SO_ATTACH_BPF: u64 = 50;
 const SO_DETACH_BPF: u64 = 27;
+/// `SO_LOCK_FILTER`, and `SO_BPF_EXTENSIONS` (read only).
+const SO_LOCK_FILTER: u64 = 44;
+const SO_BPF_EXTENSIONS: u64 = 48;
 const SO_ATTACH_FILTER: u64 = 26;
 
 /// `setsockopt`.
@@ -3141,20 +4074,78 @@ pub unsafe fn setsockopt(
     if level == 41 && optname == 1 {
         return addrform(fd as i32, optval, optlen);
     }
-    // An eBPF socket filter, attached or taken off ([`crate::bpf`]).
-    if level == SOL_SOCKET && matches!(optname, SO_ATTACH_BPF | SO_DETACH_BPF) {
-        let prog = if optname == SO_ATTACH_BPF {
-            if optlen < 4 {
-                return err(errno::EINVAL);
+    // A socket filter, attached, taken off or locked
+    // ([`crate::sockfilter`]): an `int` at least, as Linux takes every one.
+    if level == SOL_SOCKET
+        && matches!(optname, SO_ATTACH_BPF | SO_DETACH_BPF | SO_ATTACH_FILTER | SO_LOCK_FILTER)
+    {
+        if optlen < 4 {
+            return err(errno::EINVAL);
+        }
+        if let Err(e) = socket_fd(fd as i32) {
+            return e;
+        }
+        let fd = fd as i32;
+        let r = match optname {
+            SO_ATTACH_BPF => {
+                crate::sockfilter::attach_bpf(fd, guest!(uaccess::read::<i32>(optval)))
             }
-            Some(guest!(uaccess::read::<i32>(optval)))
-        } else {
-            None
+            SO_DETACH_BPF => crate::sockfilter::detach(fd),
+            SO_LOCK_FILTER => {
+                crate::sockfilter::lock(fd, guest!(uaccess::read::<i32>(optval)) != 0)
+            }
+            // `struct sock_fprog`: a count of instructions and where they
+            // are.
+            _ => {
+                if optlen != 16 {
+                    return err(errno::EINVAL);
+                }
+                let count = guest!(uaccess::read::<u16>(optval)) as usize;
+                let at = guest!(uaccess::read::<u64>(optval + 8));
+                if count == 0 || count > 4096 || at == 0 {
+                    return err(errno::EINVAL);
+                }
+                let bytes = guest!(uaccess::read_bytes(at, count * 8));
+                crate::sockfilter::attach_classic(fd, &bytes)
+            }
         };
-        return match crate::bpf::attach_socket(fd as i32, prog) {
+        // A UDP socket of the initial namespace, which the Mac's own sockets
+        // reach, is told by the host where each datagram went: its
+        // filter's packet has that destination
+        // ([`screened_datagram`]).
+        #[cfg(not(target_os = "linux"))]
+        if r.is_ok()
+            && optname != SO_LOCK_FILTER
+            && crate::netns::of(fd).is_none()
+            && let Some((fam @ (libc::AF_INET | libc::AF_INET6), libc::SOCK_DGRAM)) = kind(fd)
+        {
+            host_pktinfo(fd, fam == libc::AF_INET6, true);
+        }
+        #[cfg(not(target_os = "linux"))]
+        if r.is_ok() && optname != SO_LOCK_FILTER {
+            filter_changed(fd);
+        }
+        return match r {
             Ok(()) => 0,
             Err(e) => err(e),
         };
+    }
+    // `TCP_SYNCNT`: how many times a connection's SYN is sent again (past
+    // the first linear ones), which fwe follows where a listener's filter
+    // drops it ([`syn_held`]); the host has no such option.
+    if level == IPPROTO_TCP_LEVEL && optname == TCP_SYNCNT && ip_stream(fd as i32) {
+        if optlen < 4 {
+            return err(errno::EINVAL);
+        }
+        let v: i32 = guest!(uaccess::read(optval));
+        if !(1..=127).contains(&v) {
+            return err(errno::EINVAL);
+        }
+        crate::sockstate::update(fd as i32, |s| {
+            s.kept.retain(|&(o, _)| o != SYNCNT_KEY);
+            s.kept.push((SYNCNT_KEY, v));
+        });
+        return 0;
     }
     // `IPV6_V6ONLY` of a socket of a namespace of fwe's is fwe's to keep:
     // its host socket takes IPv4 as well ([`v6_only`]). Linux refuses it
@@ -3174,34 +4165,6 @@ pub unsafe fn setsockopt(
             }
         });
         return 0;
-    }
-    // A classic socket filter: `struct sock_fprog`, a count of
-    // instructions and where they are.
-    if level == SOL_SOCKET && optname == SO_ATTACH_FILTER {
-        if optlen != 16 {
-            return err(errno::EINVAL);
-        }
-        let count = guest!(uaccess::read::<u16>(optval)) as usize;
-        let at = guest!(uaccess::read::<u64>(optval + 8));
-        if count == 0 || count > 4096 {
-            return err(errno::EINVAL);
-        }
-        let bytes = guest!(uaccess::read_bytes(at, count * 8));
-        let insns: Vec<crate::seccomp::Insn> = bytes
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|b| crate::seccomp::Insn {
-                code: u16::from_le_bytes([b[0], b[1]]),
-                jt: b[2],
-                jf: b[3],
-                k: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
-            })
-            .collect();
-        return match crate::bpf::attach_classic(fd as i32, &insns) {
-            Ok(()) => 0,
-            Err(e) => err(e),
-        };
     }
     let keep = |key: u64| {
         if optlen < 4 {
@@ -3266,7 +4229,9 @@ pub unsafe fn setsockopt(
             && matches!((level, optname), PKTINFO_KEY | RECVPKTINFO6_KEY)
             && crate::netns::of(fd as i32).is_none()
         {
-            host_pktinfo(fd as i32, level == 41, kept_value(fd as i32, key) != 0);
+            // (A filtered socket keeps it: [`screened_datagram`].)
+            let filtered = crate::sockfilter::own(fd as i32).is_some();
+            host_pktinfo(fd as i32, level == 41, kept_value(fd as i32, key) != 0 || filtered);
         }
         return r;
     }
@@ -3331,6 +4296,56 @@ pub unsafe fn getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen:
     }
     if optval == 0 && len > 0 {
         return err(errno::EFAULT);
+    }
+    // `TCP_SYNCNT`, Linux's `tcp_syn_retries` (6) unless set.
+    if level == IPPROTO_TCP_LEVEL && optname == TCP_SYNCNT && ip_stream(fd as i32) {
+        let v = syn_retries(fd as i32) as i32;
+        let n = (len as usize).min(4);
+        guest!(uaccess::write_from(optval, &v.to_ne_bytes()[..n]));
+        guest!(uaccess::write(optlen, n as u32));
+        return 0;
+    }
+    // A connection a listener's filter held back until Linux gave up:
+    // its error, told once ([`syn_held`]).
+    #[cfg(not(target_os = "linux"))]
+    if level == SOL_SOCKET
+        && optname == SO_ERROR
+        && crate::sockfilter::any()
+        && let Some(e) = syn_error(fd as i32)
+    {
+        let n = (len as usize).min(4);
+        guest!(uaccess::write_from(optval, &e.to_ne_bytes()[..n]));
+        guest!(uaccess::write(optlen, n as u32));
+        return 0;
+    }
+    // A socket's filter (`SO_GET_FILTER`, counted in instructions), its
+    // lock, and the ancillary loads filters have (`SO_BPF_EXTENSIONS`).
+    if level == SOL_SOCKET
+        && matches!(optname, SO_ATTACH_FILTER | SO_LOCK_FILTER | SO_BPF_EXTENSIONS)
+    {
+        if let Err(e) = socket_fd(fd as i32) {
+            return e;
+        }
+        let v = match optname {
+            SO_ATTACH_FILTER => {
+                return match crate::sockfilter::get(fd as i32, len as usize) {
+                    Ok((n, insns)) => {
+                        if let Some(b) = insns {
+                            guest!(uaccess::write_from(optval, &b));
+                        }
+                        guest!(uaccess::write(optlen, n as u32));
+                        0
+                    }
+                    Err(e) => err(e),
+                };
+            }
+            SO_LOCK_FILTER => crate::sockfilter::locked(fd as i32) as i32,
+            _ => crate::cbpf::AD_MAX as i32,
+        };
+        let n = (len as usize).min(4);
+        guest!(uaccess::write_from(optval, &v.to_ne_bytes()[..n]));
+        guest!(uaccess::write(optlen, n as u32));
+        return 0;
     }
     if level == 41
         && optname == 26
@@ -3758,19 +4773,6 @@ pub unsafe fn sendmsg(fd: u64, msg: u64, flags: u64) -> i64 {
         Ok(false) => (name, namelen),
         Err(e) => return e,
     };
-    // A socket whose peer filters what arrives: what it lets in is sent,
-    // the rest dropped as if sent.
-    let total: u64 = hiov.iter().map(|v| v.iov_len as u64).sum();
-    let mut dropped = 0;
-    if crate::bpf::filtering()
-        && let Some(keep) = crate::bpf::filter_send(fd as i32, &crate::iovecs_bytes(&hiov))
-    {
-        if keep == 0 {
-            return total as i64;
-        }
-        dropped = total - keep;
-        hiov = crate::iovecs_part(&hiov, 0, keep);
-    }
     let mut hb = empty_sockaddr();
     // A Unix path too long for the host is sent to from its directory.
     let mut dir = None;
@@ -3810,6 +4812,28 @@ pub unsafe fn sendmsg(fd: u64, msg: u64, flags: u64) -> i64 {
         Some(p) if !p.buf.is_empty() => (p.buf.as_ptr() as *mut libc::c_void, p.buf.len() as _),
         _ => (std::ptr::null_mut(), 0),
     };
+    // What the receiving socket's filter lets in: what it lets in is sent,
+    // the rest dropped as if sent (descriptors it carried with it).
+    let total: u64 = hiov.iter().map(|v| v.iov_len as u64).sum();
+    #[cfg(not(target_os = "linux"))]
+    let kept = if crate::sockfilter::any() {
+        crate::sockfilter::sending(fd as i32, to, &crate::iovecs_bytes(&hiov))
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    if kept == Some(0) {
+        if let Some(p) = prepared {
+            p.unsent();
+        }
+        return total as i64;
+    }
+    #[cfg(target_os = "linux")]
+    let kept: Option<u64> = None;
+    let dropped = kept.map_or(0, |k| total - k);
+    if let Some(k) = kept {
+        hiov = crate::iovecs_part(&hiov, 0, k);
+    }
 
     let hmsg = libc::msghdr {
         msg_name: name_ptr,
@@ -4097,8 +5121,27 @@ pub unsafe fn recvmsg(fd: u64, msg: u64, flags: u64) -> i64 {
         }
         r as isize
     } else {
+        // What the socket's filter lets in: a datagram cut (not cut short
+        // by a buffer it fits), a stream's bytes up to those held back.
+        #[cfg(not(target_os = "linux"))]
+        let cap = match filtered_cap(fd as i32, flags) {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        #[cfg(target_os = "linux")]
+        let cap: Option<usize> = None;
+        let room: usize = hiov.iter().map(|v| v.iov_len).sum();
+        let part;
+        if let Some(c) = cap.filter(|&c| c < room) {
+            part = crate::iovecs_part(&hiov, 0, c as u64);
+            hmsg.msg_iov = part.as_ptr() as *mut libc::iovec;
+            hmsg.msg_iovlen = part.len() as _;
+        }
         // SAFETY: `hmsg` references guest iov and local name/control buffers.
         let mut r = unsafe { libc::recvmsg(fd as i32, &mut hmsg, msg_flags_to_host(flags)) };
+        if r >= 0 && cap.is_some_and(|c| c <= room) {
+            hmsg.msg_flags &= !libc::MSG_TRUNC;
+        }
         // A Unix datagram socket whose peer has closed: macOS says so once
         // (`ECONNRESET`, its error, which this takes); Linux has nothing to
         // say, and the receive goes on as one with nothing there.
@@ -4120,7 +5163,7 @@ pub unsafe fn recvmsg(fd: u64, msg: u64, flags: u64) -> i64 {
         {
             ended = Ended::Stream;
         }
-        nl_whole.map_or(r, |w| w as isize)
+        nl_whole.map(|w| cap.map_or(w, |c| w.min(c))).map_or(r, |w| w as isize)
     };
     if take_name {
         hmsg.msg_namelen = mapped_name(fd as i32, &mut hb, hmsg.msg_namelen);
@@ -4318,6 +5361,15 @@ fn host_peer(fd: i32) -> bool {
 #[allow(clippy::disallowed_methods)] // tests sleep as they like
 mod tests {
     use super::*;
+
+    /// Linux's SYN schedule: four sends a second apart, then `TCP_SYNCNT`
+    /// more, each wait twice the one before, and the end a wait after.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn syns_are_sent_again_on_linuxs_schedule() {
+        assert_eq!(syn_schedule(6), (vec![1, 2, 3, 4, 5, 7, 11, 19, 35, 67], 131));
+        assert_eq!(syn_schedule(1), (vec![1, 2, 3, 4, 5], 7));
+    }
 
     /// A host socket list as `net.local.stream.pcblist_n` gives it: per
     /// socket, its `xunpcb_n` (bound to `path`), its `xsocket_n` (with

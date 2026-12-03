@@ -256,7 +256,7 @@ fn write_to(fd: i32, k: Kind, buf: &[u8], pos: Option<u64>) -> Result<usize, i32
     // A socket whose peer filters what arrives: what it lets in is
     // written, the rest dropped as if sent.
     let whole = buf.len();
-    let buf = match crate::bpf::filter_send(fd, buf) {
+    let buf = match crate::sockfilter::sending(fd, None, buf) {
         Some(0) => return Ok(whole),
         Some(keep) => &buf[..keep as usize],
         None => buf,

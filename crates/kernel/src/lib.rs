@@ -133,6 +133,7 @@ pub mod signote;
 pub mod snapshot;
 #[cfg(target_os = "macos")]
 pub mod socketowners;
+pub mod sockfilter;
 pub mod sockopt;
 mod sockstate;
 pub mod specialfd;
@@ -2073,7 +2074,8 @@ fn copy_between(
         }
         // A socket whose peer filters what arrives: what it lets in is
         // written, the rest dropped as if sent.
-        let limit = bpf::filter_send(output, &buf[..n as usize]).map_or(n as usize, |k| k as usize);
+        let limit = crate::sockfilter::sending(output, None, &buf[..n as usize])
+            .map_or(n as usize, |k| k as usize);
         let mut sent = 0usize;
         while sent < limit {
             if let Some(w) = filestore::io::write_at_pos(
@@ -2509,6 +2511,12 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                     Err(e) => fwe_abi::err(e),
                 });
             }
+            // What a socket's filter lets in ([`crate::sockfilter`]).
+            #[cfg(not(target_os = "linux"))]
+            let len = match net::read_cap(fd) {
+                Ok(c) => c.map_or(len, |c| len.min(c as u64)),
+                Err(e) => return Some(e),
+            };
             // SAFETY: the host validates the guest buffer.
             host::ret(unsafe { libc::read(fd, buf as *mut _, len as usize) } as i64)
         }
@@ -2564,9 +2572,9 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
             }
             // A socket whose peer filters what arrives: none of it (dropped
             // as if sent), or its first part.
-            let filtered = if bpf::filtering() {
+            let filtered = if crate::sockfilter::any() {
                 match uaccess::read_bytes(buf, len as usize) {
-                    Ok(data) => bpf::filter_send(fd, &data),
+                    Ok(data) => crate::sockfilter::sending(fd, None, &data),
                     Err(e) => return Some(fwe_abi::err(e)),
                 }
             } else {
@@ -2603,6 +2611,13 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                 if let Some(r) = pty::before_read(a[0] as i32) {
                     return Some(r);
                 }
+                // What a socket's filter lets in ([`crate::sockfilter`]).
+                #[cfg(not(target_os = "linux"))]
+                let iov = match net::read_cap(a[0] as i32) {
+                    Ok(Some(c)) => iovecs_part(&iov, 0, c as u64),
+                    Ok(None) => iov,
+                    Err(e) => return Some(e),
+                };
                 // SAFETY: the iovecs are translated host buffers; the host
                 // checks them.
                 let r = unsafe { libc::readv(a[0] as i32, iov.as_ptr(), iov.len() as i32) };
@@ -2631,8 +2646,8 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
                 }
                 let total = specialwrite::total(&iov);
                 // A socket whose peer filters what arrives: what it lets in.
-                let (iov, total, dropped) = match bpf::filtering()
-                    .then(|| bpf::filter_send(a[0] as i32, &iovecs_bytes(&iov)))
+                let (iov, total, dropped) = match crate::sockfilter::any()
+                    .then(|| crate::sockfilter::sending(a[0] as i32, None, &iovecs_bytes(&iov)))
                     .flatten()
                 {
                     Some(keep) => (iovecs_part(&iov, 0, keep), keep, total - keep),

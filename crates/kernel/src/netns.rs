@@ -313,6 +313,25 @@ pub(crate) fn destination(fd: i32, from: &[u8]) -> Option<(Vec<u8>, u32)> {
     Some((dst, index))
 }
 
+/// The device of index `index` of socket `fd`'s namespace a packet to
+/// `dst` came through: its index and `ARPHRD_*` type (the loopback's for a
+/// loopback address).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn device(fd: i32, index: u32, dst: &[u8]) -> (u32, u16) {
+    let net = of(fd);
+    let dir: &[u8] = net.as_ref().map_or(&[][..], |n| n.dir());
+    let ifs = crate::netlinks::interfaces_of(dir);
+    let found = ifs.iter().find(|i| index != 0 && i.index == index).or_else(|| {
+        ifs.iter()
+            .find(|i| i.addrs.iter().any(|a| a.addr == dst))
+            .or_else(|| is_loopback(dst).then(|| ifs.iter().find(|i| i.hw_type == 772)).flatten())
+    });
+    match found {
+        Some(i) => (i.index, i.hw_type),
+        None => (index, if is_loopback(dst) { 772 } else { 1 }),
+    }
+}
+
 /// Whether `addr` (4 bytes, or 16 for IPv6) is an address of socket
 /// `fd`'s namespace, which a datagram can be sent from (`IP_PKTINFO`).
 #[cfg(not(target_os = "linux"))]

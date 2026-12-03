@@ -2602,9 +2602,13 @@ records they are kept in (`crates/kernel/src/shared.rs`, collected by
   `memobj.rs`; what runs is in
   [linux-on-macos.md](linux-on-macos.md#ebpf)):
   - Maps and loaded programs are each an object of fwe's in host shared
-    memory its descriptors share, unlinked once made and told apart by the
-    name it was made with (which the host keeps, and tells for a
-    descriptor). A program reaches a map's elements in memory.
+    memory its descriptors share, told apart by the name it was made with
+    (which the host keeps, and tells for a descriptor). The name stays
+    while anything can reach the object, so a process that holds no
+    descriptor of a map (one sending to a socket whose filter uses it)
+    opens it by name; a record every fwe process shares lists the names,
+    and the collector unlinks each that no live descriptor, program or
+    socket filter reaches. A program reaches a map's elements in memory.
   - A program of a type fwe does not run (anything but device programs and
     socket filters) loads and is kept, never attached nor run.
   - A program keeps what Linux reports of it (type, name, license's GPL
@@ -2619,15 +2623,41 @@ records they are kept in (`crates/kernel/src/shared.rs`, collected by
     what is known of each register, and a map access at a known offset
     outside the value is refused, as Linux's verifier refuses it; one at
     an offset only the run knows is checked by the interpreter.
-  - Attached with `SO_ATTACH_BPF`, a filter runs on what this process
-    sends to the socket (by its connected peer, which the host's socket
-    record names), by `write`, `writev`, `send`, `sendto`, `sendmsg`,
-    `sendmmsg`, `sendfile` and `splice`, keeping what it returns of the
-    data. It reads the data with `bpf_skb_load_bytes`, and of `__sk_buff`
-    only `len` is filled in.
-  - A classic filter (`SO_ATTACH_FILTER`, `cbpf.rs`) is checked as Linux's
-    `bpf_check_classic` checks one and runs in the same places, on the
-    same data, which it loads in network byte order.
+  - A socket's filter (`SO_ATTACH_BPF`, or a classic one,
+    `SO_ATTACH_FILTER`, `cbpf.rs`, checked as Linux's `bpf_check_classic`
+    checks one) is the socket's, kept in a record every fwe process
+    shares by the socket's host handle (`sockfilter.rs`): with its lock
+    (`SO_LOCK_FILTER`), the address the socket is bound to, and the
+    processes that hold the socket, which take it on through `fork`,
+    `execve`, `accept` (an accepted socket has its listener's filter and
+    lock) and descriptor passing, and let go with their last descriptor.
+  - It runs on the packet Linux would hand it: an Ethernet header (no
+    addresses) and an IP header with its checksum before the UDP or TCP
+    header and data, which a classic filter reaches from `SKF_LL_OFF` and
+    `SKF_NET_OFF`, with the ancillary loads (`SKF_AD_*`); and an eBPF one
+    through `__sk_buff` (length, protocol, device, mark, `cb`, the socket's
+    fields), the packet loads (`BPF_ABS`, `BPF_IND`) and the packet,
+    socket, clock and map helpers. A Unix or netlink packet is its data.
+  - Where it runs is where the packet enters fwe:
+    - a Unix datagram or `SOCK_SEQPACKET` socket's, in the sender, as
+      Linux runs it: dropped, the datagram is not sent and the sender is
+      told it was; trimmed, it is sent cut;
+    - a UDP socket's, as the socket receives: a datagram it drops is taken
+      from the host socket before `recv`, `poll`, `select` or `epoll` sees
+      it;
+    - a TCP socket's, on the bytes not yet read, as one segment: what it
+      drops is held back (the socket's low-water mark raised past them)
+      until the filter lets it in, as Linux's peer sends it again; what it
+      trims is read in pieces;
+    - a TCP listener's, on each connection's SYN: for a connection of
+      fwe's, in the process that connects, where a SYN it drops is sent
+      again on Linux's schedule (`TCP_SYNCNT`'s, by a thread of fwe's) and
+      the connection is not made until one passes, failing with
+      `ETIMEDOUT` when Linux gives up; for one from the Mac, at `accept`,
+      which holds it back while its SYNs are dropped and, once one passes,
+      queues it on the listener again behind a connection of fwe's that
+      stands in for it;
+    - a netlink socket's, on each message fwe makes for it.
 - **Loop devices** (`crates/kernel/src/loopdev.rs`): eight at first.
   - An open device is its node's descriptor, marked, whose position the
     host keeps; reads and writes are in whole sectors from the attached
@@ -3089,15 +3119,12 @@ mark what holds in one backend only.
     defaults;
   - a destructive `syslog` read takes what is there without waiting for
     more.
-- Socket filters (eBPF and classic) run only on what the attaching
-  process sends:
-  - a filter attached by another process (or by this one before an
-    `execve`) is not seen, since the filters are kept in the process that
-    attached them, nor one on an unconnected socket;
-  - a filter on a listening socket does not hold back its connections,
-    and one on an accepted socket is not inherited from its listener;
-  - eBPF's `LD_ABS` and `LD_IND`, direct packet access, classic loads
-    of ancillary data (`SKF_AD_*`) and `SO_LOCK_FILTER` are not taken.
+- A connection from the Mac that a listener's filter holds back wakes a
+  `poll`, `select` or `epoll` waiting on the listener once, and the
+  `accept` that follows finds nothing (`EAGAIN`): the host's listener
+  was readable, and only taking the connection shows it is held. The
+  Mac's client is connected from the start (the host answered its SYN),
+  where Linux's would still be waiting.
 - Landlock:
   - a domain is the process's, not the thread's that made it (the
     process's other threads are restricted with it);

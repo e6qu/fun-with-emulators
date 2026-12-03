@@ -174,7 +174,19 @@ pub fn of(fd: i32) -> Option<Map> {
     if kind != crate::memobj::MAP {
         return None;
     }
-    let mem = crate::memobj::Mapping::of(fd, size).ok()?;
+    shaped(crate::memobj::Mapping::of(fd, size).ok()?, size)
+}
+
+/// Map `id`, from a process that holds no descriptor of it (one whose
+/// socket filter runs here): `None` once it is gone.
+#[cfg(target_os = "macos")]
+pub fn by_id(id: u32) -> Option<Map> {
+    let (mem, size) = crate::memobj::open(crate::memobj::MAP, u64::from(id))?;
+    shaped(mem, size)
+}
+
+/// The map whose object, of `size` bytes, `mem` maps.
+fn shaped(mem: crate::memobj::Mapping, size: usize) -> Option<Map> {
     let shape = mem.read(0, SHAPE)?;
     let w = |i: usize| u32::from_le_bytes(shape[i..i + 4].try_into().unwrap());
     let m = Map {

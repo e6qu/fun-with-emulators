@@ -3232,6 +3232,92 @@ fn datagrams_tell_where_they_were_sent() {
     );
 }
 
+/// Socket filters as Linux keeps them, a socket's own in every process
+/// that has it: the options (`SO_GET_FILTER`, `SO_LOCK_FILTER`,
+/// `SO_BPF_EXTENSIONS`, the checks); a Unix datagram socket's filter on
+/// what a fork child sends, a new image sends, and what is sent to it once
+/// passed to another process; an eBPF filter counting in a map the sender
+/// has no descriptor of; an accepted TCP connection with its listener's
+/// filter and lock, bytes held back until it is taken off, bytes trimmed
+/// read in pieces; a listener's filter dropping SYNs, the connection held
+/// until the next SYN after it is taken off, ending at a send timeout or
+/// with `ETIMEDOUT` once `TCP_SYNCNT`'s are spent; UDP filters reading the
+/// IP and UDP headers, dropping and trimming, an eBPF one reading the
+/// packet's protocol and device, one loading it (`BPF_ABS`); and a
+/// netlink socket's.
+#[test]
+fn socket_filters_are_linuxs() {
+    c_guest_prints_on(
+        Libc::Glibc,
+        "sockfilter",
+        &[],
+        "options: short -22, none 0, detach none -2, attached 0, count 4, too small -22, \
+         got 4 the same 1, extensions 64\n\
+         locked: 0 reads 1, unlock -1, attach -1, detach -1\n\
+         checked: no return -22, unknown ancillary -22, protocol 0\n\
+         child sent: 2 2\n\
+         from a fork child: k1\n\
+         after execve: k2\n\
+         passed: k3\n\
+         eBPF on a Unix socket: attached 0, dump -13, counted 2 by a process without the map\n\
+         received: a b\n\
+         accepted: filter of 10, locked 1\n\
+         held back: ready 0, receive -11; taken off 0: ready 1, got xdata\n\
+         trimmed: abc def gh\n\
+         UDP: attached 0\n\
+         UDP: k1 k2\n\
+         UDP dropped: ready 0, receive -11\n\
+         UDP trimmed: 3 bytes abc, truncated 0\n\
+         UDP eBPF: attached 0, reading data refused -13\n\
+         UDP eBPF: e1\n\
+         UDP eBPF packet loads: k9\n\
+         SYN dropped: connect -115, again -114, writable 0; taken off: writable 1 at the third \
+         SYN 1, error 0, accepted 1\n\
+         waiting: timed out -115 after a second 1\n\
+         TCP_SYNCNT 6, 0 -22, 1 0 reads 1: connect -110 after 7 seconds 1\n\
+         netlink: all dropped -11; only the end: type 3, then -11\n",
+    );
+}
+
+/// A connection from a process of the Mac's (this test) to a guest's
+/// listener whose filter drops SYNs: held back from `accept` while it
+/// drops them, and accepted, with what was sent on it, at the next SYN
+/// once the filter is taken off.
+#[test]
+fn a_listeners_filter_holds_back_the_macs_connections() {
+    use std::io::{BufRead, Write};
+    let prog = build_c_dynamic("sockfilter", Libc::Glibc, true);
+    let root = libc_rootfs(Libc::Glibc, "glibc-sockfilter-mac");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--root").arg(&root).arg(&prog).arg("mac");
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    out.read_line(&mut first).unwrap();
+    let port: u16 = first.trim().strip_prefix("port ").and_then(|p| p.parse().ok()).expect(&first);
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    c.write_all(b"hello").unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if child.try_wait().unwrap().is_none() {
+        let _ = child.kill();
+    }
+    let status = child.wait().unwrap();
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut out, &mut rest).unwrap();
+    let mut err = String::new();
+    let _ = std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        rest, "held: accepted 0, -11\ntaken off: accepted from 127.0.0.1, got hello\n",
+        "{err}"
+    );
+    assert_eq!(status.code(), Some(0));
+}
+
 /// An IPv6 socket on the wildcard in a namespace takes IPv4 too, as a
 /// pod's server listens (busybox `nc -l`): reached over a bridge of the
 /// initial namespace by IPv4, its peer named as an IPv4-mapped address,

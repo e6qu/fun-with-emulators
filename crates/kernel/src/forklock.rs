@@ -162,8 +162,6 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &modes::READ,
         &tmpfile::NAMES,
         &aio::CTXS,
-        &bpf::FILTERS,
-        &bpf::PROG_MAPS,
         &landlock::DOMAIN,
         &landlock::RULESETS,
         &mountapi::CONTEXTS,

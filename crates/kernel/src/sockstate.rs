@@ -18,6 +18,11 @@
 //! which a `fork` child or a process it was passed to is not. A
 //! socket the first program was started with gets its number when fwe
 //! first keeps something of it.
+//!
+//! A socket's filter is in a record every process shares
+//! ([`crate::sockfilter`]); what is kept here is that this process holds
+//! its entry ([`State::filter`]), let go of with the socket's last
+//! descriptor here, or on `execve` when that closes them.
 
 use crate::snapshot::{Dec, Enc};
 use std::collections::BTreeMap;
@@ -45,6 +50,29 @@ pub(crate) struct State {
     /// Whether the peer asks for credentials, as of a generation of what
     /// asks (`scm::generation`).
     pub peer_wants: Option<(u64, bool)>,
+    /// The socket's host handle, when this process holds its entry of the
+    /// socket filters ([`crate::sockfilter`]).
+    pub filter: Option<u64>,
+    /// Whether the socket had a filter, as of a generation of the socket
+    /// filters' record (`sockfilter::own`): this process's view.
+    pub filter_seen: Option<(u64, bool)>,
+    /// A TCP socket's own `SO_RCVLOWAT` while bytes its filter dropped are
+    /// held back (`net::screened_stream`), which wait for more above them.
+    pub lowat: Option<i32>,
+    /// A connection whose SYN a listener's filter drops (`net::syn_held`):
+    /// under way, or its error (`ETIMEDOUT`) for `SO_ERROR` to tell once.
+    #[cfg(not(target_os = "linux"))]
+    pub syn: Option<Syn>,
+}
+
+/// A connection held back by a listener's filter (`net::syn_held`).
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Syn {
+    /// Its SYN is sent again on Linux's schedule.
+    Held,
+    /// It timed out: the error `SO_ERROR` tells.
+    Failed(i32),
 }
 
 /// A Unix socket's peer process: its host pid and effective user and group
@@ -67,7 +95,15 @@ impl State {
     /// maker and peer's identity are this process's view.
     #[cfg(not(target_os = "linux"))]
     fn is_default(&self) -> bool {
-        State { maker: None, peer_id: None, peer_wants: None, ..self.clone() } == State::default()
+        State {
+            maker: None,
+            peer_id: None,
+            peer_wants: None,
+            filter_seen: None,
+            #[cfg(not(target_os = "linux"))]
+            syn: None,
+            ..self.clone()
+        } == State::default()
     }
 
     fn encode(&self, e: &mut Enc) {
@@ -94,6 +130,10 @@ impl State {
         e.u32(p.gid);
         e.bool(self.maker.is_some());
         e.i32(self.maker.unwrap_or(0));
+        e.bool(self.filter.is_some());
+        e.u64(self.filter.unwrap_or(0));
+        e.bool(self.lowat.is_some());
+        e.i32(self.lowat.unwrap_or(0));
     }
 
     fn decode(d: &mut Dec) -> State {
@@ -116,6 +156,10 @@ impl State {
         let peer = Peer { pid: d.i32(), host: d.bool(), uid: d.u32(), gid: d.u32() };
         let made = d.bool();
         let maker = d.i32();
+        let filtered = d.bool();
+        let filter = d.u64();
+        let held = d.bool();
+        let lowat = d.i32();
         State {
             kept,
             memberships,
@@ -124,6 +168,11 @@ impl State {
             maker: made.then_some(maker),
             peer_id: None,
             peer_wants: None,
+            filter: filtered.then_some(filter),
+            filter_seen: None,
+            lowat: held.then_some(lowat),
+            #[cfg(not(target_os = "linux"))]
+            syn: None,
         }
     }
 }
@@ -307,6 +356,12 @@ pub(crate) fn with_kept(key: u64) -> Vec<i32> {
         .collect()
 }
 
+/// The host handles of the sockets whose filter entries this process holds.
+pub(crate) fn filtered() -> Vec<u64> {
+    let Some(t) = TABLE.if_used() else { return Vec::new() };
+    t.socks.values().filter_map(|(s, _)| s.filter).collect()
+}
+
 /// The table, for the process `execve` makes (or a VM fork child).
 pub(crate) fn save(e: &mut Enc) {
     let t = TABLE.lock();
@@ -322,7 +377,8 @@ pub(crate) fn save(e: &mut Enc) {
 }
 
 /// What [`save`] wrote, in the new process: the sockets of descriptors
-/// still open (those closed on exec are not).
+/// still open (those closed on exec are not, and their filter entries are
+/// let go of).
 pub(crate) fn load(d: &mut Dec) {
     let n = d.count(8);
     let mut t = TABLE.lock();
@@ -333,7 +389,15 @@ pub(crate) fn load(d: &mut Dec) {
         // SAFETY: F_GETFD only queries the descriptor.
         let open: Vec<i32> =
             fds.into_iter().filter(|&fd| unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0).collect();
-        let Some((&first, rest)) = open.split_first() else { continue };
+        let Some((&first, rest)) = open.split_first() else {
+            if let Some(h) = state.filter {
+                crate::sockfilter::released(h);
+            }
+            continue;
+        };
+        if let Some(h) = state.filter {
+            crate::sockfilter::kept(h);
+        }
         let m = t.map_new(first, state);
         for &fd in rest {
             t.map(fd, m);
@@ -354,6 +418,10 @@ pub(crate) fn export(fd: i32) -> Option<Vec<u8>> {
         (!s.is_default()).then(|| {
             let mut e = Enc::new();
             s.encode(&mut e);
+            // The filter entry goes along.
+            if let Some(h) = s.filter {
+                crate::sockfilter::export(h, &mut e);
+            }
             e.into_bytes()
         })
     })
@@ -374,7 +442,16 @@ fn is_socket(fd: i32) -> bool {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn import(fd: i32, bytes: &[u8]) {
     let mut d = Dec::new(bytes);
-    let state = State { maker: None, peer_id: None, peer_wants: None, ..State::decode(&mut d) };
+    let state = State {
+        maker: None,
+        peer_id: None,
+        peer_wants: None,
+        filter_seen: None,
+        ..State::decode(&mut d)
+    };
+    if let Some(h) = state.filter {
+        crate::sockfilter::import(h, &mut d);
+    }
     if d.whole() {
         let mut t = TABLE.lock();
         t.unmap(fd);
@@ -468,6 +545,11 @@ mod tests {
             maker: Some(9),
             peer_id: None,
             peer_wants: None,
+            filter: Some(0xfeed),
+            filter_seen: None,
+            lowat: Some(1),
+            #[cfg(not(target_os = "linux"))]
+            syn: None,
         };
         let mut e = Enc::new();
         s.encode(&mut e);

@@ -749,6 +749,15 @@ fn collect_in(base: &[u8]) {
     // The owners of socket nodes that are gone.
     #[cfg(target_os = "macos")]
     crate::socketowners::collect();
+    // Socket filters of sockets that are gone, and the eBPF objects no one
+    // can reach.
+    #[cfg(target_os = "macos")]
+    {
+        let kept = crate::sockfilter::collect();
+        crate::memobj::collect(&kept, |m| {
+            m.read(0, m.len()).map_or_else(Vec::new, |b| crate::bpf::Loaded::image_maps(&b))
+        });
+    }
     let mut live: HashSet<Vec<u8>> = HashSet::new();
     for (_, r) in crate::procreg::all() {
         live.extend(r.ns);

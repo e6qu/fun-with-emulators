@@ -91,6 +91,11 @@ const CLASS_JMP: u8 = 5;
 const CLASS_JMP32: u8 = 6;
 const CLASS_ALU64: u8 = 7;
 const MODE_MEM: u8 = 0x60;
+/// A socket filter's packet loads (`BPF_LD | BPF_ABS`, `BPF_LD | BPF_IND`):
+/// a word, half or byte of the packet, in network byte order, into r0.
+const MODE_ABS: u8 = 0x20;
+const MODE_IND: u8 = 0x40;
+const SIZE_DW: u8 = 0x18;
 const LD_IMM64: u8 = 0x18;
 
 /// A program checked to be well formed: its instructions decode, every
@@ -113,15 +118,109 @@ pub fn load_filter(bytes: &[u8]) -> Result<Program, i32> {
     check(bytes, true)
 }
 
-/// The helpers a socket filter can call: `bpf_map_lookup_elem`,
-/// `bpf_map_update_elem`, `bpf_map_delete_elem`, and
-/// `bpf_skb_load_bytes` ([`HELPER_SKB_LOAD_BYTES`]).
+/// The helpers a socket filter can call: the map helpers
+/// (`bpf_map_lookup_elem`, `bpf_map_update_elem`, `bpf_map_delete_elem`),
+/// the packet's (`bpf_skb_load_bytes`, `bpf_skb_load_bytes_relative`),
+/// the receiving socket's (`bpf_get_socket_cookie`, `bpf_get_socket_uid`),
+/// and the clocks, random numbers and the CPU's and NUMA node's numbers.
 const HELPER_LOOKUP: i32 = 1;
 const HELPER_UPDATE: i32 = 2;
 const HELPER_DELETE: i32 = 3;
+const HELPER_KTIME_GET_NS: i32 = 5;
+const HELPER_GET_PRANDOM_U32: i32 = 7;
+const HELPER_GET_SMP_PROCESSOR_ID: i32 = 8;
 /// `bpf_skb_load_bytes(skb, offset, to, len)`: a socket filter reads the
 /// packet's bytes.
 const HELPER_SKB_LOAD_BYTES: i32 = 26;
+const HELPER_GET_NUMA_NODE_ID: i32 = 42;
+const HELPER_GET_SOCKET_COOKIE: i32 = 46;
+const HELPER_GET_SOCKET_UID: i32 = 47;
+/// `bpf_skb_load_bytes_relative(skb, offset, to, len, start_header)`:
+/// from the link (0) or network (1) header.
+const HELPER_SKB_LOAD_BYTES_RELATIVE: i32 = 68;
+const HELPER_JIFFIES64: i32 = 118;
+const HELPER_KTIME_GET_BOOT_NS: i32 = 125;
+const HELPER_KTIME_GET_COARSE_NS: i32 = 160;
+const HELPER_KTIME_GET_TAI_NS: i32 = 208;
+
+/// Whether a socket filter can call helper `which`.
+fn filter_helper(which: i32) -> bool {
+    matches!(
+        which,
+        HELPER_LOOKUP
+            | HELPER_UPDATE
+            | HELPER_DELETE
+            | HELPER_KTIME_GET_NS
+            | HELPER_GET_PRANDOM_U32
+            | HELPER_GET_SMP_PROCESSOR_ID
+            | HELPER_SKB_LOAD_BYTES
+            | HELPER_GET_NUMA_NODE_ID
+            | HELPER_GET_SOCKET_COOKIE
+            | HELPER_GET_SOCKET_UID
+            | HELPER_SKB_LOAD_BYTES_RELATIVE
+            | HELPER_JIFFIES64
+            | HELPER_KTIME_GET_BOOT_NS
+            | HELPER_KTIME_GET_COARSE_NS
+            | HELPER_KTIME_GET_TAI_NS
+    )
+}
+
+/// `struct __sk_buff`, a socket filter's context: its size, and the fields
+/// fwe fills ([`skb_ctx`]).
+const SKB: usize = 192;
+mod skb {
+    pub const LEN: usize = 0;
+    pub const PKT_TYPE: usize = 4;
+    pub const MARK: usize = 8;
+    pub const PROTOCOL: usize = 16;
+    pub const INGRESS_IFINDEX: usize = 36;
+    pub const IFINDEX: usize = 40;
+    pub const CB: usize = 48;
+    pub const HASH: usize = 68;
+    pub const TC_CLASSID: usize = 72;
+    pub const DATA: usize = 76;
+    pub const DATA_END: usize = 80;
+    pub const FAMILY: usize = 88;
+    pub const LOCAL_PORT_END: usize = 140;
+    pub const DATA_META: usize = 140;
+    pub const FLOW_KEYS: usize = 144;
+    pub const TSTAMP: usize = 152;
+    pub const WIRE_LEN: usize = 160;
+    pub const GSO_SEGS: usize = 164;
+    pub const SK: usize = 168;
+    pub const HWTSTAMP: usize = 184;
+}
+
+/// Whether a socket filter can read (or, `write`, write) `size` bytes of
+/// its context at `off`, as Linux's `sk_filter_is_valid_access` has it:
+/// not the fields of other program types (`tc_classid`, `data`,
+/// `data_end`, `data_meta`, `flow_keys`, `family` to `local_port`,
+/// `tstamp`, `wire_len`, `hwtstamp`), written only in `cb`, each read
+/// whole or as a part from its start (8 bytes for `sk`, a pointer).
+pub fn ctx_access_ok(off: i64, size: usize, write: bool) -> bool {
+    use skb::*;
+    let Ok(off) = usize::try_from(off) else { return false };
+    if off + size > SKB || !off.is_multiple_of(size.max(1)) {
+        return false;
+    }
+    let field = off & !3;
+    let other = matches!(field, TC_CLASSID | DATA | DATA_END | WIRE_LEN)
+        || (FAMILY..LOCAL_PORT_END).contains(&field)
+        || (DATA_META..FLOW_KEYS + 8).contains(&field)
+        || (TSTAMP..TSTAMP + 8).contains(&field)
+        || (HWTSTAMP..HWTSTAMP + 8).contains(&field);
+    if other {
+        return false;
+    }
+    if write {
+        return (CB..CB + 20).contains(&off) && size == 4;
+    }
+    if (SK..SK + 8).contains(&off) {
+        return off == SK && size == 8;
+    }
+    // The rest are 32-bit fields, read whole or narrower from their start.
+    off == field && size <= 4 && field < SKB
+}
 /// A 64-bit immediate load of a map's descriptor.
 const PSEUDO_MAP_FD: u8 = 1;
 
@@ -150,6 +249,17 @@ fn check(bytes: &[u8], filter: bool) -> Result<Program, i32> {
         }
         let class = ins.code & 7;
         match class {
+            // A socket filter's packet loads, as Linux takes them: no
+            // destination, offset or (for `BPF_ABS`) source register.
+            CLASS_LD
+                if filter
+                    && matches!(ins.code & 0xe0, MODE_ABS | MODE_IND)
+                    && ins.code & 0x18 != SIZE_DW =>
+            {
+                if ins.dst != 0 || ins.off != 0 || (ins.code & 0xe0 == MODE_ABS && ins.src != 0) {
+                    return Err(errno::EINVAL);
+                }
+            }
             CLASS_LD => {
                 // Only the 64-bit immediate load, which takes two slots.
                 let second = insns.get(i + 1);
@@ -178,12 +288,7 @@ fn check(bytes: &[u8], filter: bool) -> Result<Program, i32> {
                 let op = ins.code & 0xf0;
                 match op {
                     // A helper call: the map helpers, for a filter.
-                    0x80 if filter
-                        && class == CLASS_JMP
-                        && matches!(
-                            ins.imm,
-                            HELPER_LOOKUP | HELPER_UPDATE | HELPER_DELETE | HELPER_SKB_LOAD_BYTES
-                        ) => {}
+                    0x80 if filter && class == CLASS_JMP && filter_helper(ins.imm) => {}
                     0x80 => return Err(errno::EINVAL),
                     0x90 => {} // exit
                     _ if op > 0xd0 => return Err(errno::EINVAL),
@@ -219,6 +324,8 @@ enum Val {
     /// A map's value: the map, where the value is in its file, and the
     /// offset from there.
     Value(usize, u64, i64),
+    /// The receiving socket's `struct bpf_sock` (`skb->sk`), at an offset.
+    Sock(i64),
 }
 
 impl Val {
@@ -235,17 +342,36 @@ pub fn run(prog: &Program, access: u32, dev_type: u32, major: u32, minor: u32) -
     ctx[0..4].copy_from_slice(&((access << 16) | dev_type).to_le_bytes());
     ctx[4..8].copy_from_slice(&major.to_le_bytes());
     ctx[8..12].copy_from_slice(&minor.to_le_bytes());
-    exec(prog, &ctx, &[], &[])
+    exec(prog, &mut ctx, &[], None)
 }
 
-/// Run `prog` with context `ctx` (read only), the maps it loads, by the
-/// index of the instruction that loads each, and a socket filter's packet
-/// `packet`: its return value, or `None` when it went wrong.
+/// A socket filter's context for packet `p`: `struct __sk_buff` with the
+/// packet's length, mark, protocol (in network byte order, as Linux's
+/// `skb->protocol`), device, and `cb` zeroed.
+fn skb_ctx(p: &crate::sockfilter::Packet) -> [u8; SKB] {
+    let mut c = [0u8; SKB];
+    let mut set = |at: usize, v: u32| c[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    set(skb::LEN, p.len() as u32);
+    set(skb::PKT_TYPE, 0);
+    set(skb::MARK, p.mark);
+    set(skb::PROTOCOL, u32::from(p.protocol.to_be()));
+    let index = p.dev.map_or(0, |d| d.0);
+    set(skb::INGRESS_IFINDEX, index);
+    set(skb::IFINDEX, index);
+    set(skb::HASH, 0);
+    set(skb::GSO_SEGS, 1);
+    c
+}
+
+/// Run `prog` with context `ctx` (a socket filter writes its `cb`), the
+/// maps it loads, by the index of the instruction that loads each, and a
+/// socket filter's packet `pkt`: its return value, or `None` when it went
+/// wrong.
 fn exec(
     prog: &Program,
-    ctx: &[u8],
+    ctx: &mut [u8],
     maps: &[(usize, crate::bpfmap::Map)],
-    packet: &[u8],
+    pkt: Option<&crate::sockfilter::Packet>,
 ) -> Option<u64> {
     let mut stack = [0u8; STACK];
     let mut r = [Val::Scalar(0); 11];
@@ -257,6 +383,22 @@ fn exec(
         let class = ins.code & 7;
         pc += 1;
         match class {
+            // A packet load: a failed one ends the program with 0, as
+            // Linux's; the helper it is clobbers r1-r5.
+            CLASS_LD if matches!(ins.code & 0xe0, MODE_ABS | MODE_IND) => {
+                let p = pkt?;
+                let mut off = ins.imm as u32;
+                if ins.code & 0xe0 == MODE_IND {
+                    off = off.wrapping_add(r[ins.src as usize].scalar()? as u32);
+                }
+                let Some(v) = crate::cbpf::load_at(p, off, u16::from(ins.code & 0x18)) else {
+                    return Some(0);
+                };
+                r[0] = Val::Scalar(u64::from(v));
+                for x in &mut r[1..=5] {
+                    *x = Val::Scalar(0);
+                }
+            }
             CLASS_LD if ins.src == PSEUDO_MAP_FD => {
                 let i = maps.iter().position(|&(at, _)| at == pc - 1)?;
                 r[ins.dst as usize] = Val::Map(i);
@@ -269,7 +411,17 @@ fn exec(
             }
             CLASS_LDX => {
                 let size = size_of(ins.code);
-                let v = mem(ctx, &stack, maps, r[ins.src as usize], ins.off, size)?;
+                let from = r[ins.src as usize];
+                // `skb->sk`: the receiving socket, never null here.
+                if let (Val::Ctx(base), Some(_)) = (from, pkt)
+                    && base + ins.off as i64 == skb::SK as i64
+                    && size == 8
+                {
+                    r[ins.dst as usize] = Val::Sock(0);
+                    continue;
+                }
+                let sock = pkt.map_or(&[][..], |p| &p.sock[..]);
+                let v = mem(ctx, sock, &stack, maps, from, ins.off, size)?;
                 r[ins.dst as usize] = Val::Scalar(v);
             }
             CLASS_ST | CLASS_STX => {
@@ -297,11 +449,25 @@ fn exec(
                         }
                         map_write(map, file + rel as u64, bytes)?;
                     }
+                    // A socket filter's `cb`.
+                    Val::Ctx(base) if pkt.is_some() => {
+                        let at = base.checked_add(ins.off as i64)?;
+                        if !ctx_access_ok(at, size, true) {
+                            return None;
+                        }
+                        ctx[at as usize..at as usize + size].copy_from_slice(bytes);
+                    }
                     _ => return None,
                 }
             }
-            CLASS_JMP if ins.code & 0xf0 == 0x80 && ins.imm == HELPER_SKB_LOAD_BYTES => {
-                r[0] = skb_load_bytes(&r, &mut stack, packet)?;
+            CLASS_JMP
+                if ins.code & 0xf0 == 0x80
+                    && pkt.is_some()
+                    && ins.imm != HELPER_LOOKUP
+                    && ins.imm != HELPER_UPDATE
+                    && ins.imm != HELPER_DELETE =>
+            {
+                r[0] = skb_helper(ins.imm, &r, &mut stack, pkt?)?;
                 for reg in &mut r[1..=5] {
                     *reg = Val::Scalar(0);
                 }
@@ -331,10 +497,10 @@ fn exec(
                 }
                 let taken = if op == 0x00 {
                     true
-                } else if let (Val::Value(..), 0x10 | 0x50, false, 0) =
+                } else if let (Val::Value(..) | Val::Sock(_), 0x10 | 0x50, false, 0) =
                     (r[ins.dst as usize], op, ins.code & 8 != 0, ins.imm)
                 {
-                    // A value a lookup found is never null.
+                    // A value a lookup found is never null, nor the socket.
                     op == 0x50
                 } else {
                     let a = r[ins.dst as usize].scalar()?;
@@ -387,9 +553,11 @@ fn size_of(code: u8) -> usize {
     }
 }
 
-/// A load through pointer `p` at `off`, of `size` bytes.
+/// A load through pointer `p` at `off`, of `size` bytes (`sock`: the
+/// receiving socket's `struct bpf_sock`).
 fn mem(
     ctx: &[u8],
+    sock: &[u8],
     stack: &[u8; STACK],
     maps: &[(usize, crate::bpfmap::Map)],
     p: Val,
@@ -398,6 +566,7 @@ fn mem(
 ) -> Option<u64> {
     let (buf, at): (&[u8], i64) = match p {
         Val::Ctx(base) => (ctx, base.checked_add(off as i64)?),
+        Val::Sock(base) => (sock, base.checked_add(off as i64)?),
         Val::Stack(base) => (stack, (STACK as i64).checked_add(base)?.checked_add(off as i64)?),
         Val::Value(m, file, rel) => {
             let map = &maps.get(m)?.1;
@@ -434,12 +603,15 @@ fn alu(op: u8, wide: bool, dst: Val, src: Val, imm: i32, src_is_x: bool) -> Opti
                 _ => return None,
             });
         }
-        (0x00 | 0x10, Val::Ctx(o) | Val::Stack(o) | Val::Value(_, _, o), Val::Scalar(v))
-            if wide =>
-        {
+        (
+            0x00 | 0x10,
+            Val::Ctx(o) | Val::Stack(o) | Val::Value(_, _, o) | Val::Sock(o),
+            Val::Scalar(v),
+        ) if wide => {
             let d = if op == 0x00 { o.wrapping_add(v as i64) } else { o.wrapping_sub(v as i64) };
             return Some(match dst {
                 Val::Ctx(_) => Val::Ctx(d),
+                Val::Sock(_) => Val::Sock(d),
                 Val::Value(m, file, _) => Val::Value(m, file, d),
                 _ => Val::Stack(d),
             });
@@ -510,11 +682,65 @@ fn stack_bytes(stack: &[u8; STACK], p: Val, len: usize) -> Option<Vec<u8>> {
     Some(stack[at as usize..at as usize + len].to_vec())
 }
 
-/// `bpf_skb_load_bytes` with the registers `r`: `len` bytes of `packet`
-/// from `offset` into the stack at `to`, 0; past the packet's end, the
-/// stack's bytes zeroed and `-EFAULT`, as Linux has it. A context other
-/// than the program's, or a destination off the stack, stops the program.
-fn skb_load_bytes(r: &[Val; 11], stack: &mut [u8; STACK], packet: &[u8]) -> Option<Val> {
+/// Call helper `which` of a socket filter on packet `p`, other than the
+/// map helpers, with the registers `r`.
+fn skb_helper(
+    which: i32,
+    r: &[Val; 11],
+    stack: &mut [u8; STACK],
+    p: &crate::sockfilter::Packet,
+) -> Option<Val> {
+    let now = |clock| {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: a valid out-parameter.
+        unsafe { libc::clock_gettime(clock, &mut ts) };
+        ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    };
+    Some(Val::Scalar(match which {
+        HELPER_SKB_LOAD_BYTES => {
+            return skb_load_bytes(r, stack, &p.frame, Some(p.data), 0xffff_ffff);
+        }
+        HELPER_SKB_LOAD_BYTES_RELATIVE => {
+            // `BPF_HDR_START_MAC` (0) or `BPF_HDR_START_NET` (1); an offset
+            // past 0xffff is refused.
+            let start = match r[5].scalar()? {
+                0 => p.mac,
+                1 => Some(p.net),
+                _ => None,
+            };
+            return skb_load_bytes(r, stack, &p.frame, start, 0xffff);
+        }
+        HELPER_GET_SOCKET_COOKIE => p.cookie,
+        HELPER_GET_SOCKET_UID => u64::from(p.uid),
+        HELPER_KTIME_GET_NS | HELPER_KTIME_GET_COARSE_NS => {
+            now(crate::host::clock_to_host(fwe_abi::clock::CLOCK_MONOTONIC)?)
+        }
+        HELPER_KTIME_GET_BOOT_NS => boot_ns(),
+        HELPER_KTIME_GET_TAI_NS => now(libc::CLOCK_REALTIME) + 37_000_000_000,
+        // At Linux's `HZ` of 250 on arm64's distributions, from boot.
+        HELPER_JIFFIES64 => boot_ns() / 4_000_000,
+        HELPER_GET_PRANDOM_U32 => {
+            let mut b = [0u8; 4];
+            crate::host::fill_random(&mut b);
+            u64::from(u32::from_ne_bytes(b))
+        }
+        HELPER_GET_SMP_PROCESSOR_ID | HELPER_GET_NUMA_NODE_ID => 0,
+        _ => return None,
+    }))
+}
+
+/// `bpf_skb_load_bytes` with the registers `r`: `len` bytes of `frame`
+/// from `offset` past `start` (none: `-EFAULT`; an offset past `most`
+/// too) into the stack at `to`, 0; past the frame's end, the stack's bytes
+/// zeroed and `-EFAULT`, as Linux has it. A context other than the
+/// program's, or a destination off the stack, stops the program.
+fn skb_load_bytes(
+    r: &[Val; 11],
+    stack: &mut [u8; STACK],
+    frame: &[u8],
+    start: Option<usize>,
+    most: u64,
+) -> Option<Val> {
     let Val::Ctx(0) = r[1] else { return None };
     let (off, len) = (r[2].scalar()?, r[4].scalar()? as usize);
     let Val::Stack(base) = r[3] else { return None };
@@ -523,7 +749,9 @@ fn skb_load_bytes(r: &[Val; 11], stack: &mut [u8; STACK], packet: &[u8]) -> Opti
         return None;
     }
     let dest = &mut stack[at as usize..at as usize + len];
-    match usize::try_from(off).ok().and_then(|o| packet.get(o..o.checked_add(len)?)) {
+    let from =
+        start.filter(|_| off <= most).and_then(|s| s.checked_add(usize::try_from(off).ok()?));
+    match from.and_then(|o| frame.get(o..o.checked_add(len)?)) {
         Some(src) => {
             dest.copy_from_slice(src);
             Some(Val::Scalar(0))
@@ -581,6 +809,9 @@ pub struct Loaded {
     pub load_time: u64,
     /// `prog_name`, NUL-padded.
     pub name: [u8; NAME_LEN],
+    /// The maps it loads: the instruction that loads each (its index), and
+    /// the map's identity.
+    pub maps: MapUses,
 }
 
 /// `BPF_OBJ_NAME_LEN`.
@@ -594,8 +825,10 @@ const PROG_CODE: usize = 40;
 impl Loaded {
     /// The program's bytes as fwe keeps them, in its object and in a
     /// cgroup it is attached to; [`Loaded::from_image`] reads them back.
+    /// Past the instructions, the maps it loads: their count, then each
+    /// instruction's index and map's identity.
     pub fn image(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(PROG_CODE + self.insns.len());
+        let mut out = Vec::with_capacity(PROG_CODE + self.insns.len() + 4 + 8 * self.maps.len());
         out.extend_from_slice(&self.ty.to_le_bytes());
         out.extend_from_slice(&(self.insns.len() as u32).to_le_bytes());
         out.extend_from_slice(&self.uid.to_le_bytes());
@@ -603,7 +836,22 @@ impl Loaded {
         out.extend_from_slice(&self.load_time.to_le_bytes());
         out.extend_from_slice(&self.name);
         out.extend_from_slice(&self.insns);
+        out.extend_from_slice(&(self.maps.len() as u32).to_le_bytes());
+        for (at, map) in &self.maps {
+            out.extend_from_slice(&at.to_le_bytes());
+            out.extend_from_slice(&map.to_le_bytes());
+        }
         out
+    }
+
+    /// The map identities the program image `b` uses (each once), for the
+    /// collector of named objects ([`crate::memobj::collect`]).
+    pub fn image_maps(b: &[u8]) -> Vec<u64> {
+        let mut ids: Vec<u64> = Loaded::from_image(0, b)
+            .map(|p| p.maps.iter().map(|m| u64::from(m.1)).collect())
+            .unwrap_or_default();
+        ids.dedup();
+        ids
     }
 
     /// The program with identity `id` whose image is `b`, if `b` is one.
@@ -612,14 +860,20 @@ impl Loaded {
             Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?))
         };
         let len = w(4)? as usize;
+        let end = PROG_CODE.checked_add(len)?;
+        let count = w(end)? as usize;
+        let maps = (0..count)
+            .map(|i| Some((w(end + 4 + 8 * i)?, w(end + 8 + 8 * i)?)))
+            .collect::<Option<Vec<_>>>()?;
         Some(Loaded {
             id,
             ty: w(0)?,
-            insns: b.get(PROG_CODE..PROG_CODE.checked_add(len)?)?.to_vec(),
+            insns: b.get(PROG_CODE..end)?.to_vec(),
             uid: w(8)?,
             gpl: w(12)? != 0,
             load_time: u64::from_le_bytes(b.get(16..24)?.try_into().ok()?),
             name: b.get(24..24 + NAME_LEN)?.try_into().ok()?,
+            maps,
         })
     }
 }
@@ -738,12 +992,9 @@ pub fn fresh_map_id() -> u32 {
     next_id(crate::procstore::Count::BpfMaps)
 }
 
-/// The maps of each loaded socket filter, by the program's identity: the
-/// instruction that loads each, and the map (mapped, so the program keeps
-/// it).
-type FilterMaps = Vec<(usize, crate::bpfmap::Map)>;
-pub(crate) static PROG_MAPS: std::sync::Mutex<Vec<(u32, FilterMaps)>> =
-    std::sync::Mutex::new(Vec::new());
+/// The maps a program loads: the instruction that loads each, and the
+/// map (mapped, so a running program reaches it).
+pub(crate) type FilterMaps = Vec<(usize, crate::bpfmap::Map)>;
 
 /// The maps program `bytes` loads by descriptor, as fwe keeps them.
 fn resolve_maps(bytes: &[u8]) -> Result<FilterMaps, i32> {
@@ -764,87 +1015,47 @@ fn resolve_maps(bytes: &[u8]) -> Result<FilterMaps, i32> {
     Ok(out)
 }
 
-/// A socket filter attached: an eBPF program (`SO_ATTACH_BPF`) with its
-/// maps, or a classic one (`SO_ATTACH_FILTER`).
-pub(crate) enum Attached {
-    Extended(Program, FilterMaps),
-    Classic(crate::cbpf::Classic),
-}
+/// The maps a program's instructions load: each instruction's index and
+/// its map's id.
+pub type MapUses = Vec<(u32, u32)>;
 
-/// Socket filters attached, by the host's handle of the socket they
-/// filter what arrives at.
-pub(crate) static FILTERS: std::sync::Mutex<Vec<(u64, Attached)>> =
-    std::sync::Mutex::new(Vec::new());
-static ANY_FILTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// `setsockopt(fd, SOL_SOCKET, SO_ATTACH_BPF)` with program `prog`, or
-/// `SO_DETACH_BPF` (`prog` `None`).
-pub fn attach_socket(fd: i32, prog: Option<i32>) -> Result<(), i32> {
-    let me = crate::host::pid();
-    let so = crate::procpid::socket_id(me, fd).ok_or(errno::ENOTSOCK)?;
-    let mut f = FILTERS.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(prog) = prog else {
-        let before = f.len();
-        f.retain(|e| e.0 != so);
-        return if f.len() < before { Ok(()) } else { Err(errno::ENOENT) };
-    };
-    let Loaded { id, ty, insns, .. } = prog_get(prog)?;
+/// The socket filter program `fd` names, for `SO_ATTACH_BPF`: its
+/// instructions, checked, and the maps they load (`EINVAL` for a program of
+/// another type).
+pub fn socket_filter(fd: i32) -> Result<(Vec<u8>, MapUses), i32> {
+    let Loaded { ty, insns, maps, .. } = prog_get(fd)?;
     if ty != BPF_PROG_TYPE_SOCKET_FILTER {
         return Err(errno::EINVAL);
     }
-    let program = load_filter(&insns)?;
-    let maps = PROG_MAPS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .find(|e| e.0 == id)
-        .map(|e| e.1.clone())
-        .unwrap_or_default();
-    f.retain(|e| e.0 != so);
-    f.push((so, Attached::Extended(program, maps)));
-    ANY_FILTER.store(true, std::sync::atomic::Ordering::Release);
-    Ok(())
+    load_filter(&insns)?;
+    Ok((insns, maps))
 }
 
-/// `setsockopt(fd, SOL_SOCKET, SO_ATTACH_FILTER)` with classic program
-/// `insns`, checked first ([`crate::cbpf::load`]).
-pub fn attach_classic(fd: i32, insns: &[crate::seccomp::Insn]) -> Result<(), i32> {
-    let program = crate::cbpf::load(insns)?;
-    let so = crate::procpid::socket_id(crate::host::pid(), fd).ok_or(errno::ENOTSOCK)?;
-    let mut f = FILTERS.lock().unwrap_or_else(|e| e.into_inner());
-    f.retain(|e| e.0 != so);
-    f.push((so, Attached::Classic(program)));
-    ANY_FILTER.store(true, std::sync::atomic::Ordering::Release);
-    Ok(())
+/// A socket filter program made ready to run: checked, with its maps.
+pub struct Filter {
+    program: Program,
+    maps: FilterMaps,
 }
 
-/// Whether any socket filter is attached (sends look for one only then).
-pub fn filtering() -> bool {
-    ANY_FILTER.load(std::sync::atomic::Ordering::Acquire)
-}
-
-/// What of the bytes `data` sent on socket `fd` the filter of the socket
-/// they reach lets in (`None`: no filter; `Some(0)`: none, the data
-/// dropped). An eBPF program sees their length in `__sk_buff` and reads
-/// them with `bpf_skb_load_bytes`; a classic one loads them.
-pub fn filter_send(fd: i32, data: &[u8]) -> Option<u64> {
-    if !filtering() {
-        return None;
+impl Filter {
+    /// Socket filter `insns` with the maps `maps` names (instruction,
+    /// identity), each reached by its name: `None` if one is gone.
+    #[cfg(target_os = "macos")]
+    pub fn new(insns: &[u8], maps: &[(u32, u32)]) -> Option<Filter> {
+        let program = load_filter(insns).ok()?;
+        let maps = maps
+            .iter()
+            .map(|&(at, id)| Some((at as usize, crate::bpfmap::by_id(id)?)))
+            .collect::<Option<FilterMaps>>()?;
+        Some(Filter { program, maps })
     }
-    let len = data.len() as u64;
-    let me = crate::host::pid();
-    let peer = crate::procpid::socket_peer(me, fd)?;
-    let f = FILTERS.lock().unwrap_or_else(|e| e.into_inner());
-    let keep = match &f.iter().find(|e| e.0 == peer)?.1 {
-        Attached::Extended(prog, maps) => {
-            // The context: `struct __sk_buff`, its length first.
-            let mut ctx = [0u8; 192];
-            ctx[0..4].copy_from_slice(&(len as u32).to_le_bytes());
-            exec(prog, &ctx, maps, data).unwrap_or(0)
-        }
-        Attached::Classic(prog) => crate::cbpf::run(prog, data) as u64,
-    };
-    Some(keep.min(len))
+
+    /// Run on packet `p`: how many of its data's bytes to keep (0, the
+    /// program failing too: drop it).
+    pub fn run(&self, p: &crate::sockfilter::Packet) -> u64 {
+        let mut ctx = skb_ctx(p);
+        exec(&self.program, &mut ctx, &self.maps, Some(p)).unwrap_or(0)
+    }
 }
 
 /// The cgroup whose directory `fd` is open on.
@@ -974,13 +1185,9 @@ pub fn sys_bpf(cmd: u64, attr: u64, size: u64, capable: bool) -> i64 {
                 gpl: gpl_compatible(&license),
                 load_time: boot_ns(),
                 name,
+                maps: maps.iter().map(|(at, m)| (*at as u32, m.id)).collect(),
             };
-            prog_fd(&prog).map(|fd| {
-                if !maps.is_empty() {
-                    PROG_MAPS.lock().unwrap_or_else(|e| e.into_inner()).push((prog.id, maps));
-                }
-                fd as i64
-            })
+            prog_fd(&prog).map(|fd| fd as i64)
         })(),
         BPF_PROG_ATTACH | BPF_PROG_DETACH => (|| {
             let (target, prog, ty) = (word(&a, 0) as i32, word(&a, 4) as i32, word(&a, 8));
@@ -1171,18 +1378,6 @@ fn obj_info(attr: u64, a: &[u8], capable: bool) -> Result<i64, i32> {
     Ok(0)
 }
 
-/// The maps program `id` uses, in the order its instructions name them,
-/// each once (Linux's `used_maps`), with the instruction that loads each.
-fn maps_of(id: u32) -> FilterMaps {
-    PROG_MAPS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .find(|e| e.0 == id)
-        .map(|e| e.1.clone())
-        .unwrap_or_default()
-}
-
 /// Linux's `bpf_prog_get_info_by_fd` for program `p`. fwe runs every
 /// program on its interpreter, so none is JIT-compiled; and as for a
 /// caller Linux's `bpf_dump_raw_ok` refuses, no kernel address is shown
@@ -1197,11 +1392,12 @@ fn fill_prog_info(p: &Loaded, info: &mut Info, capable: bool) -> Result<(), i32>
     info.set_u32(f::GPL_COMPATIBLE, u32::from(p.gpl));
     info.set(f::TAG, &tag(&p.insns));
     info.set(f::NAME, &p.name);
-    let maps = maps_of(p.id);
+    // The maps it uses, in the order its instructions name them, each
+    // once (Linux's `used_maps`).
     let mut ids: Vec<u32> = Vec::new();
-    for (_, m) in &maps {
-        if !ids.contains(&m.id) {
-            ids.push(m.id);
+    for (_, m) in &p.maps {
+        if !ids.contains(m) {
+            ids.push(*m);
         }
     }
     let room = info.u32(f::NR_MAP_IDS) as usize;
@@ -1234,7 +1430,7 @@ fn fill_prog_info(p: &Loaded, info: &mut Info, capable: bool) -> Result<(), i32>
     let room = info.u32(f::XLATED_PROG_LEN) as usize;
     info.set_u32(f::XLATED_PROG_LEN, p.insns.len() as u32);
     if room != 0 {
-        let dump = insns_dump(&p.insns, &maps);
+        let dump = insns_dump(&p.insns, &p.maps);
         crate::uaccess::write_from(info.u64(f::XLATED_PROG_INSNS), &dump[..room.min(dump.len())])?;
     }
     // One function, not compiled: one symbol and one length to report.
@@ -1252,7 +1448,7 @@ fn fill_prog_info(p: &Loaded, info: &mut Info, capable: bool) -> Result<(), i32>
 /// `bpf_dump_raw_ok` refuses: a helper call's number and a 64-bit
 /// constant read 0, and a load of a map's descriptor (or of a value in
 /// it) names the map by its identity, with the value's offset.
-fn insns_dump(insns: &[u8], maps: &FilterMaps) -> Vec<u8> {
+fn insns_dump(insns: &[u8], maps: &[(u32, u32)]) -> Vec<u8> {
     let mut v = insns.to_vec();
     let mut i = 0;
     while i + 8 <= v.len() {
@@ -1261,8 +1457,8 @@ fn insns_dump(insns: &[u8], maps: &FilterMaps) -> Vec<u8> {
         if code == 0x85 {
             v[i + 4..i + 8].fill(0);
         } else if code == LD_IMM64 && i + 16 <= v.len() {
-            match maps.iter().find(|(k, _)| *k == at) {
-                Some((_, m)) => v[i + 4..i + 8].copy_from_slice(&m.id.to_le_bytes()),
+            match maps.iter().find(|(k, _)| *k as usize == at) {
+                Some((_, m)) => v[i + 4..i + 8].copy_from_slice(&m.to_le_bytes()),
                 None => {
                     v[i + 4..i + 8].fill(0);
                     v[i + 12..i + 16].fill(0);
@@ -1337,11 +1533,61 @@ mod tests {
         ]
         .concat();
         let prog = load_filter(&bytes).unwrap();
-        let ctx = [0u8; 192];
-        assert_eq!(exec(&prog, &ctx, &[], &[9, 9, 5, 9]), Some(5));
-        assert_eq!(exec(&prog, &ctx, &[], &[9]), Some(99));
+        let mut ctx = [0u8; 192];
+        let p = crate::sockfilter::Packet::plain(&[9, 9, 5, 9]);
+        assert_eq!(exec(&prog, &mut ctx, &[], Some(&p)), Some(5));
+        let p = crate::sockfilter::Packet::plain(&[9]);
+        assert_eq!(exec(&prog, &mut ctx, &[], Some(&p)), Some(99));
         // A device program can call no helper.
         assert_eq!(load(&bytes).map(|_| ()), Err(errno::EINVAL));
+    }
+
+    /// A socket filter's packet loads (`BPF_LD | BPF_ABS`, `BPF_IND`):
+    /// in network byte order from the data, the network header
+    /// (`SKF_NET_OFF`) or past an index register; one past the end ends
+    /// the program with 0; fields Linux reserves are refused, as are the
+    /// loads in a device program and a verifier's run without the context
+    /// in r6.
+    #[test]
+    fn socket_filters_load_the_packet() {
+        let net = -0x100000;
+        let bytes: Vec<u8> = [
+            ins(0xbf, 6, 1, 0, 0),       // r6 = ctx
+            ins(0x28, 0, 0, 0, 2),       // r0 = ntohs(*(u16 *)(data + 2))
+            ins(0x15, 0, 0, 1, 53),      // if r0 == 53 goto next
+            ins(0x95, 0, 0, 0, 0),       // exit
+            ins(0x30, 0, 0, 0, net + 9), // r0 = the IP protocol
+            ins(0xb7, 7, 0, 0, 4),       // r7 = 4
+            ins(0x50, 0, 7, 0, 4),       // r0 = *(u8 *)(data + r7 + 4)
+            ins(0x95, 0, 0, 0, 0),
+        ]
+        .concat();
+        let prog = load_filter(&bytes).unwrap();
+        let mut ctx = [0u8; 192];
+        let dev = (1, crate::sockfilter::ARPHRD_LOOPBACK);
+        let p = crate::sockfilter::Packet::udp(&[127, 0, 0, 1], 9, &[127, 0, 0, 1], 53, b"q", dev);
+        assert_eq!(exec(&prog, &mut ctx, &[], Some(&p)), Some(u64::from(b'q')));
+        let p = crate::sockfilter::Packet::udp(&[127, 0, 0, 1], 9, &[127, 0, 0, 1], 53, b"", dev);
+        assert_eq!(exec(&prog, &mut ctx, &[], Some(&p)), Some(0), "past the end");
+        let p = crate::sockfilter::Packet::udp(&[127, 0, 0, 1], 9, &[127, 0, 0, 1], 54, b"", dev);
+        assert_eq!(exec(&prog, &mut ctx, &[], Some(&p)), Some(54));
+        for bad in [
+            ins(0x28, 1, 0, 0, 2),
+            ins(0x28, 0, 1, 0, 2),
+            ins(0x28, 0, 0, 1, 2),
+            ins(0x38, 0, 0, 0, 2),
+        ] {
+            let b = [ins(0xbf, 6, 1, 0, 0), bad, ins(0x95, 0, 0, 0, 0)].concat();
+            assert_eq!(load_filter(&b).map(|_| ()), Err(errno::EINVAL), "{bad:?}");
+        }
+        assert_eq!(load(&bytes).map(|_| ()), Err(errno::EINVAL), "a device program's");
+        let no_ctx: Vec<Insn> = [ins(0x28, 0, 0, 0, 2), ins(0x95, 0, 0, 0, 0)]
+            .iter()
+            .map(|b| Insn::decode(b))
+            .collect();
+        assert!(crate::bpfcheck::check(&no_ctx, |_| None).is_err());
+        let with: Vec<Insn> = bytes.chunks(8).map(Insn::decode).collect();
+        assert_eq!(crate::bpfcheck::check(&with, |_| None), Ok(()));
     }
 
     /// A program of the shape crun generates: deny everything but reads and
@@ -1411,6 +1657,7 @@ mod tests {
             gpl: true,
             load_time: 123_456_789,
             name: obj_name(b"filter\0").unwrap(),
+            maps: vec![(3, 11)],
         };
         let image = p.image();
         assert_eq!(Loaded::from_image(7, &image), Some(p.clone()));
@@ -1431,9 +1678,7 @@ mod tests {
             ins(0x95, 0, 0, 0, 0),
         ]
         .concat();
-        let mut m = test_map(2, 1);
-        m.id = 99;
-        let dump = insns_dump(&bytes, &vec![(0, m)]);
+        let dump = insns_dump(&bytes, &[(0, 99)]);
         let imm = |i: usize| i32::from_le_bytes(dump[i * 8 + 4..i * 8 + 8].try_into().unwrap());
         assert_eq!((imm(0), imm(1)), (99, 0));
         assert_eq!((imm(2), imm(3)), (0, 0));
@@ -1500,7 +1745,7 @@ mod tests {
         .concat();
         assert_eq!(load(&prog), Err(errno::EINVAL));
         let p = load_filter(&prog).unwrap();
-        assert_eq!(exec(&p, &[0u8; 192], &[(0, m.clone())], &[]), Some(0));
+        assert_eq!(exec(&p, &mut [0u8; 192], &[(0, m.clone())], None), Some(0));
         assert_eq!(m.lookup(&0u32.to_le_bytes()), Ok(1u64.to_le_bytes().to_vec()));
     }
 

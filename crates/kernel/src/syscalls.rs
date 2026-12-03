@@ -3662,8 +3662,15 @@ unsafe fn pselect6_wait(nfds: u64, sets: [u64; 3], timeout: u64) -> i64 {
     let deadline =
         (ns >= 0).then(|| std::time::Instant::now() + std::time::Duration::from_nanos(ns as u64));
     let mut first = true;
+    // Whether the last wait's readiness was all of sockets whose filters
+    // let nothing in ([`screen_readable`]).
+    let mut screened = false;
     loop {
-        let wait = if watched.is_empty() {
+        let wait = if watched.is_empty() && screened {
+            deadline.map_or(-1, |d| {
+                d.saturating_duration_since(std::time::Instant::now()).as_nanos() as i64
+            })
+        } else if watched.is_empty() {
             ns
         } else if first {
             0
@@ -3676,10 +3683,14 @@ unsafe fn pselect6_wait(nfds: u64, sets: [u64; 3], timeout: u64) -> i64 {
         };
         first = false;
         // On time, and ended by a signal however soon it lands.
-        let n = match poll_linux(&mut fds, wait, false) {
+        let mut n = match poll_linux(&mut fds, wait, false) {
             Ok(n) => n,
             Err(e) => return err(e),
         };
+        screened = screen_readable(&mut fds);
+        if screened {
+            n = fds.iter().filter(|p| p.revents != 0).count() as i32;
+        }
         let mut hung = false;
         for &i in &watched {
             if fds[i].revents & libc::POLLHUP == 0 && crate::fifo::hung_up(fds[i].fd) {
@@ -3689,7 +3700,7 @@ unsafe fn pselect6_wait(nfds: u64, sets: [u64; 3], timeout: u64) -> i64 {
         }
         if n > 0
             || hung
-            || watched.is_empty()
+            || (watched.is_empty() && !screened)
             || deadline.is_some_and(|d| std::time::Instant::now() >= d)
         {
             break;
@@ -3783,11 +3794,21 @@ unsafe fn ppoll_wait(fds: u64, nfds: u64, timeout: u64) -> i64 {
     let deadline =
         (ns >= 0).then(|| std::time::Instant::now() + std::time::Duration::from_nanos(ns as u64));
     let mut first = true;
+    // Whether the last wait's readiness was all of sockets whose filters
+    // let nothing in: waited for again, for what is left of the time.
+    let mut screened = false;
     loop {
         // Each slice is a wait as any other (a signal ends it, one for a
         // signalfd is moved onto it), only shorter; the first looks at the
         // FIFOs before waiting at all.
-        let wait = if fifos.is_empty() {
+        let left = || {
+            deadline.map_or(-1, |d| {
+                d.saturating_duration_since(std::time::Instant::now()).as_nanos() as i64
+            })
+        };
+        let wait = if fifos.is_empty() && screened {
+            left()
+        } else if fifos.is_empty() {
             ns
         } else if first {
             0
@@ -3808,13 +3829,16 @@ unsafe fn ppoll_wait(fds: u64, nfds: u64, timeout: u64) -> i64 {
                 p.revents |= libc::POLLHUP;
             }
         }
+        screened = screen_readable(&mut set);
         let revents: Vec<i16> = set
             .iter()
             .zip(&asked)
             .map(|(p, &a)| read_hangup(p.fd, a, host::poll_revents_to_linux(p.revents, a)))
             .collect();
         let ready = revents.iter().filter(|&&r| r != 0).count() as i64;
-        if ready > 0 || fifos.is_empty() || deadline.is_some_and(|d| std::time::Instant::now() >= d)
+        if ready > 0
+            || (fifos.is_empty() && !screened)
+            || deadline.is_some_and(|d| std::time::Instant::now() >= d)
         {
             for (i, r) in revents.iter().enumerate() {
                 let at = fds + (i * size_of::<Pollfd>() + 6) as u64;
@@ -3822,6 +3846,35 @@ unsafe fn ppoll_wait(fds: u64, nfds: u64, timeout: u64) -> i64 {
             }
             return ready;
         }
+    }
+}
+
+/// Sockets of `set` the host found readable whose filters let in nothing
+/// of what arrived ([`crate::net::filtered_readable`]): not readable, and
+/// one whose stream ended holding bytes back (which the host would report
+/// readable for good) no longer asked whether it is. Whether any was.
+fn screen_readable(set: &mut [libc::pollfd]) -> bool {
+    #[cfg(not(target_os = "linux"))]
+    {
+        if !crate::sockfilter::any() {
+            return false;
+        }
+        let mut any = false;
+        for p in set.iter_mut().filter(|p| p.revents & libc::POLLIN != 0) {
+            if let Some((false, ended)) = crate::net::filtered_readable(p.fd) {
+                p.revents &= !(libc::POLLIN | libc::POLLRDNORM);
+                if ended {
+                    p.events &= !(libc::POLLIN | libc::POLLRDNORM);
+                }
+                any = true;
+            }
+        }
+        any
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = set;
+        false
     }
 }
 

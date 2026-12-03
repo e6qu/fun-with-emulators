@@ -1047,8 +1047,7 @@ pub fn send(fd: i32, data: &[u8]) -> i64 {
     if u64::from(protocol) == crate::nftables::NETLINK_NETFILTER {
         let cap = opts.has(NETLINK_CAP_ACK);
         for r in crate::nftables::request(&here, admin, port, cap, data) {
-            // SAFETY: a valid buffer; the host end is fwe's.
-            unsafe { libc::send(peer, r.as_ptr().cast(), r.len(), 0) };
+            reply(fd, peer, &r);
         }
         return data.len() as i64;
     }
@@ -1232,10 +1231,30 @@ pub fn send(fd: i32, data: &[u8]) -> i64 {
         at += (len + 3) & !3;
     }
     for r in replies {
-        // SAFETY: a valid buffer; the host end is fwe's.
-        unsafe { libc::send(peer, r.as_ptr().cast(), r.len(), 0) };
+        reply(fd, peer, &r);
     }
     data.len() as i64
+}
+
+/// Send message `r` to the guest's netlink socket `fd` from its host end
+/// `peer`, through the socket's filter, as the kernel's `netlink_unicast`
+/// runs it ([`crate::sockfilter`]): one it drops is not sent, one it trims
+/// is sent cut.
+fn reply(fd: i32, peer: i32, r: &[u8]) {
+    let keep = match crate::sockfilter::own_entry(fd) {
+        Some((h, entry)) => {
+            let mut p = crate::sockfilter::Packet::plain(r);
+            p.cookie = h;
+            p.uid = entry.uid;
+            p.pass(&entry, 1) as usize
+        }
+        None => r.len(),
+    };
+    if keep > 0 {
+        // SAFETY: a valid buffer of at least `keep` bytes; the host end is
+        // fwe's.
+        unsafe { libc::send(peer, r.as_ptr().cast(), keep, 0) };
+    }
 }
 
 /// An `ifaddrmsg` request body's interface index and address

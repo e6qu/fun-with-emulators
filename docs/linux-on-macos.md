@@ -2173,13 +2173,30 @@ socket programs use (`crates/kernel/src/bpf.rs`, `bpfmap.rs`,
   ([cgroups](#cgroups)).
 - **Socket filters** (`BPF_PROG_TYPE_SOCKET_FILTER`, `SO_ATTACH_BPF`) are
   checked when loaded by a verifier for the subset fwe runs
-  (`bpfcheck.rs`: structure and bounds; a failure is `EACCES`, with a
-  verifier log as Linux gives), and run on what this process sends to the
-  socket by any call, reading the data with `bpf_skb_load_bytes`.
+  (`bpfcheck.rs`: structure, bounds and the `__sk_buff` fields a filter
+  can read and write; a failure is `EACCES`, with a verifier log as Linux
+  gives). A filter is the socket's, in every process that has it (after
+  `fork`, `execve`, `accept` from a filtered listener, or passing it), and
+  runs on each packet that arrives, as Linux builds it (Ethernet, IP and
+  UDP or TCP headers, then the data): a Unix datagram socket's on each
+  datagram sent to it, a UDP socket's on each datagram it receives, a TCP
+  socket's on the data it receives (what it drops waits, as the peer
+  would send it again) and a listener's on each connection's SYN (a
+  dropped one is sent again on Linux's schedule, `TCP_SYNCNT`, the
+  connection waiting until one passes or failing with `ETIMEDOUT`), and a
+  netlink socket's on the kernel's messages. It reads the packet with the
+  packet loads (`BPF_ABS`, `BPF_IND`) and `bpf_skb_load_bytes` (and its
+  `_relative` form), and `__sk_buff`'s length, protocol, device, mark,
+  `cb` and socket; direct packet access is refused, as Linux refuses it
+  to a socket filter. Its other helpers are the socket's
+  (`bpf_get_socket_cookie`, `bpf_get_socket_uid`), the map, clock and
+  random-number ones, and the CPU's and NUMA node's numbers (0); others
+  are `EINVAL`. `SO_GET_FILTER` is `EACCES` for an eBPF filter.
 - **Maps**: array and hash maps (others `EINVAL`), with the lookup,
-  update and delete helpers (other helpers `EINVAL`). A loaded program or
-  map is a host shared memory object that its descriptor is open on, so
-  every process holding a descriptor, a fork child too, shares it.
+  update and delete helpers. A loaded program or map is a host shared
+  memory object that its descriptor is open on, so every process holding
+  a descriptor, a fork child too, shares it, and one running a socket
+  filter that uses the map without a descriptor reaches it by name.
 - **Information** (`BPF_OBJ_GET_INFO_BY_FD`): a program's type, id, tag,
   name, load time, loader, GPL flag and map ids, and to a caller with
   `CAP_BPF` its instructions; as no program is compiled, no compiled
@@ -2194,10 +2211,12 @@ socket programs use (`crates/kernel/src/bpf.rs`, `bpfmap.rs`,
   work: other commands and pinning are `EINVAL` (`BPF_OBJ_PIN` too),
   mounting `bpf` `ENODEV`.
 - **Classic socket filters** (`SO_ATTACH_FILTER`) are checked as Linux
-  checks them and run where eBPF ones run, loading the data in network
-  byte order; `SO_DETACH_FILTER` takes either kind off. Loads of Linux's
-  ancillary data (`SKF_AD_*`) are `EINVAL`, and `SO_LOCK_FILTER` is
-  `ENOPROTOOPT`.
+  checks them and run where eBPF ones run, loading the packet in network
+  byte order, its headers from `SKF_NET_OFF` and `SKF_LL_OFF`, and
+  Linux's ancillary data (`SKF_AD_*`, the 64 that `SO_BPF_EXTENSIONS`
+  reports). `SO_GET_FILTER` gives a classic filter back, `SO_DETACH_FILTER`
+  takes either kind off (`ENOENT` with none), and `SO_LOCK_FILTER` keeps
+  the filter as it is (`EPERM` to change it) for good.
 
 ### Isolation and security
 
@@ -2747,7 +2766,7 @@ host; `AF_NETLINK` is fwe's; any other family (`AF_PACKET`, `AF_VSOCK`,
 | `getsockname`, `getpeername` | host address translated back; a Unix path is reported as the guest gave it; namespace ports mapped back; `IPV6_ADDRFORM` view applied | `getsockname`, `getpeername` |
 | `sendto`, `sendmsg`, `recvfrom`, `recvmsg` | flags mapped; addresses translated; control messages re-encoded; the flags the host lacks below | `sendmsg`, `recv`, `recvfrom`, `recvmsg` |
 | `sendmmsg`, `recvmmsg` | one `sendmsg` or `recvmsg` per message (below) | as above |
-| `setsockopt`, `getsockopt` | numbers and layouts translated, and what the host lacks kept or answered by fwe ([Sockets](#sockets)); `SO_PRIORITY` past 6 only with `CAP_NET_ADMIN`; `SO_LINGER` as the host's `SO_LINGER_SEC` (its `SO_LINGER` counts clock ticks), `SO_PEERCRED`, `SO_ATTACH_BPF`/`SO_DETACH_BPF`, `SO_ATTACH_FILTER`, `IPV6_ADDRFORM`, and `SO_TYPE` of a `SOCK_SEQPACKET` or netlink socket | `setsockopt`, `getsockopt` |
+| `setsockopt`, `getsockopt` | numbers and layouts translated, and what the host lacks kept or answered by fwe ([Sockets](#sockets)); `SO_PRIORITY` past 6 only with `CAP_NET_ADMIN`; `SO_LINGER` as the host's `SO_LINGER_SEC` (its `SO_LINGER` counts clock ticks), `SO_PEERCRED`, `SO_ATTACH_BPF`/`SO_DETACH_BPF`, `SO_ATTACH_FILTER`, `SO_GET_FILTER`, `SO_LOCK_FILTER`, `SO_BPF_EXTENSIONS`, `TCP_SYNCNT`, `IPV6_ADDRFORM`, and `SO_TYPE` of a `SOCK_SEQPACKET` or netlink socket | `setsockopt`, `getsockopt` |
 | `shutdown` | passed through; a Unix socket whose peer has gone shuts down (`0`, where the host says `ENOTCONN`) | `shutdown` |
 
 **`bind`, `connect`**:
@@ -2774,7 +2793,9 @@ host; `AF_NETLINK` is fwe's; any other family (`AF_PACKET`, `AF_VSOCK`,
 - `MSG_TRUNC` on a datagram socket returns the datagram's whole length
   (waited for, then measured with `SO_NREAD`: the host takes the flag as
   an output only).
-- A peer's socket filter (eBPF or classic) is applied on send.
+- A peer's socket filter (eBPF or classic) is applied on send to a Unix
+  datagram socket, as on Linux; an IP socket's as it receives
+  ([eBPF](#ebpf)).
 - A Unix datagram socket passing credentials sends from an autobound
   name; an unnamed Unix sender is reported as no address (length 0).
 - A ping socket's reply is received whole into a buffer of fwe's and
@@ -3652,7 +3673,8 @@ modules](#security-modules-selinux-apparmor-landlock), [eBPF](#ebpf),
 | `bpf()` privilege, BPF cgroup device programs | **enforced** | |
 | BPF socket filters, maps, helpers, verifier | **emulated** | |
 | Other BPF program types (kprobe, tracepoint, XDP, tc, cgroup socket, LSM, ...) | **kept** | |
-| Other BPF commands, pinning, the BPF filesystem, classic `SO_ATTACH_FILTER` and `SO_LOCK_FILTER` | **refused** | |
+| Classic socket filters (`SO_ATTACH_FILTER`, `SO_GET_FILTER`, `SO_LOCK_FILTER`, `SKF_AD_*`) | **emulated** | |
+| Other BPF commands, pinning, the BPF filesystem | **refused** | |
 | ptrace access | **enforced** | Linux's `ptrace_may_access` (ids, dumpable, capabilities, `CAP_SYS_PTRACE` in the target's namespace) for `ptrace`, `/proc/<pid>/mem`, `process_vm_*` and `pidfd_getfd` ([ptrace](#ptrace)) |
 | Yama, dumpable, `no_new_privs`, file capabilities | **enforced** | `no_new_privs` inherited and kept across `execve` |
 | Set-ID programs, `AT_SECURE`, keyrings | **emulated** | |
