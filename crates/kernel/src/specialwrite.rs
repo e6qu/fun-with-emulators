@@ -30,6 +30,7 @@ pub fn is(fd: i32) -> bool {
                 fdmarks::marked(fd),
                 Some(
                     Mark::Sysctl(_)
+                        | Mark::NetConf { .. }
                         | Mark::ProcMap { .. }
                         | Mark::OomScore { .. }
                         | Mark::TimerSlack { .. }

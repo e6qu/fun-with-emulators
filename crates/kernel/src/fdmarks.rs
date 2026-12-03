@@ -101,6 +101,11 @@ pub enum Mark {
     Landlock(u32),
     /// fwe's GPU device, open, by its number ([`crate::vulkan::device`]).
     Gpu(u32),
+    /// An interface's setting of the network namespace
+    /// (`/proc/sys/net/ipv4/conf/<interface>/<key>`, or IPv6's), opened
+    /// for writing: the interface's index (`all` and `default` the
+    /// highest two), and the key's in [`crate::sysctl`]'s table of them.
+    NetConf { index: u32, key: u8 },
     /// An `O_PATH | O_NOFOLLOW` descriptor of a link of fwe's `/proc` (a
     /// stand-in, its origin's path the link's), which names the link.
     ProcLink,
@@ -909,6 +914,7 @@ pub fn save(e: &mut Enc) {
             Some(Mark::Store(_)) => 26,
             Some(Mark::Landlock(_)) => 27,
             Some(Mark::Gpu(_)) => 28,
+            Some(Mark::NetConf { .. }) => 29,
         });
         if let Some(Mark::Comm { tid }) = rec.mark {
             e.i32(tid);
@@ -945,6 +951,10 @@ pub fn save(e: &mut Enc) {
         }
         if let Some(Mark::Sysctl(i)) = rec.mark {
             e.u8(i);
+        }
+        if let Some(Mark::NetConf { index, key }) = rec.mark {
+            e.u32(index);
+            e.u8(key);
         }
         if let Some(Mark::OomScore { host, legacy, privileged }) = rec.mark {
             e.i32(host.get());
@@ -1011,6 +1021,7 @@ pub fn load(d: &mut Dec) {
             26 => Some(Mark::Store(d.u32())),
             27 => Some(Mark::Landlock(d.u32())),
             28 => Some(Mark::Gpu(crate::vulkan::device::restored(d.u32()))),
+            29 => Some(Mark::NetConf { index: d.u32(), key: d.u8() }),
             _ => None,
         };
         let net = crate::shared::load_opt(d).ok().flatten().map(Net);
