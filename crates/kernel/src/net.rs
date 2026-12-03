@@ -2045,6 +2045,36 @@ pub(crate) fn keep_v6only(fd: i32) {
     }
 }
 
+/// Whether socket `fd` listens (`SO_ACCEPTCONN`, which the host does not
+/// answer: it tells the socket's options with its other information).
+pub(crate) fn listens(fd: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        /// `soi_options` in `struct socket_fdinfo`, as [`crate::procnet`]
+        /// reads it.
+        const OPTIONS: usize = 188;
+        crate::procpid::socket_info_of(crate::host::pid(), fd).is_some_and(|b| {
+            u16::from_ne_bytes([b[OPTIONS], b[OPTIONS + 1]]) & libc::SO_ACCEPTCONN as u16 != 0
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut v: libc::c_int = 0;
+        let mut n = 4 as libc::socklen_t;
+        // SAFETY: a valid out-parameter of its size.
+        let r = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_ACCEPTCONN,
+                (&mut v as *mut libc::c_int).cast(),
+                &mut n,
+            )
+        };
+        r == 0 && v != 0
+    }
+}
+
 fn kept_value(fd: i32, key: u64) -> i32 {
     crate::sockstate::with(fd, |s| s.kept.iter().find(|v| v.0 == key).map_or(0, |v| v.1))
         .unwrap_or(0)
@@ -3072,7 +3102,6 @@ fn opt_to_host(level: u64, optname: u64) -> Result<(i32, i32, Form), i64> {
                 SO_REUSEPORT => libc::SO_REUSEPORT,
                 SO_RCVTIMEO => libc::SO_RCVTIMEO,
                 SO_SNDTIMEO => libc::SO_SNDTIMEO,
-                SO_ACCEPTCONN => libc::SO_ACCEPTCONN,
                 // SO_DEBUG, SO_RCVLOWAT
                 1 => libc::SO_DEBUG,
                 18 => libc::SO_RCVLOWAT,
@@ -3314,7 +3343,7 @@ pub unsafe fn getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen:
         return 0;
     }
     let kept = kept_key(level, optname);
-    if kept.is_some() || level == SOL_SOCKET && matches!(optname, 38 | 39) {
+    if kept.is_some() || level == SOL_SOCKET && matches!(optname, 30 | 38 | 39) {
         let Some((fam, _)) = kind(fd as i32) else {
             return socket_fd(fd as i32).err().unwrap_or(err(errno::ENOTSOCK));
         };
@@ -3323,6 +3352,8 @@ pub unsafe fn getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen:
             // 0), as the host knows it; a netlink one's is NETLINK_ROUTE.
             38 if crate::netlink::is(fd as i32) => 0,
             38 => crate::host::socket_protocol(fd as i32).unwrap_or(0),
+            // SO_ACCEPTCONN, which the host has not: whether it listens.
+            30 => listens(fd as i32) as i32,
             // SO_DOMAIN
             39 => match fam {
                 libc::AF_INET6 => AF_INET6 as i32,

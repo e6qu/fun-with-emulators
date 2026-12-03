@@ -3310,10 +3310,16 @@ fn a_signal_is_read_once_across_signalfds() {
 
 /// `SO_PROTOCOL` reports the protocol a socket was made with (ICMP for a
 /// ping socket, made where `net.ipv4.ping_group_range` lets every group),
-/// and a Unix socket's error queue reads as empty.
+/// a Unix socket's error queue reads as empty, and `SO_ACCEPTCONN` (which
+/// the host does not answer) tells a listening socket.
 #[test]
 fn socket_protocol_and_error_queue_are_linuxs() {
-    c_guest_prints("sockopts", &["protocol"], "ping protocol 1, unix error queue -1 errno 11\n");
+    c_guest_prints(
+        "sockopts",
+        &["protocol"],
+        "ping protocol 1, unix error queue -1 errno 11\n\
+         listens: tcp 0 then 1, accepted 0, unix 1\n",
+    );
 }
 
 /// `poll` and `epoll` take and report events by Linux's numbers:

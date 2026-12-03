@@ -173,7 +173,8 @@ fn consider(fd: i32) {
     if rules && covered(fd) {
         return add(fd);
     }
-    if crate::trace::file().is_some() && opt(fd, libc::SO_TYPE) == Some(libc::SOCK_STREAM) {
+    let inet = address(fd, false).is_some_and(|a| crate::netns::shown(&a).is_some());
+    if crate::trace::file().is_some() && inet && opt(fd, libc::SO_TYPE) == Some(libc::SOCK_STREAM) {
         let why = if rules { "the rules do not translate its port" } else { "no rules" };
         crate::trace::note_to_file(&format!(
             "listening socket {fd} at {:?}: not forwarded: {why}",
@@ -196,7 +197,7 @@ pub fn inherited() {
         }
     }
     for fd in crate::fdtable::open_fds() {
-        if opt(fd, libc::SO_ACCEPTCONN) == Some(1) && crate::netns::of(fd).is_none() {
+        if crate::net::listens(fd) && crate::netns::of(fd).is_none() {
             consider(fd);
         }
     }
@@ -225,7 +226,7 @@ pub fn closed(fd: i32) {
         let other = crate::fdtable::open_fds().into_iter().find(|&o| {
             o != fd
                 && crate::fdtable::guest_visible(o)
-                && opt(o, libc::SO_ACCEPTCONN) == Some(1)
+                && crate::net::listens(o)
                 && address(o, false).as_deref() == Some(&l[at].key[..])
         });
         match other {
