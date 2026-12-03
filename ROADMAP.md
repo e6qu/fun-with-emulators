@@ -196,7 +196,7 @@ hold 1.5×.
   the media thread's hand-offs to the main thread), counted, and cut.
 
 **Done when:** Chromium's page load and video frame each hold 1.5× Chrome
-for Testing on macOS, their budgets back from 3×.
+for Testing on macOS, their budgets back from 4× and 3×.
 
 #### PR 9 — Steady benchmarks
 
