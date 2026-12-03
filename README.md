@@ -54,7 +54,8 @@ What runs unmodified, its output checked in CI:
 - **Containers, natively:** crun, Podman and containerd run the `alpine`
   image; Podman builds, pushes, pulls and runs images, rootless too;
   Docker Engine runs and builds images (BuildKit) and brings up Docker
-  Compose projects.
+  Compose projects. Containers on Docker's and Podman's networks reach
+  each other by name, and the Mac reaches their published ports.
 - **Windows:** Wine runs ARM64 Windows console programs in the VM
   (`fwe --vm`, on the stand-in), and Notepad, PuTTY, OpenTTD with its
   sounds, Microsoft's File Manager and Wine's Minesweeper on an X

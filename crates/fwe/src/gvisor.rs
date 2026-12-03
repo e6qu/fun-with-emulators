@@ -276,16 +276,16 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
 
 /// The sandbox's network `--gvisor-network` names: `none` (loopback
 /// alone) or `host` (the host's sockets, through fwe's). gVisor's own
-/// network stack (`sandbox`) is refused: as root, `runsc do` sets it up
-/// through a `veth` pair in the host's namespace and an iptables NAT rule
-/// (its `setupNet`), which fwe does not make.
+/// network stack (`sandbox`) is refused: it sends and receives the
+/// sandbox's packets on its `veth` end through a packet socket
+/// (`AF_PACKET`), which fwe has none of.
 pub fn network(mode: &str) -> Result<&'static str, String> {
     match mode {
         "none" => Ok("none"),
         "host" => Ok("host"),
         "sandbox" => {
-            Err("--gvisor-network=sandbox: gVisor's own network stack needs a veth pair, \
-             which fwe does not make; none or host"
+            Err("--gvisor-network=sandbox: gVisor's own network stack needs packet sockets \
+             (AF_PACKET), which fwe has none of; none or host"
                 .into())
         }
         m => Err(format!("--gvisor-network={m}: none or host")),
@@ -300,9 +300,9 @@ pub fn network(mode: &str) -> Result<&'static str, String> {
 ///
 /// The host's network is runsc's rootless mode's (`--rootless`): only
 /// there does `runsc do` give the sandbox its caller's network; as root
-/// it makes the sandbox a network of its own behind a `veth` pair and NAT
-/// ([`network`]). In that mode the sandbox runs as `nobody` in a user
-/// namespace of its own.
+/// it makes the sandbox a network of its own behind a `veth` pair and NAT.
+/// In that mode the sandbox runs as `nobody` in a user namespace of its
+/// own.
 pub fn argv(network: &str, debug_log: Option<&str>, program: Vec<OsString>) -> Vec<OsString> {
     let mut runsc = POINT.to_vec();
     runsc.extend_from_slice(b"/runsc");
@@ -385,7 +385,7 @@ mod tests {
     fn the_network_is_none_or_the_hosts() {
         assert_eq!(network("none"), Ok("none"));
         assert_eq!(network("host"), Ok("host"));
-        assert!(network("sandbox").unwrap_err().contains("veth"));
+        assert!(network("sandbox").unwrap_err().contains("AF_PACKET"));
         assert!(network("bridge").is_err());
         assert!(network("").is_err());
     }

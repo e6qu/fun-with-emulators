@@ -207,9 +207,11 @@ Starting gVisor...
   mode (`runsc --rootless`), the one in which `runsc do` shares its
   caller's network; the sandbox then runs as `nobody` in a user
   namespace of its own.
-- **gVisor's own network stack** (`sandbox`) is refused: as root,
-  `runsc do` sets it up through a `veth` pair in the host's namespace and
-  an iptables NAT rule, which fwe does not make there.
+- **gVisor's own network stack** (`sandbox`) is refused: it sends the
+  sandbox's packets on a veth end through a packet socket (`AF_PACKET`),
+  which fwe has none of. runsc run as root in a root, `runsc
+  --network=host do`, makes its veth pair, namespace and NAT rules as on
+  Linux, and its sandbox uses that namespace's sockets.
 - **Debugging:** `--runsc-debug-log=DIR` has runsc write its debug log, a
   file per process, into `DIR`, a directory in the root.
 
@@ -394,13 +396,31 @@ hello from a container
 ```
 
 - `cgroup_manager = "cgroupfs"`: there is no systemd to ask.
-- `--network=none`: a container gets loopback only; a new network
-  namespace has nothing else ([below](#what-does-not-work)).
+- `--network=none`: a container on a network takes `nftables` and
+  `aardvark-dns` in the root too ([Container networks](#container-networks)).
 
 podman also builds images, pushes and pulls them, and runs rootless as
-another user. Docker Engine (`dockerd --bridge=none --iptables=false
---ip6tables=false --storage-driver=overlay2`) runs, builds and composes
+another user. Docker Engine (`dockerd --storage-driver=overlay2`, with
+`iptables` and `iproute2` in the root) runs, builds and composes
 containers. CI's `podman` and `docker` jobs run both.
+
+### Container networks
+
+Containers on networks of their own run as on Linux: Docker's bridge
+networks and Compose's, Podman's networks and pods (netavark, with
+`nftables` and `aardvark-dns` in the root), and runsc's own network as
+root.
+
+- Each container has its address on a bridge in the root's namespace,
+  and containers reach each other by address and by name (Docker's and
+  aardvark-dns's resolvers).
+- A published port (`-p 127.0.0.1:8080:80`) listens on the Mac, so
+  programs on the Mac reach the container through it.
+- Connections out leave from the Mac's address, as the network's NAT rule
+  (masquerade) gives them.
+- A rootless Podman's networks (pasta, slirp4netns) need a TUN device,
+  which fwe has none of: rootless containers run with `--network=host` or
+  `--network=none`.
 
 ## Seeing what a program does
 
@@ -415,10 +435,10 @@ that lacks it, and `--strace` names it.
 
 ## What does not work
 
-- **Network namespaces beyond loopback**: a new one has loopback only;
-  virtual Ethernet pairs, bridges and firewall rules (`iptables`,
-  `nftables`) are refused, so a container on a bridged network does not
-  start (`--network=none` or the host's network does).
+- **Networking at the packet level:** no packet passes through fwe, so
+  there are no packet sockets (`AF_PACKET`), TUN devices or macvlan
+  links, and firewall rules see each connection's first packet only
+  ([limitations](architecture.md#namespaces-cgroups-and-sandboxing)).
 - **io_uring** and **fanotify**: refused, and programs fall back to
   ordinary calls and inotify.
 - **Linux's devices and drivers**: no `/dev/kvm`, FUSE or kernel

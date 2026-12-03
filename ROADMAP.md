@@ -25,7 +25,7 @@ requests are merged. Elsewhere:
 | M5 Release | Done but for the first release (the owner's) |
 | M6 Native speed and coverage | Under way: PRs 1 and 2 done |
 | M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3, 5 and 7 done |
-| M8 Virtual networking | After 1.0 |
+| M8 Virtual networking | Done |
 
 ## Done
 
@@ -92,6 +92,15 @@ requests are merged. Elsewhere:
   sounds in the VM, checked in CI by what the server's null sink
   records; a stream's latency and underruns benchmarked against the same
   PulseAudio release's client on macOS.
+- **M8 — Virtual networking:** veth pairs and bridges as fwe's records,
+  with the links, addresses and routes netlink shows, and nf_tables rules
+  (`nft`, `iptables-nft`) run on each connection's first packet; a
+  socket stays a host socket, so no packet passes through fwe, and a
+  link between namespaces runs within 1.5× of a namespace's loopback.
+  Docker's bridge networks and Compose's, a Podman pod on its own
+  network, and runsc's network as root work as on Linux: containers
+  reach each other by name, published ports listen on the Mac, and
+  connections out leave as the Mac's.
 
 ## Left to 1.0
 
@@ -272,45 +281,17 @@ a file on the GPU, and the README's games draw on it.
 
 **Done when:** ten consecutive full CI runs pass with no job run again.
 
-## After 1.0
-
-### M8 — Virtual networking
-
-Applications on networks of their own, as on a Linux host, with the
-host's TCP/IP stack carrying the traffic. Packet-level features
-(iptables, packet sockets, TUN) need a TCP/IP stack in fwe and stay out
-unless one proves cheap enough.
-
-#### PR 1 — Addresses per network namespace
-
-- [ ] veth pairs and bridges as fwe's records, with the interfaces,
-  addresses and routes netlink shows; a socket on a namespace's address
-  mapped to a host endpoint through a table all fwe processes share, so
-  no packet passes through fwe.
-
-**Done when:** two namespaces reach each other through veth pairs and a
-bridge at loopback speed within 1.5×.
-
-#### PR 2 — Container networks
-
-- [ ] Podman's netavark and Docker's bridge driver set networks up through
-  those calls; containers reach each other by name; published ports
-  listen on the Mac; outgoing connections leave as the Mac's.
-
-**Done when:** Docker Compose with a bridge network and a Podman pod run,
-reaching each other by name, with a published port reachable from the Mac.
-
 ## Not planned for 1.0
 
 Calls for these are refused (`ENOSYS`, `EINVAL` or `EPERM`) unless noted,
 so programs that probe for them fall back.
 
 - **io_uring.**
-- **Networking beyond loopback and the host's sockets** (veth, bridges,
-  firewalling, packet sockets, SCTP, RDS, TUN, kernel TLS): a new network
-  namespace has loopback only; other families fail with `EAFNOSUPPORT`.
-  Raw IP sockets need `CAP_NET_RAW` and fwe running as root. M8 adds
-  namespace addresses and container networks.
+- **Networking at the packet level** (packet sockets, TUN, macvlan,
+  SCTP, RDS, kernel TLS): no packet passes through fwe, and firewall
+  rules see a connection's first packet only; other families fail with
+  `EAFNOSUPPORT`. Raw IP sockets need `CAP_NET_RAW` and fwe running as
+  root.
 - **Chosen pids in the initial pid namespace:** its pids are the host's;
   `set_tid` works in fwe's own pid namespaces.
 - **`fanotify`:** its permission events would hold every process's file

@@ -1873,7 +1873,7 @@ native one is.
 | mount (`mounts.rs`) | a mount table per namespace ([Mounts](#mounts)) |
 | user (`userns.rs`) | ids kept as the initial namespace's and seen through `uid_map`/`gid_map` (below); the creator has every capability in it, over what it owns only ([Credentials and capabilities](#credentials-and-capabilities)) |
 | UTS | `uname`, `sethostname`, `setdomainname` use its names ([System-wide calls](#system-wide-calls)) |
-| network (`netns.rs`) | a loopback interface of its own, its ports, abstract `AF_UNIX` names and sysctls (below) |
+| network (`netns.rs`) | a loopback interface of its own, the veth pairs and bridges made in it, its addresses, routes, nf_tables rules, ports, abstract `AF_UNIX` names and sysctls (below) |
 | IPC | its System V objects, POSIX queues and IPC sysctls; the initial one is fwe's, not the host's |
 | cgroup | `/proc/<pid>/cgroup` of any process and `cgroup2` mounts show the tree from its root (a cgroup outside it through `/..`, as Linux shows it) |
 | time | not made, as without `CONFIG_TIME_NS` ([roadmap](../ROADMAP.md), not planned for 1.0) |
@@ -1885,16 +1885,57 @@ only, `gid_map` after `setgroups` `deny`. The initial namespace's maps
 read as identity (writes `EPERM`).
 
 **A network namespace** has a loopback interface, down until brought up,
-and its sockets reach only loopback:
+and the links made in it: veth pairs and bridges
+(`crates/kernel/src/netlinks.rs`). No packet passes through fwe: every
+socket stays a host socket, and a connection between namespaces is one
+between host loopback ports.
 
-- Its ports are host loopback ports (which host programs can reach)
-  mapped through its table, so each namespace has its own port 80 (a
-  datagram socket's port the host chose when it first sent too).
-- A stream to a port nobody bound there is refused, and a datagram to one
-  goes to a host port fwe holds unread and connected to itself, so it
-  reaches no host program and a connected sender gets `ECONNREFUSED`, as
-  on Linux.
-- A socket stays in the namespace it was made in (recorded with its
+```mermaid
+%%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
+flowchart LR
+    A["socket in namespace A<br/>connects to 10.1.0.2:80"] -->|"routes and rules<br/>find namespace B"| T["B's port table:<br/>80 is host port 50123"]
+    A -->|"host connection"| H["host loopback<br/>127.0.0.1:50123"]
+    B["socket in namespace B<br/>bound to 10.1.0.2:80"] --- H
+    A -.->|"each side's address"| P["paths, a table every<br/>fwe process shares"]
+```
+
+- **Ports** are host loopback ports (which host programs can reach)
+  mapped through the namespace's table, so each namespace has its own
+  port 80 (a datagram socket's port the host chose when it first sent
+  too). A port bound to an address is reached only at that address.
+- **Links:** veth ends and a bridge's ports join namespaces into a network
+  segment, while they are up. A connection to an address on it goes to
+  the host port behind that namespace's port. Its path, in a table every
+  fwe process shares, holds each side's address and port as the
+  namespaces number them, so `getsockname`, `getpeername` and `accept`
+  show them as on Linux.
+- **Routes** choose the link: each address's own, those added
+  (`RTM_NEWROUTE`), and a default route through a gateway. A namespace
+  passes a connection on only while it forwards (`net.ipv4.ip_forward`,
+  an interface's `conf/<if>/forwarding`); one that does not drops it
+  (`ETIMEDOUT`).
+- **Rules:** each namespace's nf_tables rules on the way
+  ([`socket(AF_NETLINK)`](#socket-calls)) run on the connection's first
+  packet at Linux's hooks, translating its addresses and ports (DNAT,
+  SNAT, masquerade, redirect), dropping or rejecting it.
+- **Beyond the Mac:** a connection the initial namespace routes out by the
+  Mac's routes leaves as a host connection, only from one of the Mac's
+  own addresses (a rule's masquerade gives it one), as a reply to any
+  other would not find its way back.
+- **Published ports:** a client on the Mac is a process of the initial
+  namespace.
+  - Docker's proxy (`docker-proxy`) listens on the port there and
+    connects to the container's address, as any process does.
+  - Podman (netavark) publishes by DNAT rules, while conmon holds a socket
+    listening on the port. A socket of the initial namespace listening on
+    a port its rules translate has its connections taken by a thread of
+    fwe's, `fwe-forward`, and relayed to where the rules send them, so the
+    container sees the address they give the client.
+- **Unreached ports:** a stream to a port nobody bound is refused, and a
+  datagram to one goes to a host port fwe holds unread and connected to
+  itself, so it reaches no host program and a connected sender gets
+  `ECONNREFUSED`, as on Linux.
+- **A socket stays in the namespace it was made in** (recorded with its
   descriptor, and passed with it over a Unix socket), whichever namespace
   uses it.
 
@@ -2681,7 +2722,7 @@ host; `AF_NETLINK` is fwe's; any other family (`AF_PACKET`, `AF_VSOCK`,
 | Calls | What fwe does | Host call(s) |
 |---|---|---|
 | `socket`, `socketpair` | family, type and protocol checked; `SOCK_NONBLOCK`/`SOCK_CLOEXEC` applied after; a raw IP socket needs `CAP_NET_RAW` in the user namespace owning the network namespace (`EPERM`; the host can still refuse it), an ICMP datagram (ping) socket a group in `net.ipv4.ping_group_range` (`EACCES`); a Unix socket gets Linux's 212,992-byte buffers; `SOCK_SEQPACKET` Unix sockets are framed streams (below); a Unix `SOCK_RAW` socket is a datagram one, as Linux makes it; `socketpair` of a non-Unix family is `EOPNOTSUPP` | `socket`, `socketpair`, `fcntl`, `setsockopt` |
-| `socket(AF_NETLINK)` and calls on it | `NETLINK_ROUTE` only, `SOCK_RAW` or `SOCK_DGRAM`; fwe answers each request; `bind`, `connect`, `getsockname`, `getpeername` and `SOL_NETLINK` options are fwe's (Linux's options and checks, `ENOPROTOOPT` for others; flags and groups kept, `NETLINK_CAP_ACK` capping an error's acknowledgement) | `socketpair(AF_UNIX, SOCK_DGRAM)`, `send`, `recv` |
+| `socket(AF_NETLINK)` and calls on it | `NETLINK_ROUTE` and `NETLINK_NETFILTER` only, `SOCK_RAW` or `SOCK_DGRAM`; fwe answers each request; `bind`, `connect`, `getsockname`, `getpeername` and `SOL_NETLINK` options are fwe's (Linux's options and checks, `ENOPROTOOPT` for others; flags and groups kept, `NETLINK_CAP_ACK` capping an error's acknowledgement) | `socketpair(AF_UNIX, SOCK_DGRAM)`, `send`, `recv` |
 | `bind`, `connect` | address checked against the socket's family (an IPv4 address to an IPv6 datagram socket is its IPv4-mapped one) and translated; ports, Unix nodes and autobind below | `bind`, `connect`, `fchmodat` |
 | `connect` to a Unix stream listener whose queue is full | Linux waits for room (`EAGAIN` if the socket does not block, or once its send timeout ends); macOS refuses (`ECONNREFUSED`), as where nothing listens: on a refusal fwe looks for a listener bound at the path in the host's list of Unix sockets (`net.local.stream.pcblist_n`) and, finding one, answers as Linux, trying the connect again every 2 ms | `connect`, `sysctl` |
 | `listen` | the host given one more than the backlog, as Linux queues one connection past it (a negative backlog or one past the namespace's `net.core.somaxconn` taken as it) | `listen` |
@@ -2804,15 +2845,22 @@ with `MSG_TRUNC` ([architecture.md](architecture.md#sockets-and-terminals)).
 `poll` and `epoll` are the host's; a request written to it is answered at
 once on the other end.
 
-- **Links and addresses** (`RTM_GETLINK`, `RTM_GETADDR`; `RTM_NEWLINK`
-  and `RTM_NEWADDR` with `CAP_NET_ADMIN`): in an fwe network namespace
-  they describe and change `lo` (its MTU as `SIOCSIFMTU` set it; its
-  addresses 127.0.0.1/8 and ::1, which bringing it up gives as Linux
-  does, and `RTM_NEWADDR` gives as bubblewrap does). In the initial
-  namespace they describe the host's interfaces and addresses (from
-  `getifaddrs`, `lo0` as `lo`), as `SIOCGIFCONF` and the other interface
-  requests do, so `getifaddrs` in the guest lists them; bringing `lo` up
-  changes nothing, and any other change is `EPERM`.
+- **Links and addresses** (`RTM_GETLINK`, `RTM_GETADDR`; `RTM_NEWLINK`,
+  `RTM_DELLINK`, `RTM_NEWADDR` and `RTM_DELADDR` with `CAP_NET_ADMIN`):
+  - In an fwe network namespace they describe and change `lo` (its MTU as
+    `SIOCSIFMTU` set it; its addresses 127.0.0.1/8 and ::1, which bringing
+    it up gives as Linux does, and `RTM_NEWADDR` gives as bubblewrap does)
+    and the namespace's links.
+  - A new link is a veth pair (its peer in another namespace by
+    `IFLA_NET_NS_FD` or `IFLA_NET_NS_PID`) or a bridge; any other kind is
+    `EOPNOTSUPP`. A link moves to another namespace, joins a bridge
+    (`IFLA_MASTER`), is renamed, brought up or down, and given addresses.
+  - In the initial namespace they describe the host's interfaces and
+    addresses (from `getifaddrs`, `lo0` as `lo`), as `SIOCGIFCONF` and the
+    other interface requests do, so `getifaddrs` in the guest lists them,
+    and beside them the links made there (Docker's `docker0`, runsc's veth
+    ends), which change as above; bringing `lo` up changes nothing, and
+    any other change to the Mac's is `EPERM`.
 - **Routes** (`RTM_GETROUTE`) dump the namespace's routes or find the one
   to an address (`ip route get`), as Linux's tables hold them
   (`crates/kernel/src/routes.rs`): each address's own routes (`local`,
@@ -2821,7 +2869,8 @@ once on the other end.
   `NET_RT_DUMP`) in the main one, without what macOS keeps there and
   Linux does not (the link layer's entries, other interfaces' default
   routes). GLib's network monitor reads them to tell the machine is
-  online.
+  online. `RTM_NEWROUTE` and `RTM_DELROUTE` change a namespace's main
+  table (a default route through a gateway, a network on a link).
 - **Neighbours** (`RTM_GETNEIGH`): none in an fwe namespace; in the
   initial one, the host's ARP and neighbour discovery entries
   (`NET_RT_FLAGS` of `RTF_LLINFO`), without its own addresses.
@@ -2829,6 +2878,27 @@ once on the other end.
   (`AF_PACKET`, as Firefox asks) gives every family's, as Linux falls
   back to `AF_UNSPEC`. Other requests are `EOPNOTSUPP`; multicast groups
   joined are kept ([Network events](#network-events)).
+
+**`socket(AF_NETLINK, NETLINK_NETFILTER)`**: nf_tables, as `nft` and
+`iptables-nft` (and so Docker, netavark and runsc) set it up
+(`crates/kernel/src/nftables.rs`, `crates/kernel/src/nfeval.rs`):
+
+- Each network namespace has its ruleset; the initial namespace's is
+  fwe's own, not the Mac's packet filter.
+- A batch is made whole or not at all, as Linux commits a transaction,
+  each success counting a generation (`ERESTART` for a batch made against
+  an older one); dumps list tables, chains, rules, sets and elements.
+- A rule is taken only if fwe evaluates each of its expressions
+  (`ENOENT` otherwise, as Linux without the module): immediates,
+  comparisons, ranges, header loads, meta keys (and `meta mark set`),
+  bitwise and byte order operations, set and map lookups, `ct`, `fib`,
+  NAT, masquerade, redirect, reject and counters; and of `iptables-nft`'s
+  compatibility expressions, the `comment`, `tcp`, `udp`, `addrtype` and
+  `conntrack` matches and the `MASQUERADE`, `REDIRECT`, `SNAT`, `DNAT`
+  and `MARK` targets.
+- The rules run on a connection's (or datagram's) first packet, made from
+  its addresses and ports, which is all of a connection fwe sees: its
+  state is `new`, and a counter counts connections.
 
 Such a socket also carries a POSIX message queue's `SIGEV_THREAD`
 notification.
@@ -3435,6 +3505,7 @@ descriptor:
 | out-of-band data: `SIGURG` (16) | relayed | `SIGURG` (23) |
 | reading an unconnected Unix stream socket: `ENOTCONN` | Linux's answer | `EINVAL` |
 | an interface or route changes | netlink outside an fwe network namespace describes the host's interfaces as they are when asked; no change is announced (no `RTNLGRP` messages) | nothing |
+| a host program connects to a port the guest's rules translate (a port Podman publishes) | a listening socket of the guest's initial namespace on the port, which fwe's `fwe-forward` thread accepts from, relayed to where the rules send it ([Namespaces](#namespaces)) | a connection from the address the rules give the client |
 | the host's DNS settings | not read: the resolver reads the rootfs's `/etc/resolv.conf` and `/etc/hosts` | the rootfs's |
 
 ### Clocks and timers
@@ -3679,10 +3750,12 @@ Details: [Files and descriptors](#files-and-descriptors),
 | `SO_REUSEPORT` | **host** | no load balancing, no same-user check |
 | `SO_BINDTODEVICE`, `SO_MARK`, timestamping, busy poll, `SO_ZEROCOPY`, `IP_PKTINFO`, `IP_RECVTTL`, `IP_FREEBIND`, `IP_TRANSPARENT`, `IPV6_RECVPKTINFO`, `TCP_INFO`, `TCP_CONGESTION`, `TCP_USER_TIMEOUT`, `TCP_ULP`, `TCP_MD5SIG`, `TCP_REPAIR` | **refused** | `ENOPROTOOPT`; Linux has most of them in every configuration |
 | `NETLINK_ROUTE`, network namespaces, interfaces (`SIOCGIF*`, `SIOCSIFFLAGS`, `SIOCSIFMTU`) | **emulated** | |
-| Other netlink families (audit, netfilter, generic, uevent, sock_diag, xfrm) | **refused** | `EPROTONOSUPPORT`, as without them |
-| Addresses, routes, veth, bridges, macvlan, `/dev/net/tun` | **refused** | `EOPNOTSUPP`, `ENODEV`, `ENOENT`/`ENXIO` ([roadmap](../ROADMAP.md#m8--virtual-networking)) |
-| iptables, nftables | **refused** | `ENOPROTOOPT`, `EPROTONOSUPPORT`, as without netfilter |
-| Network sysctls | **enforced** | `ip_unprivileged_port_start`, `ping_group_range`, `somaxconn`, `rmem_max`, `wmem_max` per namespace, the initial one's fwe's own copy; `ip_forward` **kept**; others `ENOENT` |
+| Other netlink families (audit, generic, uevent, sock_diag, xfrm) | **refused** | `EPROTONOSUPPORT`, as without them |
+| Addresses, routes, veth pairs, bridges | **emulated** | no packet passes through fwe: connections between namespaces are host loopback connections ([Namespaces](#namespaces)) |
+| macvlan, VXLAN and other link kinds, `/dev/net/tun` | **refused** | `EOPNOTSUPP`, `ENOENT`/`ENXIO` |
+| nf_tables (`nft`, `iptables-nft`) | **emulated** | run on each connection's first packet: NAT, filtering, marks |
+| `iptables-legacy` | **refused** | `ENOPROTOOPT`, as without `ip_tables` |
+| Network sysctls | **enforced** | `ip_unprivileged_port_start`, `ping_group_range`, `somaxconn`, `rmem_max`, `wmem_max`, `ip_forward` and each interface's `conf/<if>/forwarding` per namespace, the initial one's fwe's own copy; an interface's other `conf` settings **kept**; others `ENOENT` |
 | System V shared memory, semaphores, messages; POSIX message queues | **emulated** | per IPC namespace, permissions and limits **enforced** |
 
 ### Namespaces and cgroups

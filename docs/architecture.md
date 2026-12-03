@@ -2203,6 +2203,47 @@ Sockets and terminals are the host's; fwe translates their interfaces
   one end of a host datagram pair; fwe writes each reply to the other. A
   socket's `SOL_NETLINK` options and the groups it joins are kept with it,
   and travel with it across `fork`, `execve` and `SCM_RIGHTS`.
+- **Network namespaces** (`crates/kernel/src/netns.rs`, mapping in
+  [linux-on-macos.md](linux-on-macos.md#namespaces)): each has a record
+  of its own, with its port table (a namespace port to a host loopback
+  port, and the address it was bound at), its loopback's state and
+  sysctls.
+  - **Links** (`crates/kernel/src/netlinks.rs`): veth ends and bridges
+    are rows of one record every fwe process shares, each naming its
+    namespace (the namespace record's directory; the initial namespace's
+    is empty), index, name, kind, state, MTU, addresses and routes. A
+    veth end names its peer, a bridge port its bridge; a link goes with
+    its namespace.
+  - **Reaching an address** (`netlinks::reach`): hop by hop, at most 16,
+    the namespace's routes find the link and the segment the veth pairs
+    and bridges that are up join, and the namespace on it with the
+    address or gateway; each namespace's rules run at Linux's hooks on
+    the way (`crates/kernel/src/nfeval.rs`), and a
+    namespace passes it on only while it forwards. The result is a host
+    loopback port, which the guest's `connect` or `sendto` goes to.
+  - **Paths:** a connection between namespaces records, by the host port
+    it left from, each side's address and port as the namespaces number
+    them, in a shared record; `getsockname`, `getpeername`, `accept` and
+    `recvfrom` show those.
+  - **Rules** (`crates/kernel/src/nftables.rs`): each namespace's
+    nf_tables ruleset is a record (in the namespace's own record
+    directory; the initial namespace's named `nftables`). A batch is
+    checked and applied under its lock, whole or not at all. Whether a
+    namespace has any table is asked of each connection, from a ruleset
+    each thread keeps at hand.
+  - **Published ports** (`crates/kernel/src/forward.rs`): a listening
+    socket of the initial namespace whose port its rules translate, as
+    it listens or as a process starts holding it (`execve`, a fork
+    child), is added to a kqueue a thread of fwe's, `fwe-forward`, waits
+    on. It accepts each connection, connects a socket of its own where
+    the rules send it, records the path, and relays both ways on a thread
+    per direction.
+  - **Interface settings** (`crates/kernel/src/sysctl.rs`): each
+    interface of the caller's namespace, with `all` and `default`, has a
+    directory under `/proc/sys/net/ipv4/conf` and `ipv6/conf`; a value
+    written is kept in the namespace's sysctls by name, IPv4's
+    `all/forwarding` as `ip_forward`, and an opened file names its
+    interface by index, so one gone fails with `ENODEV`.
 - **Terminals:** `termios` translation in `crates/kernel/src/term.rs`, the
   terminal requests in `Kernel::sys_ioctl`, ptys in
   `crates/kernel/src/pty.rs` (mapping in
@@ -2958,7 +2999,18 @@ mark what holds in one backend only.
 
 ### Namespaces, cgroups and sandboxing
 
-- A network namespace has only loopback (no `veth`).
+- No packet passes through fwe, so nothing works at the packet level:
+  - a namespace's rules run on each connection's first packet only (its
+    later packets, and replies, pass by them);
+  - no packet sockets (`AF_PACKET`), so gVisor's own network stack
+    (`runsc --network=sandbox`) does not run, nor do TUN devices, macvlan
+    or VXLAN links;
+  - a port published by rules alone, with no socket listening on it in
+    the initial namespace (Docker's `--userland-proxy=false`), is not
+    reached from the Mac.
+- A connection leaves for the Mac's networks only from one of the Mac's
+  own addresses, so a namespace reaches beyond the Mac only through a
+  rule that masquerades it.
 - A port is freed when the last descriptor of its socket in the binding
   process closes.
 - A datagram socket connected to a port nobody had bound stays connected
