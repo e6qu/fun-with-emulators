@@ -98,7 +98,7 @@ keep these rules as it changes:
   vCPUs before it answers. A member leaves the group only with its vCPUs
   stopped for good (`backend::stop_guest`, whose token `group::leave`
   takes).
-- **No call on the whole VM MUST be under way as it is destroyed.**
+- **The VM MUST NOT be destroyed while a call on it is under way.**
   `hv_vm_map` and `hv_vm_unmap` while the VM runs, from any thread (a
   member's helper among them), go through `backend::vm_call`, which
   counts them and refuses once the process is ending; teardown waits for
@@ -321,7 +321,13 @@ hardware.
 - **Not modelled:** the virtual timer, the fault address of an alignment
   fault outside the exclusive and atomic instructions, stack-pointer
   alignment checks, and code one vCPU writes for another without a
-  mapping change.
+  mapping change. In a group, each member's engine is its own, in its
+  own process: the turns that make a compare-and-swap atomic are taken
+  within a process, so an atomic operation of one member's and another's
+  on the same word can interleave (a lock two members take at once can be
+  held by both), and code one member writes for another runs from the
+  other's old translation until fwe flushes it there. A group's tests on
+  the stand-in prove its memory and records alike, not its atomics.
 - **To confirm on real hardware:** the 4 KiB stage-1 granule on every
   M-series chip, PAC and BTI as the vCPUs' ID registers offer them, and
   how the framework treats cache maintenance and `dc zva` at EL0
@@ -393,7 +399,8 @@ Apple Silicon runner**, in the `hypervisor` job.
    (`Settings → Secrets and variables → Actions → Variables`). Without
    it the job is skipped, so it never blocks PRs; with it the job runs
    the `hv_` tests with `FWE_HV_TESTS=1` and `fwe --hv-spike` on every
-   push.
+   push. It builds upstream gVisor's runsc for its test in the VM
+   (`tools/gvisor/build.py`, with Go from `actions/setup-go`, cached).
 5. To stream the record off the machine as well, run
    `tools/hv-record-listen.py PORT` elsewhere and set the repository
    variable `FWE_HV_RECORD_UDP` to `udp:HOST:PORT`.

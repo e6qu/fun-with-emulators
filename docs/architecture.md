@@ -683,6 +683,12 @@ processes form a group (`crates/kernel/src/mmgroup.rs`,
 - **Forming:** `do_fork` puts the maker in a group of its own if it is in
   none (a name, a helper thread with a Mach receive right), writes the
   code it prepared whole (`lazycode::settle`) and takes the group's lock.
+  A group keeps no file views: each page of one becomes a copy of what it
+  shows (`mm::own_all_views`), and a private mapping of a file with no
+  name is a copy from the start in a group, as a view's first write,
+  made outside the group's lock by a host call, could reach no other
+  member. The maker's waiters on private futexes, keyed by the process
+  until then, are keyed by the group (`sharedfutex::group_formed`).
   The child's bootstrap port, for the fork, is a receive right of the
   maker's: the child sends its task port and its helper's port there, and
   the maker tells every member of it, then answers with the real
@@ -691,7 +697,8 @@ processes form a group (`crates/kernel/src/mmgroup.rs`,
   host `fork`, so no thread holds it in the child.
 - **The lock:** one per group, in the process store's `MmGroups` area
   (`keylock`, taken over from a holder that ended). Every call that can
-  change the address space (`mmgroup::changes_memory`), a stack's growth
+  change the address space (`mmgroup::changes_memory`, `io_setup` and
+  `io_destroy` among them, whose ring is memory), a stack's growth
   and a file view's first write take it before looking at the address
   space, and so does any other fork of a member, so none comes between a
   change and its passing on.
@@ -711,7 +718,10 @@ processes form a group (`crates/kernel/src/mmgroup.rs`,
   sharing, which keys a futex in it by its memory, as the sender's and
   every other mapper's are), and takes the record
   (`mm::adopt`). The call returns once each member has answered; a member
-  whose task ended is let go.
+  whose task ended is let go, and one that cannot be told, or cannot make
+  the change its own, is killed (`SIGKILL`), so no member runs on in a
+  space unlike the others'. A member's stops are fwe's (its parent is a
+  member), so its helper answers while it is stopped.
 - **Placement:** a mapping without a fixed address goes where every
   member's task is free (`Kernel::place`), at its hint where that is
   the guest's room in each; a fixed one over fwe's own memory in any
@@ -723,9 +733,9 @@ processes form a group (`crates/kernel/src/mmgroup.rs`,
   by the group (bit 62 set), and a wake reaches a waiter queued in the
   process's own table before the group formed too.
 - **Leaving:** `execve` (once the exec is certain) and the end of a member
-  tell every other member, under the lock; a fork child of a member is in
-  no group, and a `vfork` child of a member is a member until it execs or
-  exits.
+  tell every other member, under the lock, and end its helper; a fork
+  child of a member is in no group, and a `vfork` child of a member is a
+  member until it execs or exits.
 
 In the VM backend (`crates/native/src/hv/group.rs`), each member is a VM
 process with a VM of its own, and the group's address space is the same
@@ -797,8 +807,11 @@ process with its own host table (model in
   only put in its place, so nothing else takes the number before the next
   call closes it) and keeps what a process that ended handed it
   (`ADOPT`: out of the guest's range, taken in at the next call). It
-  never takes the kernel lock, so no process waits on another that waits
-  on it.
+  takes in what comes, and puts what it answers in place, with fwe's
+  hold on descriptor numbers (`fdtable::NUMBERS`), so a guest `close` or
+  `dup3` never comes between; an answer it cannot send keeps the copy.
+  It never takes the kernel lock, so no process waits on another that
+  waits on it.
 - **Before a call** (`KernelLock::before_call`, from every entry of both
   backends, the calls made without the kernel lock too): if the record
   changed, copies of numbers closed or reused elsewhere are closed and
@@ -806,25 +819,34 @@ process with its own host table (model in
   names a descriptor (`fwe_abi::fdargs`: a call's `fd` and `dfd`, `mmap`'s
   file, `waitid`'s pidfd) open in the table and not held here, and each number
   in a `ppoll` or `pselect6` set or a `sendmsg`'s `SCM_RIGHTS`, is
-  fetched from a holder and put at its number.
+  fetched from a holder and put at its number. A holder stopped on the
+  host (by a stop its parent, not fwe's, sees), whose server answers
+  nothing until it is continued, is asked after every other, and waited
+  for only while every holder is.
 - **After a call** (`Kernel::fds_after`, under the kernel lock; a
   process in a table runs every call under it): each descriptor the call
   made (`fdtable::made`, a `recvmsg`'s too) is entered; one whose number
-  another process holds is moved to the lowest number free in the table
-  and here, and the result, the `pipe2` or `socketpair` array or the
-  message is changed to match. A `close`, a `dup3` over a number and
+  another process holds is moved by `F_DUPFD` to the lowest number free
+  here at or above it that the table has free (a call of another thread's
+  that makes a descriptor meanwhile takes another number, never that
+  one), and the result, the `pipe2` or `socketpair` array or the message
+  is changed to match. The descriptors made include a clone's
+  `CLONE_PIDFD` and those of the namespace `ioctl`s (`NS_GET_USERNS`,
+  `NS_GET_PARENT`, a pidfd's). A `close`, a `dup3` over a number and
   `close_range` remove numbers, and each other holder is told to drop
   its copy; `F_SETFD` and `close_range`'s `CLOSE_RANGE_CLOEXEC` set the
-  table's flag.
+  table's flag, which every other holder sets on its copy before its
+  next call.
 - **Leaving:** `execve` and `unshare(CLONE_FILES)` (and
   `close_range`'s `CLOSE_RANGE_UNSHARE`) fetch each number not held here
   (the close-on-exec ones but for `execve`) and leave with copies of
   all; a fork child that does not share the table gets the same copies,
   fetched by its parent before the fork. A VM fork child, a fresh
   process, is handed the table's record and the serials of what it holds
-  in its state, and joins the table as it starts. A process that ends hands each
-  number only it holds to another member, queued at that member's server
-  before the table names the member as its holder; a call of the
+  in its state, and joins the table as it starts. A process that leaves
+  (ends, execs or unshares) hands each number only it holds to another
+  member, queued at that member's server before the table names the
+  member as its holder; a call of the
   member's that finds itself named and the number not yet taken in waits
   for its own server to take it in (never for the ending process, or for
   a member that is stopped).
@@ -1189,7 +1211,9 @@ mailbox (it is no host child).
   with the event (`CLONE_PTRACE` alone raises none) and starts the child
   traced, stopped by `SIGSTOP`, with its parent's options. The child is
   the tracer's before the clone returns, as Linux's `ptrace_init_task`
-  links it: the native fork's parent makes its mailbox while the child
+  links it (what it is to be traced with is the forking thread's, so
+  another thread's fork meanwhile is not followed): the native fork's
+  parent makes its mailbox while the child
   waits to go on (`ptrace::link_child`), and the VM's child links itself
   from the fork's snapshot before it tells its parent it is ready. A followed thread
   (`PTRACE_O_TRACECLONE`) starts traced the same way, stops on its own
@@ -1215,8 +1239,11 @@ mailbox (it is no host child).
   register's address), stops when one is hit, and puts the instructions
   back.
 - **Attaching** makes the target's mailbox and sends it `SIGSTOP` as
-  fwe's; the target starts being traced as it takes it. Only a process of
-  fwe's can be traced.
+  fwe's; the target starts being traced as it takes it. A target in a
+  job-control stop starts being traced there, without being continued:
+  its stop goes on as one its tracer sees (the `SIGSTOP`'s stop for an
+  attach, `PTRACE_EVENT_STOP` for a seize), and its parent is told of no
+  continue. Only a process of fwe's can be traced.
 - **A tracer that ends** leaves its tracees detached: a stop its `wait`
   took goes on with no signal (the wait took it), one it did not take
   with the signal it was for, as on Linux.

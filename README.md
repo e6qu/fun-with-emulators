@@ -69,8 +69,9 @@ What runs unmodified, its output checked in CI:
   Studio Code and Zed editing files; Tauri and Wails apps, built under fwe,
   drawing through WebKitGTK.
 - **gVisor:** Podman runs containers in gVisor's `runsc`, rootless too,
-  the JDK at work in one: natively in runsc's port to 16 KiB pages, and
-  upstream `runsc` in the VM (on the stand-in).
+  the JDK at work in one, natively in runsc's port to 16 KiB pages;
+  upstream `runsc` runs a program in its sandbox in the VM (`runsc do`,
+  on the stand-in).
 - **Conformance:** every LTP system-call test that applies passes.
 
 Native speed, graphical Wine natively and programs on the GPU through

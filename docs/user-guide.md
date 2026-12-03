@@ -171,8 +171,10 @@ VM backend only on a software stand-in for Hypervisor.framework
 `fwe --gvisor` runs a program in [gVisor](https://gvisor.dev), Google's
 Linux kernel in user space, as a container runtime's sandbox runs it:
 runsc's `runsc do`, its Sentry on the systrap platform. The program is a
-path in the root, and the sandbox has no network unless
-`--gvisor-network=host` (or `sandbox`) gives it one:
+path in the root, and the sandbox has no network (loopback alone) unless
+`--gvisor-network=host` gives it the Mac's, through fwe's sockets
+(gVisor's own network stack, `sandbox`, needs a `veth` pair, which fwe
+does not make):
 
 ```sh
 fwe --gvisor --root ~/alpine /bin/sh -c "uname -r; dmesg | head -1 | sed 's/^\[[^]]*\] //'"
@@ -192,7 +194,9 @@ for upstream (with `--vm` only) and `--runsc-patched` for the port
 
 `fwe` fetches the build the first time, from the release page of its own
 version, checked against the SHA-256s the release lists, and keeps it in
-`~/Library/Caches/fwe/gvisor`. A build of `fwe` whose version has no
+`~/Library/Caches/fwe/gvisor`, with gVisor's license (Apache 2.0) and
+those of the Go modules built into it (`licenses/`, and a `NOTICE` of
+what was built from what). A build of `fwe` whose version has no
 release MUST be given builds made by `tools/gvisor/build.py` (`upstream/`
 and `asahi-16k/` in one directory) through `FWE_GVISOR`. runsc runs as the program's root user,
 with gVisor's cgroups, and keeps its state in the root's `/var/run/runsc`.
@@ -200,8 +204,24 @@ with gVisor's cgroups, and keeps its state in the root's `/var/run/runsc`.
 of its processes, into `DIR`, a directory in the root (runsc's `--debug
 --debug-log`).
 
+runsc's build is a Go PIE whose dynamic linker is musl's
+(`/lib/ld-musl-aarch64.so.1`): an Alpine root has it, and `--gvisor`
+refuses a root without it.
+
 For containers, runsc is podman's runtime as on Linux
-([Containers](#containers)): `podman --runtime runsc`, with
+([Containers](#containers)), installed in the root with its
+`gvisor-bin` beside it and named in its `containers.conf`. The 16 KiB
+port, from `fwe`'s cache once a `--gvisor` run has fetched it (or from
+`FWE_GVISOR`'s `asahi-16k/`), into the Alpine root of the
+[Podman recipe](#containers):
+
+```sh
+build=~/Library/Caches/fwe/gvisor/"$(fwe --version | cut -d' ' -f2)"/asahi-16k
+cp -cpR "$build/runsc" "$build/gvisor-bin" ~/alpine/usr/local/bin/
+printf '[engine.runtimes]\nrunsc = ["/usr/local/bin/runsc"]\n' >> ~/alpine/etc/containers/containers.conf
+```
+
+Then `podman --runtime runsc` runs a container in gVisor, with
 `--runtime-flag ignore-cgroups` for a rootless run, as on Linux.
 
 ### Windows programs
