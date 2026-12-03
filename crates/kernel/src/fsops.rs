@@ -4488,6 +4488,14 @@ impl<P: Platform> Kernel<P> {
             Ok(new) => new,
             Err(e) => return err(e),
         };
+        // The same file where it was opened: its link names it as the
+        // old descriptor's does.
+        if let Some(o) = crate::fdmarks::origin(fd) {
+            crate::fdmarks::opened(new, o.ns_path, o.mount, o.flags, o.fstype, o.ovl);
+        }
+        if let Some((dir, name)) = crate::filestore::desc::place(fd) {
+            crate::filestore::desc::set_place(new, dir, &name);
+        }
         if flags & fcntl::O_TRUNC != 0 && flags & fcntl::O_ACCMODE != fcntl::O_RDONLY {
             let r = crate::filestore::io::ftruncate(new, 0).unwrap_or(0);
             if r < 0 {

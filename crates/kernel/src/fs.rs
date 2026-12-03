@@ -2021,6 +2021,9 @@ impl Fs {
                 _ => None,
             };
         };
+        // `/proc/thread-self` as the calling thread's directory, as a
+        // lookup takes it ([`Self::synthetic_entry`]).
+        let absolute = thread_self(&absolute).unwrap_or(absolute);
         let absolute = match own_or_other(&absolute) {
             Ok(a) => task_shared(a),
             Err((Some(h), _, sub)) if sub == b"/fd" => {

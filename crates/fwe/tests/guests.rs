@@ -2442,6 +2442,19 @@ fn shared_futexes_are_keyed_by_their_offset_in_the_file() {
 /// `self/fd` bound into the tmpfs reopens a descriptor by its number, an
 /// `O_PATH` directory's as a directory to list (`guests/c/proclink.c`).
 #[test]
+fn a_mountpoint_reopened_in_its_root_names_the_same_path() {
+    for args in [&[][..], &["overlay"][..]] {
+        c_guest_prints_on(
+            Libc::Musl,
+            "mountfd",
+            args,
+            "mounted: 0 0, reopened 1, the same path: 1\n\
+             reopened through its link 1, the same path: 1\n",
+        );
+    }
+}
+
+#[test]
 fn proc_inside_a_tmpfs_is_reached_through_its_link() {
     c_guest_prints_on(
         Libc::Musl,
