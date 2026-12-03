@@ -681,6 +681,14 @@ fn earlier_boot_ipc(name: &[u8]) -> bool {
         .is_some_and(|boot| boot != crate::host::boot_time().to_string().as_bytes())
 }
 
+/// The records of the initial mount tables, one per rootfs (`base` is
+/// the directory records are named in): records in the process store,
+/// which no listing of `base` on the host shows.
+fn initial_tables(base: &[u8]) -> Vec<Vec<u8>> {
+    let prefix = [base, b"/", format!("v{FORMAT}-mnt-init-").as_bytes()].concat();
+    named::all().into_iter().map(|(name, _)| name).filter(|n| n.starts_with(&prefix)).collect()
+}
+
 /// [`collect`]'s work, in fwe's private directory `base`.
 fn collect_in(base: &[u8]) {
     use std::collections::HashSet;
@@ -731,18 +739,8 @@ fn collect_in(base: &[u8]) {
         rest.split(|&b| b == b'-').next().unwrap_or(&[]).to_vec()
     };
     // The initial tables are kept for the next fwe on their rootfs, and
-    // their mounts with them.
-    let init_tables: Vec<Vec<u8>> = std::fs::read_dir(os(&base))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| [&base[..], b"/", e.file_name().as_bytes()].concat())
-        .filter(|p| {
-            p.rsplit(|&b| b == b'/')
-                .next()
-                .is_some_and(|n| n.starts_with(format!("v{FORMAT}-mnt-init-").as_bytes()))
-        })
-        .collect();
+    // their mounts with them (the rootfs's `/dev/shm` among them).
+    let init_tables = initial_tables(&base);
     // A namespace bound to a path in a live table (an nsfs mount) is live.
     let mut bound: Vec<Vec<u8>> = Vec::new();
     for d in live.iter().filter(|d| kind_of(d) == b"mnt").chain(init_tables.iter()) {
@@ -905,5 +903,15 @@ mod collect_tests {
         assert!(!earlier_boot_ipc(now.as_bytes()));
         assert!(earlier_boot_ipc(b"ipc-initial-1"));
         assert!(!earlier_boot_ipc(b"ipc-1234-5678-0"));
+    }
+
+    /// A rootfs's initial mount table is found among the records, so the
+    /// filesystems it mounts (its `/dev/shm`) outlive the processes.
+    #[test]
+    fn initial_mount_tables_are_found() {
+        let root = format!("/fwe-test-root-collect-{}", std::process::id());
+        let ns = crate::mounts::store::Ns::initial(root.as_bytes(), None).unwrap();
+        let base = crate::fs::shm::user_dir().unwrap();
+        assert!(initial_tables(&base).iter().any(|t| t == ns.dir()));
     }
 }
