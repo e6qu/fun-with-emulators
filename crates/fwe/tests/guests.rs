@@ -8640,6 +8640,7 @@ fn veth_pairs_and_a_bridge_join_namespaces() {
          hub: name taken -17\n\
          hub: ports 0 0, bridge up 0\n\
          hub: direct 0 0\n\
+         hub: MTU set 0, of no link -19\n\
          A setup: 0 0 0 0 0\n\
          A eth0 running: 1\n\
          A connected to 10.1.0.2:7000 from 10.1.0.1:0: pong\n\

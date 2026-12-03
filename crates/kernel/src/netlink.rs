@@ -60,6 +60,7 @@ const NLMSG_DONE: u16 = 3;
 const RTM_NEWLINK: u16 = 16;
 const RTM_DELLINK: u16 = 17;
 const RTM_GETLINK: u16 = 18;
+const RTM_SETLINK: u16 = 19;
 const RTM_NEWADDR: u16 = 20;
 const RTM_DELADDR: u16 = 21;
 const RTM_GETADDR: u16 = 22;
@@ -1083,6 +1084,7 @@ pub fn send(fd: i32, data: &[u8]) -> i64 {
             ty,
             RTM_GETLINK
                 | RTM_NEWLINK
+                | RTM_SETLINK
                 | RTM_DELLINK
                 | RTM_GETADDR
                 | RTM_NEWADDR
@@ -1111,12 +1113,19 @@ pub fn send(fd: i32, data: &[u8]) -> i64 {
             },
             // Every change needs `CAP_NET_ADMIN` over the namespace, which
             // Linux asks first.
-            RTM_NEWLINK | RTM_DELLINK | RTM_NEWADDR | RTM_DELADDR | RTM_NEWROUTE | RTM_DELROUTE
+            RTM_NEWLINK | RTM_SETLINK | RTM_DELLINK | RTM_NEWADDR | RTM_DELADDR | RTM_NEWROUTE
+            | RTM_DELROUTE
                 if !admin =>
             {
                 Err(errno::EPERM)
             }
-            RTM_NEWLINK => new_link(&net, &opener, flags, body, &links),
+            RTM_NEWLINK => new_link(&net, &opener, flags, body, &links, false),
+            // A change to a link that is there, as Linux's `rtnl_setlink`:
+            // never a new one, whatever kind or flags it names.
+            RTM_SETLINK => match named(&links, body) {
+                None => Err(errno::ENODEV),
+                Some(_) => new_link(&net, &opener, 0, body, &links, true),
+            },
             RTM_DELLINK => match named(&links, body) {
                 None => Err(errno::ENODEV),
                 // Neither `lo` nor a host's interface has a way to go.
@@ -1455,25 +1464,28 @@ fn combined_up(flags: u32, change: u32, was: bool) -> Option<bool> {
     }
 }
 
-/// `RTM_NEWLINK`, its `ifinfomsg` body `body`, in a namespace whose
-/// interfaces are `links`, its caller allowed to change it:
+/// `RTM_NEWLINK` (or, `set`, `RTM_SETLINK`), its `ifinfomsg` body
+/// `body`, in a namespace whose interfaces are `links`, its caller allowed
+/// to change it:
 ///
 /// - **An interface that is** is changed: `lo` brought up or down, its
 ///   MTU set; a link of fwe's brought up or down, renamed, its MTU set,
 ///   made a bridge's port (`IFLA_MASTER`) or moved to another namespace
 ///   (`IFLA_NET_NS_PID`, `IFLA_NET_NS_FD`, over which `opener` needs
-///   `CAP_NET_ADMIN`). `EEXIST` with `NLM_F_EXCL`; `EOPNOTSUPP` for
-///   another kind than its own. A host's: only up, which it is.
-/// - **A new one** (`NLM_F_CREATE`) is made of its kind (`IFLA_LINKINFO`):
-///   a veth pair, whose other end `VETH_INFO_PEER` describes, or a
-///   bridge, in the namespace or the one it names; any other kind is
-///   `EOPNOTSUPP`, as is any link in the initial namespace, the host's.
+///   `CAP_NET_ADMIN`). `EEXIST` with `NLM_F_EXCL`; for `RTM_NEWLINK`,
+///   `EOPNOTSUPP` for another kind than its own. A host's: only up,
+///   which it is.
+/// - **A new one** (`NLM_F_CREATE`, never with `set`) is made of its kind
+///   (`IFLA_LINKINFO`): a veth pair, whose other end `VETH_INFO_PEER`
+///   describes, or a bridge, in the namespace or the one it names; any
+///   other kind is `EOPNOTSUPP`.
 fn new_link(
     net: &Option<std::sync::Arc<crate::shared::Record<crate::ns::Net>>>,
     opener: &Opener,
     flags: u16,
     body: &[u8],
     links: &[Interface],
+    set: bool,
 ) -> Result<Vec<Vec<u8>>, i32> {
     if body.len() < 16 {
         return Err(errno::EINVAL);
@@ -1539,7 +1551,7 @@ fn new_link(
     if flags & NLM_F_EXCL != 0 {
         return Err(errno::EEXIST);
     }
-    if kind.is_some_and(|k| k != &f.kind[..]) {
+    if !set && kind.is_some_and(|k| k != &f.kind[..]) {
         return Err(errno::EOPNOTSUPP);
     }
     let up = combined_up(want, change, f.flags & IFF_UP != 0);

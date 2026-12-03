@@ -83,6 +83,7 @@ int strcmp(const char *a, const char *b);
 #define errno (*__errno_location())
 
 #define RTM_NEWLINK 16
+#define RTM_SETLINK 19
 #define RTM_DELLINK 17
 #define RTM_NEWADDR 20
 #define NLM_F_REQUEST 1
@@ -91,6 +92,7 @@ int strcmp(const char *a, const char *b);
 #define NLM_F_CREATE 0x400
 #define NLMSG_ERROR 2
 #define IFLA_IFNAME 3
+#define IFLA_MTU 4
 #define IFLA_MASTER 10
 #define IFLA_LINKINFO 18
 #define IFLA_NET_NS_PID 19
@@ -249,6 +251,18 @@ static int set_up(const char *name, const char *master) {
         unsigned b = if_nametoindex(master);
         attr(&m, IFLA_MASTER, &b, 4);
     }
+    return request(&m);
+}
+
+/* A link's MTU set as Go's netlink library sets it: `RTM_SETLINK`, which
+   changes a link that is there and never makes one. */
+static int set_mtu(const char *name, unsigned mtu) {
+    struct msg m;
+    start(&m, RTM_SETLINK, NLM_F_CREATE);
+    unsigned h = fixed(&m, 16);
+    put32(m.b + h + 4, if_nametoindex(name));
+    attr(&m, IFLA_IFNAME, name, (unsigned)strlen(name) + 1);
+    attr(&m, IFLA_MTU, &mtu, 4);
     return request(&m);
 }
 
@@ -446,6 +460,7 @@ int main(void) {
     printf("hub: ports %d %d, bridge up %d\n", set_up("pa", "br0"), set_up("pb", "br0"),
            set_up("br0", 0));
     printf("hub: direct %d %d\n", add_addr("d0", ip(10, 2, 0, 1), 24), set_up("d0", 0));
+    printf("hub: MTU set %d, of no link %d\n", set_mtu("br0", 1400), set_mtu("nope", 1400));
     fflush(0);
     int hub = serve(at(0, 7100));
     signal_to(go_a[1]);
