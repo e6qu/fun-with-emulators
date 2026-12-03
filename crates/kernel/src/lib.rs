@@ -2262,14 +2262,24 @@ fn vectored_at(
     r as i64
 }
 
-/// A vectored read (or `write`) of no buffers: nothing moves, but the
-/// descriptor needs to be open for it, as on Linux (the host refuses the
-/// call outright).
-/// The `n` bytes from byte `at` of the buffers `iov`.
+/// The `n` host iovecs at `at`: none when `n` is 0, whatever `at` is (a
+/// message of no buffers can name none).
+///
+/// # Safety
+/// With `n` above 0, `at` MUST point to `n` valid iovecs.
+pub(crate) unsafe fn host_iovecs<'a>(at: *const libc::iovec, n: usize) -> &'a [libc::iovec] {
+    if n == 0 || at.is_null() {
+        return &[];
+    }
+    // SAFETY: the caller's guarantee.
+    unsafe { std::slice::from_raw_parts(at, n) }
+}
+
 /// The bytes host buffers `iov` hold, in order.
 pub(crate) fn iovecs_bytes(iov: &[libc::iovec]) -> Vec<u8> {
     let mut out = Vec::new();
-    for v in iov {
+    // (An empty one's base can be anything, null among them.)
+    for v in iov.iter().filter(|v| v.iov_len > 0) {
         // SAFETY: the iovecs are checked host buffers of their lengths.
         out.extend_from_slice(unsafe {
             std::slice::from_raw_parts(v.iov_base.cast::<u8>(), v.iov_len)
@@ -2278,6 +2288,7 @@ pub(crate) fn iovecs_bytes(iov: &[libc::iovec]) -> Vec<u8> {
     out
 }
 
+/// The `n` bytes from byte `at` of the buffers `iov`.
 pub(crate) fn iovecs_part(iov: &[libc::iovec], at: u64, n: u64) -> Vec<libc::iovec> {
     let (mut skip, mut left) = (at as usize, n as usize);
     let mut out = Vec::new();
@@ -2299,6 +2310,9 @@ pub(crate) fn iovecs_part(iov: &[libc::iovec], at: u64, n: u64) -> Vec<libc::iov
     out
 }
 
+/// A vectored read (or `write`) of no buffers: nothing moves, but the
+/// descriptor needs to be open for it, as on Linux (the host refuses the
+/// call outright).
 fn no_buffers(fd: i32, write: bool) -> i64 {
     // SAFETY: plain host call on the guest's descriptor.
     let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -2940,5 +2954,27 @@ mod write_tests {
         }
         assert_eq!(std::fs::read(&dir).unwrap(), b"abcXY");
         let _ = std::fs::remove_file(&dir);
+    }
+}
+
+#[cfg(test)]
+mod iovec_tests {
+    use super::{host_iovecs, iovecs_bytes, iovecs_part};
+
+    /// Empty buffers can have any base, null among them, as Linux takes
+    /// them, and a message of no buffers can name none.
+    #[test]
+    fn empty_buffers_may_be_null() {
+        let mut data = *b"abcdef";
+        let iov = [
+            libc::iovec { iov_base: std::ptr::null_mut(), iov_len: 0 },
+            libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: 3 },
+            libc::iovec { iov_base: std::ptr::null_mut(), iov_len: 0 },
+            libc::iovec { iov_base: data[3..].as_mut_ptr().cast(), iov_len: 3 },
+        ];
+        assert_eq!(iovecs_bytes(&iov), b"abcdef");
+        assert_eq!(iovecs_bytes(&iovecs_part(&iov, 2, 3)), b"cde");
+        // SAFETY: no iovecs are read for a count of 0.
+        assert!(unsafe { host_iovecs(std::ptr::null(), 0) }.is_empty());
     }
 }

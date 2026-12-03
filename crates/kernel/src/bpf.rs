@@ -1253,6 +1253,12 @@ pub fn sys_bpf(cmd: u64, attr: u64, size: u64, capable: bool) -> i64 {
             let id = word(&a, 0);
             // Only attached programs are found by identity: device ones.
             let image = crate::cgroupfs::find(id).ok_or(errno::ENOENT)?;
+            // The loaded program's own object while it has its name:
+            // another descriptor of the same program, as Linux's.
+            #[cfg(target_os = "macos")]
+            if let Some(fd) = crate::memobj::reopen(crate::memobj::PROG, u64::from(id)) {
+                return Ok(fd as i64);
+            }
             let prog = Loaded::from_image(id, &image).ok_or(errno::ENOENT)?;
             prog_fd(&prog).map(|fd| fd as i64)
         })(),

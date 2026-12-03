@@ -177,11 +177,15 @@ static double now(void) {
     return t.sec + t.nsec / 1e9;
 }
 
-/* Datagrams waiting on `fd`, one word each, joined by spaces. */
+/* Datagrams arriving at `fd`, one word each, joined by spaces: each
+ * waited for a while (a loopback datagram can arrive after its send
+ * returns), until none comes. */
 static void drain(const char *what, int fd) {
     char buf[64];
     printf("%s:", what);
     for (;;) {
+        struct pollfd p = {fd, POLLIN, 0};
+        if (poll(&p, 1, 300) <= 0) break;
         long n = recv(fd, buf, sizeof buf - 1, MSG_DONTWAIT);
         if (n < 0) break;
         buf[n] = 0;

@@ -7,7 +7,7 @@
 //! inode, path or attribute: `fstat` reports a mode of no file type and
 //! inode 0), but keeps the name the object was made with for its life,
 //! and tells it for a descriptor (`proc_pidfdinfo`). That name says what
-//! the object is: `/fwe<euid><kind><id>`, the id in hex. What else it
+//! the object is: `/fwe<euid>v<FORMAT><kind><id>`, the id in hex. What else it
 //! holds is in its memory, which [`Mapping`] maps.
 //!
 //! **Reached by name.** A socket's filter runs in whichever process sends
@@ -155,10 +155,18 @@ fn named() -> Option<&'static crate::shared::Record<Named>> {
     R.get_or_init(|| crate::shared::Record::named("bpfobjects", 0, Named::default).ok()).as_ref()
 }
 
+/// What every object's host name starts with: the user's, and of this
+/// build's records ([`crate::shared::FORMAT`]), whose counts give the
+/// identities.
+#[cfg(target_os = "macos")]
+fn prefix() -> String {
+    format!("/fwe{}v{}", crate::host::euid(), crate::shared::FORMAT)
+}
+
 /// The host name of object `id` of `kind`.
 #[cfg(target_os = "macos")]
 fn name_of(kind: u8, id: u64) -> Result<std::ffi::CString, i32> {
-    let name = format!("/fwe{}{}{id:x}", crate::host::euid(), kind as char);
+    let name = format!("{}{}{id:x}", prefix(), kind as char);
     std::ffi::CString::new(name).map_err(|_| fwe_abi::errno::EINVAL)
 }
 
@@ -177,7 +185,15 @@ pub fn make(kind: u8, id: u64, len: usize) -> Result<(i32, Mapping), i32> {
     // `O_CLOEXEC` is set after: macOS 26 refuses it here.
     let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL;
     // SAFETY: a NUL-terminated name.
-    let fd = unsafe { libc::shm_open(name.as_ptr(), flags, 0o600 as libc::c_uint) };
+    let open = || unsafe { libc::shm_open(name.as_ptr(), flags, 0o600 as libc::c_uint) };
+    let mut fd = open();
+    // The identity is new (counted): an object with its name is one left
+    // by a run whose records are gone, which keeps it while it maps it.
+    if fd < 0 && crate::host::last_errno().raw() == libc::EEXIST {
+        // SAFETY: a NUL-terminated name.
+        unsafe { libc::shm_unlink(name.as_ptr()) };
+        fd = open();
+    }
     if fd < 0 {
         return Err(last());
     }
@@ -199,6 +215,22 @@ pub fn make(kind: u8, id: u64, len: usize) -> Result<(i32, Mapping), i32> {
             Err(e)
         }
     }
+}
+
+/// A new descriptor (close-on-exec) of object `id` of `kind`, by its
+/// name: `None` once it is gone.
+#[cfg(target_os = "macos")]
+pub fn reopen(kind: u8, id: u64) -> Option<i32> {
+    let name = name_of(kind, id).ok()?;
+    // SAFETY: a NUL-terminated name. (`O_CLOEXEC` is set after: macOS 26
+    // refuses it here.)
+    let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDWR, 0) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: a plain host call on the descriptor just opened.
+    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    Some(fd)
 }
 
 /// A mapping of object `id` of `kind`, by its name, from a process that
@@ -295,7 +327,7 @@ fn identify_in(host: crate::ids::HostPid, fd: i32) -> Option<(u8, u64, usize)> {
     let size = i64::from_le_bytes(info[112..120].try_into().ok()?);
     let name = &info[168..];
     let name = &name[..name.iter().position(|&b| b == 0)?];
-    let rest = name.strip_prefix(format!("/fwe{}", crate::host::euid()).as_bytes())?;
+    let rest = name.strip_prefix(prefix().as_bytes())?;
     let (&kind, hex) = rest.split_first()?;
     let id = u64::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
     Some((kind, id, usize::try_from(size).ok()?))

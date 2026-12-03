@@ -913,7 +913,7 @@ unsafe fn ping_recvmsg(fd: i32, hmsg: &mut libc::msghdr, hflags: i32, whole: boo
     let icmp = &got[ip_header_len(got)..];
     #[allow(clippy::unnecessary_cast)] // `msg_iovlen` is an `int` on macOS
     // SAFETY: the caller's guarantee: `count` iovecs at `to`.
-    let bufs = unsafe { std::slice::from_raw_parts(to, count as usize) };
+    let bufs = unsafe { crate::host_iovecs(to, count as usize) };
     let mut done = 0;
     for b in bufs {
         let k = b.iov_len.min(icmp.len() - done);
@@ -3406,20 +3406,14 @@ pub fn write_with_creds(_: i32, _: &[libc::iovec]) -> i64 {
 unsafe fn send_corked(fd: i32, msg: &mut libc::msghdr, flags: u64, hflags: i32) -> i64 {
     #[allow(clippy::unnecessary_cast)] // `msg_iovlen` is an `int` on macOS
     // SAFETY: the caller's guarantee.
-    let iov = unsafe { std::slice::from_raw_parts(msg.msg_iov, msg.msg_iovlen as usize) };
+    let iov = unsafe { crate::host_iovecs(msg.msg_iov, msg.msg_iovlen as usize) };
     let ip = matches!(
         kind(fd),
         Some((libc::AF_INET | libc::AF_INET6, libc::SOCK_STREAM | libc::SOCK_DGRAM))
     );
     let udp = ip && udp(fd);
     if ip && (flags & MSG_MORE != 0 || udp && udp_option(fd, UDP_CORK) != 0) {
-        let mut more = Vec::new();
-        for v in iov {
-            // SAFETY: the iovecs are checked host buffers.
-            more.extend_from_slice(unsafe {
-                std::slice::from_raw_parts(v.iov_base.cast::<u8>(), v.iov_len)
-            });
-        }
+        let more = crate::iovecs_bytes(iov);
         let n = more.len() as i64;
         let mut m = CORKED.lock().unwrap_or_else(|e| e.into_inner());
         let held = m.get_or_insert_with(Default::default).entry(fd).or_default();
@@ -3485,10 +3479,7 @@ unsafe fn send_segments(
     hflags: i32,
 ) -> i64 {
     let mut all = held.to_vec();
-    for v in iov {
-        // SAFETY: the iovecs are checked host buffers.
-        all.extend_from_slice(unsafe { std::slice::from_raw_parts(v.iov_base.cast(), v.iov_len) });
-    }
+    all.extend(crate::iovecs_bytes(iov));
     if all.len().div_ceil(segment) > UDP_MAX_SEGMENTS {
         return err(errno::EINVAL);
     }
@@ -4759,14 +4750,7 @@ pub unsafe fn sendmsg(fd: u64, msg: u64, flags: u64) -> i64 {
         if crate::netlink::too_large(total as u64) {
             return err(errno::EMSGSIZE);
         }
-        let mut data = Vec::new();
-        for v in &hiov {
-            // SAFETY: the iovecs are checked host buffers.
-            data.extend_from_slice(unsafe {
-                std::slice::from_raw_parts(v.iov_base.cast::<u8>(), v.iov_len)
-            });
-        }
-        return crate::netlink::send(fd as i32, &data);
+        return crate::netlink::send(fd as i32, &crate::iovecs_bytes(&hiov));
     }
     if let Err(e) = autobind_to_pass_creds(fd as i32, true) {
         return e;
