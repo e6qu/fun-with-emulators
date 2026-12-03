@@ -62,7 +62,8 @@ options:
                run it in gVisor's 16 KiB port, natively or with --vm
   --gvisor-network=MODE
                the sandbox's network, runsc's --network: none (loopback
-               alone, the default) or host (the Mac's, through fwe)
+               alone, the default) or host (the Mac's, through fwe, in
+               runsc's rootless mode)
   --runsc-debug-log=DIR
                runsc's debug log, a file for each of its processes, in DIR,
                a directory in the root (runsc's --debug --debug-log)

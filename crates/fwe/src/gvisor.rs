@@ -276,8 +276,9 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
 
 /// The sandbox's network `--gvisor-network` names: `none` (loopback
 /// alone) or `host` (the host's sockets, through fwe's). gVisor's own
-/// network stack (`sandbox`) is refused: it needs a `veth` pair, which fwe
-/// does not make.
+/// network stack (`sandbox`) is refused: as root, `runsc do` sets it up
+/// through a `veth` pair in the host's namespace and an iptables NAT rule
+/// (its `setupNet`), which fwe does not make.
 pub fn network(mode: &str) -> Result<&'static str, String> {
     match mode {
         "none" => Ok("none"),
@@ -296,13 +297,20 @@ pub fn network(mode: &str) -> Result<&'static str, String> {
 /// (runsc's `--network`), its debug log in guest directory `debug_log` if
 /// one is given (runsc's `--debug --debug-log`, a file for each of its
 /// processes), on the systrap platform, its `do`.
+///
+/// The host's network is runsc's rootless mode's (`--rootless`): only
+/// there does `runsc do` give the sandbox its caller's network; as root
+/// it makes the sandbox a network of its own behind a `veth` pair and NAT
+/// ([`network`]). In that mode the sandbox runs as `nobody` in a user
+/// namespace of its own.
 pub fn argv(network: &str, debug_log: Option<&str>, program: Vec<OsString>) -> Vec<OsString> {
     let mut runsc = POINT.to_vec();
     runsc.extend_from_slice(b"/runsc");
-    let mut v: Vec<OsString> = vec![
-        std::os::unix::ffi::OsStringExt::from_vec(runsc),
-        format!("--network={network}").into(),
-    ];
+    let mut v: Vec<OsString> = vec![std::os::unix::ffi::OsStringExt::from_vec(runsc)];
+    if network == "host" {
+        v.push("--rootless".into());
+    }
+    v.push(format!("--network={network}").into());
     if let Some(dir) = debug_log {
         v.push("--debug".into());
         v.push(format!("--debug-log={}/", dir.trim_end_matches('/')).into());
@@ -456,6 +464,19 @@ mod tests {
         assert_eq!(
             v,
             ["/.fwe-gvisor/runsc", "--network=none", "--platform=systrap", "do", "/bin/echo", "hi"]
+        );
+        // The host's network is the rootless mode's.
+        let v = words(argv("host", None, vec!["/bin/true".into()]));
+        assert_eq!(
+            v,
+            [
+                "/.fwe-gvisor/runsc",
+                "--rootless",
+                "--network=host",
+                "--platform=systrap",
+                "do",
+                "/bin/true"
+            ]
         );
         let v = words(argv("none", Some("/tmp/runsc"), vec!["/bin/true".into()]));
         assert_eq!(
