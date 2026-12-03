@@ -4260,6 +4260,16 @@ fn mark_completed(root: &Path, list: &str) {
 
 /// The minirootfs of an Alpine manifest: the standard `alpine` image's
 /// root filesystem, for a container to run.
+/// The Alpine release of manifest `manifest_name`'s minirootfs: in full
+/// (`3.24.4`), and the image's tag (`alpine:3.24`).
+fn alpine_release(manifest_name: &str) -> (String, String) {
+    let (_, packages) = manifest_in("alpine", manifest_name);
+    let file = packages.iter().map(|(p, _)| p).find(|p| p.contains("minirootfs")).unwrap();
+    let full = file.split("alpine-minirootfs-").nth(1).unwrap().split('-').next().unwrap();
+    let minor: Vec<&str> = full.split('.').take(2).collect();
+    (full.to_string(), format!("alpine:{}", minor.join(".")))
+}
+
 fn alpine_image(manifest_name: &str) -> PathBuf {
     fetched_alpine(manifest_name)
         .into_iter()
@@ -4990,12 +5000,13 @@ fn alpine_crun_runs_an_image() {
 }
 
 /// The standard `alpine` image as an OCI archive at `out`, made from its
-/// one layer, the minirootfs, as the official image is: named
-/// `docker.io/library/alpine:3.20`. With `docker`, it also has the
+/// one layer, the minirootfs, as the official image is: named for its
+/// release (`docker.io/library/alpine:3.24`). With `docker`, it also has the
 /// `manifest.json` that `docker save` writes beside the OCI layout.
 fn alpine_oci_archive(manifest_name: &str, out: &Path, docker: bool) {
     let dir = out.with_extension("layout");
     let _ = std::fs::remove_dir_all(&dir);
+    let (_, tag) = alpine_release(manifest_name);
     let blobs = dir.join("blobs/sha256");
     std::fs::create_dir_all(&blobs).unwrap();
     let blob = |bytes: &[u8]| {
@@ -5024,7 +5035,7 @@ fn alpine_oci_archive(manifest_name: &str, out: &Path, docker: bool) {
     std::fs::write(
         dir.join("index.json"),
         format!(
-            r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:{manifest_digest}","size":{manifest_size},"annotations":{{"org.opencontainers.image.ref.name":"docker.io/library/alpine:3.20"}}}}]}}"#
+            r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:{manifest_digest}","size":{manifest_size},"annotations":{{"org.opencontainers.image.ref.name":"docker.io/library/{tag}"}}}}]}}"#
         ),
     )
     .unwrap();
@@ -5034,7 +5045,7 @@ fn alpine_oci_archive(manifest_name: &str, out: &Path, docker: bool) {
         std::fs::write(
             dir.join("manifest.json"),
             format!(
-                r#"[{{"Config":"blobs/sha256/{config_digest}","RepoTags":["alpine:3.20"],"Layers":["blobs/sha256/{layer_digest}"]}}]"#
+                r#"[{{"Config":"blobs/sha256/{config_digest}","RepoTags":["{tag}"],"Layers":["blobs/sha256/{layer_digest}"]}}]"#
             ),
         )
         .unwrap();
@@ -5145,18 +5156,104 @@ fn alpine_podman_runs_an_image() {
     let loaded = podman(&["load", "-i", "/tmp/alpine.tar"]);
     let images = podman(&["images", "--format", "{{.Repository}}:{{.Tag}}"]);
     let driver = podman(&["info", "--format", "{{.Store.GraphDriverName}}"]);
-    let run = podman(&["run", "--rm", "--network=none", "alpine:3.20", "sh", "-c", IN_PODMAN]);
+    let (release, tag) = alpine_release("podman");
+    let run = podman(&["run", "--rm", "--network=none", &tag, "sh", "-c", IN_PODMAN]);
     let after = podman(&["ps", "-a", "--format", "{{.ID}}"]);
     let _ = std::fs::remove_dir_all(&root);
-    assert!(stdout(&loaded).contains("Loaded image: docker.io/library/alpine:3.20"));
-    assert_eq!(stdout(&images), "docker.io/library/alpine:3.20\n");
+    assert!(stdout(&loaded).contains(&format!("Loaded image: docker.io/library/{tag}")));
+    assert_eq!(stdout(&images), format!("docker.io/library/{tag}\n"));
     assert_eq!(stdout(&driver), "overlay\n");
     assert_eq!(
         stdout(&run),
-        "3.20.10\npid 1\n0\nNoNewPrivs:\t0\nSeccomp:\t2\n1\nwritable\nroot on overlay\n"
+        format!("{release}\npid 1\n0\nNoNewPrivs:\t0\nSeccomp:\t2\n1\nwritable\nroot on overlay\n")
     );
     assert_eq!(run.status.code(), Some(3));
     assert_eq!(stdout(&after), "");
+}
+
+/// The server [`alpine_podman_runs_a_pod_on_a_network`] runs in its pod:
+/// HTTP on port 8080, one connection at a time.
+const POD_SERVER: &str = "while :; do printf 'HTTP/1.0 200 OK\\r\\n\\r\\nfrom the pod\\n' | nc -l -p 8080 >/dev/null; done";
+
+/// Alpine's podman (fetched: `guests/alpine/fetch/podman.txt`), as root,
+/// with netavark, its nftables rules and aardvark-dns, only where
+/// `FWE_PODMAN_TESTS` is set (CI's `podman` job): a network of its own, a
+/// pod on it with a port published on the Mac's loopback and a server in
+/// it, and a container on the network that reaches the pod by its name;
+/// a client on the Mac reaches the server through the published port.
+/// Taking the pod and network down leaves nothing behind.
+#[test]
+fn alpine_podman_runs_a_pod_on_a_network() {
+    if !fetched_program_tests("FWE_PODMAN_TESTS") {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("fwe-podnet-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("podman")).arg(&root));
+    let etc = root.join("etc/containers");
+    std::fs::write(
+        etc.join("storage.conf"),
+        "[storage]\ndriver = \"overlay\"\nrunroot = \"/run/containers/storage\"\n\
+         graphroot = \"/var/lib/containers/storage\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        etc.join("containers.conf"),
+        "[engine]\ncgroup_manager = \"cgroupfs\"\nevents_logger = \"file\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("root")).unwrap();
+    alpine_oci_archive("podman", &root.join("tmp/alpine.tar"), false);
+    let (_, image) = alpine_release("podman");
+    let port = free_port();
+    let _workload = workload();
+    let step = std::cell::Cell::new(0);
+    let podman = |args: &[&str]| {
+        step.set(step.get() + 1);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+        // Each process's calls, for a step that fails.
+        let trace = root.join(format!("tmp/podnet-{}-{}.trace", step.get(), args[0]));
+        let _ = std::fs::remove_file(&trace);
+        cmd.arg("--strace").arg(format!("--strace-file={}", trace.display()));
+        cmd.arg("--root").arg(&root).arg(root.join("usr/bin/podman")).args(args);
+        let out = run_bounded_for(cmd, &[], Duration::from_secs(300));
+        eprintln!(
+            "--- podman {args:?} ({}) stdout:\n{}stderr:\n{}",
+            out.status,
+            stdout(&out),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if !out.status.success() {
+            print_last_calls(&trace);
+            let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("podman-traces");
+            let _ = std::fs::create_dir_all(&kept);
+            let _ = std::fs::copy(&trace, kept.join(trace.file_name().unwrap()));
+        }
+        out
+    };
+    let loaded = podman(&["load", "-i", "/tmp/alpine.tar"]);
+    let network = podman(&["network", "create", "fwenet"]);
+    let published = format!("127.0.0.1:{port}:8080");
+    let pod = podman(&["pod", "create", "--name", "web", "--network", "fwenet", "-p", &published]);
+    let server =
+        podman(&["run", "-d", "--pod", "web", "--name", "server", &image, "sh", "-c", POD_SERVER]);
+    let by_name =
+        podman(&["run", "--rm", "--network", "fwenet", &image, "wget", "-qO-", "http://web:8080/"]);
+    let from_mac = http_get_from_the_mac(port);
+    let pod_rm = podman(&["pod", "rm", "-f", "-t", "0", "web"]);
+    let network_rm = podman(&["network", "rm", "fwenet"]);
+    let left = podman(&["ps", "-a", "--format", "{{.ID}}"]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(stdout(&loaded).contains(&image), "{}", stdout(&loaded));
+    for (what, out) in [("network", &network), ("pod", &pod), ("server", &server)] {
+        assert_eq!(out.status.code(), Some(0), "{what}");
+    }
+    assert_eq!(stdout(&by_name), "from the pod\n");
+    assert_eq!(from_mac, "from the pod\n");
+    assert_eq!(pod_rm.status.code(), Some(0));
+    assert_eq!(network_rm.status.code(), Some(0));
+    assert_eq!(stdout(&left), "");
 }
 
 /// What the container prints in [`alpine_podman_runs_an_image_with_runsc`]:
@@ -5476,6 +5573,84 @@ fn the_gvisor_option_reaches_the_host_network_with_runsc() {
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(stdout(&out), "sent\n", "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(server.join().unwrap(), "through gVisor\n");
+}
+
+/// The Mac's own address on its network (the one its default route
+/// leaves from), as a client of the guest's names it: found without
+/// sending anything.
+fn mac_address() -> std::net::IpAddr {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    s.connect("192.0.2.1:9").unwrap();
+    s.local_addr().unwrap().ip()
+}
+
+/// gVisor's runsc (the 16 KiB port `FWE_RUNSC` names) as root, sharing a
+/// network of its own with its sandbox (`runsc --network=host do`): runsc
+/// makes it in the guest's initial namespace as on Linux, with BusyBox's
+/// `sysctl` and the root's `ip` and `iptables`: a veth pair, one end in a
+/// namespace it names (`ip netns`), routes by the other end, forwarding,
+/// and masquerading out by the default route's interface. A program in
+/// the sandbox reaches a server of the test's at the Mac's own address
+/// through it, and sends it a line.
+#[test]
+fn runsc_do_makes_its_network_as_root_with_runsc() {
+    use std::io::BufRead;
+    let Some(runsc) = runsc_dir() else { return };
+    let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(900);
+        let stream = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50))
+                }
+                Err(_) => return String::new(),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(600))).unwrap();
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(&stream).read_line(&mut line);
+        line
+    });
+    let root = std::env::temp_dir().join(format!("fwe-runsc-net-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("docker")).arg(&root));
+    for f in ["runsc", "gvisor-bin"] {
+        run_checked(
+            Command::new("cp").arg("-cpR").arg(runsc.join(f)).arg(root.join("usr/local/bin")),
+        );
+    }
+    let mac = mac_address();
+    let trace = root.join("tmp/runsc-net.trace");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.env_clear()
+        .env("HOME", "/root")
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin");
+    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    cmd.arg("--root").arg(&root).args([
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        format!(
+            "runsc --network=host --platform=systrap do /bin/sh -c \
+             'echo through its network | nc {mac} {port}; echo sent'; \
+             iptables -t nat -S POSTROUTING | grep -c MASQUERADE"
+        ),
+    ]);
+    let out = run_bounded_for(cmd, &[], Duration::from_secs(900));
+    if !out.status.success() {
+        print_last_calls(&trace);
+        let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
+        let _ = std::fs::create_dir_all(&kept);
+        let _ = std::fs::copy(&trace, kept.join("runsc-net.trace"));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    // runsc takes its rules away as it ends.
+    assert_eq!(stdout(&out), "sent\n0\n", "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(server.join().unwrap(), "through its network\n");
 }
 
 /// What the user's runs of podman in a [`runsc_podman_root`] need set.
@@ -5804,19 +5979,20 @@ const IN_DOCKER: &str = "cat /etc/alpine-release; echo pid $$; id -u; \
     touch /made-here && echo writable; \
     awk '$5 == \"/\" && / - overlay / {print \"root on overlay\"}' /proc/self/mountinfo; exit 5";
 
-/// The Dockerfile [`alpine_docker_runs_and_builds_images`] builds.
-const DOCKERFILE: &str = "FROM alpine:3.20\n\
+/// The Dockerfile [`alpine_docker_runs_and_builds_images`] builds (from
+/// the image `@IMAGE@` names).
+const DOCKERFILE: &str = "FROM @IMAGE@\n\
     RUN echo built > /built && mkdir /data\n\
     COPY greeting.txt /data/\n\
     CMD [\"sh\", \"-c\", \"cat /built /data/greeting.txt\"]\n";
 
 /// The Compose project [`alpine_docker_runs_and_builds_images`] brings up:
 /// a service that writes to a named volume, and one built from the
-/// Dockerfile (with no network: the daemon has no bridge) that reads it
-/// once the first has completed.
+/// Dockerfile (with no network) that reads it once the first has
+/// completed.
 const COMPOSE: &str = "services:\n\
     \x20 store:\n\
-    \x20   image: alpine:3.20\n\
+    \x20   image: @IMAGE@\n\
     \x20   network_mode: none\n\
     \x20   volumes: [\"shared:/data\"]\n\
     \x20   command: [\"sh\", \"-c\", \"echo stored > /data/f\"]\n\
@@ -5833,19 +6009,72 @@ const COMPOSE: &str = "services:\n\
     volumes:\n\
     \x20 shared: {}\n";
 
+/// What a container on Docker's default bridge prints in
+/// [`alpine_docker_runs_and_builds_images`]: its address, and whether its
+/// default route goes by the bridge's gateway.
+const BRIDGED: &str = "ip -4 -o addr show eth0 | awk '{print $4}'; \
+    ip route | grep -c '^default via 172.17.0.1 dev eth0'";
+
+/// The Compose project of [`alpine_docker_runs_and_builds_images`] on a
+/// bridge network: `web` answers HTTP on port 8080, published on the
+/// Mac's loopback at `@PORT@`; `client` reaches it by its name.
+const COMPOSE_NET: &str = "services:\n\
+    \x20 web:\n\
+    \x20   image: @IMAGE@\n\
+    \x20   networks: [front]\n\
+    \x20   ports: [\"127.0.0.1:@PORT@:8080\"]\n\
+    \x20   command: [\"sh\", \"-c\", \"while :; do printf 'HTTP/1.0 200 OK\\\\r\\\\n\\\\r\\\\nfrom web\\\\n' | nc -l -p 8080 >/dev/null; done\"]\n\
+    \x20 client:\n\
+    \x20   image: @IMAGE@\n\
+    \x20   networks: [front]\n\
+    \x20   command: [\"wget\", \"-qO-\", \"http://web:8080/\"]\n\
+    networks:\n\
+    \x20 front: {}\n";
+
+/// An HTTP GET of `/` from `127.0.0.1:port`, as a client on the Mac makes
+/// it: the response's body, once one comes (within a minute).
+fn http_get_from_the_mac(port: u16) -> String {
+    use std::io::{Read, Write};
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let got = std::net::TcpStream::connect(("127.0.0.1", port)).and_then(|mut c| {
+            c.set_read_timeout(Some(Duration::from_secs(10)))?;
+            c.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
+            let mut r = String::new();
+            c.read_to_string(&mut r)?;
+            Ok(r)
+        });
+        match got {
+            Ok(r) if r.contains("\r\n\r\n") => {
+                return r.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+            }
+            other if Instant::now() > until => return format!("{other:?}"),
+            _ => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+}
+
+/// A port of the Mac's loopback nothing listens on now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+}
+
 /// Alpine's Docker Engine (fetched: `guests/alpine/fetch/docker.txt`), as
 /// root, only where `FWE_DOCKER_TESTS` is set (CI's `docker` job): `dockerd`
-/// starts its own containerd, with its `overlay2` storage, no bridge and no
-/// iptables; the `docker` CLI loads the standard `alpine` image from an
-/// archive, runs containers of it through containerd's runc shim and runc,
-/// with no network and with the host's, and builds an image from a
+/// starts its own containerd, with its `overlay2` storage, its bridge and
+/// its iptables rules; the `docker` CLI loads the standard `alpine` image
+/// from an archive, runs containers of it through containerd's runc shim
+/// and runc, with no network, the host's and the default bridge's, and
+/// builds an image from a
 /// Dockerfile with BuildKit (through the buildx plugin), whose `RUN` step
 /// runs in a container and whose `COPY` takes a file of the build context;
 /// a container of the built image runs. Docker Compose (the CLI's plugin)
 /// brings up a project of two services sharing a named volume, one built,
 /// the second started once the first completed, each with its own exit
-/// status, and takes it down with its volume. Each container's
-/// exit status is `docker`'s, and nothing is left behind.
+/// status, and takes it down with its volume; a second project's services
+/// on a bridge network reach each other by name (Docker's DNS), and one's
+/// port, published on the Mac's loopback, answers a client on the Mac.
+/// Each container's exit status is `docker`'s, and nothing is left behind.
 #[test]
 fn alpine_docker_runs_and_builds_images() {
     if !fetched_program_tests("FWE_DOCKER_TESTS") {
@@ -5857,10 +6086,19 @@ fn alpine_docker_runs_and_builds_images() {
     alpine_oci_archive("docker", &root.join("tmp/alpine.tar"), true);
     let context = root.join("tmp/context");
     std::fs::create_dir_all(&context).unwrap();
-    std::fs::write(context.join("Dockerfile"), DOCKERFILE).unwrap();
+    let (release, image) = alpine_release("docker");
+    std::fs::write(context.join("Dockerfile"), DOCKERFILE.replace("@IMAGE@", &image)).unwrap();
     std::fs::write(context.join("greeting.txt"), "from the context\n").unwrap();
     std::fs::create_dir_all(root.join("tmp/compose")).unwrap();
-    std::fs::write(root.join("tmp/compose/compose.yaml"), COMPOSE).unwrap();
+    std::fs::write(root.join("tmp/compose/compose.yaml"), COMPOSE.replace("@IMAGE@", &image))
+        .unwrap();
+    let port = free_port();
+    std::fs::create_dir_all(root.join("tmp/net")).unwrap();
+    std::fs::write(
+        root.join("tmp/net/compose.yaml"),
+        COMPOSE_NET.replace("@IMAGE@", &image).replace("@PORT@", &port.to_string()),
+    )
+    .unwrap();
     std::fs::create_dir_all(root.join("root")).unwrap();
     let _workload = workload();
     // Each process's calls, for a step that fails: the daemon's (containerd's,
@@ -5876,8 +6114,7 @@ fn alpine_docker_runs_and_builds_images() {
     };
     let log = std::fs::File::create(root.join("tmp/dockerd.log")).unwrap();
     let mut daemon = fwe("usr/bin/dockerd", "dockerd.trace")
-        .args(["--debug", "--bridge=none", "--iptables=false", "--ip6tables=false"])
-        .args(["--storage-driver=overlay2"])
+        .args(["--debug", "--storage-driver=overlay2"])
         .stdin(Stdio::null())
         .stdout(log.try_clone().unwrap())
         .stderr(log)
@@ -5915,8 +6152,11 @@ fn alpine_docker_runs_and_builds_images() {
     let info = docker(&["info", "--format", "{{.Driver}} {{.CgroupVersion}} {{.Name}}"], 0);
     let loaded = docker(&["load", "-i", "/tmp/alpine.tar"], 0);
     let images = docker(&["images", "--format", "{{.Repository}}:{{.Tag}}"], 0);
-    let run = docker(&["run", "--rm", "--network=none", "alpine:3.20", "sh", "-c", IN_DOCKER], 5);
-    let host = docker(&["run", "--rm", "--network=host", "alpine:3.20", "hostname"], 0);
+    let run = docker(&["run", "--rm", "--network=none", &image, "sh", "-c", IN_DOCKER], 5);
+    let host = docker(&["run", "--rm", "--network=host", &image, "hostname"], 0);
+    // The default bridge: an address of its network, a route by its
+    // gateway.
+    let bridged = docker(&["run", "--rm", &image, "sh", "-c", BRIDGED], 0);
     let built = docker(&["build", "--network=none", "-t", "fwe-built:1", "/tmp/context"], 0);
     let ran = docker(&["run", "--rm", "--network=none", "fwe-built:1"], 0);
     let compose = ["compose", "-p", "fwe", "-f", "/tmp/compose/compose.yaml"];
@@ -5926,6 +6166,12 @@ fn alpine_docker_runs_and_builds_images() {
         0,
     );
     let down = docker(&[&compose[..], &["down", "--volumes"]].concat(), 0);
+    let net = ["compose", "-p", "fwenet", "-f", "/tmp/net/compose.yaml"];
+    let web = docker(&[&net[..], &["up", "-d", "web"]].concat(), 0);
+    let by_name = docker(&[&net[..], &["run", "--rm", "client"]].concat(), 0);
+    let from_mac = http_get_from_the_mac(port);
+    let net_down = docker(&[&net[..], &["down"]].concat(), 0);
+    let networks = docker(&["network", "ls", "--format", "{{.Name}}"], 0);
     let after = docker(&["ps", "-a", "--format", "{{.ID}}"], 0);
     let volumes = docker(&["volume", "ls", "-q"], 0);
     // SAFETY: plain call, to the daemon this test started.
@@ -5958,16 +6204,17 @@ fn alpine_docker_runs_and_builds_images() {
     let info = stdout(&info);
     let name = info.split_whitespace().nth(2).unwrap_or_default().to_string();
     assert!(info.starts_with("overlay2 2 "), "{info}");
-    assert!(stdout(&loaded).contains("Loaded image: alpine:3.20"), "{}", stdout(&loaded));
-    assert_eq!(stdout(&images), "alpine:3.20\n");
+    assert!(stdout(&loaded).contains(&format!("Loaded image: {image}")), "{}", stdout(&loaded));
+    assert_eq!(stdout(&images), format!("{image}\n"));
     // Docker's default seccomp profile, and no `no_new_privs`.
     assert_eq!(
         stdout(&run),
-        "3.20.10\npid 1\n0\nNoNewPrivs:\t0\nSeccomp:\t2\n1\nwritable\nroot on overlay\n"
+        format!("{release}\npid 1\n0\nNoNewPrivs:\t0\nSeccomp:\t2\n1\nwritable\nroot on overlay\n")
     );
     assert_eq!(run.status.code(), Some(5));
     // The host's network, and with it its name.
     assert_eq!(stdout(&host), format!("{name}\n"));
+    assert_eq!(stdout(&bridged), "172.17.0.2/16\n1\n");
     assert_eq!(built.status.code(), Some(0));
     assert_eq!(stdout(&ran), "built\nfrom the context\n");
     let up = stdout(&up);
@@ -5976,6 +6223,14 @@ fn alpine_docker_runs_and_builds_images() {
     codes.sort();
     assert_eq!(codes, ["reader 6", "store 0"]);
     assert_eq!(down.status.code(), Some(0));
+    assert_eq!(web.status.code(), Some(0));
+    assert_eq!(stdout(&by_name), "from web\n");
+    assert_eq!(from_mac, "from web\n");
+    assert_eq!(net_down.status.code(), Some(0));
+    let networks = stdout(&networks);
+    let mut networks: Vec<&str> = networks.lines().collect();
+    networks.sort();
+    assert_eq!(networks, ["bridge", "host", "none"]);
     assert_eq!(stdout(&after), "");
     assert_eq!(stdout(&volumes), "");
     assert!(ended.is_some_and(|s| s.success()), "dockerd did not end cleanly: {ended:?}");
@@ -6268,8 +6523,9 @@ fn debian_podman_runs_in_the_vm() {
         let _ = std::fs::copy(root.join("tmp/podman.trace"), kept.join("debian-run.trace"));
     }
     let _ = std::fs::remove_dir_all(&root);
-    assert!(stdout(&loaded).contains("alpine:3.20"), "{}", stdout(&loaded));
-    assert_eq!(stdout(&run), "3.20.10\npid 1\n0\n");
+    let (release, tag) = alpine_release("podman");
+    assert!(stdout(&loaded).contains(&tag), "{}", stdout(&loaded));
+    assert_eq!(stdout(&run), format!("{release}\npid 1\n0\n"));
     assert_eq!(run.status.code(), Some(3));
 }
 

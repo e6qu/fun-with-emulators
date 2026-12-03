@@ -1,19 +1,27 @@
-# Alpine Linux 3.20 aarch64 files the Docker test fetches from
+# Alpine Linux 3.24 aarch64 files the Docker test fetches from
 # https://dl-cdn.alpinelinux.org/alpine/: the minirootfs (the root filesystem
 # of the standard `alpine` image), Docker Engine (dockerd), the docker CLI
-# with its buildx and compose plugins, containerd, runc, tini and iptables
-# with their libraries. Each line is a path under that URL and the file's
-# SHA-256. 3.20 is past its end of life, so these files no longer change.
-v3.20/releases/aarch64/alpine-minirootfs-3.20.10-aarch64.tar.gz 61ac877fdbcee6914731bc22a4ed5668ea3470f201f97a7078931c48b71bbeec
-v3.20/community/aarch64/docker-engine-26.1.5-r0.apk c98573353b267f96c5932b95145744fbea9fae0e3419ffd9503bc2325df861fc
-v3.20/community/aarch64/docker-cli-26.1.5-r0.apk ca1df8dc4aa2780aab6b4efe3b78b2e73189e8d62bf7b4d96fc1b137569b44f7
-v3.20/community/aarch64/docker-cli-buildx-0.14.0-r3.apk cbd178e0c3fda0c302e12103fc6895066244c693246fa7bfec8a3f71648823af
-v3.20/community/aarch64/docker-cli-compose-2.27.0-r3.apk 731463721450903a65f6bd6e2eeb490d34c5ae0151b0aa7aa4b6103d7cd450d6
-v3.20/community/aarch64/containerd-1.7.17-r2.apk d7d5f399dc2e2d7af7206c51b788ed06991aa2dfe022a014c125bafbe49fdbe6
-v3.20/community/aarch64/runc-1.1.14-r0.apk 25551850e3490e8722c462b49483e31a113a8c1ab4d93fb626e3725fcddb0a6f
-v3.20/community/aarch64/tini-static-0.19.0-r3.apk ec7468e5aa5c8d580929464c26c7e9d1df1f2944b25e1a5a91a23fe7bf8b679c
-v3.20/main/aarch64/iptables-1.8.10-r3.apk 8847bfc716cdeef79c2829dc1e850447e0289137d3472e26a6f7fa5ce69e51be
-v3.20/main/aarch64/libmnl-1.0.5-r2.apk 0136c982ed2e1b1daa3f0c8f5857584796eb627e7feec67bf0df48cfc0d22e80
-v3.20/main/aarch64/libnftnl-1.2.6-r0.apk a2df3702ab7809899486be6d1d2366d1c50ba2862523fd092bf4088aa3a47672
-v3.20/main/aarch64/libxtables-1.8.10-r3.apk 49999935f1f5175068823fea77d15e06ea1924cb9836f97f04567811c403eaba
-v3.20/main/aarch64/libseccomp-2.5.5-r1.apk 8ccd1bd0dbe018a5b4f07ee9c2ffb4fe2805ecfe22e004dd301870d47e14618b
+# with its buildx and compose plugins, containerd, runc, tini, iptables and
+# iproute2 with their libraries. Each line is a path under that URL and the
+# file's SHA-256.
+v3.24/releases/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz 4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de
+v3.24/community/aarch64/docker-engine-29.9.3-r1.apk c1e681aa91897bf2cabb6d2f5d32a206623100724f2d3c8d89b5451cb33a5478
+v3.24/community/aarch64/docker-cli-29.9.3-r1.apk 6d943bbbb45c9fce457caffe1effa9cce001dff4f6ef2241bcb6d6392e5d092e
+v3.24/community/aarch64/docker-cli-buildx-0.38.1-r0.apk 4f5cbf73f1b748fefa00590a78dc0d4835824316b7e9c527365dac7376687e5e
+v3.24/community/aarch64/docker-cli-compose-5.7.2-r0.apk 2a88b9de9ede7064e4f8b74200ebaaf4acd596617ca8dc8a6f905b6b2861b6cb
+v3.24/community/aarch64/containerd-2.3.7-r0.apk 6ec45c52859e40f2b2ecf23a9be1d45d2199a86a5caa00f31586a29a53725646
+v3.24/community/aarch64/runc-1.4.4-r0.apk 3b9e0ba89e287660343c1c867691fe8a8af67b2cec87da33d3e9970456417924
+v3.24/community/aarch64/tini-static-0.19.0-r3.apk 1cab1e98b70661fb92f53309f2dd7c2526c615eca9a1f57badc86b66f90607bc
+v3.24/main/aarch64/iptables-1.8.13-r0.apk 9d22aef2e74346e9d537f6dc964786ab14b35580e3ccc0e4001dc3a725e8fe77
+v3.24/main/aarch64/iproute2-7.0.0-r0.apk fbcfeece6ecf0d8273e946dcfbafc22c5a86982273f6e7763db06a52a329786b
+v3.24/main/aarch64/ca-certificates-20261020-r0.apk 6e3a34ed8b40718f9b9291319f7890638156a3d63807284a66d9672d3a8b1d3e
+v3.24/main/aarch64/libseccomp-2.6.1-r0.apk 9a2a2a5ff3b17ca394a484a5905bceaa57c7d4d392079f07d68a03e44cdcdcd6
+v3.24/main/aarch64/libmnl-1.0.5-r2.apk 0ca382c70f78affef3a4a28016aab25ad8c3ccf1bcdad59f3968d4536a7b2478
+v3.24/main/aarch64/libnftnl-1.3.1-r0.apk 8b31395671e910c294d7f0e29d3ac3c7efe9d89264db255f39aa9944dd4b6cac
+v3.24/main/aarch64/libxtables-1.8.13-r0.apk 7535f18d9c7229178bc5e3809e5fea171033e33dfa054d88846512e1f25eefa8
+v3.24/main/aarch64/iproute2-minimal-7.0.0-r0.apk 5ef23a7fd11df32dae739de6f3faca463711809eeab0391c38ad268636ee0b70
+v3.24/main/aarch64/iproute2-tc-7.0.0-r0.apk 748f12e0d0f13503f113e36fe4f8e287541c5d51d8c9c8fae1e2dcf31a7db903
+v3.24/main/aarch64/iproute2-ss-7.0.0-r0.apk aedabd90cdd393d3c90c3dd71d60d25722ab229e6b6e3e112c820f20c9b778dc
+v3.24/main/aarch64/libcap2-2.78-r0.apk e13be383f18b1fcfe895361d816ff7cfd2b3c265e442bb371c4a234b29b0e4a9
+v3.24/main/aarch64/libelf-0.195-r0.apk 1c108314af454a885ac0b053201db57027470c4f2309412c016897e2a2bf5d0e
+v3.24/main/aarch64/zstd-libs-1.6.0-r1.apk 923a9b5fffbc8272ce65b67fa7f768a9e3ea55c395b36030dc11635f29645eae
