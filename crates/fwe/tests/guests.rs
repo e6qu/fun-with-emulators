@@ -5369,8 +5369,9 @@ const POD_SERVER: &str = "while :; do printf 'HTTP/1.0 200 OK\\r\\n\\r\\nfrom th
 /// `FWE_PODMAN_TESTS` is set (CI's `podman` job): a network of its own, a
 /// pod on it with a port published on the Mac's loopback and a server in
 /// it, and a container on the network that reaches the pod by its name;
-/// a client on the Mac reaches the server through the published port.
-/// Taking the pod and network down leaves nothing behind.
+/// a client on the Mac reaches the server through the published port,
+/// and before the server starts (the pod started, its port published) is
+/// reset. Taking the pod and network down leaves nothing behind.
 #[test]
 fn alpine_podman_runs_a_pod_on_a_network() {
     if !fetched_program_tests("FWE_PODMAN_TESTS") {
@@ -5436,12 +5437,15 @@ fn alpine_podman_runs_a_pod_on_a_network() {
     let network = podman(&["network", "create", "fwenet"]);
     let published = format!("127.0.0.1:{port}:8080");
     let pod = podman(&["pod", "create", "--name", "web", "--network", "fwenet", "-p", &published]);
+    let started = podman(&["pod", "start", "web"]);
+    let before = mac_connection_ends(port);
     let server =
         podman(&["run", "-d", "--pod", "web", "--name", "server", &image, "sh", "-c", POD_SERVER]);
     let by_name =
         podman(&["run", "--rm", "--network", "fwenet", &image, "wget", "-qO-", "http://web:8080/"]);
     let from_mac = http_get_from_the_mac(port);
-    let passed = stdout(&by_name) == "from the pod\n" && from_mac == "from the pod\n";
+    let passed =
+        stdout(&by_name) == "from the pod\n" && from_mac == "from the pod\n" && before == "reset";
     if !passed {
         keep(&root.join("run/containers/networks"));
         // The rules netavark made, as the initial namespace has them.
@@ -5477,9 +5481,12 @@ fn alpine_podman_runs_a_pod_on_a_network() {
     }
     let _ = std::fs::remove_dir_all(&root);
     assert!(stdout(&loaded).contains(&image), "{}", stdout(&loaded));
-    for (what, out) in [("network", &network), ("pod", &pod), ("server", &server)] {
+    for (what, out) in
+        [("network", &network), ("pod", &pod), ("started", &started), ("server", &server)]
+    {
         assert_eq!(out.status.code(), Some(0), "{what}");
     }
+    assert_eq!(before, "reset", "a connection with no server behind the port");
     assert_eq!(stdout(&by_name), "from the pod\n");
     assert_eq!(from_mac, "from the pod\n");
     assert_eq!(pod_rm.status.code(), Some(0));
@@ -6319,6 +6326,32 @@ fn http_get_from_the_mac(port: u16) -> String {
             other if Instant::now() > until => return format!("{other:?}"),
             _ => std::thread::sleep(Duration::from_millis(500)),
         }
+    }
+}
+
+/// How a connection from the Mac to `127.0.0.1:port` with a request on
+/// it ends: `reset`, `closed` (end of file), `answered`, or the error.
+fn mac_connection_ends(port: u16) -> String {
+    use std::io::{Read, Write};
+    let got = std::net::TcpStream::connect(("127.0.0.1", port)).and_then(|mut c| {
+        c.set_read_timeout(Some(Duration::from_secs(10)))?;
+        c.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
+        let mut b = [0u8; 64];
+        c.read(&mut b)
+    });
+    match got {
+        Ok(0) => "closed".into(),
+        Ok(_) => "answered".into(),
+        // (A write after the reset is `EPIPE`.)
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            "reset".into()
+        }
+        Err(e) => format!("{e:?}"),
     }
 }
 

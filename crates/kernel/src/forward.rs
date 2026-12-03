@@ -408,11 +408,26 @@ fn plain(fd: i32) -> bool {
 }
 
 /// Relay connection `c`, from the Mac, to where the rules send it; one
-/// they do not translate is refused (closed).
+/// they do not translate, or that finds nothing listening there, is reset
+/// (as Linux answers its SYN).
 fn relay(c: i32) {
     let close = |fd: i32| {
         // SAFETY: a descriptor of this relay's.
         unsafe { libc::close(fd) };
+    };
+    let reset = |fd: i32| {
+        let none = libc::linger { l_onoff: 1, l_linger: 0 };
+        // SAFETY: a descriptor of this relay's; an option of its size.
+        unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                (&raw const none).cast(),
+                std::mem::size_of::<libc::linger>() as libc::socklen_t,
+            );
+            libc::close(fd);
+        }
     };
     let note = |what: &str| {
         if crate::trace::file().is_some() {
@@ -427,7 +442,7 @@ fn relay(c: i32) {
         Ok(Some(t)) => t,
         other => {
             note(&format!("refused, the rules: {:?}", other.map(|t| t.is_some())));
-            return close(c);
+            return reset(c);
         }
     };
     if !plain(c) {
@@ -471,7 +486,7 @@ fn relay(c: i32) {
             crate::netlinks::forget_paths(t.key, port);
         }
         close(s);
-        return close(c);
+        return reset(c);
     }
     note(&format!(
         "to {:?} in {:?}",
