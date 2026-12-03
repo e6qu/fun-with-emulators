@@ -3169,11 +3169,38 @@ fn fast_open_connects_and_sends() {
     c_guest_prints("sockopts", &["fastopen"], "fast open: sent 5, read 5, again -1 errno 106\n");
 }
 
+/// The guest's initial network namespace, which every fwe process shares:
+/// a test that changes its links holds this for writing, one that compares
+/// what it lists, for reading.
+#[allow(clippy::disallowed_types)] // the test process forks only to run a program
+static INITIAL_NET: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Links of the guest's initial namespace (guests/c/veth.c `initial`), as
+/// rootful Podman makes its network's and aardvark-dns serves it: servers
+/// bound to a bridge's address there answer a namespace on the bridge, by
+/// datagram from that address and port (as a resolver checks), and by
+/// stream; the pair to the namespace goes with it (`ENODEV` deleting it).
+#[test]
+fn links_of_the_initial_namespace_serve_a_namespace() {
+    let _changing = INITIAL_NET.write().unwrap_or_else(|e| e.into_inner());
+    c_guest_prints_on(
+        Libc::Glibc,
+        "veth",
+        &["initial"],
+        "initial: setup 0 0 0 0 0, bound 0 1\n\
+         namespace: setup 0, answer a from the gateway's port 1\n\
+         namespace: stream from the gateway: s\n\
+         initial: datagram q from the client's address 1; namespace exited 0\n\
+         initial: deleted -19 0\n",
+    );
+}
+
 /// Netlink (what `getifaddrs` reads) and `SIOCGIFCONF` list the same
 /// interfaces and addresses, the host's in the initial network namespace
 /// and `lo` in a new one, whose MTU netlink reports as `SIOCSIFMTU` set it.
 #[test]
 fn interface_views_agree() {
+    let _comparing = INITIAL_NET.read().unwrap_or_else(|e| e.into_inner());
     c_guest_prints(
         "ifaces",
         &[],
@@ -5232,11 +5259,16 @@ fn alpine_podman_runs_a_pod_on_a_network() {
         );
         if !out.status.success() {
             print_last_calls(&trace);
-            let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("podman-traces");
-            let _ = std::fs::create_dir_all(&kept);
-            let _ = std::fs::copy(&trace, kept.join(trace.file_name().unwrap()));
         }
         out
+    };
+    // What the steps and the daemons they started did, and the network's
+    // name configuration, kept for a failing test: a step's daemon (conmon,
+    // aardvark-dns) goes on writing its step's trace.
+    let keep = |what: &Path| {
+        let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("podman-traces");
+        let _ = std::fs::create_dir_all(&kept);
+        let _ = Command::new("cp").arg("-R").arg(what).arg(&kept).status();
     };
     let loaded = podman(&["load", "-i", "/tmp/alpine.tar"]);
     let network = podman(&["network", "create", "fwenet"]);
@@ -5247,9 +5279,30 @@ fn alpine_podman_runs_a_pod_on_a_network() {
     let by_name =
         podman(&["run", "--rm", "--network", "fwenet", &image, "wget", "-qO-", "http://web:8080/"]);
     let from_mac = http_get_from_the_mac(port);
+    let passed = stdout(&by_name) == "from the pod\n" && from_mac == "from the pod\n";
+    if !passed {
+        keep(&root.join("run/containers/networks"));
+        let containers = root.join("var/lib/containers/storage/overlay-containers");
+        for c in std::fs::read_dir(&containers).into_iter().flatten().flatten() {
+            let resolv = c.path().join("userdata/resolv.conf");
+            let name = c.file_name().to_string_lossy().chars().take(12).collect::<String>();
+            let at = Path::new(env!("CARGO_TARGET_TMPDIR")).join("podman-traces").join(name);
+            let _ = std::fs::create_dir_all(&at);
+            let _ = std::fs::copy(&resolv, at.join("resolv.conf"));
+        }
+    }
     let pod_rm = podman(&["pod", "rm", "-f", "-t", "0", "web"]);
     let network_rm = podman(&["network", "rm", "fwenet"]);
     let left = podman(&["ps", "-a", "--format", "{{.ID}}"]);
+    if !passed
+        || [&network, &pod, &server, &pod_rm, &network_rm].iter().any(|o| !o.status.success())
+    {
+        for t in std::fs::read_dir(root.join("tmp")).into_iter().flatten().flatten() {
+            if t.file_name().to_string_lossy().ends_with(".trace") {
+                keep(&t.path());
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(&root);
     assert!(stdout(&loaded).contains(&image), "{}", stdout(&loaded));
     for (what, out) in [("network", &network), ("pod", &pod), ("server", &server)] {

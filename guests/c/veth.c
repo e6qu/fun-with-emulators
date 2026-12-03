@@ -16,6 +16,12 @@
  * through that socket. The pair lasts while the mount or a descriptor
  * holds the namespace, and goes with it.
  *
+ * With the argument `initial`, as rootful Podman and its aardvark-dns do
+ * in the initial namespace: a bridge with a gateway address there, a
+ * child namespace on it, and servers bound to the gateway's address that
+ * the child reaches by datagram and stream, its answers from that address
+ * (as a resolver checks them).
+ *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */
 
@@ -489,7 +495,69 @@ static void *bind_own_net(void *path) {
     return 0;
 }
 
-int main(void) {
+int getpid(void);
+
+/* A link, a namespace and servers in the initial namespace (`initial`). */
+static int initial(void) {
+    char br[16], hv[16], a1[32];
+    int id = getpid();
+    snprintf(br, sizeof br, "ib%d", id % 100000);
+    snprintf(hv, sizeof hv, "iv%d", id % 100000);
+    /* 198.18.0.0/15 is for tests (RFC 2544); a subnet of the process's. */
+    unsigned gw = ip(198, 18, (unsigned)(id % 250 + 1), 1);
+    unsigned cl = ip(198, 18, (unsigned)(id % 250 + 1), 2);
+    int ready[2], go[2], st;
+    pipe(ready), pipe(go);
+    int c = fork();
+    if (c == 0) {
+        if (unshare(CLONE_NEWNET) != 0) _exit(10);
+        signal_to(ready[1]);
+        wait_on(go[0]);
+        int e = add_addr("eth0", cl, 24) || set_up("eth0", 0) || lo_up();
+        int u = socket(AF_INET, SOCK_DGRAM, 0);
+        struct sockaddr_in to = at(gw, 5353), from;
+        sendto(u, "q", 1, 0, &to, sizeof to);
+        socklen_t n = sizeof from;
+        char buf[8];
+        long got = recvfrom(u, buf, sizeof buf, 0, &from, &n);
+        printf("namespace: setup %d, answer %.*s from the gateway's port %d\n", e,
+               (int)(got > 0 ? got : 0), buf,
+               from.sin_addr == gw && from.sin_port == htons(5353));
+        int t = dial(at(gw, 5354));
+        got = t < 0 ? 0 : recv(t, buf, sizeof buf, 0);
+        printf("namespace: stream from the gateway: %.*s\n", (int)(got > 0 ? got : 0), buf);
+        fflush(0);
+        _exit(0);
+    }
+    wait_on(ready[0]);
+    int e1 = add_bridge(br), e2 = add_addr(br, gw, 24), e3 = set_up(br, 0);
+    int e4 = add_veth(hv, "eth0", c), e5 = set_up(hv, br);
+    int u = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in a = at(gw, 5353), peer;
+    int e6 = bind(u, &a, sizeof a);
+    int t = serve(at(gw, 5354));
+    printf("initial: setup %d %d %d %d %d, bound %d %d\n", e1, e2, e3, e4, e5, e6, t >= 0);
+    fflush(0);
+    signal_to(go[1]);
+    socklen_t n = sizeof peer;
+    char buf[8];
+    long got = recvfrom(u, buf, sizeof buf, 0, &peer, &n);
+    sendto(u, "a", 1, 0, &peer, n);
+    int from_client = peer.sin_addr == cl;
+    n = sizeof peer;
+    int s = accept(t, &peer, &n);
+    send(s, "s", 1, 0);
+    close(s);
+    waitpid(c, &st, 0);
+    printf("initial: datagram %.*s from the client's address %d; namespace exited %d\n",
+           (int)(got > 0 ? got : 0), buf, from_client, st);
+    printf("initial: deleted %d %d\n", del_link(hv), del_link(br));
+    (void)a1;
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "initial") == 0) return initial();
     if (unshare(CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS) != 0) {
         printf("unshare: errno %d\n", errno);
         return 1;
