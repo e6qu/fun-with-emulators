@@ -5898,9 +5898,13 @@ fn runsc_do_makes_its_network_as_root_with_runsc() {
 /// `nat` `OUTPUT` rule (the root's `iptables`) moves UDP to
 /// 127.0.0.11:53 to port 5353 there, a client sending to port 53, and one
 /// connected there, are answered from 127.0.0.11:53
-/// (`guests/c/dnatreply.c`).
+/// (`guests/c/dnatreply.c`). On the Docker root (fetched), only where
+/// `FWE_DOCKER_TESTS` is set (CI's `docker` job).
 #[test]
-fn alpine_dnat_replies_come_from_where_they_were_sent() {
+fn alpine_docker_dnat_replies_come_from_where_they_were_sent() {
+    if !fetched_program_tests("FWE_DOCKER_TESTS") {
+        return;
+    }
     let prog = build_c_dynamic("dnatreply", Libc::Musl, true);
     let root = std::env::temp_dir().join(format!("fwe-dnat-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
