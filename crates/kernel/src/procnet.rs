@@ -453,7 +453,10 @@ fn sockets(net: Option<&Record<Net>>, guest: GuestPath) -> Vec<Sock> {
                 let proto = if s.kind == fwe_abi::socket::SOCK_STREAM { 6 } else { 17 };
                 for end in [&mut s.local, &mut s.remote] {
                     if let Some(((_, p), _)) =
-                        ports.iter().find(|((pr, _), host)| *pr == proto && **host == end.1)
+                        // (A port of IPv6's is keyed with 0x80.)
+                        ports
+                            .iter()
+                            .find(|((pr, _), host)| *pr & !0x80 == proto && **host == end.1)
                     {
                         end.1 = *p;
                     }

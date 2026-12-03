@@ -3208,6 +3208,39 @@ fn links_of_the_initial_namespace_serve_a_namespace() {
     );
 }
 
+/// An IPv6 socket on the wildcard in a namespace takes IPv4 too, as a
+/// pod's server listens (busybox `nc -l`): reached over a bridge of the
+/// initial namespace by IPv4, its peer named as an IPv4-mapped address,
+/// and on the namespace's loopback by IPv4 and IPv6, an IPv6 client and
+/// its peer naming each other `::1`; an `IPV6_V6ONLY` one refuses IPv4,
+/// and shares a port with an IPv4 socket, each reached by its family; a
+/// dual-stack socket's port is not an IPv4 socket's to bind; and
+/// `IPV6_V6ONLY` reads back as set, and is refused once bound.
+#[test]
+fn a_dual_stack_socket_in_a_namespace_takes_ipv4() {
+    let _changing = INITIAL_NET.write().unwrap_or_else(|e| e.into_inner());
+    c_guest_prints_on(
+        Libc::Glibc,
+        "veth",
+        &["dual"],
+        "initial: setup 0 0 0 0 0\n\
+         namespace: setup 0, servers 1 1\n\
+         namespace: accepted by IPv4 1, its peer the gateway, mapped 1\n\
+         initial: IPv4 over the bridge: d (0)\n\
+         namespace: IPv4 loopback: 4 (0)\n\
+         namespace: IPv6 loopback: 6 (0)\n\
+         namespace: IPv6 names: client ::1 1, its peer [::1]:8080 1, accepted from it 1, \
+         at [::1]:8080 1\n\
+         namespace: accepted 1 1; IPv6 only, by IPv4: -111, by IPv6: 1\n\
+         namespace: port 8082 by IPv4 and by IPv6 only: 1 1\n\
+         namespace: 8082 by IPv4: a (0)\n\
+         namespace: 8082 by IPv6: b (0)\n\
+         namespace: IPv4 on the dual-stack port: -98; IPV6_V6ONLY reads 1, changed once \
+         bound -22\n\
+         initial: namespace exited 0; deleted -19 0\n",
+    );
+}
+
 /// Netlink (what `getifaddrs` reads) and `SIOCGIFCONF` list the same
 /// interfaces and addresses, the host's in the initial network namespace
 /// and `lo` in a new one, whose MTU netlink reports as `SIOCSIFMTU` set it.

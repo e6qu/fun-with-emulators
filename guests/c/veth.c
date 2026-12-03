@@ -22,6 +22,15 @@
  * the child reaches by datagram and stream, its answers from that address
  * (as a resolver checks them).
  *
+ * With the argument `dual`, as a pod's server listens: a namespace on a
+ * bridge of the initial namespace has an IPv6 socket on the wildcard,
+ * which takes IPv4 too, reached over the bridge by IPv4 (its peer named
+ * as an IPv4-mapped address) and on the namespace's loopback by IPv4
+ * and IPv6 (an IPv6 client and its peer naming each other ::1); an
+ * `IPV6_V6ONLY` one beside it refuses IPv4; an IPv4 socket and an
+ * `IPV6_V6ONLY` one share a port, each reached by its own family; and
+ * a dual-stack socket's port is not an IPv4 socket's to bind.
+ *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */
 
@@ -33,6 +42,13 @@ struct sockaddr_in {
     unsigned short sin_port;
     unsigned sin_addr;
     unsigned char zero[8];
+};
+struct sockaddr_in6 {
+    unsigned short sin6_family;
+    unsigned short sin6_port;
+    unsigned sin6_flowinfo;
+    unsigned char sin6_addr[16];
+    unsigned sin6_scope_id;
 };
 struct sockaddr_nl {
     unsigned short nl_family;
@@ -54,6 +70,7 @@ int socket(int domain, int type, int protocol);
 int bind(int fd, const void *addr, socklen_t len);
 int listen(int fd, int backlog);
 int setsockopt(int fd, int level, int name, const void *value, socklen_t len);
+int getsockopt(int fd, int level, int name, void *value, socklen_t *len);
 #define SOL_SOCKET 1
 #define SO_REUSEADDR 2
 int accept(int fd, void *addr, socklen_t *len);
@@ -89,10 +106,14 @@ int snprintf(char *s, size_t n, const char *format, ...);
 int fflush(void *stream);
 void *memset(void *s, int c, size_t n);
 void *memcpy(void *d, const void *s, size_t n);
+int memcmp(const void *a, const void *b, size_t n);
 size_t strlen(const char *s);
 int strcmp(const char *a, const char *b);
 
 #define AF_INET 2
+#define AF_INET6 10
+#define IPPROTO_IPV6 41
+#define IPV6_V6ONLY 26
 #define AF_NETLINK 16
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
@@ -576,8 +597,157 @@ static int initial(void) {
     return 0;
 }
 
+/* An IPv6 stream server on the wildcard at `port`, `IPV6_V6ONLY` if
+   `only`: the socket, or a negative errno. */
+static int serve6(unsigned short port, int only) {
+    int s = socket(AF_INET6, SOCK_STREAM, 0);
+    setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &only, sizeof only);
+    struct sockaddr_in6 a;
+    memset(&a, 0, sizeof a);
+    a.sin6_family = AF_INET6;
+    a.sin6_port = htons(port);
+    if (bind(s, &a, sizeof a) != 0 || listen(s, 4) != 0) return -errno;
+    return s;
+}
+
+/* A stream to [::1]:port: the socket, or a negative errno. */
+static int dial6_loopback(unsigned short port) {
+    int s = socket(AF_INET6, SOCK_STREAM, 0);
+    struct sockaddr_in6 a;
+    memset(&a, 0, sizeof a);
+    a.sin6_family = AF_INET6;
+    a.sin6_port = htons(port);
+    a.sin6_addr[15] = 1;
+    if (connect(s, &a, sizeof a) != 0) {
+        int e = errno;
+        close(s);
+        return -e;
+    }
+    return s;
+}
+
+/* Accept on `s`, send `what` and close: whether a connection came. */
+static int answer(int s, const char *what) {
+    int c = accept(s, 0, 0);
+    if (c < 0) return 0;
+    send(c, what, strlen(what), 0);
+    close(c);
+    return 1;
+}
+
+/* What a stream `t` (or a negative errno) reads. */
+static void show_read(const char *who, int t) {
+    char buf[8];
+    long got = t < 0 ? 0 : recv(t, buf, sizeof buf, 0);
+    printf("%s: %.*s (%d)\n", who, (int)(got > 0 ? got : 0), buf, t < 0 ? t : 0);
+    if (t >= 0) close(t);
+}
+
+/* Whether `a` is [::1], at `port` if not 0. */
+static int is_lo6(const struct sockaddr_in6 *a, unsigned short port) {
+    static const unsigned char one[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    return a->sin6_family == AF_INET6 && memcmp(a->sin6_addr, one, 16) == 0 &&
+           (port == 0 || a->sin6_port == htons(port));
+}
+
+/* An IPv6 server on the wildcard in a namespace, reached by IPv4 (`dual`). */
+static int dual_stack(void) {
+    char br[16], hv[16];
+    int id = getpid();
+    snprintf(br, sizeof br, "db%d", id % 100000);
+    snprintf(hv, sizeof hv, "dv%d", id % 100000);
+    unsigned gw = ip(198, 19, (unsigned)(id % 250 + 1), 1);
+    unsigned cl = ip(198, 19, (unsigned)(id % 250 + 1), 2);
+    int ready[2], go[2], bound[2], done[2], st;
+    pipe(ready), pipe(go), pipe(bound), pipe(done);
+    int c = fork();
+    if (c == 0) {
+        if (unshare(CLONE_NEWNET) != 0) _exit(10);
+        signal_to(ready[1]);
+        wait_on(go[0]);
+        int e = add_addr("eth0", cl, 24) || set_up("eth0", 0) || lo_up();
+        int s = serve6(8080, 0), only = serve6(8081, 1);
+        printf("namespace: setup %d, servers %d %d\n", e, s >= 0, only >= 0);
+        fflush(0);
+        signal_to(bound[1]);
+        /* The bridge's client, by IPv4: its address as an IPv4-mapped one. */
+        struct sockaddr_in6 peer;
+        socklen_t n = sizeof peer;
+        int a = accept(s, &peer, &n);
+        static const unsigned char prefix[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+        unsigned v4;
+        memcpy(&v4, peer.sin6_addr + 12, 4);
+        printf("namespace: accepted by IPv4 %d, its peer the gateway, mapped %d\n", a >= 0,
+               peer.sin6_family == AF_INET6 && memcmp(peer.sin6_addr, prefix, 12) == 0 &&
+                   v4 == gw);
+        fflush(0);
+        send(a, "d", 1, 0);
+        close(a);
+        /* Its own loopback, by IPv4 and by IPv6, once the client has said
+           what it read. */
+        wait_on(done[0]);
+        int t4 = dial(at(ip(127, 0, 0, 1), 8080));
+        int got4 = t4 >= 0 && answer(s, "4");
+        show_read("namespace: IPv4 loopback", t4);
+        int t6 = dial6_loopback(8080);
+        /* Both ends of an IPv6 connection named by ::1. */
+        struct sockaddr_in6 me6, to6, from6, at6;
+        socklen_t l1 = sizeof me6, l2 = sizeof to6, l3 = sizeof from6, l4 = sizeof at6;
+        getsockname(t6, &me6, &l1);
+        getpeername(t6, &to6, &l2);
+        int a6 = accept(s, &from6, &l3);
+        getsockname(a6, &at6, &l4);
+        int got6 = a6 >= 0;
+        send(a6, "6", 1, 0);
+        close(a6);
+        show_read("namespace: IPv6 loopback", t6);
+        printf("namespace: IPv6 names: client ::1 %d, its peer [::1]:8080 %d, accepted from it %d, "
+               "at [::1]:8080 %d\n",
+               is_lo6(&me6, 0), is_lo6(&to6, 8080),
+               is_lo6(&from6, 0) && from6.sin6_port == me6.sin6_port, is_lo6(&at6, 8080));
+        printf("namespace: accepted %d %d; IPv6 only, by IPv4: %d, by IPv6: %d\n", got4, got6,
+               dial(at(ip(127, 0, 0, 1), 8081)), (t6 = dial6_loopback(8081)) >= 0);
+        /* One port, an IPv4 socket's and an IPV6_V6ONLY one's. */
+        int s4 = serve(at(0, 8082)), s6 = serve6(8082, 1);
+        printf("namespace: port 8082 by IPv4 and by IPv6 only: %d %d\n", s4 >= 0, s6 >= 0);
+        int ta = dial(at(ip(127, 0, 0, 1), 8082));
+        answer(s4, "a");
+        show_read("namespace: 8082 by IPv4", ta);
+        int tb = dial6_loopback(8082);
+        answer(s6, "b");
+        show_read("namespace: 8082 by IPv6", tb);
+        /* The dual-stack socket's port is IPv4's too. */
+        int x = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in xa = at(0, 8080);
+        int xr = bind(x, &xa, sizeof xa) == 0 ? 0 : -errno;
+        int o = 0, z = 0;
+        socklen_t ol = sizeof o;
+        getsockopt(only, IPPROTO_IPV6, IPV6_V6ONLY, &o, &ol);
+        int zr = setsockopt(only, IPPROTO_IPV6, IPV6_V6ONLY, &z, sizeof z) == 0 ? 0 : -errno;
+        printf("namespace: IPv4 on the dual-stack port: %d; IPV6_V6ONLY reads %d, changed once "
+               "bound %d\n",
+               xr, o, zr);
+        fflush(0);
+        _exit(0);
+    }
+    wait_on(ready[0]);
+    int e1 = add_bridge(br), e2 = add_addr(br, gw, 24), e3 = set_up(br, 0);
+    int e4 = add_veth_on(hv, "eth0", c, -1, br), e5 = set_up(hv, 0);
+    printf("initial: setup %d %d %d %d %d\n", e1, e2, e3, e4, e5);
+    fflush(0);
+    signal_to(go[1]);
+    wait_on(bound[0]);
+    show_read("initial: IPv4 over the bridge", dial(at(cl, 8080)));
+    fflush(0);
+    signal_to(done[1]);
+    waitpid(c, &st, 0);
+    printf("initial: namespace exited %d; deleted %d %d\n", st, del_link(hv), del_link(br));
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "initial") == 0) return initial();
+    if (argc > 1 && strcmp(argv[1], "dual") == 0) return dual_stack();
     if (unshare(CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS) != 0) {
         printf("unshare: errno %d\n", errno);
         return 1;

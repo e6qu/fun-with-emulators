@@ -53,6 +53,10 @@ pub struct Net {
     /// The address each port bound to one is bound to (a port not here is
     /// bound to the wildcard address).
     pub at: std::collections::BTreeMap<(u8, u16), Vec<u8>>,
+    /// The ports bound by a dual-stack IPv6 socket (to the wildcard,
+    /// `IPV6_V6ONLY` off), whose host socket is on the IPv4-mapped
+    /// loopback, `::ffff:127.0.0.1`, which IPv4 clients reach too.
+    pub dual: std::collections::BTreeSet<(u8, u16)>,
     /// Its sysctls set (see [`crate::sysctl`]), by path under `/proc/sys`.
     pub sysctls: std::collections::BTreeMap<String, String>,
     /// `lo`'s MTU set (`SIOCSIFMTU`; 0: Linux's 65536).
@@ -96,6 +100,11 @@ impl Data for Net {
             e.u32(u32::from(*port));
             e.bytes(a);
         }
+        e.u64(self.dual.len() as u64);
+        for (p, port) in &self.dual {
+            e.u8(*p);
+            e.u32(u32::from(*port));
+        }
     }
     fn decode(d: &mut Dec) -> Self {
         let lo_up = d.bool();
@@ -108,7 +117,9 @@ impl Data for Net {
         let (lo_v4, lo_v6) = (d.bool(), d.bool());
         let n = d.count(13);
         let at = (0..n).map(|_| ((d.u8(), d.u32() as u16), d.bytes())).collect();
-        Net { lo_up, ports, at, sysctls, lo_mtu, lo_v4, lo_v6 }
+        let n = d.count(5);
+        let dual = (0..n).map(|_| (d.u8(), d.u32() as u16)).collect();
+        Net { lo_up, ports, at, dual, sysctls, lo_mtu, lo_v4, lo_v6 }
     }
 }
 

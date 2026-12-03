@@ -2205,8 +2205,9 @@ Sockets and terminals are the host's; fwe translates their interfaces
   and travel with it across `fork`, `execve` and `SCM_RIGHTS`.
 - **Network namespaces** (`crates/kernel/src/netns.rs`, mapping in
   [linux-on-macos.md](linux-on-macos.md#namespaces)): each has a record
-  of its own, with its port table (a namespace port to a host loopback
-  port, and the address it was bound at), its loopback's state and
+  of its own, with its port table (a namespace port of IPv4 or of IPv6
+  to a host loopback port, the address it was bound at, and whether a
+  dual-stack IPv6 socket holds it, which holds the port of both), its loopback's state and
   sysctls.
   - **Links** (`crates/kernel/src/netlinks.rs`): veth ends and bridges
     are rows of one record every fwe process shares, each naming its

@@ -1903,6 +1903,14 @@ flowchart LR
   mapped through the namespace's table, so each namespace has its own
   port 80 (a datagram socket's port the host chose when it first sent
   too). A port bound to an address is reached only at that address.
+- **IPv4 and IPv6** have each their ports, as on Linux: an IPv4 socket
+  and an `IPV6_V6ONLY` one share a number, and an IPv6 socket on the
+  wildcard takes IPv4 too (dual-stack), holding the number in both. An
+  IPv6 socket's host socket is on the IPv4-mapped loopback,
+  `::ffff:127.0.0.1`, which IPv4 and IPv6 clients alike reach; the table
+  says which reach it, fwe keeps the socket's `IPV6_V6ONLY`, and the
+  names are Linux's: an IPv4 peer's IPv4-mapped, an IPv6 one's its own
+  (`::1` on the loopback).
 - **Links:** veth ends and a bridge's ports join namespaces into a network
   segment, while they are up. A connection to an address on it goes to
   the host port behind that namespace's port. Its path, in a table every

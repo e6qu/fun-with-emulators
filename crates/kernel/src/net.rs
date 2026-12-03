@@ -1987,6 +1987,64 @@ fn udp_option(fd: i32, optname: u64) -> i32 {
 }
 
 /// The value fwe keeps for `fd` under `key` ([`kept_key`]), 0 if none.
+/// `IPV6_V6ONLY`'s key among the kept options ([`kept_key`]'s form).
+const V6ONLY_KEY: u64 = 41 << 32 | 26;
+
+/// Whether IPv6 socket `fd` takes IPv6 alone (`IPV6_V6ONLY`) as the guest
+/// set it: fwe's own record of it for a socket of a namespace of fwe's
+/// (whose host socket takes IPv4 as well, on the IPv4-mapped loopback),
+/// or for one bound to an address of the initial namespace's links
+/// ([`keep_v6only`]); else the host's.
+pub(crate) fn v6_only(fd: i32) -> bool {
+    if kept_value(fd, V6ONLY_KEY) != 0 {
+        return true;
+    }
+    if crate::netns::of(fd).is_some() {
+        return false;
+    }
+    host_v6only(fd)
+}
+
+/// The host's `IPV6_V6ONLY` of socket `fd`.
+fn host_v6only(fd: i32) -> bool {
+    let mut v: libc::c_int = 0;
+    let mut n = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: a valid out-parameter of the size given.
+    let r = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::IPPROTO_IPV6,
+            libc::IPV6_V6ONLY,
+            (&mut v as *mut libc::c_int).cast(),
+            &mut n,
+        )
+    };
+    r == 0 && v != 0
+}
+
+/// Before IPv6 socket `fd` of the initial namespace binds the IPv4-mapped
+/// loopback on the host: its `IPV6_V6ONLY` kept as fwe's, the host's off.
+pub(crate) fn keep_v6only(fd: i32) {
+    if !host_v6only(fd) {
+        return;
+    }
+    crate::sockstate::update(fd, |s| {
+        s.kept.retain(|&(o, _)| o != V6ONLY_KEY);
+        s.kept.push((V6ONLY_KEY, 1));
+    });
+    let zero: libc::c_int = 0;
+    // SAFETY: a valid option value on the guest's socket.
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::IPPROTO_IPV6,
+            libc::IPV6_V6ONLY,
+            (&zero as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
 fn kept_value(fd: i32, key: u64) -> i32 {
     crate::sockstate::with(fd, |s| s.kept.iter().find(|v| v.0 == key).map_or(0, |v| v.1))
         .unwrap_or(0)
@@ -2926,6 +2984,25 @@ pub unsafe fn setsockopt(
             Err(e) => err(e),
         };
     }
+    // `IPV6_V6ONLY` of a socket of a namespace of fwe's is fwe's to keep:
+    // its host socket takes IPv4 as well ([`v6_only`]). Linux refuses it
+    // once the socket has a port.
+    if level == 41 && optname == 26 && crate::netns::of(fd as i32).is_some() {
+        if optlen < 4 {
+            return err(errno::EINVAL);
+        }
+        let v: i32 = guest!(uaccess::read(optval));
+        if crate::netns::has_port(fd as i32) {
+            return err(errno::EINVAL);
+        }
+        crate::sockstate::update(fd as i32, |s| {
+            s.kept.retain(|&(o, _)| o != V6ONLY_KEY);
+            if v != 0 {
+                s.kept.push((V6ONLY_KEY, 1));
+            }
+        });
+        return 0;
+    }
     // A classic socket filter: `struct sock_fprog`, a count of
     // instructions and where they are.
     if level == SOL_SOCKET && optname == SO_ATTACH_FILTER {
@@ -3072,6 +3149,16 @@ pub unsafe fn getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen:
     }
     if optval == 0 && len > 0 {
         return err(errno::EFAULT);
+    }
+    if level == 41
+        && optname == 26
+        && (crate::netns::of(fd as i32).is_some() || kept_value(fd as i32, V6ONLY_KEY) != 0)
+    {
+        let v = v6_only(fd as i32) as i32;
+        let n = (len as usize).min(4);
+        guest!(uaccess::write_from(optval, &v.to_ne_bytes()[..n]));
+        guest!(uaccess::write(optlen, n as u32));
+        return 0;
     }
     let kept = kept_key(level, optname);
     if kept.is_some() || level == SOL_SOCKET && matches!(optname, 38 | 39) {

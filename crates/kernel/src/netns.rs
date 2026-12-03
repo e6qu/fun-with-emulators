@@ -173,12 +173,13 @@ fn proto(fd: i32) -> u8 {
 }
 
 /// An inet address in host layout: its family, port and whether it is a
-/// loopback or wildcard address.
+/// loopback or wildcard address, or (IPv6) an IPv4-mapped one.
 struct Inet {
     v6: bool,
     port: u16,
     loopback: bool,
     any: bool,
+    mapped: bool,
 }
 
 /// The family of host socket address `hb`.
@@ -202,6 +203,7 @@ fn parse(hb: &[u8]) -> Option<Inet> {
             port: u16::from_be_bytes([hb[2], hb[3]]),
             loopback: a[0] == 127,
             any: a == [0, 0, 0, 0],
+            mapped: false,
         });
     }
     if fam == libc::AF_INET6 {
@@ -214,6 +216,7 @@ fn parse(hb: &[u8]) -> Option<Inet> {
             port: u16::from_be_bytes([hb[2], hb[3]]),
             loopback,
             any: a.iter().all(|&b| b == 0),
+            mapped,
         });
     }
     None
@@ -232,9 +235,81 @@ fn set_loopback(hb: &mut [u8], v6: bool) {
     }
 }
 
+/// Make the address of an IPv6 socket's `hb` the IPv4-mapped loopback,
+/// `::ffff:127.0.0.1`: where a dual-stack socket of a namespace is bound
+/// on the host, which IPv4 clients reach too.
+fn set_mapped_loopback(hb: &mut [u8]) {
+    hb[8..24].copy_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1]);
+}
+
+/// Make the address the host's loopback: of IPv4, of IPv6, or for an IPv6
+/// socket reaching IPv4 (`mapped`), the IPv4-mapped one.
+fn set_host_loopback(hb: &mut [u8], v6: bool, mapped: bool) {
+    if v6 && mapped {
+        set_mapped_loopback(hb);
+    } else {
+        set_loopback(hb, v6);
+    }
+}
+
 /// The address of host socket address `hb`: 4 bytes, or 16 for IPv6.
 fn addr_of(hb: &[u8], v6: bool) -> Vec<u8> {
     if v6 { hb[8..24].to_vec() } else { hb[4..8].to_vec() }
+}
+
+/// The address `hb` names as routing sees it: an IPv4-mapped IPv6 one as
+/// its IPv4 address, which its packets are.
+fn route_addr(hb: &[u8], a: &Inet) -> Vec<u8> {
+    if a.mapped { hb[20..24].to_vec() } else { addr_of(hb, a.v6) }
+}
+
+/// Make the address of `hb` (of an IPv6 socket if `v6`) `a`: an IPv4
+/// address in an IPv6 socket's is its IPv4-mapped one.
+fn put_addr(hb: &mut [u8], a: &[u8], v6: bool) {
+    if v6 && a.len() == 4 {
+        hb[8..20].copy_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff]);
+        hb[20..24].copy_from_slice(a);
+    } else {
+        set_addr(hb, a);
+    }
+}
+
+/// Whether the namespace's port `port` of `proto` (of IPv4) is a
+/// dual-stack IPv6 socket's ([`Net::dual`]), which holds the port of IPv6
+/// too.
+fn dual(net: &Net, proto: u8, port: u16) -> bool {
+    net.dual.contains(&(proto, port))
+}
+
+/// The key of a port of `proto` in a namespace's table: of IPv6 (with
+/// [`V6`]), or of IPv4, which a dual-stack IPv6 socket's port and one at
+/// an IPv4-mapped address are too.
+fn port_key(proto: u8, v6: bool) -> u8 {
+    proto | if v6 { V6 } else { 0 }
+}
+
+/// The host port behind the namespace's port `port` of `proto` that a
+/// client reaches at address `dst` (4 bytes, or 16 for IPv6): an IPv4
+/// socket's or a dual-stack one's for IPv4; an IPv6 socket's, or a
+/// dual-stack one's on the wildcard, for IPv6. Bound to an address, a
+/// port is reached only at it.
+fn lookup(net: &Net, proto: u8, port: u16, dst: &[u8]) -> Option<u16> {
+    let at = |key: u8| {
+        net.ports
+            .get(&(key, port))
+            .filter(|_| net.at.get(&(key, port)).is_none_or(|a| a == dst))
+            .copied()
+    };
+    if dst.len() == 16 {
+        at(port_key(proto, true)).or_else(|| at(proto).filter(|_| dual(net, proto, port)))
+    } else {
+        at(proto)
+    }
+}
+
+/// Whether socket `fd` has a port on the host (is bound).
+pub fn has_port(fd: i32) -> bool {
+    host_port_of(fd, false).is_some_and(|p| p != 0)
 }
 
 /// Make the address of `hb` `a` (of its family's length).
@@ -264,43 +339,28 @@ fn host_port_of(fd: i32, peer: bool) -> Option<u16> {
     parse(&hb).map(|a| a.port)
 }
 
-/// Whether the namespace's port `port` of `proto` is reached at address
-/// `dst`: bound to the wildcard address, or to `dst`.
-fn bound_at(net: &Net, proto: u8, port: u16, dst: &[u8]) -> bool {
-    net.at.get(&(proto, port)).is_none_or(|a| a == dst)
-}
-
 /// The host port the namespace's port `port` of `proto` is bound to.
 fn host_port(net: &Record<Net>, proto: u8, port: u16) -> Option<u16> {
     net.get().ports.get(&(proto, port)).copied()
 }
 
-/// Whether host loopback port `host` of `proto` is still bound by someone
-/// (a mapping to it is not stale), as a bind with `reuse` (the binder's
-/// `SO_REUSEADDR`) sees it: Linux lets such a bind take a port that only
-/// connections in `TIME_WAIT` hold, and so does the host's probe.
-fn in_use(proto: u8, v6: bool, host: u16, reuse: bool) -> bool {
-    let (fam, ty) = (
-        if v6 { libc::AF_INET6 } else { libc::AF_INET },
-        if proto == UDP { libc::SOCK_DGRAM } else { libc::SOCK_STREAM },
-    );
+/// Whether host loopback port `host` of `proto`, behind a port of a
+/// namespace's or of the initial namespace's links, is still bound by
+/// someone (a mapping to it is not stale), as a bind with `reuse` (the
+/// binder's `SO_REUSEADDR`) sees it: Linux lets such a bind take a port
+/// that only connections in `TIME_WAIT` hold, and so does the host's
+/// probe. Every such host socket is at IPv4's loopback, or an IPv6 one at
+/// the IPv4-mapped loopback, which a bind of IPv4's meets.
+fn in_use(proto: u8, host: u16, reuse: bool) -> bool {
+    let (mut hb, len) = host_address(false, true);
+    set_port(&mut hb, host);
+    let ty = if proto == UDP { libc::SOCK_DGRAM } else { libc::SOCK_STREAM };
     // SAFETY: plain host calls on a socket of our own, closed after.
     unsafe {
-        let s = libc::socket(fam, ty, 0);
+        let s = libc::socket(libc::AF_INET, ty, 0);
         if s < 0 {
             return true;
         }
-        let mut hb = [0u8; 28];
-        let len = if v6 { 28 } else { 16 };
-        #[cfg(target_os = "linux")]
-        hb[0..2].copy_from_slice(&(fam as u16).to_ne_bytes());
-        #[cfg(not(target_os = "linux"))]
-        {
-            hb[0] = len as u8;
-            hb[1] = fam as u8;
-        }
-        set_port(&mut hb, host);
-        set_loopback(&mut hb, v6);
         reuse_addr(s, reuse);
         let free = libc::bind(s, hb.as_ptr().cast(), len as libc::socklen_t) == 0;
         libc::close(s);
@@ -441,23 +501,40 @@ fn host_bind_prepare(fd: i32, hb: &mut [u8], may_low: bool) -> Result<Option<Pla
         return Ok(None);
     }
     if !a.loopback && !a.any && initial_links() {
-        let addr = addr_of(hb, a.v6);
+        // (An IPv4-mapped address is the IPv4 one.)
+        let addr = route_addr(hb, &a);
         if crate::netlinks::has_addr(b"", &addr) {
             let t = host_links().ok_or(errno::ENOMEM)?;
             let proto = proto(fd);
+            if a.mapped && crate::net::v6_only(fd) {
+                return Err(errno::EINVAL);
+            }
+            let key = port_key(proto, a.v6 && !a.mapped);
             if a.port != 0 {
                 if a.port < crate::sysctl::unprivileged_port_start() && !may_low {
                     return Err(errno::EACCES);
                 }
-                if let Some(h) = host_port(t, proto, a.port)
-                    && in_use(proto, a.v6, h, reuses_addr(fd))
+                if let Some(h) = host_port(t, key, a.port)
+                    && in_use(proto, h, reuses_addr(fd))
                 {
                     return Err(errno::EADDRINUSE);
                 }
             }
-            set_loopback(hb, a.v6);
+            // An IPv6 socket on the IPv4-mapped loopback, as a
+            // namespace's are, its `IPV6_V6ONLY` fwe's to keep.
+            if a.v6 {
+                crate::net::keep_v6only(fd);
+            }
+            set_host_loopback(hb, a.v6, a.v6);
             set_port(hb, 0);
-            return Ok(Some(Plan { proto, port: a.port, any: false, at: Some(addr), links: true }));
+            return Ok(Some(Plan {
+                proto: key,
+                port: a.port,
+                any: false,
+                at: Some(addr),
+                links: true,
+                dual: false,
+            }));
         }
     }
     // SAFETY: plain host call.
@@ -473,7 +550,7 @@ fn host_bind_prepare(fd: i32, hb: &mut [u8], may_low: bool) -> Result<Option<Pla
         return Err(errno::EADDRINUSE);
     }
     set_port(hb, 0);
-    Ok(Some(Plan { proto: key, port: a.port, any: false, at: None, links: false }))
+    Ok(Some(Plan { proto: key, port: a.port, any: false, at: None, links: false, dual: false }))
 }
 
 /// What a `bind` in the namespace does once the host's bind is made:
@@ -486,6 +563,8 @@ pub struct Plan {
     at: Option<Vec<u8>>,
     /// A port of the initial namespace's links' ([`host_links`]).
     links: bool,
+    /// A dual-stack IPv6 socket's ([`Net::dual`]).
+    dual: bool,
 }
 
 /// Before `bind` of `fd` to the host address `hb` (an inet one): check the
@@ -495,7 +574,8 @@ pub struct Plan {
 pub fn bind_prepare(fd: i32, hb: &mut [u8], may_low: bool) -> Result<Option<Plan>, i32> {
     let Some(net) = current() else { return host_bind_prepare(fd, hb, may_low) };
     let Some(a) = parse(hb) else { return Ok(None) };
-    let addr = addr_of(hb, a.v6);
+    // (An IPv4-mapped address is the IPv4 one.)
+    let addr = route_addr(hb, &a);
     let link = !(a.loopback || a.any) && crate::netlinks::has_addr(net.dir(), &addr);
     if !(a.loopback || a.any || link) || a.loopback && !net.get().lo_up {
         return Err(errno::EADDRNOTAVAIL);
@@ -507,19 +587,43 @@ pub fn bind_prepare(fd: i32, hb: &mut [u8], may_low: bool) -> Result<Option<Plan
         return Ok(None);
     }
     let proto = proto(fd);
+    // An IPv6 socket's port is of IPv4 where it takes IPv4: on the
+    // wildcard unless it is `IPV6_V6ONLY` (dual-stack, holding the port of
+    // IPv6 too), or at an IPv4-mapped address, which an `IPV6_V6ONLY`
+    // one cannot bind.
+    let only = a.v6 && crate::net::v6_only(fd);
+    if a.mapped && only {
+        return Err(errno::EINVAL);
+    }
+    let dual_stack = a.v6 && a.any && !only;
+    let key = port_key(proto, a.v6 && !a.mapped && !dual_stack);
     if a.port != 0 {
         if a.port < crate::sysctl::unprivileged_port_start() && !may_low {
             return Err(errno::EACCES);
         }
-        if let Some(h) = host_port(&net, proto, a.port)
-            && in_use(proto, a.v6, h, reuses_addr(fd))
+        let reuse = reuses_addr(fd);
+        let t = net.get();
+        let held = |k: u8| host_port(&net, k, a.port).is_some_and(|h| in_use(proto, h, reuse));
+        let v6 = port_key(proto, true);
+        if held(key)
+            || dual_stack && held(v6)
+            || key == v6 && dual(&t, proto, a.port) && held(proto)
         {
             return Err(errno::EADDRINUSE);
         }
     }
-    set_loopback(hb, a.v6);
+    // An IPv6 socket's host socket is on the IPv4-mapped loopback, which
+    // IPv4 and IPv6 clients alike reach: the table says which do.
+    set_host_loopback(hb, a.v6, a.v6);
     set_port(hb, 0);
-    Ok(Some(Plan { proto, port: a.port, any: a.any, at: (!a.any).then_some(addr), links: false }))
+    Ok(Some(Plan {
+        proto: key,
+        port: a.port,
+        any: a.any,
+        at: (!a.any).then_some(addr),
+        links: false,
+        dual: dual_stack,
+    }))
 }
 
 /// After the host's `bind` of `fd` (per `plan`) succeeded: record the
@@ -540,19 +644,33 @@ pub fn bind_done(fd: i32, plan: Plan) {
     let Some(host) = host_port_of(fd, false) else { return };
     // An ephemeral port is the host's own number.
     let port = if plan.port == 0 { host } else { plan.port };
-    record_port(table, plan.proto, port, host, plan.at);
+    record_port(table, plan.proto, port, host, plan.at, plan.dual);
     let key = plan.proto | if plan.links { LINKS } else { 0 };
     crate::fdmarks::mark(fd, crate::fdmarks::Mark::NetBound { port, any: plan.any, key });
 }
 
 /// Record port `port` of `proto` in `table` as host port `host`, bound to
 /// address `at` (`None`: the wildcard).
-fn record_port(table: &Record<Net>, proto: u8, port: u16, host: u16, at: Option<Vec<u8>>) {
+fn record_port(
+    table: &Record<Net>,
+    proto: u8,
+    port: u16,
+    host: u16,
+    at: Option<Vec<u8>>,
+    dual: bool,
+) {
     let _ = table.update(|n| {
-        // (A mapping to the same host port is a stale one.)
-        n.ports.retain(|&(p, _), h| p != proto || *h != host);
+        // (A mapping to the same host port is a stale one, of either
+        // family: every host socket behind one is at IPv4's level.)
+        n.ports.retain(|&(p, _), h| p & !V6 != proto & !V6 || *h != host);
         n.ports.insert((proto, port), host);
         n.at.retain(|k, _| n.ports.contains_key(k));
+        n.dual.retain(|k| n.ports.contains_key(k));
+        if dual {
+            n.dual.insert((proto, port));
+        } else {
+            n.dual.remove(&(proto, port));
+        }
         match at {
             Some(x) => n.at.insert((proto, port), x),
             None => n.at.remove(&(proto, port)),
@@ -604,15 +722,37 @@ pub fn connect_prepare(fd: i32, hb: &mut [u8]) -> Result<(), i32> {
         let a = Inet { any: false, ..a };
         return connect_link(fd, net.dir(), &net, 0, hb, &a, proto);
     }
-    let dst = addr_of(hb, a.v6);
-    match host_port(&net, proto, a.port).filter(|_| bound_at(&net.get(), proto, a.port, &dst)) {
-        Some(h) => set_port(hb, h),
+    let dst = route_addr(hb, &a);
+    // An IPv6 socket's host socket reaches the namespace's sockets on the
+    // IPv4-mapped loopback, where theirs are ([`bind_prepare`]).
+    match lookup(&net.get(), proto, a.port, &dst) {
+        Some(h) => {
+            if a.v6 {
+                if !a.mapped {
+                    // Of IPv6: its own end there first, its path naming
+                    // both ends by their IPv6 addresses ([`to_guest`]).
+                    let key = port_key(proto, true);
+                    let (src, sport, shost) = own_end(fd, &net, 0, key, true, true, dst.clone())?;
+                    let path = crate::netlinks::Path {
+                        src,
+                        sport,
+                        dst: dst.clone(),
+                        dport: a.port,
+                        dhost: h,
+                        owner: (0, 0),
+                    };
+                    crate::netlinks::set_path(key, shost, net.dir(), path);
+                }
+                set_mapped_loopback(hb);
+            }
+            set_port(hb, h);
+        }
         // A stream to a port nobody bound here is refused; a datagram goes
         // where nobody reads it.
         None if proto == TCP => return Err(errno::ECONNREFUSED),
         None => {
-            set_loopback(hb, a.v6);
-            set_port(hb, sink(a.v6)?);
+            set_host_loopback(hb, a.v6, a.v6);
+            set_port(hb, sink(false)?);
             SUNK.lock().unwrap_or_else(|e| e.into_inner()).insert(fd, a.port);
         }
     }
@@ -653,19 +793,26 @@ fn connect_link(
     a: &Inet,
     proto: u8,
 ) -> Result<(), i32> {
-    let dst = addr_of(hb, a.v6);
+    // (An IPv4-mapped address is IPv4 to the routes, its packets IPv4.)
+    let dst = route_addr(hb, a);
+    let marked = crate::fdmarks::marked(fd);
+    // An IPv6 socket of a namespace, or bound by fwe in the initial one, is
+    // on the IPv4-mapped loopback; another of the initial namespace is the
+    // host's own.
+    let on_mapped =
+        a.v6 && (!from.is_empty() || matches!(marked, Some(crate::fdmarks::Mark::NetBound { .. })));
     let sunk = |hb: &mut [u8]| -> Result<u16, i32> {
-        set_loopback(hb, a.v6);
-        let s = sink(a.v6)?;
+        set_host_loopback(hb, a.v6, on_mapped);
+        let s = sink(a.v6 && !on_mapped)?;
         set_port(hb, s);
         SUNK.lock().unwrap_or_else(|e| e.into_inner()).insert(fd, a.port);
         Ok(s)
     };
     // The socket's own end, if bound: its address (unless the wildcard
     // or a loopback one) and port.
-    let (bound, sport) = match crate::fdmarks::marked(fd) {
-        Some(crate::fdmarks::Mark::NetBound { port, .. }) => {
-            let at = own.get().at.get(&(proto, port)).cloned();
+    let (bound, sport) = match marked {
+        Some(crate::fdmarks::Mark::NetBound { port, key, .. }) => {
+            let at = own.get().at.get(&(key & !LINKS, port)).cloned();
             (at.filter(|x| !is_loopback(x)), port)
         }
         _ => (None, 0),
@@ -684,9 +831,12 @@ fn connect_link(
     };
     let mac = r.ns.is_empty() && !r.beyond && !crate::netlinks::has_addr(b"", &r.dst);
     if r.beyond || mac {
-        set_addr(hb, &r.dst);
+        put_addr(hb, &r.dst, a.v6);
         set_port(hb, r.dport);
     }
+    // Of IPv6 (not to an IPv4-mapped address): its port of IPv6's.
+    let conv6 = a.v6 && !a.mapped;
+    let key = port_key(proto, conv6);
     if from.is_empty() && (r.beyond || mac) {
         // The host's own route, or one of the Mac's own addresses: the
         // socket is the host's.
@@ -694,19 +844,32 @@ fn connect_link(
     }
     if r.beyond {
         note_path(fd, &dst, a.port, &format!("beyond, to {:?} port {}", r.dst, r.dport));
-        return own_end_beyond(fd, own, mark, proto, a.v6, r.src);
+        return own_end_beyond(fd, own, mark, key, a.v6, r.src);
     }
-    let (_, sport, shost) = own_end(fd, own, mark, proto, a.v6, r.src)?;
-    let dhost = if mac {
-        // One of the Mac's own addresses: its own sockets.
-        r.dport
+    // The host port behind the namespace's port reached: none for one of
+    // the Mac's own addresses (its own sockets), nor for a link's address
+    // of the initial namespace that nothing of fwe's is bound at.
+    let target = if mac {
+        None
     } else {
         let there = table_of(&r.ns)?;
-        let found = host_port(&there, proto, r.dport)
-            .filter(|_| bound_at(&there.get(), proto, r.dport, &r.dst));
-        match found {
+        Some(lookup(&there.get(), proto, r.dport, &r.dst))
+    };
+    let macs = match target {
+        None => true,
+        Some(found) => found.is_none() && r.ns.is_empty(),
+    };
+    // An IPv6 socket reaches fwe's sockets (and its sink) on the
+    // IPv4-mapped loopback; the Mac's own on its own loopback, unless to
+    // an IPv4 address.
+    let mapped = a.v6 && (a.mapped || !macs);
+    let (_, sport, shost) = own_end(fd, own, mark, key, a.v6, mapped, r.src)?;
+    let dhost = match target {
+        // One of the Mac's own addresses: its own sockets.
+        None => r.dport,
+        Some(found) => match found {
             Some(h) => {
-                set_loopback(hb, a.v6);
+                set_host_loopback(hb, a.v6, mapped);
                 set_port(hb, h);
                 h
             }
@@ -714,7 +877,7 @@ fn connect_link(
             // fwe's bound there: the Mac's own sockets, which listen on
             // every address, on its loopback.
             None if r.ns.is_empty() => {
-                set_loopback(hb, a.v6);
+                set_host_loopback(hb, a.v6, mapped);
                 set_port(hb, r.dport);
                 r.dport
             }
@@ -726,7 +889,7 @@ fn connect_link(
                 note_path(fd, &dst, a.port, "lost: nothing bound there");
                 sunk(hb)?
             }
-        }
+        },
     };
     note_path(
         fd,
@@ -739,7 +902,6 @@ fn connect_link(
             r.dport
         ),
     );
-    let key = proto | if a.v6 { V6 } else { 0 };
     let path = crate::netlinks::Path {
         src: r.seen,
         sport: r.sport.unwrap_or(sport),
@@ -801,9 +963,10 @@ pub(crate) fn inbound(local: &[u8], peer: &[u8]) -> Result<Option<Inbound>, i32>
         r.dport
     } else {
         let there = table_of(&r.ns)?;
-        let found = host_port(&there, TCP, r.dport)
-            .filter(|_| bound_at(&there.get(), TCP, r.dport, &r.dst));
-        set_loopback(&mut to, l.v6);
+        // fwe's sockets, for an IPv6 connection on the IPv4-mapped
+        // loopback ([`bind_prepare`]); the Mac's own on its own.
+        let found = lookup(&there.get(), TCP, r.dport, &r.dst);
+        set_host_loopback(&mut to, l.v6, l.v6 && found.is_some());
         match found {
             Some(h) => h,
             None if r.ns.is_empty() => r.dport,
@@ -873,31 +1036,37 @@ fn is_loopback(a: &[u8]) -> bool {
     a.first() == Some(&127) && a.len() == 4 || a == crate::netlink::LOOPBACK_V6
 }
 
-/// Socket `fd`'s own end, as it reaches another address than a loopback
-/// one from the namespace whose ports are `own`, from address `src` its
-/// route gives: its address (the one it is bound to, if not a loopback
+/// Socket `fd`'s own end (of IPv6 if `v6`, reaching IPv4 through the
+/// IPv4-mapped loopback if `mapped`), as it reaches another address than
+/// a loopback one from the namespace whose ports are `own`, from address
+/// `src` its route gives: its address (the one it is bound to, if not a loopback
 /// one or the wildcard), its port in the namespace and the host's. A
 /// socket bound to none is bound now, to a port of the namespace's that is
-/// the host's loopback's (marked with `mark`).
+/// the host's loopback's (marked with `mark`), under `key` ([`port_key`]).
 fn own_end(
     fd: i32,
     own: &Record<Net>,
     mark: u8,
-    proto: u8,
+    key: u8,
     v6: bool,
+    mapped: bool,
     src: Vec<u8>,
 ) -> Result<(Vec<u8>, u16, u16), i32> {
-    if let Some(crate::fdmarks::Mark::NetBound { port, .. }) = crate::fdmarks::marked(fd) {
+    if let Some(crate::fdmarks::Mark::NetBound { port, key, .. }) = crate::fdmarks::marked(fd) {
         let host = host_port_of(fd, false).ok_or(errno::EINVAL)?;
-        let at = own.get().at.get(&(proto, port)).cloned();
+        let at = own.get().at.get(&(key & !LINKS, port)).cloned();
         let src = at.filter(|a| !is_loopback(a)).unwrap_or(src);
         return Ok((src, port, host));
     }
-    let (hb, len) = host_address(v6, true);
+    // An IPv6 socket reaching IPv4 on the IPv4-mapped loopback, which
+    // that reaches.
+    let (mut hb, len) = host_address(v6, true);
+    if v6 && mapped {
+        set_mapped_loopback(&mut hb);
+    }
     let port = bind_host(fd, &hb, len)?;
-    record_port(own, proto, port, port, Some(src.clone()));
-    let key = proto | mark;
-    crate::fdmarks::mark(fd, crate::fdmarks::Mark::NetBound { port, any: false, key });
+    record_port(own, key, port, port, Some(src.clone()), false);
+    crate::fdmarks::mark(fd, crate::fdmarks::Mark::NetBound { port, any: false, key: key | mark });
     Ok((src, port, port))
 }
 
@@ -909,7 +1078,7 @@ fn own_end_beyond(
     fd: i32,
     own: &Record<Net>,
     mark: u8,
-    proto: u8,
+    key: u8,
     v6: bool,
     src: Vec<u8>,
 ) -> Result<(), i32> {
@@ -920,9 +1089,8 @@ fn own_end_beyond(
     }
     let (hb, len) = host_address(v6, false);
     let port = bind_host(fd, &hb, len)?;
-    record_port(own, proto, port, port, Some(src));
-    let key = proto | mark;
-    crate::fdmarks::mark(fd, crate::fdmarks::Mark::NetBound { port, any: false, key });
+    record_port(own, key, port, port, Some(src), false);
+    crate::fdmarks::mark(fd, crate::fdmarks::Mark::NetBound { port, any: false, key: key | mark });
     Ok(())
 }
 
@@ -999,12 +1167,12 @@ pub fn used(fd: i32) {
     if a.port == 0 {
         return;
     }
-    let _ = net.update(|n| {
-        n.ports.retain(|&(p, _), h| p != UDP || *h != a.port);
-        n.ports.insert((UDP, a.port), a.port);
-        Ok(())
-    });
-    crate::fdmarks::mark(fd, crate::fdmarks::Mark::NetBound { port: a.port, any: a.any, key: UDP });
+    // On the wildcard: an IPv6 socket's port is dual-stack unless it is
+    // `IPV6_V6ONLY`, as Linux binds one.
+    let only = a.v6 && crate::net::v6_only(fd);
+    let key = port_key(UDP, only);
+    record_port(&net, key, a.port, a.port, None, a.v6 && !only);
+    crate::fdmarks::mark(fd, crate::fdmarks::Mark::NetBound { port: a.port, any: a.any, key });
 }
 
 /// A host address `hb` the guest is given back, as the namespace numbers
@@ -1027,7 +1195,7 @@ pub fn to_guest(fd: i32, hb: &mut [u8], local: bool) {
             hb[zero].iter_mut().for_each(|b| *b = 0);
         } else if let Some(at) = table.and_then(|t| t.get().at.get(&(key & !LINKS, port)).cloned())
         {
-            set_addr(hb, &at);
+            put_addr(hb, &at, a.v6);
         }
         return;
     }
@@ -1036,21 +1204,32 @@ pub fn to_guest(fd: i32, hb: &mut [u8], local: bool) {
     // Across links: who reached this namespace, or what this socket
     // reached, and where an accepted socket was reached.
     if crate::netlinks::any_paths() {
-        let key = proto | if a.v6 { V6 } else { 0 };
-        let found = if local {
-            host_port_of(fd, true)
-                .and_then(|peer| crate::netlinks::path_to(key, peer, dir))
-                .map(|p| (p.dst, None))
-        } else if let Some(p) = crate::netlinks::path_to(key, a.port, dir) {
-            Some((p.src, Some(p.sport)))
+        // An IPv6 socket's IPv4-mapped name is of an IPv4 path (an IPv4
+        // client of a dual-stack socket), or of an IPv6 client's of one
+        // ([`connect_link`]).
+        let keys: &[u8] = if !a.v6 {
+            &[proto]
+        } else if a.mapped {
+            &[proto, proto | V6]
         } else {
-            host_port_of(fd, false)
-                .and_then(|own| crate::netlinks::own_path(key, own))
-                .filter(|p| p.dhost == a.port)
-                .map(|p| (p.dst, Some(p.dport)))
+            &[proto | V6]
         };
+        let found = keys.iter().find_map(|&key| {
+            if local {
+                host_port_of(fd, true)
+                    .and_then(|peer| crate::netlinks::path_to(key, peer, dir))
+                    .map(|p| (p.dst, None))
+            } else if let Some(p) = crate::netlinks::path_to(key, a.port, dir) {
+                Some((p.src, Some(p.sport)))
+            } else {
+                host_port_of(fd, false)
+                    .and_then(|own| crate::netlinks::own_path(key, own))
+                    .filter(|p| p.dhost == a.port)
+                    .map(|p| (p.dst, Some(p.dport)))
+            }
+        });
         if let Some((addr, port)) = found {
-            set_addr(hb, &addr);
+            put_addr(hb, &addr, a.v6);
             if let Some(port) = port {
                 set_port(hb, port);
                 return;
@@ -1077,17 +1256,19 @@ pub fn to_guest(fd: i32, hb: &mut [u8], local: bool) {
         }
         return;
     };
+    // (Of either family: every host socket behind a port is at IPv4's
+    // level.)
     let found = net
         .get()
         .ports
         .iter()
-        .find(|((p, _), h)| *p == proto && **h == a.port)
+        .find(|((p, _), h)| *p & !V6 == proto && **h == a.port)
         .map(|((_, port), _)| *port);
     if let Some(port) = found {
         set_port(hb, port);
     } else if !local
         && proto == UDP
-        && sink(a.v6) == Ok(a.port)
+        && (sink(false) == Ok(a.port) || sink(a.v6) == Ok(a.port))
         && let Some(&port) = SUNK.lock().unwrap_or_else(|e| e.into_inner()).get(&fd)
     {
         // Connected where nobody was bound: the port it was given.
@@ -1119,6 +1300,7 @@ pub fn closed(mark: Option<crate::fdmarks::Mark>) {
     let _ = table.update(|n| {
         n.ports.remove(&(key, port));
         n.at.remove(&(key, port));
+        n.dual.remove(&(key, port));
         Ok(())
     });
     if let Some(h) = host.filter(|_| (net.is_some() || links) && crate::netlinks::any_paths()) {
@@ -1130,6 +1312,34 @@ pub fn closed(mark: Option<crate::fdmarks::Mark>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The host's sockets behind fwe's ports are an IPv4 one at its
+    /// loopback, or an IPv6 one at the IPv4-mapped loopback: the probe of
+    /// a mapping's host port, a bind of IPv4's, meets either, and an IPv4
+    /// client reaches the IPv6 one.
+    #[test]
+    fn an_ipv4_probe_meets_a_socket_at_the_mapped_loopback() {
+        let (mut hb, len) = host_address(true, false);
+        set_mapped_loopback(&mut hb);
+        // SAFETY: plain host calls on sockets of the test's own, closed
+        // after.
+        unsafe {
+            let s = libc::socket(libc::AF_INET6, libc::SOCK_STREAM, 0);
+            assert!(s >= 0);
+            assert_eq!(libc::bind(s, hb.as_ptr().cast(), len as libc::socklen_t), 0);
+            assert_eq!(libc::listen(s, 1), 0);
+            let port = host_port_of(s, false).unwrap();
+            assert!(in_use(TCP, port, false));
+            assert!(in_use(TCP, port, true));
+            let (mut to, tl) = host_address(false, true);
+            set_port(&mut to, port);
+            let c = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+            assert_eq!(libc::connect(c, to.as_ptr().cast(), tl as libc::socklen_t), 0);
+            libc::close(c);
+            libc::close(s);
+            assert!(!in_use(TCP, port, true));
+        }
+    }
 
     /// A socket made in a namespace belongs to it whichever namespace the
     /// thread is in when it uses the socket.
