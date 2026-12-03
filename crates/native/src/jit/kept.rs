@@ -90,19 +90,16 @@ const PER_ADDRESS: usize = 8;
 /// A file of records mapped read-only, its table of `n` entries checked
 /// to lie within it.
 struct Seg {
-    ptr: *const u8,
-    len: usize,
+    map: fwe_kernel::hostmap::HostMap,
     n: usize,
     path: Vec<u8>,
 }
 
-// SAFETY: a read-only mapping, never written; unmapped only when dropped.
-unsafe impl Send for Seg {}
-
 impl Seg {
     fn bytes(&self) -> &[u8] {
-        // SAFETY: the mapping lives as long as `self`.
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        // SAFETY: a private copy of the file, read-only, which nothing
+        // writes.
+        unsafe { self.map.bytes() }
     }
 
     /// Entry `i` of its table.
@@ -128,13 +125,6 @@ impl Seg {
     /// The bytes of the record at `at`, if they lie within the file.
     fn record(&self, at: At) -> Option<&[u8]> {
         self.bytes().get(at.off as usize..(at.off as usize).checked_add(at.len as usize)?)
-    }
-}
-
-impl Drop for Seg {
-    fn drop(&mut self) {
-        // SAFETY: the mapping `self` made.
-        unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
     }
 }
 
@@ -317,7 +307,7 @@ pub(super) fn part_of(g: u64) -> Option<Part> {
     {
         return part;
     }
-    let areas = fwe_kernel::maps::record().areas_in(g, g + 4);
+    let areas = fwe_kernel::maps::record().areas_in(g, g.saturating_add(4));
     let a = areas.first()?;
     let o = &a.value.object;
     let file = match o.name {
@@ -707,18 +697,15 @@ fn map(path: &[u8]) -> Option<Seg> {
     if len == 0 || len > u32::MAX as usize {
         return None;
     }
-    // SAFETY: a fresh read-only private mapping of the whole file.
-    let ptr = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            len,
-            libc::PROT_READ,
-            libc::MAP_PRIVATE,
-            std::os::fd::AsRawFd::as_raw_fd(&f),
-            0,
-        )
-    };
-    (ptr != libc::MAP_FAILED).then(|| Seg { ptr: ptr as *const u8, len, n: 0, path: path.to_vec() })
+    let map = fwe_kernel::hostmap::HostMap::file(
+        std::os::fd::AsRawFd::as_raw_fd(&f),
+        0,
+        len,
+        libc::PROT_READ,
+        false,
+    )
+    .ok()?;
+    Some(Seg { map, n: 0, path: path.to_vec() })
 }
 
 /// A part's table of notes at `path` ([`Seen`]), if it is whole.
@@ -729,7 +716,7 @@ fn load_seen(path: &[u8]) -> Option<Seen> {
         return None;
     }
     let slots = r.u32()? as usize;
-    (slots.is_power_of_two() && 12 + 8 * slots == map.len).then_some(Seen { map, slots })
+    (slots.is_power_of_two() && 12 + 8 * slots == map.map.len()).then_some(Seen { map, slots })
 }
 
 /// [`load`]'s work: part `p`'s files mapped.
@@ -749,7 +736,7 @@ fn load_files(p: Part) -> Loaded {
             continue;
         }
         let Some(mut seg) = map(path.as_os_str().as_bytes()) else { continue };
-        let len = seg.len;
+        let len = seg.map.len();
         let mut r = Reader(seg.bytes());
         if r.take(8) != Some(&MAGIC[..]) {
             continue;

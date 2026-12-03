@@ -267,8 +267,7 @@ pub fn queue_thread_from(
 }
 
 /// The mailbox's count of the `SIGCONT`s sent to its process
-/// ([`continuing`]), after the queue: also the word a process in a stop of
-/// fwe's sleeps on ([`park_word`]).
+/// ([`continuing`]), after the queue.
 const CONTINUED_AT: usize = QUEUE_AT + QUEUE_LEN * ENTRY;
 /// The process's job-control stop, as its parent's `wait` sees it: the
 /// number of its stops so far times 256, plus the signal of the one it is
@@ -280,7 +279,37 @@ const STOP_SEEN_AT: usize = CONTINUED_AT + 2;
 /// `wait` reported.
 const CONT_AT: usize = CONTINUED_AT + 3;
 const CONT_SEEN_AT: usize = CONTINUED_AT + 4;
-const _: () = assert!(CONT_SEEN_AT < crate::procstore::MAILBOX_WORDS - 1);
+/// The word a process in a stop of fwe's sleeps on ([`park_word`]): every
+/// continue and every tracer's attach changes it ([`count_continue`],
+/// [`nudge_stopped`]), so one that comes as the process goes to sleep is
+/// not missed.
+const PARK_AT: usize = CONTINUED_AT + 5;
+/// The count of continues ([`CONTINUED_AT`]) when the latest stop signal
+/// pending for the process was sent ([`stop_sent_at`]): kept beside that
+/// count, the process's own as it is, a new process's afresh and an
+/// `execve`'s kept.
+const STOP_SENT_AT: usize = CONTINUED_AT + 6;
+const _: () = assert!(STOP_SENT_AT < crate::procstore::MAILBOX_WORDS - 1);
+
+/// A stop signal pending for this process was sent when it had been
+/// continued `count` times (the latest such count is kept). Async-signal-
+/// safe (with no mailbox, it was never continued, and nothing is kept).
+pub fn stop_sent_at(count: u64) {
+    if let Some(w) =
+        crate::procstore::mailbox(crate::host::pid_now()).and_then(|mb| mb.get(STOP_SENT_AT))
+    {
+        w.fetch_max(count, SeqCst);
+    }
+}
+
+/// How many times this process had been continued when the latest stop
+/// signal pending for it was sent ([`stop_sent_at`]): 0 with none.
+/// Async-signal-safe.
+pub fn stop_sent() -> u64 {
+    crate::procstore::mailbox(crate::host::pid_now())
+        .and_then(|mb| mb.get(STOP_SENT_AT))
+        .map_or(0, |w| w.load(SeqCst))
+}
 
 /// How many times host process `pid` has been continued ([`continuing`]): 0
 /// while it has no mailbox. Async-signal-safe once the store is mapped.
@@ -307,16 +336,29 @@ pub fn continuing_own() {
 fn count_continue(mb: Option<&'static [AtomicU64]>) {
     if let Some(w) = mb.and_then(|mb| mb.get(CONTINUED_AT)) {
         w.fetch_add(1, SeqCst);
+    }
+    nudge(mb);
+}
+
+/// Host process `pid`, if in a stop of fwe's, looks again at what ends it:
+/// a tracer attached to it, its SIGSTOP queued ([`crate::ptrace::attach`]).
+pub fn nudge_stopped(pid: HostPid) {
+    nudge(crate::procstore::mailbox(pid));
+}
+
+fn nudge(mb: Option<&'static [AtomicU64]>) {
+    if let Some(w) = mb.and_then(|mb| mb.get(PARK_AT)) {
+        w.fetch_add(1, SeqCst);
         crate::shared::wake_word(w);
     }
 }
 
 /// The word this process sleeps on in a stop of fwe's, which every
-/// continue changes and wakes ([`continuing`]); its mailbox made if it has
-/// none.
+/// continue and every attach changes and wakes ([`continuing`],
+/// [`nudge_stopped`]); its mailbox made if it has none.
 pub fn park_word() -> &'static AtomicU64 {
     let mb = crate::procstore::mailbox_or_make(crate::host::pid_now());
-    mb.and_then(|mb| mb.get(CONTINUED_AT)).expect("a mailbox has its words")
+    mb.and_then(|mb| mb.get(PARK_AT)).expect("a mailbox has its words")
 }
 
 /// This process is new (a fork child, or a program fwe starts, not one an
@@ -324,7 +366,7 @@ pub fn park_word() -> &'static AtomicU64 {
 /// in a mailbox it might share is not its. Async-signal-safe.
 pub fn job_reset() {
     let Some(mb) = crate::procstore::mailbox(crate::host::pid_now()) else { return };
-    for i in [STOP_AT, STOP_SEEN_AT, CONT_AT, CONT_SEEN_AT] {
+    for i in [STOP_AT, STOP_SEEN_AT, CONT_AT, CONT_SEEN_AT, STOP_SENT_AT] {
         if let Some(w) = mb.get(i) {
             w.store(0, SeqCst);
         }
@@ -488,21 +530,12 @@ fn answer_mem(caller: i32, token: u64) {
         if fd >= 0 {
             let mut st: libc::stat = std::mem::zeroed();
             let size = if libc::fstat(fd, &mut st) == 0 { st.st_size as usize } else { 0 };
-            let map = if size >= MEM_HEADER {
-                libc::mmap(
-                    std::ptr::null_mut(),
-                    size,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_SHARED,
-                    fd,
-                    0,
-                )
-            } else {
-                libc::MAP_FAILED
-            };
+            let map = (size >= MEM_HEADER).then(|| {
+                crate::hostmap::HostMap::file(fd, 0, size, libc::PROT_READ | libc::PROT_WRITE, true)
+            });
             libc::close(fd);
-            if map != libc::MAP_FAILED {
-                let m = std::slice::from_raw_parts_mut(map.cast::<u8>(), size);
+            if let Some(Ok(mut map)) = map {
+                let m = map.bytes_mut();
                 let word =
                     |m: &[u8], at: usize| u64::from_ne_bytes(m[at..at + 8].try_into().unwrap());
                 let write = u32::from_ne_bytes(m[..4].try_into().unwrap()) == 1;
@@ -557,7 +590,6 @@ fn answer_mem(caller: i32, token: u64) {
                     -i64::from(fwe_abi::errno::EFAULT)
                 };
                 m[8..16].copy_from_slice(&result.to_ne_bytes());
-                libc::munmap(map, size);
             }
         }
     }
@@ -809,7 +841,47 @@ fn reply_path(pid: i32, token: u64, buf: &mut [u8; SUN_PATH]) -> Option<usize> {
 /// guest's descriptor range.
 pub fn fd_reply_socket() -> Option<Reply> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let token = NEXT.fetch_add(1, Ordering::Relaxed);
+    bound_socket(NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// The path of process `pid`'s reply socket `token` ([`fd_reply_socket`]).
+pub(crate) fn reply_socket_path(pid: i32, token: u64) -> Option<Vec<u8>> {
+    let mut buf = [0u8; SUN_PATH];
+    let len = reply_path(pid, token, &mut buf)?;
+    Some(buf[..len].to_vec())
+}
+
+/// The path of process `pid`'s descriptor server's socket
+/// ([`service_socket`]): its reply socket 0, which [`fd_reply_socket`]
+/// never gives.
+pub(crate) fn service_path(pid: i32) -> Option<Vec<u8>> {
+    reply_socket_path(pid, 0)
+}
+
+/// This process's descriptor server's socket ([`crate::fdgroup`]), bound
+/// at [`service_path`] (a socket an ended process of the same pid left
+/// there removed first), out of the guest's descriptor range; kept until
+/// [`remove_service_path`].
+pub(crate) fn service_socket() -> Option<i32> {
+    remove_service_path();
+    let r = bound_socket(0)?;
+    let sock = r.sock;
+    std::mem::forget(r);
+    Some(sock)
+}
+
+/// Remove this process's descriptor server's socket's path.
+pub(crate) fn remove_service_path() {
+    if let Some(p) = service_path(crate::host::pid().get())
+        && let Ok(c) = std::ffi::CString::new(p)
+    {
+        // SAFETY: a NUL-terminated path.
+        unsafe { libc::unlink(c.as_ptr()) };
+    }
+}
+
+/// A socket bound at this process's reply path `token`.
+fn bound_socket(token: u64) -> Option<Reply> {
     let me = crate::host::pid();
     let mut buf = [0u8; SUN_PATH];
     let len = reply_path(me.get(), token, &mut buf)?;

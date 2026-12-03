@@ -22,7 +22,7 @@ current limitations, in
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
 | M6 Native speed and coverage | Under way: PRs 1 and 2 done |
-| M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3 and 7 done |
+| M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3, 5 and 7 done |
 | M8 Virtual networking | After 1.0 |
 
 ## Done
@@ -74,6 +74,13 @@ current limitations, in
   under fwe, drawing through WebKitGTK; Chromium's page load and video
   frames benchmarked against Chrome for Testing on macOS, Electron's
   start-up against its macOS build.
+- **M7 PR 5 — gVisor:** Podman runs containers in gVisor's `runsc` on its
+  systrap platform, as root with gVisor's cgroups and rootless: natively
+  in runsc's port to Linux's 16 KiB pages (`tools/gvisor`), and upstream
+  `runsc` in the VM, whose pages are 4 KiB (`fwe --gvisor`); processes
+  made with `CLONE_VM` or `CLONE_FILES` and without `CLONE_THREAD` share
+  their address space or descriptor table, natively and in the VM; the
+  JDK workload runs in gVisor, benchmarked against `runsc` on Linux.
 - **M7 PR 7 — Sound:** PulseAudio's, ALSA's (through ALSA's PulseAudio
   plugin) and PipeWire's (through its PulseAudio tunnel) programs play
   on a PulseAudio server on the Mac, which a guest reaches at the system
@@ -101,8 +108,10 @@ Budgets, held in CI against native macOS on the same runner:
 
 | Benchmark | Budget |
 |---|---|
-| a system call (`getpid`, `fstat`, `stat`, `open`+`close`, `pread`, `mmap`+`munmap`; one thread and several) | 1.5× |
-| thread create and join; `fork` + exit + wait; start-up | 3× |
+| a system call (`getpid`, `fstat`, `stat`, `open`+`close`, `pread`; one thread and several) | 1.5× |
+| `mmap`+`munmap` (each a host mapping replaced: the guest's over a place reserved in its room, and the place back over it) | 2.5× |
+| thread create and join; `fork` + exit + wait; start-up with the host's allocator chosen beforehand | 3× |
+| start-up (on macOS 26 fwe starts again, under the host allocator that leaves the guest's room alone) | 4× |
 | `fork` + `exec` + wait (each `execve` in a fork child starts a fresh fwe) | 4× |
 | git (its commands run by `fork` and `exec`) | 2× |
 | SQLite, a JDK at work, Node.js, LuaJIT, an X frame and round trip | 1.5× |
@@ -187,7 +196,7 @@ hold 1.5×.
   the media thread's hand-offs to the main thread), counted, and cut.
 
 **Done when:** Chromium's page load and video frame each hold 1.5× Chrome
-for Testing on macOS, their budgets back from 3×.
+for Testing on macOS, their budgets back from 4× and 3×.
 
 #### PR 9 — Steady benchmarks
 
@@ -222,14 +231,6 @@ Natively, so after M6 PRs 6 and 7 (the VM has no GPU).
 
 **Done when:** they draw in CI, the demo on the GPU, and the probe's
 findings are in the docs.
-
-#### PR 5 — gVisor on fwe
-
-- [ ] `runsc` on its `systrap` or `ptrace` platform, started by Podman or
-  Docker, running a JDK workload, benchmarked against `runsc` on Linux.
-
-**Done when:** CI runs the JDK workload through `runsc` on fwe, its
-benchmark beside `runsc` on Linux.
 
 #### PR 6 — Applications on the GPU through MoltenVK
 
@@ -312,8 +313,6 @@ so programs that probe for them fall back.
   `set_tid` works in fwe's own pid namespaces.
 - **`fanotify`:** its permission events would hold every process's file
   calls on another's answer.
-- **`CLONE_FILES` without `CLONE_VM`:** two macOS processes cannot share a
-  descriptor table; the child gets a copy.
 - **Pipes over 64 KiB:** a host pipe holds no more.
 - **Setting the clock, time namespaces:** fwe's root lacks
   `CAP_SYS_TIME`; `CLONE_NEWTIME` fails with `EINVAL`.

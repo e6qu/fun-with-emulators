@@ -24,13 +24,13 @@ unsafe extern "C" {
     fn inotify_init1(flags: i32) -> i32;
     fn inotify_add_watch(fd: i32, path: *const c_char, mask: u32) -> i32;
     fn inotify_rm_watch(fd: i32, wd: i32) -> i32;
-    fn read(fd: i32, buf: *mut u8, len: usize) -> isize;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
     fn poll(fds: *mut PollFd, n: u64, timeout: i32) -> i32;
     fn fork() -> i32;
     fn waitpid(pid: i32, status: *mut i32, flags: i32) -> i32;
     fn getpid() -> i32;
     fn open(path: *const c_char, flags: i32, ...) -> i32;
-    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn syscall(n: i64, ...) -> i64;
     fn _exit(code: i32) -> !;
     fn __errno_location() -> *mut i32;
@@ -65,14 +65,15 @@ fn described(got: &[(u32, u32, String)]) -> String {
 fn events(fd: i32) -> Vec<(u32, u32, String)> {
     let mut buf = [0u8; 4096];
     // SAFETY: a buffer of its length.
-    let n = unsafe { read(fd, buf.as_mut_ptr(), buf.len()) };
+    let n = unsafe { read(fd, buf.as_mut_ptr().cast(), buf.len()) };
     let mut out = Vec::new();
     let mut at = 0usize;
     while at + 16 <= n.max(0) as usize {
         let word = |o: usize| u32::from_ne_bytes(buf[at + o..at + o + 4].try_into().unwrap());
         let (mask, cookie, len) = (word(4), word(8), word(12) as usize);
         let name = &buf[at + 16..at + 16 + len];
-        let name = String::from_utf8_lossy(&name[..name.iter().position(|&b| b == 0).unwrap_or(len)]);
+        let name =
+            String::from_utf8_lossy(&name[..name.iter().position(|&b| b == 0).unwrap_or(len)]);
         out.push((mask, cookie, name.into_owned()));
         at += 16 + len;
     }
@@ -86,7 +87,7 @@ fn main() {
         std::fs::create_dir(&dir).unwrap();
         let fd = inotify_init1(IN_NONBLOCK);
         let wd = inotify_add_watch(fd, CString::new(dir.clone()).unwrap().as_ptr(), IN_ALL_EVENTS);
-        let empty = read(fd, [0u8; 64].as_mut_ptr(), 64) == -1 && errno() == EAGAIN;
+        let empty = read(fd, ([0u8; 64].as_mut_ptr()).cast(), 64) == -1 && errno() == EAGAIN;
         println!("watch: {}, nothing yet {empty}", wd > 0);
 
         // Another process acts in the directory.
@@ -102,7 +103,8 @@ fn main() {
         let mut p = PollFd { fd, events: POLLIN, revents: 0 };
         let ready = poll(&mut p, 1, 1000) == 1 && p.revents & POLLIN != 0;
         let got = events(fd);
-        let cookies: Vec<u32> = got.iter().filter(|(m, _, _)| m & 0xc0 != 0).map(|(_, c, _)| *c).collect();
+        let cookies: Vec<u32> =
+            got.iter().filter(|(m, _, _)| m & 0xc0 != 0).map(|(_, c, _)| *c).collect();
         let paired = cookies.len() == 2 && cookies[0] == cookies[1] && cookies[0] != 0;
         println!("ready {ready}: {}", described(&got));
         println!("move cookies paired {paired}");
@@ -112,7 +114,7 @@ fn main() {
         if pid == 0 {
             let f = CString::new(format!("{dir}/c")).unwrap();
             let fd = open(f.as_ptr(), 0o101, 0o644);
-            write(fd, b"x".as_ptr(), 1);
+            write(fd, b"x".as_ptr().cast(), 1);
             _exit(0);
         }
         waitpid(pid, &mut status, 0);
@@ -121,7 +123,8 @@ fn main() {
         // An exchange: each moves where the other was, and nothing goes.
         std::fs::write(format!("{dir}/d"), b"y").unwrap();
         events(fd);
-        let (c, d) = (CString::new(format!("{dir}/c")).unwrap(), CString::new(format!("{dir}/d")).unwrap());
+        let (c, d) =
+            (CString::new(format!("{dir}/c")).unwrap(), CString::new(format!("{dir}/d")).unwrap());
         const RENAME_EXCHANGE: u32 = 2;
         syscall(276, -100i64, c.as_ptr(), -100i64, d.as_ptr(), RENAME_EXCHANGE);
         println!("exchange: {}", described(&events(fd)));
@@ -130,7 +133,10 @@ fn main() {
         events(fd);
 
         let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).unwrap_or_default();
-        println!("fdinfo lists the watch {}", info.contains(&format!("inotify wd:{wd} ")) && info.contains("mask:fff"));
+        println!(
+            "fdinfo lists the watch {}",
+            info.contains(&format!("inotify wd:{wd} ")) && info.contains("mask:fff")
+        );
         let r = inotify_rm_watch(fd, wd);
         let after = events(fd);
         println!("removed {r}: ignored {}", after.len() == 1 && after[0].0 == 0x8000);

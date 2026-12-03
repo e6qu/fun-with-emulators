@@ -20,6 +20,10 @@ pub mod jit;
 mod jitcount;
 pub mod loader;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod mach;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod mmgroup;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod pool;
 pub mod prepare;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -46,8 +50,12 @@ static LIVE_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 )]
 fn mark_exit() {
     fwe_kernel::timing::mark("exit");
+    // Out of a descriptor table it shares, what only it holds handed on.
+    fwe_kernel::fdgroup::leave(true);
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
+        // Out of the address space others share, which it no longer uses.
+        mmgroup::leave();
         prepare::keep_hot();
         jit::write_map();
         jitcount::write_seen();
@@ -152,6 +160,14 @@ impl NativePlatform {
 }
 
 impl Platform for NativePlatform {
+    /// Nothing maps below the host's lowest address (macOS reserves the
+    /// low 4 GiB on arm64), which the guest is told as Linux's
+    /// `vm.mmap_min_addr`: a sandbox that is the kernel of its own
+    /// programs (gVisor's Sentry) places their memory above it.
+    fn mmap_min_addr(&self) -> u64 {
+        loader::host_min_address().max(fwe_kernel::mm::MMAP_MIN_ADDR)
+    }
+
     fn thread_pointer(&self) -> u64 {
         let key = (thread_pointer_slot() / 8) as libc::pthread_key_t;
         // SAFETY: `key` is the process-wide key fwe allocated for the slot.
@@ -221,6 +237,36 @@ impl Platform for NativePlatform {
         }
     }
 
+    fn code_in(&self, addr: u64, len: u64) -> Vec<(u64, u64)> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        return jit::regions_in(addr, len);
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let _ = (addr, len);
+            Vec::new()
+        }
+    }
+
+    fn share(&mut self, changes: &[fwe_kernel::mmgroup::Change]) -> Result<(), i32> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        return mmgroup::share(changes);
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let _ = changes;
+            Ok(())
+        }
+    }
+
+    fn others_hold(&self, addr: u64, len: u64, guest: &[(u64, u64)]) -> bool {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        return mmgroup::others_hold(addr, len, guest);
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let _ = (addr, len, guest);
+            false
+        }
+    }
+
     fn map_image(&mut self, key: &[u8], addr: u64, len: u64, prot: i32) -> Result<bool, i32> {
         prepare::map_image(key, addr, len, prot, self.slots)
             .map_err(fwe_kernel::host::errno_to_linux)
@@ -252,6 +298,9 @@ impl Platform for NativePlatform {
     }
 
     fn kill_self(&mut self, sig: libc::c_int) -> ! {
+        fwe_kernel::fdgroup::leave(true);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        mmgroup::leave();
         fwe_kernel::procreg::exiting(
             fwe_kernel::host::signal_to_linux(sig) as i32 | fwe_kernel::coredump::status_bit(),
         );
@@ -312,6 +361,11 @@ pub struct Options {
     /// The file of fwe's store that descriptor is of (a memfd's), and its
     /// description's id.
     pub exe_store: Option<(fwe_kernel::filestore::desc::File, u64)>,
+    /// A host directory shown read-only to the program at a guest path,
+    /// in a mount namespace of its own ([`fwe_kernel::Fs::bind_host_read_only`]):
+    /// gVisor's runsc for `--gvisor`, run from there. A program an `execve`
+    /// re-executes fwe for keeps it with the rest of its namespace.
+    pub bind_read_only: Option<(std::path::PathBuf, Vec<u8>)>,
 }
 
 /// What `--exe-store` names: a file of fwe's store and a description's id,
@@ -382,6 +436,14 @@ fn open_fs(options: &Options) -> Result<fwe_kernel::Fs, Error> {
     let mut fs = fwe_kernel::Fs::new(root_bytes.as_deref()).map_err(|e| {
         Error::Unsupported(format!("opening the root filesystem failed: errno {e}"))
     })?;
+    if let Some((host, point)) = &options.bind_read_only {
+        fs.bind_host_read_only(host.as_os_str().as_bytes(), point).map_err(|e| {
+            Error::Unsupported(format!(
+                "showing {} at its guest path failed: errno {e}",
+                host.display()
+            ))
+        })?;
+    }
     if let Some(text) = &options.exec_state {
         // The mount namespace and root the program is found in.
         let state =
@@ -584,7 +646,11 @@ pub(crate) fn reexec(
     let target = fs.exec_target(path);
     let path = &target[..];
     let Some(fwe) = FWE_EXE.get() else { return err(errno::ENOEXEC) };
-    let mut argv: Vec<Vec<u8>> = vec![fwe.as_os_str().as_bytes().to_vec()];
+    // The new fwe starts with macOS's allocator out of the guest's room:
+    // under the entry, first in its environment, that it takes out of the
+    // guest's (`fwe_kernel::room::HOST_ALLOCATOR_ENV`).
+    let mut argv: Vec<Vec<u8>> =
+        vec![fwe.as_os_str().as_bytes().to_vec(), b"--host-allocator".to_vec()];
     argv.extend(hv::passed_on());
     argv.push(b"--guest-path".to_vec());
     if strace.failures_only {
@@ -660,7 +726,11 @@ pub(crate) fn reexec(
     argv.push(path.to_vec());
     argv.extend(args.iter().skip(1).cloned());
     let cargs: Result<Vec<CString>, _> = argv.into_iter().map(CString::new).collect();
-    let cenv: Result<Vec<CString>, _> = env.iter().cloned().map(CString::new).collect();
+    let cenv: Result<Vec<CString>, _> =
+        std::iter::once(fwe_kernel::room::HOST_ALLOCATOR_ENV.as_bytes().to_vec())
+            .chain(env.iter().cloned())
+            .map(CString::new)
+            .collect();
     let (Ok(cargs), Ok(cenv)) = (cargs, cenv) else {
         release();
         return err(errno::EINVAL);
@@ -701,6 +771,29 @@ pub fn install_kill_relay() {
         // SAFETY: installing a handler that only ends the process.
         unsafe { libc::signal(fwe_kernel::host::KILL_RELAY, die as *const () as usize) };
     }
+}
+
+/// End the whole process on a panic, on whichever thread it comes: a
+/// panic is a bug in fwe, and a process that lost one of its threads to it
+/// (the descriptor table's server, an address space group's helper, a
+/// guest thread inside a system call) would run on without it, leaving
+/// the processes that wait on that thread waiting for good. The panic is
+/// shown as Rust shows it, noted in the trace file (a process whose
+/// standard error goes nowhere shows it there), the VM, if there is one,
+/// taken down ([`hv::on_panic`]), and the process ends of `SIGABRT`.
+/// Installed first thing in every fwe process.
+pub fn end_on_panic() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        fwe_kernel::trace::note_to_file(&format!("fwe panicked: {info}"));
+        hv::on_panic();
+        // SAFETY: the default action of SIGABRT, which `abort` raises, ends
+        // the process; the guest's handler of it, if any, is not fwe's to
+        // run.
+        unsafe { libc::signal(libc::SIGABRT, libc::SIG_DFL) };
+        std::process::abort()
+    }));
 }
 
 #[derive(Debug)]
@@ -1026,10 +1119,17 @@ pub fn probe(name: &str) -> Result<String, String> {
         .map(|_| "waited in mode".into()),
         // Creates a VM unless under --hv-standin (see hv::probe).
         "hv-map-rules" => hv::map_rules_probe(),
+        // A panic on a thread other than the main one ends the whole
+        // process ([`end_on_panic`]): the join never returns.
+        "panic-on-thread" => {
+            let _ = std::thread::spawn(|| panic!("the probe's panic on a helper thread")).join();
+            Err("the process outlived a panic on another thread".into())
+        }
         _ => Err(format!("unknown probe {name}")),
     }
 }
 
+/// The host's page size, which the native backend shows the guest.
 fn page_size() -> u64 {
     fwe_kernel::mm::host_page_size()
 }
@@ -1147,8 +1247,9 @@ pub fn vm_reason(file: &[u8]) -> Option<String> {
     if hv::vm_always() {
         return Some("every program runs in the VM (--vm)".into());
     }
-    let start = fwe_elf::LoadPlan::new(&elf, page_size()).start;
-    match loader::moved(&elf, page_size())? {
+    let page = page_size();
+    let start = fwe_elf::LoadPlan::new(&elf, page).start;
+    match loader::moved(&elf, page)? {
         Ok(_) => None,
         Err(why) => Some(format!(
             "linked at {start:#x}, below 4 GiB, which macOS reserves, and not movable: {why}"
@@ -1301,14 +1402,19 @@ pub fn load_image(
     // an inaccessible guard page below it, ending at `loader::STACK_TOP`
     // where that is free.
     let stack = stack_size(stack_limit, page);
-    // SAFETY: a fresh mapping owned by the guest; not MAP_FIXED, the
-    // address is only a hint.
+    let hint = loader::STACK_TOP - stack - page;
+    // In the guest's room where it is held (the first place free from the
+    // hint up), else where the host puts it.
+    let (at, fixed) = fwe_kernel::room::place(hint, stack + page, fwe_kernel::mm::host_page_size())
+        .map_or((hint, 0), |p| (p, libc::MAP_FIXED));
+    // SAFETY: a fresh mapping owned by the guest, over the place just taken
+    // from the room, or with the address only a hint.
     let stack_base = unsafe {
         libc::mmap(
-            (loader::STACK_TOP - stack - page) as *mut libc::c_void,
+            at as *mut libc::c_void,
             (stack + page) as usize,
             libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANON,
+            libc::MAP_PRIVATE | libc::MAP_ANON | fixed,
             -1,
             0,
         )
@@ -1376,6 +1482,13 @@ fn start(
             "the native backend runs only on macOS on Apple Silicon".into(),
         ));
     }
+    // The address space is the guest's from here on, but the host's window
+    // and what is mapped already (fwe's translation tables among it), before
+    // fwe's file store or the host's libraries map more.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    crate::jit::reserve_table();
+    #[cfg(target_os = "macos")]
+    fwe_kernel::room::hold();
     // fwe's own descriptors go above the guest's range from here on.
     fwe_kernel::fdtable::init();
     fwe_kernel::timing::mark("main");
@@ -1401,6 +1514,7 @@ fn start(
         options.strace.note(&format!("runs in the VM: {why}"));
         fwe_kernel::timing::mark("backend: vm");
         drop(fs);
+        fwe_kernel::room::release();
         return Err(hv::run(path, &data, args, env, options));
     }
     fwe_kernel::timing::mark("backend: native");
@@ -1409,7 +1523,7 @@ fn start(
     let tracer = options.strace;
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     trap::set_tracing(tracer.enabled);
-    let platform = NativePlatform { slots: slots(), page_size: page };
+    let platform = NativePlatform { slots: slots(), page_size: page_size() };
 
     let arg_bytes: Vec<&[u8]> = args.iter().map(|a| a.as_bytes()).collect();
     let env_bytes: Vec<&[u8]> = env.iter().map(|e| e.as_bytes()).collect();
@@ -1428,7 +1542,7 @@ fn start(
     fwe_kernel::timing::mark("load_image");
     // A trampoline used as the return address for signal handlers that have
     // no sa_restorer: it issues the rt_sigreturn system call.
-    let sigreturn_tramp = make_sigreturn_trampoline(page)?;
+    let sigreturn_tramp = make_sigreturn_trampoline(page_size())?;
     fwe_kernel::timing::mark("trampoline");
     // What the process's record tells of it, written once.
     fwe_kernel::procreg::batch(|| {

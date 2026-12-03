@@ -52,7 +52,10 @@ The runtimes that run Linux programs this way without such trouble
 (hyper-linux, elfuse, Carrick) all map guest memory into the VM once,
 never change stage 2 or the host memory behind it while the VM runs, and
 give a fork child a copy rather than pages mapped into two VMs. fwe does
-the same, and the backend MUST keep these rules as it changes:
+the same; the memory it maps into several VMs at once is shared memory
+only: shared segments, and the slab of a group of processes made with
+`CLONE_VM`, one named memory object every member maps. The backend MUST
+keep these rules as it changes:
 
 - **A plain `cargo test` MUST NOT start a VM.** The VM tests run on the
   [stand-in](#the-stand-in), and on the real framework only with
@@ -60,7 +63,8 @@ the same, and the backend MUST keep these rules as it changes:
   nothing.
 - **Every way out MUST tear the VM down first:** `exit_group`, the last
   thread's `exit`, a fatal signal's default action, fwe's own fatal
-  errors, faults and panics, a start that fails once the VM exists (a
+  errors, faults and panics (a panic on any thread ends the whole
+  process), a start that fails once the VM exists (a
   program it cannot place), and `execve`. Teardown stops every vCPU, has
   each thread destroy its own (the framework requires that), then
   destroys the VM.
@@ -83,6 +87,25 @@ the same, and the backend MUST keep these rules as it changes:
   that ever held data (the host's page dispositions tell), so a range
   reserved and mapped over (gigabytes, by Wine) takes no memory. A shared
   segment leaves the VM before its host mapping goes.
+- **A group's change MUST be settled in every member before it
+  returns.** Each member's VM has TLBs of its own, which another member's
+  flush does not reach: the maker and every member stop each vCPU once
+  and have it flush before it runs guest code again (`vm::settle`), and
+  memory or tables a change freed are reused only after that. A member
+  that cannot make a change its own stops its vCPUs for good and is
+  killed before it answers (`backend::killed_by_group`), so no vCPU runs
+  on through what the change took away; one that is ending stops its
+  vCPUs before it answers. A member leaves the group only with its vCPUs
+  stopped for good (`backend::stop_guest`, whose token `group::leave`
+  takes).
+- **No call on the whole VM MUST be under way as it is destroyed.**
+  `hv_vm_map` and `hv_vm_unmap` while the VM runs, from any thread (a
+  member's helper among them), go through `backend::vm_call`, which
+  counts them and refuses once the process is ending; teardown waits for
+  the count. A segment whose `hv_vm_unmap` was refused keeps its host
+  memory until the process ends: memory behind stage 2 is never freed
+  while mapped. One thread tears down; another that ends the process
+  meanwhile gives up its vCPU and waits.
 - **A vCPU MUST NOT be destroyed under a call on it.** At the end each
   thread destroys its own vCPU, from the wake signal's handler if it is
   blocked elsewhere, but never in the middle of a framework call on it
@@ -278,7 +301,8 @@ with `fwe hv stand-in: VIOLATION:`, on which the tests fail:
 - a change to the stage 2 the VM ran with (anything but shared segments);
 - host memory behind stage 2 replaced while mapped, checked now and then;
 - private memory behind stage 2 (any outside the segments' window of
-  guest-physical space) that is anonymous and shared with another process;
+  guest-physical space) that is anonymous and shared with another process,
+  but for a group's slab, the one memory object its members map;
 - through a watcher process started with the VM, a process that ends or
   execs with its VM alive.
 

@@ -59,7 +59,28 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc) {
     })
 }
 
-/// Rebuild the registry in a fork child.
+/// Write into an exec state the directories an `execve` keeps: those whose
+/// descriptor is not close-on-exec, as Linux keeps an open directory
+/// across it.
+pub(crate) fn save_exec(e: &mut crate::snapshot::Enc) {
+    // SAFETY: F_GETFD only queries the descriptor.
+    let survives = |fd: i32| unsafe { libc::fcntl(fd, libc::F_GETFD) } == 0;
+    with(|m| {
+        let kept: std::collections::HashMap<i32, &Dir> =
+            m.iter().filter(|&(&fd, _)| survives(fd)).map(|(&fd, d)| (fd, d)).collect();
+        crate::snapshot::fd_map(e, &kept, |e, dir| {
+            e.bytes(&dir.path);
+            e.bytes(&dir.fs_path);
+            e.u64(dir.entries.len() as u64);
+            for (name, t) in &dir.entries {
+                e.bytes(name);
+                e.u8(*t);
+            }
+        })
+    })
+}
+
+/// Rebuild the registry in a fork child, or after `execve`.
 pub(crate) fn restore(d: &mut crate::snapshot::Dec) {
     let reg = crate::snapshot::read_fd_map(d, |d| {
         let (path, fs_path) = (d.bytes(), d.bytes());
@@ -115,6 +136,15 @@ pub fn path_of(fd: i32) -> Option<Vec<u8>> {
         return None;
     }
     with(|m| m.get(&fd).map(|d| d.path.clone()))
+}
+
+/// The paths of synthetic directory `fd`: in the mount namespace's view,
+/// and in its filesystem (`/proc/42/fd`).
+pub fn paths_of(fd: i32) -> Option<(Vec<u8>, Vec<u8>)> {
+    if !is_synth(fd) {
+        return None;
+    }
+    with(|m| m.get(&fd).map(|d| (d.path.clone(), d.fs_path.clone())))
 }
 
 /// Whether `fd` is a synthetic directory (a record whose descriptor is no

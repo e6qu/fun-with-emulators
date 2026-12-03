@@ -302,6 +302,58 @@ pub fn thread_number(t: Tid) -> i32 {
     }
 }
 
+/// The pid namespaces a process whose namespace records are `dirs` has a
+/// number in, as the reader sees them (what `/proc/<pid>/status` lists in
+/// `NSpid` and its kin): the reader's own first (`None` for the initial
+/// namespace, whose numbers are host pids), then each below it, down to
+/// the process's own. A process the reader cannot see (outside the
+/// reader's namespace) has the reader's alone, where its number is 0.
+pub fn levels_of(dirs: &[Vec<u8>]) -> Vec<Option<std::sync::Arc<crate::shared::Record<PidNs>>>> {
+    let prefix = format!("v{}-pid-", crate::shared::FORMAT);
+    let own = dirs
+        .iter()
+        .find(|d| d.rsplit(|&b| b == b'/').next().is_some_and(|n| n.starts_with(prefix.as_bytes())))
+        .and_then(|d| crate::shared::Record::join(d, crate::shared::id_of(d)?).ok())
+        .map(std::sync::Arc::new);
+    // Its own first, then each one up.
+    let chain = chain_from(own);
+    let reader = current().first().cloned();
+    let mut levels = Vec::new();
+    match &reader {
+        None => {
+            levels.extend(chain.into_iter().map(Some));
+            levels.push(None);
+        }
+        Some(top) => {
+            let Some(at) = chain.iter().position(|r| r.dir() == top.dir()) else {
+                return vec![reader];
+            };
+            levels.extend(chain.into_iter().take(at + 1).map(Some));
+        }
+    }
+    levels.reverse();
+    levels
+}
+
+/// The number host process `host` (or its thread `thread`, other than
+/// its main one) has in the pid namespace `level` (as [`levels_of`] gives
+/// them), or 0 where it has none.
+pub fn number_in(
+    level: &Option<std::sync::Arc<crate::shared::Record<PidNs>>>,
+    host: i32,
+    thread: Option<Tid>,
+) -> i32 {
+    match level {
+        None => thread.map_or(host, Tid::get),
+        Some(r) => {
+            let ns = r.get();
+            let n = thread
+                .and_then(|t| ns.pids.iter().find(|(_, e)| e.thread == Some(t)).map(|(n, _)| *n));
+            n.or_else(|| ns.number_of(host)).unwrap_or(0)
+        }
+    }
+}
+
 /// Whether the process is in a pid namespace of fwe's.
 pub fn nested() -> bool {
     NESTED.load(std::sync::atomic::Ordering::Acquire)

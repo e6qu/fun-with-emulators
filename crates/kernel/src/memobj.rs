@@ -23,78 +23,54 @@ pub fn may_be(st: &libc::stat) -> bool {
 /// A shared mapping of an object, unmapped when dropped.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Mapping {
-    at: usize,
-    len: usize,
+    map: crate::hostmap::HostMap,
 }
 
 impl Mapping {
     /// Map `len` bytes of object `fd`, shared, for reading and writing.
     pub fn of(fd: i32, len: usize) -> Result<Mapping, i32> {
-        // SAFETY: a new shared mapping of the caller's descriptor, at an
-        // address the host picks.
-        let p = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                fd,
-                0,
-            )
-        };
-        if p == libc::MAP_FAILED {
-            return Err(crate::host::errno_to_linux(crate::host::last_errno()));
-        }
-        Ok(Mapping { at: p as usize, len })
+        let map =
+            crate::hostmap::HostMap::file(fd, 0, len, libc::PROT_READ | libc::PROT_WRITE, true)
+                .map_err(crate::host::errno_to_linux)?;
+        Ok(Mapping { map })
     }
 
     /// `len` bytes of zeroed memory of this process's alone (for tests).
     #[cfg(test)]
     pub fn anonymous(len: usize) -> Mapping {
-        // SAFETY: a new private anonymous mapping.
-        let p = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
-                0,
-            )
-        };
-        assert_ne!(p, libc::MAP_FAILED);
-        Mapping { at: p as usize, len }
+        let map = crate::hostmap::HostMap::anonymous(len, libc::PROT_READ | libc::PROT_WRITE)
+            .expect("mapped");
+        Mapping { map }
     }
 
     /// `len` bytes at `at`, if inside.
     pub fn read(&self, at: usize, len: usize) -> Option<Vec<u8>> {
-        if at.checked_add(len)? > self.len {
+        if at.checked_add(len)? > self.map.len() {
             return None;
         }
         let mut b = vec![0u8; len];
         // SAFETY: inside the mapping, which lives as long as `self`; other
         // processes can write it meanwhile, as they can Linux's map.
-        unsafe { std::ptr::copy_nonoverlapping((self.at + at) as *const u8, b.as_mut_ptr(), len) };
+        unsafe {
+            std::ptr::copy_nonoverlapping((self.map.addr() + at) as *const u8, b.as_mut_ptr(), len)
+        };
         Some(b)
     }
 
     /// Write `data` at `at`, if inside.
     pub fn write(&self, at: usize, data: &[u8]) -> Option<()> {
-        if at.checked_add(data.len())? > self.len {
+        if at.checked_add(data.len())? > self.map.len() {
             return None;
         }
         // SAFETY: as in `read`.
         unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), (self.at + at) as *mut u8, data.len())
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                (self.map.addr() + at) as *mut u8,
+                data.len(),
+            )
         };
         Some(())
-    }
-}
-
-impl Drop for Mapping {
-    fn drop(&mut self) {
-        // SAFETY: the mapping `of` made, used by nothing after `self`.
-        unsafe { libc::munmap(self.at as *mut libc::c_void, self.len) };
     }
 }
 

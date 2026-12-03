@@ -157,8 +157,9 @@ pub fn thread_gone(tid: i32) {
 
 /// The lines `/proc/self/fdinfo/<fd>` adds for a process descriptor: the
 /// process's pid in the reader's pid namespace (-1 once it has ended and
-/// gone, 0 if the reader cannot see it), as `/proc/<pid>/status` gives
-/// `NSpid`.
+/// gone, 0 if the reader cannot see it), and, for one it sees, its pid in
+/// each namespace from the reader's down to its own, as
+/// `/proc/<pid>/status` gives `NSpid`.
 pub fn fdinfo(fd: i32) -> Option<String> {
     let t = of(fd)?;
     let me = crate::host::pid();
@@ -169,7 +170,15 @@ pub fn fdinfo(fd: i32) -> Option<String> {
     } else {
         crate::pidns::to_guest(t.host.get())
     };
-    Some(format!("Pid:\t{pid}\nNSpid:\t{pid}\n"))
+    let mut ns = pid.to_string();
+    if pid > 0 && t.host != me {
+        let dirs = crate::procreg::read(t.host).map(|r| r.ns).unwrap_or_default();
+        let levels = crate::pidns::levels_of(&dirs);
+        for l in &levels[1..] {
+            ns.push_str(&format!("\t{}", crate::pidns::number_in(l, t.host.get(), None)));
+        }
+    }
+    Some(format!("Pid:\t{pid}\nNSpid:\t{ns}\n"))
 }
 
 /// What process descriptor `fd` takes to another process it is passed to

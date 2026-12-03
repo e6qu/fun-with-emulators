@@ -27,9 +27,11 @@
 //!
 //! A child made with `CLONE_PARENT` is its creator's parent's, which is not
 //! its parent on the host: its record says so (a *foster* child,
-//! [`procreg::ProcRecord::foster`]), and it tells that parent as it starts
-//! ([`foster_started`]). The parent then runs the watcher too, and its
-//! `wait` takes the child as a reaper takes one it adopted.
+//! [`procreg::ProcRecord::foster`]), and its maker as the fork returns and
+//! the child as it starts tell that parent ([`foster_started`]). The parent
+//! then runs the watcher too, and its `wait` takes the child as a reaper
+//! takes one it adopted; a `wait` about to find none looks through the
+//! records for one first ([`find_fostered`]).
 //!
 //! An adopter is found from the line of ancestors when it is asked for,
 //! and a process that becomes a subreaper, or stops being one, notes the
@@ -133,6 +135,22 @@ pub fn fostered() {
     FOSTERING.store(true, SeqCst);
 }
 
+/// A `wait` about to find no children: whether this process has a foster
+/// child it was not told of yet (its maker's note still on its way), which
+/// it now knows of. Reads every record, so only for that case.
+pub fn find_fostered() -> bool {
+    if fostering() {
+        return false;
+    }
+    let found = procreg::all()
+        .iter()
+        .any(|(pid, r)| fostered_here(&r.lineage, r.foster) && procreg::alive((*pid, r.start)));
+    if found {
+        fostered();
+    }
+    found
+}
+
 /// Whether this process has foster children, so its watcher is to run
 /// (kept across `execve`, see [`set_fostering`]).
 pub fn fostering() -> bool {
@@ -150,8 +168,9 @@ pub fn watcher_wanted() -> bool {
     FOSTERING.load(SeqCst) && !active()
 }
 
-/// This process, just made with `CLONE_PARENT` (a foster child, its line
-/// `lineage`), tells its parent, whose watcher is to follow it.
+/// A foster child (made with `CLONE_PARENT`) with line `lineage` tells its
+/// parent, whose watcher is to follow it: its maker as the fork returns, so
+/// the parent has it before the maker goes on, and the child as it starts.
 pub fn foster_started(lineage: &[Proc]) {
     let Some(&(parent, _)) = lineage.first() else { return };
     if crate::signote::foster(parent).is_ok() {
@@ -233,6 +252,14 @@ pub fn parent_of(pid: HostPid, host_ppid: i32) -> i32 {
         Some(_) => adopter((pid, r.start), &r.lineage, r.bound).map_or(host_ppid, HostPid::get),
         None => host_ppid,
     }
+}
+
+/// This process's Linux parent as its record names it, with its start time
+/// (the process that made it, or for a `CLONE_PARENT` child its maker's
+/// parent); `None` for the first process of a run, whose parent is the
+/// host's, or without a record.
+pub fn linux_parent() -> Option<procreg::Proc> {
+    procreg::read(me())?.lineage.first().copied()
 }
 
 /// This process's parent as its record names it (fixed as it was made; `None`
@@ -460,6 +487,10 @@ fn own_children() -> Vec<HostPid> {
 /// asked not to be (`SA_NOCLDSTOP`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn changed(pid: HostPid, r: &procreg::ProcRecord, sig: Option<i32>) {
+    crate::trace::note_to_file(&match sig {
+        Some(s) => format!("reaper: {pid} stopped by {s}"),
+        None => format!("reaper: {pid} continued"),
+    });
     // SAFETY: plain host call.
     let pgid = unsafe { libc::getpgid(pid.get()) };
     let e = Ended {
@@ -990,7 +1021,16 @@ mod watch {
                 // Stopped already: from before it was followed, unless by a
                 // signal this process is sending ([`stop_signal_sent`]).
                 let sent = SENT.lock().unwrap_or_else(|e| e.into_inner()).contains(&p);
-                self.stopped.insert(p, !sent && procreg::stopped_by(p).is_some());
+                let stop = procreg::stopped_by(p).filter(|_| !sent);
+                self.stopped.insert(p, stop.is_some());
+                // A foster child stopped before this process followed it:
+                // its stop is this process's to hear of, as a child's is.
+                if let Some(sig) = stop
+                    && let Some(r) =
+                        procreg::read(p).filter(|r| fostered_here(&r.lineage, r.foster))
+                {
+                    changed(p, &r, Some(crate::host::signal_to_linux(sig) as i32));
+                }
                 // Registered first, so a child it makes from now on is
                 // reported by its fork.
                 todo.extend(children(p));

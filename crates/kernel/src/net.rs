@@ -2175,6 +2175,14 @@ fn peer_wants_creds(fd: i32) -> bool {
         },
     };
     let wanted = peer != 0 && crate::scm::creds_wanted(crate::scm::Asker::Sock(peer));
+    if crate::trace::file().is_some() {
+        crate::trace::note_to_file(&format!(
+            "credentials: socket {fd}, made by {maker:?}, sends to peer {peer:#x} ({}), which \
+             {} them (generation {generation})",
+            if known.is_some() { "as recorded" } else { "looked up" },
+            if wanted { "asked for" } else { "did not ask for" },
+        ));
+    }
     crate::sockstate::update(fd, |s| {
         s.peer_id = Some(peer);
         s.peer_wants = Some((generation, wanted));
@@ -2493,19 +2501,25 @@ pub(crate) fn urgent_possible(fd: i32) -> bool {
 }
 
 /// Whether socket `fd`, which the host reported hung up, has on Linux:
-/// any but a TCP socket has, and a TCP one once it is shut both ways or
-/// closed (Linux's `tcp_poll`), where the host reports it once its
-/// reading side is shut (the peer's end of the stream).
+/// once it is shut both ways or closed (Linux's `unix_poll`, `tcp_poll`),
+/// where the host reports a hang-up once the way it was asked of is shut.
+/// A socket whose peer only shut its writing side has its reading side
+/// shut, and one that shut its own writing side its writing side, neither
+/// hung up; one whose peer has gone is shut both ways. A TCP socket has
+/// hung up once closed, or its reading side shut and the end of its own
+/// stream sent (its state); any other once the host's `poll` finds it shut
+/// each way.
 pub(crate) fn hung_up(fd: i32) -> bool {
+    let (r, w) = ways(fd);
+    let (reading, writing) = (r & libc::POLLHUP != 0, w & libc::POLLHUP != 0);
     if !ip_stream(fd) {
-        return true;
+        return reading && writing;
     }
     #[cfg(target_os = "macos")]
     {
         // `struct tcp_connection_info`'s first byte, the state: closed (0),
-        // FIN_WAIT_1 (6), CLOSING (7), LAST_ACK (8), FIN_WAIT_2 (9) and
-        // TIME_WAIT (10) have sent the end of their stream; the reading
-        // side is shut, as the host reports.
+        // or FIN_WAIT_1 (6), CLOSING (7), LAST_ACK (8), FIN_WAIT_2 (9) and
+        // TIME_WAIT (10), which have sent the end of their stream.
         let mut info = [0u8; 128];
         let mut len = info.len() as libc::socklen_t;
         // SAFETY: a valid out-parameter of its length.
@@ -2518,10 +2532,28 @@ pub(crate) fn hung_up(fd: i32) -> bool {
                 &mut len,
             )
         };
-        r != 0 || matches!(info[0], 0 | 6..=10)
+        if r != 0 {
+            return reading && writing;
+        }
+        info[0] == 0 || reading && matches!(info[0], 6..=10)
     }
     #[cfg(not(target_os = "macos"))]
-    true
+    {
+        reading && writing
+    }
+}
+
+/// What the host's `poll` reports of socket `fd` asked of each way alone,
+/// at once: (reading, writing). A hang-up (`POLLHUP`) of a way is that way
+/// shut; the host reports none of the other way's events with it.
+pub(crate) fn ways(fd: i32) -> (libc::c_short, libc::c_short) {
+    let ask = |events| {
+        let mut p = libc::pollfd { fd, events, revents: 0 };
+        // SAFETY: one valid entry; no wait.
+        unsafe { libc::poll(&mut p, 1, 0) };
+        p.revents
+    };
+    (ask(libc::POLLIN), ask(libc::POLLOUT))
 }
 
 /// Socket `fd`'s host family and type (`None` if it is not a socket).
@@ -3291,13 +3323,35 @@ fn host_peercred(fd: i32) -> Result<(i32, u32, u32), i32> {
 /// # Safety
 /// No pointer arguments.
 pub unsafe fn shutdown(fd: u64, how: u64) -> i64 {
+    let unix = is_unix(fd as i32);
+    // (Noted for a Unix socket, which few calls shut down: its peer's
+    // host pid before, and what a read finds after, so a trace shows which
+    // connection each shutdown reached.)
+    #[cfg(target_os = "macos")]
+    let peer = if unix { host_peercred(fd as i32).map(|(pid, ..)| pid).unwrap_or(-1) } else { -1 };
+    #[cfg(not(target_os = "macos"))]
+    let peer = -1;
     // SAFETY: plain host call.
-    let r = ret(unsafe { libc::shutdown(fd as i32, how as i32) } as i64);
-    if r == err(errno::ENOTCONN) && is_unix(fd as i32) {
+    let mut r = ret(unsafe { libc::shutdown(fd as i32, how as i32) } as i64);
+    if !unix {
+        return r;
+    }
+    let host = if r == err(errno::ENOTCONN) { "not connected" } else { "done" };
+    if r == err(errno::ENOTCONN) {
         // macOS refuses once the peer has gone; Linux's Unix sockets shut
         // down whatever their peer.
-        return 0;
+        r = 0;
     }
+    let mut b = 0u8;
+    // SAFETY: a peek of at most a byte, not waited for.
+    let peek = unsafe {
+        libc::recv(fd as i32, (&mut b as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT)
+    };
+    let read =
+        if peek < 0 { format!("errno {}", crate::host::last_errno()) } else { peek.to_string() };
+    crate::trace::note_to_file(&format!(
+        "shutdown({fd}, {how}) = {r}: the host's {host}, its peer host pid {peer}; a read peeks {read}"
+    ));
     r
 }
 
@@ -3786,6 +3840,13 @@ pub unsafe fn recvmsg(fd: u64, msg: u64, flags: u64) -> i64 {
             room.saturating_sub(CMSG_HDR) / 4,
             flags & MSG_PEEK != 0,
         );
+        if passcred && inc.creds.is_none() && crate::trace::file().is_some() {
+            crate::trace::note_to_file(&format!(
+                "credentials: a message received on {fd} came with none of its sender's \
+                 ({} descriptors, {got} bytes of control data)",
+                inc.fds.len()
+            ));
+        }
         let creds = passcred.then(|| match inc.creds {
             // No sender: Linux's empty credentials, pid 0 and ids 0.
             _ if ended == Ended::Stream => guest_ucred(0, 0, 0),

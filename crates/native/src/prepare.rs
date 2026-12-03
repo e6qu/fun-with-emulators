@@ -102,55 +102,267 @@ fn note_stub_region(start: u64, end: u64) {
     STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner()).insert(start, end);
 }
 
+/// The lowest address any [`Noted`] map ever held, and one past the
+/// highest: memory let go outside them holds no prepared code, and
+/// [`forget`] looks at no map for it (most `munmap`s).
+static NOTED_LOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+static NOTED_HIGH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a [`Noted`] map could hold an entry in `[addr, end)`.
+fn noted_in(addr: u64, end: u64) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    addr < NOTED_HIGH.load(SeqCst) && end > NOTED_LOW.load(SeqCst)
+}
+
+/// A map of prepared code's addresses ([`SITES`], [`CALL_SITES`],
+/// [`COPIES`]), whose every entry, ever, lies between [`NOTED_LOW`] and
+/// [`NOTED_HIGH`]: it is written only through [`NotedHeld`], which widens
+/// them before an entry goes in.
+struct Noted<V>(std::sync::Mutex<std::collections::BTreeMap<u64, V>>);
+
+impl<V> Noted<V> {
+    const fn new() -> Self {
+        Noted(std::sync::Mutex::new(std::collections::BTreeMap::new()))
+    }
+
+    fn lock(&self) -> NotedHeld<'_, V> {
+        NotedHeld(self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// A [`Noted`] map, locked: read as a map; entries go in through
+/// [`NotedHeld::insert`] and [`NotedHeld::extend`] alone.
+struct NotedHeld<'a, V>(std::sync::MutexGuard<'a, std::collections::BTreeMap<u64, V>>);
+
+impl<V> std::ops::Deref for NotedHeld<'_, V> {
+    type Target = std::collections::BTreeMap<u64, V>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<V> NotedHeld<'_, V> {
+    fn insert(&mut self, at: u64, v: V) {
+        use std::sync::atomic::Ordering::SeqCst;
+        NOTED_LOW.fetch_min(at, SeqCst);
+        NOTED_HIGH.fetch_max(at.saturating_add(4), SeqCst);
+        self.0.insert(at, v);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn extend(&mut self, entries: impl IntoIterator<Item = (u64, V)>) {
+        for (at, v) in entries {
+            self.insert(at, v);
+        }
+    }
+
+    fn remove(&mut self, at: &u64) -> Option<V> {
+        self.0.remove(at)
+    }
+
+    fn retain(&mut self, keep: impl FnMut(&u64, &mut V) -> bool) {
+        self.0.retain(keep);
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The entries from `addr` to `end` gone, at the cost of those there
+    /// (most unmapped memory held no code): a split and a rejoin would
+    /// cost every site of the program at each `munmap`.
+    fn gone(&mut self, addr: u64, end: u64) {
+        self.0.extract_if(addr..end, |_, _| true).for_each(drop);
+    }
+
+    /// Whether it has an entry from `addr` to `end`.
+    fn holds(&self, addr: u64, end: u64) -> bool {
+        self.0.range(addr..end).next().is_some()
+    }
+}
+
 /// The sites given stubs, by address: what each stood for, so code read
 /// through its site (to be translated) is had as the program wrote it.
-static SITES: std::sync::Mutex<std::collections::BTreeMap<u64, Site>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
+static SITES: Noted<Site> = Noted::new();
 
 fn note_site(at: u64, site: Site) {
-    SITES.lock().unwrap_or_else(|e| e.into_inner()).insert(at, site);
+    SITES.lock().insert(at, site);
+}
+
+/// The words around a site that a copy of it holds too, at least, for the
+/// copy to be taken as one ([`copied_from`]).
+const COPIED_WORDS: usize = 8;
+
+/// The program's word at `at`, if its mappings say it is readable.
+fn readable_word(at: u64) -> Option<u32> {
+    let readable = fwe_kernel::maps::record()
+        .prot_at(at)
+        .is_some_and(|prot| prot & fwe_abi::mman::PROT_READ != 0);
+    // SAFETY: an address the program's mappings say is readable.
+    readable.then(|| unsafe { (at as *const u32).read() })
+}
+
+/// Whether `to` is code of the program's: in an executable mapping of its.
+fn program_code(to: u64) -> bool {
+    fwe_kernel::maps::record().prot_at(to).is_some_and(|prot| prot & fwe_abi::mman::PROT_EXEC != 0)
+}
+
+/// The site of code fwe prepared that the word `w` at `at` was copied from,
+/// with the code around it: a program that copies its own code and runs
+/// the copy (gVisor's Sentry its stub's code) copies fwe's branches to
+/// stubs, whose targets are then nowhere. The site holds `w`, and the
+/// words around it are the copy's, [`COPIED_WORDS`] of them at least.
+///
+/// `w` is a branch, relative to where it is: at the site it was copied
+/// from, it leads into a region of stubs. So the sites it can have been
+/// copied from are those `w` leads from into one, a range of the sites
+/// for each region (few) looked up, not every site.
+fn copied_from(at: u64, w: u32) -> Option<u64> {
+    let offset = i64::from(((w << 6) as i32) >> 4);
+    let mut regions: Vec<(u64, u64)> = STUB_REGIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(&s, &e)| (s, e))
+        .collect();
+    regions.extend(
+        CALL_STUBS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|&(s, e, _)| (s, e)),
+    );
+    let mut candidates = Vec::new();
+    for (s, e) in regions {
+        let (from, to) = (s.wrapping_add_signed(-offset), e.wrapping_add_signed(-offset));
+        if from >= to {
+            continue;
+        }
+        candidates.extend(SITES.lock().range(from..to).map(|(&site, _)| site));
+        candidates.extend(CALL_SITES.lock().range(from..to).map(|(&site, _)| site));
+    }
+    candidates
+        .into_iter()
+        .find(|&site| site != at && readable_word(site) == Some(w) && same_around(site, at))
+}
+
+/// Whether the words around `site` and `at` are the same, [`COPIED_WORDS`]
+/// of them at least, each way as far as they agree.
+fn same_around(site: u64, at: u64) -> bool {
+    let mut same = 0;
+    for step in [-4i64, 4] {
+        let (mut a, mut b) = (site, at);
+        while same < COPIED_WORDS {
+            a = a.wrapping_add_signed(step);
+            b = b.wrapping_add_signed(step);
+            match (readable_word(a), readable_word(b)) {
+                (Some(x), Some(y)) if x == y => same += 1,
+                _ => break,
+            }
+        }
+    }
+    same >= COPIED_WORDS
+}
+
+/// Words of code run by translation that were copied from sites whose
+/// code has since gone, by address: the word copied and the site's
+/// instruction. A copy is read as its site while the site's words are
+/// there to compare with ([`copied_from`]); before they go, the copies of
+/// them are noted here ([`keep_copies`]), as a gVisor stub process unmaps
+/// all but the stub code its Sentry copied.
+static COPIES: Noted<(u32, u32)> = Noted::new();
+
+/// The sites in `[addr, end)` (there are some) are about to go: the words
+/// copied from them into code run by translation are noted in [`COPIES`]
+/// while the sites are still there to be found by.
+fn keep_copies(addr: u64, end: u64) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let mut kept = Vec::new();
+        for (s, e) in crate::jit::regions_in(0, u64::MAX) {
+            // The record's lock is not held while sites are looked up.
+            let readable: Vec<(u64, u64)> = fwe_kernel::maps::record()
+                .areas_in(s, e)
+                .iter()
+                .filter(|p| p.value.prot & fwe_abi::mman::PROT_READ != 0)
+                .map(|p| (p.start.max(s), p.end.min(e)))
+                .collect();
+            for (ps, pe) in readable {
+                for at in (ps..pe).step_by(4) {
+                    if (addr..end).contains(&at) {
+                        continue;
+                    }
+                    // SAFETY: a word of a readable mapping of the program's.
+                    let w = unsafe { (at as *const u32).read() };
+                    if w & 0x7c00_0000 != rewrite::B {
+                        continue;
+                    }
+                    let to = at.wrapping_add_signed(i64::from(((w << 6) as i32) >> 4));
+                    // A branch within the copy, or to a stub, is the copy's.
+                    if (s..e).contains(&to) || stub_region(to).is_some() {
+                        continue;
+                    }
+                    if let Some(site) = copied_from(at, w).filter(|site| (addr..end).contains(site))
+                    {
+                        kept.push((at, (w, original(site, w))));
+                    }
+                }
+            }
+        }
+        COPIES.lock().extend(kept);
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let _ = (addr, end);
 }
 
 /// What the site at `at` stood for, if it was given a stub.
 pub fn site_at(at: u64) -> Option<Site> {
-    SITES.lock().unwrap_or_else(|e| e.into_inner()).get(&at).copied()
+    SITES.lock().get(&at).copied()
 }
 
 /// Call sites made a `bl` to a call stub ([`call_stub`]), by address: the
 /// word the program wrote there.
-static CALL_SITES: std::sync::Mutex<std::collections::BTreeMap<u64, u32>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
+static CALL_SITES: Noted<u32> = Noted::new();
 
 /// Site `at`, which held `w`, made a `bl` or `b` to a call stub.
 pub fn note_call_site(at: u64, w: u32) {
-    CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()).insert(at, w);
+    CALL_SITES.lock().insert(at, w);
 }
 
 /// The instruction the program wrote at `at` in code fwe prepared, which
 /// holds `w` now: `w` itself, unless it is fwe's own word there, the trap
 /// a system call became, the branch to the stub a site became (whose
 /// branch back leads past `at`) or the call or branch to a call stub a
-/// call or branch site became ([`note_call_site`]).
+/// call or branch site became ([`note_call_site`]); in code copied from
+/// such code, the instruction of the site the word was copied from
+/// ([`copied_from`]), as it reads where the copy is.
 pub fn original(at: u64, w: u32) -> u32 {
     if w == rewrite::TRAP {
         return rewrite::SVC0;
     }
     if w & 0x7c00_0000 == rewrite::B
-        && let Some(&own) = CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()).get(&at)
+        && let Some(&own) = CALL_SITES.lock().get(&at)
     {
         return own;
     }
-    if w & 0xfc00_0000 == 0x9400_0000 {
-        return w;
-    }
-    if w & 0xfc00_0000 != rewrite::B {
+    if w & 0x7c00_0000 != rewrite::B {
         return w;
     }
     let to = at.wrapping_add_signed(i64::from(((w << 6) as i32) >> 4));
-    if stub_region(to).is_none() {
+    // A branch to nowhere: copied from a site, it is that site's
+    // instruction.
+    if stub_region(to).is_none() && !program_code(to) {
+        if let Some(&(copied, insn)) = COPIES.lock().get(&at)
+            && copied == w
+        {
+            return insn;
+        }
+        return match copied_from(at, w) {
+            Some(site) => original(site, w),
+            None => w,
+        };
+    }
+    if w & 0xfc00_0000 != rewrite::B || stub_region(to).is_none() {
         return w;
     }
-    let Some(site) = SITES.lock().unwrap_or_else(|e| e.into_inner()).get(&at).copied() else {
+    let Some(site) = SITES.lock().get(&at).copied() else {
         return w;
     };
     let back = (0..STUB_WORDS as u64).any(|i| {
@@ -268,25 +480,31 @@ pub fn call_stub(site: u64, words: &[u32]) -> Option<u64> {
 /// (sites, room for call stubs).
 pub fn reset() {
     STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    SITES.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    SITES.lock().clear();
+    CALL_SITES.lock().clear();
+    COPIES.lock().clear();
     CALL_STUBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// `[addr, addr + len)` is unmapped or mapped anew: the sites noted there
 /// go, so the words a later mapping holds there are taken as they are
-/// ([`original`]).
+/// ([`original`]), and so do the copies noted there; copies of its sites
+/// elsewhere are noted first ([`keep_copies`]).
 pub fn forget(addr: u64, len: u64) {
     let end = addr.saturating_add(len);
-    gone(&mut SITES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
-    gone(&mut CALL_SITES.lock().unwrap_or_else(|e| e.into_inner()), addr, end);
-}
-
-/// The entries of `m` from `addr` to `end` gone, at the cost of those
-/// there (most unmapped memory held no code): a split and a rejoin would
-/// cost every site of the program at each `munmap`.
-fn gone<V>(m: &mut std::collections::BTreeMap<u64, V>, addr: u64, end: u64) {
-    m.extract_if(addr..end, |_, _| true).for_each(drop);
+    // Memory let go seldom held prepared code (every `munmap` comes here):
+    // outside every address noted, no map is looked at; the sites, their
+    // copies and the index of them by word are seen to only where there
+    // were sites.
+    if !noted_in(addr, end) {
+        return;
+    }
+    if SITES.lock().holds(addr, end) || CALL_SITES.lock().holds(addr, end) {
+        keep_copies(addr, end);
+        SITES.lock().gone(addr, end);
+        CALL_SITES.lock().gone(addr, end);
+    }
+    COPIES.lock().gone(addr, end);
 }
 
 /// The stub region holding `pc`, if any: (start, end).
@@ -586,8 +804,9 @@ pub unsafe fn prepare(
                 unsafe { ((start + off) as *mut u32).write(orig) };
             }
         }
-        let mut sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sites = SITES.lock();
         sites.retain(|&at, _| !translated(at));
+        drop(sites);
     }
     if let Some(d) = defer {
         // The pages earlier runs wrote as they first ran are written now,
@@ -889,10 +1108,13 @@ fn get_regions(d: &mut fwe_kernel::snapshot::Dec, origin: u64) -> Option<Vec<Ima
 /// nothing is there) and write its stubs for this process: false if it
 /// cannot be.
 fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
+    // The guest's room there is a place to take (`fwe_kernel::room`).
+    let fixed = fixed || fwe_kernel::room::claim(r.at, r.size);
     let flags = libc::MAP_PRIVATE | libc::MAP_ANON | if fixed { libc::MAP_FIXED } else { 0 };
     // SAFETY: a fresh anonymous mapping of fwe's where the region was:
-    // inside fwe's own reservation with `fixed`, else wherever the host
-    // finds room, which is kept only if it is that place.
+    // inside fwe's own reservation (or the room just claimed) with
+    // `fixed`, else wherever the host finds room, which is kept only if it
+    // is that place.
     let p = unsafe {
         libc::mmap(
             r.at as *mut libc::c_void,
@@ -908,7 +1130,7 @@ fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
     }
     if p as u64 != r.at {
         // SAFETY: the mapping just made, elsewhere.
-        unsafe { libc::munmap(p, r.size as usize) };
+        unsafe { fwe_kernel::room::unmap(p as u64, r.size) };
         return false;
     }
     note_stub_region(r.at, r.at + r.size);
@@ -924,6 +1146,25 @@ fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
         cursor += (STUB_WORDS * 4) as u64;
     }
     true
+}
+
+/// Undo [`place_region`] for region `r` (`unmap`: one it mapped outside
+/// fwe's own reservation): forgotten, its sites with it, and with `unmap`
+/// its memory given back, to the guest's room where it is in it.
+fn unplace_region(r: &ImageRegion, unmap: bool) {
+    {
+        let mut sites = SITES.lock();
+        for &(at, _) in &r.sites {
+            sites.remove(&at);
+        }
+    }
+    STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner()).remove(&r.at);
+    fwe_kernel::mm::untrack(r.at, r.size);
+    if unmap {
+        // SAFETY: a region `place_region` mapped, which nothing uses: its
+        // sites are forgotten and its code was never made executable.
+        unsafe { fwe_kernel::room::unmap(r.at, r.size) };
+    }
 }
 
 /// Make placed stub regions executable and visible to instruction fetch.
@@ -1004,8 +1245,7 @@ pub fn map_image(
     // The stub regions first, each only where nothing is.
     let undo = |placed: &[ImageRegion]| {
         for r in placed {
-            // SAFETY: a region this call mapped.
-            unsafe { libc::munmap(r.at as *mut libc::c_void, r.size as usize) };
+            unplace_region(r, true);
         }
     };
     for (i, r) in regions.iter().enumerate() {
@@ -1104,9 +1344,8 @@ pub fn map_load_image(
     for (i, r) in regions.iter().enumerate() {
         let ours = r.at >= start && r.at + r.size <= end;
         if !place_region(r, ours, slots) {
-            for r in regions[..i].iter().filter(|r| r.at < start || r.at + r.size > end) {
-                // SAFETY: a region this call mapped outside the reservation.
-                unsafe { libc::munmap(r.at as *mut libc::c_void, r.size as usize) };
+            for r in &regions[..i] {
+                unplace_region(r, r.at < start || r.at + r.size > end);
             }
             return None;
         }
@@ -1143,18 +1382,27 @@ fn find_region(
             Err(e) => last_error = format!("{r:#x}: {e}"),
         }
     }
-    // Let the host pick a spot near the code.
+    // The first place free near the code: the guest's room's, where it is
+    // held (the host's window is out of every guest code's reach).
     for hint in [after, before] {
-        // SAFETY: a fresh inaccessible mapping; the address is only a hint.
-        let p = unsafe {
-            libc::mmap(
-                hint as *mut libc::c_void,
-                size as usize,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
-                0,
-            )
+        let p = if fwe_kernel::room::held() {
+            match fwe_kernel::room::place(hint, size, fwe_kernel::mm::host_page_size()) {
+                Some(p) => p as *mut libc::c_void,
+                None => continue,
+            }
+        } else {
+            // SAFETY: a fresh inaccessible mapping; the address is only a
+            // hint.
+            unsafe {
+                libc::mmap(
+                    hint as *mut libc::c_void,
+                    size as usize,
+                    libc::PROT_NONE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            }
         };
         if p == libc::MAP_FAILED {
             continue;
@@ -1165,7 +1413,7 @@ fn find_region(
         }
         last_error = format!("host placed stubs at {:#x}, out of range", p as u64);
         // SAFETY: releasing the mapping just made.
-        unsafe { libc::munmap(p, size as usize) };
+        unsafe { fwe_kernel::room::unmap(p as u64, size) };
     }
     Err(last_error)
 }
@@ -1196,13 +1444,26 @@ mod tests {
 
     #[test]
     fn forgetting_a_range_keeps_what_is_outside_it() {
-        let mut m: std::collections::BTreeMap<u64, u32> =
-            [(0x1000, 1), (0x2000, 2), (0x2ffc, 3), (0x3000, 4)].into();
-        super::gone(&mut m, 0x2000, 0x3000);
-        assert_eq!(m.into_iter().collect::<Vec<_>>(), [(0x1000, 1), (0x3000, 4)]);
-        let mut empty: std::collections::BTreeMap<u64, u32> = [(0x1000, 1)].into();
-        super::gone(&mut empty, 0x5000, 0x6000);
-        assert_eq!(empty.len(), 1);
+        let m: Noted<u32> = Noted::new();
+        for (at, v) in [(0x1000, 1), (0x2000, 2), (0x2ffc, 3), (0x3000, 4)] {
+            m.lock().insert(at, v);
+        }
+        m.lock().gone(0x2000, 0x3000);
+        let left: Vec<(u64, u32)> = m.lock().iter().map(|(&a, &v)| (a, v)).collect();
+        assert_eq!(left, [(0x1000, 1), (0x3000, 4)]);
+        m.lock().gone(0x5000, 0x6000);
+        assert_eq!(m.lock().len(), 2);
+    }
+
+    /// Every address a noted map takes lies within the bounds [`forget`]
+    /// looks at; a range past every one is outside them.
+    #[test]
+    fn noted_addresses_are_within_the_bounds() {
+        let m: Noted<u32> = Noted::new();
+        m.lock().insert(0x7000, 1);
+        assert!(noted_in(0x7000, 0x7004));
+        assert!(noted_in(0x6000, 0x8000));
+        assert!(!noted_in(u64::MAX - 0x1000, u64::MAX));
     }
 
     #[test]

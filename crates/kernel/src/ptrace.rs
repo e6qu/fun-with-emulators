@@ -346,29 +346,39 @@ const FRESH: [usize; 10] = [
 
 /// This thread is traced by host process `tracer` from now on.
 fn begin(tracer: i32) -> Result<(), i32> {
-    let id = self_id();
+    link(self_id(), me(), tracer)?;
+    start_traced(tracer);
+    Ok(())
+}
+
+/// This thread traced by `tracer` from now on, its mailbox as it is.
+fn start_traced(tracer: i32) {
+    TRACER.with(|t| t.set(tracer));
+    SYSCALLS.with(|t| t.set(false));
+    set_traced(true);
+}
+
+/// Tracee `id` (a thread's tid, or a process's pid) of host process `proc`
+/// traced by `tracer` from now on: its mailbox made afresh, naming them,
+/// and it in the tracer's inbox, where the tracer's `wait` looks for it
+/// (`EAGAIN` if the inbox has no room).
+fn link(id: i32, proc: i32, tracer: i32) -> Result<Page, i32> {
     let mb = open(mailbox_tag(id), Some(tracer)).ok_or(errno::ENOMEM)?;
     for w in FRESH {
         mb.word(w).store(0, Ordering::Release);
     }
     mb.word(W_TRACER).store(tracer as u64, Ordering::Release);
-    mb.word(W_PROC).store(me() as u64, Ordering::Release);
-    TRACER.with(|t| t.set(tracer));
-    SYSCALLS.with(|t| t.set(false));
-    set_traced(true);
-    // Its tracer looks for its stops in its inbox.
-    if let Some(inbox) = open(inbox_tag(tracer), Some(tracer)) {
-        let pid = id as u64;
-        let slots = &inbox.0[1..];
-        if !slots.iter().any(|s| s.load(Ordering::Acquire) == pid) {
-            for s in slots {
-                if s.compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                    break;
-                }
-            }
-        }
+    mb.word(W_PROC).store(proc as u64, Ordering::Release);
+    let inbox = open(inbox_tag(tracer), Some(tracer)).ok_or(errno::ENOMEM)?;
+    let slots = &inbox.0[1..];
+    if !slots.iter().any(|s| s.load(Ordering::Acquire) == id as u64)
+        && !slots
+            .iter()
+            .any(|s| s.compare_exchange(0, id as u64, Ordering::AcqRel, Ordering::Acquire).is_ok())
+    {
+        return Err(errno::EAGAIN);
     }
-    Ok(())
+    Ok(mb)
 }
 
 /// The process Yama lets trace this one besides its ancestors
@@ -431,14 +441,52 @@ pub fn forked_child() {
     ANY.store(0, Ordering::Release);
     THREADS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    // Its parent's tracer follows it (`PTRACE_O_TRACEFORK` and the like):
-    // traced from the start, and stopped first, as Linux starts it.
-    if follow > 0 && begin(follow).is_ok() {
-        let seized = FOLLOW_SEIZED.load(Ordering::Acquire);
-        let opts = FOLLOW_OPTIONS.load(Ordering::Acquire);
-        let (sig, info) = first_stop(self_id(), opts, seized);
-        crate::thread::post_process(sig, info);
+    // Its parent's tracer follows it (`PTRACE_O_TRACEFORK`, `CLONE_PTRACE`):
+    // traced from the start, and stopped first, as Linux starts it. A
+    // native fork's parent linked it already ([`link_child`]), a VM
+    // backend's child links itself before its parent's clone returns.
+    if follow <= 0 {
+        return;
     }
+    let seized = FOLLOW_SEIZED.load(Ordering::Acquire);
+    let opts = FOLLOW_OPTIONS.load(Ordering::Acquire);
+    let linked = open(mailbox_tag(self_id()), None).is_some_and(|mb| {
+        mb.word(W_TRACER).load(Ordering::Acquire) == follow as u64
+            && mb.word(W_PROC).load(Ordering::Acquire) == me() as u64
+    });
+    if linked {
+        start_traced(follow);
+    } else if begin(follow).is_err() {
+        return;
+    }
+    let (sig, info) = first_stop(self_id(), opts, seized);
+    crate::thread::post_process(sig, info);
+}
+
+/// In the parent, as the host fork made `child`, before it goes on: the
+/// tracer that follows it ([`fork_event`]) traces it from now on, as
+/// Linux's `ptrace_init_task` links it inside the call, so the tracer's
+/// `wait` for it finds it the moment the clone has returned.
+pub fn link_child(child: HostPid) {
+    let tracer = FOLLOW.load(Ordering::Acquire);
+    if tracer <= 0 {
+        return;
+    }
+    if let Ok(mb) = link(child.get(), child.get(), tracer) {
+        follow_words(
+            &mb,
+            FOLLOW_OPTIONS.load(Ordering::Acquire),
+            FOLLOW_SEIZED.load(Ordering::Acquire),
+        );
+    }
+}
+
+/// A followed tracee's mailbox `mb`: its creator's options `opts`, and
+/// whether seized (then interrupted, to stop with `PTRACE_EVENT_STOP`).
+fn follow_words(mb: &Page, opts: u64, seized: bool) {
+    mb.word(W_OPTIONS).store(opts, Ordering::Release);
+    mb.word(W_SEIZED).store(u64::from(seized), Ordering::Release);
+    mb.word(W_INTERRUPT).store(u64::from(seized), Ordering::Release);
 }
 
 /// A tracee followed from its start (`id`, with its creator's options
@@ -448,9 +496,7 @@ pub fn forked_child() {
 fn first_stop(id: i32, opts: u64, seized: bool) -> (u64, crate::thread::SigInfo) {
     use crate::thread::SigInfo;
     if let Some(mb) = open(mailbox_tag(id), None) {
-        mb.word(W_OPTIONS).store(opts, Ordering::Release);
-        mb.word(W_SEIZED).store(u64::from(seized), Ordering::Release);
-        mb.word(W_INTERRUPT).store(u64::from(seized), Ordering::Release);
+        follow_words(&mb, opts, seized);
     }
     let code = if seized { POKE_CODE } else { fwe_abi::signal::SI_USER };
     (fwe_abi::signal::SIGSTOP, SigInfo { code, ..Default::default() })
@@ -470,22 +516,18 @@ static FOLLOW_OPTIONS: AtomicU64 = AtomicU64::new(0);
 static FOLLOW_SEIZED: AtomicBool = AtomicBool::new(false);
 
 /// The event a clone with `flags` raises in a traced thread, if its tracer
-/// asked for it; the new process or thread is then traced too (a thread
-/// once the backend names it, [`new_thread`]).
+/// asked for it and the clone is not `CLONE_UNTRACED`. The new process or
+/// thread is then traced too, as it is with `CLONE_PTRACE` (event or not),
+/// as Linux's `ptrace_init_task` traces it: a thread once the backend
+/// names it ([`new_thread`]).
 pub fn fork_event(flags: u64) -> Option<i32> {
     use fwe_abi::clone as cl;
     if !traced() {
         return None;
     }
-    if flags & cl::CLONE_THREAD != 0 {
-        let opts = options();
-        if opts & PTRACE_O_TRACECLONE == 0 {
-            return None;
-        }
-        NEW_THREAD.with(|n| n.set(Some((tracer(), opts, seized()))));
-        return Some(PTRACE_EVENT_CLONE);
-    }
-    let (event, option) = if flags & cl::CLONE_VFORK != 0 {
+    let (event, option) = if flags & cl::CLONE_THREAD != 0 {
+        (PTRACE_EVENT_CLONE, PTRACE_O_TRACECLONE)
+    } else if flags & cl::CLONE_VFORK != 0 {
         (PTRACE_EVENT_VFORK, PTRACE_O_TRACEVFORK)
     } else if flags & cl::CSIGNAL == fwe_abi::signal::SIGCHLD {
         (PTRACE_EVENT_FORK, PTRACE_O_TRACEFORK)
@@ -493,13 +535,18 @@ pub fn fork_event(flags: u64) -> Option<i32> {
         (PTRACE_EVENT_CLONE, PTRACE_O_TRACECLONE)
     };
     let opts = options();
-    if opts & option == 0 {
+    let reported = flags & cl::CLONE_UNTRACED == 0 && opts & option != 0;
+    if !reported && flags & cl::CLONE_PTRACE == 0 {
         return None;
     }
-    FOLLOW_OPTIONS.store(opts, Ordering::Release);
-    FOLLOW_SEIZED.store(seized(), Ordering::Release);
-    FOLLOW.store(tracer(), Ordering::Release);
-    Some(event)
+    if flags & cl::CLONE_THREAD != 0 {
+        NEW_THREAD.with(|n| n.set(Some((tracer(), opts, seized()))));
+    } else {
+        FOLLOW_OPTIONS.store(opts, Ordering::Release);
+        FOLLOW_SEIZED.store(seized(), Ordering::Release);
+        FOLLOW.store(tracer(), Ordering::Release);
+    }
+    reported.then_some(event)
 }
 
 std::thread_local! {
@@ -625,7 +672,7 @@ pub fn exiting(status: i32) {
         }
     }
     // A tracer that ends takes the tracees that asked it to with it
-    // (`PTRACE_O_EXITKILL`).
+    // (`PTRACE_O_EXITKILL`): those still there.
     if let Some(inbox) = open(inbox_tag(me()), None) {
         for slot in &inbox.0[1..] {
             let pid = slot.load(Ordering::Acquire) as i32;
@@ -635,7 +682,9 @@ pub fn exiting(status: i32) {
             if let Some(mb) = open(mailbox_tag(pid), None)
                 && mb.word(W_TRACER).load(Ordering::Acquire) == me() as u64
                 && mb.word(W_OPTIONS).load(Ordering::Acquire) & PTRACE_O_EXITKILL != 0
+                && !ended(&mb)
                 && let Some(pid) = HostPid::new(pid)
+                && crate::host::is_fwe(pid)
             {
                 crate::host::kill_process(pid, libc::SIGKILL);
             }
@@ -1506,6 +1555,17 @@ pub fn traces(pid: i32) -> bool {
     tracee(pid).is_ok()
 }
 
+/// Whether this process's `wait` has tracee `pid` to report: one it
+/// traces, or one that ended and whose end it has not reported yet (its
+/// end is its tracer's, as Linux keeps a traced zombie for its tracer).
+pub fn owes(pid: i32) -> bool {
+    traces(pid)
+        || open(mailbox_tag(pid), None).is_some_and(|mb| {
+            mb.word(W_TRACER).load(Ordering::Acquire) == me() as u64
+                && mb.word(W_STATE).load(Ordering::Acquire) == EXITED
+        })
+}
+
 /// `PTRACE_ATTACH` of host process `pid` by this process: its mailbox made
 /// with this process as its tracer, ready for the SIGSTOP the caller sends
 /// it, which it stops for ([`attached`]).
@@ -1519,22 +1579,19 @@ fn attach_id(pid: i32, proc: i32) -> Result<(), i32> {
     if is_traced(pid) {
         return Err(errno::EPERM);
     }
-    let mb = open(mailbox_tag(pid), Some(me())).ok_or(errno::ENOMEM)?;
-    for w in FRESH {
-        mb.word(w).store(0, Ordering::Release);
+    link(pid, proc, me()).map(|_| ())
+}
+
+/// Whether a tracer attached to this thread (`PTRACE_ATTACH`, not yet
+/// traced): a job-control stop ends for it, as Linux wakes a stopped task
+/// to stop again for its tracer, its SIGSTOP then taken ([`attached`]).
+pub fn attach_waiting() -> bool {
+    if traced() {
+        return false;
     }
-    mb.word(W_TRACER).store(me() as u64, Ordering::Release);
-    mb.word(W_PROC).store(proc as u64, Ordering::Release);
-    let inbox = open(inbox_tag(me()), Some(me())).ok_or(errno::ENOMEM)?;
-    let slots = &inbox.0[1..];
-    if !slots.iter().any(|s| s.load(Ordering::Acquire) == pid as u64)
-        && !slots
-            .iter()
-            .any(|s| s.compare_exchange(0, pid as u64, Ordering::AcqRel, Ordering::Acquire).is_ok())
-    {
-        return Err(errno::EAGAIN);
-    }
-    Ok(())
+    let Some(mb) = open(mailbox_tag(self_id()), None) else { return false };
+    let tracer = mb.word(W_TRACER).load(Ordering::Acquire) as i32;
+    tracer > 0 && mb.word(W_SEIZED).load(Ordering::Acquire) == 0 && alive(tracer) && !ended(&mb)
 }
 
 /// Whether taking `sig` begins this thread's tracing: a SIGSTOP a tracer
@@ -1927,7 +1984,12 @@ impl<P: crate::Platform> crate::Kernel<P> {
             }
             let stop = fwe_abi::signal::SIGSTOP;
             return match crate::signote::queue_thread(owner, t, stop, code, 0) {
-                Ok(()) => crate::host::kill_process(owner, crate::host::WAKE_SIGNAL),
+                Ok(()) => {
+                    let r = crate::host::kill_process(owner, crate::host::WAKE_SIGNAL);
+                    // In a job-control stop, it stops again for its tracer.
+                    crate::signote::nudge_stopped(owner);
+                    r
+                }
                 Err(e) => err(e),
             };
         }
@@ -1954,7 +2016,10 @@ impl<P: crate::Platform> crate::Kernel<P> {
                 return err(e);
             }
             let Some(target) = HostPid::new(target) else { return err(errno::ESRCH) };
-            return crate::signal::send_unhosted(target, fwe_abi::signal::SIGSTOP, code, 0);
+            let r = crate::signal::send_unhosted(target, fwe_abi::signal::SIGSTOP, code, 0);
+            // In a job-control stop, it stops again for its tracer.
+            crate::signote::nudge_stopped(target);
+            return r;
         }
         if request == PTRACE_INTERRUPT {
             return match interrupt(target) {

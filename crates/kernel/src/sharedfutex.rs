@@ -6,14 +6,21 @@
 //!
 //! Every fwe process maps one table ([`table`]), in memory they all map
 //! ([`crate::procstore::area`]). A waiter takes a slot in it, writes its futex's key there
-//! (what memory the word is in, as [`crate::mm::region::sharing`] tells
-//! it: the memory object and offset for shared memory, as Linux keys the
-//! page; the process and address for private memory), and sleeps on the
+//! (what memory the word is in, as Linux keys the page: a shared mapping
+//! of a file by the file and the offset in it, from the process's record
+//! of its mappings; other shared memory by the memory object and offset
+//! [`crate::mm::region::sharing`] tells; private memory by the process and
+//! address), and sleeps on the
 //! slot's own state word, a shared host address wait (`__ulock_wait2`
 //! with `UL_COMPARE_AND_WAIT_SHARED`). A wake claims the waiting slots of
 //! the key, oldest first, marking each woken and waking its word: so it
 //! knows exactly whom it woke, as Linux reports it, which the host's own
 //! address waits cannot say. A requeue moves a slot to another key.
+//!
+//! A waiter is seen in its slot before it reads the word again, and a
+//! waker's change of the word is seen before it looks at the slots (a
+//! full fence on each side, the word's store being a plain one): so a wake
+//! never misses a waiter that read the word before the change.
 //!
 //! A slot's state carries a generation, which every change of what the
 //! slot stands for bumps (freeing it, moving it to another futex): a wake
@@ -63,7 +70,7 @@ struct Slot {
     /// When the owner started ([`crate::procreg::start_time`]).
     owner_start: AtomicU64,
     /// The futex's key.
-    key: [AtomicU64; 2],
+    key: [AtomicU64; 3],
 }
 
 const FREE: u32 = 0;
@@ -133,16 +140,43 @@ fn host_of(uaddr: u64) -> u64 {
     crate::uaccess::g2h(crate::uaccess::guest_of(uaddr))
 }
 
-/// The key of the futex word at host address `host`, as Linux tells
+/// The key of the futex word at guest address `uaddr`, as Linux tells
 /// futexes apart: shared memory by what it is, private memory by process
 /// and address. The word MUST have been read first (a shared page the
 /// process has not touched has no memory object yet, so no identity).
-fn key_of(host: u64) -> Option<[u64; 2]> {
+fn key_of(uaddr: u64) -> Option<[u64; 3]> {
+    let host = host_of(uaddr);
     Some(match crate::mm::region::sharing(host)? {
         Some((0, _)) => return None,
-        Some((object, offset)) => [1 << 63 | object as u64, offset],
-        None => [me() as u64, host],
+        Some((object, offset)) => file_key(crate::uaccess::guest_of(uaddr)).unwrap_or([
+            1 << 63 | object as u64,
+            offset,
+            0,
+        ]),
+        // Private memory is its address space's, which a group of
+        // processes can share ([`crate::mmgroup`]).
+        None => match crate::mmgroup::group() {
+            0 => [me() as u64, host, 0],
+            g => [g, host, 0],
+        },
     })
+}
+
+/// The key of a word of a shared mapping of a file at guest `uaddr`: its
+/// file (device and inode) and its offset in it, as Linux keys a file's
+/// page, whatever host object holds the file and wherever it is mapped.
+/// Bits 63 and 62 set: no memory object's key (bit 63 alone) nor a
+/// group's (bit 62 alone).
+fn file_key(uaddr: u64) -> Option<[u64; 3]> {
+    let r = crate::maps::record();
+    let p = r
+        .areas_in(uaddr, uaddr.saturating_add(4))
+        .into_iter()
+        .next()
+        .filter(|p| p.start <= uaddr)?;
+    let o = &p.value.object;
+    let file = p.value.shared && (o.dev, o.ino) != (0, 0) && o.dev >> 62 == 0;
+    file.then(|| [3 << 62 | o.dev, o.ino, o.offset + (uaddr - p.start)])
 }
 
 fn me() -> u32 {
@@ -187,7 +221,7 @@ pub fn process_started() {
 
 /// Take a free slot for this waiter, filled in and waiting: its index and
 /// state. With none free, those of processes that have gone are freed.
-fn take_slot(t: &[Slot], key: [u64; 2], bits: u32, tid: u32) -> Option<(usize, u32)> {
+fn take_slot(t: &[Slot], key: [u64; 3], bits: u32, tid: u32) -> Option<(usize, u32)> {
     for round in 0..2 {
         for (i, s) in t.iter().enumerate() {
             let cur = s.state.load(SeqCst);
@@ -203,6 +237,7 @@ fn take_slot(t: &[Slot], key: [u64; 2], bits: u32, tid: u32) -> Option<(usize, u
             let (pid, start) = me_proc();
             s.key[0].store(key[0], SeqCst);
             s.key[1].store(key[1], SeqCst);
+            s.key[2].store(key[2], SeqCst);
             s.bits.store(bits, SeqCst);
             s.tid.store(tid, SeqCst);
             s.owner.store(pid, SeqCst);
@@ -213,6 +248,10 @@ fn take_slot(t: &[Slot], key: [u64; 2], bits: u32, tid: u32) -> Option<(usize, u
             h.high.fetch_max(i as u32 + 1, SeqCst);
             let waiting = with_state(cur, WAITING);
             s.state.store(waiting, SeqCst);
+            // Seen waiting before the futex's word is read again: the
+            // store above, a release, could otherwise be seen after that
+            // plain read (the [`wake`] side's fence is the other half).
+            std::sync::atomic::fence(SeqCst);
             return Some((i, waiting));
         }
     }
@@ -256,7 +295,7 @@ pub fn wait(uaddr: u64, val: u32, deadline: Option<Instant>, bits: u32) -> i64 {
         Ok(_) => return err(errno::EAGAIN),
         Err(e) => return err(e),
     }
-    let (Some(t), Some(key)) = (table(), key_of(host_of(uaddr))) else {
+    let (Some(t), Some(key)) = (table(), key_of(uaddr)) else {
         return crate::futex::wait_private_bits(uaddr, val, deadline, bits);
     };
     let Some((i, _)) = take_slot(t, key, bits, 0) else {
@@ -325,7 +364,7 @@ pub fn wait(uaddr: u64, val: u32, deadline: Option<Instant>, bits: u32) -> i64 {
 /// read first): the slot it waits in, or `None` where the word's memory
 /// has no shared identity (a private futex's queue then takes it).
 pub fn enter(uaddr: u64) -> Option<Result<usize, i32>> {
-    let (t, key) = (table()?, key_of(host_of(uaddr))?);
+    let (t, key) = (table()?, key_of(uaddr)?);
     Some(take_slot(t, key, u32::MAX, 0).map(|(i, _)| i).ok_or(errno::ENOMEM))
 }
 
@@ -333,7 +372,7 @@ pub fn enter(uaddr: u64) -> Option<Result<usize, i32>> {
 /// futex at guest `uaddr` (its word read first): the slot it waits in, or
 /// `None` where the word's memory has no shared identity.
 pub fn pi_enter(uaddr: u64, tid: u32) -> Option<Result<usize, i32>> {
-    let (t, key) = (table()?, key_of(host_of(uaddr))?);
+    let (t, key) = (table()?, key_of(uaddr)?);
     Some(take_slot(t, key, 0, tid).map(|(i, _)| i).ok_or(errno::ENOMEM))
 }
 
@@ -362,7 +401,7 @@ pub fn nap(i: usize, most: std::time::Duration) {
 /// The priority-inheritance lock waiters of `key`, oldest first: each
 /// one's index and state. A slot left by a process that has gone is
 /// freed on the way.
-fn pi_waiters(t: &[Slot], key: [u64; 2]) -> Vec<(usize, u32)> {
+fn pi_waiters(t: &[Slot], key: [u64; 3]) -> Vec<(usize, u32)> {
     let mut waiting: Vec<(u32, usize, u32)> = Vec::new();
     for (i, s) in in_use(t).iter().enumerate() {
         let state = s.state.load(SeqCst);
@@ -370,6 +409,7 @@ fn pi_waiters(t: &[Slot], key: [u64; 2]) -> Vec<(usize, u32)> {
             || s.tid.load(SeqCst) == 0
             || s.key[0].load(SeqCst) != key[0]
             || s.key[1].load(SeqCst) != key[1]
+            || s.key[2].load(SeqCst) != key[2]
         {
             continue;
         }
@@ -387,7 +427,9 @@ fn pi_waiters(t: &[Slot], key: [u64; 2]) -> Vec<(usize, u32)> {
 /// waits on the shared futex at guest `uaddr`; `None` where the word's
 /// memory has no shared identity.
 pub fn pi_waiting(uaddr: u64, mine: Option<usize>) -> Option<bool> {
-    let (t, key) = (table()?, key_of(host_of(uaddr))?);
+    // The word's change seen before the slots are looked at ([`wake`]).
+    std::sync::atomic::fence(SeqCst);
+    let (t, key) = (table()?, key_of(uaddr)?);
     Some(pi_waiters(t, key).iter().any(|&(i, _)| Some(i) != mine))
 }
 
@@ -398,7 +440,7 @@ pub fn pi_waiting(uaddr: u64, mine: Option<usize>) -> Option<bool> {
 /// waiter changed (to look again), `None` where the word's memory has no
 /// shared identity.
 pub fn pi_hand(uaddr: u64, give: impl FnOnce(u32) -> bool) -> Option<Result<bool, ()>> {
-    let (t, key) = (table()?, key_of(host_of(uaddr))?);
+    let (t, key) = (table()?, key_of(uaddr)?);
     let Some(&(i, state)) = pi_waiters(t, key).first() else { return Some(Ok(false)) };
     let s = &t[i];
     // Held while the word changes, so its waiter does not leave meanwhile
@@ -429,6 +471,15 @@ pub fn leave(i: usize) -> bool {
 /// Wake up to `count` waiters of the futex at guest `uaddr` waiting for
 /// any of `bits`, oldest first: the number woken.
 pub fn wake(uaddr: u64, count: u32, bits: u32) -> i64 {
+    // The futex's word, which the waker changed with a plain store (the
+    // guest's, or fwe's for it), seen changed before the slots are looked
+    // at: a store can otherwise be seen after a later load, even an
+    // acquiring one, and a waiter that took its slot in between would
+    // read the old word and sleep, with this wake finding no slot (two
+    // processes in one address space lost a wake so). [`take_slot`]'s
+    // fence is the other half: of the waiter's slot and the waker's word,
+    // each sees the other's.
+    std::sync::atomic::fence(SeqCst);
     // No slot waiting: nothing to wake, and no key to work out (two looks
     // at the host's regions). A waiter takes its slot before it looks at
     // the word again, so one that comes after this look sees the word the
@@ -439,7 +490,7 @@ pub fn wake(uaddr: u64, count: u32, bits: u32) -> i64 {
     {
         return 0;
     }
-    let (Some(t), Some(key)) = (table(), key_of(host_of(uaddr))) else {
+    let (Some(t), Some(key)) = (table(), key_of(uaddr)) else {
         return crate::futex::wake_private_bits(uaddr, count, bits);
     };
     claim(t, key, bits, count, |s, state| {
@@ -460,9 +511,7 @@ pub fn wake(uaddr: u64, count: u32, bits: u32) -> i64 {
 /// moved.
 pub fn requeue(uaddr: u64, wake_n: u32, requeue_n: u32, uaddr2: u64) -> i64 {
     let woken = wake(uaddr, wake_n, u32::MAX);
-    let (Some(t), Some(from), Some(to)) =
-        (table(), key_of(host_of(uaddr)), key_of(host_of(uaddr2)))
-    else {
+    let (Some(t), Some(from), Some(to)) = (table(), key_of(uaddr), key_of(uaddr2)) else {
         return woken;
     };
     // A waiter sleeps on its slot, not the word: moving it is changing its
@@ -474,6 +523,7 @@ pub fn requeue(uaddr: u64, wake_n: u32, requeue_n: u32, uaddr2: u64) -> i64 {
         }
         s.key[0].store(to[0], SeqCst);
         s.key[1].store(to[1], SeqCst);
+        s.key[2].store(to[2], SeqCst);
         s.state.store(next(state, WAITING), SeqCst);
         // SAFETY: as in [`wake`]: the waiter goes back to sleep on the new
         // state.
@@ -490,7 +540,7 @@ pub fn requeue(uaddr: u64, wake_n: u32, requeue_n: u32, uaddr2: u64) -> i64 {
 /// taken. A slot left by a process that has gone is freed on the way.
 fn claim(
     t: &[Slot],
-    key: [u64; 2],
+    key: [u64; 3],
     bits: u32,
     count: u32,
     act: impl Fn(&Slot, u32) -> bool,
@@ -504,6 +554,7 @@ fn claim(
         if st(state) != WAITING
             || s.key[0].load(SeqCst) != key[0]
             || s.key[1].load(SeqCst) != key[1]
+            || s.key[2].load(SeqCst) != key[2]
             || s.bits.load(SeqCst) & bits == 0
         {
             continue;
@@ -526,4 +577,73 @@ fn claim(
         }
     }
     taken
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+    use std::time::Duration;
+
+    /// Two threads hand a word back and forth through it, each changing
+    /// the word, then waking the other, then waiting for its turn: every
+    /// wake finds the waiter that read the word before the change, or the
+    /// waiter sees the change (a wait that runs to its deadline is a wake
+    /// lost between them).
+    #[test]
+    fn a_wake_never_misses_a_waiter_that_read_the_old_word() {
+        if !crate::alone::in_own_process(
+            module_path!(),
+            "a_wake_never_misses_a_waiter_that_read_the_old_word",
+        ) {
+            return;
+        }
+        // SAFETY: new shared anonymous memory, as a process-shared lock's.
+        let p = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                16 << 10,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(p, libc::MAP_FAILED);
+        let at = p as u64;
+        // Touched, so the page has its memory object, its identity.
+        // SAFETY: the mapping above, aligned.
+        unsafe { (*(p as *const AtomicU32)).store(0, SeqCst) };
+        assert!(key_of(at).is_some_and(|k| k[0] >> 63 == 1), "the word's memory object is its key");
+        let other = std::thread::spawn(move || turn(at, 1));
+        let lost = turn(at, 0) + other.join().unwrap();
+        assert_eq!(lost, 0, "waits that ran to their deadline");
+    }
+
+    /// Thread `me` (0 or 1) of [`a_wake_never_misses_a_waiter_that_read_the_old_word`]:
+    /// its turns at the word at `at`, and the waits of it that ran to their
+    /// deadline.
+    fn turn(at: u64, me: u32) -> u32 {
+        const ROUNDS: u32 = 20_000;
+        // SAFETY: the test's shared mapping, aligned, alive while it runs.
+        let word = unsafe { &*(at as *const AtomicU32) };
+        let mut lost = 0;
+        for round in 0..ROUNDS {
+            // Its turn: the word is `round * 2 + me`.
+            let mine = round * 2 + me;
+            loop {
+                let seen = word.load(SeqCst);
+                if seen == mine {
+                    break;
+                }
+                let deadline = Instant::now() + Duration::from_secs(2);
+                if wait(at, seen, Some(deadline), u32::MAX) == err(errno::ETIMEDOUT) {
+                    lost += 1;
+                }
+            }
+            word.store(mine + 1, SeqCst);
+            wake(at, 1, u32::MAX);
+        }
+        lost
+    }
 }

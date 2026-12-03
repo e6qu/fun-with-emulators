@@ -29,6 +29,10 @@ thread_local! {
 pub struct HvPlatform;
 
 impl Platform for HvPlatform {
+    fn task_size(&self) -> u64 {
+        super::pagetables::VA_LIMIT
+    }
+
     fn thread_pointer(&self) -> u64 {
         let mut v = 0;
         if let Some(id) = VCPU.with(Cell::get) {
@@ -61,7 +65,12 @@ impl Platform for HvPlatform {
     }
 
     fn exit(&mut self, code: i32) -> ! {
+        // Out of a descriptor table it shares, what only it holds handed on,
+        // and out of an address space others share.
+        fwe_kernel::fdgroup::leave(true);
+        super::group::leave(&stop_guest());
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
+        mark_exits();
         mem::finish_lazy();
         teardown();
         record::exit(code);
@@ -74,6 +83,8 @@ impl Platform for HvPlatform {
     }
 
     fn kill_self(&mut self, sig: libc::c_int) -> ! {
+        fwe_kernel::fdgroup::leave(true);
+        super::group::leave(&stop_guest());
         fwe_kernel::procreg::exiting(
             fwe_kernel::host::signal_to_linux(sig) as i32 | fwe_kernel::coredump::status_bit(),
         );
@@ -103,6 +114,10 @@ impl Platform for HvPlatform {
     fn memory(&mut self, call: fwe_kernel::MemCall, brk: &mut Brk) -> Option<i64> {
         Some(mem::call(call, brk))
     }
+
+    fn share(&mut self, changes: &[fwe_kernel::mmgroup::Change]) -> Result<(), i32> {
+        super::group::share(changes)
+    }
 }
 
 // --- Ending a VM process cleanly -----------------------------------------
@@ -122,7 +137,148 @@ static VM_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// The process is ending: every vCPU thread destroys its vCPU and stops.
 static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Calls on the whole VM (`hv_vm_map`, `hv_vm_unmap`) under way, from any
+/// thread ([`vm_call`]): teardown destroys the VM only once none is, and
+/// none begins once the process is ending.
+static VM_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The thread tearing the VM down ([`teardown`]), by `pthread_self`; 0
+/// before one does.
+static TEARING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Leave to make a call on the whole VM: it exists, and stays until the
+/// call returns ([`vm_call`]).
+pub(super) struct VmAlive(());
+
+/// Make call `f` on the whole VM (one not on a vCPU), from any thread:
+/// `None` once the process is ending, when nothing more goes into or out
+/// of the VM. `f` MUST NOT block on anything but the framework: teardown
+/// waits for it.
+pub(super) fn vm_call<T>(f: impl FnOnce(&VmAlive) -> T) -> Option<T> {
+    use std::sync::atomic::Ordering::SeqCst;
+    // Counted before the look: teardown, which marks the end before it
+    // waits for the count, sees this call or this call sees the end.
+    VM_CALLS.fetch_add(1, SeqCst);
+    if EXITING.load(SeqCst) {
+        VM_CALLS.fetch_sub(1, SeqCst);
+        return None;
+    }
+    let outer = IN_VM_CALL.with(|c| c.replace(true));
+    let r = f(&VmAlive(()));
+    IN_VM_CALL.with(|c| c.set(outer));
+    VM_CALLS.fetch_sub(1, SeqCst);
+    Some(r)
+}
+
+/// Proof that no vCPU of the process runs guest code, nor will again: the
+/// process is ending ([`stop_guest`]).
+pub(super) struct GuestStopped(());
+
+/// Whether the process is ending ([`stop_guest`]).
+pub(super) fn ending() -> bool {
+    EXITING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// End the guest's running for good, as the process ends: no vCPU runs
+/// guest code once this returns, and none does again (each thread gives
+/// up its vCPU as it sees the end). From any thread, more than once;
+/// async-signal-safe.
+pub(super) fn stop_guest() -> GuestStopped {
+    use std::sync::atomic::Ordering::SeqCst;
+    EXITING.store(true, SeqCst);
+    let own = VCPU.with(Cell::get);
+    // A thread counted as running ([`enter_run`]) that looks after the
+    // mark parks; one that looked before is stopped here and parks as its
+    // run returns. Either leaves the count as it parks ([`park`]). This
+    // thread's own count, if it was interrupted between the count and the
+    // run, is its own.
+    let mine = usize::from(COUNTED.with(Cell::get));
+    loop {
+        stop_others(own);
+        if RUNNING.load(SeqCst) <= mine {
+            return GuestStopped(());
+        }
+        // SAFETY: plain host call.
+        unsafe { libc::usleep(20) };
+    }
+}
+
+/// End the process as Linux's `SIGKILL` ends it, from any thread, because
+/// its records of the address space it shares can no longer be kept alike
+/// the group's (a change could not be made here, errno `e`): its vCPUs
+/// stop first, so none runs on through what it could not take away. Its
+/// vCPUs might be stopped for good already (the change's own failure stops
+/// them); a process another thread is ending meanwhile ends once, as
+/// [`teardown`] lets one thread tear down and parks the other.
+pub(super) fn killed_by_group(e: i32) -> ! {
+    stop_guest();
+    fwe_kernel::trace::note_to_file(&format!(
+        "killed: a change of the address space shared with other processes failed here, errno {e}"
+    ));
+    record::Line::new()
+        .s("killed: a change of the shared address space failed here, errno ")
+        .dec(e as u64)
+        .emit();
+    let msg = b"fwe: a change of an address space shared with other processes could not be made in this one: killed\n";
+    // SAFETY: writing a diagnostic to standard error.
+    unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
+    fwe_kernel::fdgroup::leave(true);
+    fwe_kernel::procreg::exiting(fwe_kernel::host::signal_to_linux(libc::SIGKILL) as i32);
+    mem::finish_lazy();
+    teardown();
+    // SAFETY: the VM is gone; the default action of SIGKILL ends the
+    // process.
+    unsafe {
+        libc::raise(libc::SIGKILL);
+        libc::_exit(128 + libc::SIGKILL)
+    }
+}
+
+/// VM exits for the guest's exceptions, by kind ([`Exit`]), counted with
+/// `FWE_TIMING` ([`fwe_kernel::timing`]).
+static EXITS: [std::sync::atomic::AtomicU64; 5] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// A guest exception's kind, as [`EXITS`] counts it.
+#[derive(Clone, Copy)]
+enum Exit {
+    Call,
+    Fetched,
+    ViewCopied,
+    Stale,
+    Other,
+}
+
+/// The first system call is marked ([`fwe_kernel::timing`]).
+static FIRST_CALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn count_exit(kind: Exit) {
+    if fwe_kernel::timing::on() {
+        EXITS[kind as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// With `FWE_TIMING`, the VM exits the guest's exceptions took, by kind.
+fn mark_exits() {
+    if fwe_kernel::timing::on() {
+        let n = |k: Exit| EXITS[k as usize].load(std::sync::atomic::Ordering::Relaxed);
+        fwe_kernel::timing::mark(&format!(
+            "vm exits: {} system calls, {} pages fetched, {} view pages copied, \
+             {} stale permissions, {} others",
+            n(Exit::Call),
+            n(Exit::Fetched),
+            n(Exit::ViewCopied),
+            n(Exit::Stale),
+            n(Exit::Other)
+        ));
+    }
+}
+
 thread_local! {
+    /// This thread is inside a [`vm_call`].
+    static IN_VM_CALL: Cell<bool> = const { Cell::new(false) };
+    /// This thread is counted in [`RUNNING`].
+    static COUNTED: Cell<bool> = const { Cell::new(false) };
     /// This thread is inside `hv_vcpu_run`.
     static IN_RUN: Cell<bool> = const { Cell::new(false) };
     /// This thread is inside another framework call on its vCPU ([`hvf`]).
@@ -163,9 +319,11 @@ fn hvf<T>(f: impl FnOnce() -> T) -> T {
 
 // --- Stopping the other vCPUs for a fork ----------------------------------
 
-/// A fork is taking its snapshot: vCPU threads wait before running guest
-/// code again.
-static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How many pauses are under way ([`pause_others`]): a fork taking its
+/// snapshot, a copy of memory, an address space shared with other
+/// processes settling its TLBs. vCPU threads wait before running guest code
+/// again while there is one.
+static PAUSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Threads inside, or about to enter, `hv_vcpu_run`.
 static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static PAUSE: (Mutex<()>, std::sync::Condvar) = (Mutex::new(()), std::sync::Condvar::new());
@@ -176,12 +334,19 @@ fn enter_run() {
     use std::sync::atomic::Ordering::SeqCst;
     loop {
         RUNNING.fetch_add(1, SeqCst);
-        if !PAUSED.load(SeqCst) {
+        // The end looked at after the count: [`stop_guest`], which marks
+        // the end before it reads the count, sees this thread or this
+        // thread sees the end.
+        if PAUSED.load(SeqCst) == 0 && !EXITING.load(SeqCst) {
+            COUNTED.with(|c| c.set(true));
             return;
         }
         RUNNING.fetch_sub(1, SeqCst);
+        if EXITING.load(SeqCst) {
+            park();
+        }
         let mut g = PAUSE.0.lock().unwrap_or_else(|e| e.into_inner());
-        while PAUSED.load(SeqCst) && !EXITING.load(SeqCst) {
+        while PAUSED.load(SeqCst) != 0 && !EXITING.load(SeqCst) {
             g = PAUSE.1.wait(g).unwrap_or_else(|e| e.into_inner());
         }
         drop(g);
@@ -191,12 +356,13 @@ fn enter_run() {
     }
 }
 
-/// Stop every other vCPU and keep them stopped until [`resume_others`]: no
-/// guest code runs meanwhile. Called with the kernel lock held, from a
-/// thread in a system call.
+/// Stop every vCPU but the calling thread's (every one, from a thread
+/// with none) and keep them stopped until [`resume_others`]: no guest code
+/// runs meanwhile. Pauses can overlap; the vCPUs run again once each has
+/// been ended.
 pub(super) fn pause_others() {
     use std::sync::atomic::Ordering::SeqCst;
-    PAUSED.store(true, SeqCst);
+    PAUSED.fetch_add(1, SeqCst);
     let own = VCPU.with(Cell::get);
     loop {
         stop_others(own);
@@ -214,10 +380,11 @@ pub(super) fn others_exist() -> bool {
     live_vcpus().iter().any(|&v| Some(v) != own)
 }
 
-/// Let the vCPUs [`pause_others`] stopped run again.
+/// End a pause [`pause_others`] began: the vCPUs run again once no other
+/// is under way.
 pub(super) fn resume_others() {
     let _g = PAUSE.0.lock().unwrap_or_else(|e| e.into_inner());
-    PAUSED.store(false, std::sync::atomic::Ordering::SeqCst);
+    PAUSED.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     PAUSE.1.notify_all();
 }
 
@@ -303,7 +470,23 @@ pub(super) fn teardown() {
     if !VM_LIVE.load(SeqCst) {
         return;
     }
-    EXITING.store(true, SeqCst);
+    // One thread tears down: another that ends the process meanwhile
+    // gives up its vCPU and waits for the end.
+    // SAFETY: plain host call.
+    let me = unsafe { libc::pthread_self() } as u64;
+    match TEARING.compare_exchange(0, me, SeqCst, SeqCst) {
+        Ok(_) => {}
+        Err(t) if t == me => return,
+        Err(_) => park(),
+    }
+    stop_guest();
+    // No call on the whole VM is under way as it goes (one this thread
+    // was interrupted in aside).
+    let mine = usize::from(IN_VM_CALL.with(Cell::get));
+    while VM_CALLS.load(SeqCst) > mine {
+        // SAFETY: plain host call.
+        unsafe { libc::usleep(50) };
+    }
     let own = VCPU.with(Cell::get);
     if live_vcpus().iter().any(|&v| Some(v) != own) {
         stop_others(own);
@@ -334,7 +517,10 @@ pub(super) fn teardown() {
 fn exit_thread(code: i32) -> ! {
     use std::sync::atomic::Ordering::SeqCst;
     if crate::LIVE_THREADS.fetch_sub(1, SeqCst) == 1 {
+        fwe_kernel::fdgroup::leave(true);
+        super::group::leave(&stop_guest());
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
+        mark_exits();
         mem::finish_lazy();
         teardown();
         record::exit(code);
@@ -346,10 +532,16 @@ fn exit_thread(code: i32) -> ! {
     unsafe { libc::pthread_exit(std::ptr::null_mut()) }
 }
 
-/// Park a vCPU thread for good once the process is ending (its vCPU is
-/// already destroyed).
+/// Park a vCPU thread for good once the process is ending: its vCPU is
+/// destroyed, and a thread counted as running guest code ([`enter_run`])
+/// is counted no more, which [`stop_guest`] waits for. (A thread parks
+/// counted from inside [`hvf`] around `hv_vcpu_run`; kept in the count,
+/// it would leave `stop_guest` waiting for good, under the kernel lock.)
 fn park() -> ! {
     retire_vcpu();
+    if COUNTED.with(|c| c.replace(false)) {
+        RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
     loop {
         // SAFETY: plain host call.
         unsafe { libc::pause() };
@@ -359,6 +551,15 @@ fn park() -> ! {
 /// The handler for every signal the guest catches, and the wake signal:
 /// record it and stop this thread's vCPU, so the run loop delivers it.
 extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
+    // SAFETY: `info` is valid for SA_SIGINFO handlers.
+    landed(sig, || unsafe { host::signal_info(sig, info) });
+}
+
+/// Host signal `sig` came for the guest, `info` what the guest is told of
+/// it, made once it is known to be one ([`on_signal`], and [`on_fault`]
+/// for a fault signal another process sent): recorded, and this thread's
+/// vCPU stopped, so the run loop delivers it. In a signal handler.
+fn landed(sig: libc::c_int, info: impl FnOnce() -> thread::SigInfo) {
     if EXITING.load(std::sync::atomic::Ordering::SeqCst) {
         // The process is ending: a thread not running guest code gives up
         // its vCPU now (one inside hv_vcpu_run does as the run returns).
@@ -386,8 +587,7 @@ extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, _ctx: *mut
         if sig == host::KILL_RELAY && !host::kill_relayed() {
             return;
         }
-        // SAFETY: `info` is valid for SA_SIGINFO handlers.
-        let info = unsafe { host::signal_info(sig, info) };
+        let info = info();
         // The relayed form of a guest's SIGKILL (see host::KILL_RELAY).
         let lsig = if sig == host::KILL_RELAY {
             fwe_abi::signal::SIGKILL
@@ -470,20 +670,44 @@ fn prot_of(flags: u32) -> u64 {
     p
 }
 
-/// A fault in fwe's own code: the kernel's checked copies recover from it
-/// (EFAULT); anything else is fatal.
+/// The fault signals: a fault in fwe's own code raises them on the host,
+/// and another process can send them. (The guest's own faults are VM
+/// exits.)
+const FAULT_SIGNALS: [libc::c_int; 5] =
+    [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGTRAP];
+
+/// A fault signal ([`FAULT_SIGNALS`]). macOS's siginfo does not tell a
+/// fault from one of these another process sent: a sent one comes with a
+/// fault's code and no sender. Another fwe process leaves a note before it
+/// sends one ([`fwe_kernel::signote`]), which makes it the guest's, as any
+/// other signal ([`landed`]); a genuine fault that coincides with a note
+/// faults again, without one. Anything else is a fault in fwe's own code,
+/// which the kernel's checked copies recover from (`EFAULT`), or a signal
+/// from outside fwe: either way the VM goes, and the process ends of the
+/// signal's default action. It never runs on without its VM.
 extern "C" fn on_fault(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    if let Some(note) = fwe_kernel::signote::take(sig) {
+        let lsig = host::signal_to_linux(sig);
+        landed(sig, || host::sent_info(lsig, note));
+        return;
+    }
     // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
     let ss = unsafe { &mut (*(*(ctx as *mut crate::trap::Ucontext)).uc_mcontext).ss };
     if let Some(resume) = uaccess::fixup(ss.pc) {
         ss.pc = resume;
         return;
     }
-    // A bug in fwe itself: take the VM down before dying of it.
+    // A bug in fwe itself, or a signal from outside: take the VM down
+    // before dying of it.
     teardown();
-    // SAFETY: resetting to the default action, which the re-executed
-    // instruction then takes.
-    unsafe { libc::signal(sig, libc::SIG_DFL) };
+    // SAFETY: the default action, and the signal raised again on this
+    // thread, which blocks it until the handler returns: the process ends
+    // of it then, whether or not an instruction faults again (a signal
+    // another process sent has none).
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
 }
 
 /// Block every signal a guest can receive, the wake signal and the kill
@@ -567,11 +791,12 @@ fn place(elf: &Elf<'_>, bti: bool) -> Result<Placed, Error> {
 const SIGRETURN: [u32; 2] = [0xd280_1168, 0xd400_0001];
 
 /// Create this process's VM, and from then on make every way out of the
-/// process tear it down first: no host fork, a panic hook, fwe's own fault
-/// handlers. Hypervisor.framework runs threads of its own, which inherit
-/// the mask of the thread that creates the VM: with every guest signal
-/// blocked there, the host delivers signals only to the vCPU threads, whose
-/// masks follow the guest's.
+/// process tear it down first: no host fork, fwe's own fault handlers (and
+/// the panic hook every fwe has, [`crate::end_on_panic`]).
+/// Hypervisor.framework runs threads of its own, which inherit the mask of
+/// the thread that creates the VM: with every guest signal blocked there,
+/// the host delivers signals only to the vCPU threads, whose masks follow
+/// the guest's.
 pub(super) fn become_vm_process() -> Result<(), String> {
     block_guest_signals();
     // Code fwe writes (a tracer's breakpoint) is fetched afresh by the VM,
@@ -607,20 +832,17 @@ pub(super) fn become_vm_process() -> Result<(), String> {
     // The guest's memory is the VM's, not the process's the Mac's Vulkan
     // driver works in.
     fwe_kernel::vulkan::device::absent();
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        default_hook(info);
-        teardown();
-    }));
     install(host::WAKE_SIGNAL, 0);
     install(host::KILL_RELAY, 0);
-    for sig in [libc::SIGSEGV, libc::SIGBUS] {
+    for sig in FAULT_SIGNALS {
         // SAFETY: installing a fully initialized sigaction.
         unsafe {
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = on_fault as *const () as usize;
             sa.sa_flags = libc::SA_SIGINFO;
-            libc::sigemptyset(&mut sa.sa_mask);
+            // As for the guest's signals ([`install`]): one that is the
+            // guest's is recorded with every other blocked.
+            libc::sigfillset(&mut sa.sa_mask);
             libc::sigaction(sig, &sa, std::ptr::null_mut());
         }
     }
@@ -987,6 +1209,10 @@ impl Vcpu {
     pub(super) fn run(&self, mut regs: Regs) -> ! {
         // The process's waits from here on are the program's.
         fwe_kernel::procstore::entered();
+        // What is pending acted on before the first instruction of a new
+        // process or thread, as Linux acts on it as the call returns to the
+        // program: the SIGSTOP a tracer that follows it starts it with.
+        KERNEL.deliver_pending(&mut regs);
         self.set_regs(&regs);
         loop {
             if EXITING.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1016,6 +1242,7 @@ impl Vcpu {
                 (rc, &*self.exit)
             };
             RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            COUNTED.with(|c| c.set(false));
             if EXITING.load(std::sync::atomic::Ordering::SeqCst) {
                 park();
             }
@@ -1083,11 +1310,16 @@ impl Vcpu {
 
     /// A trapped system register access (ESR ISS for EC 0x18): a read of
     /// `CNTPCT_EL0`, the physical counter Linux lets EL0 read, is emulated
-    /// with the virtual one the guest sees; anything else is `SIGILL`.
+    /// with the virtual one the guest sees, and a read of an ID register
+    /// as Linux emulates it ([`Self::emulate_mrs`]); anything else is
+    /// `SIGILL`.
     fn sysreg(&self, syndrome: u64) -> Regs {
         let pc = self.get(HV_REG_PC);
         let mut regs = self.regs(pc, self.get(HV_REG_CPSR));
         let iss = syndrome & 0x1ff_ffff;
+        if self.emulate_mrs(&mut regs, mrs_of(iss)) {
+            return regs;
+        }
         let read = iss & 1 == 1;
         let rt = ((iss >> 5) & 0x1f) as usize;
         let key =
@@ -1109,6 +1341,29 @@ impl Vcpu {
         regs
     }
 
+    /// An `mrs` (instruction `word`, at `regs.pc`) of a register Linux lets
+    /// user space read and the CPU refuses at EL0 (the ID registers): its
+    /// value, as Linux shows the vCPU's ([`fwe_kernel::cpuid::sanitized`]),
+    /// in its target register, and the guest goes on past it. Whether it
+    /// was one.
+    fn emulate_mrs(&self, regs: &mut Regs, word: u32) -> bool {
+        let Some((rt, crm, op2)) = fwe_kernel::cpuid::emulated(word) else { return false };
+        // The register's encoding for Hypervisor.framework: op0 3, op1 0,
+        // CRn 0.
+        let id = 0xc000 | u16::from(crm) << 3 | u16::from(op2);
+        let value = match (crm, op2) {
+            (0, 0) => self.get_sys(id),
+            (0, 5) => fwe_kernel::cpuid::MPIDR,
+            (0, _) => 0,
+            _ => fwe_kernel::cpuid::sanitized(crm, op2, self.get_sys(id)),
+        };
+        if rt != 31 {
+            regs.x[rt] = value;
+        }
+        regs.pc += 4;
+        true
+    }
+
     /// The guest took an exception at EL0, which our vector turned into
     /// `hvc`: handle it and return the registers to resume with.
     fn handle_el0_exception(&self) -> Regs {
@@ -1120,6 +1375,7 @@ impl Vcpu {
         use fwe_abi::signal as s;
         match esr >> 26 {
             EC_SVC64 => {
+                count_exit(Exit::Call);
                 // ELR is past the `svc`; the kernel advances pc past the
                 // trapping instruction itself.
                 regs.pc = elr - 4;
@@ -1138,17 +1394,21 @@ impl Vcpu {
                 // takes on memory it has not fetched yet: fetched now, the
                 // access is tried again.
                 if esr & 0x3c == 0x04 && mem::demand(far) {
+                    count_exit(Exit::Fetched);
                     regs.pc = elr;
                 } else if esr & 0x3c == 0x0c && esr & (1 << 6) != 0 && mem::view_fault(far) {
+                    count_exit(Exit::ViewCopied);
                     // A write to a page of a private view of a file: it is
                     // a copy now, and the write is tried again.
                     regs.pc = elr;
                 } else if esr & 0x3c == 0x0c && stale_permissions(esr, far) {
+                    count_exit(Exit::Stale);
                     // A permission fault (0b0011xx) the tables no longer
                     // give: the TLBs are invalidated, the access tried
                     // again.
                     regs.pc = elr;
                 } else {
+                    count_exit(Exit::Other);
                     let k = kernel();
                     if let Some(k) = k.as_ref().filter(|k| k.tracer.enabled) {
                         k.tracer.note(&format!("guest abort: esr {esr:#x}, far {far:#x}"));
@@ -1160,6 +1420,12 @@ impl Vcpu {
                     fault(&mut regs, sig, far, Some(esr))
                 }
             }
+            // A read of an ID register, which EL0 is refused: reported as a
+            // trapped access (EC 0x18), or as an undefined instruction.
+            EC_SYSREG if self.emulate_mrs(&mut regs, mrs_of(esr & 0x1ff_ffff)) => {}
+            EC_UNKNOWN
+                if uaccess::read::<u32>(elr)
+                    .is_ok_and(|word| self.emulate_mrs(&mut regs, word)) => {}
             EC_UNKNOWN => fault(&mut regs, s::SIGILL, elr, Some(esr)),
             _ => fault(&mut regs, s::SIGILL, elr, Some(esr)),
         }
@@ -1205,6 +1471,18 @@ fn stale_permissions(esr: u64, far: u64) -> bool {
 
 /// Deliver synchronous fault `sig` at `addr` (an abort's syndrome `esr`,
 /// which its handler's frame holds), or die of it.
+/// The `mrs` instruction a trapped system register access stands for, by
+/// its syndrome's ISS (EC 0x18: Op0, Op2, Op1, CRn, Rt, CRm, and the
+/// direction, 1 a read); 0, no `mrs`, for a write.
+fn mrs_of(iss: u64) -> u32 {
+    if iss & 1 == 0 {
+        return 0;
+    }
+    let (op0, op2, op1) = (iss >> 20 & 3, iss >> 17 & 7, iss >> 14 & 7);
+    let (crn, rt, crm) = (iss >> 10 & 0xf, iss >> 5 & 0x1f, iss >> 1 & 0xf);
+    (0xd520_0000 | op0 << 19 | op1 << 16 | crn << 12 | crm << 8 | op2 << 5 | rt) as u32
+}
+
 fn fault(regs: &mut Regs, sig: u64, addr: u64, esr: Option<u64>) {
     if kernel().is_none() {
         fatal("fault before the kernel exists");
@@ -1220,6 +1498,15 @@ fn fault(regs: &mut Regs, sig: u64, addr: u64, esr: Option<u64>) {
         }
         // Its core first, as Linux dumps it; the VM goes as it ends.
         k.terminate_with(sig, Some(regs));
+    }
+}
+
+/// A panic is ending the process ([`crate::end_on_panic`]): recorded, and
+/// the VM, if there is one, torn down before the process ends.
+pub(super) fn on_panic() {
+    if VM_LIVE.load(std::sync::atomic::Ordering::SeqCst) {
+        record::Line::new().s("fatal: fwe panicked").emit_unsynced();
+        teardown();
     }
 }
 
@@ -1269,7 +1556,10 @@ fn exec_program(path: Vec<u8>, argv: u64, envp: u64) -> i64 {
         };
     // No arguments at all: one empty one, as Linux gives the program.
     let argv = if argv.is_empty() { vec![Vec::new()] } else { argv };
-    let guard = kernel();
+    let mut guard = kernel();
+    // A descriptor table shared with other processes: the new program's is
+    // a copy of it, every descriptor in it held here first.
+    guard.as_mut().unwrap().fds_fetch_all(false);
     let k = guard.as_ref().unwrap();
     // A script runs its interpreter; the path run by names the program.
     let run_by = path.clone();
@@ -1296,6 +1586,10 @@ fn exec_program(path: Vec<u8>, argv: u64, envp: u64) -> i64 {
         fwe_kernel::release_robust_lists();
         // A vfork child's changes reach its parent before it goes on.
         mem::finish_lazy();
+        // Out of the descriptor table and address space others share: the
+        // new program's are its own.
+        fwe_kernel::fdgroup::leave(false);
+        super::group::leave(&stop_guest());
         teardown();
         record::event("execve", &path);
     };
@@ -1420,13 +1714,18 @@ fn clone_checked(vcpu: &Vcpu, parent: &Regs, a: fwe_kernel::CloneArgs) -> i64 {
     let tpidr =
         if flags & cl::CLONE_SETTLS != 0 { tls } else { vcpu.get_sys(HV_SYS_REG_TPIDR_EL0) };
     if flags & cl::CLONE_THREAD == 0 {
-        // A process sharing the memory while both run would put its pages
-        // in two VMs at once, which MUST NOT happen (see `fork`): only
-        // a vfork child, which runs while its parent waits, shares it.
-        if flags & cl::CLONE_VM != 0 && flags & cl::CLONE_VFORK == 0 {
-            return err(errno::ENOSYS);
-        }
-        return fork::fork(parent, a, tpidr, vcpu.vtimer_offset(), flags & cl::CLONE_VFORK != 0);
+        // A child of CLONE_VM shares the address space: a vfork child
+        // while its parent waits (as a member of the parent's group, if
+        // the parent is in one), any other from now on, as a member of
+        // its group ([`super::group`]).
+        let grouped = fwe_kernel::mmgroup::group() != 0;
+        let memory = match (flags & cl::CLONE_VM != 0, flags & cl::CLONE_VFORK != 0) {
+            (true, true) if grouped => fork::Memory::SharedWaited,
+            (_, true) => fork::Memory::Borrowed,
+            (true, false) => fork::Memory::Shared,
+            (false, false) => fork::Memory::Copy,
+        };
+        return fork::fork(parent, a, tpidr, vcpu.vtimer_offset(), memory);
     }
     // The flags a thread can have, its stack and the task limits, as a
     // native thread's.
@@ -1579,6 +1878,9 @@ fn host_buffer(n: u64, i: usize, a: &[u64; 6]) -> Option<(u64, bool)> {
 /// Run the system call in `regs` (number in `x8`), leaving its result and
 /// any signal delivery in `regs`.
 fn syscall(vcpu: &Vcpu, regs: &mut Regs) {
+    if fwe_kernel::timing::on() && !FIRST_CALL.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        fwe_kernel::timing::mark("vm: first system call");
+    }
     // A traced process stopping at system calls: the entry's stop.
     let syscall_stops = fwe_kernel::ptrace::stops_at_syscalls();
     if syscall_stops {
@@ -1607,6 +1909,9 @@ fn syscall(vcpu: &Vcpu, regs: &mut Regs) {
             return;
         }
     }
+    // In a descriptor table shared with other processes, what the call
+    // names that this process does not hold, fetched.
+    KERNEL.before_call(n, &args);
     // The kernel and the host see host addresses for guest pointers.
     let mask = match n {
         nr::FUTEX => uaccess::futex_pointer_args(args[1]),
@@ -1725,5 +2030,20 @@ fn syscall(vcpu: &Vcpu, regs: &mut Regs) {
     // The exit's stop, its result in `x0`.
     if syscall_stops {
         KERNEL.syscall_stop(regs, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mrs_of;
+
+    /// A trapped read's syndrome gives back its `mrs`; a write none.
+    #[test]
+    fn trapped_reads_are_their_mrs() {
+        // mrs x0, id_aa64mmfr0_el1: Op0 3, CRm 7, a read.
+        assert_eq!(mrs_of(3 << 20 | 7 << 1 | 1), 0xd538_0700);
+        // mrs x5, cntpct_el0: Op0 3, Op2 1, Op1 3, CRn 14, Rt 5.
+        assert_eq!(mrs_of(3 << 20 | 1 << 17 | 3 << 14 | 14 << 10 | 5 << 5 | 1), 0xd53b_e025);
+        assert_eq!(mrs_of(3 << 20 | 7 << 1), 0);
     }
 }

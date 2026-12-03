@@ -13,7 +13,11 @@
 //! not traced is listed in `/proc/<pid>/task`, reached by `tgkill`, and
 //! attached to on its own (`PTRACE_ATTACH` of its tid), stopping while its
 //! process goes on, and its process's and its own robust futex lists read
-//! (`get_robust_list`). It prints what it observed.
+//! (`get_robust_list`); a clone a tracee makes with `CLONE_PTRACE` is
+//! traced from its start, stopped first, with no event; one with
+//! `CLONE_UNTRACED` is not followed though its tracer asks; and a process
+//! that stopped itself (SIGSTOP) is attached to, stopping again for its
+//! tracer. It prints what it observed.
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.
@@ -26,6 +30,9 @@ const SYS_GETTID: c_long = 178;
 const SYS_TGKILL: c_long = 131;
 const SYS_SET_ROBUST_LIST: c_long = 99;
 const SYS_GET_ROBUST_LIST: c_long = 100;
+const SYS_CLONE: c_long = 220;
+const CLONE_PTRACE: c_long = 0x2000;
+const CLONE_UNTRACED: c_long = 0x0080_0000;
 const PTRACE_ATTACH: c_long = 16;
 const PTRACE_DETACH: c_long = 17;
 const SIGSTOP: c_int = 19;
@@ -52,6 +59,7 @@ const PTRACE_EVENT_EXIT: i32 = 6;
 const NT_PRSTATUS: c_long = 1;
 const NT_ARM_TLS: c_long = 0x401;
 const WALL: c_int = 0x4000_0000;
+const WUNTRACED: c_int = 2;
 const P_PID: c_int = 1;
 const WSTOPPED: c_int = 2;
 const CLD_TRAPPED: i32 = 4;
@@ -65,8 +73,8 @@ unsafe extern "C" {
     fn syscall(n: c_long, ...) -> c_long;
     fn _exit(code: c_int) -> !;
     fn pipe(fds: *mut c_int) -> c_int;
-    fn read(fd: c_int, buf: *mut u8, n: usize) -> isize;
-    fn write(fd: c_int, buf: *const u8, n: usize) -> isize;
+    fn read(fd: c_int, buf: *mut std::ffi::c_void, n: usize) -> isize;
+    fn write(fd: c_int, buf: *const std::ffi::c_void, n: usize) -> isize;
 }
 
 static SECRET: AtomicU64 = AtomicU64::new(0x1122_3344_5566_7788);
@@ -289,7 +297,12 @@ fn main() {
         let (mut head, mut len) = (0u64, 0u64);
         // SAFETY: valid out-pointers.
         let r = unsafe {
-            syscall(SYS_GET_ROBUST_LIST, pid as c_long, &mut head as *mut u64 as c_long, &mut len as *mut u64 as c_long)
+            syscall(
+                SYS_GET_ROBUST_LIST,
+                pid as c_long,
+                &mut head as *mut u64 as c_long,
+                &mut len as *mut u64 as c_long,
+            )
         };
         if r == 0 { (head, len) } else { (0, 0) }
     }
@@ -304,7 +317,7 @@ fn main() {
             std::thread::spawn(move || {
                 set_robust(&THREAD_HEAD);
                 let tid = syscall(SYS_GETTID) as i32;
-                write(w, tid.to_ne_bytes().as_ptr(), 4);
+                write(w, tid.to_ne_bytes().as_ptr().cast(), 4);
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
@@ -317,7 +330,7 @@ fn main() {
     };
     let mut b = [0u8; 4];
     // SAFETY: a valid buffer.
-    unsafe { read(fds[0], b.as_mut_ptr(), 4) };
+    unsafe { read(fds[0], b.as_mut_ptr().cast(), 4) };
     let tid = i32::from_ne_bytes(b);
     let listed = std::fs::read_dir(format!("/proc/{c}/task"))
         .map(|d| d.filter_map(Result::ok).any(|e| e.file_name().to_str() == Some(&tid.to_string())))
@@ -358,6 +371,94 @@ fn main() {
         "breakpoint: signal {sig}, at work {}, argument {}, exit {}",
         r[32] == at,
         r[0],
+        exit_code(wait(c))
+    );
+
+    // `CLONE_PTRACE`, its tracer asking for no events: the new process
+    // is traced, its first stop a SIGSTOP; its parent has no event stop
+    // (only its signals', SIGCHLD's). `CLONE_UNTRACED`, its tracer asking
+    // for fork events: no event, and the new process not traced. Each
+    // tracee exits with what its child exited with, as it found it.
+    let made = |flags: c_long, code: c_int| {
+        // SAFETY: a fork by the raw call; the new process only exits.
+        unsafe {
+            let k = syscall(SYS_CLONE, flags | SIGCHLD as c_long, 0 as c_long, 0 as c_long);
+            if k == 0 {
+                _exit(code);
+            }
+            let mut st = 0;
+            waitpid(k as c_int, &mut st, 0);
+            exit_code(st)
+        }
+    };
+    let c = traced_child(|| made(CLONE_PTRACE, 5));
+    wait(c);
+    ptrace(PTRACE_CONT, c, 0, 0);
+    let (mut first, mut events, mut code) = (None, 0, -1);
+    loop {
+        let mut st = 0;
+        // SAFETY: a valid out-parameter.
+        let w = unsafe { waitpid(-1, &mut st, WALL) };
+        if w <= 0 {
+            break;
+        }
+        if w != c && first.is_none() {
+            first = Some(stopsig(st));
+        }
+        if w == c && stopsig(st) >= 0 && st >> 16 != 0 {
+            events += 1;
+        }
+        if w == c && stopsig(st) < 0 {
+            code = exit_code(st);
+            break;
+        }
+        ptrace(PTRACE_CONT, w, 0, 0);
+    }
+    println!("CLONE_PTRACE: first stop {first:?}, parent events {events}, exit {code}");
+    let c = traced_child(|| made(CLONE_UNTRACED, 6));
+    wait(c);
+    ptrace(PTRACE_SETOPTIONS, c, 0, PTRACE_O_TRACEFORK as u64);
+    ptrace(PTRACE_CONT, c, 0, 0);
+    let (mut events, mut others) = (0, 0);
+    let code = loop {
+        let mut st = 0;
+        // SAFETY: a valid out-parameter.
+        let w = unsafe { waitpid(-1, &mut st, WALL) };
+        if w == c && stopsig(st) < 0 {
+            break exit_code(st);
+        }
+        if w != c {
+            others += 1;
+        } else if st >> 16 != 0 {
+            events += 1;
+        }
+        ptrace(PTRACE_CONT, w, 0, 0);
+    };
+    println!("CLONE_UNTRACED: events {events}, others traced {others}, exit {code}");
+
+    // A process stopped by its own SIGSTOP, seen stopped by its parent,
+    // attached to: it stops again for its tracer (SIGSTOP), its registers
+    // read there, and runs on when continued.
+    // SAFETY: plain calls; the child ends with `_exit`.
+    let c = unsafe {
+        let c = fork();
+        if c == 0 {
+            kill(getpid(), SIGSTOP);
+            _exit(4);
+        }
+        c
+    };
+    let mut st = 0;
+    // SAFETY: a valid out-parameter.
+    unsafe { waitpid(c, &mut st, WUNTRACED) };
+    let job = stopsig(st);
+    let attached = ptrace(PTRACE_ATTACH, c, 0, 0) == 0;
+    let sig = stopsig(wait(c));
+    let (_, size) = regs(c);
+    ptrace(PTRACE_CONT, c, 0, 0);
+    println!(
+        "attach when stopped: job stop {job}, attached {attached}, stop {sig}, regs {}, exit {}",
+        size > 0,
         exit_code(wait(c))
     );
 }

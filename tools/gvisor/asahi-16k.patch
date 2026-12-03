@@ -1,0 +1,851 @@
+gVisor for Linux on 16 KiB pages (Asahi Linux on Apple Silicon)
+
+Upstream gVisor runs on arm64 hosts with 4 KiB or 64 KiB pages only
+(hostarch.IsSupportedPageSize), so runsc does not start on a Linux kernel
+built with 16 KiB pages, as Asahi Linux's are. This patch adds what such a
+host needs:
+
+- 16 KiB accepted as a host page size;
+- systrap's per-thread stub memory laid out for 16 KiB pages (as for
+  64 KiB, in pages of 16 KiB: guard, private stack, shared stack with the
+  message in its last page);
+- TASK_SIZE 1 << 47, the address space 16 KiB pages give with three
+  levels of tables (CONFIG_ARM64_VA_BITS_47), probed between 48 and 39
+  bits, with Linux's values for it (mmap randomization as the 48-bit
+  space, the PIE base at two thirds);
+- the stack's randomization Linux's STACK_RND_MASK, 1 GiB whatever the
+  page size (0x3ffff >> (PAGE_SHIFT - 12) pages).
+- ring0's page tables, which only the KVM platform builds, left without a
+  layout for 16 KiB pages: the package loads (runsc links it whatever the
+  platform), and the KVM platform refuses such a host with an error.
+  runsc runs there with systrap, its default platform.
+
+And, for a host that keeps parts of every process's address space for
+itself (macOS, under which fwe runs Linux programs, keeps 63 GiB to
+448 GiB; Linux keeps none):
+
+- systrap reads them from its source stub process's maps, where they
+  stay listed once the stub has unmapped everything but its own region,
+  and offers them (Platform.HostKept, which the other platforms answer
+  with none: the memory manager asks the kernel, which holds its platform
+  as an embedded interface). The stub's entry is found in the
+  procfs the Sentry's /proc/self leads into (in its chroot, a procfs
+  mounted below /proc, which can number processes in an outer pid
+  namespace) by its parent and the last of its NSpid;
+- the memory manager places no application mapping there: a hint is
+  placed elsewhere, MAP_FIXED fails with ENOMEM, MAP_FIXED_NOREPLACE with
+  EEXIST, as over a mapping no application can remove. Without this, a
+  JVM's class space, attached at a random address, could be granted
+  there, and the stub could never map it.
+
+It applies to gVisor's `go` branch (the Go sources `go build` takes) at
+the commit tools/gvisor/build.py pins, with `git apply`.
+
+diff --git a/pkg/abi/linux/mm_arm64.go b/pkg/abi/linux/mm_arm64.go
+index 2d36f86..a0c3a2a 100644
+--- a/pkg/abi/linux/mm_arm64.go
++++ b/pkg/abi/linux/mm_arm64.go
+@@ -17,9 +17,11 @@
+ 
+ package linux
+ 
+-// Only 4K page size is supported on arm64. In this case, TASK_SIZE can
+-// be one of three values, corresponding to 3-level, 4-level and
+-// 5-level paging.
++// TASK_SIZE is one of these values: 52, 48 and 39 bits, as 4K pages give
++// with 5-, 4- and 3-level paging, and 47 bits, as 16K pages give with
++// 3-level paging (CONFIG_ARM64_VA_BITS_47, Asahi Linux's kernels on Apple
++// Silicon). A host whose own TASK_SIZE lies between two of them is taken
++// as the smaller.
+ //
+ // The array has to be sorted in decreasing order.
+-var feasibleTaskSizes = []uintptr{1 << 52, 1 << 48, 1 << 39}
++var feasibleTaskSizes = []uintptr{1 << 52, 1 << 48, 1 << 47, 1 << 39}
+diff --git a/pkg/hostarch/hostarch_arm64.go b/pkg/hostarch/hostarch_arm64.go
+index 9a3da69..21d717b 100644
+--- a/pkg/hostarch/hostarch_arm64.go
++++ b/pkg/hostarch/hostarch_arm64.go
+@@ -24,7 +24,7 @@ import (
+ 	"golang.org/x/sys/unix"
+ )
+ 
+-// On arm64, the host page size (4K or 64K) is read at init, so PageShift,
++// On arm64, the host page size (4K, 16K or 64K) is read at init, so PageShift,
+ // PageSize, PageMask and the HugePage values are variables. Treat them as
+ // constants; use MinPageSize or MaxPageSize for compile-time constants.
+ const (
+@@ -58,6 +58,7 @@ const (
+ var (
+ 	// PageShift is the binary log of the system page size.
+ 	// 4K pages: 2^12 = 4096
++	// 16K pages: 2^14 = 16384
+ 	// 64K pages: 2^16 = 65536
+ 	PageShift = hostPageShift()
+ 
+@@ -80,6 +81,7 @@ var (
+ // hugePageShift returns the binary log of the huge page size for the given
+ // page shift (the size of a PMD entry: one page of 8-byte PTEs).
+ //   - For 4K pages: 12 + (12 - 3) = 12 + 9 = 21 (2MB huge pages).
++//   - For 16K pages: 14 + (14 - 3) = 14 + 11 = 25 (32MB huge pages).
+ //   - For 64K pages: 16 + (16 - 3) = 16 + 13 = 29 (512MB huge pages).
+ func hugePageShift(pageShift uint) uint {
+ 	return pageShift + (pageShift - 3)
+@@ -124,7 +126,7 @@ func hostPageShift() uint {
+ // IsSupportedPageSize returns true if gVisor supports running on hosts with
+ // the given page size.
+ func IsSupportedPageSize(size int) bool {
+-	return size == 1<<12 || size == 1<<16
++	return size == 1<<12 || size == 1<<14 || size == 1<<16
+ }
+ 
+ var (
+diff --git a/pkg/ring0/pagetables/pagetables_arm64.go b/pkg/ring0/pagetables/pagetables_arm64.go
+index d71afac..89d1b28 100644
+--- a/pkg/ring0/pagetables/pagetables_arm64.go
++++ b/pkg/ring0/pagetables/pagetables_arm64.go
+@@ -35,6 +35,12 @@ type granule uint8
+ const (
+ 	granule4K granule = iota
+ 	granule64K
++
++	// granuleNone is the 16K host's: these page tables have no layout
++	// for 16K pages, so none is built (see Supported). Only the KVM
++	// platform builds them, and it refuses such a host; systrap does
++	// not use them.
++	granuleNone
+ )
+ 
+ // pageSize returns the page size for g.
+@@ -44,17 +50,27 @@ func (g granule) pageSize() uintptr {
+ 		return pteSize4K
+ 	case granule64K:
+ 		return pteSize64K
++	case granuleNone:
++		return 0
+ 	default:
+ 		panic("unknown translation granule")
+ 	}
+ }
+ 
++// Supported returns whether page tables can be built for the host's page
++// size.
++func Supported() bool {
++	return activeGranule != granuleNone
++}
++
+ func hostGranule() granule {
+ 	switch hostarch.PageSize {
+ 	case pteSize4K:
+ 		return granule4K
+ 	case pteSize64K:
+ 		return granule64K
++	case 1 << 14:
++		return granuleNone
+ 	default:
+ 		panic("unsupported host page size")
+ 	}
+diff --git a/pkg/ring0/pagetables/pagetables_x86.go b/pkg/ring0/pagetables/pagetables_x86.go
+index 2109ccd..98a8a14 100644
+--- a/pkg/ring0/pagetables/pagetables_x86.go
++++ b/pkg/ring0/pagetables/pagetables_x86.go
+@@ -23,6 +23,12 @@ import (
+ 	"gvisor.dev/gvisor/pkg/hostarch"
+ )
+ 
++// Supported returns whether page tables can be built for the host's page
++// size: always, on x86.
++func Supported() bool {
++	return true
++}
++
+ // archPageTables is architecture-specific data.
+ type archPageTables struct {
+ 	// pcid is the value assigned by PCIDs.Assign.
+diff --git a/pkg/sentry/arch/arch_arm64.go b/pkg/sentry/arch/arch_arm64.go
+index 65cf367..7371db5 100644
+--- a/pkg/sentry/arch/arch_arm64.go
++++ b/pkg/sentry/arch/arch_arm64.go
+@@ -58,6 +58,24 @@ const (
+ 	preferredPIELoadAddrVA48     hostarch.Addr = maxAddr64VA48 / 3 * 2
+ )
+ 
++// --- 47-bit VA (16K pages, 3-level page tables, 128 TB) ---
++//
++// As Linux with CONFIG_ARM64_16K_PAGES and CONFIG_ARM64_VA_BITS_47 (Asahi
++// Linux on Apple Silicon): ARCH_MMAP_RND_BITS_MIN is 16 there, and the
++// randomization is that of the 48-bit space (28 bits), well within
++// ARCH_MMAP_RND_BITS_MAX (47 - 14 - 3 = 30).
++const (
++	maxAddr64VA47                hostarch.Addr = 1 << 47
++	preferredTopDownAllocMinVA47 hostarch.Addr = 0x7e4000000000
++	preferredAllocationGapVA47   hostarch.Addr = 128 << 30 // 128 GB
++	preferredPIELoadAddrVA47     hostarch.Addr = maxAddr64VA47 / 3 * 2
++)
++
++var (
++	maxMmapRand64VA47 = hostarch.Addr((1 << 28) * hostarch.PageSize) // CONFIG_ARCH_MMAP_RND_BITS=28
++	minMmapRand64VA47 = hostarch.Addr((1 << 16) * hostarch.PageSize) // ARCH_MMAP_RND_BITS_MIN=16
++)
++
+ // --- 52-bit VA (5-level page tables, 4 PB) ---
+ //
+ // Critical notes:
+@@ -83,9 +101,10 @@ const (
+ // --- VA-width independent values ---
+ var (
+ 	// maxStackRand64 is the maximum randomization to apply to the stack.
+-	// It is defined by arch/arm64/mm/mmap.c:(STACK_RND_MASK << PAGE_SHIFT) in Linux.
+-	// Fixed across all VA widths on ARM64.
+-	maxStackRand64 = hostarch.Addr(0x3ffff) << hostarch.PageShift
++	// It is defined by arch/arm64/mm/mmap.c:(STACK_RND_MASK << PAGE_SHIFT) in
++	// Linux, where STACK_RND_MASK is 0x3ffff >> (PAGE_SHIFT - 12): 1 GB with
++	// every page size, across all VA widths.
++	maxStackRand64 = hostarch.Addr(0x3ffff>>(hostarch.PageShift-12)) << hostarch.PageShift
+ )
+ 
+ var (
+@@ -96,6 +115,7 @@ var (
+ 	// maxMmapRand64 is the maximum randomization to apply to the mmap
+ 	// layout. It is defined by arch/arm64/mm/mmap.c:arch_mmap_rnd in Linux.
+ 	// For 4K pages (PageShift=12): 1 << 45 = 32TB
++	// For 16K pages (PageShift=14) and VA47: 1 << 42 = 4TB (maxMmapRand64VA47)
+ 	// For 64K pages (PageShift=16): 1 << 45 = 32TB (same)
+ 	// We use a fixed value to avoid exceeding the 48-bit address space.
+ 	maxMmapRand64 hostarch.Addr = maxMmapRand64VA48
+@@ -145,6 +165,13 @@ func ConfigureAddressSpace(taskSize uintptr) {
+ 		preferredTopDownAllocMin = preferredTopDownAllocMinVA39
+ 		preferredAllocationGap = preferredAllocationGapVA39
+ 		preferredPIELoadAddr = preferredPIELoadAddrVA39
++	case 1 << 47:
++		maxAddr64 = maxAddr64VA47
++		maxMmapRand64 = maxMmapRand64VA47
++		minMmapRand64 = minMmapRand64VA47
++		preferredTopDownAllocMin = preferredTopDownAllocMinVA47
++		preferredAllocationGap = preferredAllocationGapVA47
++		preferredPIELoadAddr = preferredPIELoadAddrVA47
+ 	case 1 << 48:
+ 		maxAddr64 = maxAddr64VA48
+ 		maxMmapRand64 = maxMmapRand64VA48
+diff --git a/pkg/sentry/mm/host_kept_test.go b/pkg/sentry/mm/host_kept_test.go
+new file mode 100644
+index 0000000..13c1a94
+--- /dev/null
++++ b/pkg/sentry/mm/host_kept_test.go
+@@ -0,0 +1,119 @@
++// Copyright 2026 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package mm
++
++import (
++	"testing"
++
++	"gvisor.dev/gvisor/pkg/errors/linuxerr"
++	"gvisor.dev/gvisor/pkg/hostarch"
++	"gvisor.dev/gvisor/pkg/sentry/arch"
++	"gvisor.dev/gvisor/pkg/sentry/platform"
++)
++
++// keeper is a platform whose host keeps kept (only HostKept is called).
++type keeper struct {
++	platform.Platform
++	kept []hostarch.AddrRange
++}
++
++func (k keeper) HostKept() []hostarch.AddrRange { return k.kept }
++
++// kernelLike holds its platform as the kernel does (kernel.Kernel embeds
++// platform.Platform, and is the platform its memory managers are given):
++// what it answers is its platform's.
++type kernelLike struct {
++	platform.Platform
++}
++
++// The range macOS keeps in every process from 64 GiB (its GPU carveout).
++var carveout = hostarch.AddrRange{Start: 64 << 30, End: 448 << 30}
++
++func keepingMM(dir arch.MmapDirection) *MemoryManager {
++	mm := &MemoryManager{p: kernelLike{keeper{kept: []hostarch.AddrRange{carveout}}}}
++	mm.layout = arch.MmapLayout{
++		MinAddr:          1 << 16,
++		MaxAddr:          1 << 47,
++		BottomUpBase:     1 << 16,
++		TopDownBase:      1 << 47,
++		DefaultDirection: dir,
++	}
++	return mm
++}
++
++func TestFreeOfHostKept(t *testing.T) {
++	kept := []hostarch.AddrRange{{Start: 0x3000, End: 0x5000}, {Start: 0x8000, End: 0x9000}}
++	for _, c := range []struct {
++		ar   hostarch.AddrRange
++		want []hostarch.AddrRange
++	}{
++		{hostarch.AddrRange{Start: 0x1000, End: 0x3000}, []hostarch.AddrRange{{Start: 0x1000, End: 0x3000}}},
++		{hostarch.AddrRange{Start: 0x1000, End: 0xa000}, []hostarch.AddrRange{{Start: 0x1000, End: 0x3000}, {Start: 0x5000, End: 0x8000}, {Start: 0x9000, End: 0xa000}}},
++		{hostarch.AddrRange{Start: 0x4000, End: 0x8800}, []hostarch.AddrRange{{Start: 0x5000, End: 0x8000}}},
++		{hostarch.AddrRange{Start: 0x3000, End: 0x5000}, nil},
++	} {
++		got := freeOf(c.ar, kept)
++		if len(got) != len(c.want) {
++			t.Fatalf("freeOf(%v) = %v, want %v", c.ar, got, c.want)
++		}
++		for i := range got {
++			if got[i] != c.want[i] {
++				t.Fatalf("freeOf(%v) = %v, want %v", c.ar, got, c.want)
++			}
++		}
++	}
++}
++
++func TestPlacementAvoidsHostKept(t *testing.T) {
++	const length = 1 << 16
++	for _, dir := range []arch.MmapDirection{arch.MmapBottomUp, arch.MmapTopDown} {
++		mm := keepingMM(dir)
++		mm.mappingMu.RLock()
++		in := carveout.Start + (62 << 30) // A JVM's class space, as it was granted.
++		find := func(opts findAvailableOpts) (hostarch.Addr, error) {
++			return mm.findAvailableLocked(length, opts)
++		}
++		if _, err := find(findAvailableOpts{Addr: in, Fixed: true, NoReplace: true}); err != linuxerr.EEXIST {
++			t.Errorf("direction %v: MAP_FIXED_NOREPLACE there: got %v, want EEXIST", dir, err)
++		}
++		if _, err := find(findAvailableOpts{Addr: in, Fixed: true, Unmap: true}); err != linuxerr.ENOMEM {
++			t.Errorf("direction %v: MAP_FIXED there: got %v, want ENOMEM", dir, err)
++		}
++		// A hint there, or one that runs into it, is placed elsewhere.
++		for _, hint := range []hostarch.Addr{in, carveout.Start - length/2} {
++			got, err := find(findAvailableOpts{Addr: hint})
++			if err != nil {
++				t.Fatalf("direction %v: hint %#x: %v", dir, hint, err)
++			}
++			if ar, _ := got.ToRange(length); ar.Overlaps(carveout) {
++				t.Errorf("direction %v: hint %#x placed at %#x, in %v", dir, hint, got, carveout)
++			}
++		}
++		// A hint below it, clear of it, is taken.
++		if got, err := find(findAvailableOpts{Addr: carveout.Start - length}); err != nil || got != carveout.Start-length {
++			t.Errorf("direction %v: hint clear of it: got %#x, %v", dir, got, err)
++		}
++		// A search over bounds it splits finds the parts outside it.
++		lo, err := mm.findLowestAvailableLocked(length, uint64(hostarch.PageSize), hostarch.AddrRange{Start: carveout.Start - length/2, End: carveout.End + length})
++		if err != nil || lo != carveout.End {
++			t.Errorf("direction %v: lowest: got %#x, %v, want %#x", dir, lo, err, carveout.End)
++		}
++		hi, err := mm.findHighestAvailableLocked(length, uint64(hostarch.PageSize), hostarch.AddrRange{Start: carveout.Start - length, End: carveout.End + length/2})
++		if err != nil || hi != carveout.Start-length {
++			t.Errorf("direction %v: highest: got %#x, %v, want %#x", dir, hi, err, carveout.Start-length)
++		}
++		mm.mappingMu.RUnlock()
++	}
++}
+diff --git a/pkg/sentry/mm/vma.go b/pkg/sentry/mm/vma.go
+index adcd20d..bfd510a 100644
+--- a/pkg/sentry/mm/vma.go
++++ b/pkg/sentry/mm/vma.go
+@@ -190,9 +190,18 @@ func (mm *MemoryManager) findAvailableLocked(length uint64, opts findAvailableOp
+ 		allowedAR = allowedAR.Intersect(hostarch.AddrRange{map32Start, map32End})
+ 	}
+ 
++	kept := mm.hostKept()
++
+ 	// Does the provided suggestion work?
+ 	if ar, ok := opts.Addr.ToRange(length); ok {
+-		if allowedAR.IsSupersetOf(ar) {
++		if allowedAR.IsSupersetOf(ar) && overlapsAny(ar, kept) {
++			// The host keeps part of it: as a mapping no application can
++			// remove, MAP_FIXED_NOREPLACE fails with EEXIST, MAP_FIXED
++			// (below) with ENOMEM, and a hint is placed elsewhere.
++			if opts.NoReplace {
++				return 0, linuxerr.EEXIST
++			}
++		} else if allowedAR.IsSupersetOf(ar) {
+ 			if opts.Unmap {
+ 				return ar.Start, nil
+ 			}
+@@ -249,6 +258,45 @@ func (mm *MemoryManager) applicationAddrRange() hostarch.AddrRange {
+ 	return hostarch.AddrRange{mm.layout.MinAddr, mm.layout.MaxAddr}
+ }
+ 
++// hostKept returns the ranges of the application address space the host
++// keeps for itself (platform.Platform.HostKept), in address order.
++func (mm *MemoryManager) hostKept() []hostarch.AddrRange {
++	return mm.p.HostKept()
++}
++
++// overlapsAny returns true if ar overlaps any of ranges.
++func overlapsAny(ar hostarch.AddrRange, ranges []hostarch.AddrRange) bool {
++	for _, r := range ranges {
++		if r.Overlaps(ar) {
++			return true
++		}
++	}
++	return false
++}
++
++// freeOf returns the parts of ar outside kept (in address order, as kept
++// is), in address order.
++func freeOf(ar hostarch.AddrRange, kept []hostarch.AddrRange) []hostarch.AddrRange {
++	if !overlapsAny(ar, kept) {
++		return []hostarch.AddrRange{ar}
++	}
++	var out []hostarch.AddrRange
++	at := ar.Start
++	for _, k := range kept {
++		if k.End <= at || k.Start >= ar.End {
++			continue
++		}
++		if k.Start > at {
++			out = append(out, hostarch.AddrRange{Start: at, End: k.Start})
++		}
++		at = k.End
++	}
++	if at < ar.End {
++		out = append(out, hostarch.AddrRange{Start: at, End: ar.End})
++	}
++	return out
++}
++
+ // +checklocksread:mm.mappingMu
+ func (mm *MemoryManager) findAlignedAvailableLocked(length, alignment uint64, allowedAR hostarch.AddrRange, opts findAvailableOpts) (hostarch.Addr, error) {
+ 	if opts.Map32Bit {
+@@ -262,8 +310,12 @@ func (mm *MemoryManager) findAlignedAvailableLocked(length, alignment uint64, al
+ 
+ // +checklocksread:mm.mappingMu
+ func (mm *MemoryManager) findLowestAvailableLocked(length, alignment uint64, bounds hostarch.AddrRange) (hostarch.Addr, error) {
++	kept := mm.hostKept()
+ 	for gap := mm.vmas.LowerBoundGap(bounds.Start); gap.Ok() && gap.Start() < bounds.End; gap = gap.NextLargeEnoughGap(hostarch.Addr(length)) {
+-		if gr := gap.availableRange().Intersect(bounds); uint64(gr.Length()) >= length {
++		for _, gr := range freeOf(gap.availableRange().Intersect(bounds), kept) {
++			if uint64(gr.Length()) < length {
++				continue
++			}
+ 			// Can we shift up to match the alignment?
+ 			if offset := uint64(gr.Start) % alignment; offset != 0 {
+ 				if uint64(gr.Length()) >= length+alignment-offset {
+@@ -281,8 +333,14 @@ func (mm *MemoryManager) findLowestAvailableLocked(length, alignment uint64, bou
+ 
+ // +checklocksread:mm.mappingMu
+ func (mm *MemoryManager) findHighestAvailableLocked(length, alignment uint64, bounds hostarch.AddrRange) (hostarch.Addr, error) {
++	kept := mm.hostKept()
+ 	for gap := mm.vmas.UpperBoundGap(bounds.End); gap.Ok() && gap.End() > bounds.Start; gap = gap.PrevLargeEnoughGap(hostarch.Addr(length)) {
+-		if gr := gap.availableRange().Intersect(bounds); uint64(gr.Length()) >= length {
++		free := freeOf(gap.availableRange().Intersect(bounds), kept)
++		for i := len(free) - 1; i >= 0; i-- {
++			gr := free[i]
++			if uint64(gr.Length()) < length {
++				continue
++			}
+ 			// Can we shift down to match the alignment?
+ 			start := gr.End - hostarch.Addr(length)
+ 			if offset := uint64(start) % alignment; offset != 0 {
+diff --git a/pkg/sentry/platform/kvm/kvm.go b/pkg/sentry/platform/kvm/kvm.go
+index 55d8118..4256828 100644
+--- a/pkg/sentry/platform/kvm/kvm.go
++++ b/pkg/sentry/platform/kvm/kvm.go
+@@ -64,6 +64,8 @@ type runData struct {
+ 
+ // KVM represents a lightweight VM context.
+ type KVM struct {
++	platform.HostKeepsNothing
++
+ 	// KVM never changes mm_structs.
+ 	platform.UseHostProcessMemoryBarrier
+ 
+@@ -81,6 +83,9 @@ func New(deviceFile *fd.FD, config Config) (*KVM, error) {
+ 	if err := hostarch.CheckHostPageSize(); err != nil {
+ 		return nil, fmt.Errorf("KVM platform: %w", err)
+ 	}
++	if !pagetables.Supported() {
++		return nil, fmt.Errorf("KVM platform: no page tables for the host page size %d", hostarch.PageSize)
++	}
+ 	mbCh := hostmm.Probe(true)
+ 	fd := deviceFile.FD()
+ 
+diff --git a/pkg/sentry/platform/platform.go b/pkg/sentry/platform/platform.go
+index 65f1246..78b4eb3 100644
+--- a/pkg/sentry/platform/platform.go
++++ b/pkg/sentry/platform/platform.go
+@@ -39,6 +39,13 @@ import (
+ // Platform provides abstractions for execution contexts (Context,
+ // AddressSpace).
+ type Platform interface {
++	// HostKept returns the parts of every application address space the
++	// host keeps for itself, in address order: ranges no application
++	// mapping can be placed in or replace. A Linux host keeps none; a host
++	// that runs Linux programs on another kernel can (macOS keeps ranges of
++	// every process's address space for itself).
++	HostKept() []hostarch.AddrRange
++
+ 	// SupportsAddressSpaceIO returns true if AddressSpaces returned by this
+ 	// Platform support AddressSpaceIO methods.
+ 	//
+@@ -132,6 +139,15 @@ type TSCAdjustablePlatform interface {
+ 	TSCFrequency() (uint64, bool)
+ }
+ 
++// HostKeepsNothing implements Platform.HostKept for platforms whose host
++// keeps no part of an application's address space.
++type HostKeepsNothing struct{}
++
++// HostKept implements Platform.HostKept.
++func (HostKeepsNothing) HostKept() []hostarch.AddrRange {
++	return nil
++}
++
+ // NoCPUPreemptionDetection implements Platform.DetectsCPUPreemption and
+ // dependent methods for Platforms that do not support this feature.
+ type NoCPUPreemptionDetection struct{}
+diff --git a/pkg/sentry/platform/ptrace/ptrace.go b/pkg/sentry/platform/ptrace/ptrace.go
+index faa6c39..973813b 100644
+--- a/pkg/sentry/platform/ptrace/ptrace.go
++++ b/pkg/sentry/platform/ptrace/ptrace.go
+@@ -237,6 +237,7 @@ func (*context) PrepareExit() {}
+ 
+ // PTrace represents a collection of ptrace subprocesses.
+ type PTrace struct {
++	platform.HostKeepsNothing
+ 	platform.MMapMinAddr
+ 	platform.NoCPUPreemptionDetection
+ 	platform.UseHostGlobalMemoryBarrier
+diff --git a/pkg/sentry/platform/slimvm/slimvm.go b/pkg/sentry/platform/slimvm/slimvm.go
+index 9fa9f47..03d759a 100644
+--- a/pkg/sentry/platform/slimvm/slimvm.go
++++ b/pkg/sentry/platform/slimvm/slimvm.go
+@@ -30,6 +30,8 @@ import (
+ 
+ // SlimVM represents a lightweight VM context.
+ type SlimVM struct {
++	platform.HostKeepsNothing
++
+ 	// TODO: b/529809802 - Enable nogo. support CPU preemption detection.
+ 	platform.NoCPUPreemptionDetection
+ 
+diff --git a/pkg/sentry/platform/systrap/host_kept.go b/pkg/sentry/platform/systrap/host_kept.go
+new file mode 100644
+index 0000000..ec15bbd
+--- /dev/null
++++ b/pkg/sentry/platform/systrap/host_kept.go
+@@ -0,0 +1,144 @@
++// Copyright 2026 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package systrap
++
++import (
++	"fmt"
++	"os"
++	"path/filepath"
++	"strconv"
++	"strings"
++
++	"gvisor.dev/gvisor/pkg/hostarch"
++	"gvisor.dev/gvisor/pkg/log"
++)
++
++// hostKept are the ranges of the application address space the host keeps
++// for itself, in address order. A Linux host keeps none. A host that runs
++// Linux programs on another kernel can (macOS keeps ranges of every
++// process's address space, which no mapping replaces), and lists them in
++// each process's maps as mappings it cannot remove; an application mapping
++// placed there could never be mapped into a stub.
++//
++// It is set once, from the source stub process, before any address space
++// is made, and read only after.
++var hostKept []hostarch.AddrRange
++
++// readHostKept returns what the host keeps of the address space of stub
++// process tgid, a child of this process that has unmapped everything but
++// its own region (subprocess.unmap): what its maps still list beyond that.
++func readHostKept(tgid int32) ([]hostarch.AddrRange, error) {
++	dir, err := childProcDir("/proc", tgid)
++	if err != nil {
++		return nil, err
++	}
++	data, err := os.ReadFile(filepath.Join(dir, "maps"))
++	if err != nil {
++		return nil, err
++	}
++	stub := hostarch.AddrRange{Start: hostarch.Addr(stubStart), End: hostarch.Addr(stubEnd)}
++	kept, err := keptOf(string(data), stub, maximumUserAddress)
++	if err != nil {
++		return nil, err
++	}
++	for _, r := range kept {
++		log.Infof("systrap: the host keeps %#x-%#x of every address space", r.Start, r.End)
++	}
++	return kept, nil
++}
++
++// childProcDir returns the directory of this process's child tgid (its
++// pid in this process's pid namespace) in the procfs proc/self leads to.
++//
++// That procfs can be another than proc's own, and number processes in
++// another pid namespace than this process's: in the Sentry's chroot,
++// proc/self is a link into a procfs mounted below proc, a new instance or
++// a bind mount of one of an ancestor namespace (setupMinimalProcfs). So
++// the child's entry is found there as the one whose parent is this process
++// and whose pid in its own namespace, the last of its NSpid (this
++// process's namespace, as the child was made in it), is tgid.
++func childProcDir(proc string, tgid int32) (string, error) {
++	self, err := filepath.EvalSymlinks(filepath.Join(proc, "self"))
++	if err != nil {
++		return "", err
++	}
++	root, me := filepath.Dir(self), filepath.Base(self)
++	entries, err := os.ReadDir(root)
++	if err != nil {
++		return "", err
++	}
++	want := strconv.Itoa(int(tgid))
++	for _, e := range entries {
++		if _, err := strconv.Atoi(e.Name()); err != nil {
++			continue
++		}
++		status, err := os.ReadFile(filepath.Join(root, e.Name(), "status"))
++		if err != nil {
++			continue // Gone since it was listed.
++		}
++		var ppid string
++		var nspid []string
++		for _, line := range strings.Split(string(status), "\n") {
++			if v, ok := strings.CutPrefix(line, "PPid:"); ok {
++				ppid = strings.TrimSpace(v)
++			} else if v, ok := strings.CutPrefix(line, "NSpid:"); ok {
++				nspid = strings.Fields(v)
++			}
++		}
++		if ppid == me && len(nspid) > 0 && nspid[len(nspid)-1] == want {
++			return filepath.Join(root, e.Name()), nil
++		}
++	}
++	return "", fmt.Errorf("no child %d of process %s in %s", tgid, me, root)
++}
++
++// keptOf returns the ranges a stub process's maps listing, maps, holds but
++// the stub region and what lies from top up, merged where they touch.
++func keptOf(maps string, stub hostarch.AddrRange, top uintptr) ([]hostarch.AddrRange, error) {
++	var kept []hostarch.AddrRange
++	for _, line := range strings.Split(maps, "\n") {
++		fields := strings.Fields(line)
++		if len(fields) == 0 {
++			continue
++		}
++		bounds := strings.SplitN(fields[0], "-", 2)
++		if len(bounds) != 2 {
++			return nil, fmt.Errorf("malformed maps line %q", line)
++		}
++		start, err := strconv.ParseUint(bounds[0], 16, 64)
++		if err != nil {
++			return nil, fmt.Errorf("malformed maps line %q: %w", line, err)
++		}
++		end, err := strconv.ParseUint(bounds[1], 16, 64)
++		if err != nil {
++			return nil, fmt.Errorf("malformed maps line %q: %w", line, err)
++		}
++		r := hostarch.AddrRange{Start: hostarch.Addr(start), End: hostarch.Addr(end)}
++		if r.Overlaps(stub) || uintptr(start) >= top {
++			continue // The stub's own, or beyond any application's reach.
++		}
++		if n := len(kept); n > 0 && kept[n-1].End == r.Start {
++			kept[n-1].End = r.End
++			continue
++		}
++		kept = append(kept, r)
++	}
++	return kept, nil
++}
++
++// HostKept implements platform.Platform.HostKept.
++func (*Systrap) HostKept() []hostarch.AddrRange {
++	return hostKept
++}
+diff --git a/pkg/sentry/platform/systrap/host_kept_test.go b/pkg/sentry/platform/systrap/host_kept_test.go
+new file mode 100644
+index 0000000..784ad99
+--- /dev/null
++++ b/pkg/sentry/platform/systrap/host_kept_test.go
+@@ -0,0 +1,85 @@
++// Copyright 2026 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package systrap
++
++import (
++	"os"
++	"path/filepath"
++	"reflect"
++	"testing"
++
++	"gvisor.dev/gvisor/pkg/hostarch"
++)
++
++// TestChildProcDirHostKept: the stub's entry is found in the procfs
++// proc/self leads into, by its parent and its pid in its own namespace,
++// where the procfs numbers processes in an outer one.
++func TestChildProcDirHostKept(t *testing.T) {
++	proc := t.TempDir()
++	inner := filepath.Join(proc, "host-proc")
++	for pid, status := range map[string]string{
++		"40": "Name:\tsentry\nPPid:\t30\nNSpid:\t40\t1\n",
++		// Another namespace's process with the same inner number.
++		"41": "Name:\tother\nPPid:\t31\nNSpid:\t41\t9\n",
++		// Another child of the Sentry.
++		"42": "Name:\tgofer\nPPid:\t40\nNSpid:\t42\t8\n",
++		"43": "Name:\tstub\nPPid:\t40\nNSpid:\t43\t9\n",
++	} {
++		if err := os.MkdirAll(filepath.Join(inner, pid), 0o755); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(filepath.Join(inner, pid, "status"), []byte(status), 0o644); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if err := os.Symlink("40", filepath.Join(inner, "self")); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Symlink("host-proc/self", filepath.Join(proc, "self")); err != nil {
++		t.Fatal(err)
++	}
++	dir, err := childProcDir(proc, 9)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if want := filepath.Join(inner, "43"); dir != want {
++		t.Errorf("childProcDir: got %s, want %s", dir, want)
++	}
++	if _, err := childProcDir(proc, 7); err == nil {
++		t.Errorf("childProcDir found a child that is not there")
++	}
++}
++
++// TestKeptOfHostKept: what a stub's maps list beyond its own region and
++// below the top, merged where it touches.
++func TestKeptOfHostKept(t *testing.T) {
++	const gib = 1 << 30
++	maps := "fc0000000-1000000000 ---p 00000000 00:00 0 \n" +
++		"1000000000-7000000000 ---p 00000000 00:00 0 \n" +
++		"7fe096b08000-7fe097b94000 r-xp 00000000 00:00 0 \n" +
++		"ffffffffff000-fffffffff0000 r--p 00000000 00:00 0 [vvar]\n"
++	stub := hostarch.AddrRange{Start: 0x7fe096b08000, End: 0x7fe097b94000}
++	kept, err := keptOf(maps, stub, 1<<47)
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := []hostarch.AddrRange{{Start: 63 * gib, End: 448 * gib}}
++	if !reflect.DeepEqual(kept, want) {
++		t.Errorf("keptOf: got %v, want %v", kept, want)
++	}
++	if _, err := keptOf("not a line\n", stub, 1<<47); err == nil {
++		t.Errorf("keptOf took a malformed line")
++	}
++}
+diff --git a/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go b/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go
+index f689dc1..fe6634e 100644
+--- a/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go
++++ b/pkg/sentry/platform/systrap/sysmsg/sysmsg_layout_arm64.go
+@@ -37,6 +37,7 @@ type threadMemLayout struct {
+ // Supported page sizes, used as threadMemLayouts indices.
+ const (
+ 	pageSize4K = iota
++	pageSize16K
+ 	pageSize64K
+ 	numPageSizes
+ )
+@@ -53,6 +54,15 @@ var threadMemLayouts = [numPageSizes]threadMemLayout{
+ 		sharedStackOffset:        4 << 12,
+ 		msgOffsetFromSharedStack: 3 << 12,
+ 	},
++	pageSize16K: {
++		memSize:                  5 << 14,
++		guardSize:                1 << 14,
++		privateStackOffset:       1 << 14,
++		privateStackSize:         1 << 14,
++		sharedStackSize:          2 << 14,
++		sharedStackOffset:        3 << 14,
++		msgOffsetFromSharedStack: 1 << 14,
++	},
+ 	pageSize64K: {
+ 		memSize:                  5 << 16,
+ 		guardSize:                1 << 16,
+@@ -70,6 +80,8 @@ func hostThreadMemLayout() threadMemLayout {
+ 	switch hostarch.PageSize {
+ 	case 1 << 12:
+ 		return threadMemLayouts[pageSize4K]
++	case 1 << 14:
++		return threadMemLayouts[pageSize16K]
+ 	case 1 << 16:
+ 		return threadMemLayouts[pageSize64K]
+ 	default:
+@@ -84,7 +96,7 @@ var layout = hostThreadMemLayout()
+ // Per-thread memory layout. See the diagram in sysmsg.go.
+ var (
+ 	// PerThreadMemSize is the size of a per-thread memory region (32KB with
+-	// 4K pages, 320KB with 64K pages).
++	// 4K pages, 80KB with 16K pages, 320KB with 64K pages).
+ 	PerThreadMemSize = layout.memSize
+ 	// GuardSize is the size of an unmapped region before the signal stack (one
+ 	// page).
+@@ -92,8 +104,8 @@ var (
+ 	PerThreadPrivateStackOffset = layout.privateStackOffset
+ 	PerThreadPrivateStackSize   = layout.privateStackSize
+ 	// PerThreadSharedStackSize is the size of a per-thread stack region,
+-	// including the stack and the sysmsg (16KB with 4K pages, 128KB with 64K
+-	// pages).
++	// including the stack and the sysmsg (16KB with 4K pages, 32KB with 16K
++	// pages, 128KB with 64K pages).
+ 	PerThreadSharedStackSize   = layout.sharedStackSize
+ 	PerThreadSharedStackOffset = layout.sharedStackOffset
+ 
+diff --git a/pkg/sentry/platform/systrap/systrap.go b/pkg/sentry/platform/systrap/systrap.go
+index 3e31921..95af8e1 100644
+--- a/pkg/sentry/platform/systrap/systrap.go
++++ b/pkg/sentry/platform/systrap/systrap.go
+@@ -345,6 +345,13 @@ func New(opts platform.Options) (*Systrap, error) {
+ 
+ 		globalPool.source = source
+ 
++		// What the host keeps of every address space, as the source stub
++		// has it with everything but its own region unmapped.
++		if hostKept, err = readHostKept(source.syscallThread.thread.tgid); err != nil {
++			stubErr = fmt.Errorf("read what the host keeps of a stub's address space: %w", err)
++			return
++		}
++
+ 		initSysmsgThreadPriority()
+ 
+ 		initSeccompNotify()

@@ -279,16 +279,14 @@ pub fn discarded_by_continue(sig: u64, code: i32) -> bool {
     stops(sig) && code != crate::ptrace::POKE_CODE
 }
 
-/// How many times this process had been continued
-/// ([`crate::signote::continued`]) when the latest stop signal pending for
-/// it was sent: one sent before the process was last continued is not
-/// taken, as Linux discards a pending stop signal as `SIGCONT` is sent.
-static STOP_SENT_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// A stop signal pending for this process was sent when it had been
-/// continued `count` times. Async-signal-safe.
+/// continued `count` times ([`crate::signote::continued`]): one sent
+/// before the process was last continued is not taken, as Linux discards a
+/// pending stop signal as `SIGCONT` is sent ([`stop_stands`]). The count
+/// is the process's, in its mailbox ([`crate::signote::stop_sent_at`]).
+/// Async-signal-safe.
 pub fn stop_sent_at(count: u64) {
-    STOP_SENT_AT.fetch_max(count, std::sync::atomic::Ordering::SeqCst);
+    crate::signote::stop_sent_at(count);
     // A `SIGCONT` pending goes, as Linux discards one as a stop signal is
     // sent.
     thread::discard_process(signal::SIGCONT);
@@ -303,8 +301,7 @@ pub fn stop_sent_now() {
 /// Whether the stop signal pending for this process is still to be taken:
 /// the process was not continued since it was sent.
 pub(crate) fn stop_stands() -> bool {
-    STOP_SENT_AT.load(std::sync::atomic::Ordering::SeqCst)
-        >= crate::signote::continued(host::pid_now())
+    crate::signote::stop_sent() >= crate::signote::continued(host::pid_now())
 }
 
 /// Stop fwe process `target` with stop signal `sig` (`SIGSTOP` above all,
@@ -362,8 +359,10 @@ pub fn host_continued(sender: i32) -> bool {
 /// ([`Kernel::deliver_step`]), taken where it holds nothing every
 /// process shares. fwe stops it here ([`crate::procreg::stops_in_fwe`]):
 /// every other thread waits for the kernel lock this one holds, this one
-/// sleeps until it is continued or killed, and its parent learns of it
-/// through fwe (an adopter, through its watcher). One whose parent is a
+/// sleeps until it is continued, killed or attached to by a tracer (whose
+/// SIGSTOP it then stops for, traced: [`crate::ptrace::attach_waiting`]),
+/// and its parent learns of it through fwe (an adopter, through its
+/// watcher). One whose parent is a
 /// living process that is not fwe's (the first process of a run, under a
 /// shell that needs to see it stop) stops on the host.
 fn job_stop(platform: &mut impl crate::Platform, sig: u64) {
@@ -386,8 +385,17 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) {
         thread::wake_others(host::WAKE_SIGNAL);
         notify_parent(fwe_abi::wait::CLD_STOPPED, sig as i32);
         loop {
+            // Read before what it guards: a continue or an attach after
+            // this changes it, and the wait below returns at once.
             let seen = word.load(std::sync::atomic::Ordering::SeqCst);
-            if seen != at || thread::pending() & bit(signal::SIGKILL) != 0 {
+            // An attach's SIGSTOP, queued, is taken here, whether or not
+            // the wake signal that came with it was handled yet.
+            take_notes();
+            let pending = thread::pending();
+            if crate::signote::continued(host::pid_now()) != at
+                || pending & bit(signal::SIGKILL) != 0
+                || pending & bit(signal::SIGSTOP) != 0 && crate::ptrace::attach_waiting()
+            {
                 break;
             }
             crate::shared::guest_wait_word(word, seen, std::time::Duration::from_secs(60));
@@ -403,15 +411,17 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) {
 /// Tell this process's parent (one of fwe's) that it stopped or continued
 /// (`code`, with `status`): `SIGCHLD` through its mailbox, which it takes
 /// as Linux's parent takes one ([`take_notes`]), and its `wait` looks.
+/// A foster child's parent, and a reaper that adopted it, follow it
+/// instead ([`crate::reaper`]): they look at its stops as the host tells
+/// them of a signal to it, so it signals itself (fwe's wake signal, which
+/// it takes as nothing), as a stop or continue it sent itself is no host
+/// signal.
 fn notify_parent(code: i32, status: i32) {
-    // A foster child's parent follows it as a reaper does
-    // ([`crate::reaper`]): its host parent is not told.
-    let Some(parent) = host::parent_pid().filter(|&p| p.get() > 1 && host::is_fwe(p)) else {
+    let parent = host::parent_pid().filter(|&p| p.get() > 1 && host::is_fwe(p));
+    let Some(parent) = parent.filter(|_| !crate::procreg::own_foster()) else {
+        host::kill_process(host::pid_now(), host::WAKE_SIGNAL);
         return;
     };
-    if crate::procreg::own_foster() {
-        return;
-    }
     let me = (host::pid_now().get(), crate::creds::real_uid());
     if crate::signote::queue_from(parent, signal::SIGCHLD, code, status as u64, me).is_ok() {
         host::kill_process(parent, host::WAKE_SIGNAL);
@@ -590,9 +600,12 @@ pub fn restarts_always(nr: u64, args: &[u64; 6]) -> bool {
 /// watches onto that `signalfd`, as Linux queues them there.
 pub fn drain_to_signalfd() {
     route_io_signal();
-    let mut ready = thread::pending() & thread::mask() & crate::signalfd::watched();
-    while ready != 0 {
-        let sig = ready.trailing_zeros() as u64 + 1;
+    let mut ready = thread::mask() & crate::signalfd::watched();
+    loop {
+        let sig = thread::next_pending(ready);
+        if sig == 0 {
+            break;
+        }
         ready &= !bit(sig);
         if let Some(info) = thread::take_pending(sig) {
             let record = crate::signalfd::siginfo_full(
@@ -683,6 +696,12 @@ fn own_info(code: i32) -> SigInfo {
 }
 
 impl<P: Platform> Kernel<P> {
+    /// The process's action for signal `sig` (1 to 64), for a report of
+    /// why a fault was not delivered.
+    pub fn action_of(&self, sig: u64) -> fwe_abi::Sigaction {
+        self.sigactions[(sig - 1) as usize]
+    }
+
     /// Mark `sig` pending against the calling thread (a signal the kernel
     /// raises itself).
     #[cfg(test)]
@@ -759,9 +778,12 @@ impl<P: Platform> Kernel<P> {
     /// The handler the next pending signal will enter, if a handler (rather
     /// than a default action or nothing) is next.
     pub(crate) fn next_handler(&self) -> Option<Sigaction> {
-        let mut ready = thread::deliverable();
-        while ready != 0 {
-            let sig = ready.trailing_zeros() as u64 + 1;
+        let mut ready = !thread::mask();
+        loop {
+            let sig = thread::next_pending(ready);
+            if sig == 0 {
+                break;
+            }
             ready &= !bit(sig);
             let action = self.sigactions[(sig - 1) as usize];
             if action.handler != signal::SIG_DFL && action.handler != signal::SIG_IGN {
@@ -811,11 +833,10 @@ impl<P: Platform> Kernel<P> {
             let (sig, info) = match carried.take() {
                 Some(c) => c,
                 None => {
-                    let ready = thread::deliverable();
-                    if ready == 0 {
+                    let sig = thread::next_pending(!thread::mask());
+                    if sig == 0 {
                         break;
                     }
-                    let sig = ready.trailing_zeros() as u64 + 1;
                     let Some(info) = thread::take_pending(sig) else { continue };
                     if sig == signal::SIGCHLD && crate::trace::file().is_some() {
                         crate::trace::note_to_file(&format!(
@@ -850,15 +871,16 @@ impl<P: Platform> Kernel<P> {
                 signal::SIG_DFL if unkillable_init() && !forced_fault(sig, &info) => {}
                 signal::SIG_DFL => match signal::default_action(sig) {
                     signal::Default::Terminate => self.terminate_with(sig, Some(regs)),
+                    // One sent before the process was last continued is
+                    // gone, traced or not, as Linux's `do_signal_stop`
+                    // ignores a stop signal a `SIGCONT` came after.
+                    signal::Default::Stop if !stop_stands() => {}
                     // A traced thread's group-stop is its tracer's to see
                     // and end.
                     signal::Default::Stop if crate::ptrace::traced() => {
                         let stop = crate::ptrace::Stop::group(sig, info);
                         return Some(Met { stop, then: Then::Raise });
                     }
-                    // One sent before the process was last continued is
-                    // gone.
-                    signal::Default::Stop if !stop_stands() => {}
                     signal::Default::Stop => job_stop(&mut self.platform, sig),
                     signal::Default::Ignore | signal::Default::Continue => {}
                 },
@@ -1537,10 +1559,9 @@ pub unsafe fn sigtimedwait(set: u64, info: u64, timeout: u64, size: u64) -> i64 
         // Block everything while checking, so a signal arriving between the
         // check and the wait is not lost: pselect unblocks atomically.
         let checking = host::MaskGuard::block(&host::host_sigset(u64::MAX));
-        let ready = thread::pending() & want;
-        if ready != 0 {
+        let sig = thread::next_pending(want);
+        if sig != 0 {
             drop(checking);
-            let sig = ready.trailing_zeros() as u64 + 1;
             let Some(i) = thread::take_pending(sig) else { continue };
             if info != 0 {
                 let mut b = Buf::zeroed(SIGINFO_SIZE);

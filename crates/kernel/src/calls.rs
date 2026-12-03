@@ -582,23 +582,13 @@ impl<P: Platform> Kernel<P> {
             let end = if r[1] == 0 { size } else { r[0].saturating_add(r[1]).min(size) };
             if end > first {
                 let len = (end - first) as usize;
-                // SAFETY: a fresh read-only shared mapping of the file,
-                // unmapped below; `mincore` fills one byte a page.
-                unsafe {
-                    let m = libc::mmap(
-                        std::ptr::null_mut(),
-                        len,
-                        libc::PROT_READ,
-                        libc::MAP_SHARED,
-                        fd,
-                        first as libc::off_t,
-                    );
-                    if m != libc::MAP_FAILED {
-                        let mut vec = vec![0u8; len.div_ceil(page as usize)];
-                        if libc::mincore(m, len, vec.as_mut_ptr().cast()) == 0 {
-                            cached = vec.iter().filter(|&&b| b & 1 != 0).count() as u64;
-                        }
-                        libc::munmap(m, len);
+                if let Ok(m) = crate::hostmap::HostMap::file(fd, first, len, libc::PROT_READ, true)
+                {
+                    let mut vec = vec![0u8; len.div_ceil(page as usize)];
+                    // SAFETY: the mapping's `len` bytes; `mincore` fills
+                    // one byte a page.
+                    if unsafe { libc::mincore(m.ptr(), len, vec.as_mut_ptr().cast()) } == 0 {
+                        cached = vec.iter().filter(|&&b| b & 1 != 0).count() as u64;
                     }
                 }
             }

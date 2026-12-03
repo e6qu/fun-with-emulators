@@ -173,6 +173,75 @@ static int events(void) {
     return 0;
 }
 
+/* A Unix stream socket's hang-up as Linux reports it: POLLHUP only once it
+ * is shut both ways (its peer gone, or both its own shutdowns), POLLRDHUP
+ * and readable once its peer shut its writing, writable once its own
+ * writing is shut (a write fails at once); epoll reports the hang-up of a
+ * socket asked for nothing, and EPOLLRDHUP alone without it. */
+static int hangups(void) {
+    int a[2], b[2], c[2], d[2], e[2];
+    socketpair(1, SOCK_STREAM, 0, a);
+    shutdown(a[1], 1);
+    struct pollfd p = {a[0], 0x1 | 0x4 | 0x2000, 0};
+    poll(&p, 1, 0);
+    printf("peer shut writing: %#x\n", p.revents);
+    socketpair(1, SOCK_STREAM, 0, b);
+    shutdown(b[0], 1);
+    p = (struct pollfd){b[0], 0x4, 0};
+    poll(&p, 1, 0);
+    printf("own writing shut: %#x\n", p.revents);
+    shutdown(b[0], 0);
+    p.revents = 0;
+    poll(&p, 1, 0);
+    printf("shut both ways: %#x\n", p.revents);
+    socketpair(1, SOCK_STREAM, 0, c);
+    close(c[1]);
+    p = (struct pollfd){c[0], 0x1 | 0x2000, 0};
+    poll(&p, 1, 0);
+    printf("peer closed: %#x\n", p.revents);
+    socketpair(1, SOCK_STREAM, 0, d);
+    socketpair(1, SOCK_STREAM, 0, e);
+    int ep = epoll_create1(0);
+    struct epoll_event nothing = {0, 0, 1}, rdhup = {0x2000, 0, 2}, out[2];
+    epoll_ctl(ep, 1, d[0], &nothing);
+    epoll_ctl(ep, 1, e[0], &rdhup);
+    shutdown(e[1], 1);
+    int n = epoll_wait(ep, out, 2, 1000);
+    printf("epoll, a peer shut writing: %d, %llu %#x\n", n, out[0].data, out[0].events);
+    close(d[1]);
+    close(e[1]);
+    unsigned got[3] = {0, 0, 0};
+    for (int i = 0; i < 20 && !(got[1] && got[2] & 0x10); i++) {
+        n = epoll_wait(ep, out, 2, 100);
+        for (int k = 0; k < n; k++) got[out[k].data] = out[k].events;
+    }
+    printf("epoll, the peers closed: nothing asked %#x, EPOLLRDHUP %#x\n", got[1], got[2]);
+    return 0;
+}
+
+/* An entry changed (EPOLL_CTL_MOD) to level-triggered EPOLLIN is reported
+ * at every wait while data waits, whether it was added asking for nothing
+ * (as the X server adds its clients) or edge-triggered. */
+static int changed(void) {
+    int d[2], e[2];
+    socketpair(1, SOCK_STREAM, 0, d);
+    socketpair(1, SOCK_STREAM, 0, e);
+    int ep = epoll_create1(0);
+    struct epoll_event nothing = {0, 0, 1}, edge = {0x80000001u, 0, 2}, level, out[2];
+    epoll_ctl(ep, 1, d[0], &nothing);
+    epoll_ctl(ep, 1, e[0], &edge);
+    write(d[1], "x", 1);
+    write(e[1], "x", 1);
+    epoll_wait(ep, out, 2, 0);
+    level = (struct epoll_event){0x1, 0, 1};
+    epoll_ctl(ep, 3, d[0], &level);
+    level = (struct epoll_event){0x1, 0, 2};
+    epoll_ctl(ep, 3, e[0], &level);
+    int a = epoll_wait(ep, out, 2, 0), b = epoll_wait(ep, out, 2, 0), c = epoll_wait(ep, out, 2, 0);
+    printf("level-triggered after a change: %d %d %d\n", a, b, c);
+    return 0;
+}
+
 int connect(int fd, const void *addr, socklen_t len);
 long send(int fd, const void *buf, size_t n, int flags);
 
@@ -197,6 +266,14 @@ static int urgent(void) {
     send(cli, "!", 1, 1);
     int after = epoll_wait(ep, &out, 1, 1000);
     printf("urgent: before %d, after %d events %#x\n", before, after, out.events);
+    /* Edge-triggered, then changed to level-triggered: reported while the
+     * urgent byte waits. */
+    struct epoll_event edge = {0x80000002u, 0, 9};
+    epoll_ctl(ep, 3, conn, &edge);
+    epoll_wait(ep, &out, 1, 0);
+    epoll_ctl(ep, 3, conn, &ev);
+    int one = epoll_wait(ep, &out, 1, 0), two = epoll_wait(ep, &out, 1, 0);
+    printf("level-triggered after a change: %d %d\n", one, two);
     return 0;
 }
 
@@ -227,6 +304,10 @@ int main(int argc, char **argv) {
         return urgent();
     if (!strcmp(argv[1], "events"))
         return events();
+    if (!strcmp(argv[1], "hangups"))
+        return hangups();
+    if (!strcmp(argv[1], "changed"))
+        return changed();
     if (!strcmp(argv[1], "protocol"))
         return protocol();
     if (!strcmp(argv[1], "fastopen"))

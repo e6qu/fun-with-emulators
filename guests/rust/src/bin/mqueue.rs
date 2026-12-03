@@ -65,8 +65,8 @@ unsafe extern "C" {
     fn mq_receive(q: i32, msg: *mut u8, len: usize, prio: *mut u32) -> isize;
     fn mq_getattr(q: i32, attr: *mut MqAttr) -> i32;
     fn mq_notify(q: i32, ev: *const SigEvent) -> i32;
-    fn read(fd: i32, buf: *mut u8, len: usize) -> isize;
-    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn dup(fd: i32) -> i32;
     fn close(fd: i32) -> i32;
     fn lseek(fd: i32, off: i64, whence: i32) -> i64;
@@ -150,7 +150,8 @@ fn main() {
         let mut got = MqAttr::default();
         mq_getattr(q, &mut got);
         // The descriptor's file is the queue's: its mode and owner.
-        let file = std::mem::ManuallyDrop::new(<std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(q));
+        let file =
+            std::mem::ManuallyDrop::new(<std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(q));
         let mode = std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions());
         let cloexec = fcntl(q, F_GETFD) & FD_CLOEXEC != 0;
         println!(
@@ -165,23 +166,30 @@ fn main() {
             mq_send(q, m.as_ptr(), m.len(), p);
         }
         let mut buf = [0u8; 64];
-        let n = read(q, buf.as_mut_ptr(), buf.len());
+        let n = read(q, buf.as_mut_ptr().cast(), buf.len());
         println!("status: {}", String::from_utf8_lossy(&buf[..n.max(0) as usize]).trim_end());
         // Its position moved, for a duplicate too; rewound, it reads again.
-        let after = read(q, buf.as_mut_ptr(), buf.len());
+        let after = read(q, buf.as_mut_ptr().cast(), buf.len());
         let d = dup(q);
-        let dup_reads = read(d, buf.as_mut_ptr(), buf.len());
+        let dup_reads = read(d, buf.as_mut_ptr().cast(), buf.len());
         let rewound = lseek(d, 0, 0);
-        let whole = read(q, buf.as_mut_ptr(), buf.len());
+        let whole = read(q, buf.as_mut_ptr().cast(), buf.len());
         close(d);
-        println!("position: then {after}, duplicate {dup_reads}, rewound {rewound}, read again {}", whole == n);
+        println!(
+            "position: then {after}, duplicate {dup_reads}, rewound {rewound}, read again {}",
+            whole == n
+        );
         // Always ready to `epoll` (`EPOLLIN | EPOLLOUT`).
         let ep = epoll_create1(0);
         let mut ev = [5u64, 7];
         let added = epoll_ctl(ep, 1, q, ev.as_mut_ptr());
         let mut out = [0u64; 8];
         let ready = epoll_wait(ep, out.as_mut_ptr(), 4, 0);
-        println!("epoll: added {added}, ready {ready}, events {:#x}, data {}", out[0] & 0xffff_ffff, out[1]);
+        println!(
+            "epoll: added {added}, ready {ready}, events {:#x}, data {}",
+            out[0] & 0xffff_ffff,
+            out[1]
+        );
         close(ep);
         // The mqueue filesystem lists the queue, its file read as the same.
         let file = format!("/dev/mqueue/fwe-mq-{}", getpid());
@@ -219,7 +227,8 @@ fn main() {
         let registered = mq_notify(q, &ev);
         let n = pread(q, buf.as_mut_ptr(), buf.len(), 0);
         let line = String::from_utf8_lossy(&buf[..n.max(0) as usize]).into_owned();
-        let shows = line.contains("NOTIFY:0     SIGNO:10") && line.contains(&format!("NOTIFY_PID:{}", getpid()));
+        let shows = line.contains("NOTIFY:0     SIGNO:10")
+            && line.contains(&format!("NOTIFY_PID:{}", getpid()));
         let child = send_from_child(q, b"ping");
         let came = wait_until(|| VALUE.load(Ordering::SeqCst) != 0);
         println!(
@@ -274,7 +283,8 @@ fn main() {
             String::from_utf8_lossy(&buf[..n.max(0) as usize])
         );
         mq_close(q);
-        let again = mq_open(name.as_ptr(), O_RDWR | O_CREAT | O_EXCL, 0o600, std::ptr::null::<MqAttr>());
+        let again =
+            mq_open(name.as_ptr(), O_RDWR | O_CREAT | O_EXCL, 0o600, std::ptr::null::<MqAttr>());
         mq_getattr(again, &mut got);
         println!("made again: {}, empty {}", again >= 0, got.curmsgs == 0);
         mq_close(again);
@@ -290,13 +300,13 @@ fn main() {
         let child = fork();
         if child == 0 {
             let mut b = 0u8;
-            read(p[0], &mut b, 1);
+            read(p[0], (&raw mut b).cast(), 1);
             let sent = mq_send(h, b"held".as_ptr(), 4, 0);
             let n = mq_receive(h, buf.as_mut_ptr(), buf.len(), std::ptr::null_mut());
             _exit(if sent == 0 && n == 4 { 0 } else { 1 });
         }
         mq_close(h);
-        write(p[1], b"x".as_ptr(), 1);
+        write(p[1], b"x".as_ptr().cast(), 1);
         let mut st = 0;
         waitpid(child, &mut st, 0);
         println!("held by a child: still works {}", st == 0);

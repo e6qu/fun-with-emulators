@@ -67,7 +67,18 @@ stub space reaches) is read as the program wrote it: a site's branch to
 its stub is read as the site's own instruction (`prepare::original`),
 and the pages no stub space reaches hold the program's words again. The
 records of the sites go with the memory when it is unmapped or mapped
-anew.
+anew. Code a program copies from its own code and runs (gVisor's Sentry
+copies its stub code into each stub process) holds fwe's branches to
+stubs, whose targets are then nowhere: a branch in translated code whose
+target is neither a stub nor code of the program's is looked up among
+the words fwe wrote at sites, and where the words around one site are
+the copy's (eight at least, as far as they agree each way) it is read as
+that site's instruction, where the copy is (`prepare::copied_from`).
+Before code fwe prepared is unmapped or mapped over, the copies of its
+sites in code run by translation are found and kept as the sites'
+instructions (`prepare::keep_copies`): a gVisor stub process unmaps all
+of its Sentry's code but the stub code copied from it, and runs that
+copy's blocks for the first time afterwards.
 
 ## How it runs
 
@@ -347,6 +358,11 @@ processor that reports `DIC` clear.
     if the program's words are as it saw them and no other thread placed
     that block meanwhile; otherwise it is made again. A flush landing
     meanwhile finds nothing to drop, and the check sees the change.
+  - The program's words are read as a copy from the guest is
+    (`jit::words_at`), its fault recovered: code can go while it is read
+    (another thread, or another process sharing the address space,
+    unmaps it). Words not there to read make no translation, and the
+    thread goes there itself, its fetch faulting as the program's.
   - A new block's direct ways out are linked to targets already
     translated, and ways out waiting for it to it (`jit::link_waiting`).
   - The lock is held for microseconds at a time, so a thread that finds
@@ -447,7 +463,9 @@ processor that reports `DIC` clear.
   `prepare::original`, which gives back the instruction at a site from
   the sites recorded as stubs were made (`prepare::SITES`), checked
   against the stub's branch back, and a site's `blr` or `br` from those
-  linked to call stubs (`prepare::CALL_SITES`).
+  linked to call stubs (`prepare::CALL_SITES`); a copy of a site's word
+  elsewhere as that site's (`prepare::copied_from`), or as kept when the
+  site's code went (`prepare::COPIES`).
 - **Call sites:** a fetch fault whose `x30` follows a `blr xN` in code
   prepared in place, `xN` holding the target, or a `bl` to code prepared
   in place, links that site (`jit::call_site`, `jit::link_call_site`):

@@ -641,12 +641,14 @@ unsafe fn pwait_ns(epfd: u64, events: u64, maxevents: u64, ns: i64) -> i64 {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        // SAFETY: plain host call; F_GETFD only queries.
-        if unsafe { libc::fcntl(epfd as i32, libc::F_GETFD) } < 0 {
-            return fwe_abi::err(fwe_abi::errno::EBADF);
-        }
+        // A set the tables know is open (`close`, `dup2` and `dup3` take it
+        // out of them; one gone another way fails the host's wait with
+        // `EBADF`, as Linux fails it). Anything else is closed (`EBADF`) or
+        // another file (`EINVAL`).
         if !is_epoll(epfd as i32) {
-            return fwe_abi::err(fwe_abi::errno::EINVAL);
+            // SAFETY: plain host call; F_GETFD only queries.
+            let open = unsafe { libc::fcntl(epfd as i32, libc::F_GETFD) } >= 0;
+            return fwe_abi::err(if open { fwe_abi::errno::EINVAL } else { fwe_abi::errno::EBADF });
         }
         // A duplicate waits on its set, under the set's number.
         let epfd = set_of(epfd as i32) as u64;
@@ -664,9 +666,15 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
     let want_read = events & (EPOLLIN | EPOLLRDNORM) != 0;
     let want_write = events & (EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND) != 0;
     // A socket watched only for its reading side's shutting
-    // (`EPOLLRDHUP`): the read filter, at a low-water mark no read reaches,
-    // so it fires only at the end of the stream.
-    let hangup_only = events & EPOLLRDHUP != 0 && !want_read && is_socket(fd as i32);
+    // (`EPOLLRDHUP`), or for nothing the host's filters tell (no reading
+    // and no writing: its hang-up and error, which Linux reports
+    // whatever was asked): the read filter, at a low-water mark no read
+    // reaches, so it fires only at the end of the stream.
+    // What it is, recorded as its filters are registered (a deletion
+    // registers none).
+    let kind = if op == EPOLL_CTL_DEL { Kind::Other } else { note_kind(fd as i32) };
+    let hangup_only =
+        (events & EPOLLRDHUP != 0 || !want_write) && !want_read && kind == Kind::Socket;
     let extra = (if events & EPOLLONESHOT != 0 { libc::EV_ONESHOT } else { 0 })
         | (if events & EPOLLET != 0 { libc::EV_CLEAR } else { 0 });
     if crate::mqueue::is_queue(fd as i32) {
@@ -679,7 +687,27 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
     // enabled; an unwanted one is deleted so a MOD that drops a direction takes
     // effect. For DEL both filters are removed. EV_RECEIPT makes `kevent` report
     // per-change status in the event list without reporting readiness.
-    let mut changes: Vec<libc::kevent> = Vec::with_capacity(2);
+    let mut changes: Vec<libc::kevent> = Vec::with_capacity(4);
+    // A change drops the filters first: the host keeps a filter's edge
+    // (`EV_CLEAR`) through a later add of it, so a level-triggered entry
+    // that was edge-triggered (or watched only for its hang-up) would stay
+    // edge-triggered; and Linux looks at a changed entry's readiness
+    // afresh, as a filter added anew does.
+    if op == EPOLL_CTL_MOD {
+        let urgent = tcp_socket(fd as i32).then_some(libc::EVFILT_EXCEPT);
+        for filter in
+            [Some(libc::EVFILT_READ), Some(libc::EVFILT_WRITE), urgent].into_iter().flatten()
+        {
+            changes.push(libc::kevent {
+                ident: fd as libc::uintptr_t,
+                filter,
+                flags: libc::EV_DELETE | libc::EV_RECEIPT,
+                fflags: 0,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            });
+        }
+    }
     let mut push = |filter: i16, want: bool, lowat: Option<isize>| {
         let flags = if op != EPOLL_CTL_DEL && want {
             // The hang-up-only filter fires again only on a change (the
@@ -816,7 +844,11 @@ unsafe fn pwait_kqueue(epfd: u64, events: u64, maxevents: u64, ns: i64) -> i64 {
         })
     })
     .into_iter()
-    .filter(|&(fd, ..)| crate::fifo::watched(fd))
+    // (A socket or an anonymous pipe never is: the host reports their
+    // ends.)
+    .filter(|&(fd, ..)| {
+        !matches!(watched_kind(fd), Kind::Socket | Kind::Pipe) && crate::fifo::watched(fd)
+    })
     .collect();
     let mounts: Vec<(i32, u64, u32)> = interest(|m| {
         m.get(&ep).map_or_else(Vec::new, |l| {
@@ -1146,13 +1178,74 @@ fn pipe_grew(epfd: i32, fd: i32, bytes: i64, before: &[(i32, u64)]) -> bool {
     }
 }
 
-/// Whether `fd` is a pipe or FIFO.
+/// What a watched descriptor is, as far as what a set reports of it
+/// depends on it.
 #[cfg(not(target_os = "linux"))]
-fn is_pipe(fd: i32) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Socket,
+    /// An anonymous pipe (the host gives it no device).
+    Pipe,
+    /// A named FIFO.
+    Fifo,
+    Other,
+}
+
+/// The kind of each descriptor a set of this process watches, as it was
+/// when its filters were registered ([`ctl_kqueue`], which every
+/// registration goes through): a set reports a descriptor only through
+/// filters registered on it, and the host's `close` drops those, so the
+/// kind recorded then is the kind of the descriptor a report names. Kept
+/// so a wait's reports do not each look at their descriptor again (an
+/// `fstat` a report, which a browser's edge-triggered loops made the
+/// bulk of its page load's host calls).
+#[cfg(not(target_os = "linux"))]
+static KINDS: std::sync::Mutex<Option<std::collections::HashMap<i32, Kind>>> =
+    std::sync::Mutex::new(None);
+
+/// What `fd` is, looked at now.
+#[cfg(not(target_os = "linux"))]
+fn kind_now(fd: i32) -> Kind {
     // SAFETY: an all-zero `stat` is a valid out-parameter.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: as above.
-    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFIFO }
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return Kind::Other;
+    }
+    match st.st_mode & libc::S_IFMT {
+        libc::S_IFSOCK => Kind::Socket,
+        libc::S_IFIFO if st.st_dev == 0 => Kind::Pipe,
+        libc::S_IFIFO => Kind::Fifo,
+        _ => Kind::Other,
+    }
+}
+
+/// Record what `fd` is, as its filters are registered.
+#[cfg(not(target_os = "linux"))]
+fn note_kind(fd: i32) -> Kind {
+    let k = kind_now(fd);
+    KINDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(fd, k);
+    k
+}
+
+/// What the watched `fd` a report names is ([`KINDS`]; looked at once if
+/// this process has not registered it, as a new program's sets were
+/// registered before it).
+#[cfg(not(target_os = "linux"))]
+fn watched_kind(fd: i32) -> Kind {
+    let known =
+        KINDS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&fd).copied());
+    known.unwrap_or_else(|| note_kind(fd))
+}
+
+/// Whether the watched `fd` a report names is a pipe or FIFO.
+#[cfg(not(target_os = "linux"))]
+fn is_pipe(fd: i32) -> bool {
+    matches!(watched_kind(fd), Kind::Pipe | Kind::Fifo)
 }
 
 /// Whether `fd`'s entry in set `epfd` still reports (a one-shot entry stops
@@ -1183,14 +1276,11 @@ fn disarm(epfd: i32, fd: i32) {
     unsafe { ctl_kqueue(epfd as u64, EPOLL_CTL_DEL, fd as u64, (0, data)) };
 }
 
-/// Whether `fd` is a socket (what `EPOLLRDHUP` and a stream's end mean
-/// differently for).
+/// Whether the watched `fd` a report names is a socket (what `EPOLLRDHUP`
+/// and a stream's end mean differently for).
 #[cfg(not(target_os = "linux"))]
 fn is_socket(fd: i32) -> bool {
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFSOCK }
+    watched_kind(fd) == Kind::Socket
 }
 
 /// Whether `fd` is a TCP socket (an IP stream one), whose urgent data the
@@ -1357,10 +1447,10 @@ fn kevent_take(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
             // is shut is readable (reads return 0) and says so; a pipe or
             // terminal whose writers have gone has hung up, readable only
             // while data is left.
-            // A Unix socket's peer has gone altogether (Linux shuts both
-            // ways of it), so it has hung up too.
+            // Hung up too once shut both ways, as a Unix socket whose peer
+            // has gone is ([`crate::net::hung_up`]).
             libc::EVFILT_READ if eof && is_socket(fd) => {
-                bits |= READ | EPOLLRDHUP | if is_unix(fd) { EPOLLHUP } else { 0 }
+                bits |= READ | EPOLLRDHUP | if crate::net::hung_up(fd) { EPOLLHUP } else { 0 }
             }
             libc::EVFILT_READ if eof => bits |= EPOLLHUP | if ev.data > 0 { READ } else { 0 },
             // Edge-triggered, a pipe is readable anew only once written to.

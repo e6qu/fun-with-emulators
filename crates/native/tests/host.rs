@@ -34,8 +34,9 @@ fn address_space_survey() {
             let result = reserve_fixed(addr, len);
             if result.is_ok() {
                 any = true;
-                // SAFETY: releasing the reservation just made.
-                unsafe { libc::munmap(addr as *mut libc::c_void, len as usize) };
+                // SAFETY: releasing the reservation just made (the guest's
+                // room's, where it took the room).
+                unsafe { fwe_kernel::room::unmap(addr, len) };
             }
             println!(
                 "{addr:#016x}: {}",

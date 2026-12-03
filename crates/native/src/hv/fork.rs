@@ -7,7 +7,11 @@
 //! builds a VM of its own around them and resumes the guest where the
 //! parent called `fork`, with `x0` = 0. No page of private memory is ever
 //! in both processes' VMs: the runtimes that run Linux programs this way
-//! without trouble never share one either.
+//! without trouble never share one either. A child that shares its
+//! parent's address space (`CLONE_VM` without `CLONE_VFORK`) is started the
+//! same way, but maps the parent's slab, a memory object of its own that
+//! both map as shared memory, and joins the parent's group
+//! ([`super::group`]).
 //!
 //! - **Memory.** The child reserves the slab at the same address
 //!   ([`super::window`]) and takes the parent's records of its mappings
@@ -25,7 +29,10 @@
 //! - **Hand-off.** The parent gives the child a receive right of its own as
 //!   its bootstrap port. The child sends a request there; the reply carries
 //!   the real bootstrap port (which the child puts back) and the state as
-//!   out-of-line data. The memory goes over a socket pair.
+//!   out-of-line data. The memory goes over a socket pair. The child
+//!   writes a byte once it is ready to run, and runs no guest code before
+//!   the parent's answer on the socket ([`GO`]), sent once the parent has
+//!   recorded it (its exit signal, its tracer, its group).
 //! - **State.** The kernel's own ([`fwe_kernel::Kernel::save_for_fork`]),
 //!   then what the backend holds: the forking thread's registers and thread
 //!   pointer, the memory records and the slab's use.
@@ -43,47 +50,14 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 // --- Mach ---------------------------------------------------------------
 
-type Port = u32;
-
-const KERN_SUCCESS: i32 = 0;
-const TASK_BOOTSTRAP_PORT: i32 = 4;
-const MACH_PORT_RIGHT_RECEIVE: u32 = 1;
-const MACH_MSG_TYPE_MOVE_SEND_ONCE: u32 = 18;
-const MACH_MSG_TYPE_COPY_SEND: u32 = 19;
-const MACH_MSG_TYPE_MAKE_SEND: u32 = 20;
-const MACH_MSG_TYPE_MAKE_SEND_ONCE: u32 = 21;
-const MACH_MSGH_BITS_COMPLEX: u32 = 0x8000_0000;
-const MACH_SEND_MSG: i32 = 1;
-const MACH_RCV_MSG: i32 = 2;
-const MACH_SEND_TIMEOUT: i32 = 0x10;
-const MACH_RCV_TIMEOUT: i32 = 0x100;
-const MACH_RCV_TIMED_OUT: i32 = 0x1000_4003;
-const MACH_MSG_VIRTUAL_COPY: u32 = 1;
-const MACH_MSG_OOL_DESCRIPTOR: u32 = 1;
-const MACH_MSG_OOL_PORTS_DESCRIPTOR: u32 = 2;
-
-/// `mach_msg_header_t`.
-#[repr(C, packed(4))]
-#[derive(Clone, Copy, Default)]
-struct Header {
-    bits: u32,
-    size: u32,
-    remote: Port,
-    local: Port,
-    voucher: Port,
-    id: i32,
-}
-
-/// `mach_msg_ool_ports_descriptor_t` and `mach_msg_ool_descriptor_t` (the
-/// same shape in a 64-bit task): an address, then one word of bit fields
-/// (`deallocate:8, copy:8, disposition or pad:8, type:8`), then a count.
-#[repr(C, packed(4))]
-#[derive(Clone, Copy, Default)]
-struct Ool {
-    address: u64,
-    bits: u32,
-    count: u32,
-}
+use crate::mach::{
+    Header, KERN_SUCCESS, MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND,
+    MACH_MSG_TYPE_MAKE_SEND_ONCE, MACH_MSG_TYPE_MOVE_SEND_ONCE, MACH_MSGH_BITS_COMPLEX,
+    MACH_PORT_RIGHT_RECEIVE, MACH_RCV_MSG, MACH_RCV_TIMED_OUT, MACH_RCV_TIMEOUT, MACH_SEND_MSG,
+    MACH_SEND_TIMEOUT, Ool, Port, Received, TASK_BOOTSTRAP_PORT, bootstrap_port, mach_msg,
+    mach_port_allocate, mach_port_deallocate, mach_port_insert_right, mach_port_mod_refs, task,
+    task_get_special_port, task_set_special_port,
+};
 
 /// The parent's reply: the ports (the real bootstrap port) and the state.
 #[repr(C, packed(4))]
@@ -94,44 +68,15 @@ struct Handoff {
     ports: Ool,
     state: Ool,
 }
-
-/// Room for a received message and the trailer the kernel appends.
-#[repr(C, packed(4))]
-struct Received<T> {
-    message: T,
-    trailer: [u8; 64],
-}
+const _: () = assert!(size_of::<Handoff>() == 60);
 
 unsafe extern "C" {
-    static mach_task_self_: Port;
-    static mut bootstrap_port: Port;
-    fn mach_port_allocate(task: Port, right: u32, name: *mut Port) -> i32;
-    fn mach_port_insert_right(task: Port, name: Port, poly: Port, poly_type: u32) -> i32;
-    fn mach_port_deallocate(task: Port, name: Port) -> i32;
-    fn mach_port_mod_refs(task: Port, name: Port, right: u32, delta: i32) -> i32;
-    fn task_get_special_port(task: Port, which: i32, port: *mut Port) -> i32;
-    fn task_set_special_port(task: Port, which: i32, port: Port) -> i32;
-    fn mach_msg(
-        msg: *mut Header,
-        option: i32,
-        send_size: u32,
-        rcv_size: u32,
-        rcv_name: Port,
-        timeout: u32,
-        notify: Port,
-    ) -> i32;
-    fn mach_vm_deallocate(task: Port, address: u64, size: u64) -> i32;
     fn posix_spawnattr_setspecialport_np(
         attr: *mut libc::posix_spawnattr_t,
         port: Port,
         which: i32,
     ) -> i32;
     static environ: *const *const libc::c_char;
-}
-
-fn task() -> Port {
-    // SAFETY: reading the task port the runtime set up at startup.
-    unsafe { mach_task_self_ }
 }
 
 /// The `msgh_id` of the child's request and of the answer.
@@ -342,16 +287,40 @@ fn descriptors(skip: &[i32]) -> Vec<(i32, bool)> {
 
 // --- The parent -----------------------------------------------------------
 
-/// `fork` or `vfork` (a non-thread `clone`) from the guest thread whose
-/// registers are `parent` and thread pointer `tpidr`. Returns the child's
-/// pid or a negated Linux errno.
+/// What a non-thread `clone` makes of the child's memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Memory {
+    /// A copy (`fork`).
+    Copy,
+    /// The parent's, fetched as the child goes while the parent waits
+    /// (`vfork`).
+    Borrowed,
+    /// The parent's address space, shared from now on (`CLONE_VM`
+    /// without `CLONE_VFORK`): the child joins the parent's group
+    /// ([`super::group`]).
+    Shared,
+    /// The address space of a parent that shares it with others already,
+    /// shared from now on, while the parent waits (`vfork` in a group):
+    /// the child joins the group, and so sees every member's changes as
+    /// they are made, as Linux's vfork child does.
+    SharedWaited,
+}
+
+/// `fork`, `vfork` or a `clone` that shares the address space (a
+/// non-thread `clone`, its child's memory `memory`) from the guest thread
+/// whose registers are `parent` and thread pointer `tpidr`. Returns the
+/// child's pid or a negated Linux errno.
 pub(super) fn fork(
     parent: &Regs,
     a: fwe_kernel::CloneArgs,
     tpidr: u64,
     vtimer_offset: u64,
-    vfork: bool,
+    memory: Memory,
 ) -> i64 {
+    // Fetched as the child goes; shared through the group; waited for.
+    let vfork = memory == Memory::Borrowed;
+    let share = matches!(memory, Memory::Shared | Memory::SharedWaited);
+    let waits = matches!(memory, Memory::Borrowed | Memory::SharedWaited);
     let fwe_kernel::CloneArgs { flags, stack: child_stack, parent_tid, child_tid, .. } = a;
     let mut guard = backend::kernel();
     let Some(k) = guard.as_mut() else { return err(errno::EAGAIN) };
@@ -400,6 +369,35 @@ pub(super) fn fork(
             return err(e);
         }
     };
+    // A child that shares the address space joins the group (this process
+    // in one of its own if it was in none), whose lock is held until it
+    // has; no other fork of a member comes between a change and its
+    // passing on either.
+    let joining = if share {
+        match crate::mmgroup::prepare_spawned() {
+            Ok(j) => Some(j),
+            Err(e) => {
+                // SAFETY: closing the pipe and socket made above.
+                unsafe {
+                    libc::close(word[0]);
+                    libc::close(word[1]);
+                    libc::close(sv[0]);
+                    libc::close(sv[1]);
+                }
+                return err(e);
+            }
+        }
+    } else {
+        None
+    };
+    let alone = if joining.is_none() { fwe_kernel::mmgroup::lock() } else { None };
+    if fwe_kernel::mmgroup::group() != 0 {
+        // What earlier changes gave back is given back now, and what is
+        // not yet passed on goes to the members there are: the child's
+        // records are this process's from here on, and none of it is
+        // passed on to it again.
+        super::group::pass_on_now();
+    }
     let spawned = {
         // One instant of the process: every other vCPU stopped while the
         // state is captured — and, for a fork, the memory copied. The
@@ -420,19 +418,28 @@ pub(super) fn fork(
         fwe_kernel::procreg::save_line(&mut e, &line);
         fwe_kernel::procreg::save_inherit(&mut e, &inherit);
         e.bool(vfork);
+        e.bool(share);
+        e.bool(waits);
         e.i32(word[1]);
         e.i32(sv[1]);
         e.map(&window::used_ranges());
+        if share {
+            e.map(&window::dirty_ranges());
+        }
         if let Some(m) = mem::mem().as_ref() {
             m.save(&mut e);
         }
         k.save_for_fork(&mut e);
-        if vfork {
-            // A vfork child fetches memory as it goes; the parent's other
-            // threads go on meanwhile, as on Linux.
+        if waits {
+            // A vfork child runs in the parent's memory as it goes; the
+            // parent's other threads go on meanwhile, as on Linux.
             backend::resume_others();
         }
-        let fds = descriptors(&[word[0], sv[0]]);
+        // Not fwe's own that a fork child does not keep (a native one
+        // closes them as it starts).
+        let mut skip = vec![word[0], sv[0]];
+        skip.extend(Kernel::<HvPlatform>::fork_private_fds());
+        let fds = descriptors(&skip);
         let mut e2 = Enc::new();
         e2.u64(STATE_MAGIC);
         e2.u64(build_id());
@@ -452,13 +459,31 @@ pub(super) fn fork(
         }
         let mut state = e2.into_bytes();
         state.extend_from_slice(&e.into_bytes());
-        let r = spawn_child(&fds, &state)
-            .and_then(|pid| if vfork { Ok(pid) } else { stream_memory(sv[0]).map(|()| pid) });
-        if !vfork {
+        // A child that shares the memory is given the slab's object and
+        // the port its first word to the group goes to.
+        let ports = match &joining {
+            Some(j) => vec![window::object(), j.hello()],
+            None => Vec::new(),
+        };
+        let r = spawn_child(&fds, &state, &ports).and_then(|pid| {
+            if vfork || share { Ok(pid) } else { stream_memory(sv[0]).map(|()| pid) }
+        });
+        if !waits {
             backend::resume_others();
         }
         if let Ok(pid) = r {
-            let what = if vfork { b"vfork child" } else { b"fork child " };
+            // Its tracer's from the clone on (`CLONE_PTRACE`,
+            // `PTRACE_O_TRACEFORK`), before the call returns, as Linux's
+            // `ptrace_init_task` links it: it has run no guest code yet.
+            if let Some(c) = fwe_kernel::ids::HostPid::new(pid) {
+                fwe_kernel::ptrace::link_child(c);
+            }
+            let what: &[u8] = match memory {
+                Memory::Borrowed => b"vfork child",
+                Memory::Shared => b"clone child (shared memory)",
+                Memory::SharedWaited => b"vfork child (shared memory)",
+                Memory::Copy => b"fork child ",
+            };
             super::record::Line::new().bytes(what).s(" ").dec(pid as u64).emit();
         }
         r
@@ -469,6 +494,12 @@ pub(super) fn fork(
     unsafe { libc::close(word[1]) };
     let shown = k.fork_parent(token, *spawned.as_ref().unwrap_or(&-1));
     drop(guard);
+    // The child's first word to the group taken, every member told of it,
+    // and the lock let go.
+    if let Some(j) = joining {
+        crate::mmgroup::admit(j, spawned.as_ref().ok().copied());
+    }
+    drop(alone);
     let pid = match spawned {
         Ok(pid) => pid,
         Err(msg) => {
@@ -481,12 +512,18 @@ pub(super) fn fork(
             return err(errno::EAGAIN);
         }
     };
-    let ready = read_byte(word[0]);
-    if ready && vfork {
+    // The child runs no guest code before this byte: its exit signal
+    // (`fork_parent`), its tracer (`link_child`) and its group (`admit`)
+    // are recorded by now, so an end it comes to at once is told with its
+    // own signal, as Linux tells it.
+    let ready = read_byte(word[0]) && write_all(sv[0], &[GO]);
+    if ready && waits {
         // Linux suspends a vfork parent until the child execs or exits;
-        // meanwhile it serves the child's memory, and takes back what the
-        // child changed before going on.
-        mem::serve_vfork_child(sv[0]);
+        // meanwhile it serves the memory of a child that fetches it, and
+        // takes back what the child changed before going on.
+        if vfork {
+            mem::serve_vfork_child(sv[0]);
+        }
         while read_byte(word[0]) {}
     }
     // SAFETY: closing the read end and the socket opened above.
@@ -515,6 +552,12 @@ fn note(msg: &str) {
     unsafe { libc::write(2, line.as_ptr().cast(), line.len()) };
 }
 
+/// The byte a fork's parent sends its child on the memory's channel once
+/// it has recorded the child (its exit signal, its tracer, its group):
+/// until then the child runs no guest code, as a native fork child waits
+/// for its parent's byte.
+const GO: u8 = b'g';
+
 /// Read one byte from `fd`, retrying on `EINTR`: false at end of file.
 fn read_byte(fd: i32) -> bool {
     let mut b = 0u8;
@@ -528,8 +571,9 @@ fn read_byte(fd: i32) -> bool {
     }
 }
 
-/// Start `fwe --hv-fork-child` with `fds` and hand it `state`.
-fn spawn_child(fds: &[(i32, bool)], state: &[u8]) -> Result<i32, String> {
+/// Start `fwe --hv-fork-child` with `fds` and hand it `state`, and send
+/// rights to `ports` after the real bootstrap port.
+fn spawn_child(fds: &[(i32, bool)], state: &[u8], ports: &[Port]) -> Result<i32, String> {
     let Some(fwe) = crate::FWE_EXE.get() else { return Err("fwe's own path is unknown".into()) };
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(fwe.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
@@ -609,7 +653,7 @@ fn spawn_child(fds: &[(i32, bool)], state: &[u8]) -> Result<i32, String> {
         destroy_rx();
         return Err(format!("posix_spawn failed: {}", std::io::Error::from_raw_os_error(rc)));
     }
-    let r = hand_off(rx, pid, state);
+    let r = hand_off(rx, pid, state, ports);
     destroy_rx();
     match r {
         Ok(()) => Ok(pid),
@@ -625,9 +669,10 @@ fn spawn_child(fds: &[(i32, bool)], state: &[u8]) -> Result<i32, String> {
     }
 }
 
-/// Wait for the child's request on `rx` and answer it.
-fn hand_off(rx: Port, pid: i32, state: &[u8]) -> Result<(), String> {
-    let mut request = Received { message: Header::default(), trailer: [0; 64] };
+/// Wait for the child's request on `rx` and answer it: the real bootstrap
+/// port, then `extra`, and `state`.
+fn hand_off(rx: Port, pid: i32, state: &[u8], extra: &[Port]) -> Result<(), String> {
+    let mut request = Received::<Header>::new();
     let mut waited = 0;
     loop {
         // SAFETY: receiving into a buffer of the size given.
@@ -665,7 +710,8 @@ fn hand_off(rx: Port, pid: i32, state: &[u8]) -> Result<(), String> {
     let mut real_bootstrap: Port = 0;
     // SAFETY: reading this task's own bootstrap port.
     unsafe { task_get_special_port(task(), TASK_BOOTSTRAP_PORT, &mut real_bootstrap) };
-    let ports = [real_bootstrap];
+    let mut ports = vec![real_bootstrap];
+    ports.extend_from_slice(extra);
     let mut reply = Handoff {
         header: Header {
             bits: MACH_MSG_TYPE_MOVE_SEND_ONCE | MACH_MSGH_BITS_COMPLEX,
@@ -675,18 +721,8 @@ fn hand_off(rx: Port, pid: i32, state: &[u8]) -> Result<(), String> {
             ..Header::default()
         },
         descriptors: 2,
-        ports: Ool {
-            address: ports.as_ptr() as u64,
-            bits: MACH_MSG_VIRTUAL_COPY << 8
-                | MACH_MSG_TYPE_COPY_SEND << 16
-                | MACH_MSG_OOL_PORTS_DESCRIPTOR << 24,
-            count: ports.len() as u32,
-        },
-        state: Ool {
-            address: state.as_ptr() as u64,
-            bits: MACH_MSG_VIRTUAL_COPY << 8 | MACH_MSG_OOL_DESCRIPTOR << 24,
-            count: state.len() as u32,
-        },
+        ports: Ool::ports(&ports),
+        state: Ool::bytes(state),
     };
     // SAFETY: a complete message whose descriptors point at live buffers.
     let kr = unsafe {
@@ -729,10 +765,12 @@ pub fn child() -> ! {
 }
 
 fn become_child() -> Result<std::convert::Infallible, String> {
-    // The slab first, before anything else could take its addresses.
+    // The slab's addresses first, before anything else could take them;
+    // what memory they are the parent says.
     let layout = vm::layout()?;
-    window::reserve(layout.slab)?;
+    window::hold(layout.slab)?;
     let (ports, state) = receive()?;
+    fwe_kernel::timing::mark("vm fork child: state received");
     let bootstrap = *ports.first().ok_or("no ports in the hand-off")?;
     // SAFETY: putting back the real bootstrap port, so services resolve.
     unsafe {
@@ -790,14 +828,26 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     let line = fwe_kernel::procreg::load_line(&mut d);
     let inherit = fwe_kernel::procreg::load_inherit(&mut d);
     let vfork = d.bool();
+    let share = d.bool();
+    let waits = d.bool();
     let word = d.i32();
     let sock = d.i32();
     let used = d.map();
+    let dirty = if share { d.map() } else { Default::default() };
+    // A child that shares its parent's address space maps the parent's
+    // slab; any other makes its own.
+    let (slab, hello) = match (share, &ports[..]) {
+        (true, [_, slab, hello, ..]) => (Some(*slab), *hello),
+        (true, _) => return Err("the hand-off lacks the shared memory's ports".into()),
+        (false, _) => (None, 0),
+    };
+    window::take_held(layout.slab, slab)?;
     let mut m = mem::Mem::load(&mut d);
-    if !vfork {
+    if !vfork && !share {
         receive_memory(sock)?;
     }
-    window::set_used(used);
+    window::set_used(used, dirty);
+    fwe_kernel::timing::mark("vm fork child: memory taken");
 
     // The process becomes a VM process: from here every way out tears the
     // VM down first.
@@ -819,19 +869,19 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     }
     fwe_kernel::reaper::start_if_reaper();
     d.finish()?;
+    fwe_kernel::timing::mark("vm fork child: kernel restored");
     backend::become_vm_process()?;
+    fwe_kernel::timing::mark("vm fork child: VM made");
     m.rebuild(vfork)?;
+    fwe_kernel::timing::mark("vm fork child: tables made");
     mem::install(m);
     // No vCPU has run here: nothing holds an old translation.
     vm::flushed_without_vcpus();
     *backend::kernel() = Some(k);
-    if vfork {
-        mem::start_lazy(sock);
-    } else {
-        // SAFETY: the memory has arrived; the channel is done.
-        unsafe { libc::close(sock) };
+    // Its records are the group's: it joins before it runs.
+    if share && !crate::mmgroup::join_spawned(hello) {
+        return Err("joining the parent's address space failed".into());
     }
-
     // SAFETY: the word's write end is ours: close-on-exec, so a vfork parent
     // also sees it close when the child execs.
     unsafe { libc::fcntl(word, libc::F_SETFD, libc::FD_CLOEXEC) };
@@ -847,13 +897,25 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     // any access to guest memory: a vfork child's first one asks the
     // parent, which serves it only once it has this byte.
     unsafe { libc::write(word, b"1".as_ptr().cast(), 1) };
+    // Until the parent has recorded what its end is told with ([`GO`]).
+    if !read_byte(sock) {
+        return Err("the parent did not let the child go".into());
+    }
+    if vfork {
+        mem::start_lazy(sock);
+    } else {
+        // SAFETY: the memory and the parent's byte have arrived; the
+        // channel is done.
+        unsafe { libc::close(sock) };
+    }
+    fwe_kernel::timing::mark("vm fork child: runs");
     if flags & cl::CLONE_CHILD_SETTID != 0 && child_tid != 0 {
         let _ = uaccess::write(child_tid, thread::tid());
     }
     if flags & cl::CLONE_CHILD_CLEARTID != 0 && child_tid != 0 {
         thread::set_clear_child_tid(child_tid);
     }
-    if !vfork {
+    if !waits {
         // SAFETY: the parent has its answer; the pipe is done.
         unsafe { libc::close(word) };
     } else {
@@ -899,7 +961,7 @@ fn receive() -> Result<(Vec<Port>, Vec<u8>), String> {
     if kr != KERN_SUCCESS {
         return Err(format!("asking the parent for the state failed ({kr:#x})"));
     }
-    let mut got = Received { message: Handoff::default(), trailer: [0; 64] };
+    let mut got = Received::<Handoff>::new();
     // SAFETY: receiving into a buffer of the size given.
     let kr = unsafe {
         mach_msg(
@@ -923,16 +985,7 @@ fn receive() -> Result<(Vec<Port>, Vec<u8>), String> {
     if bits & MACH_MSGH_BITS_COMPLEX == 0 || descriptors != 2 || id != HANDOFF_ID {
         return Err("the parent's answer is malformed".into());
     }
-    let (paddr, pcount) = (m.ports.address, m.ports.count as usize);
-    let (saddr, scount) = (m.state.address, m.state.count as usize);
-    // SAFETY: the kernel placed `pcount` port names and `scount` bytes in
-    // our address space; we copy them out and give the memory back.
-    let (ports, state) = unsafe {
-        let ports = std::slice::from_raw_parts(paddr as *const Port, pcount).to_vec();
-        let state = std::slice::from_raw_parts(saddr as *const u8, scount).to_vec();
-        mach_vm_deallocate(task(), paddr, (pcount * size_of::<Port>()) as u64);
-        mach_vm_deallocate(task(), saddr, scount as u64);
-        (ports, state)
-    };
+    // SAFETY: the descriptors of the answer just received, read once.
+    let (ports, state) = unsafe { (m.ports.take_ports(), m.state.take_bytes()) };
     Ok((ports, state))
 }

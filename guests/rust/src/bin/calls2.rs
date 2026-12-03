@@ -56,12 +56,13 @@ unsafe extern "C" {
     fn syscall(n: i64, ...) -> i64;
     fn open(path: *const c_char, flags: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
-    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn pipe(fds: *mut i32) -> i32;
     fn symlink(target: *const c_char, path: *const c_char) -> i32;
     fn epoll_create1(flags: i32) -> i32;
     fn epoll_ctl(ep: i32, op: i32, fd: i32, ev: *mut EpollEvent) -> i32;
-    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
+    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64)
+    -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> i32;
     fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
     fn getpagesize() -> i32;
@@ -130,11 +131,27 @@ fn main() {
         let mut before = Timespec { sec: 0, nsec: 0 };
         let mut after = Timespec { sec: 0, nsec: 0 };
         clock_gettime(1, &mut before);
-        let none = syscall(SYS_EPOLL_PWAIT2, i64::from(ep), &mut out as *mut EpollEvent, 1i64, &t, 0i64, 8i64);
+        let none = syscall(
+            SYS_EPOLL_PWAIT2,
+            i64::from(ep),
+            &mut out as *mut EpollEvent,
+            1i64,
+            &t,
+            0i64,
+            8i64,
+        );
         clock_gettime(1, &mut after);
         let waited = (after.sec - before.sec) * 1_000_000_000 + (after.nsec - before.nsec);
-        write(p[1], b"x".as_ptr(), 1);
-        let one = syscall(SYS_EPOLL_PWAIT2, i64::from(ep), &mut out as *mut EpollEvent, 1i64, &t, 0i64, 8i64);
+        write(p[1], b"x".as_ptr().cast(), 1);
+        let one = syscall(
+            SYS_EPOLL_PWAIT2,
+            i64::from(ep),
+            &mut out as *mut EpollEvent,
+            1i64,
+            &t,
+            0i64,
+            8i64,
+        );
         println!(
             "epoll_pwait2: none {none} after the timeout {}, then {one} with {}",
             waited >= 45_000_000,
@@ -152,7 +169,8 @@ fn main() {
         let waker = std::thread::spawn(|| {
             for _ in 0..500 {
                 std::thread::sleep(std::time::Duration::from_millis(10));
-                let woke = syscall(SYS_FUTEX, WORDS[1].as_ptr(), i64::from(FUTEX_WAKE_PRIVATE), 1i64);
+                let woke =
+                    syscall(SYS_FUTEX, WORDS[1].as_ptr(), i64::from(FUTEX_WAKE_PRIVATE), 1i64);
                 if woke > 0 {
                     return;
                 }
@@ -175,7 +193,7 @@ fn main() {
         let path = format!("/tmp/fwe-calls2-file-{}", getpid());
         let fd = open(c(&path).as_ptr(), O_RDWR | O_CREAT, 0o600);
         for i in 0..4u8 {
-            write(fd, vec![i; page].as_ptr(), page);
+            write(fd, (vec![i; page].as_ptr()).cast(), page);
         }
         let m = mmap(std::ptr::null_mut(), 4 * page, PROT_RW, MAP_SHARED, fd, 0) as *mut u8;
         let before = *m;

@@ -10,19 +10,16 @@
 //! independent of the host: translation to macOS happens in the kernel crate.
 //!
 //! [`nr`], [`errno`], [`syscall_name`] and [`errno_name`] are generated from
-//! the Linux UAPI headers by `tools/gen-abi.py`; everything else is
+//! the Linux UAPI headers by `tools/gen-abi.py`, and [`cpuid`] from Linux's
+//! arm64 sources by `tools/gen-cpuid.py`; everything else is
 //! hand-written from the same headers.
 
 #![no_std]
 
+pub mod cpuid;
 mod generated;
 
 pub use generated::{SYSCALL_COUNT, errno, errno_name, nr, syscall_name};
-
-/// Page size reported to guests through `AT_PAGESZ`.
-///
-/// The arm64 Linux ABI permits 4K, 16K and 64K pages; Apple Silicon uses 16K.
-pub const PAGE_SIZE: u64 = 16384;
 
 /// Auxiliary vector entry types (`linux/auxvec.h`, `asm/auxvec.h`).
 pub mod auxv {
@@ -235,9 +232,13 @@ pub mod mman {
     pub const MADV_DOFORK: u64 = 11;
     pub const MADV_DONTDUMP: u64 = 16;
     pub const MADV_DODUMP: u64 = 17;
+    pub const MADV_WIPEONFORK: u64 = 18;
+    pub const MADV_KEEPONFORK: u64 = 19;
     pub const MADV_DONTNEED_LOCKED: u64 = 24;
     pub const MADV_GUARD_INSTALL: u64 = 102;
     pub const MADV_GUARD_REMOVE: u64 = 103;
+    pub const MADV_HWPOISON: u64 = 100;
+    pub const MADV_SOFT_OFFLINE: u64 = 101;
 }
 
 /// File status flags (`asm-generic/fcntl.h`, arm64 overrides).
@@ -389,6 +390,10 @@ pub mod fcntl {
     pub const LOCK_UN: u64 = 8;
 
     pub const FD_CLOEXEC: u64 = 1;
+    /// `close_range`'s flags: the table is unshared first; the descriptors
+    /// are marked close-on-exec instead of closed.
+    pub const CLOSE_RANGE_UNSHARE: u64 = 2;
+    pub const CLOSE_RANGE_CLOEXEC: u64 = 4;
 
     pub const AT_FDCWD: i64 = -100;
     pub const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
@@ -1228,6 +1233,7 @@ pub mod clone {
     pub const CLONE_FILES: u64 = 0x0000_0400;
     pub const CLONE_SIGHAND: u64 = 0x0000_0800;
     pub const CLONE_PIDFD: u64 = 0x0000_1000;
+    pub const CLONE_PTRACE: u64 = 0x0000_2000;
     pub const CLONE_VFORK: u64 = 0x0000_4000;
     pub const CLONE_PARENT: u64 = 0x0000_8000;
     pub const CLONE_THREAD: u64 = 0x0001_0000;
@@ -1237,6 +1243,7 @@ pub mod clone {
     pub const CLONE_PARENT_SETTID: u64 = 0x0010_0000;
     pub const CLONE_CHILD_CLEARTID: u64 = 0x0020_0000;
     pub const CLONE_DETACHED: u64 = 0x0040_0000;
+    pub const CLONE_UNTRACED: u64 = 0x0080_0000;
     pub const CLONE_NEWCGROUP: u64 = 0x0200_0000;
     pub const CLONE_CHILD_SETTID: u64 = 0x0100_0000;
     pub const CLONE_NEWUTS: u64 = 0x0400_0000;
@@ -1673,6 +1680,147 @@ pub struct Dirent64 {
 /// Bytes of a `linux_dirent64` header before the name.
 pub const DIRENT64_HEADER: usize = 19;
 
+/// Which of a system call's argument words name descriptors of the
+/// caller's (`include/linux/syscalls.h`): those its `fd`, `dfd` and the
+/// like are, and those its other arguments make one of (`mmap`'s file
+/// unless anonymous, `waitid`'s pidfd, `kcmp`'s files, `fsconfig`'s
+/// `FSCONFIG_SET_FD`, `perf_event_open`'s cgroup). Descriptors a call
+/// reads from memory (`ppoll`'s, `SCM_RIGHTS`) are not among them.
+pub mod fdargs {
+    use crate::nr::*;
+
+    /// `kcmp`'s type comparing two processes' files (`linux/kcmp.h`).
+    const KCMP_FILE: u64 = 0;
+    /// `perf_event_open`'s flag that makes its `pid` a cgroup's descriptor
+    /// (`linux/perf_event.h`).
+    const PERF_FLAG_PID_CGROUP: u64 = 1 << 2;
+
+    /// The argument words of call `nr` (arguments `a`) that name
+    /// descriptors, at most two.
+    pub fn of(nr: u64, a: &[u64; 6]) -> [Option<u64>; 2] {
+        let at = |i: usize| Some(a[i]);
+        match nr {
+            READ
+            | WRITE
+            | READV
+            | WRITEV
+            | PREAD64
+            | PWRITE64
+            | PREADV
+            | PWRITEV
+            | PREADV2
+            | PWRITEV2
+            | LSEEK
+            | GETDENTS64
+            | FSTAT
+            | NEWFSTATAT
+            | STATX
+            | FSTATFS
+            | FTRUNCATE
+            | FALLOCATE
+            | FSYNC
+            | FDATASYNC
+            | SYNC_FILE_RANGE
+            | SYNCFS
+            | FADVISE64
+            | READAHEAD
+            | FLOCK
+            | FCHMOD
+            | FCHMODAT
+            | FCHMODAT2
+            | FCHOWN
+            | FCHOWNAT
+            | FCHDIR
+            | FACCESSAT
+            | FACCESSAT2
+            | OPENAT
+            | OPENAT2
+            | CLOSE
+            | DUP
+            | DUP3
+            | FCNTL
+            | IOCTL
+            | MKNODAT
+            | MKDIRAT
+            | UNLINKAT
+            | READLINKAT
+            | UTIMENSAT
+            | FSETXATTR
+            | FGETXATTR
+            | FLISTXATTR
+            | FREMOVEXATTR
+            | SETXATTRAT
+            | GETXATTRAT
+            | LISTXATTRAT
+            | REMOVEXATTRAT
+            | FILE_GETATTR
+            | FILE_SETATTR
+            | INOTIFY_ADD_WATCH
+            | INOTIFY_RM_WATCH
+            | EPOLL_PWAIT
+            | EPOLL_PWAIT2
+            | VMSPLICE
+            | SIGNALFD4
+            | TIMERFD_SETTIME
+            | TIMERFD_GETTIME
+            | BIND
+            | LISTEN
+            | ACCEPT
+            | ACCEPT4
+            | CONNECT
+            | GETSOCKNAME
+            | GETPEERNAME
+            | SENDTO
+            | RECVFROM
+            | SETSOCKOPT
+            | GETSOCKOPT
+            | SHUTDOWN
+            | SENDMSG
+            | RECVMSG
+            | SENDMMSG
+            | RECVMMSG
+            | NAME_TO_HANDLE_AT
+            | OPEN_BY_HANDLE_AT
+            | SETNS
+            | FINIT_MODULE
+            | EXECVEAT
+            | PIDFD_SEND_SIGNAL
+            | PIDFD_GETFD
+            | OPEN_TREE
+            | OPEN_TREE_ATTR
+            | FSMOUNT
+            | FSPICK
+            | MOUNT_SETATTR
+            | QUOTACTL_FD
+            | LANDLOCK_ADD_RULE
+            | LANDLOCK_RESTRICT_SELF
+            | PROCESS_MADVISE
+            | PROCESS_MRELEASE
+            | CACHESTAT
+            | MQ_TIMEDSEND
+            | MQ_TIMEDRECEIVE
+            | MQ_NOTIFY
+            | MQ_GETSETATTR
+            | IO_URING_ENTER
+            | IO_URING_REGISTER => [at(0), None],
+            EPOLL_CTL | LINKAT | RENAMEAT | RENAMEAT2 | SPLICE | COPY_FILE_RANGE | MOVE_MOUNT => {
+                [at(0), at(2)]
+            }
+            SENDFILE | TEE => [at(0), at(1)],
+            FANOTIFY_MARK => [at(0), at(3)],
+            SYMLINKAT => [at(1), None],
+            MMAP if a[3] & crate::mman::MAP_ANONYMOUS == 0 => [at(4), None],
+            WAITID if a[0] == crate::wait::P_PIDFD => [at(1), None],
+            KCMP if a[2] == KCMP_FILE => [at(3), at(4)],
+            FSCONFIG if a[1] == crate::mount_api::FSCONFIG_SET_FD => [at(0), at(4)],
+            FSCONFIG => [at(0), None],
+            PERF_EVENT_OPEN if a[4] & PERF_FLAG_PID_CGROUP != 0 => [at(1), at(3)],
+            PERF_EVENT_OPEN => [at(3), None],
+            _ => [None, None],
+        }
+    }
+}
+
 /// Encode a negative errno as a raw syscall return value.
 pub const fn err(errno: i32) -> i64 {
     -(errno as i64)
@@ -1682,6 +1830,19 @@ pub const fn err(errno: i32) -> i64 {
 mod tests {
     use super::*;
     use core::mem::size_of;
+
+    #[test]
+    fn descriptor_arguments_are_those_that_name_descriptors() {
+        let a = [3, 4, 5, 6, 7, 8];
+        assert_eq!(fdargs::of(nr::WAIT4, &a), [None, None]);
+        assert_eq!(fdargs::of(nr::KILL, &a), [None, None]);
+        assert_eq!(fdargs::of(nr::OPENAT, &a), [Some(3), None]);
+        assert_eq!(fdargs::of(nr::EPOLL_CTL, &a), [Some(3), Some(5)]);
+        assert_eq!(fdargs::of(nr::MMAP, &[0, 4096, 3, 0x02, 9, 0]), [Some(9), None]);
+        assert_eq!(fdargs::of(nr::MMAP, &[0, 4096, 3, 0x22, 9, 0]), [None, None]);
+        assert_eq!(fdargs::of(nr::WAITID, &[wait::P_PIDFD, 7, 0, 4, 0, 0]), [Some(7), None]);
+        assert_eq!(fdargs::of(nr::WAITID, &[1, 7, 0, 4, 0, 0]), [None, None]);
+    }
 
     #[test]
     fn generated_tables() {

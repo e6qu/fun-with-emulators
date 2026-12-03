@@ -191,19 +191,40 @@ impl Space {
     /// The guest unmapped `len` bytes at host address `host` and guest
     /// address `guest`: forgotten in every set. The latest mapping, unmapped
     /// whole, never goes in; placed where nothing was, with nothing
-    /// marked, it is in no set, and the lock is not taken.
+    /// marked, it is in no set, and the lock is not taken. (`munmap` takes
+    /// the latest mapping back first, to know the memory it unmaps:
+    /// [`Space::take_latest`], [`Space::unmapped_after`].)
+    #[cfg(all(test, target_os = "macos"))]
     fn unmapped(&self, host: u64, guest: u64, len: u64) {
+        let taken = self.take_latest(host, len);
+        self.unmapped_after(host, guest, len, taken);
+    }
+
+    /// The latest mapping taken back, without the lock, if it is `len`
+    /// bytes at host address `host`, about to be unmapped whole: whether
+    /// it was placed where nothing was ([`Latest::fresh`]). The range is
+    /// then the guest's memory, all of it.
+    fn take_latest(&self, host: u64, len: u64) -> Option<bool> {
         let mut fresh = false;
         let taken = self.latest.take_back(|l| {
             fresh = l.fresh;
             (l.host, l.len) == (host, len)
         });
-        if taken && fresh && !self.marked.load(Ordering::Acquire) {
+        taken.then_some(fresh)
+    }
+
+    /// The guest unmapped `len` bytes at host address `host` and guest
+    /// address `guest`, the latest mapping already taken back (`taken`, as
+    /// [`Space::take_latest`] gave it): forgotten in every set; the latest
+    /// mapping, placed where nothing was, with nothing marked, in none,
+    /// and the lock not taken.
+    fn unmapped_after(&self, host: u64, guest: u64, len: u64, taken: Option<bool>) {
+        if taken == Some(true) && !self.marked.load(Ordering::Acquire) {
             return;
         }
         // (What it replaced goes all the same, as it would with it put in
         // and taken out.)
-        let mut r = if taken { self.lock_as_they_are() } else { self.lock() };
+        let mut r = if taken.is_some() { self.lock_as_they_are() } else { self.lock() };
         r.forget(host, guest, len);
     }
 }
@@ -330,11 +351,60 @@ fn any_poisoned(start: u64, end: u64) -> bool {
 }
 
 /// The pieces of the ranges of `set` within `[start, end)`.
-fn pieces_of(set: &BTreeMap<u64, u64>, start: u64, end: u64) -> Vec<(u64, u64)> {
-    set.range(..end)
-        .filter(|&(_, &e)| e > start)
-        .map(|(&s, &e)| (s.max(start), e.min(end)))
-        .collect()
+/// The ranges of a set do not overlap ([`add_range`]), so those within it
+/// are found from its end down, as far as the first that ends at or below
+/// its start: as many looks as there are pieces, whatever the set holds
+/// below. Most often there are none or one, held with no allocation.
+fn pieces_of(set: &BTreeMap<u64, u64>, start: u64, end: u64) -> Pieces {
+    let mut down = set
+        .range(..end)
+        .rev()
+        .take_while(|&(_, &e)| e > start)
+        .map(|(&s, &e)| (s.max(start), e.min(end)));
+    let Some(last) = down.next() else { return Pieces::One(None) };
+    let Some(before) = down.next() else { return Pieces::One(Some(last)) };
+    let mut all: Vec<(u64, u64)> = [last, before].into_iter().chain(down).collect();
+    all.reverse();
+    Pieces::Many(all)
+}
+
+/// Pieces of a set of ranges within a range ([`pieces_of`]), in address
+/// order: none or one held in place, more in a vector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Pieces {
+    One(Option<(u64, u64)>),
+    Many(Vec<(u64, u64)>),
+}
+
+impl Pieces {
+    /// They, as a slice.
+    pub(crate) fn as_slice(&self) -> &[(u64, u64)] {
+        match self {
+            Pieces::One(one) => one.as_slice(),
+            Pieces::Many(v) => v,
+        }
+    }
+
+    /// They, as a vector.
+    pub(crate) fn into_vec(self) -> Vec<(u64, u64)> {
+        match self {
+            Pieces::One(one) => one.into_iter().collect(),
+            Pieces::Many(v) => v,
+        }
+    }
+}
+
+impl IntoIterator for Pieces {
+    type Item = (u64, u64);
+    type IntoIter =
+        std::iter::Chain<std::option::IntoIter<(u64, u64)>, std::vec::IntoIter<(u64, u64)>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        match self {
+            Pieces::One(one) => one.into_iter().chain(Vec::new()),
+            Pieces::Many(v) => None.into_iter().chain(v),
+        }
+    }
 }
 
 /// Whether guest address `addr` is in memory `MADV_HWPOISON` poisoned.
@@ -366,9 +436,24 @@ fn zero_guest(start: u64, len: u64) {
     }
 }
 
-/// `vm.mmap_min_addr`: the lowest address a mapping can be made at
-/// without `CAP_SYS_RAWIO` (Linux's arm64 default).
+/// Linux's arm64 default `vm.mmap_min_addr`.
 pub const MMAP_MIN_ADDR: u64 = 65536;
+
+/// `vm.mmap_min_addr` ([`Platform::mmap_min_addr`]), set as the kernel is
+/// made.
+static MMAP_MIN: AtomicU64 = AtomicU64::new(MMAP_MIN_ADDR);
+
+/// Set `vm.mmap_min_addr`.
+pub fn set_mmap_min_addr(addr: u64) {
+    MMAP_MIN.store(addr, Ordering::Relaxed);
+}
+
+/// `vm.mmap_min_addr`: the lowest address a mapping can be made at
+/// without `CAP_SYS_RAWIO`. Linux's default, or the backend's lowest
+/// (4 GiB natively, which macOS reserves on arm64).
+pub fn mmap_min_addr() -> u64 {
+    MMAP_MIN.load(Ordering::Relaxed)
+}
 
 impl<P: Platform> Kernel<P> {
     /// In a fork child (not one sharing the memory): the ranges given
@@ -430,6 +515,20 @@ pub fn protection_changes() -> u64 {
     PROTECTION_CHANGES.load(Ordering::SeqCst)
 }
 
+/// The guest's address space size ([`Platform::task_size`]), set as the
+/// kernel is made.
+static TASK_SIZE: AtomicU64 = AtomicU64::new(1 << 47);
+
+/// Set the guest's address space size.
+pub fn set_task_size(size: u64) {
+    TASK_SIZE.store(size, Ordering::Relaxed);
+}
+
+/// The guest's address space size (Linux's `TASK_SIZE`).
+pub fn task_size() -> u64 {
+    TASK_SIZE.load(Ordering::Relaxed)
+}
+
 /// The host's page size.
 pub fn host_page_size() -> u64 {
     // Read once (0: not yet); every thread reads the same value.
@@ -482,18 +581,22 @@ pub fn release_guest_memory() {
     for (start, end) in ranges {
         // SAFETY: only guest memory is tracked, and the old program is
         // discarded; fwe runs on its own stacks.
-        unsafe { libc::munmap(start as *mut libc::c_void, (end - start) as usize) };
+        unsafe { crate::room::unmap(start, end - start) };
     }
 }
 
-/// The memory fwe mapped for the guest, as `(start, end, Linux prot)` by
-/// the host's protections: the native backend's, whose guest addresses are
-/// host addresses (the VM's guest memory is not tracked here).
+/// The memory fwe mapped for the guest that `record` does not have (code
+/// stubs, a guard page), as `(start, end, Linux prot)` by the host's
+/// protections: the native backend's, whose guest addresses are host
+/// addresses (the VM's guest memory is not tracked here). Only the parts
+/// of the tracked ranges the record leaves are looked at, region by
+/// region: the rest is the record's, and a program's thousands of
+/// mappings would be as many host calls a read of its `maps`.
 #[cfg(target_os = "macos")]
-pub(crate) fn host_guest_memory() -> Vec<(u64, u64, u64)> {
+pub(crate) fn host_guest_memory(record: &crate::maps::Record) -> Vec<(u64, u64, u64)> {
     let mut out = Vec::new();
-    for (start, len) in tracked() {
-        let end = start + len;
+    let gaps = tracked().into_iter().flat_map(|(start, len)| record.unrecorded(start, start + len));
+    for (start, end) in gaps {
         let mut at = start;
         while at < end {
             let Some(r) = region::query(at) else { break };
@@ -520,7 +623,7 @@ pub(crate) fn host_guest_memory() -> Vec<(u64, u64, u64)> {
 
 /// No backend runs guests on other hosts (the kernel's unit tests do).
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn host_guest_memory() -> Vec<(u64, u64, u64)> {
+pub(crate) fn host_guest_memory(_record: &crate::maps::Record) -> Vec<(u64, u64, u64)> {
     Vec::new()
 }
 
@@ -557,6 +660,8 @@ pub(crate) fn regions_of(pid: i32, start: u64, end: u64) -> Vec<(u64, u64, u64, 
         address: u64,
         size: u64,
     }
+    const _: () =
+        assert!(size_of::<RegionInfo>() == 96 && std::mem::offset_of!(RegionInfo, address) == 80);
     const PROC_PIDREGIONINFO: libc::c_int = 7;
     // SAFETY: plain host call.
     let page = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(4096) as u64;
@@ -615,31 +720,97 @@ pub(crate) struct MapsView {
     pub areas: Vec<crate::vmas::Piece<crate::maps::Area>>,
     pub record: crate::maps::Record,
     pub page: u64,
+    /// The guest ranges the host keeps ([`kept_guest`]).
+    kept: Vec<(u64, u64)>,
     other: Option<(crate::ids::HostPid, crate::maps::Published)>,
+}
+
+/// The guest ranges whose host memory the host keeps (`kept`, host ranges,
+/// [`crate::room::kept`]): a guest address is its own host address but
+/// where a translation backs it elsewhere (`translations`, as
+/// [`crate::uaccess::translations`] gives them), whose range is the
+/// guest's to map.
+fn kept_guest(kept: &[(u64, u64)], translations: &[(u64, u64, u64)]) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    for &(start, end) in kept {
+        let mut at = start;
+        let mut cuts: Vec<(u64, u64)> = translations
+            .iter()
+            .map(|&(g, l, _)| (g, g.saturating_add(l)))
+            .filter(|&(g, e)| g < end && e > start)
+            .collect();
+        cuts.sort_unstable();
+        for (g, e) in cuts {
+            if g > at {
+                out.push((at, g));
+            }
+            at = at.max(e);
+        }
+        if at < end {
+            out.push((at, end));
+        }
+    }
+    out
 }
 
 impl MapsView {
     pub(crate) fn of(pid: crate::ids::HostPid) -> Option<MapsView> {
         if pid == crate::host::pid() {
-            // The host's view first: its lock comes before the record's.
-            let extra = host_guest_memory();
+            // (The tracked ranges are copied out under their lock, then the
+            // record under its own: neither is held taking the other.)
             let record = crate::maps::record().clone();
+            let kept =
+                kept_guest(&crate::room::kept(mmap_min_addr()), &crate::uaccess::translations());
+            let mut extra = host_guest_memory(&record);
+            extra.extend(kept.iter().map(|&(s, e)| (s, e, 0)));
             let areas = record.with_extra(&extra);
-            return Some(MapsView { areas, record, page: crate::maps::page_size(), other: None });
+            let page = crate::maps::page_size();
+            return Some(MapsView { areas, record, page, kept, other: None });
         }
         let p = crate::maps::of_process(pid)?;
+        let kept = kept_guest(&p.kept, &p.translations);
         let extra: Vec<(u64, u64, u64)> = p
             .tracked
             .iter()
             .flat_map(|&(s, l)| regions_of(pid.get(), s, s + l))
             .map(|(lo, hi, prot, _)| (lo, hi, prot))
+            .chain(kept.iter().map(|&(s, e)| (s, e, 0)))
             .collect();
         let areas = p.record.with_extra(&extra);
-        Some(MapsView { areas, record: p.record.clone(), page: p.page, other: Some((pid, p)) })
+        Some(MapsView {
+            areas,
+            record: p.record.clone(),
+            page: p.page,
+            kept,
+            other: Some((pid, p)),
+        })
     }
 
     /// Bytes of guest range `[start, end)` resident.
     pub(crate) fn resident(&self, start: u64, end: u64) -> u64 {
+        // What the host keeps holds none of the guest's memory (and is not
+        // asked about page by page: it spans TiBs): only the parts of the
+        // range outside it are, an area listed being a kept range and a
+        // guest mapping beside it alike.
+        let mut cuts: Vec<(u64, u64)> =
+            self.kept.iter().copied().filter(|&(s, e)| s < end && e > start).collect();
+        if !cuts.is_empty() {
+            cuts.sort_unstable();
+            let mut total = 0;
+            let mut at = start;
+            for (s, e) in cuts.into_iter().chain([(end, end)]) {
+                if s > at {
+                    total += self.resident_of(at, s.min(end));
+                }
+                at = at.max(e);
+            }
+            return total;
+        }
+        self.resident_of(start, end)
+    }
+
+    /// Bytes of guest range `[start, end)`, none of it kept, resident.
+    fn resident_of(&self, start: u64, end: u64) -> u64 {
         match &self.other {
             None => resident(start, end),
             Some((pid, p)) => {
@@ -733,13 +904,124 @@ fn map_fixed_anon(addr: u64, len: u64, prot: libc::c_int) -> bool {
     p != libc::MAP_FAILED
 }
 
+/// The pieces of host range `[host, host + len)` that are guest memory
+/// ([`Ranges::guest`]), in address order.
+fn guest_pieces(host: u64, len: u64) -> Pieces {
+    pieces_of(&lock_ranges().guest, host, host.saturating_add(len))
+}
+
+/// [`guest_pieces`], for the tests of other modules.
+#[cfg(test)]
+pub(crate) fn tests_guest_pieces(host: u64, len: u64) -> Vec<(u64, u64)> {
+    guest_pieces(host, len).into_vec()
+}
+
+/// Whether any of host range `[host, host + len)` is host memory that is
+/// not the guest's: fwe's own, which no guest call maps over (to the
+/// guest, that place is taken), or the low 4 GiB macOS keeps on arm64,
+/// below every mapping a process can make there.
+fn foreign(host: u64, len: u64) -> bool {
+    #[cfg(target_os = "macos")]
+    if host < crate::room::floor() {
+        return true;
+    }
+    let end = host.saturating_add(len);
+    let mut at = host;
+    for (s, e) in guest_pieces(host, len).into_iter().chain([(end, end)]) {
+        if s > at && host_any_mapped(at, s - at) {
+            return true;
+        }
+        at = at.max(e);
+    }
+    false
+}
+
+/// What the host has in `[host, host + len)` (guest `[addr, addr + len)`)
+/// besides the guest's mappings,
+/// for a trace: each piece, its memory tag, and each memory object behind
+/// it (Mach's id, share mode, whether a file backs it); then what the
+/// guest's record holds there, and the address space's group: memory a
+/// member adopted from another without its record would show so.
+fn host_occupants(addr: u64, host: u64, len: u64) -> String {
+    #[cfg(target_os = "macos")]
+    if host < crate::room::floor() {
+        return format!("below {:#x}, which macOS keeps", crate::room::floor());
+    }
+    let end = host.saturating_add(len);
+    let mut gaps = Vec::new();
+    let mut at = host;
+    for (s, e) in guest_pieces(host, len).into_iter().chain([(end, end)]) {
+        if s > at {
+            gaps.push((at, s));
+        }
+        at = at.max(e);
+    }
+    let mut out = Vec::new();
+    for (s, e) in gaps {
+        #[cfg(target_os = "macos")]
+        for (a, b, tag) in crate::room::others_in(s, e - s) {
+            let objects: Vec<String> = region::objects(a, b - a)
+                .iter()
+                .map(|o| {
+                    let file = if o.file_backed { " file" } else { "" };
+                    format!("object {:#x} share {}{file}", o.id, o.share_mode)
+                })
+                .collect();
+            // The whole region, past the range asked for, its protections,
+            // and whether the host had it as the room was taken.
+            let whole = region::query(a).map_or(String::new(), |r| {
+                format!(
+                    " (region {:#x}..{:#x} prot {} max {})",
+                    r.start,
+                    r.start + r.size,
+                    r.protection,
+                    r.max_protection
+                )
+            });
+            let before = if crate::room::the_hosts_before(a, b - a) {
+                ", the host's before the room"
+            } else {
+                ""
+            };
+            out.push(format!("{a:#x}..{b:#x} tag {tag}{whole}{before}: {}", objects.join(", ")));
+        }
+        #[cfg(not(target_os = "macos"))]
+        out.push(format!("{s:#x}..{e:#x}"));
+    }
+    let recorded = crate::maps::record().areas_in(addr, addr.saturating_add(len)).len();
+    format!(
+        "{}; the record has {recorded} mappings there; group {:#x}",
+        out.join(", "),
+        crate::mmgroup::group()
+    )
+}
+
+/// The first guest address of `[start, start + len)` that no mapping of
+/// the guest's covers (Linux's view: its `vma`s), if any.
+fn first_hole(start: u64, len: u64) -> Option<u64> {
+    let end = start.saturating_add(len);
+    let mut at = start;
+    for p in crate::maps::record().areas_in(start, end) {
+        if p.start > at {
+            return Some(at);
+        }
+        at = at.max(p.end);
+    }
+    (at < end).then_some(at)
+}
+
 /// Whether any of guest range `[start, start + len)` is mapped (what
 /// `shmat` without `SHM_REMAP` refuses to map over).
 pub(crate) fn any_mapped(start: u64, len: u64) -> bool {
-    let host = crate::uaccess::g2h(start);
+    host_any_mapped(crate::uaccess::g2h(start), len)
+}
+
+/// Whether any of host range `[host, host + len)` is mapped: the guest's
+/// room ([`crate::room`]) is not.
+fn host_any_mapped(host: u64, len: u64) -> bool {
     #[cfg(target_os = "macos")]
     {
-        region::query(host).is_some_and(|r| r.start < host.saturating_add(len))
+        crate::room::taken(host, len)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -779,7 +1061,8 @@ pub(crate) fn host_mapped(host: u64, len: u64) -> bool {
     let mut at = host;
     while at < end {
         match region::query(at) {
-            Some(r) if r.start <= at => at = r.start + r.size,
+            // (The guest's room is unmapped space to it.)
+            Some(r) if r.start <= at && r.tag != crate::room::TAG => at = r.start + r.size,
             _ => return false,
         }
     }
@@ -866,8 +1149,9 @@ fn dontneed(pieces: impl IntoIterator<Item = Discard>) -> i64 {
 pub mod region {
     use std::os::raw::{c_int, c_uchar, c_uint, c_ushort};
 
-    /// `vm_region_basic_info_64`.
-    #[repr(C)]
+    /// `vm_region_basic_info_64`, laid out as `<mach/vm_region.h>` lays
+    /// it out (`#pragma pack(4)`: `offset` at byte 20).
+    #[repr(C, packed(4))]
     #[derive(Debug, Default, Clone, Copy)]
     struct BasicInfo {
         protection: c_int,
@@ -879,23 +1163,31 @@ pub mod region {
         behavior: c_int,
         user_wired_count: c_ushort,
     }
+    const _: () = assert!(size_of::<BasicInfo>() == 36);
 
-    /// `vm_region_extended_info`.
-    #[repr(C)]
+    /// `vm_region_submap_short_info_64` (`#pragma pack(4)`): what a region
+    /// is, its memory tag and pager among it, told from its map entry and
+    /// object alone. (`VM_REGION_EXTENDED_INFO` tells the same and counts
+    /// the region's pages besides, looking up every page of its range: a
+    /// second or more for a region of hundreds of GiB.)
+    #[repr(C, packed(4))]
     #[derive(Debug, Default, Clone, Copy)]
-    struct ExtendedInfo {
+    struct ShortInfo {
         protection: c_int,
+        max_protection: c_int,
+        inheritance: c_uint,
+        offset: u64,
         user_tag: c_uint,
-        pages_resident: c_uint,
-        pages_shared_now_private: c_uint,
-        pages_swapped_out: c_uint,
-        pages_dirtied: c_uint,
         ref_count: c_uint,
         shadow_depth: c_ushort,
         external_pager: c_uchar,
         share_mode: c_uchar,
-        pages_reusable: c_uint,
+        is_submap: c_uint,
+        behavior: c_int,
+        object_id: c_uint,
+        user_wired_count: c_ushort,
     }
+    const _: () = assert!(size_of::<ShortInfo>() == 48);
 
     /// `vm_region_top_info`.
     #[repr(C)]
@@ -907,10 +1199,10 @@ pub mod region {
         shared_pages_resident: c_uint,
         share_mode: c_uchar,
     }
+    const _: () = assert!(size_of::<TopInfo>() == 20);
 
     const VM_REGION_BASIC_INFO_64: c_int = 9;
     const VM_REGION_TOP_INFO: c_int = 12;
-    const VM_REGION_EXTENDED_INFO: c_int = 13;
     /// `VM_INHERIT_COPY`: what a `MAP_PRIVATE` mapping gets; `MAP_SHARED`
     /// mappings inherit by sharing (`VM_INHERIT_SHARE`, 0).
     const VM_INHERIT_COPY: c_uint = 1;
@@ -929,20 +1221,38 @@ pub mod region {
             count: *mut u32,
             object_name: *mut libc::mach_port_t,
         ) -> libc::kern_return_t;
+        fn mach_vm_region_recurse(
+            task: libc::mach_port_t,
+            address: *mut u64,
+            size: *mut u64,
+            depth: *mut c_uint,
+            info: *mut c_int,
+            count: *mut u32,
+        ) -> libc::kern_return_t;
     }
 
     /// One query for `flavor` at `addr`, into a `T`-shaped info record.
     fn query_flavor<T: Default>(addr: u64, flavor: c_int) -> Option<(u64, u64, T)> {
+        // SAFETY: this task's own port.
+        query_flavor_in(unsafe { mach_task_self_ }, addr, flavor)
+    }
+
+    /// [`query_flavor`] in task `task`'s address space.
+    fn query_flavor_in<T: Default>(
+        task: libc::mach_port_t,
+        addr: u64,
+        flavor: c_int,
+    ) -> Option<(u64, u64, T)> {
         let mut start = addr;
         let mut size = 0u64;
         let mut info = T::default();
         let mut count = (size_of::<T>() / size_of::<c_int>()) as u32;
         let mut name: libc::mach_port_t = 0;
-        // SAFETY: querying this task's own address space with valid
+        // SAFETY: querying a task's address space with valid
         // out-parameters; `count` bounds what the kernel writes into `info`.
         let kr = unsafe {
             mach_vm_region(
-                mach_task_self_,
+                task,
                 &mut start,
                 &mut size,
                 flavor,
@@ -952,6 +1262,58 @@ pub mod region {
             )
         };
         (kr == 0).then_some((start, size, info))
+    }
+
+    /// The region of task `task` containing `addr`, or the next one above
+    /// it, as its map entry tells it ([`ShortInfo`]): a submap (the shared
+    /// cache) as one region, not looked into.
+    fn short_in(task: libc::mach_port_t, addr: u64) -> Option<(u64, u64, ShortInfo)> {
+        let mut start = addr;
+        let mut size = 0u64;
+        let mut depth: c_uint = 0;
+        let mut info = ShortInfo::default();
+        let mut count = (size_of::<ShortInfo>() / size_of::<c_int>()) as u32;
+        // SAFETY: querying a task's address space with valid
+        // out-parameters; `count` bounds what the kernel writes into `info`.
+        let kr = unsafe {
+            mach_vm_region_recurse(
+                task,
+                &mut start,
+                &mut size,
+                &mut depth,
+                (&mut info as *mut ShortInfo).cast(),
+                &mut count,
+            )
+        };
+        (kr == 0).then_some((start, size, info))
+    }
+
+    /// The regions of task `task` (a port this process holds a send right
+    /// to) in `[start, start + len)`, as `(start, end, protection, shared)`
+    /// (`shared`: a fork shares it, as a `MAP_SHARED` mapping), each
+    /// clipped to the range.
+    pub fn regions_of(
+        task: libc::mach_port_t,
+        start: u64,
+        len: u64,
+    ) -> Vec<(u64, u64, c_int, bool)> {
+        let end = start.saturating_add(len);
+        let mut at = start;
+        let mut out = Vec::new();
+        while at < end {
+            let Some((s, size, b)) =
+                query_flavor_in::<BasicInfo>(task, at, VM_REGION_BASIC_INFO_64)
+            else {
+                break;
+            };
+            if s >= end {
+                break;
+            }
+            let shared = b.inheritance == VM_INHERIT_SHARE;
+            out.push((s.max(at), (s + size).min(end), b.protection, shared));
+            at = s + size;
+        }
+        out
     }
 
     /// The region containing `addr`, or the next one above it.
@@ -968,6 +1330,9 @@ pub mod region {
         /// anonymous mapping with a single reference looks private in every
         /// other respect, so this is what tells them apart.
         private: bool,
+        /// Its memory tag (`vmmap`'s "Memory Tag"): [`crate::room::TAG`]
+        /// for the guest's room.
+        pub tag: u32,
     }
 
     impl Region {
@@ -980,6 +1345,21 @@ pub mod region {
         pub fn private_anonymous(&self) -> bool {
             self.private && !self.file_backed
         }
+    }
+
+    /// A region's memory ([`objects`]).
+    #[derive(Debug, Clone, Copy)]
+    pub struct Object {
+        pub start: u64,
+        pub end: u64,
+        /// Mach's id of its memory object (0 for none yet: anonymous
+        /// memory never touched), the same in every task that maps it.
+        pub id: u32,
+        /// Mach's share mode (`SM_*`) as `VM_REGION_TOP_INFO` tells it: a
+        /// named entry mapped once is private (`SM_PRIVATE`).
+        pub share_mode: u8,
+        /// A file (an external pager) backs it.
+        pub file_backed: bool,
     }
 
     /// The parts of `ranges` (`(start, len)` pairs) mapped `MAP_PRIVATE`,
@@ -1084,16 +1464,65 @@ pub mod region {
     }
 
     pub fn query(addr: u64) -> Option<Region> {
-        let (start, size, basic) = query_flavor::<BasicInfo>(addr, VM_REGION_BASIC_INFO_64)?;
-        let (_, _, ext) = query_flavor::<ExtendedInfo>(start, VM_REGION_EXTENDED_INFO)?;
+        // SAFETY: this task's own port.
+        let (start, size, info) = short_in(unsafe { mach_task_self_ }, addr)?;
         Some(Region {
             start,
             size,
-            protection: basic.protection,
-            max_protection: basic.max_protection,
-            file_backed: ext.external_pager != 0,
-            private: basic.inheritance == VM_INHERIT_COPY,
+            protection: info.protection,
+            max_protection: info.max_protection,
+            file_backed: info.external_pager != 0,
+            private: info.inheritance == VM_INHERIT_COPY,
+            tag: info.user_tag,
         })
+    }
+
+    /// The memory behind `[host, host + len)` of this task, region by
+    /// region, each clipped to the range.
+    pub fn objects(host: u64, len: u64) -> Vec<Object> {
+        let end = host.saturating_add(len);
+        let mut at = host;
+        let mut out = Vec::new();
+        while at < end {
+            let Some((s, size, top)) = query_flavor::<TopInfo>(at, VM_REGION_TOP_INFO) else {
+                break;
+            };
+            if s >= end {
+                break;
+            }
+            // SAFETY: this task's own port.
+            let file_backed = short_in(unsafe { mach_task_self_ }, s)
+                .is_some_and(|(s2, _, i)| s2 == s && i.external_pager != 0);
+            out.push(Object {
+                start: s.max(at),
+                end: (s + size).min(end),
+                id: top.obj_id,
+                share_mode: top.share_mode,
+                file_backed,
+            });
+            at = s + size;
+        }
+        out
+    }
+
+    /// The regions of task `task` (a port this process holds a send right
+    /// to) in `[start, start + len)`, as `(start, end, tag)`, each clipped
+    /// to the range.
+    pub fn tags_of(task: libc::mach_port_t, start: u64, len: u64) -> Vec<(u64, u64, u32)> {
+        let end = start.saturating_add(len);
+        let mut at = start;
+        let mut out = Vec::new();
+        while at < end {
+            let Some((s, size, e)) = short_in(task, at) else {
+                break;
+            };
+            if s >= end {
+                break;
+            }
+            out.push((s.max(at), (s + size).min(end), e.user_tag));
+            at = s + size;
+        }
+        out
     }
 }
 
@@ -1107,6 +1536,110 @@ mod tests {
             unsafe { libc::mmap(std::ptr::null_mut(), len, prot, flags | libc::MAP_ANON, -1, 0) };
         assert_ne!(p, libc::MAP_FAILED);
         p as u64
+    }
+
+    /// Let go of a test's own mapping, which the host placed.
+    fn unmap(at: u64, len: usize) {
+        // SAFETY: the test's own mapping, which nothing uses after.
+        #[expect(clippy::disallowed_methods, reason = "a test's own mapping, above the room")]
+        unsafe {
+            libc::munmap(at as *mut libc::c_void, len)
+        };
+    }
+
+    /// A word of a file shared through two mappings, one of them from an
+    /// offset into the file, is the same memory to both: the same object,
+    /// at its offset in it.
+    #[test]
+    fn a_shared_mapping_tells_its_offset_in_its_object() {
+        let page = host_page_size() as usize;
+        let mut file = std::env::temp_dir();
+        file.push(format!("fwe-sharing-{}", std::process::id()));
+        let f = std::fs::File::create_new(&file).expect("made");
+        let _ = std::fs::remove_file(&file);
+        f.set_len(3 * page as u64).expect("sized");
+        use std::os::fd::AsRawFd;
+        let mapped = |offset: usize, len: usize| {
+            // SAFETY: a fresh shared mapping of the test's own file.
+            let p = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    f.as_raw_fd(),
+                    offset as libc::off_t,
+                )
+            };
+            assert_ne!(p, libc::MAP_FAILED);
+            // SAFETY: the mapping just made; touched so it has an object.
+            unsafe { (p as *mut u8).write_volatile(1) };
+            p as u64
+        };
+        let whole = mapped(0, 3 * page);
+        let second = mapped(page, page);
+        let in_whole = region::sharing(whole + page as u64 + 8).expect("mapped");
+        let in_second = region::sharing(second + 8).expect("mapped");
+        assert_eq!(in_second.map(|(_, offset)| offset), Some(page as u64 + 8));
+        assert_eq!(in_whole, in_second);
+        let r = region::query(second).expect("mapped");
+        assert!(!r.private() && r.tag == 0, "{r:?}");
+        unmap(whole, 3 * page);
+        unmap(second, page);
+    }
+
+    /// A region tells its memory tag, and whether a file backs it, from
+    /// its map entry.
+    #[test]
+    fn a_region_tells_its_tag_and_pager() {
+        let page = host_page_size() as usize;
+        const TAG: libc::c_int = 250;
+        // SAFETY: a fresh anonymous mapping, tagged (`VM_MAKE_TAG`).
+        let tagged = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                2 * page,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                TAG << 24,
+                0,
+            )
+        };
+        assert_ne!(tagged, libc::MAP_FAILED);
+        let tagged = tagged as u64;
+        unsafe extern "C" {
+            static mach_task_self_: libc::mach_port_t;
+        }
+        // SAFETY: this task's own port.
+        let task = unsafe { mach_task_self_ };
+        assert_eq!(
+            region::tags_of(task, tagged, 2 * page as u64),
+            vec![(tagged, tagged + 2 * page as u64, TAG as u32)]
+        );
+        let r = region::query(tagged).expect("mapped");
+        assert!(r.private_anonymous() && r.max_protection & libc::PROT_WRITE != 0, "{r:?}");
+        let exe = std::fs::File::open(std::env::current_exe().expect("exe")).expect("opened");
+        use std::os::fd::AsRawFd;
+        // SAFETY: a fresh read-only mapping of the test's own executable.
+        let file = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                page,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                exe.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(file, libc::MAP_FAILED);
+        // SAFETY: the mapping just made, touched so its pager is there.
+        let _ = unsafe { (file as *const u8).read_volatile() };
+        let r = region::query(file as u64).expect("mapped");
+        assert!(r.private() && !r.private_anonymous(), "{r:?}");
+        let objects = region::objects(file as u64, page as u64);
+        assert!(objects.len() == 1 && objects[0].file_backed && objects[0].id != 0, "{objects:?}");
+        unmap(tagged, 2 * page);
+        unmap(file as u64, page);
     }
 
     /// Private anonymous memory reads back as zero after `MADV_DONTNEED`;
@@ -1183,8 +1716,7 @@ mod tests {
         crate::maps::record().mapped(at, len as u64, rw, false, None);
         assert!(wire(at, len as u64, true), "wired");
         assert!(wire(at, len as u64, false), "unwired");
-        // SAFETY: unmapping the test's own mapping.
-        unsafe { libc::munmap(at as *mut _, len) };
+        unmap(at, len);
         crate::maps::record().unmapped(at, len as u64);
     }
 
@@ -1220,11 +1752,8 @@ mod tests {
         region::set_shared_on_fork(private, len as u64, false);
         assert_eq!(child_writes(9), 7);
         assert!(region::query(private).unwrap().private());
-        // SAFETY: unmapping the test's own mappings.
-        unsafe {
-            libc::munmap(private as *mut _, len);
-            libc::munmap(shared as *mut _, len);
-        }
+        unmap(private, len);
+        unmap(shared, len);
     }
 
     #[test]
@@ -1250,12 +1779,9 @@ mod tests {
         let r = region::query(none).unwrap();
         assert_eq!(r.protection & 7, 0, "PROT_NONE must survive");
         assert!(r.private_anonymous());
-        // SAFETY: unmapping the test's own mappings.
-        unsafe {
-            libc::munmap(private as *mut _, len);
-            libc::munmap(shared as *mut _, len);
-            libc::munmap(none as *mut _, len);
-        }
+        unmap(private, len);
+        unmap(shared, len);
+        unmap(none, len);
     }
 }
 
@@ -1297,22 +1823,12 @@ fn parse_exec_ranges(fd: i32) -> Option<ExecFile> {
     // buffer: a library can be 100 MB, and a freed buffer that size stays
     // reserved by the host's allocator, right beside the code, where the
     // rewrite's stubs need to be placed.
-    // SAFETY: a fresh read-only private mapping of the whole file.
-    let map = unsafe {
-        libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ, libc::MAP_PRIVATE, fd, 0)
-    };
-    if map == libc::MAP_FAILED {
-        return None;
-    }
-    // SAFETY: the mapping spans `size` readable bytes until it is unmapped
-    // below, after the last use of `data`.
-    let data = unsafe { std::slice::from_raw_parts(map as *const u8, size) };
-    let ranges = fwe_elf::Elf::parse(data)
+    let map = crate::hostmap::HostMap::file(fd, 0, size, libc::PROT_READ, false).ok()?;
+    // SAFETY: a private copy of the file, read-only, which nothing writes.
+    let data = unsafe { map.bytes() };
+    fwe_elf::Elf::parse(data)
         .ok()
-        .map(|elf| (elf.exec_file_ranges(), elf.unwind_code_file_ranges()));
-    // SAFETY: unmapping the mapping made above; `data` is not used again.
-    unsafe { libc::munmap(map, size) };
-    ranges
+        .map(|elf| (elf.exec_file_ranges(), elf.unwind_code_file_ranges()))
 }
 
 /// Whether a write the host makes for the guest has anything to do first
@@ -1495,7 +2011,7 @@ impl<P: Platform> Kernel<P> {
     /// `vm.mmap_min_addr`, or with `CAP_SYS_RAWIO` in the initial user
     /// namespace, as Linux's `cap_mmap_addr` (`EPERM` otherwise).
     fn may_map_at(&self, addr: u64) -> bool {
-        addr >= MMAP_MIN_ADDR || self.creds.has(crate::caps::CAP_SYS_RAWIO)
+        addr >= mmap_min_addr() || self.creds.has(crate::caps::CAP_SYS_RAWIO)
     }
 
     pub(crate) fn sys_mmap(
@@ -1567,8 +2083,22 @@ impl<P: Platform> Kernel<P> {
         if too_many_maps(0) {
             return err(errno::ENOMEM);
         }
+        // As Linux's `__get_unmapped_area` takes the place: no longer than
+        // the address space; a fixed one inside it (`ENOMEM`), then on a
+        // page (`EINVAL`); a hint past it, none.
+        let fixed = flags & (mman::MAP_FIXED | mman::MAP_FIXED_NOREPLACE) != 0;
+        let top = task_size();
+        let addr = match self.pages(len) {
+            // (An empty length is refused first, as `EINVAL`.)
+            Some(0) => addr,
+            Some(l) if l > top => return err(errno::ENOMEM),
+            Some(l) if fixed && addr > top - l => return err(errno::ENOMEM),
+            Some(_) if fixed && addr & (self.page_size - 1) != 0 => return err(errno::EINVAL),
+            Some(l) if !fixed && addr > top - l => 0,
+            _ => addr,
+        };
         // Not below `vm.mmap_min_addr`, in either backend.
-        if flags & (mman::MAP_FIXED | mman::MAP_FIXED_NOREPLACE) != 0 && !self.may_map_at(addr) {
+        if fixed && !self.may_map_at(addr) {
             return err(errno::EPERM);
         }
         // A mapping made locked (`MAP_LOCKED`, or after `MCL_FUTURE`) needs to
@@ -1589,8 +2119,8 @@ impl<P: Platform> Kernel<P> {
         let data = prot & mman::PROT_WRITE != 0
             && flags & mman::MAP_TYPE == mman::MAP_PRIVATE
             && flags & mman::MAP_GROWSDOWN == 0;
-        let fixed = flags & mman::MAP_FIXED != 0;
-        let replaced = fixed.then(|| (addr, addr.saturating_add(self.page_up(len))));
+        let replaced =
+            (flags & mman::MAP_FIXED != 0).then(|| (addr, addr.saturating_add(self.page_up(len))));
         if !self.may_expand(self.page_up(len), data, replaced) {
             return err(errno::ENOMEM);
         }
@@ -1698,9 +2228,16 @@ impl<P: Platform> Kernel<P> {
             },
         };
         let r = match &source {
-            Some(Ok(pieces)) => self.map_pieces(addr, len, prot, flags, offset, pieces, object),
+            Some(Ok(pieces)) => {
+                let ids = st.as_ref().map(|st| (st.st_dev, st.st_ino));
+                self.map_pieces(addr, len, prot, flags, offset, pieces, object, ids)
+            }
             Some(Err(e)) => err(*e),
-            None => self.mmap_call(addr, len, prot, flags, fd, offset, false),
+            None => {
+                let file =
+                    st.as_ref().map(|st| crate::FileId { dev: st.st_dev, ino: st.st_ino, offset });
+                self.mmap_call(addr, len, prot, flags, fd, offset, false, file)
+            }
         };
         let pieces: Vec<(u64, u64)> = match source {
             _ if st.is_none() => Vec::new(),
@@ -1783,21 +2320,25 @@ impl<P: Platform> Kernel<P> {
         offset: u64,
         pieces: &[FilePart],
         object: bool,
+        ids: Option<(u64, u64)>,
     ) -> i64 {
         use std::os::fd::AsRawFd;
+        let file = |p: &FilePart| ids.map(|(dev, ino)| crate::FileId { dev, ino, offset: p.from });
         if let [p] = pieces {
-            return self.mmap_call(addr, len, prot, flags, p.fd.as_raw_fd() as u64, p.at, object);
+            let fd = p.fd.as_raw_fd() as u64;
+            return self.mmap_call(addr, len, prot, flags, fd, p.at, object, file(p));
         }
         let place = mman::MAP_FIXED | mman::MAP_FIXED_NOREPLACE;
         let reserve = mman::MAP_PRIVATE | mman::MAP_ANONYMOUS | (flags & place);
-        let r = self.mmap_call(addr, len, mman::PROT_NONE, reserve, u64::MAX, 0, false);
+        let r = self.mmap_call(addr, len, mman::PROT_NONE, reserve, u64::MAX, 0, false, None);
         if r < 0 {
             return r;
         }
         for p in pieces {
             let at = r as u64 + (p.from - offset);
             let each = (flags & !place) | mman::MAP_FIXED;
-            let m = self.mmap_call(at, p.len, prot, each, p.fd.as_raw_fd() as u64, p.at, object);
+            let fd = p.fd.as_raw_fd() as u64;
+            let m = self.mmap_call(at, p.len, prot, each, fd, p.at, object, file(p));
             if m < 0 {
                 self.munmap_call(r as u64, len);
                 return m;
@@ -1839,7 +2380,8 @@ impl<P: Platform> Kernel<P> {
         if !self.may_expand(self.page_up(len), false, replaced) {
             return err(errno::ENOMEM);
         }
-        let r = self.mmap_call(addr, len, prot, flags | mman::MAP_SHARED, fd as u64, 0, false);
+        let r =
+            self.mmap_call(addr, len, prot, flags | mman::MAP_SHARED, fd as u64, 0, false, None);
         if r < 0 {
             return r;
         }
@@ -1988,6 +2530,17 @@ impl<P: Platform> Kernel<P> {
     }
 
     pub(crate) fn sys_munmap(&mut self, addr: u64, len: u64) -> i64 {
+        // As Linux's `do_vmi_munmap` takes them: the start on a page, in
+        // the address space, and a length that is not 0 once rounded up to
+        // pages and does not reach past it (in a page mode larger than the
+        // host's, the host would take more).
+        let top = task_size();
+        if addr & (self.page_size - 1) != 0
+            || addr > top
+            || self.pages(len).is_none_or(|l| l == 0 || l > top - addr)
+        {
+            return err(errno::EINVAL);
+        }
         // Unmapping the middle of a mapping makes two of it: not past
         // `vm.max_map_count`.
         let end = addr.saturating_add(self.page_up(len));
@@ -2021,6 +2574,18 @@ impl<P: Platform> Kernel<P> {
         // the CPU offers.
         let grows = prot & (mman::PROT_GROWSDOWN | mman::PROT_GROWSUP);
         let prot = prot & !grows;
+        // As Linux's `do_mprotect_pkey` checks them first: both directions,
+        // a start off a page, an empty range (nothing to do), one past the
+        // end of the address space.
+        if grows == mman::PROT_GROWSDOWN | mman::PROT_GROWSUP || addr & (self.page_size - 1) != 0 {
+            return err(errno::EINVAL);
+        }
+        if len == 0 {
+            return 0;
+        }
+        if self.pages(len).is_none_or(|l| addr.checked_add(l).is_none()) {
+            return err(errno::ENOMEM);
+        }
         let supported = mman::PROT_READ
             | mman::PROT_WRITE
             | mman::PROT_EXEC
@@ -2046,6 +2611,18 @@ impl<P: Platform> Kernel<P> {
         } else {
             (addr, len)
         };
+        // As Linux walks the mappings: those before a hole change, then
+        // the call fails (`ENOMEM`); unmapped space (fwe's own memory, to
+        // the guest) is never changed.
+        if let Some(hole) = first_hole(addr, self.page_up(len)) {
+            if hole > addr {
+                let r = self.sys_mprotect(addr, hole - addr, prot);
+                if r < 0 {
+                    return r;
+                }
+            }
+            return err(errno::ENOMEM);
+        }
         if self.sealed(addr, len) {
             return err(errno::EPERM);
         }
@@ -2398,8 +2975,31 @@ fn fits(
         || limits.data == 0 && data_after <= pages(limits.data_hard)
 }
 
+/// Whether `log` (`MAP_HUGE_*`, `SHM_HUGE_*`, `MFD_HUGE_*`: the log2 of a
+/// size, or 0 for the default) names a huge page size the guest's page
+/// size has, as Linux arm64 registers them ([`huge_page_logs`]).
 pub fn huge_page_size_known(log: u64) -> bool {
-    matches!(log & 0x3f, 0 | 16 | 21 | 25 | 30)
+    let log = log & 0x3f;
+    log == 0 || huge_page_logs(crate::maps::page_size()).contains(&log)
+}
+
+/// The log2 of each huge page size Linux arm64 has with pages of `page`
+/// bytes (`hugetlbpage_init`: contiguous last-level entries, a block of
+/// the level above, contiguous blocks, and with 4 KiB pages a block of the
+/// level above that).
+pub fn huge_page_logs(page: u64) -> &'static [u64] {
+    match page {
+        4096 => &[16, 21, 25, 30],
+        0x4000 => &[21, 25, 30],
+        _ => &[21, 29, 34],
+    }
+}
+
+/// The default huge page (`HPAGE_SIZE`, a block of the level above the
+/// last: `Hugepagesize` in `/proc/meminfo`) with pages of `page` bytes.
+pub fn huge_page(page: u64) -> u64 {
+    // A table holds a page's worth of 8-byte entries.
+    page * (page / 8)
 }
 
 /// Wire (`on`) or unwire this process's attachments of System V segment
@@ -2435,10 +3035,19 @@ fn populate(start: u64, len: u64, page: u64) {
     }
 }
 
-/// Where the host is asked to put a mapping the guest left to it (2 TiB):
-/// above the program, its break and fwe's own memory, below the top of
-/// the address space a guest can use.
-const MMAP_HINT: u64 = 0x200_0000_0000;
+/// Where a mapping the guest left to fwe goes, the first place free from
+/// here up (4 TiB, [`crate::room::HOST_END`]): above the program, its
+/// break and the host's window, below the top of the address space a
+/// guest can use.
+const MMAP_HINT: u64 = crate::room::HOST_END;
+
+/// The descriptor argument of an anonymous `mmap` of a place fwe holds
+/// for a mapping it is about to make: on macOS its memory tag
+/// ([`crate::room::PLACE_TAG`]), elsewhere none.
+#[cfg(target_os = "macos")]
+const PLACE_FD: libc::c_int = (crate::room::PLACE_TAG << 24) as libc::c_int;
+#[cfg(not(target_os = "macos"))]
+const PLACE_FD: libc::c_int = -1;
 
 /// The size from which a mapping left to fwe is placed with room on both
 /// sides ([`Kernel::roomy_place`]): code within it can be longer than a
@@ -2450,6 +3059,12 @@ impl<P: Platform> Kernel<P> {
     /// (what no range fits in, so a call given it fails as too long).
     fn page_up(&self, a: u64) -> u64 {
         a.saturating_add(self.page_size - 1) & !(self.page_size - 1)
+    }
+
+    /// Length `len` in whole pages, as Linux's `PAGE_ALIGN`: `None` past
+    /// the last page (where Linux's wraps to 0).
+    fn pages(&self, len: u64) -> Option<u64> {
+        len.checked_add(self.page_size - 1).map(|l| l & !(self.page_size - 1))
     }
 
     fn brk_call(&mut self, addr: u64) -> i64 {
@@ -2481,7 +3096,7 @@ impl<P: Platform> Kernel<P> {
 
     /// The host's `mmap` for a guest's, `object` if `fd` is a host shared
     /// memory object (a file of fwe's store's data), which the host maps
-    /// only shared.
+    /// only shared; `file` the guest's file and where `offset` is in it.
     #[allow(clippy::too_many_arguments)]
     fn mmap_call(
         &mut self,
@@ -2492,14 +3107,26 @@ impl<P: Platform> Kernel<P> {
         fd: u64,
         offset: u64,
         object: bool,
+        file: Option<crate::FileId>,
     ) -> i64 {
-        let call = MemCall::Mmap { addr, len, prot, flags, fd: fd as i32, offset };
+        let call = MemCall::Mmap { addr, len, prot, flags, fd: fd as i32, offset, file };
         if let Some(r) = self.platform.memory(call, &mut self.brk) {
             return r;
         }
         if len == 0 || offset & (self.page_size - 1) != 0 {
             return err(errno::EINVAL);
         }
+        let fixed = flags & (mman::MAP_FIXED | mman::MAP_FIXED_NOREPLACE) != 0;
+        // A fixed address on a page, as Linux's `get_unmapped_area` takes
+        // it; whole pages, past the last of which is `ENOMEM`. (The host
+        // checks only its own, smaller pages.)
+        if fixed && addr & (self.page_size - 1) != 0 {
+            return err(errno::EINVAL);
+        }
+        // (An object's private copy takes as much as asked: the object can
+        // end before the last page.)
+        let asked = len;
+        let Some(len) = self.pages(len) else { return err(errno::ENOMEM) };
         let anonymous = flags & mman::MAP_ANONYMOUS != 0;
         let mut hflags = match flags & mman::MAP_TYPE {
             mman::MAP_SHARED | mman::MAP_SHARED_VALIDATE => libc::MAP_SHARED,
@@ -2519,14 +3146,33 @@ impl<P: Platform> Kernel<P> {
         // A fixed address in the translated range is placed at its host
         // address; the guest gets its own address back. (Without a fixed
         // address, `addr` is only a hint.)
-        let fixed = flags & (mman::MAP_FIXED | mman::MAP_FIXED_NOREPLACE) != 0;
         if fixed && crate::uaccess::crosses(addr, self.page_up(len)) {
             return err(errno::EINVAL);
         }
         let mut haddr = if fixed { crate::uaccess::g2h(addr) } else { addr };
         let mut placed = false;
         let mut placed_roomy = false;
-        if !fixed {
+        if !fixed && crate::mmgroup::group() != 0 {
+            // Somewhere free in every process the address space is shared
+            // with (its code runs by translation, so it needs no room for
+            // stubs).
+            let hint = if addr == 0 { MMAP_HINT } else { addr & !(self.page_size - 1) };
+            match self.place(hint, len, self.page_size) {
+                Some(at) => {
+                    haddr = at;
+                    hflags |= libc::MAP_FIXED;
+                    placed_roomy = true;
+                }
+                None => return err(errno::ENOMEM),
+            }
+        } else if !fixed && addr != 0 && crate::room::claim(self.page_up(addr), len) {
+            // A hint all free in the guest's room is taken, as Linux takes
+            // a free hint (the host, which sees the room as taken, would
+            // place it elsewhere).
+            haddr = self.page_up(addr);
+            hflags |= libc::MAP_FIXED;
+            placed_roomy = true;
+        } else if !fixed {
             if let Some(at) = self.platform.place_mapping(self.page_up(len)) {
                 haddr = at;
                 hflags |= libc::MAP_FIXED;
@@ -2561,6 +3207,50 @@ impl<P: Platform> Kernel<P> {
                 // free.
                 haddr = MMAP_HINT;
             }
+            // The host places on its own pages, and only in its window
+            // where the guest's room is held: on the guest's pages, or in
+            // the room, a place is reserved, as roomy ones are.
+            if !placed && !placed_roomy && crate::room::held() {
+                // In the room, where nothing is mapped over the place
+                // before this call's own mapping (the kernel's mapping
+                // calls are one at a time; this process's address space is
+                // its own alone): taken as the room's index and the
+                // guest's record have it free, with no host call.
+                let guest = |s: u64, e: u64| {
+                    // The record has guest addresses: a host range's own,
+                    // and those translated to it (a program moved up).
+                    let r = crate::maps::record();
+                    let mut held = r.held_in(s, e);
+                    for (lo, n, host) in crate::uaccess::translations() {
+                        let (a, b) = (s.max(host), e.min(host + n));
+                        if a < b {
+                            let moved = r.held_in(a - host + lo, b - host + lo);
+                            held.extend(
+                                moved.into_iter().map(|(x, y)| (x - lo + host, y - lo + host)),
+                            );
+                        }
+                    }
+                    held
+                };
+                let align = self.page_size.max(host_page_size());
+                match crate::room::take(haddr & !(self.page_size - 1), len, align, guest) {
+                    Some(at) => {
+                        haddr = at;
+                        hflags |= libc::MAP_FIXED;
+                        placed_roomy = true;
+                    }
+                    None => return err(errno::ENOMEM),
+                }
+            } else if !placed && !placed_roomy && self.page_size > host_page_size() {
+                match Self::aligned_place(haddr & !(self.page_size - 1), len, self.page_size) {
+                    Some(at) => {
+                        haddr = at;
+                        hflags |= libc::MAP_FIXED;
+                        placed_roomy = true;
+                    }
+                    None => return err(errno::ENOMEM),
+                }
+            }
         }
 
         // Executable mappings are created writable so the backend can prepare
@@ -2589,7 +3279,12 @@ impl<P: Platform> Kernel<P> {
             && unsafe { libc::fcntl(fd as i32, libc::F_GETFL) } & libc::O_ACCMODE == libc::O_RDWR;
         // It, and memory mapped writable and executable (a JIT's), runs by
         // translation: never prepared, its words as the program wrote them.
-        let translated = changing || (wants_write_exec(prot) && self.platform.translates_jit());
+        // So does code mapped in an address space other processes share
+        // ([`crate::mmgroup`]): prepared in place, it would hold each one's
+        // stubs.
+        let translated = changing
+            || ((wants_write_exec(prot) || exec && crate::mmgroup::group() != 0)
+                && self.platform.translates_jit());
         let exec = exec && !translated;
         let initial_prot = if translated {
             (host_prot(prot) & !libc::PROT_EXEC) | libc::PROT_READ
@@ -2612,6 +3307,31 @@ impl<P: Platform> Kernel<P> {
         }
         let (host_fd, host_offset) =
             if anonymous || copied { (-1, 0) } else { (fd as i32, offset) };
+        // A fixed place: none of fwe's own memory in it, which the guest
+        // cannot have: `MAP_FIXED` cannot replace it (`ENOMEM`, as for a
+        // place past its address space), and to `MAP_FIXED_NOREPLACE` the
+        // place is taken (`EEXIST`), as it is where the guest's own memory
+        // is; then the place is taken exactly.
+        if fixed {
+            let taken = if noreplace { errno::EEXIST } else { errno::ENOMEM };
+            if noreplace && !crate::maps::record().areas_in(addr, addr + len).is_empty() {
+                return err(errno::EEXIST);
+            }
+            if foreign(haddr, len) {
+                self.tracer.note(&format!(
+                    "mmap at {addr:#x}+{len:#x}: fwe's own memory there ({})",
+                    host_occupants(addr, haddr, len)
+                ));
+                return err(taken);
+            }
+            if self.others_hold(haddr, len) {
+                self.tracer.note(&format!(
+                    "mmap at {addr:#x}+{len:#x}: another process of its address space holds it"
+                ));
+                return err(taken);
+            }
+            hflags |= libc::MAP_FIXED;
+        }
         if flags & mman::MAP_FIXED != 0 {
             // A fixed mapping replaces what is there: the VM lets go of it
             // before the host frees it, and translations of code there go
@@ -2642,7 +3362,7 @@ impl<P: Platform> Kernel<P> {
                     self.platform.release_host(haddr, self.page_up(len));
                 } else if retried || placed_roomy {
                     // SAFETY: the place reserved for it, not otherwise used.
-                    unsafe { libc::munmap(haddr as *mut libc::c_void, len as usize) };
+                    unsafe { crate::room::unmap(haddr, len) };
                 }
                 return e;
             }
@@ -2652,7 +3372,7 @@ impl<P: Platform> Kernel<P> {
                 self.unmap_host(p, len);
                 return err(errno::EEXIST);
             }
-            if copied && let Err(e) = copy_object(fd as i32, offset, p, len, initial_prot) {
+            if copied && let Err(e) = copy_object(fd as i32, offset, p, asked, initial_prot) {
                 // SAFETY: unmapping the mapping just created.
                 self.unmap_host(p, len);
                 return err(e);
@@ -2806,8 +3526,8 @@ impl<P: Platform> Kernel<P> {
             return 0;
         }
         // SAFETY: unmapping guest memory, at the guest's request or a
-        // mapping fwe just made for it.
-        ret(unsafe { libc::munmap(addr as *mut libc::c_void, len as usize) })
+        // mapping fwe just made for it: whole guest pages.
+        ret(unsafe { crate::room::unmap(addr, self.page_up(len)) })
     }
 
     fn munmap_call(&mut self, addr: u64, len: u64) -> i64 {
@@ -2817,12 +3537,32 @@ impl<P: Platform> Kernel<P> {
         if crate::uaccess::crosses(addr, self.page_up(len)) {
             return err(errno::EINVAL);
         }
-        let host = crate::uaccess::g2h(addr) as *mut libc::c_void;
+        let host = crate::uaccess::g2h(addr);
+        let len = self.page_up(len);
         // The VM lets go of the memory before the host frees it.
-        self.platform.unmap_guest(addr, self.page_up(len));
-        let r = self.unmap_host(host as u64, len);
+        self.platform.unmap_guest(addr, len);
+        // Only the guest's memory goes: the rest of the range is unmapped
+        // space to the guest (which Linux unmaps without complaint), or
+        // fwe's own, which stays. The latest mapping, unmapped whole (an
+        // allocator's, at once), is the guest's, with no set looked at.
+        let latest = SPACE.take_latest(host, len);
+        let pieces = if latest.is_some() {
+            Pieces::One(Some((host, host + len)))
+        } else {
+            guest_pieces(host, len)
+        };
+        let mut r = 0;
+        for (s, e) in pieces {
+            let x = self.unmap_host(s, e - s);
+            if x != 0 {
+                r = x;
+            }
+        }
         if r == 0 {
-            SPACE.unmapped(host as u64, addr, self.page_up(len));
+            SPACE.unmapped_after(host, addr, len, latest);
+        } else if latest.is_some() {
+            // Still mapped: the guest's, in the set.
+            track(host, len);
         }
         r
     }
@@ -2836,24 +3576,50 @@ impl<P: Platform> Kernel<P> {
     /// no such place.
     fn roomy_place(len: u64) -> Option<u64> {
         const ROOM: u64 = 64 << 20;
-        // SAFETY: a fresh inaccessible mapping of fwe's; its head and tail
-        // are let go.
+        let at = Self::aligned_place(MMAP_HINT, len + 2 * ROOM, host_page_size())?;
+        // SAFETY: the head and tail of the place just reserved, let go.
+        unsafe {
+            crate::room::unmap(at, ROOM);
+            crate::room::unmap(at + ROOM + len, ROOM);
+        }
+        Some(at + ROOM)
+    }
+
+    /// A place for `len` bytes starting on an `align` boundary (a guest
+    /// page, at least the host's), reserved inaccessible, asked for near
+    /// `hint`: a mapping is then made over it (`MAP_FIXED`), so no other
+    /// thread's can take it meanwhile. None if the host has no such place.
+    fn aligned_place(hint: u64, len: u64, align: u64) -> Option<u64> {
+        // The guest's room, where it is held: the host would place it in
+        // its window, which is the host's.
+        if crate::room::held() {
+            return crate::room::place(hint, len, align.max(host_page_size()));
+        }
+        let slack = align.saturating_sub(host_page_size());
+        let whole = len.checked_add(slack)?;
+        // SAFETY: a fresh inaccessible mapping of fwe's; what lies outside
+        // the aligned place is let go.
         unsafe {
             let p = libc::mmap(
-                MMAP_HINT as *mut libc::c_void,
-                (len + 2 * ROOM) as usize,
+                hint as *mut libc::c_void,
+                whole as usize,
                 libc::PROT_NONE,
                 libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
+                PLACE_FD,
                 0,
             );
             if p == libc::MAP_FAILED {
                 return None;
             }
             let p = p as u64;
-            libc::munmap(p as *mut libc::c_void, ROOM as usize);
-            libc::munmap((p + ROOM + len) as *mut libc::c_void, ROOM as usize);
-            Some(p + ROOM)
+            let at = p.next_multiple_of(align);
+            if at > p {
+                crate::room::unmap(p, (at - p) as u64);
+            }
+            if p + whole > at + len {
+                crate::room::unmap(at + len, (p + whole - at - len) as u64);
+            }
+            Some(at)
         }
     }
 
@@ -2953,31 +3719,38 @@ impl<P: Platform> Kernel<P> {
     /// down to `addr`'s page, as Linux grows a stack, and the access is
     /// retried. Whether it grew.
     pub fn stack_fault(&mut self, addr: u64) -> bool {
+        let held = crate::mmgroup::lock();
+        let grown = self.grow_stack(addr);
+        if let (Some(held), Some((s, e))) = (held, grown) {
+            self.share(&[(s, e, crate::mmgroup::Kind::Memory)]);
+            drop(held);
+        }
+        grown.is_some()
+    }
+
+    /// [`Self::stack_fault`]'s growth: the range it mapped, if it grew.
+    fn grow_stack(&mut self, addr: u64) -> Option<(u64, u64)> {
         const GAP_PAGES: u64 = 256;
         let page = self.page_size;
-        let Some((start, end)) =
-            lock_ranges().grows_down.range(addr..).next().map(|(&s, &e)| (s, e))
-        else {
-            return false;
-        };
+        let (start, end) = lock_ranges().grows_down.range(addr..).next().map(|(&s, &e)| (s, e))?;
         let new_start = addr & !(page - 1);
         let gap = GAP_PAGES * page;
         let below = crate::maps::record().areas_in(new_start.saturating_sub(gap), new_start);
         if !below.is_empty() || any_mapped(new_start, start - new_start) {
-            return false;
+            return None;
         }
         // Within `RLIMIT_STACK` and `RLIMIT_AS`, as Linux's
         // `acct_stack_growth`.
         let (stack, _) = crate::rlimits::get(fwe_abi::resource::RLIMIT_STACK);
         if end - new_start > stack || !self.may_expand(start - new_start, false, None) {
-            return false;
+            return None;
         }
         let area = crate::maps::record().areas_in(start, start + page);
-        let Some(top) = area.first() else { return false };
+        let top = area.first()?;
         let prot = host_prot(top.value.prot);
         let host = crate::uaccess::g2h(new_start);
         if !map_fixed_anon(host, start - new_start, prot) {
-            return false;
+            return None;
         }
         track(host, start - new_start);
         crate::maps::record().mapped(new_start, start - new_start, top.value.prot, false, None);
@@ -2986,7 +3759,7 @@ impl<P: Platform> Kernel<P> {
         r.grows_down.insert(new_start, end);
         drop(r);
         crate::maps::publish();
-        true
+        Some((new_start, start))
     }
 
     /// A write the guest made at host address `addr` faulted: if it is a
@@ -2994,19 +3767,29 @@ impl<P: Platform> Kernel<P> {
     /// page becomes a copy of itself (see [`Ranges::file_views`]), and the write is
     /// tried again.
     pub fn view_fault(&mut self, addr: u64) -> bool {
+        let held = crate::mmgroup::lock();
+        let copied = self.copy_view(addr);
+        if let (Some(held), Some(page)) = (held, copied) {
+            let guest = crate::uaccess::guest_of(page);
+            self.share(&[(guest, guest + self.page_size, crate::mmgroup::Kind::Memory)]);
+            drop(held);
+        }
+        copied.is_some()
+    }
+
+    /// [`Self::view_fault`]'s copy: the page copied, if it was one.
+    fn copy_view(&mut self, addr: u64) -> Option<u64> {
         let page = addr & !(self.page_size - 1);
         if !lock_ranges().file_views.range(..=page).next_back().is_some_and(|(_, &e)| e > page) {
-            return false;
+            return None;
         }
         let guest = crate::uaccess::guest_of(page);
-        let Some(p) = crate::maps::record().areas_in(guest, guest + 1).into_iter().next() else {
-            return false;
-        };
+        let p = crate::maps::record().areas_in(guest, guest + 1).into_iter().next()?;
         if p.value.prot & mman::PROT_WRITE == 0 {
-            return false;
+            return None;
         }
         if own_copy(page, self.page_size).is_err() {
-            return false;
+            return None;
         }
         // SAFETY: the page just copied, guest memory; its protections as the
         // guest set them.
@@ -3018,7 +3801,7 @@ impl<P: Platform> Kernel<P> {
             )
         };
         remove_range(&mut lock_ranges().file_views, page, self.page_size);
-        true
+        Some(page)
     }
 
     /// `msync(addr, len, flags)`: the host's, on the same memory.
@@ -3118,7 +3901,9 @@ impl<P: Platform> Kernel<P> {
 
     pub(crate) fn sys_madvise(&mut self, addr: u64, len: u64, advice: u64) -> i64 {
         // MADV_HWPOISON and MADV_SOFT_OFFLINE are the administrator's.
-        if matches!(advice, 100 | 101) && !self.creds.has(crate::caps::CAP_SYS_ADMIN) {
+        if matches!(advice, mman::MADV_HWPOISON | mman::MADV_SOFT_OFFLINE)
+            && !self.creds.has(crate::caps::CAP_SYS_ADMIN)
+        {
             return err(errno::EPERM);
         }
         let Checked { hole, areas } = match self.madvise_check(addr, len, advice) {
@@ -3201,8 +3986,15 @@ impl<P: Platform> Kernel<P> {
         // Sealed memory, read-only and anonymous, is not to be discarded:
         // MADV_DONTNEED, FREE, REMOVE, DONTFORK, WIPEONFORK and
         // DONTNEED_LOCKED.
-        if matches!(advice, 4 | 8 | 9 | 10 | 18 | 24)
-            && addr & (self.page_size - 1) == 0
+        if matches!(
+            advice,
+            mman::MADV_DONTNEED
+                | mman::MADV_FREE
+                | mman::MADV_REMOVE
+                | mman::MADV_DONTFORK
+                | mman::MADV_WIPEONFORK
+                | mman::MADV_DONTNEED_LOCKED
+        ) && addr & (self.page_size - 1) == 0
             && crate::maps::record()
                 .any_sealed_read_only(addr, addr.saturating_add(self.page_up(len)))
         {
@@ -3322,8 +4114,8 @@ impl<P: Platform> Kernel<P> {
                 };
                 0
             }
-            // MADV_HWPOISON: the pages fail, as memory that broke does.
-            100 => {
+            // The pages fail, as memory that broke does.
+            mman::MADV_HWPOISON => {
                 // SAFETY: guest memory the guest asked to poison.
                 unsafe { libc::mprotect(host as *mut libc::c_void, len as usize, libc::PROT_NONE) };
                 add_range(&mut lock_ranges().poisoned, addr, len);
@@ -3338,12 +4130,12 @@ impl<P: Platform> Kernel<P> {
                 remove_range(&mut lock_ranges().dont_dump, addr, len);
                 0
             }
-            // MADV_WIPEONFORK, MADV_KEEPONFORK
-            18 => {
+            // Zero in a fork child, or kept again.
+            mman::MADV_WIPEONFORK => {
                 add_range(&mut lock_ranges().wipe_on_fork, host, len);
                 0
             }
-            19 => {
+            mman::MADV_KEEPONFORK => {
                 remove_range(&mut lock_ranges().wipe_on_fork, host, len);
                 0
             }
@@ -3379,8 +4171,13 @@ impl<P: Platform> Kernel<P> {
             return Err(errno::EINVAL);
         }
         let (old_len, new_len) = (self.page_up(old_len), self.page_up(new_len));
+        // (`mremap_to`: a new place on a page, in the address space, apart
+        // from the old.)
+        let top = task_size();
         if flags & MREMAP_FIXED != 0
             && (new_addr & (page - 1) != 0
+                || new_len > top
+                || new_addr > top - new_len
                 || new_addr < old + old_len && old < new_addr.saturating_add(new_len))
         {
             return Err(errno::EINVAL);
@@ -3477,6 +4274,7 @@ impl<P: Platform> Kernel<P> {
             // In place, where the space after it is free.
             if !fixed
                 && !any_mapped(old + old_len, extra)
+                && !self.others_hold(host + old_len, extra)
                 && self.grow_at(host + old_len, extra, &area, host + (end - old))
             {
                 track(host + old_len, extra);
@@ -3490,27 +4288,31 @@ impl<P: Platform> Kernel<P> {
             }
             // Where it goes: the place asked for, emptied, or a new one.
             let (dest, guest) = if fixed {
+                // None of fwe's own memory there, which the guest cannot
+                // have (as for a fixed `mmap`).
+                let to = crate::uaccess::g2h(new_addr);
+                if foreign(to, new_len) {
+                    self.tracer.note(&format!(
+                        "mremap to {new_addr:#x}+{new_len:#x}: fwe's own memory there ({})",
+                        host_occupants(new_addr, to, new_len)
+                    ));
+                    return err(errno::ENOMEM);
+                }
+                if self.others_hold(to, new_len) {
+                    return err(errno::ENOMEM);
+                }
                 let r = self.munmap_call(new_addr, new_len);
                 if r < 0 {
                     return r;
                 }
                 (crate::uaccess::g2h(new_addr), new_addr)
             } else {
-                // SAFETY: a fresh inaccessible reservation for the move.
-                let p = unsafe {
-                    libc::mmap(
-                        MMAP_HINT as *mut libc::c_void,
-                        new_len as usize,
-                        libc::PROT_NONE,
-                        libc::MAP_ANON | libc::MAP_PRIVATE,
-                        -1,
-                        0,
-                    )
-                };
-                if p == libc::MAP_FAILED {
-                    return err(errno::ENOMEM);
+                // A fresh inaccessible reservation for the move, on a guest
+                // page.
+                match self.place(MMAP_HINT, new_len, self.page_size) {
+                    Some(p) => (p, p),
+                    None => return err(errno::ENOMEM),
                 }
-                (p as u64, p as u64)
             };
             let keep = old_len.min(new_len);
             // Code with writes owed has them made before it moves.
@@ -3520,7 +4322,7 @@ impl<P: Platform> Kernel<P> {
             {
                 if !fixed {
                     // SAFETY: the reservation made above, nothing else.
-                    unsafe { libc::munmap(dest as *mut libc::c_void, new_len as usize) };
+                    unsafe { crate::room::unmap(dest, new_len) };
                 }
                 return err(errno::ENOMEM);
             }
@@ -3617,20 +4419,8 @@ pub fn copy_object(fd: i32, offset: u64, at: u64, len: u64, prot: i32) -> Result
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
     let delta = offset % page;
     let span = (delta + len) as usize;
-    // SAFETY: a new shared read-only mapping of the object, unmapped below.
-    let src = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            span,
-            libc::PROT_READ,
-            libc::MAP_SHARED,
-            fd,
-            (offset - delta) as libc::off_t,
-        )
-    };
-    if src == libc::MAP_FAILED {
-        return Err(crate::host::errno_to_linux(crate::host::last_errno()));
-    }
+    let src = crate::hostmap::HostMap::file(fd, offset - delta, span, libc::PROT_READ, true)
+        .map_err(crate::host::errno_to_linux)?;
     // SAFETY: `[at, at + len)` is the caller's new memory, made writable
     // for the copy and given its protections after; `src` maps `span`
     // bytes, `len` of them from `delta`.
@@ -3640,14 +4430,13 @@ pub fn copy_object(fd: i32, offset: u64, at: u64, len: u64, prot: i32) -> Result
             libc::mprotect(at as *mut libc::c_void, len as usize, prot | libc::PROT_WRITE);
         }
         std::ptr::copy_nonoverlapping(
-            (src as *const u8).add(delta as usize),
+            (src.addr() as *const u8).add(delta as usize),
             at as *mut u8,
             len as usize,
         );
         if !writable {
             libc::mprotect(at as *mut libc::c_void, len as usize, prot);
         }
-        libc::munmap(src, span);
     }
     Ok(())
 }
@@ -3741,6 +4530,380 @@ fn region_file(_addr: u64) -> Option<Vec<u8>> {
     None
 }
 
+impl Ranges {
+    /// The sets, in [`crate::mmgroup::Change::sets`]'s order, each one's
+    /// pieces within the range `len` bytes long at host address `host`
+    /// and guest address `guest` (by the addresses it keeps).
+    fn sets_in(&self, host: u64, guest: u64, len: u64) -> Vec<Vec<(u64, u64)>> {
+        let (hend, gend) = (host.saturating_add(len), guest.saturating_add(len));
+        let mut v = Vec::with_capacity(8);
+        for set in [&self.guest, &self.file_views, &self.wipe_on_fork] {
+            v.push(pieces_of(set, host, hend).into_vec());
+        }
+        for set in [&self.grows_down, &self.poisoned, &self.dont_dump, &self.dont_fork, &self.guard]
+        {
+            v.push(pieces_of(set, guest, gend).into_vec());
+        }
+        v
+    }
+
+    /// Make the sets hold `sets` ([`Ranges::sets_in`]'s) within that
+    /// range, and nothing else there.
+    fn set_sets(&mut self, host: u64, guest: u64, len: u64, sets: &[Vec<(u64, u64)>]) {
+        let ours = [
+            (&mut self.guest, host),
+            (&mut self.file_views, host),
+            (&mut self.wipe_on_fork, host),
+            (&mut self.grows_down, guest),
+            (&mut self.poisoned, guest),
+            (&mut self.dont_dump, guest),
+            (&mut self.dont_fork, guest),
+            (&mut self.guard, guest),
+        ];
+        for ((set, at), theirs) in ours.into_iter().zip(sets) {
+            remove_range(set, at, len);
+            for &(s, e) in theirs {
+                add_range(set, s, e - s);
+            }
+        }
+        if sets.get(1).is_some_and(|v| !v.is_empty()) {
+            ANY_VIEWS.store(true, Ordering::SeqCst);
+        }
+        if sets.get(3).is_some_and(|v| !v.is_empty()) {
+            ANY_GROWS_DOWN.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Where a member's memory comes from as it takes on another's change
+/// ([`adopt`]): the address space of the member that made it.
+pub trait Source {
+    /// Map host range `[host, host + len)` of the source here, at the same
+    /// address, shared, with its protections, over what is there at once:
+    /// this process's guest memory (`mine`, the pieces of the range it
+    /// has) and the room. Anything else there (fwe's own) is not mapped
+    /// over, and the call fails.
+    fn map(&self, host: u64, len: u64, mine: &[(u64, u64)]) -> Result<(), i32>;
+    /// The source's host protections in `[host, host + len)`, as `(start,
+    /// end, prot)` pieces.
+    fn protections(&self, host: u64, len: u64) -> Result<Vec<(u64, u64, libc::c_int)>, i32>;
+}
+
+/// The parts of `[start, end)` outside `by` (ranges in address order).
+pub fn uncovered(start: u64, end: u64, by: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    let mut at = start;
+    for &(s, e) in by {
+        if e <= at || s >= end {
+            continue;
+        }
+        if s > at {
+            out.push((at, s));
+        }
+        at = at.max(e);
+    }
+    if at < end {
+        out.push((at, end));
+    }
+    out
+}
+
+/// Make this process's address space what `changes` say another member's
+/// is ([`crate::mmgroup`]), its memory mapped from `source`. The caller
+/// drops the translations of code in the changed ranges first, and
+/// registers the ranges whose code runs by translation after.
+pub fn adopt(changes: &[crate::mmgroup::Change], source: &dyn Source) -> Result<(), i32> {
+    use crate::mmgroup::Kind;
+    count_protection_change();
+    let mut result = Ok(());
+    for c in changes {
+        let len = c.end - c.start;
+        let host = crate::uaccess::g2h(c.start);
+        let mut ranges = lock_ranges();
+        match c.kind {
+            Kind::Memory => {
+                // The other member's memory takes the place of this one's
+                // at once, mapped over it, as Linux's other threads see a
+                // change: before it or after, never with nothing there (a
+                // fetch there would fault, a copy fail). Where the other has
+                // none (it unmapped), this one's goes back to the room.
+                // fwe's own stays.
+                let mine: Vec<(u64, u64)> =
+                    pieces_of(&ranges.guest, host, host + len).into_iter().collect();
+                let new = c.guest();
+                for &(s, e) in &mine {
+                    for (gs, ge) in uncovered(s, e, new) {
+                        // SAFETY: guest memory the other member unmapped,
+                        // as this one's now is.
+                        unsafe { crate::room::unmap(gs, ge - gs) };
+                    }
+                }
+                crate::lazycode::unmapped(host, len);
+                for &(s, e) in new {
+                    let over: Vec<(u64, u64)> = mine
+                        .iter()
+                        .map(|&(ms, me)| (ms.max(s), me.min(e)))
+                        .filter(|&(a, b)| a < b)
+                        .collect();
+                    if let Err(e) = source.map(s, e - s, &over) {
+                        result = Err(e);
+                    }
+                }
+            }
+            Kind::Protections => {
+                for &(s, e) in c.guest() {
+                    match source.protections(s, e - s) {
+                        Ok(pieces) => {
+                            for (from, to, prot) in pieces {
+                                // SAFETY: guest memory, given the
+                                // protections the other member's has.
+                                unsafe {
+                                    libc::mprotect(
+                                        from as *mut libc::c_void,
+                                        (to - from) as usize,
+                                        prot,
+                                    )
+                                };
+                            }
+                        }
+                        Err(e) => result = Err(e),
+                    }
+                }
+            }
+            Kind::Records => {}
+        }
+        ranges.set_sets(host, c.start, len, &c.sets);
+        drop(ranges);
+        let mut record = crate::maps::record();
+        record.replace(c.start, c.end, c.areas.clone());
+        record.set_whole(c.reservation, c.lock_future);
+        drop(record);
+        crate::mmgroup::set_brk(c.brk);
+    }
+    count_protection_change();
+    crate::maps::publish();
+    result
+}
+
+/// Make this process's records of its address space what `changes` say
+/// another member's are ([`crate::mmgroup`]): the mappings, the break and
+/// what the whole space keeps. For a backend whose guest memory is its own
+/// (the VM backend's, which [`adopt`]'s host mappings do not reach), which
+/// makes the memory so itself.
+pub fn adopt_records(changes: &[crate::mmgroup::Change]) {
+    for c in changes {
+        let mut record = crate::maps::record();
+        record.replace(c.start, c.end, c.areas.clone());
+        record.set_whole(c.reservation, c.lock_future);
+        drop(record);
+        crate::mmgroup::set_brk(c.brk);
+    }
+    crate::maps::publish();
+}
+
+impl<P: Platform> Kernel<P> {
+    /// Call `n` with arguments `a`, which can change the address space,
+    /// made with the group's lock `held` and passed on to the group's other
+    /// members ([`crate::mmgroup`]).
+    pub(crate) fn in_shared_space(
+        &mut self,
+        n: u64,
+        a: [u64; 6],
+        held: crate::mmgroup::Held,
+    ) -> i64 {
+        if let Some(b) = crate::mmgroup::take_brk() {
+            self.brk = b;
+        }
+        let brk = self.brk.current;
+        let before = self.touched(n, &a, None, brk);
+        let r = self.dispatch(n, a);
+        let mut ranges = before;
+        ranges.extend(self.touched(n, &a, Some(r), brk));
+        self.share(&ranges);
+        drop(held);
+        r
+    }
+
+    /// The ranges call `n` with arguments `a` touched (guest addresses),
+    /// and how: known before it runs (`r` none) and after it ran (`r` its
+    /// result). `brk` is the break before it.
+    fn touched(
+        &self,
+        n: u64,
+        a: &[u64; 6],
+        r: Option<i64>,
+        brk: u64,
+    ) -> Vec<(u64, u64, crate::mmgroup::Kind)> {
+        use crate::mmgroup::Kind::{Memory, Protections, Records};
+        use fwe_abi::nr;
+        let page = |x: u64| x & !(self.page_size - 1);
+        let span = |start: u64, len: u64| (page(start), self.page_up(start.saturating_add(len)));
+        let mapping_at = |addr: u64| crate::maps::record().span_at(addr);
+        let mut v = Vec::new();
+        match (n, r) {
+            (nr::SHMDT, None) => v.extend(mapping_at(a[0]).map(|(s, e)| (s, e, Memory))),
+            (nr::MREMAP, None) => {
+                let (s, e) = span(a[0], a[1]);
+                v.push((s, e, Memory));
+            }
+            (_, None) => {}
+            (nr::MMAP, Some(r)) => {
+                // A failed `MAP_FIXED` might have unmapped what was there; a
+                // failed `MAP_FIXED_NOREPLACE` changed nothing.
+                let fixed = a[3] & mman::MAP_FIXED != 0;
+                if r >= 0 {
+                    let (s, e) = span(r as u64, a[1]);
+                    v.push((s, e, Memory));
+                } else if fixed {
+                    let (s, e) = span(a[0], a[1]);
+                    v.push((s, e, Memory));
+                }
+            }
+            (nr::MREMAP, Some(r)) if r >= 0 => {
+                let (s, e) = span(r as u64, a[2]);
+                v.push((s, e, Memory));
+            }
+            (nr::SHMAT, Some(r)) if r >= 0 => {
+                v.extend(mapping_at(r as u64).map(|(s, e)| (s, e, Memory)));
+            }
+            (nr::BRK, Some(_)) => {
+                let (old, new) = (brk, self.brk.current);
+                let (s, e) = (page(old.min(new)), self.page_up(old.max(new)));
+                v.push((s, e, Memory));
+            }
+            (nr::MUNMAP | nr::REMAP_FILE_PAGES, Some(_)) => {
+                let (s, e) = span(a[0], a[1]);
+                v.push((s, e, Memory));
+            }
+            (nr::MPROTECT | nr::PKEY_MPROTECT, Some(_)) => {
+                let (s, e) = span(a[0], a[1]);
+                v.push((s, e, Protections));
+            }
+            (nr::MADVISE, Some(_)) => {
+                let (s, e) = span(a[0], a[1]);
+                v.push((s, e, madvise_kind(a[2])));
+            }
+            (nr::MLOCK | nr::MLOCK2 | nr::MUNLOCK | nr::MSEAL, Some(_)) => {
+                let (s, e) = span(a[0], a[1]);
+                v.push((s, e, Records));
+            }
+            (nr::MLOCKALL | nr::MUNLOCKALL, Some(_)) => {
+                let areas = crate::maps::record().areas();
+                if let (Some(f), Some(l)) = (areas.first(), areas.last()) {
+                    v.push((f.start, l.end, Records));
+                }
+            }
+            (nr::PRCTL, Some(_)) if a[0] == fwe_abi::prctl::PR_SET_VMA => {
+                let (s, e) = span(a[2], a[3]);
+                v.push((s, e, Records));
+            }
+            // `PR_SET_MM`: the break, which every change carries.
+            (_, Some(_)) => v.push((0, 0, Records)),
+        }
+        v
+    }
+
+    /// Pass the state of `ranges` (guest addresses, and what changed in
+    /// them) on to the group's other members, which make theirs so.
+    pub(crate) fn share(&mut self, ranges: &[(u64, u64, crate::mmgroup::Kind)]) {
+        if ranges.is_empty() || crate::mmgroup::group() == 0 {
+            return;
+        }
+        let (reservation, lock_future) = crate::maps::record().whole();
+        let changes: Vec<crate::mmgroup::Change> = ranges
+            .iter()
+            .map(|&(start, end, kind)| {
+                let len = end.saturating_sub(start);
+                let host = crate::uaccess::g2h(start);
+                crate::mmgroup::Change {
+                    kind,
+                    start,
+                    end: start + len,
+                    areas: crate::maps::record().areas_in(start, start + len),
+                    sets: lock_ranges().sets_in(host, start, len),
+                    brk: self.brk,
+                    reservation,
+                    lock_future,
+                    code: self.platform.code_in(host, len),
+                }
+            })
+            .collect();
+        if let Err(e) = self.platform.share(&changes) {
+            self.tracer.note(&format!("address space not passed on to the group: errno {e}"));
+        }
+    }
+
+    /// Whether any of host range `[host, host + len)` is memory of another
+    /// member's that is not the guest's: fwe's own there, which the
+    /// guest's mapping would have to replace.
+    fn others_hold(&self, host: u64, len: u64) -> bool {
+        crate::mmgroup::group() != 0
+            && self.platform.others_hold(host, len, guest_pieces(host, len).as_slice())
+    }
+
+    /// A place for `len` bytes on an `align` boundary near `hint`, reserved
+    /// inaccessible, as [`Self::aligned_place`] gives one: in a group, one
+    /// free in every member (a place another member's fwe holds is kept
+    /// reserved while another is looked for, then let go).
+    fn place(&self, hint: u64, len: u64, align: u64) -> Option<u64> {
+        if crate::mmgroup::group() == 0 {
+            return Self::aligned_place(hint, len, align);
+        }
+        // A hint all free in the guest's room (in every member, each of
+        // which holds its own), taken as Linux takes a free hint.
+        if hint != MMAP_HINT && hint.is_multiple_of(align) && crate::room::claim(hint, len) {
+            if !self.others_hold(hint, len) {
+                return Some(hint);
+            }
+            // SAFETY: the place just claimed, nothing else.
+            unsafe { crate::room::unmap(hint, len) };
+        }
+        let mut taken = Vec::new();
+        let mut found = None;
+        for _ in 0..64 {
+            let Some(at) = Self::aligned_place(hint, len, align) else { break };
+            if !self.others_hold(at, len) {
+                found = Some(at);
+                break;
+            }
+            taken.push(at);
+        }
+        for at in taken {
+            // SAFETY: reservations just made, nothing else.
+            unsafe { crate::room::unmap(at, len) };
+        }
+        found
+    }
+}
+
+/// What `madvise` advice `advice` changes ([`crate::mmgroup::Kind`]).
+fn madvise_kind(advice: u64) -> crate::mmgroup::Kind {
+    use crate::mmgroup::Kind;
+    match advice {
+        mman::MADV_DONTNEED | mman::MADV_DONTNEED_LOCKED | mman::MADV_REMOVE => Kind::Memory,
+        mman::MADV_GUARD_INSTALL | mman::MADV_GUARD_REMOVE | mman::MADV_HWPOISON => {
+            Kind::Protections
+        }
+        _ => Kind::Records,
+    }
+}
+
+#[cfg(test)]
+mod uncovered_tests {
+    use super::uncovered;
+
+    /// The parts of a range that ranges in address order leave: before,
+    /// between and after them, none where they cover it.
+    #[test]
+    fn the_parts_left() {
+        assert_eq!(uncovered(10, 50, &[]), vec![(10, 50)]);
+        assert_eq!(uncovered(10, 50, &[(0, 15), (20, 30), (45, 60)]), vec![(15, 20), (30, 45)]);
+        assert_eq!(uncovered(10, 50, &[(0, 100)]), vec![]);
+        assert_eq!(uncovered(10, 50, &[(0, 10), (50, 60)]), vec![(10, 50)]);
+        assert_eq!(uncovered(10, 50, &[(20, 30), (25, 40)]), vec![(10, 20), (40, 50)]);
+    }
+}
+
 #[cfg(test)]
 mod limit_tests {
     use super::fits;
@@ -3765,5 +4928,36 @@ mod limit_tests {
         let valgrind = Memory { data: 0, ..data };
         assert!(fits(valgrind, page, 0, 0, 8 * page, true));
         assert!(!fits(valgrind, page, 0, 0, 9 * page, true));
+    }
+}
+
+#[cfg(test)]
+mod pieces_tests {
+    use super::{BTreeMap, Pieces, add_range, pieces_of};
+
+    /// A set's pieces within a range: in address order, clipped to it,
+    /// whatever the set holds below and above, the same as every range of
+    /// the set looked at in turn.
+    #[test]
+    fn the_pieces_within_a_range_are_found_from_its_end_down() {
+        let mut set = BTreeMap::new();
+        for (at, len) in [(0x1000, 0x1000), (0x3000, 0x2000), (0x6000, 0x1000), (0x9000, 0x1000)] {
+            add_range(&mut set, at, len);
+        }
+        let every = |start: u64, end: u64| -> Vec<(u64, u64)> {
+            set.iter()
+                .filter(|&(&s, &e)| s < end && e > start)
+                .map(|(&s, &e)| (s.max(start), e.min(end)))
+                .collect()
+        };
+        for (start, end) in
+            [(0, 0x1_0000), (0x3800, 0x6800), (0x2000, 0x3000), (0x6000, 0x7000), (0x4000, 0x4800)]
+        {
+            let found = pieces_of(&set, start, end);
+            assert_eq!(found.as_slice(), every(start, end).as_slice(), "{start:#x}..{end:#x}");
+            assert_eq!(found.clone().into_iter().collect::<Vec<_>>(), every(start, end));
+        }
+        assert_eq!(pieces_of(&set, 0x2000, 0x3000), Pieces::One(None));
+        assert_eq!(pieces_of(&set, 0x6000, 0x7000), Pieces::One(Some((0x6000, 0x7000))));
     }
 }

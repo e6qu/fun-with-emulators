@@ -416,21 +416,16 @@ mod imp {
 
     /// Map counter memory `mfd`: where.
     fn map_shared(mfd: i32) -> Result<usize, i32> {
-        // SAFETY: a shared mapping of fwe's own counter memory.
-        let p = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                std::mem::size_of::<Shared>(),
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                mfd,
-                0,
-            )
-        };
-        if p == libc::MAP_FAILED {
-            return Err(crate::host::errno_to_linux(crate::host::last_errno()));
-        }
-        Ok(p as usize)
+        let map = crate::hostmap::HostMap::file(
+            mfd,
+            0,
+            std::mem::size_of::<Shared>(),
+            libc::PROT_READ | libc::PROT_WRITE,
+            true,
+        )
+        .map_err(crate::host::errno_to_linux)?;
+        // Kept by the eventfd, which lets it go as it is closed.
+        Ok(map.keep())
     }
 
     /// Run `f` on the counter at `shared` under its lock (shared with every
@@ -1328,8 +1323,8 @@ mod imp {
                     libc::close(e.wfd);
                     libc::close(e.mfd);
                     // This process's mapping of the counter (another that
-                    // shares it keeps its own).
-                    libc::munmap(e.shared as *mut libc::c_void, std::mem::size_of::<Shared>());
+                    // shares it keeps its own), which `map_shared` kept.
+                    drop(crate::hostmap::HostMap::reclaim(e.shared, std::mem::size_of::<Shared>()));
                 }
                 // The descriptor; its schedule goes with the last that is it.
                 Special::Timer(_) => {

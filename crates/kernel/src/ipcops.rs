@@ -100,6 +100,7 @@ impl<P: Platform> Kernel<P> {
     pub(crate) fn sys_shmget(&mut self, key: u64, size: u64, flags: u64) -> i64 {
         let me = crate::host::pid().get();
         let creds = self.creds.clone();
+        let page = self.page_size;
         self.ipc_get(
             Kind::Shm,
             key as i32,
@@ -118,11 +119,11 @@ impl<P: Platform> Kernel<P> {
                     .objs
                     .values()
                     .filter_map(|o| match &o.body {
-                        Body::Shm(s) => Some(s.size.div_ceil(4096)),
+                        Body::Shm(s) => Some(s.size.div_ceil(page)),
                         _ => None,
                     })
                     .sum();
-                if pages.saturating_add(size.div_ceil(4096)) > t.shmall() {
+                if pages.saturating_add(size.div_ceil(page)) > t.shmall() {
                     return Err(errno::ENOSPC);
                 }
                 if flags & ipc::SHM_HUGETLB != 0 {
@@ -216,11 +217,12 @@ impl<P: Platform> Kernel<P> {
         let locked = s.locked.is_some();
         drop(t);
         let mut at = addr;
-        if at & (ipc::SHMLBA - 1) != 0 {
+        let lba = ipc::shmlba();
+        if at & (lba - 1) != 0 {
             if flags & ipc::SHM_RND == 0 {
                 return err(errno::EINVAL);
             }
-            at &= !(ipc::SHMLBA - 1);
+            at &= !(lba - 1);
         }
         let mut map = fwe_abi::mman::MAP_SHARED;
         if at != 0 {
@@ -430,7 +432,8 @@ impl<P: Platform> Kernel<P> {
                 let lock = cmd == ipc::SHM_LOCK;
                 let creds = self.creds.clone();
                 let limit = crate::syscalls::own_limit_of(fwe_abi::resource::RLIMIT_MEMLOCK);
-                match r.update(|t| shm_lock(t, id, lock, &creds, limit)) {
+                let page = self.page_size;
+                match r.update(|t| shm_lock(t, id, lock, &creds, limit, page)) {
                     Ok(()) => {
                         // This process's attachments wired, or unwired; the
                         // others' are as they attach.
@@ -999,8 +1002,8 @@ fn huge_segment(flags: u64, creds: &crate::creds::Creds) -> Result<(), i32> {
 }
 
 /// `SHM_LOCK` (`lock`) or `SHM_UNLOCK` of segment `id` in table `t` by a
-/// caller with `creds` and a `RLIMIT_MEMLOCK` of `limit`, as Linux's
-/// `shmctl_do_lock`: without `CAP_IPC_LOCK` in the user namespace owning
+/// caller with `creds` and a `RLIMIT_MEMLOCK` of `limit`, in pages of
+/// `page` bytes, as Linux's `shmctl_do_lock`: without `CAP_IPC_LOCK` in the user namespace owning
 /// the IPC namespace, only by the segment's owner or creator, and locking
 /// only with a limit above 0 (`EPERM`). A segment newly locked charges its
 /// pages to the caller's user, whose locked segments need to fit the limit
@@ -1013,6 +1016,7 @@ fn shm_lock(
     lock: bool,
     creds: &crate::creds::Creds,
     limit: u64,
+    page: u64,
 ) -> Result<(), i32> {
     let capable = creds.has_in(&ipc::owner(), crate::caps::CAP_IPC_LOCK);
     let o = t.get(Kind::Shm, id)?;
@@ -1032,17 +1036,17 @@ fn shm_lock(
     if s.locked.is_some() {
         return Ok(());
     }
-    let pages = s.size.div_ceil(4096);
+    let pages = s.size.div_ceil(page);
     let user = creds.euid;
     let charged: u64 = t
         .objs
         .values()
         .filter_map(|o| match &o.body {
-            Body::Shm(s) if s.locked == Some(user) => Some(s.size.div_ceil(4096)),
+            Body::Shm(s) if s.locked == Some(user) => Some(s.size.div_ceil(page)),
             _ => None,
         })
         .sum();
-    let allowed = if limit == fwe_abi::resource::RLIM_INFINITY { u64::MAX } else { limit / 4096 };
+    let allowed = if limit == fwe_abi::resource::RLIM_INFINITY { u64::MAX } else { limit / page };
     if charged.saturating_add(pages) > allowed && !creds.has(crate::caps::CAP_IPC_LOCK) {
         return Err(errno::ENOMEM);
     }
@@ -1146,11 +1150,11 @@ mod tests {
         let b = t.create(Kind::Shm, 2, perm, seg(2 * 4096), 10).unwrap();
         let owner = user(1000);
         let limit = 4 * 4096;
-        assert_eq!(shm_lock(&mut t, a, true, &user(1001), limit), Err(errno::EPERM));
-        assert_eq!(shm_lock(&mut t, a, true, &owner, 0), Err(errno::EPERM));
-        assert_eq!(shm_lock(&mut t, a, true, &owner, limit), Ok(()));
-        assert_eq!(shm_lock(&mut t, a, true, &owner, limit), Ok(()));
-        assert_eq!(shm_lock(&mut t, b, true, &owner, limit), Err(errno::ENOMEM));
+        assert_eq!(shm_lock(&mut t, a, true, &user(1001), limit, 4096), Err(errno::EPERM));
+        assert_eq!(shm_lock(&mut t, a, true, &owner, 0, 4096), Err(errno::EPERM));
+        assert_eq!(shm_lock(&mut t, a, true, &owner, limit, 4096), Ok(()));
+        assert_eq!(shm_lock(&mut t, a, true, &owner, limit, 4096), Ok(()));
+        assert_eq!(shm_lock(&mut t, b, true, &owner, limit, 4096), Err(errno::ENOMEM));
         let mut e = crate::snapshot::Enc::new();
         crate::shared::Data::encode(&t, &mut e);
         let bytes = e.into_bytes();
@@ -1158,10 +1162,10 @@ mod tests {
         let Body::Shm(s) = &back.objs[&(Kind::Shm as u8, a)].body else { panic!() };
         assert_eq!(s.locked, Some(1000));
         // Unlocking needs no limit, and gives the pages back.
-        assert_eq!(shm_lock(&mut t, a, false, &owner, 0), Ok(()));
-        assert_eq!(shm_lock(&mut t, b, true, &owner, limit), Ok(()));
+        assert_eq!(shm_lock(&mut t, a, false, &owner, 0, 4096), Ok(()));
+        assert_eq!(shm_lock(&mut t, b, true, &owner, limit, 4096), Ok(()));
         // With `CAP_IPC_LOCK`, any segment, past the limit.
-        assert_eq!(shm_lock(&mut t, a, true, &Creds::default(), 4096), Ok(()));
+        assert_eq!(shm_lock(&mut t, a, true, &Creds::default(), 4096, 4096), Ok(()));
     }
 
     /// A `SHM_HUGETLB` segment: of a size the hardware has, by a caller

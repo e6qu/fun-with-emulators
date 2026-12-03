@@ -817,8 +817,8 @@ impl<P: Platform> Kernel<P> {
                         return self.open_proc_link(dirfd as i32, &path, flags);
                     }
                     // Follow the link, from the directory it is in.
-                    let target = self.fs().link_target(dirfd as i32, &path, &target);
-                    self.open_path(fcntl::AT_FDCWD as u64, target, flags, mode)
+                    let (at, target) = self.fs().link_target(dirfd as i32, &path, &target);
+                    self.open_path(at as u64, target, flags, mode)
                 }
                 crate::procfs::Entry::Fd { fd, target } => {
                     if flags & fcntl::O_NOFOLLOW != 0 {
@@ -827,6 +827,11 @@ impl<P: Platform> Kernel<P> {
                     // A descriptor of a link: followed, a link again.
                     if crate::fdmarks::proc_link(fd).is_some() {
                         return self.open_proc_link(dirfd as i32, &path, flags);
+                    }
+                    // A file of fwe's store (a memfd's, a tmpfs's): a new
+                    // description of it, as Linux opens the file again.
+                    if let Some(file) = crate::filestore::desc::of(fd) {
+                        return self.reopen_stored(fd, file, flags);
                     }
                     if crate::fs::has_path(fd, &target) {
                         // Reopen the file, as Linux does: the same one, in
@@ -839,11 +844,6 @@ impl<P: Platform> Kernel<P> {
                             return err(e);
                         }
                         return reopen(fd, flags);
-                    }
-                    // A file of fwe's store (a memfd's): a new description
-                    // of it, as Linux opens the file again.
-                    if let Some(file) = crate::filestore::desc::of(fd) {
-                        return self.reopen_stored(fd, file, flags);
                     }
                     // A pipe, socket or the like: a new descriptor for it.
                     let cmd = if flags & fcntl::O_CLOEXEC != 0 {
@@ -1652,7 +1652,9 @@ impl<P: Platform> Kernel<P> {
 
     /// `st`, a synthetic file's, owned as Linux owns the files of
     /// `/proc/<pid>`: by the process's effective user and group (root's,
-    /// for a process that is not dumpable).
+    /// for a process that is not dumpable); and timed as Linux times them,
+    /// when their inodes are made, which is the process's start here
+    /// (runsc takes its own start from `/proc/self/status`'s).
     fn proc_owned(&self, dirfd: i32, path: &[u8], mut st: Stat) -> Stat {
         // A dumpable process's files are its effective user's and group's;
         // another's are root's of its user namespace (Linux's
@@ -1664,7 +1666,19 @@ impl<P: Platform> Kernel<P> {
                 crate::userns::root_of(ns)
             }
         };
-        let owner = match self.fs().proc_target(dirfd, path) {
+        let target = self.fs().proc_target(dirfd, path);
+        let started = match &target {
+            Some((None, _)) => crate::procreg::own_start(),
+            Some((Some(Some(host)), _)) => crate::procreg::start_time(*host),
+            _ => None,
+        };
+        if let Some(us) = started {
+            let (sec, nsec) = ((us / 1_000_000) as i64, (us % 1_000_000) * 1000);
+            (st.st_atime, st.st_atime_nsec) = (sec, nsec);
+            (st.st_mtime, st.st_mtime_nsec) = (sec, nsec);
+            (st.st_ctime, st.st_ctime_nsec) = (sec, nsec);
+        }
+        let owner = match target {
             Some((None, _)) => Some(owner_of(
                 crate::coredump::dumpable(),
                 (self.creds.euid, self.creds.egid),
@@ -1725,8 +1739,8 @@ impl<P: Platform> Kernel<P> {
                         return Err(errno::ELOOP);
                     }
                     // /proc/self/exe and the like follow to the real target.
-                    let target = self.fs().link_target(dirfd, path, &t);
-                    return self.linux_stat_attrs(fcntl::AT_FDCWD as i32, &target, true, depth + 1);
+                    let (at, target) = self.fs().link_target(dirfd, path, &t);
+                    return self.linux_stat_attrs(at, &target, true, depth + 1);
                 }
                 Entry::Symlink(t) => synth_stat(st::S_IFLNK | 0o777, t.len() as u64),
                 Entry::Fd { fd, .. } if follow => {
@@ -3437,8 +3451,12 @@ impl<P: Platform> Kernel<P> {
         let in_proc = crate::mounts::join(b"/proc", &fs_path);
         let (Some(Some(host)), sub) = crate::fs::proc_target_of(&in_proc)? else { return None };
 
-        // Linux's `PTRACE_MODE_READ_FSCREDS`.
-        if !crate::procpid::TRACER_ONLY.contains(&&sub[..]) || self.may_access(host, false, true) {
+        // Linux's `PTRACE_MODE_READ_FSCREDS`: also for a path through
+        // another process's root or working directory.
+        let through = sub.starts_with(b"/root/") || sub.starts_with(b"/cwd/");
+        if !(through || crate::procpid::TRACER_ONLY.contains(&&sub[..]))
+            || self.may_access(host, false, true)
+        {
             return None;
         }
         Some(errno::EACCES)
@@ -4782,7 +4800,7 @@ fn reopen(fd: i32, flags: u64) -> i64 {
         // Through a detached tree's descriptor: a file open in that tree's
         // mount, with its flags (a read-only clone stays read-only).
         Some((id, mflags, fstype)) => crate::fdmarks::opened_in_tree(new, id, mflags, fstype),
-        None => crate::fdmarks::duplicated(fd, new),
+        None => crate::fdmarks::reopened(fd, new),
     }
     new as i64
 }
@@ -5222,31 +5240,17 @@ fn drop_cached(fd: i32, offset: u64, len: u64, size: u64) {
         return;
     }
     let span = (end - start) as usize;
-    let map = |fd: i32| {
-        // SAFETY: a fresh read-only shared mapping of part of the file.
-        let m = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                span,
-                libc::PROT_READ,
-                libc::MAP_SHARED,
-                fd,
-                start as libc::off_t,
-            )
-        };
-        (m != libc::MAP_FAILED).then_some(m)
-    };
-    match map(fd) {
-        // SAFETY: the mapping made above, synced, invalidated and unmapped.
-        Some(m) => unsafe {
-            libc::msync(m, span, libc::MS_SYNC | libc::MS_INVALIDATE);
-            libc::munmap(m, span);
+    match crate::hostmap::HostMap::file(fd, start, span, libc::PROT_READ, true) {
+        // SAFETY: the mapping's own bytes, synced and invalidated; it is
+        // unmapped as it is dropped.
+        Ok(m) => unsafe {
+            libc::msync(m.ptr(), span, libc::MS_SYNC | libc::MS_INVALIDATE);
         },
         // A write-only descriptor cannot be mapped, and fwe opens no other
         // of the file ([`crate::reclocks`]): its changes are written back,
         // its pages left.
         // SAFETY: plain host call on the guest's descriptor.
-        None => unsafe {
+        Err(_) => unsafe {
             libc::fsync(fd);
         },
     }

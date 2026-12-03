@@ -282,6 +282,13 @@ impl<P: Platform> Kernel<P> {
     }
 
     pub(crate) fn dispatch(&mut self, n: u64, a: [u64; 6]) -> i64 {
+        // A change of an address space other processes share is made
+        // under their lock, and passed on to them ([`crate::mmgroup`]).
+        if crate::mmgroup::changes_memory(n, &a)
+            && let Some(held) = crate::mmgroup::lock()
+        {
+            return self.in_shared_space(n, a, held);
+        }
         // Counted before and after, for a fault to tell whether protections
         // changed while it was taken ([`crate::mm::protection_changes`]).
         let memory = changes_mappings(n);
@@ -369,7 +376,7 @@ impl<P: Platform> Kernel<P> {
         target_os = "macos",
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
-    fn dispatch_call(&mut self, n: u64, a: [u64; 6]) -> i64 {
+    pub(crate) fn dispatch_call(&mut self, n: u64, a: [u64; 6]) -> i64 {
         if shares(n) {
             return self.shared_call(n, a);
         }
@@ -398,6 +405,7 @@ impl<P: Platform> Kernel<P> {
             }
             nr::CLOSE => {
                 let fd = a[0] as i32;
+                let _numbers = crate::fdtable::numbers_held();
                 crate::epoll::closed(fd);
                 crate::mountwatch::closed(fd);
                 crate::atime::closed(fd);
@@ -905,17 +913,17 @@ impl<P: Platform> Kernel<P> {
             nr::SETPRIORITY => self.sys_setpriority(a[0], a[1] as i32, a[2] as i32),
             nr::CAPGET => self.sys_capget(a[0], a[1]),
             nr::SECCOMP => self.sys_seccomp(a[0], a[1], a[2]),
-            // `CAP_BPF` or `CAP_SYS_ADMIN`, as Linux's `bpf_capable`, unless
-            // `kernel.unprivileged_bpf_disabled` is 0 and the command one
-            // Linux then leaves to anyone.
-            nr::BPF
-                if !self.creds.has(crate::caps::CAP_SYS_ADMIN)
-                    && !self.creds.has(crate::caps::CAP_BPF)
-                    && !crate::bpf::unprivileged_allows(a[0], a[1]) =>
-            {
-                err(errno::EPERM)
+            // `CAP_BPF` or `CAP_SYS_ADMIN`, as Linux's `bpf_capable`, for
+            // what Linux leaves to them (see `bpf::unprivileged_allows`).
+            nr::BPF => {
+                let capable = self.creds.has(crate::caps::CAP_SYS_ADMIN)
+                    || self.creds.has(crate::caps::CAP_BPF);
+                if !capable && !crate::bpf::unprivileged_allows(a[0], a[1]) {
+                    err(errno::EPERM)
+                } else {
+                    crate::bpf::sys_bpf(a[0], a[1], a[2], capable)
+                }
             }
-            nr::BPF => crate::bpf::sys_bpf(a[0], a[1], a[2]),
             nr::CAPSET => self.sys_capset(a[0], a[1]),
             nr::VHANGUP => self.sys_vhangup(),
             nr::READAHEAD => self.sys_readahead(a[0]),
@@ -1352,8 +1360,10 @@ impl<P: Platform> Kernel<P> {
         if unsafe { libc::fcntl(old as i32, libc::F_GETFD) } >= 0 {
             self.dispatch(nr::CLOSE, [new, 0, 0, 0, 0, 0]);
         }
+        let numbers = crate::fdtable::numbers_held();
         // SAFETY: plain host calls.
         let r = unsafe { libc::dup2(old as i32, new as i32) };
+        drop(numbers);
         if r >= 0 {
             crate::fdmarks::duplicated(old as i32, r);
         }
@@ -1368,8 +1378,7 @@ impl<P: Platform> Kernel<P> {
     /// `CLOSE_RANGE_CLOEXEC`, mark close-on-exec) the guest's open
     /// descriptors in `[first, last]`. fwe's own are outside the guest range.
     fn sys_close_range(&mut self, first: u32, last: u32, flags: u64) -> i64 {
-        const CLOSE_RANGE_UNSHARE: u64 = 2;
-        const CLOSE_RANGE_CLOEXEC: u64 = 4;
+        use fwe_abi::fcntl::{CLOSE_RANGE_CLOEXEC, CLOSE_RANGE_UNSHARE};
         if first > last || flags & !(CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC) != 0 {
             return err(errno::EINVAL);
         }
@@ -2374,7 +2383,7 @@ impl<P: Platform> Kernel<P> {
     /// `/proc/self/task/<tid>/status`: the process's, as thread `tid` of
     /// it shows it (its own id as `Pid`).
     pub(crate) fn task_status(&self, tid: i32) -> Vec<u8> {
-        let status = String::from_utf8_lossy(&self.self_status()).into_owned();
+        let status = String::from_utf8_lossy(&self.status_of(tid)).into_owned();
         status
             .lines()
             .map(
@@ -2390,7 +2399,14 @@ impl<P: Platform> Kernel<P> {
             .into_bytes()
     }
 
+    /// `/proc/self/status`: the process's, its signal sets its main
+    /// thread's, as Linux shows the thread group's leader's.
     pub(crate) fn self_status(&self) -> Vec<u8> {
+        self.status_of(thread::tgid())
+    }
+
+    /// The process's status, with thread `tid`'s signal sets.
+    fn status_of(&self, tid: i32) -> Vec<u8> {
         let host = crate::host::pid();
         let comm = thread::name()
             .map(|n| n[..n.iter().position(|&b| b == 0).unwrap_or(n.len())].to_vec())
@@ -2416,8 +2432,33 @@ impl<P: Platform> Kernel<P> {
                 0 => 0,
                 t => crate::pidns::to_guest(t),
             },
+            signals: Some(self.signals_of(tid)),
         };
-        crate::procpid::status(thread::tgid(), &comm, &h, &creds)
+        let ns = crate::procpid::NsNumbers::of(host.get(), None, &h, &self.fs().ns_dirs());
+        crate::procpid::status(&comm, &h, &creds, &ns)
+    }
+
+    /// Thread `tid`'s signal sets with the process's, as `status` shows
+    /// them: its pending set and mask (none of either for a thread that
+    /// is gone), the process's pending set, and which signals its
+    /// dispositions ignore and catch.
+    fn signals_of(&self, tid: i32) -> crate::procpid::Signals {
+        let (pending, blocked) = thread::signals_of(tid).unwrap_or_default();
+        let (mut ignored, mut caught) = (0, 0);
+        for (i, a) in self.sigactions.iter().enumerate() {
+            match a.handler {
+                fwe_abi::signal::SIG_DFL => {}
+                fwe_abi::signal::SIG_IGN => ignored |= 1 << i,
+                _ => caught |= 1 << i,
+            }
+        }
+        crate::procpid::Signals {
+            pending,
+            shared: thread::shared_pending(),
+            blocked,
+            ignored,
+            caught,
+        }
     }
 
     /// `sysinfo`: the host's uptime and load, and the memory `/proc/meminfo`
@@ -2677,15 +2718,9 @@ impl<P: Platform> Kernel<P> {
         0
     }
 
-    /// Set the guest's `RLIMIT_NOFILE` ([`crate::fdtable::limit_of`]), the
-    /// process's root directory descriptor moved at or above the new soft
-    /// limit first ([`crate::fs::Fs::keep_root_above`]): no thread is given its number
-    /// meanwhile.
+    /// Set the guest's `RLIMIT_NOFILE` ([`crate::fdtable::limit_of`]).
     pub(crate) fn set_nofile(&mut self, soft: u64, hard: u64) -> Result<(), i32> {
         let (soft, hard) = crate::fdtable::limit_of(soft, hard)?;
-        if let Some(fs) = self.fs.as_mut() {
-            fs.keep_root_above(soft)?;
-        }
         crate::fdtable::set_limit(soft, hard)
     }
 
@@ -2882,8 +2917,11 @@ pub(crate) unsafe fn pselect6(nfds: u64, sets: [u64; 3], timeout: u64) -> i64 {
 /// know: it is looked at each millisecond until it has room. So is a TCP
 /// socket the host reports hung up where Linux has nothing to report (its
 /// peer's end of the stream come, and not asked to read): the host's
-/// `poll` would end at once each time.
-fn poll_linux(set: &mut [libc::pollfd], ns: i64) -> Result<i32, i32> {
+/// `poll` would end at once each time. With `hangups` (`ppoll`'s), a
+/// descriptor asked nothing to read or write of ends the wait as it hangs
+/// up, as Linux's `poll` reports a hang-up whatever was asked
+/// ([`crate::thread::wait_ready_urgent_ns`]); `select` has no such event.
+fn poll_linux(set: &mut [libc::pollfd], ns: i64, hangups: bool) -> Result<i32, i32> {
     use std::time::{Duration, Instant};
     let deadline = (ns >= 0).then(|| Instant::now() + Duration::from_nanos(ns as u64));
     let mut quiet = vec![false; set.len()];
@@ -2940,7 +2978,16 @@ fn poll_linux(set: &mut [libc::pollfd], ns: i64) -> Result<i32, i32> {
         } else {
             left
         };
-        let (_, fired) = crate::thread::wait_ready_urgent_ns(&mut ask, &urgent, wait)?;
+        let ways = libc::POLLIN | libc::POLLRDNORM | libc::POLLOUT | libc::POLLWRNORM;
+        let hangup: Vec<i32> = if hangups {
+            ask.iter()
+                .filter(|p| p.fd >= 0 && p.events & (ways | libc::POLLWRBAND) == 0)
+                .map(|p| p.fd)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (_, fired) = crate::thread::wait_ready_urgent_ns(&mut ask, &urgent, &hangup, wait)?;
         for (i, p) in set.iter_mut().enumerate() {
             let host = if quiet[i] { poll_now(p) } else { ask[i].revents };
             p.revents = if synthetic[i] {
@@ -3456,9 +3503,12 @@ fn host_events(p: &mut libc::pollfd) {
 /// nothing of these files is `POLLRDBAND`: macOS gives both to a regular
 /// file, to a pipe holding data, and to a pipe or socket that has hung up
 /// (NSPR takes `POLLPRI` on its pipe for an error, and Firefox's socket
-/// thread then remakes the pipe for ever). A pipe or FIFO whose writers have gone with nothing left
-/// to read has hung up (`POLLHUP`) but is not readable; a TCP socket has
-/// hung up only once shut both ways ([`crate::net::hung_up`]).
+/// thread then remakes the pipe for ever). A pipe or FIFO whose writers
+/// have gone with nothing left to read has hung up (`POLLHUP`) but is not
+/// readable; a socket has hung up only once shut both ways
+/// ([`crate::net::hung_up`]), and one with room to write, or whose
+/// writing side is shut (a write fails at once), is writable, which the
+/// host's hang-up hides.
 fn linux_revents(p: &mut libc::pollfd) {
     if p.revents == 0 || p.revents & libc::POLLNVAL != 0 {
         return;
@@ -3486,8 +3536,14 @@ fn linux_revents(p: &mut libc::pollfd) {
         // thread's wait saw it ([`crate::thread::wait_ready_urgent_ns`]).
         libc::S_IFSOCK => {
             p.revents &= !(libc::POLLPRI | libc::POLLRDBAND);
-            if p.revents & libc::POLLHUP != 0 && !crate::net::hung_up(p.fd) {
-                p.revents &= !libc::POLLHUP;
+            if p.revents & libc::POLLHUP != 0 {
+                let (_, w) = crate::net::ways(p.fd);
+                if p.events & libc::POLLOUT != 0 && w & (libc::POLLOUT | libc::POLLHUP) != 0 {
+                    p.revents |= libc::POLLOUT;
+                }
+                if !crate::net::hung_up(p.fd) {
+                    p.revents &= !libc::POLLHUP;
+                }
             }
         }
         _ => {}
@@ -3566,7 +3622,7 @@ unsafe fn pselect6_wait(nfds: u64, sets: [u64; 3], timeout: u64) -> i64 {
         };
         first = false;
         // On time, and ended by a signal however soon it lands.
-        let n = match poll_linux(&mut fds, wait) {
+        let n = match poll_linux(&mut fds, wait, false) {
             Ok(n) => n,
             Err(e) => return err(e),
         };
@@ -3689,7 +3745,7 @@ unsafe fn ppoll_wait(fds: u64, nfds: u64, timeout: u64) -> i64 {
             })
         };
         first = false;
-        if let Err(e) = poll_linux(&mut set, wait) {
+        if let Err(e) = poll_linux(&mut set, wait, true) {
             return err(e);
         }
         for &i in &fifos {
@@ -4361,6 +4417,15 @@ fn changes_mappings(n: u64) -> bool {
 #[allow(clippy::disallowed_methods)] // tests sleep as they like
 mod tests {
     use super::*;
+
+    /// Let go of a test's own mapping, which the host placed.
+    fn unmap(at: u64, len: u64) {
+        // SAFETY: the test's own mapping, which nothing uses after.
+        #[expect(clippy::disallowed_methods, reason = "a test's own mapping, above the room")]
+        unsafe {
+            libc::munmap(at as *mut libc::c_void, len as usize)
+        };
+    }
     use crate::{Brk, Tracer};
 
     struct TestPlatform {
@@ -4457,6 +4522,90 @@ mod tests {
         assert_eq!(k.syscall(nr::MUNMAP, [g, 2 * len, 0, 0, 0, 0]), 0);
     }
 
+    /// Memory that is not the guest's (fwe's own) is unmapped space to the
+    /// guest, as Linux's address space has nothing else: `munmap` leaves
+    /// it (and succeeds), `mprotect` stops at it (`ENOMEM`, the mappings
+    /// before it changed), a fixed `mmap` cannot take it (`ENOMEM`), and to
+    /// `MAP_FIXED_NOREPLACE` it is taken (`EEXIST`), as a guest mapping is;
+    /// `MAP_FIXED_NOREPLACE` takes a free place exactly.
+    #[test]
+    fn fwes_memory_is_none_of_the_guests() {
+        use fwe_abi::mman::*;
+        let _g = mapping_lock();
+        let mut k = kernel();
+        let page = k.page_size;
+        let (anon, rw) = (MAP_PRIVATE | MAP_ANONYMOUS, PROT_READ | PROT_WRITE);
+        let own_map = crate::hostmap::HostMap::anonymous(
+            4 * page as usize,
+            libc::PROT_READ | libc::PROT_WRITE,
+        )
+        .expect("mapped");
+        let own = own_map.addr() as u64;
+        assert!(crate::mm::tests_guest_pieces(own, 4 * page).is_empty());
+        let byte = own as *mut u8;
+        // SAFETY: the test's own memory, mapped writable above.
+        unsafe { byte.write(7) };
+        let len = 4 * page;
+        assert_eq!(k.syscall(nr::MUNMAP, [own, len, 0, 0, 0, 0]), 0);
+        assert_eq!(k.syscall(nr::MPROTECT, [own, len, PROT_READ, 0, 0, 0]), err(errno::ENOMEM));
+        for (fixed, e) in [(MAP_FIXED, errno::ENOMEM), (MAP_FIXED_NOREPLACE, errno::EEXIST)] {
+            let r = k.syscall(nr::MMAP, [own, len, rw, anon | fixed, u64::MAX, 0]);
+            assert_eq!(r, err(e), "{fixed:#x}");
+        }
+        // SAFETY: the test's own memory, still mapped writable.
+        unsafe {
+            assert_eq!(byte.read(), 7);
+            byte.write(8);
+        }
+        drop(own_map);
+
+        // Three pages of the guest's, the last given back: an `mprotect`
+        // of all three changes the two, then fails.
+        let g = k.syscall(nr::MMAP, [0, 3 * page, rw, anon, u64::MAX, 0]) as u64;
+        assert_eq!(k.syscall(nr::MUNMAP, [g + 2 * page, page, 0, 0, 0, 0]), 0);
+        let r = k.syscall(nr::MPROTECT, [g, 3 * page, PROT_READ, 0, 0, 0]);
+        assert_eq!(r, err(errno::ENOMEM));
+        let areas = crate::maps::record().areas_in(g, g + 2 * page);
+        assert!(areas.iter().all(|a| a.value.prot == PROT_READ), "{areas:?}");
+        let noreplace = |k: &mut Kernel<TestPlatform>, at| {
+            k.syscall(nr::MMAP, [at, page, rw, anon | MAP_FIXED_NOREPLACE, u64::MAX, 0])
+        };
+        assert_eq!(noreplace(&mut k, g + page), err(errno::EEXIST));
+        assert_eq!(noreplace(&mut k, g + 2 * page), (g + 2 * page) as i64);
+        assert_eq!(k.syscall(nr::MUNMAP, [g, 3 * page, 0, 0, 0, 0]), 0);
+    }
+
+    /// The address space ends at `TASK_SIZE` (47 bits here), as gVisor
+    /// finds it: a fixed place past it is `ENOMEM` before one off a page is
+    /// `EINVAL`; `munmap` and a move past it are `EINVAL`; a hint past it
+    /// is no hint.
+    #[test]
+    fn the_address_space_ends_at_task_size() {
+        use fwe_abi::mman::*;
+        let _g = mapping_lock();
+        let mut k = kernel();
+        let page = k.page_size;
+        let anon = MAP_PRIVATE | MAP_ANONYMOUS;
+        for (size, want) in
+            [(1u64 << 52, errno::ENOMEM), (1 << 48, errno::ENOMEM), (1 << 39, errno::EINVAL)]
+        {
+            let r = k.syscall(
+                nr::MMAP,
+                [size - page - 1, 512, PROT_NONE, anon | MAP_FIXED, u64::MAX, 0],
+            );
+            assert_eq!(r, err(want), "{size:#x}");
+        }
+        let top = crate::mm::task_size();
+        assert_eq!(k.syscall(nr::MUNMAP, [top, page, 0, 0, 0, 0]), err(errno::EINVAL));
+        assert_eq!(k.syscall(nr::MUNMAP, [top - page, 2 * page, 0, 0, 0, 0]), err(errno::EINVAL));
+        let p = k.syscall(nr::MMAP, [top, page, PROT_READ, anon, u64::MAX, 0]);
+        assert!(p > 0 && (p as u64) < top, "{p:#x}");
+        let moved =
+            k.syscall(nr::MREMAP, [p as u64, page, page, MREMAP_MAYMOVE | MREMAP_FIXED, top, 0]);
+        assert_eq!(moved, err(errno::EINVAL));
+        assert_eq!(k.syscall(nr::MUNMAP, [p as u64, page, 0, 0, 0, 0]), 0);
+    }
+
     #[test]
     fn fixed_mappings_below_mmap_min_addr_need_rawio() {
         use fwe_abi::mman::{MAP_ANONYMOUS, MAP_FIXED, MAP_FIXED_NOREPLACE, MAP_PRIVATE};
@@ -4499,6 +4648,36 @@ mod tests {
         assert!(bad.restore_exec_state(&state[..state.len() - 1]).is_err());
         assert!(bad.restore_exec_state(b"garbage!").is_err());
         assert_eq!(bad.creds.resuid(), kernel().creds.resuid());
+    }
+
+    /// A file of `/proc` open across an `execve` that re-executes fwe reads
+    /// as it did (its descriptor is the host's `/dev/null`, which only the
+    /// record makes the file), as a shell's redirection reads in the program
+    /// it runs; one opened close-on-exec goes with the exec.
+    #[test]
+    fn exec_state_carries_open_proc_files() {
+        // Restoring loads the process's tables of a re-executed fwe.
+        if !crate::alone::in_own_process(module_path!(), "exec_state_carries_open_proc_files") {
+            return;
+        }
+        use fwe_abi::fcntl::{O_CLOEXEC, O_RDONLY};
+        let k = kernel();
+        let open = |path: &[u8], text: &[u8], flags| {
+            crate::procfile::open(path, text.to_vec(), flags) as i32
+        };
+        let kept = open(b"/proc/1/status", b"Name:\tsh\n", O_RDONLY);
+        let closing = open(b"/proc/1/stat", b"1 (sh) S\n", O_RDONLY | O_CLOEXEC);
+        assert!(kept >= 0 && closing >= 0);
+        let state = k.exec_state();
+        // The new process knows nothing of them but what the state says.
+        crate::procfile::closed(kept);
+        crate::procfile::closed(closing);
+        kernel().restore_exec_state(&state).unwrap();
+        let mut buf = [0u8; 64];
+        let n = crate::procfile::read_into(kept, &mut buf, Some(0));
+        assert_eq!(n, Some(Ok(9)));
+        assert_eq!(&buf[..9], b"Name:\tsh\n");
+        assert_eq!(crate::procfile::path_of(closing), None);
     }
 
     /// A set-user-ID program run by re-executing fwe: its auxiliary vector,
@@ -4767,8 +4946,7 @@ mod tests {
             let mut v = vec![0 as libc::c_char; 8];
             // SAFETY: one byte for each page of the mapping.
             unsafe { libc::mincore(m, len, v.as_mut_ptr()) };
-            // SAFETY: unmapping the mapping made above.
-            unsafe { libc::munmap(m, len) };
+            unmap(m as u64, len as u64);
             v.iter().filter(|&&b| b & 1 != 0).count()
         };
         assert!(resident() > 0);
@@ -4827,16 +5005,14 @@ mod tests {
         assert_eq!(vec[0] & 1, 1);
         assert_eq!(vec[0] & !1, 0);
         assert_eq!(k.syscall(nr::MINCORE, [p + 1, page, v, 0, 0, 0]), err(errno::EINVAL));
-        // SAFETY: unmapping the second page of the test's mapping.
-        unsafe { libc::munmap((p + page) as *mut libc::c_void, page as usize) };
+        unmap(p + page, page);
         let before = crate::mm::mapped(p + page, page);
         let r = k.syscall(nr::MINCORE, [p, 2 * page, v, 0, 0, 0]);
         // Unless another test's thread mapped the freed page meanwhile.
         if !before && !crate::mm::mapped(p + page, page) {
             assert_eq!(r, err(errno::ENOMEM));
         }
-        // SAFETY: unmapping the rest.
-        unsafe { libc::munmap(p as *mut libc::c_void, page as usize) };
+        unmap(p, page);
     }
 
     /// `sched_getaffinity` names the caller (0), the process, or any of its
@@ -5026,19 +5202,10 @@ mod tests {
         // concurrently, so the range can be taken in between; try again.
         let mut probe = 0;
         for _ in 0..20 {
-            // SAFETY: plain host calls on a fresh mapping.
-            probe = unsafe {
-                let p = libc::mmap(
-                    std::ptr::null_mut(),
-                    size as usize,
-                    libc::PROT_NONE,
-                    libc::MAP_PRIVATE | libc::MAP_ANON,
-                    -1,
-                    0,
-                );
-                libc::munmap(p, size as usize);
-                p as u64
-            };
+            // A place the host has free, let go.
+            probe = crate::hostmap::HostMap::anonymous(size as usize, libc::PROT_NONE)
+                .expect("mapped")
+                .addr() as u64;
             k.brk = Brk::reserve(probe, size);
             // All of it: a range taken in part meanwhile is let go and
             // tried again.
@@ -5047,8 +5214,7 @@ mod tests {
             }
             if k.brk.limit > probe {
                 crate::mm::untrack(probe, k.brk.limit - probe);
-                // SAFETY: the test's own reservation, released.
-                unsafe { libc::munmap(probe as *mut libc::c_void, (k.brk.limit - probe) as usize) };
+                unmap(probe, k.brk.limit - probe);
             }
         }
         assert_eq!(k.brk.limit, probe + size);

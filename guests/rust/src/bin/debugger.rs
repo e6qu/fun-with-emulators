@@ -54,8 +54,8 @@ unsafe extern "C" {
     fn close(fd: c_int) -> c_int;
     fn execv(path: *const u8, argv: *const *const u8) -> c_int;
     fn pipe(fds: *mut c_int) -> c_int;
-    fn read(fd: c_int, buf: *mut u8, n: usize) -> isize;
-    fn write(fd: c_int, buf: *const u8, n: usize) -> isize;
+    fn read(fd: c_int, buf: *mut std::ffi::c_void, n: usize) -> isize;
+    fn write(fd: c_int, buf: *const std::ffi::c_void, n: usize) -> isize;
     #[link_name = "_exit"]
     fn libc_exit(status: c_int) -> !;
 }
@@ -119,8 +119,8 @@ fn exec_stops() {
         // SAFETY: plain calls.
         unsafe {
             usleep(100_000);
-            let argv = [c"debugger".as_ptr() as *const u8, c"exec-child".as_ptr() as *const u8, std::ptr::null()];
-            execv(c"/proc/self/exe".as_ptr() as *const u8, argv.as_ptr());
+            let argv = [c"debugger".as_ptr(), c"exec-child".as_ptr(), std::ptr::null()];
+            execv(c"/proc/self/exe".as_ptr(), argv.as_ptr());
             syscall(93, 1 as c_long);
         }
     }
@@ -150,7 +150,9 @@ fn exec_stops() {
         .enumerate()
         .all(|(n, s)| s.0 == if n % 2 == 0 { 1 } else { 2 });
     let at = seen.iter().position(|&s| s == (1, SYS_EXECVE));
-    let exec_order = at.is_some_and(|i| seen.get(i + 1) == Some(&(3, 0)) && seen.get(i + 2).is_some_and(|s| s.0 == 2 && s.1 == 0));
+    let exec_order = at.is_some_and(|i| {
+        seen.get(i + 1) == Some(&(3, 0)) && seen.get(i + 2).is_some_and(|s| s.0 == 2 && s.1 == 0)
+    });
     println!("exec: alternate {alternate}, entry then event then exit {exec_order}");
 }
 
@@ -177,7 +179,7 @@ fn main() {
         // buffer.
         unsafe {
             syscall(SYS_RT_SIGPROCMASK, 0 as c_long, &set as *const u64, 0usize, 8usize);
-            write(ready[1], b"r".as_ptr(), 1);
+            write(ready[1], b"r".as_ptr().cast(), 1);
         }
         loop {
             // SAFETY: a plain call.
@@ -188,7 +190,7 @@ fn main() {
 
     let mut b = 0u8;
     // SAFETY: a byte's buffer.
-    unsafe { read(ready[0], &mut b, 1) };
+    unsafe { read(ready[0], (&raw mut b).cast(), 1) };
     // Seized, it goes on: nothing to report.
     let seized = ptrace(PTRACE_SEIZE, child, 0, PTRACE_O_TRACESYSGOOD);
     // SAFETY: a plain call.
@@ -236,13 +238,11 @@ fn main() {
     // Where its program was loaded, from its auxiliary vector, as a
     // debugger finds it: AT_ENTRY, this program's entry (the same program).
     let auxv = std::fs::read(format!("/proc/{child}/auxv")).unwrap_or_default();
-    let words: Vec<u64> =
-        auxv.chunks_exact(8).map(|c| u64::from_ne_bytes(c.try_into().unwrap())).collect();
-    let entry = words.chunks_exact(2).find(|p| p[0] == 9).map(|p| p[1]);
+    let words: Vec<u64> = auxv.as_chunks::<8>().0.iter().map(|c| u64::from_ne_bytes(*c)).collect();
+    let entry = words.as_chunks::<2>().0.iter().find(|p| p[0] == 9).map(|p| p[1]);
     let own = std::fs::read("/proc/self/auxv").unwrap_or_default();
-    let own: Vec<u64> =
-        own.chunks_exact(8).map(|c| u64::from_ne_bytes(c.try_into().unwrap())).collect();
-    let own_entry = own.chunks_exact(2).find(|p| p[0] == 9).map(|p| p[1]);
+    let own: Vec<u64> = own.as_chunks::<8>().0.iter().map(|c| u64::from_ne_bytes(*c)).collect();
+    let own_entry = own.as_chunks::<2>().0.iter().find(|p| p[0] == 9).map(|p| p[1]);
     println!("auxv: entry {}", entry.is_some() && entry == own_entry);
 
     // Its system calls: a stop at getppid's entry, then at its exit.
@@ -256,7 +256,8 @@ fn main() {
     let (_, exit) = syscall_info(child);
     // SAFETY: a plain call.
     let me = unsafe { syscall(SYS_GETPID) } as u64;
-    let exit_ok = stopsig(st) == SIGTRAP | 0x80 && exit.op == 2 && exit.words[0] == me && exit.words[1] == 0;
+    let exit_ok =
+        stopsig(st) == SIGTRAP | 0x80 && exit.op == 2 && exit.words[0] == me && exit.words[1] == 0;
     println!("syscall info: size {}, entry {entry_ok}, number {nr}, exit {exit_ok}", n > 0);
 
     // A stop signal: its delivery stop, then, passed on, a group-stop the

@@ -16,13 +16,12 @@
 //! `fs.nr_open`, as Linux allows; the descriptors the guest gets stay below
 //! it.
 //!
-//! The process's root directory descriptor, which every process holds, sits
-//! lower ([`reserve_root`]): at or above the guest's soft limit, where no
-//! descriptor of the guest's can be made (a new one at or above it fails,
-//! [`over_limit`], [`check_limit`]), and below the reserved range, so a
-//! process that holds nothing else of fwe's forks with a small table. A
-//! raise of the soft limit past it moves it above the new limit first
-//! (`Fs::keep_root_above`).
+//! The process's root directory descriptor, which every process holds, is
+//! in the reserved range ([`reserve_root`]) as fwe's others are: no limit
+//! the guest sets reaches it, and another process's listing of this one's
+//! descriptors (`/proc/<pid>/fd`) leaves it out as it leaves out the range.
+//! (Every process holds the range's first descriptor ([`hold_floor`]), so
+//! a host `fork` copies the table that far whatever else it holds.)
 
 use fwe_abi::resource::RLIM_INFINITY;
 use std::sync::Mutex;
@@ -152,24 +151,11 @@ pub fn guest_visible(fd: i32) -> bool {
     fd < guest_max() && fd != ROOT.load(Ordering::Relaxed)
 }
 
-/// A close-on-exec duplicate of `fd`, the process's root directory, at the
-/// lowest free number at or above the guest's soft limit (or `floor`, if
-/// higher): out of the guest's reach, and, while below the reserved
-/// range, out of the way of a host `fork`, which copies the table as far
-/// as the highest descriptor. In the reserved range when the limit reaches
-/// it. `EMFILE` when there is no room.
-pub fn reserve_root(fd: i32, floor: u64) -> Result<i32, i32> {
-    let at = limit().0.max(floor);
-    let root = if at >= guest_max() as u64 {
-        dup_reserved(fd)?
-    } else {
-        // SAFETY: plain host call on a descriptor the caller holds.
-        let r = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, at as i32) };
-        if r < 0 {
-            return Err(fwe_abi::errno::EMFILE);
-        }
-        r
-    };
+/// A close-on-exec duplicate of `fd`, the process's root directory, in
+/// the reserved range ([`dup_reserved`]): out of the guest's reach and of
+/// every process's listing. `EMFILE` when there is no room.
+pub fn reserve_root(fd: i32) -> Result<i32, i32> {
+    let root = dup_reserved(fd)?;
     ROOT.store(root, Ordering::SeqCst);
     Ok(root)
 }
@@ -185,11 +171,27 @@ pub(crate) fn root_closed(fd: i32) {
     let _ = ROOT.compare_exchange(fd, -1, Ordering::SeqCst, Ordering::SeqCst);
 }
 
-/// Whether the process's root directory descriptor, `fd`, is below `soft`
-/// (a soft limit to be set) and the reserved range: then to be moved
-/// before the limit is, or the guest could be given its number.
-pub(crate) fn root_below(fd: i32, soft: u64) -> bool {
-    fd == ROOT.load(Ordering::SeqCst) && fd < guest_max() && (fd as u64) < soft
+/// Held by a guest call that closes or replaces a descriptor number
+/// (`close`, `dup2`, `dup3`, `close_range`) as it does, and by a thread
+/// of fwe's that makes a descriptor of its own at the lowest free number
+/// without the kernel lock (a received file port's, [`made_aside`]) until
+/// it is out of the guest's range: the call never closes or replaces
+/// fwe's descriptor in its place.
+pub(crate) static NUMBERS: crate::forklock::ForkRwLock<()> = crate::forklock::ForkRwLock::new(());
+
+/// Hold the guest's descriptor numbers for a call that closes or replaces
+/// one ([`NUMBERS`]).
+pub fn numbers_held() -> std::sync::RwLockReadGuard<'static, ()> {
+    NUMBERS.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A descriptor of fwe's that `make` makes at the lowest free number, from
+/// a thread that does not hold the kernel lock (a helper thread taking a
+/// received file port), moved out of the guest's range ([`reserve`])
+/// before a guest call can close or replace its number ([`NUMBERS`]).
+pub fn made_aside(make: impl FnOnce() -> i32) -> Result<i32, i32> {
+    let _held = NUMBERS.write().unwrap_or_else(|e| e.into_inner());
+    reserve(make())
 }
 
 /// Move `fd` into the reserved range, close-on-exec, and return its new
@@ -539,10 +541,32 @@ pub fn made(nr: u64, a: &[u64; 6], result: i64) -> Vec<i32> {
         | n::ACCEPT
         | n::ACCEPT4
         | n::MEMFD_CREATE
-        | n::INOTIFY_INIT1 => vec![result as i32],
+        | n::MEMFD_SECRET
+        | n::INOTIFY_INIT1
+        | n::PIDFD_OPEN
+        | n::PIDFD_GETFD
+        | n::OPEN_TREE
+        | n::OPEN_TREE_ATTR
+        | n::OPEN_BY_HANDLE_AT
+        | n::FSOPEN
+        | n::FSMOUNT
+        | n::FSPICK
+        | n::MQ_OPEN
+        | n::USERFAULTFD
+        | n::PERF_EVENT_OPEN
+        | n::FANOTIFY_INIT => vec![result as i32],
+        // A ruleset (not the ABI version a flag asks for).
+        n::LANDLOCK_CREATE_RULESET if a[2] == 0 => vec![result as i32],
         // A command that makes a descriptor (loading a program, or one by
         // its identity).
-        n::BPF if matches!(a[0], crate::bpf::BPF_PROG_LOAD | crate::bpf::BPF_PROG_GET_FD_BY_ID) => {
+        n::BPF
+            if matches!(
+                a[0],
+                crate::bpf::BPF_PROG_LOAD
+                    | crate::bpf::BPF_PROG_GET_FD_BY_ID
+                    | crate::bpfmap::BPF_MAP_CREATE
+            ) =>
+        {
             vec![result as i32]
         }
         // A new signalfd, not an existing one changed.
@@ -610,23 +634,23 @@ mod tests {
     }
 
     #[test]
-    fn the_root_sits_at_or_above_the_soft_limit_out_of_reach() {
+    fn the_root_sits_in_the_reserved_range_out_of_reach() {
         let _one = alone();
         init();
         // SAFETY: opening a directory by path.
         let dir = unsafe { libc::open(c"/".as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
         assert!(dir >= 0);
-        let floor = 2000;
-        let root = reserve_root(dir, floor).unwrap();
-        assert!(root as u64 >= floor && root < guest_max(), "{root}");
+        let root = reserve_root(dir).unwrap();
+        assert!(root >= guest_max(), "{root}");
         assert!(!guest_visible(root));
-        // To be moved for a soft limit past it, not for one at it.
-        assert!(root_below(root, root as u64 + 1));
-        assert!(!root_below(root, root as u64));
         let a = [root as u64, 0, 0, 0, 0, 0];
         assert!(check_args(fwe_abi::nr::CLOSE, &a).is_err());
+        // A soft limit raised past the range leaves it out of reach.
+        let (soft, hard) = limit();
+        set_limit(hard + 1, hard + 1).unwrap();
+        assert!(!guest_visible(root));
+        set_limit(soft, hard).unwrap();
         root_closed(root);
-        assert!(guest_visible(root));
         // SAFETY: closing the descriptors opened above.
         unsafe {
             libc::close(root);

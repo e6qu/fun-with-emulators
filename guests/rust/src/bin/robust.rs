@@ -32,11 +32,18 @@ unsafe extern "C" {
     fn pthread_mutex_lock(m: *mut Mutex) -> c_int;
     fn pthread_mutex_unlock(m: *mut Mutex) -> c_int;
     fn pthread_mutex_consistent(m: *mut Mutex) -> c_int;
-    fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
+    fn mmap(
+        addr: *mut c_void,
+        len: usize,
+        prot: c_int,
+        flags: c_int,
+        fd: c_int,
+        off: i64,
+    ) -> *mut c_void;
     fn fork() -> c_int;
     fn pipe(fds: *mut c_int) -> c_int;
-    fn read(fd: c_int, buf: *mut u8, n: usize) -> isize;
-    fn write(fd: c_int, buf: *const u8, n: usize) -> isize;
+    fn read(fd: c_int, buf: *mut std::ffi::c_void, n: usize) -> isize;
+    fn write(fd: c_int, buf: *const std::ffi::c_void, n: usize) -> isize;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn kill(pid: c_int, sig: c_int) -> c_int;
     fn getpid() -> c_int;
@@ -106,13 +113,13 @@ fn child_holding(m: *mut Mutex, end: fn()) -> c_int {
         let c = fork();
         if c == 0 {
             pthread_mutex_lock(m);
-            write(fds[1], b"x".as_ptr(), 1);
+            write(fds[1], b"x".as_ptr().cast(), 1);
             usleep(50_000);
             end();
             _exit(1);
         }
         let mut b = [0u8; 1];
-        read(fds[0], b.as_mut_ptr(), 1);
+        read(fds[0], b.as_mut_ptr().cast(), 1);
         c
     }
 }

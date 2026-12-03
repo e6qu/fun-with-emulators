@@ -38,7 +38,7 @@ struct PollFd {
 unsafe extern "C" {
     fn open(path: *const c_char, flags: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
-    fn read(fd: i32, buf: *mut u8, len: usize) -> isize;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
     fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
     fn poll(fds: *mut PollFd, n: u64, timeout: i32) -> i32;
     fn epoll_create1(flags: i32) -> i32;
@@ -98,8 +98,12 @@ fn main() {
         fstat(fd, st.as_mut_ptr());
         let ino_matches = link == format!("uts:[{}]", st[1]);
         let mut b = [0u8; 8];
-        let r = read(fd, b.as_mut_ptr(), b.len());
-        println!("open: {}, inode is the link's {ino_matches}, read refused {}", fd >= 0, r == -1 && errno() == EINVAL);
+        let r = read(fd, b.as_mut_ptr().cast(), b.len());
+        println!(
+            "open: {}, inode is the link's {ino_matches}, read refused {}",
+            fd >= 0,
+            r == -1 && errno() == EINVAL
+        );
         let seek = lseek(fd, 0, 0) == -1 && errno() == ESPIPE;
         let mut p = PollFd { fd, events: POLLIN | POLLOUT, revents: 0 };
         let polled = poll(&mut p, 1, -1);
@@ -114,7 +118,11 @@ fn main() {
         close(ep);
         let ty = ioctl(fd, NS_GET_NSTYPE);
         let parent = ioctl(fd, NS_GET_PARENT);
-        println!("nstype {:#x}, parent of a UTS namespace refused {}", ty, parent == -1 && errno() == EINVAL);
+        println!(
+            "nstype {:#x}, parent of a UTS namespace refused {}",
+            ty,
+            parent == -1 && errno() == EINVAL
+        );
 
         let before = hostname();
         unshare(CLONE_NEWUTS);

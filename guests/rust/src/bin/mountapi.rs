@@ -58,17 +58,23 @@ const LSMT_ROOT: u64 = u64::MAX;
 
 unsafe extern "C" {
     fn unshare(flags: i32) -> i32;
-    fn mount(src: *const c_char, target: *const c_char, fs: *const c_char, flags: u64, data: *const u8) -> i32;
+    fn mount(
+        src: *const c_char,
+        target: *const c_char,
+        fs: *const c_char,
+        flags: u64,
+        data: *const u8,
+    ) -> i32;
     fn umount(target: *const c_char) -> i32;
     fn mkdir(path: *const c_char, mode: u32) -> i32;
     fn open(path: *const c_char, flags: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
-    fn read(fd: i32, buf: *mut u8, len: usize) -> isize;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
     fn access(path: *const c_char, mode: i32) -> i32;
     fn getpid() -> i32;
     fn fork() -> i32;
     fn pipe(fds: *mut i32) -> i32;
-    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn waitpid(pid: i32, status: *mut i32, flags: i32) -> i32;
     fn _exit(code: i32) -> !;
     fn umount2(target: *const c_char, flags: i32) -> i32;
@@ -96,8 +102,7 @@ fn mount_id(path: &str) -> u64 {
 fn options_of(point: &str) -> String {
     let info = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     info.lines()
-        .filter(|l| l.split(' ').nth(4) == Some(point))
-        .last()
+        .rfind(|l| l.split(' ').nth(4) == Some(point))
         .map(|l| l.split(' ').nth(5).unwrap_or("").to_string())
         .unwrap_or_default()
 }
@@ -137,7 +142,8 @@ fn self_clone(again: bool) {
         ) as i32;
         let attr = [MOUNT_ATTR_RDONLY, 0, 0, 0];
         let r = syscall(SYS_MOUNT_SETATTR, fd, c"".as_ptr(), AT_EMPTY_PATH, attr.as_ptr(), 32usize);
-        let argv = [c"mountapi".as_ptr(), c"selfclone".as_ptr(), c"again".as_ptr(), std::ptr::null()];
+        let argv =
+            [c"mountapi".as_ptr(), c"selfclone".as_ptr(), c"again".as_ptr(), std::ptr::null()];
         let env: [*const c_char; 1] = [std::ptr::null()];
         syscall(281, fd, c"".as_ptr(), argv.as_ptr(), env.as_ptr(), AT_EMPTY_PATH);
         println!("clone failed: open_tree {fd}, mount_setattr {r}");
@@ -157,7 +163,7 @@ fn proc_fd() {
             if fd < 0 {
                 return format!("open failed ({})", *__errno_location());
             }
-            let n = read(fd, buf.as_mut_ptr(), buf.len());
+            let n = read(fd, buf.as_mut_ptr().cast(), buf.len());
             close(fd);
             String::from_utf8_lossy(&buf[..n.max(0) as usize]).trim().to_string()
         }
@@ -171,7 +177,7 @@ fn proc_fd() {
         for f in [c"mounts", c"self/mountinfo", c"self/status", c"self/cgroup"] {
             let fd = syscall(56, mnt, f.as_ptr(), 0i64, 0i64) as i32;
             let mut buf = [0u8; 4096];
-            let n = if fd >= 0 { read(fd, buf.as_mut_ptr(), buf.len()) } else { -1 };
+            let n = if fd >= 0 { read(fd, buf.as_mut_ptr().cast(), buf.len()) } else { -1 };
             println!("{}: {}", f.to_str().unwrap(), if n > 0 { "read" } else { "missing" });
             close(fd);
         }
@@ -180,13 +186,26 @@ fn proc_fd() {
         // Attached in a mount namespace of its own, then remounted with
         // flags through a descriptor of its mount point, as crun does.
         unshare(CLONE_NEWNS);
-        mount(std::ptr::null(), c"/".as_ptr(), std::ptr::null(), MS_REC | MS_PRIVATE, std::ptr::null());
+        mount(
+            std::ptr::null(),
+            c"/".as_ptr(),
+            std::ptr::null(),
+            MS_REC | MS_PRIVATE,
+            std::ptr::null(),
+        );
         let dir = format!("/tmp/fwe-procfd-{}", getpid());
         mkdir(c(&dir).as_ptr(), 0o755);
         let dir = std::fs::canonicalize(&dir).unwrap().to_string_lossy().into_owned();
         // Attached through a descriptor of the directory, as crun does.
         let at = open(c(&dir).as_ptr(), 0o40000 | 0o100000 | 0o2000000);
-        let moved = syscall(SYS_MOVE_MOUNT, mnt, c"".as_ptr(), at, c"".as_ptr(), MOVE_MOUNT_F_EMPTY_PATH | 0x40);
+        let moved = syscall(
+            SYS_MOVE_MOUNT,
+            mnt,
+            c"".as_ptr(),
+            at,
+            c"".as_ptr(),
+            MOVE_MOUNT_F_EMPTY_PATH | 0x40,
+        );
         close(at);
         let target = open(c(&dir).as_ptr(), O_PATH | 0o2000000);
         let through = format!("/proc/self/fd/{target}");
@@ -196,14 +215,23 @@ fn proc_fd() {
         const MS_NODEV: u64 = 4;
         const MS_NOEXEC: u64 = 8;
         let flags = MS_REMOUNT | MS_BIND | MS_NOSUID | MS_NODEV | MS_NOEXEC;
-        let r = mount(std::ptr::null(), c(&through).as_ptr(), std::ptr::null(), flags, std::ptr::null());
+        let r = mount(
+            std::ptr::null(),
+            c(&through).as_ptr(),
+            std::ptr::null(),
+            flags,
+            std::ptr::null(),
+        );
         let e = if r < 0 { *__errno_location() } else { 0 };
-        let r2 = mount(std::ptr::null(), c(&dir).as_ptr(), std::ptr::null(), flags, std::ptr::null());
+        let r2 =
+            mount(std::ptr::null(), c(&dir).as_ptr(), std::ptr::null(), flags, std::ptr::null());
         let e2 = if r2 < 0 { *__errno_location() } else { 0 };
         // Through the descriptor it was attached with: it names the mount.
         let attr = [MOUNT_ATTR_NODEV, 0, 0, 0];
         let r3 = syscall(SYS_MOUNT_SETATTR, mnt, c"".as_ptr(), 0x1000u32, attr.as_ptr(), 32usize);
-        println!("proc attached {moved}; remount through fd {r} ({e}), by path {r2} ({e2}); setattr through its descriptor {r3}");
+        println!(
+            "proc attached {moved}; remount through fd {r} ({e}), by path {r2} ({e2}); setattr through its descriptor {r3}"
+        );
         // Its files opened relative to the directory it is in, as crun
         // opens a container's (`openat`, and `openat2` kept in that root).
         let parent = open(c(&dir).as_ptr().cast::<c_char>(), O_PATH | 0o2000000);
@@ -224,20 +252,44 @@ fn proc_fd() {
         mkdir(c(&format!("{o}/lower/proc")).as_ptr(), 0o755);
         let opts = format!("lowerdir={o}/lower,upperdir={o}/upper,workdir={o}/work");
         let merged = format!("{o}/merged");
-        let ov = mount(c"overlay".as_ptr(), c(&merged).as_ptr(), c"overlay".as_ptr(), 0, c(&opts).as_ptr().cast());
+        let ov = mount(
+            c"overlay".as_ptr(),
+            c(&merged).as_ptr(),
+            c"overlay".as_ptr(),
+            0,
+            c(&opts).as_ptr().cast(),
+        );
         // Bound onto itself and made private, as crun prepares a root.
         mount(c(&merged).as_ptr(), c(&merged).as_ptr(), std::ptr::null(), 0x5000, std::ptr::null());
-        mount(std::ptr::null(), c(&merged).as_ptr(), std::ptr::null(), MS_REC | MS_PRIVATE, std::ptr::null());
+        mount(
+            std::ptr::null(),
+            c(&merged).as_ptr(),
+            std::ptr::null(),
+            MS_REC | MS_PRIVATE,
+            std::ptr::null(),
+        );
         let root = open(c(&merged).as_ptr(), O_PATH | 0o40000 | 0o2000000);
         let pfs = syscall(SYS_FSOPEN, c"proc".as_ptr(), 0u32) as i32;
         syscall(SYS_FSCONFIG, pfs, FSCONFIG_CMD_CREATE, 0usize, 0usize, 0);
         let pm = syscall(SYS_FSMOUNT, pfs, 0u32, 0u64) as i32;
-        let pdir = syscall(56, root, c"proc".as_ptr(), 0o40000i64 | 0o100000 | 0o2000000, 0i64) as i32;
-        let pmoved = syscall(SYS_MOVE_MOUNT, pm, c"".as_ptr(), pdir, c"".as_ptr(), MOVE_MOUNT_F_EMPTY_PATH | 0x40);
+        let pdir =
+            syscall(56, root, c"proc".as_ptr(), 0o40000i64 | 0o100000 | 0o2000000, 0i64) as i32;
+        let pmoved = syscall(
+            SYS_MOVE_MOUNT,
+            pm,
+            c"".as_ptr(),
+            pdir,
+            c"".as_ptr(),
+            MOVE_MOUNT_F_EMPTY_PATH | 0x40,
+        );
         let a = syscall(56, root, c"proc/keys".as_ptr(), O_PATH | 0o2000000, 0i64);
         let b = syscall(437, root, c"proc/keys".as_ptr(), how.as_ptr(), 24usize);
         let eb = if b < 0 { *__errno_location() } else { 0 };
-        println!("in an overlay: mounted {ov}, proc attached {pmoved}; keys: openat {}, openat2 {} ({eb})", a >= 0, b >= 0);
+        println!(
+            "in an overlay: mounted {ov}, proc attached {pmoved}; keys: openat {}, openat2 {} ({eb})",
+            a >= 0,
+            b >= 0
+        );
         // Masked, as crun masks it: /dev/null bound over it, through
         // descriptors of both, then opened again and read.
         let null = open(c"/dev/null".as_ptr(), 0o2000000);
@@ -255,25 +307,55 @@ fn proc_fd() {
         let ea = if again < 0 { *__errno_location() } else { 0 };
         let opened = syscall(56, root, c"proc/keys".as_ptr(), 0i64, 0i64) as i32;
         let mut buf = [0u8; 16];
-        let n = if opened >= 0 { read(opened, buf.as_mut_ptr(), buf.len()) } else { -1 };
-        println!("masked: open_tree of /dev/null {} ({et}), bound {bound}; again {} ({ea}), reads {n}", tree >= 0, again >= 0);
+        let n = if opened >= 0 { read(opened, buf.as_mut_ptr().cast(), buf.len()) } else { -1 };
+        println!(
+            "masked: open_tree of /dev/null {} ({et}), bound {bound}; again {} ({ea}), reads {n}",
+            tree >= 0,
+            again >= 0
+        );
         // sysfs the same way, read-only and recursive, as crun makes a
         // container's /sys: a new instance, and a clone of the host's.
         mkdir(c(&format!("{o}/lower/sys")).as_ptr(), 0o755);
-        let sdir = syscall(56, root, c"sys".as_ptr(), 0o40000i64 | 0o100000 | 0o2000000, 0i64) as i32;
+        let sdir =
+            syscall(56, root, c"sys".as_ptr(), 0o40000i64 | 0o100000 | 0o2000000, 0i64) as i32;
         let sfs = syscall(SYS_FSOPEN, c"sysfs".as_ptr(), 0u32) as i32;
         syscall(SYS_FSCONFIG, sfs, FSCONFIG_CMD_CREATE, 0usize, 0usize, 0);
         let sm = syscall(SYS_FSMOUNT, sfs, 0u32, 0u64) as i32;
-        let smoved = syscall(SYS_MOVE_MOUNT, sm, c"".as_ptr(), sdir, c"".as_ptr(), MOVE_MOUNT_F_EMPTY_PATH | 0x40);
+        let smoved = syscall(
+            SYS_MOVE_MOUNT,
+            sm,
+            c"".as_ptr(),
+            sdir,
+            c"".as_ptr(),
+            MOVE_MOUNT_F_EMPTY_PATH | 0x40,
+        );
         const MOUNT_ATTR_RDONLY: u64 = 1;
         let attr = [MOUNT_ATTR_RDONLY | MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC | 2, 0, 0, 0];
-        let sr = syscall(SYS_MOUNT_SETATTR, sm, c"".as_ptr(), 0x1000u32 | 0x8000, attr.as_ptr(), 32usize);
+        let sr = syscall(
+            SYS_MOUNT_SETATTR,
+            sm,
+            c"".as_ptr(),
+            0x1000u32 | 0x8000,
+            attr.as_ptr(),
+            32usize,
+        );
         let es = if sr < 0 { *__errno_location() } else { 0 };
-        let st = syscall(SYS_OPEN_TREE, AT_FDCWD, c"/sys".as_ptr(), 1u32 | 0x8000 | 0o2000000) as i32;
+        let st =
+            syscall(SYS_OPEN_TREE, AT_FDCWD, c"/sys".as_ptr(), 1u32 | 0x8000 | 0o2000000) as i32;
         let et2 = if st < 0 { *__errno_location() } else { 0 };
-        let sr2 = syscall(SYS_MOUNT_SETATTR, st, c"".as_ptr(), 0x1000u32 | 0x8000, attr.as_ptr(), 32usize);
+        let sr2 = syscall(
+            SYS_MOUNT_SETATTR,
+            st,
+            c"".as_ptr(),
+            0x1000u32 | 0x8000,
+            attr.as_ptr(),
+            32usize,
+        );
         let es2 = if sr2 < 0 { *__errno_location() } else { 0 };
-        println!("sysfs attached {smoved}, setattr {sr} ({es}); clone of /sys {} ({et2}), setattr {sr2} ({es2})", st >= 0);
+        println!(
+            "sysfs attached {smoved}, setattr {sr} ({es}); clone of /sys {} ({et2}), setattr {sr2} ({es2})",
+            st >= 0
+        );
         // Into the root with `pivot_root(".", ".")`, as crun goes into a
         // container's, then flags set again through the descriptor the
         // sysfs was attached with: the same mount, at its new path.
@@ -286,7 +368,9 @@ fn proc_fd() {
         let attr = [MOUNT_ATTR_NOEXEC, 0, 0, 0];
         let after = syscall(SYS_MOUNT_SETATTR, sm, c"".as_ptr(), 0x1000u32, attr.as_ptr(), 32usize);
         let ea = if after < 0 { *__errno_location() } else { 0 };
-        println!("pivoted {pr} ({ep}); setattr through the sysfs's descriptor after {after} ({ea})");
+        println!(
+            "pivoted {pr} ({ep}); setattr through the sysfs's descriptor after {after} ({ea})"
+        );
         umount2(c(&dir).as_ptr(), 2);
     }
 }
@@ -305,7 +389,13 @@ fn main() {
     // every buffer is a live local of the length passed.
     unsafe {
         unshare(CLONE_NEWNS);
-        mount(std::ptr::null(), c("/").as_ptr(), std::ptr::null(), MS_REC | MS_PRIVATE, std::ptr::null());
+        mount(
+            std::ptr::null(),
+            c("/").as_ptr(),
+            std::ptr::null(),
+            MS_REC | MS_PRIVATE,
+            std::ptr::null(),
+        );
         let base = format!("/tmp/fwe-mountapi-{}", getpid());
         let (a, b) = (format!("{base}/a"), format!("{base}/b"));
         for d in [&base, &a, &b] {
@@ -318,13 +408,21 @@ fn main() {
 
         // A tmpfs, configured, made, mounted detached, then attached.
         let fs = syscall(SYS_FSOPEN, c("tmpfs").as_ptr(), 0u32) as i32;
-        let r1 = syscall(SYS_FSCONFIG, fs, FSCONFIG_SET_STRING, c("size").as_ptr(), c("1M").as_ptr(), 0);
+        let r1 =
+            syscall(SYS_FSCONFIG, fs, FSCONFIG_SET_STRING, c("size").as_ptr(), c("1M").as_ptr(), 0);
         let bad = syscall(SYS_FSCONFIG, fs, FSCONFIG_SET_FLAG, c("bogus").as_ptr(), 0usize, 0);
         let mut msg = [0u8; 128];
-        let n = read(fs, msg.as_mut_ptr(), msg.len());
+        let n = read(fs, msg.as_mut_ptr().cast(), msg.len());
         let r2 = syscall(SYS_FSCONFIG, fs, FSCONFIG_CMD_CREATE, 0usize, 0usize, 0);
         let mnt = syscall(SYS_FSMOUNT, fs, 0u32, MOUNT_ATTR_NOEXEC) as i32;
-        let moved = syscall(SYS_MOVE_MOUNT, mnt, c("").as_ptr(), AT_FDCWD, c(&a).as_ptr(), MOVE_MOUNT_F_EMPTY_PATH);
+        let moved = syscall(
+            SYS_MOVE_MOUNT,
+            mnt,
+            c("").as_ptr(),
+            AT_FDCWD,
+            c(&a).as_ptr(),
+            MOVE_MOUNT_F_EMPTY_PATH,
+        );
         close(mnt);
         close(fs);
         println!(
@@ -348,7 +446,11 @@ fn main() {
             String::from_utf8_lossy(&s[..s.iter().position(|&b| b == 0).unwrap()]).into_owned()
         };
         let same = u64::from_ne_bytes(sm[40..48].try_into().unwrap()) == id;
-        println!("statmount: {r}, same id {same}, type {}, point {}", string(word(36)), string(word(108)) == a);
+        println!(
+            "statmount: {r}, same id {same}, type {}, point {}",
+            string(word(36)),
+            string(word(108)) == a
+        );
         let mut ids = [0u64; 64];
         let lreq = [24u64, LSMT_ROOT, 0];
         let n = syscall(SYS_LISTMOUNT, lreq.as_ptr(), ids.as_mut_ptr(), ids.len(), 0u32);
@@ -367,7 +469,10 @@ fn main() {
         let sees = |f: &str| access(c(&format!("{b}/{f}")).as_ptr(), 0) == 0;
         let on_top = sees("B") && !sees("A");
         umount(c(&b).as_ptr());
-        println!("beneath: {beneath}, top first {on_top}, then the copy {}", sees("A") && !sees("B"));
+        println!(
+            "beneath: {beneath}, top first {on_top}, then the copy {}",
+            sees("A") && !sees("B")
+        );
         umount(c(&b).as_ptr());
 
         // Reconfigured read-only through fspick, and back.
@@ -382,7 +487,14 @@ fn main() {
         // A new size through fspick, which the tmpfs then holds to
         // (`statfs`: `f_bsize` and `f_blocks`, its second and third words).
         let pick = syscall(SYS_FSPICK, AT_FDCWD, c(&a).as_ptr(), 0u32) as i32;
-        let set = syscall(SYS_FSCONFIG, pick, FSCONFIG_SET_STRING, c("size").as_ptr(), c("2M").as_ptr(), 0);
+        let set = syscall(
+            SYS_FSCONFIG,
+            pick,
+            FSCONFIG_SET_STRING,
+            c("size").as_ptr(),
+            c("2M").as_ptr(),
+            0,
+        );
         let r = syscall(SYS_FSCONFIG, pick, FSCONFIG_CMD_RECONFIGURE, 0usize, 0usize, 0);
         close(pick);
         let mut st = [0u64; 15];
@@ -413,26 +525,32 @@ fn main() {
         let pid = fork();
         if pid == 0 {
             unshare(CLONE_NEWNS);
-            write(back[1], b"r".as_ptr(), 1);
+            write(back[1], b"r".as_ptr().cast(), 1);
             let mut x = [0u8; 1];
-            read(go[0], x.as_mut_ptr(), 1);
+            read(go[0], x.as_mut_ptr().cast(), 1);
             let there = std::fs::read(format!("{b}/sub/P")).is_ok();
-            write(back[1], [there as u8].as_ptr(), 1);
-            read(go[0], x.as_mut_ptr(), 1);
+            write(back[1], ([there as u8].as_ptr()).cast(), 1);
+            read(go[0], x.as_mut_ptr().cast(), 1);
             let gone = std::fs::read(format!("{b}/sub/P")).is_err();
-            write(back[1], [gone as u8].as_ptr(), 1);
+            write(back[1], ([gone as u8].as_ptr()).cast(), 1);
             _exit(0);
         }
         let mut x = [0u8; 1];
-        read(back[0], x.as_mut_ptr(), 1);
-        mount(c("none").as_ptr(), c(&format!("{b}/sub")).as_ptr(), c("tmpfs").as_ptr(), 0, std::ptr::null());
+        read(back[0], x.as_mut_ptr().cast(), 1);
+        mount(
+            c("none").as_ptr(),
+            c(&format!("{b}/sub")).as_ptr(),
+            c("tmpfs").as_ptr(),
+            0,
+            std::ptr::null(),
+        );
         std::fs::write(format!("{b}/sub/P"), b"p").unwrap();
-        write(go[1], b"g".as_ptr(), 1);
-        read(back[0], x.as_mut_ptr(), 1);
+        write(go[1], b"g".as_ptr().cast(), 1);
+        read(back[0], x.as_mut_ptr().cast(), 1);
         let reached = x[0] == 1;
         umount(c(&format!("{b}/sub")).as_ptr());
-        write(go[1], b"g".as_ptr(), 1);
-        read(back[0], x.as_mut_ptr(), 1);
+        write(go[1], b"g".as_ptr().cast(), 1);
+        read(back[0], x.as_mut_ptr().cast(), 1);
         let mut status = 0;
         waitpid(pid, &mut status, 0);
         println!("propagation: into the copied namespace {reached}, unmount too {}", x[0] == 1);
@@ -461,7 +579,9 @@ fn main() {
         let no_mprotect = syscall(226, map, 4096i64, 5i64) == -1 && errno() == 13;
         syscall(215, map, 4096i64);
         close(pfd);
-        println!("enforced: nodev {nodev}, noexec {noexec} (mprotect too {no_mprotect}), nosymfollow {nofollow}");
+        println!(
+            "enforced: nodev {nodev}, noexec {noexec} (mprotect too {no_mprotect}), nosymfollow {nofollow}"
+        );
         let held = open(c(&format!("{b}/prog")).as_ptr(), 0);
         let busy = umount(c(&b).as_ptr()) == -1 && errno() == 16;
         close(held);
@@ -476,7 +596,13 @@ fn main() {
         const MS_REMOUNT: u64 = 32;
         const MS_NOATIME: u64 = 1024;
         const MS_STRICTATIME: u64 = 1 << 24;
-        mount(c("none").as_ptr(), c(&b).as_ptr(), c("tmpfs").as_ptr(), MS_NOATIME, std::ptr::null());
+        mount(
+            c("none").as_ptr(),
+            c(&b).as_ptr(),
+            c("tmpfs").as_ptr(),
+            MS_NOATIME,
+            std::ptr::null(),
+        );
         let file = format!("{b}/f");
         std::fs::write(&file, b"x").unwrap();
         let atime_after_read = |set: i64| {
@@ -487,13 +613,26 @@ fn main() {
             std::fs::metadata(&file).unwrap().atime()
         };
         let kept = atime_after_read(1000) == 1000;
-        let recent = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 - 60;
-        let remount = |flags: u64| mount(c("none").as_ptr(), c(&b).as_ptr(), std::ptr::null(), MS_REMOUNT | flags, std::ptr::null());
+        let recent =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+                as i64
+                - 60;
+        let remount = |flags: u64| {
+            mount(
+                c("none").as_ptr(),
+                c(&b).as_ptr(),
+                std::ptr::null(),
+                MS_REMOUNT | flags,
+                std::ptr::null(),
+            )
+        };
         remount(MS_STRICTATIME);
         let moved = atime_after_read(recent) > recent;
         remount(0);
         let still = atime_after_read(recent) > recent;
-        println!("atime: noatime keeps {kept}, strictatime moves {moved}, remount keeps the mode {still}");
+        println!(
+            "atime: noatime keeps {kept}, strictatime moves {moved}, remount keeps the mode {still}"
+        );
         umount(c(&b).as_ptr());
 
         // A standard device node bound over a file (as runtimes mask
@@ -501,7 +640,13 @@ fn main() {
         let masked = format!("{base}/masked");
         std::fs::write(&masked, b"secret").unwrap();
         const MS_BIND: u64 = 4096;
-        let r = mount(c("/dev/null").as_ptr(), c(&masked).as_ptr(), std::ptr::null(), MS_BIND, std::ptr::null());
+        let r = mount(
+            c("/dev/null").as_ptr(),
+            c(&masked).as_ptr(),
+            std::ptr::null(),
+            MS_BIND,
+            std::ptr::null(),
+        );
         let is_dev = {
             use std::os::unix::fs::FileTypeExt;
             std::fs::metadata(&masked).map(|m| m.file_type().is_char_device()).unwrap_or(false)

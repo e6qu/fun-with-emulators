@@ -166,6 +166,44 @@ pages, such as Wine. CI's machines offer no hypervisor, so CI tests the
 VM backend only on a software stand-in for Hypervisor.framework
 ([roadmap](../ROADMAP.md)).
 
+### Programs in gVisor
+
+`fwe --gvisor` runs a program in [gVisor](https://gvisor.dev), Google's
+Linux kernel in user space, as a container runtime's sandbox runs it:
+runsc's `runsc do`, its Sentry on the systrap platform. The program is a
+path in the root, and the sandbox has no network unless
+`--gvisor-network=host` (or `sandbox`) gives it one:
+
+```sh
+fwe --gvisor --root ~/alpine /bin/sh -c "uname -r; dmesg | head -1 | sed 's/^\[[^]]*\] //'"
+```
+
+```text
+4.19.0-gvisor
+Starting gVisor...
+```
+
+Upstream gVisor runs on 4 KiB pages only, and `fwe` runs programs on
+16 KiB pages, as Linux on Apple Silicon does. So natively `--gvisor` runs
+gVisor's 16 KiB port (fwe's patch to it, `tools/gvisor/asahi-16k.patch`),
+and with `--vm`, whose pages are 4 KiB, upstream gVisor. `--runsc` asks
+for upstream (with `--vm` only) and `--runsc-patched` for the port
+(natively or with `--vm`).
+
+`fwe` fetches the build the first time, from the release page of its own
+version, checked against the SHA-256s the release lists, and keeps it in
+`~/Library/Caches/fwe/gvisor`. A build of `fwe` whose version has no
+release MUST be given builds made by `tools/gvisor/build.py` (`upstream/`
+and `asahi-16k/` in one directory) through `FWE_GVISOR`. runsc runs as the program's root user,
+with gVisor's cgroups, and keeps its state in the root's `/var/run/runsc`.
+`--runsc-debug-log=DIR` has runsc write its debug log, a file for each
+of its processes, into `DIR`, a directory in the root (runsc's `--debug
+--debug-log`).
+
+For containers, runsc is podman's runtime as on Linux
+([Containers](#containers)): `podman --runtime runsc`, with
+`--runtime-flag ignore-cgroups` for a rootless run, as on Linux.
+
 ### Windows programs
 
 Windows programs built for ARM64 run through Alpine's Wine, in the VM.
@@ -371,6 +409,14 @@ that lacks it, and `--strace` names it.
   calls fail) until it runs a program with `execve`.
 - **Programs for other processors** (x86-64, x86 Windows programs): `fwe`
   runs arm64 code only.
+- **Raw IP sockets** (`SOCK_RAW`, as `traceroute` and packet tools open
+  them): macOS gives them only to its root user, and `fwe` runs as you,
+  so they fail with `EPERM`. `ping` needs none: it uses an ICMP datagram
+  socket, once `net.ipv4.ping_group_range` admits its group (Linux's
+  default admits none). Running `fwe` under `sudo` would give raw
+  sockets, but every program it runs would then act as the Mac's root,
+  able to change any file and the system itself; nothing else in `fwe`
+  needs root, and it is not a supported way to run it.
 - **Chosen process ids** outside a pid namespace of fwe's: there pids are
   the Mac's.
 - **More than 16384 open descriptors** in one process.

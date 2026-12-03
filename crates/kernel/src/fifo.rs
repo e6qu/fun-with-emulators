@@ -35,6 +35,12 @@ pub fn is_reader(fd: i32) -> bool {
     if unsafe { libc::fstat(fd, &mut st) } != 0 || st.st_mode & libc::S_IFMT != libc::S_IFIFO {
         return false;
     }
+    // An anonymous pipe, which the host gives no device (a named FIFO has
+    // its file system's, unlinked or not): the host reports its writers'
+    // going.
+    if st.st_dev == 0 {
+        return false;
+    }
     // SAFETY: plain host call.
     let access = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_ACCMODE;
     access != libc::O_WRONLY && crate::fs::host_path_of(fd).is_some()

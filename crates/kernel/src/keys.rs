@@ -53,8 +53,10 @@ const LINK_BYTES: u64 = 4;
 const MAX_DEPTH: usize = 6;
 /// The largest payload `add_key` takes.
 const MAX_PAYLOAD: usize = 1024 * 1024 - 1;
-/// The largest payload `KEYCTL_UPDATE` takes (a page).
-const PAGE: usize = 4096;
+/// The largest payload `KEYCTL_UPDATE` takes: a page.
+fn page() -> usize {
+    crate::maps::page_size() as usize
+}
 /// The longest description (a page, with its NUL).
 const MAX_DESC: usize = 4095;
 /// The kernel's `INVALID_GID` (a user keyring has no group).
@@ -1328,7 +1330,7 @@ impl<P: Platform> Kernel<P> {
                 result(with(|s| (s.join(&c, name.as_deref()).map(i64::from), true)))
             }
             KEYCTL_UPDATE => {
-                if a[2] as usize > PAGE {
+                if a[2] as usize > page() {
                     return err(errno::EINVAL);
                 }
                 let data = if a[2] > 0 {

@@ -1,6 +1,7 @@
 /* /proc/<tid> for a thread that is not its process's leader: Linux does
  * not list it in /proc, but opens it, its stat naming the thread, from
- * the process itself and from another (crashpad reads its threads so). */
+ * the process itself and from another (crashpad reads its threads so).
+ * The thread's status names its process in Tgid and itself in Pid. */
 typedef unsigned long pthread_t;
 int pthread_create(pthread_t *t, const void *attr, void *(*f)(void *), void *arg);
 int open(const char *path, int flags, ...);
@@ -21,6 +22,8 @@ void *opendir(const char *path);
 void *readdir(void *d);
 int closedir(void *d);
 int strcmp(const char *a, const char *b);
+char *strstr(const char *s, const char *t);
+unsigned long strlen(const char *s);
 
 static volatile int tid;
 
@@ -61,6 +64,17 @@ static int listed(int id) {
     return found;
 }
 
+/* The number on line `key` of the status file at `path`, or -1. */
+static int status_number(const char *path, const char *key) {
+    char b[4096] = {0};
+    int fd = open(path, 0);
+    if (fd < 0) return -1;
+    read(fd, b, sizeof b - 1);
+    close(fd);
+    char *at = strstr(b, key);
+    return at ? atoi(at + strlen(key)) : -1;
+}
+
 int main(void) {
     pthread_t t;
     pthread_create(&t, 0, worker, 0);
@@ -72,6 +86,9 @@ int main(void) {
     int fd = open(path, 0);
     printf("the process: /proc/<pid>/task/<tid>/stat: %s\n", fd >= 0 ? "opened" : "cannot open");
     if (fd >= 0) close(fd);
+    snprintf(path, sizeof path, "/proc/%d/task/%d/status", getpid(), tid);
+    printf("the thread's status: Tgid the process %d, Pid the thread %d\n",
+           status_number(path, "\nTgid:") == getpid(), status_number(path, "\nPid:") == tid);
     fflush(0);
     int pid = fork();
     if (pid == 0) {

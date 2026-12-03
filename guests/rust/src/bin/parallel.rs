@@ -8,7 +8,7 @@
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{c_char, c_int};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const SIGUSR1: c_int = 10;

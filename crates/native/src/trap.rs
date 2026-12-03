@@ -39,6 +39,8 @@ pub struct ThreadState {
     pub cpsr: u32,
     pub pad: u32,
 }
+const _: () =
+    assert!(size_of::<ThreadState>() == 272 && std::mem::offset_of!(ThreadState, cpsr) == 264);
 
 /// `__darwin_arm_exception_state64`.
 #[repr(C)]
@@ -47,6 +49,7 @@ pub struct ExceptionState {
     pub esr: u32,
     pub exception: u32,
 }
+const _: () = assert!(size_of::<ExceptionState>() == 16);
 
 /// `__darwin_arm_neon_state64`.
 #[repr(C, align(16))]
@@ -55,6 +58,8 @@ pub struct NeonState {
     pub fpsr: u32,
     pub fpcr: u32,
 }
+const _: () =
+    assert!(size_of::<NeonState>() == 528 && std::mem::offset_of!(NeonState, fpsr) == 512);
 
 /// `__darwin_mcontext64`.
 #[repr(C)]
@@ -63,6 +68,11 @@ pub struct Mcontext {
     pub ss: ThreadState,
     pub ns: NeonState,
 }
+const _: () = assert!(
+    size_of::<Mcontext>() == 816
+        && std::mem::offset_of!(Mcontext, ss) == 16
+        && std::mem::offset_of!(Mcontext, ns) == 288
+);
 
 /// `__darwin_ucontext`.
 #[repr(C)]
@@ -74,6 +84,8 @@ pub struct Ucontext {
     pub uc_mcsize: usize,
     pub uc_mcontext: *mut Mcontext,
 }
+const _: () =
+    assert!(size_of::<Ucontext>() == 56 && std::mem::offset_of!(Ucontext, uc_mcontext) == 48);
 
 const SIGNAL_STACK_SIZE: usize = 1 << 20;
 
@@ -81,10 +93,45 @@ fn kernel() -> fwe_kernel::klock::Exclusive<'static, Option<fwe_kernel::Kernel<N
     KERNEL.lock()
 }
 
-/// Write a diagnostic directly to the host's standard error.
+/// Write a diagnostic directly to the host's standard error, and to the
+/// trace file when the run traces to one (a process's standard error can
+/// lead nowhere: a sandbox's stub's). Async-signal-safe.
 fn report(message: &str) {
     // SAFETY: `message` is a valid buffer of its length.
     unsafe { libc::write(2, message.as_ptr().cast(), message.len()) };
+    fwe_kernel::trace::write_raw(message.as_bytes());
+}
+
+/// A line of at most [`Line::CAP`] bytes made without allocating, for a
+/// report from where the allocator might be held.
+struct Line {
+    buf: [u8; Line::CAP],
+    len: usize,
+}
+
+impl Line {
+    const CAP: usize = 192;
+
+    fn new() -> Line {
+        Line { buf: [0; Line::CAP], len: 0 }
+    }
+
+    fn as_str(&self) -> &str {
+        // Only whole `str`s are written into it ([`std::fmt::Write`]).
+        std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl std::fmt::Write for Line {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.len + s.len();
+        if end > Line::CAP {
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
 }
 
 /// Read an instruction word, if `addr` is the address of one.
@@ -443,6 +490,7 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     let (before_x, before_sp, before_pstate) = (b.regs.x, b.regs.sp, b.regs.pstate);
     let regs = &mut b.regs;
     let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4], regs.x[5]];
+    KERNEL.before_call(nr, &args);
     let began = fwe_kernel::timing::call_began();
     if thread_clone {
         let a = if nr == CLONE {
@@ -503,7 +551,7 @@ fn flush_line(addr: u64, native: bool) {
         // Code that runs as it is might be there: the host's cache line
         // too, where it is mapped (as the instruction faults elsewhere,
         // which a stub through `x18` leaves to its translations).
-        let mapped = !fwe_kernel::maps::record().areas_in(addr, addr + 1).is_empty();
+        let mapped = !fwe_kernel::maps::record().areas_in(addr, addr.saturating_add(1)).is_empty();
         if mapped {
             // SAFETY: a mapped line of the program's memory.
             unsafe { crate::prepare::flush_icache(addr & !(line - 1), line) };
@@ -602,16 +650,20 @@ fn regs_to(mc: &mut Mcontext, regs: &Regs) {
 /// Under `--strace`, an instruction fetch that faulted, with what led
 /// there: the registers (the guest's `x18` among them), the code before
 /// the return address, and, where that is a call, the code it called. Code
-/// is read only where the guest's mappings say it is readable.
+/// is read only where the guest's mappings say it is readable, and none
+/// where its address would wrap (a return address of 0, as a stub thread
+/// of gVisor's has).
 fn fetch_fault_report(regs: &Regs) {
     if !kernel().as_ref().is_some_and(|k| k.tracer.enabled) {
         return;
     }
     let readable = |a: u64| {
-        fwe_kernel::maps::record()
-            .areas_in(a, a + 4)
-            .iter()
-            .any(|p| p.value.prot & fwe_abi::mman::PROT_READ != 0)
+        a.checked_add(4).is_some_and(|end| {
+            fwe_kernel::maps::record()
+                .areas_in(a, end)
+                .iter()
+                .any(|p| p.value.prot & fwe_abi::mman::PROT_READ != 0)
+        })
     };
     let word = |a: u64| -> Option<u32> {
         // SAFETY: an address the guest's mappings say is readable.
@@ -619,7 +671,7 @@ fn fetch_fault_report(regs: &Regs) {
     };
     let dump = |from: u64, n: u64| -> String {
         (0..n)
-            .map(|i| from + 4 * i)
+            .map(|i| from.wrapping_add(4 * i))
             .map(|a| match word(a) {
                 Some(w) => format!("{a:#x}:{w:08x}"),
                 None => format!("{a:#x}:-"),
@@ -637,6 +689,27 @@ fn fetch_fault_report(regs: &Regs) {
     for (i, x) in regs.x.iter().enumerate() {
         r.push_str(&format!(" x{i}={x:#x}"));
     }
+    // What the pc is in: the guest's mapping there, the host's
+    // protections, the code fwe runs by translation, and the address
+    // space's group (whose code runs by translation).
+    let pc = regs.pc;
+    let areas = fwe_kernel::maps::record().areas_in(pc, pc.saturating_add(4));
+    match areas.first() {
+        Some(a) => r.push_str(&format!(
+            "; mapped {:#x}..{:#x} prot {:#x} shared {} ino {} offset {:#x}",
+            a.start, a.end, a.value.prot, a.value.shared, a.value.object.ino, a.value.object.offset
+        )),
+        None => r.push_str("; not mapped"),
+    }
+    match fwe_kernel::mm::region::query(pc).filter(|h| h.start <= pc) {
+        Some(h) => {
+            r.push_str(&format!("; host prot {:#x} max {:#x}", h.protection, h.max_protection))
+        }
+        None => r.push_str("; host: none"),
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    r.push_str(&format!("; translated: {}", !crate::jit::regions_in(pc, 4).is_empty()));
+    r.push_str(&format!("; group {:#x}", fwe_kernel::mmgroup::group()));
     let lr = regs.x[30];
     r.push_str(&format!("; before lr: {}", dump(lr.wrapping_sub(32), 10)));
     if let Some(w) = word(lr.wrapping_sub(4)) {
@@ -665,29 +738,49 @@ fn is_brk(word: u32) -> bool {
 fn settle(regs: &mut Regs) {
     reblock();
     if thread::deliverable() != 0 {
-        // Going on in a translation (a way out's target): a handler's frame
-        // holds the guest's state, as at the instruction it stands for, not
-        // fwe's code, which might be gone when the handler returns.
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        if crate::jit::stands_for_program(regs.pc) {
-            crate::jit::to_guest(regs);
-        }
+        // Going on in a stub (past an `mrs` emulated in one) or in a
+        // translation (a way out's target): a handler's frame holds the
+        // program's state, as at the instruction fwe's code stands for. A
+        // stub's own state would hold a register in a scratch slot, which
+        // the handler's own stubs use, and a translation might be gone
+        // when the handler returns.
+        to_program(regs);
         KERNEL.deliver_pending(regs);
     }
 }
 
-extern "C" fn on_sigtrap(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+/// `regs` stopped in fwe's code for the program (a stub fwe prepared, a
+/// translation): made the program's state, as at the instruction that code
+/// stands for. Unchanged elsewhere.
+fn to_program(regs: &mut Regs) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if !prepared_to_guest(regs) && crate::jit::stands_for_program(regs.pc) {
+        crate::jit::to_guest(regs);
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let _ = regs;
+}
+
+extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     fwe_kernel::timing::signal(sig);
     let in_guest = IN_GUEST.with(Cell::get);
     // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
     let pc = unsafe { (*(*(ctx as *mut Ucontext)).uc_mcontext).ss.pc };
     // macOS's siginfo does not tell a trap from a sent SIGTRAP (both have
-    // code 0), so look at the instruction: anything but a `brk` means the
-    // signal was sent by another process, a signal for the guest.
+    // code 0), so look at the instruction. Anything but a `brk` is a trap
+    // the host left pending (a thread's `brk` trapped as another signal was
+    // being delivered to it, and this one came once that handler unblocked
+    // signals, somewhere else), or a signal from a process fwe did not
+    // start, which is taken as a fault: dropped. The `brk` traps again when
+    // its thread gets back to it. fwe's own processes never send each other
+    // the host's SIGTRAP: theirs goes through the mailbox, and a process's
+    // own is recorded directly (`Kernel::sys_kill`).
     // SAFETY: the thread was executing at `pc`, so it is mapped.
     if !unsafe { insn(pc) }.is_some_and(is_brk) {
-        // SAFETY: `info` is valid for SA_SIGINFO handlers.
-        take_async(sig, || unsafe { host::signal_info(sig, info) }, ctx, guest_interrupted(ctx));
+        fwe_kernel::timing::faulted(
+            fwe_kernel::timing::Fault::Sent,
+            fwe_kernel::timing::call_began(),
+        );
         return;
     }
     // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
@@ -859,6 +952,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
         unsafe { return_with_guest_mask(ctx) };
         return;
     }
+    KERNEL.before_call(nr, &args);
     let began = fwe_kernel::timing::call_began();
     if nr == fwe_abi::nr::CLONE || nr == fwe_abi::nr::CLONE3 {
         let a = if nr == fwe_abi::nr::CLONE {
@@ -1037,10 +1131,7 @@ fn take_async(
     // In a stub, or a translation: the guest's state as at the instruction
     // it stands for, which is what a tracer, a handler's frame or a core
     // sees.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    if !prepared_to_guest(&mut regs) && crate::jit::stands_for_program(regs.pc) {
-        crate::jit::to_guest(&mut regs);
-    }
+    to_program(&mut regs);
     KERNEL.deliver_pending(&mut regs);
     settle(&mut regs);
     regs_to(mc, &regs);
@@ -1339,8 +1430,21 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
             return;
         }
         // Anywhere else in fwe's own code (the kernel lock might be held):
-        // fatal.
-        restore_default(sig);
+        // fatal, reported without allocating (the allocator might be held).
+        let pc = ss.pc;
+        // SAFETY: `info` is valid for SA_SIGINFO handlers, and the kernel
+        // passes a valid ucontext for them.
+        let (addr, esr) =
+            unsafe { ((*info).si_addr() as u64, (*(*(ctx as *mut Ucontext)).uc_mcontext).es.esr) };
+        let mut line = Line::new();
+        let _ = std::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(
+                "fwe: signal {sig} in fwe's own code at pc {pc:#x}, address {addr:#x}, esr {esr:#x}\n"
+            ),
+        );
+        report(line.as_str());
+        end_by_fault(sig);
         return;
     }
     let _host = HostCode::enter();
@@ -1349,19 +1453,18 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     // SAFETY: `info` is valid for SA_SIGINFO handlers.
     let addr = unsafe { (*info).si_addr() } as u64;
 
-    // `mrs <Xt>, ctr_el0`, which Linux lets user space run and macOS traps:
-    // the value is emulated.
-    if let Some(word) = (sig == libc::SIGILL)
+    // An `mrs` of a register Linux lets user space read and macOS traps
+    // (`CTR_EL0`, the ID registers): the value is emulated.
+    if let Some((rt, value)) = (sig == libc::SIGILL)
         // SAFETY: a SIGILL's instruction was fetched, so `pc` is mapped (a
         // fetch's fault can leave it unmapped).
         .then(|| unsafe { insn(mc.ss.pc) })
         .flatten()
-        .filter(|&w| crate::hwcap::is_mrs_ctr_el0(w))
+        .and_then(crate::hwcap::emulated_mrs)
     {
         let mut regs = regs_from(mc);
-        let rt = (word & 31) as usize;
         if rt != 31 {
-            regs.x[rt] = crate::hwcap::CTR_EL0;
+            regs.x[rt] = value;
         }
         regs.pc += 4;
         settle(&mut regs);
@@ -1395,8 +1498,10 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         return;
     }
     // Below a stack that grows down (`MAP_GROWSDOWN`): it grows, and the
-    // access is retried.
-    if sig == libc::SIGSEGV && !exec && kernel().as_mut().is_some_and(|k| k.stack_fault(addr)) {
+    // access is retried. The guest's records decide, not the host's
+    // signal: below the stack is the guest's room, reserved without
+    // access, where macOS raises `SIGBUS` rather than `SIGSEGV`.
+    if !exec && kernel().as_mut().is_some_and(|k| k.stack_fault(addr)) {
         fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Grown, began);
         return;
     }
@@ -1418,12 +1523,9 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     }
     // A fault in a stub is the program's own instruction's, at its site
     // (a JIT's null checks fault on purpose, and its handler looks for
-    // the instruction it wrote).
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    if !prepared_to_guest(&mut regs) {
-        // In a translation: the guest's instruction it stands for.
-        crate::jit::to_guest(&mut regs);
-    }
+    // the instruction it wrote); in a translation, the guest's instruction
+    // it stands for.
+    to_program(&mut regs);
     // Memory `MADV_HWPOISON` poisoned fails with a bus error, and so does
     // a misaligned `sp` or `pc`, at it (macOS gives a `SIGSEGV` without
     // an address for `sp`).
@@ -1475,6 +1577,19 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
             mc.ss.fp, mc.ss.lr, mc.ss.sp
         ));
         report(&regs);
+        // What the delivery went by: the handler, the mask, the stack.
+        let action = kernel().as_ref().map(|k| k.action_of(lsig)).unwrap_or_default();
+        let alt = thread::altstack();
+        report(&format!(
+            "[fwe] not delivered: signal {lsig}, handler {:#x} flags {:#x}, blocked {}, \
+             alternate stack {:#x}+{:#x} flags {:#x}\n",
+            action.handler,
+            action.flags,
+            thread::mask() & 1 << (lsig - 1) != 0,
+            alt.ss_sp,
+            alt.ss_size,
+            alt.ss_flags
+        ));
         // Where the program was: pc, lr, and the frames' return addresses.
         let mut places = format!(
             "[fwe] pc in {}, lr in {}",
@@ -1515,15 +1630,9 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         code.push('\n');
         report(&code);
     }
-    // Returning re-executes the faulting instruction under the default action.
+    // It dies of the signal Linux would send.
     restore_default(sig);
-    if lsig != fault_signal(sig) {
-        // It dies of the signal Linux would send: taken as the handler
-        // returns, before the instruction runs again.
-        restore_default(libc::SIGSEGV);
-        // SAFETY: plain host call.
-        unsafe { libc::raise(libc::SIGSEGV) };
-    }
+    end_by_fault(if lsig != fault_signal(sig) { libc::SIGSEGV } else { sig });
 }
 
 extern "C" fn on_probe_signal(
@@ -1560,6 +1669,19 @@ pub fn install_probe_reporter() {
 fn restore_default(sig: libc::c_int) {
     // SAFETY: resetting a signal disposition.
     unsafe { libc::signal(sig, libc::SIG_DFL) };
+}
+
+/// End the process of fault signal `sig`, from its handler: with its
+/// default action, taken as the handler returns, before the faulting
+/// instruction runs again. Not left to that instruction faulting again:
+/// one whose cause went meanwhile (memory mapped again) would run on, the
+/// process left without its fault handler, and die of its next fault, one
+/// fwe would have handled.
+fn end_by_fault(sig: libc::c_int) {
+    restore_default(sig);
+    // SAFETY: plain host call; the signal is blocked in its own handler,
+    // and taken as it returns.
+    unsafe { libc::raise(sig) };
 }
 
 fn install(

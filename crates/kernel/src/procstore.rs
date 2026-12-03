@@ -137,6 +137,10 @@ pub enum Count {
     /// Whether the record of keys is made ([`crate::keys`]): 1 once it
     /// is, so a fork of a program that never used a key looks no further.
     Keys = 4,
+    /// eBPF program identities given ([`crate::bpf`]).
+    BpfProgs = 5,
+    /// eBPF map identities given ([`crate::bpfmap`]).
+    BpfMaps = 6,
 }
 
 /// Room for the counts.
@@ -221,8 +225,10 @@ pub enum Area {
     CgroupTree = 5,
     /// Each thread's nice value, by thread id ([`crate::thread::thread_nice`]).
     ThreadNice = 6,
+    /// Locks of address spaces processes share ([`crate::mmgroup`]).
+    MmGroups = 7,
 }
-const AREAS: usize = 7;
+const AREAS: usize = 8;
 
 /// Each area's size in bytes.
 const AREA_BYTES: [usize; AREAS] = [
@@ -233,6 +239,7 @@ const AREA_BYTES: [usize; AREAS] = [
     crate::seqpacket::LOCK_BYTES,
     0,
     crate::thread::NICE_BYTES,
+    crate::mmgroup::LOCK_BYTES,
 ];
 
 /// Shared futexes' table: the host's futexes on Linux need none.
@@ -323,7 +330,7 @@ fn map() -> Result<Store, String> {
         let mapped = crate::host::map_shared_guarded(fd, SIZE);
         libc::close(fd);
         match mapped {
-            Ok(base) => Ok(Store { base }),
+            Ok(mapped) => Ok(Store { base: mapped.keep() }),
             Err(e) => Err(format!("mapping {name}: {e}")),
         }
     }

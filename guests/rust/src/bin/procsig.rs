@@ -4,7 +4,9 @@
 //! to a child the moment it is forked; core dumps, of a fault and of a
 //! sent signal; a child whose end is told with `SIGUSR2`; a child sharing
 //! the memory (`CLONE_VM`); the hard CPU limit; the timer slack a child
-//! inherits; and a parent-death signal. It prints what it observed.
+//! inherits; and a parent-death signal, sent for the end of the Linux
+//! parent (for a `CLONE_PARENT` child, its maker's parent), not the
+//! maker's. It prints what it observed.
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.
@@ -27,6 +29,7 @@ const CLONE_VM: i32 = 0x100;
 const SIGCHLD: i32 = 17;
 const WALL: i32 = 0x4000_0000;
 const PR_SET_PDEATHSIG: i32 = 1;
+const CLONE_PARENT: i32 = 0x8000;
 const SIGTERM: i32 = 15;
 const PR_SET_TIMERSLACK: i32 = 29;
 const PR_GET_TIMERSLACK: i32 = 30;
@@ -59,8 +62,14 @@ unsafe extern "C" {
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
     fn setrlimit(res: i32, lim: *const Rlimit) -> i32;
     fn prctl(op: i32, ...) -> i32;
-    fn clone(f: extern "C" fn(*mut c_void) -> i32, stack: *mut c_void, flags: i32, arg: *mut c_void) -> i32;
-    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
+    fn clone(
+        f: extern "C" fn(*mut c_void) -> i32,
+        stack: *mut c_void,
+        flags: i32,
+        arg: *mut c_void,
+    ) -> i32;
+    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64)
+    -> *mut c_void;
     fn chdir(path: *const c_char) -> i32;
     fn pipe(fds: *mut i32) -> i32;
     fn usleep(us: u32) -> i32;
@@ -84,7 +93,11 @@ fn set(sigs: &[i32]) -> u64 {
 /// How a child ended: its signal and whether it dumped core, or its exit
 /// status as a negative number.
 fn ended(status: i32) -> (i32, bool) {
-    if status & 0x7f == 0 { (-((status >> 8) & 0xff), false) } else { (status & 0x7f, status & 0x80 != 0) }
+    if status & 0x7f == 0 {
+        (-((status >> 8) & 0xff), false)
+    } else {
+        (status & 0x7f, status & 0x80 != 0)
+    }
 }
 
 static SHARED: AtomicI32 = AtomicI32::new(0);
@@ -127,7 +140,10 @@ fn main() {
         info[24..28].copy_from_slice(&42i32.to_ne_bytes());
         let sent = syscall(SYS_RT_SIGQUEUEINFO, i64::from(pid), i64::from(SIGRT1), info.as_ptr());
         waitpid(pid, &mut status, 0);
-        println!("real-time to another: sent {sent}, taken with its value {}", ended(status) == (-1, false));
+        println!(
+            "real-time to another: sent {sent}, taken with its value {}",
+            ended(status) == (-1, false)
+        );
         sigprocmask(1, &rt, std::ptr::null_mut());
 
         // Signals sent the moment a child is forked: one the host lacks,
@@ -181,7 +197,14 @@ fn main() {
         let t = Timespec { sec: 10, nsec: 0 };
         let sig = sigtimedwait(&usr2, &mut got, &t);
         let reaped = waitpid(pid, &mut status, WALL) == pid;
-        println!("end told with: {}, reaped {reaped}", if sig == SIGUSR2 { "SIGUSR2" } else { "other" });
+        // (Anything else named, with its sender: a SIGCHLD of an earlier
+        // child, reaped before it was blocked, or the wait's timeout, -1.)
+        let from = i32::from_ne_bytes(got[16..20].try_into().unwrap());
+        let other = format!("other: {sig} from {from}");
+        println!(
+            "end told with: {}, reaped {reaped}",
+            if sig == SIGUSR2 { "SIGUSR2" } else { &other }
+        );
         sigprocmask(1, &usr2, std::ptr::null_mut());
 
         // A child whose exit signal is no signal (`clone` takes any number
@@ -293,6 +316,37 @@ fn main() {
         }
         waitpid(pid, &mut status, 0);
         println!("and not before: {:?}", ended(status));
+
+        // A `CLONE_PARENT` child's parent is its maker's parent (this
+        // process): its parent-death signal is not sent as its maker ends,
+        // and this process reaps it.
+        let (mut ready, mut report) = ([0i32; 2], [0i32; 2]);
+        pipe(ready.as_mut_ptr());
+        pipe(report.as_mut_ptr());
+        let maker = fork();
+        if maker == 0 {
+            let g = syscall(220, i64::from(CLONE_PARENT | SIGCHLD), 0i64, 0i64, 0i64, 0i64);
+            if g == 0 {
+                prctl(PR_SET_PDEATHSIG, SIGKILL as u64);
+                write(ready[1], b"r".as_ptr().cast(), 1);
+                // Past its maker's end.
+                usleep(300_000);
+                write(report[1], b"a".as_ptr().cast(), 1);
+                _exit(3);
+            }
+            let mut b = 0u8;
+            read(ready[0], (&mut b as *mut u8).cast(), 1);
+            _exit(0);
+        }
+        close(report[1]);
+        waitpid(maker, &mut status, 0);
+        let mut p = PollFd { fd: report[0], events: 1, revents: 0 };
+        let lives = poll(&mut p, 1, 5000) == 1;
+        let reaped = waitpid(-1, &mut status, 0) > 0;
+        println!(
+            "CLONE_PARENT: lives on as its maker ends {lives}, reaped by its parent {reaped} {:?}",
+            ended(status)
+        );
     }
 }
 

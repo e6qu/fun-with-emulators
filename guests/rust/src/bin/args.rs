@@ -23,7 +23,8 @@ fn run_script(text: &str, path: Option<&str>) -> ! {
     match path {
         Some(p) => {
             std::fs::write(p, text).unwrap();
-            std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
             let c = CString::new(p).unwrap();
             // SAFETY: a NUL-terminated path and argument array.
             unsafe { execv(c.as_ptr(), argv.as_ptr()) };
@@ -46,7 +47,10 @@ fn run_script(text: &str, path: Option<&str>) -> ! {
 /// runs a container's program: `execveat(fd, "", AT_EMPTY_PATH)`.
 fn run_opath() -> ! {
     use std::ffi::CString;
-    let me = CString::new(std::fs::read_link("/proc/self/exe").unwrap().into_os_string().into_encoded_bytes()).unwrap();
+    let me = CString::new(
+        std::fs::read_link("/proc/self/exe").unwrap().into_os_string().into_encoded_bytes(),
+    )
+    .unwrap();
     let argv = [c"args".as_ptr(), c"after-opath".as_ptr(), std::ptr::null()];
     let env: [*const std::ffi::c_char; 1] = [std::ptr::null()];
     // SAFETY: openat and execveat with NUL-terminated paths and arrays.

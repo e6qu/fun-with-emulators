@@ -85,6 +85,23 @@ from an earlier one only in case is left out and listed. It writes
 `/etc/resolv.conf` with the host's name servers, and `/etc/hosts` where
 the image has none, as a container runtime does.
 
+### Programs in gVisor
+
+`--gvisor`, `--runsc` and `--runsc-patched` (`crates/fwe/src/gvisor.rs`)
+choose a build of gVisor's runsc by the backend (upstream runs on 4 KiB
+pages only, so in the VM; the 16 KiB port natively), take it from
+`FWE_GVISOR` or from fwe's release of its version (`curl`, the archive's
+SHA-256 checked against the release's list, unpacked into the user's
+cache and put in place whole), and run `runsc do` with the program. The
+build's directory is shown to the guest read-only at `/.fwe-gvisor`
+(`Options::bind_read_only`, `Fs::bind_host_read_only`): a mount of the
+host directory in a copy of the rootfs's mount namespace, so other runs
+on the same root do not see it. Its point is a name in `/`, which the
+root needs no directory for, as a path crosses into a mount by its name;
+a point below a directory the root lacks is refused, as Linux's `mount`
+refuses it, so each name on the way is one a walk finds (runsc resolves
+its own path name by name to find its Sentry beside it).
+
 ## System calls
 
 A backend catches the guest's `svc` (the native backend's gate or trap
@@ -166,12 +183,18 @@ guest's mappings (`set_validator`) and translated (`g2h`, `host_arg`)
 - `--strace` prints each call with its arguments (paths and names as
   strings) and result, and the backend's notes (what was loaded and
   prepared), to standard error. `--strace=failures` prints only failing
-  calls and the notes, cheap enough to keep a run's timing.
+  calls and the notes, cheap enough to keep a run's timing. Under
+  either, a guest fault that ends its process is reported: where it was,
+  the registers, the code there, and why no handler took it (the
+  signal's action, whether the thread blocks it, its alternate stack). A
+  fault in fwe's own code is reported traced or not: its signal, `pc`,
+  address and syndrome, written without allocating.
 - `--strace-file=PATH` appends the trace of every process of the run to
-  `PATH`, each line naming its process. Alone (without `--strace`) it
-  holds fwe's notes only, among them a file's times around each read
-  whose access time fwe keeps or sets, and at the close of one opened
-  with `O_NOATIME`.
+  `PATH`, each line naming its process; a fault's report goes there as
+  well as to standard error, which can lead nowhere (a sandbox stub's).
+  Alone (without `--strace`) it holds fwe's notes only, among them a
+  file's times around each read whose access time fwe keeps or sets, and
+  at the close of one opened with `O_NOATIME`.
 - `FWE_TIMING=1` prints to standard error how long each phase of a start,
   an `execve`, a `fork` (in parent and child) and a `wait` took, and the
   page faults each took (in a fork's child every page touched is one; in
@@ -277,9 +300,10 @@ knows from the file's sections and unwind table. The pieces:
   `vmmap`, which the benchmarks count as fwe's). The stubs are written,
   each site pointed at its stub, and the instruction cache invalidated.
 - **Keeping stub regions reachable** (`crates/kernel/src/mm.rs`): a
-  mapping the guest leaves to the host is asked for at 2 TiB, above the
-  program, its break and fwe's own memory, so mappings fill upwards with
-  free space past the latest (in the gaps below, a library's code could
+  mapping the guest leaves to fwe goes in the first free place of the
+  guest's room from 4 TiB up (`room::take`), above the program, its
+  break and the host's window, so mappings fill upwards with free space
+  past the latest (in the gaps below, a library's code could
   find no stub region in reach); code mapped without a fixed address that
   still finds none is mapped again where there is room. A large mapping
   (64 MiB or more) that can hold code (a file's; an inaccessible one, as a
@@ -304,6 +328,9 @@ knows from the file's sections and unwind table. The pieces:
   has not taken back read from its slot (`rewrite::undo`); after it, the
   rest of the stub is carried out on its registers (`rewrite::step`) and
   it is past it. Translations do the same with the words they hold.
+  Every delivery goes through this (`trap::to_program`), a signal that
+  came while a handler ran included (`trap::settle`): an `mrs` emulated in
+  a stub leaves the thread in it.
 - **The guest's `x18`:** the trap handler reads it into `Regs` and writes
   it back on return. Correctness never depends on the host preserving
   `x18`. macOS 26.4's custom-`x18` ABI is only probed
@@ -401,7 +428,10 @@ mapping (`Kernel::view_fault`) or below a `MAP_GROWSDOWN` mapping
 (`Kernel::stack_fault`), recovered checked copies), faults for the guest
 (rewound to their site from a stub or translation) and fatal faults in
 fwe's own code. Each case, and what the guest sees, is in
-[linux-on-macos.md](linux-on-macos.md#faults-in-guest-code).
+[linux-on-macos.md](linux-on-macos.md#faults-in-guest-code). A fault it
+takes as fatal ends the process as the handler returns
+(`trap::end_by_fault`), not left to the instruction faulting again: one
+whose cause went meanwhile would run on without fwe's fault handler.
 
 A handler is entered with every signal blocked. For a system call it
 unblocks the guest's signals while the call runs, so a wait can be
@@ -466,6 +496,65 @@ the records Linux would:
   mappings) is recorded (`fwe_kernel::mm::track`) and removed when
   unmapped; fwe's own memory never is, so `execve` discards exactly the
   old program.
+- **The guest's room** (`crates/kernel/src/room.rs`, native only): as the
+  native backend starts, every free range from the host's floor to the
+  guest's top (`TASK_SIZE`, 128 TiB) but the host's window, 1 TiB + 4 GiB
+  to 4 TiB, is reserved inaccessible with tag 242 (nothing changes its
+  protection, a guest's `mprotect` of unmapped space failing before the
+  host is asked), before
+  fwe's file store or the host's libraries map more. Its maximum
+  protection is none as first held, and all where a `munmap` gives memory
+  back: the host's `mach_vm_map` is a trap only with maximum protection
+  all (a Mach message, several times as long, otherwise), but it spends
+  time in proportion to the size of every range that can be made
+  accessible as a process forks, execs and ends, most of a second for
+  the whole room. The
+  window is then the only free space below the top, and the host places
+  there what it maps anywhere (fwe's views of files, its code cache,
+  thread stacks, `malloc`'s regions). fwe's translation tables take their
+  fixed places first, so the room leaves them the host's. What the host
+  keeps is so fixed as the backend starts (`room::kept`): below the floor,
+  the window, what it had mapped (fwe's image and tables, the shared
+  cache, macOS's range from 63 GiB and its GPU carveout, `malloc`'s nano
+  region at 96 TiB, whose later regions fall to its other zones), and
+  whatever lies past the highest address the host maps. `/proc/<pid>/maps`
+  lists all of it as inaccessible anonymous mappings, and every other
+  address is the guest's for good: what a program finds free in its
+  listing, or in another process's (gVisor's Sentry, for its stub
+  processes), it can map. To the guest the room is unmapped space: a
+  fixed mapping or a free hint takes part of it (`room::claim`, which
+  `host::reserve_fixed` and the stub placement use too, for code there),
+  a program's interpreter, its stack and a stub region near code are
+  placed in it (`room::place`: the first free place at a hint or above
+  it, from an index of the room's free ranges, checked with the host
+  before it is taken; a place held so for a mapping about to be made
+  carries tag 243, which the mapping made over it replaces). A mapping
+  the guest leaves to fwe is placed from the index alone, with no host
+  call (`room::take`): the guest's mapping goes over the room at once,
+  the kernel's mapping calls being one at a time, and the only memory
+  the index can miss there, the guest's own mappings at addresses of its
+  choosing, the guest's record of its mappings (`maps`) lists (a process
+  whose address space others share places with `room::place`, as they
+  map in it too). Guest memory let go goes back to it (`room::unmap`) at
+  once, never to the host. fwe's own memory is a `hostmap::HostMap`,
+  which takes no address: the host places it in its window, and it is
+  unmapped as its owner drops it; its anonymous memory carries tag 240,
+  where the guest's carries none. `clippy.toml` bars `libc::munmap`
+  elsewhere, so no call can leave a hole in the room for the host to
+  fill. Group members (`mmgroup`) each hold their
+  own, and count no member's room as its memory. A process that runs its
+  program in the VM lets it go first (`room::release`). The floor
+  (`room::floor`) is the start of fwe's own image, the task's lowest
+  region: macOS arm64 maps nothing below it, neither its 4 GiB
+  `__PAGEZERO` nor the slide ASLR leaves between 4 GiB and the image. To
+  the guest everything below is the host's: a fixed mapping there is
+  `ENOMEM`, and `MAP_FIXED_NOREPLACE` finds the place taken (`EEXIST`).
+  macOS's allocator would take part of the room before fwe runs
+  (`room::ALLOCATOR_BAND`); fwe's processes start under
+  `room::HOST_ALLOCATOR_ENV`, which keeps it out. `fwe`'s `main` starts
+  fwe again under it when the band is taken (`--host-allocator`, the
+  entry first in the environment), `reexec` starts every fwe it starts
+  so, and the entry is taken out of the guest's environment.
 - **Linux's view** (`crates/kernel/src/maps.rs`): each successful memory
   call, with the guest's protections and sharing and the file and offset
   mapped. The loaders add the program, its dynamic linker (file-backed as
@@ -480,8 +569,16 @@ the records Linux would:
   buffer the host placed (not `MAP_FIXED`), mapped and unmapped at once,
   with no range marked by `madvise`, `MAP_GROWSDOWN` or a file view, so
   takes neither lock and changes neither record.
+- **What the host keeps:** natively, the parts of the guest's address
+  space the host keeps (below the guest's room, and what it had mapped in
+  it as the room was taken, `room::kept`) are listed as inaccessible
+  anonymous mappings where the record has none, for the guest's
+  addresses no translation backs elsewhere; they hold no resident pages
+  and are not asked about. Only the parts of fwe's tracked ranges the
+  record leaves (code stubs, a guard page) are looked up region by region
+  for a listing.
 - **Other processes:** each process publishes its record, with its start
-  time, in an entry of its own in the
+  time and what the host keeps of its address space, in an entry of its own in the
   [process store](#process-records-and-the-process-store) before its next
   system call that is not a memory call, and before a `fork`, so a run of
   mapping calls publishes once; it removes it as it ends. Another
@@ -558,7 +655,11 @@ is a host `fork` with the kernel's locks held:
   credentials, descriptor limits, every descriptor registry and the
   translated guest ranges, then the backend's registers, thread pointer,
   PAC keys, mapping records and slab use. The format is private to one fwe
-  binary.
+  binary. The child is handed the parent's host descriptors but kqueues
+  and those of fwe's own a native fork child closes as it starts
+  (`Kernel::fork_private_fds`: threads' wake pipes, the POSIX timers',
+  FIFOs opened ahead, a shared table's server and what it was handed,
+  the bundles of messages in flight and their lifelines).
 
 A re-exec carries its state the same way (`Kernel::exec_state`); what
 crosses is listed under
@@ -569,6 +670,164 @@ eventfd's pipe and counter, a signalfd's pipe end) are cleared of the
 flag for it and marked again in the new program, and the kqueues it
 closes (epoll sets, timerfds, process descriptors) are made again at
 their numbers, an epoll set's duplicates too.
+
+### Shared address spaces
+
+A process made with `CLONE_VM` and without `CLONE_THREAD` or
+`CLONE_VFORK` (gVisor's systrap stubs) shares its maker's address space,
+which is a host process of its own (model in
+[linux-on-macos.md](linux-on-macos.md#shared-address-spaces)). Such
+processes form a group (`crates/kernel/src/mmgroup.rs`,
+`crates/native/src/mmgroup.rs`):
+
+- **Forming:** `do_fork` puts the maker in a group of its own if it is in
+  none (a name, a helper thread with a Mach receive right), writes the
+  code it prepared whole (`lazycode::settle`) and takes the group's lock.
+  The child's bootstrap port, for the fork, is a receive right of the
+  maker's: the child sends its task port and its helper's port there, and
+  the maker tells every member of it, then answers with the real
+  bootstrap port and every member's ports (as the VM backend's fork hands
+  over its state). The maker holds its record of the members across the
+  host `fork`, so no thread holds it in the child.
+- **The lock:** one per group, in the process store's `MmGroups` area
+  (`keylock`, taken over from a holder that ended). Every call that can
+  change the address space (`mmgroup::changes_memory`), a stack's growth
+  and a file view's first write take it before looking at the address
+  space, and so does any other fork of a member, so none comes between a
+  change and its passing on.
+- **A change:** `Kernel::in_shared_space` notes the ranges the call
+  touches before and after it runs, and how (`mmgroup::Kind`: the record
+  alone, the protections, the memory), then sends each member a
+  `mmgroup::Change` per range: the record's areas there (the files they
+  hold travel as file ports), fwe's sets of ranges, the break and the
+  ranges whose code runs by translation (a failed `MAP_FIXED_NOREPLACE`
+  changed nothing, and sends none). The member's helper drops what it
+  translated there, maps the sender's memory over its own guest memory in
+  the range at once (`mach_vm_remap` from the sender's task, shared, with
+  `VM_FLAGS_OVERWRITE`), so its threads, and the host calls fwe makes for
+  them, see the range before the change or after it, never a hole; what
+  the sender unmapped goes back to the room. It gives the memory the
+  sender's protections and inheritance (a `MAP_SHARED` mapping's is
+  sharing, which keys a futex in it by its memory, as the sender's and
+  every other mapper's are), and takes the record
+  (`mm::adopt`). The call returns once each member has answered; a member
+  whose task ended is let go.
+- **Placement:** a mapping without a fixed address goes where every
+  member's task is free (`Kernel::place`), at its hint where that is
+  the guest's room in each; a fixed one over fwe's own memory in any
+  member fails (`ENOMEM`), as over this process's.
+- **Code:** what a member maps executable after the group formed runs by
+  translation, and an instruction-cache invalidation drops the
+  translations made from the line in every member (`mmgroup::flush`).
+- **Futexes:** a private futex in a group waits in the shared table keyed
+  by the group (bit 62 set), and a wake reaches a waiter queued in the
+  process's own table before the group formed too.
+- **Leaving:** `execve` (once the exec is certain) and the end of a member
+  tell every other member, under the lock; a fork child of a member is in
+  no group, and a `vfork` child of a member is a member until it execs or
+  exits.
+
+In the VM backend (`crates/native/src/hv/group.rs`), each member is a VM
+process with a VM of its own, and the group's address space is the same
+in each member's VM:
+
+- **Memory:** every member's slab is one memory object
+  (`window::reserve`, a named memory entry, not inherited by a host fork)
+  at the same host address, so at the same IPA in each VM; a shared
+  segment is the same file's pages in each, at the same IPA. A part of a
+  file a live segment with the same access holds is mapped through that
+  segment (keyed by the guest's device, inode and offset), so the VM maps
+  it once however often the guest maps it.
+- **The clone:** the maker (in a group of its own if it was in none)
+  holds the group's lock until the child has joined. The child is started
+  as a fork child is (`hv::fork`), given the slab's object in place of a
+  copy and the maker's records, and joins through the native transport
+  (`mmgroup::join_spawned`).
+- **A change:** made under the group's lock (kernel lock, then group
+  lock, then the backend's memory lock). Its maker settles its own TLBs
+  (`vm::settle`: every vCPU stopped once, counted before it reads the
+  flush generation, so each runs the TLB stub before guest code), then
+  sends each member the kernel's records of the ranges it touched and the
+  VM's: the mappings there, the slab ranges claimed and given back, the
+  segments made and let go (`group::share`). Each member makes them its
+  own (`group::adopt_change`) with every vCPU stopped from before the
+  first edit to after the last (the old mappings out, the new ones in,
+  the translations for the kernel's copies replaced at once), and each
+  vCPU flushes before it runs guest code again, before the change
+  returns: what the change gave back is given back in every member at
+  once, their records stay alike, and no vCPU sees the range half made.
+  A member that cannot make a change its own is killed, its vCPUs stopped
+  for good first. Releases in a group are synchronous for that reason.
+- **Order:** the slab's ranges and the segments change only under the
+  group's lock (a change outside it is fatal), and whatever was changed
+  under it and not yet passed on (by a call that failed, or one nested in
+  another hold) is passed on as the lock is let go
+  (`mmgroup::on_release`), so the members make the changes in the order
+  the lock made them. A fork first passes on what is pending, so the
+  child's records hold it and nothing is passed on to it twice.
+- **Leaving:** `execve` and the end of a member take it out, once its
+  vCPUs are stopped for good. A fork child of a member is a process of
+  its own, its memory a copy; a `vfork` child of a member is a member
+  until it execs or exits, as natively.
+
+### Shared descriptor tables
+
+Processes made with `CLONE_FILES` and without `CLONE_THREAD` (gVisor's
+Sentry and its stub processes) share one descriptor table, each a host
+process with its own host table (model in
+[linux-on-macos.md](linux-on-macos.md#shared-descriptor-tables);
+`crates/kernel/src/fdgroup.rs`):
+
+- **The table:** a shared record (`fdgroup::Table`, journaled as
+  `crate::shared` records are) of each open number's serial, its
+  close-on-exec flag and the processes holding a copy, and of the
+  members. Each process keeps the serial of each number it holds
+  (`HELD`).
+- **Forming:** `fork_begin` makes the record from the maker's
+  descriptors when it is in none; the child, as it starts, enters itself
+  as a holder of each copy the fork gave it that is still current, and
+  closes at its first call the others (closed since, or made by a call of
+  another of the parent's threads not yet entered, which it fetches once
+  the table names it).
+- **A server per process:** a thread on a Unix datagram socket at the
+  process's reply path 0 (`signote::service_path`) answers a request for
+  a number (`FETCH`: its copy, as `SCM_RIGHTS` with what fwe keeps for
+  it, `crates/kernel/src/scm.rs`), drops its copy of a number another
+  process closed (`DROP`: a descriptor of `/dev/null` opened for events
+  only put in its place, so nothing else takes the number before the next
+  call closes it) and keeps what a process that ended handed it
+  (`ADOPT`: out of the guest's range, taken in at the next call). It
+  never takes the kernel lock, so no process waits on another that waits
+  on it.
+- **Before a call** (`KernelLock::before_call`, from every entry of both
+  backends, the calls made without the kernel lock too): if the record
+  changed, copies of numbers closed or reused elsewhere are closed and
+  what was handed over is put at its numbers; then each argument that
+  names a descriptor (`fwe_abi::fdargs`: a call's `fd` and `dfd`, `mmap`'s
+  file, `waitid`'s pidfd) open in the table and not held here, and each number
+  in a `ppoll` or `pselect6` set or a `sendmsg`'s `SCM_RIGHTS`, is
+  fetched from a holder and put at its number.
+- **After a call** (`Kernel::fds_after`, under the kernel lock; a
+  process in a table runs every call under it): each descriptor the call
+  made (`fdtable::made`, a `recvmsg`'s too) is entered; one whose number
+  another process holds is moved to the lowest number free in the table
+  and here, and the result, the `pipe2` or `socketpair` array or the
+  message is changed to match. A `close`, a `dup3` over a number and
+  `close_range` remove numbers, and each other holder is told to drop
+  its copy; `F_SETFD` and `close_range`'s `CLOSE_RANGE_CLOEXEC` set the
+  table's flag.
+- **Leaving:** `execve` and `unshare(CLONE_FILES)` (and
+  `close_range`'s `CLOSE_RANGE_UNSHARE`) fetch each number not held here
+  (the close-on-exec ones but for `execve`) and leave with copies of
+  all; a fork child that does not share the table gets the same copies,
+  fetched by its parent before the fork. A VM fork child, a fresh
+  process, is handed the table's record and the serials of what it holds
+  in its state, and joins the table as it starts. A process that ends hands each
+  number only it holds to another member, queued at that member's server
+  before the table names the member as its holder; a call of the
+  member's that finds itself named and the number not yet taken in waits
+  for its own server to take it in (never for the ending process, or for
+  a member that is stopped).
 
 ### Process records and the process store
 
@@ -706,8 +965,11 @@ interrupts runs again after the handler, `SA_RESTART` or not
 priority for the guest, so no owner is lent one.
 
 **Shared futexes** (`crates/kernel/src/sharedfutex.rs`): waiters are in
-a slot table every fwe process maps, keyed by Mach memory object and
-offset for shared memory and by process and address for private memory.
+a slot table every fwe process maps, keyed as Linux keys the page: a
+shared mapping of a file by the file's device, inode and offset (from the
+process's record of its mappings), other shared memory by Mach memory
+object and offset,
+and private memory by process (or address-space group) and address.
 A slot carries a generation, so a wake never claims one freed and reused;
 a dead owner's slot is freed by the next process that looks. A waiter
 takes the first free slot, and the header keeps the highest slot ever
@@ -843,17 +1105,26 @@ Stops (`SIGSTOP`, the default action of `SIGTSTP`, `SIGTTIN`, `SIGTTOU`,
   shared memory (`procstore::Holding`: the process store's records and
   areas, the file store's arenas, the shared records, the seqpacket
   locks), a thread that holds none taking none meanwhile
-  (`procstore::stop_holding_nothing`). `SIGSTOP` between fwe's processes
+  (`procstore::stop_holding_nothing`). A fork child counts none of the
+  locks its parent held: a group member's child keeps its copy of the
+  group's lock held for the parent (`keylock::Held::leave_held`), not as
+  its own. `SIGSTOP` between fwe's processes
   goes through the mailbox for this, dated by the target's count of
-  `SIGCONT`s, so a stop sent before the latest `SIGCONT` is not taken.
+  `SIGCONT`s, so a stop sent before the latest `SIGCONT` is not taken,
+  traced or not (Linux's `do_signal_stop`). The count a pending stop
+  signal was sent at is kept beside that count, in the process's mailbox:
+  a new process starts both afresh, an `execve` keeps both.
 - The stop is fwe's (`signal::job_stop`): the stopping thread wakes the
   others, which then wait for the kernel lock it keeps (a thread in the
   program's code takes its wake under that lock, one in a host call ends
   the call to). It notes the stop in its mailbox (its signal, and a count
   of stops and of continues, which a `wait` takes each once), tells its
-  parent with `SIGCHLD` through the parent's mailbox, and sleeps on its
-  count of `SIGCONT`s, which every continue moves on and wakes. A
-  `SIGKILL` ends it there as anywhere.
+  parent with `SIGCHLD` through the parent's mailbox, and sleeps on a
+  word of its mailbox that every continue and every tracer's attach move
+  on and wake (`signote::park_word`), taking the signals queued for it
+  each time it looks: a continue ends the stop, and so does an attach,
+  whose `SIGSTOP` it then stops for, traced. A `SIGKILL` ends it there as
+  anywhere.
 - A parent's `wait` for stops or continues (`WUNTRACED`, `WSTOPPED`,
   `WCONTINUED`) looks at its children's mailboxes beside what the host
   reports, woken by that `SIGCHLD` (`reaper::take_own_change`); an
@@ -908,14 +1179,19 @@ tracee, written as `/proc/self/mem` writes (code too, its instructions
 fetched afresh, in the VM as well). Its `wait4` and `waitid` report a
 tracee's stop from the mailbox before the host's children, looking again
 as tracees stop, and the end of a tracee that is not its child, which the
-tracee leaves in its mailbox. A wait for a process group matches a traced
+tracee leaves in its mailbox, and which the tracer's wait reports even
+once the tracee is gone. A wait for a process group matches a traced
 thread by its process's group; a wait for a thread looks only at its
 mailbox (it is no host child).
 
 - **Events:** a fork, vfork or clone a tracer follows
-  (`PTRACE_O_TRACEFORK` and the like) stops the parent with the event and
-  starts the child traced, stopped by `SIGSTOP`, with its parent's options
-  (in the VM through the fork's snapshot). A followed thread
+  (`PTRACE_O_TRACEFORK` and the like, or `CLONE_PTRACE`) stops the parent
+  with the event (`CLONE_PTRACE` alone raises none) and starts the child
+  traced, stopped by `SIGSTOP`, with its parent's options. The child is
+  the tracer's before the clone returns, as Linux's `ptrace_init_task`
+  links it: the native fork's parent makes its mailbox while the child
+  waits to go on (`ptrace::link_child`), and the VM's child links itself
+  from the fork's snapshot before it tells its parent it is ready. A followed thread
   (`PTRACE_O_TRACECLONE`) starts traced the same way, stops on its own
   while the process's other threads go on, and its end is reported by its
   tid. The exit event comes before a process ends, and
@@ -1033,13 +1309,13 @@ keeping fwe's own descriptors apart and Linux's limits exact
 - **fwe's own descriptors** (the rootfs handle, pipe ends behind eventfd
   and signalfd, a vfork parent's pipe, the signal mailbox, in the VM every
   file mapping's file) live in a reserved range from just above the
-  guest's up to the host's limit. The rootfs handle, which every process
-  holds, sits lower: at the first free number at or above the guest's
-  soft limit, which no descriptor of the guest's reaches. A process
-  holding nothing else of fwe's so forks with a small table (a host `fork`
-  copies it up to the highest descriptor, and its exit frees it: one at
-  16384 costs about 50 µs a fork). A raise of the soft limit past it moves
-  it above the new limit first.
+  guest's up to the host's limit, the rootfs handle, which every process
+  holds, among them: no limit the guest sets reaches them, and another
+  process's listing of a process's descriptors (`/proc/<pid>/fd`) leaves
+  them out. Every process holds the range's first descriptor, so that the
+  host's `close` of one of fwe's finds the next one open close by rather
+  than looking down slot by slot; a host `fork` copies the table that far
+  (up to the highest descriptor).
 - **Limits:** at startup fwe raises its host soft limit as far as macOS
   allows and gives the guest a virtual `RLIMIT_NOFILE`: soft 1024, hard
   leaving fwe a quarter of the host's descriptors, at least 64 and at most
@@ -1057,6 +1333,11 @@ keeping fwe's own descriptors apart and Linux's limits exact
   `EAGAIN` for a `fork`).
 - **A new descriptor is the lowest free number:** the directory fwe holds
   while resolving a path is moved into the reserved range first.
+- **A descriptor of fwe's made outside the kernel lock** at the lowest
+  free number (a file port a group member's helper receives) is moved
+  into the reserved range under a lock the guest's `close`, `dup2`,
+  `dup3` and `close_range` share (`fdtable::made_aside`), so none closes
+  or replaces it in its moment in the guest's range.
 - **An `O_CREAT` open** that macOS fails with `ENOENT` because another
   process is unlinking the name is retried.
 - **`O_PATH`** descriptors are marked and refused what Linux refuses
@@ -1219,8 +1500,11 @@ and of the cgroup tree.
   them (reading nothing), reporting `POLLHUP` once the buffered data is
   read (once to an edge-triggered or one-shot `epoll` entry). Each slice
   is an ordinary wait, which a signal ends and which moves a signal
-  blocked for a `signalfd` onto it. An open that waits for the other end
-  runs without the kernel lock.
+  blocked for a `signalfd` onto it. An anonymous pipe, whose writers'
+  going the host reports, is told from a named FIFO by its `fstat` (the
+  host gives it no device), and an epoll set skips the sockets and pipes
+  it recorded as such. An open that waits for the other end runs without
+  the kernel lock.
 
 ### Other file state
 
@@ -1363,7 +1647,11 @@ The Linux event descriptors are built on kqueues and pipes (mapping in
   events, with the disarming of the one-shot entries they report, are
   made one at a time (`SETS`), as Linux's epoll lock makes them: an
   `EPOLL_CTL_MOD` that re-arms an entry while another thread takes the
-  set's events stays armed. A mounts file
+  set's events stays armed. What a watched descriptor is (a socket, a
+  pipe or FIFO, or another file), which what a report says of it depends
+  on, is recorded as its filters are registered (`KINDS`): the host's
+  `close` drops the filters, so a report always names the descriptor
+  recorded, and a wait's reports look nothing up. A mounts file
   (`/proc/<pid>/mounts`, `mountinfo`) reports
   `POLLERR | POLLPRI` once its namespace's mounts changed since it was
   opened or last polled (`crates/kernel/src/mountwatch.rs`: the namespace
@@ -1402,7 +1690,10 @@ The Linux event descriptors are built on kqueues and pipes (mapping in
   inode; an overlay's file is named by the overlay and its lower file (a
   copy-up records that), so watches survive a copy-up. A count in the
   process store of the times the record was made lets a file call cost
-  one word's read while nothing is watched. Shared words of each instance
+  one word's read while nothing is watched, and the events the watches
+  ask for, all together (`watched_events`, read again only when the
+  record changes), let a call that raises none of them (a close or an
+  open while only creations are watched) skip finding what it acts on. Shared words of each instance
   (a cell of the process store) count what is queued (to
   `fs.inotify.max_queued_events`, then `IN_Q_OVERFLOW` once the rest is
   read) and keep the last event, so an identical one is merged.
@@ -1495,10 +1786,20 @@ Sockets and terminals are the host's; fwe translates their interfaces
   under the socket's lock for that direction (a mutex within a process, a
   lock in the process store between processes).
 - **Control messages** (`crates/kernel/src/scm.rs`): a descriptor fwe
-  stands in for travels with a bundle, a host datagram socket sent last
-  that holds a manifest and the host objects behind it, which the
-  receiver takes before the guest sees the message
-  ([linux-on-macos.md](linux-on-macos.md#socket-calls)).
+  stands in for travels with a bundle, a host datagram socket sent with
+  it that holds a manifest and the host objects behind it, which the
+  receiver takes before the guest sees the message; the sender holds the
+  bundle until the message has left flight, which a lifeline sent last
+  (a stream socket pair's end, closed by the receiver as it takes the
+  message and by the host as it disposes of one never read) tells a
+  thread of its, `fwe-bundles`, waiting on the other end
+  ([linux-on-macos.md](linux-on-macos.md#socket-calls)). The manifest
+  also carries what fwe keeps of a file sent: the overlay it is a file of,
+  its mount's flags and type, its path and whether it is `O_PATH`, so a
+  directory of an overlay walks every layer in the receiver too (runsc's
+  gofer sends its Sentry the container's root so). The mount is the
+  sender's namespace's, so the receiver records the file as in no mount
+  of its own.
 - **Netlink** (`crates/kernel/src/netlink.rs`): the guest's descriptor is
   one end of a host datagram pair; fwe writes each reply to the other. A
   socket's `SOL_NETLINK` options and the groups it joins are kept with it,
@@ -1750,7 +2051,10 @@ by `shared::collect`) under
   under it, the caller's working directory or root is in it, or a file
   opened through it is open in this process or (by host path) in another
   fwe process of the namespace; `MNT_DETACH` and `MNT_EXPIRE` act as on
-  Linux. `pivot_root` replaces the mount at the caller's root, the
+  Linux. A directory of fwe's `/proc` or `/sys` open past its mount's
+  lazy unmounting (or with another mounted over it) keeps its filesystem:
+  a path relative to it is looked up there (`synthdir`'s path in its
+  filesystem), as Linux's descriptor keeps its mount. `pivot_root` replaces the mount at the caller's root, the
   namespace's or a chroot's. A `chroot` that leaves the working directory
   outside the new root has `getcwd` report it `(unreachable)` until a
   `chdir`, as on Linux.
@@ -1803,8 +2107,14 @@ by `shared::collect`) under
   (which the host keeps, and tells for a descriptor); a program reaches a
   map's elements in memory. A program of a type fwe does not run
   (anything but device programs and socket filters) loads and is kept,
-  never attached nor run. `/proc/self/fdinfo` shows a program's type, id
-  and tag (the first 8 bytes of its instructions' SHA-1). A socket filter
+  never attached nor run. A program keeps what Linux reports of it (type,
+  name, license's GPL flag, loader's user, load time) beside its
+  instructions, in its object and, attached, in the cgroup, so one found
+  again by identity is the same; `/proc/self/fdinfo` and
+  `BPF_OBJ_GET_INFO_BY_FD` show it with its id and tag (the first 8 bytes
+  of its instructions' SHA-1), and a map its shape, flags and name.
+  Program and map ids are counted, each from 1, in the process store, so
+  no two of the user's processes give the same. A socket filter
   is checked as it loads: each path is followed with what is known of
   each register, and a map access at a known offset outside the value is
   refused, as Linux's verifier refuses it; one at an offset only the run
@@ -1898,7 +2208,9 @@ mark what holds in one backend only.
   unwind table covers could be patched.
 - Native: a program reading its own code where fwe rewrote it (a system
   call, a thread-pointer access, a use of `x18`) reads fwe's branch to the
-  stub, not its instruction; code it copies from there runs that branch.
+  stub, not its instruction (a copy it runs runs the instruction:
+  [jit.md](jit.md#why-translation)); a copy of fewer than eight words around
+  a site, or one changed there, runs the branch.
 - Native: code made executable at run time costs a translation the first
   time each block runs (and a fault the first time native code enters it
   at a place), and each instruction cache line the program flushes drops
@@ -1918,13 +2230,22 @@ mark what holds in one backend only.
 
 ### Processes and threads
 
-- A `vfork` child shares the guest's memory but not its mappings (an
-  `mmap`, `munmap` or `mprotect` in it stays in the child).
-- A process made with `CLONE_FILES` has a copy of its parent's descriptor
-  table, not the table itself: a descriptor either opens or closes
-  afterwards is its own. A thread that unshared `CLONE_FS` gives a child
-  it makes with `CLONE_FS` a copy of its root, working directory and
-  umask, not its own.
+- A `vfork` child of a process in no group shares the guest's memory
+  but not its mappings (an `mmap`, `munmap` or `mprotect` in it stays in
+  the child).
+- A process sharing its address space with others
+  ([Shared address spaces](#shared-address-spaces)) that is ended by
+  `SIGKILL` while it passes a change on leaves the members it had not
+  reached without the change.
+- In a descriptor table shared by processes
+  ([Shared descriptor tables](#shared-descriptor-tables)), a descriptor
+  a call makes without the kernel lock in one thread while another
+  thread's call fetches one to the same number is overwritten by the
+  fetch; `/proc/<pid>/fd` lists the numbers the process holds, not every
+  number open in the table; and a holder ended by `SIGKILL` takes its
+  copies with it (the numbers only it held close). A thread that unshared
+  `CLONE_FS` gives a child it makes with `CLONE_FS` a copy of its root,
+  working directory and umask, not its own.
 - Native: a thread inside fwe's code during a `fork` (in a system call) is
   not stopped, so a write it makes to guest memory then (a `read`
   completing) might or might not reach the child.
@@ -2209,6 +2530,10 @@ mark what holds in one backend only.
 
 ### Signal delivery and timing
 
+- Another process's `/proc/<pid>/status` lists no signal sets (`SigPnd`,
+  `ShdPnd`, `SigBlk`, `SigIgn`, `SigCgt`): its threads' masks and pending
+  signals are its own process's to know. A process's own `status`, and
+  its threads', list them.
 - `RLIMIT_SIGPENDING` counts the signals pending in each process, not in
   all of a user's processes as Linux does, and a process queues at most
   4096 real-time signals whatever its limit. A process at its limit
@@ -2226,7 +2551,8 @@ mark what holds in one backend only.
   `epoll` waits, `rt_sigsuspend` and `rt_sigtimedwait`; a futex wait
   notices one within 20 ms; a call rerun after an interruption the guest
   does not see starts its timeout over.
-- A fault signal sent by a process fwe did not start is taken as a fault.
+- A fault signal sent by a process fwe did not start is taken as a fault:
+  in the VM it ends the process, with the signal's default action.
 - A process-wide signal left at its default action and sent while every
   thread blocks it stays with the thread macOS parked it on rather than
   acting when another thread unblocks it (a caught one is handed on,
@@ -2283,7 +2609,8 @@ mark what holds in one backend only.
   (`EINVAL`); a message queue, namespace, mount API, Landlock ruleset,
   loop device, pseudo-terminal master or synthesized `/proc` directory
   descriptor arrives as the host object behind it; a receiver that is not
-  an fwe process sees one more descriptor (the bundle) with any of the
+  an fwe process sees two more descriptors (the bundle and its
+  lifeline) with any of the
   descriptors fwe stands in for; `MSG_PEEK` gives no descriptors (Linux
   gives copies), as macOS gives none on a peek; a socket passed by a
   sender that ends before its receiver takes it can lose what it held,

@@ -153,6 +153,61 @@ impl Area {
         !self.shared && matches!(self.object.name, Name::Anonymous | Name::Heap | Name::Stack)
     }
 
+    /// The fewest bytes [`Area::encode`] writes.
+    const ENCODED_LEAST: usize = 8 * 4 + 5 + 1 + 1 + 8;
+
+    /// The area in a form [`Area::decode`] reads back. Its file, if it
+    /// holds one, is pushed on `held` and named by its place there; with
+    /// no `held` (a record written for a fresh process) it is left out.
+    pub fn encode(&self, e: &mut crate::snapshot::Enc, held: Option<&mut Vec<HeldFile>>) {
+        for v in [self.prot, self.object.dev, self.object.ino, self.object.offset] {
+            e.u64(v);
+        }
+        e.bool(self.shared);
+        e.bool(self.locked);
+        e.bool(self.noexec);
+        e.bool(self.nowrite);
+        e.bool(self.sealed);
+        match &self.object.name {
+            Name::Anonymous => e.u8(0),
+            Name::Heap => e.u8(1),
+            Name::Stack => e.u8(2),
+            Name::Exe => e.u8(3),
+            Name::Path(p) => {
+                e.u8(4);
+                e.bytes(p);
+            }
+        }
+        e.bytes(self.label.as_deref().unwrap_or_default());
+        match (held, &self.object.held) {
+            (Some(held), Some(file)) => {
+                held.push(file.clone());
+                e.u64(held.len() as u64);
+            }
+            _ => e.u64(0),
+        }
+    }
+
+    /// The area [`Area::encode`] wrote; its file, if it named one, taken
+    /// from `held` (by its place there, counted from 1).
+    pub fn decode(d: &mut crate::snapshot::Dec, held: &[Option<HeldFile>]) -> Area {
+        let (prot, dev, ino, offset) = (d.u64(), d.u64(), d.u64(), d.u64());
+        let (shared, locked, noexec, nowrite, sealed) =
+            (d.bool(), d.bool(), d.bool(), d.bool(), d.bool());
+        let name = match d.u8() {
+            1 => Name::Heap,
+            2 => Name::Stack,
+            3 => Name::Exe,
+            4 => Name::Path(d.bytes().into()),
+            _ => Name::Anonymous,
+        };
+        let label = Some(d.bytes()).filter(|l| !l.is_empty()).map(Into::into);
+        let file = d.u64() as usize;
+        let held = file.checked_sub(1).and_then(|i| held.get(i).cloned()).flatten();
+        let object = Object { name, dev, ino, offset, held };
+        Area { prot, shared, locked, noexec, nowrite, sealed, object, label }
+    }
+
     fn anonymous(prot: u64, name: Name) -> Area {
         Area {
             prot,
@@ -223,26 +278,9 @@ impl Record {
         e.u64(self.exe_id.1);
         e.u64(self.areas.len() as u64);
         for p in self.areas.iter() {
-            let a = p.value;
-            for v in [p.start, p.end, a.prot, a.object.dev, a.object.ino, a.object.offset] {
-                e.u64(v);
-            }
-            e.bool(a.shared);
-            e.bool(a.locked);
-            e.bool(a.noexec);
-            e.bool(a.nowrite);
-            e.bool(a.sealed);
-            match &a.object.name {
-                Name::Anonymous => e.u8(0),
-                Name::Heap => e.u8(1),
-                Name::Stack => e.u8(2),
-                Name::Exe => e.u8(3),
-                Name::Path(p) => {
-                    e.u8(4);
-                    e.bytes(p);
-                }
-            }
-            e.bytes(a.label.as_deref().unwrap_or_default());
+            e.u64(p.start);
+            e.u64(p.end);
+            p.value.encode(e, None);
         }
     }
 
@@ -253,26 +291,38 @@ impl Record {
         r.lock_future = d.bool();
         r.exe = d.bytes();
         r.exe_id = (d.u64(), d.u64());
-        let n = d.count(8 * 6 + 6);
+        let n = d.count(Area::ENCODED_LEAST + 16);
         for _ in 0..n {
-            let (start, end, prot, dev, ino, offset) =
-                (d.u64(), d.u64(), d.u64(), d.u64(), d.u64(), d.u64());
-            let (shared, locked, noexec, nowrite, sealed) =
-                (d.bool(), d.bool(), d.bool(), d.bool(), d.bool());
-            let name = match d.u8() {
-                1 => Name::Heap,
-                2 => Name::Stack,
-                3 => Name::Exe,
-                4 => Name::Path(d.bytes().into()),
-                _ => Name::Anonymous,
-            };
-            let object = Object { name, dev, ino, offset, held: None };
-            let label = Some(d.bytes()).filter(|l| !l.is_empty()).map(Into::into);
-            let area = Area { prot, shared, locked, noexec, nowrite, sealed, object, label };
-            r.any_sealed |= sealed;
+            let (start, end) = (d.u64(), d.u64());
+            let area = Area::decode(d, &[]);
+            r.any_sealed |= area.sealed;
             r.areas.insert(start, end, area);
         }
         r
+    }
+
+    /// Make `[start, end)` hold `areas` (pieces within it) and nothing
+    /// else, as another process sharing the address space has it
+    /// ([`crate::mmgroup`]).
+    pub fn replace(&mut self, start: u64, end: u64, areas: Vec<Piece<Area>>) {
+        self.areas.clear(start, end);
+        for p in areas {
+            self.any_sealed |= p.value.sealed;
+            self.areas.insert(p.start, p.end, p.value);
+        }
+    }
+
+    /// The break's reservation, `[start, limit)`, and whether new mappings
+    /// are locked (`mlockall(MCL_FUTURE)`): what the record holds of the
+    /// address space besides its mappings.
+    pub fn whole(&self) -> ((u64, u64), bool) {
+        (self.brk, self.lock_future)
+    }
+
+    /// Set what [`Record::whole`] returns.
+    pub fn set_whole(&mut self, brk: (u64, u64), lock_future: bool) {
+        self.brk = brk;
+        self.lock_future = lock_future;
     }
 
     /// The guest mapped `[start, start + len)` with Linux protections
@@ -574,10 +624,15 @@ impl Record {
         self.areas.iter().map(|p| p.end - p.start).sum()
     }
 
-    /// The mappings, cut to `[start, end)`.
     /// The mapping `addr` is in, whole: its start and end.
     pub fn span_at(&self, addr: u64) -> Option<(u64, u64)> {
         self.areas.get(addr).map(|p| (p.start, p.end))
+    }
+
+    /// The protection of the mapping `addr` is in, if one is: a look at
+    /// one mapping, copying nothing of it.
+    pub fn prot_at(&self, addr: u64) -> Option<u64> {
+        self.areas.get(addr).map(|p| p.value.prot)
     }
 
     /// Whether file `dev`, `ino` is mapped shared and writable.
@@ -593,6 +648,7 @@ impl Record {
         self.areas.len()
     }
 
+    /// The mappings, cut to `[start, end)`.
     pub fn areas_in(&self, start: u64, end: u64) -> Vec<Piece<Area>> {
         self.areas.pieces(start, end)
     }
@@ -603,6 +659,35 @@ impl Record {
             .iter()
             .map(|p| Piece { start: p.start, end: p.end, value: p.value.clone() })
             .collect()
+    }
+
+    /// The parts of `[start, end)` mappings are recorded in, merged.
+    pub fn held_in(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        let mut held: Vec<(u64, u64)> = Vec::new();
+        for p in self.areas.overlapping(start, end) {
+            let (s, e) = (p.start.max(start), p.end.min(end));
+            match held.last_mut() {
+                Some(last) if last.1 >= s => last.1 = last.1.max(e),
+                _ => held.push((s, e)),
+            }
+        }
+        held
+    }
+
+    /// The parts of `[start, end)` no mapping is recorded in.
+    pub fn unrecorded(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        let mut gaps = Vec::new();
+        let mut at = start;
+        for p in self.areas.pieces(start, end) {
+            if p.start > at {
+                gaps.push((at, p.start));
+            }
+            at = at.max(p.end);
+        }
+        if at < end {
+            gaps.push((at, end));
+        }
+        gaps
     }
 
     /// The mappings with `extra` — memory fwe mapped for the guest that the
@@ -815,6 +900,9 @@ pub struct Published {
     /// Its guest addresses backed elsewhere, `(guest, len, host)` (see
     /// [`crate::uaccess::translations`]).
     pub translations: Vec<(u64, u64, u64)>,
+    /// What of its address space the host keeps, host `(start, end)` (see
+    /// [`crate::room::kept`]).
+    pub kept: Vec<(u64, u64)>,
 }
 
 impl Published {
@@ -860,6 +948,7 @@ fn snapshot_into(e: &mut crate::snapshot::Enc) {
     // The host's view first: its lock comes before the record's.
     let tracked = crate::mm::tracked();
     let translations = crate::uaccess::translations();
+    let kept = crate::room::kept(crate::mm::mmap_min_addr());
     record().encode(e);
     e.u64(page_size());
     e.u64(tracked.len() as u64);
@@ -872,6 +961,11 @@ fn snapshot_into(e: &mut crate::snapshot::Enc) {
         for v in [g, l, h] {
             e.u64(v);
         }
+    }
+    e.u64(kept.len() as u64);
+    for (s, end) in kept {
+        e.u64(s);
+        e.u64(end);
     }
 }
 
@@ -958,8 +1052,10 @@ fn decode_published(body: &[u8]) -> Option<Published> {
     let tracked = (0..n).map(|_| (d.u64(), d.u64())).collect();
     let n = d.count(24);
     let translations = (0..n).map(|_| (d.u64(), d.u64(), d.u64())).collect();
+    let n = d.count(16);
+    let kept = (0..n).map(|_| (d.u64(), d.u64())).collect();
     d.finish().ok()?;
-    Some(Published { record, page, tracked, translations })
+    Some(Published { record, page, tracked, translations, kept })
 }
 
 /// How many bytes host process `pid` has mapped, if it is a process of

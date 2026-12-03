@@ -47,7 +47,7 @@ unsafe extern "C" {
     fn close(fd: i32) -> i32;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     fn pipe(fds: *mut i32) -> i32;
-    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn getpid() -> i32;
     fn fork() -> i32;
     fn waitpid(pid: i32, status: *mut i32, flags: i32) -> i32;
@@ -94,7 +94,10 @@ fn main() {
         let second = lock(b, F_WRLCK) == -1 && errno() == EAGAIN;
         let dup = fcntl(a, F_DUPFD, 0);
         let released = lock(dup, F_UNLCK);
-        println!("ofd: locked {first}, other open refused {second}, released through a duplicate {released}, then {}", lock(b, F_WRLCK));
+        println!(
+            "ofd: locked {first}, other open refused {second}, released through a duplicate {released}, then {}",
+            lock(b, F_WRLCK)
+        );
         close(dup);
         close(a);
         close(b);
@@ -107,9 +110,13 @@ fn main() {
         fcntl(p[0], F_SETOWN, getpid());
         fcntl(p[0], F_SETSIG, SIGUSR1);
         fcntl(p[0], F_SETFL, O_ASYNC);
-        write(p[1], b"x".as_ptr(), 1);
+        write(p[1], b"x".as_ptr().cast(), 1);
         let (sig, fd) = wait_for(&[SIGUSR1, SIGIO]);
-        println!("io signal: {}, for the descriptor {}", if sig == SIGUSR1 { "the chosen one" } else { "SIGIO" }, fd == p[0]);
+        println!(
+            "io signal: {}, for the descriptor {}",
+            if sig == SIGUSR1 { "the chosen one" } else { "SIGIO" },
+            fd == p[0]
+        );
         close(p[0]);
         close(p[1]);
 

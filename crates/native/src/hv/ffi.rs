@@ -23,6 +23,11 @@ pub struct hv_vcpu_exit_t {
     pub reason: u32,
     pub exception: hv_vcpu_exit_exception_t,
 }
+const _: () = assert!(
+    size_of::<hv_vcpu_exit_t>() == 32
+        && std::mem::offset_of!(hv_vcpu_exit_t, exception) == 8
+        && size_of::<hv_vcpu_exit_exception_t>() == 24
+);
 
 pub const HV_EXIT_REASON_CANCELED: u32 = 0;
 pub const HV_EXIT_REASON_EXCEPTION: u32 = 1;

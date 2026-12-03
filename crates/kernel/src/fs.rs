@@ -213,6 +213,21 @@ fn at_or_under_joined(path: &[u8], dir: &[u8], name: &[u8]) -> bool {
         .is_some_and(|r| r.is_empty() || r.first() == Some(&b'/'))
 }
 
+/// The target of the link at `path` (from its root) in filesystem `id` of
+/// fwe's store, if a link is there.
+fn store_link(id: u64, path: &[u8]) -> Option<Vec<u8>> {
+    let fs = crate::filestore::fs::get(id, false).ok()?;
+    let t = fs.lock().ok()?;
+    let mut ino = t.root();
+    for comp in components(path) {
+        ino = t.lookup(ino, &comp).ok()?;
+    }
+    let st = t.stat(ino).ok()?;
+    (st.mode & crate::filestore::tree::S_IFMT == crate::filestore::tree::S_IFLNK)
+        .then(|| t.readlink(ino).ok())
+        .flatten()
+}
+
 /// Whether `path` ends in a slash after a name: it names a directory.
 pub fn trailing_slash(path: &[u8]) -> bool {
     path.ends_with(b"/") && path.iter().any(|&b| b != b'/')
@@ -237,6 +252,15 @@ pub fn exec_name(run_by: &[u8], exe: &[u8]) -> Vec<u8> {
     } else {
         last(run_by)
     }
+}
+
+/// `path` from `dir`, a path in fwe's `/proc` or `/sys` (`/proc/42/fd`),
+/// kept in that filesystem: `..` stops at its root.
+fn within_synthetic(dir: &[u8], path: &[u8]) -> Vec<u8> {
+    let base: &[u8] = if dir.starts_with(b"/sys") { b"/sys" } else { b"/proc" };
+    let inside = dir.strip_prefix(base).unwrap_or(b"/");
+    let inside = if inside.is_empty() { &b"/"[..] } else { inside };
+    mounts::join(base, &normalize(inside, path))
 }
 
 pub fn normalize(base: &[u8], path: &[u8]) -> Vec<u8> {
@@ -852,9 +876,9 @@ impl Fs {
         if fd < 0 {
             return Err(e());
         }
-        // The root is fwe's: out of the guest's reach, low while the
-        // guest's limit is ([`crate::fdtable::reserve_root`]).
-        let root = crate::fdtable::reserve_root(fd, 0);
+        // The root is fwe's: in the reserved range, out of the guest's
+        // reach ([`crate::fdtable::reserve_root`]).
+        let root = crate::fdtable::reserve_root(fd);
         // SAFETY: closing the descriptor just opened, now moved.
         unsafe { libc::close(fd) };
         // SAFETY: `root` is a fresh owned directory descriptor.
@@ -880,6 +904,41 @@ impl Fs {
             proc: crate::procfs::ProcInfo::default(),
             ns: crate::ns::Namespaces::default(),
         })
+    }
+
+    /// Show host directory `host` read-only at `point` (an absolute path
+    /// whose parent is a directory; the root needs no directory for the
+    /// point itself, as a path crosses into a mount by its name), in a
+    /// mount namespace of the process's own, a copy of the rootfs's: other
+    /// runs on the same root do not see it. For a program fwe runs from
+    /// outside the root (gVisor's runsc, and the files it looks for beside
+    /// itself).
+    ///
+    /// A point below a directory that is not there is refused (`ENOENT`),
+    /// as Linux's `mount` refuses it: each name on the way to a mount is a
+    /// directory a walk finds, one name at a time (Go's `EvalSymlinks`
+    /// takes each with `lstat`).
+    pub fn bind_host_read_only(&mut self, host: &[u8], point: &[u8]) -> Result<(), i32> {
+        let parent = normalize(point, b"..");
+        let dir = self.resolve(fcntl::AT_FDCWD as i32, &parent, true)?;
+        if dir.lstat().is_none_or(|s| s.st_mode & libc::S_IFMT != libc::S_IFDIR) {
+            return Err(errno::ENOENT);
+        }
+        let owner = self.mnt.table().owner.clone();
+        let ns = self.mnt.copy(&owner)?;
+        ns.update(|t| {
+            Ok(t.mount(
+                point,
+                FsType::Ext4,
+                Source::Host(host.to_vec()),
+                b"/".to_vec(),
+                mounts::ms::RDONLY | mounts::ms::NOSUID | mounts::ms::NODEV,
+                host.to_vec(),
+                b"ro".to_vec(),
+            ))
+        })?;
+        self.mnt = Arc::new(ns);
+        Ok(())
     }
 
     /// Set the per-process information the synthetic `/proc` files draw on.
@@ -1058,27 +1117,6 @@ impl Fs {
         self.mnt.table()
     }
 
-    /// Move the root directory descriptor at or above `soft`, a soft
-    /// `RLIMIT_NOFILE` about to be set, if it is the process's and below
-    /// it ([`crate::fdtable::root_below`]): the guest can then be given
-    /// any number below `soft`. The view published for the socket calls
-    /// follows it.
-    pub(crate) fn keep_root_above(&mut self, soft: u64) -> Result<(), i32> {
-        let old = self.root.as_raw_fd();
-        if !crate::fdtable::root_below(old, soft) {
-            return Ok(());
-        }
-        let new = crate::fdtable::reserve_root(old, soft)?;
-        // SAFETY: a fresh descriptor of fwe's, owned by nothing else; the
-        // old one closes as it is replaced.
-        self.root = unsafe { OwnedFd::from_raw_fd(new) };
-        if let Some(v) = published().as_mut().filter(|v| v.root == old) {
-            VIEW_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
-            v.root = new;
-        }
-        Ok(())
-    }
-
     /// A copy of this view, for a thread to have as its own
     /// ([`crate::threadfs`]), with its own descriptor of the rootfs.
     pub fn copy(&self) -> Result<Fs, i32> {
@@ -1193,14 +1231,22 @@ impl Fs {
         from_ns(&self.proc_root, ns)
     }
 
-    /// Where the synthetic link `path` (relative to `dirfd`) to `target`
-    /// leads: `target` itself if absolute, else from the link's directory.
-    pub fn link_target(&self, dirfd: i32, path: &[u8], target: &[u8]) -> Vec<u8> {
+    /// Where the walk goes on from the synthetic link `path` (relative to
+    /// `dirfd`) to `target`, as a directory descriptor and a path from
+    /// it: `target` from the root if absolute, else from the link's own
+    /// directory, as Linux's walk goes on. That directory can be outside
+    /// the root (`self` in a `/proc` a `chroot` left the working directory
+    /// in), where no path from the root leads.
+    pub fn link_target(&self, dirfd: i32, path: &[u8], target: &[u8]) -> (i32, Vec<u8>) {
         if target.first() == Some(&b'/') {
-            return target.to_vec();
+            return (fcntl::AT_FDCWD as i32, target.to_vec());
         }
-        let link = self.absolute(dirfd, path).unwrap_or_else(|| path.to_vec());
-        normalize(&normalize(&link, b".."), target)
+        let named = path.strip_suffix(b"/").unwrap_or(path);
+        let dir = match named.iter().rposition(|&b| b == b'/') {
+            Some(i) => &named[..=i],
+            None => &b""[..],
+        };
+        (dirfd, [dir, target].concat())
     }
 
     /// The mount the absolute guest path `path` is in (taken lexically),
@@ -1295,7 +1341,22 @@ impl Fs {
             && let Some((fstype, root)) = crate::mountapi::detached_synthetic(dirfd)
         {
             let base = if fstype == FsType::Proc { &b"/proc"[..] } else { &b"/sys"[..] };
-            return self.synthetic_entry(mounts::join(base, &normalize(&root, path)));
+            let absolute = mounts::join(base, &normalize(&root, path));
+            if let Some(link) = own_link(&absolute, path) {
+                return Some(link);
+            }
+            return self.synthetic_entry(absolute);
+        }
+        // Relative to a synthetic directory its path no longer leads to:
+        // its own filesystem's file.
+        if path.first() != Some(&b'/')
+            && let Some(fs) = self.synthetic_dir_off_path(dirfd)
+        {
+            let absolute = within_synthetic(&fs, path);
+            if let Some(link) = own_link(&absolute, path) {
+                return Some(link);
+            }
+            return self.synthetic_entry(absolute);
         }
         let ns = self.absolute_ns(dirfd, path)?;
         let (m, fs_path) = self.mount_of_ns(&ns);
@@ -1305,6 +1366,53 @@ impl Fs {
             return Some(crate::procfs::Entry::Ns(n));
         }
         self.synthetic_in(&m, fs_path)
+    }
+
+    /// The path a walk of `ns` (a path in the namespace's view) reaches
+    /// through the links of fwe's store among its directories
+    /// (its last name is left as it is, for the caller to follow or not),
+    /// if one changed it: looked for only in a store mount (a tmpfs) that
+    /// one of fwe's own filesystems is mounted inside. gVisor's sandbox makes its
+    /// `/proc` a tmpfs whose `self` links to a `proc` mounted in it, and
+    /// runs a program by its descriptor's link there
+    /// (`/proc/self/fd/N`).
+    fn through_store_links(&self, ns: &[u8]) -> Option<Vec<u8>> {
+        let table = self.mnt.table();
+        let (m, _) = table.locate(ns);
+        let Source::Store(_) = &m.source else { return None };
+        if !table
+            .mounts
+            .iter()
+            .any(|o| o.source == Source::Synthetic && mounts::under(&o.point, &m.point).is_some())
+        {
+            return None;
+        }
+        let mut at = ns.to_vec();
+        let mut changed = false;
+        'walk: for _ in 0..MAX_SYMLINKS {
+            let comps = components(&at);
+            let mut prefix = b"/".to_vec();
+            let dirs = comps.len().saturating_sub(1);
+            for (i, c) in comps[..dirs].iter().enumerate() {
+                let next = mounts::join(&prefix, c);
+                let (mount, rest) = table.locate(&next);
+                if let Source::Store(id) = &mount.source
+                    && let Some(target) = store_link(*id, &mount.fs_path(&rest))
+                {
+                    let base = if target.first() == Some(&b'/') {
+                        self.to_ns(&normalize(b"/", &target))
+                    } else {
+                        normalize(&prefix, &target)
+                    };
+                    at = normalize(&base, &comps[i + 1..].join(&b'/'));
+                    changed = true;
+                    continue 'walk;
+                }
+                prefix = next;
+            }
+            return changed.then_some(at);
+        }
+        None
     }
 
     /// The path in its filesystem of `fs_path` in mount `m` of one of fwe's
@@ -1329,6 +1437,19 @@ impl Fs {
         Some((dev, synthetic_ino(&self.synthetic_fs_path(&m, &fs_path))))
     }
 
+    /// For synthetic directory `fd` that its path in the namespace no
+    /// longer leads to (its mount unmounted lazily, `MNT_DETACH`, while it
+    /// was open, as gVisor's Sentry keeps proc's `self/fd` past `/proc`'s
+    /// unmounting; or another mounted over it), its path in its own
+    /// filesystem: on Linux a descriptor keeps its mount, and a path
+    /// relative to it stays in that filesystem.
+    fn synthetic_dir_off_path(&self, fd: i32) -> Option<Vec<u8>> {
+        let (ns, fs) = crate::synthdir::paths_of(fd)?;
+        let (m, at) = self.mount_of_ns(&ns);
+        let synthetic = matches!(m.fstype, FsType::Proc | FsType::Sysfs);
+        (!synthetic || self.synthetic_fs_path(&m, &at) != fs).then_some(fs)
+    }
+
     /// [`synthetic`](Self::synthetic) at a path in the namespace's view.
     fn synthetic_at_ns(&self, ns: &[u8]) -> Option<crate::procfs::Entry> {
         let (m, fs_path) = self.mount_of_ns(ns);
@@ -1342,7 +1463,13 @@ impl Fs {
                 let Source::Ns(n) = &m.source else { return None };
                 return Some(crate::procfs::Entry::Ns(n.clone()));
             }
-            FsType::Proc => mounts::join(b"/proc", &fs_path),
+            FsType::Proc => {
+                let absolute = mounts::join(b"/proc", &fs_path);
+                if let Some(link) = own_link(&absolute, &fs_path) {
+                    return Some(link);
+                }
+                absolute
+            }
             FsType::Sysfs => mounts::join(b"/sys", &fs_path),
             FsType::Devpts | FsType::Mqueue => {
                 // Directories of their own: the message queues' holds a file
@@ -1375,11 +1502,19 @@ impl Fs {
         if let Some(rest) = absolute.strip_prefix(b"/proc/net/") {
             return self.synthetic_entry([b"/proc/self/net/", rest].concat());
         }
+        if let Some(own) = thread_self(&absolute) {
+            return self.synthetic_entry(own);
+        }
         // /proc/<pid>: the reader's own is /proc/self; another, what fwe
         // knows of it.
         let absolute = match own_or_other(&absolute) {
             Ok(a) => a,
             Err((host, pid, sub)) => {
+                // A path through its root or working directory is the
+                // resolver's to follow, in its view ([`resolve_other`]).
+                if host.is_some() && (sub.starts_with(b"/root/") || sub.starts_with(b"/cwd/")) {
+                    return None;
+                }
                 return Some(match host {
                     Some(h) if sub == b"/fd" => match crate::procreg::read(h) {
                         Some(_) => crate::procfs::Entry::Dir,
@@ -1412,6 +1547,8 @@ impl Fs {
                 MagicLink::Cwd => self.cwd.clone(),
                 MagicLink::Root => b"/".to_vec(),
                 MagicLink::Fd(fd) => self.fd_target(fd),
+                // In the other process's view: the resolver's to follow.
+                MagicLink::Other { .. } => return None,
             };
             if !base.starts_with(b"/") {
                 return None;
@@ -1627,7 +1764,7 @@ impl Fs {
         if let Some(name) = crate::memfd::name(fd) {
             return [&b"/memfd:"[..], &name, b" (deleted)"].concat();
         }
-        if crate::bpf::prog_info(fd).is_some() {
+        if crate::bpf::prog_of(fd).is_some() {
             return b"anon_inode:bpf-prog".to_vec();
         }
         if crate::bpfmap::of(fd).is_some() {
@@ -1808,7 +1945,7 @@ impl Fs {
             "pos:\t{pos}\nflags:\t0{flags:o}\nmnt_id:\t{mnt}\nino:\t{}\n",
             st.st_ino as u64
         );
-        if let Some((id, ty, insns)) = crate::bpf::prog_info(fd) {
+        if let Some(crate::bpf::Loaded { id, ty, insns, .. }) = crate::bpf::prog_of(fd) {
             out.push_str(&format!(
                 "prog_type:\t{ty}\nprog_jited:\t0\nprog_tag:\t{}\nmemlock:\t4096\n\
                  prog_id:\t{id}\nrun_time_ns:\t0\nrun_cnt:\t0\nrecursion_misses:\t0\n\
@@ -2011,6 +2148,10 @@ impl Fs {
             let base = if fstype == FsType::Proc { &b"/proc"[..] } else { &b"/sys"[..] };
             return Some(mounts::join(base, &normalize(&root, path)));
         }
+        // A synthetic directory whose path leads elsewhere now: its own.
+        if let Some(fs) = self.synthetic_dir_off_path(dirfd) {
+            return Some(within_synthetic(&fs, path));
+        }
         let dir = self.fd_ns_path(dirfd).and_then(|ns| self.from_ns(&ns))?;
         Some(normalize(&dir, path))
     }
@@ -2034,8 +2175,17 @@ impl Fs {
     /// also names a place outside the process's root, as Linux's walk
     /// reaches it: from a working directory a `chroot` left outside, or
     /// from a descriptor opened there (Chromium's sandbox keeps one of
-    /// `/proc` across its `chroot`).
+    /// `/proc` across its `chroot`). The links of fwe's store among its
+    /// directories are followed into the filesystems of fwe's mounted
+    /// there ([`Self::through_store_links`]).
     pub(crate) fn absolute_ns(&self, dirfd: i32, path: &[u8]) -> Option<Vec<u8>> {
+        let ns = self.absolute_ns_named(dirfd, path)?;
+        Some(self.through_store_links(&ns).unwrap_or(ns))
+    }
+
+    /// [`Self::absolute_ns`] as the names in `path` give it, no link
+    /// followed.
+    fn absolute_ns_named(&self, dirfd: i32, path: &[u8]) -> Option<Vec<u8>> {
         if path.first() == Some(&b'/') {
             return Some(self.to_ns(&normalize(b"/", path)));
         }
@@ -2045,7 +2195,9 @@ impl Fs {
                 None => self.to_ns(&normalize(&self.cwd, path)),
             });
         }
-        if crate::mountapi::detached_synthetic(dirfd).is_some() {
+        if crate::mountapi::detached_synthetic(dirfd).is_some()
+            || self.synthetic_dir_off_path(dirfd).is_some()
+        {
             return Some(self.to_ns(&self.absolute(dirfd, path)?));
         }
         let dir = self.fd_ns_path(dirfd)?;
@@ -3446,13 +3598,21 @@ fn resolve_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<R
                     }
                     return resolve_in(v, fcntl::AT_FDCWD as i32, &guest, true);
                 }
+                if follow_final && let Some(MagicLink::Other { host, cwd }) = link {
+                    return resolve_other(v, host, cwd, b"", true);
+                }
                 return done(here, comp, false);
             }
             let link = match m.fstype {
                 FsType::Proc => mounts::under(&child_ns, &m.point).and_then(proc_magic_link),
                 _ => None,
             };
+            if let Some(MagicLink::Other { host, cwd }) = link {
+                let rest: Vec<&[u8]> = pending.iter().rev().map(|c| &c[..]).collect();
+                return resolve_other(v, host, cwd, &rest.join(&b'/'), follow_final);
+            }
             let next = match link {
+                Some(MagicLink::Other { .. }) => unreachable!("followed above"),
                 Some(MagicLink::Fd(fd)) => match overlay_here(&table, &root_ns, fd)? {
                     Some(here) => here,
                     None if let Some(here) = store_here(&table, &root_ns, fd)? => here,
@@ -3682,11 +3842,18 @@ enum MagicLink {
     Fd(i32),
     Cwd,
     Root,
+    /// Another process's root or (`cwd`) working directory: a path
+    /// through it goes on in that process's view ([`resolve_other`]).
+    Other {
+        host: crate::ids::HostPid,
+        cwd: bool,
+    },
 }
 
 /// The magic link at `rel` in a `proc` mount (`self/fd/3`, `self/cwd`,
 /// and the like, `self` also as this process's pid or `thread-self`), if it
-/// is one of this process's.
+/// is one of this process's, or another process's root or working
+/// directory.
 fn proc_magic_link(rel: &[u8]) -> Option<MagicLink> {
     let parts: Vec<&[u8]> = rel.split(|&b| b == b'/').filter(|p| !p.is_empty()).collect();
     let own = |p: &[u8]| {
@@ -3702,8 +3869,34 @@ fn proc_magic_link(rel: &[u8]) -> Option<MagicLink> {
         }
         [who, b"cwd"] if own(who) => Some(MagicLink::Cwd),
         [who, b"root"] if own(who) => Some(MagicLink::Root),
+        [who, which @ (b"root" | b"cwd")] => {
+            let pid = std::str::from_utf8(who).ok()?.parse::<i32>().ok()?;
+            let host = crate::pidns::to_host(pid)?;
+            Some(MagicLink::Other { host, cwd: which == b"cwd" })
+        }
         _ => None,
     }
+}
+
+/// The rest of a path, `rest`, walked through another process's root or
+/// (`cwd`) working directory (`/proc/<pid>/root`, `/proc/<pid>/cwd`),
+/// resolved in that process's view: its mount namespace, from its root or
+/// working directory, as Linux goes on in the other process's `fs_struct`
+/// (runsc reaches a container's root so, through its gofer's).
+fn resolve_other(
+    v: &View,
+    host: crate::ids::HostPid,
+    cwd: bool,
+    rest: &[u8],
+    follow_final: bool,
+) -> Result<Resolved, i32> {
+    let o = OtherView::of(host).ok_or(errno::ENOENT)?;
+    let ns = Ns::join(&o.mnt, 0)?;
+    let cwd_path = from_ns(&o.root, &o.cwd).unwrap_or_else(|| b"/".to_vec());
+    let view =
+        View { root: v.root, root_host: v.root_host, ns: &ns, proc_root: &o.root, cwd: &cwd_path };
+    let start: &[u8] = if cwd { &cwd_path } else { b"/" };
+    resolve_in(&view, fcntl::AT_FDCWD as i32, &mounts::join(start, rest), follow_final)
 }
 
 /// The magic link of the process's that `rel` (a path in a `proc` mount)
@@ -3944,6 +4137,12 @@ pub(crate) fn thread_reused() {
 /// fwe's descriptor: a fork child closes them, as no `openat` of its takes
 /// them.
 pub(crate) static PREOPENED: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
+/// The FIFOs opened ahead, which a fork child does not keep
+/// ([`forked_child_fifos`] closes them).
+pub(crate) fn own_fifo_fds(out: &mut Vec<i32>) {
+    out.extend_from_slice(&PREOPENED.lock().unwrap_or_else(|e| e.into_inner()));
+}
 
 /// In a fork child: close the FIFOs other threads of the parent opened
 /// ahead of their `openat` ([`open_fifo_unlocked`]).
@@ -4413,6 +4612,50 @@ impl OtherView {
     }
 }
 
+/// The path in `/proc/self` that `/proc/thread-self` path `p` names: the
+/// calling thread's own namespaces and status files in its task directory,
+/// its process's for the rest, which its threads share.
+/// The link `/proc/self` or `/proc/thread-self` is, where `absolute` (a
+/// path in fwe's `/proc`) is one of them and `named` (the path it was
+/// asked by) names it itself, not a directory it leads to: `self` to the
+/// reader's pid, `thread-self` to its thread's directory, in the reader's
+/// pid namespace, as Linux's links read in any `proc` mount. (fwe keeps a
+/// process's own directory as `/proc/self` internally, so `/proc/<pid>`
+/// of the reader is folded into it later, and stays a directory.)
+fn own_link(absolute: &[u8], named: &[u8]) -> Option<crate::procfs::Entry> {
+    // A trailing slash follows the link to the directory.
+    if named.ends_with(b"/") {
+        return None;
+    }
+    let last = components(named).pop()?;
+    let tgid = crate::thread::tgid();
+    match (absolute, &last[..]) {
+        (b"/proc/self", b"self") => {
+            Some(crate::procfs::Entry::Symlink(tgid.to_string().into_bytes()))
+        }
+        (b"/proc/thread-self", b"thread-self") => Some(crate::procfs::Entry::Symlink(
+            format!("{tgid}/task/{}", crate::thread::tid()).into_bytes(),
+        )),
+        _ => None,
+    }
+}
+
+fn thread_self(p: &[u8]) -> Option<Vec<u8>> {
+    let rest = p.strip_prefix(b"/proc/thread-self")?;
+    if !(rest.is_empty() || rest.starts_with(b"/")) {
+        return None;
+    }
+    let own = rest.is_empty()
+        || rest == b"/ns"
+        || rest.starts_with(b"/ns/")
+        || TASK_FILES.iter().any(|f| rest.strip_prefix(b"/") == Some(*f));
+    Some(if own {
+        [format!("/proc/self/task/{}", crate::thread::tid()).as_bytes(), rest].concat()
+    } else {
+        [&b"/proc/self"[..], rest].concat()
+    })
+}
+
 /// The files of `/proc/self/task/<tid>`.
 const TASK_FILES: &[&[u8]] = &[b"stat", b"status", b"comm"];
 
@@ -4522,6 +4765,9 @@ pub(crate) fn synthetic_ino(fs_path: &[u8]) -> u64 {
 
 /// [`Fs::proc_target`] of `p`, a path in fwe's `/proc` (`/proc/42/maps`).
 pub(crate) fn proc_target_of(p: &[u8]) -> Option<(Option<Option<crate::ids::HostPid>>, Vec<u8>)> {
+    if let Some(own) = thread_self(p) {
+        return proc_target_of(&own);
+    }
     match own_or_other(p) {
         Ok(own) => Some((None, own.strip_prefix(b"/proc/self")?.to_vec())),
         Err((host, _, sub)) => Some((Some(host), sub)),
@@ -5067,6 +5313,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A host directory bound read-only into a process's view is there
+    /// for it, read-only, at a path the root has no directory for, which a
+    /// walk finds name by name; a view of the same root made afresh does
+    /// not have it. A point below a directory that is not there is
+    /// refused, as Linux's `mount` refuses it.
+    #[test]
+    fn a_host_directory_bound_read_only_is_only_this_views() {
+        let base = std::env::temp_dir().join(format!("fwe-fs-hostbind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, host) = (base.join("root"), base.join("host"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(host.join("bin")).unwrap();
+        std::fs::write(host.join("bin/tool"), b"x").unwrap();
+        let root_bytes = root.to_str().unwrap().as_bytes();
+        let mut fs = Fs::new(Some(root_bytes)).unwrap();
+        let host = host.to_str().unwrap().as_bytes();
+        assert_eq!(fs.bind_host_read_only(host, b"/.fwe/bound"), Err(errno::ENOENT));
+        fs.bind_host_read_only(host, b"/.fwe-bound").unwrap();
+        for path in [&b"/.fwe-bound"[..], b"/.fwe-bound/bin"] {
+            let r = fs.resolve(fcntl::AT_FDCWD as i32, path, false).unwrap();
+            let st = r.lstat().expect("each name on the way is there");
+            assert_eq!(st.st_mode & libc::S_IFMT, libc::S_IFDIR);
+        }
+        let r = fs.resolve(fcntl::AT_FDCWD as i32, b"/.fwe-bound/bin/tool", true).unwrap();
+        assert!(r.lstat().is_some(), "the file is there");
+        assert_eq!(r.writable(), Err(errno::EROFS));
+        let other = Fs::new(Some(root_bytes)).unwrap();
+        let r = other.resolve(fcntl::AT_FDCWD as i32, b"/.fwe-bound/bin/tool", true);
+        assert!(r.map_or(true, |r| r.lstat().is_none()), "not in a fresh view");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

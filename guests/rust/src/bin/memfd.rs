@@ -60,7 +60,7 @@ const ALL: i32 = F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE;
 unsafe extern "C" {
     fn memfd_create(name: *const std::ffi::c_char, flags: u32) -> i32;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn pread(fd: i32, buf: *mut u8, len: usize, off: i64) -> isize;
     fn ftruncate(fd: i32, len: i64) -> i32;
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
@@ -81,7 +81,7 @@ unsafe extern "C" {
     ) -> i32;
     fn syscall(n: i64, ...) -> i64;
     fn flock(fd: i32, op: i32) -> i32;
-    fn read(fd: i32, buf: *mut u8, len: usize) -> isize;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
     fn getppid() -> i32;
     fn _exit(status: i32) -> !;
     fn __errno_location() -> *mut i32;
@@ -136,14 +136,14 @@ fn said(r: i32) -> String {
 /// Send one byte on `s`.
 fn tell(s: i32, b: u8) {
     // SAFETY: a one-byte buffer.
-    unsafe { write(s, &b, 1) };
+    unsafe { write(s, (&raw const b).cast(), 1) };
 }
 
 /// The next byte from `s`.
 fn hear(s: i32) -> u8 {
     let mut b = 0u8;
     // SAFETY: a one-byte buffer.
-    unsafe { read(s, &mut b, 1) };
+    unsafe { read(s, (&raw mut b).cast(), 1) };
     b
 }
 
@@ -307,7 +307,7 @@ fn read_only_report(what: &str, fd: i32) {
     // SAFETY: plain calls on a descriptor and mappings of this function.
     unsafe {
         let access = fcntl(fd, F_GETFL) & O_ACCMODE;
-        let w = write(fd, b"x".as_ptr(), 1);
+        let w = write(fd, b"x".as_ptr().cast(), 1);
         let we = errno();
         let m = mmap(std::ptr::null_mut(), 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         let me = errno();
@@ -340,7 +340,7 @@ fn sealed_copy_of_self() -> i32 {
     let mut at = 0;
     while at < me.len() {
         // SAFETY: a valid buffer.
-        let n = unsafe { write(fd, me[at..].as_ptr(), me.len() - at) };
+        let n = unsafe { write(fd, me[at..].as_ptr().cast(), me.len() - at) };
         assert!(n > 0);
         at += n as usize;
     }
@@ -402,7 +402,7 @@ fn main() {
             let fd = unsafe { memfd_create(c"data".as_ptr(), MFD_ALLOW_SEALING) };
             // SAFETY: valid buffers and plain calls throughout.
             unsafe {
-                write(fd, b"hello".as_ptr(), 5);
+                write(fd, b"hello".as_ptr().cast(), 5);
                 println!("sealable: {}", fcntl(fd, F_GET_SEALS));
                 fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW);
                 println!("shrink: {} {}", ftruncate(fd, 2), name(errno()));
@@ -410,7 +410,7 @@ fn main() {
                 println!("same size: {}", ftruncate(fd, 5));
                 // A writable shared mapping is refused once writing is sealed.
                 fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE);
-                println!("write: {} {}", write(fd, b"x".as_ptr(), 1), name(errno()));
+                println!("write: {} {}", write(fd, b"x".as_ptr().cast(), 1), name(errno()));
                 let m = mmap(std::ptr::null_mut(), 5, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
                 println!("writable mapping: {} {}", m as isize, name(errno()));
                 let m = mmap(std::ptr::null_mut(), 5, PROT_READ, MAP_SHARED, fd, 0);
@@ -482,10 +482,12 @@ fn main() {
                 let fd = memfd_create(c"big".as_ptr(), MFD_CLOEXEC);
                 let chunk = vec![b'.'; 64 << 10];
                 for _ in 0..(7 * MIB) / chunk.len() {
-                    write(fd, chunk.as_ptr(), chunk.len());
+                    write(fd, chunk.as_ptr().cast(), chunk.len());
                 }
                 // Marks on both sides of the first boundaries, and far on.
-                for (at, b) in [(0, b'a'), (2 * MIB - 1, b'x'), (2 * MIB, b'y'), (4 * MIB - 1, b'z')] {
+                for (at, b) in
+                    [(0, b'a'), (2 * MIB - 1, b'x'), (2 * MIB, b'y'), (4 * MIB - 1, b'z')]
+                {
                     pwrite(fd, &b, 1, at as i64);
                 }
                 pwrite(fd, b"far".as_ptr(), 3, (5 * MIB) as i64);
@@ -531,9 +533,15 @@ fn main() {
                 let p = mmap(std::ptr::null_mut(), len, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
                 p.add(5 * MIB).write(b'P');
                 pread(fd, b.as_mut_ptr(), 1, (5 * MIB) as i64);
-                println!("privately: {} {} file {}", p.add(2 * MIB).read() as char, p.add(5 * MIB).read() as char, b[0] as char);
+                println!(
+                    "privately: {} {} file {}",
+                    p.add(2 * MIB).read() as char,
+                    p.add(5 * MIB).read() as char,
+                    b[0] as char
+                );
                 // Grown into a later extent by mremap, from one page.
-                let one = mmap(std::ptr::null_mut(), page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+                let one =
+                    mmap(std::ptr::null_mut(), page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
                 let g = mremap(one, page, 6 * MIB, MREMAP_MAYMOVE);
                 println!(
                     "grown: {} {}",
@@ -560,7 +568,7 @@ fn main() {
             unsafe {
                 let fd = memfd_create(c"region".as_ptr(), MFD_CLOEXEC | MFD_ALLOW_SEALING);
                 ftruncate(fd, 4096);
-                write(fd, b"hello".as_ptr(), 5);
+                write(fd, b"hello".as_ptr().cast(), 5);
                 let p = CString::new(format!("/proc/self/fd/{fd}")).unwrap();
                 let ro = open(p.as_ptr(), O_RDONLY);
                 read_only_report("reopened", ro);

@@ -74,6 +74,19 @@ impl PartialEq for Area {
 }
 
 impl Source {
+    /// File `file` from `offset` on.
+    pub fn new(file: Arc<OwnedFd>, offset: u64) -> Source {
+        Source { file, offset }
+    }
+
+    pub fn file(&self) -> &Arc<OwnedFd> {
+        &self.file
+    }
+
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
     /// The same file from `offset` bytes further on.
     fn at(&self, offset: u64) -> Source {
         Source { file: self.file.clone(), offset: self.offset + offset }
@@ -99,7 +112,7 @@ pub struct Segment {
     /// Host mapping, host-page aligned.
     pub host: u64,
     pub len: u64,
-    pub ipa: u64,
+    pub ipa: vm::Ipa,
     /// The file whose pages these are (for anonymous memory, an unlinked
     /// one), and the file offset of `host`.
     pub file: Arc<OwnedFd>,
@@ -114,6 +127,11 @@ pub struct Segment {
     pub private: bool,
     /// Guest bytes mapping it; at zero it goes.
     refs: u64,
+    /// The guest's file and where in it the segment starts, as the guest
+    /// names files (device, inode, offset): a later mapping of the same
+    /// part of the file uses the segment too ([`Mem::map_shared`]). `None`
+    /// for anonymous memory.
+    pub key: Option<(u64, u64, u64)>,
 }
 
 /// The guest's memory.
@@ -134,7 +152,7 @@ pub struct Mem {
     /// Guest ranges taken out of the tables since the last flush,
     /// `(start, end, ipa of start, generation)`: a TLB might still hold their
     /// translations.
-    removed: Vec<(u64, u64, u64, u64)>,
+    removed: Vec<(u64, u64, vm::Ipa, u64)>,
     /// Guest ranges whose pages wait for a flush, `(start, end,
     /// generation)`: they would lead a removed translation somewhere else,
     /// which the architecture allows only once no TLB holds the old one
@@ -142,12 +160,40 @@ pub struct Mem {
     /// generation ([`flushed`]); until then an access faults and is tried
     /// again ([`demand`]).
     deferred: Vec<(u64, u64, u64)>,
+    /// While the address space is shared ([`super::group`]): the segments
+    /// made and let go since the last change was passed on.
+    seg_added: Vec<u64>,
+    seg_gone: Vec<u64>,
 }
 
 static MEM: Mutex<Option<Mem>> = Mutex::new(None);
 
-pub fn mem() -> MutexGuard<'static, Option<Mem>> {
-    MEM.lock().unwrap_or_else(|e| e.into_inner())
+/// The records, held ([`mem`]).
+pub struct MemHeld {
+    guard: MutexGuard<'static, Option<Mem>>,
+    /// Its place in the lock order (above the group's), let go after it.
+    _rank: fwe_kernel::lockrank::Ranked,
+}
+
+impl std::ops::Deref for MemHeld {
+    type Target = Option<Mem>;
+
+    fn deref(&self) -> &Option<Mem> {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for MemHeld {
+    fn deref_mut(&mut self) -> &mut Option<Mem> {
+        &mut self.guard
+    }
+}
+
+/// The records of the guest's memory, locked: taken after the group's
+/// lock, never before it ([`fwe_kernel::lockrank`]).
+pub fn mem() -> MemHeld {
+    let rank = fwe_kernel::lockrank::take(fwe_kernel::lockrank::Rank::Mem);
+    MemHeld { guard: MEM.lock().unwrap_or_else(|e| e.into_inner()), _rank: rank }
 }
 
 /// Start managing the guest's memory (after [`vm::create`]).
@@ -155,6 +201,7 @@ pub fn init() {
     *mem() = Some(Mem::default());
     uaccess::set_validator(valid);
     vm::on_flushed(flushed);
+    fwe_kernel::mmgroup::on_release(super::group::released);
 }
 
 /// Take a fork parent's memory records (its contents are already copied).
@@ -162,6 +209,7 @@ pub fn install(m: Mem) {
     *mem() = Some(m);
     uaccess::set_validator(valid);
     vm::on_flushed(flushed);
+    fwe_kernel::mmgroup::on_release(super::group::released);
 }
 
 fn page_up(a: u64) -> u64 {
@@ -178,8 +226,10 @@ pub fn valid(addr: u64, len: u64, write: bool) -> bool {
     // Pages of a private file view fwe writes for the guest become copies
     // first, as the guest's own write would make them.
     if write
-        && let Some(m) = mem().as_mut()
-        && m.own_view_pages(addr, end).is_err()
+        && mem().as_ref().is_some_and(|m| m.has_writable_views(addr, end))
+        && !super::group::changing(addr, end, || {
+            mem().as_mut().is_none_or(|m| m.own_view_pages(addr, end).is_ok())
+        })
     {
         return false;
     }
@@ -217,6 +267,13 @@ fn flushed(generation: u64) {
             let _ = m.install(p.start, p.end, &p.value);
         }
     }
+    // In a group, the slab's ranges and the segments change under its
+    // lock only, in the order the members make them ([`window::log`]):
+    // what a vCPU's flush outside it made reusable is given back at the
+    // next change's settling.
+    if fwe_kernel::mmgroup::group() != 0 && !fwe_kernel::mmgroup::holding() {
+        return;
+    }
     let (now, later): (Vec<_>, Vec<_>) =
         m.pending.drain(..).partition(|&(g, _, _)| g <= generation);
     m.pending = later;
@@ -229,16 +286,17 @@ fn flushed(generation: u64) {
     m.pending_segments = later;
     for (_, id) in now {
         if let Some(s) = m.segments.remove(&id) {
-            vm::unmap_segment(s.ipa);
-            // SAFETY: the segment's own host mapping, no longer in the VM.
-            unsafe { libc::munmap(s.host as *mut _, s.len as usize) };
+            let_go(&s);
+            if fwe_kernel::mmgroup::group() != 0 {
+                m.seg_gone.push(id);
+            }
         }
     }
 }
 
 impl Mem {
     /// The IPA guest page `start` of `area` maps to.
-    fn ipa(&self, area: &Area) -> Option<u64> {
+    fn ipa(&self, area: &Area) -> Option<vm::Ipa> {
         match area.back {
             Back::Slab { host } => Some(vm::slab_ipa(host)),
             Back::Segment { id, off } => self.segments.get(&id).map(|s| s.ipa + off),
@@ -255,10 +313,7 @@ impl Mem {
             let elsewhere = self.removed.iter().any(|&(a, b, old, g)| {
                 // Not flushed yet, overlapping, at a different IPA for the
                 // same address.
-                g > flushed
-                    && a < end
-                    && b > start
-                    && old.wrapping_sub(a) != ipa.wrapping_sub(start)
+                g > flushed && a < end && b > start && old.bias(a) != ipa.bias(start)
             });
             let waiting = self.deferred.iter().any(|&(a, b, _)| a < end && b > start);
             if elsewhere || waiting {
@@ -281,6 +336,16 @@ impl Mem {
         let ipa = self.ipa(area).ok_or(errno::ENOMEM)?;
         let prot = if is_view(area) { area.prot & !mman::PROT_WRITE } else { area.prot };
         vm::map_pages(start, end - start, ipa, vm::perms(prot))
+    }
+
+    /// Whether `[start, end)` holds pages of a private file view the guest
+    /// can write ([`Mem::own_view_pages`] has work there).
+    fn has_writable_views(&self, start: u64, end: u64) -> bool {
+        let (lo, hi) = (start & !(PAGE - 1), page_up(end));
+        self.vmas
+            .pieces(lo, hi)
+            .iter()
+            .any(|p| is_view(&p.value) && p.value.prot & mman::PROT_WRITE != 0)
     }
 
     /// The pages of private file views in `[start, end)` the guest can
@@ -512,6 +577,7 @@ impl Mem {
         prot: u64,
         file: Arc<OwnedFd>,
         offset: u64,
+        id: Option<fwe_kernel::FileId>,
     ) -> Result<(), i32> {
         const HOST_PAGE: u64 = 16 << 10;
         let base = offset & !(HOST_PAGE - 1);
@@ -525,6 +591,36 @@ impl Mem {
         let writable = mode == libc::O_RDWR;
         if prot & mman::PROT_WRITE != 0 && !writable {
             return Err(errno::EACCES);
+        }
+        // The guest's file and where the host page holding `offset` is in
+        // it: a segment of that part of the file already in the VM, as
+        // writable, is this mapping's too (gVisor maps parts of its memory
+        // file again and again), so the VM maps it once.
+        let key = id.map(|f| (f.dev, f.ino, f.offset - delta));
+        if let Some((dev, ino, at)) = key
+            && let Some((&sid, seg)) = self.segments.iter_mut().find(|(_, s)| {
+                s.refs > 0
+                    && s.writable == writable
+                    && !s.private
+                    && s.key.is_some_and(|(d, i, o)| {
+                        (d, i) == (dev, ino) && o <= at && at + hlen <= o + s.len
+                    })
+            })
+        {
+            let (_, _, start) = seg.key.expect("found by its key");
+            let off = at - start + delta;
+            seg.refs += len;
+            let host = seg.host;
+            let area = Area { prot, back: Back::Segment { id: sid, off }, source: None };
+            if let Err(e) = self.install(addr, addr + len, &area) {
+                if let Some(s) = self.segments.get_mut(&sid) {
+                    s.refs -= len;
+                }
+                return Err(e);
+            }
+            uaccess::add_translation(addr, len, host + off);
+            self.vmas.insert(addr, addr + len, area);
+            return Ok(());
         }
         // The framework maps only host memory that can be written (see
         // `standin::host_allows`), which a shared mapping of a file opened
@@ -543,42 +639,32 @@ impl Mem {
         // Writable whenever the guest's file is, so an `mprotect` can add
         // the write permission later: the host mapping and the VM's stay as
         // made.
-        let hprot = libc::PROT_READ | if writable { libc::PROT_WRITE } else { 0 };
-        let share = if private { libc::MAP_PRIVATE } else { libc::MAP_SHARED };
-        // SAFETY: a fresh mapping of the guest's file, fwe's own.
-        let host = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                hlen as usize,
-                hprot,
-                share,
-                file.as_raw_fd(),
-                base as i64,
-            )
-        };
-        if host == libc::MAP_FAILED {
-            return Err(last_linux_errno());
-        }
-        let host = host as u64;
-        let ipa = match vm::map_segment(host, hlen, writable) {
-            Ok(ipa) => ipa,
-            Err(e) => {
-                // SAFETY: the mapping just made.
-                unsafe { libc::munmap(host as *mut _, hlen as usize) };
-                return Err(e);
-            }
-        };
+        let map = segment_map(&file, base, hlen, writable, private)?;
+        // (Not in the VM, the mapping goes as it is dropped.)
+        let ipa = vm::map_segment(map.addr() as u64, hlen, writable)?;
+        let host = map.keep() as u64;
         let id = self.next_segment;
         self.next_segment += 1;
-        let s =
-            Segment { host, len: hlen, ipa, file, file_offset: base, writable, private, refs: len };
+        let s = Segment {
+            host,
+            len: hlen,
+            ipa,
+            file,
+            file_offset: base,
+            writable,
+            private,
+            refs: len,
+            key,
+        };
         self.segments.insert(id, s);
+        if fwe_kernel::mmgroup::group() != 0 {
+            self.seg_added.push(id);
+        }
         let area = Area { prot, back: Back::Segment { id, off: delta }, source: None };
         if let Err(e) = self.install(addr, addr + len, &area) {
-            self.segments.remove(&id);
-            vm::unmap_segment(ipa);
-            // SAFETY: the mapping just made, no longer in the VM.
-            unsafe { libc::munmap(host as *mut _, hlen as usize) };
+            if let Some(s) = self.segments.remove(&id) {
+                let_go(&s);
+            }
             return Err(e);
         }
         uaccess::add_translation(addr, len, host + delta);
@@ -605,6 +691,8 @@ impl Mem {
         Ok(at)
     }
 
+    /// `id`: the guest's file and where `offset` is in it.
+    #[allow(clippy::too_many_arguments)]
     pub fn mmap(
         &mut self,
         addr: u64,
@@ -613,6 +701,7 @@ impl Mem {
         flags: u64,
         fd: i32,
         offset: u64,
+        id: Option<fwe_kernel::FileId>,
     ) -> i64 {
         if len == 0 || offset & (PAGE - 1) != 0 {
             return err(errno::EINVAL);
@@ -689,7 +778,7 @@ impl Mem {
             // Mapped as a read-only segment (the guest can write a private
             // mapping of a file it can only read), then given its
             // protections, which the tables give without the write.
-            self.map_shared(at, len, prot & !mman::PROT_WRITE, file, offset).and_then(|()| {
+            self.map_shared(at, len, prot & !mman::PROT_WRITE, file, offset, id).and_then(|()| {
                 self.vmas.update(at, at + len, |a| Area {
                     prot,
                     source: Some(source.at(0)),
@@ -712,7 +801,8 @@ impl Mem {
                     Err(e) => return err(e),
                 },
             };
-            self.map_shared(at, len, prot, file, if anonymous { 0 } else { offset })
+            let (offset, id) = if anonymous { (0, None) } else { (offset, id) };
+            self.map_shared(at, len, prot, file, offset, id)
         } else {
             self.map_private(at, len, prot, file.map(|file| Source { file, offset }), kept)
         };
@@ -961,12 +1051,16 @@ fn is_view(area: &Area) -> bool {
 /// a page of a private file view it can write, that page becomes a copy of
 /// itself, and the write is tried again (true).
 pub fn view_fault(va: u64) -> bool {
-    let mut g = mem();
-    let Some(m) = g.as_mut() else { return false };
     let page = va & !(PAGE - 1);
-    let ok =
-        m.vmas.get(page).is_some_and(|p| is_view(p.value) && p.value.prot & mman::PROT_WRITE != 0);
-    ok && m.own_view_pages(page, page + PAGE).is_ok()
+    super::group::changing(page, page + PAGE, || {
+        let mut g = mem();
+        let Some(m) = g.as_mut() else { return false };
+        let ok = m
+            .vmas
+            .get(page)
+            .is_some_and(|p| is_view(p.value) && p.value.prot & mman::PROT_WRITE != 0);
+        ok && m.own_view_pages(page, page + PAGE).is_ok()
+    })
 }
 
 /// Whether host descriptor `fd` is a host shared memory object's.
@@ -1065,6 +1159,35 @@ fn last_linux_errno() -> i32 {
     fwe_kernel::host::errno_to_linux(fwe_kernel::host::last_errno())
 }
 
+/// A segment's host mapping: `len` bytes of `file` from `offset`, readable
+/// (and writable with `writable`), shared or a private copy, where the host
+/// places it. Kept ([`fwe_kernel::hostmap::HostMap::keep`]) once the VM
+/// maps it, and let go only by [`let_go`].
+fn segment_map(
+    file: &OwnedFd,
+    offset: u64,
+    len: u64,
+    writable: bool,
+    private: bool,
+) -> Result<fwe_kernel::hostmap::HostMap, i32> {
+    let prot = libc::PROT_READ | if writable { libc::PROT_WRITE } else { 0 };
+    fwe_kernel::hostmap::HostMap::file(file.as_raw_fd(), offset, len as usize, prot, !private)
+        .map_err(fwe_kernel::host::errno_to_linux)
+}
+
+/// Let go of segment `s`: out of the VM first, then its host memory, which
+/// the VM no longer maps. A segment the VM keeps (its unmap refused) keeps
+/// its host memory, which is the VM's pages. Whether it went.
+fn let_go(s: &Segment) -> bool {
+    if !vm::unmap_segment(s.ipa) {
+        return false;
+    }
+    // SAFETY: the segment's host mapping, which `segment_map` made and the
+    // segment kept, in neither the VM nor the tables now.
+    drop(unsafe { fwe_kernel::hostmap::HostMap::reclaim(s.host as usize, s.len as usize) });
+    true
+}
+
 /// Make private memory at `[addr, addr + len)` with `prot`, for the loader
 /// (images, the stack, the trampoline): its host address, to fill.
 /// `ENOMEM` for a range past the guest's address space, as `mmap` fails it.
@@ -1118,8 +1241,8 @@ pub fn call(c: fwe_kernel::MemCall, brk: &mut Brk) -> i64 {
     let Some(m) = g.as_mut() else { return err(errno::ENOSYS) };
     match c {
         C::Brk { addr } => m.brk(brk, addr),
-        C::Mmap { addr, len, prot, flags, fd, offset } => {
-            m.mmap(addr, len, prot, flags, fd, offset)
+        C::Mmap { addr, len, prot, flags, fd, offset, file } => {
+            m.mmap(addr, len, prot, flags, fd, offset, file)
         }
         C::Munmap { addr, len } => m.munmap(addr, len),
         C::Mprotect { addr, len, prot } => m.mprotect(addr, len, prot),
@@ -1132,6 +1255,191 @@ pub fn call(c: fwe_kernel::MemCall, brk: &mut Brk) -> i64 {
 // --- Handing memory to a fork child -----------------------------------------
 
 use fwe_kernel::snapshot::{Dec, Enc};
+
+/// A segment's key ([`Segment::key`]), for a fork child or a group's
+/// member.
+pub fn save_key(e: &mut Enc, key: Option<(u64, u64, u64)>) {
+    e.bool(key.is_some());
+    if let Some((dev, ino, at)) = key {
+        e.u64(dev);
+        e.u64(ino);
+        e.u64(at);
+    }
+}
+
+/// A key [`save_key`] wrote.
+pub fn load_key(d: &mut Dec) -> Option<(u64, u64, u64)> {
+    d.bool().then(|| (d.u64(), d.u64(), d.u64()))
+}
+
+// --- An address space shared with other processes -----------------------------
+
+impl Mem {
+    /// What the change just made did to these records in guest ranges
+    /// `ranges` (each `(start, end)`), for the other members of the group
+    /// ([`super::group::share`]); what it gave back is given back already
+    /// ([`vm::settle`]).
+    pub fn group_change(&mut self, ranges: &[(u64, u64)]) -> super::group::VmChange {
+        let added = std::mem::take(&mut self.seg_added)
+            .into_iter()
+            .filter_map(|id| {
+                let s = self.segments.get(&id)?;
+                Some(super::group::NewSegment {
+                    id,
+                    len: s.len,
+                    ipa: s.ipa,
+                    file: s.file.clone(),
+                    file_offset: s.file_offset,
+                    writable: s.writable,
+                    private: s.private,
+                    key: s.key,
+                })
+            })
+            .collect();
+        super::group::VmChange {
+            ops: window::take_ops(),
+            added,
+            gone: std::mem::take(&mut self.seg_gone),
+            ranges: ranges.iter().map(|&(s, e)| (s, e, self.vmas.pieces(s, e))).collect(),
+            next_segment: self.next_segment,
+            brk_range: self.brk_range,
+            brk_high: self.brk_high,
+        }
+    }
+
+    /// Whether segments were made or let go that the other members have not
+    /// been told of ([`Self::group_change`]).
+    pub fn has_segment_changes(&self) -> bool {
+        !self.seg_added.is_empty() || !self.seg_gone.is_empty()
+    }
+
+    /// First half of [`adopt`]: the new segments mapped, the slab's ranges
+    /// made so, and the changed ranges emptied (out of the tables, the
+    /// segments they held let go of; their translations for copies stay
+    /// until [`Self::adopt_in`] replaces them).
+    fn adopt_out(&mut self, c: &super::group::VmChange) -> Result<(), i32> {
+        for s in &c.added {
+            // The segment's file, as the member that made it mapped it.
+            let map = segment_map(&s.file, s.file_offset, s.len, s.writable, s.private)?;
+            // (Not in the VM, the mapping goes as it is dropped.)
+            vm::map_segment_at(map.addr() as u64, s.len, s.ipa, s.writable)?;
+            let host = map.keep() as u64;
+            let seg = Segment {
+                host,
+                len: s.len,
+                ipa: s.ipa,
+                file: s.file.clone(),
+                file_offset: s.file_offset,
+                writable: s.writable,
+                private: s.private,
+                refs: 0,
+                key: s.key,
+            };
+            self.segments.insert(s.id, seg);
+        }
+        window::replay(&c.ops);
+        for &(start, end, _) in &c.ranges {
+            if end <= start {
+                continue;
+            }
+            vm::unmap_pages(start, end - start);
+            self.deferred.retain(|&(a, b, _)| b <= start || a >= end);
+            for p in self.vmas.remove(start, end) {
+                if let Back::Segment { id, .. } = p.value.back
+                    && let Some(s) = self.segments.get_mut(&id)
+                {
+                    s.refs = s.refs.saturating_sub(p.end - p.start);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Second half of [`adopt`]: the changed ranges' mappings put in, their
+    /// translations for copies made theirs at once, and the segments let
+    /// go of unmapped.
+    fn adopt_in(&mut self, c: super::group::VmChange) -> Result<(), i32> {
+        let mut result = Ok(());
+        for (start, end, pieces) in c.ranges {
+            let mut translations = Vec::new();
+            for p in pieces {
+                match p.value.back {
+                    Back::Slab { host } if host != p.start => {
+                        translations.push((p.start, p.end - p.start, host));
+                    }
+                    Back::Slab { .. } => {}
+                    Back::Segment { id, off } => {
+                        if let Some(s) = self.segments.get_mut(&id) {
+                            s.refs += p.end - p.start;
+                            translations.push((p.start, p.end - p.start, s.host + off));
+                        }
+                    }
+                }
+                if let Err(e) = self.install_pages(p.start, p.end, &p.value) {
+                    result = Err(e);
+                }
+                self.vmas.insert(p.start, p.end, p.value);
+            }
+            if end > start {
+                uaccess::replace_translations(start, end - start, &translations);
+            }
+        }
+        for id in c.gone {
+            if let Some(s) = self.segments.remove(&id) {
+                let_go(&s);
+            }
+        }
+        self.next_segment = c.next_segment;
+        self.brk_range = c.brk_range;
+        self.brk_high = c.brk_high;
+        result
+    }
+}
+
+/// Make a change another member of the group made these records, the
+/// tables and the slab's use ([`super::group::adopt_change`]). Every vCPU
+/// is stopped from before the change's first edit to after its last: none
+/// runs guest code through the range while it is emptied and filled again
+/// (as Linux's other CPUs see a sibling's `mprotect` all at once), and
+/// each invalidates its TLBs before it runs guest code again. What the
+/// change took away is given back then ([`vm::settled_paused`], with the
+/// records unlocked: what is given back takes them).
+pub fn adopt(c: super::group::VmChange) -> Result<(), i32> {
+    super::backend::pause_others();
+    // What the change was, for a note if it fails (only when traced).
+    let what = fwe_kernel::trace::file().map(|_| {
+        format!(
+            "ops {:?}, segments made {}, let go {:?}, ranges {:x?}",
+            c.ops,
+            c.added.len(),
+            c.gone,
+            c.ranges.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>()
+        )
+    });
+    let r = match mem().as_mut() {
+        Some(m) => m
+            .adopt_out(&c)
+            .map_err(|e| ("taking out", e))
+            .and_then(|()| m.adopt_in(c).map_err(|e| ("putting in", e))),
+        None => Err(("finding the records", errno::ENOMEM)),
+    };
+    let r = r.map_err(|(step, e)| {
+        fwe_kernel::trace::note_to_file(&format!(
+            "a change of the shared address space failed {step}, errno {e}: {}",
+            what.as_deref().unwrap_or_default()
+        ));
+        e
+    });
+    if r.is_err() {
+        // Half made, the records are not the group's: the vCPUs stay
+        // stopped for good, and the process is killed
+        // ([`super::backend::killed_by_group`]).
+        super::backend::stop_guest();
+    }
+    vm::settled_paused();
+    super::backend::resume_others();
+    r
+}
 
 impl Mem {
     /// The records a fork child needs (not the memory's contents, which go
@@ -1171,12 +1479,13 @@ impl Mem {
         for (&id, s) in live {
             e.u64(id);
             e.u64(s.len);
-            e.u64(s.ipa);
+            e.u64(s.ipa.raw());
             e.i32(s.file.as_raw_fd());
             e.u64(s.file_offset);
             e.bool(s.writable);
             e.bool(s.private);
             e.u64(s.refs);
+            save_key(e, s.key);
         }
         e.u64(self.next_segment);
         e.u64(self.brk_range.0);
@@ -1214,10 +1523,12 @@ impl Mem {
             m.vmas.insert(start, end, Area { prot, back, source });
         }
         for _ in 0..d.count(46) {
-            let (id, len, ipa) = (d.u64(), d.u64(), d.u64());
+            let (id, len, ipa) = (d.u64(), d.u64(), vm::Ipa::new(d.u64()));
             let f = file(d.i32());
             let (file_offset, writable, private, refs) = (d.u64(), d.bool(), d.bool(), d.u64());
-            let s = Segment { host: 0, len, ipa, file: f, file_offset, writable, private, refs };
+            let key = load_key(d);
+            let s =
+                Segment { host: 0, len, ipa, file: f, file_offset, writable, private, refs, key };
             m.segments.insert(id, s);
         }
         m.next_segment = d.u64();

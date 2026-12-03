@@ -1,7 +1,8 @@
 /* A tracer that ends without detaching, as Linux leaves its tracee:
  * one attached (its SIGSTOP's stop) and one continued after it, each
  * then waited for by its parent, which reports how it stands: stopped,
- * running, or ended.
+ * running, or ended. Then a tracer that asked for its tracee to end with
+ * it (PTRACE_O_EXITKILL) and outlived it: it ends with nothing to kill.
  *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */
@@ -25,6 +26,8 @@ void _exit(int status);
 
 #define PTRACE_CONT 7
 #define PTRACE_ATTACH 16
+#define PTRACE_SEIZE 0x4206
+#define PTRACE_O_EXITKILL 0x100000
 #define WNOHANG 1
 #define WUNTRACED 2
 #define WALL 0x40000000
@@ -61,10 +64,29 @@ static void run(const char *name, int cont) {
     waitpid(target, &status, 0);
 }
 
+/* A tracer whose tracee, seized with PTRACE_O_EXITKILL, ends first. */
+static void outlived(void) {
+    int tracer = fork();
+    if (tracer == 0) {
+        int target = fork();
+        if (target == 0)
+            for (;;) usleep(1000);
+        int status = 0;
+        if (ptrace(PTRACE_SEIZE, target, 0, PTRACE_O_EXITKILL) != 0) _exit(2);
+        kill(target, 9);
+        waitpid(target, &status, WALL);
+        _exit((status & 0x7f) == 9 ? 0 : 3);
+    }
+    int status = 0;
+    waitpid(tracer, &status, 0);
+    printf("a tracer that outlived its tracee ends: %#x\n", status);
+}
+
 int main(void) {
     alarm(20);
     run("left at the attach's stop", 0);
     run("continued, then left", 1);
+    outlived();
     fflush(0);
     return 0;
 }

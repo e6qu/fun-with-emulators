@@ -15,7 +15,11 @@
  *   bench file OP N      N calls of OP on a file of 64 KiB in /tmp: pread
  *                        (4 KiB at offset 0), stat (of its path), open
  *                        (open + close), mmap (64 KiB anonymous, mapped and
- *                        unmapped); nanoseconds per call
+ *                        unmapped); nanoseconds per call; and on Linux
+ *                        watched (open + close with an inotify watch on
+ *                        another directory), nanoseconds per call, and
+ *                        maps (/proc/self/maps read whole, with 2000
+ *                        mappings), microseconds per read
  *   bench fault N        N loads through a null pointer, each a SIGSEGV
  *                        (or macOS's SIGBUS) its handler steps past, as a
  *                        JIT's implicit null checks are; microseconds each
@@ -45,8 +49,10 @@
  *                        of 64 bytes sent and received), `shm` (a segment of
  *                        64 KiB made, attached, written, detached and
  *                        removed), and on Linux `eventfd` (written and
- *                        read) and `futex` (a process-shared wake, none
- *                        waiting, on memory mapped shared)
+ *                        read), `futex` (a process-shared wake, none
+ *                        waiting, on memory mapped shared) and `epollet` (a
+ *                        byte through a pipe in an edge-triggered epoll set:
+ *                        written, reported by the wait, read)
  *   bench mem WHAT DIR N N rounds of a file's life, microseconds each:
  *                        `life` (a file made in DIR, 4 KiB written and
  *                        read back, closed and removed), `segment` (a file
@@ -87,7 +93,9 @@
 #include <unistd.h>
 #ifdef __linux__
 #include <linux/futex.h>
+#include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/inotify.h>
 #endif
 
 static double now_ns(void) {
@@ -560,6 +568,26 @@ static double ipc(const char *op, long n) {
         munmap(w, 4096);
         return each;
     }
+    if (strcmp(op, "epollet") == 0) {
+        /* A pipe in an edge-triggered set, as an event loop watches one: a
+           byte written, the wait reporting it, the byte read. */
+        int p[2];
+        int ep = epoll_create1(0);
+        if (ep < 0 || pipe(p) != 0) return -1;
+        struct epoll_event ev = {EPOLLIN | EPOLLET, {.fd = p[0]}}, got;
+        if (epoll_ctl(ep, EPOLL_CTL_ADD, p[0], &ev) != 0) return -1;
+        char b = 0;
+        start = now_ns();
+        for (long i = 0; i < n; i++)
+            if (write(p[1], &b, 1) != 1 || epoll_wait(ep, &got, 1, -1) != 1 ||
+                read(p[0], &b, 1) != 1)
+                return -1;
+        double each = (now_ns() - start) / n;
+        close(p[0]);
+        close(p[1]);
+        close(ep);
+        return each;
+    }
 #endif
     return -1;
 }
@@ -722,6 +750,26 @@ int main(int argc, char **argv) {
         }
         struct stat st;
         volatile long sink = 0;
+#ifdef __linux__
+        /* `watched`: a watch on a directory elsewhere, for entries made and
+           removed there, as a browser keeps some; `maps`: 2000 mappings,
+           each its own (alternate protections keep them apart). */
+        int watcher = -1;
+        if (strcmp(op, "watched") == 0) {
+            watcher = inotify_init1(IN_CLOEXEC);
+            if (watcher < 0 || inotify_add_watch(watcher, "/", IN_CREATE | IN_DELETE) < 0) {
+                return 1;
+            }
+        }
+        if (strcmp(op, "maps") == 0) {
+            for (int i = 0; i < 2000; i++) {
+                if (mmap(NULL, 16384, i % 2 ? PROT_READ : PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANON, -1, 0) == MAP_FAILED) {
+                    return 1;
+                }
+            }
+        }
+#endif
         start = now_ns();
         for (long i = 0; i < n; i++) {
             if (strcmp(op, "pread") == 0) {
@@ -739,11 +787,31 @@ int main(int argc, char **argv) {
             } else if (strcmp(op, "mmap") == 0) {
                 void *m = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
                 sink += munmap(m, 65536);
+#ifdef __linux__
+            } else if (strcmp(op, "watched") == 0) {
+                int f = open(path, O_RDONLY);
+                sink += close(f);
+            } else if (strcmp(op, "maps") == 0) {
+                /* Read whole, as a program reading its own mappings does. */
+                int f = open("/proc/self/maps", O_RDONLY);
+                long r;
+                while ((r = read(f, buf, sizeof buf)) > 0) {
+                    sink += r;
+                }
+                sink += close(f);
+#endif
             } else {
                 return 2;
             }
         }
-        printf("%.1f\n", (now_ns() - start) / n);
+        double took = now_ns() - start;
+        /* Microseconds a read of the mappings, nanoseconds a call else. */
+        printf("%.1f\n", strcmp(op, "maps") == 0 ? took / n / 1e3 : took / n);
+#ifdef __linux__
+        if (watcher >= 0) {
+            close(watcher);
+        }
+#endif
         close(fd);
         unlink(path);
     } else if (strcmp(argv[1], "mem") == 0) {

@@ -30,9 +30,6 @@ pub fn to_file(path: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Note `message` in the trace file, when the run traces to one: what fwe's
-/// own threads (the reaper's watcher) see and do, which no system call
-/// shows. Nothing without a trace file.
 /// Every call is traced (not only the failures): what calls fwe makes
 /// without the kernel, which holds the tracer, look at ([`calls_traced`]).
 static ALL_CALLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -47,10 +44,44 @@ pub fn calls_traced() -> bool {
     ALL_CALLS.load(std::sync::atomic::Ordering::Relaxed) && FILE.get().is_some()
 }
 
+/// Note `message` in the trace file, when the run traces to one: what fwe's
+/// own threads (the reaper's watcher) see and do, which no system call
+/// shows. Nothing without a trace file.
 pub fn note_to_file(message: &str) {
     if FILE.get().is_some() {
         Tracer { enabled: true, failures_only: false }.write_line(message);
     }
+}
+
+/// Write `text` as it is to the trace file, when the run traces to one: a
+/// fatal fault's report, which cannot take a lock or allocate.
+/// Async-signal-safe.
+pub fn write_raw(text: &[u8]) {
+    let Some((_, fd)) = FILE.get() else { return };
+    // `[fwe <pid>] ` before it, as the other lines name their process, in
+    // one write with it.
+    let mut tag = [0u8; 24];
+    let mut at = tag.len();
+    tag[at - 1] = b' ';
+    tag[at - 2] = b']';
+    at -= 2;
+    let mut pid = crate::host::pid().get() as u32;
+    loop {
+        at -= 1;
+        tag[at] = b'0' + (pid % 10) as u8;
+        pid /= 10;
+        if pid == 0 {
+            break;
+        }
+    }
+    at -= 5;
+    tag[at..at + 5].copy_from_slice(b"[fwe ");
+    let iov = [
+        libc::iovec { iov_base: tag[at..].as_ptr() as *mut libc::c_void, iov_len: tag.len() - at },
+        libc::iovec { iov_base: text.as_ptr() as *mut libc::c_void, iov_len: text.len() },
+    ];
+    // SAFETY: two valid buffers of the lengths given.
+    unsafe { libc::writev(*fd, iov.as_ptr(), 2) };
 }
 
 /// The file traced to, which a process fwe starts is told of.

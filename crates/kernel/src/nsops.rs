@@ -40,10 +40,6 @@ fn caps_in_new_userns() -> crate::caps::Caps {
 pub(crate) static CLEAR_SIGHAND: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Whether this process was made sharing its parent's descriptor table
-/// (`CLONE_FILES`, which a host fork copies), until it unshares it.
-static FILES_SHARED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 pub struct ForkNs {
     /// The parent's own, while it has the child's for the fork.
     saved: Option<(Arc<crate::mounts::store::Ns>, Namespaces)>,
@@ -120,15 +116,16 @@ impl<P: Platform> Kernel<P> {
         // A descriptor table shared with another process, or with other
         // threads, is copied: past `fs.nr_open` descriptors it cannot be.
         if flags & CLONE_FILES != 0
-            && (FILES_SHARED.load(std::sync::atomic::Ordering::SeqCst)
-                || crate::thread::live_threads() > 1)
+            && (crate::fdgroup::active() || crate::thread::live_threads() > 1)
         {
             let nr_open = crate::sysctl::number(b"fs/nr_open").unwrap_or(1 << 20);
             let slots = crate::fdtable::open_fds().last().map_or(0, |&fd| i64::from(fd) + 1);
             if slots > nr_open {
                 return err(errno::EMFILE);
             }
-            FILES_SHARED.store(false, std::sync::atomic::Ordering::SeqCst);
+            // The copy: every descriptor the table holds, made this
+            // process's own ([`crate::fdgroup`]).
+            self.fds_unshare(true);
         }
         // `CLONE_NEWNS` unshares `CLONE_FS` too: with other threads, the
         // caller's root, working directory and umask become its own.
@@ -493,7 +490,16 @@ impl<P: Platform> Kernel<P> {
         if shares_fs {
             crate::fsshare::for_fork(self.fs().shared_view())?;
         }
+        // `CLONE_FILES`: the table the child shares ([`crate::fdgroup`]).
+        // A child that does not share it gets a copy of all of it.
+        let shares_files = flags & fwe_abi::clone::CLONE_FILES != 0;
+        if shares_files {
+            crate::fdgroup::for_fork()?;
+        } else if crate::fdgroup::active() {
+            self.fds_fetch_all(true);
+        }
         crate::fsshare::fork_shares(shares_fs);
+        crate::fdgroup::fork_shares(shares_files);
         Ok(ForkNs {
             saved,
             chain,
@@ -505,7 +511,7 @@ impl<P: Platform> Kernel<P> {
             cgroup,
             clear_sighand,
             frozen,
-            files: flags & fwe_abi::clone::CLONE_FILES != 0,
+            files: shares_files,
             fs: shares_fs,
             exit_signal,
             pidfd: None,
@@ -564,6 +570,7 @@ impl<P: Platform> Kernel<P> {
     pub fn fork_parent(&mut self, t: ForkNs, child: i32) -> i32 {
         CLEAR_SIGHAND.store(false, std::sync::atomic::Ordering::SeqCst);
         crate::fsshare::fork_shares(false);
+        crate::fdgroup::fork_shares(false);
         if let Some(caps) = t.caps {
             self.creds.caps = caps;
         }
@@ -613,6 +620,10 @@ impl<P: Platform> Kernel<P> {
             return child;
         }
         pidns::set_host(&t.chain, &t.nums, child);
+        // A foster child is its parent's once the fork returns.
+        if t.inherit.foster {
+            crate::reaper::foster_started(&t.line.0);
+        }
         if t.nums.first() == Some(&1)
             && let Some(ns) = t.chain.first()
         {
@@ -687,6 +698,8 @@ impl<P: Platform> Kernel<P> {
         // Its root, working directory and umask: its parent's still, or
         // its own.
         crate::fsshare::forked_child(t.fs);
+        // Its descriptor table: its parent's still, or a copy.
+        crate::fdgroup::forked_child(t.files);
         if t.clear_sighand {
             self.clear_handlers();
         }
@@ -697,9 +710,9 @@ impl<P: Platform> Kernel<P> {
             crate::signal::stop_sent_now();
             crate::host::stop_with(libc::SIGSTOP);
         }
-        FILES_SHARED.store(t.files, std::sync::atomic::Ordering::SeqCst);
         CLEAR_SIGHAND.store(false, std::sync::atomic::Ordering::SeqCst);
         crate::fsshare::fork_shares(false);
+        crate::fdgroup::fork_shares(false);
         crate::reaper::forked_child();
         crate::fs::forked_child_fifos();
         // A reaper: a pid namespace's init, or one its record makes one (the

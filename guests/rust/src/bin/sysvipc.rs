@@ -70,7 +70,7 @@ fn processes() {
         let p = shmat(shm, std::ptr::null(), 0);
         let child = fork();
         if child == 0 {
-            std::ptr::copy_nonoverlapping(b"written by the child\0".as_ptr(), p, 21);
+            std::ptr::copy_nonoverlapping(c"written by the child".as_ptr(), p, 21);
             shmdt(p);
             _exit(0);
         }
@@ -134,7 +134,11 @@ fn processes() {
         let mut m = Msg { mtype: 0, text: [0; 32] };
         let n = msgrcv(q, &mut m, 32, 3, 0);
         wait(child);
-        println!("msg: {} (type {})", String::from_utf8_lossy(&m.text[..n.max(0) as usize]), m.mtype);
+        println!(
+            "msg: {} (type {})",
+            String::from_utf8_lossy(&m.text[..n.max(0) as usize]),
+            m.mtype
+        );
         // One more, left on the queue: its count, then gone with the queue.
         msgsnd(q, &ping, 4, 0);
         let mut ds = [0u8; 120];
@@ -155,7 +159,10 @@ fn threads() {
         op(sem, 1, 0)
     });
     let r = op(sem, -1, 0);
-    println!("thread: waited for the other thread's post: {}", r == 0 && poster.join().unwrap() == 0);
+    println!(
+        "thread: waited for the other thread's post: {}",
+        r == 0 && poster.join().unwrap() == 0
+    );
     // SAFETY: removing the set.
     unsafe { semctl(sem, 0, IPC_RMID) };
 }

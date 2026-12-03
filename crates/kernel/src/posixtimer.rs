@@ -270,6 +270,16 @@ pub fn delivered(id: i32) -> u32 {
     overrun as u32
 }
 
+/// The timers' wake pipe, which a fork child does not keep
+/// ([`forked_child`] closes it).
+pub(crate) fn own_fds(out: &mut Vec<i32>) {
+    for fd in [WAKE_R.load(Ordering::Acquire), WAKE_W.load(Ordering::Acquire)] {
+        if fd >= 0 {
+            out.push(fd);
+        }
+    }
+}
+
 /// In a fork child: none of the parent's timers, and no timer thread.
 pub fn forked_child() {
     for s in &SLOTS {

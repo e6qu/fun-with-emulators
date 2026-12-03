@@ -9,6 +9,7 @@
 #[cfg(target_os = "macos")]
 mod alloc;
 
+mod gvisor;
 mod json;
 mod pull;
 mod tarlist;
@@ -51,15 +52,38 @@ options:
                record the hypervisor backend's VM calls, synchronously, to
                file:PATH and/or udp:HOST:PORT (comma separated; also
                FWE_HV_RECORD; goes first; see docs/hypervisor.md)
+  --gvisor     run the program in gVisor (runsc do, its systrap platform):
+               natively gVisor's 16 KiB port, with --vm upstream gVisor.
+               The program is a path in the root; runsc comes from fwe's
+               release (fetched once into ~/Library/Caches/fwe) or from
+               FWE_GVISOR, a directory of builds
+  --runsc      run it in upstream gVisor, which needs --vm (4 KiB pages)
+  --runsc-patched
+               run it in gVisor's 16 KiB port, natively or with --vm
+  --gvisor-network=MODE
+               the sandbox's network, runsc's --network (none by default;
+               host, sandbox)
+  --runsc-debug-log=DIR
+               runsc's debug log, a file for each of its processes, in DIR,
+               a directory in the root (runsc's --debug --debug-log)
   -h, --help   show this help
   -V, --version
 ";
 
 fn main() -> ExitCode {
     fwe_kernel::timing::init();
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Whether the environment's first entry is fwe's, not the guest's.
+    #[cfg(target_os = "macos")]
+    let hosts_first = match host_allocator(&mut args) {
+        Ok(given) => given,
+        Err(code) => return code,
+    };
+    #[cfg(not(target_os = "macos"))]
+    let hosts_first = false;
+    fwe_native::end_on_panic();
     fwe_native::install_kill_relay();
     fwe_native::remember_exe();
-    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // These come first, as fwe passes them on to every process it starts
     // for the guest.
     let mut record = std::env::var("FWE_HV_RECORD").ok().filter(|s| !s.is_empty());
@@ -126,8 +150,20 @@ fn main() -> ExitCode {
     // The Mac's sound server and its user's cookie, likewise.
     let mut host_pulse: Option<OsString> = None;
     let mut host_pulse_cookie: Option<OsString> = None;
+    // The options asking for gVisor, and its sandbox's network.
+    let mut asked: Vec<gvisor::Asked> = Vec::new();
+    let mut network = String::from("none");
+    let mut debug_log: Option<String> = None;
     while let Some(arg) = args.peek() {
         match arg.as_bytes() {
+            a if gvisor::Asked::of(a).is_some() => asked.extend(gvisor::Asked::of(a)),
+            a if a.starts_with(b"--gvisor-network=") => {
+                network = String::from_utf8_lossy(&a[b"--gvisor-network=".len()..]).into_owned();
+            }
+            a if a.starts_with(b"--runsc-debug-log=") => {
+                let dir = String::from_utf8_lossy(&a[b"--runsc-debug-log=".len()..]).into_owned();
+                debug_log = Some(dir);
+            }
             b"--strace" => options.strace.enabled = true,
             b"--strace=failures" => {
                 options.strace.enabled = true;
@@ -277,12 +313,36 @@ fn main() -> ExitCode {
         }
         args.next();
     }
-    let guest_args: Vec<OsString> = args.collect();
-    let Some(program) = guest_args.first() else {
+    let mut guest_args: Vec<OsString> = args.collect();
+    if guest_args.is_empty() {
         eprint!("{USAGE}");
         return ExitCode::from(2);
+    }
+    // In gVisor: runsc runs the program, from the build shown at its
+    // guest path.
+    let in_gvisor = match gvisor::choose(&asked, vm) {
+        Ok(build) => build,
+        Err(e) => {
+            eprintln!("fwe: {e}");
+            return ExitCode::from(2);
+        }
     };
-    let path = PathBuf::from(program);
+    if let Some(build) = in_gvisor {
+        let dir = match gvisor::locate(build) {
+            Ok(dir) => dir,
+            Err(e) => {
+                eprintln!("fwe: gVisor's runsc ({}): {e}", build.name());
+                return ExitCode::from(2);
+            }
+        };
+        options.bind_read_only = Some((dir, gvisor::POINT.to_vec()));
+        guest_args = gvisor::argv(&network, debug_log.as_deref(), guest_args);
+    } else if network != "none" || debug_log.is_some() {
+        let which = if network != "none" { "--gvisor-network" } else { "--runsc-debug-log" };
+        eprintln!("fwe: {which} is for a program run in gVisor\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    let path = PathBuf::from(&guest_args[0]);
     // The host display and its authorizations' file: fwe's `DISPLAY` and
     // `XAUTHORITY`; the Mac's sound server and its cookie's file: fwe's
     // `PULSE_SERVER` (a Unix socket's) and `PULSE_COOKIE`. For an fwe
@@ -313,6 +373,7 @@ fn main() -> ExitCode {
     // itself: their paths are the Mac's, which the guest's root does not
     // have.
     let env: Vec<OsString> = std::env::vars_os()
+        .skip(usize::from(hosts_first))
         .filter(|(k, _)| options.guest_path || (k != "XAUTHORITY" && k != "PULSE_COOKIE"))
         .map(|(k, v)| {
             use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -330,10 +391,88 @@ fn main() -> ExitCode {
         })
         .collect();
 
+    // runsc's path is the guest's, in its build's mount (after the choices
+    // above, which take a re-executed fwe's program path as theirs).
+    if in_gvisor.is_some() {
+        options.guest_path = true;
+    }
     let error = fwe_native::run(&path, &guest_args, &env, &options);
     eprintln!("fwe: {}: {error}", path.display());
     // The shell's "cannot execute" status.
     ExitCode::from(126)
+}
+
+/// The option an fwe starting another fwe gives first: the first entry of
+/// the environment is [`fwe_kernel::room::HOST_ALLOCATOR_ENV`], fwe's,
+/// not the guest's.
+#[cfg(target_os = "macos")]
+const HOST_ALLOCATOR: &str = "--host-allocator";
+
+/// fwe's process with macOS's allocator kept out of the guest's room
+/// ([`fwe_kernel::room::ALLOCATOR_BAND`]): when the host's allocator has
+/// reserved part of it as the process started, fwe starts again in its
+/// place under [`fwe_kernel::room::HOST_ALLOCATOR_ENV`], put first in the
+/// environment and taken out of the guest's. Whether the environment's
+/// first entry is fwe's ([`HOST_ALLOCATOR`] given, and taken out of
+/// `args`).
+#[cfg(target_os = "macos")]
+fn host_allocator(args: &mut Vec<OsString>) -> Result<bool, ExitCode> {
+    use fwe_kernel::room::{HOST_ALLOCATOR_ENV, allocator_band_taken};
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStringExt;
+    let entry = |(k, v): (OsString, OsString)| {
+        let mut kv = k;
+        kv.push("=");
+        kv.push(v);
+        kv
+    };
+    if args.first().is_some_and(|a| a == HOST_ALLOCATOR) {
+        args.remove(0);
+        if std::env::vars_os().next().map(entry).as_deref() != Some(HOST_ALLOCATOR_ENV.as_ref()) {
+            eprintln!(
+                "fwe: {HOST_ALLOCATOR} without {HOST_ALLOCATOR_ENV} first in the environment"
+            );
+            return Err(ExitCode::from(2));
+        }
+        return Ok(true);
+    }
+    if !allocator_band_taken() {
+        return Ok(false);
+    }
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            eprintln!("fwe: its own path, to start under {HOST_ALLOCATOR_ENV}: {e}");
+            return Err(ExitCode::from(126));
+        }
+    };
+    let argv0 = std::env::args_os().next().unwrap_or_else(|| exe.clone().into_os_string());
+    let argv: Vec<OsString> =
+        [argv0, HOST_ALLOCATOR.into()].into_iter().chain(args.iter().cloned()).collect();
+    let env: Vec<OsString> =
+        std::iter::once(HOST_ALLOCATOR_ENV.into()).chain(std::env::vars_os().map(entry)).collect();
+    let c = |v: Vec<OsString>| -> Option<Vec<CString>> {
+        v.into_iter().map(|s| CString::new(s.into_vec()).ok()).collect()
+    };
+    let (Some(cargv), Some(cenv), Ok(cexe)) =
+        (c(argv), c(env), CString::new(exe.into_os_string().into_vec()))
+    else {
+        eprintln!("fwe: an argument or environment entry with a NUL byte");
+        return Err(ExitCode::from(2));
+    };
+    let ptrs = |v: &[CString]| -> Vec<*const libc::c_char> {
+        v.iter().map(|s| s.as_ptr()).chain(std::iter::once(std::ptr::null())).collect()
+    };
+    let (pargv, penv) = (ptrs(&cargv), ptrs(&cenv));
+    fwe_kernel::timing::mark("starting again under the host's allocator");
+    // SAFETY: NUL-terminated strings in NULL-terminated arrays, all alive
+    // across the call; on success this process is replaced.
+    unsafe { libc::execve(cexe.as_ptr(), pargv.as_ptr(), penv.as_ptr()) };
+    eprintln!(
+        "fwe: starting again under {HOST_ALLOCATOR_ENV}: {}",
+        std::io::Error::last_os_error()
+    );
+    Err(ExitCode::from(126))
 }
 
 /// `--vm`, `--hv-standin` or `--hv-record` among fwe's own options after the first

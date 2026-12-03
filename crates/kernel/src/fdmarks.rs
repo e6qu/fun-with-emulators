@@ -10,8 +10,9 @@
 //! network namespace it was made in ([`Net`]), which the host knows
 //! nothing of. So fwe records these against the
 //! descriptor, follows it through `dup` and
-//! `close`, `fork` and `exec`, and drops a record whose descriptor no
-//! longer names the same file.
+//! `close`, `fork` and `exec`, sends a file's to a process it is passed to
+//! ([`export`]), and drops a record whose descriptor no longer names the
+//! same file.
 
 use crate::mounts::FsType;
 use crate::snapshot::{Dec, Enc};
@@ -763,6 +764,112 @@ pub fn duplicated(old: i32, new: i32) {
     }
 }
 
+/// `new` is a new open file description of the file `old` is open on (a
+/// reopen through `/proc/self/fd/N`): what describes the file (where it
+/// was opened, the device its node is, a synthesized directory or file of
+/// fwe's) is `new`'s too; what describes `old`'s description (`O_PATH`,
+/// its open flags, its owner, an epoll set's or eventfd's state) is not.
+pub fn reopened(old: i32, new: i32) {
+    crate::procfile::duplicated(old, new);
+    crate::synthdir::duplicated(old, new);
+    let mut r = records();
+    let mark = match r.get(&old).cloned() {
+        Some(rec) => {
+            let mark = rec.mark.filter(|m| !matches!(m, Mark::Path));
+            insert(&mut r, new, Record { mark, net: None, open: None, ..rec });
+            mark
+        }
+        None => {
+            take(&mut r, new);
+            None
+        }
+    };
+    drop(r);
+    // One more descriptor of a message queue: its holders count it.
+    if let Some(Mark::Mq(_)) = mark {
+        crate::mqueue::sync_holdings(&[]);
+    }
+}
+
+/// Write `origin` (or its absence).
+fn encode_origin(e: &mut Enc, origin: Option<&Origin>) {
+    let Some(o) = origin else {
+        e.bool(false);
+        return;
+    };
+    e.bool(true);
+    e.u32(o.mount);
+    e.u64(o.flags);
+    e.u32(o.fstype as u32);
+    e.bytes(&o.ns_path);
+    e.bool(o.ovl.is_some());
+    if let Some(l) = &o.ovl {
+        l.encode(e);
+    }
+    e.bool(o.stand_in.is_some());
+    e.bytes(o.stand_in.as_deref().unwrap_or_default());
+}
+
+/// What [`encode_origin`] wrote.
+fn decode_origin(d: &mut Dec) -> Option<Origin> {
+    if !d.bool() {
+        return None;
+    }
+    let mount = d.u32();
+    let (flags, fstype, ns_path) = (d.u64(), FsType::from_code(d.u32()), d.bytes());
+    let ovl = d.bool().then(|| std::sync::Arc::new(crate::overlay::Layers::decode(d)));
+    let (some, path) = (d.bool(), d.bytes());
+    let stand_in = some.then_some(path);
+    if stand_in.is_some() {
+        STAND_INS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    Some(Origin { mount, flags, fstype, ns_path, ovl, stand_in })
+}
+
+/// What a file's record takes to a process it is sent to (`SCM_RIGHTS`,
+/// [`crate::scm`]): where it was opened (the overlay whose file it is,
+/// the mount's flags and type, its path), whether it is an `O_PATH`
+/// descriptor, and its open flags. A Linux file keeps these wherever it
+/// goes; the host descriptor alone is only the file of one layer.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn export(fd: i32) -> Option<crate::scm::Export> {
+    let rec = record(fd)?;
+    let path = rec.mark == Some(Mark::Path);
+    if rec.origin.is_none() && !path {
+        return None;
+    }
+    let mut e = Enc::new();
+    encode_origin(&mut e, rec.origin.as_ref());
+    e.bool(path);
+    e.bool(rec.open.is_some());
+    e.u64(rec.open.unwrap_or(0));
+    Some(crate::scm::Export {
+        kind: crate::scm::kind::FILE,
+        state: e.into_bytes(),
+        companions: Vec::new(),
+        placeholder: false,
+    })
+}
+
+/// Take what [`export`] sent for received descriptor `fd`, adding to the
+/// mark of what stands for it, if one was taken (a file of fwe's store).
+/// The mount it names is one of the sender's namespace's table, so the
+/// file is left unplaced in this process's (mount id 0, which no mount
+/// has): what needs its mount finds one of its overlay, or none.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn import(fd: i32, d: &mut Dec) -> bool {
+    let origin = decode_origin(d).map(|o| Origin { mount: 0, ..o });
+    let path = d.bool();
+    let (some, open) = (d.bool(), d.u64());
+    let Some((dev, ino)) = identity_now(fd) else { return false };
+    let mut r = records();
+    let had = kept(&r, fd, dev, ino);
+    let mark = had.as_ref().and_then(|h| h.mark).or(path.then_some(Mark::Path));
+    let open = some.then_some(open).or(had.and_then(|h| h.open));
+    insert(&mut r, fd, Record { dev, ino, origin, mark, net: None, open });
+    true
+}
+
 /// Every record, for a process fwe re-executes or a VM fork child (one
 /// whose descriptor does not survive is never trusted there).
 pub fn save(e: &mut Enc) {
@@ -772,22 +879,7 @@ pub fn save(e: &mut Enc) {
         e.i32(*fd);
         e.u64(rec.dev);
         e.u64(rec.ino);
-        match &rec.origin {
-            Some(o) => {
-                e.bool(true);
-                e.u32(o.mount);
-                e.u64(o.flags);
-                e.u32(o.fstype as u32);
-                e.bytes(&o.ns_path);
-                e.bool(o.ovl.is_some());
-                if let Some(l) = &o.ovl {
-                    l.encode(e);
-                }
-                e.bool(o.stand_in.is_some());
-                e.bytes(o.stand_in.as_deref().unwrap_or_default());
-            }
-            None => e.bool(false),
-        }
+        encode_origin(e, rec.origin.as_ref());
         e.u8(match rec.mark {
             None => 0,
             Some(Mark::SeqPacket) => 1,
@@ -883,19 +975,7 @@ pub fn load(d: &mut Dec) {
     for _ in 0..n {
         let fd = d.i32();
         let (dev, ino) = (d.u64(), d.u64());
-        let origin = if d.bool() {
-            let mount = d.u32();
-            let (flags, fstype, ns_path) = (d.u64(), FsType::from_code(d.u32()), d.bytes());
-            let ovl = d.bool().then(|| std::sync::Arc::new(crate::overlay::Layers::decode(d)));
-            let (some, path) = (d.bool(), d.bytes());
-            let stand_in = some.then_some(path);
-            if stand_in.is_some() {
-                STAND_INS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-            Some(Origin { mount, flags, fstype, ns_path, ovl, stand_in })
-        } else {
-            None
-        };
+        let origin = decode_origin(d);
         let mark = match d.u8() {
             1 => Some(Mark::SeqPacket),
             2 => Some(Mark::DevFull),

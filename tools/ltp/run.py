@@ -259,8 +259,10 @@ def work_dir(root):
     return tempfile.mkdtemp(prefix="fwe-ltp.", suffix=".noindex", dir=prepare(root))
 
 
-def run_one(fwe, root, work, name, argv, hard_limit=HARD_LIMIT):
-    """Run one test; (name, outcome, seconds, output tail)."""
+def run_one(fwe, root, work, name, argv, hard_limit=HARD_LIMIT, failures=False):
+    """Run one test; (name, outcome, seconds, output tail). With
+    `failures`, the system calls that fail are traced too, and shown if it
+    does not pass."""
     bindir = "/opt/ltp/testcases/bin"
     prog = argv[0] if "/" in argv[0] else f"{bindir}/{argv[0]}"
     host_prog = os.path.join(root, prog.lstrip("/"))
@@ -307,10 +309,13 @@ def run_one(fwe, root, work, name, argv, hard_limit=HARD_LIMIT):
         busybox = os.path.join(root, "bin", "busybox")
         command = [fwe, "--root", root, busybox, "unshare", "-i", "--", prog, *argv[1:]]
     # A test whose failure fwe's notes explain is traced to a file (no
-    # system call, the notes only), shown if it does not pass.
-    trace = os.path.join(tmp, "fwe-notes") if TRACED.match(name) else None
+    # system call, the notes only), shown if it does not pass; a test run
+    # again because it regressed, with the calls that failed.
+    trace = os.path.join(tmp, "fwe-notes") if TRACED.match(name) or failures else None
     if trace:
         command.insert(1, f"--strace-file={trace}")
+    if failures:
+        command.insert(1, "--strace=failures")
     with tempfile.TemporaryFile(dir=work) as log:
         proc = subprocess.Popen(
             # (At most the host's hard limit, when that is lower.)
@@ -342,7 +347,7 @@ def run_one(fwe, root, work, name, argv, hard_limit=HARD_LIMIT):
         out = log.read()
     if trace and outcome != "pass" and os.path.exists(trace):
         with open(trace, "rb") as f:
-            out += b"\n--- fwe's notes:\n" + f.read()[-20000:]
+            out += b"\n--- fwe's notes and the calls that failed:\n" + f.read()[-20000:]
     shutil.rmtree(tmp, ignore_errors=True)
     # (A timer test's every measurement, for `host_timers_late`.)
     keep = 400 if outcome == "timeout" or b"slept for too long" in out or b"--- fwe's notes" in out else 40
@@ -476,23 +481,23 @@ def memory_report():
           ", ".join(f"{n} {v}%" for n, v in sorted(least.items(), key=lambda x: x[1])[:25]))
 
 
-def run_guarded(fwe, root, work, name, argv, hard_limit=HARD_LIMIT):
+def run_guarded(fwe, root, work, name, argv, hard_limit=HARD_LIMIT, failures=False):
     """`run_one`, a failure of the runner itself (starting a test while
     another has the host short of processes, say) retried once, then
     reported as the outcome."""
     with RUNNING_LOCK:
         RUNNING.add(name)
     try:
-        return run_guarded_inner(fwe, root, work, name, argv, hard_limit)
+        return run_guarded_inner(fwe, root, work, name, argv, hard_limit, failures)
     finally:
         with RUNNING_LOCK:
             RUNNING.discard(name)
 
 
-def run_guarded_inner(fwe, root, work, name, argv, hard_limit):
+def run_guarded_inner(fwe, root, work, name, argv, hard_limit, failures):
     for attempt in range(2):
         try:
-            return run_one(fwe, root, work, name, argv, hard_limit)
+            return run_one(fwe, root, work, name, argv, hard_limit, failures)
         except Exception as e:  # noqa: BLE001 - reported, and fails the run
             if attempt == 1:
                 return name, "runner-error", 0.0, repr(e)
@@ -668,13 +673,16 @@ def main():
         print(f"skipped, not in the exceptions ({len(skipped)}): " + " ".join(skipped))
     if regressed:
         # Once more, alone: a test timed against a loaded machine might have
-        # missed its moment. One that passes so is named, not failed.
+        # missed its moment. One that passes so is named, not failed; one
+        # that fails again shows the system calls that failed.
         argv_of = dict(tests)
         work = work_dir(root)
         os.chmod(work, 0o1777)
         try:
             end_leftovers(fwe, root)
-            again = {n: run_guarded(fwe, root, work, n, argv_of[n]) for n in regressed}
+            again = {
+                n: run_guarded(fwe, root, work, n, argv_of[n], failures=True) for n in regressed
+            }
         finally:
             shutil.rmtree(work, ignore_errors=True)
         flaky = [n for n in regressed if again[n][1] == "pass"]

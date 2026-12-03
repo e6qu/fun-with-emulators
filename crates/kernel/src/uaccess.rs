@@ -84,15 +84,24 @@ pub fn translations() -> Vec<(u64, u64, u64)> {
 }
 
 /// Back guest addresses `[guest, guest + len)` with host memory at `host`,
-/// replacing any translation of part of the range.
+/// replacing any translation of part of the range, at once: a copy
+/// meanwhile sees the old translation or the new, never the guest's
+/// address as its own.
 pub fn add_translation(guest: u64, len: u64, host: u64) {
-    remove_translation(guest, len);
-    if len == 0 {
-        return;
-    }
+    replace_translations(guest, len, &[(guest, len, host)]);
+}
+
+/// Make the translations of guest addresses `[guest, guest + len)` exactly
+/// `new` (each `(guest, len, host)`, inside the range; the rest of it its
+/// own host addresses), at once: a copy meanwhile sees the old ones or the
+/// new.
+pub fn replace_translations(guest: u64, len: u64, new: &[(u64, u64, u64)]) {
     let mut t = table_mut();
-    let at = t.partition_point(|x| x.lo < guest);
-    t.insert(at, Translation { lo: guest, hi: guest + len, host });
+    remove_in(&mut t, guest, len);
+    for &(lo, len, host) in new.iter().filter(|x| x.1 > 0) {
+        let at = t.partition_point(|x| x.lo < lo);
+        t.insert(at, Translation { lo, hi: lo + len, host });
+    }
     // Ranges that continue each other in guest and host memory are one.
     let mut merged: Vec<Translation> = Vec::with_capacity(t.len());
     for x in t.iter() {
@@ -121,8 +130,11 @@ pub fn host_after(guest: u64) -> Option<u64> {
 /// Guest addresses `[guest, guest + len)` are their own host addresses
 /// again.
 pub fn remove_translation(guest: u64, len: u64) {
+    remove_in(&mut table_mut(), guest, len);
+}
+
+fn remove_in(t: &mut Vec<Translation>, guest: u64, len: u64) {
     let end = guest.saturating_add(len);
-    let mut t = table_mut();
     let mut out = Vec::with_capacity(t.len() + 1);
     for x in t.iter() {
         if x.hi <= guest || x.lo >= end {
@@ -906,25 +918,16 @@ mod tests {
     fn strings_stop_at_the_terminator_page() {
         // A string ending just before an inaccessible page reads fine.
         let page = 16384;
-        // SAFETY: a fresh two-page mapping, the second made inaccessible.
-        let base = unsafe {
-            let p = libc::mmap(
-                std::ptr::null_mut(),
-                2 * page,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
-                0,
-            );
-            libc::mprotect(p.cast::<u8>().add(page).cast(), page, libc::PROT_NONE);
-            p as u64
-        };
+        let map = crate::hostmap::HostMap::anonymous(2 * page, libc::PROT_READ | libc::PROT_WRITE)
+            .expect("mapped");
+        // SAFETY: the second page of the mapping just made, made inaccessible.
+        unsafe { libc::mprotect((map.addr() + page) as *mut libc::c_void, page, libc::PROT_NONE) };
+        let base = map.addr() as u64;
         let s = base + page as u64 - 4;
         write_from(s, b"abc\0").unwrap();
         assert_eq!(read_cstr(s, 100).unwrap(), b"abc");
         let argv = [s, 0u64];
         assert_eq!(read_cstr_array(argv.as_ptr() as u64, 100).unwrap(), vec![b"abc".to_vec()]);
-        // SAFETY: unmapping the mapping made above.
-        unsafe { libc::munmap(base as *mut _, 2 * page) };
+        drop(map);
     }
 }

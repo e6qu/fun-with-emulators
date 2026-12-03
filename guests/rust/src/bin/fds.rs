@@ -31,8 +31,8 @@ unsafe extern "C" {
     fn dup2(old: i32, new: i32) -> i32;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     fn pipe(fds: *mut i32) -> i32;
-    fn read(fd: i32, buf: *mut u8, len: usize) -> isize;
-    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
+    fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
     fn syscall(n: i64, ...) -> i64;
     fn fork() -> i32;
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
@@ -95,15 +95,15 @@ fn main() {
             let mut v = 3u64.to_ne_bytes();
             // SAFETY: 8-byte buffers.
             let n = unsafe {
-                write(efd, v.as_ptr(), 8);
-                read(efd, v.as_mut_ptr(), 8)
+                write(efd, v.as_ptr().cast(), 8);
+                read(efd, v.as_mut_ptr().cast(), 8)
             };
             println!("eventfd: {n} bytes, value {}", u64::from_ne_bytes(v));
             let mut info = [0u8; 128];
             // SAFETY: plain calls; a 128-byte buffer.
             let n = unsafe {
                 kill(getpid(), SIGUSR1);
-                read(sfd, info.as_mut_ptr(), 128)
+                read(sfd, info.as_mut_ptr().cast(), 128)
             };
             println!("signalfd: {n} bytes, signal {}", info[0]);
         }
@@ -153,10 +153,10 @@ fn main() {
             // Opening the entry gives a working descriptor for the same pipe.
             let reopened = std::fs::File::open(format!("/proc/self/fd/{}", p[0])).unwrap();
             // SAFETY: a 1-byte buffer.
-            unsafe { write(p[1], b"z".as_ptr(), 1) };
+            unsafe { write(p[1], b"z".as_ptr().cast(), 1) };
             let mut b = 0u8;
             // SAFETY: a 1-byte buffer.
-            let n = unsafe { read(reopened.as_raw_fd(), &mut b, 1) };
+            let n = unsafe { read(reopened.as_raw_fd(), (&raw mut b).cast(), 1) };
             println!("reopened pipe reads: {n} {}", b as char);
         }
         // The limit is virtual and bounds what the guest can name, as
@@ -223,11 +223,63 @@ fn main() {
             // The eventfd works, so fwe's record of the one refused above
             // did not linger.
             // SAFETY: an 8-byte value.
-            let w = unsafe { write(fd, 7u64.to_ne_bytes().as_ptr(), 8) };
+            let w = unsafe { write(fd, 7u64.to_ne_bytes().as_ptr().cast(), 8) };
             let mut v = [0u8; 8];
             // SAFETY: an 8-byte buffer.
-            let n = unsafe { read(fd, v.as_mut_ptr(), 8) };
+            let n = unsafe { read(fd, v.as_mut_ptr().cast(), 8) };
             println!("and counts: {w} {n} {}", u64::from_ne_bytes(v));
+        }
+        // Another process's descriptors, as `/proc/<pid>/fd` lists them:
+        // its own, none of fwe's, whatever limit it set itself.
+        Some("others") => {
+            let (mut p, mut ready) = ([0i32; 2], [0i32; 2]);
+            // SAFETY: valid out-arrays.
+            unsafe {
+                pipe(p.as_mut_ptr());
+                pipe(ready.as_mut_ptr());
+            }
+            // SAFETY: the child only raises its limit, reads and ends.
+            let child = unsafe { fork() };
+            if child == 0 {
+                let lim = nofile();
+                let raised = Rlimit { cur: lim.cur + 64, max: lim.max };
+                let mut b = 0u8;
+                // SAFETY: a valid in-parameter; valid buffers of one byte.
+                unsafe {
+                    setrlimit(RLIMIT_NOFILE, &raised);
+                    write(ready[1], b"r".as_ptr().cast(), 1);
+                    read(p[0], (&raw mut b).cast(), 1);
+                    _exit(0)
+                };
+            }
+            let mut b = 0u8;
+            // SAFETY: a valid buffer of one byte.
+            unsafe { read(ready[0], (&raw mut b).cast(), 1) };
+            let list = |pid: &str| -> Vec<i32> {
+                let mut l: Vec<i32> = std::fs::read_dir(format!("/proc/{pid}/fd"))
+                    .unwrap()
+                    .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+                    .collect();
+                l.sort_unstable();
+                l
+            };
+            // A fork's table is its parent's (with whatever both were
+            // given by those that started them): the child's listing holds
+            // nothing the parent's own does not.
+            let own = list("self");
+            let beyond: Vec<i32> =
+                list(&child.to_string()).into_iter().filter(|fd| !own.contains(fd)).collect();
+            println!("the child's descriptors beyond the parent's: {beyond:?}");
+            for fd in &beyond {
+                let to = std::fs::read_link(format!("/proc/{child}/fd/{fd}"));
+                println!("  {fd}: {to:?}");
+            }
+            let mut status = 0;
+            // SAFETY: the pipe's write end; a valid out-parameter.
+            unsafe {
+                write(p[1], b"x".as_ptr().cast(), 1);
+                waitpid(child, &mut status, 0);
+            }
         }
         Some("raised") => {
             // Nothing is open at the soft limit, whatever fwe holds.

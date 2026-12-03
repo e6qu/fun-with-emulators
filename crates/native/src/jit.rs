@@ -235,10 +235,11 @@ pub fn configure() {
 /// Whether this process holds the translation table.
 static TABLE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Take the translation table's place, as fwe starts, before the program
-/// maps anything: a mapping the program asks for there with a hint goes
-/// elsewhere. (Its pages are the host's only as they are first written.)
-fn reserve_table() {
+/// Take the translation table's place, as fwe starts, before the guest's
+/// room is taken ([`fwe_kernel::room::hold`]): so the room leaves it the
+/// host's, and a guest's `/proc/<pid>/maps` lists it as kept. (Its pages
+/// are the host's only as they are first written.)
+pub(crate) fn reserve_table() {
     if TABLE_HELD.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -897,7 +898,7 @@ impl Block {
 
     /// Whether the program's words it was made from are still there.
     fn unchanged(&self) -> bool {
-        self.source.iter().zip((self.g..).step_by(4)).all(|(&w, at)| read(at) == w)
+        words_at(self.g, self.source.len()).is_some_and(|w| w == self.source)
     }
 }
 
@@ -964,8 +965,10 @@ impl Chunk {
     /// segment if they fit, else in the next. Each part 8-byte aligned, as
     /// a system call's stub needs for its literal.
     fn fit(&self, hot: u64, cold: u64) -> Option<(u64, u64, u64)> {
+        // (A cold part longer than all below `top` does not fit: in the
+        // first segment, `top` is a small offset.)
         let place = |start: u64, top: u64, end: u64| {
-            let c = (top - cold) & !7;
+            let c = top.checked_sub(cold)? & !7;
             (start + hot <= c).then_some((start, c, end))
         };
         place(self.hot, self.cold, self.end).or_else(|| {
@@ -1765,12 +1768,34 @@ pub fn discarded(addr: u64, len: u64) {
 pub fn flushed(addr: u64) {
     LINES_FLUSHED.fetch_add(1, Ordering::Relaxed);
     jitcount::flushed(addr);
+    let line = 4 << (crate::hwcap::CTR_EL0 & 15);
+    // The processes this one shares its memory with drop theirs too, as
+    // the line's invalidation reaches every core ([`crate::mmgroup`]).
+    if fwe_kernel::mmgroup::group() != 0 {
+        crate::mmgroup::flush(addr & !(line - 1), line);
+    }
     if TRANSLATED.load(Ordering::Relaxed) == 0 {
         return;
     }
-    let line = 4 << (crate::hwcap::CTR_EL0 & 15);
     let mut s = state_at(HOLD_FLUSH);
     drop_lines(&mut s, addr & !(line - 1), line);
+}
+
+/// The code over `[addr, addr + len)` changed: fwe wrote it here, or
+/// another process this one shares its memory with invalidated the
+/// instruction cache over it. The blocks made from it whose words changed
+/// go.
+pub fn code_changed(addr: u64, len: u64) {
+    if TRANSLATED.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let mut s = state_at(HOLD_FLUSH);
+    let (mut at, end) = (addr, addr.saturating_add(len));
+    while at < end {
+        let next = ((at & !(page_size() - 1)) + page_size()).min(end);
+        drop_lines(&mut s, at, next - at);
+        at = next;
+    }
 }
 
 /// fwe wrote the program's code at `[addr, addr + len)` itself (a
@@ -1779,16 +1804,10 @@ pub fn flushed(addr: u64) {
 fn code_written(addr: u64, len: u64) {
     // SAFETY: memory fwe just wrote, mapped.
     unsafe { crate::prepare::flush_icache(addr, len) };
-    if TRANSLATED.load(Ordering::Relaxed) == 0 {
-        return;
+    if fwe_kernel::mmgroup::group() != 0 {
+        crate::mmgroup::flush(addr, len);
     }
-    let mut s = state();
-    let (mut at, end) = (addr, addr.saturating_add(len));
-    while at < end {
-        let next = ((at & !(page_size() - 1)) + page_size()).min(end);
-        drop_lines(&mut s, at, next - at);
-        at = next;
-    }
+    code_changed(addr, len);
 }
 
 /// Drop the blocks made from `[addr, addr + len)` (within a page) whose
@@ -1851,6 +1870,21 @@ static ANY_CODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// Whether a page translated from maps a file shared ([`State::objects`]),
 /// ever: until one does, a mapping takes no lock ([`mapped`]).
 static ANY_OBJECTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The parts of `[addr, addr + len)` whose code runs by translation, as
+/// `(start, end)`.
+pub fn regions_in(addr: u64, len: u64) -> Vec<(u64, u64)> {
+    if !ANY_CODE.load(Ordering::Acquire) {
+        return Vec::new();
+    }
+    let end = addr.saturating_add(len);
+    state()
+        .regions
+        .range(..end)
+        .filter(|&(_, &e)| e > addr)
+        .map(|(&s, &e)| (s.max(addr), e.min(end)))
+        .collect()
+}
 
 /// `[addr, addr + len)` no longer holds such code, or changed beyond what
 /// fwe kept watch over (unmapped, mapped anew, its protections changed):
@@ -1993,7 +2027,8 @@ pub fn enter(pc: u64, lr: u64, held: u32, x16_x17: (u64, u64)) -> Option<u64> {
         let mut spots = ENTRY_SPOTS.lock().unwrap_or_else(|e| e.into_inner());
         spots.entry((pc, lr)).or_insert((0, held)).0 += 1;
     }
-    let i = translation(&mut s, pc, false);
+    // (Gone since it was read above: the fetch's fault is the program's.)
+    let i = translation(&mut s, pc, false)?;
     // Entered at its saved entry, the program's `x16` and `x17` put in
     // their slots.
     let into = s.blocks[i].body;
@@ -2024,8 +2059,8 @@ pub fn enter(pc: u64, lr: u64, held: u32, x16_x17: (u64, u64)) -> Option<u64> {
                 ENTERED_X18_LOST.fetch_add(1, Ordering::Relaxed);
             }
             // Its target translated, for the lookup to find (again, if
-            // its translation went since).
-            translation(&mut s, to, false);
+            // its translation went since), where its words are there.
+            let _ = translation(&mut s, to, false);
         }
         linked = s.call_sites.get(&at) == Some(&true)
             || !s.call_sites.contains_key(&at) && link_call_site(&mut s, at, site);
@@ -2321,10 +2356,19 @@ fn exit_now(regs: &mut Regs) -> bool {
     // With an entry for the program's own `x16` and `x17` where the way
     // out, a direct one, has them, to be linked there.
     let unsaved = link_here && !saved;
-    let mut i = translation(&mut s, to, unsaved);
+    // Its words not there to read: the thread goes there itself, with the
+    // program's registers, and its fetch faults as the program's.
+    let Some(mut i) = translation(&mut s, to, unsaved) else {
+        regs.pc = to;
+        return true;
+    };
     // (The cache emptied as blocks were made ahead: its block anew.)
     if ahead(&mut s, i) {
-        i = translation(&mut s, to, unsaved);
+        let Some(j) = translation(&mut s, to, unsaved) else {
+            regs.pc = to;
+            return true;
+        };
+        i = j;
     }
     // Linked where the target is in reach (in the same chunk), unless the
     // cache was emptied meanwhile (`at` can be reused) or the block left
@@ -2617,14 +2661,16 @@ fn entered(s: &State, i: usize, saved: bool, x18: bool) -> u64 {
 /// is dropped and made again with it, as a direct branch with them first
 /// needs it (most blocks are entered only with them saved: lookups,
 /// branches from words that never name them, fwe going on into one).
-fn translation(s: &mut Held, g: u64, unsaved: bool) -> usize {
+/// `None` where the program's words are not there to read: its fetch
+/// there faults.
+fn translation(s: &mut Held, g: u64, unsaved: bool) -> Option<usize> {
     loop {
         if let Some(&i) = s.by_g.get(&g) {
             if !unsaved || s.blocks[i].unsaved.is_some() {
                 // Its table entry might have gone to another address since
                 // (they share entries): it is its own again.
                 publish_block(&s.blocks[i]);
-                return i;
+                return Some(i);
             }
             // Dropped (the branches linked to it wait for the new one, a
             // thread in its words goes on there), and made again.
@@ -2642,11 +2688,13 @@ fn translation(s: &mut Held, g: u64, unsaved: bool) -> usize {
         let page = g & !(page_size() - 1);
         let followed = !s.in_region(g);
         if let Some(i) = revive(s, g, page, unsaved) {
-            return i;
+            return Some(i);
         }
         let making = Clock::now();
         let mut lap = Lap::now();
-        let source = snapshot(g);
+        // Nothing there to read: no code to run, the program's fetch there
+        // faults.
+        let source = snapshot(g)?;
         lap.step(jitcount::STEP_SNAPSHOT);
         // Its block as kept ([`kept`]): a file's code by the file, code
         // the program generated by the program and the address; where the
@@ -2671,7 +2719,7 @@ fn translation(s: &mut Held, g: u64, unsaved: bool) -> usize {
             let n = ((made.end - g) / 4) as usize;
             let r = place(s, g, followed, made, info, source[..n].to_vec(), true);
             making.add_to(&jitcount::TAKE_NS);
-            return r;
+            return Some(r);
         }
         // Calls made already from the words it can read: made there.
         let known: Vec<(u64, u64)> = s
@@ -2690,7 +2738,7 @@ fn translation(s: &mut Held, g: u64, unsaved: bool) -> usize {
         // (Past the block's own words, those it looked at ahead.)
         lap.step(jitcount::STEP_TRANSLATE);
         let looked = looked.max(read_words);
-        let same = source[..looked].iter().zip((g..).step_by(4)).all(|(&w, at)| read(at) == w);
+        let same = words_at(g, looked).is_some_and(|w| w[..] == source[..looked]);
         if s.by_g.contains_key(&g) || !same || followed == s.in_region(g) {
             continue;
         }
@@ -2710,7 +2758,7 @@ fn translation(s: &mut Held, g: u64, unsaved: bool) -> usize {
         making.add_to(
             &jitcount::MAKE_NS[if followed { jitcount::FILE } else { jitcount::GENERATED }],
         );
-        return r;
+        return Some(r);
     }
 }
 
@@ -2749,7 +2797,8 @@ fn ahead(s: &mut Held, i: usize) -> bool {
             if s.cache.as_ref().map_or(0, |c| c.flushes) != flushes {
                 return true;
             }
-            next.push(j);
+            // (Not there to read: nothing made ahead from it.)
+            next.extend(j);
         }
     }
     false
@@ -3262,7 +3311,7 @@ fn followable(to: u64) -> bool {
     !in_cache(to)
         && crate::prepare::stub_region(to).is_none()
         && fwe_kernel::maps::record()
-            .areas_in(to, to + 4)
+            .areas_in(to, to.saturating_add(4))
             .first()
             .is_some_and(|a| a.value.prot & fwe_abi::mman::PROT_EXEC != 0)
 }
@@ -3460,8 +3509,9 @@ fn emit(s: &mut State, hot: &[u32], cold: &[u32]) -> (u64, u64) {
     (t, cold_t)
 }
 
-/// The program's instruction at `g`, read from its memory, or from the
-/// words [`with_snapshot`] holds there while it translates.
+/// The program's instruction at `g`, from the words [`with_snapshot`]
+/// holds there while it translates, or read from its memory: 0 (`udf
+/// #0`) where nothing is there to read ([`words_at`]).
 fn read(g: u64) -> u32 {
     let (base, words, n) = SNAPSHOT.with(std::cell::Cell::get);
     if g >= base && g < base + 4 * n as u64 {
@@ -3471,8 +3521,19 @@ fn read(g: u64) -> u32 {
         // runs.
         return unsafe { words.add(k).read() };
     }
-    // SAFETY: the program's code, mapped readable (it runs by translation).
-    unsafe { (g as *const u32).read() }
+    let mut w = [0u8; 4];
+    fwe_kernel::uaccess::read_host(g, &mut w).map_or(0, |()| u32::from_le_bytes(w))
+}
+
+/// The program's `n` words from `g` as its memory holds them now, or
+/// `None` where they are not there to read: code that runs by translation
+/// can go while fwe reads it (another thread, or another process sharing
+/// the address space, unmaps it), and the program's own fetch there would
+/// fault, not fwe. Read as a copy from the guest is, its fault recovered.
+fn words_at(g: u64, n: usize) -> Option<Vec<u32>> {
+    let mut bytes = vec![0u8; 4 * n];
+    fwe_kernel::uaccess::read_host(g, &mut bytes).ok()?;
+    Some(bytes.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c)).collect())
 }
 
 thread_local! {
@@ -3485,11 +3546,11 @@ thread_local! {
 }
 
 /// The program's words from `g` as far as a block made there reads them:
-/// up to its page's end.
-fn snapshot(g: u64) -> Vec<u32> {
+/// up to its page's end. `None` where they are not there to read.
+fn snapshot(g: u64) -> Option<Vec<u32>> {
     let page = page_size();
     let n = (BLOCK_INSNS + 16).min((((g | (page - 1)) + 1 - g) / 4) as usize);
-    (0..n as u64).map(|k| read(g + 4 * k)).collect()
+    words_at(g, n)
 }
 
 /// `work`, with [`read`] taking the program's words from `g` from `words`:

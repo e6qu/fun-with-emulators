@@ -37,7 +37,9 @@ pub const THREAD_FLAGS: u64 = CLONE_VM
     | CLONE_PARENT_SETTID
     | CLONE_CHILD_CLEARTID
     | CLONE_CHILD_SETTID
-    | CLONE_DETACHED;
+    | CLONE_DETACHED
+    | CLONE_PTRACE
+    | CLONE_UNTRACED;
 
 /// The most pid namespaces nested, and so the most pids `set_tid` names.
 pub const MAX_PID_NS_LEVEL: usize = 32;

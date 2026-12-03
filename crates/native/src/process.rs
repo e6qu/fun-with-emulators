@@ -89,7 +89,13 @@ fn start_fresh(
     // Named as the new fwe will name it (a descriptor's file, by its name).
     let exe = fs.exec_fd(path).map_or_else(|| path.to_vec(), |fd| fs.fd_target(fd));
     let named = fwe_kernel::fs::exec_name(run_by, &exe);
-    crate::reexec(crate::Program { path, named: &named, args, env }, fs, k.tracer, &state, || {})
+    // Out of the address space and descriptor table others share, once
+    // the exec is certain: the new program's are its own.
+    let leave = || {
+        crate::mmgroup::leave();
+        fwe_kernel::fdgroup::leave(false);
+    };
+    crate::reexec(crate::Program { path, named: &named, args, env }, fs, k.tracer, &state, leave)
 }
 
 /// Replace the program with `path` (a guest path), given its arguments and
@@ -100,12 +106,15 @@ fn exec_program(path: Vec<u8>, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<
     let k = guard.as_mut().unwrap();
     let page = page_size();
     let strace = k.tracer;
-    let platform = NativePlatform { slots: crate::slots(), page_size: page };
+    let platform = NativePlatform { slots: crate::slots(), page_size: page_size() };
     // The calling thread's view is what the program runs with.
     k.adopt_thread_view();
     // A script runs its interpreter; the path run by names the program.
     let run_by = path.clone();
     let (path, args) = k.exec_target(path, args).map_err(err)?;
+    // A descriptor table shared with other processes: the new program's is
+    // a copy of it, every descriptor in it held here first.
+    k.fds_fetch_all(false);
     let fs = k.fs.as_ref().expect("filesystem configured");
     // An exec from a host fork child (macOS's libraries work only in a
     // process exec'd since its fork: Metal's shader compiler is out of a
@@ -176,6 +185,11 @@ fn exec_program(path: Vec<u8>, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<
     // first.
     fwe_kernel::release_robust_lists();
     fwe_kernel::timing::mark("exec: checked");
+    // Out of the address space and descriptor table others share before
+    // letting go of this process's view of them: the new program's are its
+    // own.
+    crate::mmgroup::leave();
+    fwe_kernel::fdgroup::leave(false);
     fwe_kernel::mm::release_guest_memory();
     crate::jit::reset();
     crate::prepare::reset();
@@ -321,6 +335,28 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // The child writes its whole record as it starts.
         k.fork_child_writes(&mut token);
         let kqueues = fwe_kernel::kqueue_state();
+        // A child of CLONE_VM shares the address space from now on: both
+        // are members of a group whose changes each passes to the others
+        // ([`crate::mmgroup`]). So is the vfork child of a member, which
+        // sees the other members' changes as it runs while its parent
+        // waits. Any other child of a member is a process of its own.
+        // Neither fork comes between a change and its passing on: the
+        // group's lock is held across it.
+        let joining = if share && (!wait || fwe_kernel::mmgroup::group() != 0) {
+            match crate::mmgroup::prepare() {
+                Ok(j) => Some(j),
+                Err(e) => {
+                    for fd in done.into_iter().filter(|&fd| fd >= 0) {
+                        // SAFETY: closing the pipe opened above.
+                        unsafe { libc::close(fd) };
+                    }
+                    return fwe_abi::err(e);
+                }
+            }
+        } else {
+            None
+        };
+        let alone = if joining.is_none() { fwe_kernel::mmgroup::lock() } else { None };
         // A child of CLONE_VM shares the guest's memory: its private parts
         // are shared for the fork, then copied again by any later one (in
         // either process). The kernel lock keeps the guest's mappings as
@@ -338,6 +374,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         trap::FORKING.store(host::pid().get(), Ordering::SeqCst);
         // The translations whole in the child.
         let mut jit = crate::jit::hold();
+        let members = crate::mmgroup::hold();
         let pid = fwe_kernel::fork_locked(|| {
             fwe_kernel::timing::mark("fork: locked");
             set_shared(true);
@@ -354,6 +391,11 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
                         let sig =
                             if flags & cl::CLONE_PARENT != 0 { 0 } else { flags & cl::CSIGNAL };
                         reaper::set_exit_signal(child, sig);
+                        // Its tracer's from the clone on (`CLONE_PTRACE`,
+                        // `PTRACE_O_TRACEFORK`), before the call returns.
+                        if let Some(c) = fwe_kernel::ids::HostPid::new(child) {
+                            fwe_kernel::ptrace::link_child(c);
+                        }
                         // Its record written here, where every page is
                         // mapped already, before it goes on.
                         if k.fork_write_child(&token, child) { WROTE } else { GO }
@@ -370,8 +412,31 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // The child's code cache's views, its own.
         if pid == 0 {
             crate::jit::forked(&mut jit);
+            members.forked();
+        } else {
+            drop(members);
         }
         drop(jit);
+        match (joining, pid) {
+            (Some(j), 0) => {
+                if !crate::mmgroup::joined(j) {
+                    // A child that could not keep the address space whole
+                    // with its maker ends at once.
+                    // SAFETY: ends this process, which has run nothing.
+                    unsafe { libc::raise(libc::SIGKILL) };
+                }
+            }
+            (Some(j), pid) => crate::mmgroup::admit(j, (pid > 0).then_some(pid)),
+            (None, _) => {}
+        }
+        if let Some(h) = alone {
+            if pid == 0 {
+                h.forget_in_child();
+                fwe_kernel::mmgroup::set_group(0);
+            } else {
+                drop(h);
+            }
+        }
         if pid != 0 {
             trap::FORKING.store(0, Ordering::SeqCst);
         }
@@ -479,6 +544,12 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         }
         // Its waits from here on are the program's.
         fwe_kernel::procstore::entered();
+        // What is pending acted on before its first instruction, as Linux
+        // acts on it as the fork returns to the program: the SIGSTOP a
+        // tracer that follows it starts it with, a signal sent to it as it
+        // was being made. (A stop waits on its mailbox, not for a host
+        // signal, which stays held until the guest's mask is taken.)
+        KERNEL.deliver_pending(&mut regs);
         trap::prepare_guest_entry();
         fwe_kernel::timing::mark("fork: child enters the guest");
         // SAFETY: `regs` is the parent's runnable context with x0 cleared.
@@ -688,6 +759,7 @@ pub fn do_wait4(regs: &Regs) -> i64 {
             host_options |= host;
         }
     }
+    start_watcher_if_wanted();
     if fwe_kernel::ptrace::tracing() {
         // A tracee named alone, as its mailbox is named (a thread's number
         // is its process's to the host).
@@ -695,7 +767,6 @@ pub fn do_wait4(regs: &Regs) -> i64 {
         let tracee = if guest > 0 { fwe_kernel::ptrace::target_of(guest) } else { None };
         return wait4_tracer(pid, tracee, host_options, wstatus, rusage);
     }
-    start_watcher_if_wanted();
     let want = Want {
         exited: true,
         stopped: options & fwe_abi::wait::WUNTRACED != 0,
@@ -720,19 +791,24 @@ pub fn do_wait4(regs: &Regs) -> i64 {
         host_options & libc::WNOHANG != 0,
         want,
         || wait4_host(pid, host_options | libc::WNOHANG, wstatus, rusage),
-        |e| {
-            if wstatus != 0 && fwe_kernel::uaccess::write(wstatus, e.status).is_err() {
-                return err(errno::EFAULT);
-            }
-            if rusage != 0
-                && fwe_kernel::uaccess::zero(rusage, fwe_abi::resource_usage::RUSAGE_SIZE).is_err()
-            {
-                return err(errno::EFAULT);
-            }
-            i64::from(reaper::guest_pid(e))
-        },
+        |e| wait4_report(e, wstatus, rusage),
         false,
     )
+}
+
+/// `wait4`'s report of `e`, a child fwe recorded (adopted, made with
+/// `CLONE_PARENT`, or an own child's stop or continue): its status and
+/// usage written, its pid returned.
+fn wait4_report(e: &fwe_kernel::procreg::Ended, wstatus: u64, rusage: u64) -> i64 {
+    if wstatus != 0 && fwe_kernel::uaccess::write(wstatus, e.status).is_err() {
+        return err(errno::EFAULT);
+    }
+    if rusage != 0
+        && fwe_kernel::uaccess::zero(rusage, fwe_abi::resource_usage::RUSAGE_SIZE).is_err()
+    {
+        return err(errno::EFAULT);
+    }
+    i64::from(reaper::guest_pid(e))
 }
 
 /// What a `wait` reports: ends, stops, continues.
@@ -790,6 +866,12 @@ fn reaper_wait(
         // the look wakes the sleep below.
         let waiter = reaper::Waiter::new();
         if let Some(r) = look() {
+            // A foster child it was not told of yet: looked for again, its
+            // watcher running.
+            if r == err(errno::ECHILD) && reaper::find_fostered() {
+                start_watcher_if_wanted();
+                continue;
+            }
             return r;
         }
         if nohang {
@@ -805,10 +887,6 @@ fn reaper_wait(
     }
 }
 
-/// `wait4` of the host's children (`pid` is the host's), the result
-/// written in Linux's layout.
-/// `wait4` of a tracer: a stop of one of its tracees first (which the host
-/// does not see: a tracee stops in fwe, [`fwe_kernel::ptrace`]), then its
 /// Start the watcher this process was told it wants (it has a foster
 /// child, see `reaper`), under the kernel lock, before a `wait` that would
 /// otherwise ask only the host.
@@ -819,9 +897,12 @@ fn start_watcher_if_wanted() {
     }
 }
 
-/// children as the host reports them, looking again as tracees stop.
-/// `wait4` of a tracer: `pid` as the host names the child or group, and
-/// `tracee` the one it names alone, as its mailbox is named.
+/// `wait4` of a tracer: a stop of one of its tracees first (which the host
+/// does not see: a tracee stops in fwe, [`fwe_kernel::ptrace`]), then its
+/// children as any parent's `wait` finds them ([`reaper_wait`]: its own
+/// on the host, and those fwe recorded), looking again as tracees stop.
+/// `pid` as the host names the child or group, and `tracee` the one it
+/// names alone, as its mailbox is named.
 fn wait4_tracer(
     pid: i32,
     tracee: Option<i32>,
@@ -855,7 +936,7 @@ fn wait4_tracer(
             return i64::from(t.number());
         }
         if let Some(i) = thread {
-            if !fwe_kernel::ptrace::traces(i) {
+            if !fwe_kernel::ptrace::owes(i) {
                 return err(errno::ECHILD);
             }
             if host_options & libc::WNOHANG != 0 {
@@ -867,24 +948,25 @@ fn wait4_tracer(
             fwe_kernel::ptrace::wait_for_stop(seen, std::time::Duration::from_millis(20));
             continue;
         }
-        // An own child's stop or continue of fwe's (one it does not trace).
-        let (stopped, continued) =
-            (host_options & libc::WUNTRACED != 0, host_options & libc::WCONTINUED != 0);
-        if (stopped || continued)
-            && let Some(e) = reaper::take_own_change(select_of(pid), false, stopped, continued)
-        {
-            if wstatus != 0 && fwe_kernel::uaccess::write(wstatus, e.status).is_err() {
-                return err(errno::EFAULT);
-            }
-            if rusage != 0 && fwe_kernel::uaccess::write(rusage, [0u64; 18]).is_err() {
-                return err(errno::EFAULT);
-            }
-            return i64::from(reaper::guest_pid(&e));
-        }
-        let r = wait4_host(pid, host_options | libc::WNOHANG, wstatus, rusage);
+        // Its children as a parent that traces none waits for them, at one
+        // look: its own on the host, and those fwe recorded (adopted, made
+        // with `CLONE_PARENT`, an own child's stop or continue).
+        let want = Want {
+            exited: true,
+            stopped: host_options & libc::WUNTRACED != 0,
+            continued: host_options & libc::WCONTINUED != 0,
+        };
+        let r = reaper_wait(
+            select_of(pid),
+            true,
+            want,
+            || wait4_host(pid, host_options | libc::WNOHANG, wstatus, rusage),
+            |e| wait4_report(e, wstatus, rusage),
+            false,
+        );
         // A traced process that is not a child is no host child to wait for.
         let traced_other = r == err(errno::ECHILD)
-            && (pid > 0 && tracee.is_some_and(fwe_kernel::ptrace::traces) || pid == -1);
+            && (pid > 0 && tracee.is_some_and(fwe_kernel::ptrace::owes) || pid == -1);
         if r != 0 && !(traced_other && pid > 0) {
             return r;
         }
@@ -900,10 +982,12 @@ fn wait4_tracer(
 
 /// `waitid` of a tracer: a stop of one of its tracees first, reported as
 /// `CLD_TRAPPED` with the stop's signal (and event) as its status, then its
-/// children as the host reports them, looking again as tracees stop.
+/// children as any parent's `wait` finds them ([`reaper_wait`]), looking
+/// again as tracees stop.
 ///
 /// `idtype` and `id` as the host names the child or group, and `tracee`
-/// the one `P_PID` names, as its mailbox is named.
+/// the one `P_PID` names, as its mailbox is named. Returns 1 for a report,
+/// 0 for none (`WNOHANG`), or an error.
 fn waitid_tracer(
     idtype: libc::idtype_t,
     id: libc::id_t,
@@ -941,10 +1025,10 @@ fn waitid_tracer(
                     return err(errno::EFAULT);
                 }
             }
-            return 0;
+            return 1;
         }
         if let Some(i) = thread {
-            if !fwe_kernel::ptrace::traces(i) {
+            if !fwe_kernel::ptrace::owes(i) {
                 return err(errno::ECHILD);
             }
             if host_options & libc::WNOHANG != 0 {
@@ -960,40 +1044,42 @@ fn waitid_tracer(
             fwe_kernel::ptrace::wait_for_stop(seen, std::time::Duration::from_millis(20));
             continue;
         }
-        // An own child's stop or continue of fwe's (one it does not trace).
-        let (stopped, continued) =
-            (options & fwe_abi::wait::WSTOPPED != 0, options & fwe_abi::wait::WCONTINUED != 0);
+        // Its children as a parent that traces none waits for them, at one
+        // look: its own on the host, and those fwe recorded (adopted, made
+        // with `CLONE_PARENT`, an own child's stop or continue).
         let sel = match idtype {
             libc::P_PID => reaper::Select::Pid(id as i32),
             libc::P_PGID => reaper::Select::Pgid(id as i32),
             _ => reaper::Select::Any,
         };
-        if (stopped || continued)
-            && let Some(e) = reaper::take_own_change(sel, peek, stopped, continued)
-        {
-            if infop != 0 {
-                let (code, status) = reaper::child_code(e.status);
-                let mut words = [0i32; 32];
-                words[0] = fwe_abi::signal::SIGCHLD as i32;
-                words[2] = code;
-                words[4] = reaper::guest_pid(&e);
-                words[5] = fwe_kernel::procreg::ids(e.pid)[0] as i32;
-                words[6] = status;
-                if fwe_kernel::uaccess::write(infop, words).is_err() {
-                    return err(errno::EFAULT);
-                }
-            }
-            return 0;
+        let want = Want {
+            exited: options & fwe_abi::wait::WEXITED != 0,
+            stopped: options & fwe_abi::wait::WSTOPPED != 0,
+            continued: options & fwe_abi::wait::WCONTINUED != 0,
+        };
+        let r = reaper_wait(
+            sel,
+            true,
+            want,
+            || waitid_host(idtype, id, host_options | libc::WNOHANG, infop, options),
+            |e| waitid_report(e, infop),
+            peek,
+        );
+        if r > 0 {
+            return 1;
         }
-        let r = waitid_host(idtype, id, host_options | libc::WNOHANG, infop, options);
-        let reported = r == 0
-            && infop != 0
-            && fwe_kernel::uaccess::read::<i32>(infop + 16).is_ok_and(|pid| pid != 0);
         let traced_other = r == err(errno::ECHILD)
             && idtype == libc::P_PID
-            && tracee.is_some_and(fwe_kernel::ptrace::traces);
-        if (r < 0 && !traced_other) || reported || host_options & libc::WNOHANG != 0 {
-            return r.min(0);
+            && tracee.is_some_and(fwe_kernel::ptrace::owes);
+        if r < 0 && !traced_other {
+            return r;
+        }
+        if host_options & libc::WNOHANG != 0 {
+            // None to report: `si_pid` 0, as Linux leaves it.
+            if infop != 0 && fwe_kernel::uaccess::write(infop, [0i32; 32]).is_err() {
+                return err(errno::EFAULT);
+            }
+            return 0;
         }
         if fwe_kernel::thread::deliverable() != 0 {
             return err(errno::EINTR);
@@ -1002,6 +1088,8 @@ fn waitid_tracer(
     }
 }
 
+/// `wait4` of the host's children (`pid` is the host's), the result
+/// written in Linux's layout.
 fn wait4_host(pid: i32, host_options: i32, wstatus: u64, rusage: u64) -> i64 {
     if host_options & libc::WNOHANG != 0 && pid > 0 && reaper::init_unreapable(pid) {
         return 0;
@@ -1129,11 +1217,14 @@ pub fn do_waitid(regs: &Regs) -> i64 {
         }
         0
     };
+    start_watcher_if_wanted();
     if fwe_kernel::ptrace::tracing() {
         let r = waitid_tracer(idtype, id, tracee, host_options, infop, options);
+        if nonblock && r == 0 {
+            return err(errno::EAGAIN);
+        }
         return if r < 0 { r } else { zero_rusage() };
     }
-    start_watcher_if_wanted();
     // Ends alone are the host's to report (see `do_wait4`).
     if !reaper::active() && options & (w::WSTOPPED | w::WCONTINUED) == 0 {
         let r = waitid_host(idtype, id, host_options, infop, options);
@@ -1158,30 +1249,34 @@ pub fn do_waitid(regs: &Regs) -> i64 {
         options & w::WNOHANG != 0,
         want,
         own,
-        |e| {
-            let (code, status) = reaper::child_code(e.status);
-            let mut words = [0i32; 32];
-            words[0] = fwe_abi::signal::SIGCHLD as i32;
-            words[2] = code;
-            words[4] = reaper::guest_pid(e);
-            // The child's real user, as its record keeps it.
-            // SAFETY: getuid cannot fail.
-            let host_user = host::uid_to_linux(unsafe { libc::getuid() });
-            words[5] = fwe_kernel::procreg::kept_uid(e.pid)
-                .map_or(host_user, |u| fwe_kernel::userns::to_ns(u, false))
-                as i32;
-            words[6] = status;
-            if infop != 0 && fwe_kernel::uaccess::write(infop, words).is_err() {
-                return err(errno::EFAULT);
-            }
-            1
-        },
+        |e| waitid_report(e, infop),
         options & w::WNOWAIT != 0,
     );
     if nonblock && r == 0 {
         return err(errno::EAGAIN);
     }
     if r < 0 { r } else { zero_rusage() }
+}
+
+/// `waitid`'s report of `e`, a child fwe recorded (adopted, made with
+/// `CLONE_PARENT`, or an own child's stop or continue), written to `infop`
+/// in Linux's layout: 1, or an error.
+fn waitid_report(e: &fwe_kernel::procreg::Ended, infop: u64) -> i64 {
+    let (code, status) = reaper::child_code(e.status);
+    let mut words = [0i32; 32];
+    words[0] = fwe_abi::signal::SIGCHLD as i32;
+    words[2] = code;
+    words[4] = reaper::guest_pid(e);
+    // The child's real user, as its record keeps it.
+    // SAFETY: getuid cannot fail.
+    let host_user = host::uid_to_linux(unsafe { libc::getuid() });
+    words[5] = fwe_kernel::procreg::kept_uid(e.pid)
+        .map_or(host_user, |u| fwe_kernel::userns::to_ns(u, false)) as i32;
+    words[6] = status;
+    if infop != 0 && fwe_kernel::uaccess::write(infop, words).is_err() {
+        return err(errno::EFAULT);
+    }
+    1
 }
 
 /// `waitid` of the host's children (`idtype` and `id` are the host's), the

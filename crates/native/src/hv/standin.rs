@@ -74,9 +74,12 @@
 #![allow(non_upper_case_globals)]
 
 use super::ffi::*;
+use fwe_kernel::mm::region;
 use std::collections::{BTreeMap, VecDeque};
 use std::os::raw::{c_char, c_int, c_void};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::Relaxed, Ordering::SeqCst,
+};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -390,7 +393,15 @@ struct Vcpu {
     /// Inside `uc_emu_start`.
     running: AtomicBool,
     vtimer_offset: AtomicU64,
+    /// Blocks run since the run began ([`vcpu_run`]): one that goes on
+    /// for [`LONG_RUN`] of them without leaving guest code is reported.
+    blocks: AtomicU64,
 }
+
+/// Blocks (a few seconds' worth) after which a run that has not left guest
+/// code is reported once, with where it is: what a test that hangs in a
+/// loop of the guest's is read by.
+const LONG_RUN: u64 = 1 << 26;
 
 /// What only the owner thread (or a mapping change, under the turn) uses.
 struct Engine {
@@ -625,8 +636,8 @@ pub fn vm_map(addr: *mut c_void, ipa: u64, size: usize, flags: u64) -> hv_return
         return HV_BAD_ARGUMENT;
     }
     v.maps.insert(ipa, Mapping { end, host, flags });
-    for (lo, hi, obj, _, _) in host_regions(host, len) {
-        v.objects.push((lo, hi, obj));
+    for o in region::objects(host, len) {
+        v.objects.push((o.start, o.end, o.id));
     }
     apply(vec![Op::Map(ipa, end, host, uc_perms(flags)), Op::Flush]);
     HV_SUCCESS
@@ -671,7 +682,13 @@ pub fn vm_unmap(ipa: u64, size: usize) -> hv_return_t {
         let (h, hl) = (m.host + (lo - s), hi - lo);
         v.objects.retain(|&(a, b, _)| b <= h || a >= h + hl);
     }
-    if let Some(first) = &v.first_run
+    // Shared segments come and go while the VM runs, those a process
+    // mapped before it first ran too (a fork child's, a group member's,
+    // mapped as its parent had them).
+    let segments = super::vm::layout().map(|l| (l.seg_base.raw(), l.seg_end.raw()));
+    let in_segments = segments.is_ok_and(|(lo, hi)| ipa >= lo && end <= hi);
+    if !in_segments
+        && let Some(first) = &v.first_run
         && first.iter().any(|&(a, b)| ipa < b && end > a)
     {
         violation(&format!(
@@ -834,7 +851,7 @@ fn host_allows(host: u64, len: u64, flags: u64) -> Result<(), String> {
     let end = host + len;
     let mut at = host;
     while at < end {
-        let Some(r) = fwe_kernel::mm::region::query(at) else {
+        let Some(r) = region::query(at) else {
             return Err(format!("host memory at {at:#x} is not mapped"));
         };
         if r.start > at {
@@ -949,106 +966,13 @@ fn fetch_va(ttbr0: u64, va: u64) -> Option<u32> {
 
 // --- Host memory behind stage 2 ----------------------------------------------
 
-/// The host regions of `[host, host + len)`: `(start, end, VM object id,
-/// share mode, file-backed)`.
-fn host_regions(host: u64, len: u64) -> Vec<(u64, u64, u32, u8, bool)> {
-    #[repr(C)]
-    #[derive(Default)]
-    struct TopInfo {
-        obj_id: u32,
-        ref_count: u32,
-        private_pages_resident: u32,
-        shared_pages_resident: u32,
-        share_mode: u8,
-    }
-    unsafe extern "C" {
-        static mach_task_self_: u32;
-        fn mach_vm_region(
-            task: u32,
-            address: *mut u64,
-            size: *mut u64,
-            flavor: c_int,
-            info: *mut c_int,
-            count: *mut u32,
-            object_name: *mut u32,
-        ) -> c_int;
-    }
-    #[repr(C)]
-    #[derive(Default)]
-    struct ExtendedInfo {
-        protection: c_int,
-        user_tag: u32,
-        pages_resident: u32,
-        pages_shared_now_private: u32,
-        pages_swapped_out: u32,
-        pages_dirtied: u32,
-        ref_count: u32,
-        shadow_depth: u16,
-        external_pager: u8,
-        share_mode: u8,
-        pages_reusable: u32,
-    }
-    const VM_REGION_TOP_INFO: c_int = 12;
-    const VM_REGION_EXTENDED_INFO: c_int = 13;
-    let end = host + len;
-    let mut out = Vec::new();
-    let mut at = host;
-    while at < end {
-        let (mut start, mut size) = (at, 0u64);
-        let mut info = TopInfo::default();
-        let mut count = (size_of::<TopInfo>() / size_of::<c_int>()) as u32;
-        let mut name = 0u32;
-        // SAFETY: querying our own address space into a record of the
-        // size given.
-        let kr = unsafe {
-            mach_vm_region(
-                mach_task_self_,
-                &mut start,
-                &mut size,
-                VM_REGION_TOP_INFO,
-                (&mut info as *mut TopInfo).cast(),
-                &mut count,
-                &mut name,
-            )
-        };
-        if kr != 0 || start >= end {
-            break;
-        }
-        let mut ext = ExtendedInfo::default();
-        let mut count = (size_of::<ExtendedInfo>() / size_of::<c_int>()) as u32;
-        let mut s2 = start;
-        let mut z2 = 0u64;
-        // SAFETY: as above, for the extended record.
-        unsafe {
-            mach_vm_region(
-                mach_task_self_,
-                &mut s2,
-                &mut z2,
-                VM_REGION_EXTENDED_INFO,
-                (&mut ext as *mut ExtendedInfo).cast(),
-                &mut count,
-                &mut name,
-            )
-        };
-        out.push((
-            start.max(host),
-            (start + size).min(end),
-            info.obj_id,
-            info.share_mode,
-            ext.external_pager != 0,
-        ));
-        at = start + size;
-    }
-    out
-}
-
 /// The host memory behind stage 2 MUST NOT have been replaced since it was
 /// mapped: the framework keeps the pages it found then. Checked now and
 /// then and when stage 2 changes.
 fn check_objects(v: &mut Vm) {
     let mut updated = Vec::with_capacity(v.objects.len());
     for &(lo, hi, obj) in &v.objects {
-        for (a, b, now, _, _) in host_regions(lo, hi - lo) {
+        for region::Object { start: a, end: b, id: now, .. } in region::objects(lo, hi - lo) {
             // An object appears when anonymous memory is first touched.
             if obj != 0 && now != 0 && now != obj {
                 violation(&format!(
@@ -1149,6 +1073,7 @@ pub fn vcpu_create(
         guarded: Mutex::new(std::collections::BTreeSet::new()),
         any_guarded: AtomicBool::new(false),
         hook_stopped: AtomicBool::new(false),
+        blocks: AtomicU64::new(0),
         running: AtomicBool::new(false),
         vtimer_offset: AtomicU64::new(0),
     }));
@@ -1228,6 +1153,7 @@ pub fn vcpu_run(id: hv_vcpu_t) -> hv_return_t {
     // SAFETY: the vCPU's exit record, written only here.
     let exit = unsafe { &mut *v.exit };
     let me = id as usize;
+    v.blocks.store(0, Relaxed);
     loop {
         let cancelled = || v.cancel.load(SeqCst);
         if v.cancel.swap(false, SeqCst) {
@@ -1439,21 +1365,32 @@ fn sync(v: &Vcpu) -> Result<(), String> {
         // their own window of guest-physical space, are the memory the
         // guest shares on purpose (a file's pages, or a memory object of
         // fwe's: a System V segment, a file of fwe's store), which another
-        // process's VM maps too.
+        // process's VM maps too; and so is the slab, a memory object of its
+        // own that the processes sharing an address space map alike.
         vmr.first_run = Some(vmr.maps.iter().map(|(&s, m)| (s, m.end)).collect());
-        let segments = super::vm::layout().map(|l| (l.seg_base, l.seg_end));
+        let segments = super::vm::layout().map(|l| (l.seg_base.raw(), l.seg_end.raw()));
         let ranges: Vec<(u64, u64)> = vmr
             .maps
             .iter()
             .filter(|&(&s, m)| !segments.as_ref().is_ok_and(|&(lo, hi)| s >= lo && m.end <= hi))
             .map(|(&s, m)| (m.host, m.end - s))
             .collect();
+        let slab = region::objects(super::window::LO, super::window::HOST_PAGE)
+            .first()
+            .map_or(0, |o| o.id);
         for (host, len) in ranges {
-            for (a, b, _, share, file) in host_regions(host, len) {
+            for region::Object {
+                start: a,
+                end: b,
+                id: obj,
+                share_mode: share,
+                file_backed: file,
+            } in region::objects(host, len)
+            {
                 // SM_SHARED, SM_TRUESHARED, SM_SHARED_ALIASED, of memory
-                // that is not a file's: private memory in two processes'
-                // VMs at once.
-                if matches!(share, 4 | 5 | 7) && !file {
+                // that is neither a file's nor the slab's object: private
+                // memory in two processes' VMs at once.
+                if matches!(share, 4 | 5 | 7) && !file && (obj == 0 || obj != slab) {
                     violation(&format!(
                         "anonymous host memory {a:#x}..{b:#x} behind the VM's stage 2 is \
                          shared with another process"
@@ -1534,6 +1471,19 @@ extern "C" fn on_block(uc: Uc, addr: u64, _size: u32, d: *mut c_void) {
             unsafe { (api().emu_stop)(uc) };
             return;
         }
+    }
+    if v.blocks.fetch_add(1, Relaxed) == LONG_RUN {
+        let ttbr0 = v.ttbr0.load(SeqCst);
+        note(&format!(
+            "vcpu long in guest code: pc {addr:#x} ({:#010x}) x0 {:#x} x8 {:#x} lr {:#x} \
+             sp {:#x} pstate {:#x}",
+            fetch_va(ttbr0, addr).unwrap_or(0),
+            read(uc, xreg(0)),
+            read(uc, xreg(8)),
+            read(uc, xreg(30)),
+            read(uc, R_SP),
+            read(uc, R_PSTATE)
+        ));
     }
     if v.cancel.load(SeqCst) || v.yield_now.swap(false, SeqCst) {
         v.hook_stopped.store(true, SeqCst);
@@ -1765,6 +1715,7 @@ fn counter_hz() -> u64 {
             numer: u32,
             denom: u32,
         }
+        const _: () = assert!(size_of::<Timebase>() == 8);
         unsafe extern "C" {
             fn mach_timebase_info(info: *mut Timebase) -> c_int;
         }
@@ -2226,7 +2177,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         // SAFETY: unmapping a host range this test owns.
-        unsafe { libc::munmap(rw.cast::<u8>().add(0x4000).cast(), 0x4000) };
+        #[expect(clippy::disallowed_methods, reason = "a hole the test makes in its own mapping")]
+        unsafe {
+            libc::munmap(rw.cast::<u8>().add(0x4000).cast(), 0x4000)
+        };
         // SAFETY: an address inside the (shrunk) mapping above.
         let gone = unsafe { rw.cast::<u8>().add(0x4000) }.cast();
         assert_eq!(
@@ -2259,25 +2213,27 @@ mod tests {
         rules_of_a_running_vm();
     }
 
+    use crate::hv::pagetables::Ipa;
+
     /// Page tables for the small VMs below, in their own guest memory.
     struct TestPool {
         host: u64,
-        ipa: u64,
+        ipa: Ipa,
         next: u64,
     }
 
     impl crate::hv::pagetables::Pool for TestPool {
-        fn alloc(&mut self) -> Option<(u64, *mut u64)> {
+        fn alloc(&mut self) -> Option<(Ipa, *mut u64)> {
             self.next += 0x1000;
-            let ipa = self.ipa + self.next - 0x1000;
+            let ipa = self.ipa + (self.next - 0x1000);
             let h = self.host(ipa);
             // SAFETY: a page of the test's own memory.
             unsafe { std::ptr::write_bytes(h, 0, 512) };
             Some((ipa, h))
         }
-        fn free(&mut self, _ipa: u64) {}
-        fn host(&self, ipa: u64) -> *mut u64 {
-            (self.host + (ipa - self.ipa)) as *mut u64
+        fn free(&mut self, _ipa: Ipa) {}
+        fn host(&self, ipa: Ipa) -> *mut u64 {
+            (self.host + ipa.since(self.ipa)) as *mut u64
         }
     }
 
@@ -2292,7 +2248,10 @@ mod tests {
     /// set to run the guest code. Its host memory and vCPU.
     fn small_vm(entry: u32, memory: *mut c_void) -> (u64, hv_vcpu_t) {
         use crate::hv::pagetables::{PageTables, Perms};
-        assert_eq!(vm_create(std::ptr::null_mut()), HV_SUCCESS);
+        // 40-bit IPAs, as fwe makes its VMs: the segments' window in it.
+        let cfg = vm_config_create();
+        assert_eq!(vm_config_set_ipa_size(cfg, 40), HV_SUCCESS);
+        assert_eq!(vm_create(cfg), HV_SUCCESS);
         let host = memory as u64;
         // SAFETY: writing the test's own memory.
         unsafe {
@@ -2308,15 +2267,15 @@ mod tests {
         }
         let all = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
         assert_eq!(vm_map(memory, 0, LEN as usize, all), HV_SUCCESS);
-        let pool = TestPool { host: host + (1 << 20), ipa: 1 << 20, next: 0 };
+        let pool = TestPool { host: host + (1 << 20), ipa: Ipa::new(1 << 20), next: 0 };
         let mut t = PageTables::new(pool).unwrap();
         let rx = Perms { read: true, write: false, exec: true, guarded: false };
-        let _ = t.map(CODE_VA, 0x1000, 0, rx).unwrap();
-        t.map_el1_code(VECTORS_VA, 0x4000).unwrap();
+        let _ = t.map(CODE_VA, 0x1000, Ipa::new(0), rx).unwrap();
+        t.map_el1_code(VECTORS_VA, Ipa::new(0x4000)).unwrap();
         let (mut id, mut exit) = (0, std::ptr::null_mut());
         assert_eq!(vcpu_create(&mut id, &mut exit, std::ptr::null_mut()), HV_SUCCESS);
         for (reg, value) in [
-            (HV_SYS_REG_TTBR0_EL1, t.root()),
+            (HV_SYS_REG_TTBR0_EL1, t.root().raw()),
             (HV_SYS_REG_TCR_EL1, crate::hv::pagetables::tcr()),
             (HV_SYS_REG_VBAR_EL1, VECTORS_VA),
             (HV_SYS_REG_SCTLR_EL1, 1),
@@ -2360,6 +2319,20 @@ mod tests {
         // Stage 2 MUST NOT change once the VM has run.
         assert_eq!(vm_unmap(0, LEN as usize), HV_SUCCESS);
         assert_eq!(broken(), before + 1, "the VM's stage 2 changed while it ran");
+        end(id);
+
+        // But a shared segment comes and goes while the VM runs, one mapped
+        // before it first ran too (a fork child's, mapped as its parent had
+        // it).
+        let (_, id) = small_vm(0xd400_0042, fresh_memory());
+        let seg = crate::hv::vm::layout().unwrap().seg_base.raw();
+        let segment = fresh_memory();
+        let all = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
+        assert_eq!(vm_map(segment, seg, 0x4000, all), HV_SUCCESS);
+        let before = broken();
+        assert_eq!(vcpu_run(id), HV_SUCCESS);
+        assert_eq!(vm_unmap(seg, 0x4000), HV_SUCCESS);
+        assert_eq!(broken(), before, "a segment unmapped while the VM runs");
         end(id);
 
         // `hvc #0` in the vector: refused.

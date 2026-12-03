@@ -1,0 +1,3 @@
+# The test programs' own rules: the repository's (../../clippy.toml) are
+# fwe's, whose sleeps, signals and unmapping go through its kernel's
+# helpers; a test program sleeps, signals and unmaps as any Linux program.

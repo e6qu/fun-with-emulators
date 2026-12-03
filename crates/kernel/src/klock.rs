@@ -234,7 +234,9 @@ impl<P: Platform> KernelLock<P> {
     pub fn syscall(&self, regs: &mut Regs) {
         let nr = regs.x[8];
         let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4], regs.x[5]];
-        if crate::syscalls::shares(nr) {
+        // (A descriptor table shared with other processes is changed under
+        // the lock: [`crate::fdgroup`].)
+        if crate::syscalls::shares(nr) && !crate::fdgroup::active() {
             let shared = self.shared();
             if let Some(r) = shared.as_ref().and_then(|k| k.dispatch_shared(nr, args)) {
                 self.finish_holding(shared, regs, nr, &args, r);
@@ -261,7 +263,27 @@ impl<P: Platform> KernelLock<P> {
     /// [`Kernel::complete_syscall`] does: on the shared side, unless the call
     /// was interrupted or a signal is to be delivered.
     pub fn finish(&self, regs: &mut Regs, nr: u64, args: &[u64; 6], result: i64) {
+        // The descriptors it made, in a table shared with other processes,
+        // entered in it under the lock ([`crate::fdgroup`]).
+        if crate::fdgroup::active() {
+            let mut held = self.lock();
+            let k = held.as_mut().expect("kernel initialized");
+            let result = k.fds_after(nr, args, result);
+            k.complete_syscall(regs, nr, args, result);
+            drop(held);
+            self.deliver_pending(regs);
+            return;
+        }
         self.finish_holding(self.shared(), regs, nr, args, result);
+    }
+
+    /// As a call starts, run by the backend before any call, the ones it
+    /// runs without the lock too: in a descriptor table shared with other
+    /// processes, the descriptors it names fetched ([`crate::fdgroup`]).
+    pub fn before_call(&self, nr: u64, args: &[u64; 6]) {
+        if crate::fdgroup::active() {
+            self.lock().as_mut().expect("kernel initialized").fds_before(nr, args);
+        }
     }
 
     #[cfg_attr(

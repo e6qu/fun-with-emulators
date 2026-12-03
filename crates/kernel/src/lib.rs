@@ -32,12 +32,14 @@ pub mod cgroupfs;
 mod clockset;
 pub mod cloneargs;
 pub mod coredump;
+pub mod cpuid;
 pub mod creds;
 pub(crate) mod deferred;
 pub mod devnodes;
 pub mod dnotify;
 pub mod epoll;
 pub mod exclusive;
+pub mod fdgroup;
 pub mod fdmarks;
 pub mod fdstate;
 pub mod fdtable;
@@ -50,6 +52,7 @@ pub mod fsshare;
 pub mod futex;
 mod handles;
 pub mod host;
+pub mod hostmap;
 pub mod ids;
 pub mod inotify;
 pub mod ipcops;
@@ -64,11 +67,13 @@ pub mod landlock;
 mod landlockops;
 pub mod lazycode;
 pub mod leases;
+pub mod lockrank;
 pub mod loopdev;
 pub mod maps;
 pub mod memfd;
 pub mod memobj;
 pub mod mm;
+pub mod mmgroup;
 pub mod modes;
 pub mod mountapi;
 mod mountops;
@@ -105,6 +110,7 @@ pub mod pulse;
 pub mod reaper;
 pub mod reclocks;
 pub mod rlimits;
+pub mod room;
 pub mod routes;
 mod sched;
 #[cfg(not(target_os = "linux"))]
@@ -204,13 +210,55 @@ pub struct FpRegs {
 /// itself ([`Platform::memory`]). Addresses are guest addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemCall {
-    Brk { addr: u64 },
-    Mmap { addr: u64, len: u64, prot: u64, flags: u64, fd: i32, offset: u64 },
-    Munmap { addr: u64, len: u64 },
-    Mprotect { addr: u64, len: u64, prot: u64 },
-    Madvise { addr: u64, len: u64, advice: u64 },
-    Msync { addr: u64, len: u64, flags: u64 },
-    Mremap { old: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64 },
+    Brk {
+        addr: u64,
+    },
+    /// `file`: the guest's file `fd` holds (some of), and where `offset`
+    /// is in it, as the guest names files; `None` for anonymous memory.
+    Mmap {
+        addr: u64,
+        len: u64,
+        prot: u64,
+        flags: u64,
+        fd: i32,
+        offset: u64,
+        file: Option<FileId>,
+    },
+    Munmap {
+        addr: u64,
+        len: u64,
+    },
+    Mprotect {
+        addr: u64,
+        len: u64,
+        prot: u64,
+    },
+    Madvise {
+        addr: u64,
+        len: u64,
+        advice: u64,
+    },
+    Msync {
+        addr: u64,
+        len: u64,
+        flags: u64,
+    },
+    Mremap {
+        old: u64,
+        old_len: u64,
+        new_len: u64,
+        flags: u64,
+        new_addr: u64,
+    },
+}
+
+/// A place in a file as the guest names files: its device and inode, and
+/// an offset in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileId {
+    pub dev: u64,
+    pub ino: u64,
+    pub offset: u64,
 }
 
 /// Why [`Platform::prepare_exec`] failed: the errno the guest gets, and the
@@ -269,6 +317,27 @@ pub trait Platform {
     /// given other protections: what was translated from it goes. Whether
     /// any of it held code the guest made executable after mapping it.
     fn jit_changed(&mut self, _addr: u64, _len: u64) -> bool {
+        false
+    }
+
+    /// The parts of host range `[addr, addr + len)` whose code runs by
+    /// translation ([`Platform::jit_code`]), as `(start, end)`.
+    fn code_in(&self, _addr: u64, _len: u64) -> Vec<(u64, u64)> {
+        Vec::new()
+    }
+
+    /// Pass `changes` to the processes this one shares its address space
+    /// with ([`crate::mmgroup`]), each of which makes its own so before
+    /// this returns. An errno if one could not.
+    fn share(&mut self, _changes: &[crate::mmgroup::Change]) -> Result<(), i32> {
+        Ok(())
+    }
+
+    /// Whether another process this one shares its address space with has
+    /// memory in host range `[addr, addr + len)` outside `guest` (the
+    /// guest's memory there, `(start, end)` pieces): fwe's own, which the
+    /// guest cannot have.
+    fn others_hold(&self, _addr: u64, _len: u64, _guest: &[(u64, u64)]) -> bool {
         false
     }
 
@@ -350,6 +419,20 @@ pub trait Platform {
     /// The host memory behind `[addr, addr + len)` was replaced by fresh
     /// pages (`MADV_DONTNEED`); a VM maps it again.
     fn remapped_guest(&mut self, _addr: u64, _len: u64) {}
+
+    /// The size of the guest's address space (Linux's `TASK_SIZE`): no
+    /// guest memory is at or past it. The host's on the native backend
+    /// (47 bits on Apple Silicon); the VM's own (its page tables').
+    fn task_size(&self) -> u64 {
+        1 << 47
+    }
+
+    /// `vm.mmap_min_addr`: the lowest address a guest mapping can be at.
+    /// Linux's default; the native backend's own lowest, which the host
+    /// sets.
+    fn mmap_min_addr(&self) -> u64 {
+        mm::MMAP_MIN_ADDR
+    }
 
     /// Where to put a guest mapping of `len` bytes the guest did not place
     /// itself, or `None` to let the host choose. A backend that keeps guest
@@ -437,6 +520,8 @@ impl<P: Platform> Kernel<P> {
             libc::umask(0)
         };
         maps::set_page_size(page_size);
+        mm::set_task_size(platform.task_size());
+        mm::set_mmap_min_addr(platform.mmap_min_addr());
         Kernel {
             platform,
             tracer,
@@ -447,6 +532,20 @@ impl<P: Platform> Kernel<P> {
             sigactions: [Sigaction::default(); absig::NSIG as usize],
             sigreturn_tramp: 0,
         }
+    }
+
+    /// fwe's own host descriptors that a fork child does not keep, as a
+    /// fork child's start closes them ([`thread`]'s): those a VM child,
+    /// made afresh and handed the parent's descriptors, is not given.
+    pub fn fork_private_fds() -> Vec<i32> {
+        let mut fds = Vec::new();
+        thread::own_fds(&mut fds);
+        posixtimer::own_fds(&mut fds);
+        fs::own_fifo_fds(&mut fds);
+        fdgroup::own_fds(&mut fds);
+        #[cfg(not(target_os = "linux"))]
+        scm::own_fds(&mut fds);
+        fds
     }
 
     /// Write everything a `fork` child started as a fresh process needs to
@@ -532,6 +631,9 @@ impl<P: Platform> Kernel<P> {
         // A tracer that follows the child ([`ptrace::fork_event`]).
         ptrace::save_fork(e);
         landlock::save(e);
+        // Last: a child that shares the table joins it with its
+        // descriptors in place.
+        fdgroup::save_for_fork(e);
     }
 
     /// The kernel [`Kernel::save_for_fork`] described, in the fork child,
@@ -609,6 +711,7 @@ impl<P: Platform> Kernel<P> {
         pidfd::restore(d, false);
         ptrace::load_fork(d);
         landlock::load(d);
+        fdgroup::load_for_fork(d);
         acct::forked_child();
         reclocks::forked_child();
         aio::forget_all();
@@ -1051,6 +1154,10 @@ impl<P: Platform> Kernel<P> {
         specialfd::save_exec(&mut e);
         signalfd::save_exec(&mut e);
         epoll::save_exec(&mut e);
+        // Open files of `/proc` and `/sys` and their directories, which
+        // fwe alone knows (the host's descriptors are `/dev/null`).
+        procfile::save_exec(&mut e);
+        synthdir::save_exec(&mut e);
         // The parent-death signal, whose watch the exec ends.
         pdeath::save(&mut e);
         // The message queues' descriptors the exec closes: their
@@ -1109,6 +1216,8 @@ impl<P: Platform> Kernel<P> {
         specialfd::restore(&mut d, snapshot::Restoring::NewProcess);
         signalfd::restore(&mut d);
         epoll::restore(&mut d);
+        procfile::restore(&mut d);
+        synthdir::restore(&mut d);
         pdeath::restore(&mut d);
         seccomp::load_state(&mut d);
         let nnp = d.bool();
@@ -1198,7 +1307,12 @@ impl<P: Platform> Kernel<P> {
         }
         let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4], regs.x[5]];
         let nr = regs.x[8];
-        let result = self.dispatch(nr, args);
+        let mut result = self.dispatch(nr, args);
+        // The descriptors it made and closed, in a table shared with other
+        // processes ([`fdgroup`]).
+        if fdgroup::active() {
+            result = self.fds_after(nr, &args, result);
+        }
         self.note_creds();
         self.complete_syscall(regs, nr, &args, result);
     }
