@@ -330,6 +330,7 @@ fn identify_in(host: crate::ids::HostPid, fd: i32) -> Option<(u8, u64, usize)> {
 /// The kind and identity a host object's name says (the user's): `None`
 /// for a name of another kind of object of fwe's, or a map's or program's
 /// of another build's records.
+#[cfg(target_os = "macos")]
 fn parse_name(name: &[u8]) -> Option<(u8, u64)> {
     let rest = name.strip_prefix(format!("/fwe{}", crate::host::euid()).as_bytes())?;
     let (&kind, hex) = rest.split_first()?;
