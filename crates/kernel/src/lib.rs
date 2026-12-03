@@ -82,6 +82,7 @@ pub mod mountwatch;
 pub mod mqueue;
 pub mod net;
 pub mod netlink;
+pub mod netlinks;
 pub mod netns;
 pub mod ns;
 pub mod nsfd;

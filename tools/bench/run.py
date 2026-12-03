@@ -26,9 +26,9 @@ macOS and natively on Linux.
         With the Linux results, a table of all three is printed (and
         appended to $GITHUB_STEP_SUMMARY). `--no-build` leaves the build and
         the workloads out (Alpine's programs run only in CI). It fails when
-        a figure of fwe's exceeds its budget against macOS's (BUDGETS) or
-        its own limit (LIMITS), or a computing program's share of fwe's its
-        own (SHARE_BUDGETS).
+        a figure of fwe's exceeds its budget against macOS's (BUDGETS), its
+        own limit (LIMITS) or its ratio to another of fwe's (RATIOS), or a
+        computing program's share of fwe's its own (SHARE_BUDGETS).
 
     run.py runsc --runsc DIR --cache DIR --roots DIR [--fwe FWE] [--linux runsc.json]
                  --out runsc.json
@@ -296,6 +296,14 @@ MICRO_LINUX = [
     # object's (made, sized to 64 KiB, mapped, written, removed: as
     # `shm_open` makes one there), and a memfd's (made, 4 KiB written and
     # read back, closed).
+    # TCP between two processes in network namespaces of their own: over
+    # a namespace's loopback, and between two namespaces joined through
+    # veth pairs and a bridge (ROADMAP.md M8), a byte's round trip and a
+    # MiB streamed.
+    ("TCP round trip over loopback in a namespace", ["net", "lo-rtt", "20000"], "us"),
+    ("TCP round trip over veth and a bridge", ["net", "veth-rtt", "20000"], "us"),
+    ("TCP stream over loopback in a namespace", ["net", "lo-stream", "256"], "us/MiB"),
+    ("TCP stream over veth and a bridge", ["net", "veth-stream", "256"], "us/MiB"),
     ("file's life in /dev/shm", ["mem", "life", "/dev/shm", "3000"], "us"),
     ("shared memory object's life in /dev/shm", ["mem", "segment", "/dev/shm", "3000"], "us"),
     ("memfd's life", ["mem", "memfd", "-", "3000"], "us"),
@@ -404,6 +412,17 @@ BUDGETS = {
 # function made and run: the block made for it, placed and linked).
 LIMITS = {
     "JIT code: a function made and run (us)": 2.0,
+}
+
+# How many times another of fwe's own figures (the second) a figure of
+# fwe's is allowed to be: what a link between namespaces costs over a
+# namespace's loopback, which carries the same host sockets (ROADMAP.md
+# M8: "at loopback speed within 1.5x").
+RATIOS = {
+    "TCP round trip over veth and a bridge (us)":
+        ("TCP round trip over loopback in a namespace (us)", 1.5),
+    "TCP stream over veth and a bridge (us/MiB)":
+        ("TCP stream over loopback in a namespace (us/MiB)", 1.5),
 }
 
 # How much longer than its own code fwe is allowed to make a program that
@@ -961,6 +980,14 @@ def over_budget(results):
         fwe = results["fwe"].get(row)
         if fwe is not None and fwe > limit:
             over.append(f"{row} {fwe:.2f} > {limit}")
+    for row, (base, ratio) in RATIOS.items():
+        fwe, of = results["fwe"].get(row), results["fwe"].get(base)
+        if fwe is None:
+            continue
+        if not of:
+            over.append(f"{row}: no figure of {base}")
+        elif fwe / of > ratio:
+            over.append(f"{row} {fwe / of:.2f}x {base} > {ratio}x")
     return over
 
 
@@ -2716,7 +2743,8 @@ def render(results):
         share = f"{shares[row]:.2f}x" if row in shares else ""
         budget = (f"{BUDGETS[row]}x" if row in BUDGETS
                   else f"{SHARE_BUDGETS[row]}x of share" if row in SHARE_BUDGETS
-                  else f"at most {LIMITS[row]}" if row in LIMITS else "")
+                  else f"at most {LIMITS[row]}" if row in LIMITS
+                  else f"{RATIOS[row][1]}x of {RATIOS[row][0]}" if row in RATIOS else "")
         lines.append(f"| {row} | {ran.get(row, '')} | " + " | ".join(cells + ratios) + f" | {share} | {budget} |")
     return "\n".join(lines)
 

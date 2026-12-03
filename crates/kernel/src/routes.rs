@@ -199,6 +199,7 @@ mod tests {
                 IfAddr { addr: vec![127, 0, 0, 1], prefix: 8, broadcast: None },
                 IfAddr { addr: [vec![0; 15], vec![1]].concat(), prefix: 128, broadcast: None },
             ],
+            ..Default::default()
         }
     }
 
@@ -242,6 +243,7 @@ mod tests {
                 prefix: 20,
                 broadcast: Some([10, 1, 15, 255]),
             }],
+            ..Default::default()
         };
         let host = [
             HostRoute {

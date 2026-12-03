@@ -1,9 +1,12 @@
-//! Network namespaces of fwe's: a loopback interface, and a port space of
+//! Network namespaces of fwe's: a loopback interface, the links fwe makes
+//! ([`crate::netlinks`]: veth pairs and bridges), and a port space of
 //! their own.
 //!
-//! A socket in such a namespace reaches only loopback addresses, and only
-//! while `lo` is up: a bind to another address fails with `EADDRNOTAVAIL`,
-//! a connection or a datagram to one with `ENETUNREACH`. Its ports are the
+//! A socket in such a namespace reaches loopback addresses while `lo` is
+//! up, and the addresses of the namespaces its links join it to ([`reach`
+//! below](connect_prepare)); a bind to an address the namespace does not
+//! have fails with `EADDRNOTAVAIL`, a connection or a datagram where no
+//! route goes with `ENETUNREACH`. Its ports are the
 //! namespace's: a bind to a port is a bind to an ephemeral port of the
 //! host's loopback, recorded in the namespace's table ([`crate::ns::Net`]),
 //! and addresses are translated through it both ways, so two namespaces
@@ -16,6 +19,20 @@
 //! reads ([`sink`]), connected to itself, so the host drops it and answers
 //! a connected sender with port unreachable (`ECONNREFUSED`), as Linux
 //! does: it never reaches a host program on that port.
+//!
+//! A port bound to an address is reached only at that address, as on
+//! Linux ([`crate::ns::Net::at`]); one port of a namespace has one socket,
+//! whatever its address.
+//!
+//! **Across links** no packet passes through fwe either. A connection or a
+//! datagram to another namespace's address (or the namespace's own, on a
+//! link) goes to the host loopback port behind that namespace's port; the
+//! socket is bound first, if it is not, to a port of its own namespace and
+//! the host's, so that its path is known before it connects. Its path
+//! ([`crate::netlinks::Path`], in a table every fwe process shares) says
+//! what each side's address is: the side reached sees the other at the
+//! address its route left from, the other sees it at the address it
+//! reached, as Linux shows them.
 //!
 //! The host's own namespace keeps such a table for one thing the host
 //! refuses there: a port below 1024 on a loopback address, for a caller
@@ -215,6 +232,44 @@ fn set_loopback(hb: &mut [u8], v6: bool) {
     }
 }
 
+/// The address of host socket address `hb`: 4 bytes, or 16 for IPv6.
+fn addr_of(hb: &[u8], v6: bool) -> Vec<u8> {
+    if v6 { hb[8..24].to_vec() } else { hb[4..8].to_vec() }
+}
+
+/// Make the address of `hb` `a` (of its family's length).
+fn set_addr(hb: &mut [u8], a: &[u8]) {
+    if a.len() == 16 {
+        hb[8..24].copy_from_slice(a);
+    } else if a.len() == 4 {
+        hb[4..8].copy_from_slice(a);
+    }
+}
+
+/// The host port of socket `fd`'s own address, or its peer's (`peer`).
+fn host_port_of(fd: i32, peer: bool) -> Option<u16> {
+    let mut hb = [0u8; 128];
+    let mut hl = hb.len() as libc::socklen_t;
+    // SAFETY: valid out-parameters.
+    let r = unsafe {
+        if peer {
+            libc::getpeername(fd, hb.as_mut_ptr().cast(), &mut hl)
+        } else {
+            libc::getsockname(fd, hb.as_mut_ptr().cast(), &mut hl)
+        }
+    };
+    if r != 0 {
+        return None;
+    }
+    parse(&hb).map(|a| a.port)
+}
+
+/// Whether the namespace's port `port` of `proto` is reached at address
+/// `dst`: bound to the wildcard address, or to `dst`.
+fn bound_at(net: &Net, proto: u8, port: u16, dst: &[u8]) -> bool {
+    net.at.get(&(proto, port)).is_none_or(|a| a == dst)
+}
+
 /// The host port the namespace's port `port` of `proto` is bound to.
 fn host_port(net: &Record<Net>, proto: u8, port: u16) -> Option<u16> {
     net.get().ports.get(&(proto, port)).copied()
@@ -309,7 +364,7 @@ fn host_bind_prepare(fd: i32, hb: &mut [u8], may_low: bool) -> Result<Option<Pla
         return Err(errno::EADDRINUSE);
     }
     set_port(hb, 0);
-    Ok(Some(Plan { proto: key, port: a.port, any: false }))
+    Ok(Some(Plan { proto: key, port: a.port, any: false, at: None }))
 }
 
 /// What a `bind` in the namespace does once the host's bind is made:
@@ -318,6 +373,8 @@ pub struct Plan {
     proto: u8,
     port: u16,
     any: bool,
+    /// The address bound to, if not the wildcard.
+    at: Option<Vec<u8>>,
 }
 
 /// Before `bind` of `fd` to the host address `hb` (an inet one): check the
@@ -327,7 +384,9 @@ pub struct Plan {
 pub fn bind_prepare(fd: i32, hb: &mut [u8], may_low: bool) -> Result<Option<Plan>, i32> {
     let Some(net) = current() else { return host_bind_prepare(fd, hb, may_low) };
     let Some(a) = parse(hb) else { return Ok(None) };
-    if !(a.loopback || a.any) || a.loopback && !net.get().lo_up {
+    let addr = addr_of(hb, a.v6);
+    let link = !(a.loopback || a.any) && crate::netlinks::has_addr(net.dir(), &addr);
+    if !(a.loopback || a.any || link) || a.loopback && !net.get().lo_up {
         return Err(errno::EADDRNOTAVAIL);
     }
     // A ping socket's "port" is its ICMP identifier: no port of the
@@ -349,7 +408,7 @@ pub fn bind_prepare(fd: i32, hb: &mut [u8], may_low: bool) -> Result<Option<Plan
     }
     set_loopback(hb, a.v6);
     set_port(hb, 0);
-    Ok(Some(Plan { proto, port: a.port, any: a.any }))
+    Ok(Some(Plan { proto, port: a.port, any: a.any, at: (!a.any).then_some(addr) }))
 }
 
 /// After the host's `bind` of `fd` (per `plan`) succeeded: record the
@@ -374,6 +433,11 @@ pub fn bind_done(fd: i32, plan: Plan) {
         // (A mapping to the same host port is a stale one.)
         n.ports.retain(|&(p, _), h| p != plan.proto || *h != a.port);
         n.ports.insert((plan.proto, port), a.port);
+        n.at.retain(|k, _| n.ports.contains_key(k));
+        match &plan.at {
+            Some(x) => n.at.insert((plan.proto, port), x.clone()),
+            None => n.at.remove(&(plan.proto, port)),
+        };
         Ok(())
     });
     crate::fdmarks::mark(
@@ -403,14 +467,18 @@ pub fn connect_prepare(fd: i32, hb: &mut [u8]) -> Result<(), i32> {
         return Ok(());
     };
     let Some(a) = parse(hb) else { return Ok(()) };
+    let proto = proto(fd);
+    if !a.any && !a.loopback {
+        return connect_link(fd, &net, hb, &a, proto);
+    }
     if a.any {
         // Linux takes the wildcard as this host's loopback.
         set_loopback(hb, a.v6);
-    } else if !a.loopback || !net.get().lo_up {
+    } else if !net.get().lo_up {
         return Err(errno::ENETUNREACH);
     }
-    let proto = proto(fd);
-    match host_port(&net, proto, a.port) {
+    let dst = addr_of(hb, a.v6);
+    match host_port(&net, proto, a.port).filter(|_| bound_at(&net.get(), proto, a.port, &dst)) {
         Some(h) => set_port(hb, h),
         // A stream to a port nobody bound here is refused; a datagram goes
         // where nobody reads it.
@@ -422,6 +490,102 @@ pub fn connect_prepare(fd: i32, hb: &mut [u8]) -> Result<(), i32> {
         }
     }
     Ok(())
+}
+
+/// [`connect_prepare`] of `fd` (of `proto`) in namespace `net` to `a`
+/// (host address `hb`), an address not of the loopback: the namespace its
+/// links reach it in ([`crate::netlinks::reach`]), the host port behind
+/// that namespace's port there (`ECONNREFUSED` for a stream to none, the
+/// sink for a datagram), and the socket's path recorded, the socket bound
+/// first if it is not.
+fn connect_link(
+    fd: i32,
+    net: &Arc<Record<Net>>,
+    hb: &mut [u8],
+    a: &Inet,
+    proto: u8,
+) -> Result<(), i32> {
+    let dst = addr_of(hb, a.v6);
+    let ifs = crate::netlink::namespace_interfaces(&net.get(), net.dir());
+    let sunk = |hb: &mut [u8]| -> Result<u16, i32> {
+        set_loopback(hb, a.v6);
+        let s = sink(a.v6)?;
+        set_port(hb, s);
+        SUNK.lock().unwrap_or_else(|e| e.into_inner()).insert(fd, a.port);
+        Ok(s)
+    };
+    let r = match crate::netlinks::reach(net.dir(), &ifs, &dst) {
+        Ok(r) => r,
+        // A datagram nothing on the link takes is lost.
+        Err(errno::EHOSTUNREACH) if proto == UDP => return sunk(hb).map(|_| ()),
+        Err(e) => return Err(e),
+    };
+    let there = if r.ns == net.dir() {
+        net.clone()
+    } else {
+        Arc::new(Record::<Net>::join(&r.ns, 0).map_err(|_| errno::EHOSTUNREACH)?)
+    };
+    let found =
+        host_port(&there, proto, a.port).filter(|_| bound_at(&there.get(), proto, a.port, &dst));
+    let (src, sport, shost) = own_end(fd, net, proto, a.v6, r.src)?;
+    let dhost = match found {
+        Some(h) => {
+            set_loopback(hb, a.v6);
+            set_port(hb, h);
+            h
+        }
+        None if proto == TCP => return Err(errno::ECONNREFUSED),
+        None => sunk(hb)?,
+    };
+    let key = proto | if a.v6 { V6 } else { 0 };
+    let path = crate::netlinks::Path { src, sport, dst, dport: a.port, dhost, owner: (0, 0) };
+    crate::netlinks::set_path(key, shost, &r.ns, path);
+    Ok(())
+}
+
+/// Socket `fd`'s own end, as it reaches another address than a loopback
+/// one from namespace `net`, from address `src` its route gives: its
+/// address (the one it is bound to, if not a loopback one or the
+/// wildcard), its port in the namespace and the host's. A socket bound to
+/// none is bound now, to a port of the namespace's that is the host's.
+fn own_end(
+    fd: i32,
+    net: &Record<Net>,
+    proto: u8,
+    v6: bool,
+    src: Vec<u8>,
+) -> Result<(Vec<u8>, u16, u16), i32> {
+    if let Some(crate::fdmarks::Mark::NetBound { port, .. }) = crate::fdmarks::marked(fd) {
+        let host = host_port_of(fd, false).ok_or(errno::EINVAL)?;
+        let at = net.get().at.get(&(proto, port)).cloned();
+        let loopback = |a: &[u8]| a.first() == Some(&127) || a == crate::netlink::LOOPBACK_V6;
+        let src = at.filter(|a| !loopback(a)).unwrap_or(src);
+        return Ok((src, port, host));
+    }
+    let fam = if v6 { libc::AF_INET6 } else { libc::AF_INET };
+    let mut hb = [0u8; 28];
+    let len = if v6 { 28 } else { 16 };
+    #[cfg(target_os = "linux")]
+    hb[0..2].copy_from_slice(&(fam as u16).to_ne_bytes());
+    #[cfg(not(target_os = "linux"))]
+    {
+        hb[0] = len as u8;
+        hb[1] = fam as u8;
+    }
+    set_loopback(&mut hb, v6);
+    // SAFETY: a valid address of the length given, on the guest's socket.
+    if unsafe { libc::bind(fd, hb.as_ptr().cast(), len as libc::socklen_t) } != 0 {
+        return Err(crate::host::errno_to_linux(crate::host::last_errno()));
+    }
+    let port = host_port_of(fd, false).ok_or(errno::EINVAL)?;
+    let _ = net.update(|n| {
+        n.ports.retain(|&(p, _), h| p != proto || *h != port);
+        n.ports.insert((proto, port), port);
+        n.at.insert((proto, port), src.clone());
+        Ok(())
+    });
+    crate::fdmarks::mark(fd, crate::fdmarks::Mark::NetBound { port, any: false, key: proto });
+    Ok((src, port, port))
 }
 
 /// The namespace port each socket last sent to, or connected to, where
@@ -533,17 +697,43 @@ pub fn to_guest(fd: i32, hb: &mut [u8], local: bool) {
         }
         return;
     };
+    let proto = proto(fd);
     if local
-        && let Some(crate::fdmarks::Mark::NetBound { port, any, .. }) = crate::fdmarks::marked(fd)
+        && let Some(crate::fdmarks::Mark::NetBound { port, any, key }) = crate::fdmarks::marked(fd)
     {
         set_port(hb, port);
         if any {
             let zero = if a.v6 { 8..24 } else { 4..8 };
             hb[zero].iter_mut().for_each(|b| *b = 0);
+        } else if let Some(at) = net.get().at.get(&(key, port)) {
+            set_addr(hb, at);
         }
         return;
     }
-    let proto = proto(fd);
+    // Across links: who reached this namespace, or what this socket
+    // reached, and where an accepted socket was reached.
+    if crate::netlinks::any_paths() {
+        let key = proto | if a.v6 { V6 } else { 0 };
+        let found = if local {
+            host_port_of(fd, true)
+                .and_then(|peer| crate::netlinks::path_to(key, peer, net.dir()))
+                .map(|p| (p.dst, None))
+        } else if let Some(p) = crate::netlinks::path_to(key, a.port, net.dir()) {
+            Some((p.src, Some(p.sport)))
+        } else {
+            host_port_of(fd, false)
+                .and_then(|own| crate::netlinks::own_path(key, own))
+                .filter(|p| p.dhost == a.port)
+                .map(|p| (p.dst, Some(p.dport)))
+        };
+        if let Some((addr, port)) = found {
+            set_addr(hb, &addr);
+            if let Some(port) = port {
+                set_port(hb, port);
+                return;
+            }
+        }
+    }
     let found = net
         .get()
         .ports
@@ -573,10 +763,16 @@ pub fn closed(mark: Option<crate::fdmarks::Mark>) {
         (None, Some(t)) => t,
         (None, None) => return,
     };
+    let host = table.get().ports.get(&(key, port)).copied();
     let _ = table.update(|n| {
         n.ports.remove(&(key, port));
+        n.at.remove(&(key, port));
         Ok(())
     });
+    if let Some(h) = host.filter(|_| net.is_some() && crate::netlinks::any_paths()) {
+        crate::netlinks::forget_paths(key, h);
+        crate::netlinks::forget_paths(key | V6, h);
+    }
 }
 
 #[cfg(test)]

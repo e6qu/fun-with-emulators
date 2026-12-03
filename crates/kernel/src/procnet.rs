@@ -227,7 +227,11 @@ fn if_inet6(net: Option<&Record<Net>>) -> Vec<u8> {
 /// The namespace's routes ([`crate::routes`]), and its interfaces.
 fn routes(net: Option<&Record<Net>>) -> (Vec<crate::routes::Route>, Vec<crate::host::Interface>) {
     let (ifs, host) = match net {
-        Some(n) => (crate::netlink::namespace_interfaces(&n.get()), Vec::new()),
+        Some(n) => {
+            let ifs = crate::netlink::namespace_interfaces(&n.get(), n.dir());
+            let main = crate::netlinks::connected(&ifs);
+            (ifs, main)
+        }
         None => (crate::host::interfaces(), crate::host::routes()),
     };
     (crate::routes::table(&ifs, &host), ifs)

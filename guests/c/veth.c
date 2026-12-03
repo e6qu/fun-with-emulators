@@ -1,0 +1,474 @@
+/* Network namespaces joined by veth pairs and a bridge, made through
+ * rtnetlink as `ip link` makes them, and sockets between them.
+ *
+ * The parent unshares a user and a network namespace (the hub); children
+ * A and B each unshare a network namespace of their own. The parent makes
+ * a veth pair for each, the other end moved into the child's namespace by
+ * its pid, and a bridge with both hub ends as its ports; and a veth pair
+ * straight to A. A and B give their ends addresses and bring them up;
+ * then A reaches B through the bridge and the hub through the pair, by
+ * TCP and UDP, each side seeing the other's address, and is refused where
+ * Linux refuses. Last, the hub deletes its end of A's bridge pair, which
+ * takes A's end with it.
+ *
+ * Built freestanding and linked against the target libc's shared library
+ * (no system headers), as the other dynamic guests. */
+
+typedef unsigned long size_t;
+typedef unsigned socklen_t;
+
+struct sockaddr_in {
+    unsigned short sin_family;
+    unsigned short sin_port;
+    unsigned sin_addr;
+    unsigned char zero[8];
+};
+struct sockaddr_nl {
+    unsigned short nl_family;
+    unsigned short pad;
+    unsigned nl_pid;
+    unsigned nl_groups;
+};
+struct ifreq {
+    char name[16];
+    union {
+        short flags;
+        int index;
+        struct sockaddr_in addr;
+        char pad[24];
+    } u;
+};
+
+int socket(int domain, int type, int protocol);
+int bind(int fd, const void *addr, socklen_t len);
+int listen(int fd, int backlog);
+int accept(int fd, void *addr, socklen_t *len);
+int connect(int fd, const void *addr, socklen_t len);
+int getsockname(int fd, void *addr, socklen_t *len);
+int getpeername(int fd, void *addr, socklen_t *len);
+long recvfrom(int fd, void *buf, size_t n, int flags, void *addr, socklen_t *len);
+long sendto(int fd, const void *buf, size_t n, int flags, const void *addr, socklen_t len);
+long send(int fd, const void *buf, size_t n, int flags);
+long recv(int fd, void *buf, size_t n, int flags);
+long read(int fd, void *buf, size_t n);
+long write(int fd, const void *buf, size_t n);
+int close(int fd);
+int pipe(int fds[2]);
+int fork(void);
+int waitpid(int pid, int *status, int options);
+void _exit(int status);
+int unshare(int flags);
+int ioctl(int fd, unsigned long req, ...);
+unsigned if_nametoindex(const char *name);
+int *__errno_location(void);
+int printf(const char *format, ...);
+int snprintf(char *s, size_t n, const char *format, ...);
+int fflush(void *stream);
+void *memset(void *s, int c, size_t n);
+void *memcpy(void *d, const void *s, size_t n);
+size_t strlen(const char *s);
+int strcmp(const char *a, const char *b);
+
+#define AF_INET 2
+#define AF_NETLINK 16
+#define SOCK_STREAM 1
+#define SOCK_DGRAM 2
+#define SOCK_RAW 3
+#define CLONE_NEWNET 0x40000000
+#define CLONE_NEWUSER 0x10000000
+#define SIOCGIFFLAGS 0x8913
+#define SIOCSIFFLAGS 0x8914
+#define IFF_UP 1
+#define IFF_RUNNING 0x40
+#define errno (*__errno_location())
+
+#define RTM_NEWLINK 16
+#define RTM_DELLINK 17
+#define RTM_NEWADDR 20
+#define NLM_F_REQUEST 1
+#define NLM_F_ACK 4
+#define NLM_F_EXCL 0x200
+#define NLM_F_CREATE 0x400
+#define NLMSG_ERROR 2
+#define IFLA_IFNAME 3
+#define IFLA_MASTER 10
+#define IFLA_LINKINFO 18
+#define IFLA_NET_NS_PID 19
+#define IFLA_INFO_KIND 1
+#define IFLA_INFO_DATA 2
+#define VETH_INFO_PEER 1
+#define IFA_LOCAL 2
+#define IFA_ADDRESS 1
+
+static unsigned short htons(unsigned short v) { return (unsigned short)(v << 8 | v >> 8); }
+
+/* An IPv4 address a.b.c.d, as a socket address holds it. */
+static unsigned ip(unsigned a, unsigned b, unsigned c, unsigned d) {
+    return a | b << 8 | c << 16 | d << 24;
+}
+
+static struct sockaddr_in at(unsigned addr, unsigned short port) {
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr = addr;
+    return a;
+}
+
+/* An address and port as text, into a buffer of the caller's. */
+static const char *show(const struct sockaddr_in *a, char *buf) {
+    unsigned v = a->sin_addr;
+    int n = 0;
+    for (int i = 0; i < 4; i++) {
+        unsigned b = v >> (8 * i) & 0xff;
+        char d[3];
+        int k = 0;
+        do {
+            d[k++] = (char)('0' + b % 10);
+            b /= 10;
+        } while (b);
+        while (k) buf[n++] = d[--k];
+        buf[n++] = i < 3 ? '.' : ':';
+    }
+    unsigned p = htons(a->sin_port);
+    char d[5];
+    int k = 0;
+    do {
+        d[k++] = (char)('0' + p % 10);
+        p /= 10;
+    } while (p);
+    while (k) buf[n++] = d[--k];
+    buf[n] = 0;
+    return buf;
+}
+
+/* A netlink request being built. */
+struct msg {
+    unsigned char b[512];
+    unsigned len;
+};
+
+static void put32(unsigned char *p, unsigned v) { memcpy(p, &v, 4); }
+static void put16(unsigned char *p, unsigned short v) { memcpy(p, &v, 2); }
+
+static void start(struct msg *m, unsigned short type, unsigned short flags) {
+    memset(m, 0, sizeof *m);
+    m->len = 16;
+    put16(m->b + 4, type);
+    put16(m->b + 6, flags | NLM_F_REQUEST | NLM_F_ACK);
+}
+
+/* Room for a fixed header of `n` bytes; its offset. */
+static unsigned fixed(struct msg *m, unsigned n) {
+    unsigned o = m->len;
+    m->len += (n + 3) & ~3u;
+    return o;
+}
+
+static void attr(struct msg *m, unsigned short type, const void *v, unsigned n) {
+    put16(m->b + m->len, (unsigned short)(4 + n));
+    put16(m->b + m->len + 2, type);
+    memcpy(m->b + m->len + 4, v, n);
+    m->len += (4 + n + 3) & ~3u;
+}
+
+/* Open a nested attribute; its offset, for `end`. */
+static unsigned nest(struct msg *m, unsigned short type) {
+    unsigned o = m->len;
+    put16(m->b + o + 2, type);
+    m->len += 4;
+    return o;
+}
+
+static void end(struct msg *m, unsigned o) { put16(m->b + o, (unsigned short)(m->len - o)); }
+
+/* Send the request; its error (0, or a negative errno). */
+static int request(struct msg *m) {
+    int fd = socket(AF_NETLINK, SOCK_RAW, 0);
+    if (fd < 0) return -errno;
+    put32(m->b, m->len);
+    struct sockaddr_nl k;
+    memset(&k, 0, sizeof k);
+    k.nl_family = AF_NETLINK;
+    if (sendto(fd, m->b, m->len, 0, &k, sizeof k) < 0) {
+        close(fd);
+        return -errno;
+    }
+    unsigned char r[1024];
+    long n = recv(fd, r, sizeof r, 0);
+    close(fd);
+    unsigned short type;
+    memcpy(&type, r + 4, 2);
+    if (n < 20 || type != NLMSG_ERROR) return -1000;
+    int e;
+    memcpy(&e, r + 16, 4);
+    return e;
+}
+
+/* `ip link add NAME type veth peer name PEER [netns PID]` (`pid` 0: here). */
+static int add_veth(const char *name, const char *peer, int pid) {
+    struct msg m;
+    start(&m, RTM_NEWLINK, NLM_F_CREATE | NLM_F_EXCL);
+    fixed(&m, 16);
+    attr(&m, IFLA_IFNAME, name, (unsigned)strlen(name) + 1);
+    unsigned info = nest(&m, IFLA_LINKINFO);
+    attr(&m, IFLA_INFO_KIND, "veth", 4);
+    unsigned data = nest(&m, IFLA_INFO_DATA);
+    unsigned p = nest(&m, VETH_INFO_PEER);
+    fixed(&m, 16);
+    attr(&m, IFLA_IFNAME, peer, (unsigned)strlen(peer) + 1);
+    if (pid) attr(&m, IFLA_NET_NS_PID, &pid, 4);
+    end(&m, p);
+    end(&m, data);
+    end(&m, info);
+    return request(&m);
+}
+
+/* `ip link add NAME type bridge`. */
+static int add_bridge(const char *name) {
+    struct msg m;
+    start(&m, RTM_NEWLINK, NLM_F_CREATE | NLM_F_EXCL);
+    fixed(&m, 16);
+    attr(&m, IFLA_IFNAME, name, (unsigned)strlen(name) + 1);
+    unsigned info = nest(&m, IFLA_LINKINFO);
+    attr(&m, IFLA_INFO_KIND, "bridge", 6);
+    end(&m, info);
+    return request(&m);
+}
+
+/* `ip link set NAME up [master MASTER]`. */
+static int set_up(const char *name, const char *master) {
+    struct msg m;
+    start(&m, RTM_NEWLINK, 0);
+    unsigned h = fixed(&m, 16);
+    put32(m.b + h + 4, if_nametoindex(name));
+    put32(m.b + h + 8, IFF_UP);
+    put32(m.b + h + 12, IFF_UP);
+    if (master) {
+        unsigned b = if_nametoindex(master);
+        attr(&m, IFLA_MASTER, &b, 4);
+    }
+    return request(&m);
+}
+
+/* `ip link del NAME`. */
+static int del_link(const char *name) {
+    struct msg m;
+    start(&m, RTM_DELLINK, 0);
+    unsigned h = fixed(&m, 16);
+    put32(m.b + h + 4, if_nametoindex(name));
+    return request(&m);
+}
+
+/* `ip addr add ADDR/PREFIX dev NAME`. */
+static int add_addr(const char *name, unsigned addr, unsigned char prefix) {
+    struct msg m;
+    start(&m, RTM_NEWADDR, NLM_F_CREATE | NLM_F_EXCL);
+    unsigned h = fixed(&m, 8);
+    m.b[h] = AF_INET;
+    m.b[h + 1] = prefix;
+    put32(m.b + h + 4, if_nametoindex(name));
+    attr(&m, IFA_LOCAL, &addr, 4);
+    attr(&m, IFA_ADDRESS, &addr, 4);
+    return request(&m);
+}
+
+/* `ip link set lo up`, as `ifconfig` does it. */
+static int lo_up(void) {
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    struct ifreq r;
+    memset(&r, 0, sizeof r);
+    memcpy(r.name, "lo", 3);
+    r.u.flags = IFF_UP;
+    int e = ioctl(s, SIOCSIFFLAGS, &r);
+    close(s);
+    return e;
+}
+
+/* Whether interface NAME is up and running. */
+static int running(const char *name) {
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    struct ifreq r;
+    memset(&r, 0, sizeof r);
+    memcpy(r.name, name, strlen(name) + 1);
+    int e = ioctl(s, SIOCGIFFLAGS, &r);
+    close(s);
+    return e == 0 && (r.u.flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING);
+}
+
+static void signal_to(int fd) {
+    char c = 1;
+    write(fd, &c, 1);
+}
+
+static void wait_on(int fd) {
+    char c;
+    read(fd, &c, 1);
+}
+
+/* A stream to `to`: the connect's result, or -errno. */
+static int dial(struct sockaddr_in to) {
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (connect(s, &to, sizeof to) != 0) {
+        int e = errno;
+        close(s);
+        return -e;
+    }
+    return s;
+}
+
+/* A listening stream at `a`. */
+static int serve(struct sockaddr_in a) {
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (bind(s, &a, sizeof a) != 0 || listen(s, 4) != 0) return -errno;
+    return s;
+}
+
+/* Child B: a stream server at 10.1.0.2:7000, a datagram one on every
+ * address at 7001, and a stream server on its loopback alone at 7003. */
+static void child_b(int go, int ready, int report) {
+    wait_on(go);
+    int e1 = add_addr("eth0", ip(10, 1, 0, 2), 24), e2 = set_up("eth0", 0), e3 = lo_up();
+    int tcp = serve(at(ip(10, 1, 0, 2), 7000));
+    int lo = serve(at(ip(127, 0, 0, 1), 7003));
+    int udp = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in any = at(0, 7001);
+    int e4 = bind(udp, &any, sizeof any);
+    signal_to(ready);
+    char line[4][128], a1[32], a2[32];
+    struct sockaddr_in peer, own;
+    socklen_t n = sizeof peer;
+    int c = accept(tcp, &peer, &n);
+    n = sizeof own;
+    getsockname(c, &own, &n);
+    char buf[16];
+    long got = recv(c, buf, sizeof buf, 0);
+    send(c, "pong", 4, 0);
+    close(c);
+    /* (Its port is the host's choice.) */
+    peer.sin_port = 0;
+    snprintf(line[0], 128, "B setup: %d %d %d %d, lo-only server %d", e1, e2, e3, e4,
+                       lo >= 0);
+    snprintf(line[1], 128, "B accepted %s at %s: %.*s", show(&peer, a1),
+                       show(&own, a2), (int)(got > 0 ? got : 0), buf);
+    n = sizeof peer;
+    got = recvfrom(udp, buf, sizeof buf, 0, &peer, &n);
+    sendto(udp, "u2", 2, 0, &peer, n);
+    peer.sin_port = 0;
+    snprintf(line[2], 128, "B datagram from %s: %.*s", show(&peer, a1),
+                       (int)(got > 0 ? got : 0), buf);
+    wait_on(report);
+    for (int i = 0; i < 3; i++) printf("%s\n", line[i]);
+    fflush(0);
+    _exit(0);
+}
+
+/* Child A: its ends addressed and up, then B through the bridge and the
+ * hub through the direct pair; what Linux refuses; its end gone with the
+ * hub's. */
+static void child_a(int go, int b_ready, int hub_ready, int deleted, int done) {
+    wait_on(go);
+    char a1[32], a2[32];
+    int e1 = add_addr("eth0", ip(10, 1, 0, 1), 24), e2 = set_up("eth0", 0);
+    int e3 = add_addr("d1", ip(10, 2, 0, 2), 24), e4 = set_up("d1", 0), e5 = lo_up();
+    printf("A setup: %d %d %d %d %d\n", e1, e2, e3, e4, e5);
+    wait_on(b_ready);
+    wait_on(hub_ready);
+    printf("A eth0 running: %d\n", running("eth0"));
+    int s = dial(at(ip(10, 1, 0, 2), 7000));
+    struct sockaddr_in peer, own;
+    socklen_t n = sizeof peer;
+    getpeername(s, &peer, &n);
+    n = sizeof own;
+    getsockname(s, &own, &n);
+    own.sin_port = 0;
+    send(s, "ping", 4, 0);
+    char buf[16];
+    long got = recv(s, buf, sizeof buf, 0);
+    printf("A connected to %s from %s: %.*s\n", show(&peer, a1), show(&own, a2),
+           (int)(got > 0 ? got : 0), buf);
+    close(s);
+    int u = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in b = at(ip(10, 1, 0, 2), 7001);
+    sendto(u, "u1", 2, 0, &b, sizeof b);
+    n = sizeof peer;
+    got = recvfrom(u, buf, sizeof buf, 0, &peer, &n);
+    printf("A datagram back from %s: %.*s\n", show(&peer, a1), (int)(got > 0 ? got : 0), buf);
+    close(u);
+    s = dial(at(ip(10, 2, 0, 1), 7100));
+    n = sizeof peer;
+    getpeername(s, &peer, &n);
+    got = recv(s, buf, sizeof buf, 0);
+    printf("A reached the hub at %s: %.*s\n", show(&peer, a1), (int)(got > 0 ? got : 0), buf);
+    close(s);
+    printf("unbound port: %d\n", dial(at(ip(10, 1, 0, 2), 7002)));
+    printf("loopback-only server: %d\n", dial(at(ip(10, 1, 0, 2), 7003)));
+    printf("no such host: %d\n", dial(at(ip(10, 1, 0, 3), 7000)));
+    printf("no route: %d\n", dial(at(ip(10, 9, 0, 1), 7000)));
+    int x = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in other = at(ip(10, 1, 0, 9), 0);
+    printf("bind to an address not here: %d errno %d\n", bind(x, &other, sizeof other), errno);
+    fflush(0);
+    signal_to(done);
+    wait_on(deleted);
+    printf("A eth0 after the hub's end went: index %u\n", if_nametoindex("eth0"));
+    fflush(0);
+    _exit(0);
+}
+
+int main(void) {
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0) {
+        printf("unshare: errno %d\n", errno);
+        return 1;
+    }
+    int go_a[2], go_b[2], b_ready[2], hub_ready[2], deleted[2], done[2], report[2];
+    pipe(go_a), pipe(go_b), pipe(b_ready), pipe(hub_ready), pipe(deleted), pipe(done),
+        pipe(report);
+    int a = fork();
+    if (a == 0) {
+        if (unshare(CLONE_NEWNET) != 0) _exit(10);
+        signal_to(done[1]);
+        child_a(go_a[0], b_ready[0], hub_ready[0], deleted[0], done[1]);
+    }
+    wait_on(done[0]);
+    int b = fork();
+    if (b == 0) {
+        if (unshare(CLONE_NEWNET) != 0) _exit(10);
+        signal_to(done[1]);
+        child_b(go_b[0], b_ready[1], report[0]);
+    }
+    wait_on(done[0]);
+    printf("hub: veth to A %d, to B %d, direct %d, bridge %d\n",
+           add_veth("pa", "eth0", a), add_veth("pb", "eth0", b), add_veth("d0", "d1", a),
+           add_bridge("br0"));
+    printf("hub: name taken %d\n", add_veth("pa", "x", 0));
+    printf("hub: ports %d %d, bridge up %d\n", set_up("pa", "br0"), set_up("pb", "br0"),
+           set_up("br0", 0));
+    printf("hub: direct %d %d\n", add_addr("d0", ip(10, 2, 0, 1), 24), set_up("d0", 0));
+    fflush(0);
+    int hub = serve(at(0, 7100));
+    signal_to(go_a[1]);
+    signal_to(go_b[1]);
+    signal_to(hub_ready[1]);
+    struct sockaddr_in peer;
+    socklen_t n = sizeof peer;
+    int c = accept(hub, &peer, &n);
+    send(c, "hub", 3, 0);
+    close(c);
+    wait_on(done[0]);
+    char a1[32];
+    peer.sin_port = 0;
+    printf("hub accepted %s\n", show(&peer, a1));
+    printf("hub: deleted pa %d, lo %d\n", del_link("pa"), del_link("lo"));
+    fflush(0);
+    signal_to(deleted[1]);
+    int st;
+    waitpid(a, &st, 0);
+    printf("A exited %d\n", st);
+    fflush(0);
+    signal_to(report[1]);
+    waitpid(b, &st, 0);
+    printf("B exited %d\n", st);
+    return 0;
+}

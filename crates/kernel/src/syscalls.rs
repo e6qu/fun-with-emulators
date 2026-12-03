@@ -509,7 +509,11 @@ impl<P: Platform> Kernel<P> {
             nr::SOCKET if a[0] == crate::netlink::AF_NETLINK => crate::netlink::socket(
                 a[1],
                 a[2],
-                self.creds.has_in(&crate::netns::owner(), crate::caps::CAP_NET_ADMIN),
+                crate::netlink::Opener {
+                    userns: crate::userns::own_dir(),
+                    euid: self.creds.euid,
+                    net_admin: self.creds.caps.has(crate::caps::CAP_NET_ADMIN),
+                },
             ),
             nr::SOCKET if let Err(e) = self.may_open_socket(a[0], a[1], a[2]) => err(e),
             // SAFETY: socket takes no pointers.
@@ -2090,9 +2094,10 @@ impl<P: Platform> Kernel<P> {
     }
 
     /// The network interface requests on a socket (`struct ifreq`: a
-    /// 16-byte name, then the value). In a network namespace of fwe's the
-    /// one interface is `lo`, index 1, up as the namespace says; in the
-    /// initial one they are the host's, with Linux's `lo` for its `lo0`.
+    /// 16-byte name, then the value). In a network namespace of fwe's they
+    /// are its own, `lo` (index 1) and its links ([`crate::netlinks`]); in
+    /// the initial one they are the host's, with Linux's `lo` for its
+    /// `lo0`.
     fn interface_ioctl(&mut self, fd: i32, req: u64, arg: u64) -> i64 {
         use ioctl::*;
         // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
@@ -2110,8 +2115,21 @@ impl<P: Platform> Kernel<P> {
         let net = crate::netns::of(fd);
         if req == SIOCGIFCONF {
             let addrs = match &net {
-                Some(n) if n.get().lo_v4 => vec![(b"lo".to_vec(), [127, 0, 0, 1], [255, 0, 0, 0])],
-                Some(_) => Vec::new(),
+                Some(n) => crate::netlink::namespace_interfaces(&n.get(), n.dir())
+                    .into_iter()
+                    .flat_map(|f| {
+                        f.addrs
+                            .iter()
+                            .filter_map(|a| {
+                                let addr: [u8; 4] = a.addr[..].try_into().ok()?;
+                                let mask = (u32::MAX.checked_shl(32 - u32::from(a.prefix)))
+                                    .unwrap_or(0)
+                                    .to_be_bytes();
+                                Some((f.name.clone(), addr, mask))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect(),
                 None => host_ipv4_addrs(),
             };
             return ifconf(arg, &addrs);
@@ -2131,79 +2149,91 @@ impl<P: Platform> Kernel<P> {
             uaccess::write(arg + 16, sin)
         };
         if let Some(net) = net {
-            let is_lo = name == b"lo";
+            let ifs = crate::netlink::namespace_interfaces(&net.get(), net.dir());
+            let admin = |s: &Self| {
+                s.creds.has_in(&crate::ns::owner_dir(net.dir()), crate::caps::CAP_NET_ADMIN)
+            };
+            if req == SIOCGIFNAME {
+                let index = u32::from_ne_bytes(ifr[16..20].try_into().unwrap());
+                let Some(f) = ifs.iter().find(|f| f.index == index) else {
+                    return err(errno::ENODEV);
+                };
+                let mut out = [0u8; 16];
+                out[..f.name.len()].copy_from_slice(&f.name);
+                guest!(uaccess::write(arg, out));
+                return 0;
+            }
+            let Some(f) = ifs.iter().find(|f| f.name == name) else { return err(errno::ENODEV) };
+            let is_lo = f.kind.is_empty();
+            let first_v4 = f.addrs.iter().find(|a| a.addr.len() == 4);
             return match req {
-                SIOCGIFNAME => {
-                    let index = u32::from_ne_bytes(ifr[16..20].try_into().unwrap());
-                    if index != 1 {
-                        return err(errno::ENODEV);
-                    }
-                    let mut out = [0u8; 16];
-                    out[..2].copy_from_slice(b"lo");
-                    guest!(uaccess::write(arg, out));
-                    0
-                }
-                _ if !is_lo => err(errno::ENODEV),
                 SIOCGIFFLAGS => {
-                    let up = net.get().lo_up;
-                    let flags = IFF_LOOPBACK | if up { IFF_UP | IFF_RUNNING } else { 0 };
-                    guest!(put16(flags));
+                    // (The low 16 bits: `IFF_LOWER_UP` is not among them.)
+                    guest!(put16(f.flags as u16));
                     0
                 }
+                SIOCSIFFLAGS | SIOCSIFMTU if !admin(self) => err(errno::EPERM),
                 SIOCSIFFLAGS => {
-                    if !self
-                        .creds
-                        .has_in(&crate::ns::owner_dir(net.dir()), crate::caps::CAP_NET_ADMIN)
-                    {
-                        return err(errno::EPERM);
-                    }
-                    let flags = u16::from_ne_bytes(ifr[16..18].try_into().unwrap());
-                    match net.update(|n| {
-                        n.set_lo_up(flags & IFF_UP != 0);
-                        Ok(())
-                    }) {
+                    let up = u16::from_ne_bytes(ifr[16..18].try_into().unwrap()) & IFF_UP != 0;
+                    let r = if is_lo {
+                        net.update(|n| {
+                            n.set_lo_up(up);
+                            Ok(())
+                        })
+                    } else {
+                        crate::netlinks::change(
+                            net.dir(),
+                            f.index,
+                            &[crate::netlinks::Change::Up(up)],
+                        )
+                    };
+                    match r {
                         Ok(()) => 0,
                         Err(e) => err(e),
                     }
                 }
                 SIOCGIFINDEX => {
-                    guest!(put32(1));
+                    guest!(put32(f.index as i32));
                     0
                 }
                 SIOCGIFMTU => {
-                    let mtu = net.get().lo_mtu;
-                    guest!(put32(if mtu == 0 { 65536 } else { mtu as i32 }));
+                    guest!(put32(f.mtu as i32));
                     0
                 }
                 SIOCSIFMTU => {
-                    if !self
-                        .creds
-                        .has_in(&crate::ns::owner_dir(net.dir()), crate::caps::CAP_NET_ADMIN)
-                    {
-                        return err(errno::EPERM);
-                    }
                     // At least an Ethernet frame's minimum (ETH_MIN_MTU).
                     let mtu = i32::from_ne_bytes(ifr[16..20].try_into().unwrap());
                     if mtu < 68 {
                         return err(errno::EINVAL);
                     }
-                    match net.update(|n| {
-                        n.lo_mtu = mtu as u32;
-                        Ok(())
-                    }) {
+                    let r = if is_lo {
+                        net.update(|n| {
+                            n.lo_mtu = mtu as u32;
+                            Ok(())
+                        })
+                    } else {
+                        crate::netlinks::change(
+                            net.dir(),
+                            f.index,
+                            &[crate::netlinks::Change::Mtu(mtu as u32)],
+                        )
+                    };
+                    match r {
                         Ok(()) => 0,
                         Err(e) => err(e),
                     }
                 }
-                // Before its first time up, and unless given one, `lo` has
-                // no address.
-                SIOCGIFADDR | SIOCGIFNETMASK if !net.get().lo_v4 => err(errno::EADDRNOTAVAIL),
+                // An interface without an IPv4 address (`lo` before its
+                // first time up, unless given one) has none to show.
+                SIOCGIFADDR | SIOCGIFNETMASK if first_v4.is_none() => err(errno::EADDRNOTAVAIL),
                 SIOCGIFADDR => {
-                    guest!(put_addr([127, 0, 0, 1]));
+                    let a = first_v4.unwrap();
+                    guest!(put_addr(a.addr[..].try_into().unwrap()));
                     0
                 }
                 SIOCGIFNETMASK => {
-                    guest!(put_addr([255, 0, 0, 0]));
+                    let p = u32::from(first_v4.unwrap().prefix);
+                    guest!(put_addr(u32::MAX.checked_shl(32 - p).unwrap_or(0).to_be_bytes()));
                     0
                 }
                 _ => err(errno::EINVAL),

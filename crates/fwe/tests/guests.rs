@@ -8365,6 +8365,46 @@ fn network_namespace_has_its_own_loopback() {
     assert_eq!(namespaces("net-outside"), "inside: 127.0.0.1:18082\noutside too: true\n");
 }
 
+/// Network namespaces joined by veth pairs and a bridge (guests/c/veth.c):
+/// made through rtnetlink as `ip link` makes them, the other end of a pair
+/// moved by pid; a namespace reaches another through the bridge, and the
+/// hub through a direct pair, by stream and datagram, each side seeing the
+/// other's address on the link; an unbound port and a port bound to the
+/// loopback alone are refused, an address nothing has is unreachable, a
+/// network no route goes to is too, and an address the namespace does not
+/// have takes no bind; deleting one end deletes the other, and `lo` is not
+/// deleted.
+#[test]
+fn veth_pairs_and_a_bridge_join_namespaces() {
+    c_guest_prints_on(
+        Libc::Glibc,
+        "veth",
+        &[],
+        "hub: veth to A 0, to B 0, direct 0, bridge 0\n\
+         hub: name taken -17\n\
+         hub: ports 0 0, bridge up 0\n\
+         hub: direct 0 0\n\
+         A setup: 0 0 0 0 0\n\
+         A eth0 running: 1\n\
+         A connected to 10.1.0.2:7000 from 10.1.0.1:0: pong\n\
+         A datagram back from 10.1.0.2:7001: u2\n\
+         A reached the hub at 10.2.0.1:7100: hub\n\
+         unbound port: -111\n\
+         loopback-only server: -111\n\
+         no such host: -113\n\
+         no route: -101\n\
+         bind to an address not here: -1 errno 99\n\
+         hub accepted 10.2.0.2:0\n\
+         hub: deleted pa 0, lo -95\n\
+         A eth0 after the hub's end went: index 0\n\
+         A exited 0\n\
+         B setup: 0 0 0 0, lo-only server 1\n\
+         B accepted 10.1.0.1:0 at 10.1.0.2:7000: ping\n\
+         B datagram from 10.1.0.1:0: u1\n\
+         B exited 0\n",
+    );
+}
+
 /// A thread's own root, mounts and network namespace: a thread that
 /// unshares `CLONE_FS` and the mount namespace mounts and changes its root
 /// alone; one that unshares the network namespace binds a port there that

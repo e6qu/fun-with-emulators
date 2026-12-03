@@ -566,6 +566,9 @@ jobs:
       - run: docker run --rm -v "$PWD:/w" -w /w alpine:3.24 sh -c 'apk add -q gcc musl-dev vulkan-headers && gcc -O2 -o vkbench tools/bench/vkbench.c'
       # An X server for the X benchmarks.
       - run: sudo apt-get update -q && sudo apt-get install -qy xvfb
+      # The network benchmarks unshare a user namespace, as an unprivileged
+      # program does on Linux; Ubuntu's AppArmor holds that back by default.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: python3 tools/bench/run.py linux --bench ./bench --cache /tmp/bench-cache --roots "$RUNNER_TEMP/bench-roots" --xvfb /usr/bin/Xvfb --out linux.json
       - uses: actions/upload-artifact@v4
         with:

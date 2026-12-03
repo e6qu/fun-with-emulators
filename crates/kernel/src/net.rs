@@ -4682,7 +4682,7 @@ pub(crate) mod scm_tests {
     #[test]
     fn a_passed_netlink_socket_answers() {
         let _g = serial();
-        let fd = crate::netlink::socket(3, 0, false) as i32;
+        let fd = crate::netlink::socket(3, 0, crate::netlink::Opener::default()) as i32;
         let got = pass(&[fd]);
         assert!(crate::netlink::is(got[0]));
         assert_eq!(crate::netlink::sock_type(got[0]), Some(3));
