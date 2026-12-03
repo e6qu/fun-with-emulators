@@ -241,11 +241,16 @@ static int request(struct msg *m) {
 
 /* `ip link add NAME type veth peer name PEER`, the peer in the namespace
    of process `pid` (0: here) or of descriptor `nsfd` (-1: none). */
-static int add_veth_to(const char *name, const char *peer, int pid, int nsfd) {
+static int add_veth_on(const char *name, const char *peer, int pid, int nsfd,
+                       const char *master) {
     struct msg m;
     start(&m, RTM_NEWLINK, NLM_F_CREATE | NLM_F_EXCL);
     fixed(&m, 16);
     attr(&m, IFLA_IFNAME, name, (unsigned)strlen(name) + 1);
+    if (master) {
+        unsigned b = if_nametoindex(master);
+        attr(&m, IFLA_MASTER, &b, 4);
+    }
     unsigned info = nest(&m, IFLA_LINKINFO);
     attr(&m, IFLA_INFO_KIND, "veth", 4);
     unsigned data = nest(&m, IFLA_INFO_DATA);
@@ -258,6 +263,10 @@ static int add_veth_to(const char *name, const char *peer, int pid, int nsfd) {
     end(&m, data);
     end(&m, info);
     return request(&m);
+}
+
+static int add_veth_to(const char *name, const char *peer, int pid, int nsfd) {
+    return add_veth_on(name, peer, pid, nsfd, 0);
 }
 
 /* `ip link add NAME type veth peer name PEER [netns PID]` (`pid` 0: here). */
@@ -536,7 +545,8 @@ static int initial(void) {
     }
     wait_on(ready[0]);
     int e1 = add_bridge(br), e2 = add_addr(br, gw, 24), e3 = set_up(br, 0);
-    int e4 = add_veth(hv, "eth0", c), e5 = set_up(hv, br);
+    /* A bridge's port as it is made, as netavark makes a container's. */
+    int e4 = add_veth_on(hv, "eth0", c, -1, br), e5 = set_up(hv, 0);
     int u = socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in a = at(gw, 53), peer;
     int e6 = bind(u, &a, sizeof a);

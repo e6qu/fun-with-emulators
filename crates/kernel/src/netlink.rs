@@ -1477,8 +1477,9 @@ fn combined_up(flags: u32, change: u32, was: bool) -> Option<bool> {
 ///   which it is.
 /// - **A new one** (`NLM_F_CREATE`, never with `set`) is made of its kind
 ///   (`IFLA_LINKINFO`): a veth pair, whose other end `VETH_INFO_PEER`
-///   describes, or a bridge, in the namespace or the one it names; any
-///   other kind is `EOPNOTSUPP`.
+///   describes, or a bridge, in the namespace or the one it names, made a
+///   bridge's port (`IFLA_MASTER`) and brought up as asked; any other
+///   kind is `EOPNOTSUPP`.
 fn new_link(
     net: &Option<std::sync::Arc<crate::shared::Record<crate::ns::Net>>>,
     opener: &Opener,
@@ -1543,8 +1544,21 @@ fn new_link(
             Some(b"bridge") => crate::netlinks::add_bridge(&ns, name, mtu)?,
             _ => return Err(errno::EOPNOTSUPP),
         };
+        // As Linux's `rtnl_newlink`: made a bridge's port (`IFLA_MASTER`),
+        // as netavark makes a container's veth, and brought up; the new
+        // link gone again if that fails.
+        let mut then = Vec::new();
+        if let Some(m) = get(IFLA_MASTER).and_then(|v| v.get(..4)) {
+            then.push(crate::netlinks::Change::Master(u32::from_ne_bytes(m.try_into().unwrap())));
+        }
         if let Some(up) = combined_up(want, change, false) {
-            crate::netlinks::change(&ns, made, &[crate::netlinks::Change::Up(up)])?;
+            then.push(crate::netlinks::Change::Up(up));
+        }
+        if !then.is_empty()
+            && let Err(e) = crate::netlinks::change(&ns, made, &then)
+        {
+            let _ = crate::netlinks::delete(&ns, made);
+            return Err(e);
         }
         return Ok(Vec::new());
     };
