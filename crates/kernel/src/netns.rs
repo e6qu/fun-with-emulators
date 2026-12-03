@@ -766,6 +766,12 @@ fn record_port(
 /// only a loopback address, and the namespace's port is the host's it is
 /// bound to (`ECONNREFUSED` for a stream to one nothing is bound to).
 pub fn connect_prepare(fd: i32, hb: &mut [u8]) -> Result<(), i32> {
+    if crate::trace::file().is_some()
+        && let Some(a) = parse(hb)
+    {
+        let at = current().map(|n| String::from_utf8_lossy(n.dir()).into_owned());
+        note_path(fd, &addr_of(hb, a.v6), a.port, &format!("sent from namespace {at:?}"));
+    }
     let Some(net) = current() else {
         let Some(a) = parse(hb) else { return Ok(()) };
         // In the host's namespace, a low loopback port fwe mapped.
@@ -974,9 +980,10 @@ fn connect_link(
                 note_path(fd, &dst, a.port, "refused: nothing bound there");
                 return Err(errno::ECONNREFUSED);
             }
+            // A datagram goes where nobody reads it, on no path.
             None => {
                 note_path(fd, &dst, a.port, "lost: nothing bound there");
-                sunk(hb)?
+                return sunk(hb).map(|_| ());
             }
         },
     };
