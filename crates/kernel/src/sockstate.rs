@@ -344,6 +344,12 @@ pub(crate) fn load(d: &mut Dec) {
 /// The state socket `fd` takes to another process, if fwe keeps any.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn export(fd: i32) -> Option<Vec<u8>> {
+    // A descriptor that is no socket has no socket's state: what its
+    // number has is a socket's closed out of fwe's sight.
+    if number(fd).is_some() && !is_socket(fd) {
+        TABLE.lock().unmap(fd);
+        return None;
+    }
     with(fd, |s| {
         (!s.is_default()).then(|| {
             let mut e = Enc::new();
@@ -352,6 +358,15 @@ pub(crate) fn export(fd: i32) -> Option<Vec<u8>> {
         })
     })
     .flatten()
+}
+
+/// Whether host descriptor `fd` is a socket.
+#[cfg(not(target_os = "linux"))]
+fn is_socket(fd: i32) -> bool {
+    // SAFETY: zeroed bytes are a valid `stat`, filled by the call.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid out-parameter.
+    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFSOCK }
 }
 
 /// Received socket `fd` (fresh here) had the state `bytes` ([`export`]),

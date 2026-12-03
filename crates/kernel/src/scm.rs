@@ -48,7 +48,10 @@
 //! then ([`watch`]), whatever its threads are doing. (A datagram pair's
 //! end reads no end-of-file as its peer closes, so the bundle cannot be
 //! its own lifeline.) A process forked meanwhile holds none of its
-//! parent's bundles.
+//! parent's bundles. A host message carries at most 254 descriptors on
+//! macOS, Linux's 253 and two of fwe's: of a message past that, the
+//! guest's last ones travel in the bundle, and the receiver puts them back
+//! in their places.
 
 use crate::snapshot::{Dec, Enc};
 use fwe_abi::errno;
@@ -67,6 +70,13 @@ const LIFELINE_MARK: libc::c_int = 196_617;
 const MAGIC: u64 = 0x6677_655f_7363_6d32;
 /// Descriptors per datagram of companions in the bundle.
 const CHUNK: usize = 200;
+/// The most descriptors one host message carries: macOS takes 254, Linux
+/// [`SCM_MAX_FD`]. A message of the guest's that takes a bundle and its
+/// lifeline as well carries those past it in the bundle.
+#[cfg(not(target_os = "linux"))]
+const HOST_MAX: usize = 254;
+#[cfg(target_os = "linux")]
+const HOST_MAX: usize = SCM_MAX_FD;
 
 /// The kinds of descriptor a bundle describes.
 pub(crate) mod kind {
@@ -573,7 +583,19 @@ pub fn prepare(fds: &[i32], creds: Option<Creds>, host_peer: bool) -> Result<Pre
             }
         };
         p.bundle = Some(ends);
-        if let Err(e) = fill_bundle(ends[0], &exports, &files, creds, &keeps, &states) {
+        // Past the host's limit with the bundle's end and the lifeline:
+        // the last that are not placeholders go in the bundle.
+        let over = (host.len() + 2).saturating_sub(HOST_MAX);
+        let mut overflow: Vec<usize> = (0..host.len())
+            .rev()
+            .filter(|&i| !exports[i].as_ref().is_some_and(|x| x.placeholder))
+            .take(over)
+            .collect();
+        overflow.reverse();
+        let moved: Vec<i32> = overflow.iter().map(|&i| host[i]).collect();
+        if let Err(e) =
+            fill_bundle(ends[0], &exports, &files, creds, &keeps, &states, &overflow, &moved)
+        {
             // Nothing went: the bundle and what it held go.
             p.unsent();
             return Err(e);
@@ -582,6 +604,9 @@ pub fn prepare(fds: &[i32], creds: Option<Creds>, host_peer: bool) -> Result<Pre
             if x.as_ref().is_some_and(|x| x.placeholder) {
                 *slot = ends[1];
             }
+        }
+        for &i in overflow.iter().rev() {
+            host.remove(i);
         }
         host.push(ends[1]);
         match make_lifeline() {
@@ -598,6 +623,7 @@ pub fn prepare(fds: &[i32], creds: Option<Creds>, host_peer: bool) -> Result<Pre
     if !host.is_empty() {
         p.buf = host_rights(&host);
     }
+
     Ok(p)
 }
 
@@ -724,8 +750,11 @@ fn is_socket(fd: i32) -> bool {
 }
 
 /// Write the manifest of `exports`, `files` (after them, as the receiver
-/// takes them), `creds` and `keeps` to bundle end `w`, then the
-/// descriptors behind the exports, then the keeps.
+/// takes them), `creds`, `keeps` and the indices of the descriptors that
+/// go in the bundle (`overflow`, those being `moved`) to bundle end `w`,
+/// then the descriptors behind the exports, then the keeps, then the
+/// moved.
+#[allow(clippy::too_many_arguments)]
 fn fill_bundle(
     w: i32,
     exports: &[Option<Export>],
@@ -733,6 +762,8 @@ fn fill_bundle(
     creds: Option<Creds>,
     keeps: &[i32],
     states: &[(usize, Vec<u8>)],
+    overflow: &[usize],
+    moved: &[i32],
 ) -> Result<(), i32> {
     let mut e = Enc::new();
     e.u64(MAGIC);
@@ -762,9 +793,13 @@ fn fill_bundle(
         e.u32(*i as u32);
         e.bytes(s);
     }
+    e.u64(overflow.len() as u64);
+    for &i in overflow {
+        e.u32(i as u32);
+    }
     let manifest = e.into_bytes();
     send_datagram(w, &manifest, &[])?;
-    for chunk in companions.chunks(CHUNK).chain(keeps.chunks(CHUNK)) {
+    for chunk in companions.chunks(CHUNK).chain(keeps.chunks(CHUNK)).chain(moved.chunks(CHUNK)) {
         send_datagram(w, &[0], chunk)?;
     }
     Ok(())
@@ -918,6 +953,9 @@ struct Manifest {
     creds: Option<Creds>,
     entries: Vec<Entry>,
     states: Vec<(usize, Vec<u8>)>,
+    /// The message's descriptors that came in the bundle, by their index
+    /// among the guest's.
+    overflow: Vec<(usize, i32)>,
 }
 
 /// Read bundle `b`'s manifest and the descriptors behind its entries.
@@ -960,15 +998,18 @@ fn read_bundle(b: i32) -> Option<Manifest> {
     let keeps = d.u32() as usize;
     let n = d.count(12);
     let states = (0..n).map(|_| (d.u32() as usize, d.bytes())).collect();
+    let n = d.count(4);
+    let indices: Vec<usize> = (0..n).map(|_| d.u32() as usize).collect();
     if !d.whole() {
         close_all(fds);
         return None;
     }
     let total: usize = entries.iter().map(|e| e.companions.capacity()).sum();
-    while fds.len() < total + keeps {
+    while fds.len() < total + keeps + indices.len() {
         let Some((_, got)) = recv_datagram(b) else { break };
         fds.extend(got);
     }
+    let moved = fds.split_off((total + keeps).min(fds.len()));
     // The keeps did their part: the message is the receiver's.
     close_all(fds.split_off(total.min(fds.len())));
     let mut fds = fds.into_iter();
@@ -976,7 +1017,8 @@ fn read_bundle(b: i32) -> Option<Manifest> {
         let want = e.companions.capacity();
         e.companions.extend(fds.by_ref().take(want));
     }
-    Some(Manifest { creds: has.then_some(creds), entries, states })
+    let overflow = indices.into_iter().zip(moved).collect();
+    Some(Manifest { creds: has.then_some(creds), entries, states, overflow })
 }
 
 fn close_all(fds: impl IntoIterator<Item = i32>) {
@@ -1043,6 +1085,10 @@ pub fn receive(ctl: &[u8], room: usize, peek: bool) -> Incoming {
         }
         return Incoming { fds, creds: None, dropped };
     };
+    // Those that came in the bundle, back in their places.
+    for &(i, fd) in &m.overflow {
+        fds.insert(i.min(fds.len()), crate::fdtable::into_range(fd));
+    }
     let kept = fds.len().min(room);
     let dropped = kept < fds.len();
     let mut taken = vec![false; fds.len()];

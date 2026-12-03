@@ -2732,8 +2732,8 @@ has a 64-bit `cmsg_len` and 8-byte alignment, macOS's a 32-bit one and
   is `EINVAL`, a descriptor not open `EBADF`; other levels are passed
   over);
 - it sends every `SCM_RIGHTS` message's descriptors, up to Linux's 253
-  (`EINVAL` past them; the host takes 254), as one host message, with
-  `SCM_CREDENTIALS` (below);
+  (`EINVAL` past them), with `SCM_CREDENTIALS` (below), as one host
+  message and the bundle that goes with it;
 - on a socket that is not a Unix one, descriptors and credentials are let
   by and the data sent, as Linux's `__sock_cmsg_send` lets them by;
 - a receive writes as many descriptors as the guest's buffer holds and

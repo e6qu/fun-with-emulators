@@ -2184,7 +2184,10 @@ Sockets and terminals are the host's; fwe translates their interfaces
 
   - The bundle is a host datagram socket sent with the message, holding a
     manifest and the host objects behind it, which the receiver takes
-    before the guest sees the message.
+    before the guest sees the message. Past the host's 254 descriptors a
+    message (the bundle and lifeline among them), the guest's last ones
+    travel in the bundle too, and the receiver puts them back in their
+    places.
   - The sender holds the bundle until the message has left flight. A
     lifeline sent last (a stream socket pair's end, closed by the receiver
     as it takes the message and by the host as it disposes of one never

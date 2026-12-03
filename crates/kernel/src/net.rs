@@ -4492,8 +4492,9 @@ pub(crate) mod scm_tests {
     fn cmsg_cloexec_marks_received_descriptors() {
         let _g = serial();
         let sv = pair(SOCK_STREAM);
+        let own = pipe_ends();
         for (flags, want) in [(0, false), (MSG_CMSG_CLOEXEC, true)] {
-            assert_eq!(send_control(sv[0], &rights(&[0, 1])), 1);
+            assert_eq!(send_control(sv[0], &rights(&own)), 1);
             let (r, control, _) = recv_control(sv[1], 64, flags);
             assert_eq!(r, 1);
             let fds = fds_in(&control);
@@ -4502,6 +4503,16 @@ pub(crate) mod scm_tests {
             close_all(&fds);
         }
         close_all(&sv);
+        close_all(&own);
+    }
+
+    /// A pipe's two ends: descriptors of the test's own to pass (one
+    /// another test made could be closed or marked meanwhile).
+    fn pipe_ends() -> [i32; 2] {
+        let mut p = [0i32; 2];
+        // SAFETY: a valid out-array.
+        assert_eq!(unsafe { libc::pipe(p.as_mut_ptr()) }, 0);
+        p
     }
 
     /// The descriptor-passing tests, one at a time: they take descriptor
@@ -4524,13 +4535,27 @@ pub(crate) mod scm_tests {
     #[test]
     fn the_most_descriptors_linux_passes_go_in_one_message() {
         let _g = serial();
-        let fds = vec![0; SCM_MAX_FD];
+        let own = pipe_ends();
+        let fds = vec![own[0]; SCM_MAX_FD];
         let got = pass(&fds);
         assert_eq!(got.len(), SCM_MAX_FD);
         close_all(&got);
         let sv = pair(SOCK_STREAM);
-        assert_eq!(send_control(sv[0], &rights(&[0; SCM_MAX_FD + 1])), err(errno::EINVAL));
+        let over = vec![own[0]; SCM_MAX_FD + 1];
+        assert_eq!(send_control(sv[0], &rights(&over)), err(errno::EINVAL));
+        // As many of a socket fwe keeps state of, which a bundle goes with
+        // (and the host takes one fewer in a message): each comes, a
+        // socket.
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert!(crate::sockstate::export(sv[0]).is_some());
+            let got = pass(&vec![sv[0]; SCM_MAX_FD]);
+            assert_eq!(got.len(), SCM_MAX_FD);
+            assert!(got.iter().all(|&fd| crate::sockstate::number(fd).is_some()));
+            close_all(&got);
+        }
         close_all(&sv);
+        close_all(&own);
     }
 
     #[test]
