@@ -1225,8 +1225,6 @@ impl<P: Platform> Kernel<P> {
         synthdir::restore(&mut d);
         pdeath::restore(&mut d);
         seccomp::load_state(&mut d);
-        #[cfg(not(target_os = "linux"))]
-        forward::inherited();
         let nnp = d.bool();
         let persona = d.u32();
         let thp = d.bool();
@@ -1261,6 +1259,9 @@ impl<P: Platform> Kernel<P> {
         // The limits carried across, for other processes to read.
         syscalls::publish_limits();
         self.ids_changed(0);
+        // The listening sockets it holds whose connections are forwarded.
+        #[cfg(not(target_os = "linux"))]
+        forward::inherited();
         Ok(())
     }
 
