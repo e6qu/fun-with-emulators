@@ -1470,6 +1470,16 @@ mod tests {
             set_port(&mut to, port);
             let c = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
             assert_eq!(libc::connect(c, to.as_ptr().cast(), tl as libc::socklen_t), 0);
+            // The connection on the port taken and aborted as it closes:
+            // one left in the listener's queue goes when the peer's
+            // packets are handled, which Linux does after the calls that
+            // sent them return.
+            let a = libc::accept(s, std::ptr::null_mut(), std::ptr::null_mut());
+            assert!(a >= 0);
+            let abort = libc::linger { l_onoff: 1, l_linger: 0 };
+            let ll = std::mem::size_of::<libc::linger>() as libc::socklen_t;
+            libc::setsockopt(a, libc::SOL_SOCKET, libc::SO_LINGER, (&raw const abort).cast(), ll);
+            libc::close(a);
             libc::close(c);
             libc::close(s);
             assert!(!in_use(TCP, port, true));
