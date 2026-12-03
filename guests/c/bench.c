@@ -898,10 +898,17 @@ static double net(const char *what, long n) {
         if (write(out[1], &each, sizeof each) != sizeof each) _exit(9);
         _exit(0);
     }
-    if (net_wait(made[0]) || net_wait(made[0])) return -1;
-    if (nl_veth("ps", "eth0", server) || nl_veth("pc", "eth0", client) || nl_bridge("br0") ||
-        nl_up("ps", "br0") || nl_up("pc", "br0") || nl_up("br0", NULL))
+    if (net_wait(made[0]) || net_wait(made[0]) || nl_veth("ps", "eth0", server) ||
+        nl_veth("pc", "eth0", client) || nl_bridge("br0") || nl_up("ps", "br0") ||
+        nl_up("pc", "br0") || nl_up("br0", NULL)) {
+        /* The children wait for a go that will not come (each holds the
+           pipe's other end too): they end here. */
+        kill(server, SIGKILL);
+        kill(client, SIGKILL);
+        waitpid(client, NULL, 0);
+        waitpid(server, NULL, 0);
         return -1;
+    }
     net_signal(go[1]);
     net_signal(go[1]);
     double each = -1;
