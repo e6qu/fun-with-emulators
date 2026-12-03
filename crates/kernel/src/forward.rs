@@ -160,8 +160,25 @@ fn opt(fd: i32, name: libc::c_int) -> Option<libc::c_int> {
 /// is a TCP socket of the initial namespace whose port its rules
 /// translate.
 pub fn listening(fd: i32) {
-    if crate::netns::of(fd).is_none() && crate::nftables::any(b"") && covered(fd) {
-        add(fd);
+    if crate::netns::of(fd).is_none() {
+        consider(fd);
+    }
+}
+
+/// Forward listening socket `fd` of the initial namespace if it is TCP and
+/// the rules translate its port; noting, when the run traces to a file,
+/// why one is not.
+fn consider(fd: i32) {
+    let rules = crate::nftables::any(b"");
+    if rules && covered(fd) {
+        return add(fd);
+    }
+    if crate::trace::file().is_some() && opt(fd, libc::SO_TYPE) == Some(libc::SOCK_STREAM) {
+        let why = if rules { "the rules do not translate its port" } else { "no rules" };
+        crate::trace::note_to_file(&format!(
+            "listening socket {fd} at {:?}: not forwarded: {why}",
+            address(fd, false).and_then(|a| crate::netns::shown(&a))
+        ));
     }
 }
 
@@ -178,13 +195,9 @@ pub fn inherited() {
             });
         }
     }
-    if !crate::nftables::any(b"") {
-        return;
-    }
     for fd in crate::fdtable::open_fds() {
-        if opt(fd, libc::SO_ACCEPTCONN) == Some(1) && crate::netns::of(fd).is_none() && covered(fd)
-        {
-            add(fd);
+        if opt(fd, libc::SO_ACCEPTCONN) == Some(1) && crate::netns::of(fd).is_none() {
+            consider(fd);
         }
     }
 }
@@ -352,6 +365,10 @@ fn accept_one(own: i32) {
         unsafe { libc::accept(own, std::ptr::null_mut(), std::ptr::null_mut()) }
     });
     let Ok(c) = c else { return };
+    if crate::trace::file().is_some() {
+        let from = address(c, true).and_then(|a| crate::netns::shown(&a));
+        crate::trace::note_to_file(&format!("forwarded socket: a connection from {from:?}"));
+    }
     let started = crate::host::with_signals_blocked(|| {
         std::thread::Builder::new().name("fwe-forward".into()).spawn(move || relay(c))
     });
@@ -388,10 +405,22 @@ fn relay(c: i32) {
         // SAFETY: a descriptor of this relay's.
         unsafe { libc::close(fd) };
     };
+    let note = |what: &str| {
+        if crate::trace::file().is_some() {
+            crate::trace::note_to_file(&format!("forwarded connection: {what}"));
+        }
+    };
     let (Some(local), Some(peer)) = (address(c, false), address(c, true)) else {
+        note("no address");
         return close(c);
     };
-    let Ok(Some(t)) = crate::netns::inbound(&local, &peer) else { return close(c) };
+    let t = match crate::netns::inbound(&local, &peer) {
+        Ok(Some(t)) => t,
+        other => {
+            note(&format!("refused, the rules: {:?}", other.map(|t| t.is_some())));
+            return close(c);
+        }
+    };
     if !plain(c) {
         return close(c);
     }
@@ -424,12 +453,22 @@ fn relay(c: i32) {
     }
     // SAFETY: a valid address of the length given.
     if unsafe { libc::connect(s, t.to.as_ptr().cast(), t.len as libc::socklen_t) } != 0 {
+        note(&format!(
+            "connecting to {:?}: errno {}",
+            crate::netns::shown(&t.to[..t.len]),
+            crate::host::last_errno().raw()
+        ));
         if let Some(port) = own {
             crate::netlinks::forget_paths(t.key, port);
         }
         close(s);
         return close(c);
     }
+    note(&format!(
+        "to {:?} in {:?}",
+        crate::netns::shown(&t.to[..t.len]),
+        String::from_utf8_lossy(&t.ns)
+    ));
     let back = crate::host::with_signals_blocked(|| {
         std::thread::Builder::new().name("fwe-forward".into()).spawn(move || pump(s, c))
     });

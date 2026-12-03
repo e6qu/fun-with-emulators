@@ -5352,6 +5352,16 @@ fn alpine_podman_runs_a_pod_on_a_network() {
     let passed = stdout(&by_name) == "from the pod\n" && from_mac == "from the pod\n";
     if !passed {
         keep(&root.join("run/containers/networks"));
+        // The rules netavark made, as the initial namespace has them.
+        let mut nft = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        nft.env_clear().arg("--root").arg(&root).arg(root.join("usr/sbin/nft"));
+        nft.args(["list", "ruleset"]);
+        let rules = run_bounded_for(nft, &[], Duration::from_secs(60));
+        eprintln!(
+            "--- nft list ruleset:\n{}{}",
+            stdout(&rules),
+            String::from_utf8_lossy(&rules.stderr)
+        );
         let containers = root.join("var/lib/containers/storage/overlay-containers");
         for c in std::fs::read_dir(&containers).into_iter().flatten().flatten() {
             let resolv = c.path().join("userdata/resolv.conf");
