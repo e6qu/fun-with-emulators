@@ -5199,7 +5199,9 @@ fn alpine_podman_runs_a_pod_on_a_network() {
     .unwrap();
     std::fs::write(
         etc.join("containers.conf"),
-        "[engine]\ncgroup_manager = \"cgroupfs\"\nevents_logger = \"file\"\n",
+        // netavark's rules through `nft`, the root's nftables.
+        "[engine]\ncgroup_manager = \"cgroupfs\"\nevents_logger = \"file\"\n\
+         [network]\nfirewall_driver = \"nftables\"\n",
     )
     .unwrap();
     std::fs::create_dir_all(root.join("root")).unwrap();
@@ -5631,8 +5633,9 @@ fn runsc_do_makes_its_network_as_root_with_runsc() {
         .env("HOME", "/root")
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin");
     cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
-    cmd.arg("--root").arg(&root).args([
-        "/bin/sh".to_owned(),
+    // BusyBox's shell, by its path in the root ([`runsc_step`]).
+    cmd.arg("--root").arg(&root).arg(root.join("bin/busybox")).args([
+        "sh".to_owned(),
         "-c".to_owned(),
         format!(
             "runsc --network=host --platform=systrap do /bin/sh -c \

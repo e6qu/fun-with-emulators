@@ -2232,18 +2232,27 @@ Sockets and terminals are the host's; fwe translates their interfaces
     namespace has any table is asked of each connection, from a ruleset
     each thread keeps at hand.
   - **Published ports** (`crates/kernel/src/forward.rs`): a listening
-    socket of the initial namespace whose port its rules translate, as
-    it listens or as a process starts holding it (`execve`, a fork
-    child), is added to a kqueue a thread of fwe's, `fwe-forward`, waits
-    on. It accepts each connection, connects a socket of its own where
-    the rules send it, records the path, and relays both ways on a thread
-    per direction.
+    socket of the initial namespace whose port its rules translate, as a
+    process listens on it or starts holding it (`execve`, a fork child),
+    is forwarded by a thread of fwe's, `fwe-forward`.
+    - One process forwards each socket: a shared record names it, by the
+      socket's address, and another holder takes over within a second
+      once it has ended or let go.
+    - The thread waits on a kqueue with a duplicate of the socket out of
+      the guest's range, and takes a connection only when one waits,
+      holding the guest's descriptor numbers while it makes the new
+      descriptor.
+    - It connects a socket of its own where the rules send it, records
+      the path before connecting, and relays both ways on a thread per
+      direction.
   - **Interface settings** (`crates/kernel/src/sysctl.rs`): each
     interface of the caller's namespace, with `all` and `default`, has a
     directory under `/proc/sys/net/ipv4/conf` and `ipv6/conf`; a value
-    written is kept in the namespace's sysctls by name, IPv4's
-    `all/forwarding` as `ip_forward`, and an opened file names its
-    interface by index, so one gone fails with `ENODEV`.
+    written is kept in the namespace's sysctls by interface index (so it
+    follows a rename), IPv4's `all/forwarding` as `ip_forward`. A new
+    or moved-in link takes `default`'s values, and `all/forwarding`
+    sets every interface's, as on Linux. An opened file names its
+    interface by index, so one gone fails with `ENOENT`.
 - **Terminals:** `termios` translation in `crates/kernel/src/term.rs`, the
   terminal requests in `Kernel::sys_ioctl`, ptys in
   `crates/kernel/src/pty.rs` (mapping in
@@ -3007,7 +3016,11 @@ mark what holds in one backend only.
     or VXLAN links;
   - a port published by rules alone, with no socket listening on it in
     the initial namespace (Docker's `--userland-proxy=false`), is not
-    reached from the Mac.
+    reached from the Mac;
+  - a guest process that itself accepts on a listening socket whose
+    port its rules translate competes with fwe's forwarder for those
+    connections (Linux's would get none), and can hold its process's
+    descriptor calls until the next connection comes.
 - A connection leaves for the Mac's networks only from one of the Mac's
   own addresses, so a namespace reaches beyond the Mac only through a
   rule that masquerades it.

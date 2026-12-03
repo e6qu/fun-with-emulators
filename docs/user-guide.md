@@ -407,9 +407,14 @@ containers. CI's `podman` and `docker` jobs run both.
 ### Container networks
 
 Containers on networks of their own run as on Linux: Docker's bridge
-networks and Compose's, Podman's networks and pods (netavark, with
-`nftables` and `aardvark-dns` in the root), and runsc's own network as
-root.
+networks and Compose's, Podman's networks and pods, and runsc's own
+network as root. Podman's networks take `nftables` and `aardvark-dns` in
+the root, and netavark told to use nftables in `containers.conf`:
+
+```toml
+[network]
+firewall_driver = "nftables"
+```
 
 - Each container has its address on a bridge in the root's namespace,
   and containers reach each other by address and by name (Docker's and

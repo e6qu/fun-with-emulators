@@ -1911,9 +1911,10 @@ flowchart LR
   show them as on Linux.
 - **Routes** choose the link: each address's own, those added
   (`RTM_NEWROUTE`), and a default route through a gateway. A namespace
-  passes a connection on only while it forwards (`net.ipv4.ip_forward`,
-  an interface's `conf/<if>/forwarding`); one that does not drops it
-  (`ETIMEDOUT`).
+  passes a connection on only while it forwards: IPv4 by the
+  `conf/<if>/forwarding` of the interface it comes in on (which
+  `net.ipv4.ip_forward` sets for every interface), IPv6 by
+  `conf/all/forwarding`; one that does not drops it (`ETIMEDOUT`).
 - **Rules:** each namespace's nf_tables rules on the way
   ([`socket(AF_NETLINK)`](#socket-calls)) run on the connection's first
   packet at Linux's hooks, translating its addresses and ports (DNAT,
@@ -1931,6 +1932,9 @@ flowchart LR
     a port its rules translate has its connections taken by a thread of
     fwe's, `fwe-forward`, and relayed to where the rules send them, so the
     container sees the address they give the client.
+  - A client on the Mac goes through the initial namespace's `output`
+    hook, as a local process; one elsewhere on the Mac's networks arrives
+    through its `prerouting` hook.
 - **Unreached ports:** a stream to a port nobody bound is refused, and a
   datagram to one goes to a host port fwe holds unread and connected to
   itself, so it reaches no host program and a connected sender gets
@@ -2871,6 +2875,8 @@ once on the other end.
   routes). GLib's network monitor reads them to tell the machine is
   online. `RTM_NEWROUTE` and `RTM_DELROUTE` change a namespace's main
   table (a default route through a gateway, a network on a link).
+  `RTM_SETLINK` changes a link as `RTM_NEWLINK` does, but only one that
+  is there (`ENODEV` otherwise), whatever kind it names.
 - **Neighbours** (`RTM_GETNEIGH`): none in an fwe namespace; in the
   initial one, the host's ARP and neighbour discovery entries
   (`NET_RT_FLAGS` of `RTF_LLINFO`), without its own addresses.
