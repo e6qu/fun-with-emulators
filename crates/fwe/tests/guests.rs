@@ -5885,6 +5885,42 @@ fn runsc_do_makes_its_network_as_root_with_runsc() {
     assert_eq!(server.join().unwrap(), "through its network\n");
 }
 
+/// A reply to a datagram a DNAT rule moved comes from the address it was
+/// sent to, as conntrack undoes the DNAT (what Docker's embedded resolver
+/// and musl's resolver need): in a network namespace of its own whose
+/// `nat` `OUTPUT` rule (the root's `iptables`) moves UDP to
+/// 127.0.0.11:53 to port 5353 there, a client sending to port 53, and one
+/// connected there, are answered from 127.0.0.11:53
+/// (`guests/c/dnatreply.c`).
+#[test]
+fn alpine_dnat_replies_come_from_where_they_were_sent() {
+    let prog = build_c_dynamic("dnatreply", Libc::Musl, true);
+    let root = std::env::temp_dir().join(format!("fwe-dnat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    run_checked(Command::new("cp").arg("-cpR").arg(alpine_root("docker")).arg(&root));
+    std::fs::copy(&prog, root.join("usr/local/bin/dnatreply")).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin");
+    // BusyBox's shell, by its path in the root ([`runsc_step`]).
+    cmd.arg("--root").arg(&root).arg(root.join("bin/busybox")).args([
+        "sh",
+        "-c",
+        "exec unshare -n sh -c 'ip link set lo up && \
+         iptables -t nat -A OUTPUT -d 127.0.0.11 -p udp --dport 53 \
+         -j DNAT --to-destination 127.0.0.11:5353 && exec dnatreply'",
+    ]);
+    let out = run_bounded_for(cmd, &[], Duration::from_secs(120));
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stdout(&out),
+        "sent to: sent 1, served 1, answered 1 from 127.0.0.11:53\n\
+         connected: sent 1, served 1, answered 1 from 127.0.0.11:53\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0));
+}
+
 /// What the user's runs of podman in a [`runsc_podman_root`] need set.
 const ROOTLESS_ENV: &str = "export XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/user;";
 

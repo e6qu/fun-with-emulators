@@ -1056,22 +1056,12 @@ pub(crate) struct Inbound {
 /// ([`crate::netlinks::arrive`]).
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn inbound(local: &[u8], peer: &[u8]) -> Result<Option<Inbound>, i32> {
+    let Some(r) = walked(local, peer)? else { return Ok(None) };
     let (Some(l), Some(p)) = (parse(local), parse(peer)) else { return Ok(None) };
     let mut to = [0u8; 28];
     let len = if l.v6 { 28 } else { 16 };
     to[..len].copy_from_slice(&local[..len]);
     let dst = addr_of(local, l.v6);
-    let src = addr_of(peer, p.v6);
-    let here = p.loopback
-        || crate::host::interfaces().iter().any(|f| f.addrs.iter().any(|a| a.addr == src));
-    let r = if here {
-        crate::netlinks::reach(b"", TCP, &dst, l.port, Some(&src), p.port)?
-    } else {
-        crate::netlinks::arrive(TCP, &dst, l.port, &src, p.port)?
-    };
-    if r.dst == dst && r.dport == l.port {
-        return Ok(None);
-    }
     let mac = r.beyond || r.ns.is_empty() && !crate::netlinks::has_addr(b"", &r.dst);
     let dhost = if mac {
         set_addr(&mut to, &r.dst);
@@ -1101,9 +1091,29 @@ pub(crate) fn inbound(local: &[u8], peer: &[u8]) -> Result<Option<Inbound>, i32>
     Ok(Some(Inbound { to, len, host: mac, key, ns: r.ns, path }))
 }
 
+/// Where the initial namespace's rules send a TCP connection from `peer`
+/// to `local` (host addresses): `None` where they leave it. Whether
+/// anything listens there is the connection's own outcome ([`inbound`]).
+#[cfg(not(target_os = "linux"))]
+fn walked(local: &[u8], peer: &[u8]) -> Result<Option<crate::netlinks::Reach>, i32> {
+    let (Some(l), Some(p)) = (parse(local), parse(peer)) else { return Ok(None) };
+    let dst = addr_of(local, l.v6);
+    let src = addr_of(peer, p.v6);
+    let here = p.loopback
+        || crate::host::interfaces().iter().any(|f| f.addrs.iter().any(|a| a.addr == src));
+    let r = if here {
+        crate::netlinks::reach(b"", TCP, &dst, l.port, Some(&src), p.port)?
+    } else {
+        crate::netlinks::arrive(TCP, &dst, l.port, &src, p.port)?
+    };
+    Ok((r.dst != dst || r.dport != l.port).then_some(r))
+}
+
 /// Whether the initial namespace's rules translate a connection from the
 /// Mac's loopback to a socket listening at host address `local` (on the
-/// wildcard: one to the loopback).
+/// wildcard: one to the loopback), whether or not anything listens where
+/// they send it yet (a container's server starts after the socket for its
+/// published port is made).
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn translated(local: &[u8]) -> bool {
     matches!(translation(local), Ok(Some(_)))
@@ -1113,7 +1123,7 @@ pub(crate) fn translated(local: &[u8]) -> bool {
 /// loopback to a socket listening at host address `local` ([`translated`]):
 /// `None` where they leave it.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn translation(local: &[u8]) -> Result<Option<Inbound>, i32> {
+pub(crate) fn translation(local: &[u8]) -> Result<Option<crate::netlinks::Reach>, i32> {
     let Some(l) = parse(local) else { return Ok(None) };
     let mut at = local.to_vec();
     if l.any {
@@ -1123,7 +1133,7 @@ pub(crate) fn translation(local: &[u8]) -> Result<Option<Inbound>, i32> {
     set_loopback(&mut peer, l.v6);
     // (An ephemeral port of the Mac's.)
     set_port(&mut peer, 49152);
-    inbound(&at, &peer)
+    walked(&at, &peer)
 }
 
 /// A host socket address of the wildcard or the loopback (`loopback`) of
@@ -1342,13 +1352,15 @@ pub fn to_guest(fd: i32, hb: &mut [u8], local: bool) {
                 host_port_of(fd, true)
                     .and_then(|peer| crate::netlinks::path_to(key, peer, dir))
                     .map(|p| (p.dst, None))
-            } else if let Some(p) = crate::netlinks::path_to(key, a.port, dir) {
-                Some((p.src, Some(p.sport)))
+            } else if let Some(p) = host_port_of(fd, false)
+                .and_then(|own| crate::netlinks::own_path(key, own))
+                .filter(|p| p.dhost == a.port)
+            {
+                // What this socket reached answers as the address it was
+                // sent to, as conntrack undoes a DNAT on a reply.
+                Some((p.dst, Some(p.dport)))
             } else {
-                host_port_of(fd, false)
-                    .and_then(|own| crate::netlinks::own_path(key, own))
-                    .filter(|p| p.dhost == a.port)
-                    .map(|p| (p.dst, Some(p.dport)))
+                crate::netlinks::path_to(key, a.port, dir).map(|p| (p.src, Some(p.sport)))
             }
         });
         if let Some((addr, port)) = found {

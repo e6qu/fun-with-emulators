@@ -1926,7 +1926,10 @@ flowchart LR
 - **Rules:** each namespace's nf_tables rules on the way
   ([`socket(AF_NETLINK)`](#socket-calls)) run on the connection's first
   packet at Linux's hooks, translating its addresses and ports (DNAT,
-  SNAT, masquerade, redirect), dropping or rejecting it.
+  SNAT, masquerade, redirect), dropping or rejecting it. A reply comes
+  from the address and port the sender sent to, as conntrack undoes a
+  DNAT on it (Docker's embedded resolver, which its rules move from
+  127.0.0.11:53, answers from port 53, as musl's resolver needs).
 - **Beyond the Mac:** a connection the initial namespace routes out by the
   Mac's routes leaves as a host connection, only from one of the Mac's
   own addresses (a rule's masquerade gives it one), as a reply to any
@@ -1939,7 +1942,10 @@ flowchart LR
     listening on the port. A socket of the initial namespace listening on
     a port its rules translate has its connections taken by a thread of
     fwe's, `fwe-forward`, and relayed to where the rules send them, so the
-    container sees the address they give the client.
+    container sees the address they give the client. It is taken whether
+    or not anything listens there yet (the container's server starts
+    after conmon's socket); a connection that finds nothing there is
+    reset, as Linux resets it.
   - A client on the Mac goes through the initial namespace's `output`
     hook, as a local process; one elsewhere on the Mac's networks arrives
     through its `prerouting` hook.
