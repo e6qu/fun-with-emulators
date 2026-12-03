@@ -1087,7 +1087,15 @@ pub(crate) fn inbound(local: &[u8], peer: &[u8]) -> Result<Option<Inbound>, i32>
 /// wildcard: one to the loopback).
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn translated(local: &[u8]) -> bool {
-    let Some(l) = parse(local) else { return false };
+    matches!(translation(local), Ok(Some(_)))
+}
+
+/// Where the initial namespace's rules send a connection from the Mac's
+/// loopback to a socket listening at host address `local` ([`translated`]):
+/// `None` where they leave it.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn translation(local: &[u8]) -> Result<Option<Inbound>, i32> {
+    let Some(l) = parse(local) else { return Ok(None) };
     let mut at = local.to_vec();
     if l.any {
         set_loopback(&mut at, l.v6);
@@ -1096,7 +1104,7 @@ pub(crate) fn translated(local: &[u8]) -> bool {
     set_loopback(&mut peer, l.v6);
     // (An ephemeral port of the Mac's.)
     set_port(&mut peer, 49152);
-    matches!(inbound(&at, &peer), Ok(Some(_)))
+    inbound(&at, &peer)
 }
 
 /// A host socket address of the wildcard or the loopback (`loopback`) of

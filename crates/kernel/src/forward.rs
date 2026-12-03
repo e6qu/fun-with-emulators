@@ -175,7 +175,15 @@ fn consider(fd: i32) {
     }
     let inet = address(fd, false).is_some_and(|a| crate::netns::shown(&a).is_some());
     if crate::trace::file().is_some() && inet && opt(fd, libc::SO_TYPE) == Some(libc::SOCK_STREAM) {
-        let why = if rules { "the rules do not translate its port" } else { "no rules" };
+        let why = if rules {
+            let at = address(fd, false).unwrap_or_default();
+            match crate::netns::translation(&at) {
+                Ok(_) => "the rules do not translate its port".to_string(),
+                Err(e) => format!("the rules' walk ended in errno {e}"),
+            }
+        } else {
+            "no rules".to_string()
+        };
         crate::trace::note_to_file(&format!(
             "listening socket {fd} at {:?}: not forwarded: {why}",
             address(fd, false).and_then(|a| crate::netns::shown(&a))
