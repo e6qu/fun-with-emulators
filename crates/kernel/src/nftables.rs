@@ -876,7 +876,9 @@ impl Ruleset {
         Ok(())
     }
 
-    /// The set a request names, by name or the id its batch gave it.
+    /// The set a request names: by name, else by the id its batch gave
+    /// it, as Linux looks one up (an anonymous set comes named by its
+    /// pattern, `__set%d`, and found by its id).
     fn set_at(
         &self,
         made: &Made,
@@ -887,16 +889,20 @@ impl Ruleset {
         id_ty: u16,
     ) -> Result<(usize, usize), i32> {
         let t = self.table_named(family, a, table_ty)?;
-        let name = a.name(name_ty).or_else(|| {
-            let id = a.u32(id_ty)?;
-            made.sets
-                .iter()
-                .find(|(i, f, tn, _)| *i == id && *f == family && *tn == self.tables[t].name)
-                .map(|(_, _, _, n)| n.clone())
-        });
-        let name = name.ok_or(errno::EINVAL)?;
-        let s = self.tables[t].sets.iter().position(|s| s.name == name).ok_or(errno::ENOENT)?;
-        Ok((t, s))
+        let sets = &self.tables[t].sets;
+        let named = a.name(name_ty);
+        if let Some(s) = named.as_ref().and_then(|n| sets.iter().position(|s| s.name == *n)) {
+            return Ok((t, s));
+        }
+        let Some(id) = a.u32(id_ty) else {
+            return Err(if named.is_some() { errno::ENOENT } else { errno::EINVAL });
+        };
+        made.sets
+            .iter()
+            .find(|(i, f, tn, _)| *i == id && *f == family && *tn == self.tables[t].name)
+            .and_then(|(_, _, _, n)| sets.iter().position(|s| s.name == *n))
+            .map(|s| (t, s))
+            .ok_or(errno::ENOENT)
     }
 
     fn new_set(&mut self, made: &mut Made, flags: u16, family: u8, a: &Attrs) -> Result<(), i32> {
@@ -1564,5 +1570,51 @@ mod tests {
         let denied =
             request(&here, false, 0, false, &batch(&[msg(nft(NEWTABLE), NLM_F_ACK, 9, &t2)]));
         assert_eq!(codes(&denied), vec![errno::EPERM]);
+    }
+
+    /// An anonymous set made in a batch (`meta l4proto { udp, tcp }`) takes
+    /// its elements by the name it was asked for under, `__set%d`, and the
+    /// batch's id for it, as `nft` gives them; it is numbered `__set0`.
+    #[test]
+    fn an_anonymous_set_takes_its_elements_by_its_batch_id() {
+        let Ok(net) = Record::fresh("net", crate::ns::Net::default()) else { return };
+        let here = net.dir().to_vec();
+        let mut table = genmsg(INET, 0);
+        table.extend(named(TABLE_NAME, b"netavark"));
+        let mut set = genmsg(INET, 0);
+        set.extend(named(SET_TABLE, b"netavark"));
+        set.extend(named(SET_NAME, b"__set%d"));
+        attr(&mut set, SET_FLAGS, &(SET_ANONYMOUS | 0x2).to_be_bytes());
+        attr(&mut set, SET_KEY_TYPE, &12u32.to_be_bytes());
+        attr(&mut set, SET_KEY_LEN, &1u32.to_be_bytes());
+        attr(&mut set, SET_ID, &7u32.to_be_bytes());
+        let mut list = Vec::new();
+        for proto in [17u8, 6] {
+            let mut v = Vec::new();
+            attr(&mut v, DATA_VALUE, &[proto]);
+            let mut k = Vec::new();
+            attr(&mut k, ELEM_KEY | NESTED, &v);
+            attr(&mut list, LIST_ELEM | NESTED, &k);
+        }
+        let mut elems = genmsg(INET, 0);
+        elems.extend(named(ELEMS_TABLE, b"netavark"));
+        elems.extend(named(ELEMS_SET, b"__set%d"));
+        attr(&mut elems, ELEMS_SET_ID, &7u32.to_be_bytes());
+        attr(&mut elems, ELEMS_ELEMENTS | NESTED, &list);
+        let made = request(
+            &here,
+            true,
+            0,
+            false,
+            &batch(&[
+                msg(nft(NEWTABLE), NLM_F_ACK | NLM_F_CREATE, 2, &table),
+                msg(nft(NEWSET), NLM_F_ACK | NLM_F_CREATE, 3, &set),
+                msg(nft(NEWSETELEM), NLM_F_ACK | NLM_F_CREATE, 4, &elems),
+            ]),
+        );
+        assert_eq!(codes(&made), vec![0, 0, 0]);
+        let rs = ruleset(&here).unwrap().get();
+        let s = &rs.tables[0].sets[0];
+        assert_eq!((&s.name[..], s.elems.len()), (&b"__set0"[..], 2));
     }
 }
