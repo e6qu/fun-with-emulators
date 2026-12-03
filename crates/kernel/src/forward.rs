@@ -28,6 +28,9 @@ static KQ: AtomicI32 = AtomicI32::new(-1);
 /// The listening sockets forwarded.
 static LISTENERS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
+/// Whether any is (most processes forward none, and a close passes by).
+static ANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The host address socket `fd` is at, or its peer's (`peer`).
 fn address(fd: i32, peer: bool) -> Option<Vec<u8>> {
     let mut hb = [0u8; 128];
@@ -85,6 +88,9 @@ fn covered(fd: i32) -> bool {
 
 /// Descriptor `fd` was closed: it is forwarded no more.
 pub fn closed(fd: i32) {
+    if !ANY.load(SeqCst) {
+        return;
+    }
     let mut l = LISTENERS.lock().unwrap_or_else(|e| e.into_inner());
     if !l.is_empty() {
         l.retain(|&x| x != fd);
@@ -134,6 +140,7 @@ fn add(fd: i32) {
     // SAFETY: one change, no events asked for.
     if unsafe { libc::kevent(kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) } == 0 {
         l.push(fd);
+        ANY.store(true, SeqCst);
         if crate::trace::file().is_some() {
             crate::trace::note_to_file(&format!(
                 "listening socket {fd}: its connections forwarded"

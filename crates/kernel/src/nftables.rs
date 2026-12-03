@@ -407,9 +407,26 @@ pub fn ruleset(dir: &[u8]) -> Option<Arc<Record<Ruleset>>> {
 }
 
 /// Whether the namespace whose record is `dir` has any table (most have
-/// none, and their connections are not looked at).
+/// none, and their connections are not looked at). Asked of each
+/// connection and datagram sent: the ruleset last asked of on this
+/// thread is kept at hand.
 pub fn any(dir: &[u8]) -> bool {
-    ruleset(dir).is_some_and(|r| !r.get().tables.is_empty())
+    use std::cell::RefCell;
+    /// A namespace's record directory and its ruleset.
+    type Kept = Option<(Vec<u8>, Arc<Record<Ruleset>>)>;
+    thread_local! {
+        static LAST: RefCell<Kept> = const { RefCell::new(None) };
+    }
+    let hit = LAST.with(|l| l.borrow().as_ref().filter(|(d, _)| d == dir).map(|(_, r)| r.clone()));
+    let r = match hit {
+        Some(r) => r,
+        None => {
+            let Some(r) = ruleset(dir) else { return false };
+            LAST.with(|l| *l.borrow_mut() = Some((dir.to_vec(), r.clone())));
+            r
+        }
+    };
+    !r.get().tables.is_empty()
 }
 
 /// A string attribute's value, without its terminator.
