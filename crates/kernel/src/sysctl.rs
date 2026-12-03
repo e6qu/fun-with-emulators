@@ -548,6 +548,18 @@ fn value(i: usize) -> String {
     set.unwrap_or_else(|| SYSCTLS[i].default.to_string())
 }
 
+/// Network namespace sysctl `path` (`net/ipv4/ip_forward`) as a number,
+/// in the namespace `net` is (`None`: the initial one), if fwe keeps it.
+pub fn net_number(net: Option<&crate::shared::Record<crate::ns::Net>>, path: &[u8]) -> Option<i64> {
+    let s = SYSCTLS.iter().find(|s| s.path == path && s.space == Space::Net)?;
+    let name = String::from_utf8_lossy(s.path).into_owned();
+    let set = match net {
+        Some(n) => n.get().sysctls.get(&name).cloned(),
+        None => globals().and_then(|r| r.get().0.get(&name).cloned()),
+    };
+    set.unwrap_or_else(|| s.default.to_string()).trim().parse().ok()
+}
+
 /// The limits set in the user namespace whose record is at `dir`: a
 /// record inside it, which lives as long as it does (kept open, one per
 /// namespace, for the process's life).

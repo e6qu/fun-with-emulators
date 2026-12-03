@@ -64,6 +64,7 @@ const RTM_NEWADDR: u16 = 20;
 const RTM_DELADDR: u16 = 21;
 const RTM_GETADDR: u16 = 22;
 const RTM_NEWROUTE: u16 = 24;
+const RTM_DELROUTE: u16 = 25;
 const RTM_GETROUTE: u16 = 26;
 const RTM_NEWNEIGH: u16 = 28;
 const RTM_GETNEIGH: u16 = 30;
@@ -138,6 +139,9 @@ pub(crate) struct Sock {
     peer: i32,
     port: u32,
     ty: i32,
+    /// Its family: `NETLINK_ROUTE`, or `NETLINK_NETFILTER`
+    /// ([`crate::nftables`]).
+    protocol: u8,
     /// Who opened it, whose `CAP_NET_ADMIN` changing a link needs.
     opener: Opener,
     /// The network namespace it was made in, which it answers for (none:
@@ -250,7 +254,7 @@ pub(crate) fn socket(type_: u64, protocol: u64, opener: Opener) -> i64 {
     if base != 3 && base != 2 {
         return err(errno::ESOCKTNOSUPPORT);
     }
-    if protocol != NETLINK_ROUTE {
+    if protocol != NETLINK_ROUTE && protocol != crate::nftables::NETLINK_NETFILTER {
         return err(errno::EPROTONOSUPPORT);
     }
     let mut pair = [0i32; 2];
@@ -283,7 +287,16 @@ pub(crate) fn socket(type_: u64, protocol: u64, opener: Opener) -> i64 {
     socks(|m| {
         m.insert(
             ino,
-            Sock { peer, port: 0, ty: base, opener, net, bound: None, opts: Opts::default() },
+            Sock {
+                peer,
+                port: 0,
+                ty: base,
+                protocol: protocol as u8,
+                opener,
+                net,
+                bound: None,
+                opts: Opts::default(),
+            },
         )
     });
     fd as i64
@@ -650,6 +663,7 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc, exec: bool) {
             e.i32(s.peer);
             e.u32(s.port);
             e.i32(s.ty);
+            e.u8(s.protocol);
             s.opener.encode(e);
             crate::shared::save_opt(e, &s.net);
             e.bool(s.bound.is_some());
@@ -667,14 +681,14 @@ pub(crate) fn load(d: &mut crate::snapshot::Dec) {
     let n = d.count(34);
     let mut read = Vec::new();
     for _ in 0..n {
-        let (ino, peer, port, ty) = (d.u64(), d.i32(), d.u32(), d.i32());
+        let (ino, peer, port, ty, protocol) = (d.u64(), d.i32(), d.u32(), d.i32(), d.u8());
         let opener = Opener::decode(d);
         let net = crate::shared::load_opt(d).ok().flatten();
         let (some, path, by) = (d.bool(), d.bytes(), d.i32());
         let opts = Opts::decode(d);
         read.push((
             ino,
-            Sock { peer, port, ty, opener, net, bound: some.then_some((path, by)), opts },
+            Sock { peer, port, ty, protocol, opener, net, bound: some.then_some((path, by)), opts },
         ));
     }
     socks(|m| {
@@ -701,6 +715,7 @@ pub(crate) fn export(fd: i32) -> Option<crate::scm::Export> {
         let mut e = crate::snapshot::Enc::new();
         e.u32(s.port);
         e.i32(s.ty);
+        e.u8(s.protocol);
         s.opener.encode(&mut e);
         crate::shared::save_opt(&mut e, &s.net);
         let (path, by) = s.bound.clone().unwrap_or_default();
@@ -729,7 +744,7 @@ pub(crate) fn import(fd: i32, d: &mut crate::snapshot::Dec, companions: Vec<i32>
         return false;
     };
     let Ok(peer) = crate::fdtable::reserve(peer) else { return false };
-    let (port, ty) = (d.u32(), d.i32());
+    let (port, ty, protocol) = (d.u32(), d.i32(), d.u8());
     let opener = Opener::decode(d);
     let net = crate::shared::load_opt(d).ok().flatten();
     let (some, path, by) = (d.bool(), d.bytes(), d.i32());
@@ -741,7 +756,7 @@ pub(crate) fn import(fd: i32, d: &mut crate::snapshot::Dec, companions: Vec<i32>
     };
     fdmarks::mark(fd, Mark::Netlink);
     let bound = some.then_some((path, by));
-    socks(|m| m.insert(ino, Sock { peer, port, ty, opener, net, bound, opts }));
+    socks(|m| m.insert(ino, Sock { peer, port, ty, protocol, opener, net, bound, opts }));
     true
 }
 
@@ -766,7 +781,7 @@ pub fn closed(fd: i32) {
 }
 
 /// A message: its header for `seq` and `port`, then `body`.
-fn message(ty: u16, flags: u16, seq: u32, port: u32, body: &[u8]) -> Vec<u8> {
+pub(crate) fn message(ty: u16, flags: u16, seq: u32, port: u32, body: &[u8]) -> Vec<u8> {
     let mut m = Vec::with_capacity(HEADER + body.len());
     m.extend_from_slice(&((HEADER + body.len()) as u32).to_ne_bytes());
     m.extend_from_slice(&ty.to_ne_bytes());
@@ -778,7 +793,7 @@ fn message(ty: u16, flags: u16, seq: u32, port: u32, body: &[u8]) -> Vec<u8> {
 }
 
 /// An attribute: its length and type, its value, padded to 4 bytes.
-fn attr(out: &mut Vec<u8>, ty: u16, value: &[u8]) {
+pub(crate) fn attr(out: &mut Vec<u8>, ty: u16, value: &[u8]) {
     out.extend_from_slice(&((4 + value.len()) as u16).to_ne_bytes());
     out.extend_from_slice(&ty.to_ne_bytes());
     out.extend_from_slice(value);
@@ -789,7 +804,7 @@ fn attr(out: &mut Vec<u8>, ty: u16, value: &[u8]) {
 
 /// The attributes of the message body `b` after its fixed part of `fixed`
 /// bytes, as (type, value).
-fn attrs(b: &[u8], fixed: usize) -> Vec<(u16, &[u8])> {
+pub(crate) fn attrs(b: &[u8], fixed: usize) -> Vec<(u16, &[u8])> {
     let mut out = Vec::new();
     let mut at = fixed;
     while at + 4 <= b.len() {
@@ -812,7 +827,7 @@ fn interfaces(
 ) -> Vec<Interface> {
     match net {
         Some(net) => namespace_interfaces(&net.get(), net.dir()),
-        None => crate::host::interfaces(),
+        None => crate::netlinks::interfaces_of(b""),
     }
 }
 
@@ -825,17 +840,13 @@ pub(crate) fn namespace_interfaces(n: &crate::ns::Net, dir: &[u8]) -> Vec<Interf
     v
 }
 
-/// The routes Linux makes beside each address's own for namespace `net`'s
-/// interfaces `ifs`: the host's in the initial one, each address's
-/// network on its link in one of fwe's ([`crate::netlinks::connected`]).
+/// The routes of namespace `net`, whose interfaces are `ifs`, beside each
+/// address's own ([`crate::netlinks::main_routes`]).
 fn main_routes(
     net: &Option<std::sync::Arc<crate::shared::Record<crate::ns::Net>>>,
     ifs: &[Interface],
 ) -> Vec<crate::host::HostRoute> {
-    match net {
-        Some(_) => crate::netlinks::connected(ifs),
-        None => crate::host::routes(),
-    }
+    crate::netlinks::main_routes(net.as_ref().map_or(&b""[..], |n| n.dir()), ifs)
 }
 
 /// `::1`.
@@ -1025,13 +1036,21 @@ pub fn send(fd: i32, data: &[u8]) -> i64 {
     }
     let Some(ino) = inode(fd) else { return err(errno::EBADF) };
     let port = port_of(fd);
-    let Some((peer, opener, net, opts)) =
-        socks(|m| m.get(&ino).map(|s| (s.peer, s.opener.clone(), s.net.clone(), s.opts)))
-    else {
+    let Some((peer, opener, net, opts, protocol)) = socks(|m| {
+        m.get(&ino).map(|s| (s.peer, s.opener.clone(), s.net.clone(), s.opts, s.protocol))
+    }) else {
         return err(errno::EBADF);
     };
     let here = net.as_ref().map(|n| n.dir().to_vec()).unwrap_or_default();
     let admin = opener.admin_over(&here);
+    if u64::from(protocol) == crate::nftables::NETLINK_NETFILTER {
+        let cap = opts.has(NETLINK_CAP_ACK);
+        for r in crate::nftables::request(&here, admin, port, cap, data) {
+            // SAFETY: a valid buffer; the host end is fwe's.
+            unsafe { libc::send(peer, r.as_ptr().cast(), r.len(), 0) };
+        }
+        return data.len() as i64;
+    }
     let mut replies: Vec<Vec<u8>> = Vec::new();
     let mut at = 0;
     while at + HEADER <= data.len() {
@@ -1068,6 +1087,7 @@ pub fn send(fd: i32, data: &[u8]) -> i64 {
                 | RTM_GETADDR
                 | RTM_NEWADDR
                 | RTM_DELADDR
+                | RTM_NEWROUTE
                 | RTM_GETROUTE
                 | RTM_GETNEIGH
         ) {
@@ -1091,7 +1111,11 @@ pub fn send(fd: i32, data: &[u8]) -> i64 {
             },
             // Every change needs `CAP_NET_ADMIN` over the namespace, which
             // Linux asks first.
-            RTM_NEWLINK | RTM_DELLINK | RTM_NEWADDR | RTM_DELADDR if !admin => Err(errno::EPERM),
+            RTM_NEWLINK | RTM_DELLINK | RTM_NEWADDR | RTM_DELADDR | RTM_NEWROUTE | RTM_DELROUTE
+                if !admin =>
+            {
+                Err(errno::EPERM)
+            }
             RTM_NEWLINK => new_link(&net, &opener, flags, body, &links),
             RTM_DELLINK => match named(&links, body) {
                 None => Err(errno::ENODEV),
@@ -1111,6 +1135,8 @@ pub fn send(fd: i32, data: &[u8]) -> i64 {
             }
             RTM_NEWADDR => new_addr(&net, flags, body, &links),
             RTM_DELADDR => del_addr(&net, body, &links),
+            RTM_NEWROUTE => new_route(&here, flags, body, &links),
+            RTM_DELROUTE => del_route(&here, body),
             RTM_GETROUTE => {
                 let host = main_routes(&net, &links);
                 let routes = crate::routes::table(&links, &host);
@@ -1238,8 +1264,8 @@ fn new_addr(
     links: &[Interface],
 ) -> Result<Vec<Vec<u8>>, i32> {
     let (index, local) = addr_of(body)?;
-    let Some(net) = net.as_ref() else { return Err(errno::EPERM) };
     let f = links.iter().find(|f| f.index == index).ok_or(errno::ENODEV)?;
+    let here = net.as_ref().map_or(&b""[..], |n| n.dir());
     let replace = flags & NLM_F_REPLACE != 0 && flags & NLM_F_EXCL == 0;
     if !f.kind.is_empty() {
         let prefix = body[1];
@@ -1251,8 +1277,9 @@ fn new_addr(
             .find(|(t, v)| *t == IFA_BROADCAST && v.len() == 4)
             .map(|(_, v)| [v[0], v[1], v[2], v[3]]);
         let a = IfAddr { addr: local, prefix, broadcast };
-        return crate::netlinks::add_addr(net.dir(), index, a, replace).map(|()| Vec::new());
+        return crate::netlinks::add_addr(here, index, a, replace).map(|()| Vec::new());
     }
+    let Some(net) = net.as_ref() else { return Err(errno::EPERM) };
     let v4 = match (body[1], &local[..]) {
         (8, [127, 0, 0, 1]) => true,
         (128, a) if a == LOOPBACK_V6 => false,
@@ -1283,11 +1310,12 @@ fn del_addr(
     links: &[Interface],
 ) -> Result<Vec<Vec<u8>>, i32> {
     let (index, local) = addr_of(body)?;
-    let Some(net) = net.as_ref() else { return Err(errno::EPERM) };
     let f = links.iter().find(|f| f.index == index).ok_or(errno::ENODEV)?;
     if !f.kind.is_empty() {
-        return crate::netlinks::del_addr(net.dir(), index, &local).map(|()| Vec::new());
+        let here = net.as_ref().map_or(&b""[..], |n| n.dir());
+        return crate::netlinks::del_addr(here, index, &local).map(|()| Vec::new());
     }
+    let Some(net) = net.as_ref() else { return Err(errno::EPERM) };
     net.update(|n| {
         match &local[..] {
             [127, 0, 0, 1] if n.lo_v4 => n.lo_v4 = false,
@@ -1297,6 +1325,96 @@ fn del_addr(
         Ok(())
     })
     .map(|()| Vec::new())
+}
+
+/// An `rtmsg` request body's route: its family, destination and prefix,
+/// gateway, interface and metric (`RTA_PRIORITY`; Linux's default for
+/// the family where none is given).
+fn route_of(body: &[u8]) -> Result<(crate::host::HostRoute, Option<u32>), i32> {
+    if body.len() < 12 {
+        return Err(errno::EINVAL);
+    }
+    let (family, prefix) = (body[0], body[1]);
+    let n = match family {
+        2 => 4,
+        10 => 16,
+        _ => return Err(errno::EAFNOSUPPORT),
+    };
+    if prefix as usize > n * 8 {
+        return Err(errno::EINVAL);
+    }
+    let all = attrs(body, 12);
+    let get = |t: u16| all.iter().find(|(x, _)| *x == t).map(|(_, v)| *v);
+    let word = |v: &[u8]| v.get(..4).map(|b| u32::from_ne_bytes(b.try_into().unwrap()));
+    let dst = match get(RTA_DST) {
+        Some(d) if d.len() == n => d.to_vec(),
+        Some(_) => return Err(errno::EINVAL),
+        None => vec![0; n],
+    };
+    let gateway = match get(RTA_GATEWAY) {
+        Some(g) if g.len() == n => Some(g.to_vec()),
+        Some(_) => return Err(errno::EINVAL),
+        None => None,
+    };
+    let index = get(RTA_OIF).and_then(word).unwrap_or(0);
+    let metric = get(RTA_PRIORITY).and_then(word);
+    let route = crate::host::HostRoute { family: u16::from(family), dst, prefix, gateway, index };
+    Ok((route, metric))
+}
+
+/// The table an `rtmsg` request body names (`RTA_TABLE` over its own
+/// byte): the main one, or none (`RT_TABLE_UNSPEC`), which is the main one
+/// too. A namespace of fwe's has no other (`EOPNOTSUPP`).
+fn main_table(body: &[u8]) -> Result<(), i32> {
+    let table = attrs(body, 12)
+        .into_iter()
+        .find(|(t, _)| *t == RTA_TABLE)
+        .and_then(|(_, v)| v.get(..4).map(|b| u32::from_ne_bytes(b.try_into().unwrap())))
+        .unwrap_or(u32::from(body[4]));
+    if table == 0 || table == u32::from(crate::routes::MAIN) {
+        Ok(())
+    } else {
+        Err(errno::EOPNOTSUPP)
+    }
+}
+
+/// `RTM_NEWROUTE`, its `rtmsg` body `body`, in the namespace whose record
+/// is `here` (empty: the initial one), whose interfaces are `links`: a
+/// unicast route added to its main table ([`crate::netlinks::add_route`]);
+/// `EEXIST` for one it has with `NLM_F_EXCL`, or without
+/// `NLM_F_REPLACE`; `ENOENT` for one it has not without `NLM_F_CREATE`.
+/// Other kinds of route (`blackhole`, `unreachable`...) and other tables
+/// fwe has none of (`EOPNOTSUPP`).
+fn new_route(
+    here: &[u8],
+    flags: u16,
+    body: &[u8],
+    links: &[Interface],
+) -> Result<Vec<Vec<u8>>, i32> {
+    let (route, metric) = route_of(body)?;
+    main_table(body)?;
+    if body[7] != crate::routes::RTN_UNICAST {
+        return Err(errno::EOPNOTSUPP);
+    }
+    let metric = metric.unwrap_or(if route.family == 10 { 1024 } else { 0 });
+    let has = crate::netlinks::routes_of(here)
+        .iter()
+        .any(|r| r.family == route.family && r.dst == route.dst && r.prefix == route.prefix);
+    if !has && flags & NLM_F_CREATE == 0 {
+        return Err(errno::ENOENT);
+    }
+    let replace = flags & NLM_F_REPLACE != 0 && flags & NLM_F_EXCL == 0;
+    crate::netlinks::add_route(here, links, route, metric, replace).map(|()| Vec::new())
+}
+
+/// `RTM_DELROUTE`, its `rtmsg` body `body`, in the namespace whose record
+/// is `here`: a route added there taken away (`ESRCH` for none).
+fn del_route(here: &[u8], body: &[u8]) -> Result<Vec<Vec<u8>>, i32> {
+    let (route, metric) = route_of(body)?;
+    main_table(body)?;
+    let index = (route.index != 0).then_some(route.index);
+    crate::netlinks::del_route(here, route.family, &route.dst, route.prefix, index, metric)
+        .map(|()| Vec::new())
 }
 
 /// A string attribute's value, without its terminator.

@@ -22,7 +22,9 @@
 //!   address and port as the namespaces number them, so each side sees
 //!   the other's address as on Linux.
 //! - **The initial namespace** is the host's: its interfaces are the
-//!   Mac's, and no link of fwe's is made there or moved there.
+//!   Mac's, beside which links of fwe's can be made there (its namespace
+//!   directory is empty), numbered from [`INITIAL_INDEX`] so that they
+//!   never take a Mac interface's index, nor its name.
 
 use crate::host::{HostRoute, IfAddr, Interface};
 use crate::shared::{Data, Record};
@@ -42,6 +44,9 @@ const IFF_LOWER_UP: u32 = 0x10000;
 const ARPHRD_ETHER: u16 = 1;
 /// An Ethernet link's MTU, which a new link has.
 pub const MTU: u32 = 1500;
+/// The first index of a link of fwe's in the initial namespace, above any
+/// the Mac gives its interfaces.
+pub const INITIAL_INDEX: u32 = 4096;
 /// The longest interface name (`IFNAMSIZ` less its terminator).
 const NAME_MAX: usize = 15;
 
@@ -83,6 +88,17 @@ pub struct Links {
     /// (`IFLA_LINK_NETNSID`), by (namespace, other): Linux's
     /// `peernet2id_alloc`, the lowest free from 0.
     nsids: BTreeMap<(Vec<u8>, Vec<u8>), i32>,
+    /// The routes added to each namespace's main table (`RTM_NEWROUTE`),
+    /// each through a link of fwe's (or a namespace's `lo`).
+    routes: Vec<Added>,
+}
+
+/// A route added to namespace `ns`, with its metric.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub ns: Vec<u8>,
+    pub route: HostRoute,
+    pub metric: u32,
 }
 
 fn put_addr(e: &mut Enc, a: &IfAddr) {
@@ -131,6 +147,17 @@ impl Data for Links {
             e.bytes(b);
             e.i32(*id);
         }
+        e.u64(self.routes.len() as u64);
+        for r in &self.routes {
+            e.bytes(&r.ns);
+            e.u32(u32::from(r.route.family));
+            e.bytes(&r.route.dst);
+            e.u8(r.route.prefix);
+            e.bool(r.route.gateway.is_some());
+            e.bytes(r.route.gateway.as_deref().unwrap_or_default());
+            e.u32(r.route.index);
+            e.u32(r.metric);
+        }
     }
 
     fn decode(d: &mut Dec) -> Self {
@@ -149,7 +176,17 @@ impl Data for Links {
             .collect();
         let n = d.count(12);
         let nsids = (0..n).map(|_| ((d.bytes(), d.bytes()), d.i32())).collect();
-        Links { next_id, indexes, links, nsids }
+        let n = d.count(26);
+        let routes = (0..n)
+            .map(|_| {
+                let (ns, family, dst, prefix) = (d.bytes(), d.u32() as u16, d.bytes(), d.u8());
+                let (via, gateway) = (d.bool(), d.bytes());
+                let (index, metric) = (d.u32(), d.u32());
+                let gateway = via.then_some(gateway);
+                Added { ns, route: HostRoute { family, dst, prefix, gateway, index }, metric }
+            })
+            .collect();
+        Links { next_id, indexes, links, nsids, routes }
     }
 }
 
@@ -168,10 +205,10 @@ fn record() -> Option<&'static Record<Links>> {
     R.get_or_init(|| Record::named(&shared_name("netlinks"), 0, Links::default).ok()).as_ref()
 }
 
-/// The namespaces that are: those a process is in, or one of its threads
-/// ([`crate::procreg`]), and the caller's own.
+/// The namespaces that are: the initial one, those a process is in, or
+/// one of its threads ([`crate::procreg`]), and the caller's own.
 fn live_namespaces() -> BTreeSet<Vec<u8>> {
-    let mut live: BTreeSet<Vec<u8>> = BTreeSet::new();
+    let mut live: BTreeSet<Vec<u8>> = BTreeSet::from([Vec::new()]);
     for (_, r) in crate::procreg::all() {
         live.extend(r.ns);
         live.extend(r.held);
@@ -224,7 +261,121 @@ fn update<R>(f: impl FnOnce(&mut Links) -> Result<R, i32>) -> Result<R, i32> {
         t.links = live(&t.links, &alive);
         t.indexes.retain(|ns, _| alive.contains(ns));
         t.nsids.retain(|(a, b), _| alive.contains(a) && alive.contains(b));
-        f(t)
+        let out = f(t)?;
+        // A route goes with its link, as Linux flushes a device's routes
+        // when it goes down, moves or goes away.
+        let links = &t.links;
+        t.routes.retain(|r| {
+            alive.contains(&r.ns)
+                && (r.route.index == 1 && !r.ns.is_empty()
+                    || links.iter().any(|l| l.ns == r.ns && l.index == r.route.index && l.up))
+        });
+        Ok(out)
+    })
+}
+
+/// The routes added to namespace `ns`'s main table.
+pub fn routes_of(ns: &[u8]) -> Vec<HostRoute> {
+    let Some(r) = record() else { return Vec::new() };
+    let t = r.get();
+    let mut v: Vec<&Added> = t.routes.iter().filter(|r| r.ns == ns).collect();
+    v.sort_by_key(|r| r.metric);
+    v.into_iter().map(|r| r.route.clone()).collect()
+}
+
+/// The routes of namespace `ns`, whose interfaces are `ifs`, beside each
+/// address's own ([`crate::routes::table`]'s): in the initial namespace
+/// the host's, then each link of fwe's address's network and the routes
+/// added there.
+pub fn main_routes(ns: &[u8], ifs: &[Interface]) -> Vec<HostRoute> {
+    let mut v = if ns.is_empty() { crate::host::routes() } else { Vec::new() };
+    v.extend(connected(ifs));
+    v.extend(routes_of(ns));
+    v
+}
+
+/// Add route `route` (of metric `metric`) to namespace `ns`, whose
+/// interfaces are `ifs`, as Linux's `fib_table_insert` does: through the
+/// interface `route.index` names, or the one its gateway is on (0: find
+/// it); `EEXIST` for one to the same destination and metric unless
+/// `replace`, `ENETUNREACH` for a gateway no link reaches, `ENETDOWN`
+/// for an interface that is down, `ENODEV` for none. In the initial
+/// namespace only through a link of fwe's: the Mac's routes are not the
+/// guest's to change (`EPERM`).
+pub fn add_route(
+    ns: &[u8],
+    ifs: &[Interface],
+    mut route: HostRoute,
+    metric: u32,
+    replace: bool,
+) -> Result<(), i32> {
+    if let Some(g) = route.gateway.clone() {
+        // The gateway is on a link: one of the namespace's networks.
+        let on: Vec<HostRoute> = connected(ifs)
+            .into_iter()
+            .filter(|c| c.gateway.is_none() && crate::routes::within(&g, &c.dst, c.prefix))
+            .collect();
+        let found = on.iter().find(|c| route.index == 0 || c.index == route.index);
+        match found {
+            Some(c) => route.index = c.index,
+            None => return Err(errno::ENETUNREACH),
+        }
+    }
+    let f = ifs.iter().find(|f| f.index == route.index).ok_or(errno::ENODEV)?;
+    if ns.is_empty() && f.kind.is_empty() {
+        return Err(errno::EPERM);
+    }
+    if f.flags & IFF_UP == 0 {
+        return Err(errno::ENETDOWN);
+    }
+    update(|t| {
+        let same = |r: &Added| {
+            r.ns == ns
+                && r.route.family == route.family
+                && r.route.dst == route.dst
+                && r.route.prefix == route.prefix
+                && r.metric == metric
+        };
+        match t.routes.iter().position(same) {
+            Some(_) if !replace => Err(errno::EEXIST),
+            Some(i) => {
+                t.routes[i].route = route.clone();
+                Ok(())
+            }
+            None => {
+                t.routes.push(Added { ns: ns.to_vec(), route: route.clone(), metric });
+                Ok(())
+            }
+        }
+    })
+}
+
+/// Delete namespace `ns`'s added route to `dst`/`prefix` of `family`
+/// (through interface `index` and of `metric` where given): `ESRCH` if
+/// there is none.
+pub fn del_route(
+    ns: &[u8],
+    family: u16,
+    dst: &[u8],
+    prefix: u8,
+    index: Option<u32>,
+    metric: Option<u32>,
+) -> Result<(), i32> {
+    update(|t| {
+        let at = t
+            .routes
+            .iter()
+            .position(|r| {
+                r.ns == ns
+                    && r.route.family == family
+                    && r.route.dst == dst
+                    && r.route.prefix == prefix
+                    && index.is_none_or(|i| i == r.route.index)
+                    && metric.is_none_or(|m| m == r.metric)
+            })
+            .ok_or(errno::ESRCH)?;
+        t.routes.remove(at);
+        Ok(())
     })
 }
 
@@ -310,11 +461,12 @@ fn network(a: &[u8], prefix: u8) -> Vec<u8> {
         .collect()
 }
 
-/// The routes Linux makes for the addresses of interfaces `ifs` that are
-/// up and not the loopback: each address's network, on its link.
+/// The routes Linux makes for the addresses of the links of fwe's among
+/// interfaces `ifs` that are up: each address's network, on its link (a
+/// host interface's are the host's own routes).
 pub fn connected(ifs: &[Interface]) -> Vec<HostRoute> {
     let mut out = Vec::new();
-    for f in ifs.iter().filter(|f| f.flags & IFF_UP != 0 && f.flags & 0x8 == 0) {
+    for f in ifs.iter().filter(|f| f.flags & IFF_UP != 0 && !f.kind.is_empty()) {
         for a in &f.addrs {
             let family = if a.addr.len() == 4 { 2 } else { 10 };
             out.push(HostRoute {
@@ -338,9 +490,12 @@ fn valid_name(name: &[u8]) -> bool {
         && !name.iter().any(|&b| b == b'/' || b == b':' || b.is_ascii_whitespace() || b == 0)
 }
 
-/// Whether namespace `ns` has an interface named `name` (`lo` included).
+/// Whether namespace `ns` has an interface named `name`: `lo`, in the
+/// initial namespace one of the Mac's, or a link of fwe's.
 fn taken(t: &Links, ns: &[u8], name: &[u8]) -> bool {
-    name == b"lo" || t.links.iter().any(|l| l.ns == ns && l.name == name)
+    name == b"lo"
+        || t.links.iter().any(|l| l.ns == ns && l.name == name)
+        || ns.is_empty() && crate::host::interfaces().iter().any(|f| f.name == name)
 }
 
 /// The first free name of `prefix` with a number (`veth0`, `veth1`...).
@@ -368,9 +523,14 @@ fn tie(t: &mut Links, a: &[u8], b: &[u8]) {
     }
 }
 
+/// The index the links of namespace `ns` start at.
+fn first_index(ns: &[u8]) -> u32 {
+    if ns.is_empty() { INITIAL_INDEX } else { 2 }
+}
+
 /// The next index of namespace `ns`, taken.
 fn next_index(t: &mut Links, ns: &[u8]) -> u32 {
-    let next = t.indexes.entry(ns.to_vec()).or_insert(2);
+    let next = t.indexes.entry(ns.to_vec()).or_insert(first_index(ns));
     let i = *next;
     *next += 1;
     i
@@ -416,9 +576,6 @@ pub fn add_veth(
     mtu: u32,
     peer_mtu: u32,
 ) -> Result<(u32, u32), i32> {
-    if ns.is_empty() || peer_ns.is_empty() {
-        return Err(errno::EOPNOTSUPP);
-    }
     update(|t| {
         let mut a = new_link(t, ns, name, VETH, mtu)?;
         // The other end's name, free in its namespace beside this one's.
@@ -446,9 +603,6 @@ pub fn add_veth(
 /// Make a bridge named `name` (or a free name) in namespace `ns`, down.
 /// Its index.
 pub fn add_bridge(ns: &[u8], name: Option<&[u8]>, mtu: u32) -> Result<u32, i32> {
-    if ns.is_empty() {
-        return Err(errno::EOPNOTSUPP);
-    }
     update(|t| {
         let l = new_link(t, ns, name, BRIDGE, mtu)?;
         let index = l.index;
@@ -508,9 +662,6 @@ pub fn change(ns: &[u8], index: u32, changes: &[Change]) -> Result<(), i32> {
                     t.links[at].master = b.id;
                 }
                 Change::Move(to) => {
-                    if to.is_empty() {
-                        return Err(errno::EOPNOTSUPP);
-                    }
                     if *to == t.links[at].ns {
                         continue;
                     }
@@ -522,9 +673,10 @@ pub fn change(ns: &[u8], index: u32, changes: &[Change]) -> Result<(), i32> {
                     // there.
                     let id = t.links[at].id;
                     let keep = t.links[at].index;
-                    let free = !t.links.iter().any(|l| l.ns == *to && l.index == keep);
+                    let free = keep >= first_index(to)
+                        && !t.links.iter().any(|l| l.ns == *to && l.index == keep);
                     let index = if free {
-                        let next = t.indexes.entry(to.clone()).or_insert(2);
+                        let next = t.indexes.entry(to.clone()).or_insert(first_index(to));
                         *next = (*next).max(keep + 1);
                         keep
                     } else {
@@ -595,18 +747,298 @@ pub fn del_addr(ns: &[u8], index: u32, addr: &[u8]) -> Result<(), i32> {
     })
 }
 
+/// Whether namespace `ns` has links of fwe's, as recorded (cheaply: those
+/// of namespaces that went with them are counted until the next change).
+pub fn any_in(ns: &[u8]) -> bool {
+    record().is_some_and(|r| r.get().links.iter().any(|l| l.ns == ns))
+}
+
 /// Whether namespace `ns` has address `addr` on one of its links.
 pub fn has_addr(ns: &[u8], addr: &[u8]) -> bool {
     all().iter().any(|l| l.ns == ns && l.addrs.iter().any(|a| a.addr == addr))
 }
 
-/// Where an address is, from a namespace: namespace `ns` (its record's
-/// directory; the namespace itself for one of its own addresses), reached
-/// from address `src` of the namespace's.
+/// Where an address is, from a namespace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reach {
+    /// The namespace that has it (its record's directory; empty: the
+    /// initial one), unless it is beyond, on the Mac's networks.
     pub ns: Vec<u8>,
+    pub beyond: bool,
+    /// The address the connection leaves from, in the namespace it starts
+    /// in, and the one it arrives from, as the far side sees it.
     pub src: Vec<u8>,
+    pub seen: Vec<u8>,
+    /// The address and port it arrives at: the one asked for, or where a
+    /// namespace on the way translates it to.
+    pub dst: Vec<u8>,
+    pub dport: u16,
+    /// The port it arrives from, where a namespace on the way translates
+    /// the socket's.
+    pub sport: Option<u16>,
+}
+
+/// The interfaces of the namespace whose record is `ns` (empty: the
+/// initial one, the Mac's and fwe's links there).
+pub fn interfaces_of(ns: &[u8]) -> Vec<Interface> {
+    if ns.is_empty() {
+        let mut v = crate::host::interfaces();
+        v.extend(interfaces(ns));
+        return v;
+    }
+    match Record::<crate::ns::Net>::join(ns, 0) {
+        Ok(n) => crate::netlink::namespace_interfaces(&n.get(), ns),
+        Err(_) => interfaces(ns),
+    }
+}
+
+/// The route the namespace whose record is `ns`, of interfaces `ifs`,
+/// takes to `dst`.
+fn route_in(ns: &[u8], ifs: &[Interface], dst: &[u8]) -> Result<crate::routes::Route, i32> {
+    let routes = crate::routes::table(ifs, &main_routes(ns, ifs));
+    crate::routes::lookup(&routes, dst).cloned().ok_or(errno::ENETUNREACH)
+}
+
+/// Whether the namespace whose record is `ns` forwards IPv4 or IPv6
+/// (`v6`) packets not its own (`net.ipv4.ip_forward`,
+/// `net.ipv6.conf.all.forwarding`).
+fn forwards(ns: &[u8], v6: bool) -> bool {
+    let path: &[u8] = if v6 { b"net/ipv6/conf/all/forwarding" } else { b"net/ipv4/ip_forward" };
+    let rec = if ns.is_empty() { None } else { Record::<crate::ns::Net>::join(ns, 0).ok() };
+    if !ns.is_empty() && rec.is_none() {
+        return false;
+    }
+    crate::sysctl::net_number(rec.as_ref(), path) == Some(1)
+}
+
+/// The interface of `ifs` whose index is `index`, as a hook sees it.
+fn iface(ifs: &[Interface], index: u32) -> Option<crate::nfeval::Iface> {
+    let f = ifs.iter().find(|f| f.index == index)?;
+    Some(crate::nfeval::Iface {
+        index,
+        name: f.name.clone(),
+        kind: f.kind.clone(),
+        loopback: f.hw_type == 772,
+    })
+}
+
+/// A namespace's routes, as its rules ask of them (`fib`, `addrtype`).
+struct NsRoutes<'a> {
+    ns: &'a [u8],
+    ifs: &'a [Interface],
+}
+
+impl crate::nfeval::Routes for NsRoutes<'_> {
+    fn addr_type(&self, a: &[u8]) -> u8 {
+        // `RTN_UNREACHABLE` where there is no route.
+        route_in(self.ns, self.ifs, a).map_or(7, |r| r.kind)
+    }
+    fn route(&self, a: &[u8]) -> Option<crate::nfeval::Iface> {
+        iface(self.ifs, route_in(self.ns, self.ifs, a).ok()?.oif)
+    }
+    fn addr_of(&self, index: u32, v6: bool) -> Option<Vec<u8>> {
+        let f = self.ifs.iter().find(|f| f.index == index)?;
+        let n = if v6 { 16 } else { 4 };
+        f.addrs.iter().find(|a| a.addr.len() == n).map(|a| a.addr.clone())
+    }
+}
+
+/// Run hook `hook` of the namespace whose record is `ns` (of interfaces
+/// `ifs`) over packet `p`, translating it as a NAT chain binds it (`nat`:
+/// that kind is not bound yet): the error a sender sees where it is
+/// dropped (`dropped`) or rejected.
+fn run_hook(
+    ns: &[u8],
+    ifs: &[Interface],
+    hook: u32,
+    nat: bool,
+    p: &mut crate::nfeval::Packet,
+    dropped: i32,
+) -> Result<(), i32> {
+    use crate::nfeval::{Nat, Outcome};
+    let Some(rs) = crate::nftables::ruleset(ns) else { return Ok(()) };
+    let rs = rs.get();
+    if rs.tables.is_empty() {
+        return Ok(());
+    }
+    let routes = NsRoutes { ns, ifs };
+    let nat = match crate::nfeval::hook(&rs, hook, p, nat, &routes) {
+        Outcome::Accept(None) => return Ok(()),
+        Outcome::Accept(Some(n)) => n,
+        Outcome::Drop => return Err(dropped),
+        Outcome::Reject(e) => return Err(e),
+    };
+    let v6 = p.v6;
+    match nat {
+        Nat::Dnat(addr, port) => {
+            p.daddr = addr.unwrap_or_else(|| p.daddr.clone());
+            p.dport = port.unwrap_or(p.dport);
+            p.dnat = true;
+        }
+        Nat::Redirect(port) => {
+            // To this host: its loopback for one of its own, else the
+            // address it came in on.
+            p.daddr = match &p.iif {
+                Some(i) if hook == crate::nfeval::PREROUTING => {
+                    crate::nfeval::Routes::addr_of(&routes, i.index, v6).ok_or(dropped)?
+                }
+                _ if v6 => crate::netlink::LOOPBACK_V6.to_vec(),
+                _ => vec![127, 0, 0, 1],
+            };
+            p.dport = port.unwrap_or(p.dport);
+            p.dnat = true;
+        }
+        Nat::Snat(addr, port) => {
+            p.saddr = addr.unwrap_or_else(|| p.saddr.clone());
+            p.sport = port.unwrap_or(p.sport);
+        }
+        Nat::Masquerade(port) => {
+            let out = p.oif.as_ref().map(|o| o.index).ok_or(dropped)?;
+            p.saddr = crate::nfeval::Routes::addr_of(&routes, out, v6).ok_or(dropped)?;
+            p.sport = port.unwrap_or(p.sport);
+        }
+    }
+    Ok(())
+}
+
+/// The most namespaces a connection passes through, as a packet's hop
+/// limit would end it.
+const HOPS: usize = 16;
+
+/// Where address `dst`, port `dport` is from the namespace whose record
+/// is `ns`, for a connection of `proto` from a socket bound to address
+/// `bound` (if not the wildcard) and port `sport` (0: none yet), as Linux
+/// routes and filters its first packet there:
+///
+/// - **routes:** by the namespace's route, to the namespace on that
+///   link's network segment that has the address or the route's gateway;
+///   through a gateway's namespace by its own route, if it forwards;
+///   through the initial namespace's own (the Mac's) routes, to the Mac's
+///   networks beyond, for a connection that leaves from one of the Mac's
+///   own addresses (translated so by a rule: a reply to any other would
+///   not find its way back);
+/// - **rules** ([`crate::nfeval`]): each namespace's on the way, at its
+///   hooks (`output` and `postrouting` where it starts; `prerouting`,
+///   then `input`, or `forward` and `postrouting`, in each it reaches),
+///   translating its addresses and ports as they bind it.
+///
+/// `ENETUNREACH` where a namespace has no route, `EHOSTUNREACH` where
+/// nothing on the segment has the address or gateway (or the hops run
+/// out), `ETIMEDOUT` where a namespace that does not forward, or a rule,
+/// drops it on the way, `EPERM` where a rule drops it where it starts; a
+/// rule that rejects it, its error.
+pub fn reach(
+    ns: &[u8],
+    proto: u8,
+    dst: &[u8],
+    dport: u16,
+    bound: Option<&[u8]>,
+    sport: u16,
+) -> Result<Reach, i32> {
+    use crate::nfeval::{FORWARD, INPUT, OUTPUT, POSTROUTING, PREROUTING};
+    let v6 = dst.len() == 16;
+    let mut p = crate::nfeval::Packet {
+        v6,
+        proto,
+        daddr: dst.to_vec(),
+        dport,
+        sport,
+        ..Default::default()
+    };
+    let mut at = ns.to_vec();
+    let mut ifs = interfaces_of(&at);
+    let mut r = route_in(&at, &ifs, dst)?;
+    let local = |r: &crate::routes::Route| r.kind == crate::routes::RTN_LOCAL;
+    let src = match bound {
+        Some(b) => b.to_vec(),
+        None if local(&r) => r.prefsrc.clone().unwrap_or_else(|| dst.to_vec()),
+        None => r
+            .prefsrc
+            .clone()
+            .or_else(|| crate::routes::source(&ifs, r.oif, dst))
+            .ok_or(errno::ENETUNREACH)?,
+    };
+    p.saddr = src.clone();
+    p.oif = iface(&ifs, r.oif);
+    p.orig = (p.saddr.clone(), p.daddr.clone(), p.sport, p.dport);
+    let rules = |at: &[u8]| crate::nftables::any(at);
+    if rules(&at) {
+        run_hook(&at, &ifs, OUTPUT, true, &mut p, errno::EPERM)?;
+        if p.daddr != dst {
+            r = route_in(&at, &ifs, &p.daddr)?;
+            p.oif = iface(&ifs, r.oif);
+        }
+        run_hook(&at, &ifs, POSTROUTING, true, &mut p, errno::EPERM)?;
+    }
+    let done = |at: Vec<u8>, beyond: bool, p: &crate::nfeval::Packet| Reach {
+        ns: at,
+        beyond,
+        src: src.clone(),
+        seen: p.saddr.clone(),
+        dst: p.daddr.clone(),
+        dport: p.dport,
+        sport: (p.sport != sport).then_some(p.sport),
+    };
+    if local(&r) {
+        if rules(&at) {
+            // Delivered through the loopback; its translations are bound.
+            p.iif = ifs.iter().find(|f| f.hw_type == 772).and_then(|f| iface(&ifs, f.index));
+            p.oif = None;
+            run_hook(&at, &ifs, PREROUTING, false, &mut p, errno::ETIMEDOUT)?;
+            run_hook(&at, &ifs, INPUT, false, &mut p, errno::ETIMEDOUT)?;
+        }
+        return Ok(done(at, false, &p));
+    }
+    let all = all();
+    for _ in 0..HOPS {
+        let Some(link) = all.iter().find(|l| l.ns == at && l.index == r.oif) else {
+            // One of the Mac's interfaces: its networks beyond, for a
+            // connection from one of its own addresses.
+            if at.is_empty() {
+                let mac = crate::host::interfaces()
+                    .iter()
+                    .any(|f| f.addrs.iter().any(|a| a.addr == p.saddr));
+                if !mac {
+                    return Err(errno::ETIMEDOUT);
+                }
+                return Ok(done(at, true, &p));
+            }
+            return Err(errno::ENETUNREACH);
+        };
+        let next = r.gateway.clone().unwrap_or_else(|| p.daddr.clone());
+        let owner = segment(&all, link.id)
+            .into_iter()
+            .find(|l| {
+                l.id != link.id && l.master == 0 && l.up && l.addrs.iter().any(|a| a.addr == next)
+            })
+            .ok_or(errno::EHOSTUNREACH)?;
+        at = owner.ns.clone();
+        ifs = interfaces_of(&at);
+        // A connection of this namespace's own, as its conntrack sees it.
+        p.iif = iface(&ifs, owner.index);
+        p.oif = None;
+        p.orig = (p.saddr.clone(), p.daddr.clone(), p.sport, p.dport);
+        p.dnat = false;
+        if rules(&at) {
+            run_hook(&at, &ifs, PREROUTING, true, &mut p, errno::ETIMEDOUT)?;
+        }
+        r = route_in(&at, &ifs, &p.daddr)?;
+        if local(&r) {
+            if rules(&at) {
+                run_hook(&at, &ifs, INPUT, true, &mut p, errno::ETIMEDOUT)?;
+            }
+            return Ok(done(at, false, &p));
+        }
+        if !forwards(&at, v6) {
+            return Err(errno::ETIMEDOUT);
+        }
+        p.oif = iface(&ifs, r.oif);
+        if rules(&at) {
+            run_hook(&at, &ifs, FORWARD, false, &mut p, errno::ETIMEDOUT)?;
+            run_hook(&at, &ifs, POSTROUTING, true, &mut p, errno::ETIMEDOUT)?;
+        }
+    }
+    Err(errno::EHOSTUNREACH)
 }
 
 /// The links joined to link `from` (it among them) through veth pairs and
@@ -647,31 +1079,6 @@ fn segment(all: &[Link], from: u64) -> Vec<&Link> {
         }
     }
     out
-}
-
-/// Where address `dst` (not a loopback one) is from namespace `ns`, whose
-/// interfaces (`lo` among them) are `ifs`: one of its own, or another
-/// namespace's on the network segment of the link its route to `dst`
-/// takes. `ENETUNREACH` where no route goes, `EHOSTUNREACH` where nothing
-/// on the segment has the address.
-pub fn reach(ns: &[u8], ifs: &[Interface], dst: &[u8]) -> Result<Reach, i32> {
-    let routes = crate::routes::table(ifs, &connected(ifs));
-    let r = crate::routes::lookup(&routes, dst).ok_or(errno::ENETUNREACH)?;
-    if r.kind == crate::routes::RTN_LOCAL {
-        return Ok(Reach { ns: ns.to_vec(), src: dst.to_vec() });
-    }
-    let src = r
-        .prefsrc
-        .clone()
-        .or_else(|| crate::routes::source(ifs, r.oif, dst))
-        .ok_or(errno::ENETUNREACH)?;
-    let all = all();
-    let from = all.iter().find(|l| l.ns == ns && l.index == r.oif).ok_or(errno::ENETUNREACH)?;
-    segment(&all, from.id)
-        .into_iter()
-        .find(|l| l.id != from.id && l.master == 0 && l.up && l.addrs.iter().any(|a| a.addr == dst))
-        .map(|l| Reach { ns: l.ns.clone(), src })
-        .ok_or(errno::EHOSTUNREACH)
 }
 
 /// A socket's path to another address of fwe's namespaces than a
@@ -817,7 +1224,9 @@ mod tests {
 
     /// A fresh namespace record and its directory, a live namespace.
     fn ns() -> (Record<Net>, Vec<u8>) {
-        let r = Record::fresh("net", Net::default()).unwrap();
+        let mut n = Net::default();
+        n.set_lo_up(true);
+        let r = Record::fresh("net", n).unwrap();
         let dir = r.dir().to_vec();
         LIVE.lock().unwrap().insert(dir.clone());
         (r, dir)
@@ -827,12 +1236,17 @@ mod tests {
         IfAddr { addr: a.to_vec(), prefix, broadcast: None }
     }
 
-    /// A namespace's interfaces as netns sees them: `lo` up, then its
-    /// links.
-    fn ifs(ns: &[u8]) -> Vec<Interface> {
-        let mut n = Net::default();
-        n.set_lo_up(true);
-        crate::netlink::namespace_interfaces(&n, ns)
+    /// Namespace `ns` reached from `src`.
+    fn reached(ns: &[u8], src: [u8; 4], dst: [u8; 4]) -> Reach {
+        Reach {
+            ns: ns.to_vec(),
+            beyond: false,
+            src: src.to_vec(),
+            seen: src.to_vec(),
+            dst: dst.to_vec(),
+            dport: 80,
+            sport: None,
+        }
     }
 
     /// Two namespaces joined by a veth pair reach each other's addresses
@@ -850,21 +1264,21 @@ mod tests {
         add_addr(&b, ib, v4([10, 0, 0, 2], 24), false).unwrap();
         assert_eq!(add_addr(&b, ib, v4([10, 0, 0, 2], 24), false), Err(errno::EEXIST));
         // Down: no route.
-        assert_eq!(reach(&a, &ifs(&a), &[10, 0, 0, 2]), Err(errno::ENETUNREACH));
+        assert_eq!(reach(&a, 6, &[10, 0, 0, 2], 80, None, 0), Err(errno::ENETUNREACH));
         change(&a, ia, &[Change::Up(true)]).unwrap();
         // Up, its other end down: no carrier.
-        assert_eq!(reach(&a, &ifs(&a), &[10, 0, 0, 2]), Err(errno::EHOSTUNREACH));
+        assert_eq!(reach(&a, 6, &[10, 0, 0, 2], 80, None, 0), Err(errno::EHOSTUNREACH));
         change(&b, ib, &[Change::Up(true)]).unwrap();
         assert_eq!(
-            reach(&a, &ifs(&a), &[10, 0, 0, 2]),
-            Ok(Reach { ns: b.clone(), src: vec![10, 0, 0, 1] })
+            reach(&a, 6, &[10, 0, 0, 2], 80, None, 0),
+            Ok(reached(&b, [10, 0, 0, 1], [10, 0, 0, 2]))
         );
         assert_eq!(
-            reach(&b, &ifs(&b), &[10, 0, 0, 2]),
-            Ok(Reach { ns: b.clone(), src: vec![10, 0, 0, 2] })
+            reach(&b, 6, &[10, 0, 0, 2], 80, None, 0),
+            Ok(reached(&b, [10, 0, 0, 2], [10, 0, 0, 2]))
         );
-        assert_eq!(reach(&a, &ifs(&a), &[10, 0, 0, 3]), Err(errno::EHOSTUNREACH));
-        assert_eq!(reach(&a, &ifs(&a), &[10, 0, 1, 2]), Err(errno::ENETUNREACH));
+        assert_eq!(reach(&a, 6, &[10, 0, 0, 3], 80, None, 0), Err(errno::EHOSTUNREACH));
+        assert_eq!(reach(&a, 6, &[10, 0, 1, 2], 80, None, 0), Err(errno::ENETUNREACH));
         let shown = &interfaces(&a)[0];
         assert_eq!(shown.flags & (IFF_UP | IFF_RUNNING), IFF_UP | IFF_RUNNING);
         assert_eq!((shown.kind.as_slice(), shown.link), (&b"veth"[..], ib));
@@ -895,16 +1309,16 @@ mod tests {
             change(n, i, &[Change::Up(true)]).unwrap();
         }
         // The bridge down: the segment ends at its ports.
-        assert_eq!(reach(&a, &ifs(&a), &[10, 1, 0, 2]), Err(errno::EHOSTUNREACH));
+        assert_eq!(reach(&a, 6, &[10, 1, 0, 2], 80, None, 0), Err(errno::EHOSTUNREACH));
         change(&hub, br, &[Change::Up(true)]).unwrap();
         assert_eq!(
-            reach(&a, &ifs(&a), &[10, 1, 0, 2]),
-            Ok(Reach { ns: b.clone(), src: vec![10, 1, 0, 1] })
+            reach(&a, 6, &[10, 1, 0, 2], 80, None, 0),
+            Ok(reached(&b, [10, 1, 0, 1], [10, 1, 0, 2]))
         );
         assert_eq!(interfaces(&hub)[2].master, br);
         // A port taken out of the bridge parts the segment.
         change(&hub, idx(&hub, b"pb"), &[Change::Master(0)]).unwrap();
-        assert_eq!(reach(&a, &ifs(&a), &[10, 1, 0, 2]), Err(errno::EHOSTUNREACH));
+        assert_eq!(reach(&a, 6, &[10, 1, 0, 2], 80, None, 0), Err(errno::EHOSTUNREACH));
     }
 
     /// A link moved to another namespace goes down and loses its

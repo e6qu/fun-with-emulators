@@ -2130,7 +2130,19 @@ impl<P: Platform> Kernel<P> {
                             .collect::<Vec<_>>()
                     })
                     .collect(),
-                None => host_ipv4_addrs(),
+                None => {
+                    let mut v = host_ipv4_addrs();
+                    for f in crate::netlinks::interfaces(b"") {
+                        for a in f.addrs.iter() {
+                            let Ok(addr) = <[u8; 4]>::try_from(&a.addr[..]) else { continue };
+                            let mask = (u32::MAX.checked_shl(32 - u32::from(a.prefix)))
+                                .unwrap_or(0)
+                                .to_be_bytes();
+                            v.push((f.name.clone(), addr, mask));
+                        }
+                    }
+                    v
+                }
             };
             return ifconf(arg, &addrs);
         }
@@ -2148,11 +2160,21 @@ impl<P: Platform> Kernel<P> {
             sin[4..8].copy_from_slice(&a);
             uaccess::write(arg + 16, sin)
         };
-        if let Some(net) = net {
-            let ifs = crate::netlink::namespace_interfaces(&net.get(), net.dir());
-            let admin = |s: &Self| {
-                s.creds.has_in(&crate::ns::owner_dir(net.dir()), crate::caps::CAP_NET_ADMIN)
+        // A namespace of fwe's, or a link of fwe's in the initial one.
+        let link_named = || {
+            let index = u32::from_ne_bytes(ifr[16..20].try_into().unwrap());
+            crate::netlinks::interfaces(b"")
+                .into_iter()
+                .any(|f| if req == SIOCGIFNAME { f.index == index } else { f.name == name })
+        };
+        if net.is_some() || link_named() {
+            let dir = net.as_ref().map_or(Vec::new(), |n| n.dir().to_vec());
+            let ifs = match &net {
+                Some(n) => crate::netlink::namespace_interfaces(&n.get(), n.dir()),
+                None => crate::netlinks::interfaces(b""),
             };
+            let owner = if dir.is_empty() { Vec::new() } else { crate::ns::owner_dir(&dir) };
+            let admin = |s: &Self| s.creds.has_in(&owner, crate::caps::CAP_NET_ADMIN);
             if req == SIOCGIFNAME {
                 let index = u32::from_ne_bytes(ifr[16..20].try_into().unwrap());
                 let Some(f) = ifs.iter().find(|f| f.index == index) else {
@@ -2175,17 +2197,16 @@ impl<P: Platform> Kernel<P> {
                 SIOCSIFFLAGS | SIOCSIFMTU if !admin(self) => err(errno::EPERM),
                 SIOCSIFFLAGS => {
                     let up = u16::from_ne_bytes(ifr[16..18].try_into().unwrap()) & IFF_UP != 0;
-                    let r = if is_lo {
-                        net.update(|n| {
+                    let r = match (&net, is_lo) {
+                        (Some(net), true) => net.update(|n| {
                             n.set_lo_up(up);
                             Ok(())
-                        })
-                    } else {
-                        crate::netlinks::change(
-                            net.dir(),
+                        }),
+                        _ => crate::netlinks::change(
+                            &dir,
                             f.index,
                             &[crate::netlinks::Change::Up(up)],
-                        )
+                        ),
                     };
                     match r {
                         Ok(()) => 0,
@@ -2206,17 +2227,16 @@ impl<P: Platform> Kernel<P> {
                     if mtu < 68 {
                         return err(errno::EINVAL);
                     }
-                    let r = if is_lo {
-                        net.update(|n| {
+                    let r = match (&net, is_lo) {
+                        (Some(net), true) => net.update(|n| {
                             n.lo_mtu = mtu as u32;
                             Ok(())
-                        })
-                    } else {
-                        crate::netlinks::change(
-                            net.dir(),
+                        }),
+                        _ => crate::netlinks::change(
+                            &dir,
                             f.index,
                             &[crate::netlinks::Change::Mtu(mtu as u32)],
-                        )
+                        ),
                     };
                     match r {
                         Ok(()) => 0,

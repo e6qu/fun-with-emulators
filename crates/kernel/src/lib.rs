@@ -84,6 +84,8 @@ pub mod net;
 pub mod netlink;
 pub mod netlinks;
 pub mod netns;
+pub mod nfeval;
+pub mod nftables;
 pub mod ns;
 pub mod nsfd;
 pub mod nsops;

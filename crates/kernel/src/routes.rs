@@ -55,7 +55,7 @@ pub struct Route {
 }
 
 /// Whether `a` is in the network `net`/`prefix`.
-fn within(a: &[u8], net: &[u8], prefix: u8) -> bool {
+pub fn within(a: &[u8], net: &[u8], prefix: u8) -> bool {
     a.len() == net.len()
         && a.iter().zip(net).enumerate().all(|(i, (x, y))| {
             let bits = (prefix as usize).saturating_sub(i * 8).min(8);
