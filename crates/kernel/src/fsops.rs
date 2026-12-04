@@ -876,7 +876,11 @@ impl<P: Platform> Kernel<P> {
                         // A `proc` mount's root lists what its options do
                         // not hide from the reader.
                         let (m, fs_path) = self.fs().mount_of_ns(&at);
-                        if m.fstype == crate::mounts::FsType::Proc && fs_path == b"/" {
+                        let kept = self.fs().in_kept_mount(dirfd as i32, &path);
+                        if kept.is_none()
+                            && m.fstype == crate::mounts::FsType::Proc
+                            && fs_path == b"/"
+                        {
                             entries.retain(|(n, _)| {
                                 n == b"."
                                     || n == b".."
@@ -884,7 +888,11 @@ impl<P: Platform> Kernel<P> {
                                         != Some(errno::ENOENT)
                             });
                         }
-                        let fs_path = self.fs().synthetic_fs_path(&m, &fs_path);
+                        // Through a descriptor whose mount left its place:
+                        // that mount's (the new one's path leads elsewhere
+                        // too, so paths relative to it stay in it).
+                        let fs_path =
+                            kept.unwrap_or_else(|| self.fs().synthetic_fs_path(&m, &fs_path));
                         let fd = crate::synthdir::open(at, fs_path, entries);
 
                         let fd = self.synthetic_fd(fd, dirfd as i32, &path);

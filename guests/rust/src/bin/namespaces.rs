@@ -60,6 +60,8 @@ unsafe extern "C" {
     fn getuid() -> u32;
     fn getgid() -> u32;
     fn setuid(uid: u32) -> i32;
+    fn setgid(gid: u32) -> i32;
+    fn setgroups(n: usize, list: *const u32) -> i32;
     fn getpid() -> i32;
     fn getppid() -> i32;
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
@@ -581,6 +583,99 @@ fn main() {
                 0
             });
             println!("child exited {code}");
+        }
+        // bubblewrap's start: `/proc` opened (`O_PATH`) before the clone
+        // that makes every namespace (cgroup's `0x0200_0000`), as `nobody`;
+        // in the child, its
+        // own directory through it (`openat(proc, "self")`), whose
+        // `uid_map` it writes.
+        Some("procself-pidns") => {
+            const O_PATH: i32 = 0o10000000;
+            const O_WRONLY: i32 = 1;
+            // As `nobody`, as a browser's image loaders are.
+            // SAFETY: plain calls.
+            let dropped = unsafe {
+                setgroups(0, std::ptr::null()) == 0 && setgid(65534) == 0 && setuid(65534) == 0
+            };
+            println!("as nobody: {dropped}");
+            // SAFETY: a NUL-terminated path.
+            let proc = unsafe { openat(-100, c"/proc".as_ptr(), O_PATH) };
+            // `--unshare-all`'s namespaces.
+            let all = CLONE_NEWUSER
+                | CLONE_NEWIPC
+                | CLONE_NEWPID
+                | CLONE_NEWNET
+                | CLONE_NEWUTS
+                | CLONE_NEWNS
+                | 0x0200_0000;
+            let pid = clone_child(all, || {
+                // Mapped (as root, `nobody` outside), as bubblewrap maps
+                // itself first; then its `/proc` gone from its tree, as
+                // bubblewrap's is once it has pivoted into its new root
+                // and let the old go.
+                let mapped = std::fs::write("/proc/self/setgroups", "deny").is_ok()
+                    && std::fs::write("/proc/self/uid_map", "0 65534 1").is_ok()
+                    && std::fs::write("/proc/self/gid_map", "0 65534 1").is_ok();
+                println!("mapped: {mapped}");
+                // SAFETY: plain calls with NUL-terminated paths.
+                let detached = unsafe {
+                    mount(
+                        std::ptr::null(),
+                        c"/".as_ptr(),
+                        std::ptr::null(),
+                        MS_REC | MS_PRIVATE,
+                        std::ptr::null(),
+                    ) == 0
+                        && mount(
+                            c"/newroot".as_ptr(),
+                            c"/newroot".as_ptr(),
+                            std::ptr::null(),
+                            MS_BIND | MS_REC,
+                            std::ptr::null(),
+                        ) == 0
+                        && chdir(c"/newroot".as_ptr()) == 0
+                        && syscall(
+                            SYS_PIVOT_ROOT,
+                            c"/newroot".as_ptr(),
+                            c"/newroot/oldroot".as_ptr(),
+                        ) == 0
+                        && chdir(c"/".as_ptr()) == 0
+                        && umount2(c"/oldroot".as_ptr(), MNT_DETACH) == 0
+                };
+                println!("/proc detached: {detached}");
+                // A user namespace inside, mapped through it as bubblewrap
+                // maps its second: `nobody` inside, its root outside.
+                // SAFETY: a plain call.
+                let inner = unsafe { unshare(CLONE_NEWUSER) } == 0;
+                // SAFETY: plain calls with NUL-terminated paths.
+                let dir = unsafe { openat(proc, c"self".as_ptr(), O_PATH) };
+                let dir_errno = if dir < 0 { errno() } else { 0 };
+                let write = |name: &std::ffi::CStr, text: &str| {
+                    // SAFETY: plain calls; `text` is valid for its length.
+                    unsafe {
+                        let fd = openat(dir, name.as_ptr(), O_WRONLY);
+                        fd >= 0
+                            && write(fd, text.as_ptr().cast(), text.len()) == text.len() as isize
+                    }
+                };
+                let mapped = write(c"setgroups", "deny")
+                    && write(c"uid_map", "65534 0 1")
+                    && write(c"gid_map", "65534 0 1");
+                println!(
+                    "in the child, pid {}: a user namespace inside: {inner}, its directory \
+                     through /proc opened before: {}, mapped through it: {mapped}, uid {}",
+                    // SAFETY: plain calls.
+                    unsafe { getpid() },
+                    if dir >= 0 { "opened".to_string() } else { format!("errno {dir_errno}") },
+                    // SAFETY: as above.
+                    unsafe { getuid() },
+                );
+                0
+            });
+            let mut status = 0;
+            // SAFETY: a plain call.
+            unsafe { waitpid(pid, &mut status, 0) };
+            println!("child exited {}", (status >> 8) & 0xff);
         }
         // A container's root, as crun makes it: a bind mount of the new
         // root onto itself, `pivot_root(".", ".")`, and the old root

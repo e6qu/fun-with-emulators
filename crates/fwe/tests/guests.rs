@@ -9734,6 +9734,21 @@ fn procfs_self_is_a_link_wherever_procfs_is_mounted() {
     assert_eq!(namespaces("procself"), want);
 }
 
+/// A process in pid and user namespaces of its own reaches its directory
+/// through a `/proc` opened before its clone and since gone from its
+/// mount tree, as bubblewrap does to write its maps once it has pivoted
+/// into its new root (glycin's image loaders, which GTK's programs use,
+/// run in it): a descriptor keeps its mount.
+#[test]
+fn procfs_self_through_a_proc_opened_before_a_pid_namespace() {
+    assert_eq!(
+        namespaces("procself-pidns"),
+        "as nobody: true\nmapped: true\n/proc detached: true\n\
+         in the child, pid 1: a user namespace inside: true, its directory through /proc \
+         opened before: opened, mapped through it: true, uid 65534\nchild exited 0\n"
+    );
+}
+
 /// The root a container runtime makes: `pivot_root(".", ".")` onto a bind
 /// mount of the new root, then the old root unmounted.
 #[test]

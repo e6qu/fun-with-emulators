@@ -1987,9 +1987,27 @@ impl Fs {
         proc_target_of(&self.synthetic_path(dirfd, path)?)
     }
 
+    /// The path in fwe's synthetic tree (`/proc/...`, `/sys/...`) of
+    /// `path` relative to a descriptor whose mount is no longer where it
+    /// was opened (a detached tree of `proc` or `sysfs`, or a synthetic
+    /// directory its path no longer leads to): a descriptor keeps its
+    /// mount, and a path relative to it stays in that filesystem.
+    pub(crate) fn in_kept_mount(&self, dirfd: i32, path: &[u8]) -> Option<Vec<u8>> {
+        if path.first() == Some(&b'/')
+            || (crate::mountapi::detached_synthetic(dirfd).is_none()
+                && self.synthetic_dir_off_path(dirfd).is_none())
+        {
+            return None;
+        }
+        self.absolute(dirfd, path)
+    }
+
     /// The path in fwe's synthetic tree (`/proc/...`, `/sys/...`) that
     /// `path` names, if it is in a `proc` or `sysfs` mount.
     fn synthetic_path(&self, dirfd: i32, path: &[u8]) -> Option<Vec<u8>> {
+        if let Some(kept) = self.in_kept_mount(dirfd, path) {
+            return Some(kept);
+        }
         let ns = self.absolute_ns(dirfd, path)?;
         let (m, fs_path) = self.mount_of_ns(&ns);
         match m.fstype {

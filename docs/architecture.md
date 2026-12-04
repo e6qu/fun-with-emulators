@@ -2833,7 +2833,10 @@ records they are kept in (`crates/kernel/src/shared.rs`, collected by
   - A directory of fwe's `/proc` or `/sys` open past its mount's lazy
     unmounting (or with another mounted over it) keeps its filesystem: a
     path relative to it is looked up there (`synthdir`'s path in its
-    filesystem), as Linux's descriptor keeps its mount.
+    filesystem), and a directory opened through it keeps it too, as
+    Linux's descriptor keeps its mount (bubblewrap maps its inner user
+    namespace through `/proc/self` of a `/proc` it opened before
+    pivoting into its new root and letting the old one go).
   - `pivot_root` replaces the mount at the caller's root, the namespace's
     or a chroot's.
   - A `chroot` that leaves the working directory outside the new root has
