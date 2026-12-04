@@ -2415,6 +2415,73 @@ fn c_guest_prints_on(libc: Libc, name: &str, args: &[&str], want: &str) {
     assert_eq!(out.status.code(), Some(0));
 }
 
+/// A userland's session (`fwe -r`, `guests/c/session.c`): its program is
+/// found in Linux's `PATH` in its root and named as typed; it starts in
+/// the home of the root's `root` user, with that account's `HOME`, `SHELL`
+/// and names, Linux's `PATH`, `LANG` `C.UTF-8`, the Mac's `TERM`,
+/// fwe.toml's `[env]` and `-e`'s, and none of fwe's own environment. One
+/// argument with a space is a command line for `/bin/sh -c`; none is a
+/// login shell. fwe.toml's `cwd` is where it starts.
+#[test]
+fn a_userlands_session_is_a_linux_login() {
+    let prog = build_c_dynamic("session", Libc::Musl, true);
+    let land = std::env::temp_dir().join(format!("fwe-userland-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&land);
+    std::fs::create_dir_all(&land).unwrap();
+    let root = land.join("linux");
+    std::fs::rename(libc_rootfs(Libc::Musl, "userland-root"), &root).unwrap();
+    for d in ["usr/bin", "bin", "etc", "root", "work"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    std::fs::copy(&prog, root.join("usr/bin/session")).unwrap();
+    std::fs::copy(&prog, root.join("bin/sh")).unwrap();
+    std::fs::write(root.join("etc/passwd"), "root:x:0:0:root:/root:/bin/sh\n").unwrap();
+    let config = |extra: &str| {
+        let text = format!("root = \"linux\"\n{extra}[env]\nEDITOR = \"vi\"\n");
+        std::fs::write(land.join("fwe.toml"), text).unwrap();
+    };
+    config("");
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("-r").arg(&land).args(["-e", "FROM_E=given"]).args(args);
+        cmd.env("TERM", "xterm-fwe").env("FWE_LEAK", "1").env("HOME", "/Users/nobody");
+        let out = run_bounded(cmd);
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        stdout(&out)
+    };
+    let session = "HOME=/root\nUSER=root\nLOGNAME=root\nSHELL=/bin/sh\n\
+                   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n\
+                   LANG=C.UTF-8\nTERM=xterm-fwe\nEDITOR=vi\nFROM_E=given\n";
+    assert_eq!(
+        run(&["session", "a", "b c"]),
+        format!("argv[0] session\nargv[1] a\nargv[2] b c\ncwd /root\n{session}")
+    );
+    assert_eq!(
+        run(&["session one two"]),
+        format!("argv[0] sh\nargv[1] -c\nargv[2] session one two\ncwd /root\n{session}")
+    );
+    assert_eq!(run(&[]), format!("argv[0] -sh\ncwd /root\n{session}"));
+    config("cwd = \"/work\"\n");
+    assert_eq!(
+        run(&["/usr/bin/session"]),
+        format!("argv[0] /usr/bin/session\ncwd /work\n{session}")
+    );
+
+    // A program the PATH has not, and a key fwe.toml does not take.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("-r").arg(&land).arg("nope");
+    let out = run_bounded(cmd);
+    assert_eq!(out.status.code(), Some(127));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no nope in the userland's PATH"));
+    config("user = \"me\"\n");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("-r").arg(&land).arg("session");
+    let out = run_bounded(cmd);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no key user"), "{out:?}");
+    let _ = std::fs::remove_dir_all(&land);
+}
+
 /// A process's signal sets in its `status`, and a thread's in its own, as
 /// Linux lists them: what is pending against the main thread and against
 /// the process, each thread's mask, and what the process ignores and
@@ -4765,9 +4832,8 @@ fn pulling_again_updates_the_root() {
 }
 
 /// The user guide's tested recipes (`docs/user-guide.md`), run as written:
-/// each block marked `<!-- tested: NAME -->` runs in `bash` on the host
-/// (after the guide's `linux` function), in order, sharing a home
-/// directory, with `fwe` on the `PATH`, and passes if it prints what the
+/// each block marked `<!-- tested: NAME -->` runs in `bash` on the host,
+/// in order, sharing a home directory, with `fwe` on the `PATH`, and passes if it prints what the
 /// `text` block after it shows. Only where `FWE_PULL_TESTS` is set (CI): they
 /// pull images and run their programs.
 #[test]
@@ -4781,9 +4847,6 @@ fn user_guide_recipes() {
         let end = guide[start..].find("\n```")? + start;
         Some((guide[start..end].trim_start_matches('\n').to_string(), end + 4))
     };
-    let helper_at = guide.find("linux() {").expect("the guide's linux function");
-    let helper_start = guide[..helper_at].rfind("```sh").unwrap();
-    let (helper, _) = block(helper_start, "```sh").unwrap();
     let home = std::env::temp_dir().join(format!("fwe-guide-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
@@ -4799,7 +4862,7 @@ fn user_guide_recipes() {
         let (want, after) = block(after, "```text").unwrap();
         at = after;
         let mut cmd = Command::new("bash");
-        cmd.args(["-euo", "pipefail", "-c", &format!("{helper}\n{script}")]);
+        cmd.args(["-euo", "pipefail", "-c", &script]);
         cmd.env_clear().env("HOME", &home);
         cmd.env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()));
         let out = run_bounded_for(cmd, &[], Duration::from_secs(900));
@@ -5103,9 +5166,9 @@ fn sound_clients_play_on_the_macs_pulseaudio_server() {
 /// `fwe` on the hypervisor stand-in: VM programs are not run on a
 /// development Mac. Their sound goes to a PulseAudio server of the test's
 /// (`PULSEAUDIO`), which the `fwe` on the `PATH` names (`PULSE_SERVER`,
-/// as a Mac's environment can, the README's `env -i` keeping fwe's
-/// environment from the guest); a block marked `sound` has to have played
-/// some once its window has drawn.
+/// as a Mac's environment can, which `fwe -r` passes on to its session as
+/// the Linux name of the Mac's server); a block marked `sound` has to have
+/// played some once its window has drawn.
 #[test]
 fn readme_examples() {
     let Some(display) = std::env::var("FWE_README_DISPLAY").ok() else {
@@ -9155,7 +9218,7 @@ fn display_log() -> String {
 
 /// fwe's display's X server: a guest's X client of its own
 /// (`guests/c/xwindow.c`) connects to `:0`, which starts the display's
-/// Xwayland under fwe (from the root the display keeps for it,
+/// Xwayland under fwe (in the userland the display keeps for it,
 /// `~/Library/Caches/fwe/xwayland`: here a clone of the display tests'
 /// Alpine root); its window is a Mac window, titled as the program titles
 /// it and showing its background's colour; a key typed into it and the
@@ -13582,18 +13645,24 @@ fn fwe_shot(w: &Window, name: &str) -> Option<Shot> {
     Some(Shot { pixels: total, drawn, colours, digest })
 }
 
-/// Xwayland's root for fwe's display, placed where the display looks for
-/// it (`~/Library/Caches/fwe/xwayland`): the display tests' Alpine root,
-/// made ready for an X server (its fonts' indexes), cloned there once.
+/// Xwayland's userland for fwe's display, placed where the display looks
+/// for it (`~/Library/Caches/fwe/xwayland`, its root `xwayland` in it, as
+/// `fwe --pull` names it): the display tests' Alpine root, made ready for
+/// an X server (its fonts' indexes), cloned there once, so that the tests
+/// fetch nothing.
 fn place_xwayland_root() {
     static PLACED: OnceLock<()> = OnceLock::new();
     PLACED.get_or_init(|| {
         let cached = alpine_root("display");
         drop(display_root(&cached, "xwayland"));
-        let xroot = PathBuf::from(std::env::var_os("HOME").expect("HOME"))
+        let land = PathBuf::from(std::env::var_os("HOME").expect("HOME"))
             .join("Library/Caches/fwe/xwayland");
+        let xroot = land.join("xwayland");
         if !xroot.join("usr/bin/Xwayland").is_file() {
-            std::fs::create_dir_all(xroot.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_dir_all(&land);
+            std::fs::create_dir_all(&land).unwrap();
+            std::fs::write(land.join("fwe.toml"), "image = \"alpine:3.24\"\nroot = \"xwayland\"\n")
+                .unwrap();
             run_checked(Command::new("cp").arg("-cpR").arg(&cached).arg(&xroot));
         }
     });

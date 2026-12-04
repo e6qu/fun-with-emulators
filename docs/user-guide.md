@@ -62,29 +62,14 @@ codesign --sign - --force --options runtime \
 ## A Linux userland
 
 Linux programs expect a Linux filesystem around them: their libraries,
-`/etc`, `/usr/bin`. `fwe --pull IMAGE DIR` makes one from a container
-image: it fetches the image's linux/arm64 variant from its registry
-(Docker Hub unless named otherwise) and unpacks it into `DIR`, a new or
-empty directory. `--root DIR` makes that directory the program's `/`.
-
-A program inside the root MUST be named by its path on the Mac. `fwe`
-passes its environment on as it is, so the program SHOULD be given a
-Linux one with `env -i`, as a login would. This guide uses a shell
-function for both:
-
-```sh
-# linux ROOT PROGRAM [ARGS...]: run PROGRAM (a path in ROOT) with ROOT as /.
-linux() {
-  root=$1 prog=$2 fwe=$(command -v fwe); shift 2
-  env -i HOME=/root TERM="${TERM:-dumb}" PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    "$fwe" --root "$root" "$root$prog" "$@"
-}
-```
+`/etc`, `/usr/bin`. A *userland* is a directory holding one, with fwe's
+configuration for it. `fwe -r DIR COMMAND` runs a command in userland
+`DIR`; the first time, `fwe -r ~/debian` makes `~/debian` from Debian
+13's image, and `fwe -r ~/alpine` makes `~/alpine` from Alpine 3.24's:
 
 <!-- tested: debian -->
 ```sh
-fwe --pull debian:trixie ~/debian 2>/dev/null
-linux ~/debian /bin/bash -c 'apt-get update -qq && apt-get install -qq -y cowsay >/dev/null && /usr/games/cowsay -f tux hi | head -2'
+fwe -r ~/debian 'apt-get update -qq && apt-get install -qq -y cowsay >/dev/null && /usr/games/cowsay -f tux hi | head -2'
 ```
 
 ```text
@@ -94,15 +79,64 @@ linux ~/debian /bin/bash -c 'apt-get update -qq && apt-get install -qq -y cowsay
 
 <!-- tested: alpine -->
 ```sh
-fwe --pull alpine:3.24 ~/alpine 2>/dev/null
-linux ~/alpine /bin/sh -c 'apk add -q --no-progress git && git --version | cut -d" " -f1-2'
+fwe -r ~/alpine apk add -q --no-progress git
+fwe -r ~/alpine git --version | cut -d" " -f1-2
 ```
 
 ```text
 git version
 ```
 
-For an interactive shell: `linux ~/debian /bin/bash -l`.
+A command runs as a Linux login session's would:
+
+- **`fwe -r ~/debian`** alone opens the root user's login shell.
+- **A program's name** is looked up in the session's `PATH` inside the
+  userland (`fwe -r ~/debian apt-get update`); a path is the userland's
+  own (`/usr/games/cowsay`).
+- **One argument with a space in it** is a command line, run by the
+  userland's `/bin/sh` (`fwe -r ~/debian 'ls | wc -l'`).
+- **The environment** is Linux's, not the Mac's: the root user's `HOME`,
+  `SHELL`, `USER` and `LOGNAME` from the userland's `/etc/passwd`,
+  Linux's default `PATH`, `LANG=C.UTF-8` (which every Linux C library
+  has built in), the Mac's `TERM` and `COLORTERM`, then the configuration's
+  `[env]`, then each `-e NAME=VALUE` given (`fwe -r ~/debian -e
+  DEBIAN_FRONTEND=noninteractive apt-get upgrade -y`). The display and
+  sound reach it as below.
+- **It starts** in the user's home, `/root`.
+
+The userland's files:
+
+```text
+~/debian/
+  fwe.toml   its configuration
+  debian/    the root filesystem: the session's /
+  state/     fwe's record of the image the root was made from
+  logs/      what --strace writes, unless --strace-file names a file
+```
+
+`fwe.toml` takes these keys, and refuses others:
+
+```toml
+image = "debian:trixie"   # the image fwe --pull makes and updates the root from
+root = "debian"           # the root filesystem: a directory beside fwe.toml
+cwd = "/srv"              # where sessions start (default: the user's home)
+path = "/usr/bin:/bin"    # the sessions' PATH (default: Linux's)
+
+[env]                     # variables the sessions are given
+EDITOR = "vi"
+```
+
+`fwe --pull IMAGE DIR` makes a userland of any image with a linux/arm64
+variant (`ubuntu:24.04`, `ghcr.io/owner/name:tag`), fetched from its
+registry (Docker Hub unless named otherwise) into a new or empty `DIR`,
+or updates userland `DIR` to `IMAGE`. A directory that is itself a root
+an earlier fwe pulled becomes a userland as it is pulled again: its
+files move into `DIR/NAME`, `NAME` being the directory's own.
+
+`fwe --root DIR PROGRAM` runs `PROGRAM`, a path on the Mac inside `DIR`,
+with `DIR` as its `/` and fwe's own environment passed on as it is:
+for a root filesystem by itself, and for scripts that set every variable
+themselves.
 
 Beyond unpacking, `--pull`:
 
@@ -124,16 +158,12 @@ Beyond unpacking, `--pull`:
   hdiutil attach linux.sparseimage    # then pull into /Volumes/linux/...
   ```
 
-Pulling into a root `fwe` pulled before updates it to the image named:
-the layers it already has are not downloaded again, and the root becomes
-exactly the new image, so what was changed inside it is replaced. When
-the image is unchanged, the root is left as it is. A root pulled by an
-earlier `fwe`, which kept no record of its image, is replaced whole; any
-other directory with files is refused.
-
-Any image with a linux/arm64 variant can be pulled the same way
-(`ubuntu:24.04`, `ghcr.io/owner/name:tag`), and any root filesystem
-unpacked into a directory serves.
+Pulling into a userland updates its root to the image named: the layers
+fwe already has are not downloaded again, and the root becomes exactly
+the new image, so what was changed inside it is replaced; `fwe.toml`,
+`state` and `logs` stay. When the image is unchanged, the root is left as
+it is. A root pulled by an earlier `fwe`, which kept no record of its
+image, is replaced whole; any other directory with files is refused.
 
 ## Running programs
 
@@ -155,8 +185,9 @@ unpacked into a directory serves.
 - **Networking** uses the Mac's: a server listening on a port is
   reachable from the Mac on that port, and outgoing connections go out as
   the Mac's do.
-- **Files** outside the root are out of the program's reach. Without
-  `--root`, the program sees the Mac's filesystem as its own.
+- **Files** outside the userland's root are out of the program's reach.
+  Without `-r` or `--root`, the program sees the Mac's filesystem as its
+  own.
 
 ### Programs linked below 4 GiB
 
@@ -181,10 +212,10 @@ VM backend only on a software stand-in for Hypervisor.framework
 `fwe --gvisor` runs a program in [gVisor](https://gvisor.dev), Google's
 Linux kernel in user space, as a container runtime's sandbox does
 (`runsc do`, its Sentry on the systrap platform). The program is a path
-in the root:
+in the root, given with `--root`:
 
 ```sh
-fwe --gvisor --root ~/alpine /bin/sh -c "uname -r; dmesg | head -1 | sed 's/^\[[^]]*\] //'"
+fwe --gvisor --root ~/alpine/alpine /bin/sh -c "uname -r; dmesg | head -1 | sed 's/^\[[^]]*\] //'"
 ```
 
 ```text
@@ -232,8 +263,8 @@ beside it and named in its `containers.conf`. The 16 KiB port, from
 
 ```sh
 build=~/Library/Caches/fwe/gvisor/"$(fwe --version | cut -d' ' -f2)"/asahi-16k
-cp -cpR "$build/runsc" "$build/gvisor-bin" ~/alpine/usr/local/bin/
-printf '[engine.runtimes]\nrunsc = ["/usr/local/bin/runsc"]\n' >> ~/alpine/etc/containers/containers.conf
+cp -cpR "$build/runsc" "$build/gvisor-bin" ~/alpine/alpine/usr/local/bin/
+printf '[engine.runtimes]\nrunsc = ["/usr/local/bin/runsc"]\n' >> ~/alpine/alpine/etc/containers/containers.conf
 ```
 
 Then `podman --runtime runsc` runs a container in gVisor, with
@@ -245,9 +276,8 @@ Windows programs built for ARM64 run through Alpine's Wine, in the VM.
 Wine's own Notepad, on the display ([below](#programs-with-windows)):
 
 ```sh
-linux ~/alpine /bin/sh -c 'apk add -q wine font-dejavu'
-env -i HOME=/root PATH=/usr/bin:/bin DISPLAY="$DISPLAY" \
-  "$(command -v fwe)" --vm --root ~/alpine ~/alpine/bin/sh -c 'wine notepad'
+fwe -r ~/alpine apk add -q wine font-dejavu
+fwe --vm -r ~/alpine wine notepad
 ```
 
 A program of your own runs as `wine /path/in/the/root/program.exe`.
@@ -281,9 +311,8 @@ is sent with yours, from `~/.Xauthority` (or the file `XAUTHORITY`
 names in fwe's environment), as `ssh -X` sends a forwarded program's:
 
 ```sh
-linux ~/alpine /bin/sh -c 'apk add -q xeyes xterm font-dejavu'
-env -i HOME=/root PATH=/usr/bin:/bin DISPLAY="$DISPLAY" \
-  "$(command -v fwe)" --root ~/alpine ~/alpine/usr/bin/xterm -fa monospace
+fwe -r ~/alpine apk add -q xeyes xterm font-dejavu
+fwe -r ~/alpine xterm -fa monospace
 ```
 
 X11 clients, Tk (tkinter), GTK 3 and 4 and Qt draw this way. Images go
@@ -302,9 +331,8 @@ one, and give its programs its display inside, as the
 [README's games](../README.md#extreme-tux-racer) do:
 
 ```sh
-linux ~/alpine /bin/sh -c 'apk add -q xorg-server-xephyr mesa-dri-gallium mesa-demos'
-env -i HOME=/root PATH=/usr/bin:/bin DISPLAY="$DISPLAY" "$(command -v fwe)" --root ~/alpine ~/alpine/bin/sh -c \
-  'Xephyr :1 -screen 800x600 & until [ -S /tmp/.X11-unix/X1 ]; do sleep 0.1; done
+fwe -r ~/alpine apk add -q xorg-server-xephyr mesa-dri-gallium mesa-demos
+fwe -r ~/alpine 'Xephyr :1 -screen 800x600 & until [ -S /tmp/.X11-unix/X1 ]; do sleep 0.1; done
    DISPLAY=:1 LIBGL_ALWAYS_SOFTWARE=1 glxgears; kill $!'
 ```
 
@@ -316,16 +344,15 @@ Vulkan driver. Once the Mac has one, fwe puts its driver where a Linux
 Vulkan loader looks (`/etc/vulkan/icd.d`). The Mac's driver is
 KosmicKrisp (Homebrew's `mesa`, on macOS 26 with an Apple GPU) if
 installed, else MoltenVK (`brew install molten-vk`); `FWE_VULKAN_DRIVER`,
-in fwe's environment, names another driver's manifest.
+in fwe's environment (not the session's), names another driver's
+manifest.
 `VK_DRIVER_FILES` makes fwe's driver the only one a program sees (a
 userland's Mesa drivers draw on the CPU):
 
 ```sh
 brew install molten-vk
-linux ~/alpine /bin/sh -c 'apk add -q vulkan-tools'
-env -i HOME=/root PATH=/usr/bin:/bin DISPLAY="$DISPLAY" \
-  VK_DRIVER_FILES=/etc/vulkan/icd.d/fwe_icd.aarch64.json \
-  "$(command -v fwe)" --root ~/alpine ~/alpine/usr/bin/vkcube --wsi xcb
+fwe -r ~/alpine apk add -q vulkan-tools
+fwe -r ~/alpine -e VK_DRIVER_FILES=/etc/vulkan/icd.d/fwe_icd.aarch64.json vkcube --wsi xcb
 ```
 
 OpenGL programs use the GPU through Mesa's Zink:
@@ -351,15 +378,14 @@ directly, ALSA's through ALSA's PulseAudio plugin, and PipeWire's
 through a PipeWire daemon in the userland with its PulseAudio tunnel:
 
 ```sh
-linux ~/debian /bin/sh -c 'apt-get install -qq -y pulseaudio-utils alsa-utils libasound2-plugins'
-env -i HOME=/root PATH=/usr/bin:/bin "$(command -v fwe)" --root ~/debian ~/debian/usr/bin/paplay \
-  /usr/share/sounds/alsa/Front_Center.wav
-env -i HOME=/root PATH=/usr/bin:/bin "$(command -v fwe)" --root ~/debian ~/debian/usr/bin/aplay \
-  -D pulse /usr/share/sounds/alsa/Front_Center.wav
+fwe -r ~/debian apt-get install -qq -y pulseaudio-utils alsa-utils libasound2-plugins
+fwe -r ~/debian paplay /usr/share/sounds/alsa/Front_Center.wav
+fwe -r ~/debian aplay -D pulse /usr/share/sounds/alsa/Front_Center.wav
 ```
 
 PipeWire's tunnel to the Mac's server is a module in PipeWire's
-configuration, in the userland's `~/.config/pipewire/pipewire.conf.d/mac.conf`:
+configuration, in the session's `~/.config/pipewire/pipewire.conf.d/mac.conf`
+(`~/debian/debian/root/.config/...` on the Mac):
 
 ```
 context.modules = [
@@ -378,23 +404,23 @@ stopped.
 ## Containers
 
 podman runs in a userland that has it, as root, with containers made by
-crun and `overlay` storage. In an Alpine root:
+crun and `overlay` storage. In an Alpine userland:
 
 <!-- tested: podman -->
 ```sh
-linux ~/alpine /bin/sh -c 'apk add -q --no-progress podman'
-cat > ~/alpine/etc/containers/storage.conf <<'EOF'
+fwe -r ~/alpine apk add -q --no-progress podman
+cat > ~/alpine/alpine/etc/containers/storage.conf <<'EOF'
 [storage]
 driver = "overlay"
 runroot = "/run/containers/storage"
 graphroot = "/var/lib/containers/storage"
 EOF
-cat > ~/alpine/etc/containers/containers.conf <<'EOF'
+cat > ~/alpine/alpine/etc/containers/containers.conf <<'EOF'
 [engine]
 cgroup_manager = "cgroupfs"
 events_logger = "file"
 EOF
-linux ~/alpine /usr/bin/podman run --rm --network=none docker.io/library/alpine:3.24 \
+fwe -r ~/alpine podman run --rm --network=none docker.io/library/alpine:3.24 \
   sh -c 'echo hello from a container; cat /etc/alpine-release | cut -d. -f1-2'
 ```
 
@@ -497,8 +523,11 @@ where `fwe` differs from Linux in detail is in the
 
 ## Troubleshooting
 
-- **`fwe: ...: No such file or directory` for a program in a root**: name
-  it by its path on the Mac (`~/debian/bin/bash`), with `--root`.
+- **`fwe: no NAME in the userland's PATH`**: the userland has no such
+  program; install it with the userland's package manager, or name it by
+  its path in the userland.
+- **`fwe: ...: No such file or directory` for a program with `--root`**:
+  name it by its path on the Mac (`~/debian/debian/bin/bash`).
 - **"needs the hypervisor backend"**: the program is linked below 4 GiB;
   see [Programs linked below 4 GiB](#programs-linked-below-4-gib).
 - **A program says a call is not implemented**: run it with

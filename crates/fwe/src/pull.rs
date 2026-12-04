@@ -1,4 +1,5 @@
-//! `fwe --pull IMAGE DIR`: a root filesystem from a container image.
+//! `fwe --pull IMAGE DIR`: a userland ([`crate::userland`]) whose root
+//! filesystem is a container image's.
 //!
 //! The image's linux/arm64 variant is fetched from its registry (Docker
 //! Hub unless the name says otherwise) over the registry's HTTP API, with
@@ -11,25 +12,32 @@
 //! given the user's own group, so that the guest sees root's. As a
 //! container runtime does, it writes `/etc/resolv.conf` with the host's
 //! name servers, and `/etc/hosts` where the image has none. The result is a
-//! directory `fwe --root DIR` runs programs in.
+//! root `fwe -r DIR` runs programs in.
+//!
+//! `DIR` is a userland: made where it is missing or empty (`fwe.toml`
+//! naming the image and the root, `DIR/NAME` for the root, named after
+//! `DIR`, and its `state` and `logs`), and updated where it is one. A
+//! directory that is itself a root an earlier fwe pulled (no `fwe.toml`)
+//! is made a userland first, its files moved into `DIR/NAME`.
 //!
 //! On a case-insensitive volume (macOS's default) two names that differ
 //! only in case would become one file: the later of such files is left
 //! out, and noted.
 //!
-//! A root fwe pulled carries a record of its image (`org.fwe.image`, an
-//! extended attribute of the directory, out of the guest's sight): the
-//! image's name and its layers' digests. Pulling into it again is an
-//! update: nothing to do when the layers are the same, otherwise the
-//! directory becomes exactly the new image, made beside it and put in its
-//! place. Layers are kept by digest in `~/Library/Caches/fwe/layers`, so an
+//! A userland keeps a record of its root's image (`state/image`, out of
+//! the guest's sight): the image's name and its layers' digests (an
+//! earlier fwe kept it as the root's `org.fwe.image` extended attribute).
+//! Pulling into it again is an update: nothing to do when the layers are
+//! the same, otherwise the root becomes exactly the new image, made
+//! beside it and put in its place. Layers are kept by digest in `~/Library/Caches/fwe/layers`, so an
 //! update downloads only those it has not got; a layer no root's record
 //! names any more is removed. A root with no record (pulled before fwe
 //! kept one) is known by its `etc/os-release` and replaced; any other
-//! directory with files is not fwe's to replace, and is refused.
+//! directory with files is not fwe's to change, and is refused.
 
 use crate::json::Json;
 use crate::tarlist::{Entry, Kind};
+use crate::userland;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
@@ -100,8 +108,8 @@ const MANIFEST_TYPES: [&str; 2] = [
     "application/vnd.docker.distribution.manifest.v2+json",
 ];
 
-/// The extended attribute of a root that records its image (Linux's
-/// names take a namespace: a user's, there).
+/// The extended attribute in which an earlier fwe recorded a root's image
+/// (Linux's names take a namespace: a user's, there).
 #[cfg(target_os = "macos")]
 const RECORD: &str = "org.fwe.image";
 #[cfg(not(target_os = "macos"))]
@@ -134,8 +142,18 @@ impl Record {
             .then_some(Record { image, layers })
     }
 
-    /// The record of `dir`, if fwe pulled it.
+    /// The record of userland `dir` (`state/image`), or of `dir`, a root
+    /// an earlier fwe pulled, if fwe pulled it.
     fn of(dir: &Path) -> Option<Record> {
+        if userland::is_userland(dir) {
+            let text = std::fs::read_to_string(userland::state(dir).join("image")).ok()?;
+            return Record::decode(&text);
+        }
+        Record::of_root(dir)
+    }
+
+    /// The record an earlier fwe kept on root `dir`.
+    fn of_root(dir: &Path) -> Option<Record> {
         let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
         let name = std::ffi::CString::new(RECORD).ok()?;
         let mut buf = vec![0u8; 64 * 1024];
@@ -160,32 +178,66 @@ impl Record {
         Record::decode(std::str::from_utf8(&buf[..n]).ok()?)
     }
 
+    /// Kept as userland `dir`'s record.
     fn write(&self, dir: &Path) -> Result<(), String> {
-        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-        let name = std::ffi::CString::new(RECORD).map_err(|e| e.to_string())?;
-        let text = self.encode();
-        // SAFETY: both names are NUL-terminated, and the value is as long as
-        // the length given.
-        let r = unsafe {
-            #[cfg(target_os = "macos")]
-            let r = libc::setxattr(
-                path.as_ptr(),
-                name.as_ptr(),
-                text.as_ptr().cast(),
-                text.len(),
-                0,
-                0,
-            );
-            #[cfg(not(target_os = "macos"))]
-            let r =
-                libc::setxattr(path.as_ptr(), name.as_ptr(), text.as_ptr().cast(), text.len(), 0);
-            r
-        };
-        if r != 0 {
-            return Err(format!("{}: {}", dir.display(), std::io::Error::last_os_error()));
-        }
-        Ok(())
+        let state = userland::state(dir);
+        std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+        let file = state.join("image");
+        let part = state.join("image.part");
+        std::fs::write(&part, self.encode()).map_err(|e| format!("{}: {e}", part.display()))?;
+        std::fs::rename(&part, &file).map_err(|e| format!("{}: {e}", file.display()))
     }
+}
+
+/// Root `dir`, which an earlier fwe pulled (no `fwe.toml`), made a
+/// userland: its files moved into `dir/NAME` (`dir`'s name), its record
+/// moved into `state`, and its configuration written, naming `image`.
+fn into_userland(dir: &Path, image: &str) -> Result<(), String> {
+    let name = dir.file_name().ok_or_else(|| format!("{}: no name", dir.display()))?;
+    let root = dir.join(name);
+    let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    if std::fs::symlink_metadata(&root).is_ok() {
+        return Err(format!(
+            "{} holds {} already, where its root would go; move that aside first",
+            dir.display(),
+            root.display()
+        ));
+    }
+    let record = Record::of_root(dir);
+    let moving = dir.join(".fwe-root");
+    std::fs::create_dir(&moving).map_err(|e| err(&moving, e))?;
+    for entry in std::fs::read_dir(dir).map_err(|e| err(dir, e))? {
+        let entry = entry.map_err(|e| err(dir, e))?;
+        if entry.path() != moving {
+            let to = moving.join(entry.file_name());
+            std::fs::rename(entry.path(), &to).map_err(|e| err(&entry.path(), e))?;
+        }
+    }
+    std::fs::rename(&moving, &root).map_err(|e| err(&root, e))?;
+    let attribute = std::ffi::CString::new(RECORD).map_err(|e| e.to_string())?;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    // SAFETY: both names are NUL-terminated. (A root with no record has
+    // none to remove.)
+    unsafe {
+        #[cfg(target_os = "macos")]
+        libc::removexattr(path.as_ptr(), attribute.as_ptr(), 0);
+        #[cfg(not(target_os = "macos"))]
+        libc::removexattr(path.as_ptr(), attribute.as_ptr());
+    }
+    std::fs::create_dir_all(dir.join("logs")).map_err(|e| err(dir, e))?;
+    if let Some(record) = record {
+        record.write(dir)?;
+    }
+    let config = dir.join(userland::CONFIG);
+    let text = userland::Config::initial(image, &name.to_string_lossy());
+    std::fs::write(&config, text).map_err(|e| err(&config, e))?;
+    eprintln!(
+        "fwe: {} is a userland now: its root is {}, its programs run with fwe -r {}",
+        dir.display(),
+        root.display(),
+        dir.display()
+    );
+    Ok(())
 }
 
 /// The hex of a `sha256:` digest.
@@ -203,29 +255,75 @@ fn layer_cache() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Fetch `image` and unpack it into `dir`: a missing or empty directory,
-/// or one fwe pulled, which is updated to the image. Progress goes to
-/// standard error.
+/// Whether `dir` has files.
+fn has_files(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some())
+}
+
+/// Fetch `image` and unpack it as userland `dir`'s root: a missing or
+/// empty directory made a userland, or one updated to the image. Progress
+/// goes to standard error.
 pub fn pull(image: &str, dir: &Path) -> Result<(), String> {
     let r = Reference::parse(image)?;
-    let had = if std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()) {
+    let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    if !userland::is_userland(dir) && has_files(dir) {
+        let pulled = Record::of_root(dir).is_some()
+            || std::fs::symlink_metadata(dir.join("etc/os-release")).is_ok();
+        if !pulled {
+            return Err(format!(
+                "{} is not empty, and is neither a userland nor a root fwe pulled",
+                dir.display()
+            ));
+        }
+        into_userland(dir, image)?;
+    }
+    if !userland::is_userland(dir) {
+        let name = dir.file_name().ok_or_else(|| format!("{}: no name", dir.display()))?;
+        for d in [dir.to_path_buf(), dir.join("logs"), userland::state(dir)] {
+            std::fs::create_dir_all(&d).map_err(|e| err(&d, e))?;
+        }
+        let config = dir.join(userland::CONFIG);
+        let text = userland::Config::initial(image, &name.to_string_lossy());
+        std::fs::write(&config, text).map_err(|e| err(&config, e))?;
+    }
+    let land = userland::Userland::open(dir)?;
+    let root = land.root();
+    let had = if has_files(&root) {
         match Record::of(dir) {
             Some(r) => Some(r),
             // A root pulled before fwe recorded its image.
-            None if std::fs::symlink_metadata(dir.join("etc/os-release")).is_ok() => {
+            None if std::fs::symlink_metadata(root.join("etc/os-release")).is_ok() => {
                 Some(Record { image: "an image fwe did not record".into(), layers: Vec::new() })
             }
             None => {
                 return Err(format!(
                     "{} is not empty, and is not a root fwe pulled",
-                    dir.display()
+                    root.display()
                 ));
             }
         }
     } else {
         None
     };
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&root).map_err(|e| err(&root, e))?;
+    let result = pull_root(&r, image, dir, &root, had.as_ref());
+    if result.is_ok() && land.config.image.as_deref() != Some(image) {
+        let config = dir.join(userland::CONFIG);
+        let text = std::fs::read_to_string(&config).map_err(|e| err(&config, e))?;
+        std::fs::write(&config, userland::with_image(&text, image)).map_err(|e| err(&config, e))?;
+    }
+    result
+}
+
+/// [`pull`]'s fetch and unpacking of `image` (`r`) into userland `land`'s
+/// root `dir`, which held `had`'s image.
+fn pull_root(
+    r: &Reference,
+    image: &str,
+    land: &Path,
+    dir: &Path,
+    had: Option<&Record>,
+) -> Result<(), String> {
     let cache = layer_cache()?;
     // Held shared while this pull runs: what it downloads is not pruned
     // under it ([`prune`]).
@@ -234,11 +332,11 @@ pub fn pull(image: &str, dir: &Path) -> Result<(), String> {
     let work = beside(dir, "fwe-pull");
     let _ = remove_tree(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let result = pull_into(&r, image, dir, &work, &cache, had.as_ref());
+    let result = pull_into(r, image, land, dir, &work, &cache, had);
     let _ = remove_tree(&work);
     drop(in_use);
     if result.is_ok() {
-        prune(&cache, dir)?;
+        prune(&cache, land)?;
     }
     result
 }
@@ -311,9 +409,10 @@ fn cache_lock(
     }
 }
 
-/// Add `dir` to `cache`'s list of roots (`roots`), and keep in `cache` only
-/// the layers some listed root's record names, a listed root whose record
-/// is gone dropped from the list. Pulls running at once share the cache:
+/// Add userland `dir` to `cache`'s list of roots (`roots`: userlands, and
+/// roots an earlier fwe pulled), and keep in `cache` only the layers some
+/// listed one's record names, one whose record is gone dropped from the
+/// list. Pulls running at once share the cache:
 /// it is pruned only once none uses it, by the last to end.
 fn prune(cache: &Path, dir: &Path) -> Result<(), String> {
     let list = cache.join(ROOTS);
@@ -357,6 +456,7 @@ fn prune(cache: &Path, dir: &Path) -> Result<(), String> {
 fn pull_into(
     r: &Reference,
     image: &str,
+    land: &Path,
     dir: &Path,
     work: &Path,
     cache: &Path,
@@ -396,11 +496,11 @@ fn pull_into(
             // The same image: what changed is the Mac's name servers, if
             // anything.
             runtime_files(dir, &std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default())?;
-            record.write(dir)?;
-            eprintln!("fwe: {} is up to date with {image}", dir.display());
+            record.write(land)?;
+            eprintln!("fwe: {} is up to date with {image}", land.display());
             return Ok(());
         }
-        eprintln!("fwe: {} holds {}; it becomes {image}", dir.display(), had.image);
+        eprintln!("fwe: {} holds {}; it becomes {image}", land.display(), had.image);
     }
     // An update is made beside the root and put in its place whole.
     let target = if had.is_some() { beside(dir, "fwe-new") } else { dir.to_path_buf() };
@@ -414,13 +514,13 @@ fn pull_into(
             let _ = remove_tree(&target);
         }
         made?;
-        return record.write(dir);
+        return record.write(land);
     }
-    record.write(&target)?;
     let old = beside(dir, "fwe-old");
     remove_tree(&old).map_err(|e| format!("{}: {e}", old.display()))?;
     std::fs::rename(dir, &old).map_err(|e| format!("{}: {e}", dir.display()))?;
     std::fs::rename(&target, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    record.write(land)?;
     remove_tree(&old).map_err(|e| format!("{}: {e}", old.display()))
 }
 
@@ -1002,13 +1102,15 @@ mod tests {
         assert!(two.contains("2 of the image's files differ from another"), "{two}");
     }
 
-    /// A root's record of its image is kept on the directory and read
+    /// A userland's record of its image is kept in its state and read
     /// back; one that is not a record reads as none.
     #[test]
-    fn a_roots_record_is_kept_and_read() {
+    fn a_userlands_record_is_kept_and_read() {
         let dir = std::env::temp_dir().join(format!("fwe-pull-record-{}", std::process::id()));
         let _ = remove_tree(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fwe.toml"), userland::Config::initial("alpine:3.24", "r"))
+            .unwrap();
         assert_eq!(Record::of(&dir), None);
         let layer = |c: char| format!("sha256:{}", c.to_string().repeat(64));
         let rec = Record { image: "alpine:3.24".into(), layers: vec![layer('a'), layer('b')] };
@@ -1029,9 +1131,73 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("mine"), "x").unwrap();
         let e = pull("alpine:3.24", &dir).unwrap_err();
-        assert!(e.ends_with("is not empty, and is not a root fwe pulled"), "{e}");
+        assert!(
+            e.ends_with("is not empty, and is neither a userland nor a root fwe pulled"),
+            "{e}"
+        );
         assert_eq!(std::fs::read(dir.join("mine")).unwrap(), b"x");
         remove_tree(&dir).unwrap();
+    }
+
+    /// A root an earlier fwe pulled (its record on the directory) is made a
+    /// userland: its files moved into the root named after it, its record
+    /// into the userland's state, and a configuration naming the image.
+    #[test]
+    fn an_earlier_root_becomes_a_userland() {
+        let base = std::env::temp_dir().join(format!("fwe-pull-layout-{}", std::process::id()));
+        let _ = remove_tree(&base);
+        let dir = base.join("debian");
+        std::fs::create_dir_all(dir.join("etc")).unwrap();
+        std::fs::write(dir.join("etc/os-release"), "ID=debian\n").unwrap();
+        std::os::unix::fs::symlink("usr/bin", dir.join("bin")).unwrap();
+        let layer = format!("sha256:{}", "a".repeat(64));
+        let rec = Record { image: "debian:trixie".into(), layers: vec![layer] };
+        let (path, name) = (
+            std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap(),
+            std::ffi::CString::new(RECORD).unwrap(),
+        );
+        let text = rec.encode();
+        // SAFETY: NUL-terminated names, and a value of the length given.
+        let set = unsafe {
+            #[cfg(target_os = "macos")]
+            let r = libc::setxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                text.as_ptr().cast(),
+                text.len(),
+                0,
+                0,
+            );
+            #[cfg(not(target_os = "macos"))]
+            let r =
+                libc::setxattr(path.as_ptr(), name.as_ptr(), text.as_ptr().cast(), text.len(), 0);
+            r
+        };
+        assert_eq!(set, 0);
+        assert_eq!(Record::of(&dir).as_ref(), Some(&rec));
+
+        into_userland(&dir, "debian:trixie").unwrap();
+        let land = userland::Userland::open(&dir).unwrap();
+        assert_eq!(land.root(), dir.join("debian"));
+        assert_eq!(land.config.image.as_deref(), Some("debian:trixie"));
+        assert!(dir.join("debian/etc/os-release").is_file());
+        assert_eq!(std::fs::read_link(dir.join("debian/bin")).unwrap(), Path::new("usr/bin"));
+        assert!(dir.join("logs").is_dir());
+        assert_eq!(Record::of(&dir), Some(rec));
+        assert_eq!(Record::of_root(&dir), None);
+        let mut top: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        top.sort();
+        assert_eq!(top, ["debian", "fwe.toml", "logs", "state"]);
+
+        // A root holding a directory of its own name is left as it is.
+        let other = base.join("alpine");
+        std::fs::create_dir_all(other.join("alpine")).unwrap();
+        assert!(into_userland(&other, "alpine:3.24").is_err());
+        assert!(other.join("alpine").is_dir() && !userland::is_userland(&other));
+        remove_tree(&base).unwrap();
     }
 
     /// A tree goes whole, directories that deny their owner included.
@@ -1050,9 +1216,14 @@ mod tests {
     }
 
     /// The cache keeps the layers some listed root's record names, and
-    /// drops the rest and the roots whose record is gone.
+    /// drops the rest and the roots whose record is gone. (In a process of
+    /// its own: a test's `tar` forked meanwhile would hold the cache's lock
+    /// past its release, until it execs.)
     #[test]
     fn the_cache_keeps_only_named_layers() {
+        if !fwe_kernel::alone::in_own_process(module_path!(), "the_cache_keeps_only_named_layers") {
+            return;
+        }
         let base = std::env::temp_dir().join(format!("fwe-pull-cache-{}", std::process::id()));
         let _ = remove_tree(&base);
         let (cache, one, gone) = (base.join("cache"), base.join("one"), base.join("gone"));
@@ -1060,6 +1231,7 @@ mod tests {
             std::fs::create_dir_all(d).unwrap();
         }
         let hex = |c: char| c.to_string().repeat(64);
+        std::fs::write(one.join("fwe.toml"), userland::Config::initial("i", "r")).unwrap();
         Record { image: "i".into(), layers: vec![format!("sha256:{}", hex('a'))] }
             .write(&one)
             .unwrap();

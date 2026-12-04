@@ -3,8 +3,8 @@
 //!
 //! The display listens at its X socket (`X0` beside its Wayland socket,
 //! which a guest reaches as `/tmp/.X11-unix/X0`: [`fwe_kernel::display`]).
-//! As a client first connects, it starts Xwayland, rootless, under fwe from
-//! a root of its own ([`root`]), handing it the listening
+//! As a client first connects, it starts Xwayland, rootless, under fwe in
+//! a userland of its own ([`userland`]), handing it the listening
 //! socket (`-listenfd`), its window manager's socket (`-wm`, the other end
 //! the display's [`Xwm`]) and a pipe it writes its display's number to
 //! once it is ready (`-displayfd`); Xwayland accepts the connection. It
@@ -14,11 +14,11 @@
 //! surface by a serial ([`State::x_serials`]). It ends as its last client
 //! does (`-terminate`), and the next connection starts it again.
 //!
-//! Its root is made the first time a client connects, if it is not there:
-//! Alpine's image pulled by fwe ([`IMAGE`]), Xwayland and the X server's
-//! fonts and keymaps installed into it by Alpine's `apk` run under fwe
-//! ([`PACKAGES`]), in a directory beside the root's that becomes it once
-//! that is done. The clients wait meanwhile (their connections in the
+//! Its userland is made the first time a client connects, if Xwayland is
+//! not in it: Alpine's image pulled by fwe ([`IMAGE`]), then Xwayland and
+//! the X server's fonts and keymaps installed into it by Alpine's `apk`
+//! run under fwe ([`PACKAGES`]); one an earlier display left half made is
+//! made again. The clients wait meanwhile (their connections in the
 //! socket's backlog); what the steps print goes to the display's log.
 
 use super::{ClientState, State, xwm::Xwm};
@@ -111,14 +111,31 @@ fn home() -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
 }
 
-/// The root Xwayland runs from: `~/Library/Caches/fwe/xwayland`.
-pub(super) fn root() -> Option<PathBuf> {
+/// The userland Xwayland runs in: `~/Library/Caches/fwe/xwayland`.
+pub(super) fn userland() -> Option<PathBuf> {
     Some(home()?.join("Library/Caches/fwe/xwayland"))
 }
 
-/// Where the root is made before it becomes [`root`].
-fn part(root: &Path) -> PathBuf {
-    root.with_file_name("xwayland.part")
+/// Whether Xwayland is in its userland: its root (named after the
+/// userland, as `fwe --pull` names it) has it.
+fn made(userland: &Path) -> bool {
+    userland.join("xwayland/usr/bin/Xwayland").is_file()
+}
+
+/// Remove `path` and all it holds, giving the user write and search
+/// permission on each directory first (an image's directory can deny its
+/// owner, as fwe keeps it).
+fn remove_tree(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return std::fs::remove_file(path);
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    for entry in std::fs::read_dir(path)? {
+        remove_tree(&entry?.path())?;
+    }
+    std::fs::remove_dir(path)
 }
 
 /// fwe's program, beside the display's.
@@ -221,8 +238,7 @@ impl Xserver {
 
     /// A client is waiting: Xwayland started, or its root made first.
     fn begin(&mut self, state: &mut State) {
-        let made = root().map(|r| r.join("usr/bin/Xwayland").is_file());
-        let begun = match made {
+        let begun = match userland().map(|u| made(&u)) {
             None => Err("the user has no home directory".to_string()),
             Some(true) => self.start(state),
             Some(false) => self.prepare(Step::Pull),
@@ -246,21 +262,17 @@ impl Xserver {
 
     /// Step `step` of making Xwayland's root, begun.
     fn prepare(&mut self, step: Step) -> Result<(), String> {
-        let root = root().ok_or("the user has no home directory")?;
-        let part = part(&root);
+        let land = userland().ok_or("the user has no home directory")?;
         let mut cmd = std::process::Command::new(fwe()?);
         match step {
             Step::Pull => {
-                eprintln!("fwe-display: making Xwayland's root in {}", root.display());
-                std::fs::create_dir_all(root.parent().unwrap_or(&root))
-                    .map_err(|e| format!("{}: {e}", root.display()))?;
-                // A part made by an earlier display that ended mid-way.
-                if part.exists() {
-                    std::fs::remove_dir_all(&part)
-                        .map_err(|e| format!("{}: {e}", part.display()))?;
+                eprintln!("fwe-display: making Xwayland's userland {}", land.display());
+                // What an earlier display left half made.
+                if land.exists() {
+                    remove_tree(&land).map_err(|e| format!("{}: {e}", land.display()))?;
                 }
                 // (Its layers kept in the user's caches, found by `HOME`.)
-                cmd.arg("--pull").arg(IMAGE).arg(&part);
+                cmd.arg("--pull").arg(IMAGE).arg(&land);
                 cmd.env("HOME", home().ok_or("the user has no home directory")?);
             }
             Step::Install => {
@@ -268,8 +280,7 @@ impl Xserver {
                     "apk add -q --no-progress {PACKAGES} && \
                      mkfontscale /usr/share/fonts/misc && mkfontdir /usr/share/fonts/misc"
                 );
-                cmd.arg("--root").arg(&part).args(["/bin/sh", "-c", &script]);
-                cmd.env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+                cmd.arg("-r").arg(&land).args(["/bin/sh", "-c", &script]).env_clear();
             }
         }
         let mut ends = [0; 2];
@@ -316,16 +327,10 @@ impl Xserver {
             (step, Err(e)) => Err(format!("making its root, {step:?}: {e}")),
             (step, Ok(s)) if !s.success() => Err(format!("making its root, {step:?}: {s}")),
             (Step::Pull, Ok(_)) => self.prepare(Step::Install),
-            (Step::Install, Ok(_)) => root()
-                .ok_or_else(|| "no home directory".to_string())
-                .and_then(|root| {
-                    std::fs::rename(part(&root), &root)
-                        .map_err(|e| format!("{}: {e}", root.display()))
-                })
-                .and_then(|()| {
-                    eprintln!("fwe-display: Xwayland's root is made");
-                    self.start(state)
-                }),
+            (Step::Install, Ok(_)) => {
+                eprintln!("fwe-display: Xwayland's userland is made");
+                self.start(state)
+            }
         };
         if let Err(e) = next {
             self.refuse(&e);
@@ -334,7 +339,7 @@ impl Xserver {
 
     /// Start Xwayland.
     fn start(&mut self, state: &mut State) -> Result<(), String> {
-        let root = root().ok_or("the user has no home directory")?;
+        let land = userland().ok_or("the user has no home directory")?;
         let fwe = fwe()?;
         let (wm_end, xwayland_end) = UnixStream::pair().map_err(|e| e.to_string())?;
         let mut ends = [0; 2];
@@ -355,14 +360,16 @@ impl Xserver {
         let uid = unsafe { libc::getuid() };
         let runtime = format!("/run/user/{uid}");
         let mut cmd = std::process::Command::new(&fwe);
-        cmd.arg("--root")
-            .arg(&root)
+        // (Its userland's session: the display's Wayland socket is its
+        // runtime directory's, given as `-e` for it to name.)
+        cmd.arg("-r")
+            .arg(&land)
+            .arg("-e")
+            .arg(format!("XDG_RUNTIME_DIR={runtime}"))
+            .args(["-e", "WAYLAND_DISPLAY=wayland-0"])
             .args(["/usr/bin/Xwayland", ":0", "-rootless", "-terminate"])
             .args(["-listenfd", "3", "-wm", "4", "-displayfd", "5"])
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("XDG_RUNTIME_DIR", &runtime)
-            .env("WAYLAND_DISPLAY", format!("{runtime}/wayland-0"))
             .stdin(std::process::Stdio::null());
         use std::os::unix::process::CommandExt;
         // SAFETY: only dup2 between fork and exec, which is async-signal-

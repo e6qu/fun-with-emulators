@@ -79,9 +79,35 @@ flowchart TD
     `.linux()` and compares only with a host constant (`.is(libc::E…)`),
     so a host number is never returned as Linux's.
 
-### Root filesystems
+### Userlands and root filesystems
 
-`fwe --pull IMAGE DIR` (`crates/fwe/src/pull.rs`):
+A userland (`crates/fwe/src/userland.rs`) is a directory holding a root
+filesystem (`NAME/`), its configuration (`fwe.toml`, a subset of TOML
+fwe parses itself: `image`, `root`, `cwd`, `path` and `[env]`, anything
+else refused), fwe's records (`state/`) and its logs (`logs/`).
+`fwe -r DIR [COMMAND]` runs a session in it:
+
+- **the program:** a name looked up in the session's `PATH` in the root,
+  a path of the root's, a command line (one argument with a space) for
+  its `/bin/sh -c`, or with no command the root user's login shell
+  (`argv[0]` `-sh`, as `login` starts one);
+- **the environment:** built afresh, not fwe's: the root user's account
+  from the root's `/etc/passwd`, Linux's default `PATH`, `LANG=C.UTF-8`,
+  the Mac's `TERM` and `COLORTERM`, `[env]`, then `-e`'s, and the
+  display's and sound server's names as fwe hands them to any guest;
+- **the directory:** `cwd`, else the user's home;
+- **its trace:** `--strace` writes to `logs/strace` unless
+  `--strace-file` names a file.
+
+`fwe -r ~/debian` and `fwe -r ~/alpine` make their userland from
+Debian's and Alpine's current images the first time. `--root DIR` stays
+the bare form: `DIR` is the root, the program a path on the Mac, and the
+environment fwe's.
+
+`fwe --pull IMAGE DIR` (`crates/fwe/src/pull.rs`) makes userland `DIR`
+(its root named after it) where `DIR` is missing or empty, updates its
+root where it is one, and first makes a userland of a root an earlier
+fwe pulled into `DIR` itself (its files moved into `DIR/NAME`). It:
 
 - fetches the image's linux/arm64 variant from its registry (`curl`, with
   an anonymous token where asked);
@@ -96,14 +122,15 @@ flowchart TD
   only in case and notes the others;
 - writes `/etc/resolv.conf` with the host's name servers, and `/etc/hosts`
   where the image has none, as a container runtime does;
-- records the image on the root (`org.fwe.image`: its name and layers'
-  digests). Pulling into a recorded root updates it: nothing changes when
-  the layers are the same, otherwise the new image is made beside the
-  root and put in its place. A root with no record, pulled before fwe
-  kept one, is known by its `etc/os-release` and replaced; any other
-  directory with files is refused;
+- records the image in the userland's `state/image` (its name and
+  layers' digests; an earlier fwe kept it as the root's `org.fwe.image`
+  attribute, which a pull moves there). Pulling into a userland updates
+  its root: nothing changes when the layers are the same, otherwise the
+  new image is made beside the root and put in its place. A root with no
+  record, pulled before fwe kept one, is known by its `etc/os-release`
+  and replaced; any other directory with files is refused;
 - keeps layers by digest in `~/Library/Caches/fwe/layers`, so an update
-  downloads only new ones, and removes a layer once no root's record
+  downloads only new ones, and removes a layer once no userland's record
   names it.
 
 ### Programs in gVisor

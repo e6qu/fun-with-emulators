@@ -1771,8 +1771,8 @@ other arguments, and Unix-socket names macOS does not support:
 A Linux program draws through an X server (or a Wayland compositor) it
 reaches by a Unix socket. macOS has no Linux display of its own. fwe's
 display add-on (`fwe-display`, installed beside fwe) is one: a Wayland
-compositor whose windows are the Mac's, with Xwayland, run by fwe from a
-root of its own (`~/Library/Caches/fwe/xwayland`, made from Alpine's
+compositor whose windows are the Mac's, with Xwayland, run by fwe in a
+userland of its own (`~/Library/Caches/fwe/xwayland`, made from Alpine's
 image with `apk` under fwe as an X client first connects) as its X
 server `:0` (`crates/kernel/src/display.rs`); a Wayland program's
 selection and an X program's `CLIPBOARD` are the Mac's pasteboard, both
