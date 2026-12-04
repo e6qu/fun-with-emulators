@@ -2192,6 +2192,8 @@ struct OnAPty {
     master: std::fs::File,
     child: std::process::Child,
     seen: String,
+    /// How far [`OnAPty::expect`] has matched in `seen`.
+    at: usize,
 }
 
 impl OnAPty {
@@ -2226,15 +2228,20 @@ impl OnAPty {
             });
         }
         let child = cmd.spawn().expect("spawn on a pty");
-        OnAPty { master: std::fs::File::from(master), child, seen: String::new() }
+        OnAPty { master: std::fs::File::from(master), child, seen: String::new(), at: 0 }
     }
 
-    /// Read until `text` has been written, within 30 s.
+    /// Read until `text` has been written since what was last expected,
+    /// within 30 s; what follows it is what the next looks in.
     fn expect(&mut self, text: &str) {
         use std::io::Read;
         use std::os::fd::AsRawFd;
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !self.seen.contains(text) {
+        loop {
+            if let Some(i) = self.seen[self.at..].find(text) {
+                self.at += i + text.len();
+                return;
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             assert!(!left.is_zero(), "no {text:?} on the pty; it showed:\n{}", self.seen);
             let mut p =
@@ -2248,7 +2255,7 @@ impl OnAPty {
             match self.master.read(&mut buf) {
                 Ok(0) | Err(_) => {
                     assert!(
-                        self.seen.contains(text),
+                        self.seen[self.at..].contains(text),
                         "the pty closed before {text:?}:\n{}",
                         self.seen
                     );
@@ -8983,6 +8990,48 @@ fn debian_bash_kills_a_background_job() {
         &[],
     );
     assert_eq!(stdout(&out), "status=143\n");
+}
+
+/// Real Debian bash, interactive on a terminal: Ctrl-C ends the program
+/// it runs in the foreground (`cat`, waiting for input), the prompt comes
+/// back with status 130, and a Ctrl-C at the prompt leaves bash running,
+/// as on Linux.
+#[test]
+fn debian_bash_ctrl_c_ends_the_foreground_program() {
+    let root = libc_rootfs(Libc::Glibc, "debian-ctrlc");
+    for entry in std::fs::read_dir(repo().join("guests/debian/lib")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), root.join("lib").join(entry.file_name())).unwrap();
+    }
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    for name in ["bash", "cat"] {
+        std::fs::copy(debian_bin(name), root.join("bin").join(name)).unwrap();
+    }
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--root").arg(&root).arg(root.join("bin/bash")).args(["--norc", "--noprofile", "-i"]);
+    cmd.env_clear()
+        .env("LD_LIBRARY_PATH", "/lib")
+        .env("HOME", "/")
+        .env("PATH", "/bin")
+        .env("TERM", "dumb")
+        .env("PS1", "prompt> ");
+    let mut pty = OnAPty::start(cmd);
+    pty.expect("prompt> ");
+    pty.type_keys(b"cat\n");
+    std::thread::sleep(Duration::from_millis(500));
+    pty.type_keys(b"\x03");
+    pty.expect("prompt> ");
+    pty.type_keys(b"echo status=$?\n");
+    pty.expect("status=130");
+    pty.expect("prompt> ");
+    pty.type_keys(b"half a line\x03");
+    pty.expect("prompt> ");
+    pty.type_keys(b"echo still here\n");
+    pty.expect("still here\r\n");
+    pty.type_keys(b"exit\n");
+    let st = pty.ended();
+    assert_eq!(st.code(), Some(0), "{}", pty.seen);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
