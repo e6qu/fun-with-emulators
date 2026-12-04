@@ -14738,6 +14738,36 @@ fn alpine_display_glxgears_draws_on_the_gpu() {
     assert_ne!(next.digest, first.digest, "the gears did not turn: {}", gui.report());
 }
 
+/// Mesa's Zink on the Mac's GPU gives OpenGL 3.0 and OpenGL ES 3.0, which
+/// need transform feedback (fwe's driver's, MoltenVK having none):
+/// `glxinfo` names the GPU and the versions.
+#[test]
+fn alpine_display_zink_gives_opengl_3_on_the_gpu() {
+    if !fetched_program_tests("FWE_DISPLAY_TESTS") {
+        return;
+    }
+    let root = x11_root("zink-versions");
+    let x = XServer::in_root(&root);
+    let mut env = FWE_VULKAN.to_vec();
+    env.extend([("MESA_LOADER_DRIVER_OVERRIDE", "zink"), ("LIBGL_KOPPER_DRI2", "1")]);
+    let glxinfo = format!("DISPLAY=:{} exec /usr/bin/glxinfo -B", x.number);
+    let info = display_output(&x, "zink-versions", &root, &["/bin/sh", "-c", &glxinfo], &env, 120);
+    let renderer = info.lines().find(|l| l.contains("OpenGL renderer string")).unwrap_or_default();
+    assert!(renderer.contains("zink") && renderer.contains("Apple"), "not on the GPU:\n{info}");
+    // The major and minor version after `label` on its line.
+    let version = |label: &str| -> (u32, u32) {
+        let line = info.lines().find(|l| l.contains(label)).unwrap_or_default();
+        let at = line.find(label).map_or(line.len(), |i| i + label.len());
+        let text = line[at..].trim_start_matches(|c: char| !c.is_ascii_digit());
+        let mut parts = text.split(|c: char| !c.is_ascii_digit());
+        let major = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+        let minor = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+        (major, minor)
+    };
+    assert!(version("OpenGL core profile version string:") >= (3, 0), "{info}");
+    assert!(version("OpenGL ES profile version string:") >= (3, 0), "{info}");
+}
+
 /// Wine's Notepad, a Windows program, drawn through Wine's X11 driver in
 /// the VM (Wine needs 4 KiB pages: on the stand-in here): its window drawn,
 /// and what is typed into it shown.
