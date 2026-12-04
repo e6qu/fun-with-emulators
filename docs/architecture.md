@@ -2448,6 +2448,17 @@ flowchart TD
   1×1 2D image's view), put in the place of every null handle a
   descriptor write, update template, push descriptor or vertex buffer
   binding has.
+- **Transient attachments' memory types** are Vulkan's where the driver's
+  differ (MoltenVK, `vulkan/transient.rs`): Vulkan gives every transient
+  image of optimal tiling the same memory types, the lazily allocated
+  ones among them, and ANGLE allocates its multisampled images from
+  those alone; MoltenVK leaves them out for one that is an input
+  attachment too, which Metal reads through a texture that memoryless
+  storage cannot back. fwe asks the driver each transient image's
+  requirements as it is made, adds the lazily allocated types to those of
+  an image without them, and binds such an image, where the program binds
+  it to lazily allocated memory, to device-local memory fwe allocates for
+  it alone, freed with the image.
 - **Last-vertex provoking** (`VK_EXT_provoking_vertex`'s
   `provokingVertexLast`, which ANGLE's ES 3.0 and Zink's OpenGL need) is
   fwe's where the driver has only the first (MoltenVK,

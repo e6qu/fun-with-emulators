@@ -594,9 +594,15 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
 
 #[cfg(test)]
 pub(super) fn add_for_test(handle: u64, fns: &[(usize, Function)]) {
+    add_for_test_under(handle, fns, 0);
+}
+
+/// An object of fwe's tests, with functions `fns`, of `parent`.
+#[cfg(test)]
+pub(super) fn add_for_test_under(handle: u64, fns: &[(usize, Function)], parent: u64) {
     let mut t = vec![0usize; COMMANDS];
     for &(i, f) in fns {
         t[i] = f as usize;
     }
-    add(handle, Arc::new(Table(t.into_boxed_slice())), 0, 0);
+    add(handle, Arc::new(Table(t.into_boxed_slice())), parent, 0);
 }

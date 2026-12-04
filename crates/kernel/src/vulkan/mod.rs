@@ -38,6 +38,8 @@
 //! - **Last-vertex provoking** where the driver has only the first is
 //!   fwe's: such draws are drawn with their primitives' vertices rotated
 //!   ([`provoking`]).
+//! - **Transient attachments** get the lazily allocated memory types, as
+//!   Vulkan gives them, where the driver leaves them out ([`transient`]).
 //! - **Waits** with a timeout end at the deadline the stub computed, and
 //!   are made in slices of [`SLICE_NS`]: a signal for the waiting thread
 //!   ends the call with `EINTR`, and the stub makes it again.
@@ -58,6 +60,7 @@ pub mod shaders;
 pub mod spirv;
 #[rustfmt::skip]
 pub mod spirv_grammar;
+pub mod transient;
 pub mod xfb;
 
 use fwe_abi::errno;
@@ -305,6 +308,7 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
         cmd::vkDestroyDevice => {
             null::stop(driver, w[0]);
             provoking::stop(driver, w[0]);
+            transient::stop(driver, w[0]);
             plain(driver, index, w)
         }
         cmd::vkGetPhysicalDeviceFeatures2 | cmd::vkGetPhysicalDeviceFeatures2KHR => {
@@ -355,9 +359,28 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
         | cmd::vkWaitSemaphores
         | cmd::vkWaitSemaphoresKHR
         | cmd::vkAcquireNextImageKHR => wait(driver, index, w),
-        _ if provoking::any() => provoking::special(driver, index, w),
-        _ => plain(driver, index, w),
+        cmd::vkCreateImage
+        | cmd::vkDestroyImage
+        | cmd::vkGetImageMemoryRequirements
+        | cmd::vkGetImageMemoryRequirements2
+        | cmd::vkGetImageMemoryRequirements2KHR
+        | cmd::vkGetDeviceImageMemoryRequirements
+        | cmd::vkGetDeviceImageMemoryRequirementsKHR
+        | cmd::vkAllocateMemory
+        | cmd::vkFreeMemory
+        | cmd::vkBindImageMemory
+        | cmd::vkBindImageMemory2
+        | cmd::vkBindImageMemory2KHR => {
+            transient::call(driver, index, w, |w| next(driver, index, w))
+        }
+        _ => next(driver, index, w),
     }
+}
+
+/// Command `index` passed on: to fwe's last-vertex and transform feedback
+/// work where a device has it, else to the driver.
+fn next(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
+    if provoking::any() { provoking::special(driver, index, w) } else { plain(driver, index, w) }
 }
 
 /// A command's words from the first few.

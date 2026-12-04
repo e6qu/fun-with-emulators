@@ -546,8 +546,17 @@ const R32_UINT: u32 = 98;
 /// Memory of `bits` the process can write (to zero it): host-visible and
 /// coherent.
 pub(super) fn host_memory(driver: &Driver, pd: u64, bits: u32) -> Result<u32, i32> {
-    let f = objects::function(driver, cmd::vkGetPhysicalDeviceMemoryProperties, pd)
-        .ok_or(errno::EINVAL)?;
+    const WANT: u32 = 0x2 | 0x4; // host-visible, host-coherent
+    let types = memory_types(driver, pd).ok_or(errno::EINVAL)?;
+    (0..types.len() as u32)
+        .find(|&i| bits >> i & 1 == 1 && types[i as usize] & WANT == WANT)
+        .ok_or(errno::ENOMEM)
+}
+
+/// The property flags of each memory type of physical device `pd`, by
+/// index.
+pub(super) fn memory_types(driver: &Driver, pd: u64) -> Option<Vec<u32>> {
+    let f = objects::function(driver, cmd::vkGetPhysicalDeviceMemoryProperties, pd)?;
     // SAFETY: zeroed bytes are a valid `MemoryProperties`.
     let mut props: MemoryProperties = unsafe { std::mem::zeroed() };
     // SAFETY: the driver's function for `pd`, with an out-parameter of
@@ -559,10 +568,7 @@ pub(super) fn host_memory(driver: &Driver, pd: u64, bits: u32) -> Result<u32, i3
             &words(&[pd, &mut props as *mut MemoryProperties as u64]),
         )
     };
-    const WANT: u32 = 0x2 | 0x4; // host-visible, host-coherent
-    (0..props.type_count.min(32))
-        .find(|&i| bits >> i & 1 == 1 && props.types[i as usize][0] & WANT == WANT)
-        .ok_or(errno::ENOMEM)
+    Some(props.types[..props.type_count.min(32) as usize].iter().map(|t| t[0]).collect())
 }
 
 /// Allocate memory for `req`, zeroed: its handle.
