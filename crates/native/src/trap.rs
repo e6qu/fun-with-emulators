@@ -1443,7 +1443,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         }
         // Anywhere else in fwe's own code (the kernel lock might be held):
         // fatal, reported without allocating (the allocator might be held).
-        let pc = ss.pc;
+        let (pc, fp, lr) = (ss.pc, ss.fp, ss.lr);
         // SAFETY: `info` is valid for SA_SIGINFO handlers, and the kernel
         // passes a valid ucontext for them.
         let (addr, esr) =
@@ -1456,6 +1456,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
             ),
         );
         report(line.as_str());
+        report_frames(pc, lr, fp);
         end_by_fault(sig);
         return;
     }
@@ -1686,6 +1687,95 @@ pub fn install_probe_reporter() {
 fn restore_default(sig: libc::c_int) {
     // SAFETY: resetting a signal disposition.
     unsafe { libc::signal(sig, libc::SIG_DFL) };
+}
+
+/// The frames of a fault in fwe's own code, a line each: the faulting
+/// `pc`, the link register `lr` (the caller, where the function has not
+/// yet saved it), then the return addresses of the frame-pointer chain
+/// from `fp`, while it stays in the thread's stack. Each is named by its
+/// image and the nearest symbol `dladdr` finds (a return address by its
+/// call). No allocation: the allocator might be held. (macOS writes no
+/// crash report of a fault fwe ends the process of.)
+fn report_frames(pc: u64, lr: u64, fp: u64) {
+    // SAFETY: plain reads of the calling thread's stack bounds.
+    let (top, size) = unsafe {
+        let me = libc::pthread_self();
+        (libc::pthread_get_stackaddr_np(me) as u64, libc::pthread_get_stacksize_np(me) as u64)
+    };
+    let bottom = top.saturating_sub(size);
+    let mut frame = fp;
+    for k in 0..32u32 {
+        let at = match k {
+            0 => pc,
+            1 => lr,
+            _ => {
+                if frame < bottom || frame + 16 > top || !frame.is_multiple_of(8) {
+                    return;
+                }
+                // SAFETY: `frame` is an aligned frame record inside the
+                // thread's stack, which is mapped.
+                let (next, ret) = unsafe {
+                    let p = frame as *const u64;
+                    (p.read(), p.add(1).read())
+                };
+                if next <= frame && next != 0 {
+                    // The chain goes up the stack, or ends.
+                    frame = 0;
+                } else {
+                    frame = next;
+                }
+                ret
+            }
+        };
+        if at == 0 {
+            if k >= 2 {
+                return;
+            }
+            continue;
+        }
+        // A return address is named by its call, the instruction before it.
+        let named = if k == 0 { at } else { at - 4 };
+        // SAFETY: zeroed is a valid `Dl_info`, which dladdr fills.
+        let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+        // SAFETY: dladdr reads only `info`, which it fills.
+        let found = unsafe { libc::dladdr(named as *const libc::c_void, &mut info) } != 0;
+        let cstr = |p: *const libc::c_char| {
+            if p.is_null() {
+                ""
+            } else {
+                // SAFETY: dladdr's names are C strings that live as long
+                // as their images.
+                unsafe { std::ffi::CStr::from_ptr(p) }.to_str().unwrap_or("?")
+            }
+        };
+        let (image, symbol, base, start) = if found {
+            let path = cstr(info.dli_fname);
+            (
+                path.rsplit('/').next().unwrap_or(path),
+                cstr(info.dli_sname),
+                info.dli_fbase as u64,
+                info.dli_saddr as u64,
+            )
+        } else {
+            ("?", "", 0, 0)
+        };
+        let mut line = Line::new();
+        let _ = std::fmt::Write::write_fmt(
+            &mut line,
+            format_args!("fwe:   #{k} {at:#x} {image}+{:#x} ", at.wrapping_sub(base)),
+        );
+        // The symbol cut to what the line holds, its offset kept.
+        let room = Line::CAP.saturating_sub(line.len + 24);
+        let mut cut = symbol.len().min(room);
+        while !symbol.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let _ = std::fmt::Write::write_fmt(
+            &mut line,
+            format_args!("{}+{:#x}\n", &symbol[..cut], at.wrapping_sub(start)),
+        );
+        report(line.as_str());
+    }
 }
 
 /// End the process of fault signal `sig`, from its handler: with its
