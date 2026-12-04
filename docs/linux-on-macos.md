@@ -3394,7 +3394,8 @@ sequenceDiagram
         F->>X: SIGINT reset to the host default and raised
         X-->>T: the shell's wait sees death by SIGINT
     else guest ignores SIGINT
-        X->>X: host disposition is SIG_IGN, nothing reaches fwe
+        X->>F: host SIGINT, caught all the same
+        F->>F: dropped as it lands (kept pending while the guest blocks it)
     end
 ```
 
@@ -3409,6 +3410,7 @@ sequenceDiagram
 | Ctrl-T (`VSTATUS`, macOS only): `SIGINFO` to the foreground group | dropped ([Signals with no counterpart](#signals-with-no-counterpart)); once the guest sets its `termios`, which has no such key, Ctrl-T and Ctrl-Y (`VDSUSP`) are disabled (`_POSIX_VDISABLE`) | nothing; with the keys disabled, the character as input |
 | Ctrl-D, Ctrl-S/Ctrl-Q, erase, kill, `VLNEXT` and the rest of canonical editing | done by the host's line discipline as the guest's `termios` sets it | the edited line; `read` returns 0 at end of file |
 | a background job reads (or, with `TOSTOP`, writes) the terminal: `SIGTTIN`/`SIGTTOU` | relayed; a default stop is fwe's, as for `SIGTSTP` | the job stops |
+| a background process changes the terminal (`tcsetpgrp`, `tcsetattr`) or reads it while ignoring or blocking `SIGTTOU`/`SIGTTIN` | the host's terminal checks the host's disposition and mask: a guest's ignored `SIGTTIN`/`SIGTTOU` is the host's `SIG_IGN`, and a blocked one stays blocked on the host | as Linux: the change is made (a shell takes the terminal back after its job ends, its group orphaned as a login shell's is), and a read fails with `EIO` |
 
 #### termios and terminal requests
 

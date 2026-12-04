@@ -88,6 +88,12 @@ pub fn caught() -> u64 {
     CAUGHT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// The signals the host's terminal checks before it lets a background
+/// process change or read it (`SIGTTIN`, `SIGTTOU`): whether they are
+/// ignored or blocked is the host's to see as the guest has them, as
+/// Linux's terminal sees them ([`crate::host::host_mask_for`]).
+pub const TTY_JOB: u64 = bit(signal::SIGTTIN) | bit(signal::SIGTTOU);
+
 /// The relayed signals the guest ignores (`SIG_IGN`) that the host catches
 /// all the same: Linux keeps one pending while it is blocked (for a
 /// `sigwaitinfo`, or until it is unblocked and dropped), which a host that
@@ -754,12 +760,18 @@ impl<P: Platform> Kernel<P> {
             signal::SIG_DFL if !fwe_default => HostSignal::Default,
             // An ignored `SIGCHLD` has the host reap the children.
             signal::SIG_IGN if sig == signal::SIGCHLD => HostSignal::Ignore,
+            // The host's terminal reads whether `SIGTTIN` and `SIGTTOU` are
+            // ignored, as Linux's does: a background process that ignores
+            // them changes the terminal (a shell taking it back with
+            // `tcsetpgrp`, its group orphaned as a login shell's is), and
+            // reads from it fail with `EIO`.
+            signal::SIG_IGN if TTY_JOB & bit(sig) != 0 => HostSignal::Ignore,
             _ => HostSignal::Catch { flags: action.flags },
         };
         // Recorded first: from the moment the host catches it, the host
         // mask a thread takes on next leaves it unblocked.
         let ordering = std::sync::atomic::Ordering::SeqCst;
-        if action.handler == signal::SIG_IGN && sig != signal::SIGCHLD && !traced {
+        if action.handler == signal::SIG_IGN && matches!(how, HostSignal::Catch { .. }) && !traced {
             IGNORED.fetch_or(bit(sig), ordering);
         } else {
             IGNORED.fetch_and(!bit(sig), ordering);

@@ -2185,6 +2185,164 @@ fn a_stop_halts_every_thread_and_is_told_to_the_parent() {
     }
 }
 
+/// A program run on a pty of the test's, as a terminal runs it: in a
+/// session of its own with the pty as its controlling terminal. What it
+/// writes is read as it comes, and keys are typed into it.
+struct OnAPty {
+    master: std::fs::File,
+    child: std::process::Child,
+    seen: String,
+}
+
+impl OnAPty {
+    fn start(mut cmd: Command) -> OnAPty {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        use std::os::unix::process::CommandExt;
+        let (mut m, mut sl) = (0, 0);
+        // SAFETY: openpty writes the two descriptors it makes; the other
+        // arguments may be null.
+        let r = unsafe {
+            libc::openpty(
+                &mut m,
+                &mut sl,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
+        // SAFETY: both descriptors were just made and are owned here.
+        let (master, slave) = unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(sl)) };
+        cmd.stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave));
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY.into(), 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn().expect("spawn on a pty");
+        OnAPty { master: std::fs::File::from(master), child, seen: String::new() }
+    }
+
+    /// Read until `text` has been written, within 30 s.
+    fn expect(&mut self, text: &str) {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !self.seen.contains(text) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "no {text:?} on the pty; it showed:\n{}", self.seen);
+            let mut p =
+                libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one pollfd, as the count says.
+            let n = unsafe { libc::poll(&mut p, 1, left.as_millis().min(1000) as i32) };
+            if n <= 0 {
+                continue;
+            }
+            let mut buf = [0u8; 4096];
+            match self.master.read(&mut buf) {
+                Ok(0) | Err(_) => {
+                    assert!(
+                        self.seen.contains(text),
+                        "the pty closed before {text:?}:\n{}",
+                        self.seen
+                    );
+                }
+                Ok(k) => self.seen.push_str(&String::from_utf8_lossy(&buf[..k])),
+            }
+        }
+    }
+
+    fn type_keys(&mut self, keys: &[u8]) {
+        use std::io::Write;
+        self.master.write_all(keys).unwrap();
+    }
+
+    /// How the program ended, within 30 s.
+    fn ended(&mut self) -> std::process::ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(st) = self.child.try_wait().unwrap() {
+                return st;
+            }
+            if Instant::now() > deadline {
+                let _ = self.child.kill();
+                panic!("still running; the pty showed:\n{}", self.seen);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// Ctrl-C typed on the terminal ends the foreground job, as on Linux: a
+/// shell's job (a fork child, and one that called `execve`) dies of
+/// `SIGINT`, and the shell, which catches it, takes the terminal back
+/// (its `SIGTTOU` ignored, as bash's, or blocked, as `sudo` has it) and
+/// goes on, its read at the prompt interrupted; a program run by fwe
+/// directly dies of it too (guests/c/ctrlc.c).
+#[test]
+fn ctrl_c_ends_the_foreground_job() {
+    for lc in [Libc::Glibc, Libc::Musl] {
+        let prog = build_c_dynamic("ctrlc", lc, true);
+        let root = libc_rootfs(lc, "ctrlc");
+        // In the root, so the job's `execve` of `argv[0]` finds it.
+        std::fs::copy(&prog, root.join("ctrlc")).unwrap();
+        let prog = root.join("ctrlc");
+        for how in ["ignores", "blocks"] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+            cmd.arg("--root").arg(&root).arg(&prog).args(["shell", how]);
+            let mut pty = OnAPty::start(cmd);
+            for job in ["fork", "exec"] {
+                pty.expect(&format!("ready {job}"));
+                std::thread::sleep(Duration::from_millis(200));
+                pty.type_keys(b"\x03");
+                pty.expect(&format!("{job}: "));
+                pty.expect("\n");
+            }
+            pty.expect("prompt\r\n");
+            std::thread::sleep(Duration::from_millis(200));
+            pty.type_keys(b"\x03");
+            pty.expect("prompt: ");
+            let st = pty.ended();
+            pty.expect("ours ");
+            std::thread::sleep(Duration::from_millis(100));
+            // The terminal echoes each Ctrl-C as `^C`.
+            let seen = pty.seen.replace("\r\n", "\n").replace("^C", "");
+            let lines: Vec<&str> = seen.lines().filter(|l| l.contains(": ")).collect();
+            assert_eq!(
+                lines,
+                [
+                    "fork: signal 2",
+                    "exec: signal 2",
+                    "prompt: read interrupted, SIGINT caught 1, foreground ours 1"
+                ],
+                "{lc:?} {how}:\n{}",
+                pty.seen
+            );
+            assert_eq!(st.code(), Some(0), "{lc:?}:\n{}", pty.seen);
+        }
+
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("--root").arg(&root).arg(&prog).arg("wait");
+        let mut pty = OnAPty::start(cmd);
+        std::thread::sleep(Duration::from_millis(500));
+        pty.type_keys(b"\x03");
+        let st = pty.ended();
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&st),
+            Some(libc::SIGINT),
+            "{lc:?}: {st:?}\n{}",
+            pty.seen
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 /// A thread made after another ended starts as a new one, whatever host
 /// thread runs it: no signal stack, and its creator's name, signal mask
 /// and floating-point rounding mode, round after round.

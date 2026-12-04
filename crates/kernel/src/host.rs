@@ -895,9 +895,15 @@ pub fn host_sigset(mask: u64) -> libc::sigset_t {
 /// pending, with its sender, which macOS forgets of a signal it holds
 /// blocked. A `signalfd` reads them from there too. What stays blocked on
 /// the host is the signals whose default action or ignoring the host
-/// applies itself, which need to wait while the guest blocks them.
+/// applies itself, which need to wait while the guest blocks them, and
+/// `SIGTTIN` and `SIGTTOU` whenever the guest blocks them: the host's
+/// terminal lets a background process that blocks them change it, as
+/// Linux's does (`sudo` blocks `SIGTTOU` around its `tcsetpgrp`), and one
+/// arriving meanwhile waits on the host, to be taken where the guest
+/// unblocks it.
 pub fn host_mask_for(mask: u64) -> libc::sigset_t {
-    host_sigset(mask & !(crate::signal::caught() | crate::signalfd::watched()))
+    let taken = crate::signal::caught() | crate::signalfd::watched();
+    host_sigset(mask & !(taken & !crate::signal::TTY_JOB))
 }
 
 /// Stop the process on the host with host stop signal `sig` (`SIGTSTP`,
