@@ -9426,6 +9426,20 @@ fn display_log() -> String {
         said += "\n--- Xwayland's last calls:\n";
         said += &lines[lines.len().saturating_sub(80)..].join("\n");
     }
+    // Where Xwayland's threads are, where it is still there: a second's
+    // sample of its stacks (fwe's code and the guest's, by address).
+    let xwayland = log
+        .rsplit("(Xwayland's is ")
+        .next()
+        .and_then(|rest| rest.split(')').next().and_then(|n| n.parse::<u32>().ok()));
+    if let Some(pid) = xwayland.filter(|_| log.contains("(Xwayland's is "))
+        && let Ok(out) = Command::new("sample").args([&pid.to_string(), "1"]).output()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let graph: Vec<&str> =
+            text.lines().skip_while(|l| !l.starts_with("Call graph:")).take(150).collect();
+        said += &format!("\n--- Xwayland ({pid}) sampled:\n{}", graph.join("\n"));
+    }
     said
 }
 

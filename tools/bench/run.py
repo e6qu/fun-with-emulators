@@ -697,7 +697,11 @@ def best(f, rounds=ROUNDS):
 
 
 def run_bench(prefix, bench, args):
-    out = subprocess.run(prefix + [bench] + args, check=True, capture_output=True, text=True)
+    out = subprocess.run(prefix + [bench] + args, capture_output=True, text=True)
+    if out.returncode != 0:
+        # What it said, for the failure's report.
+        sys.stderr.write(out.stderr[-4000:])
+        out.check_returncode()
     return float(out.stdout.split()[-1])
 
 
