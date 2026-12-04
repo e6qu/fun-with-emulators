@@ -6399,6 +6399,62 @@ fn alpine_podman_runs_the_jdk_workload_with_runsc() {
     }
 }
 
+/// DTrace watching every fwe process's host calls that close descriptor
+/// `fd`, or make it another's (`dup2` onto it), and its reads that fail
+/// with `EBADF`, with their call stacks, written to `out`: where a guest's
+/// descriptor went that the guest did not close. On CI, with
+/// `FWE_WATCH_CLOSES` set (it takes `sudo -n dtrace`); nothing otherwise.
+struct CloseWatch {
+    dtrace: Option<std::process::Child>,
+}
+
+impl CloseWatch {
+    fn start(fd: i32, out: &Path) -> CloseWatch {
+        if std::env::var_os("FWE_WATCH_CLOSES").is_none() {
+            return CloseWatch { dtrace: None };
+        }
+        let _ = std::fs::remove_file(out);
+        let script = format!(
+            "syscall::close:entry, syscall::close_nocancel:entry \
+               /execname == \"fwe\" && arg0 == {fd}/ \
+               {{ printf(\"%d/%d %s({fd}) at %d\\n\", pid, tid, probefunc, timestamp); ustack(48); }} \
+             syscall::dup2:entry /execname == \"fwe\" && arg1 == {fd}/ \
+               {{ printf(\"%d/%d dup2(%d, {fd}) at %d\\n\", pid, tid, arg0, timestamp); ustack(48); }} \
+             syscall::read:entry, syscall::read_nocancel:entry \
+               /execname == \"fwe\" && arg0 == {fd}/ {{ self->reading = 1; }} \
+             syscall::read:return, syscall::read_nocancel:return /self->reading && errno == 9/ \
+               {{ printf(\"%d/%d read({fd}) EBADF at %d\\n\", pid, tid, timestamp); ustack(48); }} \
+             syscall::read:return, syscall::read_nocancel:return {{ self->reading = 0; }}"
+        );
+        let dtrace = Command::new("sudo")
+            .args(["-n", "dtrace", "-q", "-x", "switchrate=1000hz", "-x", "bufsize=64m", "-o"])
+            .arg(out)
+            .args(["-n", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok();
+        // Its probes in place before the work starts.
+        std::thread::sleep(Duration::from_secs(3));
+        CloseWatch { dtrace }
+    }
+}
+
+impl Drop for CloseWatch {
+    fn drop(&mut self) {
+        let Some(mut d) = self.dtrace.take() else { return };
+        // sudo's child, DTrace, ends at sudo's SIGINT and writes what it
+        // has: sudo relays the signal.
+        let pid = d.id() as i32;
+        if pid > 0 {
+            // SAFETY: `pid` is the tracer's own child (sudo), positive.
+            unsafe { libc::kill(pid, libc::SIGINT) };
+        }
+        let _ = d.wait();
+    }
+}
+
 /// What the container prints in [`alpine_containerd_runs_an_image`].
 const IN_CONTAINERD: &str = "cat /etc/alpine-release; echo pid $$; id -u; \
     grep -E 'NoNewPrivs|Seccomp:' /proc/self/status; touch /made-here && echo writable; \
@@ -6426,6 +6482,11 @@ fn alpine_containerd_runs_an_image() {
     .unwrap();
     alpine_oci_archive("containerd", &root.join("tmp/alpine.tar"), false);
     let _workload = workload();
+    // runc's stage-0 once found its synchronising socket (descriptor 9)
+    // gone between a write and a read: whatever closes it is named.
+    let closes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces/containerd-closes-9.txt");
+    let _ = std::fs::create_dir_all(closes.parent().unwrap());
+    let watch = CloseWatch::start(9, &closes);
     // Each process's calls, for a step that fails: the daemon's (its
     // shims' and runc's with them), and each ctr's.
     let fwe = |prog: &str, trace: &str| {
@@ -6495,10 +6556,19 @@ fn alpine_containerd_runs_an_image() {
     // SAFETY: plain call, to the daemon this test started.
     unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) };
     let _ = daemon.wait();
+    drop(watch);
     eprintln!(
         "--- containerd log:\n{}",
         std::fs::read_to_string(root.join("tmp/containerd.log")).unwrap_or_default()
     );
+    // Where a read of descriptor 9 failed: the closes of it before, each
+    // with its stack (the whole is kept with the traces).
+    let watched = std::fs::read_to_string(&closes).unwrap_or_default();
+    if watched.contains("EBADF") {
+        eprintln!("--- closes of descriptor 9 and its failed reads:\n{watched}");
+    } else {
+        let _ = std::fs::remove_file(&closes);
+    }
     let _ = std::fs::remove_dir_all(&root);
     assert!(stdout(&imported).contains("docker.io/library/alpine:3.20"), "{}", stdout(&imported));
     assert_eq!(stdout(&images), "docker.io/library/alpine:3.20\n");

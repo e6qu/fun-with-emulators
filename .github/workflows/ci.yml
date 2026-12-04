@@ -115,10 +115,12 @@ jobs:
           exit "$status"
       # The rest: the VM's tests ran in the step above. Images pulled from
       # Docker Hub run here only (FWE_PULL_TESTS), not on a development
-      # machine.
+      # machine. DTrace names what closes a descriptor containerd's runc
+      # lost (FWE_WATCH_CLOSES, which takes sudo).
       - run: cargo test -- --skip hv_
         env:
           FWE_PULL_TESTS: "1"
+          FWE_WATCH_CLOSES: "1"
       # Why the host killed a process outright (a lock misused in a signal
       # handler, a guard violation), for a guest that died of SIGKILL.
       - if: failure()
