@@ -14486,6 +14486,23 @@ fn alpine_display_vkcube_draws_on_the_gpu() {
     assert_ne!(next.digest, first.digest, "the cube did not turn: {}", gui.report());
 }
 
+/// vkcube on Wayland: its surface's frames, drawn on the GPU by fwe's
+/// driver, reach fwe's display through shared memory buffers, paced by the
+/// display's frame callbacks; the cube turns.
+#[test]
+fn alpine_display_vkcube_draws_on_wayland() {
+    let Some(x) = display_tests() else { return };
+    let root = x11_root("vkcube-wayland");
+    let args = ["--wsi", "wayland", "--width", "300", "--height", "300"];
+    let mut gui =
+        Gui::start_traced(&x, "vkcube-wayland", &root, "/usr/bin/vkcube", &args, &FWE_VULKAN, true);
+    let w = x.window_sized(&mut gui, &["--class", "vkcube"], Some((300, 300)), 120);
+    let first = x.drawn(&w, "vkcube-wayland-first", 10_000, 60);
+    assert!(first.drawn > 10_000, "vkcube drew {first:?}: {}", gui.report());
+    let next = x.changes(&w, &first, "vkcube-wayland-next", 10);
+    assert_ne!(next.digest, first.digest, "the cube did not turn: {}", gui.report());
+}
+
 /// Vulkan's mock driver (Homebrew's `vulkan-tools`: CPU only, no Metal), as
 /// the Mac's driver for tests that need none of the GPU's work done.
 fn mock_vulkan_driver() -> Option<String> {

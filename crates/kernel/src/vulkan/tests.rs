@@ -214,7 +214,8 @@ fn the_guest_is_offered_what_fwe_covers_and_the_window_systems() {
             "VK_KHR_get_physical_device_properties2",
             "VK_KHR_surface",
             "VK_KHR_xcb_surface",
-            "VK_KHR_xlib_surface"
+            "VK_KHR_xlib_surface",
+            "VK_KHR_wayland_surface"
         ]
     );
     // Without a surface of no window, no window systems.
@@ -245,7 +246,8 @@ fn the_window_systems_extensions_are_the_drivers_its_built_on() {
             "VK_KHR_surface",
             "VK_KHR_xcb_surface",
             "VK_KHR_get_physical_device_properties2",
-            "VK_KHR_xlib_surface"
+            "VK_KHR_xlib_surface",
+            "VK_KHR_wayland_surface"
         ])),
         names(&[
             "VK_KHR_surface",

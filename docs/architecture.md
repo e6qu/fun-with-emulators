@@ -2403,19 +2403,26 @@ flowchart TD
   - A fault in the driver on a bad guest pointer ends the process with
     `SIGSEGV`, as a fault in a Linux driver's code in the process does.
 - **Window systems** are the guest library's (`driver/vulkan/wsi.c`):
-  - A program's surface is the library's, of an X window (xcb or Xlib),
-    made when the loader asks the driver for one of its own.
+  - A program's surface is the library's, of an X window (xcb or Xlib)
+    or a Wayland surface, made when the loader asks the driver for one of
+    its own.
   - Its swapchain is the driver's, on a surface of no window
     (`VK_EXT_headless_surface`), so acquiring images and their fences and
     semaphores are the driver's own.
   - Present copies the image to memory the process reads, on the queue the
-    program presents on, after its semaphores; puts the pixels in the
-    window with `xcb_put_image`; and gives the image back to the driver's
-    swapchain.
-  - Asking the window's size after each frame paces frames to the X server
-    and reports a resized window (`VK_SUBOPTIMAL_KHR`).
-  - The library finds xcb and Xlib, the program's, with `dlopen`; it asks
-    fwe for an object's parent and a queue's family.
+    program presents on, after its semaphores; shows the pixels; and gives
+    the image back to the driver's swapchain.
+  - An X window's pixels are put in it with `xcb_put_image`; asking the
+    window's size after each frame paces frames to the X server and
+    reports a resized window (`VK_SUBOPTIMAL_KHR`).
+  - A Wayland surface's are copied to one of three `wl_shm` buffers in a
+    memfd (one the compositor has released), attached and committed, on
+    an event queue of the library's own; in the FIFO modes a frame is
+    committed once the compositor's frame callback for the last has come.
+    The surface's size is its swapchain's.
+  - The library finds xcb, Xlib and libwayland-client, the program's,
+    with `dlopen`; it asks fwe for an object's parent and a queue's
+    family.
 - **Null descriptors** (robustness2's `nullDescriptor`, which Zink needs)
   are fwe's where the driver lacks them (MoltenVK, `vulkan/null.rs`): the
   feature is reported, taken out of the device's create info, and the
@@ -3460,9 +3467,8 @@ mark what holds in one backend only.
 - The GPU is Vulkan through fwe's driver, OpenGL through Mesa's Zink on
   it.
 - The GPU's window systems are X11's (xcb and Xlib surfaces, of 24- and
-  32-bit windows, B8G8R8A8 images), each frame copied to the X server.
-  There are no Wayland surfaces, so Wayland programs need a compositor run
-  in the guest (Weston, drawing on the X display).
+  32-bit windows) and Wayland's, of B8G8R8A8 images, each frame copied
+  to the X server or a shared memory buffer.
 - On MoltenVK, Zink gives OpenGL 2.1 and OpenGL ES 2.0:
   - OpenGL 3.0 and ES 3.0 need transform feedback, which MoltenVK has not;
   - so browsers offer no WebGL 2 on the GPU, Chromium's GPU process

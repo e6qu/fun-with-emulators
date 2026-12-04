@@ -29,7 +29,7 @@
 //! - **Window systems** are the guest library's (`driver/vulkan/wsi.c`):
 //!   a program's swapchain is the driver's, on a surface of no window
 //!   (`VK_EXT_headless_surface`), whose frames the library shows in the
-//!   program's X window. fwe answers its queries of an object's parent and
+//!   program's X window or Wayland surface. fwe answers its queries of an object's parent and
 //!   a queue's family ([`generated::PARENT`], [`generated::QUEUE_FAMILY`]).
 //! - **Null descriptors** where the driver has none are stand-ins of fwe's
 //!   ([`null`]).
@@ -126,10 +126,11 @@ const SURFACE: &[&CStr] = &[c"VK_KHR_surface", c"VK_EXT_headless_surface"];
 /// The extensions the guest library implements itself (the window
 /// systems), with their versions, and the driver's it builds each on:
 /// offered where the driver has those, which are enabled in its place.
-pub const GUEST_EXTENSIONS: [(&CStr, u32, Level, &[&CStr]); 4] = [
+pub const GUEST_EXTENSIONS: [(&CStr, u32, Level, &[&CStr]); 5] = [
     (c"VK_KHR_surface", 25, Level::Instance, SURFACE),
     (c"VK_KHR_xcb_surface", 6, Level::Instance, SURFACE),
     (c"VK_KHR_xlib_surface", 6, Level::Instance, SURFACE),
+    (c"VK_KHR_wayland_surface", 6, Level::Instance, SURFACE),
     (c"VK_KHR_swapchain", 70, Level::Device, &[c"VK_KHR_swapchain"]),
 ];
 
