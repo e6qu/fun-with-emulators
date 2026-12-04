@@ -138,7 +138,19 @@ impl Record {
         // SAFETY: both names are NUL-terminated, and the buffer is as long
         // as the length given.
         let n = unsafe {
-            libc::getxattr(path.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0)
+            #[cfg(target_os = "macos")]
+            let n = libc::getxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                0,
+            );
+            #[cfg(not(target_os = "macos"))]
+            let n =
+                libc::getxattr(path.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len());
+            n
         };
         let n = usize::try_from(n).ok()?;
         Record::decode(std::str::from_utf8(&buf[..n]).ok()?)
@@ -151,7 +163,19 @@ impl Record {
         // SAFETY: both names are NUL-terminated, and the value is as long as
         // the length given.
         let r = unsafe {
-            libc::setxattr(path.as_ptr(), name.as_ptr(), text.as_ptr().cast(), text.len(), 0, 0)
+            #[cfg(target_os = "macos")]
+            let r = libc::setxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                text.as_ptr().cast(),
+                text.len(),
+                0,
+                0,
+            );
+            #[cfg(not(target_os = "macos"))]
+            let r =
+                libc::setxattr(path.as_ptr(), name.as_ptr(), text.as_ptr().cast(), text.len(), 0);
+            r
         };
         if r != 0 {
             return Err(format!("{}: {}", dir.display(), std::io::Error::last_os_error()));
