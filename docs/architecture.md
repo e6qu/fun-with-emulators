@@ -2534,16 +2534,72 @@ flowchart TD
   - `execve` from a process with the driver loaded starts a fresh fwe,
     with the driver's descriptors made close-on-exec
     (`vulkan::device::before_exec`).
-  - A fork child never calls the driver: macOS's libraries work in a
-    process only once it has been exec'd (in a fork child, a pipeline
-    Metal has not compiled before fails with
-    `XPC_ERROR_CONNECTION_INVALID`: its shader compiler is out of reach),
+  - macOS's libraries work in a process only once it has been exec'd: in
+    a host fork child, a pipeline Metal has not compiled before fails with
+    `XPC_ERROR_CONNECTION_INVALID` (its shader compiler is out of reach),
     and the driver's threads and objects in its memory are its parent's.
-  - Its copies of its parent's opens, and its own opens, fail with
-    `ENODEV`. Its `execve` starts a fresh fwe, as every fork child's does
-    ([execve in linux-on-macos.md](linux-on-macos.md#execve)), whose
-    opens work.
+    So a fork child's copies of its parent's opens fail with `ENODEV`.
+  - A fork child's own first open moves the process into a fresh fwe
+    ([Moving into a fresh fwe](#moving-into-a-fresh-fwe)), where the open
+    runs again and works; Chromium forks its GPU process from its zygote
+    without an `execve`. A fork child's `execve` starts a fresh fwe, as
+    every fork child's does
+    ([execve in linux-on-macos.md](linux-on-macos.md#execve)), whose opens
+    work too.
   - In the VM backend there is no device.
+
+#### Moving into a fresh fwe
+
+A host fork child (not exec'd since) whose program opens the GPU becomes
+a fresh fwe, exec'd in place (`posix_spawn` with `POSIX_SPAWN_SETEXEC`),
+its pid kept, so its host parent waits for it as before
+(`crates/kernel/src/moving.rs`, `crates/native/src/moving.rs`). A fork
+that never opens the GPU costs what any fork costs.
+
+- **The request.** The open fails inside fwe with an error no Linux call
+  returns; the call is left to run again, and the thread that made it
+  moves the process on its way back to the program, holding no lock.
+- **Threads.** fwe's wake signal brings every other guest thread to where
+  the kernel delivers signals, with the program's registers (a wait it is
+  in ends, and its call runs again, as after a signal the program does
+  not see); each parks there with its registers, thread pointer and own
+  state (thread id, masks, alternate stack, robust list, the signals
+  pending for it), every host signal blocked, so one sent meanwhile stays
+  pending across the exec.
+- **Memory.** Every region of the guest's room but the room's own
+  reservations, and fwe's stubs in the host's window, becomes a Mach
+  memory entry: copy-on-write for private memory, the memory itself for
+  shared. No port name survives an exec, so a keeper holds them: an fwe
+  process the moving one starts (a grandchild, detached, so no `wait` of
+  the program's reaps it; the `SIGCHLD` of the process between them is
+  dropped by pid). The new image finds the keeper through a registered
+  port (`mach_ports_register`, which an exec keeps; the bootstrap port
+  stays the real one, which `libxpc` reads before `main`) and maps each
+  entry back at its address. No page is copied.
+- **The new image's own mappings.** The room starts past the band a
+  fresh process's start-up mappings fall in (its image at 4 GiB and a
+  slide, the dynamic loader, `malloc`'s first regions, the main stack:
+  below `0x1_7000_0000` over 400 starts), and that band's free parts are
+  held as the room is, so the new image's land clear of the guest's
+  memory wherever ASLR puts them.
+- **What names the old image.** The stubs' literal of the gate's address
+  is set to the new image's gate; the thread-specific data keys the stubs
+  use are taken with the same numbers; translations are made anew, and
+  the code that runs by translation is noted again.
+- **The kernel's state** is what a fork child started as a fresh fwe
+  takes (as the VM's fork child), with the process's pending signals,
+  whether it holds record locks, and which opens of the GPU are its
+  parent's. Descriptors are inherited, close-on-exec ones too (the flag
+  cleared for the exec and set back), but kqueues, which the kernel
+  rebuilds.
+- **What it costs:** about 7 ms once (debug build: parking 0.2 ms,
+  entries and state 0.3 ms, the keeper 2.6 ms, the exec 2.7 ms, the new
+  image 1.3 ms).
+- **What is not carried** fails the move, and the open with `ENODEV`,
+  its reason in the trace: a traced process, one sharing its address
+  space or descriptor table with another, a thread with its own
+  namespaces or file-system view, POSIX timers, AIO contexts, an ended
+  main thread.
 
 ### Sound
 
@@ -3525,8 +3581,12 @@ mark what holds in one backend only.
 - Memory the driver maps for a program (`vkMapMemory`) is the driver's,
   placed by the host below the guest's mappings, and is not in
   `/proc/self/maps`, as fwe's own is not.
-- A fork child has no GPU until it calls `execve`, and the VM backend has
-  none.
+- A fork child moves into a fresh fwe to use the GPU only if it is not
+  traced, shares no address space or descriptor table with another
+  process, has no thread with namespaces or a file-system view of its
+  own, no POSIX timers and no AIO contexts, and its main thread is alive
+  ([Moving into a fresh fwe](#moving-into-a-fresh-fwe)). The VM backend
+  has no GPU.
 - There is no ALSA device (`/dev/snd`): a program that opens one finds
   none, and only ALSA's PulseAudio plugin plays.
 - fwe's sound server, and the Mac's PulseAudio server, take no shared
