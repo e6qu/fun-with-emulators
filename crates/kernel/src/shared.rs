@@ -492,7 +492,7 @@ impl<T: Data> Record<T> {
             if self.generation() != seen {
                 return Ok(());
             }
-            if crate::thread::deliverable() != 0 {
+            if crate::thread::wait_ends() {
                 return Err(errno::EINTR);
             }
             let now = std::time::Instant::now();

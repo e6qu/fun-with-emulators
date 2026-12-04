@@ -2,8 +2,9 @@
  * parent's open fails with ENODEV (the driver's objects are the parent's),
  * whether its parent used the driver or, with `fresh`, never opened the
  * device; its own open works, as fwe moves it into a fresh fwe: its pid,
- * its memory and its other thread (blocked in a read meanwhile, its
- * thread-local value kept) go on as they were. After an execve its own
+ * its memory and its other threads (blocked meanwhile in a read, a futex
+ * wait and an epoll wait, their thread-local values kept) go on as they
+ * were. After an execve its own
  * open works too; the parent's open goes on working. The driver's one
  * ioctl is used directly, its interface from fwe's driver's generated
  * header.
@@ -17,16 +18,49 @@
 int execv(const char *path, char *const argv[]);
 void *malloc(unsigned long n);
 
-/* The child's other thread: says it is ready, then waits on `wake` (the
- * move happens meanwhile) and reports its thread-local value. */
+/* The child's other threads: each says it is ready, then waits (the move
+ * happens meanwhile) and reports its thread-local value: one in a read of
+ * `wake`, one in a futex wait on `gate`, one in an epoll wait for
+ * `wake_epoll`. */
 static __thread long mine;
-static int ready[2], wake[2];
+static int ready[2], wake[2], wake_epoll[2];
+static int gate;
 
-static void *waiter(void *seen) {
+#define SYS_epoll_create1 20
+#define SYS_epoll_ctl 21
+#define SYS_epoll_pwait 22
+#define SYS_futex 98
+#define FUTEX_WAIT_PRIVATE 128
+#define FUTEX_WAKE_PRIVATE 129
+
+static void *reader(void *seen) {
     mine = 77;
     char c = 'r';
     write(ready[1], &c, 1);
     read(wake[0], &c, 1);
+    *(long *)seen = mine;
+    return 0;
+}
+
+static void *futex_waiter(void *seen) {
+    mine = 78;
+    char c = 'f';
+    write(ready[1], &c, 1);
+    while (!__atomic_load_n(&gate, __ATOMIC_SEQ_CST)) syscall(SYS_futex, &gate, FUTEX_WAIT_PRIVATE, 0, 0, 0, 0);
+    *(long *)seen = mine;
+    return 0;
+}
+
+static void *epoll_waiter(void *seen) {
+    mine = 79;
+    int ep = syscall(SYS_epoll_create1, 0);
+    unsigned long ev[2] = {1 /* EPOLLIN */, 0};
+    syscall(SYS_epoll_ctl, ep, 1 /* EPOLL_CTL_ADD */, wake_epoll[0], ev);
+    char c = 'e';
+    write(ready[1], &c, 1);
+    while (syscall(SYS_epoll_pwait, ep, ev, 1, -1, 0, 8) != 1) {
+    }
+    read(wake_epoll[0], &c, 1);
     *(long *)seen = mine;
     return 0;
 }
@@ -79,20 +113,26 @@ int main(int argc, char **argv) {
         memset(heap, 0x5a, size);
         pipe(ready);
         pipe(wake);
-        pthread_t t;
-        long seen = 0;
-        pthread_create(&t, 0, waiter, &seen);
+        pipe(wake_epoll);
+        void *(*waiters[3])(void *) = {reader, futex_waiter, epoll_waiter};
+        pthread_t t[3];
+        long seen[3] = {0, 0, 0};
+        for (int k = 0; k < 3; k++) pthread_create(&t[k], 0, waiters[k], &seen[k]);
         char c;
-        read(ready[0], &c, 1);
+        for (int k = 0; k < 3; k++) read(ready[0], &c, 1);
         long own = version(open_device());
         write(wake[1], "w", 1);
-        pthread_join(t, 0);
+        write(wake_epoll[1], "w", 1);
+        __atomic_store_n(&gate, 1, __ATOMIC_SEQ_CST);
+        syscall(SYS_futex, &gate, FUTEX_WAKE_PRIVATE, 1, 0, 0, 0);
+        for (int k = 0; k < 3; k++) pthread_join(t[k], 0);
+        int went_on = seen[0] == 77 && seen[1] == 78 && seen[2] == 79;
         if (fresh)
             printf("child: own open %s\n", outcome(own));
         else
             printf("child: inherited open %s, own open %s\n", outcome(version(fd)), outcome(own));
-        printf("child: pid %s, memory %s, its thread %s\n", getpid() == me ? "kept" : "changed",
-               heap[0] == 0x5a && heap[size - 1] == 0x5a ? "kept" : "lost", seen == 77 ? "went on" : "lost");
+        printf("child: pid %s, memory %s, its threads %s\n", getpid() == me ? "kept" : "changed",
+               heap[0] == 0x5a && heap[size - 1] == 0x5a ? "kept" : "lost", went_on ? "went on" : "lost");
         fflush(0);
         char *again[] = {argv[0], "exec", 0};
         execv("/proc/self/exe", again);

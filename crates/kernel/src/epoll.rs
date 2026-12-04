@@ -949,7 +949,7 @@ unsafe fn pwait_kqueue(epfd: u64, events: u64, maxevents: u64, ns: i64) -> i64 {
         if !ready.is_empty() || deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             return write_events(events, &ready);
         }
-        if crate::thread::deliverable() != 0 {
+        if crate::thread::wait_ends() {
             return fwe_abi::err(fwe_abi::errno::EINTR);
         }
     }
@@ -1019,7 +1019,7 @@ fn wait_exclusive(ep: i32, events: u64, max: usize, ns: i64, exclusive: &[i32]) 
         if ns == 0 {
             return write_events(events, &[]);
         }
-        if crate::thread::deliverable() != 0 {
+        if crate::thread::wait_ends() {
             return fwe_abi::err(fwe_abi::errno::EINTR);
         }
         let slice = std::time::Duration::from_millis(10);

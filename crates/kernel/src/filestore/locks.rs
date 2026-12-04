@@ -155,7 +155,7 @@ fn take(
             }
         }
         drop(t);
-        if crate::thread::deliverable() != 0 {
+        if crate::thread::wait_ends() {
             break err(errno::EINTR);
         }
         if crate::thread::pending() & crate::signalfd::watched() != 0 {

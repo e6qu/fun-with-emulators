@@ -391,7 +391,7 @@ fn wait(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u
         if r as u32 as i32 != result::TIMEOUT || left <= SLICE_NS {
             return Ok(r);
         }
-        if crate::thread::deliverable() != 0 {
+        if crate::thread::wait_ends() {
             return Err(errno::EINTR);
         }
     }

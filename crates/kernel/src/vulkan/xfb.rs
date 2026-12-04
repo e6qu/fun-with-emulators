@@ -1427,7 +1427,7 @@ fn results(s: &Slab, count: u32, w: &[u64; MOST_ARGS]) -> Result<i32, i32> {
         // Waited for as the driver's own waits are: until the GPU has it,
         // or a signal for the thread comes (`EINTR`: the stub asks again).
         while wait && r[2] == 0 {
-            if crate::thread::deliverable() != 0 {
+            if crate::thread::wait_ends() {
                 return Err(errno::EINTR);
             }
             crate::procstore::guest_sleep(std::time::Duration::from_micros(50));

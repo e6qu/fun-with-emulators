@@ -416,7 +416,7 @@ fn wait_on(
         // one waits on ([`post_landed`]).
         wake_others_if_asked(crate::host::WAKE_SIGNAL);
         crate::signal::drain_to_signalfd();
-        if deliverable() != 0 {
+        if wait_ends() {
             return Err(fwe_abi::errno::EINTR);
         }
         let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
@@ -2012,6 +2012,13 @@ pub fn take_pending(sig: u64) -> Option<SigInfo> {
 /// Signals that are pending and not blocked by the calling thread.
 pub fn deliverable() -> u64 {
     pending() & !mask()
+}
+
+/// Whether a wait for the guest ends (`EINTR`): a signal it takes is
+/// pending, or the process is moving into a fresh fwe, where the call,
+/// which no handler interrupted, runs again ([`crate::moving`]).
+pub fn wait_ends() -> bool {
+    deliverable() != 0 || crate::moving::requested()
 }
 
 /// The signals of a fault or of seccomp, raised by the instruction the

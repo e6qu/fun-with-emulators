@@ -879,7 +879,7 @@ fn reaper_wait(
         if nohang {
             return 0;
         }
-        if fwe_kernel::thread::deliverable() != 0 {
+        if fwe_kernel::thread::wait_ends() {
             // A child ready is reported though a signal is pending, as
             // Linux's `wait` does: the reaper raises an adopted one's
             // SIGCHLD as it records its end, which can be after the look.
@@ -944,7 +944,7 @@ fn wait4_tracer(
             if host_options & libc::WNOHANG != 0 {
                 return 0;
             }
-            if fwe_kernel::thread::deliverable() != 0 {
+            if fwe_kernel::thread::wait_ends() {
                 return err(errno::EINTR);
             }
             fwe_kernel::ptrace::wait_for_stop(seen, std::time::Duration::from_millis(20));
@@ -975,7 +975,7 @@ fn wait4_tracer(
         if host_options & libc::WNOHANG != 0 {
             return 0;
         }
-        if fwe_kernel::thread::deliverable() != 0 {
+        if fwe_kernel::thread::wait_ends() {
             return err(errno::EINTR);
         }
         fwe_kernel::ptrace::wait_for_stop(seen, std::time::Duration::from_millis(20));
@@ -1040,7 +1040,7 @@ fn waitid_tracer(
                 }
                 return 0;
             }
-            if fwe_kernel::thread::deliverable() != 0 {
+            if fwe_kernel::thread::wait_ends() {
                 return err(errno::EINTR);
             }
             fwe_kernel::ptrace::wait_for_stop(seen, std::time::Duration::from_millis(20));
@@ -1083,7 +1083,7 @@ fn waitid_tracer(
             }
             return 0;
         }
-        if fwe_kernel::thread::deliverable() != 0 {
+        if fwe_kernel::thread::wait_ends() {
             return err(errno::EINTR);
         }
         fwe_kernel::ptrace::wait_for_stop(seen, std::time::Duration::from_millis(20));

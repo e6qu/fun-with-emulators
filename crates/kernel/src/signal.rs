@@ -1548,7 +1548,7 @@ pub(crate) unsafe fn sigsuspend(set: u64, size: u64) -> i64 {
         // between the check and the wait is not lost: sigsuspend unblocks
         // atomically.
         let _checking = host::MaskGuard::block(&host::host_sigset(u64::MAX));
-        if thread::deliverable() != 0 {
+        if thread::wait_ends() {
             return err(errno::EINTR);
         }
         let wait = host::host_mask_for(thread::mask());
@@ -1627,7 +1627,7 @@ pub unsafe fn sigtimedwait(set: u64, info: u64, timeout: u64, size: u64) -> i64 
             );
         }
         drop(checking);
-        if thread::deliverable() & !want != 0 {
+        if thread::deliverable() & !want != 0 || crate::moving::requested() {
             // A signal the guest handles arrived instead.
             return err(errno::EINTR);
         }

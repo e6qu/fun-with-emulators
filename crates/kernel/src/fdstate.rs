@@ -303,7 +303,7 @@ pub fn capped_write(fd: i32, len: u64, mut write: impl FnMut(u64, u64) -> i64) -
             }
             continue;
         }
-        if nonblock || crate::thread::deliverable() != 0 {
+        if nonblock || crate::thread::wait_ends() {
             let e = if nonblock { fwe_abi::errno::EAGAIN } else { fwe_abi::errno::EINTR };
             return Some(if done > 0 { done as i64 } else { fwe_abi::err(e) });
         }

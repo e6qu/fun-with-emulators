@@ -137,7 +137,7 @@ fn take(area: Area, key: (u64, u64), wait: Wait) -> Result<Held, i32> {
         if wait == Wait::No {
             return Err(errno::EAGAIN);
         }
-        if wait == Wait::Interruptibly && crate::thread::deliverable() != 0 {
+        if wait == Wait::Interruptibly && crate::thread::wait_ends() {
             return Err(errno::EINTR);
         }
         // Not counted while it waits: a stop of this process need not wait

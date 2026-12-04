@@ -14871,8 +14871,9 @@ fn alpine_display_vulkan_through_a_loader_in_the_global_scope() {
 /// driver's objects are the parent's); its own open moves it into a fresh
 /// fwe (macOS's libraries, Metal's shader compiler among them, work only in
 /// a process exec'd since its fork) and works, whether or not the parent
-/// used the device, its pid, memory and other thread going on as they
-/// were; after an `execve` its own open works too, and the parent's open
+/// used the device, its pid, memory and other threads (blocked in a read,
+/// a futex wait and an epoll wait) going on as they were; after an
+/// `execve` its own open works too, and the parent's open
 /// goes on working.
 #[test]
 fn gpu_device_across_fork_and_exec() {
@@ -14894,7 +14895,7 @@ fn gpu_device_across_fork_and_exec() {
         stdout(&used),
         "parent: the driver works\n\
          child: inherited open ENODEV, own open works\n\
-         child: pid kept, memory kept, its thread went on\n\
+         child: pid kept, memory kept, its threads went on\n\
          exec'd child: its own open works\n\
          parent: child exit 0, its open works\n",
         "{}",
@@ -14904,7 +14905,7 @@ fn gpu_device_across_fork_and_exec() {
     assert_eq!(
         stdout(&fresh),
         "child: own open works\n\
-         child: pid kept, memory kept, its thread went on\n\
+         child: pid kept, memory kept, its threads went on\n\
          exec'd child: its own open works\n\
          parent: child exit 0\n",
         "{}",

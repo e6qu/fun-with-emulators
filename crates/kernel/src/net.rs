@@ -2059,7 +2059,7 @@ fn connect_when_room(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> i64 {
                 + std::time::Duration::new(tv.tv_sec as u64, tv.tv_usec as u32 * 1000)
         });
     loop {
-        if crate::thread::deliverable() != 0 {
+        if crate::thread::wait_ends() {
             return err(errno::EINTR);
         }
         let left = until.map(|u| u.saturating_duration_since(std::time::Instant::now()));

@@ -168,7 +168,17 @@ fn move_process(regs: &Regs) -> Result<std::convert::Infallible, String> {
     // Every other guest thread to the kernel, where it parks.
     while PARKED_COUNT.load(SeqCst) + 1 < LIVE_THREADS.load(SeqCst) {
         if since.elapsed() > WAIT {
-            return Err("a thread did not stop".into());
+            // Which: those of the process with no record.
+            let parked: Vec<i32> = PARKED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|r| record_tid(r))
+                .collect();
+            let me = thread::tid();
+            let held: Vec<i32> =
+                thread::tids().into_iter().filter(|t| *t != me && !parked.contains(t)).collect();
+            return Err(format!("threads {held:?} did not stop"));
         }
         thread::wake_others(host::WAKE_SIGNAL);
         fwe_kernel::procstore::Busy::new().sleep(Duration::from_micros(200));
