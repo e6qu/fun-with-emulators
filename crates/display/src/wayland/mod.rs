@@ -729,8 +729,18 @@ pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result
         if fds[0].revents != 0 {
             while let Ok(Some(stream)) = listener.accept() {
                 clients.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let xwayland = state.xwayland.is_some()
-                    && xwayland::peer_pid(stream.as_raw_fd()) == state.xwayland;
+                let peer = xwayland::peer_pid(stream.as_raw_fd());
+                let xwayland = state.xwayland.is_some() && peer == state.xwayland;
+                if state.xwayland.is_some() {
+                    // Which client is Xwayland is told by its process: the
+                    // log says how each was told while it runs.
+                    eprintln!(
+                        "fwe-display: a client of process {} connects (Xwayland's is {}): {}",
+                        peer.map_or("unknown".into(), |p| p.to_string()),
+                        state.xwayland.unwrap_or_default(),
+                        if xwayland { "Xwayland" } else { "another" }
+                    );
+                }
                 let data = Arc::new(ClientState { clients: clients.clone(), xwayland });
                 if dh.clone().insert_client(stream, data).is_err() {
                     clients.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);

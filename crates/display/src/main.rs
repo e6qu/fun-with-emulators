@@ -5,7 +5,8 @@
 //! starts it ([`fwe_kernel::addon`]) holding the display's lock in
 //! descriptor `N`, which it keeps for its life. It ends once no client is
 //! connected and its program file is no longer the one it runs (fwe was
-//! upgraded): the next fresh fwe starts the new one.
+//! upgraded): the next fresh fwe starts the new one. A panic on either
+//! thread ends it too.
 
 use fwe_display::wayland;
 #[cfg(target_os = "macos")]
@@ -47,6 +48,14 @@ fn main() {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
+    // A panic on either thread ends the process, said on its error output:
+    // half a display (windows with no compositor, or a compositor with no
+    // windows) serves nobody, and the next fwe starts a whole one.
+    let said = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        said(info);
+        std::process::abort();
+    }));
     let program = std::env::current_exe().ok();
     let ran = program.as_deref().and_then(identity);
     let (to_ui, ui_rx) = std::sync::mpsc::channel();

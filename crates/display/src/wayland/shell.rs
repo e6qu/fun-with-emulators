@@ -273,7 +273,8 @@ impl State {
     pub(super) fn focus(&mut self, window: WindowId, focused: bool) {
         let top = self.toplevel_of(window);
         if focused {
-            let target = self.keyboard_target(top);
+            // A window the Mac made key as its program closed it has none.
+            let Some(target) = self.keyboard_target(top) else { return };
             self.keyboard_to(Some((top, target)));
         } else if self.keyboard_in.as_ref().is_some_and(|(w, _)| *w == top) {
             self.keyboard_to(None);
@@ -367,8 +368,9 @@ impl State {
     }
 
     /// The surface of toplevel `top`'s program that takes keys: the topmost
-    /// popup over it that grabbed the keyboard, or its root.
-    fn keyboard_target(&self, top: WindowId) -> ObjectId {
+    /// popup over it that grabbed the keyboard, or its root (none where
+    /// `top` is gone).
+    fn keyboard_target(&self, top: WindowId) -> Option<ObjectId> {
         let mut target = top;
         loop {
             let child = self.windows.iter().find(|(_, w)| {
@@ -379,9 +381,7 @@ impl State {
                 None => break,
             }
         }
-        self.windows
-            .get(&target)
-            .map_or_else(|| self.windows[&top].root.clone(), |w| w.root.clone())
+        self.windows.get(&target).or_else(|| self.windows.get(&top)).map(|w| w.root.clone())
     }
 
     /// The user pressed outside popup `window`: it goes, with the popups
@@ -413,11 +413,8 @@ impl State {
         if self.keyboard_in.as_ref().is_some_and(|(_, s)| *s == w.root) {
             // The keyboard goes back to the toplevel the popup was over.
             let top = self.keyboard_in.as_ref().map(|(t, _)| *t);
-            match top.filter(|t| self.windows.contains_key(t)) {
-                Some(top) => {
-                    let target = self.keyboard_target(top);
-                    self.keyboard_to(Some((top, target)));
-                }
+            match top.and_then(|t| Some((t, self.keyboard_target(t)?))) {
+                Some(to) => self.keyboard_to(Some(to)),
                 None => self.keyboard_to(None),
             }
         }
@@ -736,8 +733,9 @@ impl Dispatch<xdg_popup::XdgPopup, Mutex<Option<WindowId>>> for State {
                     *grab = true;
                 }
                 let top = state.toplevel_of(window);
-                if state.keyboard_in.as_ref().is_some_and(|(w, _)| *w == top) {
-                    let target = state.keyboard_target(top);
+                if state.keyboard_in.as_ref().is_some_and(|(w, _)| *w == top)
+                    && let Some(target) = state.keyboard_target(top)
+                {
                     state.keyboard_to(Some((top, target)));
                 }
             }

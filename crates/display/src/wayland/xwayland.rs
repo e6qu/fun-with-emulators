@@ -220,7 +220,8 @@ impl Xserver {
             state.x_requests.clear();
             return;
         };
-        if xwm.serve(state).is_err() {
+        if let Err(e) = xwm.serve(state) {
+            eprintln!("fwe-display: Xwayland's window manager: {e}");
             self.ended(state);
         }
     }
@@ -230,7 +231,10 @@ impl Xserver {
     fn ended(&mut self, state: &mut State) {
         if let Some(mut r) = self.running.take() {
             let _ = r.child.kill();
-            let _ = r.child.wait();
+            match r.child.wait() {
+                Ok(st) => eprintln!("fwe-display: Xwayland ended: {st}"),
+                Err(e) => eprintln!("fwe-display: Xwayland: {e}"),
+            }
         }
         state.xwayland = None;
         state.x_requests.clear();
