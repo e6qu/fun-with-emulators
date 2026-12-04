@@ -9275,7 +9275,17 @@ fn display_command(line: &str) -> String {
 fn display_log() -> String {
     let log = std::fs::read_to_string(display_dir_of_fwe().join("log")).unwrap_or_default();
     let lines: Vec<&str> = log.lines().collect();
-    lines[lines.len().saturating_sub(60)..].join("\n")
+    let mut said = lines[lines.len().saturating_sub(60)..].join("\n");
+    // Xwayland's last calls, where they are traced (FWE_DISPLAY_TRACE).
+    let trace = std::fs::read(display_dir_of_fwe().join("xwayland.trace")).unwrap_or_default();
+    if !trace.is_empty() {
+        let trace =
+            String::from_utf8_lossy(&trace[trace.len().saturating_sub(64 << 10)..]).into_owned();
+        let lines: Vec<&str> = trace.lines().collect();
+        said += "\n--- Xwayland's last calls:\n";
+        said += &lines[lines.len().saturating_sub(80)..].join("\n");
+    }
+    said
 }
 
 /// fwe's display's X server: a guest's X client of its own

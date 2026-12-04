@@ -323,6 +323,8 @@ jobs:
         env:
           FWE_DISPLAY_TESTS: "1"
           FWE_SOUND_TESTS: "1"
+          # The display's Xwayland's calls, for a test's failure report.
+          FWE_DISPLAY_TRACE: "1"
       # What each program said, its calls and its screenshots.
       - if: failure()
         uses: actions/upload-artifact@v4

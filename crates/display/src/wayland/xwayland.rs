@@ -20,6 +20,10 @@
 //! run under fwe ([`PACKAGES`]); one an earlier display left half made is
 //! made again. The clients wait meanwhile (their connections in the
 //! socket's backlog); what the steps print goes to the display's log.
+//!
+//! With `FWE_DISPLAY_TRACE` in the display's environment (the fwe that
+//! started it had it), Xwayland's system calls are traced to
+//! `xwayland.trace` beside the display's socket (`fwe --strace`).
 
 use super::{ClientState, State, xwm::Xwm};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -365,6 +369,10 @@ impl Xserver {
         let uid = unsafe { libc::getuid() };
         let runtime = format!("/run/user/{uid}");
         let mut cmd = std::process::Command::new(&fwe);
+        if std::env::var_os("FWE_DISPLAY_TRACE").is_some() {
+            let trace = self.path.with_file_name("xwayland.trace");
+            cmd.arg("--strace").arg(format!("--strace-file={}", trace.display()));
+        }
         // (Its userland's session: the display's Wayland socket is its
         // runtime directory's, given as `-e` for it to name.)
         cmd.arg("-r")
