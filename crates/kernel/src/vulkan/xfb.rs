@@ -14,10 +14,10 @@
 //! not push constants, which would leave the guest's descriptor sets and
 //! push constants incompatible): the address of the draw's record
 //! ([`record`]), which holds the buffers' addresses, the unrolled vertex
-//! list and where the draw's slots start. The capture draw draws the
-//! unrolled vertices in order, so its `gl_VertexIndex` is the vertex's
-//! place in the list: the shader's own `gl_VertexIndex` is the index the
-//! list holds there.
+//! list (one instance's, which each instance draws) and where the draw's
+//! slots start. The capture draw draws the unrolled vertices in order, so
+//! its `gl_VertexIndex` is the vertex's place in the list: the shader's
+//! own `gl_VertexIndex` is the index the list holds there.
 //!
 //! At run time (the draws fwe rewrites, [`super::provoking`]): fwe offers
 //! the extension (one stream, four buffers, its queries) where the driver
@@ -382,11 +382,12 @@ pub fn capture_shader(words: &[u32], entry: &str, location: u32) -> Result<Vec<u
     let slot = x.op(op::OpIAdd, uint, &[first_slot, in_draw]);
     let slot64 = x.op(op::OpUConvert, ulong, &[slot]);
     x.code.push(Inst::new(op::OpStore, [own_slot, slot64]));
+    // (The list is one instance's: every instance draws it.)
     let a = x.add64(record, u64::from(record::LIST));
     let list = x.load64(a);
     let four = x.m.constant_u64(4);
-    let in_draw64 = x.op(op::OpUConvert, ulong, &[in_draw]);
-    let offset = x.op(op::OpIMul, ulong, &[in_draw64, four]);
+    let vi64 = x.op(op::OpUConvert, ulong, &[vi]);
+    let offset = x.op(op::OpIMul, ulong, &[vi64, four]);
     let at_list = x.op(op::OpIAdd, ulong, &[list, offset]);
     let index = x.load32(at_list);
     let index = x.op(op::OpBitcast, int, &[index]);
@@ -1908,6 +1909,40 @@ void main() {
                 assert!(msl.contains(cast) && unread == 0, "{msl}");
             }
         }
+    }
+
+    /// The list holds one instance's vertices, which every instance
+    /// draws: the shader's own `gl_VertexIndex` is the list's index at the
+    /// capture draw's `gl_VertexIndex` (an offset of 4 bytes times it),
+    /// not at its vertex's place in the whole draw.
+    #[test]
+    fn the_list_is_read_at_the_capture_draws_vertex() {
+        let capture = capture_shader(&glsl("vert", SHADER), "main", 7).unwrap();
+        let c = Module::parse(&capture).unwrap();
+        let def = |id: u32| c.insts.iter().find(|i| i.result_id() == Some(id));
+        let builtin = c
+            .globals(storageclass::Input)
+            .into_iter()
+            .find(|&v| {
+                c.decorations(v).iter().any(|(d, a)| {
+                    *d == decoration::BuiltIn && a.first() == Some(&builtin::VertexIndex)
+                })
+            })
+            .unwrap();
+        // UConvert(Bitcast(Load(gl_VertexIndex))), times 4.
+        let of_vertex = |id: u32| {
+            let Some(u) = def(id).filter(|i| i.op == op::OpUConvert) else { return false };
+            let Some(b) = def(u.operands[2]).filter(|i| i.op == op::OpBitcast) else {
+                return false;
+            };
+            def(b.operands[2]).is_some_and(|l| l.op == op::OpLoad && l.operands[2] == builtin)
+        };
+        let offsets = c
+            .insts
+            .iter()
+            .filter(|i| i.op == op::OpIMul)
+            .filter(|i| i.operands[2..].iter().any(|&a| of_vertex(a)));
+        assert_eq!(offsets.count(), 1);
     }
 
     /// A captured double is refused (Metal has none).
