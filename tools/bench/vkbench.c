@@ -17,6 +17,11 @@
  *         VK_EXT_transform_feedback), the last checked. Where the driver
  *         lacks the feature (MoltenVK natively), it says so and ends
  *         with 3.
+ *     vkbench fork-open N
+ *         under fwe only: N fork children that end at once, then N that
+ *         first open fwe's GPU device (/dev/fwe-gpu), each waited for; a
+ *         child's first open moves it into a fresh fwe, and the
+ *         difference of the two, each child's, is what that move costs.
  *
  * The microseconds each took, as the last word printed.
  *
@@ -25,10 +30,13 @@
  * the loader opened by name (LIBVULKAN; Linux's soname by default), so
  * neither build links it. */
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 #include <vulkan/vulkan.h>
 
 #ifndef VK_KHR_portability_enumeration
@@ -174,10 +182,39 @@ static const uint32_t FLAT_FRAG[] = {
     0x000100fd, 0x00010038,
 };
 
+/* N fork children, each waited for, that open the GPU device first or
+ * not: their time, in microseconds, or -1 where one failed. */
+static double forks(int n, int open_gpu) {
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (int k = 0; k < n; k++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            if (open_gpu && open("/dev/fwe-gpu", O_RDWR | O_CLOEXEC) < 0) _exit(1);
+            _exit(0);
+        }
+        int status;
+        if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            fprintf(stderr, "vkbench: a fork child%s failed\n", open_gpu ? " opening the GPU" : "");
+            return -1;
+        }
+    }
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    return (b.tv_sec - a.tv_sec) * 1e6 + (b.tv_nsec - a.tv_nsec) / 1e3;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "fork-open")) {
+        int n = atoi(argv[2]);
+        double plain = forks(n, 0), opened = forks(n, 1);
+        if (plain < 0 || opened < 0) return 1;
+        printf("fork child %.1f us, with its first GPU open %.1f us; the move %.1f\n", plain / n, opened / n,
+               (opened - plain) / n);
+        return 0;
+    }
     if (argc < 3 || (strcmp(argv[1], "submit") && strcmp(argv[1], "frame") && strcmp(argv[1], "draws") &&
                      strcmp(argv[1], "draws-last") && strcmp(argv[1], "draws-xfb"))) {
-        fprintf(stderr, "usage: vkbench submit|frame|draws|draws-last|draws-xfb N [LIBVULKAN]\n");
+        fprintf(stderr, "usage: vkbench submit|frame|draws|draws-last|draws-xfb N [LIBVULKAN] | fork-open N\n");
         return 2;
     }
     int frame = !strcmp(argv[1], "frame");

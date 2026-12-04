@@ -645,7 +645,9 @@ VKBENCH = {VK_SUBMIT: ("submit", "3000"), VK_FRAME: ("frame", "1000"),
 # fwe's own on MoltenVK, which has neither natively: under fwe alone,
 # beside VK_DRAWS (the same pass without them), the difference fwe's
 # compute prologue and capture draws.
-VKBENCH_FWE = {VK_DRAWS_LAST: ("draws-last", "1000"), VK_DRAWS_XFB: ("draws-xfb", "1000")}
+VK_MOVE = "fork child's first GPU open, its move into a fresh fwe (us)"
+VKBENCH_FWE = {VK_DRAWS_LAST: ("draws-last", "1000"), VK_DRAWS_XFB: ("draws-xfb", "1000"),
+               VK_MOVE: ("fork-open", "50")}
 
 
 def vulkan(a, fwe, guest_env, results):
