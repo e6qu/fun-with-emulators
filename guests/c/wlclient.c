@@ -8,7 +8,9 @@
  * a file's data in extents, the first of which is sized as the file first
  * holds data), which is the one shown. It says
  * "drawn", then reports each key ("key CODE 1|0"), answers pings, and ends
- * when asked to close ("closed").
+ * when asked to close ("closed"). Given a user id second, it becomes that
+ * user (and group) before it connects, as a program run as another user
+ * of the session's is.
  *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */
@@ -52,6 +54,9 @@ int strcmp(const char *a, const char *b);
 void *memcpy(void *d, const void *s, unsigned long n);
 void *memset(void *d, int c, unsigned long n);
 void exit(int status);
+int setgid(unsigned gid);
+int setuid(unsigned uid);
+long strtol(const char *s, char **end, int base);
 
 #define AF_UNIX 1
 #define SOCK_STREAM 1
@@ -223,6 +228,11 @@ int main(int argc, char **argv) {
     const char *name = getenv("WAYLAND_DISPLAY");
     if (!dir)
         fail("XDG_RUNTIME_DIR is not set");
+    if (argc > 2) {
+        unsigned id = (unsigned)strtol(argv[2], 0, 10);
+        if (setgid(id) != 0 || setuid(id) != 0)
+            fail("setuid");
+    }
     struct sockaddr_un addr = {AF_UNIX, {0}};
     snprintf(addr.sun_path, sizeof addr.sun_path, "%s/%s", dir, name ? name : "wayland-0");
     sock = socket(AF_UNIX, SOCK_STREAM, 0);

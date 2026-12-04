@@ -146,6 +146,17 @@ fn may_write_socket(hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> Result<(), i32> {
     if family(hb) != libc::AF_UNIX || hb[2] == 0 {
         return Ok(());
     }
+    // A server fwe gives every user of the session (its display's and its
+    // sound server's sockets, and the Mac's display and sound server it
+    // relays to): as a Linux session's are (its runtime directory's, the
+    // user's; X's, writable by all), not the host file's owner's alone.
+    if node_path(hb, a).is_some_and(|p| {
+        crate::addon::of_socket(&p).is_some()
+            || crate::x11::is_host_socket(&p)
+            || crate::pulse::is_host_server(&p)
+    }) {
+        return Ok(());
+    }
     let access = crate::creds::access();
     // A socket's file in fwe's store: its own owner and mode.
     if let Some(st) = node_path(hb, a).and_then(|p| crate::storenodes::stat_of(&p)) {

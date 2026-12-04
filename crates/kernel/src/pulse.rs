@@ -178,6 +178,12 @@ pub fn host_socket(name: &[u8]) -> Option<Vec<u8>> {
     server().map(<[u8]>::to_vec)
 }
 
+/// Whether host path `path` is the Mac's server's socket, which fwe
+/// relays guests to.
+pub fn is_host_server(path: &[u8]) -> bool {
+    NAMED.get().is_some() && server().is_some_and(|s| s == path)
+}
+
 /// Whether host path `path` is the Mac's server's socket (once a guest
 /// has named it: the socket is found only then).
 pub fn is_host_socket(path: &[u8]) -> bool {

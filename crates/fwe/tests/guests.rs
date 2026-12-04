@@ -4800,8 +4800,34 @@ fn fetched_program_tests(var: &str) -> bool {
     let on = std::env::var_os(var).is_some();
     if !on {
         eprintln!("skipped: set {var}=1 to run them");
+    } else if var == "FWE_DISPLAY_TESTS" {
+        display_started_traced();
     }
     on
+}
+
+/// Where `FWE_DISPLAY_TRACE` is set (CI's `display` job), fwe's display
+/// started by an fwe with the test process's environment, which has it,
+/// before any test's own fwe, whose environment is cleared, starts it
+/// without: the display traces the Xwayland it starts ([`display_log`]).
+fn display_started_traced() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    if std::env::var_os("FWE_DISPLAY_TRACE").is_none() {
+        return;
+    }
+    STARTED.call_once(|| {
+        let _ = display_dir_of_fwe();
+        let root = alpine_root("display");
+        let out = Command::new(env!("CARGO_BIN_EXE_fwe"))
+            .arg("--root")
+            .arg(&root)
+            .arg(root.join("bin/busybox"))
+            .arg("true")
+            .stdin(Stdio::null())
+            .output_alone()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    });
 }
 
 /// Whether the debugger tests run: they need Alpine's strace and gdb
@@ -9278,23 +9304,27 @@ fn debian_bash_ctrl_c_ends_the_foreground_program() {
 /// store, is shown, its contents are the program's, and a key and a close
 /// asked through the display's test interface reach the program
 /// (guests/c/wlclient.c), which finds the display as a Linux session's
-/// program does, by the environment fwe gives it.
+/// program does, by the environment fwe gives it, as root and as another
+/// user.
 #[test]
 fn display_wayland_window_is_the_macs() {
     if !fetched_program_tests("FWE_DISPLAY_TESTS") {
         return;
     }
     let command = display_command;
-    for lc in [Libc::Glibc, Libc::Musl] {
+    // Each C library's client, and one run as another user than root
+    // (`nobody`): the display serves every user of the session.
+    for (lc, user) in [(Libc::Glibc, None), (Libc::Musl, None), (Libc::Musl, Some("65534"))] {
         let prog = build_c_dynamic("wlclient", lc, true);
         let root = libc_rootfs(lc, "wlclient");
         std::fs::copy(&prog, root.join("wlclient")).unwrap();
-        let title = format!("fwe-wl-{}-{lc:?}", std::process::id());
+        let title = format!("fwe-wl-{}-{lc:?}-{}", std::process::id(), user.unwrap_or("root"));
         let mut child = Command::new(env!("CARGO_BIN_EXE_fwe"))
             .arg("--root")
             .arg(&root)
             .arg(root.join("wlclient"))
             .arg(&title)
+            .args(user)
             // (The display's: fwe gives it the guest, `XDG_RUNTIME_DIR`
             // and `WAYLAND_DISPLAY`, as a Linux session does.)
             .env_remove("XDG_RUNTIME_DIR")
