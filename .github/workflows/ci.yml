@@ -305,6 +305,8 @@ jobs:
           FWE_VULKAN_DRIVER="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
           PULSEAUDIO="$(brew --prefix pulseaudio)/bin/pulseaudio"
           export XVFB LIBX11 FWE_VULKAN_DRIVER PULSEAUDIO
+          # fwe's display add-on, beside fwe, which starts it.
+          cargo build -p fwe-display
           cargo test -p fwe --test guests -- display_ sound_ --skip sound_ --skip with_its_sound --nocapture
           # The tests whose sound is checked, one at a time and after the
           # rest: what they check keeps time (an audio graph's quantum, the

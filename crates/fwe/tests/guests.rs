@@ -9038,6 +9038,102 @@ fn debian_bash_ctrl_c_ends_the_foreground_program() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A Wayland program's window is the Mac's, on fwe's display
+/// (`fwe-display`, which fwe starts): the program's toplevel, drawn from
+/// a pool of a memfd grown past the first extent of its data in fwe's
+/// store, is shown, its contents are the program's, and a key and a close
+/// asked through the display's test interface reach the program
+/// (guests/c/wlclient.c).
+#[test]
+fn display_wayland_window_is_the_macs() {
+    if !fetched_program_tests("FWE_DISPLAY_TESTS") {
+        return;
+    }
+    let addon = Path::new(env!("CARGO_BIN_EXE_fwe")).with_file_name("fwe-display");
+    assert!(addon.is_file(), "the test needs fwe-display beside fwe: cargo build -p fwe-display");
+    let control = PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(
+        fwe_kernel::display::socket().expect("fwe's directory for the user"),
+    ))
+    .with_file_name("control");
+    let command = |line: &str| -> String {
+        use std::io::{Read, Write};
+        let Ok(mut s) = std::os::unix::net::UnixStream::connect(&control) else {
+            return String::new();
+        };
+        s.write_all(format!("{line}\n").as_bytes()).unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    for lc in [Libc::Glibc, Libc::Musl] {
+        let prog = build_c_dynamic("wlclient", lc, true);
+        let root = libc_rootfs(lc, "wlclient");
+        std::fs::copy(&prog, root.join("wlclient")).unwrap();
+        let title = format!("fwe-wl-{}-{lc:?}", std::process::id());
+        let mut child = Command::new(env!("CARGO_BIN_EXE_fwe"))
+            .arg("--root")
+            .arg(&root)
+            .arg(root.join("wlclient"))
+            .arg(&title)
+            .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"))
+            .env("WAYLAND_DISPLAY", "wayland-0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let out = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        let next = || rx.recv_timeout(Duration::from_secs(30)).unwrap_or_default();
+        let drawn = next();
+        assert_eq!(drawn, "drawn", "{lc:?}: the client said {drawn:?}");
+
+        // The window, shown at the program's size.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let id = loop {
+            let windows = command("windows");
+            let ours = windows.lines().find(|l| l.ends_with(&format!(" 64x48 shown {title}")));
+            if let Some(line) = ours {
+                break line.split(' ').next().unwrap().to_string();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{lc:?}: no window shown; the display has:\n{windows}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let image = root.join("window.ppm");
+        assert_eq!(command(&format!("capture {id} {}", image.display())), "ok\n");
+        let ppm = std::fs::read(&image).unwrap();
+        let header = b"P6\n64 48\n255\n";
+        assert!(ppm.starts_with(header), "{lc:?}: {:?}", &ppm[..ppm.len().min(16)]);
+        let pixels = &ppm[header.len()..];
+        assert_eq!(pixels.len(), 64 * 48 * 3);
+        assert!(
+            pixels.chunks(3).all(|p| p == [0x40, 0xc0, 0x20]),
+            "{lc:?}: the window shows {:02x?}, not the second buffer's colour",
+            &pixels[..3]
+        );
+
+        // A key, and the close, reach the program.
+        assert_eq!(command(&format!("key {id} 30")), "ok\n");
+        assert_eq!((next(), next()), ("key 30 1".to_string(), "key 30 0".to_string()), "{lc:?}");
+        assert_eq!(command(&format!("close {id}")), "ok\n");
+        assert_eq!(next(), "closed", "{lc:?}");
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{lc:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 /// A trace file of fwe's, printed (its terminal and signal calls) if the
 /// test panics, and removed.
 struct TraceOnFailure(PathBuf);
