@@ -2,8 +2,10 @@
 //! fwe's display add-on, whose windows are the Mac's.
 //!
 //! A guest's Wayland client connects to `wayland-0` in its
-//! `XDG_RUNTIME_DIR`, which fwe gives as `/run/user/UID`
-//! ([`GUEST_RUNTIME`], [`guest_runtime`]): a Unix socket the guest
+//! `XDG_RUNTIME_DIR`, which fwe gives as `/run/user/UID` with the add-on
+//! installed ([`GUEST_RUNTIME`], [`guest_runtime`]; with `DISPLAY` and
+//! `WAYLAND_DISPLAY`, each unless fwe's environment names one): a Unix
+//! socket the guest
 //! connects by the name `/run/user/N/wayland-0` reaches the display's
 //! socket, `display/wayland-0` in fwe's directory for the user
 //! ([`host_socket`]), unless the guest has a socket of its own there (a
@@ -11,8 +13,8 @@
 //! The display's X server (Xwayland, which the display starts as an X
 //! client first connects) is the guest's display `:0` the same way: a
 //! connection to `/tmp/.X11-unix/X0` reaches `display/X0`, unless the
-//! guest has a socket of its own there (an X server it runs itself) or
-//! fwe's own `DISPLAY` names a host display `:0` ([`crate::x11`]).
+//! guest has a socket of its own there (an X server it runs itself); with
+//! the add-on installed, fwe relays no host display ([`crate::x11`]).
 //!
 //! The display is one process for the user's session, which no guest
 //! process ever has as a child (a guest's `wait` for any child is the

@@ -1777,9 +1777,12 @@ image with `apk` under fwe as an X client first connects) as its X
 server `:0` (`crates/kernel/src/display.rs`); a Wayland program's
 selection and an X program's `CLIPBOARD` are the Mac's pasteboard, both
 ways. Where it is installed, a guest's
-`/tmp/.X11-unix/X0` reaches it (unless the guest's root has a socket of
-its own there), a guest given no `DISPLAY` is given `:0`, and no host X
-server is relayed. Without it, macOS runs X servers (XQuartz on the
+`/tmp/.X11-unix/X0` and `/run/user/UID/wayland-0` reach it (unless the
+guest's root has a socket of its own there); a guest is given
+`DISPLAY=:0`, `WAYLAND_DISPLAY=wayland-0` and `XDG_RUNTIME_DIR=/run/user/0`
+(its user's, made in its root if missing), as a Linux session gives them,
+unless fwe's environment names its own; and no host X server is
+relayed. Without it, macOS runs X servers (XQuartz on the
 screen, Xvfb without one), and fwe hands the guest the one fwe's own
 `DISPLAY` names (`crates/kernel/src/x11.rs`):
 

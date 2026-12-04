@@ -9043,15 +9043,14 @@ fn debian_bash_ctrl_c_ends_the_foreground_program() {
 /// a pool of a memfd grown past the first extent of its data in fwe's
 /// store, is shown, its contents are the program's, and a key and a close
 /// asked through the display's test interface reach the program
-/// (guests/c/wlclient.c).
+/// (guests/c/wlclient.c), which finds the display as a Linux session's
+/// program does, by the environment fwe gives it.
 #[test]
 fn display_wayland_window_is_the_macs() {
     if !fetched_program_tests("FWE_DISPLAY_TESTS") {
         return;
     }
     let command = display_command;
-    // SAFETY: getuid cannot fail.
-    let uid = unsafe { libc::getuid() };
     for lc in [Libc::Glibc, Libc::Musl] {
         let prog = build_c_dynamic("wlclient", lc, true);
         let root = libc_rootfs(lc, "wlclient");
@@ -9062,8 +9061,10 @@ fn display_wayland_window_is_the_macs() {
             .arg(&root)
             .arg(root.join("wlclient"))
             .arg(&title)
-            .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"))
-            .env("WAYLAND_DISPLAY", "wayland-0")
+            // (The display's: fwe gives it the guest, `XDG_RUNTIME_DIR`
+            // and `WAYLAND_DISPLAY`, as a Linux session does.)
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("WAYLAND_DISPLAY")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

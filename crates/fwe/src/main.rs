@@ -390,8 +390,36 @@ fn main() -> ExitCode {
     // (`XAUTHORITY`, `PULSE_COOKIE`) are fwe's, which sends their cookies
     // itself: their paths are the Mac's, which the guest's root does not
     // have.
-    // With fwe's display, a guest given no display is given `:0`, fwe's.
-    let given_display = std::env::var_os("DISPLAY").is_some();
+    // With fwe's display, a guest is given it as a Linux session gives its
+    // own: `DISPLAY` `:0`, `WAYLAND_DISPLAY` `wayland-0` and the runtime
+    // directory of its user (root: [`fwe_kernel::host::uid_to_initial`]),
+    // each unless fwe's environment names one; the runtime directory is
+    // made in a root that has none, as `systemd-logind` makes it.
+    let session: Vec<OsString> = if own_display && !options.guest_path {
+        let runtime = fwe_kernel::display::guest_runtime(0);
+        if let Some(root) = &options.root {
+            use std::os::unix::fs::DirBuilderExt;
+            let dir = root.join(std::ffi::OsStr::from_bytes(&runtime[1..]));
+            let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+        }
+        let runtime: OsString = std::os::unix::ffi::OsStringExt::from_vec(runtime);
+        [
+            ("DISPLAY", OsString::from(":0")),
+            ("WAYLAND_DISPLAY", "wayland-0".into()),
+            ("XDG_RUNTIME_DIR", runtime),
+        ]
+        .into_iter()
+        .filter(|(k, _)| std::env::var_os(k).is_none())
+        .map(|(k, v)| {
+            let mut kv = OsString::from(k);
+            kv.push("=");
+            kv.push(v);
+            kv
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
     let env: Vec<OsString> = std::env::vars_os()
         .skip(usize::from(hosts_first))
         .filter(|(k, _)| options.guest_path || (k != "XAUTHORITY" && k != "PULSE_COOKIE"))
@@ -409,7 +437,7 @@ fn main() -> ExitCode {
             kv.push(v);
             kv
         })
-        .chain((own_display && !given_display && !options.guest_path).then(|| "DISPLAY=:0".into()))
+        .chain(session)
         .collect();
 
     // runsc's path is the guest's, in its build's mount (after the choices
