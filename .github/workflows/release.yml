@@ -82,8 +82,7 @@ jobs:
       - name: Check it runs an image
         run: |
           target/release/fwe --pull alpine:3.24 "$RUNNER_TEMP/alpine"
-          root="$RUNNER_TEMP/alpine"
-          out=$(env -i PATH=/usr/bin:/bin target/release/fwe --root "$root" "$root/bin/sh" -c 'echo ok')
+          out=$(env -i PATH=/usr/bin:/bin target/release/fwe -r "$RUNNER_TEMP/alpine" sh -c 'echo ok')
           test "$out" = ok
       - uses: actions/setup-go@v5
         with:
@@ -114,7 +113,8 @@ jobs:
           cat "gvisor-dist/v$version/fwe-$version-gvisor.sha256"
       - name: Check --gvisor fetches and runs them
         run: |
-          root="$RUNNER_TEMP/alpine"
+          # The userland's root filesystem.
+          root="$RUNNER_TEMP/alpine/alpine"
           out=$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP/home" \
             FWE_GVISOR_RELEASES="file://$PWD/gvisor-dist" \
             target/release/fwe --gvisor --root "$root" /bin/sh -c 'echo ok; uname -r')
