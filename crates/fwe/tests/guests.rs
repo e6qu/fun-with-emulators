@@ -9288,7 +9288,13 @@ fn debian_bash_ctrl_c_ends_the_foreground_program() {
     pty.type_keys(b"echo status=$?\n");
     pty.expect("status=130");
     pty.expect("prompt> ");
-    pty.type_keys(b"half a line\x03");
+    // A line half typed, then Ctrl+C, once bash reads it (it echoes it):
+    // pressed before bash reads, the terminal drops the line and bash,
+    // between its prompt and its wait for input, takes the interrupt
+    // with no new prompt until the next key, as on Linux.
+    pty.type_keys(b"half a line");
+    pty.expect("half a line");
+    pty.type_keys(b"\x03");
     pty.expect("prompt> ");
     pty.type_keys(b"echo still here\n");
     pty.expect("still here\r\n");
