@@ -89,10 +89,31 @@ pub(super) enum Wait {
     Preparing,
 }
 
+/// The user's home: their account's (as `NSHomeDirectory` has it), not
+/// the environment's, which is whichever the fwe that started the display
+/// was given.
+fn home() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0 as libc::c_char; 4096];
+    // SAFETY: zeroed bytes are a valid `passwd`, which getpwuid_r fills.
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: getpwuid_r writes the entry and its strings into `pw` and
+    // `buf`, of the length given, and `found` to `pw` or null.
+    let r = unsafe {
+        libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut found)
+    };
+    if r != 0 || found.is_null() || pw.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: a NUL-terminated string in `buf`, which is alive here.
+    let dir = unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) };
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
+}
+
 /// The root Xwayland runs from: `~/Library/Caches/fwe/xwayland`.
 pub(super) fn root() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Caches/fwe/xwayland"))
+    Some(home()?.join("Library/Caches/fwe/xwayland"))
 }
 
 /// Where the root is made before it becomes [`root`].
@@ -202,7 +223,7 @@ impl Xserver {
     fn begin(&mut self, state: &mut State) {
         let made = root().map(|r| r.join("usr/bin/Xwayland").is_file());
         let begun = match made {
-            None => Err("no home directory: HOME is not set".to_string()),
+            None => Err("the user has no home directory".to_string()),
             Some(true) => self.start(state),
             Some(false) => self.prepare(Step::Pull),
         };
@@ -225,7 +246,7 @@ impl Xserver {
 
     /// Step `step` of making Xwayland's root, begun.
     fn prepare(&mut self, step: Step) -> Result<(), String> {
-        let root = root().ok_or("no home directory: HOME is not set")?;
+        let root = root().ok_or("the user has no home directory")?;
         let part = part(&root);
         let mut cmd = std::process::Command::new(fwe()?);
         match step {
@@ -238,7 +259,9 @@ impl Xserver {
                     std::fs::remove_dir_all(&part)
                         .map_err(|e| format!("{}: {e}", part.display()))?;
                 }
+                // (Its layers kept in the user's caches, found by `HOME`.)
                 cmd.arg("--pull").arg(IMAGE).arg(&part);
+                cmd.env("HOME", home().ok_or("the user has no home directory")?);
             }
             Step::Install => {
                 let script = format!(
@@ -311,7 +334,7 @@ impl Xserver {
 
     /// Start Xwayland.
     fn start(&mut self, state: &mut State) -> Result<(), String> {
-        let root = root().ok_or("no home directory: HOME is not set")?;
+        let root = root().ok_or("the user has no home directory")?;
         let fwe = fwe()?;
         let (wm_end, xwayland_end) = UnixStream::pair().map_err(|e| e.to_string())?;
         let mut ends = [0; 2];
