@@ -26,6 +26,8 @@ class Fwe < Formula
     system "cargo", "install", *std_cargo_args(path: "crates/fwe")
     system "codesign", "--sign", "-", "--force", "--options", "runtime",
            "--entitlements", "hypervisor.entitlements", bin/"fwe"
+    # fwe's sound server, beside fwe, which starts it.
+    system "cargo", "install", *std_cargo_args(path: "crates/sound")
     # Fetches the Windows programs the README runs, checked against their
     # pinned SHA-256s.
     bin.install "tools/fwe-fetch"
@@ -34,6 +36,7 @@ class Fwe < Formula
   test do
     assert_match "fwe ", shell_output("#{bin}/fwe --version")
     assert_match "winfile", shell_output("#{bin}/fwe-fetch --list")
+    assert_match "usage: fwe-sound", shell_output("#{bin}/fwe-sound 2>&1", 2)
     # A static Linux program: guests/asm/hello.S, assembled and linked as the
     # repository's tests do. It writes a line and exits.
     hello = testpath/"hello"
