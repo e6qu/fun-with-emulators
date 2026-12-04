@@ -1,9 +1,10 @@
 //! The clipboard: `wl_data_device_manager`, `wl_data_device`,
 //! `wl_data_source` and `wl_data_offer`, and the Mac's pasteboard.
 //!
-//! The selection is a program's (a data source it set) or the Mac's (what
-//! the Mac's pasteboard held as a program of fwe's last took the keyboard,
-//! [`super::FromUi::Clipboard`]). The program with the keyboard is offered it
+//! The selection is a program's (a data source it set, or an X program's
+//! `CLIPBOARD`, which the X window manager bridges: [`super::xwm`]) or the
+//! Mac's (what the Mac's pasteboard held as a program of fwe's last took
+//! the keyboard, [`super::FromUi::Clipboard`]). The program with the keyboard is offered it
 //! whenever it changes, and as it takes the keyboard. A program's
 //! selection is also read at once, in the forms the Mac's pasteboard
 //! takes ([`MAC_FORMS`]), through pipes the compositor's loop reads, and
@@ -36,6 +37,9 @@ pub(super) enum Selection {
     None,
     /// A program's: its data source.
     Program(wl_data_source::WlDataSource),
+    /// An X program's `CLIPBOARD`: its forms, read through the X window
+    /// manager ([`super::xwm::Request::Read`]).
+    X(Vec<String>),
     /// The Mac's: each form and its bytes.
     Mac(Vec<(String, Vec<u8>)>),
 }
@@ -49,6 +53,7 @@ pub(super) struct Source {
 /// What an offer stands for: the selection as it was made.
 pub(super) enum Offered {
     Program(wl_data_source::WlDataSource),
+    X,
     Mac(Vec<(String, Vec<u8>)>),
 }
 
@@ -63,7 +68,7 @@ pub(super) struct Reading {
 const MOST: usize = 64 << 20;
 
 /// A pipe: its read and write ends.
-fn pipe() -> Option<(OwnedFd, OwnedFd)> {
+pub(super) fn pipe() -> Option<(OwnedFd, OwnedFd)> {
     let mut ends = [0; 2];
     // SAFETY: pipe writes the two descriptors it makes.
     if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
@@ -82,7 +87,7 @@ fn pipe() -> Option<(OwnedFd, OwnedFd)> {
 
 /// Write `data` to `fd` and close it, on a thread of its own: a program
 /// that reads slowly holds no one up.
-fn write_out(fd: OwnedFd, data: Vec<u8>) {
+pub(super) fn write_out(fd: OwnedFd, data: Vec<u8>) {
     std::thread::spawn(move || {
         use std::io::Write;
         let mut f = std::fs::File::from(fd);
@@ -104,24 +109,63 @@ impl State {
             }
         }
         self.reading = None;
-        if let Selection::Program(source) = &selection {
-            let forms =
-                source.data::<Source>().and_then(|s| s.forms.lock().ok().map(|f| f.clone()));
-            let mut pipes = Vec::new();
-            for form in forms.unwrap_or_default() {
-                if MAC_FORMS.contains(&form.as_str())
-                    && let Some((r, w)) = pipe()
-                {
-                    source.send(form.clone(), w.as_fd());
-                    pipes.push((form, r, Vec::new(), false));
-                }
-            }
-            if !pipes.is_empty() {
-                self.reading = Some(Reading { pipes });
+        let x = matches!(selection, Selection::X(_));
+        self.selection = selection;
+        let mut pipes = Vec::new();
+        for form in self.selection_forms() {
+            if MAC_FORMS.contains(&form.as_str())
+                && !matches!(self.selection, Selection::Mac(_))
+                && let Some((r, w)) = pipe()
+            {
+                self.selection_send(form.clone(), w);
+                pipes.push((form, r, Vec::new(), false));
             }
         }
-        self.selection = selection;
+        if !pipes.is_empty() {
+            self.reading = Some(Reading { pipes });
+        }
+        if !x {
+            self.x_requests.push(super::xwm::Request::Selection);
+        }
         self.offer_selection();
+    }
+
+    /// The selection's forms.
+    pub(super) fn selection_forms(&self) -> Vec<String> {
+        match &self.selection {
+            Selection::None => Vec::new(),
+            Selection::Program(source) => source
+                .data::<Source>()
+                .and_then(|s| s.forms.lock().ok().map(|f| f.clone()))
+                .unwrap_or_default(),
+            Selection::X(forms) => forms.clone(),
+            Selection::Mac(items) => items.iter().map(|(f, _)| f.clone()).collect(),
+        }
+    }
+
+    /// The selection's data in form `form`, written to `fd` (by its
+    /// program, the X window manager, or a thread of the display's for the
+    /// Mac's), which is then closed.
+    pub(super) fn selection_send(&mut self, form: String, fd: OwnedFd) {
+        match &self.selection {
+            Selection::None => {}
+            Selection::Program(source) => source.send(form, fd.as_fd()),
+            Selection::X(_) => self.x_requests.push(super::xwm::Request::Read { form, fd }),
+            Selection::Mac(items) => {
+                let data = items.iter().find(|(f, _)| *f == form).map(|(_, d)| d.clone());
+                write_out(fd, data.unwrap_or_default());
+            }
+        }
+    }
+
+    /// An X program owns `CLIPBOARD` now, with `forms` (`Some`), or none
+    /// does where one did (`None`).
+    pub(super) fn x_selection(&mut self, forms: Option<Vec<String>>) {
+        match forms {
+            Some(forms) => self.select(Selection::X(forms)),
+            None if matches!(self.selection, Selection::X(_)) => self.select(Selection::None),
+            None => {}
+        }
     }
 
     /// The selection, offered to the program with the keyboard (to each of
@@ -139,22 +183,15 @@ impl State {
             .collect();
         for device in devices {
             let Some(client) = device.client() else { continue };
-            let (offered, forms) = match &self.selection {
+            let forms = self.selection_forms();
+            let offered = match &self.selection {
                 Selection::None => {
                     device.selection(None);
                     continue;
                 }
-                Selection::Program(source) => {
-                    let forms = source
-                        .data::<Source>()
-                        .and_then(|s| s.forms.lock().ok().map(|f| f.clone()))
-                        .unwrap_or_default();
-                    (Offered::Program(source.clone()), forms)
-                }
-                Selection::Mac(items) => {
-                    let forms = items.iter().map(|(f, _)| f.clone()).collect();
-                    (Offered::Mac(items.clone()), forms)
-                }
+                Selection::Program(source) => Offered::Program(source.clone()),
+                Selection::X(_) => Offered::X,
+                Selection::Mac(items) => Offered::Mac(items.clone()),
             };
             let Ok(offer) = client.create_resource::<wl_data_offer::WlDataOffer, _, State>(
                 &self.display,
@@ -309,6 +346,7 @@ impl Dispatch<wl_data_source::WlDataSource, Source> for State {
             // Its data goes with it, but for what the Mac took already.
             state.selection = Selection::None;
             state.reading = None;
+            state.x_requests.push(super::xwm::Request::Selection);
             state.offer_selection();
         }
     }
@@ -316,7 +354,7 @@ impl Dispatch<wl_data_source::WlDataSource, Source> for State {
 
 impl Dispatch<wl_data_offer::WlDataOffer, Offered> for State {
     fn request(
-        _: &mut Self,
+        state: &mut Self,
         _: &Client,
         _: &wl_data_offer::WlDataOffer,
         request: wl_data_offer::Request,
@@ -327,6 +365,11 @@ impl Dispatch<wl_data_offer::WlDataOffer, Offered> for State {
         if let wl_data_offer::Request::Receive { mime_type, fd } = request {
             match offered {
                 Offered::Program(source) => source.send(mime_type, fd.as_fd()),
+                Offered::X => {
+                    if matches!(state.selection, Selection::X(_)) {
+                        state.x_requests.push(super::xwm::Request::Read { form: mime_type, fd });
+                    }
+                }
                 Offered::Mac(items) => {
                     let data = items.iter().find(|(f, _)| *f == mime_type).map(|(_, d)| d.clone());
                     write_out(fd, data.unwrap_or_default());

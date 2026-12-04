@@ -9085,7 +9085,7 @@ fn display_wayland_window_is_the_macs() {
         let deadline = Instant::now() + Duration::from_secs(30);
         let id = loop {
             let windows = command("windows");
-            let ours = windows.lines().find(|l| l.ends_with(&format!(" 64x48 shown {title}")));
+            let ours = windows.lines().find(|l| l.ends_with(&format!(" 64x48 shown [] {title}")));
             if let Some(line) = ours {
                 break line.split(' ').next().unwrap().to_string();
             }
@@ -9158,7 +9158,9 @@ fn display_log() -> String {
 /// `~/Library/Caches/fwe/xwayland`: here a clone of the display tests'
 /// Alpine root); its window is a Mac window, titled as the program titles
 /// it and showing its background's colour; a key typed into it and the
-/// user's close reach the program.
+/// user's close reach the program. Its `CLIPBOARD` is the Mac's
+/// pasteboard (`pbpaste` reads what it copied), and what the Mac's
+/// pasteboard holds (`pbcopy`'s) it pastes.
 #[test]
 fn display_x_window_is_the_macs() {
     if !fetched_program_tests("FWE_DISPLAY_TESTS") {
@@ -9173,8 +9175,6 @@ fn display_x_window_is_the_macs() {
         .arg(&root)
         .arg(&prog)
         .args([":0", &title])
-        // (fwe's own `DISPLAY` would name a host display.)
-        .env_remove("DISPLAY")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -9201,7 +9201,8 @@ fn display_x_window_is_the_macs() {
     let deadline = Instant::now() + Duration::from_secs(60);
     let id = loop {
         let windows = display_command("windows");
-        let ours = windows.lines().find(|l| l.ends_with(&format!(" 64x48 shown {title}")));
+        let ours =
+            windows.lines().find(|l| l.ends_with(&format!(" 64x48 shown [xwindow] {title}")));
         if let Some(line) = ours {
             break line.split(' ').next().unwrap().to_string();
         }
@@ -9237,6 +9238,59 @@ fn display_x_window_is_the_macs() {
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(display_command(&format!("key {id} 30")), "ok\n");
     assert_eq!((next(30), next(30)), ("key 30 1".to_string(), "key 30 0".to_string()));
+
+    // The program copies (C): the Mac's pasteboard has its text.
+    assert_eq!(display_command(&format!("key {id} 46")), "ok\n");
+    let said: Vec<String> = (0..3).map(|_| next(30)).collect();
+    assert_eq!(said, ["key 46 1", "owned", "key 46 0"]);
+    let pasteboard = || {
+        let out = Command::new("pbpaste").stdin(Stdio::null()).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while pasteboard() != "copied in an X window" {
+        assert!(
+            Instant::now() < deadline,
+            "the Mac's pasteboard has {:?}; the display's log:\n{}",
+            pasteboard(),
+            display_log()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // The Mac copies, and the program pastes (V) what it copied: once the
+    // display has read the pasteboard (as a window of its becoming key
+    // does), the program's paste is the Mac's.
+    let mut copy = Command::new("pbcopy").stdin(Stdio::piped()).spawn().unwrap();
+    {
+        use std::io::Write;
+        copy.stdin.take().unwrap().write_all(b"copied on the Mac").unwrap();
+    }
+    assert!(copy.wait().unwrap().success());
+    assert_eq!(display_command("pasteboard"), "ok\n");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert_eq!(display_command(&format!("key {id} 47")), "ok\n");
+        let pasted = loop {
+            let line = next(30);
+            if line.is_empty() || line.starts_with("pasted") {
+                break line;
+            }
+        };
+        if pasted == "pasted copied on the Mac" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the program pasted {pasted:?}; the display's log:\n{}",
+            display_log()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // (The paste's key release, said before or after it.)
+    while let Ok(line) = rx.recv_timeout(Duration::from_millis(500)) {
+        assert!(line.starts_with("key 47 "), "{line:?}");
+    }
     assert_eq!(display_command(&format!("close {id}")), "ok\n");
     assert_eq!(next(30), "closed");
     let out = child.wait_with_output().unwrap();

@@ -142,7 +142,9 @@ impl Xserver {
         match &self.running {
             None => vec![(self.listener.as_raw_fd(), Wait::Listener)],
             Some(Running { ready: Some(r), .. }) => vec![(r.as_raw_fd(), Wait::Ready)],
-            Some(Running { xwm: Some(x), .. }) => vec![(x.fd(), Wait::Xwm)],
+            Some(Running { xwm: Some(x), .. }) => {
+                x.fds().into_iter().map(|fd| (fd, Wait::Xwm)).collect()
+            }
             Some(_) => Vec::new(),
         }
     }
@@ -157,7 +159,12 @@ impl Xserver {
                 r.ready = None;
                 let Some(end) = r.wm_end.take() else { return };
                 match Xwm::new(end) {
-                    Ok(xwm) => r.xwm = Some(xwm),
+                    Ok(xwm) => {
+                        r.xwm = Some(xwm);
+                        // `CLIPBOARD` is the display's selection's.
+                        state.x_requests.push(super::xwm::Request::Selection);
+                        self.serve(state);
+                    }
                     Err(e) => {
                         eprintln!("fwe-display: {e}");
                         self.ended(state);

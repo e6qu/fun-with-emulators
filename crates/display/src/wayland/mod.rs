@@ -166,6 +166,10 @@ pub enum ToUi {
     Cursor {
         cursor: Cursor,
     },
+    /// The Mac's pasteboard read, as when a window of the display's
+    /// becomes key: what it holds, if it changed, is the selection
+    /// ([`FromUi::Clipboard`]).
+    Pasteboard,
     /// A program's selection, for the Mac's pasteboard: each form (a MIME
     /// type of [`MAC_FORMS`]) and its bytes.
     Clipboard {
@@ -471,6 +475,10 @@ impl State {
                     self.focus(window(1)?, true);
                     Ok("ok\n".into())
                 }
+                Some("pasteboard") => {
+                    self.send(ToUi::Pasteboard);
+                    Ok("ok\n".into())
+                }
                 Some("key") => {
                     let id = window(1)?;
                     let code = number(2)? as u32;
@@ -646,6 +654,8 @@ const IDLE_CHECK_MS: i32 = 60_000;
 ///   shown|hidden [CLASS] TITLE` (its size in points, whether the Mac
 ///   shows it, and its program's app id or X class);
 /// - `capture ID FILE`: its contents, as a PPM image;
+/// - `pasteboard`: the Mac's pasteboard read, as when one of the
+///   display's windows becomes key;
 /// - `focus ID`, `key ID CODE` (a press and release, by Linux's evdev
 ///   code), `type ID TEXT` (each character's keys on the US keymap; `\n`,
 ///   `\t` and `\\` for a newline, a tab and a backslash), `keys ID SPEC...`

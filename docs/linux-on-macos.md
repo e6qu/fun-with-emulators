@@ -1774,7 +1774,9 @@ display add-on (`fwe-display`, installed beside fwe) is one: a Wayland
 compositor whose windows are the Mac's, with Xwayland, run by fwe from a
 root of its own (`~/Library/Caches/fwe/xwayland`, made from Alpine's
 image with `apk` under fwe as an X client first connects) as its X
-server `:0` (`crates/kernel/src/display.rs`). Where it is installed, a guest's
+server `:0` (`crates/kernel/src/display.rs`); a Wayland program's
+selection and an X program's `CLIPBOARD` are the Mac's pasteboard, both
+ways. Where it is installed, a guest's
 `/tmp/.X11-unix/X0` reaches it (unless the guest's root has a socket of
 its own there), a guest given no `DISPLAY` is given `:0`, and no host X
 server is relayed. Without it, macOS runs X servers (XQuartz on the

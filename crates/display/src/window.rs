@@ -567,6 +567,11 @@ fn handle(mtm: MainThreadMarker, msg: ToUi) {
             SURFACES.with_borrow_mut(|s| s.remove(&surface));
         }
         ToUi::Clipboard { items } => to_pasteboard(&items),
+        ToUi::Pasteboard => {
+            if let Some(items) = pasteboard_changed() {
+                send(FromUi::Clipboard { items });
+            }
+        }
         ToUi::Cursor { cursor } => {
             let cursor = mac_cursor(&cursor);
             if WINDOWS.with_borrow(|w| w.values().any(|s| s.view.ivars().pointer_in.get())) {

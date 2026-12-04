@@ -5,7 +5,10 @@
  * WM_DELETE_WINDOW, and maps it. It says "mapped" once the server maps
  * it, "key <code> <1|0>" for each key pressed and released (by Linux's
  * evdev code, the X keycode less 8), and "closed" when its window manager
- * asks it to close, and ends. */
+ * asks it to close, and ends. The clipboard: C takes CLIPBOARD, its text
+ * COPIED as UTF8_STRING (it says "owned"), which it gives whoever asks;
+ * V asks for CLIPBOARD as UTF8_STRING and says "pasted TEXT" (or "pasted
+ * nothing"). */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -19,6 +22,7 @@ unsigned long strlen(const char *s);
 
 #define W 64
 #define H 48
+#define COPIED "copied in an X window"
 
 static int fd;
 static uint8_t buf[1 << 16];
@@ -162,7 +166,9 @@ int main(int argc, char **argv) {
     if (send_req(&r) < 0) return 1;
 
     uint32_t protocols = intern("WM_PROTOCOLS"), delete = intern("WM_DELETE_WINDOW");
-    if (!protocols || !delete) return 1;
+    uint32_t clipboard = intern("CLIPBOARD"), utf8 = intern("UTF8_STRING");
+    uint32_t targets = intern("TARGETS"), pasted = intern("XWINDOW_PASTED");
+    if (!protocols || !delete || !clipboard || !utf8 || !targets || !pasted) return 1;
     const char *title = argv[2];
     static const char class[] = "xwindow\0xwindow";
     if (property(window, 39 /* WM_NAME */, 31 /* STRING */, 8, title, (uint32_t)strlen(title)) < 0 ||
@@ -183,8 +189,70 @@ int main(int argc, char **argv) {
             dprintf(1, "X error %u (request %u)\n", buf[1], buf[10]);
             return 1;
         case 2: /* KeyPress */
-        case 3: /* KeyRelease */
-            dprintf(1, "key %u %u\n", buf[1] - 8u, (buf[0] & 0x7f) == 2);
+        case 3: /* KeyRelease */ {
+            unsigned code = buf[1] - 8u;
+            int press = (buf[0] & 0x7f) == 2;
+            uint32_t time = u32(buf + 4);
+            dprintf(1, "key %u %u\n", code, press);
+            if (press && code == 46) { /* C */
+                r = start(22, 0); /* SetSelectionOwner */
+                r32(&r, window);
+                r32(&r, clipboard);
+                r32(&r, time);
+                if (send_req(&r) < 0) return 1;
+                dprintf(1, "owned\n");
+            } else if (press && code == 47) { /* V */
+                r = start(24, 0); /* ConvertSelection */
+                r32(&r, window);
+                r32(&r, clipboard);
+                r32(&r, utf8);
+                r32(&r, pasted);
+                r32(&r, time);
+                if (send_req(&r) < 0) return 1;
+            }
+            break;
+        }
+        case 30: { /* SelectionRequest: CLIPBOARD's text, or its targets */
+            uint32_t time = u32(buf + 4), requestor = u32(buf + 12);
+            uint32_t selection = u32(buf + 16), target = u32(buf + 20), prop = u32(buf + 24);
+            if (prop == 0) prop = target;
+            int given = 1;
+            if (selection == clipboard && target == targets) {
+                uint32_t list[2] = {targets, utf8};
+                if (property(requestor, prop, 4 /* ATOM */, 32, list, 2) < 0) return 1;
+            } else if (selection == clipboard && target == utf8) {
+                if (property(requestor, prop, utf8, 8, COPIED, (uint32_t)strlen(COPIED)) < 0) return 1;
+            } else {
+                given = 0;
+            }
+            r = start(25, 0); /* SendEvent, no propagation */
+            r32(&r, requestor);
+            r32(&r, 0);
+            uint8_t ev[32] = {31}; /* SelectionNotify */
+            memcpy(ev + 4, &time, 4);
+            memcpy(ev + 8, &requestor, 4);
+            memcpy(ev + 12, &selection, 4);
+            memcpy(ev + 16, &target, 4);
+            uint32_t answered = given ? prop : 0;
+            memcpy(ev + 20, &answered, 4);
+            memcpy(r.b + r.n, ev, 32);
+            r.n += 32;
+            if (send_req(&r) < 0) return 1;
+            break;
+        }
+        case 31: /* SelectionNotify: the clipboard's text, or none */
+            if (u32(buf + 20) == 0) {
+                dprintf(1, "pasted nothing\n");
+                break;
+            }
+            r = start(20, 1); /* GetProperty, deleting it */
+            r32(&r, window);
+            r32(&r, pasted);
+            r32(&r, 0); /* any type */
+            r32(&r, 0);
+            r32(&r, 1024);
+            if (send_req(&r) < 0 || reply() < 0) return 1;
+            dprintf(1, "pasted %.*s\n", (int)u32(buf + 16), (const char *)buf + 32);
             break;
         case 19: /* MapNotify */
             if (u32(buf + 8) == window) dprintf(1, "mapped\n");
