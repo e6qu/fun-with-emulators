@@ -13865,9 +13865,13 @@ impl Gui {
             .env_clear()
             .env("HOME", "/root")
             .env("PATH", "/usr/bin:/bin")
-            .env("XDG_RUNTIME_DIR", "/tmp/xdg")
             .env("LANG", "C.UTF-8")
             .env("DISPLAY", x.display());
+        // On fwe's display, the session fwe gives (`/run/user/0`, where its
+        // Wayland socket is); on an X server of a test's, one of its own.
+        if !matches!(x.run, Run::Fwe) {
+            cmd.env("XDG_RUNTIME_DIR", "/tmp/xdg");
+        }
         // fwe's own choice of the Mac's Vulkan driver (CI's names MoltenVK:
         // KosmicKrisp, which fwe takes first, has no device on a runner).
         if let Some(driver) = std::env::var_os("FWE_VULKAN_DRIVER") {
@@ -14465,8 +14469,10 @@ fn display_output(
         );
         std::thread::sleep(Duration::from_millis(200));
     };
-    assert!(status.success(), "{name}: {}", gui.report());
-    std::fs::read_to_string(display_dir().join(format!("{name}.out"))).unwrap()
+    let out =
+        std::fs::read_to_string(display_dir().join(format!("{name}.out"))).unwrap_or_default();
+    assert!(status.success(), "{name}: it said:\n{out}\n{}", gui.report());
+    out
 }
 
 /// What a program needs to draw with Vulkan on the Mac's GPU: fwe's driver
@@ -15121,9 +15127,13 @@ fn apps_root(test: &str) -> ScratchRoot {
         std::fs::write(&stamp, &made).unwrap();
     }
     let scratch = display_root(&root, test);
-    let home = scratch.0.join("tmp/nobody");
-    std::fs::create_dir_all(&home).unwrap();
-    run_checked(Command::new("chmod").arg("777").arg(&home));
+    // nobody's home, and its session's runtime directory, where fwe's
+    // display answers (writable by it: its programs make sockets there).
+    for dir in ["tmp/nobody", "run/user/65534"] {
+        let dir = scratch.0.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        run_checked(Command::new("chmod").arg("777").arg(&dir));
+    }
     scratch
 }
 
@@ -15378,7 +15388,7 @@ fn debian_display_electron_app_draws_its_page() {
     let Some(x) = display_tests() else { return };
     let root = apps_root("electron");
     let args = as_nobody("/opt/electron/electron", &["/opt/fwe-hello"]);
-    let env = [("HOME", "/tmp/nobody"), ("XDG_RUNTIME_DIR", "/tmp/nobody")];
+    let env = [("HOME", "/tmp/nobody"), ("XDG_RUNTIME_DIR", "/run/user/65534")];
     let mut gui = Gui::start(&x, "electron", &root, "/usr/bin/setpriv", &args, &env);
     let w = x.window(&mut gui, &["--name", "^fwe-hello$"], 180);
     shows_the_test_page(&x, &w, "electron", &mut gui);
@@ -15439,7 +15449,7 @@ fn debian_display_vscode_edits_a_file() {
             "/tmp/nobody/project/hello.txt",
         ],
     );
-    let env = [("HOME", "/tmp/nobody"), ("XDG_RUNTIME_DIR", "/tmp/nobody")];
+    let env = [("HOME", "/tmp/nobody"), ("XDG_RUNTIME_DIR", "/run/user/65534")];
     let mut gui = Gui::start(&x, "vscode", &root, "/usr/bin/setpriv", &args, &env);
     let w = x.window(&mut gui, &["--name", "hello.txt"], 300);
     saves_what_is_typed(&x, &w, &mut gui, &file, "vscode");
@@ -15464,7 +15474,7 @@ fn debian_display_zed_edits_a_file() {
         r#"{ "session": { "trust_all_worktrees": true }, "auto_update": false }"#,
     )
     .unwrap();
-    let env = [("HOME", "/tmp/nobody"), ("XDG_RUNTIME_DIR", "/tmp/nobody"), FWE_VULKAN[0]];
+    let env = [("HOME", "/tmp/nobody"), ("XDG_RUNTIME_DIR", "/run/user/65534"), FWE_VULKAN[0]];
     // As `nobody`: Zed refuses to run as root.
     let args = as_nobody(
         "/opt/zed.app/libexec/zed-editor",
