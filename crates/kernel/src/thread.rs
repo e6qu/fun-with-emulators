@@ -2096,6 +2096,86 @@ pub fn take_saved_mask() -> Option<u64> {
     HOT.with(|h| h.saved_mask.take())
 }
 
+/// A thread's own state, which it keeps as its process moves into a fresh
+/// fwe ([`crate::moving`]).
+pub struct OwnState {
+    pub tid: i32,
+    /// Its [`Tid`]'s number; 0 for a main thread.
+    pub id: i32,
+    pub clear_child_tid: u64,
+    /// Its robust list: head and length.
+    pub robust: (u64, u64),
+    /// Its timer slack and the default it returns to (a main thread's is
+    /// its process's record's).
+    pub slack: (u64, u64),
+    pub mask: u64,
+    /// The mask `rt_sigsuspend` put aside, while the call is under way.
+    pub saved_mask: Option<u64>,
+    pub altstack: Stack,
+}
+
+/// The calling thread's [`OwnState`].
+pub fn own_state() -> OwnState {
+    OwnState {
+        tid: tid(),
+        id: ID.with(Cell::get),
+        clear_child_tid: clear_child_tid(),
+        robust: ROBUST_LIST.with(Cell::get),
+        slack: SLACK.with(Cell::get),
+        mask: mask(),
+        saved_mask: HOT.with(|h| h.saved_mask.get()),
+        altstack: altstack(),
+    }
+}
+
+/// Every signal pending for the calling thread alone, taken.
+pub fn take_own_pending() -> Vec<(u64, SigInfo)> {
+    let own = HOT.with(|h| h.own.get());
+    if own.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: the pointer is cleared before the registry drops its Arc.
+    drain(unsafe { &*own })
+}
+
+/// Every signal pending for the whole process, taken.
+pub fn take_process_pending() -> Vec<(u64, SigInfo)> {
+    drain(&PROCESS)
+}
+
+fn drain(p: &Pending) -> Vec<(u64, SigInfo)> {
+    let mut out = Vec::new();
+    for s in 1..=signal::NSIG {
+        while let Some(i) = p.take(s) {
+            out.push((s, i));
+        }
+    }
+    out
+}
+
+/// The calling host thread becomes the thread `s` describes, its signals
+/// `pending` pending for it: a thread of a process that moved into this
+/// fwe ([`crate::moving`]). A main thread's numbers are set already
+/// ([`init_main`]); another's are taken here and it registers.
+pub fn take_own_state(s: &OwnState, pending: &[(u64, SigInfo)]) {
+    if s.tid != tgid() {
+        let id = Tid::new(s.id).unwrap_or_else(|| Tid::main_of(crate::host::pid()));
+        set_tid(NewThread { tid: s.tid, id });
+        register_current();
+        SLACK.with(|c| c.set(s.slack));
+    }
+    set_clear_child_tid(s.clear_child_tid);
+    if s.robust.0 != 0 {
+        set_robust_list(s.robust.0, s.robust.1);
+    }
+    set_mask(s.mask);
+    HOT.with(|h| h.saved_mask.set(s.saved_mask));
+    set_altstack(s.altstack);
+    for &(sig, info) in pending {
+        with_own(|p| p.post(sig, info));
+    }
+}
+
 /// The calling thread's alternate signal stack.
 pub fn altstack() -> Stack {
     ALTSTACK.with(Cell::get)

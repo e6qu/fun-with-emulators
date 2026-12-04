@@ -53,16 +53,29 @@ pub const PLACE_TAG: u32 = 243;
 #[cfg(target_os = "macos")]
 const BOTTOM: u64 = 1 << 32;
 
-/// The lowest address the host maps anything at, where the room starts:
-/// macOS arm64 refuses every mapping below the main executable's image
-/// (its 4 GiB `__PAGEZERO`, and the slide below the image, which ASLR
-/// places some way above 4 GiB), so the image is the
-/// task's lowest region. What lies below is the host's, to the guest as
-/// to fwe.
+/// The end of the band a fresh process's host mappings fall in before its
+/// own code runs: its image at 4 GiB and a slide, the dynamic loader,
+/// `malloc`'s first regions and the main thread's stack, which stay below
+/// `0x1_7000_0000` (seen over 400 starts on macOS 15 and 26). The room
+/// starts past it, so a process that moves into a fresh fwe
+/// (`fwe_native::moving`) finds the new image's start-up mappings clear of
+/// the guest's memory it carries, wherever ASLR puts them.
+#[cfg(target_os = "macos")]
+pub const START_BAND_END: u64 = 6 << 30;
+
+/// Where the room starts: past the lowest address the host maps anything
+/// at (macOS arm64 refuses every mapping below the main executable's
+/// image: its 4 GiB `__PAGEZERO`, and the slide below the image, which
+/// ASLR places some way above 4 GiB, so the image is the task's lowest
+/// region) and past [`START_BAND_END`]. What lies below is the host's, to
+/// the guest as to fwe.
 #[cfg(target_os = "macos")]
 pub fn floor() -> u64 {
     static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *FLOOR.get_or_init(|| crate::mm::region::query(0).map_or(BOTTOM, |r| r.start.max(BOTTOM)))
+    *FLOOR.get_or_init(|| {
+        let lowest = crate::mm::region::query(0).map_or(BOTTOM, |r| r.start.max(BOTTOM));
+        lowest.max(START_BAND_END)
+    })
 }
 
 /// The start of the host's window: past the place a program linked below

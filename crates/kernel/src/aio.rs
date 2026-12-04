@@ -81,6 +81,11 @@ pub fn forget_all() {
     RESERVED.store(0, Ordering::Relaxed);
 }
 
+/// Whether the process has AIO contexts.
+pub fn active() -> bool {
+    ctxs(|c| !c.is_empty())
+}
+
 /// `fs.aio-max-nr`.
 fn max_nr() -> u64 {
     crate::sysctl::number(b"fs/aio-max-nr").map_or(65536, |n| n.max(0) as u64)

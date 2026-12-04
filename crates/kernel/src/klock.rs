@@ -356,6 +356,8 @@ impl<P: Platform> KernelLock<P> {
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
     pub fn deliver_pending(&self, regs: &mut Regs) {
+        // A move into a fresh fwe: made here, or waited for ([`crate::moving`]).
+        crate::moving::take_request(regs);
         let mut carried = None;
         loop {
             let met = match self.lock().as_mut() {

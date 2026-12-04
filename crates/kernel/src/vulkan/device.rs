@@ -18,8 +18,9 @@
 //!   process only once it has been exec'd (in a fork child, Metal's shader
 //!   compiler is out of reach, and the driver's threads, dispatch queues and
 //!   Metal objects are its parent's). Its copies of its parent's opens fail
-//!   with `ENODEV`, as do its own; its `execve` starts a fresh process
-//!   (`fwe_native`'s `execve`), whose opens work.
+//!   with `ENODEV`; its own first open moves it into a fresh fwe
+//!   ([`crate::moving`]), where the open works, as do the opens of a
+//!   process its `execve` starts.
 
 use crate::fdmarks::{self, Mark};
 use fwe_abi::errno;
@@ -99,12 +100,38 @@ pub fn fd_closed(fd: i32) {
 }
 
 /// The device can be opened: it is there, and this process is not a fork
-/// child.
+/// child. A fork child asks to move into a fresh fwe, where it can
+/// ([`crate::moving::MOVE`]), unless a move failed before.
 pub fn check_open() -> Result<(), i32> {
-    if !present() || FORK_CHILD.load(Relaxed) {
+    if !present() {
         return Err(errno::ENODEV);
     }
+    if FORK_CHILD.load(Relaxed) {
+        return Err(if crate::moving::may_ask() { crate::moving::MOVE } else { errno::ENODEV });
+    }
     Ok(())
+}
+
+/// The opens of the device, for a process moving into a fresh fwe: which
+/// are its parent's, whose calls go on failing there.
+pub fn save_opens(e: &mut crate::snapshot::Enc) {
+    let files = files();
+    e.u64(files.len() as u64);
+    for (&key, f) in files.iter() {
+        e.u32(key);
+        e.bool(f.parents);
+    }
+}
+
+/// The opens [`save_opens`] wrote.
+pub fn load_opens(d: &mut crate::snapshot::Dec) {
+    let n = d.count(5);
+    let mut files = files();
+    for _ in 0..n {
+        let (key, parents) = (d.u32(), d.bool());
+        NEXT_KEY.fetch_max(key + 1, Relaxed);
+        files.insert(key, File { parents });
+    }
 }
 
 /// In a fork child: the opens it has are its parent's, and it has no

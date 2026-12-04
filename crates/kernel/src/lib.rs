@@ -82,6 +82,7 @@ pub mod modes;
 pub mod mountapi;
 mod mountops;
 pub mod mounts;
+pub mod moving;
 pub mod mountwatch;
 pub mod mqueue;
 pub mod net;
@@ -1349,6 +1350,12 @@ impl<P: Platform> Kernel<P> {
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
     pub fn complete_syscall(&mut self, regs: &mut Regs, nr: u64, args: &[u64; 6], result: i64) {
+        // The GPU's open in a fork child: the process moves into a fresh
+        // fwe, where the call runs again, and is traced ([`moving`]).
+        if result == fwe_abi::err(moving::MOVE) {
+            moving::asked();
+            return;
+        }
         self.tracer.syscall(nr, args, result);
         // (`restart_syscall`'s own `EINTR` is its answer, not a host's.)
         if result == fwe_abi::err(fwe_abi::errno::EINTR) && nr != fwe_abi::nr::RESTART_SYSCALL {
