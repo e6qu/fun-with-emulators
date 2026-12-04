@@ -14441,6 +14441,22 @@ fn alpine_display_a_shells_child_compiles_a_new_shader_on_the_gpu() {
     assert!(out.ends_with("compute pipeline: 0\nexit 0\n"), "{out}");
 }
 
+/// Vulkan's last-vertex provoking mode on the Mac's GPU, whose driver
+/// (MoltenVK) has only the first: each topology fwe rotates, drawn by each
+/// kind of draw, gives each primitive's flat value from its last vertex,
+/// and a pipeline in the first-vertex mode from its first
+/// (guests/c/vkprovoking.c).
+#[test]
+fn alpine_display_last_vertex_provoking_on_the_gpu() {
+    let Some(x) = display_tests() else { return };
+    let root = x11_root("vkprovoking");
+    let prog = build_c_dynamic("vkprovoking", Libc::Musl, true);
+    std::fs::copy(&prog, root.0.join("usr/bin/vkprovoking")).unwrap();
+    let out = display_output(&x, "vkprovoking", &root, &["/usr/bin/vkprovoking"], &FWE_VULKAN, 120);
+    assert!(out.starts_with("last-vertex provoking: 1\n"), "{out}");
+    assert!(out.ends_with("31 of 31 cases ok\n"), "{out}");
+}
+
 /// vkcube draws its cube with Vulkan on the Mac's GPU (fwe's driver, its
 /// commands run by the Mac's), and it turns.
 #[test]

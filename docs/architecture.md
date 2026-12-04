@@ -2423,6 +2423,32 @@ flowchart TD
   1×1 2D image's view), put in the place of every null handle a
   descriptor write, update template, push descriptor or vertex buffer
   binding has.
+- **Last-vertex provoking** (`VK_EXT_provoking_vertex`'s
+  `provokingVertexLast`, which ANGLE's ES 3.0 and Zink's OpenGL need) is
+  fwe's where the driver has only the first (MoltenVK,
+  `vulkan/provoking.rs`): Metal takes a flat value from a primitive's
+  first vertex, so a pipeline in the last-vertex mode whose fragment
+  shader has a flat input is drawn with each primitive's vertices
+  rotated, its last first and its winding kept.
+  - The feature is reported and taken out of the device's create info;
+    the device gets buffer device addresses and 64-bit shader integers,
+    the guest's index and indirect buffers device addresses, and its
+    memory is allocated with them.
+  - A shader module's fragment entry points with flat inputs are found in
+    its SPIR-V (`vulkan/spirv.rs`, its tables generated from Khronos'
+    grammar by `tools/gen-spirv.py`) when it is made; a pipeline's mode
+    is the first for the driver, and one drawing strips, fans or with
+    restart has a variant of fwe's drawing lists without restart (or,
+    with those states dynamic, they are set for each draw and set back).
+  - A draw that is not indexed is drawn indexed from fwe's table of
+    rotated indices for its topology, its first vertex the vertex offset.
+    An indexed or indirect draw writes a job; before each render pass
+    instance, fwe dispatches its compute shader
+    (`vulkan/shaders/provoking.comp`, compiled by `tools/gen-shaders.py`)
+    over the instance's jobs, which reads the guest's indices at their
+    device addresses, takes restarts out and writes the rotated lists and
+    the draws' indirect commands; the draw is then drawn indirectly from
+    them. A secondary command buffer's jobs join its primary's pass.
 - **Host image copy** (`VK_IMAGE_USAGE_HOST_TRANSFER_BIT`) is offered for
   an image only as the driver's memory requirements back it
   (`vulkan/hostcopy.rs`).
@@ -3311,8 +3337,6 @@ mark what holds in one backend only.
   in the guest (Weston, drawing on the X display).
 - On MoltenVK, Zink gives OpenGL 2.1 and OpenGL ES 2.0:
   - OpenGL 3.0 and ES 3.0 need transform feedback, which MoltenVK has not;
-  - ANGLE's ES 3.0 on Vulkan needs triangles whose flat values come from
-    their last vertex, which MoltenVK's do not;
   - so browsers offer no WebGL 2 on the GPU, Chromium's GPU process
     composites in software, and Firefox's antialiased WebGL 1 draws
     nothing: ES 2.0 makes it a multisampled drawing buffer it has no blit
@@ -3322,6 +3346,16 @@ mark what holds in one backend only.
   `spvUnsafeArray`, which Metal's compiler refuses. The pipeline fails
   (`VK_ERROR_INITIALIZATION_FAILED`) and Zed draws nothing on the GPU; it
   draws through Mesa's lavapipe.
+- Last-vertex draws (fwe's, on MoltenVK):
+  - an indexed draw reads its indices as they were when its render pass
+    instance began, not as a shader of the instance wrote them;
+  - a render pass instance resumed in another command buffer than the
+    one that began it draws its last-vertex draws with the first vertex
+    provoking (fwe says so once);
+  - an indirect draw that is not indexed draws at most 1,048,576
+    primitives;
+  - an indexed indirect draw's lists take at most 256 MiB; fwe says when
+    it cuts one to fit.
 - GPU buffers and semaphores are not shared with other processes (no
   external memory or semaphore descriptors).
 - Video coding, debug callbacks and the driver's layers are not offered.
