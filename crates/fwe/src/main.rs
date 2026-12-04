@@ -506,9 +506,14 @@ fn main() -> ExitCode {
     let display_env: Vec<OsString> = if own_display && !options.guest_path {
         let runtime = fwe_kernel::display::guest_runtime(0);
         if let Some(root) = &options.root {
+            // (`/run/user` searchable by every user, as `systemd-logind`
+            // has it, and the user's own directory theirs alone.)
             use std::os::unix::fs::DirBuilderExt;
             let dir = root.join(std::ffi::OsStr::from_bytes(&runtime[1..]));
-            let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+            if let Some(users) = dir.parent() {
+                let _ = std::fs::DirBuilder::new().recursive(true).mode(0o755).create(users);
+            }
+            let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
         }
         let runtime: OsString = std::os::unix::ffi::OsStringExt::from_vec(runtime);
         [

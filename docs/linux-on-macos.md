@@ -1780,9 +1780,12 @@ ways. Where it is installed, a guest's
 `/tmp/.X11-unix/X0` and `/run/user/UID/wayland-0` reach it (unless the
 guest's root has a socket of its own there); a guest is given
 `DISPLAY=:0`, `WAYLAND_DISPLAY=wayland-0` and `XDG_RUNTIME_DIR=/run/user/0`
-(its user's, made in its root if missing), as a Linux session gives them,
-unless fwe's environment names its own; and no host X server is
-relayed. Without it, macOS runs X servers (XQuartz on the
+(its user's, made in its root if missing, `/run/user` open to every user
+as `systemd-logind` makes it), as a Linux session gives them, unless
+fwe's environment names its own; and no host X server is relayed. Both
+sockets are in fwe's directory for the Mac user, and every guest user is
+the Mac user, so a program of any guest user (a browser run as `nobody`)
+is let in, by Xwayland too. Without it, macOS runs X servers (XQuartz on the
 screen, Xvfb without one), and fwe hands the guest the one fwe's own
 `DISPLAY` names (`crates/kernel/src/x11.rs`):
 
