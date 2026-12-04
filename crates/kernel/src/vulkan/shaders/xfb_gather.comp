@@ -1,0 +1,250 @@
+// fwe's transform feedback, first pass (crates/kernel/src/vulkan/xfb.rs):
+// one workgroup for each draw that captures, which unrolls the draw's
+// primitives into a list of their vertices' indices in Vulkan's order
+// (each primitive's vertices as its topology orders them, restarts taken
+// out), counts them, and gathers each of the draw's vertex-rate bindings'
+// records into fwe's buffer in the list's order, so the capture draw reads
+// vertex j of the list as its vertex j. Compiled by tools/gen-shaders.py.
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x = 256) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words {
+    uint w[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Chunk {
+    uint groups;
+    uint one_y;
+    uint one_z;
+    uint unused;
+    uint64_t next;
+    uint64_t unused2;
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Binding {
+    // fwe's buffer for the binding's records, the binding's own (at its
+    // offset), its stride.
+    uint64_t dst;
+    uint64_t src;
+    uint stride;
+    uint unused;
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Job {
+    // The guest's index data at its binding's offset (0 for a draw that
+    // is not indexed), its indirect command (0 for a direct draw), its
+    // draw count (0 for none).
+    uint64_t src;
+    uint64_t command;
+    uint64_t count_at;
+    // The list, and where its counts go: vertices each instance,
+    // primitives each instance, instances, first instance.
+    uint64_t list;
+    uint64_t counts;
+    // The vertex-rate bindings to gather.
+    uint64_t bindings;
+    uint binding_count;
+    uint count;
+    uint first;
+    uint instances;
+    int vertex_offset;
+    uint first_instance;
+    // Vulkan's topology, index size << 8, restart << 16, indexed command
+    // << 17.
+    uint kind;
+    // How many indices the list holds.
+    uint capacity;
+    uint draw;
+    uint unused3;
+};
+
+const uint CHUNK_HEADER = 32;
+const uint JOB_SIZE = 88;
+const uint CHUNK_JOBS = 744;
+
+layout(push_constant) uniform Push {
+    uint64_t chunk;
+} pc;
+
+shared uint scan[256];
+shared uint s_count;
+shared uint s_first;
+shared uint s_instances;
+shared int s_vertex_offset;
+shared uint s_first_instance;
+shared uint s_last_restart;
+shared uint s_emitted;
+
+uint index_at(uint64_t src, uint size, uint p) {
+    uint64_t at = src + uint64_t(p) * uint64_t(size);
+    uint word = Words(at & ~uint64_t(3)).w[0];
+    if (size == 4) {
+        return word;
+    }
+    uint shift = uint(at & uint64_t(3)) * 8;
+    return size == 2 ? (word >> shift) & 0xffffu : (word >> shift) & 0xffu;
+}
+
+void scan_add(uint t) {
+    for (uint d = 1; d < 256; d <<= 1) {
+        barrier();
+        uint v = t >= d ? scan[t - d] : 0;
+        barrier();
+        scan[t] += v;
+    }
+    barrier();
+}
+
+void scan_max(uint t) {
+    for (uint d = 1; d < 256; d <<= 1) {
+        barrier();
+        uint v = t >= d ? scan[t - d] : 0;
+        barrier();
+        scan[t] = max(scan[t], v);
+    }
+    barrier();
+}
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    uint g = gl_WorkGroupID.x;
+    uint64_t chunk = pc.chunk;
+    while (g >= CHUNK_JOBS) {
+        chunk = Chunk(chunk).next;
+        g -= CHUNK_JOBS;
+    }
+    Job job = Job(chunk + CHUNK_HEADER + uint64_t(g) * JOB_SIZE);
+    uint kind = job.kind;
+    uint topology = kind & 0xffu;
+    uint size = (kind >> 8) & 0xffu;
+    bool restart = ((kind >> 16) & 1u) != 0 && size != 0;
+    bool indexed_command = ((kind >> 17) & 1u) != 0;
+    // Vertices each primitive: points 1, lines 2, triangles 3.
+    uint verts = topology == 0 ? 1 : (topology <= 2 ? 2 : 3);
+
+    if (t == 0) {
+        uint count = job.count;
+        uint first = job.first;
+        uint instances = job.instances;
+        int vertex_offset = job.vertex_offset;
+        uint first_instance = job.first_instance;
+        if (job.command != 0) {
+            Words c = Words(job.command);
+            count = c.w[0];
+            instances = c.w[1];
+            first = c.w[2];
+            if (indexed_command) {
+                vertex_offset = int(c.w[3]);
+                first_instance = c.w[4];
+            } else {
+                vertex_offset = 0;
+                first_instance = c.w[3];
+            }
+        }
+        if (job.count_at != 0 && job.draw >= Words(job.count_at).w[0]) {
+            count = 0;
+        }
+        s_count = count;
+        s_first = first;
+        s_instances = instances;
+        s_vertex_offset = vertex_offset;
+        s_first_instance = first_instance;
+        s_last_restart = 0;
+        s_emitted = 0;
+    }
+    barrier();
+    uint count = s_count;
+    uint first = s_first;
+    Words list = Words(job.list);
+    uint capacity = job.capacity;
+    uint restart_value = size == 4 ? 0xffffffffu : (size == 2 ? 0xffffu : 0xffu);
+
+    for (uint base = 0; base < count; base += 256) {
+        uint q = base + t;
+        bool inside = q < count;
+        // The vertex's index as the vertex shader sees it.
+        uint raw = inside ? (size == 0 ? first + q : index_at(job.src, size, first + q)) : 0;
+        bool is_restart = restart && inside && raw == restart_value;
+        scan[t] = is_restart ? q + 1 : 0;
+        scan_max(t);
+        uint start = max(scan[t], s_last_restart);
+        barrier();
+        uint k = q - start;
+        bool ends = inside && !is_restart;
+        if (topology == 0) {
+            // points
+        } else if (topology == 1) {
+            ends = ends && k % 2 == 1;
+        } else if (topology == 2) {
+            ends = ends && k >= 1;
+        } else if (topology == 3) {
+            ends = ends && k % 3 == 2;
+        } else {
+            ends = ends && k >= 2;
+        }
+        scan[t] = ends ? 1 : 0;
+        scan_add(t);
+        uint slot = s_emitted + scan[t] - (ends ? 1 : 0);
+        uint total = scan[255];
+        if (ends && (slot + 1) * verts <= capacity) {
+            uint at = slot * verts;
+            uint p[3];
+            // The primitive's positions in Vulkan's order.
+            if (topology == 0) {
+                p[0] = q;
+            } else if (topology <= 2) {
+                p[0] = q - 1;
+                p[1] = q;
+            } else if (topology == 3) {
+                p[0] = q - 2;
+                p[1] = q - 1;
+                p[2] = q;
+            } else if (topology == 4) {
+                // Triangle i = k - 2: (i, i+1+i%2, i+2-i%2).
+                uint i = k - 2;
+                p[0] = q - 2;
+                p[1] = i % 2 == 0 ? q - 1 : q;
+                p[2] = i % 2 == 0 ? q : q - 1;
+            } else {
+                // Fan triangle i: (i+1, i+2, centre).
+                p[0] = q - 1;
+                p[1] = q;
+                p[2] = start;
+            }
+            for (uint v = 0; v < verts; v++) {
+                uint x = size == 0 ? first + p[v] : index_at(job.src, size, first + p[v]);
+                list.w[at + v] = uint(int(x) + s_vertex_offset);
+            }
+        }
+        barrier();
+        if (t == 255) {
+            s_last_restart = start;
+            s_emitted += total;
+        }
+        barrier();
+    }
+    uint vertices = min(s_emitted * verts, capacity);
+    if (t == 0) {
+        Words c = Words(job.counts);
+        c.w[0] = vertices;
+        c.w[1] = vertices / verts;
+        c.w[2] = s_instances;
+        c.w[3] = s_first_instance;
+    }
+    // The records, a word at a time, in the list's order.
+    for (uint b = 0; b < job.binding_count; b++) {
+        Binding binding = Binding(job.bindings + uint64_t(b) * 24);
+        uint words = binding.stride / 4;
+        uint64_t dst = binding.dst;
+        uint64_t src = binding.src;
+        for (uint at = t; at < vertices * words; at += 256) {
+            uint j = at / words;
+            uint w = at % words;
+            uint64_t from = src + uint64_t(list.w[j]) * binding.stride + uint64_t(w) * 4;
+            Words(dst + uint64_t(at) * 4).w[0] = Words(from).w[0];
+        }
+    }
+}

@@ -1,0 +1,138 @@
+// fwe's transform feedback, second pass (crates/kernel/src/vulkan/xfb.rs):
+// one invocation goes through a render pass instance's transform feedback
+// events in the order they were recorded, keeping each buffer's write
+// position: where transform feedback begins (from its counter buffers or
+// 0), each capturing draw (how many of its primitives fit every buffer it
+// writes, whole primitives only, which its capture draw stores, the
+// capture record and draw commands written for it, the queries counting
+// it), where it ends (the counter buffers written), and a query begun or
+// ended in the instance. Compiled by tools/gen-shaders.py.
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words {
+    uint w[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Longs {
+    uint64_t l[];
+};
+
+// An event: its kind (0 begin, 1 draw, 2 end, 3 a query begun, 4 a query
+// ended) and its words, 128 bytes in all.
+//   begin: buffers [4] (address of each bound buffer at its offset, 0 for
+//          none) at 8, sizes [4] at 40, counters [4] (the counter's
+//          address, 0 for none) at 72.
+//   draw:  counts (the first pass's) at 8, record at 16, commands at 24,
+//          queries [2] (a query's address, 0 for none) at 32, strides [4]
+//          (0 for a buffer it does not write) at 48, vertices each
+//          primitive at 64.
+//   end:   counters [4] at 72.
+//   query: its address at 8.
+// A query's record: primitives written, primitives needed, available.
+const uint EVENT = 128;
+// A chunk of events: how many there are in the whole chain (in the first
+// chunk's header), the next chunk, then the events.
+const uint CHUNK_HEADER = 32;
+const uint CHUNK_EVENTS = 511;
+
+layout(push_constant) uniform Push {
+    uint64_t chunk;
+} pc;
+
+void main() {
+    uint64_t base[4];
+    uint64_t size[4];
+    uint64_t at[4];
+    for (uint b = 0; b < 4; b++) {
+        base[b] = 0;
+        size[b] = 0;
+        at[b] = 0;
+    }
+    uint count = Words(pc.chunk).w[0];
+    uint64_t chunk = pc.chunk;
+    for (uint e = 0; e < count; e++) {
+        if (e != 0 && e % CHUNK_EVENTS == 0) {
+            chunk = Longs(chunk).l[1];
+        }
+        uint64_t ev = chunk + CHUNK_HEADER + uint64_t(e % CHUNK_EVENTS) * EVENT;
+        Longs l = Longs(ev);
+        uint kind = Words(ev).w[0];
+        if (kind == 0) {
+            for (uint b = 0; b < 4; b++) {
+                base[b] = l.l[1 + b];
+                size[b] = l.l[5 + b];
+                uint64_t counter = l.l[9 + b];
+                at[b] = counter != 0 ? uint64_t(Words(counter).w[0]) : 0;
+            }
+        } else if (kind == 1) {
+            Words counts = Words(l.l[1]);
+            uint vertices = counts.w[0];
+            uint prims = counts.w[1];
+            uint instances = counts.w[2];
+            uint first_instance = counts.w[3];
+            uint verts = Words(ev).w[16];
+            uint64_t total = uint64_t(prims) * uint64_t(instances);
+            uint64_t fit = total;
+            for (uint b = 0; b < 4; b++) {
+                uint stride = Words(ev).w[12 + b];
+                if (stride != 0) {
+                    uint64_t room = size[b] > at[b] ? size[b] - at[b] : 0;
+                    fit = min(fit, room / (uint64_t(verts) * uint64_t(stride)));
+                }
+            }
+            // The capture record: each buffer's address for the draw's first
+            // slot; the list, the first slot and the instances' vertices
+            // and first instance (the list's address is fwe's, written).
+            Longs record = Longs(l.l[2]);
+            Words record_words = Words(l.l[2]);
+            for (uint b = 0; b < 4; b++) {
+                record.l[b] = base[b] + at[b];
+            }
+            record_words.w[10] = 0;
+            record_words.w[11] = vertices;
+            record_words.w[12] = first_instance;
+            // The capture draws: the whole instances that fit, then the
+            // primitives of the next that do.
+            uint whole = prims != 0 ? uint(fit / uint64_t(prims)) : 0;
+            uint rest = prims != 0 ? uint(fit % uint64_t(prims)) : 0;
+            Words c = Words(l.l[3]);
+            c.w[0] = whole != 0 ? vertices : 0;
+            c.w[1] = whole;
+            c.w[2] = 0;
+            c.w[3] = first_instance;
+            c.w[4] = rest * verts;
+            c.w[5] = rest != 0 ? 1 : 0;
+            c.w[6] = 0;
+            c.w[7] = first_instance + whole;
+            for (uint b = 0; b < 4; b++) {
+                uint stride = Words(ev).w[12 + b];
+                at[b] += fit * uint64_t(verts) * uint64_t(stride);
+            }
+            for (uint k = 0; k < 2; k++) {
+                uint64_t q = l.l[4 + k];
+                if (q != 0) {
+                    Longs(q).l[0] += fit;
+                    Longs(q).l[1] += total;
+                }
+            }
+        } else if (kind == 2) {
+            for (uint b = 0; b < 4; b++) {
+                uint64_t counter = l.l[9 + b];
+                if (counter != 0) {
+                    Words(counter).w[0] = uint(at[b]);
+                }
+            }
+        } else if (kind == 3) {
+            Longs q = Longs(l.l[1]);
+            q.l[0] = 0;
+            q.l[1] = 0;
+            q.l[2] = 0;
+        } else if (kind == 4) {
+            Longs(l.l[1]).l[2] = 1;
+        }
+    }
+}
