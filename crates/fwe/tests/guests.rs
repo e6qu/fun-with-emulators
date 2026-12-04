@@ -14740,7 +14740,8 @@ fn alpine_display_vkcube_draws_on_wayland() {
     let args = ["--wsi", "wayland", "--width", "300", "--height", "300"];
     let mut gui =
         Gui::start_traced(&x, "vkcube-wayland", &root, "/usr/bin/vkcube", &args, &FWE_VULKAN, true);
-    let w = x.window_sized(&mut gui, &["--class", "vkcube"], Some((300, 300)), 120);
+    // Its toplevel's title: vkcube names no app id on Wayland.
+    let w = x.window_sized(&mut gui, &["--name", "^vkcube$"], Some((300, 300)), 120);
     let first = x.drawn(&w, "vkcube-wayland-first", 10_000, 60);
     assert!(first.drawn > 10_000, "vkcube drew {first:?}: {}", gui.report());
     let next = x.changes(&w, &first, "vkcube-wayland-next", 10);

@@ -1630,6 +1630,17 @@ pub(super) fn address(driver: &Driver, device: u64, buffer: u64, offset: u64) ->
     Ok(a + offset)
 }
 
+/// A direct draw's numbers, named as the shader's job holds them, whose
+/// order is not the Vulkan command's.
+#[derive(Clone, Copy, Default)]
+struct Direct {
+    count: u32,
+    first: u32,
+    instances: u32,
+    vertex_offset: u32,
+    first_instance: u32,
+}
+
 /// A job's record, as the shader reads it.
 #[allow(clippy::too_many_arguments)]
 fn job(
@@ -1638,7 +1649,7 @@ fn job(
     command: u64,
     result: u64,
     count_at: u64,
-    direct: [u32; 5],
+    direct: Direct,
     kind: u32,
     capacity: u32,
     dst_first: u32,
@@ -1648,8 +1659,9 @@ fn job(
     for (k, v) in [src, dst, command, result, count_at].into_iter().enumerate() {
         j[k * 8..k * 8 + 8].copy_from_slice(&v.to_ne_bytes());
     }
+    let Direct { count, first, instances, vertex_offset, first_instance } = direct;
     let rest =
-        [direct[0], direct[1], direct[2], direct[3], direct[4], kind, capacity, dst_first, draw];
+        [count, first, instances, vertex_offset, first_instance, kind, capacity, dst_first, draw];
     for (k, v) in rest.into_iter().enumerate() {
         j[40 + k * 4..44 + k * 4].copy_from_slice(&v.to_ne_bytes());
     }
@@ -1771,9 +1783,15 @@ fn draw(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u64, i32>
             let dst_at = if indexed { out_at + u64::from(k) * u64::from(per_draw) * 4 } else { 0 };
             let direct = if index == cmd::vkCmdDrawIndexed {
                 // (cb, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance)
-                [w[1] as u32, w[2] as u32, w[3] as u32, w[4] as u32, w[5] as u32]
+                Direct {
+                    count: w[1] as u32,
+                    instances: w[2] as u32,
+                    first: w[3] as u32,
+                    vertex_offset: w[4] as u32,
+                    first_instance: w[5] as u32,
+                }
             } else {
-                [0; 5]
+                Direct::default()
             };
             let j = job(
                 src,
@@ -1908,12 +1926,20 @@ mod tests {
                 "{chain:?}"
             );
         }
-        let j = job(1, 2, 3, 4, 5, [6, 7, 8, 9, 10], 11, 12, 13, 14);
+        let direct =
+            Direct { count: 6, first: 7, instances: 8, vertex_offset: 9, first_instance: 10 };
+        let j = job(1, 2, 3, 4, 5, direct, 11, 12, 13, 14);
         let word = |at: usize| u32::from_ne_bytes(j[at..at + 4].try_into().unwrap());
         assert_eq!(u64::from_ne_bytes(j[32..40].try_into().unwrap()), 5);
+        // In the shader's order: count, first, instances, vertex_offset,
+        // first_instance.
+        let src = include_str!("shaders/provoking.comp");
+        let fields = ["uint count;", "uint first;", "uint instances;", "int vertex_offset;"];
+        let at: Vec<usize> = fields.iter().map(|f| src.find(f).unwrap()).collect();
+        assert!(at.windows(2).all(|p| p[0] < p[1]), "{at:?}");
         assert_eq!(
-            (word(40), word(56), word(60), word(64), word(68), word(72)),
-            (6, 10, 11, 12, 13, 14)
+            (word(40), word(44), word(48), word(52), word(56), word(60), word(72)),
+            (6, 7, 8, 9, 10, 11, 14)
         );
     }
 
