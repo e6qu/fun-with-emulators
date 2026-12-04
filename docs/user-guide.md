@@ -30,20 +30,26 @@ brew install --HEAD fwe   # the main branch
 Homebrew builds `fwe` from source and signs it for this Mac with the
 entitlements it needs (the hypervisor's, for programs that run in a VM;
 see [Programs linked below 4 GiB](#programs-linked-below-4-gib)), and
-installs beside it `fwe-sound`, its sound server ([Sound](#sound)), and
-`fwe-fetch` ([Windows programs](#windows-programs)).
+installs beside it its add-ons, which fwe starts as programs need them:
+`fwe-display`, its display, and `fwe-sound`, its sound server
+([Sound](#sound)); MoltenVK, the Mac's Vulkan driver fwe draws on the
+GPU with; and `fwe-fetch` ([Windows programs](#windows-programs)).
+`fwe-basic` is fwe alone, without the add-ons or MoltenVK: its programs
+reach no display, sound server or GPU, and fwe says which add-on would
+serve a connection it refuses.
 Once a release is published, `brew install fwe` installs that instead.
 
 ### From a release
 
-A release's archive on GitHub holds a signed `fwe`, `fwe-sound`
-([Sound](#sound)) and `fwe-fetch` ([Windows programs](#windows-programs)):
+A release's archive on GitHub holds a signed `fwe`, its add-ons
+`fwe-display` and `fwe-sound` ([Sound](#sound)), and `fwe-fetch`
+([Windows programs](#windows-programs)):
 unpack it and put them on your `PATH`, side by side. A release signed
 without a Developer ID is not notarized, and macOS refuses to run it
 while it carries its quarantine mark, so the mark MUST be removed first:
 
 ```sh
-xattr -d com.apple.quarantine fwe fwe-sound
+xattr -d com.apple.quarantine fwe fwe-sound fwe-display
 ```
 
 ### From source

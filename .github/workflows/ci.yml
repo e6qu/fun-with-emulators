@@ -552,8 +552,14 @@ jobs:
           sha=$(shasum -a 256 "$src" | cut -d' ' -f1)
           brew tap-new --no-git local/fwe
           tap=$(brew --repository local/fwe)
-          sed -e "s|^  url .*|  url \"file://$src\"|" -e "s|^  sha256 .*|  sha256 \"$sha\"|" \
-            Formula/fwe.rb > "$tap/Formula/fwe.rb"
+          for f in fwe fwe-basic; do
+            sed -e "s|^  url .*|  url \"file://$src\"|" -e "s|^  sha256 .*|  sha256 \"$sha\"|" \
+              "Formula/$f.rb" > "$tap/Formula/$f.rb"
+          done
+          # fwe alone, then fwe with its add-ons in its place.
+          brew install --build-from-source local/fwe/fwe-basic
+          brew test local/fwe/fwe-basic
+          brew uninstall local/fwe/fwe-basic
           brew install --build-from-source local/fwe/fwe
           brew test local/fwe/fwe
           codesign -d --entitlements - "$(brew --prefix)/bin/fwe"

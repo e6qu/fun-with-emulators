@@ -4,6 +4,10 @@
 #   brew install fwe          # the latest release
 #   brew install --HEAD fwe   # main
 #
+# fwe with its add-ons: its display (Linux programs' windows as the Mac's,
+# X's through Xwayland), its sound server, and MoltenVK, the Mac's Vulkan
+# driver fwe draws on the GPU with. Formula/fwe-basic.rb is fwe alone.
+#
 # Built from source and signed for this Mac (ad hoc) with the entitlements
 # the VM backend and the hardened runtime need (hypervisor.entitlements).
 class Fwe < Formula
@@ -18,6 +22,9 @@ class Fwe < Formula
   depends_on "rust" => :build
   depends_on arch: :arm64
   depends_on :macos
+  depends_on "molten-vk"
+
+  conflicts_with "fwe-basic", because: "both install fwe"
 
   def install
     # The Linux Vulkan driver fwe serves is linked by lld (Homebrew's Rust
@@ -26,7 +33,9 @@ class Fwe < Formula
     system "cargo", "install", *std_cargo_args(path: "crates/fwe")
     system "codesign", "--sign", "-", "--force", "--options", "runtime",
            "--entitlements", "hypervisor.entitlements", bin/"fwe"
-    # fwe's sound server, beside fwe, which starts it.
+    # fwe's add-ons, beside fwe, which starts them: its display and its
+    # sound server.
+    system "cargo", "install", *std_cargo_args(path: "crates/display")
     system "cargo", "install", *std_cargo_args(path: "crates/sound")
     # Fetches the Windows programs the README runs, checked against their
     # pinned SHA-256s.
@@ -37,6 +46,8 @@ class Fwe < Formula
     assert_match "fwe ", shell_output("#{bin}/fwe --version")
     assert_match "winfile", shell_output("#{bin}/fwe-fetch --list")
     assert_match "usage: fwe-sound", shell_output("#{bin}/fwe-sound 2>&1", 2)
+    assert_match "usage: fwe-display", shell_output("#{bin}/fwe-display 2>&1", 2)
+    assert_path_exists Formula["molten-vk"].opt_prefix/"etc/vulkan/icd.d/MoltenVK_icd.json"
     # A static Linux program: guests/asm/hello.S, assembled and linked as the
     # repository's tests do. It writes a line and exits.
     hello = testpath/"hello"
