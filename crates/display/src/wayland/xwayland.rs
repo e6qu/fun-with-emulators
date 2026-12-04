@@ -198,6 +198,7 @@ impl Xserver {
                 let Some(end) = r.wm_end.take() else { return };
                 match Xwm::new(end) {
                     Ok(xwm) => {
+                        eprintln!("fwe-display: Xwayland is ready; its window manager runs");
                         r.xwm = Some(xwm);
                         // `CLIPBOARD` is the display's selection's.
                         state.x_requests.push(super::xwm::Request::Selection);
