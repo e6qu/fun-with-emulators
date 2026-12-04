@@ -376,6 +376,11 @@ fn main() -> ExitCode {
             bytes(std::env::var_os("PULSE_COOKIE")),
         )
     };
+    // With fwe's display installed, the guest's display `:0` is fwe's
+    // ([`fwe_kernel::display`]): no host display is relayed, and a guest
+    // given none is given `:0`.
+    let own_display = fwe_kernel::display::addon().is_some();
+    let (host, authority) = if own_display { (None, None) } else { (host, authority) };
     fwe_kernel::x11::set_host(host.as_ref().map(|v| v.as_bytes()), authority.as_deref());
     fwe_kernel::pulse::set_host(named_pulse.as_deref(), pulse_cookie.as_deref());
     // The guest's environment is fwe's, but for the host display, which
@@ -385,6 +390,8 @@ fn main() -> ExitCode {
     // (`XAUTHORITY`, `PULSE_COOKIE`) are fwe's, which sends their cookies
     // itself: their paths are the Mac's, which the guest's root does not
     // have.
+    // With fwe's display, a guest given no display is given `:0`, fwe's.
+    let given_display = std::env::var_os("DISPLAY").is_some();
     let env: Vec<OsString> = std::env::vars_os()
         .skip(usize::from(hosts_first))
         .filter(|(k, _)| options.guest_path || (k != "XAUTHORITY" && k != "PULSE_COOKIE"))
@@ -402,6 +409,7 @@ fn main() -> ExitCode {
             kv.push(v);
             kv
         })
+        .chain((own_display && !given_display && !options.guest_path).then(|| "DISPLAY=:0".into()))
         .collect();
 
     // runsc's path is the guest's, in its build's mount (after the choices

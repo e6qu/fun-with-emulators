@@ -456,7 +456,7 @@ impl State {
                             let w = &self.windows[id];
                             let (width, height) = w.size;
                             let shown = if w.shown { "shown" } else { "hidden" };
-                            format!("{id} {width}x{height} {shown} {}\n", w.title)
+                            format!("{id} {width}x{height} {shown} [{}] {}\n", w.class, w.title)
                         })
                         .collect())
                 }
@@ -481,6 +481,48 @@ impl State {
                     self.key(id, code, false);
                     Ok("ok\n".into())
                 }
+                Some("type") => {
+                    let id = window(1)?;
+                    let text = line.splitn(3, ' ').nth(2).unwrap_or_default();
+                    let mut codes = Vec::new();
+                    let mut chars = text.chars();
+                    while let Some(c) = chars.next() {
+                        let c = match (c, c == '\\') {
+                            (_, true) => match chars.next() {
+                                Some('n') => '\n',
+                                Some('t') => '\t',
+                                Some('\\') => '\\',
+                                other => return Err(format!("error: no escape \\{other:?}\n")),
+                            },
+                            (c, false) => c,
+                        };
+                        let (code, shift) = crate::keys::typed(c)
+                            .ok_or_else(|| format!("error: no key types {c:?}\n"))?;
+                        codes.push(if shift { vec![42, code] } else { vec![code] });
+                    }
+                    for keys in codes {
+                        self.press(id, &keys);
+                    }
+                    Ok("ok\n".into())
+                }
+                Some("keys") => {
+                    let id = window(1)?;
+                    let mut combinations = Vec::new();
+                    for spec in &words[2..] {
+                        let keys = crate::keys::combination(spec)
+                            .ok_or_else(|| format!("error: no key {spec:?}\n"))?;
+                        combinations.push(keys);
+                    }
+                    for keys in combinations {
+                        self.press(id, &keys);
+                    }
+                    Ok("ok\n".into())
+                }
+                Some("point") => {
+                    let id = window(1)?;
+                    self.pointer_at(id, number(2)?, number(3)?);
+                    Ok("ok\n".into())
+                }
                 Some("click") => {
                     let id = window(1)?;
                     let (x, y) = (number(2)?, number(3)?);
@@ -502,6 +544,31 @@ impl State {
             }
         })();
         answer.unwrap_or_else(|e| e)
+    }
+
+    /// Keys `codes` pressed in order with window `id` focused, then
+    /// released in the opposite order, the modifiers among them held.
+    fn press(&mut self, id: WindowId, codes: &[u32]) {
+        if self.keyboard_in.as_ref().is_none_or(|(w, _)| *w != id) {
+            self.focus(id, true);
+        }
+        let mut held = 0;
+        for &code in codes {
+            self.key(id, code, true);
+            let m = crate::keys::modifier(code);
+            if m != 0 {
+                held |= m;
+                self.modifiers(id, held, 0);
+            }
+        }
+        for &code in codes.iter().rev() {
+            self.key(id, code, false);
+            let m = crate::keys::modifier(code);
+            if m != 0 {
+                held &= !m;
+                self.modifiers(id, held, 0);
+            }
+        }
     }
 
     /// Window `id`'s layers composited (each surface's latest contents at
@@ -576,13 +643,17 @@ const IDLE_CHECK_MS: i32 = 60_000;
 /// sends one command line and reads the answer, until the display closes
 /// it:
 /// - `windows`: a line for each window shown, `ID WIDTHxHEIGHT
-///   shown|hidden TITLE` (its size in points, and whether the Mac shows
-///   it);
+///   shown|hidden [CLASS] TITLE` (its size in points, whether the Mac
+///   shows it, and its program's app id or X class);
 /// - `capture ID FILE`: its contents, as a PPM image;
 /// - `focus ID`, `key ID CODE` (a press and release, by Linux's evdev
-///   code), `click ID X Y` (the left button, at points in the window),
-///   `resize ID WIDTH HEIGHT`, `close ID` (as the user asks it):
-///   input, as from the Mac.
+///   code), `type ID TEXT` (each character's keys on the US keymap; `\n`,
+///   `\t` and `\\` for a newline, a tab and a backslash), `keys ID SPEC...`
+///   (each an xdotool combination, `ctrl+q`, its modifiers held for its
+///   key), `point ID X Y` (the pointer, at points in the window), `click
+///   ID X Y` (the left button there), `resize ID WIDTH HEIGHT`, `close ID`
+///   (as the user asks it): input, as from the Mac, the window given the
+///   keyboard first for keys.
 ///
 /// Each answers `ok`, or a line that starts `error:`.
 pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {

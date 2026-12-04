@@ -9164,16 +9164,7 @@ fn display_x_window_is_the_macs() {
     if !fetched_program_tests("FWE_DISPLAY_TESTS") {
         return;
     }
-    // Xwayland's root: the display tests' Alpine root, made ready for an X
-    // server (its fonts' indexes), cloned where the display looks.
-    let cached = alpine_root("display");
-    drop(display_root(&cached, "xwayland"));
-    let xroot =
-        PathBuf::from(std::env::var_os("HOME").expect("HOME")).join("Library/Caches/fwe/xwayland");
-    if !xroot.join("usr/bin/Xwayland").is_file() {
-        std::fs::create_dir_all(xroot.parent().unwrap()).unwrap();
-        run_checked(Command::new("cp").arg("-cpR").arg(&cached).arg(&xroot));
-    }
+    place_xwayland_root();
     let prog = build_c("xwindow", Libc::Musl, true, true);
     let root = libc_rootfs(Libc::Musl, "xwindow");
     let title = format!("fwe-x-{}", std::process::id());
@@ -13312,10 +13303,11 @@ struct XServer {
 
 /// Who runs an X server, and how the host's tools reach it.
 enum Run {
-    /// Homebrew's Xvfb, headless, started by the tests (`XVFB` names it;
-    /// the tests skip without it, as on a development machine), listening
-    /// on its Unix socket only ([`XServer::start`]).
-    Host(std::process::Child),
+    /// fwe's display (`fwe-display`, which fwe starts), its X server the
+    /// display's Xwayland, display `:0` ([`XServer::start`]): the tests
+    /// look at and type into its windows through its test interface
+    /// ([`display_command`]).
+    Fwe,
     /// A root's own Xvfb run by fwe, in a process group of its own: the
     /// host's tools reach it over TCP ([`XServer::in_root`]).
     InRoot(std::process::Child),
@@ -13325,68 +13317,17 @@ enum Run {
 }
 
 impl XServer {
+    /// fwe's display, for the display tests (where `FWE_DISPLAY_TESTS` is
+    /// set: CI's `display` job; never on a development machine), its
+    /// Xwayland's root placed where the display looks for it
+    /// ([`place_xwayland_root`]).
     fn start() -> Option<XServer> {
-        let Some(xvfb) = std::env::var_os("XVFB") else {
-            eprintln!("skipped: set XVFB to an Xvfb to run the display tests");
+        if !fetched_program_tests("FWE_DISPLAY_TESTS") {
+            eprintln!("skipped: set FWE_DISPLAY_TESTS to run the display tests");
             return None;
-        };
-        // The servers' socket directory, made once before any starts, as a
-        // system makes it at boot: an X server not run as root that finds
-        // it made by another starting at the same moment gives up
-        // (`mkdir` fails with `EEXIST` and it cannot make it itself).
-        static SOCKETS: OnceLock<()> = OnceLock::new();
-        SOCKETS.get_or_init(|| {
-            use std::os::unix::fs::PermissionsExt;
-            let dir = Path::new("/tmp/.X11-unix");
-            if std::fs::create_dir(dir).is_ok() {
-                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o1777)).unwrap();
-            }
-            assert!(dir.is_dir(), "{} is not a directory", dir.display());
-        });
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let number = 70 + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let socket = PathBuf::from(format!("/tmp/.X11-unix/X{number}"));
-        let err = display_dir().join(format!("xvfb-{number}.err"));
-        let child = Command::new(xvfb)
-            // `-audit 4`: each client the server takes or refuses, and why,
-            // in its log. `-noreset`: no reset as the last client goes (a
-            // tool's look at the display, say), which would close the
-            // connections being made then. `-r`: no key repeats
-            // (Xserver(1)), so a key the tests type is one key however late
-            // its release comes.
-            .args([
-                &format!(":{number}"),
-                "-screen",
-                "0",
-                "1024x768x24",
-                "-nolisten",
-                "tcp",
-                "-noreset",
-                "-r",
-                "-audit",
-                "4",
-            ])
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&err).unwrap())
-            .spawn()
-            .unwrap();
-        let mut x = XServer { number, run: Run::Host(child) };
-        let began = Instant::now();
-        // Up once its socket takes a connection: a socket file can be one
-        // that a server of this number killed earlier left behind.
-        while std::os::unix::net::UnixStream::connect(&socket).is_err() {
-            let said = || std::fs::read_to_string(&err).unwrap_or_default();
-            if let Some(status) = x.ended() {
-                panic!("Xvfb :{number} ended ({status}): {}", said());
-            }
-            assert!(
-                began.elapsed() < Duration::from_secs(30),
-                "Xvfb :{number} did not start: {}",
-                said()
-            );
-            std::thread::sleep(Duration::from_millis(100));
         }
-        Some(x)
+        place_xwayland_root();
+        Some(XServer { number: 0, run: Run::Fwe })
     }
 
     /// The root's own Xvfb (Alpine's, which has GLX, as Homebrew's has
@@ -13452,19 +13393,11 @@ impl XServer {
         XServer { number, run: Run::Running }
     }
 
-    /// How the server the tests started ended, if it has.
-    fn ended(&mut self) -> Option<std::process::ExitStatus> {
-        match &mut self.run {
-            Run::Host(child) | Run::InRoot(child) => child.try_wait().unwrap(),
-            Run::Running => None,
-        }
-    }
-
     /// The display as the host's tools (and fwe's `DISPLAY`) name it.
     fn display(&self) -> String {
         match self.run {
             Run::InRoot(_) => format!("127.0.0.1:{}", self.number),
-            Run::Host(_) | Run::Running => format!(":{}", self.number),
+            Run::Fwe | Run::Running => format!(":{}", self.number),
         }
     }
 }
@@ -13480,25 +13413,7 @@ impl Drop for XServer {
                 unsafe { libc::kill(-pgid, libc::SIGKILL) };
                 let _ = child.wait();
             }
-            Run::Host(child) => {
-                // Asked to end, it removes its socket and lock file; killed
-                // after 10 s.
-                let pid = child.id() as i32;
-                assert!(pid > 1);
-                // SAFETY: a signal to the server this test started, never
-                // pid 0, 1 or -1.
-                unsafe { libc::kill(pid, libc::SIGTERM) };
-                let began = Instant::now();
-                while child.try_wait().ok().flatten().is_none() {
-                    if began.elapsed() > Duration::from_secs(10) {
-                        let _ = child.kill();
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                let _ = child.wait();
-            }
-            Run::Running => {}
+            Run::Fwe | Run::Running => {}
         }
     }
 }
@@ -13550,14 +13465,83 @@ fn display_x11_client_draws_from_a_fork_child_in_the_vm() {
 }
 
 /// Whether the tests of a fetched root's graphical programs run, and their
-/// X server: only where `FWE_DISPLAY_TESTS` is set (CI's `display` job,
-/// with Homebrew's Xvfb, xdotool and libX11: `XVFB`, `LIBX11`), never on a
-/// development machine.
+/// display: fwe's ([`XServer::start`]), only where `FWE_DISPLAY_TESTS` is
+/// set (CI's `display` job), never on a development machine.
 fn display_tests() -> Option<XServer> {
-    if !fetched_program_tests("FWE_DISPLAY_TESTS") {
+    XServer::start()
+}
+
+/// The windows fwe's display shows or hides: each with its size, whether
+/// it is shown, its class and its title.
+fn fwe_windows() -> Vec<(Window, bool, String, String)> {
+    display_command("windows")
+        .lines()
+        .filter_map(|line| {
+            // `ID WIDTHxHEIGHT shown|hidden [CLASS] TITLE`
+            let (id, rest) = line.split_once(' ')?;
+            let (size, rest) = rest.split_once(' ')?;
+            let (shown, rest) = rest.split_once(' ')?;
+            let rest = rest.strip_prefix('[')?;
+            let (class, title) = rest.split_once("] ")?;
+            let (w, h) = size.split_once('x')?;
+            let size = |v: &str| v.parse::<f64>().ok().map(|v| v.round() as i32);
+            let w = Window { id: id.into(), x: 0, y: 0, w: size(w)?, h: size(h)? };
+            Some((w, shown == "shown", class.to_string(), title.to_string()))
+        })
+        .collect()
+}
+
+/// What window `w` of fwe's display shows now (its capture, kept as
+/// `<name>.ppm`), with `tools/display/shot.py`'s measures; `None` if it is
+/// no more.
+fn fwe_shot(w: &Window, name: &str) -> Option<Shot> {
+    let ppm = display_dir().join(format!("{name}.ppm"));
+    let answer = display_command(&format!("capture {} {}", w.id, ppm.display()));
+    if answer.starts_with("error: no window") {
         return None;
     }
-    Some(XServer::start().expect("XVFB: the display tests need Xvfb"))
+    assert_eq!(answer, "ok\n", "capturing window {}", w.id);
+    let image = std::fs::read(&ppm).unwrap();
+    // `P6\nW H\n255\n`, then the pixels.
+    let mut at = 0;
+    for _ in 0..3 {
+        at += image[at..].iter().position(|&b| b == b'\n').unwrap() + 1;
+    }
+    let pixels = &image[at..];
+    let mut counts: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+    for p in pixels.as_chunks::<3>().0 {
+        let rgb = u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]);
+        *counts.entry(rgb).or_default() += 1;
+    }
+    let mut colours: Vec<(u32, u64)> = counts.into_iter().collect();
+    colours.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let total = (pixels.len() / 3) as u64;
+    let drawn = total - colours.first().map_or(0, |c| c.1);
+    colours.truncate(32);
+    let digest = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        pixels.hash(&mut h);
+        format!("{:016x}", h.finish())
+    };
+    Some(Shot { pixels: total, drawn, colours, digest })
+}
+
+/// Xwayland's root for fwe's display, placed where the display looks for
+/// it (`~/Library/Caches/fwe/xwayland`): the display tests' Alpine root,
+/// made ready for an X server (its fonts' indexes), cloned there once.
+fn place_xwayland_root() {
+    static PLACED: OnceLock<()> = OnceLock::new();
+    PLACED.get_or_init(|| {
+        let cached = alpine_root("display");
+        drop(display_root(&cached, "xwayland"));
+        let xroot = PathBuf::from(std::env::var_os("HOME").expect("HOME"))
+            .join("Library/Caches/fwe/xwayland");
+        if !xroot.join("usr/bin/Xwayland").is_file() {
+            std::fs::create_dir_all(xroot.parent().unwrap()).unwrap();
+            run_checked(Command::new("cp").arg("-cpR").arg(&cached).arg(&xroot));
+        }
+    });
 }
 
 /// A root of its own for display test `test`, cloned from `cached` (a
@@ -13811,12 +13795,11 @@ impl XServer {
             return out;
         }
         match &self.run {
-            Run::Host(child) => sample_process(child.id() as i32, "Xvfb", "Xvfb"),
             Run::InRoot(child) => {
                 sample_process(child.id() as i32, "fwe: Xvfb", "fwe_");
                 print_last_calls(&display_dir().join(format!("xvfb-{}.trace", self.number)));
             }
-            Run::Running => {}
+            Run::Fwe | Run::Running => {}
         }
         panic!(
             "X server :{} left {what} unanswered for {TOOL_TIMEOUT:?}: {}",
@@ -13839,6 +13822,9 @@ impl XServer {
         size: Option<(i32, i32)>,
         secs: u64,
     ) -> Window {
+        if let Run::Fwe = self.run {
+            return self.fwe_window(gui, search, size, secs);
+        }
         let began = Instant::now();
         loop {
             let mut args = vec!["search", "--onlyvisible"];
@@ -13881,6 +13867,13 @@ impl XServer {
     }
 
     fn geometry(&self, id: &str) -> Window {
+        if let Run::Fwe = self.run {
+            return fwe_windows()
+                .into_iter()
+                .find(|(w, _, _, _)| w.id == id)
+                .map(|(w, _, _, _)| w)
+                .unwrap_or_else(|| panic!("no window {id} on fwe's display"));
+        }
         let out = self.xdotool(&["getwindowgeometry", "--shell", id]);
         let text = stdout(&out);
         let get = |k: &str| {
@@ -13900,13 +13893,16 @@ impl XServer {
     /// What window `w` shows now, its screenshot saved as `<name>.png`;
     /// `None` if it is no more (`shot.py`'s status 2).
     fn shot_of(&self, w: &Window, name: &str) -> Option<Shot> {
+        if let Run::Fwe = self.run {
+            return fwe_shot(w, name);
+        }
         let lib = std::env::var("LIBX11").expect("LIBX11: Homebrew's libX11");
         let png = display_dir().join(format!("{name}.png"));
         // Its place on the root window; on XQuartz, whose root shows none
         // of its windows, the window itself.
         let place = match self.run {
-            Run::Host(_) | Run::InRoot(_) => [w.x, w.y, w.w, w.h].map(|v| v.to_string()).to_vec(),
-            Run::Running => vec!["window".to_string(), w.id.clone()],
+            Run::InRoot(_) => [w.x, w.y, w.w, w.h].map(|v| v.to_string()).to_vec(),
+            Run::Fwe | Run::Running => vec!["window".to_string(), w.id.clone()],
         };
         let mut cmd = Command::new("python3");
         cmd.arg(repo().join("tools/display/shot.py")).arg(lib).arg(self.display()).arg(&png);
@@ -14019,6 +14015,12 @@ impl XServer {
     /// are (XTEST): toolkits that drop sent events (`XSendEvent`'s) take
     /// them.
     fn type_into(&self, w: &Window, text: &str) {
+        if let Run::Fwe = self.run {
+            let text = text.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
+            let answer = display_command(&format!("type {} {text}", w.id));
+            assert_eq!(answer, "ok\n", "typing into window {}", w.id);
+            return;
+        }
         let out = self.xdotool(&["windowfocus", "--sync", &w.id, "type", "--delay", "40", text]);
         assert!(out.status.success(), "xdotool type: {}", String::from_utf8_lossy(&out.stderr));
     }
@@ -14026,6 +14028,10 @@ impl XServer {
     /// Window `w` asked to close, as a window manager's close button asks
     /// (`tools/display/close.py`: there is no window manager to).
     fn close(&self, w: &Window) {
+        if let Run::Fwe = self.run {
+            assert_eq!(display_command(&format!("close {}", w.id)), "ok\n");
+            return;
+        }
         let lib = std::env::var("LIBX11").expect("LIBX11: Homebrew's libX11");
         let mut cmd = Command::new("python3");
         cmd.arg(repo().join("tools/display/close.py")).arg(lib).arg(self.display()).arg(&w.id);
@@ -14037,8 +14043,86 @@ impl XServer {
     /// `w` focused, through the server as a keyboard's are (XTEST): a
     /// popup's grab gets them first, as it would a user's.
     fn key_into(&self, w: &Window, keys: &str) {
+        if let Run::Fwe = self.run {
+            let answer = display_command(&format!("keys {} {keys}", w.id));
+            assert_eq!(answer, "ok\n", "keys {keys:?} into window {}", w.id);
+            return;
+        }
         let out = self.xdotool(&["windowfocus", "--sync", &w.id, "key", keys]);
         assert!(out.status.success(), "xdotool key: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// The pointer moved to (`x`, `y`) in window `w`.
+    fn point(&self, w: &Window, x: i32, y: i32) {
+        match self.run {
+            Run::Fwe => assert_eq!(display_command(&format!("point {} {x} {y}", w.id)), "ok\n"),
+            _ => {
+                let (px, py) = ((w.x + x).to_string(), (w.y + y).to_string());
+                let o = self.xdotool(&["mousemove", &px, &py]);
+                assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            }
+        }
+    }
+
+    /// [`XServer::window_sized`] on fwe's display: the window shown whose
+    /// title (`--name`) or class (`--class`) matches `search` (xdotool's
+    /// patterns as the tests write them: text, `^` and `$` its anchors,
+    /// letters of either case), of `size` if given; the largest.
+    fn fwe_window(
+        &self,
+        gui: &mut Gui,
+        search: &[&str],
+        size: Option<(i32, i32)>,
+        secs: u64,
+    ) -> Window {
+        let (field, pattern) = match search {
+            ["--name", p] => (1, *p),
+            ["--class", p] | ["--classname", p] => (0, *p),
+            _ => panic!("a search fwe's display does not take: {search:?}"),
+        };
+        let matches = |text: &str| {
+            let (text, pattern) = (text.to_lowercase(), pattern.to_lowercase());
+            let (start, rest) = match pattern.strip_prefix('^') {
+                Some(r) => (true, r),
+                None => (false, pattern.as_str()),
+            };
+            let (end, body) = match rest.strip_suffix('$') {
+                Some(b) => (true, b),
+                None => (false, rest),
+            };
+            match (start, end) {
+                (true, true) => text == body,
+                (true, false) => text.starts_with(body),
+                (false, true) => text.ends_with(body),
+                (false, false) => text.contains(body),
+            }
+        };
+        let began = Instant::now();
+        loop {
+            let windows = fwe_windows();
+            let best = windows
+                .iter()
+                .filter(|(_, shown, _, _)| *shown)
+                .filter(|(_, _, class, title)| matches(if field == 0 { class } else { title }))
+                .map(|(w, _, _, _)| w)
+                .filter(|w| w.w > 1 && w.h > 1)
+                .filter(|w| size.is_none_or(|(sw, sh)| w.w == sw && w.h == sh))
+                .max_by_key(|w| w.w * w.h);
+            if let Some(w) = best {
+                return w.clone();
+            }
+            assert!(!gui.ended(), "no window {search:?}: {}", gui.report());
+            if began.elapsed() >= Duration::from_secs(secs) {
+                panic!(
+                    "no window {search:?} on fwe's display after {secs} s; it has:\n{}\n\
+                     its log:\n{}\n{}",
+                    display_command("windows"),
+                    display_log(),
+                    gui.report()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 }
 
@@ -14049,7 +14133,7 @@ fn x11_root(test: &str) -> ScratchRoot {
 }
 
 /// xeyes draws its eyes, and they follow the pointer: what its window
-/// shows changes as the pointer moves from one side of it to the other.
+/// shows changes as the pointer moves from one corner of it to the other.
 #[test]
 fn alpine_display_xeyes_follows_the_pointer() {
     let Some(x) = display_tests() else { return };
@@ -14057,14 +14141,12 @@ fn alpine_display_xeyes_follows_the_pointer() {
     let mut gui =
         Gui::start(&x, "xeyes", &root, "/usr/bin/xeyes", &["-geometry", "300x200+0+0"], &[]);
     let w = x.window(&mut gui, &["--class", "xeyes"], 120);
-    let pointer = |px: i32, py: i32| {
-        let o = x.xdotool(&["mousemove", &px.to_string(), &py.to_string()]);
-        assert!(o.status.success());
-    };
-    pointer(w.x + w.w + 200, w.y + w.h / 2);
+    // (A program of a Wayland display's sees the pointer over its own
+    // windows: its two corners.)
+    x.point(&w, w.w - 2, 2);
     let right = x.drawn(&w, "xeyes-right", 1000, 60);
     assert!(right.drawn > 1000, "xeyes drew {right:?}: {}", gui.report());
-    pointer(w.x, w.y + w.h + 200);
+    x.point(&w, 2, w.h - 2);
     let down = x.changes(&w, &right, "xeyes-down", 30);
     assert_ne!(down.digest, right.digest, "the eyes did not move: {}", gui.report());
 }
@@ -14298,7 +14380,7 @@ fn alpine_display_vulkaninfo_finds_the_macs_driver_through_fwes() {
 
     // On an X display: the loader asks fwe's driver for a surface of its
     // own of an X window, which the device presents to.
-    let x = XServer::start().expect("XVFB: the display tests need Xvfb");
+    let x = XServer::start().expect("the display tests' display, fwe's");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
     cmd.arg("--root")
         .arg(root)

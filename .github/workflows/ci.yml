@@ -259,14 +259,14 @@ jobs:
             target/tmp/wine-traces
             target/tmp/samples
 
-  # Linux's graphical programs on the host's display, against a headless X
-  # server (Homebrew's Xvfb, `XVFB`): an X client of fwe's tests, and
-  # fetched roots' programs (FWE_DISPLAY_TESTS, not on a development
-  # machine), Wine's in the VM, driven with xdotool and checked by what
-  # they draw (libX11, `LIBX11`, takes the screenshots). Vulkan's and
-  # OpenGL's on the runner's GPU (Metal), through fwe's Vulkan driver on
-  # MoltenVK: the runner's KosmicKrisp (Homebrew's Mesa, which xorg-server
-  # brings) finds no device on its paravirtual GPU, so MoltenVK is named.
+  # Linux's graphical programs on fwe's own display (`fwe-display`, its X
+  # server the display's Xwayland): X and Wayland clients of fwe's tests,
+  # and fetched roots' programs (FWE_DISPLAY_TESTS, not on a development
+  # machine), Wine's in the VM, driven and checked by what they draw
+  # through the display's test interface. A root's own X server (Alpine's
+  # Xvfb, with GLX) is looked at and typed into with xdotool, its
+  # screenshots taken with libX11 (`LIBX11`). Vulkan's and OpenGL's on the
+  # runner's GPU (Metal), through fwe's Vulkan driver on MoltenVK, named.
   # Their sound, and that of Linux's sound clients (FWE_SOUND_TESTS), on
   # the Mac's PulseAudio server (Homebrew's, `PULSEAUDIO`), recorded from
   # its null sink.
@@ -287,7 +287,7 @@ jobs:
           path: target/built-apps
           key: built-apps-${{ hashFiles('guests/apps/tauri/**', 'guests/apps/wails/**', 'guests/alpine/fetch/apps.txt') }}
       # Unicorn: the hypervisor stand-in, Wine's VM.
-      - run: brew install xorg-server xdotool unicorn molten-vk vulkan-tools pulseaudio
+      - run: brew install xdotool unicorn molten-vk vulkan-tools pulseaudio
       # The Mac's Vulkan drivers, each one's devices, and whether each has
       # what Zink needs (robustness2's nullDescriptor): a record of the
       # runner, which fails nothing.
@@ -300,11 +300,10 @@ jobs:
           done
       - name: The display and sound tests
         run: |
-          XVFB="$(brew --prefix)/bin/Xvfb"
           LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
           FWE_VULKAN_DRIVER="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
           PULSEAUDIO="$(brew --prefix pulseaudio)/bin/pulseaudio"
-          export XVFB LIBX11 FWE_VULKAN_DRIVER PULSEAUDIO
+          export LIBX11 FWE_VULKAN_DRIVER PULSEAUDIO
           # fwe's display add-on, beside fwe, which starts it.
           cargo build -p fwe-display
           cargo test -p fwe --test guests -- display_ sound_ --skip sound_ --skip with_its_sound --nocapture

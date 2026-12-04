@@ -603,7 +603,7 @@ fn a_toplevel_is_a_window() {
     // The test interface: the window listed, its contents captured, a
     // window it does not know refused.
     compositor.send(FromUi::Shown { window, shown: true });
-    assert_eq!(compositor.command("windows"), format!("{window} 3x2 shown hello\n"));
+    assert_eq!(compositor.command("windows"), format!("{window} 3x2 shown [] hello\n"));
     let image = compositor.socket.with_file_name("capture-a.ppm");
     let capture = format!("capture {window} {}", image.display());
     assert_eq!(compositor.command(&capture), "ok\n");
@@ -646,6 +646,39 @@ fn a_toplevel_is_a_window() {
         .collect();
     let enter = format!("pointer enter {root} 1,1.5");
     assert_eq!(pointer, [enter.as_str(), "pointer at 2,0.5", "button 0x110 down"]);
+
+    // The test interface's keys: a combination's modifier held around its
+    // key, and a character typed with Shift where it needs it.
+    client.seen.clear();
+    assert_eq!(compositor.command(&format!("keys {window} ctrl+q")), "ok\n");
+    assert_eq!(compositor.command(&format!("type {window} H\\n")), "ok\n");
+    until(&mut queue, &mut client, &conn, "key 28 up");
+    let keys: Vec<&str> = client
+        .seen
+        .iter()
+        .map(String::as_str)
+        .filter(|s| s.starts_with("key ") || s.starts_with("modifiers"))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "key 29 down",
+            "modifiers 4",
+            "key 16 down",
+            "key 16 up",
+            "key 29 up",
+            "modifiers 0",
+            "key 42 down",
+            "modifiers 1",
+            "key 35 down",
+            "key 35 up",
+            "key 42 up",
+            "modifiers 0",
+            "key 28 down",
+            "key 28 up",
+        ]
+    );
+    assert!(compositor.command(&format!("type {window} é")).starts_with("error: "));
 
     compositor.send(FromUi::Resized { window, width: 640.0, height: 480.0 });
     until(&mut queue, &mut client, &conn, "configure 640x480 activated");
