@@ -45,8 +45,9 @@ In scope:
 - distributions' userlands (Debian, Alpine);
 - container engines and standard images; gVisor's `runsc`;
 - Wine for ARM64 Windows programs, console and graphical;
-- graphical Linux programs on an X server on the Mac, with OpenGL and
-  Vulkan on its GPU, and their sound played by the Mac.
+- graphical Linux programs, their windows the Mac's through fwe's own
+  display, with OpenGL and Vulkan on its GPU, and their sound played by
+  the Mac.
 
 Out of scope: kernel modules and private kernel interfaces, hardware
 drivers, and x86 binaries (Linux or Windows).
