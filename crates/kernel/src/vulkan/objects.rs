@@ -519,14 +519,17 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
     let mut copies = Copies::default();
     let info = copies.structure(w[1], DEVICE_INFO)?;
     let null_descriptors;
+    let provoking;
     // SAFETY: `info` is a copy of the guest's `VkDeviceCreateInfo`.
     unsafe {
         let next = *field::<u64>(info, 8);
         *field::<u64>(info, 8) = copies.chain(next, |_| true)?;
         null_descriptors = super::null::device_wants(driver, w[0], *field::<u64>(info, 8));
+        let mut extra = Vec::new();
+        provoking = super::provoking::device_wants(driver, w[0], info, &mut copies, &mut extra);
         let names = chain::read_names(*field::<u64>(info, 56), *field::<u32>(info, 48))?;
         let names = super::host_names(names);
-        let mut extra = Vec::new();
+        extra.retain(|e| !names.iter().any(|n| n.as_slice() == e.to_bytes()));
         if has_subset && !names.iter().any(|n| n.as_slice() == subset.to_bytes()) {
             extra.push(subset);
         }
@@ -552,9 +555,12 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
     if r as u32 as i32 == result::SUCCESS {
         let table = device_table(driver, instance, device, &of_instance);
         add(device, Arc::new(table), w[0], instance);
-        // Null descriptors the driver lacks: stand-ins of fwe's, or no
-        // device.
-        if null_descriptors && super::null::start(driver, device, w[0]).is_err() {
+        // Null descriptors and last-vertex provoking the driver lacks:
+        // fwe's, or no device.
+        let started = (!null_descriptors || super::null::start(driver, device, w[0]).is_ok())
+            && (!provoking || super::provoking::start(driver, device, w[0]).is_ok());
+        if !started {
+            super::null::stop(driver, device);
             if let Some(f) = function(driver, cmd::vkDestroyDevice, device) {
                 // SAFETY: the driver's vkDestroyDevice for the device just
                 // made, which nothing else has.

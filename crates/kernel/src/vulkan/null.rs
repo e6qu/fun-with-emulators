@@ -434,35 +434,40 @@ pub(super) fn device_wants(driver: &Driver, pd: u64, chain: u64) -> bool {
 }
 
 /// A call of the device's function `index` with `args`.
-fn device_call(driver: &Driver, device: u64, index: usize, args: &[u64]) -> Result<u64, i32> {
+pub(super) fn device_call(
+    driver: &Driver,
+    device: u64,
+    index: usize,
+    args: &[u64],
+) -> Result<u64, i32> {
     let f = objects::function(driver, index, device).ok_or(errno::EINVAL)?;
     // SAFETY: the driver's function for the device, with arguments of
     // fwe's own built for it.
     Ok(unsafe { generated::call(index, f, &words(args)) })
 }
 
-fn vk_ok(r: u64) -> Result<(), i32> {
+pub(super) fn vk_ok(r: u64) -> Result<(), i32> {
     if r as u32 as i32 == result::SUCCESS { Ok(()) } else { Err(errno::ENOMEM) }
 }
 
 #[repr(C)]
-struct BufferInfo {
-    s_type: u32,
-    next: u64,
-    flags: u32,
-    size: u64,
-    usage: u32,
-    sharing: u32,
-    families: u32,
-    family_list: u64,
+pub(super) struct BufferInfo {
+    pub s_type: u32,
+    pub next: u64,
+    pub flags: u32,
+    pub size: u64,
+    pub usage: u32,
+    pub sharing: u32,
+    pub families: u32,
+    pub family_list: u64,
 }
 
 #[repr(C)]
-struct AllocateInfo {
-    s_type: u32,
-    next: u64,
-    size: u64,
-    type_index: u32,
+pub(super) struct AllocateInfo {
+    pub s_type: u32,
+    pub next: u64,
+    pub size: u64,
+    pub type_index: u32,
 }
 
 #[repr(C)]
@@ -509,10 +514,10 @@ struct ImageViewInfo {
 
 #[repr(C)]
 #[derive(Default)]
-struct Requirements {
-    size: u64,
-    alignment: u64,
-    type_bits: u32,
+pub(super) struct Requirements {
+    pub size: u64,
+    pub alignment: u64,
+    pub type_bits: u32,
 }
 
 #[repr(C)]
@@ -540,7 +545,7 @@ const R32_UINT: u32 = 98;
 
 /// Memory of `bits` the process can write (to zero it): host-visible and
 /// coherent.
-fn host_memory(driver: &Driver, pd: u64, bits: u32) -> Result<u32, i32> {
+pub(super) fn host_memory(driver: &Driver, pd: u64, bits: u32) -> Result<u32, i32> {
     let f = objects::function(driver, cmd::vkGetPhysicalDeviceMemoryProperties, pd)
         .ok_or(errno::EINVAL)?;
     // SAFETY: zeroed bytes are a valid `MemoryProperties`.

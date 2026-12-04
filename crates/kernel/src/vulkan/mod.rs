@@ -35,6 +35,9 @@
 //!   ([`null`]).
 //! - **Host image copy** is offered for an image only where the driver's
 //!   memory requirements back it ([`hostcopy`]).
+//! - **Last-vertex provoking** where the driver has only the first is
+//!   fwe's: such draws are drawn with their primitives' vertices rotated
+//!   ([`provoking`]).
 //! - **Waits** with a timeout end at the deadline the stub computed, and
 //!   are made in slices of [`SLICE_NS`]: a signal for the waiting thread
 //!   ends the call with `EINTR`, and the stub makes it again.
@@ -48,6 +51,9 @@ pub mod generated;
 pub mod hostcopy;
 pub mod null;
 pub mod objects;
+pub mod provoking;
+#[rustfmt::skip]
+pub mod shaders;
 pub mod spirv;
 #[rustfmt::skip]
 pub mod spirv_grammar;
@@ -289,11 +295,18 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
         }
         cmd::vkDestroyDevice => {
             null::stop(driver, w[0]);
+            provoking::stop(driver, w[0]);
             plain(driver, index, w)
         }
         cmd::vkGetPhysicalDeviceFeatures2 | cmd::vkGetPhysicalDeviceFeatures2KHR => {
             let r = plain(driver, index, w)?;
             null::features(driver, w[0], w[1]);
+            provoking::features(driver, w[0], w[1]);
+            Ok(r)
+        }
+        cmd::vkGetPhysicalDeviceProperties2 | cmd::vkGetPhysicalDeviceProperties2KHR => {
+            let r = plain(driver, index, w)?;
+            provoking::properties(driver, w[0], w[1]);
             Ok(r)
         }
         cmd::vkUpdateDescriptorSets
@@ -313,6 +326,7 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
         | cmd::vkWaitSemaphores
         | cmd::vkWaitSemaphoresKHR
         | cmd::vkAcquireNextImageKHR => wait(driver, index, w),
+        _ if provoking::any() => provoking::special(driver, index, w),
         _ => plain(driver, index, w),
     }
 }
