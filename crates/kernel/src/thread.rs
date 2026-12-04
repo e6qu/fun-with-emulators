@@ -2138,6 +2138,11 @@ pub fn take_own_pending() -> Vec<(u64, SigInfo)> {
     drain(unsafe { &*own })
 }
 
+/// Post `sig` for the calling thread alone.
+pub fn post_own(sig: u64, info: SigInfo) {
+    with_own(|p| p.post(sig, info));
+}
+
 /// Every signal pending for the whole process, taken.
 pub fn take_process_pending() -> Vec<(u64, SigInfo)> {
     drain(&PROCESS)

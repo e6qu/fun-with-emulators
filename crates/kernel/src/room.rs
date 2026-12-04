@@ -59,7 +59,8 @@ const BOTTOM: u64 = 1 << 32;
 /// `0x1_7000_0000` (seen over 400 starts on macOS 15 and 26). The room
 /// starts past it, so a process that moves into a fresh fwe
 /// (`fwe_native::moving`) finds the new image's start-up mappings clear of
-/// the guest's memory it carries, wherever ASLR puts them.
+/// the guest's memory it carries, wherever ASLR puts them. Its free parts
+/// are held as the room is ([`hold`]), out of the host's reach.
 #[cfg(target_os = "macos")]
 pub const START_BAND_END: u64 = 6 << 30;
 
@@ -322,6 +323,21 @@ pub fn allocator_band_taken() -> bool {
 #[cfg(target_os = "macos")]
 pub fn hold() {
     let top = crate::mm::task_size();
+    // The start-up band's free parts, below the room: held too, so the
+    // host's window stays the only free space it has; an image that
+    // replaces this one (a move, an exec) finds them free.
+    let mut at = BOTTOM;
+    while at < START_BAND_END {
+        let next = crate::mm::region::query(at);
+        let gap_end = next.map_or(START_BAND_END, |r| r.start.min(START_BAND_END));
+        if gap_end > at {
+            mach::reserve(at, gap_end - at, TAG, mach::VM_PROT_NONE, false);
+        }
+        match next {
+            Some(r) if r.start < START_BAND_END => at = (r.start + r.size).max(gap_end),
+            _ => break,
+        }
+    }
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
     let mut at = floor();
     let mut before = Vec::new();

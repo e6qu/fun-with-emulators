@@ -1082,6 +1082,12 @@ fn take_async(
             if lsig == fwe_abi::signal::SIGCONT && !fwe_kernel::signal::host_continued(info.pid) {
                 return;
             }
+            // The end of the process that started a move's keeper.
+            if lsig == fwe_abi::signal::SIGCHLD
+                && fwe_kernel::moving::is_dropped_child_signal(info.pid)
+            {
+                return;
+            }
             if in_fork_child() {
                 // Kept until the child forgets its parent's signals.
                 keep_early(lsig, info);

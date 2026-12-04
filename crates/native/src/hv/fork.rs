@@ -85,7 +85,7 @@ const HANDOFF_ID: i32 = 0x6677_6b01;
 /// to be the build reading it.
 const STATE_MAGIC: u64 = 0x6677_652d_666f_726b;
 
-fn build_id() -> u64 {
+pub(super) fn build_id() -> u64 {
     // The crate version and the size of this binary's executable file
     // tell builds apart well enough for a binary talking to itself.
     let size = crate::FWE_EXE.get().and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
@@ -251,7 +251,7 @@ fn guarded(fd: i32, kind: u32) -> bool {
 /// The host descriptors to hand down, with their close-on-exec flags:
 /// everything open except kqueues, guarded descriptors, `skip` and a vfork
 /// parent's pipe.
-fn descriptors(skip: &[i32]) -> Vec<(i32, bool)> {
+pub(super) fn descriptors(skip: &[i32]) -> Vec<(i32, bool)> {
     let vfork_word = VFORK_WORD.load(Ordering::SeqCst);
     // The flight recorder's and the stand-in's: the child opens its own.
     let mut own = super::record::own_fds();

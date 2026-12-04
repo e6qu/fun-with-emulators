@@ -151,6 +151,18 @@ fn main() -> ExitCode {
             &args.get(1).map(|a| a.to_string_lossy()).unwrap_or_default(),
         );
     }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        // A process moving into a fresh fwe, and its keeper (see
+        // fwe_native::moving); not for direct use.
+        if args.first().is_some_and(|a| a == "--move-keeper") {
+            fwe_native::moving::keeper();
+        }
+        if args.first().is_some_and(|a| a == "--move-in") {
+            let pid = args.get(1).and_then(|a| a.to_str()?.parse().ok()).unwrap_or(0);
+            fwe_native::moving::arrive(pid);
+        }
+    }
     if args.first().is_some_and(|a| a == "--hv-fork-child") {
         // A fork child of a VM process (see hv::fork); not for direct use.
         fwe_native::hv::fork_child();

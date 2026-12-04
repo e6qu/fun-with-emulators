@@ -118,6 +118,9 @@ pub fn refusal() -> Option<&'static str> {
     if crate::ptrace::traced() {
         return Some("it is traced");
     }
+    if crate::mmgroup::group() != 0 {
+        return Some("it shares its address space with another process");
+    }
     if crate::fdgroup::active() {
         return Some("it shares its descriptor table with another process");
     }
@@ -211,7 +214,7 @@ fn read_signals(d: &mut Dec) -> Vec<(u64, SigInfo)> {
 /// robust list, its timer slack, mask (and the one `sigsuspend` put
 /// aside), alternate stack and the signals pending for it alone (taken
 /// from it: the thread does not run again here).
-pub fn save_thread(e: &mut Enc) {
+pub fn save_thread(e: &mut Enc) -> Vec<(u64, SigInfo)> {
     let s = thread::own_state();
     e.i32(s.tid);
     e.i32(s.id);
@@ -226,7 +229,17 @@ pub fn save_thread(e: &mut Enc) {
     e.u64(s.altstack.ss_sp);
     e.i32(s.altstack.ss_flags);
     e.u64(s.altstack.ss_size);
-    save_signals(e, &thread::take_own_pending());
+    let taken = thread::take_own_pending();
+    save_signals(e, &taken);
+    taken
+}
+
+/// The signals [`save_thread`] took, pending for the calling thread again:
+/// the move failed.
+pub fn put_back_thread(taken: &[(u64, SigInfo)]) {
+    for &(sig, info) in taken {
+        thread::post_own(sig, info);
+    }
 }
 
 /// A thread's state [`save_thread`] wrote, taken by the calling thread
@@ -255,10 +268,36 @@ pub fn load_thread(d: &mut Dec) {
 /// state, which a fork child starts without: the signals pending for the
 /// whole process, whether it holds record locks, and which of its opens
 /// of the GPU are its parent's.
-pub fn save_process(e: &mut Enc) {
-    save_signals(e, &thread::take_process_pending());
+pub fn save_process(e: &mut Enc) -> Vec<(u64, SigInfo)> {
+    let taken = thread::take_process_pending();
+    save_signals(e, &taken);
     e.bool(crate::reclocks::held());
     crate::vulkan::device::save_opens(e);
+    taken
+}
+
+/// The signals [`save_process`] took, pending for the process again: the
+/// move failed.
+pub fn put_back_process(taken: &[(u64, SigInfo)]) {
+    for &(sig, info) in taken {
+        thread::post_process(sig, info);
+    }
+}
+
+/// The pid of the process that started the keeper of the move and ended
+/// (0: none): its `SIGCHLD`, which the host kept pending across the exec,
+/// is fwe's own, not the program's.
+static KEEPERS_PARENT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// In the new image: drop the `SIGCHLD` process `pid`'s end sent.
+pub fn drop_child_signal(pid: i32) {
+    KEEPERS_PARENT.store(pid, SeqCst);
+}
+
+/// Whether host `SIGCHLD` from `pid` is the one [`drop_child_signal`]
+/// names (taken: once). Async-signal-safe.
+pub fn is_dropped_child_signal(pid: i32) -> bool {
+    pid != 0 && KEEPERS_PARENT.compare_exchange(pid, 0, SeqCst, SeqCst).is_ok()
 }
 
 /// The state [`save_process`] wrote.

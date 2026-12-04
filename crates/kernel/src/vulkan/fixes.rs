@@ -681,7 +681,7 @@ mod tests {
         let dir = std::env::temp_dir();
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let src = dir.join(format!("fwe-fixes-{}-{n}.spvasm", std::process::id()));
+        let src = dir.join(format!("fwe-fixes-asm-{}-{n}.spvasm", std::process::id()));
         let out = src.with_extension("spv");
         std::fs::write(&src, source).unwrap();
         let run = std::process::Command::new("spirv-as")
@@ -702,7 +702,8 @@ mod tests {
     fn check(words: &[u32]) -> (bool, Option<bool>, String) {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("fwe-fixes-{}-{n}.spv", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("fwe-fixes-check-{}-{n}.spv", std::process::id()));
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         std::fs::write(&path, bytes).unwrap();
         let val = std::process::Command::new("spirv-val")
