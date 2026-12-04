@@ -1,0 +1,25 @@
+name: Probe
+
+# What carries a process's private memory across its own exec: Mach memory
+# entries (probes/execmem.c) or a copy into shared memory passed by
+# descriptor (probes/execcopy.c), timed at several sizes.
+on:
+  push:
+    branches: [probe-fork-move]
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          clang -O2 -o execmem probes/execmem.c
+          clang -O2 -o execcopy probes/execcopy.c
+          for h in execve setexec special; do ./execmem "$h" || true; done
+          for mb in 64 256 1024; do ./execcopy "$mb"; ./execcopy "$mb"; done
+          sysctl hw.memsize hw.ncpu machdep.cpu.brand_string
