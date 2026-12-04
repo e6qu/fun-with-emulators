@@ -639,33 +639,25 @@ fn has_xfb_device(device: u64) -> bool {
 /// `vkCreateShaderModule` on a device that captures: a module whose
 /// vertex shader captures is the driver's without its transform feedback,
 /// and kept as the guest gave it for the capture pipelines.
-pub(super) fn create_module(driver: &Driver, w: &[u64; MOST_ARGS]) -> Option<Result<u64, i32>> {
+pub(super) fn create_module(
+    driver: &Driver,
+    w: &[u64; MOST_ARGS],
+    words: &[u32],
+) -> Option<Result<u64, i32>> {
     if !has_xfb_device(w[0]) {
         return None;
     }
-    let size = uaccess::read::<u64>(w[1] + 24).ok()?;
-    let code = uaccess::read::<u64>(w[1] + 32).ok()?;
-    let words = provoking::guest_words(code, size);
-    let mut m = Module::parse(&words).ok()?;
+    let mut m = Module::parse(words).ok()?;
     if !has_xfb(&m) {
         return None;
     }
     without_xfb(&mut m);
-    let stripped = m.words();
-    let mut info: [u64; 5] = uaccess::read(w[1]).ok()?;
-    info[3] = (stripped.len() * 4) as u64;
-    info[4] = stripped.as_ptr() as u64;
-    let r = device_call(
-        driver,
-        w[0],
-        cmd::vkCreateShaderModule,
-        &[w[0], info.as_ptr() as u64, 0, w[3]],
-    );
+    let r = super::fixes::create_from(driver, w, &m.words());
     if let Ok(r) = r
         && r as u32 as i32 == result::SUCCESS
         && let Ok(module) = uaccess::read::<u64>(w[3])
     {
-        write(&MODULES).insert(module, words);
+        write(&MODULES).insert(module, words.to_vec());
     }
     Some(r)
 }
@@ -717,6 +709,7 @@ pub(super) fn prepare(info: *mut u8, copies: &mut Copies) -> Result<Option<Asked
                     let size = uaccess::read::<u64>(m + 24).ok()?;
                     let code = uaccess::read::<u64>(m + 32).ok()?;
                     let words = provoking::guest_words(code, size);
+                    let words = super::fixes::rewrite(&words).unwrap_or(words);
                     let mut parsed = Module::parse(&words).ok()?;
                     if !has_xfb(&parsed) {
                         return None;

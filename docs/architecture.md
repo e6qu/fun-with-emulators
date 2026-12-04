@@ -2423,6 +2423,14 @@ flowchart TD
   - The library finds xcb, Xlib and libwayland-client, the program's,
     with `dlopen`; it asks fwe for an object's parent and a queue's
     family.
+- **Shaders MoltenVK translates wrong** are rewritten before the driver
+  sees them (`vulkan/fixes.rs`), in every module made and every inline
+  module of a pipeline's stage, keeping their meaning:
+  - a function call's argument of an array or structure type goes
+    through a variable of the caller's: MoltenVK's translation passes an
+    array loaded from a buffer as the buffer's own (`const device
+    float4[2]`) where the function takes `spvUnsafeArray`, which Metal's
+    compiler refuses (naga's shaders, as Zed's are, pass arrays so).
 - **Null descriptors** (robustness2's `nullDescriptor`, which Zink needs)
   are fwe's where the driver lacks them (MoltenVK, `vulkan/null.rs`): the
   feature is reported, taken out of the device's create info, and the
@@ -3475,11 +3483,6 @@ mark what holds in one backend only.
     composites in software, and Firefox's antialiased WebGL 1 draws
     nothing: ES 2.0 makes it a multisampled drawing buffer it has no blit
     to resolve.
-- MoltenVK 1.4.2 cannot compile Zed's vertex shader: its translation to
-  Metal passes a structure's array member where a function takes an
-  `spvUnsafeArray`, which Metal's compiler refuses. The pipeline fails
-  (`VK_ERROR_INITIALIZATION_FAILED`) and Zed draws nothing on the GPU; it
-  draws through Mesa's lavapipe.
 - Last-vertex draws (fwe's, on MoltenVK):
   - an indexed draw reads its indices as they were when its render pass
     instance began, not as a shader of the instance wrote them;

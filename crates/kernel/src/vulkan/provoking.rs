@@ -779,6 +779,26 @@ pub(super) fn guest_words(code: u64, size: u64) -> Vec<u32> {
     bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
 }
 
+/// `vkCreateShaderModule(device, info, allocator, module)` on a device of
+/// the mode, of `words` (the guest's, rewritten where fwe rewrites them):
+/// a module's flat fragment entry points are kept.
+pub(super) fn create_module(
+    driver: &Driver,
+    w: &[u64; MOST_ARGS],
+    words: Vec<u32>,
+) -> Result<u64, i32> {
+    if let Some(r) = super::xfb::create_module(driver, w, &words) {
+        return r;
+    }
+    let r = super::fixes::create_from(driver, w, &words)?;
+    if r as u32 as i32 == result::SUCCESS
+        && let Ok(module) = uaccess::read::<u64>(w[3])
+    {
+        write(&MODULES).insert(module, flat_entries(&words));
+    }
+    Ok(r)
+}
+
 /// The commands fwe watches for the mode ([`any`]).
 pub(super) fn special(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
     match index {
@@ -788,27 +808,11 @@ pub(super) fn special(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Re
             plain(driver, index, w)
         }
         cmd::vkAllocateMemory => allocate(driver, w),
-        cmd::vkCreateShaderModule => {
-            if let Some(r) = super::xfb::create_module(driver, w) {
-                return r;
-            }
-            let r = plain(driver, index, w)?;
-            if r as u32 as i32 == result::SUCCESS && marked(w[0]) {
-                let size = uaccess::read::<u64>(w[1] + 24).unwrap_or(0);
-                let code = uaccess::read::<u64>(w[1] + 32).unwrap_or(0);
-                let entries = flat_entries(&guest_words(code, size));
-                if let Ok(module) = uaccess::read::<u64>(w[3]) {
-                    write(&MODULES).insert(module, entries);
-                }
-            }
-            Ok(r)
-        }
         cmd::vkDestroyShaderModule => {
             write(&MODULES).remove(&w[1]);
             super::xfb::destroy_module(w[1]);
             plain(driver, index, w)
         }
-        cmd::vkCreateGraphicsPipelines => create_pipelines(driver, w),
         cmd::vkDestroyPipeline => {
             if let Some(p) = write(&PIPELINES).remove(&w[1])
                 && p.variant != 0
@@ -959,7 +963,7 @@ struct Asked {
 /// pipelines)`: the last-vertex mode is the first for the driver; a
 /// pipeline with flat inputs in it is known, and has its variant made; a
 /// pipeline whose vertex shader captures has its capture pipeline made.
-fn create_pipelines(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
+pub(super) fn create_pipelines(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
     const INFO: usize = 144;
     let device = w[0];
     let count = w[2] as usize;
@@ -990,8 +994,15 @@ fn create_pipelines(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
             }
         }
     }
+    // The driver's infos: the stages' inline modules rewritten where fwe
+    // rewrites them (in copies: the capture pipelines are made from
+    // `infos`).
+    // SAFETY: `infos` holds `count` copies of create infos.
+    let given = unsafe { std::slice::from_raw_parts(infos, INFO * count) }.to_vec();
+    let theirs = copies.bytes(&given);
+    super::fixes::inline_modules(theirs, count, true, &mut copies)?;
     let mut c = *w;
-    c[3] = infos as u64;
+    c[3] = theirs as u64;
     let r = plain(driver, cmd::vkCreateGraphicsPipelines, &c)?;
     if r as u32 as i32 != result::SUCCESS {
         return Ok(r);

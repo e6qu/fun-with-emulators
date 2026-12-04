@@ -46,6 +46,7 @@ pub mod chain;
 pub mod device;
 pub mod driver;
 pub mod files;
+pub mod fixes;
 #[rustfmt::skip]
 pub mod generated;
 pub mod hostcopy;
@@ -334,6 +335,10 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
                 xfb::track_vertex(index, w);
             }
             null::call(driver, index, w)
+        }
+        cmd::vkCreateShaderModule => fixes::create_module(driver, w),
+        cmd::vkCreateGraphicsPipelines | cmd::vkCreateComputePipelines => {
+            fixes::create_pipelines(driver, index, w)
         }
         cmd::vkWaitForFences
         | cmd::vkWaitSemaphores

@@ -200,6 +200,8 @@ HOST_SPECIAL = {
     "vkDestroyShaderModule",
     "vkCreateGraphicsPipelines",
     "vkDestroyPipeline",
+    # Shaders rewritten where MoltenVK translates them wrong (fixes.rs).
+    "vkCreateComputePipelines",
     "vkBeginCommandBuffer",
     "vkResetCommandBuffer",
     "vkFreeCommandBuffers",

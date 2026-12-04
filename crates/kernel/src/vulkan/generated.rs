@@ -2236,7 +2236,7 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
-    false,
+    true,
     true,
     false,
     false,

@@ -15274,13 +15274,14 @@ fn debian_display_vscode_edits_a_file() {
     saves_what_is_typed(&x, &w, &mut gui, &file, "vscode");
 }
 
-/// Zed, drawn by Mesa's software Vulkan driver (lavapipe): its window opens
-/// a file and shows it, and what is typed into it is saved. (On the GPU,
-/// MoltenVK cannot compile its vertex shader: ROADMAP's M7 PR 6.)
+/// Zed, drawn on the Mac's GPU through fwe's driver (its shaders
+/// rewritten where MoltenVK would translate them wrong): its window opens
+/// a file and shows it, and what is typed into it is saved.
 #[test]
 fn debian_display_zed_edits_a_file() {
     let Some(x) = display_tests() else { return };
     let root = apps_root("zed");
+    assert_vulkan_on_the_gpu(&x, &root, "zed");
     let file = editable_file(&root.0.join("tmp/nobody/project"));
     // The file is opened in a project, which is trusted (Zed asks
     // otherwise, a file on its own too, and keys typed go to its
@@ -15292,13 +15293,7 @@ fn debian_display_zed_edits_a_file() {
         r#"{ "session": { "trust_all_worktrees": true }, "auto_update": false }"#,
     )
     .unwrap();
-    let env = [
-        ("HOME", "/tmp/nobody"),
-        ("XDG_RUNTIME_DIR", "/tmp/nobody"),
-        ("VK_DRIVER_FILES", "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json"),
-        // Zed asks before it draws by software otherwise.
-        ("ZED_ALLOW_EMULATED_GPU", "1"),
-    ];
+    let env = [("HOME", "/tmp/nobody"), ("XDG_RUNTIME_DIR", "/tmp/nobody"), FWE_VULKAN[0]];
     // As `nobody`: Zed refuses to run as root.
     let args = as_nobody(
         "/opt/zed.app/libexec/zed-editor",
