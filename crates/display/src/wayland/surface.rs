@@ -116,6 +116,8 @@ pub(super) struct Surface {
     input: Option<Region>,
     source: Option<[f64; 4]>,
     destination: Option<(i32, i32)>,
+    /// Told it is on the screen (`wl_surface.enter`).
+    pub(super) entered: bool,
 }
 
 impl Surface {
@@ -154,6 +156,9 @@ impl State {
     fn surface_made(&mut self, resource: wl_surface::WlSurface) {
         let id = self.next_surface;
         self.next_surface += 1;
+        if resource.version() >= 6 {
+            resource.preferred_buffer_scale(self.screen.scale);
+        }
         self.surfaces.insert(
             resource.id(),
             Surface {
@@ -170,6 +175,7 @@ impl State {
                 input: None,
                 source: None,
                 destination: None,
+                entered: false,
             },
         );
     }

@@ -266,6 +266,7 @@ pub struct State {
     next_window: WindowId,
     serial: u32,
     seats: Vec<wl_seat::WlSeat>,
+    outputs: Vec<wayland_server::protocol::wl_output::WlOutput>,
     pointers: Vec<wl_pointer::WlPointer>,
     keyboards: Vec<wl_keyboard::WlKeyboard>,
     /// The surface the pointer is over, and the window it is in.
@@ -298,6 +299,7 @@ impl State {
             next_window: 1,
             serial: 0,
             seats: Vec::new(),
+            outputs: Vec::new(),
             pointers: Vec::new(),
             keyboards: Vec::new(),
             pointer_in: None,

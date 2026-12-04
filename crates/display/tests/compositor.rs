@@ -19,7 +19,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer,
-    wl_data_source, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_data_source, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
     wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
@@ -70,6 +70,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                     c.decorations = Some(registry.bind(name, 1, qh, ()))
                 }
                 "wl_data_device_manager" => c.data = Some(registry.bind(name, 3, qh, ())),
+                "wl_output" => {
+                    registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, ());
+                }
                 "wp_cursor_shape_manager_v1" => c.shapes = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
             }
@@ -235,6 +238,40 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Client {
     }
 }
 
+impl Dispatch<wl_surface::WlSurface, ()> for Client {
+    fn event(
+        c: &mut Self,
+        _: &wl_surface::WlSurface,
+        event: wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_surface::Event::Enter { .. } => c.seen.push("surface enter".into()),
+            wl_surface::Event::PreferredBufferScale { factor } => {
+                c.seen.push(format!("preferred scale {factor}"))
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, ()> for Client {
+    fn event(
+        c: &mut Self,
+        _: &wl_output::WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Scale { factor } = event {
+            c.seen.push(format!("output scale {factor}"));
+        }
+    }
+}
+
 impl Dispatch<wl_buffer::WlBuffer, ()> for Client {
     fn event(
         c: &mut Self,
@@ -326,7 +363,6 @@ delegate_noop!(Client: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1
 delegate_noop!(Client: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 delegate_noop!(Client: ignore wl_subcompositor::WlSubcompositor);
 delegate_noop!(Client: ignore wl_subsurface::WlSubsurface);
-delegate_noop!(Client: ignore wl_surface::WlSurface);
 delegate_noop!(Client: ignore wl_shm::WlShm);
 delegate_noop!(Client: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Client: ignore xdg_positioner::XdgPositioner);
@@ -552,6 +588,11 @@ fn a_toplevel_is_a_window() {
         other => panic!("not contents: {other:?}"),
     };
     let Opened { window, title, decorated, popup, size } = compositor.opened();
+    // On the screen, told so, and of the screen's scale.
+    until(&mut queue, &mut client, &conn, "surface enter");
+    let scale =
+        client.seen.iter().find_map(|s| s.strip_prefix("output scale ")).unwrap().to_string();
+    assert!(client.seen.contains(&format!("preferred scale {scale}")), "{:?}", client.seen);
     assert_eq!((title.as_str(), decorated, popup, size), ("hello", false, None, (3.0, 2.0)));
     let layers = compositor.layers(window);
     let want = Layer { surface: surface_id, x: 0.0, y: 0.0, width: 3.0, height: 2.0, source: None };

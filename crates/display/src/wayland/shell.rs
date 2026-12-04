@@ -188,6 +188,7 @@ impl State {
                 limits: w.limits,
             });
         }
+        let ids: Vec<ObjectId> = layers.iter().map(|(id, _)| id.clone()).collect();
         if changed {
             w.size = size;
             w.layers = layers;
@@ -199,6 +200,7 @@ impl State {
                 layers: plain,
             });
         }
+        self.enter(&ids);
     }
 
     /// Send toplevel `window` a configure of its states and the size asked.

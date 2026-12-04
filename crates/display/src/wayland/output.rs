@@ -2,6 +2,7 @@
 
 use super::State;
 use wayland_protocols::xdg::xdg_output::zv1::server::{zxdg_output_manager_v1, zxdg_output_v1};
+use wayland_server::backend::{ClientId, ObjectId};
 use wayland_server::protocol::wl_output;
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 
@@ -86,6 +87,24 @@ impl Screen {
     }
 }
 
+impl State {
+    /// Surfaces `ids`, in a window on the screen: each told so once, for
+    /// each of its client's outputs.
+    pub(super) fn enter(&mut self, ids: &[ObjectId]) {
+        for id in ids {
+            let Some(s) = self.surfaces.get_mut(id) else { continue };
+            if s.entered {
+                continue;
+            }
+            s.entered = true;
+            let owner = s.resource.client().map(|c| c.id());
+            for o in self.outputs.iter().filter(|o| o.client().map(|c| c.id()) == owner) {
+                s.resource.enter(o);
+            }
+        }
+    }
+}
+
 impl GlobalDispatch<wl_output::WlOutput, ()> for State {
     fn bind(
         state: &mut Self,
@@ -124,6 +143,14 @@ impl GlobalDispatch<wl_output::WlOutput, ()> for State {
         if output.version() >= 2 {
             output.done();
         }
+        // The client's surfaces on the screen already are on it.
+        let owner = output.client().map(|c| c.id());
+        for s in state.surfaces.values().filter(|s| s.entered) {
+            if s.resource.client().map(|c| c.id()) == owner {
+                s.resource.enter(&output);
+            }
+        }
+        state.outputs.push(output);
     }
 }
 
@@ -137,6 +164,10 @@ impl Dispatch<wl_output::WlOutput, ()> for State {
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, output: &wl_output::WlOutput, _: &()) {
+        state.outputs.retain(|o| o != output);
     }
 }
 
