@@ -4815,25 +4815,16 @@ fn user_guide_recipes() {
     assert!(failed.is_empty(), "guide recipes that failed: {failed:?}");
 }
 
-/// The Mac's PulseAudio server for the sound tests: Homebrew's (`PULSEAUDIO`
-/// names it), with one null sink, its socket and
-/// cookie in a directory of its own; ended when dropped. The sink renders
-/// 50 ms ahead (`norewinds`): by default, with no stream asking for a
-/// latency, it renders two seconds ahead, and a stream that then asks for
-/// less can rewind it only by as much, so it is not played until the
-/// sink's clock has caught up, up to two seconds later (PulseAudio 17's
-/// `module-null-sink`; the Mac's own output, its CoreAudio sink, is
-/// other code).
-struct PulseServer {
+/// fwe's sound server (`fwe-sound`, which fwe starts) for the sound
+/// tests: what its sink plays is recorded through its test interface; the
+/// end of its log is kept beside the display tests' files when dropped.
+struct SoundServer {
     test: String,
-    /// When it started, as Unix time, which its log's times count from.
-    began: Duration,
+    /// Its directory: its sockets and its log.
     dir: PathBuf,
-    bin: PathBuf,
-    child: std::process::Child,
 }
 
-/// What a recording of [`PulseServer::recorded`] held: its frames, those of
+/// What a recording of [`SoundServer::recorded`] held: its frames, those of
 /// sound, and the silences between the first and the last of them (where,
 /// and how long, in frames), for a failure's report.
 struct Recording {
@@ -4888,98 +4879,75 @@ impl Recording {
     }
 }
 
-impl PulseServer {
-    fn start(test: &str) -> PulseServer {
-        let bin = std::env::var_os("PULSEAUDIO").map(PathBuf::from).unwrap_or_else(|| {
-            panic!("the sound tests need PULSEAUDIO: the path of Homebrew's pulseaudio")
-        });
-        // Short, as a socket's path is at most 104 bytes on macOS.
-        let dir = std::env::temp_dir().join(format!("fwe-pa-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let socket = dir.join("native");
-        let child = Command::new(&bin)
-            .args(["-n", "--daemonize=no", "--exit-idle-time=-1", "--use-pid-file=no"])
-            // Its clients and streams, with times, for a failure's report.
-            .args(["--log-level=info", "--log-time=1"])
-            .args(["-L", "module-null-sink sink_name=nul norewinds=1"])
-            .arg("-L")
-            .arg(format!("module-native-protocol-unix socket={}", socket.display()))
-            .env_clear()
-            .env("HOME", &dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(dir.join("server.err")).unwrap())
-            .spawn_alone()
-            .unwrap();
-        let began = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
-        let mut server = PulseServer { test: test.to_string(), began, dir, bin, child };
+impl SoundServer {
+    /// The server, checking that the add-on is built beside fwe.
+    fn start(test: &str) -> SoundServer {
+        let addon = Path::new(env!("CARGO_BIN_EXE_fwe")).with_file_name("fwe-sound");
+        assert!(
+            addon.is_file(),
+            "the sound tests need fwe-sound beside fwe: cargo build -p fwe-sound"
+        );
+        let socket = fwe_kernel::addon::SOUND.socket().expect("fwe's directory for the user");
+        let socket = PathBuf::from(
+            <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(socket),
+        );
+        SoundServer { test: test.to_string(), dir: socket.parent().unwrap().to_path_buf() }
+    }
+
+    /// A command of its test interface, and its answer: once a program fwe
+    /// started afresh has started the server.
+    fn command(&self, line: &str) -> String {
+        use std::io::{Read, Write};
+        let control = self.dir.join("control");
         let began = Instant::now();
-        while !socket.exists() {
-            let said =
-                || std::fs::read_to_string(server.dir.join("server.err")).unwrap_or_default();
-            if let Some(status) = server.child.try_wait().unwrap() {
-                panic!("pulseaudio ended ({status}): {}", said());
+        let mut s = loop {
+            match std::os::unix::net::UnixStream::connect(&control) {
+                Ok(s) => break s,
+                Err(e) => assert!(
+                    began.elapsed() < Duration::from_secs(30),
+                    "no fwe-sound ({e}): {}",
+                    self.log()
+                ),
             }
-            assert!(began.elapsed() < Duration::from_secs(30), "no pulseaudio: {}", said());
             std::thread::sleep(Duration::from_millis(100));
-        }
-        server
+        };
+        s.write_all(format!("{line}\n").as_bytes()).unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).unwrap();
+        answer
     }
 
-    /// fwe's environment for its programs to reach this server, as a Mac's
-    /// `PULSE_SERVER` and `PULSE_COOKIE` name a server and its cookie.
-    fn env(&self) -> [(String, String); 2] {
-        [
-            ("PULSE_SERVER".into(), format!("unix:{}", self.dir.join("native").display())),
-            ("PULSE_COOKIE".into(), self.dir.join(".config/pulse/cookie").display().to_string()),
-        ]
+    /// The end of its log.
+    fn log(&self) -> String {
+        let log = std::fs::read_to_string(self.dir.join("log")).unwrap_or_default();
+        let lines: Vec<&str> = log.lines().collect();
+        lines[lines.len().saturating_sub(60)..].join("\n")
     }
 
-    /// The frames of sound (not silence) its null sink's monitor records
-    /// while `play` runs, and a second after: in fragments of 20 ms (the
-    /// server holds a recorder's sound until a fragment is full, two
-    /// seconds' by default, which would keep the end of what was played).
+    /// The frames of sound (not silence) its sink plays while `play` runs,
+    /// and a second after, recorded from its monitor as 16-bit stereo at
+    /// 44.1 kHz.
     fn recorded(&self, play: impl FnOnce()) -> Recording {
-        let raw = self.dir.join("monitor.raw");
-        let mut parec = Command::new(self.bin.with_file_name("parec"))
-            .arg("-s")
-            .arg(format!("unix:{}", self.dir.join("native").display()))
-            .args(["-d", "nul.monitor", "--latency-msec=20", "--format=s16le", "--rate=44100"])
-            .args(["--channels=2", "--raw"])
-            .env_clear()
-            .env("HOME", &self.dir)
-            .stdin(Stdio::null())
-            .stdout(std::fs::File::create(&raw).unwrap())
-            .stderr(Stdio::null())
-            .spawn_alone()
-            .unwrap();
-        // Recording once silence arrives.
-        let began = Instant::now();
-        while std::fs::metadata(&raw).map_or(0, |m| m.len()) == 0 {
-            assert!(began.elapsed() < Duration::from_secs(30), "parec recorded nothing");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let raw = std::env::temp_dir().join(format!(
+            "fwe-sound-{}-{}.raw",
+            self.test,
+            std::process::id()
+        ));
+        let raw_name = raw.display();
+        assert_eq!(self.command(&format!("record {raw_name} 44100 2")), "ok\n");
         play();
         std::thread::sleep(Duration::from_secs(1));
-        // SAFETY: a signal to the child this test made.
-        unsafe { libc::kill(parec.id() as i32, libc::SIGINT) };
-        let _ = parec.wait();
-        Recording::of(&std::fs::read(&raw).unwrap())
+        let stopped = self.command(&format!("stop {raw_name}"));
+        assert!(stopped.starts_with("ok "), "{stopped}");
+        let rec = Recording::of(&std::fs::read(&raw).unwrap());
+        let _ = std::fs::remove_file(&raw);
+        rec
     }
 }
 
-impl Drop for PulseServer {
+impl Drop for SoundServer {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        // Its log, beside the display tests' files, with when it started.
-        let log = std::fs::read_to_string(self.dir.join("server.err")).unwrap_or_default();
-        let _ = std::fs::write(
-            display_dir().join(format!("pulse-{}.err", self.test)),
-            format!("started at {:.3} (Unix time)\n{log}", self.began.as_secs_f64()),
-        );
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::write(display_dir().join(format!("sound-{}.log", self.test)), self.log());
     }
 }
 
@@ -5012,19 +4980,20 @@ fn tone_wav(secs: u32, silence_ms: u32) -> Vec<u8> {
     w
 }
 
-/// Linux's sound clients play on the Mac's PulseAudio server, which fwe's
-/// `PULSE_SERVER` names: the guest's own names it as Linux's system-wide
-/// server (`/run/pulse/native`), and a second of tone played by
+/// Linux's sound clients play on fwe's sound server (`fwe-sound`), which
+/// they find where a Linux session has its PulseAudio server, given no
+/// `PULSE_SERVER`: `pactl` lists it, and a second of tone played by
 /// PulseAudio's `paplay`, by ALSA's `aplay` (through ALSA's PulseAudio
 /// plugin) and by PipeWire's `pw-play` (through the guest's PipeWire and
-/// WirePlumber, to a sink PipeWire's PulseAudio tunnel makes) reaches the
-/// server's null sink, whose monitor records it.
+/// WirePlumber, to a sink PipeWire's PulseAudio tunnel makes, to the
+/// system server's socket, `/run/pulse/native`) reaches the server's
+/// sink, whose monitor records it.
 #[test]
-fn sound_clients_play_on_the_macs_pulseaudio_server() {
+fn sound_clients_play_on_fwes_sound_server() {
     if !fetched_program_tests("FWE_SOUND_TESTS") {
         return;
     }
-    let pulse = PulseServer::start("clients");
+    let sound = SoundServer::start("clients");
     let root = std::env::temp_dir().join(format!("fwe-sound-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     run_checked(Command::new("cp").arg("-cpR").arg(fetched_system("sound")).arg(&root));
@@ -5032,7 +5001,7 @@ fn sound_clients_play_on_the_macs_pulseaudio_server() {
     std::fs::write(root.0.join("tmp/tone.wav"), tone_wav(1, 500)).unwrap();
     // For PipeWire, silence for longer than its tunnel holds.
     std::fs::write(root.0.join("tmp/tone-long.wav"), tone_wav(1, 2000)).unwrap();
-    // PipeWire's sink on the Mac's server, as a user's configuration adds it.
+    // PipeWire's sink on fwe's server, as a user's configuration adds it.
     // The tunnel keeps half its `pulse.latency` (200 ms by default) at the
     // server and as much in its own ring, and answers a request of the
     // server's its ring cannot fill with silence; PipeWire with no device
@@ -5056,13 +5025,13 @@ fn sound_clients_play_on_the_macs_pulseaudio_server() {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
         cmd.arg("--root").arg(&root.0).arg(root.0.join(&args[0][1..])).args(&args[1..]);
         cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/bin:/bin");
-        cmd.envs(pulse.env());
         let out = run_bounded_for(cmd, &[], Duration::from_secs(120));
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
         stdout(&out)
     };
     let info = run(&["/usr/bin/pactl", "info"]);
-    assert!(info.contains("Server String: unix:/run/pulse/native"), "{info}");
+    assert!(info.contains("Server Name: PulseAudio (on fwe)"), "{info}");
+    assert!(info.contains("Default Sink: fwe\n"), "{info}");
     // A second of tone is 44100 frames, those at its zero crossings silent
     // (900 of them): all are recorded.
     // PipeWire and its session manager, for as long as pw-play plays.
@@ -5078,7 +5047,7 @@ fn sound_clients_play_on_the_macs_pulseaudio_server() {
         &["/usr/bin/aplay", "-q", "-D", "pulse", "/tmp/tone.wav"],
         &["/bin/sh", "-c", pipewire],
     ] {
-        let rec = pulse.recorded(|| {
+        let rec = sound.recorded(|| {
             run(player);
         });
         eprintln!("{player:?}: {rec}");
@@ -5101,11 +5070,9 @@ fn sound_clients_play_on_the_macs_pulseaudio_server() {
 /// (of that size, if given) has drawn; then its processes are ended. A
 /// block marked `vm` runs only where `FWE_README_VM` is set (CI), its
 /// `fwe` on the hypervisor stand-in: VM programs are not run on a
-/// development Mac. Their sound goes to a PulseAudio server of the test's
-/// (`PULSEAUDIO`), which the `fwe` on the `PATH` names (`PULSE_SERVER`,
-/// as a Mac's environment can, the README's `env -i` keeping fwe's
-/// environment from the guest); a block marked `sound` has to have played
-/// some once its window has drawn.
+/// development Mac. Their sound goes to fwe's sound server (`fwe-sound`,
+/// built beside fwe); a block marked `sound` has to have played some once
+/// its window has drawn.
 #[test]
 fn readme_examples() {
     let Some(display) = std::env::var("FWE_README_DISPLAY").ok() else {
@@ -5113,7 +5080,7 @@ fn readme_examples() {
         return;
     };
     let x = XServer::running(&display);
-    let pulse = PulseServer::start("readme");
+    let server = SoundServer::start("readme");
     let readme = std::fs::read_to_string(repo().join("README.md")).unwrap();
     let home = std::env::temp_dir().join(format!("fwe-readme-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
@@ -5145,8 +5112,7 @@ fn readme_examples() {
             eprintln!("skipped: README example {name} runs in the VM (FWE_README_VM)");
             continue;
         }
-        // `fwe` on the PATH, naming the test's sound server: the
-        // stand-in's for the VM.
+        // `fwe` on the PATH: the stand-in's for the VM.
         let bin = home.join(format!(".fwe-{name}"));
         std::fs::create_dir_all(&bin).unwrap();
         let fwe = bin.join("fwe");
@@ -5160,9 +5126,7 @@ fn readme_examples() {
         } else {
             format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_fwe"))
         };
-        let names: String =
-            pulse.env().iter().map(|(k, v)| format!("export {k}='{v}'\n")).collect();
-        std::fs::write(&fwe, format!("#!/bin/sh\n{names}{line}\n")).unwrap();
+        std::fs::write(&fwe, format!("#!/bin/sh\n{line}\n")).unwrap();
         std::fs::set_permissions(&fwe, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
         // `fwe-fetch` beside it, as Homebrew and the release install it.
@@ -5184,7 +5148,7 @@ fn readme_examples() {
                 // What it plays a while after: on the stand-in, a while
                 // longer.
                 let secs = if in_vm { 120 } else { 20 };
-                let rec = pulse.recorded(|| std::thread::sleep(Duration::from_secs(secs)));
+                let rec = server.recorded(|| std::thread::sleep(Duration::from_secs(secs)));
                 assert!(rec.sound > 4_410, "{name} played {rec}: {}", gui.report());
             }
         }));
@@ -14984,7 +14948,7 @@ fn alpine_display_chromium_draws_a_page_sandboxed() {
 #[test]
 fn alpine_display_chromium_plays_a_video_with_its_sound() {
     let Some(_x) = display_tests() else { return };
-    let pulse = PulseServer::start("chromium");
+    let sound = SoundServer::start("chromium");
     let root = browsers_root("chromium-video");
     let x = XServer::in_root(&root);
     // Its audio service's and devices' steps logged, with times, for a
@@ -14994,10 +14958,8 @@ fn alpine_display_chromium_plays_a_video_with_its_sound() {
          --vmodule=*/media/audio/*=1,*/services/audio/*=1 file:///tmp/fwe-pages/video.html"
     ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let env = pulse.env();
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let mut gui = Gui::start(&x, "chromium-video", &root, "/bin/su", &args, &env);
-    plays_the_test_video(&x, "chromium-video", &mut gui, &pulse);
+    let mut gui = Gui::start(&x, "chromium-video", &root, "/bin/su", &args, &[]);
+    plays_the_test_video(&x, "chromium-video", &mut gui, &sound);
 }
 
 /// Firefox's command for a test's run: an instance of its own, its
@@ -15020,22 +14982,20 @@ fn alpine_display_firefox_draws_a_page_sandboxed() {
 #[test]
 fn alpine_display_firefox_plays_a_video_with_its_sound() {
     let Some(x) = display_tests() else { return };
-    let pulse = PulseServer::start("firefox");
+    let sound = SoundServer::start("firefox");
     let root = browsers_root("firefox-video");
     let args = su_nobody(&format!("{FIREFOX} file:///tmp/fwe-pages/video.html"));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let env = pulse.env();
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let mut gui = Gui::start(&x, "firefox-video", &root, "/bin/su", &args, &env);
-    plays_the_test_video(&x, "firefox-video", &mut gui, &pulse);
+    let mut gui = Gui::start(&x, "firefox-video", &root, "/bin/su", &args, &[]);
+    plays_the_test_video(&x, "firefox-video", &mut gui, &sound);
 }
 
 /// A browser showing `guests/apps/pages/video.html` plays its video: the
 /// page says it plays (its title), what the window shows changes from one
 /// look to the next (the bar crossing the video), the page's own magenta
-/// covering less than all of it, and the Mac's sound server `pulse` plays
-/// its tone (a second of sound in three).
-fn plays_the_test_video(x: &XServer, name: &str, gui: &mut Gui, pulse: &PulseServer) {
+/// covering less than all of it, and fwe's sound server `sound` plays its
+/// tone (a second of sound in three).
+fn plays_the_test_video(x: &XServer, name: &str, gui: &mut Gui, sound: &SoundServer) {
     let w = x.window(gui, &["--name", "^fwe-video: playing"], 180);
     let mut seen = std::collections::BTreeSet::new();
     for n in 0..8 {
@@ -15054,7 +15014,7 @@ fn plays_the_test_video(x: &XServer, name: &str, gui: &mut Gui, pulse: &PulseSer
         seen.len(),
         gui.report()
     );
-    let rec = pulse.recorded(|| std::thread::sleep(Duration::from_secs(3)));
+    let rec = sound.recorded(|| std::thread::sleep(Duration::from_secs(3)));
     assert!(rec.sound > 44_100, "{name}'s video is silent: {rec}: {}", gui.report());
 }
 
