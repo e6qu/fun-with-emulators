@@ -2,7 +2,7 @@
 //! the windows on the main thread.
 //!
 //! `fwe-display [--lock-fd=N] SOCKET`: serve Wayland at `SOCKET`. fwe
-//! starts it ([`fwe_kernel::display`]) holding the display's lock in
+//! starts it ([`fwe_kernel::addon`]) holding the display's lock in
 //! descriptor `N`, which it keeps for its life. It ends once no client is
 //! connected and its program file is no longer the one it runs (fwe was
 //! upgraded): the next fresh fwe starts the new one.

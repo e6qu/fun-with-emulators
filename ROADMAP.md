@@ -85,12 +85,15 @@ requests are merged. Elsewhere:
   JDK workload runs in gVisor, benchmarked against `runsc` on Linux.
 - **M7 PR 7 — Sound:** PulseAudio's, ALSA's (through ALSA's PulseAudio
   plugin) and PipeWire's (through its PulseAudio tunnel) programs play
-  on a PulseAudio server on the Mac, which a guest reaches at the system
-  server's socket, its first packet sent with the Mac user's cookie and
-  no shared memory; Chromium and Firefox play the test video's sound,
-  Extreme Tux Racer and Xonotic their music, OpenTTD for Windows its
-  sounds in the VM, checked in CI by what the server's null sink
-  records; a stream's latency and underruns benchmarked against the same
+  on fwe's own PulseAudio server (`fwe-sound`, installed beside fwe),
+  which plays on the Mac's default output through CoreAudio and records
+  from its default input, and which a guest reaches where a Linux
+  session has its server; without it, on a PulseAudio server on the Mac,
+  its first packet sent with the Mac user's cookie and no shared memory.
+  Chromium and Firefox play the test video's sound, Extreme Tux Racer
+  and Xonotic their music, OpenTTD for Windows its sounds in the VM,
+  checked in CI by what fwe's server's monitor records; a stream's
+  latency and underruns on the Mac's server benchmarked against the same
   PulseAudio release's client on macOS.
 - **M8 — Virtual networking:** veth pairs and bridges as fwe's records,
   with the links, addresses and routes netlink shows, and nf_tables rules

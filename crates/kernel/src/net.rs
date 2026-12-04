@@ -67,7 +67,8 @@ fn root_unix_path(raw: &[u8], follow: bool) -> Result<Vec<u8>, i64> {
     }
     // The host display's socket, by either of its names ([`crate::x11`]),
     // the Mac's sound server's ([`crate::pulse`]), and, to connect, fwe's
-    // display's ([`crate::display`]) where the guest has no socket there.
+    // display's ([`crate::display`]) and sound server's ([`crate::pulse`])
+    // where the guest has no socket there.
     let name = if raw[0] == 0 {
         &raw[1..]
     } else {
@@ -79,6 +80,7 @@ fn root_unix_path(raw: &[u8], follow: bool) -> Result<Vec<u8>, i64> {
     if follow
         && raw[0] != 0
         && let Some(host) = crate::display::host_socket(name, || guest_socket_at(name))
+            .or_else(|| crate::pulse::own_host_socket(name, || guest_socket_at(name)))
     {
         return Ok(host);
     }
@@ -1956,14 +1958,15 @@ fn connect_host(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> i64 {
         return 0;
     }
     let mut e = crate::host::last_errno();
-    // fwe's display, starting: its socket is waited for
-    // ([`crate::display::connect_waits`]); not running: refused, and said.
+    // An add-on of fwe's (its display, its sound server), starting: its
+    // socket is waited for ([`crate::addon::Addon::connect_waits`]); not
+    // running: refused, and said.
     if family(hb) == libc::AF_UNIX
         && let Some(path) = node_path(hb, a)
-        && crate::display::is_host_socket(&path)
+        && let Some(addon) = crate::addon::of_socket(&path)
     {
         let since = std::time::Instant::now();
-        while crate::display::connect_waits(e.raw(), since) {
+        while addon.connect_waits(e.raw(), since) {
             crate::procstore::guest_sleep(std::time::Duration::from_millis(10));
             if bind_or_connect(fd, hb, a, false) == 0 {
                 connecting(fd, false);
@@ -1972,7 +1975,7 @@ fn connect_host(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> i64 {
             e = crate::host::last_errno();
         }
         if matches!(e.raw(), libc::ENOENT | libc::ECONNREFUSED) {
-            crate::display::refused();
+            addon.refused();
         }
     }
     match e.raw() {

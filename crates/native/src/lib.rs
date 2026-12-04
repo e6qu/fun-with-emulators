@@ -1496,9 +1496,9 @@ fn start(
         // A fresh start: what earlier runs left behind and no process holds
         // goes (see `fwe_kernel::shared::collect`).
         fwe_kernel::shared::collect();
-        // fwe's display, if installed and not running (see
-        // `fwe_kernel::display`).
-        fwe_kernel::display::start();
+        // fwe's add-ons (its display, its sound server), each if installed
+        // and not running (see `fwe_kernel::addon`).
+        fwe_kernel::addon::start_all();
     }
     let args = &guest_args(args, options);
     fwe_kernel::timing::mark("collect");

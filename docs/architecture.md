@@ -2490,7 +2490,100 @@ flowchart TD
 
 ### Sound
 
-`crates/kernel/src/pulse.rs`: the Mac's PulseAudio server is the guest's
+How a Linux program's sound maps onto the Mac's:
+[linux-on-macos.md](linux-on-macos.md#sound). The guest's PulseAudio
+server is fwe's own where its sound add-on is installed, else the Mac's
+(`crates/kernel/src/pulse.rs`).
+
+#### fwe's sound server
+
+`crates/sound`, the program `fwe-sound`: a PulseAudio server, playing on
+the Mac's default output and recording from its default input.
+
+- **An add-on** (`crates/kernel/src/addon.rs`), as fwe's display is:
+  - A fresh fwe starts each add-on installed beside it (the path fwe was
+    run by) that is not running, from a process of its own that ends at
+    once, out of the program's session, before the guest runs. It hands
+    on the add-on's lock (`--lock-fd=N`), which the add-on holds for its
+    life.
+  - The add-on's socket (`native`), its test interface (`control`), lock
+    and log are in `sound` in fwe's directory for the user, private to
+    the user. A socket is bound under another name and renamed into
+    place, so one found listens.
+  - A guest `connect` made while it starts waits for its socket, up to
+    10 s (`Addon::connect_waits`).
+  - It ends once no client is connected and its program file has been
+    replaced (fwe upgraded); the next fresh fwe starts the new one.
+- **Connecting:** a guest `connect` to a name a client finds its server
+  by (`/run/pulse/native`, `/var/run/pulse/native`,
+  `/run/user/UID/pulse/native`) reaches the server's socket
+  (`pulse::own_host_socket`, `net::root_unix_path`), unless the guest's
+  root has a socket there. The connection is not followed: its packets go
+  as they are. No Mac server is relayed (`pulse::set_host` sets none).
+- **The protocol** (`server.rs`): PulseAudio's native protocol, version
+  35, as libpulse 17 speaks it, its packets and memory blocks
+  (`frame.rs`) holding tag structures (`tagstruct.rs`).
+  - `AUTH` is answered with no shared memory or memfds, whatever cookie
+    it carries; the descriptors a client sends (fwe's bundle of its
+    credentials) are closed as they arrive.
+  - Each command is answered as PulseAudio's server answers it; one it
+    has no counterpart for (modules, cards, ports, extensions) with an
+    error, so no client waits. A command that does not parse ends the
+    connection.
+  - Changes reach the clients subscribed to their facility as events.
+- **Streams:** a playback stream's queue (`queue.rs`) keeps PulseAudio's
+  indexes and buffer attributes, with PulseAudio's defaults and fix-ups.
+  - The server asks for what the sink took (`REQUEST`) once it reaches
+    the stream's minimum request; says `UNDERFLOW` once as the stream runs
+    dry and `STARTED` as it plays again; answers a drain once the stream
+    has played out.
+  - A stream's sound is decoded (`sample.rs`: every PulseAudio sample
+    format), its volume applied (cubic, per channel), remixed by a matrix
+    (a channel to the same position, else to its side, a centre one at
+    -3 dB, an LFE one only to an LFE, each row scaled to sum to one) and
+    resampled (`resample.rs`: a windowed sinc, a Blackman-Harris window
+    over 16 zero crossings, its cut-off 3% below the lower Nyquist
+    frequency) to the sink's 32-bit float stereo at 48 kHz.
+  - The streams and samples playing are mixed, and the sink's volume
+    applied: the mix is what the output plays and what the monitor
+    records.
+  - A record stream converts the other way and is sent in whole
+    fragments; with `PEAK_DETECT` each frame is the peak of its span. One
+    on a sink input (`direct_on_input`) records that stream alone.
+- **The sample cache:** an upload stream's sound is kept by name;
+  `PLAY_SAMPLE` plays it converted, as a sink input of no client.
+- **The clock** (`engine.rs`): the sink mixes every 10 ms while anything
+  plays or records.
+  - With the output open, the device is the clock: the sink keeps 50 ms
+    (or two of the device's largest requests and a tick) queued for it,
+    and its latency is what is queued and a request's worth.
+  - Without an output (none on a runner), while it opens, and after it
+    takes nothing for 500 ms, the host's monotonic clock is: the sink
+    makes its rate's frames for the time gone by.
+  - The output opens as something plays and closes 5 s after nothing
+    does; one that fails to open is tried again after 5 s, and one that
+    stopped taking frames once the Mac's default output is another.
+- **CoreAudio** (`device.rs`, plain FFI to AudioToolbox and CoreAudio):
+  - Output: the default output unit, which follows the Mac's default
+    output device and converts the sink's frames to its format. Its render
+    callback takes them from a ring the mixer fills (`ring.rs`, lock-free,
+    one producer and one consumer), and plays silence for what the ring
+    lacks.
+  - Input: a HAL unit on the default input device, opened while a stream
+    records from `fwe.input` and opened again on a new default as it
+    changes; its callback fills a ring, which the server converts from the
+    device's rate and channels. Without an input device, `fwe.input` is
+    silence at the sink's pace.
+- **The test interface** (`control`): a connection sends one line and
+  reads the answer. `record FILE [RATE [CHANNELS]]` records the monitor to
+  a file of raw 16-bit frames, side by side with other recordings, until
+  `stop FILE`; `streams` lists the streams, `status` what plays and
+  records. CI's sound tests record what Linux's sound clients and
+  browsers play through it.
+
+#### The Mac's PulseAudio server
+
+Without the add-on, the Mac's PulseAudio server is the guest's
 system-wide one.
 
 - **The server** is the one fwe's `PULSE_SERVER` names (a Unix socket;
@@ -2513,11 +2606,14 @@ system-wide one.
 
   A packet written in pieces is changed as each piece passes, and a short
   send keeps what was sent. Later packets go as they are.
-- **Other sound systems:** ALSA's programs play through ALSA's PulseAudio
-  plugin; PipeWire's through PipeWire's daemon in the guest and its
-  PulseAudio tunnel to the system server's socket. PipeWire's graph wakes
-  on eventfds and timerfds it duplicates, which share their counter and
-  schedule ([Event descriptors](#event-descriptors-and-inotify)).
+
+#### Other sound systems
+
+ALSA's programs play through ALSA's PulseAudio plugin; PipeWire's through
+PipeWire's daemon in the guest and its PulseAudio tunnel to the system
+server's socket. PipeWire's graph wakes on eventfds and timerfds it
+duplicates, which share their counter and schedule
+([Event descriptors](#event-descriptors-and-inotify)).
 
 Its limitations are under
 [Graphics and sound](#graphics-and-sound).
@@ -3369,7 +3465,16 @@ mark what holds in one backend only.
   none.
 - There is no ALSA device (`/dev/snd`): a program that opens one finds
   none, and only ALSA's PulseAudio plugin plays.
-- The Mac's PulseAudio server takes no shared memory of the guest's, so
-  every client's sound is copied through the socket.
+- fwe's sound server, and the Mac's PulseAudio server, take no shared
+  memory of the guest's, so every client's sound is copied through the
+  socket.
+- fwe's sound server has one sink and one input, the Mac's default
+  output and input devices, at 48 kHz stereo: a stream of more channels
+  is mixed down to two, and the Mac's device converts to its own rate
+  and channels. It has no modules, cards, ports or extensions: loading a
+  module fails (`NOTSUPPORTED`), and `pactl` lists none. Compressed
+  formats (passthrough) are refused.
+- Its sink's volume is its own: the Mac's output volume applies after it,
+  and is not shown to the guest.
 - A PulseAudio server named by TCP (`PULSE_SERVER=tcp:…`) is reached as
   any host connection, its cookie the guest's own.

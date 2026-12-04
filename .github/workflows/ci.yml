@@ -273,8 +273,9 @@ jobs:
   # screenshots taken with libX11 (`LIBX11`). Vulkan's and OpenGL's on the
   # runner's GPU (Metal), through fwe's Vulkan driver on MoltenVK, named.
   # Their sound, and that of Linux's sound clients (FWE_SOUND_TESTS), on
-  # the Mac's PulseAudio server (Homebrew's, `PULSEAUDIO`), recorded from
-  # its null sink.
+  # fwe's own sound server (`fwe-sound`), recorded from its sink's monitor
+  # through its test interface (the runner has no sound output: the sink
+  # keeps time by the clock).
   display:
     name: Display (macos-26)
     runs-on: macos-26
@@ -292,7 +293,7 @@ jobs:
           path: target/built-apps
           key: built-apps-${{ hashFiles('guests/apps/tauri/**', 'guests/apps/wails/**', 'guests/alpine/fetch/apps.txt') }}
       # Unicorn: the hypervisor stand-in, Wine's VM.
-      - run: brew install xdotool unicorn molten-vk vulkan-tools pulseaudio
+      - run: brew install xdotool unicorn molten-vk vulkan-tools
       # The Mac's Vulkan drivers, each one's devices, and whether each has
       # what Zink needs (robustness2's nullDescriptor): a record of the
       # runner, which fails nothing.
@@ -307,10 +308,9 @@ jobs:
         run: |
           LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
           FWE_VULKAN_DRIVER="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
-          PULSEAUDIO="$(brew --prefix pulseaudio)/bin/pulseaudio"
-          export LIBX11 FWE_VULKAN_DRIVER PULSEAUDIO
-          # fwe's display add-on, beside fwe, which starts it.
-          cargo build -p fwe-display
+          export LIBX11 FWE_VULKAN_DRIVER
+          # fwe's display and sound add-ons, beside fwe, which starts them.
+          cargo build -p fwe-display -p fwe-sound
           cargo test -p fwe --test guests -- display_ sound_ --skip sound_ --skip with_its_sound --nocapture
           # The tests whose sound is checked, one at a time and after the
           # rest: what they check keeps time (an audio graph's quantum, the
@@ -329,11 +329,11 @@ jobs:
           path: target/tmp/display
 
   # The README's examples as written (README.md), on XQuartz's own server
-  # (`Xquartz`, as a Mac user's display is), their sound on Homebrew's
-  # PulseAudio (`PULSEAUDIO`), checked by xdotool and screenshots (libX11,
-  # `LIBX11`); its VM examples on the hypervisor stand-in (Unicorn). vkcube
-  # draws through fwe's Vulkan driver on MoltenVK, the Vulkan driver a user
-  # installs.
+  # (`Xquartz`, as a Mac user's display is), their sound on fwe's sound
+  # server (`fwe-sound`, built beside fwe as a user installs it), checked
+  # by xdotool and screenshots (libX11, `LIBX11`); its VM examples on the
+  # hypervisor stand-in (Unicorn). vkcube draws through fwe's Vulkan driver
+  # on MoltenVK, the Vulkan driver a user installs.
   readme:
     name: README examples (macos-26)
     runs-on: macos-26
@@ -346,7 +346,7 @@ jobs:
       # LaunchServices does not know of until it is registered or first
       # opened: a server started before then finds no app and ends.
       - run: /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/Utilities/XQuartz.app
-      - run: brew install xdotool unicorn molten-vk pulseaudio
+      - run: brew install xdotool unicorn molten-vk
       - name: The README's examples
         run: |
           /opt/X11/bin/Xquartz :4 -nolisten tcp > xquartz.log 2>&1 &
@@ -360,8 +360,8 @@ jobs:
           fi
           echo "XQuartz's socket after $i s"
           LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
-          PULSEAUDIO="$(brew --prefix pulseaudio)/bin/pulseaudio"
-          export LIBX11 PULSEAUDIO
+          export LIBX11
+          cargo build -p fwe-sound
           cargo test -p fwe --test guests -- --exact readme_examples --nocapture
         env:
           FWE_README_DISPLAY: ":4"

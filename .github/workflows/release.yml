@@ -1,7 +1,8 @@
 name: Release
 
 # A release: fwe built for Apple Silicon, signed with the entitlements in
-# hypervisor.entitlements under the hardened runtime, checked by running an
+# hypervisor.entitlements under the hardened runtime, and its sound server
+# (fwe-sound) with those in sound.entitlements, checked by running an
 # Alpine image, and published with its SHA-256 on the tag's release page;
 # beside it, the two builds of gVisor's runsc --gvisor runs (upstream and
 # the 16 KiB port, by tools/gvisor/build.py with this fwe), as archives
@@ -30,6 +31,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - hypervisor.entitlements
+      - sound.entitlements
 
 permissions:
   contents: write
@@ -40,7 +42,7 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-      - run: cargo build --release --locked -p fwe
+      - run: cargo build --release --locked -p fwe -p fwe-sound
       - name: Sign
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
@@ -71,6 +73,9 @@ jobs:
             --entitlements hypervisor.entitlements target/release/fwe
           codesign --verify --strict --verbose=2 target/release/fwe
           codesign -d --entitlements - target/release/fwe
+          codesign --sign "$identity" --force --options runtime "$timestamp" \
+            --entitlements sound.entitlements target/release/fwe-sound
+          codesign --verify --strict --verbose=2 target/release/fwe-sound
       - name: Check it runs an image
         run: |
           target/release/fwe --pull alpine:3.24 "$RUNNER_TEMP/alpine"
@@ -118,7 +123,7 @@ jobs:
           [ "$GITHUB_REF_TYPE" = tag ] || version="0.0.0-${GITHUB_SHA::7}"
           name="fwe-$version-macos-arm64"
           mkdir -p "dist/$name"
-          cp target/release/fwe tools/fwe-fetch LICENSE README.md "dist/$name/"
+          cp target/release/fwe target/release/fwe-sound tools/fwe-fetch LICENSE README.md "dist/$name/"
           # ditto keeps the signature; zip, as notarytool takes.
           (cd dist && ditto -c -k --keepParent "$name" "$name.zip")
           echo "name=$name" >> "$GITHUB_OUTPUT"

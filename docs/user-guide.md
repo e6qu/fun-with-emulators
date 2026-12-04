@@ -30,19 +30,20 @@ brew install --HEAD fwe   # the main branch
 Homebrew builds `fwe` from source and signs it for this Mac with the
 entitlements it needs (the hypervisor's, for programs that run in a VM;
 see [Programs linked below 4 GiB](#programs-linked-below-4-gib)), and
-installs `fwe-fetch` beside it ([Windows programs](#windows-programs)).
+installs beside it `fwe-sound`, its sound server ([Sound](#sound)), and
+`fwe-fetch` ([Windows programs](#windows-programs)).
 Once a release is published, `brew install fwe` installs that instead.
 
 ### From a release
 
-A release's archive on GitHub holds a signed `fwe` and `fwe-fetch`
-([Windows programs](#windows-programs)): unpack it and put both on your
-`PATH`. A release signed without a Developer ID is not
-notarized, and macOS refuses to run it while it carries its quarantine
-mark, so the mark MUST be removed first:
+A release's archive on GitHub holds a signed `fwe`, `fwe-sound`
+([Sound](#sound)) and `fwe-fetch` ([Windows programs](#windows-programs)):
+unpack it and put them on your `PATH`, side by side. A release signed
+without a Developer ID is not notarized, and macOS refuses to run it
+while it carries its quarantine mark, so the mark MUST be removed first:
 
 ```sh
-xattr -d com.apple.quarantine fwe
+xattr -d com.apple.quarantine fwe fwe-sound
 ```
 
 ### From source
@@ -51,10 +52,11 @@ Building REQUIRES Rust 1.95 or later and the Xcode command line tools'
 `clang`, which builds fwe's Linux Vulkan driver. The Rust toolchain's
 `rust-lld` links the driver (rustup's toolchains have it); with a
 toolchain that lacks it, `FWE_LLD` MUST name an `ld.lld`, such as
-Homebrew's `lld`. Then build and sign `fwe` with the entitlements:
+Homebrew's `lld`. Then build `fwe` and its sound server, and sign `fwe`
+with the entitlements:
 
 ```sh
-cargo build --release -p fwe
+cargo build --release -p fwe -p fwe-sound
 codesign --sign - --force --options runtime \
   --entitlements hypervisor.entitlements target/release/fwe
 ```
@@ -361,21 +363,15 @@ OpenGL programs use the GPU through Mesa's Zink:
 
 ### Sound
 
-Programs play sound through PulseAudio on the Mac, which plays it on
-CoreAudio:
-
-```sh
-brew install pulseaudio
-brew services start pulseaudio
-```
-
-`fwe` hands its programs the server your own PulseAudio programs find
-(its socket in `~/.config/pulse`), or the Unix socket `PULSE_SERVER`
-names in fwe's environment, with your cookie (`~/.config/pulse/cookie`,
-or `PULSE_COOKIE`). A program finds it as Linux's system-wide server,
-with no setting in the userland. PulseAudio's programs play on it
-directly, ALSA's through ALSA's PulseAudio plugin, and PipeWire's
-through a PipeWire daemon in the userland with its PulseAudio tunnel:
+Programs play sound on the Mac's output and record from its input
+through `fwe-sound`, fwe's sound server, which is installed beside `fwe`
+and started by it: a PulseAudio server that plays on the output device
+and records from the input device chosen in System Settings, following
+them as they change. A program finds it where a Linux session has its
+PulseAudio server, with no setting in the userland. PulseAudio's
+programs play on it directly, ALSA's through ALSA's PulseAudio plugin,
+and PipeWire's through a PipeWire daemon in the userland with its
+PulseAudio tunnel:
 
 ```sh
 fwe -r ~/debian apt-get install -qq -y pulseaudio-utils alsa-utils libasound2-plugins
@@ -383,7 +379,13 @@ fwe -r ~/debian paplay /usr/share/sounds/alsa/Front_Center.wav
 fwe -r ~/debian aplay -D pulse /usr/share/sounds/alsa/Front_Center.wav
 ```
 
-PipeWire's tunnel to the Mac's server is a module in PipeWire's
+`pactl info` names the server `PulseAudio (on fwe)`; its sink is `fwe`,
+the sink's monitor `fwe.monitor` and the input `fwe.input`. The first
+program that records from the input makes macOS ask whether the app you
+run `fwe` from (your terminal) can use the microphone; until it can, the
+input records silence.
+
+PipeWire's tunnel to the server is a module in PipeWire's
 configuration, in the session's `~/.config/pipewire/pipewire.conf.d/mac.conf`
 (`~/debian/debian/root/.config/...` on the Mac):
 
@@ -395,11 +397,18 @@ context.modules = [
 ]
 ```
 
-The tunnel keeps half its `pulse.latency` at the Mac's server and as much
+The tunnel keeps half its `pulse.latency` at the server and as much
 of its own, and fills with silence what the server asks for before it has
 it. Its default, 200 ms, leaves gaps when the Mac is busy; a second does
 not. A sound's last `pulse.latency` is not played once its program has
 stopped.
+
+Without `fwe-sound` beside `fwe`, programs play through a PulseAudio
+server on the Mac (`brew install pulseaudio`, then
+`brew services start pulseaudio`): `fwe` hands them the server your own
+PulseAudio programs find (its socket in `~/.config/pulse`), or the Unix
+socket `PULSE_SERVER` names in fwe's environment, with your cookie
+(`~/.config/pulse/cookie`, or `PULSE_COOKIE`).
 
 ## Containers
 
