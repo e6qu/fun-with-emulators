@@ -415,13 +415,18 @@ fn copy_composite_arguments(m: &mut Module) -> bool {
         if calls.is_empty() {
             continue;
         }
-        // From the last, so the places of those before stay.
+        // From the last, so the places of those before stay; a call's
+        // arguments after its first have it two instructions on for each
+        // copy put before it.
         let mut variables = Vec::new();
+        let mut before = (usize::MAX, 0);
         for &(at, n, t) in calls.iter().rev() {
+            before = if before.0 == at { (at, before.1 + 2) } else { (at, 0) };
+            let call = at + before.1;
             let pointer = pointers[&t];
             let (var, loaded) = (m.id(), m.id());
-            let value = m.insts[at].operands[n];
-            m.insts[at].operands[n] = loaded;
+            let value = m.insts[call].operands[n];
+            m.insts[call].operands[n] = loaded;
             m.insts.insert(at, Inst::new(op::OpLoad, [t, loaded, var]));
             m.insts.insert(at, Inst::new(op::OpStore, [var, value]));
             variables.push(Inst::new(op::OpVariable, [pointer, var, storageclass::Function]));
@@ -810,6 +815,37 @@ mod tests {
             .count();
         assert_eq!(locals, 1);
         // Rewritten once: what it made needs no more.
+        assert_eq!(rewrite(&fixed), None);
+    }
+
+    /// A call with two array arguments (as naga's shaders make: Zed's):
+    /// each goes through a variable of its own.
+    #[test]
+    fn a_calls_array_arguments_each_go_through_a_copy() {
+        let source = ARRAY_ARGUMENT
+            .replace("%fnarr = OpTypeFunction %v4 %arr", "%fnarr = OpTypeFunction %v4 %arr %arr")
+            .replace(
+                "%x = OpFunctionParameter %arr",
+                "%x = OpFunctionParameter %arr\n          %y = OpFunctionParameter %arr",
+            )
+            .replace("%x1 = OpCompositeExtract %v4 %x 1", "%x1 = OpCompositeExtract %v4 %y 1")
+            .replace("%v = OpFunctionCall %v4 %f %a", "%v = OpFunctionCall %v4 %f %a %a");
+        let words = assemble(&source);
+        let fixed = rewrite(&words).expect("rewritten");
+        let (valid, metal, said) = check(&fixed);
+        assert!(valid, "{said}");
+        assert_ne!(metal, Some(false), "{said}");
+        let m = Module::parse(&fixed).unwrap();
+        let locals = m
+            .insts
+            .iter()
+            .filter(|i| {
+                i.op == op::OpVariable && i.operands.get(2) == Some(&storageclass::Function)
+            })
+            .count();
+        assert_eq!(locals, 2);
+        let call = m.insts.iter().find(|i| i.op == op::OpFunctionCall).unwrap();
+        assert_ne!(call.operands[2], call.operands[3], "each argument its own copy");
         assert_eq!(rewrite(&fixed), None);
     }
 
