@@ -9007,7 +9007,11 @@ fn debian_bash_ctrl_c_ends_the_foreground_program() {
     for name in ["bash", "cat"] {
         std::fs::copy(debian_bin(name), root.join("bin").join(name)).unwrap();
     }
+    // fwe's trace of every process, shown should the test fail.
+    let trace = root.with_extension("trace");
+    let _shown = TraceOnFailure(trace.clone());
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--strace").arg(format!("--strace-file={}", trace.display()));
     cmd.arg("--root").arg(&root).arg(root.join("bin/bash")).args(["--norc", "--noprofile", "-i"]);
     cmd.env_clear()
         .env("LD_LIBRARY_PATH", "/lib")
@@ -9032,6 +9036,25 @@ fn debian_bash_ctrl_c_ends_the_foreground_program() {
     let st = pty.ended();
     assert_eq!(st.code(), Some(0), "{}", pty.seen);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A trace file of fwe's, printed (its terminal and signal calls) if the
+/// test panics, and removed.
+struct TraceOnFailure(PathBuf);
+
+impl Drop for TraceOnFailure {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let text = std::fs::read_to_string(&self.0).unwrap_or_default();
+            let wanted =
+                ["read(0", "pselect", "rt_sig", "ioctl", "kill", "wait", "execve", "--- SIG"];
+            eprintln!("--- fwe's trace ({}):", self.0.display());
+            for line in text.lines().filter(|l| wanted.iter().any(|w| l.contains(w))) {
+                eprintln!("{line}");
+            }
+        }
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 #[test]
