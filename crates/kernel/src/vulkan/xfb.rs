@@ -224,18 +224,34 @@ impl Emit<'_> {
         id
     }
 
+    /// A pointer of type `p` to physical address `address`. An address
+    /// that a load gave is copied first: SPIRV-Cross translates a load
+    /// through a scalar's pointer converted straight from a loaded value
+    /// as the pointer itself, the load dropped (`ulong* (x)` where
+    /// `*(ulong*)x` is meant), and keeps a copy as a value of its own.
+    fn pointer(&mut self, p: u32, address: u32) -> u32 {
+        let loaded = self.code.iter().any(|i| i.op == op::OpLoad && i.result_id() == Some(address));
+        let address = if loaded {
+            let ty = self.m.type_int(64, false);
+            self.op(op::OpCopyObject, ty, &[address])
+        } else {
+            address
+        };
+        self.op(op::OpConvertUToPtr, p, &[address])
+    }
+
     /// The 32-bit word at physical address `address` (a 64-bit integer).
     fn load32(&mut self, address: u32) -> u32 {
         let uint = self.m.type_int(32, false);
         let p = self.m.type_pointer(storageclass::PhysicalStorageBuffer, uint);
-        let ptr = self.op(op::OpConvertUToPtr, p, &[address]);
+        let ptr = self.pointer(p, address);
         self.op(op::OpLoad, uint, &[ptr, 0x2, 4])
     }
 
     fn load64(&mut self, address: u32) -> u32 {
         let ulong = self.m.type_int(64, false);
         let p = self.m.type_pointer(storageclass::PhysicalStorageBuffer, ulong);
-        let ptr = self.op(op::OpConvertUToPtr, p, &[address]);
+        let ptr = self.pointer(p, address);
         self.op(op::OpLoad, ulong, &[ptr, 0x2, 8])
     }
 
@@ -264,7 +280,7 @@ impl Emit<'_> {
                 };
                 let a = self.add64(address, at);
                 let p = self.m.type_pointer(storageclass::PhysicalStorageBuffer, uint);
-                let ptr = self.op(op::OpConvertUToPtr, p, &[a]);
+                let ptr = self.pointer(p, a);
                 self.code.push(Inst::new(op::OpStore, [ptr, word, 0x2, 4]));
                 Ok(4)
             }
@@ -1849,6 +1865,49 @@ void main() {
             c.insts.iter().filter(|i| i.op == op::OpStore && i.operands.len() == 4).count();
         // colour 4 + which 1 + pair 2 + position 4 = 11 words, twice.
         assert_eq!(stores, 22);
+    }
+
+    /// No pointer of the capture shader's is converted straight from a
+    /// loaded value (buffer 0's address, at the record's start, is read
+    /// through the record loaded at a return), which SPIRV-Cross
+    /// translates without the load through it; in the Metal MoltenVK's
+    /// converter makes, every address read through a pointer is loaded.
+    #[test]
+    fn no_pointer_is_made_of_a_load() {
+        let capture = capture_shader(&glsl("vert", SHADER), "main", 7).unwrap();
+        let c = Module::parse(&capture).unwrap();
+        let loads: Vec<u32> =
+            c.insts.iter().filter(|i| i.op == op::OpLoad).filter_map(|i| i.result_id()).collect();
+        let converted: Vec<u32> =
+            c.insts.iter().filter(|i| i.op == op::OpConvertUToPtr).map(|i| i.operands[2]).collect();
+        assert!(!converted.is_empty());
+        assert!(converted.iter().all(|a| !loads.contains(a)), "{converted:?} {loads:?}");
+        #[cfg(target_os = "macos")]
+        {
+            let path = std::env::temp_dir().join(format!(
+                "fwe-xfb-msl-{}-{}.spv",
+                std::process::id(),
+                unique()
+            ));
+            let bytes: Vec<u8> = capture.iter().flat_map(|w| w.to_le_bytes()).collect();
+            std::fs::write(&path, bytes).unwrap();
+            let metal = path.with_extension("metal");
+            let run = std::process::Command::new("MoltenVKShaderConverter")
+                .args(["-q", "-si"])
+                .arg(&path)
+                .arg("-mo")
+                .arg(&metal)
+                .output();
+            let msl = std::fs::read_to_string(&metal).unwrap_or_default();
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(&metal);
+            if run.is_ok() {
+                let cast = "reinterpret_cast<device ulong*>(";
+                let unread =
+                    msl.match_indices(cast).filter(|(k, _)| !msl[..*k].ends_with("*(")).count();
+                assert!(msl.contains(cast) && unread == 0, "{msl}");
+            }
+        }
     }
 
     /// A captured double is refused (Metal has none).
