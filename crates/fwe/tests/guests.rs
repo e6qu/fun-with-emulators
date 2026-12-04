@@ -2270,9 +2270,15 @@ impl OnAPty {
         self.master.write_all(keys).unwrap();
     }
 
-    /// How the program ended, within 30 s.
+    /// How the program ended, within 30 s; what it writes meanwhile is
+    /// read, as a terminal does (macOS's last close of a pty's slave waits
+    /// until its output has been read, so a process that leaves output
+    /// unread ends only once it is).
     fn ended(&mut self) -> std::process::ExitStatus {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
         let deadline = Instant::now() + Duration::from_secs(30);
+        let mut open = true;
         loop {
             if let Some(st) = self.child.try_wait().unwrap() {
                 return st;
@@ -2281,7 +2287,19 @@ impl OnAPty {
                 let _ = self.child.kill();
                 panic!("still running; the pty showed:\n{}", self.seen);
             }
-            std::thread::sleep(Duration::from_millis(20));
+            let mut p =
+                libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one pollfd, as the count says.
+            let n = if open { unsafe { libc::poll(&mut p, 1, 20) } } else { 0 };
+            if n > 0 {
+                let mut buf = [0u8; 4096];
+                match self.master.read(&mut buf) {
+                    Ok(0) | Err(_) => open = false,
+                    Ok(k) => self.seen.push_str(&String::from_utf8_lossy(&buf[..k])),
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     }
 }
@@ -4736,11 +4754,10 @@ fn pulled_and_run(image: &str, sh: &str, script: &str) -> Output {
     );
     eprintln!("--- pull {image}:\n{}", String::from_utf8_lossy(&pull.stderr));
     assert_eq!(pull.status.code(), Some(0), "pull {image}");
+    // The userland, as a user runs it: its root's environment from fwe.
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-    cmd.arg("--root").arg(&root).arg("--cwd").arg("/");
-    cmd.arg(root.join(sh.trim_start_matches('/'))).args(["-c", script]);
-    cmd.env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin").env("HOME", "/root");
-    cmd.env("TERM", "dumb");
+    cmd.arg("-r").arg(&root).arg("--cwd").arg("/").arg(sh).args(["-c", script]);
+    cmd.env_clear().env("TERM", "dumb");
     let out = run_bounded_for(cmd, &[], Duration::from_secs(180));
     let _ = std::fs::remove_dir_all(&root);
     eprintln!("--- {image} stderr:\n{}", String::from_utf8_lossy(&out.stderr));
@@ -4788,21 +4805,24 @@ fn pulled_images_run() {
     assert_eq!(out.status.code(), Some(0));
 }
 
-/// `fwe --pull` into a root it pulled before updates it: a changed tag
+/// `fwe --pull` into a userland it pulled before updates it: a changed tag
 /// makes the root exactly the new image (a file put there in between is
-/// gone), and the same tag again leaves it as it is. Only where
-/// `FWE_PULL_TESTS` is set (CI).
+/// gone), and the same tag again leaves it as it is; a root an earlier fwe
+/// pulled into the directory itself, with no record of its image, is made
+/// a userland and replaced whole. Only where `FWE_PULL_TESTS` is set (CI).
 #[test]
 fn pulling_again_updates_the_root() {
     if !fetched_program_tests("FWE_PULL_TESTS") {
         return;
     }
-    let root = std::env::temp_dir().join(format!("fwe-repull-{}", std::process::id()));
-    let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&root).status();
-    let _ = std::fs::remove_dir_all(&root);
+    let dir = std::env::temp_dir().join(format!("fwe-repull-{}", std::process::id()));
+    let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&dir).status();
+    let _ = std::fs::remove_dir_all(&dir);
+    // The userland's root is named after it.
+    let root = dir.join(dir.file_name().unwrap());
     let pull = |image: &str| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_fwe"));
-        c.arg("--pull").arg(image).arg(&root);
+        c.arg("--pull").arg(image).arg(&dir);
         let out = run_bounded_for(c, &[], Duration::from_secs(300));
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
         eprintln!("--- pull {image}:\n{err}");
@@ -4821,14 +4841,20 @@ fn pulling_again_updates_the_root() {
     let said = pull("alpine:3.24");
     assert!(said.contains("is up to date with alpine:3.24"), "{said}");
     assert!(root.join("root/mine").exists(), "an unchanged image leaves the root as it is");
-    // A root an earlier fwe pulled, with no record of its image.
-    let st = Command::new("xattr").args(["-d", "org.fwe.image"]).arg(&root).status().unwrap();
-    assert!(st.success());
+    // A root an earlier fwe pulled into the directory itself, with no
+    // record of its image: the userland's root, moved up.
+    let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&dir).status();
+    let old = dir.with_extension("old");
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::rename(&root, &old).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::rename(&old, &dir).unwrap();
     let said = pull("alpine:3.24");
     assert!(said.contains("holds an image fwe did not record; it becomes alpine:3.24"), "{said}");
+    assert!(release().starts_with("3.24."), "{}", release());
     assert!(!root.join("root/mine").exists(), "the unrecorded root is replaced whole");
-    let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&root).status();
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&dir).status();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The user guide's tested recipes (`docs/user-guide.md`), run as written:
@@ -9163,8 +9189,10 @@ fn display_dir_of_fwe() -> PathBuf {
 fn display_command(line: &str) -> String {
     use std::io::{Read, Write};
     let control = display_dir_of_fwe().join("control");
-    let Ok(mut s) = std::os::unix::net::UnixStream::connect(&control) else {
-        return String::new();
+    let mut s = match std::os::unix::net::UnixStream::connect(&control) {
+        Ok(s) => s,
+        // Said, for a failure's report; no command's answer is this.
+        Err(e) => return format!("(no display at {}: {e})", control.display()),
     };
     s.write_all(format!("{line}\n").as_bytes()).unwrap();
     let mut answer = String::new();
@@ -15004,9 +15032,14 @@ fn browsers_root(test: &str) -> ScratchRoot {
         let e = e.unwrap();
         std::fs::copy(e.path(), pages.join(e.file_name())).unwrap();
     }
-    let home = root.0.join("tmp/nobody");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o777)).unwrap();
+    // Its home, and its session's runtime directory, where fwe's display
+    // answers for every user (writable by it: its programs make sockets
+    // there).
+    for dir in ["tmp/nobody", "run/user/65534"] {
+        let dir = root.0.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    }
     let prefs = root.0.join("usr/lib/firefox/defaults/pref");
     std::fs::create_dir_all(&prefs).unwrap();
     std::fs::write(
@@ -15020,9 +15053,10 @@ fn browsers_root(test: &str) -> ScratchRoot {
 }
 
 /// `/bin/su`'s arguments running `cmd` as `nobody` (Alpine has no
-/// `setpriv`), its home and runtime directory `/tmp/nobody`.
+/// `setpriv`), its home `/tmp/nobody` and its runtime directory a Linux
+/// session's, `/run/user/65534`.
 fn su_nobody(cmd: &str) -> Vec<String> {
-    let cmd = format!("HOME=/tmp/nobody XDG_RUNTIME_DIR=/tmp/nobody exec {cmd}");
+    let cmd = format!("HOME=/tmp/nobody XDG_RUNTIME_DIR=/run/user/65534 exec {cmd}");
     ["-s", "/bin/sh", "nobody", "-c", &cmd].map(String::from).to_vec()
 }
 
