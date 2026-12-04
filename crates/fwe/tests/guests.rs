@@ -9420,6 +9420,8 @@ fn display_log() -> String {
     // Xwayland's last calls, where they are traced (FWE_DISPLAY_TRACE).
     let trace = std::fs::read(display_dir_of_fwe().join("xwayland.trace")).unwrap_or_default();
     if !trace.is_empty() {
+        // The whole of it with the job's artifacts.
+        let _ = std::fs::write(display_dir().join("xwayland.trace"), &trace);
         let trace =
             String::from_utf8_lossy(&trace[trace.len().saturating_sub(64 << 10)..]).into_owned();
         let lines: Vec<&str> = trace.lines().collect();
