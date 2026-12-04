@@ -1,5 +1,6 @@
 /* Vulkan's last-vertex provoking mode (VK_EXT_provoking_vertex) on fwe's
- * driver: each topology fwe rotates (triangle lists, strips and fans, line
+ * driver: the extension is in the device's list and enabled by name, its
+ * feature reported; each topology fwe rotates (triangle lists, strips and fans, line
  * lists and strips), drawn by each kind of draw (vkCmdDraw, vkCmdDrawIndexed
  * of 16- and 32-bit indices, a strip's restart, vkCmdDrawIndirect,
  * vkCmdDrawIndexedIndirect of one draw and of two, and
@@ -24,6 +25,7 @@ void *dlsym(void *lib, const char *name);
 char *dlerror(void);
 void *memcpy(void *d, const void *s, unsigned long n);
 void *memset(void *d, int c, unsigned long n);
+int strcmp(const char *a, const char *b);
 
 #define RTLD_NOW 2
 #define W 32
@@ -354,9 +356,15 @@ int main(void) {
     struct features2 f2 = {1000059000, &f12, {0}};
     void (*features)(void *, struct features2 *) = FN(void (*)(void *, struct features2 *), "vkGetPhysicalDeviceFeatures2");
     features(gpu, &f2);
-    printf("last-vertex provoking: %u\n", pf.last);
+    /* The extension, found in the device's list and enabled by name, as
+     * programs (Zink, ANGLE) look for it before its feature. */
+    static struct { char name[256]; unsigned version; } ext[512];
+    unsigned exts = 512, listed = 0;
+    FN(int (*)(void *, const char *, unsigned *, void *), "vkEnumerateDeviceExtensionProperties")(gpu, 0, &exts, ext);
+    for (unsigned k = 0; k < exts; k++) listed |= !strcmp(ext[k].name, "VK_EXT_provoking_vertex");
+    printf("last-vertex provoking: %u, its extension %s\n", pf.last, listed ? "listed" : "not listed");
     printf("indirect count: %u, multiple indirect draws: %u, dynamic rendering: %u\n", f12.f[1], f2.f[9], f13.f[12]);
-    if (!pf.last || !f2.f[9] || !f13.f[12])
+    if (!pf.last || !listed || !f2.f[9] || !f13.f[12])
         return 1;
     /* Only what the test uses: draws with a count where the device has
      * them (a Mac's virtual GPU has not). */
@@ -370,7 +378,8 @@ int main(void) {
     pf.last = 1, pf.xfb = 0;
     float priority = 1;
     struct queue_info qi = {2, 0, 0, 0, 1, &priority};
-    struct device_info di = {3, &f2, 0, 1, &qi, 0, 0, 0, 0, 0};
+    const char *names[] = {"VK_EXT_provoking_vertex"};
+    struct device_info di = {3, &f2, 0, 1, &qi, 0, 0, 1, names, 0};
     int r = FN(int (*)(void *, const struct device_info *, const void *, void **), "vkCreateDevice")(gpu, &di, 0, &device);
     if (r != 0) {
         printf("device: %d\n", r);

@@ -2455,7 +2455,10 @@ flowchart TD
   first vertex, so a pipeline in the last-vertex mode whose fragment
   shader has a flat input is drawn with each primitive's vertices
   rotated, its last first and its winding kept.
-  - The feature is reported and taken out of the device's create info;
+  - The extension is listed where the driver lists none (Homebrew's
+    MoltenVK lists it only on Metal's private interfaces), and taken out
+    of the names the driver gets; the feature is reported and taken out
+    of the device's create info;
     the device gets buffer device addresses and 64-bit shader integers,
     the guest's index and indirect buffers device addresses, and its
     memory is allocated with them.

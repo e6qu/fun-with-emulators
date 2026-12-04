@@ -291,6 +291,9 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
             if xfb::possible(driver, w[0]) {
                 list.push((xfb::EXTENSION.to_bytes().to_vec(), xfb::EXTENSION_VERSION));
             }
+            if provoking::offered(driver, w[0]) {
+                list.push((provoking::EXTENSION.to_bytes().to_vec(), provoking::EXTENSION_VERSION));
+            }
             vk(give_extensions(w[2], w[3], &list))
         }
         cmd::vkCreateInstance => objects::create_instance(driver, w),

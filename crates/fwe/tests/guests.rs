@@ -14689,7 +14689,8 @@ fn alpine_display_a_shells_child_compiles_a_new_shader_on_the_gpu() {
 }
 
 /// Vulkan's last-vertex provoking mode on the Mac's GPU, whose driver
-/// (MoltenVK) has only the first: each topology fwe rotates, drawn by each
+/// (MoltenVK) has only the first: the device lists the extension, which
+/// is enabled by name, and each topology fwe rotates, drawn by each
 /// kind of draw, gives each primitive's flat value from its last vertex,
 /// and a pipeline in the first-vertex mode from its first
 /// (guests/c/vkprovoking.c).
@@ -14700,7 +14701,7 @@ fn alpine_display_last_vertex_provoking_on_the_gpu() {
     let prog = build_c_dynamic("vkprovoking", Libc::Musl, true);
     std::fs::copy(&prog, root.0.join("usr/bin/vkprovoking")).unwrap();
     let out = display_output(&x, "vkprovoking", &root, &["/usr/bin/vkprovoking"], &FWE_VULKAN, 120);
-    assert!(out.starts_with("last-vertex provoking: 1\n"), "{out}");
+    assert!(out.starts_with("last-vertex provoking: 1, its extension listed\n"), "{out}");
     // A draw with a count only where the device has them.
     let cases = if out.contains("indirect count: 1") { 31 } else { 30 };
     assert!(out.ends_with(&format!("{cases} of {cases} cases ok\n")), "{out}");

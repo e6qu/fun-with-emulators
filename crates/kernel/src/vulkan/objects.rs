@@ -535,6 +535,14 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
             names.retain(|n| n.as_slice() != xfb_name);
             xfb = super::xfb::device_wants(driver, w[0], info);
         }
+        // The last-vertex mode's extension, where fwe gives it: not the
+        // driver's either.
+        let provoking_name = super::provoking::EXTENSION.to_bytes();
+        if names.iter().any(|n| n.as_slice() == provoking_name)
+            && super::provoking::offered(driver, w[0])
+        {
+            names.retain(|n| n.as_slice() != provoking_name);
+        }
         if last || xfb {
             super::provoking::enable(info, xfb, &mut copies, &mut extra);
         }

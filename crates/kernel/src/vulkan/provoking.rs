@@ -9,6 +9,8 @@
 //! first (a triangle's winding kept: `(v0, v1, v2)` as `(v2, v0, v1)`; a
 //! line's ends swapped), as ANGLE does on Metal:
 //!
+//! - **The extension:** listed where the driver lists none ([`offered`]),
+//!   and taken out of the names the driver gets; its feature reported.
 //! - **Which pipelines:** those in the last-vertex mode whose fragment
 //!   shader has a flat input (a built-in's aside): the mode changes nothing
 //!   else. Their mode is the first for the driver; the shader modules'
@@ -370,6 +372,18 @@ pub(super) fn host_features(driver: &Driver, pd: u64) -> HostFeatures {
         vertex_stores: bytes(&f2, 16 + super::xfb::VERTEX_STORES),
         multi_draw_indirect: bytes(&f2, 16 + super::xfb::MULTI_DRAW_INDIRECT),
     }
+}
+
+/// The extension, as fwe offers it where the driver lists none.
+pub(super) const EXTENSION: &std::ffi::CStr = c"VK_EXT_provoking_vertex";
+pub(super) const EXTENSION_VERSION: u32 = 1;
+
+/// Whether fwe offers the extension itself for physical device `pd`: its
+/// driver lists none (MoltenVK lists it only on Metal's private
+/// interfaces, which Homebrew's does not use) and fwe gives the mode.
+pub(super) fn offered(driver: &Driver, pd: u64) -> bool {
+    let Some(host) = super::device_extensions(driver, pd) else { return false };
+    !host.iter().any(|(n, _)| n.as_slice() == EXTENSION.to_bytes()) && needed(driver, pd)
 }
 
 /// Whether fwe gives the last-vertex mode for physical device `pd`: its
