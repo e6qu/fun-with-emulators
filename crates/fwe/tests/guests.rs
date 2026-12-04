@@ -7325,6 +7325,21 @@ fn alpine_wine_runs_windows_programs() {
     let prefix = root.join("root/.wine/system.reg").exists();
     let batch = wine("wine cmd /c echo hello from cmd");
     let program = wine("wine /tmp/winprog.exe");
+    // What Wine's memory calls ask of 4 KiB pages on the host's 16 KiB
+    // ones (tools/pages-probe.py), for running it natively.
+    let traces: Vec<PathBuf> =
+        (1..=step).map(|k| root.join(format!("tmp/step-{k}.trace"))).collect();
+    let probe = Command::new("python3")
+        .arg("-I")
+        .arg(repo().join("tools/pages-probe.py"))
+        .args(&traces)
+        .output_alone()
+        .unwrap();
+    eprintln!(
+        "--- Wine's memory calls at 4 KiB:\n{}{}",
+        stdout(&probe),
+        String::from_utf8_lossy(&probe.stderr)
+    );
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(stdout(&version), "wine-11.0\n");
     assert!(boot.status.success() && prefix, "wineboot: {} prefix {prefix}", boot.status);
