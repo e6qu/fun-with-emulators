@@ -7,7 +7,9 @@
 //!   owner is screen 0's window manager (ICCCM 2.8), on its
 //!   `_NET_SUPPORTING_WM_CHECK` window. Xwayland, given its listening
 //!   socket (`-listenfd`) and the window manager's (`-wm`), takes X
-//!   clients only once `WM_S0` has an owner.
+//!   clients only once `WM_S0` has an owner. It redirects the root's
+//!   children (Composite's manual redirection), as rootless Xwayland
+//!   makes a surface only for a top-level window drawn off screen.
 //! - **Windows.** A window the program maps is mapped, its `WM_STATE`
 //!   normal; a configure request is done as asked. Each mapped window's
 //!   surface is the one Xwayland gave the serial it sends the window
@@ -45,6 +47,7 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use x11rb::connection::{Connection, RequestConnection as _};
 use x11rb::protocol::Event;
+use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
 use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
@@ -181,6 +184,14 @@ impl Xwm {
             | EventMask::SUBSTRUCTURE_NOTIFY
             | EventMask::PROPERTY_CHANGE;
         conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(mask))
+            .map_err(x_error)?
+            .check()
+            .map_err(x_error)?;
+        // The root's children redirected: rootless Xwayland makes a
+        // surface only for a top-level window drawn off screen
+        // (`RedirectDrawManual`), and leaves that to the window manager.
+        conn.composite_query_version(0, 4).map_err(x_error)?.reply().map_err(x_error)?;
+        conn.composite_redirect_subwindows(root, Redirect::MANUAL)
             .map_err(x_error)?
             .check()
             .map_err(x_error)?;
