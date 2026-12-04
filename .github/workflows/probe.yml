@@ -23,6 +23,8 @@ jobs:
           clang -O2 -o execreg probes/execreg.c
           clang -O2 -fobjc-arc -framework Metal -framework Foundation -o metalmove probes/metalmove.m
           ./metalmove
+          clang -O2 -o band probes/band.c
+          ./band 400
           ./execreg
           for h in execve setexec special; do ./execmem "$h" || true; done
           for mb in 64 256 1024; do ./execcopy "$mb"; ./execcopy "$mb"; done
