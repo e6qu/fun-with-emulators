@@ -13,6 +13,13 @@
 //! is offered `xwayland_shell_v1`, by which it names each X window's
 //! surface by a serial ([`State::x_serials`]). It ends as its last client
 //! does (`-terminate`), and the next connection starts it again.
+//!
+//! Its root is made the first time a client connects, if it is not there:
+//! Alpine's image pulled by fwe ([`IMAGE`]), Xwayland and the X server's
+//! fonts and keymaps installed into it by Alpine's `apk` run under fwe
+//! ([`PACKAGES`]), in a directory beside the root's that becomes it once
+//! that is done. The clients wait meanwhile (their connections in the
+//! socket's backlog); what the steps print goes to the display's log.
 
 use super::{ClientState, State, xwm::Xwm};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -26,12 +33,39 @@ pub(super) fn globals(dh: &DisplayHandle) -> GlobalId {
     dh.create_global::<State, xwayland_shell_v1::XwaylandShellV1, ()>(1, ())
 }
 
-/// The X server: its socket, and Xwayland while it runs.
+/// The X server: its socket, its root being made, and Xwayland while it
+/// runs.
 pub(super) struct Xserver {
     listener: UnixListener,
     path: PathBuf,
+    preparing: Option<Preparing>,
     running: Option<Running>,
     said: bool,
+}
+
+/// The image Xwayland's root is made from.
+const IMAGE: &str = "alpine:3.24";
+
+/// What `apk` installs into it: Xwayland, the keymaps it compiles (by
+/// `xkbcomp`), and the core fonts' default (`fixed`) with what indexes
+/// them.
+const PACKAGES: &str = "xwayland xkbcomp xkeyboard-config mkfontscale font-misc-misc font-alias";
+
+/// A step of making Xwayland's root.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// `fwe --pull` of [`IMAGE`].
+    Pull,
+    /// `apk add` of [`PACKAGES`], then the fonts' indexes.
+    Install,
+}
+
+/// Xwayland's root being made: the step's process, and the pipe its
+/// output comes by (at its end once the process has).
+struct Preparing {
+    step: Step,
+    child: std::process::Child,
+    output: OwnedFd,
 }
 
 /// A running Xwayland: its process, the pipe it says it is ready on, and
@@ -51,12 +85,26 @@ pub(super) enum Wait {
     Ready,
     /// The window manager's connection.
     Xwm,
+    /// A step of making Xwayland's root saying something, or ending.
+    Preparing,
 }
 
 /// The root Xwayland runs from: `~/Library/Caches/fwe/xwayland`.
 pub(super) fn root() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(PathBuf::from(home).join("Library/Caches/fwe/xwayland"))
+}
+
+/// Where the root is made before it becomes [`root`].
+fn part(root: &Path) -> PathBuf {
+    root.with_file_name("xwayland.part")
+}
+
+/// fwe's program, beside the display's.
+fn fwe() -> Result<PathBuf, String> {
+    Ok(std::env::current_exe()
+        .map_err(|e| format!("fwe-display's own path: {e}"))?
+        .with_file_name("fwe"))
 }
 
 /// A descriptor of `fd`'s, close-on-exec, numbered 10 or more (so that a
@@ -77,11 +125,20 @@ impl Xserver {
         let _ = std::fs::remove_file(path);
         let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        Ok(Xserver { listener, path: path.to_path_buf(), running: None, said: false })
+        Ok(Xserver {
+            listener,
+            path: path.to_path_buf(),
+            preparing: None,
+            running: None,
+            said: false,
+        })
     }
 
     /// What to wait on now, and for what.
     pub(super) fn waits(&self) -> Vec<(i32, Wait)> {
+        if let Some(p) = &self.preparing {
+            return vec![(p.output.as_raw_fd(), Wait::Preparing)];
+        }
         match &self.running {
             None => vec![(self.listener.as_raw_fd(), Wait::Listener)],
             Some(Running { ready: Some(r), .. }) => vec![(r.as_raw_fd(), Wait::Ready)],
@@ -93,18 +150,8 @@ impl Xserver {
     /// What `waits`' descriptor for `what` said.
     pub(super) fn ready(&mut self, state: &mut State, what: Wait) {
         match what {
-            Wait::Listener => {
-                if let Err(e) = self.start(state) {
-                    if !self.said {
-                        eprintln!("fwe-display: Xwayland: {e}");
-                        self.said = true;
-                    }
-                    // The clients waiting are told no.
-                    while let Ok((s, _)) = self.listener.accept() {
-                        drop(s);
-                    }
-                }
-            }
+            Wait::Listener => self.begin(state),
+            Wait::Preparing => self.prepared(state),
             Wait::Ready => {
                 let Some(r) = self.running.as_mut() else { return };
                 r.ready = None;
@@ -144,15 +191,121 @@ impl Xserver {
         state.x_requests.clear();
     }
 
+    /// A client is waiting: Xwayland started, or its root made first.
+    fn begin(&mut self, state: &mut State) {
+        let made = root().map(|r| r.join("usr/bin/Xwayland").is_file());
+        let begun = match made {
+            None => Err("no home directory: HOME is not set".to_string()),
+            Some(true) => self.start(state),
+            Some(false) => self.prepare(Step::Pull),
+        };
+        if let Err(e) = begun {
+            self.refuse(&e);
+        }
+    }
+
+    /// Xwayland cannot be had: the clients waiting are told no (their
+    /// connections closed), and the reason said once.
+    fn refuse(&mut self, why: &str) {
+        if !self.said {
+            eprintln!("fwe-display: Xwayland: {why}");
+            self.said = true;
+        }
+        while let Ok((s, _)) = self.listener.accept() {
+            drop(s);
+        }
+    }
+
+    /// Step `step` of making Xwayland's root, begun.
+    fn prepare(&mut self, step: Step) -> Result<(), String> {
+        let root = root().ok_or("no home directory: HOME is not set")?;
+        let part = part(&root);
+        let mut cmd = std::process::Command::new(fwe()?);
+        match step {
+            Step::Pull => {
+                eprintln!("fwe-display: making Xwayland's root in {}", root.display());
+                std::fs::create_dir_all(root.parent().unwrap_or(&root))
+                    .map_err(|e| format!("{}: {e}", root.display()))?;
+                // A part made by an earlier display that ended mid-way.
+                if part.exists() {
+                    std::fs::remove_dir_all(&part)
+                        .map_err(|e| format!("{}: {e}", part.display()))?;
+                }
+                cmd.arg("--pull").arg(IMAGE).arg(&part);
+            }
+            Step::Install => {
+                let script = format!(
+                    "apk add -q --no-progress {PACKAGES} && \
+                     mkfontscale /usr/share/fonts/misc && mkfontdir /usr/share/fonts/misc"
+                );
+                cmd.arg("--root").arg(&part).args(["/bin/sh", "-c", &script]);
+                cmd.env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+            }
+        }
+        let mut ends = [0; 2];
+        // SAFETY: pipe writes the two descriptors it makes.
+        if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        // SAFETY: the pipe's ends, just made, owned from here on.
+        let (output, said) =
+            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        // SAFETY: plain host calls on the descriptor just made.
+        unsafe {
+            libc::fcntl(output.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+            libc::fcntl(output.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
+        }
+        let err = said.try_clone().map_err(|e| e.to_string())?;
+        cmd.stdin(std::process::Stdio::null()).stdout(said).stderr(err);
+        let child = cmd.spawn().map_err(|e| format!("{step:?}: {e}"))?;
+        self.preparing = Some(Preparing { step, child, output });
+        Ok(())
+    }
+
+    /// What the step making Xwayland's root said, passed to the log; once
+    /// it has ended, the next step, or Xwayland started.
+    fn prepared(&mut self, state: &mut State) {
+        let Some(p) = self.preparing.as_mut() else { return };
+        let mut buf = [0u8; 4096];
+        loop {
+            // SAFETY: a read into a buffer of its length.
+            let n = unsafe { libc::read(p.output.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n > 0 {
+                use std::io::Write;
+                let _ = std::io::stderr().write_all(&buf[..n as usize]);
+                continue;
+            }
+            if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock {
+                return;
+            }
+            break;
+        }
+        let Some(mut p) = self.preparing.take() else { return };
+        let status = p.child.wait().map_err(|e| e.to_string());
+        let next = match (p.step, status) {
+            (step, Err(e)) => Err(format!("making its root, {step:?}: {e}")),
+            (step, Ok(s)) if !s.success() => Err(format!("making its root, {step:?}: {s}")),
+            (Step::Pull, Ok(_)) => self.prepare(Step::Install),
+            (Step::Install, Ok(_)) => root()
+                .ok_or_else(|| "no home directory".to_string())
+                .and_then(|root| {
+                    std::fs::rename(part(&root), &root)
+                        .map_err(|e| format!("{}: {e}", root.display()))
+                })
+                .and_then(|()| {
+                    eprintln!("fwe-display: Xwayland's root is made");
+                    self.start(state)
+                }),
+        };
+        if let Err(e) = next {
+            self.refuse(&e);
+        }
+    }
+
     /// Start Xwayland.
     fn start(&mut self, state: &mut State) -> Result<(), String> {
         let root = root().ok_or("no home directory: HOME is not set")?;
-        if !root.join("usr/bin/Xwayland").is_file() {
-            return Err(format!("no Xwayland in {}", root.display()));
-        }
-        let fwe = std::env::current_exe()
-            .map_err(|e| format!("fwe-display's own path: {e}"))?
-            .with_file_name("fwe");
+        let fwe = fwe()?;
         let (wm_end, xwayland_end) = UnixStream::pair().map_err(|e| e.to_string())?;
         let mut ends = [0; 2];
         // SAFETY: pipe writes the two descriptors it makes.
@@ -207,6 +360,10 @@ impl Xserver {
 impl Drop for Xserver {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+        if let Some(mut p) = self.preparing.take() {
+            let _ = p.child.kill();
+            let _ = p.child.wait();
+        }
         if let Some(mut r) = self.running.take() {
             let _ = r.child.kill();
             let _ = r.child.wait();
