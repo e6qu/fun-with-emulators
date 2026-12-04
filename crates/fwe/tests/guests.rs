@@ -14052,6 +14052,18 @@ impl XServer {
         }
     }
 
+    /// Window `id`'s title.
+    fn title(&self, id: &str) -> String {
+        if let Run::Fwe = self.run {
+            return fwe_windows()
+                .into_iter()
+                .find(|(w, _, _, _)| w.id == id)
+                .map(|(_, _, _, title)| title)
+                .unwrap_or_default();
+        }
+        stdout(&self.xdotool(&["getwindowname", id])).trim().to_string()
+    }
+
     fn geometry(&self, id: &str) -> Window {
         if let Run::Fwe = self.run {
             return fwe_windows()
@@ -15163,7 +15175,9 @@ fn browsers_root(test: &str) -> ScratchRoot {
         prefs.join("fwe-autoplay.js"),
         "pref(\"media.autoplay.default\", 0);\n\
          pref(\"media.autoplay.blocking_policy\", 0);\n\
-         pref(\"media.autoplay.block-webaudio\", false);\n",
+         pref(\"media.autoplay.block-webaudio\", false);\n\
+         pref(\"webgl.force-enabled\", true);\n\
+         pref(\"webgl.sanitize-unmasked-renderer\", false);\n",
     )
     .unwrap();
     root
@@ -15195,6 +15209,83 @@ fn alpine_display_chromium_draws_a_page_sandboxed() {
     let mut gui = Gui::start(&x, "chromium-page", &root, "/bin/su", &args, &[]);
     let w = x.window(&mut gui, &["--name", "^fwe-page"], 180);
     shows_the_test_page(&x, &w, "chromium-page", &mut gui);
+}
+
+/// What the WebGL test page (`guests/apps/pages/webgl.html`) shows in
+/// window `w` once it has drawn: its title (the WebGL version, the
+/// multisampling's samples and the renderer), checked to be WebGL 2,
+/// antialiased, on the Mac's GPU, and its green triangle on magenta.
+fn shows_webgl_on_the_gpu(x: &XServer, w: &Window, name: &str, gui: &mut Gui) {
+    let began = Instant::now();
+    let title = loop {
+        let title = x.title(&w.id);
+        if title.len() > "fwe-webgl".len() {
+            break title;
+        }
+        assert!(began.elapsed() < Duration::from_secs(120), "{name}: no WebGL: {}", gui.report());
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    let words: Vec<&str> = title.split_whitespace().collect();
+    let samples: u32 = words.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
+    assert!(
+        words.get(1) == Some(&"2") && words.get(2) == Some(&"aa") && samples > 1,
+        "{name}: not antialiased WebGL 2: {title:?}: {}",
+        gui.report()
+    );
+    assert!(title.contains("Apple"), "{name}: not on the Mac's GPU: {title:?}: {}", gui.report());
+    let began = Instant::now();
+    loop {
+        let shot = x.shot(w, name);
+        let (magenta, green) = (shot.count(0xff00ff), shot.count(0x00ff00));
+        if magenta > 10_000 && green > 50_000 {
+            return;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "{name} shows {magenta} magenta and {green} green pixels: {shot:?}: {}",
+            gui.report()
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// The environment a browser's GPU process takes fwe's Vulkan driver
+/// from, as a command's prefix (`su` leaves the caller's environment).
+const ON_FWE_VULKAN: &str = "env VK_DRIVER_FILES=/etc/vulkan/icd.d/fwe_icd.aarch64.json";
+
+/// Chromium's WebGL on the Mac's GPU: its GPU process draws by ANGLE on
+/// Vulkan (fwe's driver, MoltenVK), WebGL 2 antialiased, and composites
+/// there.
+#[test]
+fn alpine_display_chromium_webgl_on_the_gpu() {
+    let Some(_x) = display_tests() else { return };
+    let root = browsers_root("chromium-webgl");
+    let x = XServer::in_root(&root);
+    let args = su_nobody(&format!(
+        "{ON_FWE_VULKAN} {CHROMIUM} --use-gl=angle --use-angle=vulkan \
+         --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan --ignore-gpu-blocklist \
+         file:///tmp/fwe-pages/webgl.html"
+    ));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut gui = Gui::start(&x, "chromium-webgl", &root, "/bin/su", &args, &[]);
+    let w = x.window(&mut gui, &["--name", "^fwe-webgl"], 180);
+    shows_webgl_on_the_gpu(&x, &w, "chromium-webgl", &mut gui);
+}
+
+/// Firefox's WebGL on the Mac's GPU: by Mesa's Zink on fwe's Vulkan
+/// driver, WebGL 2 antialiased.
+#[test]
+fn alpine_display_firefox_webgl_on_the_gpu() {
+    let Some(x) = display_tests() else { return };
+    let root = browsers_root("firefox-webgl");
+    let args = su_nobody(&format!(
+        "{ON_FWE_VULKAN} MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=1 \
+         {FIREFOX} file:///tmp/fwe-pages/webgl.html"
+    ));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut gui = Gui::start(&x, "firefox-webgl", &root, "/bin/su", &args, &[]);
+    let w = x.window(&mut gui, &["--name", "^fwe-webgl"], 180);
+    shows_webgl_on_the_gpu(&x, &w, "firefox-webgl", &mut gui);
 }
 
 /// Chromium plays a video with its sound ([`plays_the_test_video`]).
