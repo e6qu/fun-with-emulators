@@ -50,6 +50,7 @@ node tools/check-mermaid.mjs README.md PLAN.md ROADMAP.md docs/*.md  # needs @me
 python3 tools/check-links.py    # links and #anchors between the documents
 python3 tools/gen-abi.py        # regenerate crates/abi/src/generated.rs
 python3 tools/gen-cpuid.py LINUX_SOURCE_DIR  # regenerate crates/abi/src/cpuid.rs
+python3 tools/gen-spirv.py SPIRV_HEADERS_DIR  # regenerate crates/kernel/src/vulkan/spirv_grammar.rs
 ```
 
 These are what CI runs. On a non-macOS host the macOS-specific code is
@@ -141,8 +142,8 @@ updated by [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)):
   driver; the comments of `tools/`, the guests' sources and the CI
   workflows, by the notice of this file.
 - A generated file's comments change through its generator
-  (`tools/gen-abi.py`, `tools/gen-cpuid.py`, `tools/gen-vulkan.py`),
-  never by hand.
+  (`tools/gen-abi.py`, `tools/gen-cpuid.py`, `tools/gen-vulkan.py`,
+  `tools/gen-spirv.py`), never by hand.
 
 ## Conventions
 

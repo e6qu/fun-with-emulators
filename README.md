@@ -272,7 +272,7 @@ tools/ltp/run.py --fwe target/checked/fwe --root target/ltp/root
 | `driver/vulkan` | fwe's Linux Vulkan driver, which fwe builds with `clang` and serves to guests |
 | `guests/asm`, `guests/c`, `guests/rust`, `guests/windows` | Test programs the tests build |
 | `guests/musl`, `guests/glibc`, `guests/debian`, `guests/alpine`, `guests/ioccc`, `guests/apps` | Vendored or fetched programs the tests run, with their provenance |
-| `tools/gen-abi.py`, `tools/gen-cpuid.py`, `tools/gen-vulkan.py` | Generate the ABI tables from Linux's UAPI headers, the ID registers from Linux's sources, and the Vulkan driver's calls from Vulkan's registry |
+| `tools/gen-abi.py`, `tools/gen-cpuid.py`, `tools/gen-vulkan.py`, `tools/gen-spirv.py` | Generate the ABI tables from Linux's UAPI headers, the ID registers from Linux's sources, the Vulkan driver's calls from Vulkan's registry, and SPIR-V's opcodes and enumerants from its grammar |
 | `tools/fwe-fetch` | Fetches the Windows programs the examples run, checked against pinned SHA-256s |
 | `tools/gvisor` | Builds gVisor's runsc, upstream and ported to 16 KiB pages |
 | `tools/check-mermaid.mjs`, `tools/check-links.py` | Check the documents' diagrams and links |

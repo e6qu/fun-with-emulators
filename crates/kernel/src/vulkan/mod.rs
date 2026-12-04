@@ -48,6 +48,9 @@ pub mod generated;
 pub mod hostcopy;
 pub mod null;
 pub mod objects;
+pub mod spirv;
+#[rustfmt::skip]
+pub mod spirv_grammar;
 
 use fwe_abi::errno;
 use generated::{COMMANDS, MOST_ARGS, cmd};
