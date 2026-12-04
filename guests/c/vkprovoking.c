@@ -213,10 +213,13 @@ static void run(const char *mode, const struct topology *t, u64 pipeline, enum k
     if (restarted) {
         /* 0 1 2 3, restart, 4 5 6 (backwards: n-1-k). */
         unsigned list[8] = {0, 1, 2, 3, ~0u, 4, 5, 6};
+        /* Of the width drawn with: the two share the memory. */
         for (unsigned k = 0; k < 8; k++) {
             unsigned x = list[k] == ~0u ? ~0u : n - 1 - list[k];
-            i16[k] = (unsigned short)x;
-            i32[k] = x;
+            if (kind == INDEXED16)
+                i16[k] = (unsigned short)x;
+            else
+                i32[k] = x;
         }
         count = 8;
     } else if (kind == INDEXED16) {
