@@ -214,6 +214,10 @@ mod tests {
                 assert_eq!(unsafe { libc::ioctl(slave, libc::FIONREAD, &mut n) }, 0);
                 n
             };
+            // Linux hands typed input to the slave's side a moment later.
+            let mut p = libc::pollfd { fd: slave, events: libc::POLLIN, revents: 0 };
+            // SAFETY: one pollfd, as the count says.
+            assert_eq!(unsafe { libc::poll(&mut p, 1, 5000) }, 1);
             assert_eq!(queued(), 6, "the typed line waits for the slave");
             // SAFETY: as above.
             assert_eq!(unsafe { tcsetattr(slave, ioctl::TCSETSF, t.as_ptr() as u64) }, 0);
