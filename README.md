@@ -55,7 +55,9 @@ What runs unmodified, its output checked in CI:
   image; Podman builds, pushes, pulls and runs images, rootless too;
   Docker Engine runs and builds images (BuildKit) and brings up Docker
   Compose projects. Containers on Docker's and Podman's networks reach
-  each other by name, and the Mac reaches their published ports.
+  each other by name, and the Mac reaches their published ports. The
+  [user guide](docs/user-guide.md#containers) shows how to run them and
+  where they keep their images and containers.
 - **Windows:** Wine runs ARM64 Windows console programs in the VM
   (`fwe --vm`, on the stand-in), and Notepad, PuTTY, OpenTTD with its
   sounds, Microsoft's File Manager and Wine's Minesweeper on an X

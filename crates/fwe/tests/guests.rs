@@ -4972,7 +4972,7 @@ fn user_guide_recipes() {
         ran.push(name);
     }
     let _ = std::fs::remove_dir_all(&home);
-    assert_eq!(ran, ["debian", "alpine", "podman"]);
+    assert_eq!(ran, ["debian", "alpine", "podman", "docker"]);
     assert!(failed.is_empty(), "guide recipes that failed: {failed:?}");
 }
 

@@ -267,7 +267,7 @@ For containers, runsc is podman's runtime as on Linux
 beside it and named in its `containers.conf`. The 16 KiB port, from
 `fwe`'s cache once a `--gvisor` run has fetched it (or from
 `FWE_GVISOR`'s `asahi-16k/`), into the Alpine root of the
-[Podman recipe](#containers):
+[Podman recipe](#podman):
 
 ```sh
 build=~/Library/Caches/fwe/gvisor/"$(fwe --version | cut -d' ' -f2)"/asahi-16k
@@ -418,8 +418,15 @@ socket `PULSE_SERVER` names in fwe's environment, with your cookie
 
 ## Containers
 
-podman runs in a userland that has it, as root, with containers made by
-crun and `overlay` storage. In an Alpine userland:
+Podman and Docker run in a userland that has them, as root, their
+containers made by crun or runc with `overlay` storage, in Linux
+namespaces and cgroups of fwe's. Their images, containers and volumes
+are files inside the userland's root ([Where containers are
+kept](#where-containers-are-kept)).
+
+### Podman
+
+In an Alpine userland:
 
 <!-- tested: podman -->
 ```sh
@@ -437,21 +444,80 @@ events_logger = "file"
 EOF
 fwe -r ~/alpine podman run --rm --network=none docker.io/library/alpine:3.24 \
   sh -c 'echo hello from a container; cat /etc/alpine-release | cut -d. -f1-2'
+fwe -r ~/alpine podman info --format '{{.Store.GraphRoot}}'
 ```
 
 ```text
 hello from a container
 3.24
+/var/lib/containers/storage
 ```
 
 - `cgroup_manager = "cgroupfs"`: there is no systemd to ask.
 - `--network=none`: a container on a network takes `nftables` and
   `aardvark-dns` in the root too ([Container networks](#container-networks)).
 
-podman also builds images, pushes and pulls them, and runs rootless as
-another user. Docker Engine (`dockerd --storage-driver=overlay2`, with
-`iptables` and `iproute2` in the root) runs, builds and composes
-containers. CI's `podman` and `docker` jobs run both.
+Each `podman` command is a process of its own, as on Linux: nothing runs
+between commands but the containers started detached (`podman run -d`)
+and their `conmon`. podman also builds images, pushes and pulls them,
+runs pods, and runs rootless as another user of the userland.
+
+### Docker
+
+Docker Engine's daemon, `dockerd`, runs in the userland in the
+background, as a service would on Linux, and the `docker` command talks
+to it through its socket, `/run/docker.sock`. In an Alpine userland:
+
+<!-- tested: docker -->
+```sh
+fwe -r ~/alpine apk add -q --no-progress docker
+fwe -r ~/alpine 'dockerd --storage-driver=overlay2 >/var/log/dockerd.log 2>&1 &'
+until [ -S ~/alpine/alpine/run/docker.sock ]; do sleep 1; done
+fwe -r ~/alpine docker run --rm alpine:3.24 sh -c 'echo hello from docker'
+fwe -r ~/alpine docker info --format '{{.Driver}} {{.DockerRootDir}}'
+fwe -r ~/alpine 'kill $(cat /run/docker.pid)'
+while [ -e ~/alpine/alpine/run/docker.pid ]; do sleep 1; done
+```
+
+```text
+hello from docker
+overlay2 /var/lib/docker
+```
+
+- The daemon outlives the `fwe` command that started it, and runs until
+  it is stopped (the `kill` above, or `fwe -r ~/alpine pkill dockerd`).
+  Its log is the userland's `/var/log/dockerd.log`.
+- `--storage-driver=overlay2`: Docker's own image store on overlay
+  mounts, which fwe makes.
+- Containers get Docker's default bridge network, its own `docker
+  network`s and Compose's ([Container networks](#container-networks)),
+  `docker build` builds with BuildKit, and `docker compose` brings up
+  projects, with the `docker-cli-buildx` and `docker-cli-compose`
+  packages.
+
+### Where containers are kept
+
+Everything a container engine keeps is in the userland's root, at the
+paths it uses on Linux; on the Mac, under the root's directory
+(`~/alpine/alpine` for `~/alpine`):
+
+| What | In the userland | On the Mac |
+|---|---|---|
+| Podman's images, containers and volumes | `/var/lib/containers/storage` | `~/alpine/alpine/var/lib/containers/storage` |
+| Podman's, for a user running it rootless | `~/.local/share/containers/storage` (that user's home) | e.g. `~/alpine/alpine/home/user/.local/share/containers/storage` |
+| Podman's containers while they run | `/run/containers/storage`, `/run/libpod` | under `~/alpine/alpine/run` |
+| Docker's images (`overlay2`), containers, volumes and build cache | `/var/lib/docker` | `~/alpine/alpine/var/lib/docker` |
+| Docker's containerd | `/var/lib/docker/containerd`, `/run/docker` | under the two above |
+
+- Each image layer and each container's writable layer is a directory of
+  plain files, which fwe stacks as Linux's overlay file system would;
+  owners and modes other than your own are in extended attributes, as
+  `--pull` keeps them. Their size is what `du -sh` of the directory says.
+- They are removed as on Linux (`podman system prune -a`, `docker system
+  prune -a`), or with the userland: removing its directory removes them.
+- Pulling an image into the userland again (`fwe --pull`) replaces its
+  root, and with it everything the engines kept there: a userland whose
+  containers matter is not pulled again.
 
 ### Container networks
 
