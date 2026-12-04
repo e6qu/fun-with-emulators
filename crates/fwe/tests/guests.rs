@@ -3215,9 +3215,10 @@ fn an_exclusive_epoll_wake_reaches_one_waiter() {
 
 /// A listening Unix socket fwe did not make, handed to the program as
 /// descriptor 3 (as fwe's display hands Xwayland its X socket, `-listenfd
-/// 3`), non-blocking as the display has it: the program's epoll set sees a
-/// connection come, it accepts it, reads the client's request as it comes
-/// and answers (guests/c/listenfd.c).
+/// 3`), non-blocking as the display has it: it names itself as what it is
+/// (a listening Unix stream socket, at its path), the program's epoll set
+/// sees a connection come, it accepts it, reads the client's request as it
+/// comes and answers (guests/c/listenfd.c).
 #[test]
 fn a_listening_socket_handed_to_a_program_takes_connections() {
     use std::io::{Read, Write};
@@ -3274,10 +3275,14 @@ fn a_listening_socket_handed_to_a_program_takes_connections() {
     let out = child.wait_with_output().unwrap();
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_file(&path);
-    assert_eq!(
-        stdout(&out),
-        "listening socket ready: 1\nrequest: 12 bytes\n",
-        "{}",
+    // Its name, the host's path, which the program did not bind; a
+    // listening stream socket.
+    let said = stdout(&out);
+    assert!(
+        said.starts_with("getsockname: 0 family 1 ")
+            && said.contains(&format!("path \"{}\"\n", path.display()))
+            && said.ends_with("type 1 accepting 1\nlistening socket ready: 1\nrequest: 12 bytes\n"),
+        "{said}{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(read.is_ok(), "no answer: {read:?}");
