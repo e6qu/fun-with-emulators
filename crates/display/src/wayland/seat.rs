@@ -7,7 +7,7 @@
 //! and are not over it. Keys go to the surface that has the keyboard
 //! ([`State::focus`]). Clients are given fwe's keymap (`us.xkb`).
 
-use super::{State, WindowId, surface::Role};
+use super::{State, WindowId};
 use std::os::fd::{AsFd, OwnedFd};
 use wayland_server::backend::{ClientId, ObjectId};
 use wayland_server::protocol::{wl_keyboard, wl_pointer, wl_seat, wl_surface};
@@ -83,6 +83,7 @@ impl State {
             return;
         }
         self.pointer_leave();
+        self.cursor_reset();
         let serial = self.next_serial();
         for p in self.pointers_of(&surface) {
             p.enter(serial, &surface, lx, ly);
@@ -276,17 +277,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
     fn request(
         state: &mut Self,
         _: &Client,
-        _: &wl_pointer::WlPointer,
+        pointer: &wl_pointer::WlPointer,
         request: wl_pointer::Request,
         _: &(),
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
-        if let wl_pointer::Request::SetCursor { surface: Some(surface), .. } = request
-            && let Some(s) = state.surfaces.get_mut(&surface.id())
-            && matches!(s.role, Role::None)
-        {
-            s.role = Role::Cursor;
+        if let wl_pointer::Request::SetCursor { surface, hotspot_x, hotspot_y, .. } = request {
+            let client = pointer.client().map(|c| c.id());
+            state.set_cursor(client, surface.map(|s| (s.id(), (hotspot_x, hotspot_y))));
         }
     }
 

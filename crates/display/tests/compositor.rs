@@ -11,7 +11,7 @@
 
 #![allow(clippy::disallowed_methods)] // tests sleep as they like
 
-use fwe_display::wayland::{self, FromUi, Layer, ToUi, UiLink, WindowId};
+use fwe_display::wayland::{self, Cursor, FromUi, Layer, ToUi, UiLink, WindowId};
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -23,6 +23,9 @@ use wayland_client::protocol::{
     wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
+};
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
 };
@@ -40,6 +43,7 @@ struct Client {
     seat: Option<wl_seat::WlSeat>,
     decorations: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
     data: Option<wl_data_device_manager::WlDataDeviceManager>,
+    shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
     /// The selection offered last.
     offer: Option<wl_data_offer::WlDataOffer>,
     configures: Vec<u32>,
@@ -66,6 +70,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                     c.decorations = Some(registry.bind(name, 1, qh, ()))
                 }
                 "wl_data_device_manager" => c.data = Some(registry.bind(name, 3, qh, ())),
+                "wp_cursor_shape_manager_v1" => c.shapes = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
             }
         }
@@ -317,6 +322,8 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for Client {
 
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
 delegate_noop!(Client: ignore wl_data_device_manager::WlDataDeviceManager);
+delegate_noop!(Client: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
+delegate_noop!(Client: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 delegate_noop!(Client: ignore wl_subcompositor::WlSubcompositor);
 delegate_noop!(Client: ignore wl_subsurface::WlSubsurface);
 delegate_noop!(Client: ignore wl_surface::WlSurface);
@@ -814,4 +821,65 @@ fn the_clipboard_is_the_macs() {
     let mut got = String::new();
     std::io::Read::read_to_string(&mut std::fs::File::from(r), &mut got).unwrap();
     assert_eq!(got, "from the Mac");
+}
+
+/// The cursor is the program's over its surfaces: the default one as the
+/// pointer enters, then a shape it names, an image of its own with its
+/// hotspot, or none.
+#[test]
+fn the_cursor_is_the_programs() {
+    let compositor = Compositor::start("wayland-f");
+    let (conn, mut queue, mut client) = connect(&compositor);
+    let qh = queue.handle();
+    let pointer = client.seat.clone().expect("a seat").get_pointer(&qh, ());
+    let shapes = client.shapes.clone().expect("cursor-shape");
+    let device = shapes.get_pointer(&pointer, &qh, ());
+    let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = client.wm.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let _toplevel = xdg.get_toplevel(&qh, ());
+    surface.commit();
+    queue.roundtrip(&mut client).unwrap();
+    xdg.ack_configure(client.configures[0]);
+    let buffer = solid(&client, &qh, 8, 8, [0, 0, 0, 0xff]);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    conn.flush().unwrap();
+    let Opened { window, .. } = compositor.opened();
+    let next_cursor = || {
+        compositor.next_of(|m| match m {
+            ToUi::Cursor { cursor } => Some(cursor),
+            _ => None,
+        })
+    };
+    compositor.send(FromUi::Pointer { window, x: 1.0, y: 1.0 });
+    assert!(matches!(next_cursor(), Cursor::Named("default")));
+    until(
+        &mut queue,
+        &mut client,
+        &conn,
+        &format!("pointer enter {} 1,1", surface.id().protocol_id()),
+    );
+
+    device.set_shape(1, wp_cursor_shape_device_v1::Shape::Text);
+    conn.flush().unwrap();
+    assert!(matches!(next_cursor(), Cursor::Named("text")));
+
+    // An image of its own: 2 pixels a point, its hotspot at (3, 4) points.
+    let arrow = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let pixels = solid(&client, &qh, 16, 16, [0xff, 0xff, 0xff, 0xff]);
+    arrow.set_buffer_scale(2);
+    arrow.attach(Some(&pixels), 0, 0);
+    arrow.commit();
+    pointer.set_cursor(1, Some(&arrow), 3, 4);
+    conn.flush().unwrap();
+    match next_cursor() {
+        Cursor::Image { contents, scale, hotspot } => {
+            assert_eq!((contents.width, contents.height, scale, hotspot), (16, 16, 2, (3.0, 4.0)));
+        }
+        other => panic!("not an image: {other:?}"),
+    }
+
+    pointer.set_cursor(1, None, 0, 0);
+    conn.flush().unwrap();
+    assert!(matches!(next_cursor(), Cursor::Hidden));
 }

@@ -112,7 +112,7 @@ pub(super) struct Surface {
     pub(super) frames: Vec<wl_callback::WlCallback>,
     /// What it shows (copied from the buffer last committed).
     pub(super) contents: Option<Contents>,
-    scale: i32,
+    pub(super) scale: i32,
     input: Option<Region>,
     source: Option<[f64; 4]>,
     destination: Option<(i32, i32)>,
@@ -233,9 +233,13 @@ impl State {
         if let Some(destination) = state.destination {
             s.destination = destination;
         }
+        let cursor = matches!(s.role, Role::Cursor);
         if !state.frames.is_empty() {
             s.frames.extend(state.frames);
             self.frames_wait();
+        }
+        if cursor {
+            self.cursor_committed(id);
         }
     }
 
@@ -294,6 +298,7 @@ impl State {
         if self.pointer_in.as_ref().is_some_and(|(p, _)| p == id) {
             self.pointer_in = None;
         }
+        self.cursor_gone(id);
         self.send(ToUi::Forget { surface: s.id });
         if let Role::Subsurface(sub) = &s.role
             && let Some(window) = self.window_of(sub.parent.clone())

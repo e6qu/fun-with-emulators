@@ -31,8 +31,10 @@
 //! - **The seat** ([`seat`]): the pointer's surface is the topmost layer
 //!   under it whose input region holds it; the keyboard's is the focused
 //!   window's, or the topmost popup that grabbed it.
+//! - **The cursor** ([`cursor`]) is the program's, over its surfaces.
 //! - **The clipboard** ([`data`]) is the Mac's pasteboard, both ways.
 
+mod cursor;
 mod data;
 mod output;
 mod seat;
@@ -155,6 +157,10 @@ pub enum ToUi {
     Forget {
         surface: SurfaceId,
     },
+    /// The pointer's cursor, while it is over a window.
+    Cursor {
+        cursor: Cursor,
+    },
     /// A program's selection, for the Mac's pasteboard: each form (a MIME
     /// type of [`MAC_FORMS`]) and its bytes.
     Clipboard {
@@ -162,6 +168,7 @@ pub enum ToUi {
     },
 }
 
+pub use cursor::Cursor;
 pub use data::MAC_FORMS;
 
 /// What the windowing side tells the compositor.
@@ -278,6 +285,8 @@ pub struct State {
     selection: data::Selection,
     /// A program's selection being read for the Mac.
     reading: Option<data::Reading>,
+    /// The cursor surface, and its hotspot.
+    cursor: Option<(ObjectId, (i32, i32))>,
 }
 
 impl State {
@@ -301,6 +310,7 @@ impl State {
             data_devices: Vec::new(),
             selection: data::Selection::None,
             reading: None,
+            cursor: None,
         }
     }
 
@@ -548,6 +558,7 @@ pub fn run(socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {
     seat::globals(&dh);
     output::globals(&dh);
     data::globals(&dh);
+    cursor::globals(&dh);
     let _ = std::fs::remove_file(socket);
     let listener = ListeningSocket::bind_absolute(socket.to_path_buf())
         .map_err(|e| format!("{}: {e}", socket.display()))?;

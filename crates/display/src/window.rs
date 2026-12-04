@@ -15,17 +15,18 @@
 //! queue ([`wake`]).
 
 use crate::keys;
-use crate::wayland::{Contents, FromUi, Layer, Limits, SurfaceId, ToUi, WindowId};
+use crate::wayland::{Contents, Cursor, FromUi, Layer, Limits, SurfaceId, ToUi, WindowId};
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent,
-    NSEventModifierFlags, NSPasteboard, NSPasteboardTypeHTML, NSPasteboardTypePNG,
-    NSPasteboardTypeString, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
-    NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBitmapFormat,
+    NSBitmapImageRep, NSColor, NSCursor, NSDeviceRGBColorSpace, NSEvent, NSEventModifierFlags,
+    NSImage, NSPasteboard, NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeString,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowDelegate,
+    NSWindowOrderingMode, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSData, NSDictionary, NSNotification, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect,
@@ -48,6 +49,8 @@ thread_local! {
     static WINDOWS: RefCell<HashMap<WindowId, Shown>> = RefCell::new(HashMap::new());
     /// The surfaces' contents, by the compositor's id.
     static SURFACES: RefCell<HashMap<SurfaceId, Image>> = RefCell::new(HashMap::new());
+    /// The cursor the program the pointer is over set.
+    static CURSOR: RefCell<Option<Retained<NSCursor>>> = const { RefCell::new(None) };
     /// The pasteboard's change count as fwe last read or wrote it.
     static PASTEBOARD_SEEN: Cell<isize> = const { Cell::new(-1) };
     /// The last press in a window: the event a drag the program asks for
@@ -132,6 +135,8 @@ impl FweWindow {
 
 pub struct ViewIvars {
     window: Cell<WindowId>,
+    /// Whether the pointer is in the view.
+    pointer_in: Cell<bool>,
     /// The modifiers held, as the keymap's masks (what was last sent).
     modifiers: Cell<(u32, u32)>,
 }
@@ -187,6 +192,8 @@ define_class!(
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
+            self.ivars().pointer_in.set(false);
+            NSCursor::arrowCursor().set();
             send(FromUi::PointerLeft { window: self.ivars().window.get() });
         }
 
@@ -259,8 +266,11 @@ define_class!(
 
 impl FweView {
     fn new(mtm: MainThreadMarker, window: WindowId, frame: NSRect) -> Retained<FweView> {
-        let this = Self::alloc(mtm)
-            .set_ivars(ViewIvars { window: Cell::new(window), modifiers: Cell::new((0, 0)) });
+        let this = Self::alloc(mtm).set_ivars(ViewIvars {
+            window: Cell::new(window),
+            pointer_in: Cell::new(false),
+            modifiers: Cell::new((0, 0)),
+        });
         // SAFETY: NSView's designated initializer, on a fresh instance.
         let view: Retained<FweView> = unsafe { msg_send![super(this), initWithFrame: frame] };
         view.setWantsLayer(true);
@@ -293,6 +303,14 @@ impl FweView {
     }
 
     fn pointer(&self, event: &NSEvent) {
+        self.ivars().pointer_in.set(true);
+        // (AppKit sets its own cursor as the pointer crosses windows and
+        // their edges: the program's is set again as it moves.)
+        CURSOR.with_borrow(|c| {
+            if let Some(c) = c {
+                c.set();
+            }
+        });
         let (x, y) = self.at(event);
         send(FromUi::Pointer { window: self.ivars().window.get(), x, y });
     }
@@ -542,6 +560,13 @@ fn handle(mtm: MainThreadMarker, msg: ToUi) {
             SURFACES.with_borrow_mut(|s| s.remove(&surface));
         }
         ToUi::Clipboard { items } => to_pasteboard(&items),
+        ToUi::Cursor { cursor } => {
+            let cursor = mac_cursor(&cursor);
+            if WINDOWS.with_borrow(|w| w.values().any(|s| s.view.ivars().pointer_in.get())) {
+                cursor.set();
+            }
+            CURSOR.set(Some(cursor));
+        }
     }
 }
 
@@ -591,6 +616,131 @@ fn pasteboard_changed() -> Option<Vec<(String, Vec<u8>)>> {
         }
     }
     Some(items)
+}
+
+/// The Mac's cursor for `cursor`.
+fn mac_cursor(cursor: &Cursor) -> Retained<NSCursor> {
+    match cursor {
+        Cursor::Named(name) => named_cursor(name),
+        Cursor::Image { contents, scale, hotspot } => {
+            image_cursor(contents, *scale, *hotspot).unwrap_or_else(NSCursor::arrowCursor)
+        }
+        Cursor::Hidden => {
+            let none = Contents {
+                width: 1,
+                height: 1,
+                stride: 4,
+                pixels: vec![0u8; 4].into(),
+                opaque: false,
+            };
+            image_cursor(&none, 1, (0.0, 0.0)).unwrap_or_else(NSCursor::arrowCursor)
+        }
+    }
+}
+
+/// The Mac's cursor of a CSS cursor name: its own where it has one, its
+/// arrow otherwise.
+fn named_cursor(name: &str) -> Retained<NSCursor> {
+    if objc2::available!(macos = 15.0)
+        && let Some(cursor) = resize_cursor(name)
+    {
+        return cursor;
+    }
+    match name {
+        "text" => NSCursor::IBeamCursor(),
+        "vertical-text" => NSCursor::IBeamCursorForVerticalLayout(),
+        "pointer" => NSCursor::pointingHandCursor(),
+        "grab" | "move" | "all-scroll" | "all-resize" => NSCursor::openHandCursor(),
+        "grabbing" => NSCursor::closedHandCursor(),
+        "crosshair" | "cell" => NSCursor::crosshairCursor(),
+        "not-allowed" | "no-drop" => NSCursor::operationNotAllowedCursor(),
+        "copy" => NSCursor::dragCopyCursor(),
+        "alias" => NSCursor::dragLinkCursor(),
+        "context-menu" => NSCursor::contextualMenuCursor(),
+        _ => older_resize_cursor(name).unwrap_or_else(NSCursor::arrowCursor),
+    }
+}
+
+/// A resizing cursor, as macOS 15 and later draw them (diagonals too).
+fn resize_cursor(name: &str) -> Option<Retained<NSCursor>> {
+    use objc2_app_kit::{
+        NSCursorFrameResizeDirections as D, NSCursorFrameResizePosition as P,
+        NSHorizontalDirections, NSVerticalDirections,
+    };
+    let frame = |p: P| Some(NSCursor::frameResizeCursorFromPosition_inDirections(p, D::All));
+    match name {
+        "col-resize" => Some(NSCursor::columnResizeCursorInDirections(NSHorizontalDirections::All)),
+        "row-resize" => Some(NSCursor::rowResizeCursorInDirections(NSVerticalDirections::All)),
+        "e-resize" | "ew-resize" => frame(P::Right),
+        "w-resize" => frame(P::Left),
+        "n-resize" | "ns-resize" => frame(P::Top),
+        "s-resize" => frame(P::Bottom),
+        "ne-resize" | "nesw-resize" => frame(P::TopRight),
+        "sw-resize" => frame(P::BottomLeft),
+        "nw-resize" | "nwse-resize" => frame(P::TopLeft),
+        "se-resize" => frame(P::BottomRight),
+        _ => None,
+    }
+}
+
+/// A resizing cursor, as macOS before 15 draws them (no diagonals).
+#[allow(deprecated)] // macOS 15's replacements are `resize_cursor`'s
+fn older_resize_cursor(name: &str) -> Option<Retained<NSCursor>> {
+    Some(match name {
+        "ew-resize" | "col-resize" => NSCursor::resizeLeftRightCursor(),
+        "ns-resize" | "row-resize" => NSCursor::resizeUpDownCursor(),
+        "e-resize" => NSCursor::resizeRightCursor(),
+        "w-resize" => NSCursor::resizeLeftCursor(),
+        "n-resize" => NSCursor::resizeUpCursor(),
+        "s-resize" => NSCursor::resizeDownCursor(),
+        _ => return None,
+    })
+}
+
+/// A cursor of `contents` (`scale` pixels a point), its hotspot at
+/// `hotspot` points.
+fn image_cursor(
+    contents: &Contents,
+    scale: i32,
+    hotspot: (f64, f64),
+) -> Option<Retained<NSCursor>> {
+    let (w, h) = (contents.width as isize, contents.height as isize);
+    // SAFETY: a bitmap that allocates its own pixels (no planes given), of
+    // `w`×`h` premultiplied BGRA pixels (32-bit little-endian, alpha first).
+    let rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            w,
+            h,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            NSBitmapFormat::AlphaFirst | NSBitmapFormat::ThirtyTwoBitLittleEndian,
+            w * 4,
+            32,
+        )
+    }?;
+    let data = rep.bitmapData();
+    if data.is_null() {
+        return None;
+    }
+    let row = contents.width as usize * 4;
+    for y in 0..contents.height as usize {
+        let from = y * contents.stride as usize;
+        let line = contents.pixels.get(from..from + row)?;
+        // SAFETY: row `y` of the bitmap's own `w * 4`-byte rows.
+        unsafe { std::ptr::copy_nonoverlapping(line.as_ptr(), data.add(y * row), row) };
+    }
+    let scale = f64::from(scale.max(1));
+    let size = NSSize::new(f64::from(contents.width) / scale, f64::from(contents.height) / scale);
+    let image = NSImage::initWithSize(NSImage::alloc(), size);
+    rep.setSize(size);
+    image.addRepresentation(&rep);
+    let hotspot = NSPoint::new(hotspot.0, hotspot.1);
+    Some(NSCursor::initWithImage_hotSpot(NSCursor::alloc(), &image, hotspot))
 }
 
 fn with_window(window: WindowId, f: impl FnOnce(&Shown)) {
