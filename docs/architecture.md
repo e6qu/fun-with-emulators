@@ -2571,8 +2571,10 @@ that never opens the GPU costs what any fork costs.
   pending across the exec.
 - **Memory.** Every region of the guest's room but the room's own
   reservations, and fwe's stubs in the host's window, becomes a Mach
-  memory entry: copy-on-write for private memory, the memory itself for
-  shared. No port name survives an exec, so a keeper holds them: an fwe
+  memory entry of the region's most protection: copy-on-write for
+  private memory, the memory itself for shared (an entry that shares asks
+  for no more than the region's protection then, so a shared region has
+  its most for the moment). No port name survives an exec, so a keeper holds them: an fwe
   process the moving one starts (a grandchild, detached, so no `wait` of
   the program's reaps it; the `SIGCHLD` of the process between them is
   dropped by pid). The new image finds the keeper through a registered

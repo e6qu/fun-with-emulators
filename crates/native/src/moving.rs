@@ -376,19 +376,28 @@ fn regions() -> Vec<Region> {
     out
 }
 
-/// A memory entry of region `r`: copy-on-write of private memory, the
-/// memory itself for shared; none for an empty one. A region it cannot
-/// read now is made readable for the moment.
+/// A memory entry of region `r`, of its most protection: copy-on-write of
+/// private memory, the memory itself for shared; none for an empty one.
+/// For the moment it is made, a private region is readable (its pages are
+/// copied by reading them), and a shared one has its most protection (an
+/// entry that shares asks for no more than the region's protection then).
 fn entry(r: &Region) -> Result<Option<Port>, String> {
     use crate::mach::{mach_make_memory_entry_64, mach_vm_protect};
     if r.empty {
         return Ok(None);
     }
-    let unreadable = r.prot & VM_PROT_READ == 0;
-    if unreadable {
-        // SAFETY: a protection change of a region of the room, set back
-        // below, with every other guest thread parked.
-        unsafe { mach_vm_protect(task(), r.start, r.len, 0, r.prot | VM_PROT_READ) };
+    let during = if r.shared { r.max & 7 } else { r.prot | VM_PROT_READ };
+    let changed = during != r.prot;
+    if changed {
+        // SAFETY: a protection change of a region of the room, within its
+        // most and set back below, with every other guest thread parked.
+        let kr = unsafe { mach_vm_protect(task(), r.start, r.len, 0, during) };
+        if kr != KERN_SUCCESS {
+            return Err(format!(
+                "no protection {during} for the memory entry of {:#x}+{:#x}: {kr:#x}",
+                r.start, r.len
+            ));
+        }
     }
     let mut size = r.len;
     let mut port: Port = 0;
@@ -405,7 +414,7 @@ fn entry(r: &Region) -> Result<Option<Port>, String> {
             0,
         )
     };
-    if unreadable {
+    if changed {
         // SAFETY: setting back the protection changed above.
         unsafe { mach_vm_protect(task(), r.start, r.len, 0, r.prot) };
     }
@@ -1052,6 +1061,39 @@ mod tests {
         // Half of one, or another address, is left alone.
         let mut other = vec![old as u32, 9, (old >> 32) as u32];
         assert_eq!(repoint_words(&mut other, old, new), 0);
+    }
+
+    /// A shared mapping of a file read only (its most read and execute)
+    /// gets an entry of its most, and keeps its protection.
+    #[test]
+    fn a_read_only_shared_region_gets_an_entry_of_its_most() {
+        let exe = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        let len = 0x8000;
+        let map = fwe_kernel::hostmap::HostMap::file(
+            std::os::fd::AsRawFd::as_raw_fd(&exe),
+            0,
+            len,
+            libc::PROT_READ,
+            true,
+        )
+        .unwrap();
+        let p = map.addr();
+        let q = fwe_kernel::mm::region::query(p as u64).unwrap();
+        assert_eq!((q.protection, q.private), (1, false));
+        assert_ne!(q.max_protection, q.protection);
+        let r = Region {
+            start: p as u64,
+            len: len as u64,
+            prot: q.protection,
+            max: q.max_protection,
+            shared: true,
+            tag: q.tag,
+            empty: false,
+        };
+        let port = entry(&r).unwrap().unwrap();
+        assert_eq!(fwe_kernel::mm::region::query(p as u64).unwrap().protection, 1);
+        // SAFETY: the entry just made.
+        unsafe { mach_port_deallocate(task(), port) };
     }
 
     #[test]
