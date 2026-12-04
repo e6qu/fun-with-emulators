@@ -2296,6 +2296,7 @@ numbers mean nothing there. fwe keeps its own:
   | a swapchain of an X window (xcb, Xlib) | the Mac driver's swapchain of no window; each frame copied to the window with `xcb_put_image` |
   | robustness2's null descriptors | the Mac driver's, or stand-ins of fwe's where it has none (MoltenVK) |
   | a primitive's flat values from its last vertex (`VK_EXT_provoking_vertex`) | the Mac driver's, or fwe's where it has only the first (MoltenVK, Metal taking the first vertex's): such a draw is drawn with each primitive's vertices rotated, its last first, the indexed and indirect ones' lists made by a compute shader of fwe's before the render pass |
+  | a vertex shader's outputs captured into buffers (`VK_EXT_transform_feedback`) | the Mac driver's, or fwe's where it has none (MoltenVK): a capture pipeline of fwe's stores each captured output through buffer addresses, from the vertices compute shaders of fwe's unrolled in Vulkan's order before the render pass, and the space, counters and queries they accounted in order |
   | host image copy, as the driver's image format queries report it | offered for an image only as the Mac driver's memory requirements back it: MoltenVK's give a depth-stencil attachment with host transfer no memory type, so fwe reports that unsupported, and reports host transfer as costly where it moves an image out of private memory |
   | the device after `fork` | unusable in the child (macOS's libraries do not work there): its calls `ENODEV` until it calls `execve` |
 

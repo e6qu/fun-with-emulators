@@ -92,7 +92,7 @@ pub fn has(driver: &Driver, handle: u64, index: u64) -> bool {
     if handle == 0 {
         return LEVELS[index] == Level::Global && global(driver, index).is_some();
     }
-    function(driver, index, handle).is_some()
+    function(driver, index, handle).is_some() || super::xfb::answers(index, handle)
 }
 
 /// Instance `instance`'s functions.
@@ -519,15 +519,25 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
     let mut copies = Copies::default();
     let info = copies.structure(w[1], DEVICE_INFO)?;
     let null_descriptors;
-    let provoking;
+    let last;
+    let mut xfb = false;
     // SAFETY: `info` is a copy of the guest's `VkDeviceCreateInfo`.
     unsafe {
         let next = *field::<u64>(info, 8);
         *field::<u64>(info, 8) = copies.chain(next, |_| true)?;
         null_descriptors = super::null::device_wants(driver, w[0], *field::<u64>(info, 8));
         let mut extra = Vec::new();
-        provoking = super::provoking::device_wants(driver, w[0], info, &mut copies, &mut extra);
-        let names = chain::read_names(*field::<u64>(info, 56), *field::<u32>(info, 48))?;
+        last = super::provoking::device_wants(driver, w[0], info);
+        let mut names = chain::read_names(*field::<u64>(info, 56), *field::<u32>(info, 48))?;
+        // Transform feedback fwe gives: not the driver's extension.
+        let xfb_name = super::xfb::EXTENSION.to_bytes();
+        if names.iter().any(|n| n.as_slice() == xfb_name) && super::xfb::possible(driver, w[0]) {
+            names.retain(|n| n.as_slice() != xfb_name);
+            xfb = super::xfb::device_wants(driver, w[0], info);
+        }
+        if last || xfb {
+            super::provoking::enable(info, xfb, &mut copies, &mut extra);
+        }
         let names = super::host_names(names);
         extra.retain(|e| !names.iter().any(|n| n.as_slice() == e.to_bytes()));
         if has_subset && !names.iter().any(|n| n.as_slice() == subset.to_bytes()) {
@@ -555,10 +565,10 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
     if r as u32 as i32 == result::SUCCESS {
         let table = device_table(driver, instance, device, &of_instance);
         add(device, Arc::new(table), w[0], instance);
-        // Null descriptors and last-vertex provoking the driver lacks:
-        // fwe's, or no device.
+        // Null descriptors, last-vertex provoking and transform feedback
+        // the driver lacks: fwe's, or no device.
         let started = (!null_descriptors || super::null::start(driver, device, w[0]).is_ok())
-            && (!provoking || super::provoking::start(driver, device, w[0]).is_ok());
+            && (!(last || xfb) || super::provoking::start(driver, device, w[0], last, xfb).is_ok());
         if !started {
             super::null::stop(driver, device);
             if let Some(f) = function(driver, cmd::vkDestroyDevice, device) {

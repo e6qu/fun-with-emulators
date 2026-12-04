@@ -56,7 +56,7 @@ void main() {
     uint64_t chunk = pc.chunk;
     for (uint e = 0; e < count; e++) {
         if (e != 0 && e % CHUNK_EVENTS == 0) {
-            chunk = Longs(chunk).l[1];
+            chunk = Longs(chunk).l[2];
         }
         uint64_t ev = chunk + CHUNK_HEADER + uint64_t(e % CHUNK_EVENTS) * EVENT;
         Longs l = Longs(ev);

@@ -314,7 +314,7 @@ pub(super) fn call(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
                 (w2[3], w2[4]) = (b, o);
             }
         }
-        cmd::vkCmdBindVertexBuffers2 => {
+        cmd::vkCmdBindVertexBuffers2 | cmd::vkCmdBindVertexBuffers2EXT => {
             if let Some([b, o, s]) = fix_vertex(&d, w[2], w[3], w[4], w[5], &mut copies)? {
                 (w2[3], w2[4], w2[5]) = (b, o, s);
             }

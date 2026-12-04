@@ -14421,6 +14421,23 @@ fn alpine_display_last_vertex_provoking_on_the_gpu() {
     assert!(out.ends_with("31 of 31 cases ok\n"), "{out}");
 }
 
+/// Vulkan's transform feedback on the Mac's GPU, whose driver (MoltenVK)
+/// has none: a vertex shader's outputs are captured in Vulkan's order for
+/// each topology and kind of draw, with instances and a restart; a buffer
+/// too small keeps whole primitives and its query counts them; counter
+/// buffers resume a capture in the next render pass
+/// (guests/c/vkxfb.c).
+#[test]
+fn alpine_display_transform_feedback_on_the_gpu() {
+    let Some(x) = display_tests() else { return };
+    let root = x11_root("vkxfb");
+    let prog = build_c_dynamic("vkxfb", Libc::Musl, true);
+    std::fs::copy(&prog, root.0.join("usr/bin/vkxfb")).unwrap();
+    let out = display_output(&x, "vkxfb", &root, &["/usr/bin/vkxfb"], &FWE_VULKAN, 120);
+    assert!(out.starts_with("transform feedback: 1\n"), "{out}");
+    assert!(out.ends_with("40 of 40 cases ok\n"), "{out}");
+}
+
 /// vkcube draws its cube with Vulkan on the Mac's GPU (fwe's driver, its
 /// commands run by the Mac's), and it turns.
 #[test]

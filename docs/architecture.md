@@ -2449,6 +2449,38 @@ flowchart TD
     device addresses, takes restarts out and writes the rotated lists and
     the draws' indirect commands; the draw is then drawn indirectly from
     them. A secondary command buffer's jobs join its primary's pass.
+- **Transform feedback** (`VK_EXT_transform_feedback`, which Zink's
+  OpenGL 3.0 and ES 3.0 need) is fwe's where the driver has none
+  (MoltenVK, `vulkan/xfb.rs`): one stream, four buffers, and its queries,
+  offered where the driver has buffer device addresses, 64-bit shader
+  integers, stores from vertex shaders and several indirect draws in one.
+  - The extension and its feature are taken out of the device's create
+    info and what fwe's capture takes turned on; transform feedback
+    buffers and counters are storage buffers with device addresses for
+    the driver, vertex buffers get device addresses, and its stages and
+    accesses in barriers and events are the vertex and compute shaders'.
+  - A vertex shader's captured outputs (`XfbBuffer`, `Offset`,
+    `XfbStride`) are found in its SPIR-V; the driver gets the shader
+    without them, and each pipeline of it a capture pipeline of fwe's: the
+    vertex shader rewritten to store each captured output at its buffer's
+    device address, slot and offset, drawn as points with the rasterizer
+    discarding, its vertex index the original's from fwe's list.
+  - Each draw while transform feedback is active writes a gather job and
+    an event. Before its render pass instance, fwe dispatches
+    `vulkan/shaders/xfb_gather.comp`, which unrolls each draw's vertices
+    in Vulkan's order (restarts taken out) and gathers its vertex-rate
+    records in that order, then `vulkan/shaders/xfb_account.comp`, which
+    goes through the instance's events in order: where each buffer is
+    written (from its counter buffer at a begin), how many of a draw's
+    primitives fit every buffer it writes (whole ones), the counters at
+    an end, and the queries' primitives written and needed. After the
+    guest's draw, its capture draw is drawn from the commands the
+    accounting wrote: the whole instances that fit, then the rest of the
+    last.
+  - Its query pools are fwe's, standing for a pool of the driver's: each
+    query's record holds the primitives written and needed and whether
+    it is available, read by `vkGetQueryPoolResults` and copied by
+    `vkCmdCopyQueryPoolResults`.
 - **Host image copy** (`VK_IMAGE_USAGE_HOST_TRANSFER_BIT`) is offered for
   an image only as the driver's memory requirements back it
   (`vulkan/hostcopy.rs`).
@@ -3452,6 +3484,19 @@ mark what holds in one backend only.
     primitives;
   - an indexed indirect draw's lists take at most 256 MiB; fwe says when
     it cuts one to fit.
+- Transform feedback (fwe's, on MoltenVK):
+  - a draw reads its indices and vertices as they were when its render
+    pass instance began;
+  - a draw in a render pass instance resumed in another command buffer,
+    or in a secondary command buffer where transform feedback was begun
+    in its primary, is not captured (fwe says so once);
+  - an indirect draw that is not indexed captures at most 262,144
+    vertices of each instance;
+  - transform feedback after a tessellation or geometry shader is
+    refused (`VK_ERROR_FEATURE_NOT_PRESENT`), as is a captured 64-bit
+    output, which Metal has none of;
+  - draws from a counter buffer (`vkCmdDrawIndirectByteCountEXT`) and
+    streams other than the first are not offered.
 - GPU buffers and semaphores are not shared with other processes (no
   external memory or semaphore descriptors).
 - Video coding, debug callbacks and the driver's layers are not offered.

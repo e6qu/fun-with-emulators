@@ -65,11 +65,11 @@ const ADDRESS_FEATURES: u32 = 1_000_257_000;
 const ALLOCATE_FLAGS: u32 = 1_000_060_000;
 const ADDRESS_INFO: u32 = 1_000_244_001;
 const USAGE2: u32 = 1_000_470_006;
-const SHADER_MODULE_INFO: u32 = 16;
-const STAGE_INFO: u32 = 18;
+pub(super) const SHADER_MODULE_INFO: u32 = 16;
+pub(super) const STAGE_INFO: u32 = 18;
 const COMPUTE_PIPELINE_INFO: u32 = 29;
 const LAYOUT_INFO: u32 = 30;
-const MEMORY_BARRIER: u32 = 46;
+pub(super) const MEMORY_BARRIER: u32 = 46;
 
 /// `VkPhysicalDeviceFeatures`' size, and `shaderInt64`'s offset in it.
 const FEATURES_SIZE: usize = 220;
@@ -81,11 +81,12 @@ const VULKAN12_ADDRESS: usize = 168;
 const STORAGE: u32 = 0x20;
 const INDEX: u32 = 0x40;
 const INDIRECT: u32 = 0x100;
+const VERTEX_BUFFER: u32 = 0x80;
 const DEVICE_ADDRESS: u32 = 0x2_0000;
 
 /// Dynamic states.
-const DYNAMIC_TOPOLOGY: u32 = 1_000_267_002;
-const DYNAMIC_RESTART: u32 = 1_000_377_004;
+pub(super) const DYNAMIC_TOPOLOGY: u32 = 1_000_267_002;
+pub(super) const DYNAMIC_RESTART: u32 = 1_000_377_004;
 
 /// `VkIndexType`s.
 const UINT16: u32 = 0;
@@ -108,9 +109,36 @@ const DERIVATIVE: u32 = 0x4;
 /// The job layout `shaders/provoking.comp` reads.
 pub(super) const CHUNK_HEADER: usize = 32;
 pub(super) const JOB_SIZE: usize = 80;
-pub(super) const CHUNK_JOBS: usize = 818;
 /// A chunk's bytes.
-const CHUNK_BYTES: u64 = (CHUNK_HEADER + JOB_SIZE * CHUNK_JOBS) as u64;
+const CHUNK_BYTES: u64 = 65536;
+
+/// The record chains of a render pass instance, each read by a compute
+/// shader of fwe's before it: the rotations' jobs, and transform
+/// feedback's gathers and events ([`super::xfb`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Chain {
+    Rotate = 0,
+    Gather = 1,
+    Event = 2,
+}
+
+impl Chain {
+    pub(super) const ALL: [Chain; 3] = [Chain::Rotate, Chain::Gather, Chain::Event];
+
+    /// A record's bytes.
+    pub(super) fn record(self) -> usize {
+        match self {
+            Chain::Rotate => JOB_SIZE,
+            Chain::Gather => super::xfb::GATHER_SIZE,
+            Chain::Event => super::xfb::EVENT_SIZE,
+        }
+    }
+
+    /// The records a chunk holds.
+    pub(super) fn per_chunk(self) -> usize {
+        (CHUNK_BYTES as usize - CHUNK_HEADER) / self.record()
+    }
+}
 /// The least an output buffer of fwe's holds.
 const SLAB_BYTES: u64 = 1 << 20;
 /// The most a command buffer's indirect draws' lists take, together.
@@ -180,12 +208,12 @@ impl Topology {
 /// A buffer of fwe's, its memory mapped: a job chunk, a table, or lists
 /// and commands the shader writes.
 #[derive(Clone, Copy, Debug, Default)]
-struct Slab {
-    buffer: u64,
-    memory: u64,
-    mapped: u64,
-    address: u64,
-    size: u64,
+pub(super) struct Slab {
+    pub buffer: u64,
+    pub memory: u64,
+    pub mapped: u64,
+    pub address: u64,
+    pub size: u64,
 }
 
 /// A table of rotated indices: its slab and how many primitives it holds.
@@ -197,8 +225,12 @@ struct Table {
 
 /// A device fwe rotates the draws of.
 #[derive(Debug, Default)]
-struct Device {
-    pd: u64,
+pub(super) struct Device {
+    pub(super) pd: u64,
+    /// Whether its draws in the last-vertex mode are rotated, and its
+    /// transform feedback's pipelines, where it captures.
+    pub(super) last: bool,
+    pub(super) xfb: Option<super::xfb::Pipelines>,
     module: u64,
     layout: u64,
     pipeline: u64,
@@ -225,60 +257,66 @@ struct Pipeline {
 
 /// An index buffer binding of the guest's.
 #[derive(Clone, Copy, Debug)]
-struct IndexBinding {
-    buffer: u64,
-    offset: u64,
-    size: u64,
-    kind: u32,
+pub(super) struct IndexBinding {
+    pub(super) buffer: u64,
+    pub(super) offset: u64,
+    pub(super) size: u64,
+    pub(super) kind: u32,
     /// The command that bound it: `vkCmdBindIndexBuffer` or a `2`.
     command: usize,
 }
 
 /// What fwe knows of a command buffer of such a device.
 #[derive(Debug, Default)]
-struct Cb {
-    device: u64,
-    continues: bool,
-    graphics: u64,
-    compute: u64,
-    index: Option<IndexBinding>,
-    topology: Option<(usize, u32)>,
-    restart: Option<(usize, bool)>,
+pub(super) struct Cb {
+    pub(super) device: u64,
+    pub(super) continues: bool,
+    pub(super) graphics: u64,
+    pub(super) compute: u64,
+    pub(super) index: Option<IndexBinding>,
+    pub(super) topology: Option<(usize, u32)>,
+    pub(super) restart: Option<(usize, bool)>,
     /// The guest's compute push constants in fwe's 8 bytes: the layout of
     /// the last push, the bytes and which of them were pushed.
     push: Option<(u64, [u8; 8], u8)>,
-    chunks: Vec<Slab>,
-    slabs: Vec<Slab>,
+    pub(super) chunks: Vec<Slab>,
+    pub(super) slabs: Vec<Slab>,
     /// Bytes used of the last of `slabs`.
-    used: u64,
-    /// The render pass instance being recorded: its first chunk, its last
-    /// and the jobs in it.
-    pass: Option<(usize, usize, usize)>,
-    /// A secondary's jobs, for its primary's pass.
-    pending: Vec<[u8; JOB_SIZE]>,
+    pub(super) used: u64,
+    /// Whether a render pass instance is being recorded, and each of its
+    /// chains: its first chunk, its last and the records in it.
+    pub(super) in_pass: bool,
+    /// Whether commands are being recorded inside a render pass instance
+    /// now (a secondary's, continuing its primary's, are).
+    pub(super) inside: bool,
+    pub(super) pass: [Option<(usize, usize, usize)>; 3],
+    /// A secondary's records, for its primary's pass.
+    pub(super) pending: [Vec<Vec<u8>>; 3],
+    /// Transform feedback's state.
+    pub(super) xfb: super::xfb::CbState,
 }
 
 /// The devices, by handle.
-static DEVICES: ForkRwLock<BTreeMap<u64, Device>> = ForkRwLock::new(BTreeMap::new());
+pub(super) static DEVICES: ForkRwLock<BTreeMap<u64, Device>> = ForkRwLock::new(BTreeMap::new());
 /// The shader modules of such devices: their fragment entry points with
 /// flat inputs.
 static MODULES: ForkRwLock<BTreeMap<u64, Vec<String>>> = ForkRwLock::new(BTreeMap::new());
 /// The pipelines fwe rotates the draws of.
 static PIPELINES: ForkRwLock<BTreeMap<u64, Pipeline>> = ForkRwLock::new(BTreeMap::new());
 /// The guest's buffers of such devices: their device and size.
-static BUFFERS: ForkRwLock<BTreeMap<u64, (u64, u64)>> = ForkRwLock::new(BTreeMap::new());
+pub(super) static BUFFERS: ForkRwLock<BTreeMap<u64, (u64, u64)>> = ForkRwLock::new(BTreeMap::new());
 /// The command buffers of such devices.
-static CBS: ForkRwLock<BTreeMap<u64, Cb>> = ForkRwLock::new(BTreeMap::new());
+pub(super) static CBS: ForkRwLock<BTreeMap<u64, Cb>> = ForkRwLock::new(BTreeMap::new());
 /// Some device has the mode on.
 static ANY: AtomicBool = AtomicBool::new(false);
 /// Said once: a draw fwe could not rotate.
 static SAID: AtomicBool = AtomicBool::new(false);
 
-fn read<T>(l: &'static ForkRwLock<T>) -> std::sync::RwLockReadGuard<'static, T> {
+pub(super) fn read<T>(l: &'static ForkRwLock<T>) -> std::sync::RwLockReadGuard<'static, T> {
     l.read().unwrap_or_else(|e| e.into_inner())
 }
 
-fn write<T>(l: &'static ForkRwLock<T>) -> std::sync::RwLockWriteGuard<'static, T> {
+pub(super) fn write<T>(l: &'static ForkRwLock<T>) -> std::sync::RwLockWriteGuard<'static, T> {
     l.write().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -289,19 +327,27 @@ pub(super) fn any() -> bool {
 }
 
 /// A call of command `index` of the object in `args[0]`.
-fn call(driver: &Driver, index: usize, args: &[u64]) -> Result<u64, i32> {
+pub(super) fn call(driver: &Driver, index: usize, args: &[u64]) -> Result<u64, i32> {
     let f = objects::function(driver, index, args[0]).ok_or(errno::EINVAL)?;
     // SAFETY: the driver's function for the object, with arguments built
     // for the command.
     Ok(unsafe { generated::call(index, f, &words(args)) })
 }
 
-/// Whether the driver of `pd` has what fwe's rotation takes, and has no
-/// last-vertex mode of its own: buffer device addresses, 64-bit integers
-/// in shaders, `VK_EXT_provoking_vertex`'s first mode.
-fn needed(driver: &Driver, pd: u64) -> bool {
+/// What the driver of a physical device has of what fwe's rewritten draws
+/// take, and whether it has the last-vertex mode itself.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct HostFeatures {
+    pub last: bool,
+    pub int64: bool,
+    pub addresses: bool,
+    pub vertex_stores: bool,
+    pub multi_draw_indirect: bool,
+}
+
+pub(super) fn host_features(driver: &Driver, pd: u64) -> HostFeatures {
     let Some(f) = objects::function(driver, cmd::vkGetPhysicalDeviceFeatures2, pd) else {
-        return false;
+        return HostFeatures::default();
     };
     let mut provoking = [0u64; 3];
     provoking[0] = u64::from(PROVOKING_FEATURES);
@@ -316,11 +362,21 @@ fn needed(driver: &Driver, pd: u64) -> bool {
     unsafe {
         generated::call(cmd::vkGetPhysicalDeviceFeatures2, f, &words(&[pd, f2.as_mut_ptr() as u64]))
     };
-    let bytes = |w: &[u64], at: usize| (w[at / 8] >> ((at % 8) * 8)) as u32;
-    let last = bytes(&provoking, 16);
-    let int64 = bytes(&f2, 16 + SHADER_INT64);
-    let addresses = bytes(&address, 16);
-    last == 0 && int64 != 0 && addresses != 0
+    let bytes = |w: &[u64], at: usize| (w[at / 8] >> ((at % 8) * 8)) as u32 != 0;
+    HostFeatures {
+        last: bytes(&provoking, 16),
+        int64: bytes(&f2, 16 + SHADER_INT64),
+        addresses: bytes(&address, 16),
+        vertex_stores: bytes(&f2, 16 + super::xfb::VERTEX_STORES),
+        multi_draw_indirect: bytes(&f2, 16 + super::xfb::MULTI_DRAW_INDIRECT),
+    }
+}
+
+/// Whether fwe gives the last-vertex mode for physical device `pd`: its
+/// driver has not, and has what the rotations take.
+fn needed(driver: &Driver, pd: u64) -> bool {
+    let f = host_features(driver, pd);
+    !f.last && f.int64 && f.addresses
 }
 
 /// After `vkGetPhysicalDeviceFeatures2(pd, features)` filled the guest's
@@ -345,7 +401,7 @@ pub(super) fn properties(driver: &Driver, pd: u64, properties: u64) {
 }
 
 /// The structure of type `stype` in the guest's chain after `first`.
-fn find(first: u64, stype: u32) -> Option<u64> {
+pub(super) fn find(first: u64, stype: u32) -> Option<u64> {
     let mut at = uaccess::read::<u64>(first + 8).ok()?;
     for _ in 0..256 {
         if at == 0 {
@@ -360,7 +416,7 @@ fn find(first: u64, stype: u32) -> Option<u64> {
 }
 
 /// The structure of type `stype` in a chain of fwe's copies.
-fn find_copy(first: u64, stype: u32) -> Option<*mut u8> {
+pub(super) fn find_copy(first: u64, stype: u32) -> Option<*mut u8> {
     let mut at = first;
     for _ in 0..256 {
         if at == 0 {
@@ -380,17 +436,9 @@ fn find_copy(first: u64, stype: u32) -> Option<*mut u8> {
 }
 
 /// Whether the device create info `info` (fwe's copy, its chain copied)
-/// turns the last-vertex mode on where the driver of `pd` lacks it: if so,
-/// the mode is taken out of the copy and what fwe's rotation takes put in
-/// (buffer device addresses, 64-bit integers); the extensions fwe adds are
-/// pushed to `extra`.
-pub(super) fn device_wants(
-    driver: &Driver,
-    pd: u64,
-    info: *mut u8,
-    copies: &mut Copies,
-    extra: &mut Vec<&'static std::ffi::CStr>,
-) -> bool {
+/// turns the last-vertex mode on where the driver of `pd` lacks it: if
+/// so, the mode is taken out of the copy.
+pub(super) fn device_wants(driver: &Driver, pd: u64, info: *mut u8) -> bool {
     // SAFETY: `info` is fwe's copy of a `VkDeviceCreateInfo`, its chain
     // fwe's copies.
     unsafe {
@@ -401,15 +449,42 @@ pub(super) fn device_wants(
             return false;
         }
         last.write(0);
+    }
+    true
+}
+
+/// What fwe's rewritten draws take turned on in the device create info
+/// `info` (fwe's copy, its chain copied): buffer device addresses and
+/// 64-bit shader integers, and for transform feedback (`xfb`) stores from
+/// vertex shaders and several indirect draws in one. The extensions fwe
+/// adds are pushed to `extra`.
+pub(super) fn enable(
+    info: *mut u8,
+    xfb: bool,
+    copies: &mut Copies,
+    extra: &mut Vec<&'static std::ffi::CStr>,
+) {
+    let mut on = vec![SHADER_INT64];
+    if xfb {
+        on.extend([super::xfb::VERTEX_STORES, super::xfb::MULTI_DRAW_INDIRECT]);
+    }
+    // SAFETY: `info` is fwe's copy of a `VkDeviceCreateInfo`, its chain
+    // fwe's copies.
+    unsafe {
+        let chain = info.add(8).cast::<u64>().read();
         if let Some(f2) = find_copy(chain, FEATURES2) {
-            f2.add(16 + SHADER_INT64).cast::<u32>().write(1);
+            for &at in &on {
+                f2.add(16 + at).cast::<u32>().write(1);
+            }
         } else {
             let given = info.add(64).cast::<u64>().read();
             let mut features = vec![0u8; FEATURES_SIZE];
             if given != 0 {
                 features = uaccess::read_bytes(given, FEATURES_SIZE).unwrap_or(features);
             }
-            features[SHADER_INT64..SHADER_INT64 + 4].copy_from_slice(&1u32.to_ne_bytes());
+            for &at in &on {
+                features[at..at + 4].copy_from_slice(&1u32.to_ne_bytes());
+            }
             info.add(64).cast::<u64>().write(copies.bytes(&features) as u64);
         }
         if let Some(v12) = find_copy(chain, VULKAN12_FEATURES) {
@@ -425,14 +500,30 @@ pub(super) fn device_wants(
             extra.push(c"VK_KHR_buffer_device_address");
         }
     }
-    true
 }
 
-/// Make fwe's compute pipeline for `device` (of `pd`), its draws rotated
-/// from now on.
-pub(super) fn start(driver: &Driver, device: u64, pd: u64) -> Result<(), i32> {
-    let mut d = Device { pd, ..Default::default() };
-    let made = make_pipeline(driver, device, &mut d);
+/// Make fwe's compute pipelines for `device` (of `pd`): its draws in the
+/// last-vertex mode rotated from now on (`last`), its transform feedback
+/// captured (`xfb`).
+pub(super) fn start(
+    driver: &Driver,
+    device: u64,
+    pd: u64,
+    last: bool,
+    xfb: bool,
+) -> Result<(), i32> {
+    let mut d = Device { pd, last, ..Default::default() };
+    let made = (|| {
+        d.layout = compute_layout(driver, device)?;
+        if last {
+            d.module = compute_module(driver, device, super::shaders::PROVOKING)?;
+            d.pipeline = compute_pipeline(driver, device, d.module, d.layout)?;
+        }
+        if xfb {
+            d.xfb = Some(super::xfb::make_pipelines(driver, device, d.layout)?);
+        }
+        Ok(())
+    })();
     if made.is_err() {
         stop_device(driver, device, d);
         return made;
@@ -442,60 +533,81 @@ pub(super) fn start(driver: &Driver, device: u64, pd: u64) -> Result<(), i32> {
     Ok(())
 }
 
-fn make_pipeline(driver: &Driver, device: u64, d: &mut Device) -> Result<(), i32> {
-    let code = super::shaders::PROVOKING;
+/// A shader module of fwe's `code` for `device`.
+pub(super) fn compute_module(driver: &Driver, device: u64, code: &[u32]) -> Result<u64, i32> {
     // VkShaderModuleCreateInfo: its size at 24, its code at 32.
-    let mut module = [0u64; 5];
-    module[0] = u64::from(SHADER_MODULE_INFO);
-    module[3] = (code.len() * 4) as u64;
-    module[4] = code.as_ptr() as u64;
+    let mut info = [0u64; 5];
+    info[0] = u64::from(SHADER_MODULE_INFO);
+    info[3] = (code.len() * 4) as u64;
+    info[4] = code.as_ptr() as u64;
+    let mut module = 0u64;
     vk_ok(device_call(
         driver,
         device,
         cmd::vkCreateShaderModule,
-        &[device, module.as_ptr() as u64, 0, &mut d.module as *mut u64 as u64],
+        &[device, info.as_ptr() as u64, 0, &mut module as *mut u64 as u64],
     )?)?;
+    Ok(module)
+}
+
+/// The layout of fwe's compute pipelines: 8 bytes of push constants, an
+/// address.
+fn compute_layout(driver: &Driver, device: u64) -> Result<u64, i32> {
     // VkPushConstantRange: compute, 8 bytes from 0.
     let range = [COMPUTE, 0, 8];
     // VkPipelineLayoutCreateInfo: its ranges' count at 32, them at 40.
-    let mut layout = [0u64; 6];
-    layout[0] = u64::from(LAYOUT_INFO);
-    layout[4] = 1;
-    layout[5] = range.as_ptr() as u64;
+    let mut info = [0u64; 6];
+    info[0] = u64::from(LAYOUT_INFO);
+    info[4] = 1;
+    info[5] = range.as_ptr() as u64;
+    let mut layout = 0u64;
     vk_ok(device_call(
         driver,
         device,
         cmd::vkCreatePipelineLayout,
-        &[device, layout.as_ptr() as u64, 0, &mut d.layout as *mut u64 as u64],
+        &[device, info.as_ptr() as u64, 0, &mut layout as *mut u64 as u64],
     )?)?;
+    Ok(layout)
+}
+
+/// A compute pipeline of `module`'s `main` with `layout`.
+pub(super) fn compute_pipeline(
+    driver: &Driver,
+    device: u64,
+    module: u64,
+    layout: u64,
+) -> Result<u64, i32> {
     // VkComputePipelineCreateInfo: its stage (a VkPipelineShaderStageCreateInfo)
     // at 24, its layout at 72; 96 bytes.
     let mut info = [0u64; 12];
     info[0] = u64::from(COMPUTE_PIPELINE_INFO);
     info[3] = u64::from(STAGE_INFO);
     info[5] = u64::from(COMPUTE) << 32;
-    info[6] = d.module;
+    info[6] = module;
     info[7] = c"main".as_ptr() as u64;
-    info[9] = d.layout;
+    info[9] = layout;
     info[11] = u64::MAX; // basePipelineIndex -1
+    let mut pipeline = 0u64;
     vk_ok(device_call(
         driver,
         device,
         cmd::vkCreateComputePipelines,
-        &[device, 0, 1, info.as_ptr() as u64, 0, &mut d.pipeline as *mut u64 as u64],
+        &[device, 0, 1, info.as_ptr() as u64, 0, &mut pipeline as *mut u64 as u64],
     )?)?;
-    Ok(())
+    Ok(pipeline)
 }
 
 /// A slab of at least `size` bytes for `device`.
-fn slab(driver: &Driver, device: u64, pd: u64, size: u64) -> Result<Slab, i32> {
+pub(super) fn slab(driver: &Driver, device: u64, pd: u64, size: u64) -> Result<Slab, i32> {
     let mut s = Slab { size, ..Default::default() };
     let info = BufferInfo {
         s_type: 12,
         next: 0,
         flags: 0,
         size,
-        usage: STORAGE | INDEX | INDIRECT | DEVICE_ADDRESS,
+        // Read as indices, commands and vertices; filled and copied (fwe's
+        // queries).
+        usage: STORAGE | INDEX | INDIRECT | DEVICE_ADDRESS | VERTEX_BUFFER | 0x1 | 0x2,
         sharing: 0,
         families: 0,
         family_list: 0,
@@ -559,7 +671,7 @@ fn slab(driver: &Driver, device: u64, pd: u64, size: u64) -> Result<Slab, i32> {
     Ok(s)
 }
 
-fn free_slab(driver: &Driver, device: u64, s: &Slab) {
+pub(super) fn free_slab(driver: &Driver, device: u64, s: &Slab) {
     if s.buffer != 0 {
         let _ = device_call(driver, device, cmd::vkDestroyBuffer, &[device, s.buffer, 0]);
     }
@@ -587,6 +699,7 @@ pub(super) fn stop(driver: &Driver, device: u64) {
     }
     write(&PIPELINES).retain(|_, p| p.device != device);
     write(&BUFFERS).retain(|_, b| b.0 != device);
+    super::xfb::stop(driver, device);
     stop_device(driver, device, d);
 }
 
@@ -600,6 +713,9 @@ fn stop_device(driver: &Driver, device: u64, d: Device) {
     if d.pipeline != 0 {
         let _ = device_call(driver, device, cmd::vkDestroyPipeline, &[device, d.pipeline, 0]);
     }
+    if let Some(x) = &d.xfb {
+        super::xfb::destroy_pipelines(driver, device, x);
+    }
     if d.layout != 0 {
         let _ = device_call(driver, device, cmd::vkDestroyPipelineLayout, &[device, d.layout, 0]);
     }
@@ -608,7 +724,7 @@ fn stop_device(driver: &Driver, device: u64, d: Device) {
     }
 }
 
-fn marked(device: u64) -> bool {
+pub(super) fn marked(device: u64) -> bool {
     read(&DEVICES).contains_key(&device)
 }
 
@@ -658,7 +774,7 @@ pub(super) fn flat_entries(words: &[u32]) -> Vec<String> {
 }
 
 /// The guest's SPIR-V at `code`, `size` bytes.
-fn guest_words(code: u64, size: u64) -> Vec<u32> {
+pub(super) fn guest_words(code: u64, size: u64) -> Vec<u32> {
     let bytes = uaccess::read_bytes(code, size.min(64 << 20) as usize).unwrap_or_default();
     bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
 }
@@ -673,6 +789,9 @@ pub(super) fn special(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Re
         }
         cmd::vkAllocateMemory => allocate(driver, w),
         cmd::vkCreateShaderModule => {
+            if let Some(r) = super::xfb::create_module(driver, w) {
+                return r;
+            }
             let r = plain(driver, index, w)?;
             if r as u32 as i32 == result::SUCCESS && marked(w[0]) {
                 let size = uaccess::read::<u64>(w[1] + 24).unwrap_or(0);
@@ -686,6 +805,7 @@ pub(super) fn special(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Re
         }
         cmd::vkDestroyShaderModule => {
             write(&MODULES).remove(&w[1]);
+            super::xfb::destroy_module(w[1]);
             plain(driver, index, w)
         }
         cmd::vkCreateGraphicsPipelines => create_pipelines(driver, w),
@@ -695,6 +815,7 @@ pub(super) fn special(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Re
             {
                 let _ = device_call(driver, w[0], cmd::vkDestroyPipeline, &[w[0], p.variant, 0]);
             }
+            super::xfb::destroy_pipeline(driver, w[0], w[1]);
             plain(driver, index, w)
         }
         cmd::vkBeginCommandBuffer => {
@@ -704,7 +825,12 @@ pub(super) fn special(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Re
                 reset(driver, w[0]);
                 write(&CBS).insert(
                     w[0],
-                    Cb { device, continues: flags & CONTINUE != 0, ..Default::default() },
+                    Cb {
+                        device,
+                        continues: flags & CONTINUE != 0,
+                        inside: flags & CONTINUE != 0,
+                        ..Default::default()
+                    },
                 );
             }
             plain(driver, index, w)
@@ -729,6 +855,14 @@ pub(super) fn special(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Re
             }
             plain(driver, index, w)
         }
+        cmd::vkCreateQueryPool
+        | cmd::vkDestroyQueryPool
+        | cmd::vkResetQueryPool
+        | cmd::vkResetQueryPoolEXT
+        | cmd::vkGetQueryPoolResults => match super::xfb::device_command(driver, index, w) {
+            Some(r) => r,
+            None => plain(driver, index, w),
+        },
         _ => command(driver, index, w),
     }
 }
@@ -749,15 +883,25 @@ fn create_buffer(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
         let next = info.add(8).cast::<u64>().read();
         let chain = copies.chain(next, |_| true)?;
         info.add(8).cast::<u64>().write(chain);
+        // What fwe's shaders read takes a device address; transform
+        // feedback's buffers and counters, which the driver has not, are
+        // storage buffers fwe's shaders write.
+        let with = |usage: u64| {
+            let xfb = u64::from(super::xfb::XFB_BUFFER | super::xfb::XFB_COUNTER);
+            let mut u = usage;
+            if u & xfb != 0 {
+                u = (u & !xfb) | u64::from(STORAGE | DEVICE_ADDRESS);
+            }
+            if u & u64::from(INDEX | INDIRECT | VERTEX_BUFFER) != 0 {
+                u |= u64::from(DEVICE_ADDRESS);
+            }
+            u
+        };
         let usage = info.add(32).cast::<u32>();
-        if usage.read() & (INDEX | INDIRECT) != 0 {
-            usage.write(usage.read() | DEVICE_ADDRESS);
-        }
+        usage.write(with(u64::from(usage.read())) as u32);
         if let Some(u2) = find_copy(chain, USAGE2) {
             let usage = u2.add(16).cast::<u64>();
-            if usage.read() & u64::from(INDEX | INDIRECT) != 0 {
-                usage.write(usage.read() | u64::from(DEVICE_ADDRESS));
-            }
+            usage.write(with(usage.read()));
         }
         info.add(24).cast::<u64>().read()
     };
@@ -813,7 +957,8 @@ struct Asked {
 
 /// `vkCreateGraphicsPipelines(device, cache, count, infos, allocator,
 /// pipelines)`: the last-vertex mode is the first for the driver; a
-/// pipeline with flat inputs in it is known, and has its variant made.
+/// pipeline with flat inputs in it is known, and has its variant made; a
+/// pipeline whose vertex shader captures has its capture pipeline made.
 fn create_pipelines(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
     const INFO: usize = 144;
     let device = w[0];
@@ -821,19 +966,53 @@ fn create_pipelines(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
     if !marked(device) || count == 0 || count > 4096 {
         return plain(driver, cmd::vkCreateGraphicsPipelines, w);
     }
+    let (last, xfb) =
+        read(&DEVICES).get(&device).map_or((false, false), |d| (d.last, d.xfb.is_some()));
     let mut copies = Copies::default();
     let infos = copies.structure(w[3], INFO * count)?;
     let mut asked = Vec::with_capacity(count);
     for i in 0..count {
         // SAFETY: `infos` holds `count` copies of the guest's create infos.
         let info = unsafe { infos.add(i * INFO) };
-        asked.push(ask(info, &mut copies)?);
+        asked.push(ask(info, last, xfb, &mut copies)?);
+    }
+    let mut capturing = Vec::with_capacity(count);
+    for i in (0..count).filter(|_| xfb) {
+        // SAFETY: as above.
+        let info = unsafe { infos.add(i * INFO) };
+        match super::xfb::prepare(info, &mut copies) {
+            Ok(a) => capturing.push(a),
+            Err(r) => {
+                for k in 0..count as u64 {
+                    let _ = uaccess::write(w[5] + k * 8, 0u64);
+                }
+                return Ok(r as u32 as u64);
+            }
+        }
     }
     let mut c = *w;
     c[3] = infos as u64;
     let r = plain(driver, cmd::vkCreateGraphicsPipelines, &c)?;
     if r as u32 as i32 != result::SUCCESS {
         return Ok(r);
+    }
+    // Each capturing pipeline's capture pipeline, or none of the call's.
+    for (i, a) in capturing.into_iter().enumerate() {
+        let Some(a) = a else { continue };
+        let pipeline = uaccess::read::<u64>(w[5] + i as u64 * 8).unwrap_or(0);
+        // SAFETY: as above.
+        let info = unsafe { infos.add(i * INFO) };
+        if let Err(r) = super::xfb::made(driver, device, w[1], info, a, pipeline, &mut copies) {
+            for k in 0..count as u64 {
+                let made = uaccess::read::<u64>(w[5] + k * 8).unwrap_or(0);
+                if made != 0 {
+                    super::xfb::destroy_pipeline(driver, device, made);
+                    let _ = device_call(driver, device, cmd::vkDestroyPipeline, &[device, made, 0]);
+                }
+                let _ = uaccess::write(w[5] + k * 8, 0u64);
+            }
+            return Ok(r);
+        }
     }
     let mut made = Vec::new();
     for (i, a) in asked.iter().enumerate() {
@@ -891,9 +1070,10 @@ fn create_pipelines(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
 }
 
 /// What the create info `info` (fwe's copy) asks, its last-vertex mode
-/// made the first in a copy of its rasterization state; `None` for a
-/// library's or one not in the mode.
-fn ask(info: *mut u8, copies: &mut Copies) -> Result<Option<Asked>, i32> {
+/// made the first in a copy of its rasterization state where fwe rotates
+/// (`last`), the stream state taken out where fwe captures (`xfb`); `None`
+/// for a library's or one not in the mode.
+fn ask(info: *mut u8, last: bool, xfb: bool, copies: &mut Copies) -> Result<Option<Asked>, i32> {
     // SAFETY: `info` is fwe's copy of a `VkGraphicsPipelineCreateInfo`.
     unsafe {
         let flags = info.add(16).cast::<u32>().read();
@@ -901,15 +1081,22 @@ fn ask(info: *mut u8, copies: &mut Copies) -> Result<Option<Asked>, i32> {
         if flags & LIBRARY != 0 || raster == 0 {
             return Ok(None);
         }
+        // The rasterization state the driver gets: without transform
+        // feedback's stream state where fwe gives transform feedback.
         let state = copies.structure(raster, 64)?;
-        let chain = copies.chain(state.add(8).cast::<u64>().read(), |_| true)?;
+        let chain = copies.chain(state.add(8).cast::<u64>().read(), |t| {
+            !xfb || t != super::xfb::XFB_STREAM_STATE
+        })?;
         state.add(8).cast::<u64>().write(chain);
+        info.add(64).cast::<u64>().write(state as u64);
+        if !last {
+            return Ok(None);
+        }
         let Some(p) = find_copy(chain, PROVOKING_STATE) else { return Ok(None) };
         if p.add(16).cast::<u32>().read() != 1 {
             return Ok(None);
         }
         p.add(16).cast::<u32>().write(0);
-        info.add(64).cast::<u64>().write(state as u64);
         let mut flat = false;
         let stages = info.add(24).cast::<u64>().read();
         for s in 0..u64::from(info.add(20).cast::<u32>().read().min(16)) {
@@ -1021,6 +1208,9 @@ fn command(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u64, i
     if !read(&CBS).contains_key(&cb) {
         return plain(driver, index, w);
     }
+    if let Some(r) = super::xfb::command(driver, index, w) {
+        return r;
+    }
     match index {
         cmd::vkCmdBindPipeline => {
             if let Some(c) = write(&CBS).get_mut(&cb) {
@@ -1095,20 +1285,36 @@ fn command(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u64, i
             begin_pass(driver, cb, flags & RESUMING != 0)?;
             plain(driver, index, w)
         }
+        cmd::vkCmdEndRenderPass
+        | cmd::vkCmdEndRenderPass2
+        | cmd::vkCmdEndRenderPass2KHR
+        | cmd::vkCmdEndRendering
+        | cmd::vkCmdEndRenderingKHR
+        | cmd::vkCmdEndRendering2EXT
+        | cmd::vkCmdEndRendering2KHR => {
+            if let Some(c) = write(&CBS).get_mut(&cb) {
+                c.inside = false;
+            }
+            plain(driver, index, w)
+        }
         cmd::vkCmdExecuteCommands => {
-            let mut jobs = Vec::new();
+            let mut records: Vec<(Chain, Vec<u8>)> = Vec::new();
             {
                 let cbs = read(&CBS);
                 for i in 0..w[1].min(1 << 16) {
                     if let Ok(s) = uaccess::read::<u64>(w[2] + i * 8)
                         && let Some(sc) = cbs.get(&s)
                     {
-                        jobs.extend_from_slice(&sc.pending);
+                        for chain in Chain::ALL {
+                            records.extend(
+                                sc.pending[chain as usize].iter().map(|r| (chain, r.clone())),
+                            );
+                        }
                     }
                 }
             }
-            for job in jobs {
-                if !push_job(driver, cb, job)? {
+            for (chain, r) in records {
+                if !push(driver, cb, chain, &r)? {
                     say();
                 }
             }
@@ -1123,7 +1329,11 @@ fn command(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u64, i
         | cmd::vkCmdDrawIndirectCountAMD
         | cmd::vkCmdDrawIndexedIndirectCount
         | cmd::vkCmdDrawIndexedIndirectCountKHR
-        | cmd::vkCmdDrawIndexedIndirectCountAMD => draw(driver, index, w),
+        | cmd::vkCmdDrawIndexedIndirectCountAMD => {
+            let r = draw(driver, index, w)?;
+            super::xfb::after_draw(driver, index, w)?;
+            Ok(r)
+        }
         _ => plain(driver, index, w),
     }
 }
@@ -1144,51 +1354,88 @@ fn push_constants(cb: u64, layout: u64, stages: u32, offset: u32, size: u32, val
     }
 }
 
-/// Before a render pass instance of `cb` begins: the dispatch of its jobs,
-/// their chunk made (or, for an instance resumed, the one it resumes).
+/// Before a render pass instance of `cb` begins: the dispatches of its
+/// records, their chains' first chunks made (none for an instance
+/// resumed, whose draws go to the chains of the one it resumes, in the
+/// same command buffer, or else to none).
 fn begin_pass(driver: &Driver, cb: u64, resuming: bool) -> Result<(), i32> {
-    let (device, pd, pipeline, layout) = {
+    let (device, pd, last, pipeline, layout, xfb) = {
         let cbs = read(&CBS);
         let Some(c) = cbs.get(&cb) else { return Ok(()) };
         let devices = read(&DEVICES);
         let Some(d) = devices.get(&c.device) else { return Ok(()) };
-        (c.device, d.pd, d.pipeline, d.layout)
+        (c.device, d.pd, d.last, d.pipeline, d.layout, d.xfb)
     };
+    if let Some(c) = write(&CBS).get_mut(&cb) {
+        c.in_pass = resuming && c.in_pass;
+    }
     if resuming {
-        // Resumed in the command buffer that suspended it: its chunk; in
-        // another: none.
+        if let Some(c) = write(&CBS).get_mut(&cb) {
+            c.inside = true;
+        }
         return Ok(());
     }
-    let chunk = take_chunk(driver, device, pd)?;
+    let mut first = [None; 3];
+    for chain in Chain::ALL {
+        let wanted = match chain {
+            Chain::Rotate => last,
+            Chain::Gather | Chain::Event => xfb.is_some(),
+        };
+        if wanted {
+            first[chain as usize] = Some(take_chunk(driver, device, pd)?);
+        }
+    }
     let (compute, push) = {
         let mut cbs = write(&CBS);
         let Some(c) = cbs.get_mut(&cb) else { return Ok(()) };
-        c.chunks.push(chunk);
-        c.pass = Some((c.chunks.len() - 1, c.chunks.len() - 1, 0));
+        c.in_pass = true;
+        c.inside = true;
+        for chain in Chain::ALL {
+            c.pass[chain as usize] = first[chain as usize].map(|chunk| {
+                c.chunks.push(chunk);
+                (c.chunks.len() - 1, c.chunks.len() - 1, 0)
+            });
+        }
         (c.compute, c.push)
     };
-    // The barrier: what came before, read by the jobs.
-    let before = [u64::from(MEMORY_BARRIER), 0, 0x10000 | (0x20 << 32)];
-    call(
-        driver,
-        cmd::vkCmdPipelineBarrier,
-        &[cb, 0x10000, 0x800, 0, 1, before.as_ptr() as u64, 0, 0, 0, 0],
-    )?;
-    call(driver, cmd::vkCmdBindPipeline, &[cb, 1, pipeline])?;
-    let address = chunk.address;
-    call(
-        driver,
-        cmd::vkCmdPushConstants,
-        &[cb, layout, u64::from(COMPUTE), 0, 8, &address as *const u64 as u64],
-    )?;
-    call(driver, cmd::vkCmdDispatchIndirect, &[cb, chunk.buffer, 0])?;
-    // What the jobs wrote, read by the draws.
-    let after = [u64::from(MEMORY_BARRIER), 0, 0x40 | (0x3 << 32)];
-    call(
-        driver,
-        cmd::vkCmdPipelineBarrier,
-        &[cb, 0x800, 0x2 | 0x4, 0, 1, after.as_ptr() as u64, 0, 0, 0, 0],
-    )?;
+    let barrier = |src: u32, dst: u32, from: u32, to: u32| {
+        let b = [u64::from(MEMORY_BARRIER), 0, u64::from(from) | (u64::from(to) << 32)];
+        call(
+            driver,
+            cmd::vkCmdPipelineBarrier,
+            &[cb, u64::from(src), u64::from(dst), 0, 1, b.as_ptr() as u64, 0, 0, 0, 0],
+        )
+    };
+    let dispatch = |pipeline: u64, layout: u64, chunk: &Slab, indirect: bool| -> Result<(), i32> {
+        call(driver, cmd::vkCmdBindPipeline, &[cb, 1, pipeline])?;
+        let address = chunk.address;
+        call(
+            driver,
+            cmd::vkCmdPushConstants,
+            &[cb, layout, u64::from(COMPUTE), 0, 8, &address as *const u64 as u64],
+        )?;
+        if indirect {
+            call(driver, cmd::vkCmdDispatchIndirect, &[cb, chunk.buffer, 0])?;
+        } else {
+            call(driver, cmd::vkCmdDispatch, &[cb, 1, 1, 1])?;
+        }
+        Ok(())
+    };
+    // What came before, read by the records' shaders.
+    barrier(0x10000, 0x800, 0x10000, 0x20 | 0x40)?;
+    if let Some(chunk) = &first[Chain::Rotate as usize] {
+        dispatch(pipeline, layout, chunk, true)?;
+    }
+    if let (Some(x), Some(g), Some(e)) =
+        (xfb, &first[Chain::Gather as usize], &first[Chain::Event as usize])
+    {
+        dispatch(x.gather, x.layout, g, true)?;
+        // The gathers' counts, read by the accounting.
+        barrier(0x800, 0x800, 0x40, 0x20 | 0x40)?;
+        dispatch(x.account, x.layout, e, false)?;
+    }
+    // What they wrote, read by the draws: indices, commands, vertices.
+    barrier(0x800, 0x2 | 0x4 | 0x8, 0x40, 0x1 | 0x2 | 0x4 | 0x20)?;
     // The guest's compute state, as it was.
     if compute != 0 {
         call(driver, cmd::vkCmdBindPipeline, &[cb, 1, compute])?;
@@ -1240,33 +1487,30 @@ fn take_chunk(driver: &Driver, device: u64, pd: u64) -> Result<Slab, i32> {
     Ok(chunk)
 }
 
-/// `job` added to `cb`'s pass, or to its pending jobs where it is a
-/// secondary continuing its primary's: whether it has one to go to.
-fn push_job(driver: &Driver, cb: u64, job: [u8; JOB_SIZE]) -> Result<bool, i32> {
-    let (device, pd) = {
+/// `record` added to `cb`'s pass's chain `chain`, or to its pending
+/// records where it is a secondary continuing its primary's: whether it
+/// has one to go to.
+pub(super) fn push(driver: &Driver, cb: u64, chain: Chain, record: &[u8]) -> Result<bool, i32> {
+    debug_assert_eq!(record.len(), chain.record());
+    let k = chain as usize;
+    let (device, pd, need_chunk) = {
         let mut cbs = write(&CBS);
         let Some(c) = cbs.get_mut(&cb) else { return Ok(false) };
-        if c.pass.is_none() {
+        if !c.in_pass {
             if c.continues {
-                c.pending.push(job);
+                c.pending[k].push(record.to_vec());
                 return Ok(true);
             }
             return Ok(false);
         }
-        let devices = read(&DEVICES);
-        let pd = devices.get(&c.device).map_or(0, |d| d.pd);
-        (c.device, pd)
-    };
-    let need_chunk = {
-        let cbs = read(&CBS);
-        let c = &cbs[&cb];
-        let (_, _, jobs) = c.pass.unwrap_or_default();
-        jobs > 0 && jobs % CHUNK_JOBS == 0
+        let Some((_, _, n)) = c.pass[k] else { return Ok(false) };
+        let pd = read(&DEVICES).get(&c.device).map_or(0, |d| d.pd);
+        (c.device, pd, n > 0 && n % chain.per_chunk() == 0)
     };
     let fresh = if need_chunk { Some(take_chunk(driver, device, pd)?) } else { None };
     let mut cbs = write(&CBS);
     let Some(c) = cbs.get_mut(&cb) else { return Ok(false) };
-    let Some((first, mut last, jobs)) = c.pass else { return Ok(false) };
+    let Some((first, mut last, n)) = c.pass[k] else { return Ok(false) };
     if let Some(chunk) = fresh {
         c.chunks.push(chunk);
         let at = c.chunks[last].mapped + 16;
@@ -1274,19 +1518,19 @@ fn push_job(driver: &Driver, cb: u64, job: [u8; JOB_SIZE]) -> Result<bool, i32> 
         unsafe { (at as *mut u64).write(chunk.address) };
         last = c.chunks.len() - 1;
     }
-    let slot = jobs % CHUNK_JOBS;
-    let at = c.chunks[last].mapped + (CHUNK_HEADER + slot * JOB_SIZE) as u64;
+    let slot = n % chain.per_chunk();
+    let at = c.chunks[last].mapped + (CHUNK_HEADER + slot * chain.record()) as u64;
     // SAFETY: the chunk is mapped and `CHUNK_BYTES` long; slot is within.
     unsafe {
-        std::ptr::copy_nonoverlapping(job.as_ptr(), at as *mut u8, JOB_SIZE);
-        (c.chunks[first].mapped as *mut u32).write((jobs + 1) as u32);
+        std::ptr::copy_nonoverlapping(record.as_ptr(), at as *mut u8, record.len());
+        (c.chunks[first].mapped as *mut u32).write((n + 1) as u32);
     }
-    c.pass = Some((first, last, jobs + 1));
+    c.pass[k] = Some((first, last, n + 1));
     Ok(true)
 }
 
 /// Said once on fwe's error output: a draw drawn with the first vertex.
-fn say() {
+pub(super) fn say() {
     if !SAID.swap(true, Ordering::Relaxed) {
         eprintln!(
             "fwe: a draw in Vulkan's last-vertex mode, in a render pass instance resumed from another \
@@ -1296,7 +1540,7 @@ fn say() {
 }
 
 /// `size` bytes of `cb`'s output slabs, 4-aligned: the slab and offset.
-fn output(driver: &Driver, cb: u64, size: u64) -> Result<(Slab, u64), i32> {
+pub(super) fn output(driver: &Driver, cb: u64, size: u64) -> Result<(Slab, u64), i32> {
     let size = size.max(4).next_multiple_of(4);
     let (device, pd, fits) = {
         let cbs = read(&CBS);
@@ -1360,7 +1604,7 @@ fn table(driver: &Driver, device: u64, t: Topology, primitives: u32) -> Result<T
 }
 
 /// The device address of the guest's buffer `buffer` at `offset`.
-fn address(driver: &Driver, device: u64, buffer: u64, offset: u64) -> Result<u64, i32> {
+pub(super) fn address(driver: &Driver, device: u64, buffer: u64, offset: u64) -> Result<u64, i32> {
     let info = [u64::from(ADDRESS_INFO), 0, buffer];
     let a = device_call(
         driver,
@@ -1531,7 +1775,7 @@ fn draw(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u64, i32>
                 (dst_at / 4) as u32,
                 k,
             );
-            if !push_job(driver, cb, j)? {
+            if !push(driver, cb, Chain::Rotate, &j)? {
                 say();
                 return plain(driver, index, w);
             }
@@ -1634,14 +1878,24 @@ mod tests {
         }
     }
 
-    /// The job layout is the shader's.
+    /// Each chain's chunks are laid out as its shader reads them.
     #[test]
     fn jobs_are_laid_out_as_the_shader_reads_them() {
-        let src = include_str!("shaders/provoking.comp");
-        assert!(src.contains(&format!("const uint CHUNK_HEADER = {CHUNK_HEADER};")));
-        assert!(src.contains(&format!("const uint JOB_SIZE = {JOB_SIZE};")));
-        assert!(src.contains(&format!("const uint CHUNK_JOBS = {CHUNK_JOBS};")));
-        const { assert!(CHUNK_BYTES <= 65536) };
+        for (chain, src, size, per_chunk) in [
+            (Chain::Rotate, include_str!("shaders/provoking.comp"), "JOB_SIZE", "CHUNK_JOBS"),
+            (Chain::Gather, include_str!("shaders/xfb_gather.comp"), "JOB_SIZE", "CHUNK_JOBS"),
+            (Chain::Event, include_str!("shaders/xfb_account.comp"), "EVENT", "CHUNK_EVENTS"),
+        ] {
+            assert!(
+                src.contains(&format!("const uint CHUNK_HEADER = {CHUNK_HEADER};")),
+                "{chain:?}"
+            );
+            assert!(src.contains(&format!("const uint {size} = {};", chain.record())), "{chain:?}");
+            assert!(
+                src.contains(&format!("const uint {per_chunk} = {};", chain.per_chunk())),
+                "{chain:?}"
+            );
+        }
         let j = job(1, 2, 3, 4, 5, [6, 7, 8, 9, 10], 11, 12, 13, 14);
         let word = |at: usize| u32::from_ne_bytes(j[at..at + 4].try_into().unwrap());
         assert_eq!(u64::from_ne_bytes(j[32..40].try_into().unwrap()), 5);

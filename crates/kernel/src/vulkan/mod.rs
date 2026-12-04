@@ -106,11 +106,14 @@ pub const SLICE_NS: u64 = 5_000_000;
 /// `VkResult`s fwe gives.
 pub mod result {
     pub const SUCCESS: i32 = 0;
+    pub const NOT_READY: i32 = 1;
     pub const TIMEOUT: i32 = 2;
     pub const INCOMPLETE: i32 = 5;
     pub const ERROR_INITIALIZATION_FAILED: i32 = -3;
+    pub const ERROR_DEVICE_LOST: i32 = -4;
     pub const ERROR_LAYER_NOT_PRESENT: i32 = -6;
     pub const ERROR_EXTENSION_NOT_PRESENT: i32 = -7;
+    pub const ERROR_FEATURE_NOT_PRESENT: i32 = -8;
     pub const ERROR_FORMAT_NOT_SUPPORTED: i32 = -11;
     pub const ERROR_INCOMPATIBLE_DRIVER: i32 = -9;
     pub const ERROR_UNKNOWN: i32 = -13;
@@ -281,12 +284,12 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
             if w[1] != 0 {
                 return vk(result::ERROR_LAYER_NOT_PRESENT);
             }
-            let f = objects::function(driver, index, w[0]).ok_or(errno::EINVAL)?;
-            let list = host_extensions(|count, props| {
-                // SAFETY: the driver's function, with valid out-parameters.
-                unsafe { generated::call(index, f, &words(&[w[0], 0, count, props])) as i32 }
-            });
-            vk(give_extensions(w[2], w[3], &offered(&list, Level::Device)))
+            let list = device_extensions(driver, w[0]).ok_or(errno::EINVAL)?;
+            let mut list = offered(&list, Level::Device);
+            if xfb::possible(driver, w[0]) {
+                list.push((xfb::EXTENSION.to_bytes().to_vec(), xfb::EXTENSION_VERSION));
+            }
+            vk(give_extensions(w[2], w[3], &list))
         }
         cmd::vkCreateInstance => objects::create_instance(driver, w),
         cmd::vkCreateDevice => objects::create_device(driver, w),
@@ -303,11 +306,13 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
             let r = plain(driver, index, w)?;
             null::features(driver, w[0], w[1]);
             provoking::features(driver, w[0], w[1]);
+            xfb::features(driver, w[0], w[1]);
             Ok(r)
         }
         cmd::vkGetPhysicalDeviceProperties2 | cmd::vkGetPhysicalDeviceProperties2KHR => {
             let r = plain(driver, index, w)?;
             provoking::properties(driver, w[0], w[1]);
+            xfb::properties(driver, w[0], w[1]);
             Ok(r)
         }
         cmd::vkUpdateDescriptorSets
@@ -316,13 +321,19 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
         | cmd::vkCmdPushDescriptorSetWithTemplate
         | cmd::vkCmdPushDescriptorSet2
         | cmd::vkCmdPushDescriptorSetWithTemplate2
-        | cmd::vkCmdBindVertexBuffers
-        | cmd::vkCmdBindVertexBuffers2
         | cmd::vkCreateDescriptorUpdateTemplate
         | cmd::vkDestroyDescriptorUpdateTemplate => null::call(driver, index, w),
         cmd::vkGetPhysicalDeviceImageFormatProperties
         | cmd::vkGetPhysicalDeviceImageFormatProperties2
         | cmd::vkGetPhysicalDeviceImageFormatProperties2KHR => hostcopy::query(driver, index, w),
+        cmd::vkCmdBindVertexBuffers
+        | cmd::vkCmdBindVertexBuffers2
+        | cmd::vkCmdBindVertexBuffers2EXT => {
+            if provoking::any() {
+                xfb::track_vertex(index, w);
+            }
+            null::call(driver, index, w)
+        }
         cmd::vkWaitForFences
         | cmd::vkWaitSemaphores
         | cmd::vkWaitSemaphoresKHR
@@ -378,6 +389,16 @@ fn monotonic_ns() -> u64 {
     // SAFETY: a valid out-parameter.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+/// The driver's extensions of physical device `pd`.
+pub(super) fn device_extensions(driver: &driver::Driver, pd: u64) -> Option<Vec<(Vec<u8>, u32)>> {
+    let index = cmd::vkEnumerateDeviceExtensionProperties;
+    let f = objects::function(driver, index, pd)?;
+    Some(host_extensions(|count, props| {
+        // SAFETY: the driver's function, with valid out-parameters.
+        unsafe { generated::call(index, f, &words(&[pd, 0, count, props])) as i32 }
+    }))
 }
 
 /// The driver's extensions, from its enumeration function `enumerate`
