@@ -3432,6 +3432,8 @@ sequenceDiagram
 | Linux | macOS | fwe (`crates/kernel/src/term.rs`, `sys_ioctl`) |
 |---|---|---|
 | `TCGETS`, `TCSETS`/`TCSETSW`/`TCSETSF` | `tcgetattr`, `tcsetattr(TCSANOW / TCSADRAIN / TCSAFLUSH)` | translated field by field |
+| a drain (`TCSETSW`, `TCSETSF`, `TCSBRK`'s `tcdrain`) on a pty: done once the output is in the pty's buffer, never waiting for the other side to read it | `TCSADRAIN`/`TCSAFLUSH`, `tcdrain`: wait until the other side has read all of it | on a pty, Linux's: `TCSETSW` is `TCSANOW`, `TCSETSF` is `TCSANOW` with the input thrown away, `tcdrain` and a break return at once (a shell restoring its settings after a command line goes on to run the command while the terminal has not read the line's echo yet, so a Ctrl-C typed then reaches the command); other terminals drain as the host's do |
+| `TCXONC` (`tcflow`), `TCFLSH` (`tcflush`), `TCSBRK`/`TCSBRKP` (`tcsendbreak`) | `tcflow`, `tcflush`, `tcsendbreak`, their arguments numbered otherwise | the arguments mapped by name; one Linux has not is `EINVAL` |
 | 32-bit flag words | 64-bit `tcflag_t`, other bit positions | each flag both have mapped by name; `CSIZE` mapped |
 | `c_cc[19]` in Linux's order, a character disabled as 0 | `c_cc[20]` in another order, with `VSTATUS` and `VDSUSP`, a character disabled as `0xff` (`_POSIX_VDISABLE`), 0 being NUL | the 16 characters both have mapped by name, a disabled one as each kernel has it (`VMIN` and `VTIME` are counts, kept as they are); a guest's `TCSETS` disables the macOS-only ones |
 | baud in `c_cflag` | `c_ispeed`/`c_ospeed` | reported as `B38400`; set to 38400 |

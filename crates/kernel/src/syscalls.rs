@@ -1782,6 +1782,9 @@ impl<P: Platform> Kernel<P> {
                 ioctl::TCSETS | ioctl::TCSETSW | ioctl::TCSETSF => {
                     crate::term::tcsetattr(fd, req, arg)
                 }
+                ioctl::TCSBRK | ioctl::TCSBRKP => crate::term::tcsbrk(fd, req, arg),
+                ioctl::TCXONC => crate::term::tcxonc(fd, arg),
+                ioctl::TCFLSH => crate::term::tcflsh(fd, arg),
                 ioctl::TIOCSWINSZ => {
                     let ws: Winsize = guest!(uaccess::read(arg));
                     let mut h: libc::winsize = std::mem::zeroed();

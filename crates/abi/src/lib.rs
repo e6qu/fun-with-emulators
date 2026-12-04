@@ -598,6 +598,14 @@ pub mod ioctl {
     pub const TCSETS: u64 = 0x5402;
     pub const TCSETSW: u64 = 0x5403;
     pub const TCSETSF: u64 = 0x5404;
+    /// `tcdrain` (a non-zero argument) or `tcsendbreak` (zero).
+    pub const TCSBRK: u64 = 0x5409;
+    /// `tcflow`: output or input stopped or restarted.
+    pub const TCXONC: u64 = 0x540a;
+    /// `tcflush`: queued input or output thrown away.
+    pub const TCFLSH: u64 = 0x540b;
+    /// POSIX's `tcsendbreak` (its argument in tenths of a second).
+    pub const TCSBRKP: u64 = 0x5425;
     pub const TIOCGPGRP: u64 = 0x540f;
     pub const TIOCSPGRP: u64 = 0x5410;
     pub const TIOCGWINSZ: u64 = 0x5413;
@@ -1004,6 +1012,16 @@ pub mod term {
     pub const TERMIOS_SIZE: usize = 36;
     /// Number of control characters.
     pub const NCCS: usize = 19;
+
+    // `tcflow`'s actions (`TCXONC`'s argument).
+    pub const TCOOFF: u64 = 0;
+    pub const TCOON: u64 = 1;
+    pub const TCIOFF: u64 = 2;
+    pub const TCION: u64 = 3;
+    // `tcflush`'s queues (`TCFLSH`'s argument).
+    pub const TCIFLUSH: u64 = 0;
+    pub const TCOFLUSH: u64 = 1;
+    pub const TCIOFLUSH: u64 = 2;
 
     // c_iflag
     pub const IGNBRK: u32 = 0x0001;
