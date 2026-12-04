@@ -636,8 +636,16 @@ def vkcube_ms(cmd, env=None):
 
 VK_SUBMIT = "Vulkan submission round trip (us)"
 VK_FRAME = "Vulkan frame made and read (us)"
+VK_DRAWS = "Vulkan pass of 100 draws recorded and drawn (us)"
+VK_DRAWS_LAST = "Vulkan pass of 100 draws, flat from the last vertex (us)"
+VK_DRAWS_XFB = "Vulkan pass of 100 draws, captured by transform feedback (us)"
 # Each row's mode of tools/bench/vkbench.c, and its count.
-VKBENCH = {VK_SUBMIT: ("submit", "3000"), VK_FRAME: ("frame", "1000")}
+VKBENCH = {VK_SUBMIT: ("submit", "3000"), VK_FRAME: ("frame", "1000"),
+           VK_DRAWS: ("draws", "1000")}
+# fwe's own on MoltenVK, which has neither natively: under fwe alone,
+# beside VK_DRAWS (the same pass without them), the difference fwe's
+# compute prologue and capture draws.
+VKBENCH_FWE = {VK_DRAWS_LAST: ("draws-last", "1000"), VK_DRAWS_XFB: ("draws-xfb", "1000")}
 
 
 def vulkan(a, fwe, guest_env, results):
@@ -661,6 +669,13 @@ def vulkan(a, fwe, guest_env, results):
         results["macOS"][row] = best(lambda: float(subprocess.run(
             [a.vkbench_native, *args, os.path.join(a.brew, "lib/libvulkan.1.dylib")],
             env=icd, check=True, capture_output=True, text=True).stdout.split()[-1]))
+    for row, args in VKBENCH_FWE.items():
+        results["fwe"][row] = best(lambda: run_bench(guest[:-1], guest[-1], list(args)))
+        r = subprocess.run(guest[:2] + ["FWE_TIMING=1"] + guest[2:] + list(args),
+                           capture_output=True, text=True, errors="replace", timeout=600)
+        for line in r.stderr.splitlines():
+            if "timing: exit:" in line:
+                print(f"{row}: {line}", flush=True)
     ours = (guest_env + [f"DISPLAY={os.environ['DISPLAY']}"] + gpu_env(a.brew) + fwe
             + ["--root", root, os.path.join(root, "usr/bin/vkcube"), "--wsi", "xcb"] + VKCUBE_ARGS)
     results["fwe"][VKCUBE] = vkcube_ms(ours)
