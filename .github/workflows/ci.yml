@@ -133,31 +133,7 @@ jobs:
       # with their faulting thread's registers and frames.
       - if: failure()
         run: |
-          python3 - ~/Library/Logs/DiagnosticReports/fwe*.ips <<'PY' || true
-          import json, os, sys
-          shown = 0
-          for f in sorted(sys.argv[1:], key=os.path.getmtime, reverse=True):
-              try:
-                  r = json.loads(open(f).read().split("\n", 1)[1])
-              except (OSError, ValueError, IndexError):
-                  continue
-              imgs, th = r["usedImages"], r["threads"][r["faultingThread"]]
-              frames = [(imgs[fr["imageIndex"]].get("name"), fr.get("symbol"), fr.get("imageOffset", 0))
-                        for fr in th["frames"]]
-              ex = r.get("exception", {})
-              if any(s and "kill_self" in s for _, s, _ in frames):
-                  print(f"{f}: {ex.get('signal')}, the guest's (kill_self)")
-                  continue
-              if shown == 10:
-                  continue
-              shown += 1
-              print(f"=== {f} (parent {r.get('parentProc')} {r.get('parentPid')})")
-              print(ex, r.get("termination", {}).get("indicator"))
-              print("state", {k: v for k, v in th.get("threadState", {}).items()
-                              if k in ("pc", "lr", "sp", "far", "esr", "x")})
-              for name, sym, off in frames[:25]:
-                  print(name, sym, hex(off))
-          PY
+          python3 tools/crash-reports.py ~/Library/Logs/DiagnosticReports/fwe*.ips || true
       # The whole trace of a container engine's step that failed.
       - if: failure()
         uses: actions/upload-artifact@v4
@@ -325,6 +301,13 @@ jobs:
           FWE_SOUND_TESTS: "1"
           # The display's Xwayland's calls, for a test's failure report.
           FWE_DISPLAY_TRACE: "1"
+      # Where fwe itself crashed (tools/crash-reports.py), and the reports
+      # kept with the programs' records.
+      - if: failure()
+        run: |
+          python3 tools/crash-reports.py ~/Library/Logs/DiagnosticReports/fwe*.ips || true
+          mkdir -p target/tmp/display/crash-reports
+          cp ~/Library/Logs/DiagnosticReports/fwe* target/tmp/display/crash-reports/ 2>/dev/null || true
       # What each program said, its calls and its screenshots.
       - if: failure()
         uses: actions/upload-artifact@v4
