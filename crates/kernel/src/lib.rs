@@ -18,6 +18,7 @@
 //! elsewhere, which [`uaccess`] translates.
 
 pub mod acct;
+pub mod addon;
 pub mod aio;
 #[cfg(test)]
 mod alone;
