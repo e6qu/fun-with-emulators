@@ -100,8 +100,12 @@ const MANIFEST_TYPES: [&str; 2] = [
     "application/vnd.docker.distribution.manifest.v2+json",
 ];
 
-/// The extended attribute of a root that records its image.
+/// The extended attribute of a root that records its image (Linux's
+/// names take a namespace: a user's, there).
+#[cfg(target_os = "macos")]
 const RECORD: &str = "org.fwe.image";
+#[cfg(not(target_os = "macos"))]
+const RECORD: &str = "user.org.fwe.image";
 
 /// What a root fwe pulled was made from.
 #[derive(Debug, PartialEq, Eq)]
