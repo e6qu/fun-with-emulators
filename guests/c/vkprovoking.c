@@ -3,7 +3,7 @@
  * lists and strips), drawn by each kind of draw (vkCmdDraw, vkCmdDrawIndexed
  * of 16- and 32-bit indices, a strip's restart, vkCmdDrawIndirect,
  * vkCmdDrawIndexedIndirect of one draw and of two, and
- * vkCmdDrawIndexedIndirectCount), into an image of 32-bit integers: the
+ * vkCmdDrawIndexedIndirectCount where the device has it), into an image of 32-bit integers: the
  * fragment shader writes its flat input, the vertex index of the vertex
  * that gave it, and each primitive's is read back where it is drawn. A
  * pipeline in the first-vertex mode draws its first vertex's. Each case
@@ -353,13 +353,15 @@ int main(void) {
     features(gpu, &f2);
     printf("last-vertex provoking: %u\n", pf.last);
     printf("indirect count: %u, multiple indirect draws: %u, dynamic rendering: %u\n", f12.f[1], f2.f[9], f13.f[12]);
-    if (!pf.last || !f12.f[1] || !f2.f[9] || !f13.f[12])
+    if (!pf.last || !f2.f[9] || !f13.f[12])
         return 1;
-    /* Only what the test uses. */
+    /* Only what the test uses: draws with a count where the device has
+     * them (a Mac's virtual GPU has not). */
+    unsigned indirect_count = f12.f[1];
     memset(f2.f, 0, sizeof f2.f);
     f2.f[9] = 1;
     memset(f12.f, 0, sizeof f12.f);
-    f12.f[1] = 1;
+    f12.f[1] = indirect_count;
     memset(f13.f, 0, sizeof f13.f);
     f13.f[12] = 1;
     pf.last = 1, pf.xfb = 0;
@@ -433,7 +435,8 @@ int main(void) {
     }
     u64 list = make_pipeline(vert, frag, 3, 0, 1);
     run("last", &TOPOLOGIES[0], list, INDEXED_INDIRECT_TWO, 1);
-    run("last", &TOPOLOGIES[0], list, INDEXED_INDIRECT_COUNT, 1);
+    if (indirect_count)
+        run("last", &TOPOLOGIES[0], list, INDEXED_INDIRECT_COUNT, 1);
     u64 restart = make_pipeline(vert, frag, 4, 1, 1);
     run("last", &RESTART, restart, INDEXED16, 1);
     run("last", &RESTART, restart, INDEXED32, 1);

@@ -3,7 +3,8 @@
  * two buffers for each topology (points, line lists and strips, triangle
  * lists, strips and fans), drawn by each kind of draw (vkCmdDraw,
  * vkCmdDrawIndexed of 16- and 32-bit indices, a strip's restart,
- * vkCmdDrawIndirect, vkCmdDrawIndexedIndirect, vkCmdDrawIndirectCount),
+ * vkCmdDrawIndirect, vkCmdDrawIndexedIndirect, and vkCmdDrawIndirectCount
+ * where the device has it),
  * with instances; then a buffer too small for the draw (whole primitives
  * only, and a query's primitives written and needed), counter buffers
  * resuming a capture in a second render pass, and a draw rasterized while
@@ -512,12 +513,14 @@ int main(void) {
     FN(void (*)(void *, struct properties2 *), "vkGetPhysicalDeviceProperties2")(gpu, &p2);
     printf("transform feedback: %u\n", xf.xfb);
     printf("buffers: %u, queries: %u, indirect count: %u, dynamic rendering: %u\n", xp.buffers, xp.queries, f12.f[1], f13.f[12]);
-    if (!xf.xfb || xp.buffers < 2 || !xp.queries || !f12.f[1] || !f13.f[12])
+    if (!xf.xfb || xp.buffers < 2 || !xp.queries || !f13.f[12])
         return 1;
-    /* Only what the test uses. */
+    /* Only what the test uses: draws with a count where the device has
+     * them (a Mac's virtual GPU has not). */
+    unsigned indirect_count = f12.f[1];
     memset(f2.f, 0, sizeof f2.f);
     memset(f12.f, 0, sizeof f12.f);
-    f12.f[1] = 1;
+    f12.f[1] = indirect_count;
     memset(f13.f, 0, sizeof f13.f);
     f13.f[12] = 1;
     xf.streams = 0;
@@ -609,7 +612,7 @@ int main(void) {
         const struct topology *t = &TOPOLOGIES[i];
         u64 p = make_pipeline(vert, t->vk, 0, 1);
         for (enum kind k = DRAW; k <= INDIRECT_COUNT; k++)
-            if (k != RESTARTED)
+            if (k != RESTARTED && (k != INDIRECT_COUNT || indirect_count))
                 run(t, p, k);
     }
     u64 strip = make_pipeline(vert, 4, 1, 1);

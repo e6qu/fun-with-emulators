@@ -14544,7 +14544,9 @@ fn alpine_display_last_vertex_provoking_on_the_gpu() {
     std::fs::copy(&prog, root.0.join("usr/bin/vkprovoking")).unwrap();
     let out = display_output(&x, "vkprovoking", &root, &["/usr/bin/vkprovoking"], &FWE_VULKAN, 120);
     assert!(out.starts_with("last-vertex provoking: 1\n"), "{out}");
-    assert!(out.ends_with("31 of 31 cases ok\n"), "{out}");
+    // A draw with a count only where the device has them.
+    let cases = if out.contains("indirect count: 1") { 31 } else { 30 };
+    assert!(out.ends_with(&format!("{cases} of {cases} cases ok\n")), "{out}");
 }
 
 /// Vulkan's transform feedback on the Mac's GPU, whose driver (MoltenVK)
@@ -14561,7 +14563,10 @@ fn alpine_display_transform_feedback_on_the_gpu() {
     std::fs::copy(&prog, root.0.join("usr/bin/vkxfb")).unwrap();
     let out = display_output(&x, "vkxfb", &root, &["/usr/bin/vkxfb"], &FWE_VULKAN, 120);
     assert!(out.starts_with("transform feedback: 1\n"), "{out}");
-    assert!(out.ends_with("40 of 40 cases ok\n"), "{out}");
+    // Draws with a count (one for each topology) only where the device
+    // has them.
+    let cases = if out.contains("indirect count: 1") { 40 } else { 34 };
+    assert!(out.ends_with(&format!("{cases} of {cases} cases ok\n")), "{out}");
 }
 
 /// vkcube draws its cube with Vulkan on the Mac's GPU (fwe's driver, its
