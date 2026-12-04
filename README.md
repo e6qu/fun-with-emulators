@@ -65,8 +65,9 @@ What runs unmodified, its output checked in CI:
   Vulkan (`vkcube`) and OpenGL (`glxgears`, through Zink) on the Mac's
   GPU, through fwe's own Vulkan driver; Extreme Tux Racer and Xonotic.
 - **Sound, natively:** PulseAudio's, ALSA's and PipeWire's programs play
-  through PulseAudio on the Mac; games play their music, browsers their
-  videos' sound.
+  on the Mac's output and record from its input through fwe's own
+  PulseAudio server; games play their music, browsers their videos'
+  sound.
 - **Browsers and applications, natively:** Chromium and Firefox with
   their sandboxes, showing pages and playing video; Electron, Visual
   Studio Code and Zed editing files; Tauri and Wails apps, built under fwe,
@@ -98,9 +99,8 @@ programs, containers and what does not work.
 
 Programs with windows draw on XQuartz (`brew install --cask xquartz`,
 then log out and back in, so programs get its `DISPLAY`). Their sound
-plays through PulseAudio on the Mac (`brew install pulseaudio`, then
-`brew services start pulseaudio`), which fwe hands them as it hands them
-XQuartz's display. Each example runs a userland's programs with a Linux
+plays on the Mac's output through fwe's sound server, installed with
+`fwe`. Each example runs a userland's programs with a Linux
 environment (`env -i`), as the
 [user guide](docs/user-guide.md#a-linux-userland) explains. CI runs every
 example as written here, on XQuartz, and checks that its window draws

@@ -1800,14 +1800,21 @@ screen, Xvfb without one), and fwe hands the guest the one fwe's own
 
 A Linux program plays sound through a sound server it reaches by a Unix
 socket (PulseAudio, or PipeWire's PulseAudio layer), or through ALSA's
-devices. macOS has neither, but runs PulseAudio (Homebrew's, playing on
-CoreAudio). fwe hands the guest the Mac's server as the system-wide one
-(`crates/kernel/src/pulse.rs`):
+devices. macOS has neither: its sound is CoreAudio's. fwe's sound add-on
+(`fwe-sound`, installed beside fwe, `crates/sound`) is a PulseAudio
+server: it speaks PulseAudio's native protocol, plays on the Mac's
+default output and records from its default input, following the device
+the Mac's settings choose as it changes. Where it is installed, the
+guest's PulseAudio sockets reach it (unless the guest's root has a socket
+of its own there), and no other server is relayed. Without it, macOS
+runs PulseAudio (Homebrew's, playing on CoreAudio), and fwe hands the
+guest that server as the system-wide one (`crates/kernel/src/pulse.rs`):
 
 | Linux | macOS | fwe |
 |---|---|---|
-| a client finds its server by `PULSE_SERVER`, its user's runtime directory, then the system server's socket `/run/pulse/native` | Homebrew's server's socket at `~/.config/pulse/HOST-runtime/native`, or where `PULSE_SERVER` names one | the system server's socket, `/run/pulse/native` or `/var/run/pulse/native`, in any root, reaches the Mac's server: the one fwe's `PULSE_SERVER` names (a Unix socket), else the default one; where fwe's names one, the guest's `PULSE_SERVER` is `unix:/run/pulse/native` |
-| the client's `AUTH`: its cookie, and shared memory and memfds offered for the sound | the server knows a client only by its cookie (it takes no socket credentials), and maps no segment of fwe's | the first packet goes with the Mac user's cookie (fwe's `PULSE_COOKIE`, else `.config/pulse/cookie` in the user's home) and no shared memory offered: the sound travels over the socket; the guest's environment has no `PULSE_COOKIE` of fwe's, a path of the Mac's |
+| a client finds its server by `PULSE_SERVER`, its user's runtime directory (`$XDG_RUNTIME_DIR/pulse/native`), then the system server's socket `/run/pulse/native` | fwe's server's socket, in fwe's directory for the user; without it, Homebrew's server's socket at `~/.config/pulse/HOST-runtime/native`, or where `PULSE_SERVER` names one | the system server's socket (`/run/pulse/native`, `/var/run/pulse/native`) and each user's runtime directory's (`/run/user/UID/pulse/native`), in any root, reach fwe's server. Without it, the system server's socket reaches the Mac's server: the one fwe's `PULSE_SERVER` names (a Unix socket), else the default one. Where fwe's environment names a server, the guest's `PULSE_SERVER` is `unix:/run/pulse/native` |
+| the client's `AUTH`: its cookie, and shared memory and memfds offered for the sound | fwe's server takes any client of its socket, which only the user reaches; Homebrew's knows a client only by its cookie (it takes no socket credentials), and maps no segment of fwe's | fwe's server: the first packet goes as it is, and the server accepts no shared memory: the sound travels over the socket. The Mac's: the first packet goes with the Mac user's cookie (fwe's `PULSE_COOKIE`, else `.config/pulse/cookie` in the user's home) and no shared memory offered. The guest's environment has no `PULSE_COOKIE` of fwe's, a path of the Mac's |
+| a server's sinks and sources: a sink for each output device, its monitor source, a source for each input | the default output and input devices, chosen in System Settings, each of its own format | fwe's server: one sink, `fwe`, on the default output, its monitor `fwe.monitor` exactly what the sink plays, and one source, `fwe.input`, the default input; a stream of any of PulseAudio's sample formats and rates and up to 32 channels, converted to the sink's 32-bit float stereo at 48 kHz, which CoreAudio converts to the device's |
 | ALSA's programs: a device in `/dev/snd`, or ALSA's PulseAudio plugin (`-D pulse`) | no ALSA | no `/dev/snd`: they play through the plugin |
 | PipeWire's programs: the PipeWire daemon, which plays on ALSA or forwards to a PulseAudio server (`libpipewire-module-pulse-tunnel`) | none | the daemon in the guest, with its PulseAudio tunnel to the system server's socket |
 
