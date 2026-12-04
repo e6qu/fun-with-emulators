@@ -223,12 +223,16 @@ pub fn pull(image: &str, dir: &Path) -> Result<(), String> {
     };
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let cache = layer_cache()?;
+    // Held shared while this pull runs: what it downloads is not pruned
+    // under it ([`prune`]).
+    let in_use = cache_lock(&cache, USE_LOCK, false, true)?;
     // Downloads beside the root, on its volume, removed when done.
     let work = beside(dir, "fwe-pull");
     let _ = remove_tree(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let result = pull_into(&r, image, dir, &work, &cache, had.as_ref());
     let _ = remove_tree(&work);
+    drop(in_use);
     if result.is_ok() {
         prune(&cache, dir)?;
     }
@@ -263,28 +267,83 @@ fn remove_tree(path: &Path) -> std::io::Result<()> {
     std::fs::remove_dir(path)
 }
 
-/// Keep in `cache` only the layers some root's record names. The roots are
-/// known from `cache`'s list of them (`roots`), to which `dir` is added;
-/// a listed root whose record is gone is dropped from the list.
-fn prune(cache: &Path, dir: &Path) -> Result<(), String> {
-    let list = cache.join("roots");
-    let mut roots: Vec<PathBuf> =
-        std::fs::read_to_string(&list).unwrap_or_default().lines().map(PathBuf::from).collect();
-    let dir = std::fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    if !roots.contains(&dir) {
-        roots.push(dir);
+/// The lock a pull holds shared on the layer cache while it runs, and
+/// [`prune`] takes alone.
+const USE_LOCK: &str = "lock";
+/// The lock of the cache's list of roots.
+const LIST_LOCK: &str = "roots.lock";
+/// The cache's list of the roots whose layers it keeps.
+const ROOTS: &str = "roots";
+
+/// Lock file `name` of `cache`: exclusively, or shared; waiting for it, or
+/// `None` where `wait` is false and it is held otherwise. The lock goes as
+/// the file returned closes.
+fn cache_lock(
+    cache: &Path,
+    name: &str,
+    exclusive: bool,
+    wait: bool,
+) -> Result<Option<std::fs::File>, String> {
+    let path = cache.join(name);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let how = if exclusive { libc::LOCK_EX } else { libc::LOCK_SH };
+    let how = if wait { how } else { how | libc::LOCK_NB };
+    loop {
+        // SAFETY: a plain host call on the file's descriptor.
+        if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), how) } == 0 {
+            return Ok(Some(file));
+        }
+        let e = std::io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::EINTR) => {}
+            Some(libc::EWOULDBLOCK) if !wait => return Ok(None),
+            _ => return Err(format!("{}: {e}", path.display())),
+        }
     }
+}
+
+/// Add `dir` to `cache`'s list of roots (`roots`), and keep in `cache` only
+/// the layers some listed root's record names, a listed root whose record
+/// is gone dropped from the list. Pulls running at once share the cache:
+/// it is pruned only once none uses it, by the last to end.
+fn prune(cache: &Path, dir: &Path) -> Result<(), String> {
+    let list = cache.join(ROOTS);
+    let read = || -> Vec<PathBuf> {
+        std::fs::read_to_string(&list).unwrap_or_default().lines().map(PathBuf::from).collect()
+    };
+    let write = |roots: &[PathBuf]| {
+        let text: String = roots.iter().map(|r| format!("{}\n", r.display())).collect();
+        std::fs::write(&list, text).map_err(|e| format!("{}: {e}", list.display()))
+    };
+    let dir = std::fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    {
+        let _list = cache_lock(cache, LIST_LOCK, true, true)?;
+        let mut roots = read();
+        if !roots.contains(&dir) {
+            roots.push(dir);
+            write(&roots)?;
+        }
+    }
+    let Some(_alone) = cache_lock(cache, USE_LOCK, true, false)? else { return Ok(()) };
+    let _list = cache_lock(cache, LIST_LOCK, true, true)?;
     let records: Vec<(PathBuf, Record)> =
-        roots.into_iter().filter_map(|r| Record::of(&r).map(|rec| (r, rec))).collect();
-    let text: String = records.iter().map(|(r, _)| format!("{}\n", r.display())).collect();
-    std::fs::write(&list, text).map_err(|e| format!("{}: {e}", list.display()))?;
+        read().into_iter().filter_map(|r| Record::of(&r).map(|rec| (r, rec))).collect();
+    write(&records.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>())?;
     let named = records.iter().flat_map(|(_, rec)| rec.layers.iter()).filter_map(|l| digest_hex(l));
     let keep: std::collections::HashSet<&str> = named.collect();
     for entry in std::fs::read_dir(cache).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name != "roots" && !keep.contains(name.trim_end_matches(".part")) {
+        // A layer's name is its digest's hex; a download's, that and
+        // `.part-PID`.
+        let layer = name.split('.').next().unwrap_or_default();
+        if ![USE_LOCK, LIST_LOCK, ROOTS].contains(&&*name) && !keep.contains(layer) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -522,7 +581,8 @@ impl Registry<'_> {
         if kept.exists() && sha256(&kept)? == hex {
             return Ok(kept);
         }
-        let part = self.cache.join(format!("{hex}.part"));
+        // This process's own download: another might fetch the same layer.
+        let part = self.cache.join(format!("{hex}.part-{}", std::process::id()));
         self.get(&self.url(&format!("blobs/{digest}")), &[], &part)?;
         let size = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
         if sha256(&part)? != hex {
@@ -1004,14 +1064,20 @@ mod tests {
         for c in ['a', 'b'] {
             std::fs::write(cache.join(hex(c)), "layer").unwrap();
         }
-        std::fs::write(cache.join(format!("{}.part", hex('c'))), "half").unwrap();
+        std::fs::write(cache.join(format!("{}.part-1", hex('c'))), "half").unwrap();
+        // A pull using the cache meanwhile: its layers are not pruned yet,
+        // but the root is listed.
+        let using = cache_lock(&cache, USE_LOCK, false, true).unwrap();
+        prune(&cache, &one).unwrap();
+        assert!(cache.join(hex('b')).exists());
+        drop(using);
         prune(&cache, &one).unwrap();
         let mut left: Vec<String> = std::fs::read_dir(&cache)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, [hex('a'), "roots".to_string()]);
+        assert_eq!(left, [hex('a'), "lock".into(), "roots".into(), "roots.lock".into()]);
         let roots = std::fs::read_to_string(cache.join("roots")).unwrap();
         assert_eq!(roots, format!("{}\n", std::fs::canonicalize(&one).unwrap().display()));
         remove_tree(&base).unwrap();
