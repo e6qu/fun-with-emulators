@@ -23,12 +23,13 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent,
-    NSEventModifierFlags, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
+    NSEventModifierFlags, NSPasteboard, NSPasteboardTypeHTML, NSPasteboardTypePNG,
+    NSPasteboardTypeString, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
     NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSDictionary, NSNotification, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
-    NSString,
+    NSData, NSDictionary, NSNotification, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect,
+    NSSize, NSString,
 };
 use objc2_quartz_core::{CALayer, CATransaction};
 use std::cell::{Cell, RefCell};
@@ -47,6 +48,8 @@ thread_local! {
     static WINDOWS: RefCell<HashMap<WindowId, Shown>> = RefCell::new(HashMap::new());
     /// The surfaces' contents, by the compositor's id.
     static SURFACES: RefCell<HashMap<SurfaceId, Image>> = RefCell::new(HashMap::new());
+    /// The pasteboard's change count as fwe last read or wrote it.
+    static PASTEBOARD_SEEN: Cell<isize> = const { Cell::new(-1) };
     /// The last press in a window: the event a drag the program asks for
     /// starts from.
     static LAST_DOWN: RefCell<Option<Retained<NSEvent>>> = const { RefCell::new(None) };
@@ -396,6 +399,10 @@ define_class!(
 
         #[unsafe(method(windowDidBecomeKey:))]
         fn window_did_become_key(&self, _notification: &NSNotification) {
+            // What the user copied elsewhere is the programs' to paste.
+            if let Some(items) = pasteboard_changed() {
+                send(FromUi::Clipboard { items });
+            }
             send(FromUi::Focused { window: self.ivars().window, focused: true });
         }
 
@@ -534,7 +541,56 @@ fn handle(mtm: MainThreadMarker, msg: ToUi) {
         ToUi::Forget { surface } => {
             SURFACES.with_borrow_mut(|s| s.remove(&surface));
         }
+        ToUi::Clipboard { items } => to_pasteboard(&items),
     }
+}
+
+/// The forms a program's text is offered in, from the Mac's.
+const TEXT_FORMS: [&str; 5] =
+    ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT", "STRING"];
+
+/// The Mac's pasteboard types, and the forms programs name them by.
+fn pasteboard_types() -> [(&'static NSString, &'static [&'static str]); 3] {
+    // SAFETY: AppKit's constant strings, valid for the process's life.
+    unsafe {
+        [
+            (NSPasteboardTypeString, &TEXT_FORMS[..]),
+            (NSPasteboardTypeHTML, &["text/html"][..]),
+            (NSPasteboardTypePNG, &["image/png"][..]),
+        ]
+    }
+}
+
+/// A program's selection onto the Mac's pasteboard: its text (the first of
+/// its text forms), HTML and PNG.
+fn to_pasteboard(items: &[(String, Vec<u8>)]) {
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    for (kind, forms) in pasteboard_types() {
+        let item = forms.iter().find_map(|f| items.iter().find(|(form, _)| form == f));
+        if let Some((_, bytes)) = item {
+            board.setData_forType(Some(&NSData::with_bytes(bytes)), kind);
+        }
+    }
+    PASTEBOARD_SEEN.set(board.changeCount());
+}
+
+/// The Mac's pasteboard, as programs' forms, if it changed since fwe last
+/// read or wrote it.
+fn pasteboard_changed() -> Option<Vec<(String, Vec<u8>)>> {
+    let board = NSPasteboard::generalPasteboard();
+    let count = board.changeCount();
+    if PASTEBOARD_SEEN.replace(count) == count {
+        return None;
+    }
+    let mut items = Vec::new();
+    for (kind, forms) in pasteboard_types() {
+        if let Some(data) = board.dataForType(kind) {
+            let bytes = data.to_vec();
+            items.extend(forms.iter().map(|f| (f.to_string(), bytes.clone())));
+        }
+    }
+    Some(items)
 }
 
 fn with_window(window: WindowId, f: impl FnOnce(&Shown)) {

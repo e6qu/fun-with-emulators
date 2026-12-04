@@ -18,8 +18,9 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 use wayland_client::protocol::{
-    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
-    wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer,
+    wl_data_source, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::decoration::zv1::client::{
@@ -38,6 +39,9 @@ struct Client {
     wm: Option<xdg_wm_base::XdgWmBase>,
     seat: Option<wl_seat::WlSeat>,
     decorations: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
+    data: Option<wl_data_device_manager::WlDataDeviceManager>,
+    /// The selection offered last.
+    offer: Option<wl_data_offer::WlDataOffer>,
     configures: Vec<u32>,
     seen: Vec<String>,
 }
@@ -61,6 +65,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "zxdg_decoration_manager_v1" => {
                     c.decorations = Some(registry.bind(name, 1, qh, ()))
                 }
+                "wl_data_device_manager" => c.data = Some(registry.bind(name, 3, qh, ())),
                 _ => {}
             }
         }
@@ -255,7 +260,63 @@ impl Dispatch<wl_callback::WlCallback, ()> for Client {
     }
 }
 
+impl Dispatch<wl_data_device::WlDataDevice, ()> for Client {
+    fn event(
+        c: &mut Self,
+        _: &wl_data_device::WlDataDevice,
+        event: wl_data_device::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_data_device::Event::Selection { id } = event {
+            c.seen.push(format!("selection {}", if id.is_some() { "offered" } else { "none" }));
+            c.offer = id;
+        }
+    }
+
+    wayland_client::event_created_child!(Client, wl_data_device::WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, ()),
+    ]);
+}
+
+impl Dispatch<wl_data_offer::WlDataOffer, ()> for Client {
+    fn event(
+        c: &mut Self,
+        _: &wl_data_offer::WlDataOffer,
+        event: wl_data_offer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_data_offer::Event::Offer { mime_type } = event {
+            c.seen.push(format!("offer {mime_type}"));
+        }
+    }
+}
+
+impl Dispatch<wl_data_source::WlDataSource, ()> for Client {
+    fn event(
+        c: &mut Self,
+        _: &wl_data_source::WlDataSource,
+        event: wl_data_source::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_source::Event::Send { mime_type, fd } => {
+                std::fs::File::from(fd).write_all(b"copied").unwrap();
+                c.seen.push(format!("sent {mime_type}"));
+            }
+            wl_data_source::Event::Cancelled => c.seen.push("source cancelled".into()),
+            _ => {}
+        }
+    }
+}
+
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
+delegate_noop!(Client: ignore wl_data_device_manager::WlDataDeviceManager);
 delegate_noop!(Client: ignore wl_subcompositor::WlSubcompositor);
 delegate_noop!(Client: ignore wl_subsurface::WlSubsurface);
 delegate_noop!(Client: ignore wl_surface::WlSurface);
@@ -695,4 +756,62 @@ fn decorations_and_frames() {
     let Opened { decorated, .. } = compositor.opened();
     assert!(decorated);
     until(&mut queue, &mut client, &conn, "frame done");
+}
+
+/// The clipboard is the Mac's: what a program copies is handed to the
+/// pasteboard in the forms it takes, and what the Mac's pasteboard holds is
+/// offered to the program with the keyboard, which reads it.
+#[test]
+fn the_clipboard_is_the_macs() {
+    let compositor = Compositor::start("wayland-e");
+    let (conn, mut queue, mut client) = connect(&compositor);
+    let qh = queue.handle();
+    let seat = client.seat.clone().expect("a seat");
+    seat.get_keyboard(&qh, ());
+    let manager = client.data.clone().expect("wl_data_device_manager");
+    let device = manager.get_data_device(&seat, &qh, ());
+    let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = client.wm.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let _toplevel = xdg.get_toplevel(&qh, ());
+    surface.commit();
+    queue.roundtrip(&mut client).unwrap();
+    xdg.ack_configure(client.configures[0]);
+    let buffer = solid(&client, &qh, 4, 4, [0, 0, 0, 0xff]);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    conn.flush().unwrap();
+    let Opened { window, .. } = compositor.opened();
+    compositor.send(FromUi::Focused { window, focused: true });
+    until(&mut queue, &mut client, &conn, "keyboard enter");
+
+    // The program copies: the pasteboard is given the form it takes.
+    let source = manager.create_data_source(&qh, ());
+    source.offer("text/plain;charset=utf-8".into());
+    source.offer("application/x-private".into());
+    device.set_selection(Some(&source), 0);
+    until(&mut queue, &mut client, &conn, "sent text/plain;charset=utf-8");
+    let items = compositor.next_of(|m| match m {
+        ToUi::Clipboard { items } => Some(items),
+        _ => None,
+    });
+    assert_eq!(items, [("text/plain;charset=utf-8".to_string(), b"copied".to_vec())]);
+    assert!(!client.seen.iter().any(|s| s == "sent application/x-private"), "{:?}", client.seen);
+
+    // The Mac's pasteboard changed: the program is offered it, and reads it.
+    let text = "text/plain;charset=utf-8".to_string();
+    compositor.send(FromUi::Clipboard { items: vec![(text.clone(), b"from the Mac".to_vec())] });
+    until(&mut queue, &mut client, &conn, "source cancelled");
+    until(&mut queue, &mut client, &conn, "offer text/plain;charset=utf-8");
+    let offer = client.offer.clone().expect("an offer");
+    let mut ends = [0; 2];
+    // SAFETY: pipe writes the two descriptors it makes.
+    assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+    // SAFETY: the pipe's ends, just made, owned from here on.
+    let (r, w) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    offer.receive(text, w.as_fd());
+    conn.flush().unwrap();
+    drop(w);
+    let mut got = String::new();
+    std::io::Read::read_to_string(&mut std::fs::File::from(r), &mut got).unwrap();
+    assert_eq!(got, "from the Mac");
 }

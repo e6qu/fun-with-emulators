@@ -180,6 +180,8 @@ impl State {
         if self.keyboard_in == to {
             return;
         }
+        let program_changed = self.keyboard_in.as_ref().map(|(_, s)| self.owner(s))
+            != to.as_ref().map(|(_, s)| self.owner(s));
         if let Some((_, old)) = self.keyboard_in.take()
             && let Some(surface) = self.resource(&old)
         {
@@ -197,6 +199,15 @@ impl State {
             }
         }
         self.keyboard_in = to;
+        // The program that takes the keyboard is offered the selection.
+        if program_changed {
+            self.offer_selection();
+        }
+    }
+
+    /// The client surface `id` is of.
+    fn owner(&self, id: &ObjectId) -> Option<ClientId> {
+        self.surfaces.get(id).and_then(|s| s.resource.client()).map(|c| c.id())
     }
 }
 

@@ -31,7 +31,9 @@
 //! - **The seat** ([`seat`]): the pointer's surface is the topmost layer
 //!   under it whose input region holds it; the keyboard's is the focused
 //!   window's, or the topmost popup that grabbed it.
+//! - **The clipboard** ([`data`]) is the Mac's pasteboard, both ways.
 
+mod data;
 mod output;
 mod seat;
 mod shell;
@@ -153,7 +155,14 @@ pub enum ToUi {
     Forget {
         surface: SurfaceId,
     },
+    /// A program's selection, for the Mac's pasteboard: each form (a MIME
+    /// type of [`MAC_FORMS`]) and its bytes.
+    Clipboard {
+        items: Vec<(String, Vec<u8>)>,
+    },
 }
+
+pub use data::MAC_FORMS;
 
 /// What the windowing side tells the compositor.
 #[derive(Debug)]
@@ -220,6 +229,12 @@ pub enum FromUi {
     Dismissed {
         window: WindowId,
     },
+    /// The Mac's pasteboard, changed since a window of fwe's last had the
+    /// keyboard: each form, as programs name it, and its bytes. Sent
+    /// before the window's [`FromUi::Focused`].
+    Clipboard {
+        items: Vec<(String, Vec<u8>)>,
+    },
 }
 
 /// The other side of the windowing channel, and how to wake it.
@@ -257,10 +272,16 @@ pub struct State {
     next_tick: Option<std::time::Instant>,
     to_ui: Sender<ToUi>,
     started: std::time::Instant,
+    /// The display, to make offers of the selection with.
+    display: wayland_server::DisplayHandle,
+    data_devices: Vec<wayland_server::protocol::wl_data_device::WlDataDevice>,
+    selection: data::Selection,
+    /// A program's selection being read for the Mac.
+    reading: Option<data::Reading>,
 }
 
 impl State {
-    fn new(to_ui: Sender<ToUi>) -> State {
+    fn new(to_ui: Sender<ToUi>, display: wayland_server::DisplayHandle) -> State {
         State {
             surfaces: HashMap::new(),
             next_surface: 1,
@@ -276,6 +297,10 @@ impl State {
             next_tick: None,
             to_ui,
             started: std::time::Instant::now(),
+            display,
+            data_devices: Vec::new(),
+            selection: data::Selection::None,
+            reading: None,
         }
     }
 
@@ -355,6 +380,7 @@ impl State {
                 }
             }
             FromUi::Dismissed { window } => self.dismiss(window),
+            FromUi::Clipboard { items } => self.mac_clipboard(items),
         }
     }
 
@@ -521,6 +547,7 @@ pub fn run(socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {
     shell::globals(&dh);
     seat::globals(&dh);
     output::globals(&dh);
+    data::globals(&dh);
     let _ = std::fs::remove_file(socket);
     let listener = ListeningSocket::bind_absolute(socket.to_path_buf())
         .map_err(|e| format!("{}: {e}", socket.display()))?;
@@ -529,19 +556,18 @@ pub fn run(socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", control.display()))?;
     control_listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let clients = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut state = State::new(ui.to_ui);
+    let mut state = State::new(ui.to_ui, dh.clone());
     loop {
         let idle = clients.load(std::sync::atomic::Ordering::Relaxed) == 0;
-        let mut fds = [
-            libc::pollfd { fd: listener.as_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 },
-            libc::pollfd {
-                fd: display.backend().poll_fd().as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd { fd: ui.wake.as_raw_fd(), events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: control_listener.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        let pollfd = |fd: i32| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let mut fds = vec![
+            pollfd(listener.as_fd().as_raw_fd()),
+            pollfd(display.backend().poll_fd().as_raw_fd()),
+            pollfd(ui.wake.as_raw_fd()),
+            pollfd(control_listener.as_raw_fd()),
         ];
+        // The pipes a program's selection is read from.
+        fds.extend(state.reading_fds().into_iter().map(pollfd));
         let timeout = match state.next_tick {
             Some(at) => {
                 let left = at.saturating_duration_since(std::time::Instant::now());
@@ -550,7 +576,7 @@ pub fn run(socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {
             None if idle => IDLE_CHECK_MS,
             None => -1,
         };
-        // SAFETY: four pollfds, as the count says.
+        // SAFETY: as many pollfds as the count says.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
         if n < 0 {
             let e = std::io::Error::last_os_error();
@@ -588,6 +614,9 @@ pub fn run(socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {
             while let Ok((stream, _)) = control_listener.accept() {
                 serve_control(&mut state, stream);
             }
+        }
+        if fds[4..].iter().any(|f| f.revents != 0) {
+            state.read_selection();
         }
         display.dispatch_clients(&mut state).map_err(|e| e.to_string())?;
         display.flush_clients().map_err(|e| e.to_string())?;
