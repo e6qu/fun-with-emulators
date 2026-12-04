@@ -152,11 +152,10 @@ pub fn section(o: u16) -> Section {
     }
 }
 
-/// An entry point: where its `OpEntryPoint` is, its execution model, its
-/// function, its name and its interface's ids.
+/// An entry point: its execution model, its function, its name and its
+/// interface's ids.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryPoint {
-    pub at: usize,
     pub model: u32,
     pub function: u32,
     pub name: String,
@@ -367,6 +366,12 @@ impl Module {
         self.global(op::OpConstant, Some(uint), &[value])
     }
 
+    /// The constant of 64-bit unsigned type with value `value`.
+    pub fn constant_u64(&mut self, value: u64) -> u32 {
+        let ulong = self.type_int(64, false);
+        self.global(op::OpConstant, Some(ulong), &[value as u32, (value >> 32) as u32])
+    }
+
     /// A new global variable of pointer type `pointer` in `storage`.
     pub fn variable(&mut self, pointer: u32, storage: u32) -> u32 {
         let id = self.id();
@@ -384,12 +389,10 @@ impl Module {
     pub fn entry_points(&self) -> Vec<EntryPoint> {
         self.insts
             .iter()
-            .enumerate()
-            .filter(|(_, i)| i.op == op::OpEntryPoint && i.operands.len() >= 3)
-            .map(|(at, i)| {
+            .filter(|i| i.op == op::OpEntryPoint && i.operands.len() >= 3)
+            .map(|i| {
                 let (name, used) = string(&i.operands[2..]);
                 EntryPoint {
-                    at,
                     model: i.operands[0],
                     function: i.operands[1],
                     name,
@@ -399,13 +402,17 @@ impl Module {
             .collect()
     }
 
-    /// Global variable `id` put in the interface of the entry point at
-    /// `at`, if it is not.
-    pub fn add_interface(&mut self, at: usize, id: u32) {
-        let i = &mut self.insts[at];
-        let (_, used) = string(&i.operands[2..]);
-        if !i.operands[2 + used..].contains(&id) {
-            i.operands.push(id);
+    /// Global variable `id` put in the interface of the entry points of
+    /// function `function`, where it is not.
+    pub fn add_interface(&mut self, function: u32, id: u32) {
+        for i in &mut self.insts {
+            if i.op != op::OpEntryPoint || i.operands.get(1) != Some(&function) {
+                continue;
+            }
+            let (_, used) = string(&i.operands[2..]);
+            if !i.operands[2 + used..].contains(&id) {
+                i.operands.push(id);
+            }
         }
     }
 
@@ -507,12 +514,8 @@ mod tests {
     fn glsl(stage: &str, source: &str) -> Module {
         let dir = std::env::temp_dir().join(format!("fwe-spirv-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let name = format!("{:016x}", {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            source.hash(&mut h);
-            h.finish()
-        });
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let name = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let src = dir.join(format!("{name}.{stage}"));
         let out = dir.join(format!("{name}-{stage}.spv"));
         std::fs::write(&src, source).unwrap();
@@ -604,7 +607,7 @@ void main() { result = colour * float(id); }
         let v = m.variable(pointer, INPUT);
         m.decorate(v, decoration::Location, &[2]);
         m.decorate(v, decoration::PerVertexKHR, &[]);
-        m.add_interface(entries[0].at, v);
+        m.add_interface(entries[0].function, v);
         m.capability(capability::FragmentBarycentricKHR);
         m.capability(capability::FragmentBarycentricKHR);
         m.extension("SPV_KHR_fragment_shader_barycentric");

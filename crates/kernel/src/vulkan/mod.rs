@@ -57,6 +57,7 @@ pub mod shaders;
 pub mod spirv;
 #[rustfmt::skip]
 pub mod spirv_grammar;
+pub mod xfb;
 
 use fwe_abi::errno;
 use generated::{COMMANDS, MOST_ARGS, cmd};
