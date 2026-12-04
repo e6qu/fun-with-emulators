@@ -113,15 +113,23 @@ Beyond unpacking, `--pull`:
 - writes `/etc/resolv.conf` with your Mac's current name servers, and
   `/etc/hosts` where the image has none, as a container runtime does at a
   container's start;
-- on a case-insensitive volume (macOS's default), leaves out and lists a
-  file whose name differs from another's only in case, which cannot be
-  kept there. Debian's image has one such file, a manual page. On a
-  case-sensitive APFS volume nothing is left out:
+- on a case-insensitive volume (macOS's default), keeps the first of
+  files whose names differ only in case and notes the others, as Linux
+  on a volume that ignores case would (ext4's case folding, FAT). Debian's
+  image has one such file, a manual page. A case-sensitive APFS volume
+  keeps them all:
 
   ```sh
   hdiutil create -size 20g -fs 'Case-sensitive APFS' -volname linux -type SPARSE linux.sparseimage
   hdiutil attach linux.sparseimage    # then pull into /Volumes/linux/...
   ```
+
+Pulling into a root `fwe` pulled before updates it to the image named:
+the layers it already has are not downloaded again, and the root becomes
+exactly the new image, so what was changed inside it is replaced. When
+the image is unchanged, the root is left as it is. A root pulled by an
+earlier `fwe`, which kept no record of its image, is replaced whole; any
+other directory with files is refused.
 
 Any image with a linux/arm64 variant can be pulled the same way
 (`ubuntu:24.04`, `ghcr.io/owner/name:tag`), and any root filesystem

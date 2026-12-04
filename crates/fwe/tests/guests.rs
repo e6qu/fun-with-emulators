@@ -4556,6 +4556,49 @@ fn pulled_images_run() {
     assert_eq!(out.status.code(), Some(0));
 }
 
+/// `fwe --pull` into a root it pulled before updates it: a changed tag
+/// makes the root exactly the new image (a file put there in between is
+/// gone), and the same tag again leaves it as it is. Only where
+/// `FWE_PULL_TESTS` is set (CI).
+#[test]
+fn pulling_again_updates_the_root() {
+    if !fetched_program_tests("FWE_PULL_TESTS") {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("fwe-repull-{}", std::process::id()));
+    let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&root).status();
+    let _ = std::fs::remove_dir_all(&root);
+    let pull = |image: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        c.arg("--pull").arg(image).arg(&root);
+        let out = run_bounded_for(c, &[], Duration::from_secs(300));
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        eprintln!("--- pull {image}:\n{err}");
+        assert_eq!(out.status.code(), Some(0), "pull {image}");
+        err
+    };
+    let release = || std::fs::read_to_string(root.join("etc/alpine-release")).unwrap();
+    pull("alpine:3.23");
+    assert!(release().starts_with("3.23."), "{}", release());
+    std::fs::write(root.join("root/mine"), "x").unwrap();
+    let said = pull("alpine:3.24");
+    assert!(said.contains("holds alpine:3.23; it becomes alpine:3.24"), "{said}");
+    assert!(release().starts_with("3.24."), "{}", release());
+    assert!(!root.join("root/mine").exists(), "the old root's file is gone");
+    std::fs::write(root.join("root/mine"), "x").unwrap();
+    let said = pull("alpine:3.24");
+    assert!(said.contains("is up to date with alpine:3.24"), "{said}");
+    assert!(root.join("root/mine").exists(), "an unchanged image leaves the root as it is");
+    // A root an earlier fwe pulled, with no record of its image.
+    let st = Command::new("xattr").args(["-d", "org.fwe.image"]).arg(&root).status().unwrap();
+    assert!(st.success());
+    let said = pull("alpine:3.24");
+    assert!(said.contains("holds an image fwe did not record; it becomes alpine:3.24"), "{said}");
+    assert!(!root.join("root/mine").exists(), "the unrecorded root is replaced whole");
+    let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&root).status();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The user guide's tested recipes (`docs/user-guide.md`), run as written:
 /// each block marked `<!-- tested: NAME -->` runs in `bash` on the host
 /// (after the guide's `linux` function), in order, sharing a home

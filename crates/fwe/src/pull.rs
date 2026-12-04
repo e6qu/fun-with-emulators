@@ -15,7 +15,18 @@
 //!
 //! On a case-insensitive volume (macOS's default) two names that differ
 //! only in case would become one file: the later of such files is left
-//! out, and listed.
+//! out, and noted.
+//!
+//! A root fwe pulled carries a record of its image (`org.fwe.image`, an
+//! extended attribute of the directory, out of the guest's sight): the
+//! image's name and its layers' digests. Pulling into it again is an
+//! update: nothing to do when the layers are the same, otherwise the
+//! directory becomes exactly the new image, made beside it and put in its
+//! place. Layers are kept by digest in `~/Library/Caches/fwe/layers`, so an
+//! update downloads only those it has not got; a layer no root's record
+//! names any more is removed. A root with no record (pulled before fwe
+//! kept one) is known by its `etc/os-release` and replaced; any other
+//! directory with files is not fwe's to replace, and is refused.
 
 use crate::json::Json;
 use crate::tarlist::{Entry, Kind};
@@ -89,28 +100,183 @@ const MANIFEST_TYPES: [&str; 2] = [
     "application/vnd.docker.distribution.manifest.v2+json",
 ];
 
-/// Fetch `image` and unpack it into `dir`, refused unless it is missing
-/// or empty. Progress goes to standard error.
+/// The extended attribute of a root that records its image.
+const RECORD: &str = "org.fwe.image";
+
+/// What a root fwe pulled was made from.
+#[derive(Debug, PartialEq, Eq)]
+struct Record {
+    /// The image's name, as given.
+    image: String,
+    /// Its layers' digests, in order.
+    layers: Vec<String>,
+}
+
+impl Record {
+    fn encode(&self) -> String {
+        let mut text = format!("{}\n", self.image);
+        for l in &self.layers {
+            text.push_str(l);
+            text.push('\n');
+        }
+        text
+    }
+
+    fn decode(text: &str) -> Option<Record> {
+        let mut lines = text.lines();
+        let image = lines.next().filter(|i| !i.is_empty())?.to_string();
+        let layers: Vec<String> = lines.map(str::to_string).collect();
+        (!layers.is_empty() && layers.iter().all(|l| digest_hex(l).is_some()))
+            .then_some(Record { image, layers })
+    }
+
+    /// The record of `dir`, if fwe pulled it.
+    fn of(dir: &Path) -> Option<Record> {
+        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        let name = std::ffi::CString::new(RECORD).ok()?;
+        let mut buf = vec![0u8; 64 * 1024];
+        // SAFETY: both names are NUL-terminated, and the buffer is as long
+        // as the length given.
+        let n = unsafe {
+            libc::getxattr(path.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0)
+        };
+        let n = usize::try_from(n).ok()?;
+        Record::decode(std::str::from_utf8(&buf[..n]).ok()?)
+    }
+
+    fn write(&self, dir: &Path) -> Result<(), String> {
+        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+        let name = std::ffi::CString::new(RECORD).map_err(|e| e.to_string())?;
+        let text = self.encode();
+        // SAFETY: both names are NUL-terminated, and the value is as long as
+        // the length given.
+        let r = unsafe {
+            libc::setxattr(path.as_ptr(), name.as_ptr(), text.as_ptr().cast(), text.len(), 0, 0)
+        };
+        if r != 0 {
+            return Err(format!("{}: {}", dir.display(), std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+}
+
+/// The hex of a `sha256:` digest.
+fn digest_hex(digest: &str) -> Option<&str> {
+    digest
+        .strip_prefix("sha256:")
+        .filter(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Where layers are kept by digest: `~/Library/Caches/fwe/layers`.
+fn layer_cache() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    let dir = PathBuf::from(home).join("Library/Caches/fwe/layers");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Fetch `image` and unpack it into `dir`: a missing or empty directory,
+/// or one fwe pulled, which is updated to the image. Progress goes to
+/// standard error.
 pub fn pull(image: &str, dir: &Path) -> Result<(), String> {
     let r = Reference::parse(image)?;
-    if std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()) {
-        return Err(format!("{} is not empty", dir.display()));
-    }
+    let had = if std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()) {
+        match Record::of(dir) {
+            Some(r) => Some(r),
+            // A root pulled before fwe recorded its image.
+            None if std::fs::symlink_metadata(dir.join("etc/os-release")).is_ok() => {
+                Some(Record { image: "an image fwe did not record".into(), layers: Vec::new() })
+            }
+            None => {
+                return Err(format!(
+                    "{} is not empty, and is not a root fwe pulled",
+                    dir.display()
+                ));
+            }
+        }
+    } else {
+        None
+    };
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let cache = layer_cache()?;
     // Downloads beside the root, on its volume, removed when done.
-    let mut work = dir.as_os_str().to_owned();
-    work.push(".fwe-pull");
-    let work = PathBuf::from(work);
-    let _ = std::fs::remove_dir_all(&work);
+    let work = beside(dir, "fwe-pull");
+    let _ = remove_tree(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let result = pull_into(&r, dir, &work);
-    let _ = std::fs::remove_dir_all(&work);
+    let result = pull_into(&r, image, dir, &work, &cache, had.as_ref());
+    let _ = remove_tree(&work);
+    if result.is_ok() {
+        prune(&cache, dir)?;
+    }
     result
 }
 
-fn pull_into(r: &Reference, dir: &Path, work: &Path) -> Result<(), String> {
+/// `dir`'s sibling named after it with `.SUFFIX`.
+fn beside(dir: &Path, suffix: &str) -> PathBuf {
+    let mut p = dir.as_os_str().to_owned();
+    p.push(".");
+    p.push(suffix);
+    PathBuf::from(p)
+}
+
+/// Remove `path` and all it holds, giving the user write and search
+/// permission on each directory first (an image's directory can deny its
+/// owner, as fwe keeps it).
+fn remove_tree(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_dir() {
+        return std::fs::remove_file(path);
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    for entry in std::fs::read_dir(path)? {
+        remove_tree(&entry?.path())?;
+    }
+    std::fs::remove_dir(path)
+}
+
+/// Keep in `cache` only the layers some root's record names. The roots are
+/// known from `cache`'s list of them (`roots`), to which `dir` is added;
+/// a listed root whose record is gone is dropped from the list.
+fn prune(cache: &Path, dir: &Path) -> Result<(), String> {
+    let list = cache.join("roots");
+    let mut roots: Vec<PathBuf> =
+        std::fs::read_to_string(&list).unwrap_or_default().lines().map(PathBuf::from).collect();
+    let dir = std::fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if !roots.contains(&dir) {
+        roots.push(dir);
+    }
+    let records: Vec<(PathBuf, Record)> =
+        roots.into_iter().filter_map(|r| Record::of(&r).map(|rec| (r, rec))).collect();
+    let text: String = records.iter().map(|(r, _)| format!("{}\n", r.display())).collect();
+    std::fs::write(&list, text).map_err(|e| format!("{}: {e}", list.display()))?;
+    let named = records.iter().flat_map(|(_, rec)| rec.layers.iter()).filter_map(|l| digest_hex(l));
+    let keep: std::collections::HashSet<&str> = named.collect();
+    for entry in std::fs::read_dir(cache).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name != "roots" && !keep.contains(name.trim_end_matches(".part")) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn pull_into(
+    r: &Reference,
+    image: &str,
+    dir: &Path,
+    work: &Path,
+    cache: &Path,
+    had: Option<&Record>,
+) -> Result<(), String> {
     eprintln!("fwe: pulling {}/{}:{} for linux/arm64", r.registry, r.repository, r.reference);
-    let mut http = Registry { r, token: None, work };
+    let mut http = Registry { r, token: None, work, cache };
     let accept: Vec<&str> = INDEX_TYPES.iter().chain(&MANIFEST_TYPES).copied().collect();
     let mut manifest = http.json(&format!("manifests/{}", r.reference), &accept)?;
     if manifest.get("manifests").is_some() {
@@ -132,9 +298,55 @@ fn pull_into(r: &Reference, dir: &Path, work: &Path) -> Result<(), String> {
     if layers.is_empty() {
         return Err("the image has no layers".to_string());
     }
+    let digests = layers
+        .iter()
+        .map(|l| l.get("digest").and_then(Json::str).map(str::to_string))
+        .collect::<Option<Vec<String>>>()
+        .ok_or("a layer without a digest")?;
+    let record = Record { image: image.to_string(), layers: digests };
+    if let Some(had) = had {
+        if had.layers == record.layers {
+            // The same image: what changed is the Mac's name servers, if
+            // anything.
+            runtime_files(dir, &std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default())?;
+            record.write(dir)?;
+            eprintln!("fwe: {} is up to date with {image}", dir.display());
+            return Ok(());
+        }
+        eprintln!("fwe: {} holds {}; it becomes {image}", dir.display(), had.image);
+    }
+    // An update is made beside the root and put in its place whole.
+    let target = if had.is_some() { beside(dir, "fwe-new") } else { dir.to_path_buf() };
+    if had.is_some() {
+        remove_tree(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+        std::fs::create_dir(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+    }
+    let made = unpack_image(&mut http, &record, &target, work);
+    if had.is_none() || made.is_err() {
+        if had.is_some() {
+            let _ = remove_tree(&target);
+        }
+        made?;
+        return record.write(dir);
+    }
+    record.write(&target)?;
+    let old = beside(dir, "fwe-old");
+    remove_tree(&old).map_err(|e| format!("{}: {e}", old.display()))?;
+    std::fs::rename(dir, &old).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::rename(&target, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    remove_tree(&old).map_err(|e| format!("{}: {e}", old.display()))
+}
+
+/// Download `record`'s layers (those not kept already) and unpack them
+/// into `dir` in order.
+fn unpack_image(
+    http: &mut Registry,
+    record: &Record,
+    dir: &Path,
+    work: &Path,
+) -> Result<(), String> {
     let mut files = Vec::new();
-    for layer in layers {
-        let digest = layer.get("digest").and_then(Json::str).ok_or("a layer without a digest")?;
+    for digest in &record.layers {
         let path = http.blob(digest)?;
         let entries = crate::tarlist::read(&path)?;
         if let Some(e) = entries
@@ -162,22 +374,33 @@ fn pull_into(r: &Reference, dir: &Path, work: &Path) -> Result<(), String> {
     }
     runtime_files(dir, &std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default())?;
     if !left_out.is_empty() {
-        eprintln!(
-            "fwe: {} is on a case-insensitive volume, where these files of the image would \
-             replace another of the same name but for case; left out:",
-            dir.display()
-        );
-        for (kept, e) in &left_out {
-            eprintln!("  /{e} (kept /{kept})");
-        }
-        eprintln!(
-            "fwe: for all of them, pull onto a case-sensitive APFS volume (Disk Utility, or \
-             `hdiutil create -size 20g -fs 'Case-sensitive APFS' -volname linux -type SPARSE \
-             linux.sparseimage` and `hdiutil attach linux.sparseimage`)"
-        );
+        eprint!("{}", case_note(dir, &left_out));
     }
     eprintln!("fwe: unpacked into {}", dir.display());
     Ok(())
+}
+
+/// What `--pull` says of the files a case-insensitive volume could not
+/// keep beside another (`left_out`: the one kept, the one left out): a
+/// note, as Linux too runs on volumes that ignore case (ext4's case
+/// folding, FAT).
+fn case_note(dir: &Path, left_out: &[(String, String)]) -> String {
+    let n = left_out.len();
+    let mut note = format!(
+        "fwe: note: {}'s volume ignores case, as macOS's does unless set otherwise; {n} of the \
+         image's files {} another only by case, and the first of each is kept:\n",
+        dir.display(),
+        if n == 1 { "differs from" } else { "differ from" }
+    );
+    for (kept, e) in left_out {
+        note.push_str(&format!("  /{e} (kept /{kept})\n"));
+    }
+    note.push_str(
+        "fwe: a case-sensitive APFS volume keeps them all (`hdiutil create -size 20g -fs \
+         'Case-sensitive APFS' -volname linux -type SPARSE linux.sparseimage`, then `hdiutil \
+         attach linux.sparseimage`)\n",
+    );
+    note
 }
 
 /// `path` as a `tar` pattern that matches only itself.
@@ -249,6 +472,8 @@ fn choose_platform(index: &Json) -> Result<String, String> {
 struct Registry<'a> {
     r: &'a Reference,
     token: Option<String>,
+    /// Where blobs are kept ([`layer_cache`]).
+    cache: &'a Path,
     work: &'a Path,
 }
 
@@ -265,20 +490,24 @@ impl Registry<'_> {
         Json::parse(&text)
     }
 
-    /// The blob `digest`, downloaded and checked against it.
+    /// The blob `digest`, from the layer cache where it is kept there and
+    /// still matches its digest, else downloaded into it and checked.
     fn blob(&mut self, digest: &str) -> Result<PathBuf, String> {
-        let hex = digest
-            .strip_prefix("sha256:")
-            .filter(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()))
-            .ok_or_else(|| format!("unsupported digest {digest}"))?;
-        let out = self.work.join(hex);
-        self.get(&self.url(&format!("blobs/{digest}")), &[], &out)?;
-        let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
-        if sha256(&out)? != hex {
+        let hex = digest_hex(digest).ok_or_else(|| format!("unsupported digest {digest}"))?;
+        let kept = self.cache.join(hex);
+        if kept.exists() && sha256(&kept)? == hex {
+            return Ok(kept);
+        }
+        let part = self.cache.join(format!("{hex}.part"));
+        self.get(&self.url(&format!("blobs/{digest}")), &[], &part)?;
+        let size = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        if sha256(&part)? != hex {
+            let _ = std::fs::remove_file(&part);
             return Err(format!("{digest}: the download does not match its digest"));
         }
+        std::fs::rename(&part, &kept).map_err(|e| format!("{}: {e}", kept.display()))?;
         eprintln!("fwe: {digest} ({:.1} MB)", size as f64 / 1e6);
-        Ok(out)
+        Ok(kept)
     }
 
     /// GET `url` into `out`: with the registry's token once it asks for
@@ -673,6 +902,95 @@ mod tests {
             encode("repository:library/alpine:pull"),
             "repository%3Alibrary%2Falpine%3Apull"
         );
+    }
+
+    #[test]
+    fn the_case_note_lists_what_was_kept() {
+        let one = case_note(Path::new("/r"), &[("usr/A".into(), "usr/a".into())]);
+        assert!(one.starts_with("fwe: note: /r's volume ignores case"), "{one}");
+        assert!(one.contains("1 of the image's files differs from another"), "{one}");
+        assert!(one.contains("  /usr/a (kept /usr/A)\n"), "{one}");
+        let two = case_note(Path::new("/r"), &[("a".into(), "A".into()), ("b".into(), "B".into())]);
+        assert!(two.contains("2 of the image's files differ from another"), "{two}");
+    }
+
+    /// A root's record of its image is kept on the directory and read
+    /// back; one that is not a record reads as none.
+    #[test]
+    fn a_roots_record_is_kept_and_read() {
+        let dir = std::env::temp_dir().join(format!("fwe-pull-record-{}", std::process::id()));
+        let _ = remove_tree(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(Record::of(&dir), None);
+        let layer = |c: char| format!("sha256:{}", c.to_string().repeat(64));
+        let rec = Record { image: "alpine:3.24".into(), layers: vec![layer('a'), layer('b')] };
+        rec.write(&dir).unwrap();
+        assert_eq!(Record::of(&dir), Some(rec));
+        assert_eq!(Record::decode("alpine\nsha256:zz\n"), None);
+        assert_eq!(Record::decode("alpine\n"), None);
+        remove_tree(&dir).unwrap();
+    }
+
+    /// A directory with files and no record, and no Linux root in it, is
+    /// not fwe's to replace: the pull is refused before anything is
+    /// fetched.
+    #[test]
+    fn a_directory_fwe_did_not_pull_is_refused() {
+        let dir = std::env::temp_dir().join(format!("fwe-pull-theirs-{}", std::process::id()));
+        let _ = remove_tree(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mine"), "x").unwrap();
+        let e = pull("alpine:3.24", &dir).unwrap_err();
+        assert!(e.ends_with("is not empty, and is not a root fwe pulled"), "{e}");
+        assert_eq!(std::fs::read(dir.join("mine")).unwrap(), b"x");
+        remove_tree(&dir).unwrap();
+    }
+
+    /// A tree goes whole, directories that deny their owner included.
+    #[test]
+    fn a_tree_is_removed_whatever_its_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fwe-pull-tree-{}", std::process::id()));
+        let _ = remove_tree(&dir);
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::write(dir.join("a/b/f"), "x").unwrap();
+        std::os::unix::fs::symlink("/", dir.join("a/link")).unwrap();
+        std::fs::set_permissions(dir.join("a/b"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        std::fs::set_permissions(dir.join("a"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        remove_tree(&dir).unwrap();
+        assert!(!dir.exists());
+    }
+
+    /// The cache keeps the layers some listed root's record names, and
+    /// drops the rest and the roots whose record is gone.
+    #[test]
+    fn the_cache_keeps_only_named_layers() {
+        let base = std::env::temp_dir().join(format!("fwe-pull-cache-{}", std::process::id()));
+        let _ = remove_tree(&base);
+        let (cache, one, gone) = (base.join("cache"), base.join("one"), base.join("gone"));
+        for d in [&cache, &one, &gone] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let hex = |c: char| c.to_string().repeat(64);
+        Record { image: "i".into(), layers: vec![format!("sha256:{}", hex('a'))] }
+            .write(&one)
+            .unwrap();
+        let gone = std::fs::canonicalize(&gone).unwrap();
+        std::fs::write(cache.join("roots"), format!("{}\n", gone.display())).unwrap();
+        for c in ['a', 'b'] {
+            std::fs::write(cache.join(hex(c)), "layer").unwrap();
+        }
+        std::fs::write(cache.join(format!("{}.part", hex('c'))), "half").unwrap();
+        prune(&cache, &one).unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(&cache)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, [hex('a'), "roots".to_string()]);
+        let roots = std::fs::read_to_string(cache.join("roots")).unwrap();
+        assert_eq!(roots, format!("{}\n", std::fs::canonicalize(&one).unwrap().display()));
+        remove_tree(&base).unwrap();
     }
 
     #[test]

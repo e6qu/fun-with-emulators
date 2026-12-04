@@ -92,10 +92,19 @@ flowchart TD
   guest: owners other than root (`org.fwe.owner`), set-ID bits and modes
   that deny the owner (`org.fwe.mode`). Every file gets the user's group,
   which the guest sees as root's;
-- on a case-insensitive volume, leaves out and lists a name that differs
-  from an earlier one only in case;
+- on a case-insensitive volume, keeps the first of names that differ
+  only in case and notes the others;
 - writes `/etc/resolv.conf` with the host's name servers, and `/etc/hosts`
-  where the image has none, as a container runtime does.
+  where the image has none, as a container runtime does;
+- records the image on the root (`org.fwe.image`: its name and layers'
+  digests). Pulling into a recorded root updates it: nothing changes when
+  the layers are the same, otherwise the new image is made beside the
+  root and put in its place. A root with no record, pulled before fwe
+  kept one, is known by its `etc/os-release` and replaced; any other
+  directory with files is refused;
+- keeps layers by digest in `~/Library/Caches/fwe/layers`, so an update
+  downloads only new ones, and removes a layer once no root's record
+  names it.
 
 ### Programs in gVisor
 
