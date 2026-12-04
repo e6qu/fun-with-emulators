@@ -14724,7 +14724,8 @@ fn alpine_display_transform_feedback_on_the_gpu() {
         ("MTL_DEBUG_LAYER", "1"),
         ("MTL_DEBUG_LAYER_ERROR_MODE", "nslog"),
         ("MTL_DEBUG_LAYER_WARNING_MODE", "nslog"),
-        ("MVK_CONFIG_LOG_LEVEL", "3"),
+        ("MVK_CONFIG_LOG_LEVEL", "4"),
+        ("MVK_CONFIG_DEBUG", "1"),
     ];
     let out = display_output(&x, "vkxfb", &root, &["/usr/bin/vkxfb"], &env, 120);
     assert!(out.starts_with("transform feedback: 1\n"), "{out}");
