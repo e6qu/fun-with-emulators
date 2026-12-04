@@ -20,6 +20,10 @@ jobs:
       - run: |
           clang -O2 -o execmem probes/execmem.c
           clang -O2 -o execcopy probes/execcopy.c
+          clang -O2 -o execreg probes/execreg.c
+          clang -O2 -fobjc-arc -framework Metal -framework Foundation -o metalmove probes/metalmove.m
+          ./metalmove
+          ./execreg
           for h in execve setexec special; do ./execmem "$h" || true; done
           for mb in 64 256 1024; do ./execcopy "$mb"; ./execcopy "$mb"; done
           sysctl hw.memsize hw.ncpu machdep.cpu.brand_string
