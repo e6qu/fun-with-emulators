@@ -2438,6 +2438,9 @@ flowchart TD
     (`user(locn1_3)`) and a whole location's by the location alone
     (`user(locn1)`), so Metal would not link a component read to the
     whole location written.
+  - A pipeline the driver refuses is noted in the trace file, when the run
+    traces to one, with each stage's entry point and code as the driver
+    got it.
 - **Null descriptors** (robustness2's `nullDescriptor`, which Zink needs)
   are fwe's where the driver lacks them (MoltenVK, `vulkan/null.rs`): the
   feature is reported, taken out of the device's create info, and the

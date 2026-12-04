@@ -1004,6 +1004,7 @@ pub(super) fn create_pipelines(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<
     let mut c = *w;
     c[3] = theirs as u64;
     let r = plain(driver, cmd::vkCreateGraphicsPipelines, &c)?;
+    super::fixes::refused(r, theirs, count, true);
     if r as u32 as i32 != result::SUCCESS {
         return Ok(r);
     }

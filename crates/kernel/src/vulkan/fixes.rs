@@ -26,14 +26,27 @@
 //! Modules are rewritten as they are made (`vkCreateShaderModule`) and
 //! where a pipeline's stage has its module inline
 //! (`VkShaderModuleCreateInfo` in its chain).
+//!
+//! A pipeline the driver refuses is noted in the trace file, when the run
+//! traces to one, with each stage's entry point and SPIR-V (as the driver
+//! got it, in hexadecimal words): what a translation MoltenVK gets wrong
+//! looks like, for a rewrite of it. Modules are kept by handle for that
+//! while the run traces to a file.
 
 use super::chain::Copies;
 use super::driver::Driver;
 use super::generated::{MOST_ARGS, cmd};
+use super::provoking::{read, write};
 use super::spirv::{Inst, Module};
 use super::spirv_grammar::{decoration, executionmodel, op, storageclass};
 use super::{plain, provoking};
+use crate::forklock::ForkRwLock;
 use std::collections::HashMap;
+use std::fmt::Write as _;
+
+/// Modules' code as the driver got it, by handle, while the run traces to
+/// a file.
+static KEPT: ForkRwLock<Option<HashMap<u64, Vec<u32>>>> = ForkRwLock::new(None);
 
 /// `VkShaderModuleCreateInfo`'s structure type and size: its code's size
 /// at 24, its code at 32.
@@ -430,13 +443,99 @@ pub(super) fn create_module(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64
     let code: u64 = Copies::default().read(w[1] + 32)?;
     let words = provoking::guest_words(code, size);
     let fixed = rewrite(&words);
-    if provoking::marked(w[0]) {
-        return provoking::create_module(driver, w, fixed.unwrap_or(words));
+    let kept = crate::trace::to_a_file().then(|| fixed.clone().unwrap_or_else(|| words.clone()));
+    let r = if provoking::marked(w[0]) {
+        provoking::create_module(driver, w, fixed.unwrap_or(words))
+    } else {
+        match fixed {
+            Some(fixed) => create_from(driver, w, &fixed),
+            None => plain(driver, cmd::vkCreateShaderModule, w),
+        }
+    }?;
+    if let Some(kept) = kept
+        && r as u32 as i32 == super::result::SUCCESS
+        && let Ok(module) = Copies::default().read::<u64>(w[3])
+    {
+        write(&KEPT).get_or_insert_default().insert(module, kept);
     }
-    match fixed {
-        Some(fixed) => create_from(driver, w, &fixed),
-        None => plain(driver, cmd::vkCreateShaderModule, w),
+    Ok(r)
+}
+
+/// `vkDestroyShaderModule(device, module, allocator)`'s module forgotten.
+pub(super) fn destroy_module(module: u64) {
+    if let Some(kept) = write(&KEPT).as_mut() {
+        kept.remove(&module);
     }
+}
+
+/// Note in the trace file that the driver refused the pipelines of
+/// `count` create infos at `infos` (as it got them) with `r`: each
+/// stage's entry point and code.
+pub(super) fn refused(r: u64, infos: *const u8, count: usize, graphics: bool) {
+    if !crate::trace::to_a_file() || r as u32 as i32 >= 0 {
+        return;
+    }
+    let mut text = format!("vulkan: the driver refused pipelines (VkResult {})", r as u32 as i32);
+    let copies = Copies::default();
+    let kept = read(&KEPT);
+    for i in 0..count {
+        // Each pipeline's stages: a graphics pipeline's list, a compute
+        // pipeline's one.
+        let (stages, n) = if graphics {
+            let info = infos as u64 + (i * GRAPHICS_INFO) as u64;
+            let n = copies.read::<u32>(info + 20).unwrap_or(0).min(16) as usize;
+            (copies.read::<u64>(info + 24).unwrap_or(0), n)
+        } else {
+            (infos as u64 + (i * COMPUTE_INFO) as u64 + 24, 1)
+        };
+        for k in 0..n {
+            let stage = stages + (k * STAGE_INFO) as u64;
+            let kind = copies.read::<u32>(stage + 20).unwrap_or(0);
+            let module = copies.read::<u64>(stage + 24).unwrap_or(0);
+            let name = copies.read::<u64>(stage + 32).ok().and_then(|p| {
+                copies.read_bytes(p, 256).ok().or_else(|| crate::uaccess::read_cstr(p, 256).ok())
+            });
+            let name = name.map(|n| {
+                let end = n.iter().position(|&b| b == 0).unwrap_or(n.len());
+                String::from_utf8_lossy(&n[..end]).into_owned()
+            });
+            let words = if module != 0 {
+                kept.as_ref().and_then(|m| m.get(&module).cloned())
+            } else {
+                inline_words(&copies, stage)
+            };
+            let _ =
+                write!(text, "\n  pipeline {i} stage {kind:#x} {:?}:", name.unwrap_or_default());
+            match words {
+                Some(words) => {
+                    for (j, w) in words.iter().enumerate() {
+                        let _ = write!(text, "{}{w:08x}", if j % 16 == 0 { "\n    " } else { " " });
+                    }
+                }
+                None => text.push_str(" (code not kept)"),
+            }
+        }
+    }
+    crate::trace::note_to_file(&text);
+}
+
+/// The code of stage create info `stage`'s inline module, if it has one.
+fn inline_words(copies: &Copies, stage: u64) -> Option<Vec<u32>> {
+    let mut at: u64 = copies.read(stage + 8).ok()?;
+    for _ in 0..256 {
+        if at == 0 {
+            return None;
+        }
+        let header: [u64; 2] = copies.read(at).ok()?;
+        if header[0] as u32 == MODULE_INFO {
+            let size: u64 = copies.read(at + 24).ok()?;
+            let code: u64 = copies.read(at + 32).ok()?;
+            let bytes = copies.read_bytes(code, size.min(64 << 20) as usize).ok()?;
+            return Some(bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect());
+        }
+        at = header[1];
+    }
+    None
 }
 
 /// `vkCreateShaderModule(device, info, allocator, module)` as the driver
@@ -478,12 +577,13 @@ pub(super) fn create_pipelines(
     let size = if graphics { GRAPHICS_INFO } else { COMPUTE_INFO };
     let mut copies = Copies::default();
     let infos = copies.structure(w[3], size * count)?;
-    if !inline_modules(infos, count, graphics, &mut copies)? {
-        return plain(driver, index, w);
-    }
     let mut c = *w;
-    c[3] = infos as u64;
-    plain(driver, index, &c)
+    if inline_modules(infos, count, graphics, &mut copies)? {
+        c[3] = infos as u64;
+    }
+    let r = plain(driver, index, &c)?;
+    refused(r, c[3] as *const u8, count, graphics);
+    Ok(r)
 }
 
 /// The inline modules of `count` pipeline create infos at `infos` (fwe's
@@ -866,6 +966,37 @@ mod tests {
         assert_eq!(m.insts[ret - 1].operands[0], outputs[0]);
         assert_eq!(m.insts[ret - 2].op, op::OpCompositeConstruct);
         assert_eq!(m.insts[ret - 2].operands.len(), 5, "vec2, null, float");
+    }
+
+    /// A stage's inline module is found in its chain, past a structure of
+    /// another type, and its code read from fwe's copies.
+    #[test]
+    fn a_stages_inline_code_is_found() {
+        let mut copies = Copies::default();
+        let words = [0x0723_0203u32, 0x0001_0000, 0, 5, 0];
+        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let code = copies.bytes(&code) as u64;
+        let mut module = [0u64; 5];
+        module[0] = u64::from(MODULE_INFO);
+        module[3] = 20;
+        module[4] = code;
+        let module: Vec<u8> = module.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        let module = copies.bytes(&module) as u64;
+        // Another structure (a subgroup size's) before it.
+        let other: Vec<u8> =
+            [1_000_225_001u64, module, 0].iter().flat_map(|w| w.to_ne_bytes()).collect();
+        let other = copies.bytes(&other) as u64;
+        let mut stage = [0u64; 6];
+        stage[0] = 18;
+        stage[1] = other;
+        let stage: Vec<u8> = stage.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        let stage = copies.bytes(&stage) as u64;
+        assert_eq!(inline_words(&copies, stage), Some(words.to_vec()));
+        let mut bare = [0u64; 6];
+        bare[0] = 18;
+        let bare: Vec<u8> = bare.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        let bare = copies.bytes(&bare) as u64;
+        assert_eq!(inline_words(&copies, bare), None);
     }
 
     /// A module with no composite argument is left as it is.

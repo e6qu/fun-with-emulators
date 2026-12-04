@@ -53,6 +53,11 @@ pub fn note_to_file(message: &str) {
     }
 }
 
+/// Whether the run traces to a file.
+pub fn to_a_file() -> bool {
+    FILE.get().is_some()
+}
+
 /// Write `text` as it is to the trace file, when the run traces to one: a
 /// fatal fault's report, which cannot take a lock or allocate.
 /// Async-signal-safe.

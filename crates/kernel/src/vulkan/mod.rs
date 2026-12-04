@@ -337,6 +337,14 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
             null::call(driver, index, w)
         }
         cmd::vkCreateShaderModule => fixes::create_module(driver, w),
+        cmd::vkDestroyShaderModule => {
+            fixes::destroy_module(w[1]);
+            if provoking::any() {
+                provoking::special(driver, index, w)
+            } else {
+                plain(driver, index, w)
+            }
+        }
         cmd::vkCreateGraphicsPipelines | cmd::vkCreateComputePipelines => {
             fixes::create_pipelines(driver, index, w)
         }
