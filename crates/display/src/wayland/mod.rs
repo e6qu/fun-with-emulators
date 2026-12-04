@@ -1,0 +1,610 @@
+//! The Wayland compositor: clients' surfaces, the shared memory their
+//! pixels are in, the shell's toplevels and popups, each of which the
+//! windowing side ([`crate::window`]) shows as a window of its own, and the
+//! seat, whose input the windowing side gives.
+//!
+//! It runs on a thread of its own ([`run`]), waiting on the listening
+//! socket, the clients' connections, its test interface's socket and a
+//! pipe the windowing side wakes it by. What it tells the windowing side
+//! ([`ToUi`]) and what that side tells it ([`FromUi`]) cross on channels.
+//!
+//! - **Surfaces** ([`surface`]) are layers: a window is its root surface
+//!   and the subsurfaces under and over it, each a layer of the window
+//!   side's with contents of its own ([`ToUi::Contents`]), placed by
+//!   [`ToUi::Layers`] (in the window's points: Wayland's logical units). A
+//!   surface's contents are copied from its buffer as it commits, and the
+//!   buffer released then; a synchronized subsurface's state is applied
+//!   with its parent's.
+//! - **Shared memory** ([`shm`]): a client's pool is a descriptor it
+//!   passes. A guest's memfd reaches the compositor as the first extent of
+//!   its data in fwe's file store, which the compositor maps with the rest
+//!   of the file ([`fwe_kernel::filestore::data::map_for_host`]); another
+//!   file is read where a frame is.
+//! - **The shell** ([`shell`]): a toplevel is a window the size of its
+//!   window geometry. One whose decorations the compositor draws
+//!   (`xdg-decoration`'s server-side mode) is a titled window of the
+//!   Mac's; one that draws its own (a GTK program) is a borderless one
+//!   with the Mac's shadow, its own shadows outside its geometry not
+//!   shown. A popup is a child window placed by its positioner.
+//! - **Frames** are paced by the display: a surface's frame callbacks
+//!   are done at the next refresh of the screen after its commit.
+//! - **The seat** ([`seat`]): the pointer's surface is the topmost layer
+//!   under it whose input region holds it; the keyboard's is the focused
+//!   window's, or the topmost popup that grabbed it.
+
+mod output;
+mod seat;
+mod shell;
+mod shm;
+mod surface;
+
+use std::collections::HashMap;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender};
+use wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
+use wayland_server::protocol::{wl_keyboard, wl_pointer, wl_seat};
+use wayland_server::{Display, ListeningSocket};
+
+/// A window, as both sides name it.
+pub type WindowId = u64;
+
+/// A surface, as both sides name it.
+pub type SurfaceId = u64;
+
+/// A surface's contents: `width`×`height` pixels, 4 bytes each (B, G, R, A
+/// in memory, the colour premultiplied by the alpha, as Wayland's
+/// ARGB8888 is), `stride` bytes a row; `opaque` for XRGB8888, whose alpha
+/// bytes mean nothing.
+#[derive(Debug, Clone)]
+pub struct Contents {
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub pixels: Arc<[u8]>,
+    pub opaque: bool,
+}
+
+/// A layer of a window: a surface's contents at (`x`, `y`) in the window,
+/// `width`×`height`, in the window's points, cropped to `source` (x, y,
+/// width, height in the contents' pixels; all of them where `None`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layer {
+    pub surface: SurfaceId,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub source: Option<[f64; 4]>,
+}
+
+/// A window's limits: its least and greatest size, in points (0: none).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Limits {
+    pub min: (f64, f64),
+    pub max: (f64, f64),
+}
+
+/// What the compositor tells the windowing side.
+#[derive(Debug)]
+pub enum ToUi {
+    /// A window, as its first contents are shown: a toplevel, titled and
+    /// decorated by the Mac or not, or a popup at (x, y) in its parent
+    /// window; `width`×`height` points.
+    Open {
+        window: WindowId,
+        title: String,
+        decorated: bool,
+        popup: Option<(WindowId, f64, f64)>,
+        width: f64,
+        height: f64,
+        limits: Limits,
+    },
+    /// A surface's new contents.
+    Contents {
+        surface: SurfaceId,
+        contents: Contents,
+    },
+    /// A window's size and its layers, bottom first.
+    Layers {
+        window: WindowId,
+        width: f64,
+        height: f64,
+        layers: Vec<Layer>,
+    },
+    Title {
+        window: WindowId,
+        title: String,
+    },
+    Decorated {
+        window: WindowId,
+        decorated: bool,
+    },
+    Limits {
+        window: WindowId,
+        limits: Limits,
+    },
+    /// A popup's new place in its parent.
+    Moved {
+        window: WindowId,
+        x: f64,
+        y: f64,
+    },
+    /// The program asks that the user's press move the window.
+    Drag {
+        window: WindowId,
+    },
+    Minimize {
+        window: WindowId,
+    },
+    Maximize {
+        window: WindowId,
+        on: bool,
+    },
+    Fullscreen {
+        window: WindowId,
+        on: bool,
+    },
+    Close {
+        window: WindowId,
+    },
+    /// A surface is gone: what shows it goes.
+    Forget {
+        surface: SurfaceId,
+    },
+}
+
+/// What the windowing side tells the compositor.
+#[derive(Debug)]
+pub enum FromUi {
+    /// The pointer is at (`x`, `y`) in the window, in points.
+    Pointer {
+        window: WindowId,
+        x: f64,
+        y: f64,
+    },
+    PointerLeft {
+        window: WindowId,
+    },
+    /// A button, by Linux's code (`BTN_LEFT` 0x110 and on).
+    Button {
+        window: WindowId,
+        button: u32,
+        pressed: bool,
+    },
+    /// Scrolling, in points (positive is down or right).
+    Scroll {
+        window: WindowId,
+        dx: f64,
+        dy: f64,
+    },
+    /// A key, by Linux's evdev code.
+    Key {
+        window: WindowId,
+        code: u32,
+        pressed: bool,
+    },
+    /// The modifiers held, as the keymap's masks.
+    Modifiers {
+        window: WindowId,
+        depressed: u32,
+        locked: u32,
+    },
+    Focused {
+        window: WindowId,
+        focused: bool,
+    },
+    /// The user resized the window, to this size in points.
+    Resized {
+        window: WindowId,
+        width: f64,
+        height: f64,
+    },
+    /// The window's maximized and full-screen states, as the Mac has them.
+    States {
+        window: WindowId,
+        maximized: bool,
+        fullscreen: bool,
+    },
+    /// The user asked the window to close.
+    CloseAsked {
+        window: WindowId,
+    },
+    /// The window is on the screen (`shown`), or no longer.
+    Shown {
+        window: WindowId,
+        shown: bool,
+    },
+    /// The user pressed outside a popup, or left its program: it goes.
+    Dismissed {
+        window: WindowId,
+    },
+}
+
+/// The other side of the windowing channel, and how to wake it.
+pub struct UiLink {
+    pub to_ui: Sender<ToUi>,
+    /// Called after each batch sent, to have the windowing side read them.
+    pub wake_ui: Box<dyn Fn() + Send>,
+    pub from_ui: Receiver<FromUi>,
+    /// Written by the windowing side after it sends, to wake the
+    /// compositor.
+    pub wake: OwnedFd,
+    /// Asked each minute that no client is connected: whether to end
+    /// ([`run`] returns).
+    pub ends_when_idle: Box<dyn Fn() -> bool + Send>,
+}
+
+/// The compositor's state.
+pub struct State {
+    surfaces: HashMap<ObjectId, surface::Surface>,
+    next_surface: SurfaceId,
+    windows: HashMap<WindowId, shell::Window>,
+    next_window: WindowId,
+    serial: u32,
+    seats: Vec<wl_seat::WlSeat>,
+    pointers: Vec<wl_pointer::WlPointer>,
+    keyboards: Vec<wl_keyboard::WlKeyboard>,
+    /// The surface the pointer is over, and the window it is in.
+    pointer_in: Option<(ObjectId, WindowId)>,
+    /// The window whose program has the keyboard, and the surface that
+    /// has it (its root, or a popup's).
+    keyboard_in: Option<(WindowId, ObjectId)>,
+    /// The screen: its size in points, its scale, and its refresh period.
+    screen: output::Screen,
+    /// When frame callbacks are next done (some wait).
+    next_tick: Option<std::time::Instant>,
+    to_ui: Sender<ToUi>,
+    started: std::time::Instant,
+}
+
+impl State {
+    fn new(to_ui: Sender<ToUi>) -> State {
+        State {
+            surfaces: HashMap::new(),
+            next_surface: 1,
+            windows: HashMap::new(),
+            next_window: 1,
+            serial: 0,
+            seats: Vec::new(),
+            pointers: Vec::new(),
+            keyboards: Vec::new(),
+            pointer_in: None,
+            keyboard_in: None,
+            screen: output::Screen::main(),
+            next_tick: None,
+            to_ui,
+            started: std::time::Instant::now(),
+        }
+    }
+
+    fn next_serial(&mut self) -> u32 {
+        self.serial = self.serial.wrapping_add(1);
+        self.serial
+    }
+
+    fn now_ms(&self) -> u32 {
+        self.started.elapsed().as_millis() as u32
+    }
+
+    fn send(&self, msg: ToUi) {
+        let _ = self.to_ui.send(msg);
+    }
+
+    /// Frame callbacks wait: they are done at the next refresh.
+    fn frames_wait(&mut self) {
+        if self.next_tick.is_none() {
+            self.next_tick = Some(std::time::Instant::now() + self.screen.period);
+        }
+    }
+
+    /// The refresh: every frame callback waiting is done.
+    fn tick(&mut self) {
+        self.next_tick = None;
+        let now = self.now_ms();
+        for s in self.surfaces.values_mut() {
+            for f in s.frames.drain(..) {
+                f.done(now);
+            }
+        }
+    }
+
+    /// The window surface `id` is in, through its parents.
+    fn window_of(&self, mut id: ObjectId) -> Option<WindowId> {
+        for _ in 0..64 {
+            match &self.surfaces.get(&id)?.role {
+                surface::Role::Window(w) => return Some(*w),
+                surface::Role::Subsurface(sub) => id = sub.parent.clone(),
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Input from the windowing side.
+    fn input(&mut self, event: FromUi) {
+        match event {
+            FromUi::Pointer { window, x, y } => self.pointer_at(window, x, y),
+            FromUi::PointerLeft { window } => {
+                if self.pointer_in.as_ref().is_some_and(|(_, w)| *w == window) {
+                    self.pointer_leave();
+                }
+            }
+            FromUi::Button { window, button, pressed } => self.button(window, button, pressed),
+            FromUi::Scroll { window, dx, dy } => self.scroll(window, dx, dy),
+            FromUi::Key { window, code, pressed } => self.key(window, code, pressed),
+            FromUi::Modifiers { window, depressed, locked } => {
+                self.modifiers(window, depressed, locked)
+            }
+            FromUi::Focused { window, focused } => self.focus(window, focused),
+            FromUi::Resized { window, width, height } => {
+                self.resized(window, width, height);
+            }
+            FromUi::States { window, maximized, fullscreen } => {
+                self.states(window, maximized, fullscreen)
+            }
+            FromUi::CloseAsked { window } => {
+                if let Some(t) = self.windows.get(&window).and_then(shell::Window::toplevel) {
+                    t.close();
+                }
+            }
+            FromUi::Shown { window, shown } => {
+                if let Some(w) = self.windows.get_mut(&window) {
+                    w.shown = shown;
+                }
+            }
+            FromUi::Dismissed { window } => self.dismiss(window),
+        }
+    }
+
+    /// A command of the display's test interface, and its answer (see
+    /// [`run`]'s `control`).
+    fn control(&mut self, line: &str) -> String {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let known: std::collections::HashSet<WindowId> = self.windows.keys().copied().collect();
+        let window = |i: usize| -> Result<WindowId, String> {
+            let id: WindowId = words
+                .get(i)
+                .and_then(|w| w.parse().ok())
+                .ok_or_else(|| format!("error: no window number in {line:?}\n"))?;
+            if known.contains(&id) { Ok(id) } else { Err(format!("error: no window {id}\n")) }
+        };
+        let number = |i: usize| -> Result<f64, String> {
+            words
+                .get(i)
+                .and_then(|w| w.parse().ok())
+                .ok_or_else(|| format!("error: no number in {line:?}\n"))
+        };
+        let answer = (|| -> Result<String, String> {
+            match words.first().copied() {
+                Some("windows") => {
+                    let mut ids: Vec<&WindowId> = self.windows.keys().collect();
+                    ids.sort();
+                    Ok(ids
+                        .into_iter()
+                        .filter(|id| self.windows[id].opened)
+                        .map(|id| {
+                            let w = &self.windows[id];
+                            let (width, height) = w.size;
+                            let shown = if w.shown { "shown" } else { "hidden" };
+                            format!("{id} {width}x{height} {shown} {}\n", w.title)
+                        })
+                        .collect())
+                }
+                Some("capture") => {
+                    let id = window(1)?;
+                    let path = words.get(2).ok_or("error: no file to capture to\n")?;
+                    let image = self.capture(id).ok_or("error: nothing drawn yet\n")?;
+                    std::fs::write(path, image).map_err(|e| format!("error: {path}: {e}\n"))?;
+                    Ok("ok\n".into())
+                }
+                Some("focus") => {
+                    self.focus(window(1)?, true);
+                    Ok("ok\n".into())
+                }
+                Some("key") => {
+                    let id = window(1)?;
+                    let code = number(2)? as u32;
+                    if self.keyboard_in.as_ref().is_none_or(|(w, _)| *w != id) {
+                        self.focus(id, true);
+                    }
+                    self.key(id, code, true);
+                    self.key(id, code, false);
+                    Ok("ok\n".into())
+                }
+                Some("click") => {
+                    let id = window(1)?;
+                    let (x, y) = (number(2)?, number(3)?);
+                    self.pointer_at(id, x, y);
+                    self.button(id, 0x110, true);
+                    self.button(id, 0x110, false);
+                    Ok("ok\n".into())
+                }
+                Some("resize") => {
+                    let id = window(1)?;
+                    self.resized(id, number(2)?, number(3)?);
+                    Ok("ok\n".into())
+                }
+                Some("close") => {
+                    self.input(FromUi::CloseAsked { window: window(1)? });
+                    Ok("ok\n".into())
+                }
+                _ => Err(format!("error: unknown command {line:?}\n")),
+            }
+        })();
+        answer.unwrap_or_else(|e| e)
+    }
+
+    /// Window `id`'s layers composited (each surface's latest contents at
+    /// its place, scaled to the window's points by the nearest pixel), as a
+    /// binary PPM image the window's size in points.
+    fn capture(&self, id: WindowId) -> Option<Vec<u8>> {
+        let w = self.windows.get(&id)?;
+        let (width, height) = (w.size.0.round() as usize, w.size.1.round() as usize);
+        let mut out = vec![0f32; width * height * 3];
+        let mut drawn = false;
+        for (surface, layer) in &w.layers {
+            let Some(c) = self.surfaces.get(surface).and_then(|s| s.contents.as_ref()) else {
+                continue;
+            };
+            drawn = true;
+            let [sx, sy, sw, sh] =
+                layer.source.unwrap_or([0.0, 0.0, c.width as f64, c.height as f64]);
+            for py in 0..height {
+                let fy = (py as f64 + 0.5 - layer.y) / layer.height;
+                if !(0.0..1.0).contains(&fy) {
+                    continue;
+                }
+                for px in 0..width {
+                    let fx = (px as f64 + 0.5 - layer.x) / layer.width;
+                    if !(0.0..1.0).contains(&fx) {
+                        continue;
+                    }
+                    let cx = (sx + fx * sw) as usize;
+                    let cy = (sy + fy * sh) as usize;
+                    let at = cy * c.stride as usize + cx * 4;
+                    let Some(p) = c.pixels.get(at..at + 4) else { continue };
+                    let a = if c.opaque { 1.0 } else { f32::from(p[3]) / 255.0 };
+                    let o = (py * width + px) * 3;
+                    for (k, ch) in [p[2], p[1], p[0]].into_iter().enumerate() {
+                        out[o + k] = f32::from(ch) + out[o + k] * (1.0 - a);
+                    }
+                }
+            }
+        }
+        if !drawn {
+            return None;
+        }
+        let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+        ppm.extend(out.into_iter().map(|v| v.round().clamp(0.0, 255.0) as u8));
+        Some(ppm)
+    }
+}
+
+/// What the compositor keeps of a client: the count of clients connected,
+/// which it is one of.
+struct ClientState(Arc<std::sync::atomic::AtomicUsize>);
+
+impl ClientData for ClientState {
+    fn initialized(&self, _client_id: ClientId) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// How often an idle compositor asks whether to end.
+const IDLE_CHECK_MS: i32 = 60_000;
+
+/// Serve Wayland clients on `socket`, with the windowing side at `ui`,
+/// until the process ends or, with no client connected, `ui` says to end
+/// (the sockets are removed first).
+///
+/// The display's test interface is socket `control`: a connection there
+/// sends one command line and reads the answer, until the display closes
+/// it:
+/// - `windows`: a line for each window shown, `ID WIDTHxHEIGHT
+///   shown|hidden TITLE` (its size in points, and whether the Mac shows
+///   it);
+/// - `capture ID FILE`: its contents, as a PPM image;
+/// - `focus ID`, `key ID CODE` (a press and release, by Linux's evdev
+///   code), `click ID X Y` (the left button, at points in the window),
+///   `resize ID WIDTH HEIGHT`, `close ID` (as the user asks it):
+///   input, as from the Mac.
+///
+/// Each answers `ok`, or a line that starts `error:`.
+pub fn run(socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {
+    let mut display: Display<State> = Display::new().map_err(|e| e.to_string())?;
+    let dh = display.handle();
+    surface::globals(&dh);
+    shm::globals(&dh);
+    shell::globals(&dh);
+    seat::globals(&dh);
+    output::globals(&dh);
+    let _ = std::fs::remove_file(socket);
+    let listener = ListeningSocket::bind_absolute(socket.to_path_buf())
+        .map_err(|e| format!("{}: {e}", socket.display()))?;
+    let _ = std::fs::remove_file(control);
+    let control_listener = std::os::unix::net::UnixListener::bind(control)
+        .map_err(|e| format!("{}: {e}", control.display()))?;
+    control_listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let clients = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut state = State::new(ui.to_ui);
+    loop {
+        let idle = clients.load(std::sync::atomic::Ordering::Relaxed) == 0;
+        let mut fds = [
+            libc::pollfd { fd: listener.as_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd {
+                fd: display.backend().poll_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd { fd: ui.wake.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: control_listener.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        ];
+        let timeout = match state.next_tick {
+            Some(at) => {
+                let left = at.saturating_duration_since(std::time::Instant::now());
+                left.as_millis().min(i32::MAX as u128) as i32
+            }
+            None if idle => IDLE_CHECK_MS,
+            None => -1,
+        };
+        // SAFETY: four pollfds, as the count says.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+        if n < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("poll: {e}"));
+        }
+        if state.next_tick.is_some_and(|at| at <= std::time::Instant::now()) {
+            state.tick();
+        }
+        if n == 0 && idle && state.next_tick.is_none() && (ui.ends_when_idle)() {
+            let _ = std::fs::remove_file(socket);
+            let _ = std::fs::remove_file(control);
+            return Ok(());
+        }
+        if fds[0].revents != 0 {
+            while let Ok(Some(stream)) = listener.accept() {
+                clients.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let data = Arc::new(ClientState(clients.clone()));
+                if dh.clone().insert_client(stream, data).is_err() {
+                    clients.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
+        if fds[2].revents != 0 {
+            let mut buf = [0u8; 64];
+            // SAFETY: a read into a buffer of its length.
+            unsafe { libc::read(ui.wake.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            while let Ok(event) = ui.from_ui.try_recv() {
+                state.input(event);
+            }
+        }
+        if fds[3].revents != 0 {
+            while let Ok((stream, _)) = control_listener.accept() {
+                serve_control(&mut state, stream);
+            }
+        }
+        display.dispatch_clients(&mut state).map_err(|e| e.to_string())?;
+        display.flush_clients().map_err(|e| e.to_string())?;
+        (ui.wake_ui)();
+    }
+}
+
+/// One command on a connection to the test interface, answered.
+fn serve_control(state: &mut State, stream: std::os::unix::net::UnixStream) {
+    use std::io::{BufRead, Write};
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let mut line = String::new();
+    let mut reader = std::io::BufReader::new(&stream);
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+    let answer = state.control(line.trim_end());
+    let _ = (&stream).write_all(answer.as_bytes());
+}
