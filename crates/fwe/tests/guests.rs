@@ -6503,6 +6503,9 @@ impl CloseWatch {
                {{ printf(\"%d/%d read({fd}) EBADF at %d\\n\", pid, tid, timestamp); ustack(48); }} \
              syscall::read:return, syscall::read_nocancel:return {{ self->reading = 0; }}"
         );
+        // In a process group of its own: sudo relays no signal sent from
+        // its command's group, which a child left in the test's would be.
+        use std::os::unix::process::CommandExt;
         let dtrace = Command::new("sudo")
             .args(["-n", "dtrace", "-q", "-x", "switchrate=1000hz", "-x", "bufsize=64m", "-o"])
             .arg(out)
@@ -6510,6 +6513,7 @@ impl CloseWatch {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .process_group(0)
             .spawn()
             .ok();
         // Its probes in place before the work starts.
@@ -6521,13 +6525,28 @@ impl CloseWatch {
 impl Drop for CloseWatch {
     fn drop(&mut self) {
         let Some(mut d) = self.dtrace.take() else { return };
-        // sudo's child, DTrace, ends at sudo's SIGINT and writes what it
-        // has: sudo relays the signal.
+        // sudo's child, DTrace, ends at sudo's SIGINT, which sudo relays to
+        // it from outside its group, and writes what it has.
         let pid = d.id() as i32;
-        if pid > 0 {
-            // SAFETY: `pid` is the tracer's own child (sudo), positive.
-            unsafe { libc::kill(pid, libc::SIGINT) };
+        if pid <= 0 {
+            return;
         }
+        // SAFETY: `pid` is the tracer's own child (sudo), positive.
+        unsafe { libc::kill(pid, libc::SIGINT) };
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(60) {
+            if d.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Not ended: its group (sudo's, made for it, DTrace in it) ended as
+        // root, rather than a test that waits for good.
+        eprintln!("--- the close watch did not end at SIGINT: its group is killed");
+        let _ = Command::new("sudo")
+            .args(["-n", "kill", "-KILL", "--", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .status();
         let _ = d.wait();
     }
 }
