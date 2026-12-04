@@ -1,12 +1,12 @@
 # Debian 13 (trixie) arm64 packages of the application tests' root: what
 # Electron, Visual Studio Code and Zed load (GTK 3, NSS, ALSA's library, GBM,
 # the Vulkan loader and Mesa's software Vulkan driver, WebKitGTK 4.1,
-# libsecret, fonts and fontconfig, D-Bus).
+# libsecret, fonts and fontconfig, D-Bus), and vulkaninfo.
 # Each line is a pool path and the package's SHA-256 from the trixie index,
 # as tools/debian-manifest.py makes them from the seeds below: a whole
 # system (every Essential package) with the seeds and all they depend on.
 # suite: trixie
-# seeds: libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libcurl4t64 libnotify4 libxkbcommon-x11-0 libxkbfile1 libxss1 libsecret-1-0 fonts-dejavu-core fontconfig dbus
+# seeds: libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libcurl4t64 libnotify4 libxkbcommon-x11-0 libxkbfile1 libxss1 libsecret-1-0 fonts-dejavu-core fontconfig dbus vulkan-tools
 # snapshot: 20261125T000000Z
 pool/main/a/aalib/libaa1_1.4p5-51.1+b1_arm64.deb be6b46f64d9ac8f269dcb1bd71715a51597de890fa897151e06a0abcb1b8c4e0
 pool/main/a/abseil/libabsl20240722_20240722.0-4_arm64.deb eb6648c73cd69c577a2bc18c8d66d44de897c0207a734ffdb55f91945404d0ac
@@ -313,6 +313,7 @@ pool/main/u/util-linux/util-linux_2.41.5-0+deb13u1_arm64.deb d427f83a08d46107e8f
 pool/main/v/v4l-utils/libv4l-0t64_1.30.1-1_arm64.deb 0daab812f42d309969a867230d2ec9b6ad2127bf884bf8f208e5035e5defef5a
 pool/main/v/v4l-utils/libv4lconvert0t64_1.30.1-1_arm64.deb b7e56d6e148ef9dcff8074b953ed4c3f3c4014ee63a6bbc5d3e72c4d84697151
 pool/main/v/vulkan-loader/libvulkan1_1.4.309.0-1_arm64.deb f5f576d8b9e5703702a9f3254c8c5d130bef17da9db4aecd46ba86cec7a08930
+pool/main/v/vulkan-tools/vulkan-tools_1.4.304.0+dfsg1-1_arm64.deb de3b21a2a8a2b2cf520cad433878589c70366050f52570a4fe37556b7c748647
 pool/main/w/wavpack/libwavpack1_5.8.1-1_arm64.deb 464cc2f7b2c5ae64f37668d834e5e0edd9c051976c92794a1560f0a639df225e
 pool/main/w/wayland/libwayland-client0_1.23.1-3_arm64.deb 8abdc649e46470548c545f827e16f52e1bc16d05d4a3794e6dedb2d74ce58c9a
 pool/main/w/wayland/libwayland-cursor0_1.23.1-3_arm64.deb 824c1ca46458530a670bfd003f1c083e66e395e1800c294a22af38641ccdc11a
