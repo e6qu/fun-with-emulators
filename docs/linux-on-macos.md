@@ -2716,10 +2716,12 @@ the array goes to the host `poll` with its bits translated as above, and
 the answer is corrected where macOS's differs from Linux's:
 
 - macOS gives `POLLPRI` and `POLLRDBAND` to a regular file, to a pipe
-  holding data and to anything hung up, where Linux gives `POLLPRI` only
-  for a TCP socket's urgent data (NSPR takes it on its pipe for an error,
-  and Firefox's socket thread then remakes the pipe for ever), so fwe
-  asks the host for neither and drops them from its answer.
+  or a terminal holding data and to anything hung up, where Linux gives
+  `POLLPRI` only for a TCP socket's urgent data (NSPR takes it on its
+  pipe for an error, and Firefox's socket thread then remakes the pipe
+  for ever; readline's `select` of a terminal in its exceptional set
+  would count it twice), so fwe asks the host for neither and drops them
+  from its answer.
 - The host's `poll` does not report urgent data, so while it waits the
   thread's kqueue watches each TCP socket asked for `POLLPRI` with
   `EVFILT_EXCEPT`/`NOTE_OOB` (as `epoll` does), and the wait ends when it
@@ -2747,8 +2749,8 @@ the answer is corrected where macOS's differs from Linux's:
   eventfd that can be written is writable (its pipe's read end never is
   to the host).
 
-`pselect6` turns its exception set into `POLLPRI`, so it sees a pipe
-holding data as Linux does, not exceptional; it reads at most 1024
+`pselect6` turns its exception set into `POLLPRI`, so it sees a pipe or
+a terminal holding data as Linux does, not exceptional; it reads at most 1024
 descriptors and fails with `EBADF` for one of fwe's own. Both write back
 the time left unless the personality has `STICKY_TIMEOUTS`.
 
@@ -3418,7 +3420,7 @@ sequenceDiagram
 |---|---|---|
 | `TCGETS`, `TCSETS`/`TCSETSW`/`TCSETSF` | `tcgetattr`, `tcsetattr(TCSANOW / TCSADRAIN / TCSAFLUSH)` | translated field by field |
 | 32-bit flag words | 64-bit `tcflag_t`, other bit positions | each flag both have mapped by name; `CSIZE` mapped |
-| `c_cc[19]` in Linux's order | `c_cc[20]` in another order, with `VSTATUS` and `VDSUSP` | the 16 characters both have mapped by name; a guest's `TCSETS` writes the macOS-only ones as 0, which macOS takes as the NUL character (its "disabled" value is `0xff`) |
+| `c_cc[19]` in Linux's order, a character disabled as 0 | `c_cc[20]` in another order, with `VSTATUS` and `VDSUSP`, a character disabled as `0xff` (`_POSIX_VDISABLE`), 0 being NUL | the 16 characters both have mapped by name, a disabled one as each kernel has it (`VMIN` and `VTIME` are counts, kept as they are); a guest's `TCSETS` disables the macOS-only ones |
 | baud in `c_cflag` | `c_ispeed`/`c_ospeed` | reported as `B38400`; set to 38400 |
 | `TIOCGWINSZ`, `TIOCSWINSZ` | the same | passed through |
 | `TIOCGPGRP`, `TIOCSPGRP` | `tcgetpgrp`, `tcsetpgrp` | the group mapped through the pid namespace; one not in it is `EPERM` |

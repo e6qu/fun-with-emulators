@@ -194,13 +194,35 @@ fn call_line(nr: u64, args: &[u64; 6]) -> String {
 }
 
 /// What a call gave back or was given in memory that says what happened:
-/// a `ppoll`'s returned events (each descriptor's, up to 16), a Unix
+/// the bytes a `read` or `write` moved (up to 64, escaped), the
+/// descriptors a `pselect6` reported in each set (those under 64), a
+/// `ppoll`'s returned events (each descriptor's, up to 16), a Unix
 /// socket's address in `connect` and `bind` (`@` for an abstract name),
 /// and the descriptors a `sendmsg` sent or a `recvmsg` received
 /// (`SCM_RIGHTS`), each memfd and other file of fwe's store marked.
 fn returned(line: &mut String, nr: u64, args: &[u64; 6], result: i64) {
     use fwe_abi::nr as n;
     match nr {
+        n::READ | n::WRITE if result > 0 => {
+            let Ok(bytes) = crate::uaccess::read_bytes(args[1], (result as usize).min(64)) else {
+                return;
+            };
+            let more = if result > 64 { "..." } else { "" };
+            let _ = write!(line, " [\"{}\"{more}]", bytes.escape_ascii());
+        }
+        n::PSELECT6 if result > 0 => {
+            line.push_str(" [");
+            for (set, name) in args[1..4].iter().zip(["read", "write", "except"]) {
+                let Ok(word) = crate::uaccess::read::<u64>(*set) else { continue };
+                if *set == 0 || word == 0 {
+                    continue;
+                }
+                let fds: Vec<String> =
+                    (0..64).filter(|b| word & 1 << b != 0).map(|b| b.to_string()).collect();
+                let _ = write!(line, " {name}:{}", fds.join(","));
+            }
+            line.push_str(" ]");
+        }
         n::PPOLL if result > 0 => {
             let count = args[1].min(16) as usize;
             let Ok(fds) = crate::uaccess::read_bytes(args[0], count * 8) else { return };

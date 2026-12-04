@@ -5,8 +5,10 @@
 //! structure and its flag bits differ — macOS `tcflag_t` is 64-bit, the control
 //! characters are ordered differently, and almost every flag sits in a
 //! different bit — so each field is translated with [`libc::tcgetattr`] /
-//! [`libc::tcsetattr`]. Baud is reported as a fixed `B38400`; a pty does not
-//! have a meaningful line rate.
+//! [`libc::tcsetattr`]. A control character Linux disables is 0 there and
+//! `_POSIX_VDISABLE` (0xff) on macOS, translated each way (`VMIN` and
+//! `VTIME` are counts, not characters). Baud is reported as a fixed
+//! `B38400`; a pty does not have a meaningful line rate.
 
 /// `TCGETS`: read terminal attributes into the guest `termios` at `arg`.
 ///
@@ -127,6 +129,47 @@ mod tests {
             libc::close(slave);
         }
     }
+
+    /// A control character Linux disables (0) is disabled on the host, not
+    /// NUL, and reads back as Linux's 0; `VMIN` 0 stays a count of 0.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_disabled_control_character_is_the_hosts() {
+        let (mut master, mut slave) = (0i32, 0i32);
+        // SAFETY: valid out pointers; the rest are NULL (defaults).
+        let r = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
+        let mut t = [0u8; TERMIOS_SIZE];
+        // SAFETY: `t` is a writable Linux termios.
+        assert_eq!(unsafe { tcgetattr(slave, t.as_mut_ptr() as u64) }, 0);
+        t[17 + VLNEXT] = 0;
+        t[17 + VMIN] = 0;
+        // SAFETY: `t` is a readable Linux termios.
+        assert_eq!(unsafe { tcsetattr(slave, ioctl::TCSETS, t.as_ptr() as u64) }, 0);
+        // SAFETY: a zeroed termios is a valid out-parameter.
+        let mut host: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: plain host call on the pty made here.
+        assert_eq!(unsafe { libc::tcgetattr(slave, &mut host) }, 0);
+        assert_eq!(host.c_cc[libc::VLNEXT], libc::_POSIX_VDISABLE as libc::cc_t);
+        assert_eq!(host.c_cc[libc::VMIN], 0);
+        let mut back = [0xaau8; TERMIOS_SIZE];
+        // SAFETY: `back` is a writable Linux termios.
+        assert_eq!(unsafe { tcgetattr(slave, back.as_mut_ptr() as u64) }, 0);
+        assert_eq!((back[17 + VLNEXT], back[17 + VMIN]), (0, 0));
+        // SAFETY: plain host cleanup of the pty made here.
+        unsafe {
+            libc::close(master);
+            libc::close(slave);
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -213,6 +256,24 @@ mod imp {
         (VEOL2, libc::VEOL2),
     ];
 
+    /// Whether Linux's control character slot `l` holds a character (not a
+    /// count, as `VMIN` and `VTIME` do).
+    fn is_character(l: usize) -> bool {
+        l != VMIN && l != VTIME
+    }
+
+    /// Control character slot `l`'s host value `v` as Linux has it: macOS's
+    /// disabled value is Linux's 0.
+    pub(super) fn linux_cc(l: usize, v: libc::cc_t) -> u8 {
+        if is_character(l) && v == libc::_POSIX_VDISABLE as libc::cc_t { 0 } else { v }
+    }
+
+    /// Linux's control character `v` of slot `l` as the host has it:
+    /// Linux's 0 is disabled, not NUL.
+    pub(super) fn host_cc(l: usize, v: u8) -> libc::cc_t {
+        if is_character(l) && v == 0 { libc::_POSIX_VDISABLE as libc::cc_t } else { v }
+    }
+
     fn l2h(v: u32, map: FlagMap) -> libc::tcflag_t {
         let mut out: libc::tcflag_t = 0;
         for &(l, h) in map {
@@ -295,7 +356,7 @@ mod imp {
         let lflag = h2l(t.c_lflag, LFLAG);
         let mut cc = [0u8; NCCS];
         for &(l, h) in CC {
-            cc[l] = t.c_cc[h];
+            cc[l] = linux_cc(l, t.c_cc[h]);
         }
         let mut out = [0u8; TERMIOS_SIZE];
         for (i, flag) in [iflag, oflag, cflag, lflag].into_iter().enumerate() {
@@ -323,7 +384,7 @@ mod imp {
         t.c_cflag = l2h(cflag, CFLAG) | csize_l2h(cflag);
         t.c_lflag = l2h(lflag, LFLAG);
         for &(l, h) in CC {
-            t.c_cc[h] = raw[17 + l];
+            t.c_cc[h] = host_cc(l, raw[17 + l]);
         }
         // The characters Linux has none of (the status key, Ctrl-T, and the
         // delayed suspend, Ctrl-Y) disabled, as on Linux: 0 would be NUL.

@@ -9253,16 +9253,31 @@ fn display_x_window_is_the_macs() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A trace file of fwe's, printed (its terminal and signal calls) if the
-/// test panics, and removed.
+/// A trace file of fwe's, printed (its terminal's reads and writes, and
+/// its terminal and signal calls) if the test panics, and removed.
 struct TraceOnFailure(PathBuf);
 
 impl Drop for TraceOnFailure {
     fn drop(&mut self) {
         if std::thread::panicking() {
             let text = std::fs::read_to_string(&self.0).unwrap_or_default();
-            let wanted =
-                ["read(0", "pselect", "rt_sig", "ioctl", "kill", "wait", "execve", "--- SIG"];
+            // The terminal's reads and writes (with their bytes), and the
+            // calls that wait on it, set it or signal.
+            let wanted = [
+                "read(0x0,",
+                "read(0xff,",
+                "write(0x0,",
+                "write(0x1,",
+                "write(0x2,",
+                "write(0xff,",
+                "pselect",
+                "rt_sig",
+                "ioctl",
+                "kill",
+                "wait",
+                "execve",
+                "--- SIG",
+            ];
             eprintln!("--- fwe's trace ({}):", self.0.display());
             for line in text.lines().filter(|l| wanted.iter().any(|w| l.contains(w))) {
                 eprintln!("{line}");
