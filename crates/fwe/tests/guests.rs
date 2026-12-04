@@ -14740,18 +14740,7 @@ fn alpine_display_transform_feedback_on_the_gpu() {
     let root = x11_root("vkxfb");
     let prog = build_c_dynamic("vkxfb", Libc::Musl, true);
     std::fs::copy(&prog, root.0.join("usr/bin/vkxfb")).unwrap();
-    // PROBE: Metal's API validation and MoltenVK's log, in fwe's process
-    // (the guest is given the same environment), for why capture draws
-    // store nothing on CI's GPU.
-    let env = [
-        FWE_VULKAN[0],
-        ("MTL_DEBUG_LAYER", "1"),
-        ("MTL_DEBUG_LAYER_ERROR_MODE", "nslog"),
-        ("MTL_DEBUG_LAYER_WARNING_MODE", "nslog"),
-        ("MVK_CONFIG_LOG_LEVEL", "4"),
-        ("MVK_CONFIG_DEBUG", "1"),
-    ];
-    let out = display_output(&x, "vkxfb", &root, &["/usr/bin/vkxfb"], &env, 120);
+    let out = display_output(&x, "vkxfb", &root, &["/usr/bin/vkxfb"], &FWE_VULKAN, 120);
     assert!(out.starts_with("transform feedback: 1\n"), "{out}");
     // Draws with a count (one for each topology) only where the device
     // has them.
