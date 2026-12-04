@@ -409,7 +409,8 @@ impl Compositor {
         let path = socket.clone();
         let control = dir.join(format!("{name}-control"));
         let control_path = control.clone();
-        std::thread::spawn(move || wayland::run(&path, &control_path, link));
+        let x_path = dir.join(format!("{name}-X"));
+        std::thread::spawn(move || wayland::run(&path, &x_path, &control_path, link));
         for _ in 0..200 {
             if socket.exists() {
                 break;

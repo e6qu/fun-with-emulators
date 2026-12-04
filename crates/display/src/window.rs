@@ -25,7 +25,7 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBitmapFormat,
     NSBitmapImageRep, NSColor, NSCursor, NSDeviceRGBColorSpace, NSEvent, NSEventModifierFlags,
     NSImage, NSPasteboard, NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeString,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowDelegate,
+    NSScreen, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowDelegate,
     NSWindowOrderingMode, NSWindowStyleMask,
 };
 use objc2_foundation::{
@@ -398,6 +398,13 @@ define_class!(
                 width: size.width.max(1.0),
                 height: size.height.max(1.0),
             });
+        }
+
+        #[unsafe(method(windowDidMove:))]
+        fn window_did_move(&self, notification: &NSNotification) {
+            let Some(window) = notification.object() else { return };
+            let Ok(window) = window.downcast::<NSWindow>() else { return };
+            moved(self.ivars().window, &window);
         }
 
         #[unsafe(method(windowDidEndLiveResize:))]
@@ -820,6 +827,7 @@ fn open(
         }
         None => {
             window.center();
+            moved(id, &window);
             window.makeKeyAndOrderFront(None);
             window.makeFirstResponder(Some(&view));
             let app = NSApplication::sharedApplication(mtm);
@@ -831,6 +839,16 @@ fn open(
         }
     }
     send(FromUi::Shown { window: id, shown: window.isVisible() });
+}
+
+/// Window `id`'s content's place on the screen, to the compositor: in
+/// points from the main screen's top left.
+fn moved(id: WindowId, window: &NSWindow) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(main) = NSScreen::screens(mtm).firstObject() else { return };
+    let content = window.contentRectForFrameRect(window.frame());
+    let top = main.frame().size.height - (content.origin.y + content.size.height);
+    send(FromUi::Moved { window: id, x: content.origin.x, y: top });
 }
 
 /// Popup `id` at (`x`, `y`) points in its parent's window.

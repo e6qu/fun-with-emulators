@@ -9049,22 +9049,7 @@ fn display_wayland_window_is_the_macs() {
     if !fetched_program_tests("FWE_DISPLAY_TESTS") {
         return;
     }
-    let addon = Path::new(env!("CARGO_BIN_EXE_fwe")).with_file_name("fwe-display");
-    assert!(addon.is_file(), "the test needs fwe-display beside fwe: cargo build -p fwe-display");
-    let control = PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(
-        fwe_kernel::display::socket().expect("fwe's directory for the user"),
-    ))
-    .with_file_name("control");
-    let command = |line: &str| -> String {
-        use std::io::{Read, Write};
-        let Ok(mut s) = std::os::unix::net::UnixStream::connect(&control) else {
-            return String::new();
-        };
-        s.write_all(format!("{line}\n").as_bytes()).unwrap();
-        let mut answer = String::new();
-        s.read_to_string(&mut answer).unwrap();
-        answer
-    };
+    let command = display_command;
     // SAFETY: getuid cannot fail.
     let uid = unsafe { libc::getuid() };
     for lc in [Libc::Glibc, Libc::Musl] {
@@ -9132,6 +9117,140 @@ fn display_wayland_window_is_the_macs() {
         assert!(out.status.success(), "{lc:?}: {}", String::from_utf8_lossy(&out.stderr));
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+/// fwe's display's directory (its sockets and its log), checking that the
+/// add-on is built beside fwe.
+fn display_dir_of_fwe() -> PathBuf {
+    let addon = Path::new(env!("CARGO_BIN_EXE_fwe")).with_file_name("fwe-display");
+    assert!(addon.is_file(), "the test needs fwe-display beside fwe: cargo build -p fwe-display");
+    let socket = PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(
+        fwe_kernel::display::socket().expect("fwe's directory for the user"),
+    ));
+    socket.parent().unwrap().to_path_buf()
+}
+
+/// A command of fwe's display's test interface, and its answer (none if
+/// the display does not run).
+fn display_command(line: &str) -> String {
+    use std::io::{Read, Write};
+    let control = display_dir_of_fwe().join("control");
+    let Ok(mut s) = std::os::unix::net::UnixStream::connect(&control) else {
+        return String::new();
+    };
+    s.write_all(format!("{line}\n").as_bytes()).unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+/// The end of fwe's display's log (what it and the Xwayland it starts
+/// said), for a failure's report.
+fn display_log() -> String {
+    let log = std::fs::read_to_string(display_dir_of_fwe().join("log")).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().collect();
+    lines[lines.len().saturating_sub(60)..].join("\n")
+}
+
+/// fwe's display's X server: a guest's X client of its own
+/// (`guests/c/xwindow.c`) connects to `:0`, which starts the display's
+/// Xwayland under fwe (from the root the display keeps for it,
+/// `~/Library/Caches/fwe/xwayland`: here a clone of the display tests'
+/// Alpine root); its window is a Mac window, titled as the program titles
+/// it and showing its background's colour; a key typed into it and the
+/// user's close reach the program.
+#[test]
+fn display_x_window_is_the_macs() {
+    if !fetched_program_tests("FWE_DISPLAY_TESTS") {
+        return;
+    }
+    // Xwayland's root: the display tests' Alpine root, made ready for an X
+    // server (its fonts' indexes), cloned where the display looks.
+    let cached = alpine_root("display");
+    drop(display_root(&cached, "xwayland"));
+    let xroot =
+        PathBuf::from(std::env::var_os("HOME").expect("HOME")).join("Library/Caches/fwe/xwayland");
+    if !xroot.join("usr/bin/Xwayland").is_file() {
+        std::fs::create_dir_all(xroot.parent().unwrap()).unwrap();
+        run_checked(Command::new("cp").arg("-cpR").arg(&cached).arg(&xroot));
+    }
+    let prog = build_c("xwindow", Libc::Musl, true, true);
+    let root = libc_rootfs(Libc::Musl, "xwindow");
+    let title = format!("fwe-x-{}", std::process::id());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fwe"))
+        .arg("--root")
+        .arg(&root)
+        .arg(&prog)
+        .args([":0", &title])
+        // (fwe's own `DISPLAY` would name a host display.)
+        .env_remove("DISPLAY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let out = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let next = |secs| rx.recv_timeout(Duration::from_secs(secs)).unwrap_or_default();
+    // Xwayland starts under fwe first.
+    let mapped = next(180);
+    assert_eq!(
+        mapped,
+        "mapped",
+        "the client said {mapped:?}; the display's log:\n{}",
+        display_log()
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let id = loop {
+        let windows = display_command("windows");
+        let ours = windows.lines().find(|l| l.ends_with(&format!(" 64x48 shown {title}")));
+        if let Some(line) = ours {
+            break line.split(' ').next().unwrap().to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no window shown; the display has:\n{windows}\nits log:\n{}",
+            display_log()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let image = root.join("window.ppm");
+    // The server draws the background as the window is mapped.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert_eq!(display_command(&format!("capture {id} {}", image.display())), "ok\n");
+        let ppm = std::fs::read(&image).unwrap();
+        let header = b"P6\n64 48\n255\n";
+        assert!(ppm.starts_with(header), "{:?}", &ppm[..ppm.len().min(16)]);
+        let pixels = &ppm[header.len()..];
+        if pixels.chunks(3).all(|p| p == [0x40, 0xc0, 0x20]) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the window shows {:02x?}, not its background's colour",
+            &pixels[..3]
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // A key, once the window has the keyboard, and the close.
+    assert_eq!(display_command(&format!("focus {id}")), "ok\n");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(display_command(&format!("key {id} 30")), "ok\n");
+    assert_eq!((next(30), next(30)), ("key 30 1".to_string(), "key 30 0".to_string()));
+    assert_eq!(display_command(&format!("close {id}")), "ok\n");
+    assert_eq!(next(30), "closed");
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A trace file of fwe's, printed (its terminal and signal calls) if the

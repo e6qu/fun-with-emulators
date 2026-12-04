@@ -8,6 +8,11 @@
 //! socket, `display/wayland-0` in fwe's directory for the user
 //! ([`host_socket`]), unless the guest has a socket of its own there (a
 //! compositor it runs itself). A guest that binds the name binds its own.
+//! The display's X server (Xwayland, which the display starts as an X
+//! client first connects) is the guest's display `:0` the same way: a
+//! connection to `/tmp/.X11-unix/X0` reaches `display/X0`, unless the
+//! guest has a socket of its own there (an X server it runs itself) or
+//! fwe's own `DISPLAY` names a host display `:0` ([`crate::x11`]).
 //!
 //! The display is one process for the user's session, which no guest
 //! process ever has as a child (a guest's `wait` for any child is the
@@ -34,6 +39,11 @@ pub const GUEST_RUNTIME: &[u8] = b"/run/user/";
 /// The display's socket's name in a runtime directory: `WAYLAND_DISPLAY`'s
 /// default.
 pub const SOCKET: &[u8] = b"wayland-0";
+
+/// The X display's socket: its guest name (display `:0`), and its name in
+/// the display's directory.
+pub const X_GUEST: &[u8] = b"/tmp/.X11-unix/X0";
+pub const X_SOCKET: &[u8] = b"X0";
 
 /// The add-on's program, beside fwe's.
 const PROGRAM: &str = "fwe-display";
@@ -94,8 +104,8 @@ fn own_path() -> Option<std::path::PathBuf> {
     std::env::current_exe().ok()
 }
 
-/// Whether `name` (a guest Unix socket's path) is the display's:
-/// `/run/user/N/wayland-0`.
+/// Whether `name` (a guest Unix socket's path) is the display's Wayland
+/// socket, `/run/user/N/wayland-0`.
 pub fn is_guest_name(name: &[u8]) -> bool {
     let Some(rest) = name.strip_prefix(GUEST_RUNTIME) else { return false };
     let Some(slash) = rest.iter().position(|&b| b == b'/') else { return false };
@@ -107,15 +117,27 @@ pub fn is_guest_name(name: &[u8]) -> bool {
 /// is the display's and the guest has no socket of its own there
 /// (`own_socket`, asked only then).
 pub fn host_socket(name: &[u8], own_socket: impl FnOnce() -> bool) -> Option<Vec<u8>> {
-    if !is_guest_name(name) || own_socket() {
+    let file = if is_guest_name(name) {
+        SOCKET
+    } else if name == X_GUEST {
+        X_SOCKET
+    } else {
+        return None;
+    };
+    if own_socket() {
         return None;
     }
-    socket()
+    dir().map(|d| [&d[..], b"/", file].concat())
 }
 
-/// Whether host path `path` is the display's socket.
+/// The display's X socket.
+pub fn x_socket() -> Option<Vec<u8>> {
+    dir().map(|d| [&d[..], b"/", X_SOCKET].concat())
+}
+
+/// Whether host path `path` is one of the display's sockets.
 pub fn is_host_socket(path: &[u8]) -> bool {
-    socket().is_some_and(|s| s == path)
+    socket().is_some_and(|s| s == path) || x_socket().is_some_and(|s| s == path)
 }
 
 /// The display's lock, taken: a descriptor holding it, or `None` where the
@@ -223,7 +245,7 @@ pub fn refused() {
             );
         } else {
             eprintln!(
-                "fwe: a program asked for a Wayland display; fwe's display add-on ({PROGRAM}) is not installed beside fwe"
+                "fwe: a program asked for a display (Wayland or X); fwe's display add-on ({PROGRAM}) is not installed beside fwe"
             );
         }
     });
@@ -254,5 +276,9 @@ mod tests {
         assert_eq!(host_socket(b"/run/user/0/wayland-0", || true), None);
         assert_eq!(host_socket(b"/run/user/0/wayland-0", || false), socket());
         assert_eq!(host_socket(b"/tmp/x", || panic!("not asked")), None);
+        assert_eq!(host_socket(b"/tmp/.X11-unix/X0", || true), None);
+        assert_eq!(host_socket(b"/tmp/.X11-unix/X0", || false), x_socket());
+        assert_eq!(host_socket(b"/tmp/.X11-unix/X1", || panic!("not asked")), None);
+        assert!(x_socket().is_none_or(|x| is_host_socket(&x)));
     }
 }

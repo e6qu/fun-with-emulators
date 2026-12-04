@@ -10,7 +10,9 @@
 use fwe_display::wayland;
 #[cfg(target_os = "macos")]
 use fwe_display::window;
+use fwe_kernel::display;
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
 const USAGE: &str = "usage: fwe-display [--lock-fd=N] SOCKET";
@@ -69,7 +71,8 @@ fn main() {
         .name("wayland".into())
         .spawn(move || {
             let control = socket.with_file_name("control");
-            let code = match wayland::run(&socket, &control, link) {
+            let x_socket = socket.with_file_name(std::ffi::OsStr::from_bytes(display::X_SOCKET));
+            let code = match wayland::run(&socket, &x_socket, &control, link) {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("fwe-display: {e}");

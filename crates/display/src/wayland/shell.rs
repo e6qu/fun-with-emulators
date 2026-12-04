@@ -11,7 +11,7 @@
 //! rectangle's point the anchor names, moved by the offset, with the popup
 //! on the side the gravity names.
 
-use super::{Layer, Limits, State, ToUi, WindowId, surface::Role};
+use super::{Layer, Limits, State, ToUi, WindowId, surface::Role, xwm::Request as XRequest};
 use std::sync::Mutex;
 use wayland_protocols::xdg::decoration::zv1::server::{
     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
@@ -20,6 +20,7 @@ use wayland_protocols::xdg::shell::server::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
 use wayland_server::backend::{ClientId, ObjectId};
+use wayland_server::protocol::wl_surface;
 use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
 };
@@ -43,14 +44,20 @@ enum Kind {
         y: f64,
         grab: bool,
     },
+    /// An X window of Xwayland's ([`super::xwm`]): a toplevel, or one over
+    /// another (a menu, a tooltip: an override-redirect window) at (x, y)
+    /// in it.
+    X { xid: u32, over: Option<(WindowId, f64, f64)> },
 }
 
-/// A window: a toplevel or a popup.
+/// A window: a toplevel, a popup, or an X window.
 pub(super) struct Window {
     root: ObjectId,
-    xdg_surface: xdg_surface::XdgSurface,
+    xdg_surface: Option<xdg_surface::XdgSurface>,
     kind: Kind,
     pub(super) title: String,
+    /// What names its program: a toplevel's app id, an X window's class.
+    pub(super) class: String,
     geometry: Option<[i32; 4]>,
     pending_geometry: Option<[i32; 4]>,
     limits: Limits,
@@ -75,13 +82,22 @@ impl Window {
     pub(super) fn toplevel(&self) -> Option<&xdg_toplevel::XdgToplevel> {
         match &self.kind {
             Kind::Toplevel { toplevel, .. } => Some(toplevel),
-            Kind::Popup { .. } => None,
+            Kind::Popup { .. } | Kind::X { .. } => None,
+        }
+    }
+
+    /// Its X window, for one of Xwayland's.
+    pub(super) fn xid(&self) -> Option<u32> {
+        match &self.kind {
+            Kind::X { xid, .. } => Some(*xid),
+            Kind::Toplevel { .. } | Kind::Popup { .. } => None,
         }
     }
 
     fn parent(&self) -> Option<WindowId> {
         match &self.kind {
             Kind::Popup { parent, .. } => Some(*parent),
+            Kind::X { over, .. } => over.map(|(p, _, _)| p),
             Kind::Toplevel { .. } => None,
         }
     }
@@ -176,6 +192,7 @@ impl State {
             w.opened = true;
             let popup = match &w.kind {
                 Kind::Popup { parent, x, y, .. } => Some((*parent, *x, *y)),
+                Kind::X { over, .. } => *over,
                 Kind::Toplevel { .. } => None,
             };
             let _ = self.to_ui.send(ToUi::Open {
@@ -219,16 +236,23 @@ impl State {
             }
         }
         toplevel.configure(w.asked.0, w.asked.1, states);
-        w.xdg_surface.configure(serial);
+        if let Some(x) = &w.xdg_surface {
+            x.configure(serial);
+        }
     }
 
     /// The user resized window `window`, to `width`×`height` points.
     pub(super) fn resized(&mut self, window: WindowId, width: f64, height: f64) {
         let Some(w) = self.windows.get_mut(&window) else { return };
+        let (width, height) = (width.round() as i32, height.round() as i32);
+        if let Some(xid) = w.xid() {
+            self.x_requests.push(XRequest::Size { xid, width, height });
+            return;
+        }
         if w.toplevel().is_none() {
             return;
         }
-        w.asked = (width.round() as i32, height.round() as i32);
+        w.asked = (width, height);
         self.configure(window);
     }
 
@@ -237,6 +261,9 @@ impl State {
     pub(super) fn states(&mut self, window: WindowId, maximized: bool, fullscreen: bool) {
         let Some(w) = self.windows.get_mut(&window) else { return };
         (w.maximized, w.fullscreen) = (maximized, fullscreen);
+        if let Some(xid) = w.xid() {
+            self.x_requests.push(XRequest::States { xid, maximized, fullscreen });
+        }
         self.configure(window);
     }
 
@@ -255,8 +282,64 @@ impl State {
             && w.activated != focused
         {
             w.activated = focused;
+            if let Some(xid) = w.xid() {
+                self.x_requests.push(XRequest::Focus { xid: focused.then_some(xid) });
+            }
             self.configure(top);
         }
+    }
+
+    /// X window `xid` of Xwayland's, whose surface is `root`, as a window:
+    /// a toplevel (decorated by the Mac or not) or one over window `over`
+    /// at a place in it. Shown once its surface has contents.
+    pub(super) fn x_window_made(
+        &mut self,
+        root: &ObjectId,
+        xid: u32,
+        over: Option<(WindowId, f64, f64)>,
+        title: String,
+        class: String,
+        decorated: bool,
+    ) -> Option<WindowId> {
+        let window = self.window_made(root, None, Kind::X { xid, over })?;
+        if let Some(w) = self.windows.get_mut(&window) {
+            (w.title, w.class, w.decorated) = (title, class, decorated);
+        }
+        self.relayout(window);
+        Some(window)
+    }
+
+    /// X window `window`'s new title.
+    pub(super) fn x_title(&mut self, window: WindowId, title: String) {
+        let Some(w) = self.windows.get_mut(&window) else { return };
+        w.title = title.clone();
+        if w.opened {
+            self.send(ToUi::Title { window, title });
+        }
+    }
+
+    /// Override-redirect X window `window` is now at (`x`, `y`) in window
+    /// `parent`.
+    pub(super) fn x_over_moved(&mut self, window: WindowId, parent: WindowId, x: f64, y: f64) {
+        let Some(w) = self.windows.get_mut(&window) else { return };
+        let Kind::X { over, .. } = &mut w.kind else { return };
+        if *over == Some((parent, x, y)) {
+            return;
+        }
+        *over = Some((parent, x, y));
+        if w.opened {
+            self.send(ToUi::Moved { window, x, y });
+        }
+    }
+
+    /// Whether window `window` is full screen, as the Mac has it.
+    pub(super) fn x_fullscreen(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|w| w.fullscreen)
+    }
+
+    /// X window `window` is gone (unmapped or destroyed).
+    pub(super) fn x_window_gone(&mut self, window: WindowId) {
+        self.window_gone(window);
     }
 
     /// The window popup `window` is over.
@@ -343,16 +426,21 @@ impl State {
         }
     }
 
-    /// A new window of `xdg`'s root surface `root`.
+    /// A new window of root surface `root`, an xdg surface's (`xdg`) or an
+    /// X window's.
     fn window_made(
         &mut self,
         root: &ObjectId,
-        xdg: &xdg_surface::XdgSurface,
+        xdg: Option<&xdg_surface::XdgSurface>,
         kind: Kind,
     ) -> Option<WindowId> {
         let s = self.surfaces.get_mut(root)?;
         if !matches!(s.role, Role::None) {
-            xdg.post_error(xdg_wm_base::Error::Role as u32, "the surface has a role already");
+            let error = "the surface has a role already";
+            match xdg {
+                Some(xdg) => xdg.post_error(xdg_wm_base::Error::Role as u32, error),
+                None => s.resource.post_error(wl_surface::Error::DefunctRoleObject as u32, error),
+            }
             return None;
         }
         let window = self.next_window;
@@ -362,16 +450,18 @@ impl State {
             window,
             Window {
                 root: root.clone(),
-                xdg_surface: xdg.clone(),
+                xdg_surface: xdg.cloned(),
+                // (An X window's program has no configure to acknowledge.)
+                acked: xdg.is_none(),
                 kind,
                 title: String::new(),
+                class: String::new(),
                 geometry: None,
                 pending_geometry: None,
                 limits: Limits::default(),
                 pending_limits: None,
                 opened: false,
                 shown: false,
-                acked: false,
                 size: (0.0, 0.0),
                 layers: Vec::new(),
                 decorated: false,
@@ -447,7 +537,7 @@ impl Dispatch<xdg_surface::XdgSurface, ObjectId> for State {
                 // (The window's id is the toplevel's data, set below.)
                 let toplevel = data_init.init(id, Mutex::new(None));
                 let kind = Kind::Toplevel { toplevel: toplevel.clone(), decoration: None };
-                if let Some(window) = state.window_made(root, xdg, kind) {
+                if let Some(window) = state.window_made(root, Some(xdg), kind) {
                     if let Some(slot) = toplevel.data::<Mutex<Option<WindowId>>>()
                         && let Ok(mut slot) = slot.lock()
                     {
@@ -478,7 +568,7 @@ impl Dispatch<xdg_surface::XdgSurface, ObjectId> for State {
                     y: f64::from(y),
                     grab: false,
                 };
-                if let Some(window) = state.window_made(root, xdg, kind) {
+                if let Some(window) = state.window_made(root, Some(xdg), kind) {
                     if let Some(slot) = popup.data::<Mutex<Option<WindowId>>>()
                         && let Ok(mut slot) = slot.lock()
                     {
@@ -535,6 +625,10 @@ impl Dispatch<xdg_toplevel::XdgToplevel, Mutex<Option<WindowId>>> for State {
         let Some(window) = window_in(slot) else { return };
         let Some(w) = state.windows.get_mut(&window) else { return };
         let msg = match request {
+            xdg_toplevel::Request::SetAppId { app_id } => {
+                w.class = app_id;
+                None
+            }
             xdg_toplevel::Request::SetTitle { title } => {
                 w.title = title.clone();
                 w.opened.then_some(ToUi::Title { window, title })
@@ -660,7 +754,9 @@ impl Dispatch<xdg_popup::XdgPopup, Mutex<Option<WindowId>>> for State {
                     }
                     popup.repositioned(token);
                     popup.configure(x, y, terms.size.0, terms.size.1);
-                    w.xdg_surface.configure(serial);
+                    if let Some(x) = &w.xdg_surface {
+                        x.configure(serial);
+                    }
                     if w.opened {
                         let moved = ToUi::Moved { window, x: f64::from(x), y: f64::from(y) };
                         state.send(moved);

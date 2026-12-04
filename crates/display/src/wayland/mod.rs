@@ -33,6 +33,9 @@
 //!   window's, or the topmost popup that grabbed it.
 //! - **The cursor** ([`cursor`]) is the program's, over its surfaces.
 //! - **The clipboard** ([`data`]) is the Mac's pasteboard, both ways.
+//! - **X programs** reach the display's Xwayland ([`xwayland`]), whose
+//!   windows the display's window manager ([`xwm`]) makes the
+//!   compositor's.
 
 mod cursor;
 mod data;
@@ -41,6 +44,8 @@ mod seat;
 mod shell;
 mod shm;
 mod surface;
+mod xwayland;
+mod xwm;
 
 use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
@@ -232,6 +237,13 @@ pub enum FromUi {
         window: WindowId,
         shown: bool,
     },
+    /// The window's content is now at (`x`, `y`) points on the screen (from
+    /// the main screen's top left).
+    Moved {
+        window: WindowId,
+        x: f64,
+        y: f64,
+    },
     /// The user pressed outside a popup, or left its program: it goes.
     Dismissed {
         window: WindowId,
@@ -288,6 +300,12 @@ pub struct State {
     reading: Option<data::Reading>,
     /// The cursor surface, and its hotspot.
     cursor: Option<(ObjectId, (i32, i32))>,
+    /// Xwayland's process, while it runs.
+    xwayland: Option<i32>,
+    /// The surfaces Xwayland named by serial, for its X windows.
+    x_serials: HashMap<u64, ObjectId>,
+    /// What the compositor asks of X windows, for the window manager.
+    x_requests: Vec<xwm::Request>,
 }
 
 impl State {
@@ -313,6 +331,9 @@ impl State {
             selection: data::Selection::None,
             reading: None,
             cursor: None,
+            xwayland: None,
+            x_serials: HashMap::new(),
+            x_requests: Vec::new(),
         }
     }
 
@@ -382,8 +403,17 @@ impl State {
                 self.states(window, maximized, fullscreen)
             }
             FromUi::CloseAsked { window } => {
-                if let Some(t) = self.windows.get(&window).and_then(shell::Window::toplevel) {
+                let Some(w) = self.windows.get(&window) else { return };
+                if let Some(t) = w.toplevel() {
                     t.close();
+                } else if let Some(xid) = w.xid() {
+                    self.x_requests.push(xwm::Request::Close { xid });
+                }
+            }
+            FromUi::Moved { window, x, y } => {
+                if let Some(xid) = self.windows.get(&window).and_then(shell::Window::xid) {
+                    let (x, y) = (x.round() as i32, y.round() as i32);
+                    self.x_requests.push(xwm::Request::Place { xid, x, y });
                 }
             }
             FromUi::Shown { window, shown } => {
@@ -521,20 +551,24 @@ impl State {
 }
 
 /// What the compositor keeps of a client: the count of clients connected,
-/// which it is one of.
-struct ClientState(Arc<std::sync::atomic::AtomicUsize>);
+/// which it is one of, and whether it is the display's Xwayland.
+struct ClientState {
+    clients: Arc<std::sync::atomic::AtomicUsize>,
+    xwayland: bool,
+}
 
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        self.clients.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
 /// How often an idle compositor asks whether to end.
 const IDLE_CHECK_MS: i32 = 60_000;
 
-/// Serve Wayland clients on `socket`, with the windowing side at `ui`,
+/// Serve Wayland clients on `socket` and X clients on `x_socket` (by
+/// Xwayland, [`xwayland`]), with the windowing side at `ui`,
 /// until the process ends or, with no client connected, `ui` says to end
 /// (the sockets are removed first).
 ///
@@ -551,7 +585,7 @@ const IDLE_CHECK_MS: i32 = 60_000;
 ///   input, as from the Mac.
 ///
 /// Each answers `ok`, or a line that starts `error:`.
-pub fn run(socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {
+pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {
     let mut display: Display<State> = Display::new().map_err(|e| e.to_string())?;
     let dh = display.handle();
     surface::globals(&dh);
@@ -560,6 +594,7 @@ pub fn run(socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {
     seat::globals(&dh);
     output::globals(&dh);
     data::globals(&dh);
+    xwayland::globals(&dh);
     cursor::globals(&dh);
     let _ = std::fs::remove_file(socket);
     let listener = ListeningSocket::bind_absolute(socket.to_path_buf())
@@ -568,6 +603,7 @@ pub fn run(socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {
     let control_listener = std::os::unix::net::UnixListener::bind(control)
         .map_err(|e| format!("{}: {e}", control.display()))?;
     control_listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let mut xserver = xwayland::Xserver::bind(x_socket)?;
     let clients = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut state = State::new(ui.to_ui, dh.clone());
     loop {
@@ -579,7 +615,10 @@ pub fn run(socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {
             pollfd(ui.wake.as_raw_fd()),
             pollfd(control_listener.as_raw_fd()),
         ];
-        // The pipes a program's selection is read from.
+        // The X server's, then the pipes a program's selection is read from.
+        let x_waits = xserver.waits();
+        fds.extend(x_waits.iter().map(|(fd, _)| pollfd(*fd)));
+        let reading = fds.len();
         fds.extend(state.reading_fds().into_iter().map(pollfd));
         let timeout = match state.next_tick {
             Some(at) => {
@@ -609,7 +648,9 @@ pub fn run(socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {
         if fds[0].revents != 0 {
             while let Ok(Some(stream)) = listener.accept() {
                 clients.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let data = Arc::new(ClientState(clients.clone()));
+                let xwayland = state.xwayland.is_some()
+                    && xwayland::peer_pid(stream.as_raw_fd()) == state.xwayland;
+                let data = Arc::new(ClientState { clients: clients.clone(), xwayland });
                 if dh.clone().insert_client(stream, data).is_err() {
                     clients.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -628,10 +669,18 @@ pub fn run(socket: &Path, control: &Path, ui: UiLink) -> Result<(), String> {
                 serve_control(&mut state, stream);
             }
         }
-        if fds[4..].iter().any(|f| f.revents != 0) {
+        if fds[reading..].iter().any(|f| f.revents != 0) {
             state.read_selection();
         }
+        for (i, (_, what)) in x_waits.into_iter().enumerate() {
+            if fds[4 + i].revents != 0 {
+                xserver.ready(&mut state, what);
+            }
+        }
         display.dispatch_clients(&mut state).map_err(|e| e.to_string())?;
+        // The window manager's turn after the clients': the surfaces
+        // Xwayland named, and what the compositor asked of X windows.
+        xserver.serve(&mut state);
         display.flush_clients().map_err(|e| e.to_string())?;
         (ui.wake_ui)();
     }
