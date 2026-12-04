@@ -2430,7 +2430,14 @@ flowchart TD
     through a variable of the caller's: MoltenVK's translation passes an
     array loaded from a buffer as the buffer's own (`const device
     float4[2]`) where the function takes `spvUnsafeArray`, which Metal's
-    compiler refuses (naga's shaders, as Zed's are, pass arrays so).
+    compiler refuses (naga's shaders, as Zed's are, pass arrays so);
+  - a location that a vertex shader's outputs or a fragment shader's
+    inputs split into components (as Mesa packs them) becomes one
+    four-component variable, copied from or to private variables of the
+    parts' types: MoltenVK names a component's variable apart
+    (`user(locn1_3)`) and a whole location's by the location alone
+    (`user(locn1)`), so Metal would not link a component read to the
+    whole location written.
 - **Null descriptors** (robustness2's `nullDescriptor`, which Zink needs)
   are fwe's where the driver lacks them (MoltenVK, `vulkan/null.rs`): the
   feature is reported, taken out of the device's create info, and the

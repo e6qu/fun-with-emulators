@@ -12,6 +12,16 @@
 //!   conversion for; a function's variable is of the function's type.
 //!   (Shaders whose functions take arrays by value: naga's, which wgpu's
 //!   and blade's programs, such as Zed, make.)
+//! - **Whole locations** between the vertex and fragment shaders: where a
+//!   vertex shader's outputs or a fragment shader's inputs split a
+//!   location into components (`Component` decorations, as Mesa packs
+//!   them: Zink's), the location's variables become one four-component
+//!   variable of the location, copied to and from private variables of
+//!   the old ones' types. SPIRV-Cross names a component's variable apart
+//!   (`user(locn1_3)` for location 1's fourth) and the whole location's
+//!   by the location alone (`user(locn1)`), so a fragment shader reading
+//!   a component that its vertex shader writes as part of a whole
+//!   location is not linked by Metal; whole on both sides, it is.
 //!
 //! Modules are rewritten as they are made (`vkCreateShaderModule`) and
 //! where a pipeline's stage has its module inline
@@ -21,7 +31,7 @@ use super::chain::Copies;
 use super::driver::Driver;
 use super::generated::{MOST_ARGS, cmd};
 use super::spirv::{Inst, Module};
-use super::spirv_grammar::{op, storageclass};
+use super::spirv_grammar::{decoration, executionmodel, op, storageclass};
 use super::{plain, provoking};
 use std::collections::HashMap;
 
@@ -40,7 +50,297 @@ const COMPUTE_INFO: usize = 96;
 /// not SPIR-V fwe reads, which the driver answers as it does).
 pub(super) fn rewrite(words: &[u32]) -> Option<Vec<u32>> {
     let mut m = Module::parse(words).ok()?;
-    copy_composite_arguments(&mut m).then(|| m.words())
+    let copied = copy_composite_arguments(&mut m);
+    let whole = whole_locations(&mut m);
+    (copied || whole).then(|| m.words())
+}
+
+/// An interface variable of a location split into components: its id,
+/// type, scalar type, first component and components.
+#[derive(Clone, Copy)]
+struct Part {
+    var: u32,
+    ty: u32,
+    scalar: u32,
+    component: u32,
+    count: u32,
+}
+
+/// The decorations a split location's variables can carry and keep, as
+/// the whole location's: their interpolation.
+const INTERPOLATION: [u32; 4] =
+    [decoration::Flat, decoration::NoPerspective, decoration::Centroid, decoration::Sample];
+
+/// Every location split into components among a vertex shader's outputs
+/// or a fragment shader's inputs made whole: whether any was.
+fn whole_locations(m: &mut Module) -> bool {
+    let mut any = false;
+    // One location at a time, each found anew in the module as it now is.
+    while let Some((entry, storage, location, parts)) = split_location(m) {
+        make_whole(m, &entry, storage, location, &parts);
+        any = true;
+    }
+    any
+}
+
+/// The first location of an entry point's interface (a vertex shader's
+/// outputs, a fragment shader's inputs) split into components that can be
+/// made whole: the entry point, the storage class, the location and its
+/// parts.
+fn split_location(m: &Module) -> Option<(super::spirv::EntryPoint, u32, u32, Vec<Part>)> {
+    let entries = m.entry_points();
+    for e in &entries {
+        let storage = match e.model {
+            executionmodel::Vertex => storageclass::Output,
+            executionmodel::Fragment => storageclass::Input,
+            _ => continue,
+        };
+        let mut locations: std::collections::BTreeMap<u32, Vec<Part>> = Default::default();
+        let mut unfit: Vec<u32> = Vec::new();
+        for &var in &e.interface {
+            let Some(pointer) =
+                m.def(var).filter(|i| i.op == op::OpVariable).and_then(|i| i.result_type())
+            else {
+                continue;
+            };
+            let Some((ty, _)) = m.pointee(pointer).filter(|&(_, c)| c == storage) else { continue };
+            let decorations = m.decorations(var);
+            let Some(location) = decorations
+                .iter()
+                .find(|(d, _)| *d == decoration::Location)
+                .and_then(|(_, a)| a.first().copied())
+            else {
+                continue;
+            };
+            let component = decorations
+                .iter()
+                .find(|(d, _)| *d == decoration::Component)
+                .and_then(|(_, a)| a.first().copied())
+                .unwrap_or(0);
+            let kept = |d: u32| {
+                d == decoration::Location
+                    || d == decoration::Component
+                    || d == decoration::RelaxedPrecision
+                    || INTERPOLATION.contains(&d)
+            };
+            let shape = scalar_and_count(m, ty);
+            let shared = entries.iter().filter(|o| o.interface.contains(&var)).count() > 1;
+            match shape {
+                Some((scalar, count)) if !shared && decorations.iter().all(|(d, _)| kept(*d)) => {
+                    locations.entry(location).or_default().push(Part {
+                        var,
+                        ty,
+                        scalar,
+                        component,
+                        count,
+                    })
+                }
+                _ => unfit.push(location),
+            }
+        }
+        for (location, parts) in locations {
+            if unfit.contains(&location) || parts.iter().all(|p| p.component == 0) {
+                continue;
+            }
+            let interpolation = |v: u32| -> Vec<u32> {
+                let mut d: Vec<u32> = m
+                    .decorations(v)
+                    .iter()
+                    .map(|(d, _)| *d)
+                    .filter(|d| INTERPOLATION.contains(d))
+                    .collect();
+                d.sort_unstable();
+                d
+            };
+            let first = &parts[0];
+            let mut covered = 0u32;
+            let fits = parts.iter().all(|p| {
+                let bits = ((1u32 << p.count) - 1) << p.component;
+                let free = covered & bits == 0;
+                covered |= bits;
+                free && p.component + p.count <= 4
+                    && p.scalar == first.scalar
+                    && interpolation(p.var) == interpolation(first.var)
+            });
+            if fits {
+                return Some((e.clone(), storage, location, parts));
+            }
+        }
+    }
+    None
+}
+
+/// A 32-bit scalar or vector type's scalar type and components.
+fn scalar_and_count(m: &Module, ty: u32) -> Option<(u32, u32)> {
+    let i = m.def(ty)?;
+    let scalar = |t: u32| {
+        m.def(t).is_some_and(|s| {
+            (s.op == op::OpTypeFloat || s.op == op::OpTypeInt) && s.args().first() == Some(&32)
+        })
+    };
+    match i.op {
+        op::OpTypeFloat | op::OpTypeInt if scalar(ty) => Some((ty, 1)),
+        op::OpTypeVector if scalar(i.args()[0]) && i.args()[1] <= 4 => {
+            Some((i.args()[0], i.args()[1]))
+        }
+        _ => None,
+    }
+}
+
+/// Location `location`'s `parts` in `entry`'s interface (of `storage`)
+/// made one four-component variable, copied from at the entry point's
+/// start (inputs) or to at each of its returns (outputs) through private
+/// variables of the parts' types.
+fn make_whole(
+    m: &mut Module,
+    entry: &super::spirv::EntryPoint,
+    storage: u32,
+    location: u32,
+    parts: &[Part],
+) {
+    let scalar = parts[0].scalar;
+    // Global declarations first: they move the functions.
+    let vec4 = m.type_vector(scalar, 4);
+    let whole_pointer = m.type_pointer(storage, vec4);
+    let whole = m.variable(whole_pointer, storage);
+    m.decorate(whole, decoration::Location, &[location]);
+    let interpolation: Vec<u32> = m
+        .decorations(parts[0].var)
+        .iter()
+        .map(|(d, _)| *d)
+        .filter(|d| INTERPOLATION.contains(d))
+        .collect();
+    for d in interpolation {
+        m.decorate(whole, d, &[]);
+    }
+    let zero = m.constant_null(scalar);
+    let privates: Vec<u32> = parts
+        .iter()
+        .map(|p| {
+            let pointer = m.type_pointer(storageclass::Private, p.ty);
+            m.variable(pointer, storageclass::Private)
+        })
+        .collect();
+    // The parts' uses made the private variables', and access chains of
+    // them private pointers.
+    let functions = m.functions_start()..=m.insts.len() - 1;
+    for (p, &private) in parts.iter().zip(&privates) {
+        m.replace_uses_in(p.var, private, functions.clone());
+    }
+    let mut private_pointers: Vec<u32> = privates.clone();
+    let mut chains: Vec<(u32, u32)> = Vec::new();
+    for i in &m.insts[m.functions_start()..] {
+        if (i.op == op::OpAccessChain || i.op == op::OpInBoundsAccessChain)
+            && private_pointers.contains(&i.operands[2])
+        {
+            chains.push((i.operands[1], i.operands[0]));
+            private_pointers.push(i.operands[1]);
+        }
+    }
+    let retyped: Vec<(u32, u32)> = chains
+        .iter()
+        .map(|&(id, old)| {
+            let pointee = m.pointee(old).map_or(old, |(t, _)| t);
+            (id, m.type_pointer(storageclass::Private, pointee))
+        })
+        .collect();
+    for (id, ty) in retyped {
+        if let Some(i) = m.insts.iter_mut().find(|i| i.result_id() == Some(id)) {
+            i.operands[0] = ty;
+        }
+    }
+    // The parts gone: their variables, names and decorations.
+    let gone: Vec<u32> = parts.iter().map(|p| p.var).collect();
+    let end = m.functions_start();
+    let mut at = 0;
+    let mut kept_end = end;
+    while at < kept_end {
+        let i = &m.insts[at];
+        let names_gone = match i.op {
+            op::OpVariable => i.operands.get(1).is_some_and(|v| gone.contains(v)),
+            op::OpDecorate | op::OpName | op::OpDecorateString => {
+                i.operands.first().is_some_and(|v| gone.contains(v))
+            }
+            _ => false,
+        };
+        if names_gone {
+            m.insts.remove(at);
+            kept_end -= 1;
+        } else {
+            at += 1;
+        }
+    }
+    // The entry point's interface: the whole variable for the parts (and
+    // the private ones, which SPIR-V 1.4 lists too).
+    let listed_privates = m.header[1] >= 0x0001_0400;
+    for i in &mut m.insts {
+        if i.op != op::OpEntryPoint || i.operands.get(1) != Some(&entry.function) {
+            continue;
+        }
+        let (_, used) = super::spirv::string(&i.operands[2..]);
+        let head = i.operands[..2 + used].to_vec();
+        let mut ids: Vec<u32> =
+            i.operands[2 + used..].iter().copied().filter(|v| !gone.contains(v)).collect();
+        ids.push(whole);
+        if listed_privates {
+            ids.extend(&privates);
+        }
+        i.operands = head.into_iter().chain(ids).collect();
+    }
+    // The copies.
+    let load = |m: &mut Module, ty: u32, from: u32| {
+        let id = m.id();
+        (id, Inst::new(op::OpLoad, [ty, id, from]))
+    };
+    if storage == storageclass::Input {
+        let Some(mut at) = m.function_entry(entry.function) else { return };
+        let (all, inst) = load(m, vec4, whole);
+        m.insts.insert(at, inst);
+        at += 1;
+        for (p, &private) in parts.iter().zip(&privates) {
+            let value = m.id();
+            let take = if p.count == 1 {
+                Inst::new(op::OpCompositeExtract, [p.scalar, value, all, p.component])
+            } else {
+                let mut operands = vec![p.ty, value, all, all];
+                operands.extend(p.component..p.component + p.count);
+                Inst::new(op::OpVectorShuffle, operands)
+            };
+            m.insts.insert(at, take);
+            m.insts.insert(at + 1, Inst::new(op::OpStore, [private, value]));
+            at += 2;
+        }
+    } else {
+        let Some(range) = m.function(entry.function) else { return };
+        let returns: Vec<usize> = range.filter(|&k| m.insts[k].op == op::OpReturn).collect();
+        for &ret in returns.iter().rev() {
+            let mut code = Vec::new();
+            let mut constituents = Vec::new();
+            let mut component = 0;
+            while component < 4 {
+                match parts.iter().zip(&privates).find(|(p, _)| p.component == component) {
+                    Some((p, &private)) => {
+                        let (value, inst) = load(m, p.ty, private);
+                        code.push(inst);
+                        constituents.push(value);
+                        component += p.count;
+                    }
+                    None => {
+                        constituents.push(zero);
+                        component += 1;
+                    }
+                }
+            }
+            let all = m.id();
+            let mut operands = vec![vec4, all];
+            operands.extend(constituents);
+            code.push(Inst::new(op::OpCompositeConstruct, operands));
+            code.push(Inst::new(op::OpStore, [whole, all]));
+            for (k, inst) in code.into_iter().enumerate() {
+                m.insts.insert(ret + k, inst);
+            }
+        }
+    }
 }
 
 /// Every function call's composite arguments passed through a variable of
@@ -410,6 +710,162 @@ mod tests {
         assert_eq!(locals, 1);
         // Rewritten once: what it made needs no more.
         assert_eq!(rewrite(&fixed), None);
+    }
+
+    /// A fragment shader reading location 1 as two components and its
+    /// fourth (a projected texture lookup's coordinates, as Zink's
+    /// shaders for Extreme Tux Racer read them).
+    const SPLIT_INPUT: &str = "
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main \"main\" %xy %q %col
+               OpExecutionMode %main OriginUpperLeft
+               OpDecorate %xy Location 1
+               OpDecorate %q Location 1
+               OpDecorate %q Component 3
+               OpDecorate %col Location 0
+       %void = OpTypeVoid
+     %fnvoid = OpTypeFunction %void
+      %float = OpTypeFloat 32
+         %v2 = OpTypeVector %float 2
+         %v4 = OpTypeVector %float 4
+     %pin_v2 = OpTypePointer Input %v2
+      %pin_f = OpTypePointer Input %float
+    %pout_v4 = OpTypePointer Output %v4
+         %xy = OpVariable %pin_v2 Input
+          %q = OpVariable %pin_f Input
+        %col = OpVariable %pout_v4 Output
+       %uint = OpTypeInt 32 0
+      %uint1 = OpConstant %uint 1
+        %one = OpConstant %float 1
+       %main = OpFunction %void None %fnvoid
+          %l = OpLabel
+         %py = OpAccessChain %pin_f %xy %uint1
+          %y = OpLoad %float %py
+          %a = OpLoad %v2 %xy
+          %b = OpLoad %float %q
+          %c = OpCompositeExtract %float %a 0
+          %e = OpCompositeConstruct %v4 %c %y %b %one
+               OpStore %col %e
+               OpReturn
+               OpFunctionEnd
+";
+
+    /// A vertex shader writing location 1 split: two components and its
+    /// fourth.
+    const SPLIT_OUTPUT: &str = "
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Vertex %main \"main\" %xy %q %pos
+               OpDecorate %xy Location 1
+               OpDecorate %q Location 1
+               OpDecorate %q Component 3
+               OpDecorate %pos BuiltIn Position
+       %void = OpTypeVoid
+     %fnvoid = OpTypeFunction %void
+      %float = OpTypeFloat 32
+         %v2 = OpTypeVector %float 2
+         %v4 = OpTypeVector %float 4
+    %pout_v2 = OpTypePointer Output %v2
+     %pout_f = OpTypePointer Output %float
+    %pout_v4 = OpTypePointer Output %v4
+         %xy = OpVariable %pout_v2 Output
+          %q = OpVariable %pout_f Output
+        %pos = OpVariable %pout_v4 Output
+       %uint = OpTypeInt 32 0
+      %uint0 = OpConstant %uint 0
+        %one = OpConstant %float 1
+      %half = OpConstant %float 0.5
+       %v2c = OpConstantComposite %v2 %one %half
+       %v4c = OpConstantComposite %v4 %one %half %one %one
+       %main = OpFunction %void None %fnvoid
+          %l = OpLabel
+               OpStore %xy %v2c
+         %px = OpAccessChain %pout_f %xy %uint0
+               OpStore %px %half
+               OpStore %q %one
+               OpStore %pos %v4c
+               OpReturn
+               OpFunctionEnd
+";
+
+    /// MoltenVK's Metal for `words`: what its converter wrote, where it is
+    /// installed.
+    fn metal_of(words: &[u32]) -> Option<String> {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("fwe-fixes-msl-{}-{n}.spv", std::process::id()));
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        std::fs::write(&path, bytes).unwrap();
+        let out = path.with_extension("metal");
+        let ran = std::process::Command::new("MoltenVKShaderConverter")
+            .arg("-si")
+            .arg(&path)
+            .arg("-mo")
+            .arg(&out)
+            .output()
+            .ok();
+        let metal = ran.and_then(|_| std::fs::read_to_string(&out).ok());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&out);
+        metal
+    }
+
+    /// A location split among a fragment shader's inputs is read whole,
+    /// and its parts' values are the whole's components: Metal's
+    /// translation names it by the location alone, as a vertex shader's
+    /// whole output is.
+    #[test]
+    fn a_split_fragment_input_is_read_whole() {
+        let words = assemble(SPLIT_INPUT);
+        if let Some(msl) = metal_of(&words) {
+            assert!(
+                msl.contains("user(locn1_3)"),
+                "MoltenVK names components apart no more: {msl}"
+            );
+        }
+        let fixed = rewrite(&words).expect("rewritten");
+        let (valid, metal, said) = check(&fixed);
+        assert!(valid, "{said}");
+        assert_ne!(metal, Some(false), "{said}");
+        if let Some(msl) = metal_of(&fixed) {
+            assert!(msl.contains("float4") && msl.contains("[[user(locn1)]]"), "{msl}");
+            assert!(!msl.contains("locn1_"), "{msl}");
+        }
+        let m = Module::parse(&fixed).unwrap();
+        let inputs = m.globals(storageclass::Input);
+        assert_eq!(inputs.len(), 1, "one whole input");
+        assert!(!m.decorated(inputs[0], decoration::Component));
+        assert_eq!(rewrite(&fixed), None, "made whole once");
+    }
+
+    /// A location split among a vertex shader's outputs is written whole,
+    /// from its parts' values, at the shader's end.
+    #[test]
+    fn a_split_vertex_output_is_written_whole() {
+        let fixed = rewrite(&assemble(SPLIT_OUTPUT)).expect("rewritten");
+        let (valid, metal, said) = check(&fixed);
+        assert!(valid, "{said}");
+        assert_ne!(metal, Some(false), "{said}");
+        if let Some(msl) = metal_of(&fixed) {
+            assert!(msl.contains("[[user(locn1)]]") && !msl.contains("locn1_"), "{msl}");
+        }
+        let m = Module::parse(&fixed).unwrap();
+        let outputs: Vec<u32> = m
+            .globals(storageclass::Output)
+            .into_iter()
+            .filter(|&v| !m.decorated(v, decoration::BuiltIn))
+            .collect();
+        assert_eq!(outputs.len(), 1, "one whole output");
+        // Written at the end, from the parts: (0.5, 0.5, 0, 1).
+        let main = m.entry_points()[0].function;
+        let body = m.function(main).unwrap();
+        let ret = body.clone().rfind(|&k| m.insts[k].op == op::OpReturn).unwrap();
+        assert_eq!(m.insts[ret - 1].op, op::OpStore);
+        assert_eq!(m.insts[ret - 1].operands[0], outputs[0]);
+        assert_eq!(m.insts[ret - 2].op, op::OpCompositeConstruct);
+        assert_eq!(m.insts[ret - 2].operands.len(), 5, "vec2, null, float");
     }
 
     /// A module with no composite argument is left as it is.

@@ -372,6 +372,11 @@ impl Module {
         self.global(op::OpConstant, Some(ulong), &[value as u32, (value >> 32) as u32])
     }
 
+    /// The null constant (`OpConstantNull`) of type `ty`.
+    pub fn constant_null(&mut self, ty: u32) -> u32 {
+        self.global(op::OpConstantNull, Some(ty), &[])
+    }
+
     /// A new global variable of pointer type `pointer` in `storage`.
     pub fn variable(&mut self, pointer: u32, storage: u32) -> u32 {
         let id = self.id();
