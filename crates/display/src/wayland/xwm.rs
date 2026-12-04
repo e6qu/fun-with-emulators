@@ -3,6 +3,11 @@
 //! (`-wm`), which manages the X windows as Weston's and other compositors'
 //! window managers do.
 //!
+//! - **Running.** The window manager owns `WM_S0`, the selection whose
+//!   owner is screen 0's window manager (ICCCM 2.8), on its
+//!   `_NET_SUPPORTING_WM_CHECK` window. Xwayland, given its listening
+//!   socket (`-listenfd`) and the window manager's (`-wm`), takes X
+//!   clients only once `WM_S0` has an owner.
 //! - **Windows.** A window the program maps is mapped, its `WM_STATE`
 //!   normal; a configure request is done as asked. Each mapped window's
 //!   surface is the one Xwayland gave the serial in its `WL_SURFACE_SERIAL`
@@ -83,6 +88,7 @@ x11rb::atom_manager! {
         _NET_ACTIVE_WINDOW,
         _NET_SUPPORTED,
         _NET_SUPPORTING_WM_CHECK,
+        WM_S0,
         _MOTIF_WM_HINTS,
         WL_SURFACE_SERIAL,
         CLIPBOARD,
@@ -211,6 +217,8 @@ impl Xwm {
             b"fwe",
         )
         .map_err(x_error)?;
+        // Screen 0's window manager: Xwayland lets X clients in from here.
+        conn.set_selection_owner(check, atoms.WM_S0, x11rb::CURRENT_TIME).map_err(x_error)?;
         let supported = [
             atoms._NET_WM_NAME,
             atoms._NET_WM_STATE,
