@@ -7,9 +7,14 @@
 //! a userland of its own ([`userland`]), handing it the listening
 //! socket (`-listenfd`), its window manager's socket (`-wm`, the other end
 //! the display's [`Xwm`]) and a pipe it writes its display's number to
-//! once it is ready (`-displayfd`); Xwayland accepts the connection. It
-//! connects to the display as a Wayland client like any other, by its
-//! socket; its connection is told by its process (the peer's), and only it
+//! once it is ready (`-displayfd`); Xwayland accepts the connection. Its
+//! clients are whoever reaches the socket, which is in fwe's directory for
+//! the Mac user, as the display's Wayland clients are: every guest user is
+//! the Mac user, so Xwayland's own check that a client is its user
+//! (`si:localuser`) is off (`-ac`), and a program run as another guest
+//! user (a browser as `nobody`) is let in. Xwayland connects to the
+//! display as a Wayland client like any other, by its socket; its
+//! connection is told by its process (the peer's), and only it
 //! is offered `xwayland_shell_v1`, by which it names each X window's
 //! surface by a serial ([`State::x_serials`]). It ends as its last client
 //! does (`-terminate`), and the next connection starts it again.
@@ -381,7 +386,7 @@ impl Xserver {
             .arg(format!("XDG_RUNTIME_DIR={runtime}"))
             .args(["-e", "WAYLAND_DISPLAY=wayland-0"])
             .args(["/usr/bin/Xwayland", ":0", "-rootless", "-terminate"])
-            .args(["-listenfd", "3", "-wm", "4", "-displayfd", "5"])
+            .args(["-listenfd", "3", "-wm", "4", "-displayfd", "5", "-ac"])
             .env_clear()
             .stdin(std::process::Stdio::null());
         use std::os::unix::process::CommandExt;

@@ -10,9 +10,10 @@
 //!   clients only once `WM_S0` has an owner.
 //! - **Windows.** A window the program maps is mapped, its `WM_STATE`
 //!   normal; a configure request is done as asked. Each mapped window's
-//!   surface is the one Xwayland gave the serial in its `WL_SURFACE_SERIAL`
-//!   property (`xwayland_surface_v1.set_serial`): once both are known, the
-//!   window is the compositor's ([`State::x_window_made`]). A managed
+//!   surface is the one Xwayland gave the serial it sends the window
+//!   manager for that window in a `WL_SURFACE_SERIAL` client message
+//!   (`xwayland_surface_v1.set_serial`): once both are known, the window
+//!   is the compositor's ([`State::x_window_made`]). A managed
 //!   window is a toplevel, which the Mac decorates unless its Motif hints
 //!   ask for none; an override-redirect one (a menu, a tooltip) is shown
 //!   over the toplevel it is transient for, or the one last focused, at
@@ -286,15 +287,28 @@ impl Xwm {
     /// Act on Xwayland's events, then on the compositor's requests, and
     /// make the windows whose surfaces are known the compositor's. An
     /// error is the connection's: Xwayland ended.
+    ///
+    /// A reply waited for reads the events that came before it into the
+    /// connection's queue, where its descriptor no longer tells of them:
+    /// the turn ends only once the queue is found empty after the last
+    /// reply.
     pub fn serve(&mut self, state: &mut State) -> Result<(), String> {
-        while let Some(event) = self.conn.poll_for_event().map_err(x_error)? {
-            self.event(state, event)?;
+        let mut next = self.conn.poll_for_event().map_err(x_error)?;
+        loop {
+            while let Some(event) = next {
+                self.event(state, event)?;
+                next = self.conn.poll_for_event().map_err(x_error)?;
+            }
+            for request in std::mem::take(&mut state.x_requests) {
+                self.request(state, request)?;
+            }
+            self.converted()?;
+            self.associate(state);
+            next = self.conn.poll_for_event().map_err(x_error)?;
+            if next.is_none() {
+                break;
+            }
         }
-        for request in std::mem::take(&mut state.x_requests) {
-            self.request(state, request)?;
-        }
-        self.converted()?;
-        self.associate(state);
         self.conn.flush().map_err(x_error)
     }
 
@@ -314,7 +328,6 @@ impl Xwm {
                         &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
                     )
                     .map_err(x_error)?;
-                self.read_serial(e.window)?;
             }
             Event::MapRequest(e) => {
                 self.read_protocols(e.window)?;
@@ -407,11 +420,7 @@ impl Xwm {
                 }
             }
             Event::PropertyNotify(e) => {
-                if e.atom == self.atoms.WL_SURFACE_SERIAL {
-                    self.read_serial(e.window)?;
-                } else if e.atom == self.atoms._NET_WM_NAME
-                    || e.atom == u32::from(AtomEnum::WM_NAME)
-                {
+                if e.atom == self.atoms._NET_WM_NAME || e.atom == u32::from(AtomEnum::WM_NAME) {
                     if let Some(window) = self.windows.get(&e.window).and_then(|w| w.window) {
                         let title = self.title(e.window)?;
                         state.x_title(window, title);
@@ -428,6 +437,15 @@ impl Xwm {
 
     /// A program's `_NET_WM_STATE` request: its full screen is the Mac's.
     fn client_message(&mut self, state: &mut State, e: &ClientMessageEvent) {
+        if e.type_ == self.atoms.WL_SURFACE_SERIAL {
+            // Xwayland's, to the root's redirecting client: the serial of
+            // the surface it made for the window, low half first.
+            let [lo, hi, ..] = e.data.as_data32();
+            if let Some(w) = self.windows.get_mut(&e.window) {
+                w.serial = Some(u64::from(lo) | u64::from(hi) << 32);
+            }
+            return;
+        }
         if e.type_ != self.atoms._NET_WM_STATE {
             return;
         }
@@ -455,20 +473,6 @@ impl Xwm {
         if let Some(window) = w.window.take() {
             state.x_window_gone(window);
         }
-    }
-
-    fn read_serial(&mut self, xid: u32) -> Result<(), String> {
-        let reply = self
-            .conn
-            .get_property(false, xid, self.atoms.WL_SURFACE_SERIAL, AtomEnum::CARDINAL, 0, 2)
-            .map_err(x_error)?
-            .reply();
-        let Ok(reply) = reply else { return Ok(()) };
-        let words: Vec<u32> = reply.value32().map(Iterator::collect).unwrap_or_default();
-        if let (Some(w), [lo, hi]) = (self.windows.get_mut(&xid), words.as_slice()) {
-            w.serial = Some(u64::from(*lo) | u64::from(*hi) << 32);
-        }
-        Ok(())
     }
 
     fn read_protocols(&mut self, xid: u32) -> Result<(), String> {
