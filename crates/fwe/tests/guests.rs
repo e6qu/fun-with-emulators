@@ -3213,6 +3213,78 @@ fn an_exclusive_epoll_wake_reaches_one_waiter() {
     c_guest_prints("epollx", &[], "each write woke one waiter: yes\n");
 }
 
+/// A listening Unix socket fwe did not make, handed to the program as
+/// descriptor 3 (as fwe's display hands Xwayland its X socket, `-listenfd
+/// 3`), non-blocking as the display has it: the program's epoll set sees a
+/// connection come, it accepts it, reads the client's request as it comes
+/// and answers (guests/c/listenfd.c).
+#[test]
+fn a_listening_socket_handed_to_a_program_takes_connections() {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let prog = build_c_dynamic("listenfd", Libc::Glibc, true);
+    let root = libc_rootfs(Libc::Glibc, "listenfd");
+    let path = root.with_extension("sock");
+    let _ = std::fs::remove_file(&path);
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    // A copy numbered 10 or more, as the display hands it: `dup2` of a
+    // descriptor onto itself would leave it close-on-exec.
+    // SAFETY: a plain host call duplicating the listener's descriptor.
+    let fd = unsafe { libc::fcntl(listener.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    assert!(fd >= 10);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--root").arg(&root).arg(&prog);
+    // SAFETY: only dup2 between fork and exec, which is async-signal-safe;
+    // the listener is open across the fork.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::dup2(fd, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn_alone().unwrap();
+    drop(listener);
+    // SAFETY: the copy made above, closed once.
+    unsafe { libc::close(fd) };
+    // A client, as an X client is: connected, its request written in two
+    // parts, the answer awaited.
+    std::thread::sleep(Duration::from_millis(500));
+    let mut client = match std::os::unix::net::UnixStream::connect(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            let out = child.wait_with_output().unwrap();
+            panic!(
+                "connect: {e}; the program said {:?} ({:?}): {}",
+                stdout(&out),
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    };
+    client.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    client.write_all(b"l\0\x0b\0").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    client.write_all(b"\0\0\0\0\0\0\0\0").unwrap();
+    let mut answer = [0u8; 8];
+    let read = client.read_exact(&mut answer);
+    let out = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        stdout(&out),
+        "listening socket ready: 1\nrequest: 12 bytes\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(read.is_ok(), "no answer: {read:?}");
+    assert_eq!(&answer, b"accepted");
+    assert_eq!(out.status.code(), Some(0));
+}
+
 /// Memory below `sp` is the program's (guests/c/belowsp.c): a system call
 /// and each instruction fwe rewrites leave it as it was, in a program's
 /// code and in code made at run time. Go's `runtime.clone` keeps a new
