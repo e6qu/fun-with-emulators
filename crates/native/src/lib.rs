@@ -1496,6 +1496,9 @@ fn start(
         // A fresh start: what earlier runs left behind and no process holds
         // goes (see `fwe_kernel::shared::collect`).
         fwe_kernel::shared::collect();
+        // fwe's display, if installed and not running (see
+        // `fwe_kernel::display`).
+        fwe_kernel::display::start();
     }
     let args = &guest_args(args, options);
     fwe_kernel::timing::mark("collect");

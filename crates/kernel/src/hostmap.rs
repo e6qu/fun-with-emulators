@@ -132,6 +132,37 @@ impl HostMap {
         Ok(())
     }
 
+    /// Map bytes `[offset, offset + len)` of shared memory object `fd`,
+    /// with protection `prot`, over this mapping's bytes from `at`, which
+    /// MUST lie within it (checked): the object's pages there in place of
+    /// these.
+    pub fn share_over_at(
+        &self,
+        at: usize,
+        len: usize,
+        fd: libc::c_int,
+        offset: u64,
+        prot: libc::c_int,
+    ) -> Result<(), HostErrno> {
+        assert!(at.checked_add(len).is_some_and(|end| end <= self.len), "within the mapping");
+        // SAFETY: over this mapping's own bytes (checked above), which its
+        // owner gives up to the object's pages.
+        let p = unsafe {
+            libc::mmap(
+                (self.at + at) as *mut libc::c_void,
+                len,
+                prot,
+                libc::MAP_SHARED | libc::MAP_FIXED,
+                fd,
+                offset as libc::off_t,
+            )
+        };
+        if p == libc::MAP_FAILED {
+            return Err(last_errno());
+        }
+        Ok(())
+    }
+
     /// Its bytes, to read and write.
     ///
     /// # Safety

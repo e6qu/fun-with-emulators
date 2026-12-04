@@ -650,11 +650,17 @@ pub fn collect() {
 /// standard ones, so that whoever reads the output of the process that started
 /// [`collect`] does not wait for it too.
 fn detach_descriptors() {
+    detach_descriptors_keeping(-1);
+}
+
+/// [`detach_descriptors`], but for descriptor `keep`, which stays open.
+pub(crate) fn detach_descriptors_keeping(keep: i32) {
     let fds: Vec<i32> = std::fs::read_dir("/dev/fd")
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .filter(|&fd| fd != keep)
         .collect();
     for fd in fds {
         // SAFETY: closing a descriptor this process inherited (the one the

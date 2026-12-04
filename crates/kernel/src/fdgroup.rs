@@ -77,7 +77,10 @@ mod scm {
     pub struct Incoming {
         pub fds: Vec<i32>,
     }
-    pub fn prepare(_: &[i32], _: Option<()>, _: bool) -> Result<Prepared, i32> {
+    pub enum Peer {
+        Fwe,
+    }
+    pub fn prepare(_: &[i32], _: Option<()>, _: Peer) -> Result<Prepared, i32> {
         Err(fwe_abi::errno::ENOSYS)
     }
     pub fn receive(_: &[u8], _: usize, _: bool) -> Incoming {
@@ -634,7 +637,7 @@ fn answer(n: i32, serial: u64, caller: i32, token: u64) {
         if held().get(&n) != Some(&serial) {
             let _ = send_on(s, &path, &errno::EBADF.to_ne_bytes(), &[]);
         } else {
-            match scm::prepare(&[n], None, false) {
+            match scm::prepare(&[n], None, scm::Peer::Fwe) {
                 Ok(p) => {
                     if send_on(s, &path, &0i32.to_ne_bytes(), &p.buf).is_err() {
                         p.unsent();
@@ -727,7 +730,7 @@ fn host_stopped(from: Member) -> bool {
 /// next reads (never waited for: `to` can be stopped).
 fn hand_over(to: Member, n: i32, serial: u64) -> Result<(), i32> {
     let path = crate::signote::service_path(to.0).ok_or(errno::ESRCH)?;
-    let p = scm::prepare(&[n], None, false)?;
+    let p = scm::prepare(&[n], None, scm::Peer::Fwe)?;
     if let Err(e) = send_to(&path, &request(ADOPT, n, serial, 0), &p.buf) {
         p.unsent();
         return Err(e);
