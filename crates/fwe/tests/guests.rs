@@ -2188,6 +2188,17 @@ fn a_stop_halts_every_thread_and_is_told_to_the_parent() {
 /// A program run on a pty of the test's, as a terminal runs it: in a
 /// session of its own with the pty as its controlling terminal. What it
 /// writes is read as it comes, and keys are typed into it.
+/// The threads of host process `pid`, each with its stack, as lldb reads
+/// them (as root, where `sudo` asks no password: CI's runners), for a
+/// failure's report.
+fn host_stacks(pid: u32) -> String {
+    let mut cmd = Command::new("sudo");
+    cmd.args(["-n", "lldb", "--batch", "-p", &pid.to_string()])
+        .args(["-o", "thread backtrace all", "-o", "detach"]);
+    let out = run_bounded_for(cmd, &[], Duration::from_secs(60));
+    format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr))
+}
+
 struct OnAPty {
     master: std::fs::File,
     child: std::process::Child,
@@ -2243,7 +2254,12 @@ impl OnAPty {
                 return;
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "no {text:?} on the pty; it showed:\n{}", self.seen);
+            assert!(
+                !left.is_zero(),
+                "no {text:?} on the pty; it showed:\n{}\n--- its threads:\n{}",
+                self.seen,
+                host_stacks(self.child.id())
+            );
             let mut p =
                 libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
             // SAFETY: one pollfd, as the count says.
