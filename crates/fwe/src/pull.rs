@@ -806,7 +806,10 @@ fn curl(
 ) -> Result<(u16, String), String> {
     let headers = work.join("headers");
     let mut cmd = Command::new("curl");
-    cmd.args(["-sS", "--proto", "=https", "--retry", "3", "-o"]).arg(out).arg("-D").arg(&headers);
+    cmd.args(["-sS", "--proto", "=https", "--retry", "3", "--retry-all-errors", "-o"])
+        .arg(out)
+        .arg("-D")
+        .arg(&headers);
     cmd.args(["-w", "%{http_code}"]);
     if !accept.is_empty() {
         cmd.arg("-H").arg(format!("Accept: {}", accept.join(", ")));
