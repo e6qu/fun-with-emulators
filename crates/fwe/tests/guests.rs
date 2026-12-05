@@ -15913,7 +15913,11 @@ fn alpine_display_tauri_app_draws_its_page() {
         "target/release/fwe-tauri",
     );
     let root = alpine_app_root("tauri", &program, "fwe-tauri");
-    let mut gui = Gui::start(&x, "tauri", &root, "/usr/local/bin/fwe-tauri", &[], &[]);
+    // PROBE: WebKit's buffers with the render node: every call, and
+    // Mesa's and WebKit's logs.
+    let probe = [("LIBGL_DEBUG", "verbose"), ("EGL_LOG_LEVEL", "debug"), ("WEBKIT_DEBUG", "all")];
+    let mut gui =
+        Gui::start_traced(&x, "tauri", &root, "/usr/local/bin/fwe-tauri", &[], &probe, true);
     let w = x.window(&mut gui, &["--name", "^fwe-tauri$"], 180);
     shows_the_test_page(&x, &w, "tauri", &mut gui);
 }
