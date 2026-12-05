@@ -658,9 +658,11 @@ fn main() {
                             && write(fd, text.as_ptr().cast(), text.len()) == text.len() as isize
                     }
                 };
-                let mapped = write(c"setgroups", "deny")
-                    && write(c"uid_map", "65534 0 1")
-                    && write(c"gid_map", "65534 0 1");
+                // As bubblewrap: no `setgroups` written, its "deny" the
+                // parent's, which stays.
+                let mapped = !write(c"setgroups", "allow")
+                    && write(c"uid_map", "65534 0 1\n")
+                    && write(c"gid_map", "65534 0 1\n");
                 println!(
                     "in the child, pid {}: a user namespace inside: {inner}, its directory \
                      through /proc opened before: {}, mapped through it: {mapped}, uid {}",

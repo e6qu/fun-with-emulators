@@ -1904,8 +1904,9 @@ native one is.
 **`uid_map`, `gid_map`** are written once, with Linux's rules: no
 privilege needed, at most 340 lines, each extent within one of the parent
 namespace's (`EPERM` for any writer), an unprivileged writer its own id
-only, `gid_map` after `setgroups` `deny`. The initial namespace's maps
-read as identity (writes `EPERM`).
+only, `gid_map` after `setgroups` `deny`. A new namespace starts with
+its parent's `setgroups`, and `deny` is never allowed again (`EPERM`).
+The initial namespace's maps read as identity (writes `EPERM`).
 
 **A network namespace** has a loopback interface, down until brought up,
 and the links made in it: veth pairs and bridges
