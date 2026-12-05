@@ -42,7 +42,9 @@
 //! Limits: indices a shader writes in the render pass instance that draws
 //! with them are read as they were when it began; a render pass instance
 //! resumed in another command buffer than the one that began it draws
-//! its last-vertex draws with the first vertex provoking (fwe says so once).
+//! its last-vertex draws with the first vertex provoking (fwe says so once);
+//! where fwe's work before a render pass instance cannot be recorded, the
+//! guest's begin still is (its end will be), and fwe says why.
 
 use super::chain::Copies;
 use super::driver::Driver;
@@ -1302,13 +1304,19 @@ fn command(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u64, i
             }
             plain(driver, index, w)
         }
+        // The guest's begin is recorded whatever becomes of fwe's work
+        // before it: its end will be.
         cmd::vkCmdBeginRenderPass | cmd::vkCmdBeginRenderPass2 | cmd::vkCmdBeginRenderPass2KHR => {
-            begin_pass(driver, cb, false)?;
+            if let Err(e) = begin_pass(driver, cb, false) {
+                prologue_failed(e);
+            }
             plain(driver, index, w)
         }
         cmd::vkCmdBeginRendering | cmd::vkCmdBeginRenderingKHR => {
             let flags = uaccess::read::<u32>(w[1] + 16).unwrap_or(0);
-            begin_pass(driver, cb, flags & RESUMING != 0)?;
+            if let Err(e) = begin_pass(driver, cb, flags & RESUMING != 0) {
+                prologue_failed(e);
+            }
             plain(driver, index, w)
         }
         cmd::vkCmdEndRenderPass
@@ -1556,6 +1564,21 @@ pub(super) fn push(driver: &Driver, cb: u64, chain: Chain, record: &[u8]) -> Res
 }
 
 /// Said once on fwe's error output: a draw drawn with the first vertex.
+/// fwe's work before a render pass instance could not be recorded (`e`):
+/// said once, the trace file told each time; the instance's draws in the
+/// last-vertex mode or capturing are drawn as the driver draws them.
+fn prologue_failed(e: i32) {
+    static SAID_FAILED: AtomicBool = AtomicBool::new(false);
+    let message = format!(
+        "fwe: the work fwe records before a render pass instance (last-vertex provoking, \
+         transform feedback) failed (errno {e}): its draws are drawn as the driver draws them"
+    );
+    crate::trace::note_to_file(&message);
+    if !SAID_FAILED.swap(true, Ordering::Relaxed) {
+        eprintln!("{message}");
+    }
+}
+
 pub(super) fn say() {
     if !SAID.swap(true, Ordering::Relaxed) {
         eprintln!(
