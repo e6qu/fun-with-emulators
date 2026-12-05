@@ -661,16 +661,20 @@ def vulkan(a, fwe, guest_env, results):
     shutil.copy(a.vkbench, os.path.join(root, "tmp/vkbench"))
     guest = guest_env + gpu_env(a.brew) + fwe + ["--root", root, os.path.join(root, "tmp/vkbench")]
     for row, args in VKBENCH.items():
-        results["fwe"][row] = best(lambda: run_bench(guest[:-1], guest[-1], list(args)))
+        # Rounds under fwe and natively in turn: the virtual GPU's speed
+        # drifts over minutes (a native round trip of 29 us in one run, 45
+        # in another), and each side's best is taken from the same span.
+        results["fwe"][row], results["macOS"][row] = best_in_turn(
+            lambda: run_bench(guest[:-1], guest[-1], list(args)),
+            lambda: float(subprocess.run(
+                [a.vkbench_native, *args, os.path.join(a.brew, "lib/libvulkan.1.dylib")],
+                env=icd, check=True, capture_output=True, text=True).stdout.split()[-1]))
         # Where its time goes: the Vulkan commands and their time.
         r = subprocess.run(guest[:2] + ["FWE_TIMING=1"] + guest[2:] + list(args),
                            capture_output=True, text=True, errors="replace", timeout=600)
         for line in r.stderr.splitlines():
             if "timing: exit:" in line:
                 print(f"{row}: {line}", flush=True)
-        results["macOS"][row] = best(lambda: float(subprocess.run(
-            [a.vkbench_native, *args, os.path.join(a.brew, "lib/libvulkan.1.dylib")],
-            env=icd, check=True, capture_output=True, text=True).stdout.split()[-1]))
     for row, args in VKBENCH_FWE.items():
         results["fwe"][row] = best(lambda: run_bench(guest[:-1], guest[-1], list(args)))
         r = subprocess.run(guest[:2] + ["FWE_TIMING=1"] + guest[2:] + list(args),
@@ -696,6 +700,16 @@ def vulkan(a, fwe, guest_env, results):
 
 def best(f, rounds=ROUNDS):
     return min(f() for _ in range(rounds))
+
+
+def best_in_turn(ours, theirs, rounds=ROUNDS):
+    """The best of `rounds` of each of two measurements, taken in turn, so
+    that both see the same span of a machine whose speed drifts."""
+    a, b = [], []
+    for _ in range(rounds):
+        a.append(ours())
+        b.append(theirs())
+    return min(a), min(b)
 
 
 def run_bench(prefix, bench, args):
