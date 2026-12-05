@@ -402,7 +402,24 @@ impl<P: Platform> KernelLock<P> {
             }
         }
         let info = crate::signal::fault_info(sig, addr, esr);
-        self.lock().as_mut().is_some_and(|k| k.deliver_to_handler(regs, sig, info, addr, esr))
+        self.lock().as_mut().is_some_and(|k| {
+            // Where the program faulted, before its handler (a crash
+            // reporter's, which re-raises it) hides it.
+            if k.tracer.enabled {
+                k.tracer.note(&format!(
+                    "fault: signal {sig} at {addr:#x} ({}), pc {:#x} ({}), lr {:#x} ({}), \
+                     sp {:#x}, esr {}",
+                    crate::maps::describe(addr),
+                    regs.pc,
+                    crate::maps::describe(regs.pc),
+                    regs.x[30],
+                    crate::maps::describe(regs.x[30]),
+                    regs.sp,
+                    esr.map_or_else(|| "none".to_string(), |e| format!("{e:#x}"))
+                ));
+            }
+            k.deliver_to_handler(regs, sig, info, addr, esr)
+        })
     }
 
     /// A system call's entry stop (`entry`) or exit stop, if the tracer
