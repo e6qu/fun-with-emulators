@@ -1709,7 +1709,7 @@ impl<P: Platform> Kernel<P> {
         if let Some(r) = crate::vulkan::device::ioctl(fd, req, arg) {
             return r;
         }
-        if let Some(r) = crate::vulkan::drm::ioctl(fd, req, arg) {
+        if let Some(r) = crate::vulkan::drm::ioctl(fd, req, arg, &self.creds) {
             return r;
         }
         if let Some(r) = crate::filestore::io::ioctl(fd, req, arg, &self.creds) {

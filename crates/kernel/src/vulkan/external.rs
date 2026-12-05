@@ -2,9 +2,9 @@
 //! its DRM render node, and memory by descriptor.
 //!
 //! - **`VK_EXT_physical_device_drm`**, where the render node is
-//!   ([`super::drm`]): the device's render node is 226:128, and it has no
-//!   primary node. Zink matches a render node a program found to a
-//!   Vulkan device by these numbers.
+//!   ([`super::drm`]): the device's primary node is 226:0, its render node
+//!   226:128. Zink matches a render node a program found to a Vulkan
+//!   device by these numbers.
 //! - **`VK_KHR_external_memory_fd`**: memory by descriptor, which Zink
 //!   takes a device with a render node to have. The Mac's driver has no
 //!   memory a descriptor holds (Metal's memory is shared by Metal's own
@@ -66,22 +66,22 @@ pub(super) fn answers(index: usize) -> bool {
     [cmd::vkGetMemoryFdKHR, cmd::vkGetMemoryFdPropertiesKHR].contains(&index)
 }
 
-/// After `vkGetPhysicalDeviceProperties2(pd, properties)`: the render
-/// node's numbers.
+/// After `vkGetPhysicalDeviceProperties2(pd, properties)`: the nodes'
+/// numbers.
 pub(super) fn properties(properties: u64) {
     let Some(at) = find(properties, DRM_PROPERTIES) else { return };
     if !super::drm::present() {
         return;
     }
-    let (major, minor) = (super::drm::MAJOR as i64, super::drm::MINOR as i64);
+    use super::drm::{Kind, MAJOR};
     // hasPrimary, hasRender, primaryMajor, primaryMinor, renderMajor,
     // renderMinor.
-    let _ = uaccess::write(at + 16, 0u32);
+    let _ = uaccess::write(at + 16, 1u32);
     let _ = uaccess::write(at + 20, 1u32);
-    let _ = uaccess::write(at + 24, 0i64);
-    let _ = uaccess::write(at + 32, 0i64);
-    let _ = uaccess::write(at + 40, major);
-    let _ = uaccess::write(at + 48, minor);
+    let _ = uaccess::write(at + 24, MAJOR as i64);
+    let _ = uaccess::write(at + 32, Kind::Primary.minor() as i64);
+    let _ = uaccess::write(at + 40, MAJOR as i64);
+    let _ = uaccess::write(at + 48, Kind::Render.minor() as i64);
 }
 
 /// `vkGetPhysicalDeviceExternalBufferProperties(pd, info, properties)`:

@@ -2361,21 +2361,31 @@ flowchart TD
     program links the loader, never stand in for its own.
   - Every command is a stub that packs its arguments into 64-bit words and
     makes one ioctl on `/dev/fwe-gpu` (char 10:241, mode 0666).
-- **The render node** (`vulkan/drm.rs`, `vulkan/external.rs`): where the
-  GPU is, `/dev/dri/renderD128` (char 226:128) is the GPU's DRM render
-  node, as Mesa and libdrm find a GPU:
-  - its device in `/sys` is `fwe-gpu` on the faux bus
-    (`/sys/devices/faux/fwe-gpu`, with `/sys/dev/char/226:128` and
-    `/sys/class/drm/renderD128` linking to its node), so `drmGetDevice2`
-    finds it; fwe follows `/sys`'s links in every path it answers, not
-    only in the last name;
-  - its ioctls are a render node's without a driver of its own: the
-    version (`fwe` 1.0.0) and the capabilities (monotonic timestamps, no
-    PRIME); buffers, PRIME and sync objects give `EOPNOTSUPP`, a driver's
-    own ioctls `EINVAL`, the rest `EACCES`;
-  - the Vulkan device names it (`VK_EXT_physical_device_drm`, render
-    226:128, no primary node), so Zink, which Mesa takes for a render
-    node with no driver of Mesa's, matches the node to the device;
+- **The DRM device** (`vulkan/drm.rs`, `vulkan/external.rs`): where the
+  GPU is, `/dev/dri/card0` (char 226:0) and `/dev/dri/renderD128` (char
+  226:128) are the GPU's DRM primary and render nodes, as Mesa, libdrm
+  and WebKit find a GPU (Linux gives every DRM device a primary node;
+  WebKit stops at a device without one):
+  - their device in `/sys` is `fwe-gpu` on the faux bus
+    (`/sys/devices/faux/fwe-gpu`, with `/sys/dev/char/226:0`,
+    `/sys/dev/char/226:128` and `/sys/class/drm` linking to its nodes),
+    so `drmGetDevices2` finds one device with both; fwe follows `/sys`'s
+    links in every path it answers, not only in the last name;
+  - their ioctls are Linux's DRM core's for a driver without buffers,
+    sync objects or modesetting, by the flags of Linux's table of calls:
+    the version (`fwe` 1.0.0), the capabilities (monotonic timestamps,
+    PRIME import and export as Linux gives every driver), the unique
+    name, a magic number and the client's record; buffers, PRIME, sync
+    objects and modesetting give `EOPNOTSUPP` (dumb buffers `ENOSYS`), a
+    driver's own ioctls and numbers with no call `EINVAL`; the render
+    node refuses the calls not allowed it (`EACCES`). The device's master
+    is the display (the Mac's): no open is or becomes it, so the master's
+    calls give `EACCES` and `DRM_IOCTL_SET_MASTER` `EBUSY` (`EACCES`
+    without `CAP_SYS_ADMIN`); an open by a process with `CAP_SYS_ADMIN` is
+    authenticated, as Linux's is;
+  - the Vulkan device names them (`VK_EXT_physical_device_drm`, primary
+    226:0, render 226:128), so Zink, which Mesa takes for a render node
+    with no driver of Mesa's, matches the render node to the device;
   - memory by descriptor (`VK_KHR_external_memory_fd`), which Zink
     requires of such a device, is offered with no handle type: the Mac's
     GPU memory is not a descriptor's, so buffers and images of opaque
@@ -3327,7 +3337,7 @@ mark what holds in one backend only.
   its first extent (its size when it first held data, at least 2 MiB) is
   not: sending one is refused (`EOPNOTSUPP`).
 - `/dev` has `null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx`,
-  `pts`, the loop devices, `fwe-gpu` and `dri/renderD128` (where a Mac
+  `pts`, the loop devices, `fwe-gpu`, `dri/card0` and `dri/renderD128` (where a Mac
   Vulkan driver is installed) and the `/proc/self/fd` links. A node `mknod` makes opens a
   device only for those numbers (`ENXIO` otherwise) and lists as a regular
   file in `getdents64`; `/dev`'s listing does not show fwe's own.

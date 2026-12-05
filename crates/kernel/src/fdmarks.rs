@@ -50,8 +50,8 @@ pub enum Mark {
     Sysctl(u8),
     /// `/dev/full`, whose writes fail with `ENOSPC`.
     DevFull,
-    /// The GPU's DRM render node ([`crate::vulkan::drm`]).
-    RenderNode,
+    /// An open of one of the GPU's DRM nodes ([`crate::vulkan::drm`]).
+    Drm(crate::vulkan::drm::Open),
     /// A socket bound in a network namespace of fwe's, to its port `port`
     /// (of the wildcard address if `any`), or to a low loopback port of the
     /// host's namespace that fwe mapped; `key` is the protocol its table
@@ -972,8 +972,13 @@ pub fn save(e: &mut Enc) {
             Some(Mark::Landlock(_)) => 27,
             Some(Mark::Gpu(_)) => 28,
             Some(Mark::NetConf { .. }) => 29,
-            Some(Mark::RenderNode) => 30,
+            Some(Mark::Drm(_)) => 30,
         });
+        if let Some(Mark::Drm(o)) = rec.mark {
+            e.bool(o.kind == crate::vulkan::drm::Kind::Render);
+            e.bool(o.authenticated);
+            e.u32(o.magic);
+        }
         if let Some(Mark::Comm { tid }) = rec.mark {
             e.i32(tid);
         }
@@ -1080,7 +1085,15 @@ pub fn load(d: &mut Dec) {
             27 => Some(Mark::Landlock(d.u32())),
             28 => Some(Mark::Gpu(crate::vulkan::device::restored(d.u32()))),
             29 => Some(Mark::NetConf { index: d.u32(), key: d.u8() }),
-            30 => Some(Mark::RenderNode),
+            30 => Some(Mark::Drm(crate::vulkan::drm::Open {
+                kind: if d.bool() {
+                    crate::vulkan::drm::Kind::Render
+                } else {
+                    crate::vulkan::drm::Kind::Primary
+                },
+                authenticated: d.bool(),
+                magic: d.u32(),
+            })),
             _ => None,
         };
         let net = crate::shared::load_opt(d).ok().flatten().map(Net);

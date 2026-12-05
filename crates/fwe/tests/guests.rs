@@ -14990,12 +14990,15 @@ fn gpu_device_across_fork_and_exec() {
     }
 }
 
-/// The GPU's DRM render node as libdrm finds it: `/dev/dri/renderD128`,
-/// 226:128, its device on the `faux` bus through `/sys/dev/char`, listed
-/// in `/sys/class/drm`; its ioctls name the driver `fwe`, give a render
-/// node's capabilities, and refuse buffers (guests/c/drmnode.c).
+/// The GPU's DRM device as libdrm finds it: `/dev/dri/card0` (226:0) and
+/// `/dev/dri/renderD128` (226:128), one device on the `faux` bus through
+/// `/sys/dev/char`, listed in `/sys/class/drm`; the render node's ioctls
+/// name the driver `fwe`, give a render node's capabilities, and refuse
+/// buffers and the primary node's calls; the primary node's give the
+/// device's unique name and a magic number, and refuse the master (the
+/// display's) and modesetting (guests/c/drmnode.c).
 #[test]
-fn gpu_render_node_as_libdrm_finds_it() {
+fn gpu_drm_device_as_libdrm_finds_it() {
     let Some(driver) = mock_vulkan_driver() else { return };
     let prog = build_c_dynamic("drmnode", Libc::Glibc, true);
     let root = libc_rootfs(Libc::Glibc, "drmnode");
@@ -15007,18 +15010,26 @@ fn gpu_render_node_as_libdrm_finds_it() {
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(
         stdout(&out),
-        "/dev/dri: renderD128\n\
+        "/dev/dri: card0 renderD128\n\
          node: char 226:128\n\
          /sys/dev/char/226:128/device/drm: there\n\
          subsystem: faux\n\
          device: /sys/devices/faux/fwe-gpu\n\
-         its drm: renderD128\n\
+         its drm: card0 renderD128\n\
          uevent: MAJOR=226 MINOR=128 DEVNAME=dri/renderD128 DEVTYPE=drm_minor \n\
-         /sys/class/drm: renderD128\n\
+         /sys/class/drm: card0 renderD128\n\
          open: char 226:128\n\
          version: fwe 1.0.0, its name 3 bytes\n\
-         timestamps monotonic: 1, prime: 0\n\
+         timestamps monotonic: 1, prime: 3\n\
          prime import: EOPNOTSUPP\n\
+         render node's magic: errno 13\n\
+         primary node: char 226:0\n\
+         its device: /sys/devices/faux/fwe-gpu\n\
+         its version: fwe\n\
+         unique: fwe-gpu\n\
+         magic: given\n\
+         set master: EBUSY\n\
+         modesetting: EOPNOTSUPP\n\
          driconf: the node's kernel driver takes zink\n",
         "{}",
         String::from_utf8_lossy(&out.stderr)

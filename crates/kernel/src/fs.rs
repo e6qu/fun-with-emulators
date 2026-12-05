@@ -3238,7 +3238,7 @@ fn resolve_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<R
         let (dir, name) = crate::vulkan::files::place(b"drirc")?;
         return fixed_place(&dir, name, ns, mount_flags, fstype, mount_id);
     }
-    // The GPU's render node and its directory, `/dev/dri`, in the
+    // The GPU's DRM nodes and their directory, `/dev/dri`, in the
     // rootfs's own /dev, wherever the rootfs is mounted.
     let dri = absolute.as_deref().and_then(|a| {
         let rel = crate::vulkan::drm::dev_path(a)?;
@@ -4017,9 +4017,10 @@ fn fixed_place(
     Ok(r)
 }
 
-/// Where `/dev/dri` or its render node (`rel`, the path under `/dev`) is
-/// in fwe's directory of device nodes: the directory holding it, and its
-/// name there; the directory and the node are made on first use.
+/// Where `/dev/dri` or one of the GPU's DRM nodes (`rel`, the path under
+/// `/dev`) is in fwe's directory of device nodes: the directory holding
+/// it, and its name there; the directory and the nodes are made on first
+/// use.
 fn dri_place(rel: &[u8]) -> Result<(Vec<u8>, Vec<u8>), i32> {
     let devices = fwe_device_dir()?;
     let dri = mounts::join(&devices, b"dri");
@@ -4029,17 +4030,16 @@ fn dri_place(rel: &[u8]) -> Result<(Vec<u8>, Vec<u8>), i32> {
         unsafe { libc::mkdir(c.as_ptr(), 0o755) };
     }
     let fd = open_host_dir(&dri)?;
-    let node = crate::vulkan::drm::node();
-    // Anyone can use the GPU, as a Linux desktop's user can its render node.
-    match crate::devnodes::make_exact(fd.as_raw_fd(), &cstr(crate::vulkan::drm::NAME)?, node, 0o666)
-    {
-        Ok(()) | Err(errno::EEXIST) => {}
-        Err(e) => return Err(e),
+    // Anyone can use the GPU, as the seat's user can a Linux desktop's.
+    for kind in crate::vulkan::drm::Kind::ALL {
+        match crate::devnodes::make_exact(fd.as_raw_fd(), &cstr(kind.name())?, kind.node(), 0o666) {
+            Ok(()) | Err(errno::EEXIST) => {}
+            Err(e) => return Err(e),
+        }
     }
-    Ok(if rel == b"dri" {
-        (devices, b"dri".to_vec())
-    } else {
-        (dri, crate::vulkan::drm::NAME.to_vec())
+    Ok(match rel.strip_prefix(b"dri/") {
+        Some(name) => (dri, name.to_vec()),
+        None => (devices, b"dri".to_vec()),
     })
 }
 

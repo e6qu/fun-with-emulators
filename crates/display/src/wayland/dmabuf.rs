@@ -43,8 +43,8 @@ fn format_table() -> Vec<u8> {
 
 /// The render node's `dev_t`, as Linux encodes it.
 fn render_node() -> Vec<u8> {
-    use fwe_kernel::vulkan::drm::{MAJOR, MINOR};
-    fwe_kernel::devnodes::makedev(MAJOR, MINOR).to_ne_bytes().to_vec()
+    use fwe_kernel::vulkan::drm::{Kind, MAJOR};
+    fwe_kernel::devnodes::makedev(MAJOR, Kind::Render.minor()).to_ne_bytes().to_vec()
 }
 
 /// Feedback `f`, sent in full: the format table, the render node as the

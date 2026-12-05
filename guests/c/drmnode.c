@@ -1,11 +1,14 @@
-/* The GPU's DRM render node, as libdrm finds and asks it: `/dev/dri`
- * listed, the node's numbers, its device in `/sys` through
+/* The GPU's DRM device, as libdrm finds and asks it: `/dev/dri` listed,
+ * its nodes' numbers, their device in `/sys` through
  * `/sys/dev/char/MAJOR:MINOR` (the `drm` directory there, the bus its
- * `subsystem` names, the device's own directory by `realpath`, the
- * node's `uevent`), `/sys/class/drm`, and the node's ioctls: the driver's
- * version and name, its capabilities, and a buffer call it has not; and
- * the driconf file naming Mesa's driver for the node's kernel driver. Each
- * line says what was found.
+ * `subsystem` names, the device's own directory by `realpath`, one for
+ * both nodes, a node's `uevent`), `/sys/class/drm`; the render node's
+ * ioctls (the driver's version and name, its capabilities, a buffer call
+ * it has not, a primary node's call it refuses) and the primary node's
+ * (the device's unique name, a magic number, a master the display holds,
+ * a modesetting call the driver has not); and the driconf file naming
+ * Mesa's driver for the nodes' kernel driver. Each line says what was
+ * found. Run as root.
  *
  * Built freestanding against glibc's shared library (no system headers),
  * as the other kernel-interface guests. */
@@ -19,13 +22,10 @@ char *realpath(const char *path, char *resolved);
 #define SYS_newfstatat 79
 #define SYS_fstat 80
 #define AT_FDCWD -100
-#define O_RDONLY 0
-#define O_RDWR 2
-#define O_DIRECTORY 0200000
-#define O_CLOEXEC 02000000
 #define S_IFMT 0170000
 #define S_IFCHR 0020000
 #define EOPNOTSUPP 95
+#define EBUSY 16
 
 /* arm64's `struct stat`, as far as the test reads it. */
 struct kstat {
@@ -70,27 +70,39 @@ static const char *strrchr_of(const char *s, int c) {
     return r;
 }
 
-/* The names in directory `path` other than `.` and `..`, space-separated. */
+/* The names in directory `path` other than `.` and `..`, in order,
+ * space-separated. */
 static void list(const char *what, const char *path) {
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) {
         printf("%s: errno %d\n", what, errno);
         return;
     }
-    char buf[4096], names[1024] = "";
+    char buf[4096], found[8][64];
+    int count = 0;
     long n;
     while ((n = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0) {
         for (long at = 0; at < n;) {
             unsigned short reclen = *(unsigned short *)(buf + at + 16);
             const char *name = buf + at + 19;
-            if (strcmp(name, ".") && strcmp(name, "..")) {
-                if (names[0]) strcpy_into(names, " ");
-                strcpy_into(names, name);
-            }
+            if (strcmp(name, ".") && strcmp(name, "..") && count < 8)
+                snprintf(found[count++], sizeof found[0], "%s", name);
             at += reclen;
         }
     }
     close(fd);
+    for (int i = 1; i < count; i++)
+        for (int j = i; j > 0 && strcmp(found[j - 1], found[j]) > 0; j--) {
+            char t[64];
+            memcpy(t, found[j], sizeof t);
+            memcpy(found[j], found[j - 1], sizeof t);
+            memcpy(found[j - 1], t, sizeof t);
+        }
+    char names[1024] = "";
+    for (int i = 0; i < count; i++) {
+        if (names[0]) strcpy_into(names, " ");
+        strcpy_into(names, found[i]);
+    }
     printf("%s: %s\n", what, names);
 }
 
@@ -114,6 +126,10 @@ struct drm_prime_handle {
 #define DRM_IOCTL_VERSION 0xc0406400ul
 #define DRM_IOCTL_GET_CAP 0xc010640cul
 #define DRM_IOCTL_PRIME_FD_TO_HANDLE 0xc00c642eul
+#define DRM_IOCTL_GET_UNIQUE 0xc0106401ul
+#define DRM_IOCTL_GET_MAGIC 0x80046402ul
+#define DRM_IOCTL_SET_MASTER 0x641eul
+#define DRM_IOCTL_MODE_GETRESOURCES 0xc04064a0ul
 #define DRM_CAP_PRIME 0x5
 #define DRM_CAP_TIMESTAMP_MONOTONIC 0x6
 
@@ -165,6 +181,33 @@ int main(void) {
     struct drm_prime_handle h = {0, 0, 0};
     int r = ioctl(fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &h);
     printf("prime import: %s\n", r == 0 ? "works" : errno == EOPNOTSUPP ? "EOPNOTSUPP" : "another error");
+    unsigned magic = 0;
+    printf("render node's magic: errno %d\n", ioctl(fd, DRM_IOCTL_GET_MAGIC, &magic) ? errno : 0);
+    close(fd);
+
+    describe("primary node", syscall(SYS_newfstatat, AT_FDCWD, "/dev/dri/card0", &st, 0), &st);
+    printf("its device: %s\n", realpath("/sys/dev/char/226:0/device", real) ? real : "unresolved");
+    fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        printf("open card0: errno %d\n", errno);
+        return 1;
+    }
+    v = (struct drm_version){0, 0, 0, sizeof name - 1, name, sizeof date - 1, date, sizeof desc - 1, desc};
+    name[0] = 0;
+    printf("its version: %s\n", ioctl(fd, DRM_IOCTL_VERSION, &v) ? "unreadable" : name);
+    char unique[64] = "";
+    struct {
+        size_t len;
+        char *unique;
+    } un = {sizeof unique - 1, unique};
+    printf("unique: %s\n", ioctl(fd, DRM_IOCTL_GET_UNIQUE, &un) ? "unreadable" : unique);
+    magic = 0;
+    printf("magic: %s\n", ioctl(fd, DRM_IOCTL_GET_MAGIC, &magic) ? "errno" : magic ? "given" : "zero");
+    r = ioctl(fd, DRM_IOCTL_SET_MASTER, 0);
+    printf("set master: %s\n", r == 0 ? "works" : errno == EBUSY ? "EBUSY" : "another error");
+    char resources[64] = {0};
+    r = ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, resources);
+    printf("modesetting: %s\n", r == 0 ? "works" : errno == EOPNOTSUPP ? "EOPNOTSUPP" : "another error");
     close(fd);
 
     char conf[2048] = "";
