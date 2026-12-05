@@ -102,7 +102,9 @@ pub fn has(driver: &Driver, handle: u64, index: u64) -> bool {
     if handle == 0 {
         return LEVELS[index] == Level::Global && global(driver, index).is_some();
     }
-    function(driver, index, handle).is_some() || super::xfb::answers(index, handle)
+    function(driver, index, handle).is_some()
+        || super::xfb::answers(index, handle)
+        || super::external::answers(index)
 }
 
 /// Instance `instance`'s functions.

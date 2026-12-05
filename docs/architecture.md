@@ -2380,8 +2380,12 @@ flowchart TD
     imports or exports one fails (`VK_ERROR_INVALID_EXTERNAL_HANDLE`);
   - fwe's display names the node in its `linux-dmabuf` (version 4)
     feedback, with four linear 32-bit formats; it imports no dma-buf
-    (`failed`). Mesa's EGL on Wayland takes the node from there and draws
-    with Zink on the GPU, presenting through Vulkan's window system.
+    (`failed`). Mesa's EGL on Wayland takes the node from there;
+  - Mesa has no driver of its own for the node's kernel driver (`fwe`):
+    fwe answers `/etc/drirc` in the root (`vulkan/files.rs`), a driconf
+    file whose `dri_driver` option names Zink for that kernel driver, so
+    Mesa draws on the node with Zink on the GPU, presenting through
+    Vulkan's window system.
 - **Generated calls:** the stubs, and fwe's typed calls of the Mac
   driver's functions, are generated from Vulkan's registry
   (`tools/gen-vulkan.py`, which checks every layout it relies on against
@@ -3318,12 +3322,15 @@ mark what holds in one backend only.
   its first extent (its size when it first held data, at least 2 MiB) is
   not: sending one is refused (`EOPNOTSUPP`).
 - `/dev` has `null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx`,
-  `pts`, the loop devices, `fwe-gpu` (where a Mac Vulkan driver is
-  installed) and the `/proc/self/fd` links. A node `mknod` makes opens a
+  `pts`, the loop devices, `fwe-gpu` and `dri/renderD128` (where a Mac
+  Vulkan driver is installed) and the `/proc/self/fd` links. A node `mknod` makes opens a
   device only for those numbers (`ENXIO` otherwise) and lists as a regular
   file in `getdents64`; `/dev`'s listing does not show fwe's own.
 - A file owner other than fwe's user, not given by the guest, reads as
   65534.
+- Where the GPU is, `/etc/drirc` is fwe's (Mesa's driver for the GPU's
+  render node): a root's own is not read; Mesa's settings for a user go
+  in `~/.drirc`.
 - Without a root filesystem, the host's own files are not held to their
   bits for a guest that is not root.
 - Access control lists are not kept, nor `fs.protected_fifos` and

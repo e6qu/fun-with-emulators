@@ -15001,7 +15001,8 @@ fn gpu_render_node_as_libdrm_finds_it() {
          open: char 226:128\n\
          version: fwe 1.0.0, its name 3 bytes\n\
          timestamps monotonic: 1, prime: 0\n\
-         prime import: EOPNOTSUPP\n",
+         prime import: EOPNOTSUPP\n\
+         driconf: the node's kernel driver takes zink\n",
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

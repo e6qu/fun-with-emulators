@@ -3,7 +3,8 @@
  * `/sys/dev/char/MAJOR:MINOR` (the `drm` directory there, the bus its
  * `subsystem` names, the device's own directory by `realpath`, the
  * node's `uevent`), `/sys/class/drm`, and the node's ioctls: the driver's
- * version and name, its capabilities, and a buffer call it has not. Each
+ * version and name, its capabilities, and a buffer call it has not; and
+ * the driconf file naming Mesa's driver for the node's kernel driver. Each
  * line says what was found.
  *
  * Built freestanding against glibc's shared library (no system headers),
@@ -51,6 +52,14 @@ static void strcpy_into(char *d, const char *s) {
     size_t n = strlen(d);
     while (*s && n < 1023) d[n++] = *s++;
     d[n] = 0;
+}
+
+/* Whether `needle` is in `hay`. */
+static int contains(const char *hay, const char *needle) {
+    size_t n = strlen(needle);
+    for (; *hay; hay++)
+        if (!strncmp(hay, needle, n)) return 1;
+    return 0;
 }
 
 /* The last `c` in `s`, or none. */
@@ -157,5 +166,16 @@ int main(void) {
     int r = ioctl(fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &h);
     printf("prime import: %s\n", r == 0 ? "works" : errno == EOPNOTSUPP ? "EOPNOTSUPP" : "another error");
     close(fd);
+
+    char conf[2048] = "";
+    int c = open("/etc/drirc", O_RDONLY | O_CLOEXEC);
+    n = c >= 0 ? read(c, conf, sizeof conf - 1) : -1;
+    if (c >= 0) close(c);
+    if (n > 0) conf[n] = 0;
+    printf("driconf: %s\n", n <= 0                                     ? "unreadable"
+                            : contains(conf, "kernel_driver=\"fwe\"") &&
+                                      contains(conf, "<option name=\"dri_driver\" value=\"zink\" />")
+                                ? "the node's kernel driver takes zink"
+                                : "something else");
     return 0;
 }

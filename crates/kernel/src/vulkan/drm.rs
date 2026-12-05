@@ -36,7 +36,7 @@ pub const NAME: &[u8] = b"renderD128";
 const DEVICE: &str = "fwe-gpu";
 
 /// The driver's name (`DRM_IOCTL_VERSION`), its version and description.
-const DRIVER: &[u8] = b"fwe";
+pub(crate) const DRIVER: &[u8] = b"fwe";
 const DRIVER_VERSION: (i32, i32, i32) = (1, 0, 0);
 const DRIVER_DATE: &[u8] = b"0";
 const DRIVER_DESC: &[u8] = b"fwe's GPU: the Mac's, through its Vulkan driver";

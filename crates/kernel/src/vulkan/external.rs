@@ -59,6 +59,13 @@ pub(super) fn is_own(name: &[u8]) -> bool {
     [DRM, MEMORY_FD].iter().any(|e| e.to_bytes() == name)
 }
 
+/// Whether command `index` is one of these extensions' (fwe's to answer,
+/// for every device: the driver has none of them).
+pub(super) fn answers(index: usize) -> bool {
+    use super::generated::cmd;
+    [cmd::vkGetMemoryFdKHR, cmd::vkGetMemoryFdPropertiesKHR].contains(&index)
+}
+
 /// After `vkGetPhysicalDeviceProperties2(pd, properties)`: the render
 /// node's numbers.
 pub(super) fn properties(properties: u64) {

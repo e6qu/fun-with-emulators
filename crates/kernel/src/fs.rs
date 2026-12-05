@@ -63,6 +63,12 @@ fn vulkan_name(absolute: &[u8]) -> Option<&[u8]> {
     Some(&absolute[at + b"/etc/vulkan/".len()..])
 }
 
+/// Whether `absolute` names fwe's driconf file (`…/etc/drirc`), where the
+/// GPU is ([`crate::vulkan::files::DRICONF`]).
+fn is_driconf(absolute: &[u8]) -> bool {
+    absolute.ends_with(crate::vulkan::files::DRICONF) && crate::vulkan::device::present()
+}
+
 /// The standard device node `absolute` names in the rootfs's own /dev,
 /// wherever the rootfs is mounted (a sandbox's `pivot_root` puts it under
 /// the new root, its /dev at `<put_old>/dev`): `absolute` is in mount `m`
@@ -152,6 +158,7 @@ fn direct_in(v: &View, dirfd: i32, path: &[u8]) -> Option<Direct> {
         || names.clone().any(|c| c == b"..")
         || first == b".."
         || vulkan_name(path).is_some()
+        || is_driconf(path)
     {
         return None;
     }
@@ -3217,6 +3224,18 @@ fn resolve_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<R
     });
     if let Some((name, ns, mount_flags, fstype, mount_id)) = vulkan {
         let (dir, name) = crate::vulkan::files::place(&name)?;
+        return fixed_place(&dir, name, ns, mount_flags, fstype, mount_id);
+    }
+    // fwe's driconf file, the rootfs's own /etc/drirc, wherever the rootfs
+    // is mounted.
+    let driconf = absolute.as_deref().filter(|a| is_driconf(a)).and_then(|a| {
+        let ns = to_ns(v.proc_root, a);
+        let (m, rest) = table.locate(&ns);
+        (is_rootfs(m, v.root_host) && rest == crate::vulkan::files::DRICONF)
+            .then_some((ns, m.flags, m.fstype, m.id))
+    });
+    if let Some((ns, mount_flags, fstype, mount_id)) = driconf {
+        let (dir, name) = crate::vulkan::files::place(b"drirc")?;
         return fixed_place(&dir, name, ns, mount_flags, fstype, mount_id);
     }
     // The GPU's render node and its directory, `/dev/dri`, in the
