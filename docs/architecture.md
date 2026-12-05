@@ -3605,12 +3605,6 @@ mark what holds in one backend only.
 - The GPU's window systems are X11's (xcb and Xlib surfaces, of 24- and
   32-bit windows) and Wayland's, of B8G8R8A8 images, each frame copied
   to the X server or a shared memory buffer.
-- On MoltenVK, Zink gives OpenGL 2.1 and OpenGL ES 2.0:
-  - OpenGL 3.0 and ES 3.0 need transform feedback, which MoltenVK has not;
-  - so browsers offer no WebGL 2 on the GPU, Chromium's GPU process
-    composites in software, and Firefox's antialiased WebGL 1 draws
-    nothing: ES 2.0 makes it a multisampled drawing buffer it has no blit
-    to resolve.
 - Last-vertex draws (fwe's, on MoltenVK):
   - an indexed draw reads its indices as they were when its render pass
     instance began, not as a shader of the instance wrote them;

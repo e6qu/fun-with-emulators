@@ -564,8 +564,8 @@ that lacks it, and `--strace` names it.
 - **io_uring** and **fanotify**: refused, and programs fall back to
   ordinary calls and inotify.
 - **Linux's devices and drivers**: no `/dev/kvm`, FUSE or kernel
-  modules. The only GPU is fwe's (Vulkan through fwe's driver, its
-  windows X11's). Files live on the Mac's filesystem, so disk filesystems
+  modules. The only GPU is fwe's (Vulkan through fwe's driver, OpenGL
+  through Mesa's Zink on it). Files live on the Mac's filesystem, so disk filesystems
   (ext4, btrfs) and block devices are not there.
 - **Resource limits of cgroups** but the process count: accepted, not
   enforced.
@@ -574,18 +574,9 @@ that lacks it, and `--strace` names it.
   shares the `fwe` process and acts as your user; untrusted code SHOULD
   run in a Linux VM ([isolation and security](linux-on-macos.md#isolation-and-security),
   [comparisons](comparisons.md)).
-- **OpenGL 3 and WebGL on the GPU, with MoltenVK**: Zink gives OpenGL
-  2.1 and OpenGL ES 2.0 there, so browsers draw WebGL in software (Mesa's
-  llvmpipe, without `MESA_LOADER_DRIVER_OVERRIDE=zink`).
-- **Zed on the GPU, with MoltenVK**: MoltenVK cannot compile Zed's
-  shaders; Zed draws by software through Mesa's lavapipe
-  (`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json` and
-  `ZED_ALLOW_EMULATED_GPU=1`).
 - **ALSA's devices** (`/dev/snd`): ALSA's programs play only through
   ALSA's PulseAudio plugin ([Sound](#sound)).
-- **The GPU in the VM, or after `fork`**: a program in the VM has no
-  GPU, nor does a child forked from a process that used it (its Vulkan
-  calls fail) until it runs a program with `execve`.
+- **The GPU in the VM**: a program in the VM has no GPU.
 - **Programs for other processors** (x86-64, x86 Windows programs): `fwe`
   runs arm64 code only.
 - **Raw IP sockets** (`SOCK_RAW`, as `traceroute` and packet tools open
