@@ -477,18 +477,32 @@ const DIRS: &[DirDef] = &[
 /// `None` if `path` is not a synthetic directory.
 pub fn children(path: &[u8]) -> Option<Vec<(Vec<u8>, u8)>> {
     let mut out = vec![(b".".to_vec(), DT_DIR), (b"..".to_vec(), DT_DIR)];
-    // The loop devices' directories, and the CPUs'.
-    if let Some(entries) =
-        crate::loopdev::sys_children(path).or_else(|| crate::syscpu::children(path))
-    {
-        out.extend(entries);
-        return Some(out);
-    }
+    // The devices' directories: the loop devices', the CPUs', the GPU's
+    // render node's; a directory they share (`/sys/dev`) lists each's.
+    let devices: Vec<(Vec<u8>, u8)> = [
+        crate::loopdev::sys_children(path),
+        crate::syscpu::children(path),
+        crate::vulkan::drm::sys_children(path),
+    ]
+    .into_iter()
+    .flatten()
+    .flatten()
+    .collect();
     let listed = DIRS.iter().find(|(p, _)| *p == path).map(|d| d.1);
-    if listed.is_none() && !crate::sysctl::is_dir(path) {
+    if devices.is_empty()
+        && listed.is_none()
+        && !is_device_dir(path)
+        && !crate::sysctl::is_dir(path)
+    {
         return None;
     }
-    out.extend(listed.unwrap_or_default().iter().map(|(n, t)| (n.to_vec(), *t)));
+    for (name, kind) in
+        listed.unwrap_or_default().iter().map(|(n, t)| (n.to_vec(), *t)).chain(devices)
+    {
+        if !out.iter().any(|(n, _)| *n == name) {
+            out.push((name, kind));
+        }
+    }
     // The network namespace's sysctls.
     for (name, dir) in crate::sysctl::children(path) {
         if !out.iter().any(|(n, _)| *n == name) {
@@ -496,6 +510,60 @@ pub fn children(path: &[u8]) -> Option<Vec<(Vec<u8>, u8)>> {
         }
     }
     Some(out)
+}
+
+/// `path` (under `/sys`) with the links of fwe's `/sys` on the way to its
+/// last name followed, as Linux's walk follows each (the last is the
+/// caller's to follow or not): `/sys/dev/char/226:128/device` is
+/// `/sys/devices/faux/fwe-gpu`'s path, whose own `drm` directory is then
+/// found.
+pub fn through_sys_links(path: &[u8]) -> Vec<u8> {
+    let mut p = path.to_vec();
+    // Linux's limit of links one walk follows.
+    for _ in 0..40 {
+        let names: Vec<Vec<u8>> =
+            p.split(|&b| b == b'/').filter(|c| !c.is_empty()).map(<[u8]>::to_vec).collect();
+        let mut followed = None;
+        for i in 1..names.len() {
+            let prefix = [b"/".to_vec(), names[..i].join(&b'/')].concat();
+            let Some(Entry::Symlink(target)) = sys_link(&prefix) else { continue };
+            let mut out: Vec<Vec<u8>> =
+                if target.starts_with(b"/") { Vec::new() } else { names[..i - 1].to_vec() };
+            for c in target.split(|&b| b == b'/') {
+                match c {
+                    b"" | b"." => {}
+                    b".." => {
+                        out.pop();
+                    }
+                    c => out.push(c.to_vec()),
+                }
+            }
+            out.extend(names[i..].iter().cloned());
+            followed = Some([b"/".to_vec(), out.join(&b'/')].concat());
+            break;
+        }
+        match followed {
+            Some(f) => p = f,
+            None => return p,
+        }
+    }
+    p
+}
+
+/// The entry of fwe's `/sys` that can be a link: a device's.
+fn sys_link(path: &[u8]) -> Option<Entry> {
+    crate::syscpu::lookup(path)
+        .or_else(|| crate::loopdev::sys_lookup(path))
+        .or_else(|| crate::vulkan::drm::sys_lookup(path))
+}
+
+/// Whether `path` is a devices' directory with nothing in it now (the
+/// loop devices' `/sys/block` with none made).
+fn is_device_dir(path: &[u8]) -> bool {
+    [crate::loopdev::sys_lookup(path), crate::vulkan::drm::sys_lookup(path)]
+        .into_iter()
+        .flatten()
+        .any(|e| matches!(e, Entry::Dir))
 }
 
 fn is_dir(path: &[u8]) -> bool {
@@ -610,6 +678,7 @@ pub fn lookup(path: &[u8], info: &ProcInfo) -> Option<Entry> {
         p if let Some(e) = crate::syscpu::lookup(p) => e,
         b"/proc/partitions" => Entry::File(crate::loopdev::partitions()),
         p if let Some(e) = crate::loopdev::sys_lookup(p) => e,
+        p if let Some(e) = crate::vulkan::drm::sys_lookup(p) => e,
         p if is_dir(p) => Entry::Dir,
         _ => Entry::Missing(fwe_abi::errno::ENOENT),
     })
@@ -860,6 +929,18 @@ mod tests {
             assert!(set(o), "{o}");
         }
         assert!(CONFIG.contains("\n# CONFIG_TIME_NS is not set\n"));
+    }
+
+    /// A path through a link of `/sys` is its target's: each link on the
+    /// way followed, the last left as it is.
+    #[test]
+    fn sys_paths_go_through_links_on_the_way() {
+        assert_eq!(
+            through_sys_links(b"/sys/bus/cpu/devices/cpu0/online"),
+            b"/sys/devices/system/cpu/cpu0/online"
+        );
+        assert_eq!(through_sys_links(b"/sys/bus/cpu/devices/cpu0"), b"/sys/bus/cpu/devices/cpu0");
+        assert_eq!(through_sys_links(b"/sys/kernel/security/lsm"), b"/sys/kernel/security/lsm");
     }
 
     /// The page size and address space options are those the guest has.

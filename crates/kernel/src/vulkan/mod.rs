@@ -47,6 +47,7 @@
 pub mod chain;
 pub mod device;
 pub mod driver;
+pub mod drm;
 pub mod files;
 pub mod fixes;
 #[rustfmt::skip]

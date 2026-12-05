@@ -14973,6 +14973,41 @@ fn gpu_device_across_fork_and_exec() {
     }
 }
 
+/// The GPU's DRM render node as libdrm finds it: `/dev/dri/renderD128`,
+/// 226:128, its device on the `faux` bus through `/sys/dev/char`, listed
+/// in `/sys/class/drm`; its ioctls name the driver `fwe`, give a render
+/// node's capabilities, and refuse buffers (guests/c/drmnode.c).
+#[test]
+fn gpu_render_node_as_libdrm_finds_it() {
+    let Some(driver) = mock_vulkan_driver() else { return };
+    let prog = build_c_dynamic("drmnode", Libc::Glibc, true);
+    let root = libc_rootfs(Libc::Glibc, "drmnode");
+    let inside = root.join("drmnode");
+    std::fs::copy(&prog, &inside).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--root").arg(&root).arg(&inside).env("FWE_VULKAN_DRIVER", &driver);
+    let out = run_bounded(cmd);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stdout(&out),
+        "/dev/dri: renderD128\n\
+         node: char 226:128\n\
+         /sys/dev/char/226:128/device/drm: there\n\
+         subsystem: faux\n\
+         device: /sys/devices/faux/fwe-gpu\n\
+         its drm: renderD128\n\
+         uevent: MAJOR=226 MINOR=128 DEVNAME=dri/renderD128 DEVTYPE=drm_minor \n\
+         /sys/class/drm: renderD128\n\
+         open: char 226:128\n\
+         version: fwe 1.0.0, its name 3 bytes\n\
+         timestamps monotonic: 1, prime: 0\n\
+         prime import: EOPNOTSUPP\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0));
+}
+
 /// The tests' Mac Vulkan driver (`tests/fake_vulkan_driver.c`), which does
 /// as Metal does under MoltenVK: built for test `test`, with its manifest;
 /// the manifest's path.

@@ -1498,6 +1498,12 @@ impl Fs {
     /// `/proc` or `/sys`, as that filesystem shows it), whatever is
     /// mounted where.
     fn synthetic_entry(&self, absolute: Vec<u8>) -> Option<crate::procfs::Entry> {
+        // Through the links of `/sys` on the way.
+        let absolute = if absolute.starts_with(b"/sys/") {
+            crate::procfs::through_sys_links(&absolute)
+        } else {
+            absolute
+        };
         // Through the `/proc/net` link, the reader's own.
         if let Some(rest) = absolute.strip_prefix(b"/proc/net/") {
             return self.synthetic_entry([b"/proc/self/net/", rest].concat());
@@ -2113,6 +2119,9 @@ impl Fs {
                     .map(|fd| (fd.to_string().into_bytes(), crate::procfs::DT_LNK)),
             );
             return Some(out);
+        }
+        if absolute.starts_with(b"/sys/") {
+            return crate::procfs::children(&crate::procfs::through_sys_links(&absolute));
         }
         crate::procfs::children(&absolute)
     }
@@ -3210,6 +3219,19 @@ fn resolve_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<R
         let (dir, name) = crate::vulkan::files::place(&name)?;
         return fixed_place(&dir, name, ns, mount_flags, fstype, mount_id);
     }
+    // The GPU's render node and its directory, `/dev/dri`, in the
+    // rootfs's own /dev, wherever the rootfs is mounted.
+    let dri = absolute.as_deref().and_then(|a| {
+        let rel = crate::vulkan::drm::dev_path(a)?;
+        let ns = to_ns(v.proc_root, a);
+        let (m, rest) = table.locate(&ns);
+        (is_rootfs(m, v.root_host) && rest.strip_prefix(b"/dev/") == Some(rel))
+            .then(|| (rel.to_vec(), ns, m.flags, m.fstype, m.id))
+    });
+    if let Some((rel, ns, mount_flags, fstype, mount_id)) = dri {
+        let (dir, name) = dri_place(&rel)?;
+        return fixed_place(&dir, name, ns, mount_flags, fstype, mount_id);
+    }
     if let Some((name, own, ns, mount_flags, fstype, mount_id)) = device {
         // The host has no /dev/full, no loop devices and no GPU device:
         // fwe's own nodes stand in for them.
@@ -3974,6 +3996,32 @@ fn fixed_place(
     // Where it is in the namespace, which an open of it records.
     (r.ns_path, r.mount_flags, r.fstype, r.mount_id) = (Some(ns), mount_flags, fstype, mount_id);
     Ok(r)
+}
+
+/// Where `/dev/dri` or its render node (`rel`, the path under `/dev`) is
+/// in fwe's directory of device nodes: the directory holding it, and its
+/// name there; the directory and the node are made on first use.
+fn dri_place(rel: &[u8]) -> Result<(Vec<u8>, Vec<u8>), i32> {
+    let devices = fwe_device_dir()?;
+    let dri = mounts::join(&devices, b"dri");
+    for d in [&devices, &dri] {
+        let c = cstr(d)?;
+        // SAFETY: a NUL-terminated path in fwe's private directory.
+        unsafe { libc::mkdir(c.as_ptr(), 0o755) };
+    }
+    let fd = open_host_dir(&dri)?;
+    let node = crate::vulkan::drm::node();
+    // Anyone can use the GPU, as a Linux desktop's user can its render node.
+    match crate::devnodes::make_exact(fd.as_raw_fd(), &cstr(crate::vulkan::drm::NAME)?, node, 0o666)
+    {
+        Ok(()) | Err(errno::EEXIST) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(if rel == b"dri" {
+        (devices, b"dri".to_vec())
+    } else {
+        (dri, crate::vulkan::drm::NAME.to_vec())
+    })
 }
 
 /// fwe's directory of the device nodes Linux has and the host does not.
@@ -4857,9 +4905,11 @@ pub fn device_of_fd(fd: i32) -> Option<Vec<u8>> {
     if let Some(name) = p.strip_prefix(b"/dev/") {
         return DEVICES.contains(&name).then_some(p);
     }
-    // One of fwe's own nodes (`/dev/full`, a loop device).
+    // One of fwe's own nodes (`/dev/full`, a loop device, the GPU's
+    // render node).
     let (dir, _) = split_host(&p);
-    (fwe_device_dir().ok()? == dir).then_some(p)
+    let devices = fwe_device_dir().ok()?;
+    (devices == dir || mounts::join(&devices, b"dri") == dir).then_some(p)
 }
 
 /// The whole contents of the file `fd` is open on, from its start whatever

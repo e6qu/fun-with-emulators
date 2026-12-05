@@ -1320,6 +1320,9 @@ impl<P: Platform> Kernel<P> {
                     if crate::vulkan::device::is_node(n) {
                         crate::vulkan::device::opened(device as i32);
                     }
+                    if crate::vulkan::drm::is_node(n) {
+                        crate::vulkan::drm::opened(device as i32);
+                    }
                     return device;
                 }
             }
@@ -4752,6 +4755,11 @@ pub(crate) fn open_device(
             Ok(()) => fd as i64,
             Err(e) => err(e),
         };
+    }
+    // The GPU's render node is its node's descriptor too, marked by the
+    // caller ([`crate::vulkan::drm`]).
+    if crate::vulkan::drm::is_node(node) {
+        return fd as i64;
     }
     // A loop device is its node's descriptor, marked as the device by the
     // caller ([`crate::loopdev`]).
