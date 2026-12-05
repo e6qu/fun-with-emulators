@@ -14758,10 +14758,8 @@ fn alpine_display_vkcube_draws_on_the_gpu() {
     let args = ["--wsi", "xcb", "--width", "300", "--height", "300"];
     let mut gui =
         Gui::start_traced(&x, "vkcube", &root, "/usr/bin/vkcube", &args, &FWE_VULKAN, true);
-    // Its window's name is `_NET_WM_NAME` only, which xdotool does not
-    // read (`WM_NAME`, XGetWMName): the one window of its size here with
-    // no name xdotool sees.
-    let w = x.window_sized(&mut gui, &["--name", "^$"], Some((300, 300)), 120);
+    // Its window's title (`_NET_WM_NAME`, which fwe's display reads).
+    let w = x.window_sized(&mut gui, &["--name", "^Vkcube X11$"], Some((300, 300)), 120);
     let first = x.drawn(&w, "vkcube-first", 10_000, 60);
     assert!(first.drawn > 10_000, "vkcube drew {first:?}: {}", gui.report());
     let next = x.changes(&w, &first, "vkcube-next", 10);
