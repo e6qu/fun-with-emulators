@@ -2971,6 +2971,13 @@ fn a_fetch_fault_with_no_return_address_is_reported() {
     assert_eq!(out.status.signal(), Some(libc::SIGSEGV), "{err}");
     assert!(report.contains("fetch fault at 0x10 "), "{report}");
     assert!(report.contains("x30=0x0;"), "{report}");
+    // The fault as the program takes it, where it is and what is there.
+    assert!(
+        report.contains(
+            "fault: signal 11 at 0x10 (nothing mapped), pc 0x10 (nothing mapped), lr 0x0"
+        ),
+        "{report}"
+    );
     let prog = build_c_dynamic("fetchfault", Libc::Glibc, true);
     let root = libc_rootfs(Libc::Glibc, "glibc-fetchfault-translated");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
@@ -15503,13 +15510,15 @@ fn alpine_display_chromium_webgl_on_the_gpu() {
 fn alpine_display_firefox_webgl_on_the_gpu() {
     let Some(x) = display_tests() else { return };
     let root = browsers_root("firefox-webgl");
-    // PROBE: Mesa's EGL and loader say which driver they take, for why
-    // Firefox's WebGL is llvmpipe's (its processes never load Vulkan's
-    // loader).
+    // PROBE: what Firefox's graphics probe (gfxtest) reports in the same
+    // environment, and Firefox's own graphics log, for why its WebGL is
+    // llvmpipe's (its processes never load Vulkan's loader; Mesa logs no
+    // EGL).
     let args = su_nobody(&format!(
-        "{ON_FWE_VULKAN} MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=1 \
-         EGL_LOG_LEVEL=debug LIBGL_DEBUG=verbose \
-         {FIREFOX} file:///tmp/fwe-pages/webgl.html"
+        "/bin/sh -c 'export VK_DRIVER_FILES=/etc/vulkan/icd.d/fwe_icd.aarch64.json \
+         MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=1 \
+         MOZ_LOG=GfxInfo:5,Widget:5,WebGL:5; /usr/lib/firefox/gfxtest >&2; \
+         echo gfxtest: $? >&2; exec {FIREFOX} file:///tmp/fwe-pages/webgl.html'"
     ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut gui = Gui::start(&x, "firefox-webgl", &root, "/bin/su", &args, &[]);
