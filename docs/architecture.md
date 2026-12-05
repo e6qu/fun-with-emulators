@@ -2373,8 +2373,9 @@ flowchart TD
     links in every path it answers, not only in the last name;
   - their ioctls are Linux's DRM core's for a driver without buffers,
     sync objects or modesetting, by the flags of Linux's table of calls:
-    the version (`fwe` 1.0.0), the capabilities (monotonic timestamps,
-    PRIME import and export as Linux gives every driver), the unique
+    the version (`fwe` 1.0.0), the capabilities (monotonic timestamps, no
+    PRIME: Linux gives every driver PRIME, as each of its drivers has
+    buffers; this one has none to share), the unique
     name, a magic number and the client's record; buffers, PRIME, sync
     objects and modesetting give `EOPNOTSUPP` (dumb buffers `ENOSYS`), a
     driver's own ioctls and numbers with no call `EINVAL`; the render

@@ -2193,8 +2193,12 @@ fn a_stop_halts_every_thread_and_is_told_to_the_parent() {
 /// failure's report.
 fn host_stacks(pid: u32) -> String {
     let mut cmd = Command::new("sudo");
-    cmd.args(["-n", "lldb", "--batch", "-p", &pid.to_string()])
-        .args(["-o", "thread backtrace all", "-o", "detach"]);
+    cmd.args(["-n", "lldb", "--batch", "-p", &pid.to_string()]).args([
+        "-o",
+        "thread backtrace all",
+        "-o",
+        "detach",
+    ]);
     let out = run_bounded_for(cmd, &[], Duration::from_secs(60));
     format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr))
 }
@@ -15036,7 +15040,7 @@ fn gpu_drm_device_as_libdrm_finds_it() {
          /sys/class/drm: card0 renderD128\n\
          open: char 226:128\n\
          version: fwe 1.0.0, its name 3 bytes\n\
-         timestamps monotonic: 1, prime: 3\n\
+         timestamps monotonic: 1, prime: 0\n\
          prime import: EOPNOTSUPP\n\
          render node's magic: errno 13\n\
          primary node: char 226:0\n\
@@ -15311,7 +15315,8 @@ fn toolkits_root(test: &str) -> ScratchRoot {
 /// then the key taken.
 fn toolkit_draws_and_takes_a_key(x: &XServer, name: &str, root: &ScratchRoot, gui: Gui) {
     let mut gui = gui;
-    let w = x.window(&mut gui, &["--name", "fwe-toolkit"], 180);
+    // Its own title: the toolkits' tests run at once on one display.
+    let w = x.window(&mut gui, &["--name", &format!("^fwe-toolkit-{name}$")], 180);
     std::thread::sleep(Duration::from_secs(1));
     let shot = x.shot(&w, name);
     assert!(shot.count(0x3366cc) >= 18000, "{name} drew {shot:?}: {}", gui.report());
@@ -15330,7 +15335,7 @@ fn alpine_display_tkinter_draws_and_takes_a_key() {
         root.0.join("tmp/app.py"),
         "import tkinter as tk\n\
          w = tk.Tk()\n\
-         w.title('fwe-toolkit')\n\
+         w.title('fwe-toolkit-tkinter')\n\
          c = tk.Canvas(w, width=240, height=140, highlightthickness=0, bg='white')\n\
          c.create_rectangle(20, 20, 220, 120, fill='#3366cc', width=0)\n\
          c.pack()\n\
@@ -15365,7 +15370,7 @@ fn alpine_display_qt_draws_and_takes_a_key() {
          \x20           QApplication.quit()\n\
          app = QApplication(sys.argv)\n\
          w = W()\n\
-         w.setWindowTitle('fwe-toolkit')\n\
+         w.setWindowTitle('fwe-toolkit-qt')\n\
          w.resize(240, 140)\n\
          w.show()\n\
          sys.exit(app.exec())\n",

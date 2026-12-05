@@ -24,7 +24,8 @@
 //!   and one is authenticated only if its opener had `CAP_SYS_ADMIN`.
 //!   `DRM_IOCTL_VERSION` names the driver `fwe` (which Mesa has no driver
 //!   of: it takes Zink), `DRM_IOCTL_GET_CAP` gives the capabilities of a
-//!   driver without modesetting; the buffer and sync object calls fail
+//!   driver without modesetting, and no PRIME (no buffers to share); the
+//!   buffer and sync object calls fail
 //!   with `EOPNOTSUPP` (a driver without them), the modesetting calls with
 //!   `EOPNOTSUPP` (or `ENOSYS` for dumb buffers, `EACCES` for the
 //!   master's), and the drivers' own with `EINVAL` (it has none).
@@ -272,8 +273,11 @@ fn answer(open: Open, req: u64, arg: u64, admin: bool) -> Result<(), i32> {
             let capability = crate::uaccess::read::<u64>(arg).map_err(fault)?;
             let value = match capability {
                 abi::CAP_TIMESTAMP_MONOTONIC => 1,
-                abi::CAP_PRIME => abi::PRIME_CAP_IMPORT | abi::PRIME_CAP_EXPORT,
-                abi::CAP_SYNCOBJ | abi::CAP_SYNCOBJ_TIMELINE => 0,
+                // Linux gives every driver PRIME's import and export, as
+                // every one of its drivers has buffers; this one has none
+                // to share, which programs that share buffers between
+                // processes learn here.
+                abi::CAP_PRIME | abi::CAP_SYNCOBJ | abi::CAP_SYNCOBJ_TIMELINE => 0,
                 // The other capabilities are modesetting's.
                 _ => return Err(errno::EOPNOTSUPP),
             };
@@ -531,9 +535,12 @@ mod tests {
         assert_eq!((unique[0], name[0]), (7, 0));
         assert_eq!(answer(USER, call(abi::GET_UNIQUE), unique.as_mut_ptr() as u64, false), Ok(()));
         assert_eq!(&name[..7], b"fwe-gpu");
-        let mut cap = [abi::CAP_PRIME, 0];
+        let mut cap = [abi::CAP_TIMESTAMP_MONOTONIC, 0];
         assert_eq!(answer(RENDER, call(abi::GET_CAP), cap.as_mut_ptr() as u64, false), Ok(()));
-        assert_eq!(cap[1], 3);
+        assert_eq!(cap[1], 1);
+        let mut cap = [abi::CAP_PRIME, 9];
+        assert_eq!(answer(RENDER, call(abi::GET_CAP), cap.as_mut_ptr() as u64, false), Ok(()));
+        assert_eq!(cap[1], 0);
         let good = b"fwe-test";
         let bad = b"fwe test";
         for (n, r) in [(good, Ok(())), (bad, Err(errno::EINVAL))] {
