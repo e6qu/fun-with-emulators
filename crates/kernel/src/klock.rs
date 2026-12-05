@@ -406,7 +406,7 @@ impl<P: Platform> KernelLock<P> {
             // Where the program faulted, before its handler (a crash
             // reporter's, which re-raises it) hides it.
             if k.tracer.enabled {
-                k.tracer.note(&format!(
+                let mut note = format!(
                     "fault: signal {sig} at {addr:#x} ({}), pc {:#x} ({}), lr {:#x} ({}), \
                      sp {:#x}, esr {}",
                     crate::maps::describe(addr),
@@ -416,7 +416,32 @@ impl<P: Platform> KernelLock<P> {
                     crate::maps::describe(regs.x[30]),
                     regs.sp,
                     esr.map_or_else(|| "none".to_string(), |e| format!("{e:#x}"))
-                ));
+                );
+                // The program's frame-pointer chain, its return addresses
+                // named by their mappings (read from its memory, which
+                // ends the chain where it is not).
+                let mut frame = regs.x[29];
+                for _ in 0..16 {
+                    if frame == 0 || !frame.is_multiple_of(8) {
+                        break;
+                    }
+                    let (Ok(next), Ok(ret)) = (
+                        crate::uaccess::read::<u64>(frame),
+                        crate::uaccess::read::<u64>(frame + 8),
+                    ) else {
+                        break;
+                    };
+                    let ret = ret & ((1 << 48) - 1);
+                    let _ = std::fmt::Write::write_fmt(
+                        &mut note,
+                        format_args!("\n  called from {ret:#x} ({})", crate::maps::describe(ret)),
+                    );
+                    if next <= frame {
+                        break;
+                    }
+                    frame = next;
+                }
+                k.tracer.note(&note);
             }
             k.deliver_to_handler(regs, sig, info, addr, esr)
         })
