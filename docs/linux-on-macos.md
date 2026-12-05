@@ -1461,7 +1461,7 @@ the flags and pid arguments need translating:
 | `WCONTINUED` | 8 | `0x10` | translated |
 | `__WALL`, `__WCLONE`, `__WNOTHREAD` | select which children | none | accepted; every child is an fwe process, so they change nothing |
 | a reaper's `wait` | its children and adopted orphans | its children only | its host children, then the orphans fwe recorded for it ([orphans and reapers](#orphans-and-reapers)) |
-| a tracer's `wait` | its tracees' stops and ends | its children only | tracees' stops and ends from their mailboxes first ([ptrace](#ptrace)), then its children as any parent's `wait` finds them (adopted and `CLONE_PARENT` ones too) |
+| a tracer's `wait` | its tracees' stops and ends; a traced child's group stop only as its trace stop | its children only | tracees' stops and ends from their mailboxes first ([ptrace](#ptrace)), then its children as any parent's `wait` finds them (adopted and `CLONE_PARENT` ones too), but for the group stops of those it traces |
 | `waitid(P_PIDFD, fd)` | the process a pidfd names | none | `P_PID` of the host pid the descriptor names; with `PIDFD_NONBLOCK` as `WNOHANG`, `EAGAIN` when nothing changed |
 
 What comes back (the status word, `rusage`, `SIGCHLD`):

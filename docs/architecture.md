@@ -1506,7 +1506,10 @@ while its tracer lives.
 - in its `wait4` and `waitid`, sees a tracee's stop from the mailbox
   before the host's children, looking again as tracees stop. They also
   report the end of a tracee that is not its child, which the tracee
-  leaves in its mailbox, even once the tracee is gone;
+  leaves in its mailbox, even once the tracee is gone. A child's group
+  stop is not reported to a parent that traces it: the child stops for it
+  as a tracee, and that stop is reported once, as Linux's `wait` hides the
+  group stop from such a parent;
 - in a wait for a process group, matches a traced thread by its process's
   group; a wait for a thread looks only at its mailbox (it is no host
   child).

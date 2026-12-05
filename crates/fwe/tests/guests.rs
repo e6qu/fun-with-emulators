@@ -2781,6 +2781,23 @@ fn a_tracer_waits_for_its_untraced_and_foster_children() {
     );
 }
 
+/// A tracer that detaches from its child with `SIGSTOP` and attaches again,
+/// as gVisor's Sentry does with each stub process's syscall thread: each
+/// attach's stop is reported once, as a ptrace stop, and the child is then
+/// in it, its group stop not reported apart to its parent, which traces
+/// it (`guests/c/tracedstop.c`).
+#[test]
+fn a_traced_childs_group_stop_is_reported_once_as_its_trace_stop() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "tracedstop",
+        &[],
+        "attaches that stopped: 200 of 200\n\
+         options set: 200 of 200\n\
+         stops reported twice: 0\n",
+    );
+}
+
 /// A program that copies a piece of its own code holding a system call
 /// into memory it maps and runs the copy runs what it was built with, not
 /// the branch fwe put at the call in place (`guests/c/copiedcode.c`), as
