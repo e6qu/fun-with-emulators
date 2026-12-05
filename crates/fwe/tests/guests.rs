@@ -15037,9 +15037,9 @@ fn gpu_drm_device_as_libdrm_finds_it() {
          subsystem: platform\n\
          device: /sys/devices/platform/fwe-gpu\n\
          its drm: card0 renderD128\n\
-         uevent: MAJOR=226 MINOR=128 DEVNAME=dri/renderD128 DEVTYPE=drm_minor \n\
          its driver: fwe\n\
          its uevent: DRIVER=fwe MODALIAS=platform:fwe-gpu \n\
+         uevent: MAJOR=226 MINOR=128 DEVNAME=dri/renderD128 DEVTYPE=drm_minor \n\
          /sys/class/drm: card0 renderD128\n\
          open: char 226:128\n\
          version: fwe 1.0.0, its name 3 bytes\n\
@@ -15633,7 +15633,9 @@ fn alpine_display_chromium_webgl_on_the_gpu() {
          file:///tmp/fwe-pages/webgl.html"
     ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut gui = Gui::start(&x, "chromium-webgl", &root, "/bin/su", &args, &[]);
+    // PROBE: the tab that never loads once the DRM device has its primary
+    // node: every call.
+    let mut gui = Gui::start_traced(&x, "chromium-webgl", &root, "/bin/su", &args, &[], true);
     let w = x.window(&mut gui, &["--name", "^fwe-webgl"], 180);
     shows_webgl_on_the_gpu(&x, &w, "chromium-webgl", &mut gui);
 }
@@ -15794,7 +15796,7 @@ fn debian_display_vscode_edits_a_file() {
     );
     let env = [("HOME", "/tmp/nobody"), ("XDG_RUNTIME_DIR", "/run/user/65534")];
     let mut gui = Gui::start(&x, "vscode", &root, "/usr/bin/setpriv", &args, &env);
-    let w = x.window(&mut gui, &["--name", "hello.txt"], 300);
+    let w = x.window(&mut gui, &["--name", "^hello.txt - Visual Studio Code$"], 300);
     saves_what_is_typed(&x, &w, &mut gui, &file, "vscode");
 }
 
@@ -15948,11 +15950,7 @@ fn alpine_display_tauri_app_draws_its_page() {
         "target/release/fwe-tauri",
     );
     let root = alpine_app_root("tauri", &program, "fwe-tauri");
-    // PROBE: WebKit's buffers with the render node: every call, and
-    // Mesa's and WebKit's logs.
-    let probe = [("LIBGL_DEBUG", "verbose"), ("EGL_LOG_LEVEL", "debug"), ("WEBKIT_DEBUG", "all")];
-    let mut gui =
-        Gui::start_traced(&x, "tauri", &root, "/usr/local/bin/fwe-tauri", &[], &probe, true);
+    let mut gui = Gui::start(&x, "tauri", &root, "/usr/local/bin/fwe-tauri", &[], &[]);
     let w = x.window(&mut gui, &["--name", "^fwe-tauri$"], 180);
     shows_the_test_page(&x, &w, "tauri", &mut gui);
 }
