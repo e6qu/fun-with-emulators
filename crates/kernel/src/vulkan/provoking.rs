@@ -667,14 +667,7 @@ pub(super) fn slab(driver: &Driver, device: u64, pd: u64, size: u64) -> Result<S
             cmd::vkMapMemory,
             &[device, s.memory, 0, WHOLE, 0, &mut s.mapped as *mut u64 as u64],
         )?)?;
-        let info = [u64::from(ADDRESS_INFO), 0, s.buffer];
-        // Core from Vulkan 1.2; below it, VK_KHR_buffer_device_address's,
-        // which fwe enables.
-        let names = [cmd::vkGetBufferDeviceAddress, cmd::vkGetBufferDeviceAddressKHR];
-        let (index, f) = objects::function_of(driver, &names, device).ok_or(errno::EINVAL)?;
-        // SAFETY: the driver's function for the device, given an address
-        // info of fwe's naming its buffer.
-        s.address = unsafe { generated::call(index, f, &words(&[device, info.as_ptr() as u64])) };
+        s.address = device_address(driver, device, s.buffer)?;
         if s.mapped == 0 || s.address == 0 {
             return Err(errno::ENOMEM);
         }
@@ -1654,17 +1647,23 @@ fn table(driver: &Driver, device: u64, t: Topology, primitives: u32) -> Result<T
 
 /// The device address of the guest's buffer `buffer` at `offset`.
 pub(super) fn address(driver: &Driver, device: u64, buffer: u64, offset: u64) -> Result<u64, i32> {
-    let info = [u64::from(ADDRESS_INFO), 0, buffer];
-    let a = device_call(
-        driver,
-        device,
-        cmd::vkGetBufferDeviceAddress,
-        &[device, info.as_ptr() as u64],
-    )?;
+    let a = device_address(driver, device, buffer)?;
     if a == 0 {
         return Err(errno::EINVAL);
     }
     Ok(a + offset)
+}
+
+/// `vkGetBufferDeviceAddress` of `buffer`, by the name the driver gave
+/// `device`: core from Vulkan 1.2 (the program's API version); below it,
+/// VK_KHR_buffer_device_address's, which fwe enables.
+fn device_address(driver: &Driver, device: u64, buffer: u64) -> Result<u64, i32> {
+    let info = [u64::from(ADDRESS_INFO), 0, buffer];
+    let names = [cmd::vkGetBufferDeviceAddress, cmd::vkGetBufferDeviceAddressKHR];
+    let (index, f) = objects::function_of(driver, &names, device).ok_or(errno::EINVAL)?;
+    // SAFETY: the driver's function for the device, given an address info
+    // of fwe's naming the buffer.
+    Ok(unsafe { generated::call(index, f, &words(&[device, info.as_ptr() as u64])) })
 }
 
 /// A direct draw's numbers, named as the shader's job holds them, whose

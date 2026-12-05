@@ -156,10 +156,30 @@ pub fn call(index: u32, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
     if index >= COMMANDS {
         return Err(errno::EINVAL);
     }
-    if generated::SPECIAL[index] {
-        return special(driver, index, w);
+    let r =
+        if generated::SPECIAL[index] { special(driver, index, w) } else { plain(driver, index, w) };
+    if let Err(e) = r
+        && !generated::RESULTS[index]
+    {
+        unreported(index, e);
     }
-    plain(driver, index, w)
+    r
+}
+
+/// Command `index`, which returns no `VkResult`, failed in fwe with `e`:
+/// the guest's library has no way to tell the program, so fwe says it,
+/// once a command on the standard error and each time in the trace file.
+fn unreported(index: usize, e: i32) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SAID: [AtomicBool; COMMANDS] = [const { AtomicBool::new(false) }; COMMANDS];
+    let message = format!(
+        "fwe: Vulkan's {} failed in fwe (errno {e}): what it does is not done",
+        generated::NAMES[index]
+    );
+    crate::trace::note_to_file(&message);
+    if !SAID[index].swap(true, Ordering::Relaxed) {
+        eprintln!("{message}");
+    }
 }
 
 /// Command `index` as the driver has it, after fwe makes ready the guest
