@@ -15536,15 +15536,9 @@ fn alpine_display_chromium_webgl_on_the_gpu() {
 fn alpine_display_firefox_webgl_on_the_gpu() {
     let Some(x) = display_tests() else { return };
     let root = browsers_root("firefox-webgl");
-    // PROBE: Firefox's graphics probe (gfxtest) on X takes Zink on the
-    // GPU, on Wayland swrast: Mesa's EGL and Vulkan's loader say why.
     let args = su_nobody(&format!(
-        "/bin/sh -c 'export VK_DRIVER_FILES=/etc/vulkan/icd.d/fwe_icd.aarch64.json \
-         MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=1 \
-         MOZ_LOG=GfxInfo:5,WebGL:5; /usr/lib/firefox/gfxtest glx >&2; \
-         echo gfxtest glx: $? >&2; EGL_LOG_LEVEL=debug VK_LOADER_DEBUG=error,warn,driver \
-         MESA_DEBUG=1 /usr/lib/firefox/gfxtest glx -w >&2; \
-         echo gfxtest glx -w: $? >&2; exec {FIREFOX} file:///tmp/fwe-pages/webgl.html'"
+        "{ON_FWE_VULKAN} MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=1 \
+         {FIREFOX} file:///tmp/fwe-pages/webgl.html"
     ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut gui = Gui::start(&x, "firefox-webgl", &root, "/bin/su", &args, &[]);
