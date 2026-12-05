@@ -156,6 +156,10 @@ impl State {
     }
 
     pub(super) fn key(&mut self, _window: WindowId, code: u32, pressed: bool) {
+        if self.x_focus_pending() {
+            self.held_keys.push(HeldKey::Key { code, pressed });
+            return;
+        }
         let Some((_, id)) = self.keyboard_in.clone() else { return };
         let Some(surface) = self.resource(&id) else { return };
         let (serial, now) = (self.next_serial(), self.now_ms());
@@ -167,11 +171,42 @@ impl State {
     }
 
     pub(super) fn modifiers(&mut self, _window: WindowId, depressed: u32, locked: u32) {
+        if self.x_focus_pending() {
+            self.held_keys.push(HeldKey::Modifiers { depressed, locked });
+            return;
+        }
         let Some((_, id)) = self.keyboard_in.clone() else { return };
         let Some(surface) = self.resource(&id) else { return };
         let serial = self.next_serial();
         for k in self.keyboards_of(&surface) {
             k.modifiers(serial, depressed, 0, locked, 0);
+        }
+    }
+
+    /// Whether the window with the keyboard is an X window X's input focus
+    /// is not yet on (the window manager's request not yet answered).
+    fn x_focus_pending(&self) -> bool {
+        self.keyboard_in
+            .as_ref()
+            .and_then(|(w, _)| self.windows.get(w))
+            .and_then(|w| w.xid())
+            .is_some_and(|xid| self.x_focus != Some(xid))
+    }
+
+    /// X's input focus is on X window `xid` now: the keys held for it go
+    /// (those for a window that no longer has the keyboard are dropped,
+    /// as the keyboard's leaving drops a key in flight).
+    pub(super) fn x_focused(&mut self, xid: Option<u32>) {
+        self.x_focus = xid;
+        let window = self.keyboard_in.as_ref().map(|(w, _)| *w);
+        for held in std::mem::take(&mut self.held_keys) {
+            let Some(window) = window else { continue };
+            match held {
+                HeldKey::Key { code, pressed } => self.key(window, code, pressed),
+                HeldKey::Modifiers { depressed, locked } => {
+                    self.modifiers(window, depressed, locked)
+                }
+            }
         }
     }
 
@@ -309,4 +344,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
     fn destroyed(state: &mut Self, _: ClientId, keyboard: &wl_keyboard::WlKeyboard, _: &()) {
         state.keyboards.retain(|k| k != keyboard);
     }
+}
+
+/// A key, or the modifiers, held for an X window until X's input focus is
+/// on it.
+pub(super) enum HeldKey {
+    Key { code: u32, pressed: bool },
+    Modifiers { depressed: u32, locked: u32 },
 }

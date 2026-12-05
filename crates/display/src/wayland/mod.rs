@@ -310,6 +310,13 @@ pub struct State {
     x_serials: HashMap<u64, ObjectId>,
     /// What the compositor asks of X windows, for the window manager.
     x_requests: Vec<xwm::Request>,
+    /// The X window X's input focus is on, as the window manager set it
+    /// and Xwayland answered.
+    x_focus: Option<u32>,
+    /// Keys for an X window that has the keyboard but not yet X's input
+    /// focus: Xwayland gives keys to the window X's focus is on, so they
+    /// wait for it.
+    held_keys: Vec<seat::HeldKey>,
 }
 
 impl State {
@@ -338,6 +345,8 @@ impl State {
             xwayland: None,
             x_serials: HashMap::new(),
             x_requests: Vec::new(),
+            x_focus: None,
+            held_keys: Vec::new(),
         }
     }
 

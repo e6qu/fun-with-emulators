@@ -632,6 +632,10 @@ impl Xwm {
                 if self.windows.get(&xid).is_some_and(|w| w.takes_focus) {
                     self.protocol_message(xid, self.atoms.WM_TAKE_FOCUS)?;
                 }
+                // Xwayland's answer to a request after the focus's: the
+                // focus is set, and keys sent from here reach the window.
+                self.conn.get_input_focus().map_err(x_error)?.reply().map_err(x_error)?;
+                state.x_focused(Some(xid));
                 self.conn
                     .change_property32(
                         PropMode::REPLACE,
@@ -646,6 +650,7 @@ impl Xwm {
                 self.conn
                     .set_input_focus(InputFocus::POINTER_ROOT, x11rb::NONE, x11rb::CURRENT_TIME)
                     .map_err(x_error)?;
+                state.x_focused(None);
                 self.conn
                     .change_property32(
                         PropMode::REPLACE,

@@ -228,6 +228,7 @@ impl Xserver {
     pub(super) fn serve(&mut self, state: &mut State) {
         let Some(Running { xwm: Some(xwm), .. }) = self.running.as_mut() else {
             state.x_requests.clear();
+            state.x_focused(None);
             return;
         };
         if let Err(e) = xwm.serve(state) {
@@ -248,6 +249,7 @@ impl Xserver {
         }
         state.xwayland = None;
         state.x_requests.clear();
+        state.x_focused(None);
     }
 
     /// A client is waiting: Xwayland started, or its root made first.
