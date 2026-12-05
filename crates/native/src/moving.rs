@@ -879,6 +879,11 @@ fn settle_in(intermediate: i32) -> Result<std::convert::Infallible, String> {
         }
     }
     fwe_kernel::timing::mark(&format!("moved: {} threads, {stubs} stubs repointed", records.len()));
+    fwe_kernel::trace::note_to_file(&format!(
+        "moved into a fresh fwe: {} threads, {} regions, {stubs} stubs repointed",
+        records.len(),
+        regions.len()
+    ));
     crate::threads::become_moved(&records[main])
 }
 

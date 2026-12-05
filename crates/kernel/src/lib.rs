@@ -708,8 +708,15 @@ impl<P: Platform> Kernel<P> {
         fdtable::restore(d);
         if !trace_file.is_empty() {
             // The parent's trace file, which this fresh process opens again
-            // (above the guest's descriptors, now placed).
-            let _ = trace::to_file(&trace_file);
+            // (above the guest's descriptors, now placed); a failure said,
+            // as the run's trace goes on without this process.
+            if let Err(e) = trace::to_file(&trace_file) {
+                eprintln!(
+                    "fwe: process {}: its trace file {}: {e}",
+                    crate::host::pid(),
+                    String::from_utf8_lossy(&trace_file)
+                );
+            }
         }
         specialfd::restore(d, snapshot::Restoring::NewProcess);
         signalfd::restore(d);
