@@ -378,6 +378,29 @@ mod tests {
         info
     }
 
+    /// Every command this answers reaches it: fwe's own code is called
+    /// only for the commands the generator marks (`tools/gen-vulkan.py`'s
+    /// `HOST_SPECIAL`).
+    #[test]
+    fn its_commands_are_fwes_to_answer() {
+        for index in [
+            cmd::vkCreateImage,
+            cmd::vkDestroyImage,
+            cmd::vkGetImageMemoryRequirements,
+            cmd::vkGetImageMemoryRequirements2,
+            cmd::vkGetImageMemoryRequirements2KHR,
+            cmd::vkGetDeviceImageMemoryRequirements,
+            cmd::vkGetDeviceImageMemoryRequirementsKHR,
+            cmd::vkAllocateMemory,
+            cmd::vkFreeMemory,
+            cmd::vkBindImageMemory,
+            cmd::vkBindImageMemory2,
+            cmd::vkBindImageMemory2KHR,
+        ] {
+            assert!(generated::SPECIAL[index], "{}", generated::NAMES[index]);
+        }
+    }
+
     #[test]
     fn a_transient_input_attachment_is_given_lazily_allocated_memory_and_bound_to_fwes() {
         objects::add_for_test_under(

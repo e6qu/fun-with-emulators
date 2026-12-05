@@ -185,6 +185,19 @@ HOST_SPECIAL = {
     "vkCmdBindVertexBuffers2EXT",
     "vkCreateDescriptorUpdateTemplate",
     "vkDestroyDescriptorUpdateTemplate",
+    # Transient attachments' lazily allocated memory types where the
+    # driver leaves them out (transient.rs); vkAllocateMemory is below.
+    "vkCreateImage",
+    "vkDestroyImage",
+    "vkGetImageMemoryRequirements",
+    "vkGetImageMemoryRequirements2",
+    "vkGetImageMemoryRequirements2KHR",
+    "vkGetDeviceImageMemoryRequirements",
+    "vkGetDeviceImageMemoryRequirementsKHR",
+    "vkFreeMemory",
+    "vkBindImageMemory",
+    "vkBindImageMemory2",
+    "vkBindImageMemory2KHR",
     # Host image copy as the driver can back it (hostcopy.rs).
     "vkGetPhysicalDeviceImageFormatProperties",
     "vkGetPhysicalDeviceImageFormatProperties2",
