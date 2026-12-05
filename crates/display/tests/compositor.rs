@@ -26,6 +26,9 @@ use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
 };
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_v1,
+};
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
 };
@@ -44,6 +47,9 @@ struct Client {
     decorations: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
     data: Option<wl_data_device_manager::WlDataDeviceManager>,
     shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+    dmabuf: Option<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1>,
+    /// The dma-buf feedback's format table, as read from its file.
+    format_table: Vec<u8>,
     /// The selection offered last.
     offer: Option<wl_data_offer::WlDataOffer>,
     configures: Vec<u32>,
@@ -74,6 +80,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                     registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, ());
                 }
                 "wp_cursor_shape_manager_v1" => c.shapes = Some(registry.bind(name, 1, qh, ())),
+                "zwp_linux_dmabuf_v1" => {
+                    c.dmabuf = Some(registry.bind(name, version.min(4), qh, ()))
+                }
                 _ => {}
             }
         }
@@ -268,6 +277,63 @@ impl Dispatch<wl_output::WlOutput, ()> for Client {
     ) {
         if let wl_output::Event::Scale { factor } = event {
             c.seen.push(format!("output scale {factor}"));
+        }
+    }
+}
+
+impl Dispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for Client {
+    fn event(
+        _: &mut Self,
+        _: &zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+        _: zwp_linux_dmabuf_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, ()> for Client {
+    fn event(
+        c: &mut Self,
+        _: &zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
+        event: zwp_linux_dmabuf_feedback_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_linux_dmabuf_feedback_v1::Event;
+        let seen = match event {
+            Event::FormatTable { fd, size } => {
+                // From its start, as a client maps it.
+                let f = std::fs::File::from(fd);
+                c.format_table = vec![0; size as usize];
+                std::os::unix::fs::FileExt::read_exact_at(&f, &mut c.format_table, 0).unwrap();
+                format!("format table {size}")
+            }
+            Event::MainDevice { device } => format!("main device {device:?}"),
+            Event::TrancheTargetDevice { device } => format!("tranche device {device:?}"),
+            Event::TrancheFormats { indices } => format!("tranche formats {indices:?}"),
+            Event::TrancheFlags { flags } => format!("tranche flags {:?}", flags.into_result()),
+            Event::TrancheDone => "tranche done".into(),
+            Event::Done => "feedback done".into(),
+            _ => return,
+        };
+        c.seen.push(seen);
+    }
+}
+
+impl Dispatch<zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, ()> for Client {
+    fn event(
+        c: &mut Self,
+        _: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+        event: zwp_linux_buffer_params_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_linux_buffer_params_v1::Event::Failed = event {
+            c.seen.push("dma-buf buffer failed".into());
         }
     }
 }
@@ -957,4 +1023,50 @@ fn the_cursor_is_the_programs() {
     pointer.set_cursor(1, None, 0, 0);
     conn.flush().unwrap();
     assert!(matches!(next_cursor(), Cursor::Hidden));
+}
+
+/// The dma-buf feedback names the GPU's render node (226:128) and the
+/// formats, each linear; a buffer of dma-bufs fails, the display importing
+/// none. Without a Vulkan driver there is no GPU, and no `linux-dmabuf`.
+#[test]
+fn dma_buf_feedback_names_the_render_node() {
+    let compositor = Compositor::start("wayland-g");
+    let (conn, mut queue, mut client) = connect(&compositor);
+    let qh = queue.handle();
+    let Some(dmabuf) = client.dmabuf.clone() else {
+        assert!(!fwe_kernel::vulkan::driver::installed(), "a GPU, but no linux-dmabuf");
+        return;
+    };
+    let _feedback = dmabuf.get_default_feedback(&qh, ());
+    until(&mut queue, &mut client, &conn, "feedback done");
+    // makedev(226, 128), as Linux encodes it.
+    let node = (226u64 << 8 | 128).to_ne_bytes().to_vec();
+    let want = [
+        "format table 64".to_string(),
+        format!("main device {node:?}"),
+        format!("tranche device {node:?}"),
+        format!("tranche formats {:?}", [0u8, 0, 1, 0, 2, 0, 3, 0]),
+        "tranche flags Ok(TrancheFlags(0x0))".to_string(),
+        "tranche done".to_string(),
+        "feedback done".to_string(),
+    ];
+    // The feedback's events (the output's come in the same turn).
+    let feedback: Vec<String> =
+        client.seen.iter().skip_while(|s| !s.starts_with("format table")).cloned().collect();
+    assert_eq!(feedback, want);
+    let entry = |i: usize| {
+        let e = &client.format_table[i * 16..i * 16 + 16];
+        (
+            u32::from_ne_bytes(e[..4].try_into().unwrap()),
+            u64::from_ne_bytes(e[8..].try_into().unwrap()),
+        )
+    };
+    // ARGB8888, XRGB8888, ABGR8888, XBGR8888, linear.
+    assert_eq!(
+        (0..4).map(entry).collect::<Vec<_>>(),
+        [(0x3432_5241, 0), (0x3432_5258, 0), (0x3432_4241, 0), (0x3432_4258, 0)]
+    );
+    let params = dmabuf.create_params(&qh, ());
+    params.create(8, 8, 0x3432_5241, zwp_linux_buffer_params_v1::Flags::empty());
+    until(&mut queue, &mut client, &conn, "dma-buf buffer failed");
 }

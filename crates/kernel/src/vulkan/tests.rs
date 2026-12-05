@@ -503,3 +503,45 @@ fn a_command_is_found_under_the_name_the_driver_gave() {
     assert_eq!(found(both), Some((cmd::vkGetBufferDeviceAddress, core as Function as usize)));
     assert_eq!(found(neither), None);
 }
+
+/// A structure of type `stype` with `field` (a 32-bit value) after its
+/// header, chained to `next`: as Vulkan lays out the ones `external.rs`
+/// reads.
+fn chained(stype: u32, next: u64, field: u32) -> [u64; 4] {
+    [stype as u64, next, field as u64, 0]
+}
+
+#[test]
+fn memory_and_images_by_descriptor_are_not_the_devices() {
+    use super::external::{allocation, buffer_properties, image_format};
+    let mut w = [0u64; MOST_ARGS];
+    // An image of an opaque descriptor's memory, of a dma-buf's: not
+    // supported; of another handle type, or none: the driver's to answer.
+    for (handle, refused) in [(0x1, true), (0x200, true), (0x10, false)] {
+        let external = chained(1_000_071_000, 0, handle);
+        let info = chained(1_000_059_004, external.as_ptr() as u64, 0);
+        w[1] = info.as_ptr() as u64;
+        assert_eq!(image_format(&w).is_some(), refused, "handle {handle:#x}");
+    }
+    let info = chained(1_000_059_004, 0, 0);
+    w[1] = info.as_ptr() as u64;
+    assert_eq!(image_format(&w), None);
+    // Memory imported from a descriptor, or exported as one: refused.
+    let import = chained(1_000_074_000, 0, 0x1);
+    let allocate = chained(5, import.as_ptr() as u64, 0);
+    assert!(allocation(allocate.as_ptr() as u64).is_some());
+    let export = chained(1_000_072_002, 0, 0x1);
+    let allocate = chained(5, export.as_ptr() as u64, 0);
+    assert!(allocation(allocate.as_ptr() as u64).is_some());
+    let export = chained(1_000_072_002, 0, 0x10);
+    let allocate = chained(5, export.as_ptr() as u64, 0);
+    assert_eq!(allocation(allocate.as_ptr() as u64), None);
+    // A buffer of an opaque descriptor's memory: no features.
+    let info = [1_000_071_002u64, 0, 0, 0x1];
+    let mut properties = [1_000_071_003u64, 0, u64::MAX, u64::MAX];
+    w[1] = info.as_ptr() as u64;
+    w[2] = properties.as_mut_ptr() as u64;
+    assert_eq!(buffer_properties(&w), Some(Ok(0)));
+    assert_eq!(properties[2], 0);
+    assert_eq!(properties[3] as u32, 0);
+}

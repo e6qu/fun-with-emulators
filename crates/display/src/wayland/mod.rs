@@ -36,9 +36,12 @@
 //! - **X programs** reach the display's Xwayland ([`xwayland`]), whose
 //!   windows the display's window manager ([`xwm`]) makes the
 //!   compositor's.
+//! - **dma-bufs** ([`dmabuf`]): the feedback names the GPU's render node,
+//!   where OpenGL programs find the GPU; no dma-buf is imported.
 
 mod cursor;
 mod data;
+mod dmabuf;
 mod output;
 mod seat;
 mod shell;
@@ -686,6 +689,7 @@ pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result
     data::globals(&dh);
     xwayland::globals(&dh);
     cursor::globals(&dh);
+    dmabuf::globals(&dh);
     let _ = std::fs::remove_file(socket);
     let listener = ListeningSocket::bind_absolute(socket.to_path_buf())
         .map_err(|e| format!("{}: {e}", socket.display()))?;

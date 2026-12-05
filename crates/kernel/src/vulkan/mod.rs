@@ -48,6 +48,7 @@ pub mod chain;
 pub mod device;
 pub mod driver;
 pub mod drm;
+pub mod external;
 pub mod files;
 pub mod fixes;
 #[rustfmt::skip]
@@ -318,6 +319,7 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
             if provoking::offered(driver, w[0]) {
                 list.push((provoking::EXTENSION.to_bytes().to_vec(), provoking::EXTENSION_VERSION));
             }
+            list.extend(external::offered());
             vk(give_extensions(w[2], w[3], &list))
         }
         cmd::vkCreateInstance => objects::create_instance(driver, w),
@@ -343,7 +345,14 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
             let r = plain(driver, index, w)?;
             provoking::properties(driver, w[0], w[1]);
             xfb::properties(driver, w[0], w[1]);
+            external::properties(w[1]);
             Ok(r)
+        }
+        cmd::vkGetMemoryFdKHR => vk(external::get_fd()),
+        cmd::vkGetMemoryFdPropertiesKHR => vk(external::fd_properties()),
+        cmd::vkGetPhysicalDeviceExternalBufferProperties
+        | cmd::vkGetPhysicalDeviceExternalBufferPropertiesKHR => {
+            external::buffer_properties(w).unwrap_or_else(|| plain(driver, index, w))
         }
         cmd::vkUpdateDescriptorSets
         | cmd::vkUpdateDescriptorSetWithTemplate
@@ -353,9 +362,16 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
         | cmd::vkCmdPushDescriptorSetWithTemplate2
         | cmd::vkCreateDescriptorUpdateTemplate
         | cmd::vkDestroyDescriptorUpdateTemplate => null::call(driver, index, w),
+        cmd::vkGetPhysicalDeviceImageFormatProperties2
+        | cmd::vkGetPhysicalDeviceImageFormatProperties2KHR
+            if let Some(r) = external::image_format(w) =>
+        {
+            vk(r)
+        }
         cmd::vkGetPhysicalDeviceImageFormatProperties
         | cmd::vkGetPhysicalDeviceImageFormatProperties2
         | cmd::vkGetPhysicalDeviceImageFormatProperties2KHR => hostcopy::query(driver, index, w),
+        cmd::vkAllocateMemory if let Some(r) = external::allocation(w[1]) => vk(r),
         cmd::vkCmdBindVertexBuffers
         | cmd::vkCmdBindVertexBuffers2
         | cmd::vkCmdBindVertexBuffers2EXT => {
@@ -492,6 +508,7 @@ pub fn offered(host: &[(Vec<u8>, u32)], level: Level) -> Vec<(Vec<u8>, u32)> {
                 .iter()
                 .any(|(n, l)| n.as_bytes() == name.as_slice() && *l == level)
                 && !GUEST_EXTENSIONS.iter().any(|(n, ..)| n.to_bytes() == name.as_slice())
+                && !external::is_own(name)
         })
         .cloned()
         .collect();

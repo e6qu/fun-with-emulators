@@ -553,6 +553,9 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
         {
             names.retain(|n| n.as_slice() != provoking_name);
         }
+        // fwe's own descriptions of the device (its render node, memory by
+        // descriptor): not the driver's to enable.
+        names.retain(|n| !super::external::is_own(n));
         if last || xfb {
             super::provoking::enable(info, xfb, &mut copies, &mut extra);
         }

@@ -2358,6 +2358,30 @@ flowchart TD
     program links the loader, never stand in for its own.
   - Every command is a stub that packs its arguments into 64-bit words and
     makes one ioctl on `/dev/fwe-gpu` (char 10:241, mode 0666).
+- **The render node** (`vulkan/drm.rs`, `vulkan/external.rs`): where the
+  GPU is, `/dev/dri/renderD128` (char 226:128) is the GPU's DRM render
+  node, as Mesa and libdrm find a GPU:
+  - its device in `/sys` is `fwe-gpu` on the faux bus
+    (`/sys/devices/faux/fwe-gpu`, with `/sys/dev/char/226:128` and
+    `/sys/class/drm/renderD128` linking to its node), so `drmGetDevice2`
+    finds it; fwe follows `/sys`'s links in every path it answers, not
+    only in the last name;
+  - its ioctls are a render node's without a driver of its own: the
+    version (`fwe` 1.0.0) and the capabilities (monotonic timestamps, no
+    PRIME); buffers, PRIME and sync objects give `EOPNOTSUPP`, a driver's
+    own ioctls `EINVAL`, the rest `EACCES`;
+  - the Vulkan device names it (`VK_EXT_physical_device_drm`, render
+    226:128, no primary node), so Zink, which Mesa takes for a render
+    node with no driver of Mesa's, matches the node to the device;
+  - memory by descriptor (`VK_KHR_external_memory_fd`), which Zink
+    requires of such a device, is offered with no handle type: the Mac's
+    GPU memory is not a descriptor's, so buffers and images of opaque
+    descriptors and dma-bufs are not supported, and an allocation that
+    imports or exports one fails (`VK_ERROR_INVALID_EXTERNAL_HANDLE`);
+  - fwe's display names the node in its `linux-dmabuf` (version 4)
+    feedback, with four linear 32-bit formats; it imports no dma-buf
+    (`failed`). Mesa's EGL on Wayland takes the node from there and draws
+    with Zink on the GPU, presenting through Vulkan's window system.
 - **Generated calls:** the stubs, and fwe's typed calls of the Mac
   driver's functions, are generated from Vulkan's registry
   (`tools/gen-vulkan.py`, which checks every layout it relies on against

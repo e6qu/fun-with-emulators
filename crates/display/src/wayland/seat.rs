@@ -22,11 +22,12 @@ fn keymap() -> &'static [u8] {
     concat!(include_str!("../us.xkb"), "\0").as_bytes()
 }
 
-/// A file holding `data`, for a client to map.
-fn keymap_file(data: &[u8]) -> std::io::Result<OwnedFd> {
+/// A file holding `data`, for a client to map (a keymap, a dma-buf format
+/// table).
+pub(super) fn client_file(data: &[u8]) -> std::io::Result<OwnedFd> {
     use std::io::Write;
     let path = std::env::temp_dir().join(format!(
-        "fwe-display-keymap-{}-{:?}",
+        "fwe-display-file-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     ));
@@ -282,7 +283,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
             }
             wl_seat::Request::GetKeyboard { id } => {
                 let k = data_init.init(id, ());
-                if let Ok(fd) = keymap_file(keymap()) {
+                if let Ok(fd) = client_file(keymap()) {
                     k.keymap(wl_keyboard::KeymapFormat::XkbV1, fd.as_fd(), keymap().len() as u32);
                 }
                 if k.version() >= 4 {

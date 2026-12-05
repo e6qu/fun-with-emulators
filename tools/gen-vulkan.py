@@ -129,8 +129,8 @@ EXCLUDED_EXTENSIONS = {
     "VK_NV_low_latency2",
     "VK_KHR_present_mode_fifo_latest_ready",
     "VK_EXT_present_mode_fifo_latest_ready",
-    # External objects of other systems (descriptors, Metal objects).
-    "VK_KHR_external_memory_fd",
+    # External objects of other systems (descriptors, Metal objects); memory
+    # by descriptor is fwe's own (external.rs).
     "VK_KHR_external_semaphore_fd",
     "VK_KHR_external_fence_fd",
     "VK_EXT_external_memory_dma_buf",
@@ -198,6 +198,12 @@ HOST_SPECIAL = {
     "vkBindImageMemory",
     "vkBindImageMemory2",
     "vkBindImageMemory2KHR",
+    # Memory by descriptor, fwe's own, and the handle types the device
+    # has for it (external.rs).
+    "vkGetMemoryFdKHR",
+    "vkGetMemoryFdPropertiesKHR",
+    "vkGetPhysicalDeviceExternalBufferProperties",
+    "vkGetPhysicalDeviceExternalBufferPropertiesKHR",
     # Host image copy as the driver can back it (hostcopy.rs).
     "vkGetPhysicalDeviceImageFormatProperties",
     "vkGetPhysicalDeviceImageFormatProperties2",

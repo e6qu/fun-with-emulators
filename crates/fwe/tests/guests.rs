@@ -15139,6 +15139,26 @@ fn alpine_display_zink_gives_opengl_3_on_the_gpu() {
     assert!(version("OpenGL ES profile version string:") >= (3, 0), "{info}");
 }
 
+/// Mesa's OpenGL on Wayland on the Mac's GPU, as a program finds it with
+/// nothing set for Mesa: EGL takes the render node fwe's display names,
+/// Mesa has no driver of its own for it and takes Zink, over fwe's Vulkan
+/// driver.
+#[test]
+fn alpine_display_opengl_on_wayland_on_the_gpu() {
+    let Some(x) = display_tests() else { return };
+    let root = x11_root("eglinfo-wayland");
+    let info = display_output(
+        &x,
+        "eglinfo-wayland",
+        &root,
+        &["/usr/bin/eglinfo", "-B", "-p", "wayland"],
+        &FWE_VULKAN,
+        120,
+    );
+    let on_gpu = |l: &&str| l.contains("renderer") && l.contains("zink") && l.contains("Apple");
+    assert!(info.lines().any(|l| on_gpu(&l)), "not on the GPU:\n{info}");
+}
+
 /// Wine's Notepad, a Windows program, drawn through Wine's X11 driver in
 /// the VM (Wine needs 4 KiB pages: on the stand-in here): its window drawn,
 /// and what is typed into it shown.
@@ -15571,10 +15591,7 @@ fn alpine_display_chromium_webgl_on_the_gpu() {
 fn alpine_display_firefox_webgl_on_the_gpu() {
     let Some(x) = display_tests() else { return };
     let root = browsers_root("firefox-webgl");
-    let args = su_nobody(&format!(
-        "{ON_FWE_VULKAN} MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=1 \
-         {FIREFOX} file:///tmp/fwe-pages/webgl.html"
-    ));
+    let args = su_nobody(&format!("{ON_FWE_VULKAN} {FIREFOX} file:///tmp/fwe-pages/webgl.html"));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut gui = Gui::start(&x, "firefox-webgl", &root, "/bin/su", &args, &[]);
     let w = x.window(&mut gui, &["--name", "^fwe-webgl"], 180);
