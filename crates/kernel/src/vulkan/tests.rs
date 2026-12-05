@@ -2,7 +2,7 @@
 //! each command's type.
 
 use super::generated::{self, MOST_ARGS, cmd};
-use super::{Function, Level, host_names, offered, words};
+use super::{Function, Level, host_names, objects, offered, words};
 use std::ffi::c_void;
 use std::sync::Mutex;
 
@@ -468,4 +468,38 @@ fn a_trace_shows_what_a_command_wrote() {
         w.iter().flat_map(|v| v.to_ne_bytes()).map(|b| format!("{b:02x}")).collect::<String>()
     };
     assert_eq!(got, format!(" {a2:#x}:{}; {a3:#x}:{};", hex(&two), hex(&three)));
+}
+
+/// fwe's own call of a command the driver has under one of its names: the
+/// extension's alias where the program's API version lacks the core name
+/// (MoltenVK below Vulkan 1.2 has only `vkGetBufferDeviceAddressKHR`), the
+/// core name where it has both.
+#[test]
+fn a_command_is_found_under_the_name_the_driver_gave() {
+    unsafe extern "C" fn none(_: *mut c_void, _: *const std::ffi::c_char) -> *const c_void {
+        std::ptr::null()
+    }
+    unsafe extern "C" fn khr() {}
+    unsafe extern "C" fn core() {}
+    let driver = super::driver::Driver {
+        get_instance_proc_addr: none,
+        interface: 7,
+        portability: false,
+        manifest: "mock.json".into(),
+    };
+    let names = [cmd::vkGetBufferDeviceAddress, cmd::vkGetBufferDeviceAddressKHR];
+    let (only_khr, both, neither) = (0x7e57_0001, 0x7e57_0002, 0x7e57_0003);
+    objects::add_for_test(only_khr, &[(cmd::vkGetBufferDeviceAddressKHR, khr as Function)]);
+    objects::add_for_test(
+        both,
+        &[
+            (cmd::vkGetBufferDeviceAddress, core as Function),
+            (cmd::vkGetBufferDeviceAddressKHR, khr as Function),
+        ],
+    );
+    objects::add_for_test(neither, &[]);
+    let found = |h| objects::function_of(&driver, &names, h).map(|(i, f)| (i, f as usize));
+    assert_eq!(found(only_khr), Some((cmd::vkGetBufferDeviceAddressKHR, khr as Function as usize)));
+    assert_eq!(found(both), Some((cmd::vkGetBufferDeviceAddress, core as Function as usize)));
+    assert_eq!(found(neither), None);
 }

@@ -389,7 +389,8 @@ pub(super) fn features(driver: &Driver, pd: u64, features: u64) {
 
 /// Whether the driver has null descriptors for physical device `pd`.
 fn native(driver: &Driver, pd: u64) -> bool {
-    let Some(f) = objects::function(driver, cmd::vkGetPhysicalDeviceFeatures2, pd) else {
+    let names = [cmd::vkGetPhysicalDeviceFeatures2, cmd::vkGetPhysicalDeviceFeatures2KHR];
+    let Some((index, f)) = objects::function_of(driver, &names, pd) else {
         return false;
     };
     let mut rb2 = [0u64; 4];
@@ -399,9 +400,7 @@ fn native(driver: &Driver, pd: u64) -> bool {
     f2[1] = rb2.as_mut_ptr() as u64;
     // SAFETY: the driver's function for `pd`, given a features structure
     // and a robustness2 one of fwe's, chained.
-    unsafe {
-        generated::call(cmd::vkGetPhysicalDeviceFeatures2, f, &words(&[pd, f2.as_mut_ptr() as u64]))
-    };
+    unsafe { generated::call(index, f, &words(&[pd, f2.as_mut_ptr() as u64])) };
     (rb2[3] & 0xffff_ffff) != 0
 }
 

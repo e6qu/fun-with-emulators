@@ -350,7 +350,8 @@ pub(super) struct HostFeatures {
 }
 
 pub(super) fn host_features(driver: &Driver, pd: u64) -> HostFeatures {
-    let Some(f) = objects::function(driver, cmd::vkGetPhysicalDeviceFeatures2, pd) else {
+    let names = [cmd::vkGetPhysicalDeviceFeatures2, cmd::vkGetPhysicalDeviceFeatures2KHR];
+    let Some((index, f)) = objects::function_of(driver, &names, pd) else {
         return HostFeatures::default();
     };
     let mut provoking = [0u64; 3];
@@ -363,9 +364,7 @@ pub(super) fn host_features(driver: &Driver, pd: u64) -> HostFeatures {
     f2[1] = address.as_mut_ptr() as u64;
     // SAFETY: the driver's function for `pd`, given a chain of fwe's
     // structures, each as long as its type's.
-    unsafe {
-        generated::call(cmd::vkGetPhysicalDeviceFeatures2, f, &words(&[pd, f2.as_mut_ptr() as u64]))
-    };
+    unsafe { generated::call(index, f, &words(&[pd, f2.as_mut_ptr() as u64])) };
     let bytes = |w: &[u64], at: usize| (w[at / 8] >> ((at % 8) * 8)) as u32 != 0;
     HostFeatures {
         last: bytes(&provoking, 16),
@@ -669,12 +668,13 @@ pub(super) fn slab(driver: &Driver, device: u64, pd: u64, size: u64) -> Result<S
             &[device, s.memory, 0, WHOLE, 0, &mut s.mapped as *mut u64 as u64],
         )?)?;
         let info = [u64::from(ADDRESS_INFO), 0, s.buffer];
-        s.address = device_call(
-            driver,
-            device,
-            cmd::vkGetBufferDeviceAddress,
-            &[device, info.as_ptr() as u64],
-        )?;
+        // Core from Vulkan 1.2; below it, VK_KHR_buffer_device_address's,
+        // which fwe enables.
+        let names = [cmd::vkGetBufferDeviceAddress, cmd::vkGetBufferDeviceAddressKHR];
+        let (index, f) = objects::function_of(driver, &names, device).ok_or(errno::EINVAL)?;
+        // SAFETY: the driver's function for the device, given an address
+        // info of fwe's naming its buffer.
+        s.address = unsafe { generated::call(index, f, &words(&[device, info.as_ptr() as u64])) };
         if s.mapped == 0 || s.address == 0 {
             return Err(errno::ENOMEM);
         }

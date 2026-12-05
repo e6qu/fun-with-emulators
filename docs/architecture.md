@@ -2472,7 +2472,9 @@ flowchart TD
     of the device's create info;
     the device gets buffer device addresses and 64-bit shader integers,
     the guest's index and indirect buffers device addresses, and its
-    memory is allocated with them.
+    memory is allocated with them. fwe calls a command under the name
+    the driver gives the device: below Vulkan 1.2 (the program's API
+    version), the extension's (`vkGetBufferDeviceAddressKHR`).
   - A shader module's fragment entry points with flat inputs are found in
     its SPIR-V (`vulkan/spirv.rs`, its tables generated from Khronos'
     grammar by `tools/gen-spirv.py`) when it is made; a pipeline's mode

@@ -81,6 +81,16 @@ pub fn function(driver: &Driver, index: usize, first: u64) -> Option<Function> {
     objects().get(&first)?.table.get(index)
 }
 
+/// For fwe's own call of a command the driver can have under several
+/// names (its core name, from a Vulkan version, and an extension's alias,
+/// the same command): the first of `names` the driver gave object
+/// `first`, with its function. A driver gives a core command only where
+/// the program's API version has it (MoltenVK), and the extension's name
+/// only where the extension is enabled.
+pub fn function_of(driver: &Driver, names: &[usize], first: u64) -> Option<(usize, Function)> {
+    names.iter().find_map(|&i| function(driver, i, first).map(|f| (i, f)))
+}
+
 /// Whether object `handle` (0: none, for a global command) has command
 /// `index`: what `vkGet*ProcAddr` answers with the guest library's stub
 /// or NULL.
