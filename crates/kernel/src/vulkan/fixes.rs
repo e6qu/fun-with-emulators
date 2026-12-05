@@ -10,8 +10,12 @@
 //!   array (`const device float4[2]`) where the function takes its own
 //!   array type (`spvUnsafeArray<float4, 2>`), which Metal has no
 //!   conversion for; a function's variable is of the function's type.
-//!   (Shaders whose functions take arrays by value: naga's, which wgpu's
-//!   and blade's programs, such as Zed, make.)
+//!   An array is copied into it element by element, each taken from the
+//!   composite the array was extracted from: SPIRV-Cross also takes an
+//!   array member of a structure with explicit layout (a plain array in
+//!   Metal) for its own array type, both when copying it whole and when
+//!   keeping it as a value. (Shaders whose functions take arrays by value:
+//!   naga's, which wgpu's and blade's programs, such as Zed, make.)
 //! - **Whole locations** between the vertex and fragment shaders: where a
 //!   vertex shader's outputs or a fragment shader's inputs split a
 //!   location into components (`Component` decorations, as Mesa packs
@@ -356,6 +360,38 @@ fn make_whole(
     }
 }
 
+/// An element of an array an argument copy writes one by one: its indices
+/// in the array (and as constants' ids), its type and the type of a
+/// pointer to it in a function's variable.
+struct Leaf {
+    path: Vec<u32>,
+    indices: Vec<u32>,
+    ty: u32,
+    pointer: u32,
+}
+
+/// The elements of array type `t` that are not themselves arrays (of a
+/// constant length), each by its indices, with its type; `None` where `t`
+/// is not an array of a constant length (one a specialization constant
+/// sizes is copied whole).
+fn array_leaves(m: &Module, t: u32) -> Option<Vec<(Vec<u32>, u32)>> {
+    let def = m.def(t)?;
+    if def.op != op::OpTypeArray {
+        return None;
+    }
+    let (element, length) = (def.operands[1], def.operands[2]);
+    let len = m.def(length).filter(|c| c.op == op::OpConstant)?.operands[2];
+    let inner = array_leaves(m, element);
+    let mut out = Vec::new();
+    for i in 0..len {
+        match &inner {
+            Some(each) => out.extend(each.iter().map(|(p, ty)| ([&[i][..], p].concat(), *ty))),
+            None => out.push((vec![i], element)),
+        }
+    }
+    Some(out)
+}
+
 /// Every function call's composite arguments passed through a variable of
 /// the calling function's (but those loaded from one already): whether any
 /// was.
@@ -395,10 +431,28 @@ fn copy_composite_arguments(m: &mut Module) -> bool {
     if args.is_empty() {
         return false;
     }
-    // The variables' pointer types, declared before any place is taken
-    // (a declaration moves the functions).
+    // The variables' pointer types, and for an array its elements' and
+    // their indices, declared before any place is taken (a declaration
+    // moves the functions).
     let pointers: HashMap<u32, u32> =
         args.iter().map(|&(_, _, t)| (t, m.type_pointer(storageclass::Function, t))).collect();
+    let mut leaves: HashMap<u32, Vec<Leaf>> = HashMap::new();
+    for &(_, _, t) in &args {
+        if leaves.contains_key(&t) {
+            continue;
+        }
+        let Some(paths) = array_leaves(m, t) else { continue };
+        let each = paths
+            .into_iter()
+            .map(|(path, ty)| Leaf {
+                indices: path.iter().map(|&i| m.constant_u32(i)).collect(),
+                path,
+                ty,
+                pointer: m.type_pointer(storageclass::Function, ty),
+            })
+            .collect();
+        leaves.insert(t, each);
+    }
     let functions: Vec<u32> =
         m.insts.iter().filter(|i| i.op == op::OpFunction).filter_map(Inst::result_id).collect();
     for f in functions {
@@ -416,19 +470,51 @@ fn copy_composite_arguments(m: &mut Module) -> bool {
             continue;
         }
         // From the last, so the places of those before stay; a call's
-        // arguments after its first have it two instructions on for each
-        // copy put before it.
+        // arguments after its first have it on by the copies put before
+        // it.
         let mut variables = Vec::new();
         let mut before = (usize::MAX, 0);
         for &(at, n, t) in calls.iter().rev() {
-            before = if before.0 == at { (at, before.1 + 2) } else { (at, 0) };
+            if before.0 != at {
+                before = (at, 0);
+            }
             let call = at + before.1;
             let pointer = pointers[&t];
             let (var, loaded) = (m.id(), m.id());
             let value = m.insts[call].operands[n];
             m.insts[call].operands[n] = loaded;
-            m.insts.insert(at, Inst::new(op::OpLoad, [t, loaded, var]));
-            m.insts.insert(at, Inst::new(op::OpStore, [var, value]));
+            // An array element by element, each from the composite the
+            // value was taken from (through every extraction) and into the
+            // variable: SPIRV-Cross takes an array that is a member of a
+            // structure with explicit layout (a plain array in Metal) for
+            // its own array type, whether copied whole
+            // (`spvArrayCopyFromStackToStack(v, s._m4.elements)`) or kept
+            // as a value (`spvUnsafeArray<T, 2> a = s._m4;`).
+            let mut copy = Vec::new();
+            match leaves.get(&t) {
+                Some(each) => {
+                    let (mut root, mut prefix) = (value, Vec::new());
+                    while let Some(d) = m.def(root).filter(|d| d.op == op::OpCompositeExtract) {
+                        prefix = [&d.operands[3..], &prefix[..]].concat();
+                        root = d.operands[2];
+                    }
+                    for leaf in each {
+                        let (element, place) = (m.id(), m.id());
+                        let mut extract = vec![leaf.ty, element, root];
+                        extract.extend(&prefix);
+                        extract.extend(&leaf.path);
+                        copy.push(Inst::new(op::OpCompositeExtract, extract));
+                        let mut chain = vec![leaf.pointer, place, var];
+                        chain.extend(&leaf.indices);
+                        copy.push(Inst::new(op::OpAccessChain, chain));
+                        copy.push(Inst::new(op::OpStore, [place, element]));
+                    }
+                }
+                None => copy.push(Inst::new(op::OpStore, [var, value])),
+            }
+            copy.push(Inst::new(op::OpLoad, [t, loaded, var]));
+            before.1 += copy.len();
+            m.insts.splice(at..at, copy);
             variables.push(Inst::new(op::OpVariable, [pointer, var, storageclass::Function]));
         }
         // The variables among the first of the function's first block.
@@ -815,6 +901,35 @@ mod tests {
             .count();
         assert_eq!(locals, 1);
         // Rewritten once: what it made needs no more.
+        assert_eq!(rewrite(&fixed), None);
+    }
+
+    /// An array that is a member of a structure with explicit layout,
+    /// taken from a value of the structure and passed by value (as naga
+    /// writes Zed's `vs_quad`): the copy is made element by element, which
+    /// Metal's compiler takes, where a whole array's copy (SPIRV-Cross's
+    /// `spvArrayCopyFromStackToStack(v, s._m0.elements)`) it refuses.
+    #[test]
+    fn an_array_member_argument_is_copied_element_by_element() {
+        let source = ARRAY_ARGUMENT
+            .replace(
+                "%p = OpAccessChain %ptr_arr %buf %int0 %i %int0\n          %a = OpLoad %arr %p",
+                "%p = OpAccessChain %ptr_S %buf %int0 %i\n          %s = OpLoad %S %p\n          \
+                 %a = OpCompositeExtract %arr %s 0",
+            )
+            .replace(
+                "%ptr_arr = OpTypePointer StorageBuffer %arr",
+                "%ptr_S = OpTypePointer StorageBuffer %S",
+            );
+        let words = assemble(&source);
+        let fixed = rewrite(&words).expect("rewritten");
+        let (valid, metal, said) = check(&fixed);
+        assert!(valid, "{said}");
+        assert_ne!(metal, Some(false), "{said}");
+        let m = Module::parse(&fixed).unwrap();
+        let stores = m.insts.iter().filter(|i| i.op == op::OpStore).count();
+        // Two elements, and the shader's own output.
+        assert_eq!(stores, 3);
         assert_eq!(rewrite(&fixed), None);
     }
 
