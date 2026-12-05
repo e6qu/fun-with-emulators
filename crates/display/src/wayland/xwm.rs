@@ -19,7 +19,8 @@
 //!   window is a toplevel, which the Mac decorates unless its Motif hints
 //!   ask for none; an override-redirect one (a menu, a tooltip) is shown
 //!   over the toplevel it is transient for, or the one last focused, at
-//!   its place in the root window less that toplevel's.
+//!   its place in the root window less that toplevel's. The display's log
+//!   names each X window mapped, the window it became, and each unmapped.
 //! - **Places.** A toplevel's place in the root window is its Mac
 //!   window's on the screen ([`Request::Place`]), so that the menus its
 //!   program places by it are where the program means them.
@@ -484,6 +485,7 @@ impl Xwm {
         // (Mapped again, it is given a new surface, by a new serial.)
         w.serial = None;
         if let Some(window) = w.window.take() {
+            eprintln!("fwe-display: X window {xid:#x} (window {window}) is unmapped");
             state.x_window_gone(window);
         }
     }
@@ -579,7 +581,14 @@ impl Xwm {
                 self.class(xid).unwrap_or_default(),
                 !w.override_redirect && self.decorated(xid).unwrap_or(true),
             );
+            eprintln!(
+                "fwe-display: X window {xid:#x}{} is mapped: [{class}] {title}",
+                if w.override_redirect { " (override-redirect)" } else { "" }
+            );
             let window = state.x_window_made(&root, xid, over, title, class, decorated);
+            if let Some(made) = window {
+                eprintln!("fwe-display: X window {xid:#x} is window {made}");
+            }
             if let Some(w) = self.windows.get_mut(&xid) {
                 w.window = window;
             }
