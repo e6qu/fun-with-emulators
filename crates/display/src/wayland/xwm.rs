@@ -66,8 +66,10 @@ pub enum Request {
     Place { xid: u32, x: i32, y: i32 },
     /// The user asked it to close.
     Close { xid: u32 },
-    /// It has the keyboard (`Some`), or no X window has.
-    Focus { xid: Option<u32> },
+    /// It has the keyboard (`focused`), or no longer has it: X's input
+    /// focus leaves it only if it is still there (the window the
+    /// keyboard went to can have been given it already).
+    Focus { xid: u32, focused: bool },
     /// Its states, as the Mac has them.
     States { xid: u32, maximized: bool, fullscreen: bool },
     /// The display's selection changed: `CLIPBOARD` is the window
@@ -624,7 +626,7 @@ impl Xwm {
                     self.conn.kill_client(xid).map_err(x_error)?;
                 }
             }
-            Request::Focus { xid: Some(xid) } => {
+            Request::Focus { xid, focused: true } => {
                 self.focused = Some(xid);
                 self.conn
                     .set_input_focus(InputFocus::POINTER_ROOT, xid, x11rb::CURRENT_TIME)
@@ -646,7 +648,11 @@ impl Xwm {
                     )
                     .map_err(x_error)?;
             }
-            Request::Focus { xid: None } => {
+            Request::Focus { xid, focused: false } => {
+                if self.focused != Some(xid) {
+                    return Ok(());
+                }
+                self.focused = None;
                 self.conn
                     .set_input_focus(InputFocus::POINTER_ROOT, x11rb::NONE, x11rb::CURRENT_TIME)
                     .map_err(x_error)?;

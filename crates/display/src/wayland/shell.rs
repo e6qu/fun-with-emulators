@@ -284,7 +284,7 @@ impl State {
         {
             w.activated = focused;
             if let Some(xid) = w.xid() {
-                self.x_requests.push(XRequest::Focus { xid: focused.then_some(xid) });
+                self.x_requests.push(XRequest::Focus { xid, focused });
             }
             self.configure(top);
         }
