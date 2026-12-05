@@ -1473,7 +1473,9 @@ while its tracer lives.
   a time with its result, handed over through shared host address waits.
 - A tracee detached or ended marks it so, and its tracer frees it as it
   next looks, so no tracer's request lands in a page made again for
-  another tracee.
+  another tracee. `PTRACE_DETACH` returns once the tracee has marked it,
+  as Linux unlinks the tracee in the call: an attach right after it
+  finds the tracee untraced.
 
 **Stops:**
 

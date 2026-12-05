@@ -2805,7 +2805,8 @@ fn a_tracer_waits_for_its_untraced_and_foster_children() {
 /// as gVisor's Sentry does with each stub process's syscall thread: each
 /// attach's stop is reported once, as a ptrace stop, and the child is then
 /// in it, its group stop not reported apart to its parent, which traces
-/// it (`guests/c/tracedstop.c`).
+/// it; the detach leaves it untraced as it returns, so the attach right
+/// after it takes (`guests/c/tracedstop.c`).
 #[test]
 fn a_traced_childs_group_stop_is_reported_once_as_its_trace_stop() {
     c_guest_prints_on(
