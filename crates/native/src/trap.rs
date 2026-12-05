@@ -1692,41 +1692,31 @@ fn restore_default(sig: libc::c_int) {
 /// The frames of a fault in fwe's own code, a line each: the faulting
 /// `pc`, the link register `lr` (the caller, where the function has not
 /// yet saved it), then the return addresses of the frame-pointer chain
-/// from `fp`, while it stays in the thread's stack. Each is named by its
-/// image and the nearest symbol `dladdr` finds (a return address by its
-/// call). No allocation: the allocator might be held. (macOS writes no
-/// crash report of a fault fwe ends the process of.)
+/// from `fp`, read through [`read_host`] (a record that is not memory ends
+/// it, never faults) while each record is above the last, on whatever
+/// stack the thread is. Each is named by its image and the nearest symbol
+/// `dladdr` finds (a return address by its call). No allocation: the
+/// allocator might be held. (macOS writes no crash report of a fault fwe
+/// ends the process of.)
 fn report_frames(pc: u64, lr: u64, fp: u64) {
-    // SAFETY: plain reads of the calling thread's stack bounds.
-    let (top, size) = unsafe {
-        let me = libc::pthread_self();
-        (libc::pthread_get_stackaddr_np(me) as u64, libc::pthread_get_stacksize_np(me) as u64)
-    };
-    let bottom = top.saturating_sub(size);
     let mut frame = fp;
-    for k in 0..32u32 {
+    for k in 0..48u32 {
         let at = match k {
             0 => pc,
             1 => lr,
             _ => {
-                if frame < bottom || frame + 16 > top || !frame.is_multiple_of(8) {
+                if frame == 0 || !frame.is_multiple_of(8) {
                     return;
                 }
-                // SAFETY: `frame` is an aligned frame record inside the
-                // thread's stack, which is mapped.
-                let (next, ret) = unsafe {
-                    let p = frame as *const u64;
-                    (p.read(), p.add(1).read())
-                };
-                if next <= frame && next != 0 {
-                    // The chain goes up the stack, or ends.
-                    frame = 0;
-                } else {
-                    frame = next;
-                }
+                let Some([next, ret]) = read_host::<[u64; 2]>(frame) else { return };
+                // The chain goes up the stack, or ends.
+                frame = if next > frame { next } else { 0 };
                 ret
             }
         };
+        // Without the authentication bits an arm64e image's return
+        // addresses carry (Apple's frameworks').
+        let at = at & ((1 << 47) - 1);
         if at == 0 {
             if k >= 2 {
                 return;
