@@ -2383,7 +2383,9 @@ flowchart TD
     imports or exports one fails (`VK_ERROR_INVALID_EXTERNAL_HANDLE`);
   - fwe's display names the node in its `linux-dmabuf` (version 4)
     feedback, with four linear 32-bit formats; it imports no dma-buf
-    (`failed`). Mesa's EGL on Wayland takes the node from there;
+    (`failed`), and starts its Xwayland with shared-memory buffers
+    (`-shm`), whose glamor would otherwise draw on the node and hand it
+    dma-bufs. Mesa's EGL on Wayland takes the node from there;
   - Mesa has no driver of its own for the node's kernel driver (`fwe`):
     fwe answers `/etc/drirc` in the root (`vulkan/files.rs`), a driconf
     file whose `dri_driver` option names Zink for that kernel driver, so

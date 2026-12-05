@@ -16,8 +16,11 @@
 //! display as a Wayland client like any other, by its socket; its
 //! connection is told by its process (the peer's), and only it
 //! is offered `xwayland_shell_v1`, by which it names each X window's
-//! surface by a serial ([`State::x_serials`]). It ends as its last client
-//! does (`-terminate`), and the next connection starts it again.
+//! surface by a serial ([`State::x_serials`]). Its windows' buffers are
+//! shared memory (`-shm`): the display imports no dma-buf, which Xwayland's
+//! glamor would hand it, finding the GPU's render node in the display's
+//! feedback. It ends as its last client does (`-terminate`), and the next
+//! connection starts it again.
 //!
 //! Its userland is made the first time a client connects, if Xwayland is
 //! not in it: Alpine's image pulled by fwe ([`IMAGE`]), then Xwayland and
@@ -381,13 +384,17 @@ impl Xserver {
             cmd.arg("--strace").arg(format!("--strace-file={}", trace.display()));
         }
         // (Its userland's session: the display's Wayland socket is its
-        // runtime directory's, given as `-e` for it to name.)
+        // runtime directory's, given as `-e` for it to name.) Its windows'
+        // buffers are shared memory (`-shm`), the only ones the display
+        // takes: with glamor, which finds the GPU's render node in the
+        // display's dma-buf feedback, they would be the GPU's, which the
+        // display does not import.
         cmd.arg("-r")
             .arg(&land)
             .arg("-e")
             .arg(format!("XDG_RUNTIME_DIR={runtime}"))
             .args(["-e", "WAYLAND_DISPLAY=wayland-0"])
-            .args(["/usr/bin/Xwayland", ":0", "-rootless", "-terminate"])
+            .args(["/usr/bin/Xwayland", ":0", "-rootless", "-terminate", "-shm"])
             .args(["-listenfd", "3", "-wm", "4", "-displayfd", "5", "-ac"])
             .env_clear()
             .stdin(std::process::Stdio::null());
