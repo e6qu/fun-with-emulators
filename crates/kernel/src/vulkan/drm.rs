@@ -29,11 +29,16 @@
 //!   with `EOPNOTSUPP` (a driver without them), the modesetting calls with
 //!   `EOPNOTSUPP` (or `ENOSYS` for dumb buffers, `EACCES` for the
 //!   master's), and the drivers' own with `EINVAL` (it has none).
-//! - **Its device** is on the `faux` bus, as Linux's devices of no bus
-//!   are (`vgem`'s): `/sys/devices/faux/fwe-gpu`, with the nodes'
-//!   directories in its `drm`, linked from `/sys/dev/char/226:0` and
-//!   `/sys/dev/char/226:128`, and from `/sys/class/drm` ([`sys_lookup`],
-//!   [`sys_children`]).
+//! - **Its device** is a platform device, as the Mac's GPU is to Linux
+//!   (a device of the machine's own, on no bus that is probed):
+//!   `/sys/devices/platform/fwe-gpu`, of the driver `fwe`, its uevent
+//!   naming the driver and the device's modalias (as a platform device
+//!   without device-tree data has), with the nodes' directories in its
+//!   `drm`, linked from `/sys/dev/char/226:0` and `/sys/dev/char/226:128`,
+//!   and from `/sys/class/drm` ([`sys_lookup`], [`sys_children`]). libdrm
+//!   gives a platform device its information (its compatible names, here
+//!   the modalias's name); a program can take a device to have some
+//!   (Firefox's `gfxtest` reads it unchecked).
 
 use crate::procfs::{DT_DIR, DT_LNK, DT_REG, Entry};
 use fwe_abi::drm as abi;
@@ -76,7 +81,7 @@ impl Kind {
     }
 }
 
-/// The device's name on the `faux` bus, which is its unique name too.
+/// The device's name on the platform bus, which is its unique name too.
 const DEVICE: &str = "fwe-gpu";
 
 /// The driver's name (`DRM_IOCTL_VERSION`), its version and description.
@@ -344,9 +349,17 @@ fn client_name(arg: u64) -> Result<(), i32> {
 }
 
 /// The device's directory.
-const DEVICE_DIR: &[u8] = b"/sys/devices/faux/fwe-gpu";
+const DEVICE_DIR: &[u8] = b"/sys/devices/platform/fwe-gpu";
 /// Its directory of nodes.
-const DRM_DIR: &[u8] = b"/sys/devices/faux/fwe-gpu/drm";
+const DRM_DIR: &[u8] = b"/sys/devices/platform/fwe-gpu/drm";
+/// Its driver's directory.
+const DRIVER_DIR: &[u8] = b"/sys/bus/platform/drivers/fwe";
+
+/// The device's modalias, as Linux gives a platform device without
+/// device-tree data.
+fn modalias() -> String {
+    format!("platform:{DEVICE}")
+}
 
 /// A node's numbers' name in `/sys/dev/char`.
 fn numbers(k: Kind) -> String {
@@ -369,15 +382,25 @@ pub fn sys_lookup(path: &[u8]) -> Option<Entry> {
     }
     let link = |to: &[u8]| Some(Entry::Symlink(to.to_vec()));
     match path {
-        b"/sys/dev/char" | b"/sys/class/drm" | b"/sys/devices/faux" | b"/sys/bus/faux" => {
+        b"/sys/dev/char" | b"/sys/class/drm" | b"/sys/devices/platform" | b"/sys/bus/platform" => {
             return Some(Entry::Dir);
         }
-        b"/sys/bus/faux/devices" | b"/sys/bus/faux/drivers" => return Some(Entry::Dir),
-        b"/sys/bus/faux/devices/fwe-gpu" => return link(b"../../../devices/faux/fwe-gpu"),
-        p if p == DEVICE_DIR || p == DRM_DIR => return Some(Entry::Dir),
-        b"/sys/devices/faux/fwe-gpu/subsystem" => return link(b"../../../bus/faux"),
-        b"/sys/devices/faux/fwe-gpu/uevent" => {
-            return Some(Entry::File(format!("DEVNAME={DEVICE}\n").into_bytes()));
+        b"/sys/bus/platform/devices" | b"/sys/bus/platform/drivers" => return Some(Entry::Dir),
+        b"/sys/bus/platform/devices/fwe-gpu" => return link(b"../../../devices/platform/fwe-gpu"),
+        p if p == DEVICE_DIR || p == DRM_DIR || p == DRIVER_DIR => return Some(Entry::Dir),
+        b"/sys/bus/platform/drivers/fwe/fwe-gpu" => {
+            return link(b"../../../../devices/platform/fwe-gpu");
+        }
+        b"/sys/devices/platform/fwe-gpu/subsystem" => return link(b"../../../bus/platform"),
+        b"/sys/devices/platform/fwe-gpu/driver" => {
+            return link(b"../../../bus/platform/drivers/fwe");
+        }
+        b"/sys/devices/platform/fwe-gpu/modalias" => return Some(line(modalias())),
+        b"/sys/devices/platform/fwe-gpu/uevent" => {
+            let driver = String::from_utf8_lossy(DRIVER);
+            return Some(Entry::File(
+                format!("DRIVER={driver}\nMODALIAS={}\n", modalias()).into_bytes(),
+            ));
         }
         _ => {}
     }
@@ -387,7 +410,7 @@ pub fn sys_lookup(path: &[u8]) -> Option<Entry> {
         if path == format!("/sys/dev/char/{}", numbers(k)).as_bytes()
             || path == [b"/sys/class/drm/", k.name()].concat()
         {
-            return link(&[b"../../devices/faux/fwe-gpu/drm/", k.name()].concat());
+            return link(&[b"../../devices/platform/fwe-gpu/drm/", k.name()].concat());
         }
         let Some(rest) = path.strip_prefix(&node_dir(k)[..]) else { continue };
         return Some(match rest {
@@ -429,15 +452,20 @@ pub fn sys_children(path: &[u8]) -> Option<Vec<(Vec<u8>, u8)>> {
         }
         b"/sys/class" => entries(&[("drm", DT_DIR)]),
         b"/sys/class/drm" => nodes(DT_LNK),
-        b"/sys/devices" => entries(&[("faux", DT_DIR)]),
-        b"/sys/devices/faux" => entries(&[("fwe-gpu", DT_DIR)]),
-        b"/sys/bus" => entries(&[("faux", DT_DIR)]),
-        b"/sys/bus/faux" => entries(&[("devices", DT_DIR), ("drivers", DT_DIR)]),
-        b"/sys/bus/faux/devices" => entries(&[("fwe-gpu", DT_LNK)]),
-        b"/sys/bus/faux/drivers" => Some(Vec::new()),
-        p if p == DEVICE_DIR => {
-            entries(&[("drm", DT_DIR), ("subsystem", DT_LNK), ("uevent", DT_REG)])
-        }
+        b"/sys/devices" => entries(&[("platform", DT_DIR)]),
+        b"/sys/devices/platform" => entries(&[("fwe-gpu", DT_DIR)]),
+        b"/sys/bus" => entries(&[("platform", DT_DIR)]),
+        b"/sys/bus/platform" => entries(&[("devices", DT_DIR), ("drivers", DT_DIR)]),
+        b"/sys/bus/platform/devices" => entries(&[("fwe-gpu", DT_LNK)]),
+        b"/sys/bus/platform/drivers" => entries(&[("fwe", DT_DIR)]),
+        p if p == DRIVER_DIR => entries(&[("fwe-gpu", DT_LNK)]),
+        p if p == DEVICE_DIR => entries(&[
+            ("driver", DT_LNK),
+            ("drm", DT_DIR),
+            ("modalias", DT_REG),
+            ("subsystem", DT_LNK),
+            ("uevent", DT_REG),
+        ]),
         p if p == DRM_DIR => nodes(DT_DIR),
         p if Kind::ALL.iter().any(|&k| node_dir(k) == p) => entries(&[
             ("dev", DT_REG),

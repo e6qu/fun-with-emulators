@@ -2366,11 +2366,15 @@ flowchart TD
   226:128) are the GPU's DRM primary and render nodes, as Mesa, libdrm
   and WebKit find a GPU (Linux gives every DRM device a primary node;
   WebKit stops at a device without one):
-  - their device in `/sys` is `fwe-gpu` on the faux bus
-    (`/sys/devices/faux/fwe-gpu`, with `/sys/dev/char/226:0`,
-    `/sys/dev/char/226:128` and `/sys/class/drm` linking to its nodes),
-    so `drmGetDevices2` finds one device with both; fwe follows `/sys`'s
-    links in every path it answers, not only in the last name;
+  - their device in `/sys` is `fwe-gpu`, a platform device of the driver
+    `fwe`, as the Mac's GPU is to Linux (`/sys/devices/platform/fwe-gpu`,
+    with `/sys/dev/char/226:0`, `/sys/dev/char/226:128` and
+    `/sys/class/drm` linking to its nodes), so `drmGetDevices2` finds one
+    device with both, and its information: the uevent's modalias
+    (`platform:fwe-gpu`) gives its names, as a platform device's without
+    device-tree data (Firefox's `gfxtest` reads a device's information
+    without checking it has some); fwe follows `/sys`'s links in every
+    path it answers, not only in the last name;
   - their ioctls are Linux's DRM core's for a driver without buffers,
     sync objects or modesetting, by the flags of Linux's table of calls:
     the version (`fwe` 1.0.0), the capabilities (monotonic timestamps, no

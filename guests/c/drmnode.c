@@ -2,8 +2,9 @@
  * its nodes' numbers, their device in `/sys` through
  * `/sys/dev/char/MAJOR:MINOR` (the `drm` directory there, the bus its
  * `subsystem` names, the device's own directory by `realpath`, one for
- * both nodes, a node's `uevent`), `/sys/class/drm`; the render node's
- * ioctls (the driver's version and name, its capabilities, a buffer call
+ * both nodes, its driver, its `uevent` that libdrm takes a platform
+ * device's names from, a node's `uevent`), `/sys/class/drm`; the render
+ * node's ioctls (the driver's version and name, its capabilities, a buffer call
  * it has not, a primary node's call it refuses) and the primary node's
  * (the device's unique name, a magic number, a master the display holds,
  * a modesetting call the driver has not); and the driconf file naming
@@ -68,6 +69,18 @@ static const char *strrchr_of(const char *s, int c) {
     for (; *s; s++)
         if (*s == c) r = s;
     return r;
+}
+
+/* File `path`'s text, its lines joined by spaces. */
+static void show_file(const char *what, const char *path) {
+    char text[256] = "";
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    long n = fd >= 0 ? read(fd, text, sizeof text - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (n > 0) text[n] = 0;
+    for (char *c = text; *c; c++)
+        if (*c == '\n') *c = ' ';
+    printf("%s: %s\n", what, text);
 }
 
 /* The names in directory `path` other than `.` and `..`, in order,
@@ -155,14 +168,12 @@ int main(void) {
     char real[4096];
     printf("device: %s\n", realpath("/sys/dev/char/226:128/device", real) ? real : "unresolved");
     list("its drm", "/sys/dev/char/226:128/device/drm");
-    char uevent[256] = "";
-    int u = open("/sys/dev/char/226:128/uevent", O_RDONLY | O_CLOEXEC);
-    n = u >= 0 ? read(u, uevent, sizeof uevent - 1) : -1;
-    if (u >= 0) close(u);
-    if (n > 0) uevent[n] = 0;
-    for (char *c = uevent; *c; c++)
-        if (*c == '\n') *c = ' ';
-    printf("uevent: %s\n", uevent);
+    n = syscall(SYS_readlinkat, AT_FDCWD, "/sys/dev/char/226:128/device/driver", link, sizeof link - 1);
+    if (n > 0) link[n] = 0;
+    const char *driver = strrchr_of(link, '/');
+    printf("its driver: %s\n", n > 0 && driver ? driver + 1 : "unreadable");
+    show_file("its uevent", "/sys/dev/char/226:128/device/uevent");
+    show_file("uevent", "/sys/dev/char/226:128/uevent");
     list("/sys/class/drm", "/sys/class/drm");
 
     int fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);

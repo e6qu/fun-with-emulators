@@ -15011,8 +15011,8 @@ fn gpu_device_across_fork_and_exec() {
 }
 
 /// The GPU's DRM device as libdrm finds it: `/dev/dri/card0` (226:0) and
-/// `/dev/dri/renderD128` (226:128), one device on the `faux` bus through
-/// `/sys/dev/char`, listed in `/sys/class/drm`; the render node's ioctls
+/// `/dev/dri/renderD128` (226:128), one platform device of the driver
+/// `fwe` through `/sys/dev/char`, listed in `/sys/class/drm`; the render node's ioctls
 /// name the driver `fwe`, give a render node's capabilities, and refuse
 /// buffers and the primary node's calls; the primary node's give the
 /// device's unique name and a magic number, and refuse the master (the
@@ -15033,10 +15033,12 @@ fn gpu_drm_device_as_libdrm_finds_it() {
         "/dev/dri: card0 renderD128\n\
          node: char 226:128\n\
          /sys/dev/char/226:128/device/drm: there\n\
-         subsystem: faux\n\
-         device: /sys/devices/faux/fwe-gpu\n\
+         subsystem: platform\n\
+         device: /sys/devices/platform/fwe-gpu\n\
          its drm: card0 renderD128\n\
          uevent: MAJOR=226 MINOR=128 DEVNAME=dri/renderD128 DEVTYPE=drm_minor \n\
+         its driver: fwe\n\
+         its uevent: DRIVER=fwe MODALIAS=platform:fwe-gpu \n\
          /sys/class/drm: card0 renderD128\n\
          open: char 226:128\n\
          version: fwe 1.0.0, its name 3 bytes\n\
@@ -15044,7 +15046,7 @@ fn gpu_drm_device_as_libdrm_finds_it() {
          prime import: EOPNOTSUPP\n\
          render node's magic: errno 13\n\
          primary node: char 226:0\n\
-         its device: /sys/devices/faux/fwe-gpu\n\
+         its device: /sys/devices/platform/fwe-gpu\n\
          its version: fwe\n\
          unique: fwe-gpu\n\
          magic: given\n\
