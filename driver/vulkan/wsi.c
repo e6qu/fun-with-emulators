@@ -34,6 +34,8 @@
 extern void *dlopen(const char *, int) __attribute__((weak, visibility("default")));
 extern void *dlsym(void *, const char *) __attribute__((weak, visibility("default")));
 #define RTLD_NOW 2
+/* The global scope: the program, then the libraries it loaded. */
+#define RTLD_DEFAULT ((void *)0)
 
 #define SYS_sched_yield 124
 #define SYS_close 57
@@ -410,7 +412,12 @@ static int load_xcb(void) {
         FIND(flush, "xcb_flush");
         FIND(maximum_request_length, "xcb_get_maximum_request_length");
         FIND(connection_has_error, "xcb_connection_has_error");
-        FIND(free, "free");
+        /* The free of libxcb's malloc, which frees its replies: the
+         * program's where it has its own (Chromium's PartitionAlloc,
+         * Firefox's jemalloc), found first in the global scope as libxcb's
+         * own calls find it; libxcb's handle would find the C library's,
+         * which stops the program at a chunk of another allocator. */
+        *(void **)&xcb.free = dlsym(RTLD_DEFAULT, "free");
         found = xcb.get_geometry && xcb.get_geometry_reply && xcb.generate_id && xcb.create_gc &&
                 xcb.free_gc && xcb.put_image && xcb.flush && xcb.maximum_request_length &&
                 xcb.connection_has_error && xcb.free;

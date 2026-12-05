@@ -14752,6 +14752,25 @@ fn alpine_display_last_vertex_provoking_on_the_gpu() {
     assert!(out.ends_with(&format!("{cases} of {cases} cases ok\n")), "{out}");
 }
 
+/// fwe's Vulkan driver in a program with its own `malloc`, as Chromium's
+/// and Firefox's: the replies libxcb makes with it for an X window's
+/// surface are freed by the program's `free`, never the C library's
+/// (guests/c/vkxcbmalloc.c).
+#[test]
+fn alpine_display_vulkan_surface_in_a_program_with_its_own_malloc() {
+    let Some(x) = display_tests() else { return };
+    let root = x11_root("vkxcbmalloc");
+    let prog = build_c_dynamic("vkxcbmalloc", Libc::Musl, true);
+    std::fs::copy(&prog, root.0.join("usr/bin/vkxcbmalloc")).unwrap();
+    let out = display_output(&x, "vkxcbmalloc", &root, &["/usr/bin/vkxcbmalloc"], &FWE_VULKAN, 120);
+    assert_eq!(
+        out,
+        "supported: 1\n\
+         capabilities: 0, extent 64x48\n\
+         the window's replies freed by the program's free: yes\n"
+    );
+}
+
 /// Vulkan's transform feedback on the Mac's GPU, whose driver (MoltenVK)
 /// has none: a vertex shader's outputs are captured in Vulkan's order for
 /// each topology and kind of draw, with instances and a restart; a buffer
@@ -15104,7 +15123,7 @@ fn alpine_display_wine_notepad_in_the_vm() {
             .env("HOME", "/root")
             .env("PATH", "/usr/bin:/bin")
             .env("WINEPREFIX", "/root/.wine")
-            .env("WINEDEBUG", "err+all")
+            .env("WINEDEBUG", "err+all,warn+x11drv,+timestamp,+pid")
             .env("WINEDLLOVERRIDES", "mscoree,mshtml=")
             .env("DISPLAY", x.display());
         Gui::run(name, cmd)
@@ -15517,15 +15536,14 @@ fn alpine_display_chromium_webgl_on_the_gpu() {
 fn alpine_display_firefox_webgl_on_the_gpu() {
     let Some(x) = display_tests() else { return };
     let root = browsers_root("firefox-webgl");
-    // PROBE: what Firefox's graphics probe (gfxtest) reports in the same
-    // environment, and Firefox's own graphics log, for why its WebGL is
-    // llvmpipe's (its processes never load Vulkan's loader; Mesa logs no
-    // EGL).
+    // PROBE: Firefox's graphics probe (gfxtest) on X takes Zink on the
+    // GPU, on Wayland swrast: Mesa's EGL and Vulkan's loader say why.
     let args = su_nobody(&format!(
         "/bin/sh -c 'export VK_DRIVER_FILES=/etc/vulkan/icd.d/fwe_icd.aarch64.json \
          MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=1 \
          MOZ_LOG=GfxInfo:5,WebGL:5; /usr/lib/firefox/gfxtest glx >&2; \
-         echo gfxtest glx: $? >&2; /usr/lib/firefox/gfxtest glx -w >&2; \
+         echo gfxtest glx: $? >&2; EGL_LOG_LEVEL=debug VK_LOADER_DEBUG=error,warn,driver \
+         MESA_DEBUG=1 /usr/lib/firefox/gfxtest glx -w >&2; \
          echo gfxtest glx -w: $? >&2; exec {FIREFOX} file:///tmp/fwe-pages/webgl.html'"
     ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();

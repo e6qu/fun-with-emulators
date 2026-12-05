@@ -2422,7 +2422,9 @@ flowchart TD
     The surface's size is its swapchain's.
   - The library finds xcb, Xlib and libwayland-client, the program's,
     with `dlopen`; it asks fwe for an object's parent and a queue's
-    family.
+    family. It frees xcb's replies with the `free` of the global scope,
+    the one xcb's `malloc` pairs with: the program's own where it has
+    one (Chromium's, Firefox's), not the C library's.
 - **Shaders MoltenVK translates wrong** are rewritten before the driver
   sees them (`vulkan/fixes.rs`), in every module made and every inline
   module of a pipeline's stage, keeping their meaning:
