@@ -2203,6 +2203,31 @@ fn host_stacks(pid: u32) -> String {
     format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr))
 }
 
+/// Wait (up to 30 s) until process `pid` of fwe's, run in `root`, sleeps
+/// in a blocking call, as its `/proc/<pid>/stat` says (state `S`), read by
+/// the root's `cat`.
+fn waits_in_a_call(root: &Path, pid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("--root").arg(root).arg(root.join("bin/cat")).arg(format!("/proc/{pid}/stat"));
+        cmd.env_clear().env("LD_LIBRARY_PATH", "/lib");
+        let out = run_bounded(cmd);
+        let stat = stdout(&out);
+        // The state follows the name, in parentheses.
+        let state = stat.rsplit_once(") ").and_then(|(_, rest)| rest.get(..1));
+        if state == Some("S") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "process {pid} never waits: {stat:?} ({})",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 struct OnAPty {
     master: std::fs::File,
     child: std::process::Child,
@@ -9341,12 +9366,15 @@ fn debian_bash_ctrl_c_ends_the_foreground_program() {
     pty.type_keys(b"echo status=$?\n");
     pty.expect("status=130");
     pty.expect("prompt> ");
-    // A line half typed, then Ctrl+C, once bash reads it (it echoes it):
-    // pressed before bash reads, the terminal drops the line and bash,
-    // between its prompt and its wait for input, takes the interrupt
-    // with no new prompt until the next key, as on Linux.
+    // A line half typed, then Ctrl+C once bash waits for more (it echoed
+    // the line and sleeps in its read): one that comes before (the
+    // terminal dropping the line before bash read it, or between the echo
+    // and the wait) bash takes outside its wait, with no new prompt until
+    // the next key, as on Linux, whose readline prompts again only when
+    // the interrupt ends the wait.
     pty.type_keys(b"half a line");
     pty.expect("half a line");
+    waits_in_a_call(&root, pty.child.id());
     pty.type_keys(b"\x03");
     pty.expect("prompt> ");
     pty.type_keys(b"echo still here\n");
@@ -15734,9 +15762,7 @@ fn alpine_display_chromium_webgl_on_the_gpu() {
          file:///tmp/fwe-pages/webgl.html"
     ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // PROBE: the tab that never loads once the DRM device has its primary
-    // node: every call.
-    let mut gui = Gui::start_traced(&x, "chromium-webgl", &root, "/bin/su", &args, &[], true);
+    let mut gui = Gui::start(&x, "chromium-webgl", &root, "/bin/su", &args, &[]);
     let w = x.window(&mut gui, &["--name", "^fwe-webgl"], 180);
     shows_webgl_on_the_gpu(&x, &w, "chromium-webgl", &mut gui);
 }
