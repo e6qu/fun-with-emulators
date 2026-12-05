@@ -9650,6 +9650,107 @@ fn display_x_window_is_the_macs() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// An X client of fwe's (`guests/c/xwindow.c`) on fwe's display, its
+/// window titled `title`: what it says, a line at a time, and its window.
+struct XWindowClient {
+    child: std::process::Child,
+    said: std::sync::mpsc::Receiver<String>,
+    id: String,
+}
+
+impl XWindowClient {
+    /// The client started in `root` (with `prog` in it), once its window
+    /// is shown.
+    fn start(root: &Path, prog: &Path, title: &str) -> XWindowClient {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_fwe"))
+            .arg("--root")
+            .arg(root)
+            .arg(prog)
+            .args([":0", title])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tx, said) = std::sync::mpsc::channel();
+        let out = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        let mut client = XWindowClient { child, said, id: String::new() };
+        let mapped = client.next(180);
+        assert_eq!(
+            mapped,
+            "mapped",
+            "{title} said {mapped:?}; the display's log:\n{}",
+            display_log()
+        );
+        let deadline = Instant::now() + Duration::from_secs(60);
+        client.id = loop {
+            let windows = display_command("windows");
+            let ours =
+                windows.lines().find(|l| l.ends_with(&format!(" 64x48 shown [xwindow] {title}")));
+            if let Some(line) = ours {
+                break line.split(' ').next().unwrap().to_string();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no window {title} shown; the display has:\n{windows}\nits log:\n{}",
+                display_log()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        client
+    }
+
+    /// Its next line, or "" if none comes in `secs` seconds.
+    fn next(&self, secs: u64) -> String {
+        self.said.recv_timeout(Duration::from_secs(secs)).unwrap_or_default()
+    }
+
+    /// Key `code` typed into its window, and what it says of it.
+    fn typed(&self, code: u32) -> (String, String) {
+        assert_eq!(display_command(&format!("key {} {code}", self.id)), "ok\n");
+        (self.next(30), self.next(30))
+    }
+
+    /// Its window closed, and it ended.
+    fn close(mut self) {
+        assert_eq!(display_command(&format!("close {}", self.id)), "ok\n");
+        assert_eq!(self.next(30), "closed");
+        let status = self.child.wait().unwrap();
+        assert!(status.success());
+    }
+}
+
+/// Keys typed into one X window on fwe's display, then into another, then
+/// into the first again reach each in turn: the keyboard's going to a
+/// window takes it from the one that had it, whose X input focus goes,
+/// so the first asks for it again and its keys are not held for a focus
+/// that never comes (`guests/c/xwindow.c`).
+#[test]
+fn display_keys_reach_each_x_window_typed_into() {
+    if !fetched_program_tests("FWE_DISPLAY_TESTS") {
+        return;
+    }
+    place_xwayland_root();
+    let prog = build_c("xwindow", Libc::Musl, true, true);
+    let root = libc_rootfs(Libc::Musl, "xkeys");
+    let title = |w: &str| format!("fwe-xkeys-{}-{w}", std::process::id());
+    let first = XWindowClient::start(&root, &prog, &title("first"));
+    let second = XWindowClient::start(&root, &prog, &title("second"));
+    let pressed = |code: u32| (format!("key {code} 1"), format!("key {code} 0"));
+    assert_eq!(first.typed(30), pressed(30), "first; the display's log:\n{}", display_log());
+    assert_eq!(second.typed(31), pressed(31), "second; the display's log:\n{}", display_log());
+    assert_eq!(first.typed(32), pressed(32), "first again; the display's log:\n{}", display_log());
+    first.close();
+    second.close();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A trace file of fwe's, printed (its terminal's reads and writes, and
 /// its terminal and signal calls) if the test panics, and removed.
 struct TraceOnFailure(PathBuf);
@@ -15769,10 +15870,15 @@ fn saves_what_is_typed(x: &XServer, w: &Window, gui: &mut Gui, file: &Path, name
         std::thread::sleep(Duration::from_millis(500));
     };
     let after = x.shot(w, &format!("{name}-typed"));
+    // Where fwe's display sent the keys.
+    let display = match x.run {
+        Run::Fwe => format!("\n--- fwe's display's log:\n{}", display_log()),
+        _ => String::new(),
+    };
     assert_eq!(
         saved,
         "typed under fwefwe\n",
-        "{name} saved {saved:?} ({after:?}): {}",
+        "{name} saved {saved:?} ({after:?}): {}{display}",
         gui.report()
     );
 }

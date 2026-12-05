@@ -30,7 +30,10 @@
 //!   are done at the next refresh of the screen after its commit.
 //! - **The seat** ([`seat`]): the pointer's surface is the topmost layer
 //!   under it whose input region holds it; the keyboard's is the focused
-//!   window's, or the topmost popup that grabbed it.
+//!   window's, or the topmost popup that grabbed it. One window has the
+//!   keyboard: the one it leaves is no longer active. Keys for an X window
+//!   wait for X's input focus on it, and are dropped if the keyboard
+//!   leaves it first.
 //! - **The cursor** ([`cursor`]) is the program's, over its surfaces.
 //! - **The clipboard** ([`data`]) is the Mac's pasteboard, both ways.
 //! - **X programs** reach the display's Xwayland ([`xwayland`]), whose
@@ -319,7 +322,7 @@ pub struct State {
     /// Keys for an X window that has the keyboard but not yet X's input
     /// focus: Xwayland gives keys to the window X's focus is on, so they
     /// wait for it.
-    held_keys: Vec<seat::HeldKey>,
+    held_keys: Vec<(WindowId, seat::HeldKey)>,
 }
 
 impl State {

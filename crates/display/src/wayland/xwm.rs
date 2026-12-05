@@ -20,7 +20,8 @@
 //!   ask for none; an override-redirect one (a menu, a tooltip) is shown
 //!   over the toplevel it is transient for, or the one last focused, at
 //!   its place in the root window less that toplevel's. The display's log
-//!   names each X window mapped, the window it became, and each unmapped.
+//!   names each X window mapped, the window it became, each unmapped, and
+//!   where X's input focus goes.
 //! - **Places.** A toplevel's place in the root window is its Mac
 //!   window's on the screen ([`Request::Place`]), so that the menus its
 //!   program places by it are where the program means them.
@@ -636,6 +637,7 @@ impl Xwm {
                 }
             }
             Request::Focus { xid, focused: true } => {
+                eprintln!("fwe-display: X's input focus to X window {xid:#x}");
                 self.focused = Some(xid);
                 self.conn
                     .set_input_focus(InputFocus::POINTER_ROOT, xid, x11rb::CURRENT_TIME)
@@ -661,6 +663,7 @@ impl Xwm {
                 if self.focused != Some(xid) {
                     return Ok(());
                 }
+                eprintln!("fwe-display: X's input focus leaves X window {xid:#x}");
                 self.focused = None;
                 self.conn
                     .set_input_focus(InputFocus::POINTER_ROOT, x11rb::NONE, x11rb::CURRENT_TIME)

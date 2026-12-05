@@ -269,23 +269,35 @@ impl State {
 
     /// Window `window` has the keyboard, or no longer: its program's
     /// surface for keys (its root, or the topmost popup over it that took
-    /// the keyboard) is told.
+    /// the keyboard) is told. One window has it, as the Mac has one key
+    /// window: the one that had it is no longer active (an X window's
+    /// input focus leaves it), so one made active again asks for X's focus
+    /// anew.
     pub(super) fn focus(&mut self, window: WindowId, focused: bool) {
         let top = self.toplevel_of(window);
         if focused {
             // A window the Mac made key as its program closed it has none.
             let Some(target) = self.keyboard_target(top) else { return };
+            if let Some((had, _)) = self.keyboard_in.clone()
+                && had != top
+            {
+                self.focus(had, false);
+            }
             self.keyboard_to(Some((top, target)));
         } else if self.keyboard_in.as_ref().is_some_and(|(w, _)| *w == top) {
             self.keyboard_to(None);
         }
-        if let Some(w) = self.windows.get_mut(&top)
-            && w.activated != focused
+        let x_focus = self.x_focus;
+        let Some(w) = self.windows.get_mut(&top) else { return };
+        let changed = w.activated != focused;
+        w.activated = focused;
+        // An X window made active asks for X's focus unless it has it.
+        if let Some(xid) = w.xid()
+            && (changed || focused && x_focus != Some(xid))
         {
-            w.activated = focused;
-            if let Some(xid) = w.xid() {
-                self.x_requests.push(XRequest::Focus { xid, focused });
-            }
+            self.x_requests.push(XRequest::Focus { xid, focused });
+        }
+        if changed {
             self.configure(top);
         }
     }
