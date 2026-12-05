@@ -376,6 +376,22 @@ fn regions() -> Vec<Region> {
     out
 }
 
+/// The most protection shared region `r` keeps across the move, its
+/// entry's and its mapping's: its most, but never writable and executable
+/// at once, which macOS refuses shared memory (and so a region that is
+/// neither raised to): of the two, what it has now, else writable.
+fn shared_most(r: &Region) -> i32 {
+    const WX: i32 = 2 | 4;
+    let most = r.max & 7;
+    if most & WX != WX {
+        most
+    } else if r.prot & 4 != 0 {
+        most & !2
+    } else {
+        most & !4
+    }
+}
+
 /// A memory entry of region `r`, of its most protection: copy-on-write of
 /// private memory, the memory itself for shared; none for an empty one.
 /// For the moment it is made, a private region is readable (its pages are
@@ -386,7 +402,7 @@ fn entry(r: &Region) -> Result<Option<Port>, String> {
     if r.empty {
         return Ok(None);
     }
-    let during = if r.shared { r.max & 7 } else { r.prot | VM_PROT_READ };
+    let during = if r.shared { shared_most(r) } else { r.prot | VM_PROT_READ };
     let changed = during != r.prot;
     if changed {
         // SAFETY: a protection change of a region of the room, within its
@@ -409,7 +425,7 @@ fn entry(r: &Region) -> Result<Option<Port>, String> {
             &mut size,
             r.start,
             // Its most, which a mapping of it can be given.
-            how | r.max & 7,
+            how | if r.shared { shared_most(r) } else { r.max & 7 },
             &mut port,
             0,
         )
@@ -986,7 +1002,7 @@ fn map_back(regions: &[Region], entries: &[Port]) -> Result<(), String> {
                 0,
                 0,
                 r.prot,
-                r.max,
+                if r.shared { shared_most(r) } else { r.max },
                 inherit,
             )
         };
@@ -1099,6 +1115,26 @@ mod tests {
         assert_eq!(fwe_kernel::mm::region::query(p as u64).unwrap().protection, 1);
         // SAFETY: the entry just made.
         unsafe { mach_port_deallocate(task(), port) };
+    }
+
+    /// A shared region's most is never writable and executable at once:
+    /// of the two, what it has now, else writable.
+    #[test]
+    fn a_shared_regions_most_is_not_writable_and_executable() {
+        let shared = |prot, max| Region {
+            start: 0,
+            len: 0x4000,
+            prot,
+            max,
+            shared: true,
+            tag: 0,
+            empty: false,
+        };
+        assert_eq!(shared_most(&shared(3, 7)), 3);
+        assert_eq!(shared_most(&shared(5, 7)), 5);
+        assert_eq!(shared_most(&shared(0, 7)), 3);
+        assert_eq!(shared_most(&shared(1, 3)), 3);
+        assert_eq!(shared_most(&shared(1, 5)), 5);
     }
 
     #[test]

@@ -4625,7 +4625,7 @@ fn fetch_pinned(name: &str, urls: &[String], sha256_hex: &str, tag: &str) -> Pat
     let part = cache.join(format!("{name}.{tag}.{}-{n}.part", std::process::id()));
     let fetched = urls.iter().any(|url| {
         Command::new("curl")
-            .args(["-fsSL", "--retry", "3", "-o"])
+            .args(["-fsSL", "--retry", "3", "--retry-all-errors", "-o"])
             .arg(&part)
             .arg(url)
             .status_alone()
@@ -14905,46 +14905,53 @@ fn alpine_display_vulkan_through_a_loader_in_the_global_scope() {
 /// fwe (macOS's libraries, Metal's shader compiler among them, work only in
 /// a process exec'd since its fork) and works, whether or not the parent
 /// used the device, its pid, memory and other threads (blocked in a read,
-/// a futex wait and an epoll wait) going on as they were; after an
-/// `execve` its own open works too, and the parent's open
-/// goes on working.
+/// a futex wait and an epoll wait) going on as they were, its heap too
+/// (glibc's and musl's malloc: chunks allocated before the move freed
+/// after it), and memory it shares with its parent stays shared; after an `execve` its own open works too, and the parent's
+/// open goes on working.
 #[test]
 fn gpu_device_across_fork_and_exec() {
     let Some(driver) = mock_vulkan_driver() else { return };
-    let prog = build_c_dynamic("gpufork", Libc::Glibc, true);
-    let root = libc_rootfs(Libc::Glibc, "gpufork");
-    // Inside the root, where `/proc/self/exe` leads back to it.
-    let inside = root.join("gpufork");
-    std::fs::copy(&prog, &inside).unwrap();
-    let run = |args: &[&str]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-        cmd.arg("--root").arg(&root).arg(&inside).args(args).env("FWE_VULKAN_DRIVER", &driver);
-        run_bounded(cmd)
-    };
-    let used = run(&[]);
-    let fresh = run(&["fresh"]);
-    let _ = std::fs::remove_dir_all(&root);
-    assert_eq!(
-        stdout(&used),
-        "parent: the driver works\n\
-         child: inherited open ENODEV, own open works\n\
-         child: pid kept, memory kept, its threads went on\n\
-         exec'd child: its own open works\n\
-         parent: child exit 0, its open works\n",
-        "{}",
-        String::from_utf8_lossy(&used.stderr)
-    );
-    assert_eq!(used.status.code(), Some(0));
-    assert_eq!(
-        stdout(&fresh),
-        "child: own open works\n\
-         child: pid kept, memory kept, its threads went on\n\
-         exec'd child: its own open works\n\
-         parent: child exit 0\n",
-        "{}",
-        String::from_utf8_lossy(&fresh.stderr)
-    );
-    assert_eq!(fresh.status.code(), Some(0));
+    for libc in [Libc::Glibc, Libc::Musl] {
+        let prog = build_c_dynamic("gpufork", libc, true);
+        let root = libc_rootfs(libc, &format!("gpufork-{libc:?}"));
+        // Inside the root, where `/proc/self/exe` leads back to it.
+        let inside = root.join("gpufork");
+        std::fs::copy(&prog, &inside).unwrap();
+        let run = |args: &[&str]| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+            cmd.arg("--root").arg(&root).arg(&inside).args(args).env("FWE_VULKAN_DRIVER", &driver);
+            run_bounded(cmd)
+        };
+        let used = run(&[]);
+        let fresh = run(&["fresh"]);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            stdout(&used),
+            "parent: the driver works\n\
+             child: inherited open ENODEV, own open works\n\
+             child: pid kept, memory kept, its threads went on\n\
+             child: its heap kept and goes on\n\
+             exec'd child: its own open works\n\
+             parent: shared memory written by the moved child\n\
+             parent: child exit 0, its open works\n",
+            "{libc:?}: {}",
+            String::from_utf8_lossy(&used.stderr)
+        );
+        assert_eq!(used.status.code(), Some(0), "{libc:?}");
+        assert_eq!(
+            stdout(&fresh),
+            "child: own open works\n\
+             child: pid kept, memory kept, its threads went on\n\
+             child: its heap kept and goes on\n\
+             exec'd child: its own open works\n\
+             parent: shared memory written by the moved child\n\
+             parent: child exit 0\n",
+            "{libc:?}: {}",
+            String::from_utf8_lossy(&fresh.stderr)
+        );
+        assert_eq!(fresh.status.code(), Some(0), "{libc:?}");
+    }
 }
 
 /// The tests' Mac Vulkan driver (`tests/fake_vulkan_driver.c`), which does
@@ -15517,8 +15524,9 @@ fn alpine_display_firefox_webgl_on_the_gpu() {
     let args = su_nobody(&format!(
         "/bin/sh -c 'export VK_DRIVER_FILES=/etc/vulkan/icd.d/fwe_icd.aarch64.json \
          MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=1 \
-         MOZ_LOG=GfxInfo:5,Widget:5,WebGL:5; /usr/lib/firefox/gfxtest >&2; \
-         echo gfxtest: $? >&2; exec {FIREFOX} file:///tmp/fwe-pages/webgl.html'"
+         MOZ_LOG=GfxInfo:5,WebGL:5; /usr/lib/firefox/gfxtest glx >&2; \
+         echo gfxtest glx: $? >&2; /usr/lib/firefox/gfxtest glx -w >&2; \
+         echo gfxtest glx -w: $? >&2; exec {FIREFOX} file:///tmp/fwe-pages/webgl.html'"
     ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut gui = Gui::start(&x, "firefox-webgl", &root, "/bin/su", &args, &[]);
@@ -15699,7 +15707,9 @@ fn debian_display_zed_edits_a_file() {
         &["/tmp/nobody/project", "/tmp/nobody/project/hello.txt"],
     );
     let mut gui = Gui::start(&x, "zed", &root, "/usr/bin/setpriv", &args, &env);
-    let w = x.window(&mut gui, &["--name", "hello.txt"], 300);
+    // The project's window with the file (Zed can show a window of the
+    // file alone first, and close it as the project's opens).
+    let w = x.window(&mut gui, &["--name", "^project — hello.txt$"], 300);
     saves_what_is_typed(&x, &w, &mut gui, &file, "zed");
 }
 
