@@ -183,6 +183,8 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &crate::vulkan::null::DEVICES,
         &crate::vulkan::null::TEMPLATES,
         &crate::vulkan::hostcopy::HELPERS,
+        &crate::vulkan::transient::IMAGES,
+        &crate::vulkan::transient::LAZY,
     ]);
     v
 }

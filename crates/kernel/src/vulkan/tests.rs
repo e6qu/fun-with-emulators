@@ -2,7 +2,7 @@
 //! each command's type.
 
 use super::generated::{self, MOST_ARGS, cmd};
-use super::{Function, Level, host_names, offered, words};
+use super::{Function, Level, host_names, objects, offered, words};
 use std::ffi::c_void;
 use std::sync::Mutex;
 
@@ -214,7 +214,8 @@ fn the_guest_is_offered_what_fwe_covers_and_the_window_systems() {
             "VK_KHR_get_physical_device_properties2",
             "VK_KHR_surface",
             "VK_KHR_xcb_surface",
-            "VK_KHR_xlib_surface"
+            "VK_KHR_xlib_surface",
+            "VK_KHR_wayland_surface"
         ]
     );
     // Without a surface of no window, no window systems.
@@ -245,7 +246,8 @@ fn the_window_systems_extensions_are_the_drivers_its_built_on() {
             "VK_KHR_surface",
             "VK_KHR_xcb_surface",
             "VK_KHR_get_physical_device_properties2",
-            "VK_KHR_xlib_surface"
+            "VK_KHR_xlib_surface",
+            "VK_KHR_wayland_surface"
         ])),
         names(&[
             "VK_KHR_surface",
@@ -466,4 +468,80 @@ fn a_trace_shows_what_a_command_wrote() {
         w.iter().flat_map(|v| v.to_ne_bytes()).map(|b| format!("{b:02x}")).collect::<String>()
     };
     assert_eq!(got, format!(" {a2:#x}:{}; {a3:#x}:{};", hex(&two), hex(&three)));
+}
+
+/// fwe's own call of a command the driver has under one of its names: the
+/// extension's alias where the program's API version lacks the core name
+/// (MoltenVK below Vulkan 1.2 has only `vkGetBufferDeviceAddressKHR`), the
+/// core name where it has both.
+#[test]
+fn a_command_is_found_under_the_name_the_driver_gave() {
+    unsafe extern "C" fn none(_: *mut c_void, _: *const std::ffi::c_char) -> *const c_void {
+        std::ptr::null()
+    }
+    unsafe extern "C" fn khr() {}
+    unsafe extern "C" fn core() {}
+    let driver = super::driver::Driver {
+        get_instance_proc_addr: none,
+        interface: 7,
+        portability: false,
+        manifest: "mock.json".into(),
+    };
+    let names = [cmd::vkGetBufferDeviceAddress, cmd::vkGetBufferDeviceAddressKHR];
+    let (only_khr, both, neither) = (0x7e57_0001, 0x7e57_0002, 0x7e57_0003);
+    objects::add_for_test(only_khr, &[(cmd::vkGetBufferDeviceAddressKHR, khr as Function)]);
+    objects::add_for_test(
+        both,
+        &[
+            (cmd::vkGetBufferDeviceAddress, core as Function),
+            (cmd::vkGetBufferDeviceAddressKHR, khr as Function),
+        ],
+    );
+    objects::add_for_test(neither, &[]);
+    let found = |h| objects::function_of(&driver, &names, h).map(|(i, f)| (i, f as usize));
+    assert_eq!(found(only_khr), Some((cmd::vkGetBufferDeviceAddressKHR, khr as Function as usize)));
+    assert_eq!(found(both), Some((cmd::vkGetBufferDeviceAddress, core as Function as usize)));
+    assert_eq!(found(neither), None);
+}
+
+/// A structure of type `stype` with `field` (a 32-bit value) after its
+/// header, chained to `next`: as Vulkan lays out the ones `external.rs`
+/// reads.
+fn chained(stype: u32, next: u64, field: u32) -> [u64; 4] {
+    [stype as u64, next, field as u64, 0]
+}
+
+#[test]
+fn memory_and_images_by_descriptor_are_not_the_devices() {
+    use super::external::{allocation, buffer_properties, image_format};
+    let mut w = [0u64; MOST_ARGS];
+    // An image of an opaque descriptor's memory, of a dma-buf's: not
+    // supported; of another handle type, or none: the driver's to answer.
+    for (handle, refused) in [(0x1, true), (0x200, true), (0x10, false)] {
+        let external = chained(1_000_071_000, 0, handle);
+        let info = chained(1_000_059_004, external.as_ptr() as u64, 0);
+        w[1] = info.as_ptr() as u64;
+        assert_eq!(image_format(&w).is_some(), refused, "handle {handle:#x}");
+    }
+    let info = chained(1_000_059_004, 0, 0);
+    w[1] = info.as_ptr() as u64;
+    assert_eq!(image_format(&w), None);
+    // Memory imported from a descriptor, or exported as one: refused.
+    let import = chained(1_000_074_000, 0, 0x1);
+    let allocate = chained(5, import.as_ptr() as u64, 0);
+    assert!(allocation(allocate.as_ptr() as u64).is_some());
+    let export = chained(1_000_072_002, 0, 0x1);
+    let allocate = chained(5, export.as_ptr() as u64, 0);
+    assert!(allocation(allocate.as_ptr() as u64).is_some());
+    let export = chained(1_000_072_002, 0, 0x10);
+    let allocate = chained(5, export.as_ptr() as u64, 0);
+    assert_eq!(allocation(allocate.as_ptr() as u64), None);
+    // A buffer of an opaque descriptor's memory: no features.
+    let info = [1_000_071_002u64, 0, 0, 0x1];
+    let mut properties = [1_000_071_003u64, 0, u64::MAX, u64::MAX];
+    w[1] = info.as_ptr() as u64;
+    w[2] = properties.as_mut_ptr() as u64;
+    assert_eq!(buffer_properties(&w), Some(Ok(0)));
+    assert_eq!(properties[2], 0);
+    assert_eq!(properties[3] as u32, 0);
 }

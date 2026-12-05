@@ -13,6 +13,7 @@ mod gvisor;
 mod json;
 mod pull;
 mod tarlist;
+mod userland;
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -20,23 +21,41 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: fwe [options] <program> [args...]
+usage: fwe -r DIR [command [args...]]
        fwe --pull IMAGE DIR
+       fwe [options] <program> [args...]
 
-Run a Linux arm64 executable, or make a root filesystem to run them in.
+Run Linux arm64 programs on the Mac.
+
+  fwe -r ~/debian              a login shell in the userland ~/debian
+  fwe -r ~/debian apt-get update
+                               a program of its, found in its PATH
+  fwe -r ~/debian 'ls | wc -l' a command line, run by its /bin/sh
+
+A userland is a directory holding a Linux root filesystem and fwe.toml,
+its configuration. `fwe -r ~/debian` or `fwe -r ~/alpine` makes one the
+first time (Debian 13, Alpine 3.24); `fwe --pull IMAGE DIR` makes one of
+any image, or updates one. Its programs run as its root user, with a
+Linux environment of their own: its HOME and SHELL, Linux's PATH, the
+Mac's TERM, fwe.toml's [env] and -e's.
 
 options:
+  -r, --userland DIR
+               run in userland DIR, as a Linux login session does
+  -e, --env NAME=VALUE
+               give the program NAME in its environment (after the rest)
   --strace     trace system calls to standard error
   --strace=failures
                trace only the calls that fail, and fwe's notes
   --strace-file=PATH
                trace to PATH (appended to) instead, every process of the
                run, each line naming its process
-  --root DIR   use DIR as the guest root filesystem
+  --root DIR   use DIR as the guest root filesystem, the program a path
+               on the Mac and the environment fwe's
   --pull IMAGE DIR
                fetch a container image's linux/arm64 variant (alpine,
-               debian:trixie, ghcr.io/owner/name:tag...) and unpack it into
-               DIR, a new or empty directory, for --root
+               debian:trixie, ghcr.io/owner/name:tag...) and make userland
+               DIR of it (a new or empty directory), or update DIR to it
   --host-info  show host features that affect compatibility
   --probe NAME run one host-behaviour probe (diagnostic; used by CI)
   --hv-spike   check that the hypervisor backend can run here: a tiny guest
@@ -132,6 +151,18 @@ fn main() -> ExitCode {
             &args.get(1).map(|a| a.to_string_lossy()).unwrap_or_default(),
         );
     }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        // A process moving into a fresh fwe, and its keeper (see
+        // fwe_native::moving); not for direct use.
+        if args.first().is_some_and(|a| a == "--move-keeper") {
+            fwe_native::moving::keeper();
+        }
+        if args.first().is_some_and(|a| a == "--move-in") {
+            let pid = args.get(1).and_then(|a| a.to_str()?.parse().ok()).unwrap_or(0);
+            fwe_native::moving::arrive(pid);
+        }
+    }
     if args.first().is_some_and(|a| a == "--hv-fork-child") {
         // A fork child of a VM process (see hv::fork); not for direct use.
         fwe_native::hv::fork_child();
@@ -155,6 +186,11 @@ fn main() -> ExitCode {
     let mut asked: Vec<gvisor::Asked> = Vec::new();
     let mut network = String::from("none");
     let mut debug_log: Option<String> = None;
+    // A userland to run in, the command line's variables, and whether the
+    // trace has a file named.
+    let mut userland_dir: Option<PathBuf> = None;
+    let mut extra_env: Vec<(String, String)> = Vec::new();
+    let mut trace_file = false;
     while let Some(arg) = args.peek() {
         match arg.as_bytes() {
             a if gvisor::Asked::of(a).is_some() => asked.extend(gvisor::Asked::of(a)),
@@ -182,6 +218,33 @@ fn main() -> ExitCode {
                     eprintln!("fwe: --strace-file: {e}");
                     return ExitCode::from(2);
                 }
+                trace_file = true;
+            }
+            b"-r" | b"--userland" => {
+                args.next();
+                match args.next() {
+                    Some(dir) => userland_dir = Some(PathBuf::from(dir)),
+                    None => {
+                        eprintln!("fwe: -r needs a directory\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
+                continue;
+            }
+            b"-e" | b"--env" => {
+                args.next();
+                match args.next().map(|a| userland::assignment(&a)) {
+                    Some(Ok(kv)) => extra_env.push(kv),
+                    Some(Err(e)) => {
+                        eprintln!("fwe: {e}\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                    None => {
+                        eprintln!("fwe: -e needs NAME=VALUE\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
+                continue;
             }
             b"--root" => {
                 args.next();
@@ -322,6 +385,46 @@ fn main() -> ExitCode {
         args.next();
     }
     let mut guest_args: Vec<OsString> = args.collect();
+    // A userland's session: its root, its program found there, its
+    // environment and directory.
+    let session = match &userland_dir {
+        Some(_) if options.root.is_some() => {
+            eprintln!("fwe: -r and --root each name the root: give one\n{USAGE}");
+            return ExitCode::from(2);
+        }
+        Some(dir) => {
+            let land = match open_userland(dir) {
+                Ok(land) => land,
+                Err(e) => {
+                    eprintln!("fwe: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let session =
+                match userland::session(&land, &guest_args, &extra_env, |k| std::env::var_os(k)) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("fwe: {e}");
+                        return ExitCode::from(127);
+                    }
+                };
+            options.root = Some(land.root());
+            options.cwd = Some(session.cwd.clone());
+            options.argv0 = Some(session.argv0.clone());
+            guest_args = session.args.clone();
+            // Its trace, in its logs unless a file is named.
+            if options.strace.enabled && !trace_file {
+                let file = land.logs().join("strace");
+                let _ = std::fs::create_dir_all(land.logs());
+                if let Err(e) = fwe_native::trace_to_file(file.as_os_str().as_bytes()) {
+                    eprintln!("fwe: {}: {e}", file.display());
+                    return ExitCode::from(2);
+                }
+            }
+            Some(session)
+        }
+        None => None,
+    };
     if guest_args.is_empty() {
         eprint!("{USAGE}");
         return ExitCode::from(2);
@@ -376,6 +479,11 @@ fn main() -> ExitCode {
             bytes(std::env::var_os("PULSE_COOKIE")),
         )
     };
+    // With fwe's display installed, the guest's display `:0` is fwe's
+    // ([`fwe_kernel::display`]): no host display is relayed, and a guest
+    // given none is given `:0`.
+    let own_display = fwe_kernel::display::addon().is_some();
+    let (host, authority) = if own_display { (None, None) } else { (host, authority) };
     fwe_kernel::x11::set_host(host.as_ref().map(|v| v.as_bytes()), authority.as_deref());
     fwe_kernel::pulse::set_host(named_pulse.as_deref(), pulse_cookie.as_deref());
     // The guest's environment is fwe's, but for the host display, which
@@ -385,7 +493,66 @@ fn main() -> ExitCode {
     // (`XAUTHORITY`, `PULSE_COOKIE`) are fwe's, which sends their cookies
     // itself: their paths are the Mac's, which the guest's root does not
     // have.
-    let env: Vec<OsString> = std::env::vars_os()
+    // With fwe's display, a guest is given it as a Linux session gives its
+    // own: `DISPLAY` `:0`, `WAYLAND_DISPLAY` `wayland-0` and the runtime
+    // directory of its user (root: [`fwe_kernel::host::uid_to_initial`]),
+    // each unless its environment (fwe's, or its userland's) names one;
+    // the runtime directory is made in a root that has none, as
+    // `systemd-logind` makes it.
+    let given = |k: &str| match &session {
+        Some(s) => s.env.iter().any(|(n, _)| n == k),
+        None => std::env::var_os(k).is_some(),
+    };
+    let display_env: Vec<OsString> = if own_display && !options.guest_path {
+        let runtime = fwe_kernel::display::guest_runtime(0);
+        if let Some(root) = &options.root {
+            // (`/run/user` searchable by every user, as `systemd-logind`
+            // has it, and the user's own directory theirs alone.)
+            use std::os::unix::fs::DirBuilderExt;
+            let dir = root.join(std::ffi::OsStr::from_bytes(&runtime[1..]));
+            if let Some(users) = dir.parent() {
+                let _ = std::fs::DirBuilder::new().recursive(true).mode(0o755).create(users);
+            }
+            let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
+        }
+        let runtime: OsString = std::os::unix::ffi::OsStringExt::from_vec(runtime);
+        [
+            ("DISPLAY", OsString::from(":0")),
+            ("WAYLAND_DISPLAY", "wayland-0".into()),
+            ("XDG_RUNTIME_DIR", runtime),
+        ]
+        .into_iter()
+        .filter(|(k, _)| !given(k))
+        .map(|(k, v)| {
+            let mut kv = OsString::from(k);
+            kv.push("=");
+            kv.push(v);
+            kv
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
+    // A userland's session has its own environment, the Mac's display and
+    // sound server named as fwe's environment names them.
+    let host_display = fwe_kernel::x11::host_value().map(|v| {
+        let mut kv = OsString::from("DISPLAY=");
+        kv.push(userland::os(&fwe_kernel::x11::guest_display(v)));
+        kv
+    });
+    let session_env = session.as_ref().map(|s| {
+        let pulse = named_pulse.as_ref().map(|_| {
+            let mut kv = OsString::from("PULSE_SERVER=");
+            kv.push(userland::os(fwe_kernel::pulse::GUEST_SERVER));
+            kv
+        });
+        let mut env = userland::entries(&s.env);
+        env.extend(pulse.filter(|_| !given("PULSE_SERVER")));
+        env.extend(host_display.filter(|_| !given("DISPLAY")));
+        env.extend(display_env.iter().cloned());
+        env
+    });
+    let mut env: Vec<OsString> = std::env::vars_os()
         .skip(usize::from(hosts_first))
         .filter(|(k, _)| options.guest_path || (k != "XAUTHORITY" && k != "PULSE_COOKIE"))
         .map(|(k, v)| {
@@ -402,7 +569,15 @@ fn main() -> ExitCode {
             kv.push(v);
             kv
         })
+        .chain(display_env)
         .collect();
+    // The command line's variables, after the rest.
+    for (k, v) in &extra_env {
+        let name = format!("{k}=");
+        env.retain(|kv| !kv.as_bytes().starts_with(name.as_bytes()));
+        env.push(userland::os(format!("{k}={v}").as_bytes()));
+    }
+    let env = session_env.unwrap_or(env);
 
     // runsc's path is the guest's, in its build's mount (after the choices
     // above, which take a re-executed fwe's program path as theirs).
@@ -413,6 +588,24 @@ fn main() -> ExitCode {
     eprintln!("fwe: {}: {error}", path.display());
     // The shell's "cannot execute" status.
     ExitCode::from(126)
+}
+
+/// Userland `dir`, made the first time from the image its name suggests
+/// ([`userland::default_image`]) where it is missing or empty.
+fn open_userland(dir: &std::path::Path) -> Result<userland::Userland, String> {
+    let empty = std::fs::read_dir(dir).map_or(true, |mut d| d.next().is_none());
+    if empty && let Some(image) = userland::default_image(dir) {
+        eprintln!("fwe: making userland {} from {image}", dir.display());
+        pull::pull(image, dir)?;
+    }
+    if !dir.exists() {
+        return Err(format!(
+            "no userland {}: fwe --pull IMAGE {} makes one",
+            dir.display(),
+            dir.display()
+        ));
+    }
+    userland::Userland::open(dir)
 }
 
 /// The option an fwe starting another fwe gives first: the first entry of

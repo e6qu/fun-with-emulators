@@ -1,9 +1,14 @@
-/* fwe's GPU device across fork and exec: a fork child never calls the
- * Mac's Vulkan driver (its copy of the parent's open and an open of its
- * own fail with ENODEV), whether its parent used the driver or, with
- * `fresh`, never opened the device; after an execve it is a fresh process,
- * whose own open works; the parent's open goes on working. The driver's
- * one ioctl is used directly, its interface from fwe's driver's generated
+/* fwe's GPU device across fork and exec: a fork child's copy of its
+ * parent's open fails with ENODEV (the driver's objects are the parent's),
+ * whether its parent used the driver or, with `fresh`, never opened the
+ * device; its own open works, as fwe moves it into a fresh fwe: its pid,
+ * its memory and its other threads (blocked meanwhile in a read, a futex
+ * wait and an epoll wait, their thread-local values kept) go on as they
+ * were, and its heap: chunks allocated before are kept and freed after, and
+ * it goes on growing; memory it shares with its parent (anonymous, a
+ * memfd's) stays shared. After an execve its own
+ * open works too; the parent's open goes on working. The driver's one
+ * ioctl is used directly, its interface from fwe's driver's generated
  * header.
  *
  * Built freestanding and linked against the target libc's shared library
@@ -13,6 +18,100 @@
 #include "../../driver/vulkan/generated.h"
 
 int execv(const char *path, char *const argv[]);
+int ftruncate(int fd, long len);
+
+#define SYS_memfd_create 279
+#define SHARE_PROT 3 /* PROT_READ | PROT_WRITE */
+#define SHARE_ANON 0x21 /* MAP_SHARED | MAP_ANONYMOUS */
+#define SHARE_FILE 0x01 /* MAP_SHARED */
+void *malloc(unsigned long n);
+void free(void *p);
+
+/* Chunks of the heap the child allocates before the move, of many sizes
+ * (the small ones' records in memory the break grows, as musl's malloc
+ * keeps them; the big ones mapped), every third freed before it. */
+#define CHUNKS 3000
+static unsigned char *chunk[CHUNKS];
+
+static unsigned long chunk_size(int k) { return 16 + (unsigned long)(k * 37) % 4000 + (k % 100 == 0 ? 200000 : 0); }
+
+static void heap_before(void) {
+    for (int k = 0; k < CHUNKS; k++) {
+        chunk[k] = malloc(chunk_size(k));
+        memset(chunk[k], k & 0xff, chunk_size(k));
+    }
+    for (int k = 0; k < CHUNKS; k += 3) {
+        free(chunk[k]);
+        chunk[k] = 0;
+    }
+}
+
+/* After the move: the chunks hold what they held, are freed, and the heap
+ * goes on (more allocated and freed). */
+static int heap_after(void) {
+    int ok = 1;
+    for (int k = 0; k < CHUNKS; k++) {
+        if (!chunk[k]) continue;
+        ok &= chunk[k][0] == (k & 0xff) && chunk[k][chunk_size(k) - 1] == (k & 0xff);
+        free(chunk[k]);
+    }
+    for (int round = 0; round < 3; round++) {
+        for (int k = 0; k < CHUNKS; k++) {
+            chunk[k] = malloc(chunk_size(k + round));
+            ok &= chunk[k] != 0;
+            if (chunk[k]) memset(chunk[k], 1, chunk_size(k + round));
+        }
+        for (int k = 0; k < CHUNKS; k++) free(chunk[k]);
+    }
+    return ok;
+}
+
+/* The child's other threads: each says it is ready, then waits (the move
+ * happens meanwhile) and reports its thread-local value: one in a read of
+ * `wake`, one in a futex wait on `gate`, one in an epoll wait for
+ * `wake_epoll`. */
+static __thread long mine;
+static int ready[2], wake[2], wake_epoll[2];
+static int gate;
+
+#define SYS_epoll_create1 20
+#define SYS_epoll_ctl 21
+#define SYS_epoll_pwait 22
+#define SYS_futex 98
+#define FUTEX_WAIT_PRIVATE 128
+#define FUTEX_WAKE_PRIVATE 129
+
+static void *reader(void *seen) {
+    mine = 77;
+    char c = 'r';
+    write(ready[1], &c, 1);
+    read(wake[0], &c, 1);
+    *(long *)seen = mine;
+    return 0;
+}
+
+static void *futex_waiter(void *seen) {
+    mine = 78;
+    char c = 'f';
+    write(ready[1], &c, 1);
+    while (!__atomic_load_n(&gate, __ATOMIC_SEQ_CST)) syscall(SYS_futex, &gate, FUTEX_WAIT_PRIVATE, 0, 0, 0, 0);
+    *(long *)seen = mine;
+    return 0;
+}
+
+static void *epoll_waiter(void *seen) {
+    mine = 79;
+    int ep = syscall(SYS_epoll_create1, 0);
+    unsigned long ev[2] = {1 /* EPOLLIN */, 0};
+    syscall(SYS_epoll_ctl, ep, 1 /* EPOLL_CTL_ADD */, wake_epoll[0], ev);
+    char c = 'e';
+    write(ready[1], &c, 1);
+    while (syscall(SYS_epoll_pwait, ep, ev, 1, -1, 0, 8) != 1) {
+    }
+    read(wake_epoll[0], &c, 1);
+    *(long *)seen = mine;
+    return 0;
+}
 
 #define ENODEV 19
 #define EPROTO 71
@@ -54,13 +153,45 @@ int main(int argc, char **argv) {
     int fd = fresh ? -1 : open_device();
     if (!fresh) printf("parent: the driver %s\n", outcome(version(fd)));
     fflush(0);
+    /* Memory shared with the child before its fork: anonymous, and a
+     * memfd's; the child writes both after its move. */
+    volatile int *shared_anon = mmap(0, 4096, SHARE_PROT, SHARE_ANON, -1, 0);
+    int mfd = syscall(SYS_memfd_create, "gpufork", 0, 0, 0, 0, 0);
+    ftruncate(mfd, 4096);
+    volatile int *shared_file = mmap(0, 4096, SHARE_PROT, SHARE_FILE, mfd, 0);
     pid_t pid = fork();
     if (pid == 0) {
+        pid_t me = getpid();
+        unsigned long size = 1 << 20;
+        char *heap = malloc(size);
+        memset(heap, 0x5a, size);
+        heap_before();
+        pipe(ready);
+        pipe(wake);
+        pipe(wake_epoll);
+        void *(*waiters[3])(void *) = {reader, futex_waiter, epoll_waiter};
+        pthread_t t[3];
+        long seen[3] = {0, 0, 0};
+        for (int k = 0; k < 3; k++) pthread_create(&t[k], 0, waiters[k], &seen[k]);
+        char c;
+        for (int k = 0; k < 3; k++) read(ready[0], &c, 1);
         long own = version(open_device());
+        write(wake[1], "w", 1);
+        write(wake_epoll[1], "w", 1);
+        __atomic_store_n(&gate, 1, __ATOMIC_SEQ_CST);
+        syscall(SYS_futex, &gate, FUTEX_WAKE_PRIVATE, 1, 0, 0, 0);
+        for (int k = 0; k < 3; k++) pthread_join(t[k], 0);
+        int heap_ok = heap_after();
+        *shared_anon = 41;
+        *shared_file = 42;
+        int went_on = seen[0] == 77 && seen[1] == 78 && seen[2] == 79;
         if (fresh)
             printf("child: own open %s\n", outcome(own));
         else
             printf("child: inherited open %s, own open %s\n", outcome(version(fd)), outcome(own));
+        printf("child: pid %s, memory %s, its threads %s\n", getpid() == me ? "kept" : "changed",
+               heap[0] == 0x5a && heap[size - 1] == 0x5a ? "kept" : "lost", went_on ? "went on" : "lost");
+        printf("child: its heap %s\n", heap_ok ? "kept and goes on" : "lost");
         fflush(0);
         char *again[] = {argv[0], "exec", 0};
         execv("/proc/self/exe", again);
@@ -69,6 +200,8 @@ int main(int argc, char **argv) {
     }
     int status = 0;
     waitpid(pid, &status, 0);
+    printf("parent: shared memory %s\n",
+           *shared_anon == 41 && *shared_file == 42 ? "written by the moved child" : "not shared");
     if (fresh)
         printf("parent: child exit %d\n", (status >> 8) & 0xff);
     else

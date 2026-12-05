@@ -636,8 +636,18 @@ def vkcube_ms(cmd, env=None):
 
 VK_SUBMIT = "Vulkan submission round trip (us)"
 VK_FRAME = "Vulkan frame made and read (us)"
+VK_DRAWS = "Vulkan pass of 100 draws recorded and drawn (us)"
+VK_DRAWS_LAST = "Vulkan pass of 100 draws, flat from the last vertex (us)"
+VK_DRAWS_XFB = "Vulkan pass of 100 draws, captured by transform feedback (us)"
 # Each row's mode of tools/bench/vkbench.c, and its count.
-VKBENCH = {VK_SUBMIT: ("submit", "3000"), VK_FRAME: ("frame", "1000")}
+VKBENCH = {VK_SUBMIT: ("submit", "3000"), VK_FRAME: ("frame", "1000"),
+           VK_DRAWS: ("draws", "1000")}
+# fwe's own on MoltenVK, which has neither natively: under fwe alone,
+# beside VK_DRAWS (the same pass without them), the difference fwe's
+# compute prologue and capture draws.
+VK_MOVE = "fork child's first GPU open, its move into a fresh fwe (us)"
+VKBENCH_FWE = {VK_DRAWS_LAST: ("draws-last", "1000"), VK_DRAWS_XFB: ("draws-xfb", "1000"),
+               VK_MOVE: ("fork-open", "50")}
 
 
 def vulkan(a, fwe, guest_env, results):
@@ -651,16 +661,27 @@ def vulkan(a, fwe, guest_env, results):
     shutil.copy(a.vkbench, os.path.join(root, "tmp/vkbench"))
     guest = guest_env + gpu_env(a.brew) + fwe + ["--root", root, os.path.join(root, "tmp/vkbench")]
     for row, args in VKBENCH.items():
-        results["fwe"][row] = best(lambda: run_bench(guest[:-1], guest[-1], list(args)))
+        # Rounds under fwe and natively in turn: the virtual GPU's speed
+        # drifts over minutes (a native round trip of 29 us in one run, 45
+        # in another), and each side's best is taken from the same span.
+        results["fwe"][row], results["macOS"][row] = best_in_turn(
+            lambda: run_bench(guest[:-1], guest[-1], list(args)),
+            lambda: float(subprocess.run(
+                [a.vkbench_native, *args, os.path.join(a.brew, "lib/libvulkan.1.dylib")],
+                env=icd, check=True, capture_output=True, text=True).stdout.split()[-1]))
         # Where its time goes: the Vulkan commands and their time.
         r = subprocess.run(guest[:2] + ["FWE_TIMING=1"] + guest[2:] + list(args),
                            capture_output=True, text=True, errors="replace", timeout=600)
         for line in r.stderr.splitlines():
             if "timing: exit:" in line:
                 print(f"{row}: {line}", flush=True)
-        results["macOS"][row] = best(lambda: float(subprocess.run(
-            [a.vkbench_native, *args, os.path.join(a.brew, "lib/libvulkan.1.dylib")],
-            env=icd, check=True, capture_output=True, text=True).stdout.split()[-1]))
+    for row, args in VKBENCH_FWE.items():
+        results["fwe"][row] = best(lambda: run_bench(guest[:-1], guest[-1], list(args)))
+        r = subprocess.run(guest[:2] + ["FWE_TIMING=1"] + guest[2:] + list(args),
+                           capture_output=True, text=True, errors="replace", timeout=600)
+        for line in r.stderr.splitlines():
+            if "timing: exit:" in line:
+                print(f"{row}: {line}", flush=True)
     ours = (guest_env + [f"DISPLAY={os.environ['DISPLAY']}"] + gpu_env(a.brew) + fwe
             + ["--root", root, os.path.join(root, "usr/bin/vkcube"), "--wsi", "xcb"] + VKCUBE_ARGS)
     results["fwe"][VKCUBE] = vkcube_ms(ours)
@@ -681,8 +702,22 @@ def best(f, rounds=ROUNDS):
     return min(f() for _ in range(rounds))
 
 
+def best_in_turn(ours, theirs, rounds=ROUNDS):
+    """The best of `rounds` of each of two measurements, taken in turn, so
+    that both see the same span of a machine whose speed drifts."""
+    a, b = [], []
+    for _ in range(rounds):
+        a.append(ours())
+        b.append(theirs())
+    return min(a), min(b)
+
+
 def run_bench(prefix, bench, args):
-    out = subprocess.run(prefix + [bench] + args, check=True, capture_output=True, text=True)
+    out = subprocess.run(prefix + [bench] + args, capture_output=True, text=True)
+    if out.returncode != 0:
+        # What it said, for the failure's report.
+        sys.stderr.write(out.stderr[-4000:])
+        out.check_returncode()
     return float(out.stdout.split()[-1])
 
 

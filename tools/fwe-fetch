@@ -2,8 +2,10 @@
 # fwe-fetch: fetch a Windows program that runs through Wine under fwe, from
 # its publisher's own site, checked against the SHA-256 pinned here.
 #
-#   fwe-fetch NAME DIR     fetch program NAME into DIR/NAME (DIR: a
-#                          directory of a Linux userland, e.g. ~/alpine/root)
+#   fwe-fetch NAME DIR     fetch program NAME into DIR/NAME: DIR a
+#                          directory on the Mac, or a userland (one with an
+#                          fwe.toml, e.g. ~/alpine), whose root user's home
+#                          (/root) it goes into, where `fwe -r DIR` starts
 #   fwe-fetch --list       the programs it knows, and where each comes from
 #
 # Each file is fetched over HTTPS and checked before anything is unpacked
@@ -63,6 +65,13 @@ get() {
 name=$1
 dir=$2
 [ -d "$dir" ] || die "$dir: no such directory"
+# A userland: its root's /root (fwe.toml's `root`, a quoted name).
+if [ -f "$dir/fwe.toml" ]; then
+	root=$(sed -n "s/^root *= *[\"']\([^\"']*\)[\"'].*/\1/p" "$dir/fwe.toml")
+	[ -n "$root" ] || die "$dir/fwe.toml names no root"
+	dir="$dir/$root/root"
+	mkdir -p "$dir"
+fi
 command -v curl >/dev/null 2>&1 || die "curl is needed"
 command -v unzip >/dev/null 2>&1 || die "unzip is needed"
 

@@ -34,6 +34,9 @@ jobs:
       - run: cargo doc --workspace --no-deps --document-private-items --target aarch64-apple-darwin
         env:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private-intra-doc-links
+      # The SPIR-V rewrites' tests compile GLSL and validate what they
+      # make with Khronos' tools.
+      - run: sudo apt-get update -q && sudo apt-get install -qy glslang-tools spirv-tools
       - run: cargo test
 
   # The documents: every Mermaid diagram renders with room in each label
@@ -79,7 +82,9 @@ jobs:
       # The VM backend's tests run on the software stand-in for
       # Hypervisor.framework here, which needs Unicorn; the GPU device's on
       # Vulkan's mock driver (vulkan-tools), which does no GPU work.
-      - run: brew install unicorn vulkan-tools
+      # The SPIR-V rewrites' tests: GLSL compiled, and what they make
+      # validated (glslang, spirv-tools).
+      - run: brew install unicorn vulkan-tools glslang spirv-tools
       - run: cargo build
       - name: Report hypervisor availability (informational)
         run: |
@@ -110,10 +115,12 @@ jobs:
           exit "$status"
       # The rest: the VM's tests ran in the step above. Images pulled from
       # Docker Hub run here only (FWE_PULL_TESTS), not on a development
-      # machine.
+      # machine. DTrace names what closes a descriptor containerd's runc
+      # lost (FWE_WATCH_CLOSES, which takes sudo).
       - run: cargo test -- --skip hv_
         env:
           FWE_PULL_TESTS: "1"
+          FWE_WATCH_CLOSES: "1"
       # Why the host killed a process outright (a lock misused in a signal
       # handler, a guard violation), for a guest that died of SIGKILL.
       - if: failure()
@@ -126,31 +133,7 @@ jobs:
       # with their faulting thread's registers and frames.
       - if: failure()
         run: |
-          python3 - ~/Library/Logs/DiagnosticReports/fwe*.ips <<'PY' || true
-          import json, os, sys
-          shown = 0
-          for f in sorted(sys.argv[1:], key=os.path.getmtime, reverse=True):
-              try:
-                  r = json.loads(open(f).read().split("\n", 1)[1])
-              except (OSError, ValueError, IndexError):
-                  continue
-              imgs, th = r["usedImages"], r["threads"][r["faultingThread"]]
-              frames = [(imgs[fr["imageIndex"]].get("name"), fr.get("symbol"), fr.get("imageOffset", 0))
-                        for fr in th["frames"]]
-              ex = r.get("exception", {})
-              if any(s and "kill_self" in s for _, s, _ in frames):
-                  print(f"{f}: {ex.get('signal')}, the guest's (kill_self)")
-                  continue
-              if shown == 10:
-                  continue
-              shown += 1
-              print(f"=== {f} (parent {r.get('parentProc')} {r.get('parentPid')})")
-              print(ex, r.get("termination", {}).get("indicator"))
-              print("state", {k: v for k, v in th.get("threadState", {}).items()
-                              if k in ("pc", "lr", "sp", "far", "esr", "x")})
-              for name, sym, off in frames[:25]:
-                  print(name, sym, hex(off))
-          PY
+          python3 tools/crash-reports.py ~/Library/Logs/DiagnosticReports/fwe*.ips || true
       # The whole trace of a container engine's step that failed.
       - if: failure()
         uses: actions/upload-artifact@v4
@@ -259,17 +242,18 @@ jobs:
             target/tmp/wine-traces
             target/tmp/samples
 
-  # Linux's graphical programs on the host's display, against a headless X
-  # server (Homebrew's Xvfb, `XVFB`): an X client of fwe's tests, and
-  # fetched roots' programs (FWE_DISPLAY_TESTS, not on a development
-  # machine), Wine's in the VM, driven with xdotool and checked by what
-  # they draw (libX11, `LIBX11`, takes the screenshots). Vulkan's and
-  # OpenGL's on the runner's GPU (Metal), through fwe's Vulkan driver on
-  # MoltenVK: the runner's KosmicKrisp (Homebrew's Mesa, which xorg-server
-  # brings) finds no device on its paravirtual GPU, so MoltenVK is named.
+  # Linux's graphical programs on fwe's own display (`fwe-display`, its X
+  # server the display's Xwayland): X and Wayland clients of fwe's tests,
+  # and fetched roots' programs (FWE_DISPLAY_TESTS, not on a development
+  # machine), Wine's in the VM, driven and checked by what they draw
+  # through the display's test interface. A root's own X server (Alpine's
+  # Xvfb, with GLX) is looked at and typed into with xdotool, its
+  # screenshots taken with libX11 (`LIBX11`). Vulkan's and OpenGL's on the
+  # runner's GPU (Metal), through fwe's Vulkan driver on MoltenVK, named.
   # Their sound, and that of Linux's sound clients (FWE_SOUND_TESTS), on
-  # the Mac's PulseAudio server (Homebrew's, `PULSEAUDIO`), recorded from
-  # its null sink.
+  # fwe's own sound server (`fwe-sound`), recorded from its sink's monitor
+  # through its test interface (the runner has no sound output: the sink
+  # keeps time by the clock).
   display:
     name: Display (macos-26)
     runs-on: macos-26
@@ -287,7 +271,7 @@ jobs:
           path: target/built-apps
           key: built-apps-${{ hashFiles('guests/apps/tauri/**', 'guests/apps/wails/**', 'guests/alpine/fetch/apps.txt') }}
       # Unicorn: the hypervisor stand-in, Wine's VM.
-      - run: brew install xorg-server xdotool unicorn molten-vk vulkan-tools pulseaudio
+      - run: brew install xdotool unicorn molten-vk vulkan-tools
       # The Mac's Vulkan drivers, each one's devices, and whether each has
       # what Zink needs (robustness2's nullDescriptor): a record of the
       # runner, which fails nothing.
@@ -300,11 +284,11 @@ jobs:
           done
       - name: The display and sound tests
         run: |
-          XVFB="$(brew --prefix)/bin/Xvfb"
           LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
           FWE_VULKAN_DRIVER="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
-          PULSEAUDIO="$(brew --prefix pulseaudio)/bin/pulseaudio"
-          export XVFB LIBX11 FWE_VULKAN_DRIVER PULSEAUDIO
+          export LIBX11 FWE_VULKAN_DRIVER
+          # fwe's display and sound add-ons, beside fwe, which starts them.
+          cargo build -p fwe-display -p fwe-sound
           cargo test -p fwe --test guests -- display_ sound_ --skip sound_ --skip with_its_sound --nocapture
           # The tests whose sound is checked, one at a time and after the
           # rest: what they check keeps time (an audio graph's quantum, the
@@ -315,6 +299,15 @@ jobs:
         env:
           FWE_DISPLAY_TESTS: "1"
           FWE_SOUND_TESTS: "1"
+          # The display's Xwayland's calls, for a test's failure report.
+          FWE_DISPLAY_TRACE: "1"
+      # Where fwe itself crashed (tools/crash-reports.py), and the reports
+      # kept with the programs' records.
+      - if: failure()
+        run: |
+          python3 tools/crash-reports.py ~/Library/Logs/DiagnosticReports/fwe*.ips || true
+          mkdir -p target/tmp/display/crash-reports
+          cp ~/Library/Logs/DiagnosticReports/fwe* target/tmp/display/crash-reports/ 2>/dev/null || true
       # What each program said, its calls and its screenshots.
       - if: failure()
         uses: actions/upload-artifact@v4
@@ -323,11 +316,11 @@ jobs:
           path: target/tmp/display
 
   # The README's examples as written (README.md), on XQuartz's own server
-  # (`Xquartz`, as a Mac user's display is), their sound on Homebrew's
-  # PulseAudio (`PULSEAUDIO`), checked by xdotool and screenshots (libX11,
-  # `LIBX11`); its VM examples on the hypervisor stand-in (Unicorn). vkcube
-  # draws through fwe's Vulkan driver on MoltenVK, the Vulkan driver a user
-  # installs.
+  # (`Xquartz`, as a Mac user's display is), their sound on fwe's sound
+  # server (`fwe-sound`, built beside fwe as a user installs it), checked
+  # by xdotool and screenshots (libX11, `LIBX11`); its VM examples on the
+  # hypervisor stand-in (Unicorn). vkcube draws through fwe's Vulkan driver
+  # on MoltenVK, the Vulkan driver a user installs.
   readme:
     name: README examples (macos-26)
     runs-on: macos-26
@@ -340,7 +333,7 @@ jobs:
       # LaunchServices does not know of until it is registered or first
       # opened: a server started before then finds no app and ends.
       - run: /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/Utilities/XQuartz.app
-      - run: brew install xdotool unicorn molten-vk pulseaudio
+      - run: brew install xdotool unicorn molten-vk
       - name: The README's examples
         run: |
           /opt/X11/bin/Xquartz :4 -nolisten tcp > xquartz.log 2>&1 &
@@ -354,8 +347,8 @@ jobs:
           fi
           echo "XQuartz's socket after $i s"
           LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
-          PULSEAUDIO="$(brew --prefix pulseaudio)/bin/pulseaudio"
-          export LIBX11 PULSEAUDIO
+          export LIBX11
+          cargo build -p fwe-sound
           cargo test -p fwe --test guests -- --exact readme_examples --nocapture
         env:
           FWE_README_DISPLAY: ":4"
@@ -542,8 +535,14 @@ jobs:
           sha=$(shasum -a 256 "$src" | cut -d' ' -f1)
           brew tap-new --no-git local/fwe
           tap=$(brew --repository local/fwe)
-          sed -e "s|^  url .*|  url \"file://$src\"|" -e "s|^  sha256 .*|  sha256 \"$sha\"|" \
-            Formula/fwe.rb > "$tap/Formula/fwe.rb"
+          for f in fwe fwe-basic; do
+            sed -e "s|^  url .*|  url \"file://$src\"|" -e "s|^  sha256 .*|  sha256 \"$sha\"|" \
+              "Formula/$f.rb" > "$tap/Formula/$f.rb"
+          done
+          # fwe alone, then fwe with its add-ons in its place.
+          brew install --build-from-source local/fwe/fwe-basic
+          brew test local/fwe/fwe-basic
+          brew uninstall local/fwe/fwe-basic
           brew install --build-from-source local/fwe/fwe
           brew test local/fwe/fwe
           codesign -d --entitlements - "$(brew --prefix)/bin/fwe"

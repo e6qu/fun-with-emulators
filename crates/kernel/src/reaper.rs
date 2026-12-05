@@ -417,17 +417,30 @@ pub fn take_change(sel: Select, peek: bool, stopped: bool, continued: bool) -> O
         return None;
     }
     let mut c = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+    // A stop of a child this process traces is its tracer's to report, as
+    // a ptrace stop ([`untraced`]).
     let i = c.iter().position(|e| {
         sel.matches(e.pid, e.pgid)
-            && (stopped && is_stop(e.status) || continued && e.status == CONTINUED)
+            && (stopped && is_stop(e.status) && untraced(e.pid)
+                || continued && e.status == CONTINUED)
     })?;
     Some(if peek { c[i].clone() } else { c.remove(i) })
+}
+
+/// Whether this process does not trace child `pid`. A child its parent
+/// traces stops for it as a tracee alone: Linux's `wait` hides the
+/// child's group stop from a parent that traces it, which sees the stop
+/// as a ptrace stop ([`crate::ptrace::take_stop`]), so one stop is not
+/// reported twice; its continues are reported as any child's.
+fn untraced(pid: HostPid) -> bool {
+    !crate::ptrace::traces(pid.get())
 }
 
 /// A stop (`stopped`) or continue (`continued`) of fwe's
 /// ([`crate::signote::take_job_change`]) of one of this process's own
 /// children that `sel` matches, not yet reported: taken, unless `peek`.
-/// (A foster child, its creator's child on the host, is its parent's.)
+/// (A foster child, its creator's child on the host, is its parent's; a
+/// stop of one this process traces is a ptrace stop, [`untraced`].)
 pub fn take_own_change(sel: Select, peek: bool, stopped: bool, continued: bool) -> Option<Ended> {
     for pid in own_children() {
         // SAFETY: plain host call.
@@ -436,6 +449,7 @@ pub fn take_own_change(sel: Select, peek: bool, stopped: bool, continued: bool) 
             continue;
         }
         let Some(r) = procreg::read(pid).filter(|r| !r.foster) else { continue };
+        let stopped = stopped && untraced(pid);
         let Some((code, status)) = crate::signote::take_job_change(pid, stopped, continued, peek)
         else {
             continue;

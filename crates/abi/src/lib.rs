@@ -295,6 +295,99 @@ pub mod prctl {
     pub const TASK_COMM_LEN: usize = 16;
 }
 
+/// DRM, the GPUs' devices (`uapi/drm/drm.h`, and the flags of
+/// `drm/drm_ioctl.h` its table of core calls in `drm_ioctl.c` carries).
+pub mod drm {
+    /// The major number of DRM's nodes. A device's primary node's minor is
+    /// its index, its render node's that plus [`RENDER_MINOR_BASE`].
+    pub const MAJOR: u32 = 226;
+    pub const RENDER_MINOR_BASE: u32 = 128;
+
+    /// The ioctls' type, `'d'`.
+    pub const IOCTL_TYPE: u64 = b'd' as u64;
+
+    /// The core calls' numbers.
+    pub const VERSION: u64 = 0x00;
+    pub const GET_UNIQUE: u64 = 0x01;
+    pub const GET_MAGIC: u64 = 0x02;
+    pub const GET_CLIENT: u64 = 0x05;
+    pub const GET_STATS: u64 = 0x06;
+    pub const SET_VERSION: u64 = 0x07;
+    pub const GEM_CLOSE: u64 = 0x09;
+    pub const GEM_FLINK: u64 = 0x0a;
+    pub const GEM_OPEN: u64 = 0x0b;
+    pub const GET_CAP: u64 = 0x0c;
+    pub const SET_CLIENT_CAP: u64 = 0x0d;
+    pub const SET_UNIQUE: u64 = 0x10;
+    pub const AUTH_MAGIC: u64 = 0x11;
+    pub const BLOCK: u64 = 0x12;
+    pub const UNBLOCK: u64 = 0x13;
+    pub const SET_MASTER: u64 = 0x1e;
+    pub const DROP_MASTER: u64 = 0x1f;
+    pub const ADD_DRAW: u64 = 0x27;
+    pub const RM_DRAW: u64 = 0x28;
+    pub const FINISH: u64 = 0x2c;
+    pub const PRIME_HANDLE_TO_FD: u64 = 0x2d;
+    pub const PRIME_FD_TO_HANDLE: u64 = 0x2e;
+    pub const WAIT_VBLANK: u64 = 0x3a;
+    pub const CRTC_GET_SEQUENCE: u64 = 0x3b;
+    pub const CRTC_QUEUE_SEQUENCE: u64 = 0x3c;
+    pub const UPDATE_DRAW: u64 = 0x3f;
+    /// The drivers' own calls: `DRM_COMMAND_BASE` to `DRM_COMMAND_END`.
+    pub const COMMAND_BASE: u64 = 0x40;
+    pub const COMMAND_END: u64 = 0xa0;
+    /// The modesetting calls, `DRM_IOCTL_MODE_GETRESOURCES` to
+    /// `DRM_IOCTL_MODE_DESTROYPROPBLOB`, and those numbered after the sync
+    /// objects'.
+    pub const MODE_GETRESOURCES: u64 = 0xa0;
+    pub const MODE_SETCRTC: u64 = 0xa2;
+    pub const MODE_CURSOR: u64 = 0xa3;
+    pub const MODE_SETGAMMA: u64 = 0xa5;
+    pub const MODE_ATTACHMODE: u64 = 0xa8;
+    pub const MODE_DETACHMODE: u64 = 0xa9;
+    pub const MODE_SETPROPERTY: u64 = 0xab;
+    pub const MODE_PAGE_FLIP: u64 = 0xb0;
+    pub const MODE_DIRTYFB: u64 = 0xb1;
+    pub const MODE_CREATE_DUMB: u64 = 0xb2;
+    pub const MODE_MAP_DUMB: u64 = 0xb3;
+    pub const MODE_DESTROY_DUMB: u64 = 0xb4;
+    pub const MODE_SETPLANE: u64 = 0xb7;
+    pub const MODE_OBJ_SETPROPERTY: u64 = 0xba;
+    pub const MODE_CURSOR2: u64 = 0xbb;
+    pub const MODE_ATOMIC: u64 = 0xbc;
+    pub const MODE_DESTROYPROPBLOB: u64 = 0xbe;
+    pub const SYNCOBJ_CREATE: u64 = 0xbf;
+    pub const SYNCOBJ_SIGNAL: u64 = 0xc5;
+    pub const MODE_CREATE_LEASE: u64 = 0xc6;
+    pub const MODE_REVOKE_LEASE: u64 = 0xc9;
+    pub const SYNCOBJ_TIMELINE_WAIT: u64 = 0xca;
+    pub const SYNCOBJ_TIMELINE_SIGNAL: u64 = 0xcd;
+    pub const MODE_GETFB2: u64 = 0xce;
+    pub const SYNCOBJ_EVENTFD: u64 = 0xcf;
+    pub const MODE_CLOSEFB: u64 = 0xd0;
+    pub const SET_CLIENT_NAME: u64 = 0xd1;
+    pub const GEM_CHANGE_HANDLE: u64 = 0xd2;
+
+    /// The flags of a core call: who it is for.
+    pub const AUTH: u8 = 0x1;
+    pub const MASTER: u8 = 0x2;
+    pub const ROOT_ONLY: u8 = 0x4;
+    pub const RENDER_ALLOW: u8 = 0x20;
+
+    /// Capabilities (`DRM_CAP_*`), and `DRM_CAP_PRIME`'s bits.
+    pub const CAP_PRIME: u64 = 0x5;
+    pub const CAP_TIMESTAMP_MONOTONIC: u64 = 0x6;
+    pub const CAP_SYNCOBJ: u64 = 0x13;
+    pub const CAP_SYNCOBJ_TIMELINE: u64 = 0x14;
+    pub const PRIME_CAP_IMPORT: u64 = 0x1;
+    pub const PRIME_CAP_EXPORT: u64 = 0x2;
+
+    /// The longest name `DRM_IOCTL_SET_CLIENT_NAME` takes.
+    pub const CLIENT_NAME_MAX_LEN: u64 = 64;
+    /// `struct drm_stats`'s size: a count and 15 (value, type) pairs.
+    pub const STATS_SIZE: usize = 8 + 15 * 16;
+}
+
 /// `preadv2`/`pwritev2` flags (`RWF_*`).
 pub mod rwf {
     pub const HIPRI: u64 = 0x01;
@@ -598,6 +691,14 @@ pub mod ioctl {
     pub const TCSETS: u64 = 0x5402;
     pub const TCSETSW: u64 = 0x5403;
     pub const TCSETSF: u64 = 0x5404;
+    /// `tcdrain` (a non-zero argument) or `tcsendbreak` (zero).
+    pub const TCSBRK: u64 = 0x5409;
+    /// `tcflow`: output or input stopped or restarted.
+    pub const TCXONC: u64 = 0x540a;
+    /// `tcflush`: queued input or output thrown away.
+    pub const TCFLSH: u64 = 0x540b;
+    /// POSIX's `tcsendbreak` (its argument in tenths of a second).
+    pub const TCSBRKP: u64 = 0x5425;
     pub const TIOCGPGRP: u64 = 0x540f;
     pub const TIOCSPGRP: u64 = 0x5410;
     pub const TIOCGWINSZ: u64 = 0x5413;
@@ -1004,6 +1105,16 @@ pub mod term {
     pub const TERMIOS_SIZE: usize = 36;
     /// Number of control characters.
     pub const NCCS: usize = 19;
+
+    // `tcflow`'s actions (`TCXONC`'s argument).
+    pub const TCOOFF: u64 = 0;
+    pub const TCOON: u64 = 1;
+    pub const TCIOFF: u64 = 2;
+    pub const TCION: u64 = 3;
+    // `tcflush`'s queues (`TCFLSH`'s argument).
+    pub const TCIFLUSH: u64 = 0;
+    pub const TCOFLUSH: u64 = 1;
+    pub const TCIOFLUSH: u64 = 2;
 
     // c_iflag
     pub const IGNBRK: u32 = 0x0001;

@@ -427,7 +427,7 @@ fn lock_pi(uaddr: u64, private: bool, deadline: Option<Instant>, try_only: bool)
                 Err(e) => return err(e),
             });
         }
-        if crate::thread::deliverable() != 0 {
+        if crate::thread::wait_ends() {
             return gone(place, &mut queues, errno::EINTR);
         }
         let now = Instant::now();
@@ -816,7 +816,7 @@ pub unsafe fn waitv(waiters: u64, nr: u64, flags: u64, timeout: u64, clockid: u6
         if held.iter().any(Held::woken) {
             return done(held, &mut queues, errno::EAGAIN);
         }
-        if crate::thread::deliverable() != 0 {
+        if crate::thread::wait_ends() {
             return done(held, &mut queues, errno::EINTR);
         }
         let now = Instant::now();
@@ -1024,7 +1024,7 @@ pub(crate) fn wait_private_bits(uaddr: u64, val: u32, deadline: Option<Instant>,
         // A condition variable is not interrupted by host signals, so wait in
         // slices and check for a signal for the guest to take, which ends the
         // wait with EINTR as on Linux.
-        if crate::thread::deliverable() != 0 {
+        if crate::thread::wait_ends() {
             return leave(&mut queues, &me, errno::EINTR);
         }
         if crate::thread::pending() & crate::signalfd::watched() != 0 {

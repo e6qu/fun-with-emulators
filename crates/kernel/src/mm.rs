@@ -1325,11 +1325,11 @@ pub mod region {
         /// The most `protection` can become.
         pub max_protection: c_int,
         /// A file (an external pager) backs the region.
-        file_backed: bool,
+        pub file_backed: bool,
         /// The mapping is `MAP_PRIVATE` (inherits by copy). A `MAP_SHARED`
         /// anonymous mapping with a single reference looks private in every
         /// other respect, so this is what tells them apart.
-        private: bool,
+        pub private: bool,
         /// Its memory tag (`vmmap`'s "Memory Tag"): [`crate::room::TAG`]
         /// for the guest's room.
         pub tag: u32,

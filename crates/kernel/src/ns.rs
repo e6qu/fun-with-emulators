@@ -278,7 +278,10 @@ impl Namespaces {
         if flags & CLONE_NEWUSER != 0 {
             let parent = self.user.as_ref().map(|r| (r.dir().to_vec(), r.id()));
             let owner = euid;
-            let ns = crate::userns::UserNs { parent, owner, ..Default::default() };
+            // `setgroups` denied in the parent stays denied (Linux copies
+            // the parent's flags into a new namespace).
+            let setgroups_deny = self.user.as_ref().is_some_and(|r| r.get().setgroups_deny);
+            let ns = crate::userns::UserNs { parent, owner, setgroups_deny, ..Default::default() };
             let made = Arc::new(Record::fresh("user", ns)?);
             set_owner(made.dir(), self.user.as_deref());
             self.user = Some(made);

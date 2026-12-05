@@ -1,10 +1,26 @@
-//! The Mac's PulseAudio server for Linux programs.
+//! Linux programs' PulseAudio server: fwe's own, or the Mac's.
 //!
-//! The server named by fwe's own `PULSE_SERVER` (a Unix socket, `unix:PATH`
-//! or `PATH`), or else the one PulseAudio's library on the Mac finds by
-//! default (`.config/pulse/HOST-runtime/native` in the user's home,
-//! [`server`]), is the guest's system-wide server. A Unix socket the
-//! guest connects by the system server's name, `/run/pulse/native` or
+//! **fwe's own** is its sound add-on, `fwe-sound` ([`crate::addon`]): a
+//! PulseAudio server that plays on the Mac's sound output and records from
+//! its input. Where it is installed beside fwe ([`own_server`]), a Unix
+//! socket the guest connects by a name a Linux client finds its server by
+//! ([`is_guest_name`]: the system server's `/run/pulse/native` or
+//! `/var/run/pulse/native`, or the per-user `/run/user/N/pulse/native` in
+//! the `XDG_RUNTIME_DIR` fwe gives) reaches its socket, `sound/native` in
+//! fwe's directory for the user ([`own_host_socket`]), unless the guest has
+//! a socket of its own there (a PulseAudio or PipeWire it runs itself). A
+//! guest that binds the name binds its own. Its clients' first packets go
+//! as they are: the server takes any client of its socket, which is the
+//! user's, and offers no shared memory. With it, no Mac server is relayed,
+//! and a guest's `PULSE_SERVER` that fwe's environment names is
+//! `unix:/run/pulse/native` ([`GUEST_SERVER`]).
+//!
+//! **The Mac's,** without the add-on: the server named by fwe's own
+//! `PULSE_SERVER` (a Unix socket, `unix:PATH` or `PATH`), or else the one
+//! PulseAudio's library on the Mac finds by default
+//! (`.config/pulse/HOST-runtime/native` in the user's home, [`server`]),
+//! is the guest's system-wide server. A Unix socket the guest connects by
+//! the system server's name, `/run/pulse/native` or
 //! `/var/run/pulse/native`, reaches it ([`host_socket`]). Linux's libpulse
 //! tries that name last, and the guest's `PULSE_SERVER` is
 //! `unix:/run/pulse/native` where fwe's names a server ([`GUEST_SERVER`]).
@@ -24,8 +40,58 @@ use std::sync::OnceLock;
 /// The guest's `PULSE_SERVER`, where fwe's environment names one.
 pub const GUEST_SERVER: &[u8] = b"unix:/run/pulse/native";
 
-/// The guest names of the Mac's server's socket.
+/// The guest names of the system server's socket.
 const GUEST_SOCKETS: [&[u8]; 2] = [b"/run/pulse/native", b"/var/run/pulse/native"];
+
+/// A server's socket in its runtime directory (`pulse` in a per-user
+/// `XDG_RUNTIME_DIR`), and the name of fwe's own server's socket in its
+/// directory.
+const RUNTIME_SOCKET: &[u8] = b"pulse/native";
+pub const OWN_SOCKET: &[u8] = b"native";
+
+/// Whether fwe's own server serves the guest: its add-on is installed
+/// beside fwe.
+pub fn own_server() -> bool {
+    static OWN: OnceLock<bool> = OnceLock::new();
+    *OWN.get_or_init(|| crate::addon::SOUND.installed().is_some())
+}
+
+/// Whether `name` (a guest Unix socket's path) is one a Linux client finds
+/// its server by: the system server's, or a per-user one in the runtime
+/// directory fwe gives, `/run/user/N/pulse/native`.
+pub fn is_guest_name(name: &[u8]) -> bool {
+    if GUEST_SOCKETS.contains(&name) {
+        return true;
+    }
+    let Some(rest) = name.strip_prefix(crate::display::GUEST_RUNTIME) else { return false };
+    let Some(slash) = rest.iter().position(|&b| b == b'/') else { return false };
+    let (uid, file) = rest.split_at(slash);
+    !uid.is_empty() && uid.iter().all(u8::is_ascii_digit) && &file[1..] == RUNTIME_SOCKET
+}
+
+/// The host socket guest name `name` stands for when connecting, if fwe's
+/// own server serves the guest, the name is a server's
+/// ([`is_guest_name`]), and the guest has no socket of its own there
+/// (`own_socket`, asked only then).
+pub fn own_host_socket(name: &[u8], own_socket: impl FnOnce() -> bool) -> Option<Vec<u8>> {
+    if !own_server() {
+        return None;
+    }
+    own_socket_for(name, own_socket)
+}
+
+/// [`own_host_socket`], fwe's own server serving.
+fn own_socket_for(name: &[u8], own_socket: impl FnOnce() -> bool) -> Option<Vec<u8>> {
+    if !is_guest_name(name) || own_socket() {
+        return None;
+    }
+    crate::addon::SOUND.socket()
+}
+
+/// Whether host path `path` is fwe's own server's socket.
+pub fn is_own_socket(path: &[u8]) -> bool {
+    own_server() && crate::addon::SOUND.socket().is_some_and(|s| s == path)
+}
 
 /// The Mac's server as fwe's environment named it: its socket (a host
 /// path; `None` for the one the Mac's library finds), and its cookie's
@@ -44,8 +110,12 @@ static SERVER: OnceLock<Option<Vec<u8>>> = OnceLock::new();
 /// [`named_server`]; `None` for the server and cookie the Mac's PulseAudio
 /// library finds, [`server`], [`cookie_file`]). Set as fwe starts, and
 /// passed on to the fwe a guest's `execve` starts ([`host_server`],
-/// [`host_cookie`]).
+/// [`host_cookie`]). With fwe's own server serving the guest
+/// ([`own_server`]) there is no Mac server to relay: nothing is set.
 pub fn set_host(server: Option<&[u8]>, cookie: Option<&[u8]>) {
+    if own_server() {
+        return;
+    }
     let named = |p: Option<&[u8]>| p.filter(|p| !p.is_empty()).map(<[u8]>::to_vec);
     let _ = NAMED.set(Named { server: named(server), cookie: named(cookie) });
 }
@@ -106,6 +176,12 @@ pub fn host_socket(name: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     server().map(<[u8]>::to_vec)
+}
+
+/// Whether host path `path` is the Mac's server's socket, which fwe
+/// relays guests to.
+pub fn is_host_server(path: &[u8]) -> bool {
+    NAMED.get().is_some() && server().is_some_and(|s| s == path)
 }
 
 /// Whether host path `path` is the Mac's server's socket (once a guest
@@ -298,6 +374,35 @@ mod tests {
         let mut packet = auth(0xc000_0023, 1);
         packet[24] = 9;
         assert!(!changed(&mut Vec::new(), Some(&[0; COOKIE_LEN]), &mut packet.clone()));
+    }
+
+    /// The system server's names, and the per-user one in any user's
+    /// runtime directory, are a server's; other sockets are not.
+    #[test]
+    fn a_servers_guest_names() {
+        assert!(is_guest_name(b"/run/pulse/native"));
+        assert!(is_guest_name(b"/var/run/pulse/native"));
+        assert!(is_guest_name(b"/run/user/0/pulse/native"));
+        assert!(is_guest_name(b"/run/user/1000/pulse/native"));
+        assert!(!is_guest_name(b"/run/user//pulse/native"));
+        assert!(!is_guest_name(b"/run/user/x/pulse/native"));
+        assert!(!is_guest_name(b"/run/user/0/pulse/native2"));
+        assert!(!is_guest_name(b"/run/user/0/wayland-0"));
+        assert!(!is_guest_name(b"/run/user/0/pipewire-0"));
+        assert!(!is_guest_name(b"/tmp/pulse/native"));
+    }
+
+    /// A guest's own socket at a server's name is its own; otherwise the
+    /// name is fwe's server's socket.
+    #[test]
+    fn a_guests_own_server_is_its_own() {
+        let own = crate::addon::SOUND.socket();
+        assert_eq!(own_socket_for(b"/run/user/0/pulse/native", || true), None);
+        assert_eq!(own_socket_for(b"/run/user/0/pulse/native", || false), own);
+        assert_eq!(own_socket_for(b"/run/pulse/native", || false), own);
+        assert_eq!(own_socket_for(b"/var/run/pulse/native", || true), None);
+        assert_eq!(own_socket_for(b"/tmp/x", || panic!("not asked")), None);
+        assert!(own.is_some_and(|o| o.ends_with(b"/sound/native")));
     }
 
     #[test]

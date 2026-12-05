@@ -1709,6 +1709,9 @@ impl<P: Platform> Kernel<P> {
         if let Some(r) = crate::vulkan::device::ioctl(fd, req, arg) {
             return r;
         }
+        if let Some(r) = crate::vulkan::drm::ioctl(fd, req, arg, &self.creds) {
+            return r;
+        }
         if let Some(r) = crate::filestore::io::ioctl(fd, req, arg, &self.creds) {
             return r;
         }
@@ -1782,6 +1785,9 @@ impl<P: Platform> Kernel<P> {
                 ioctl::TCSETS | ioctl::TCSETSW | ioctl::TCSETSF => {
                     crate::term::tcsetattr(fd, req, arg)
                 }
+                ioctl::TCSBRK | ioctl::TCSBRKP => crate::term::tcsbrk(fd, req, arg),
+                ioctl::TCXONC => crate::term::tcxonc(fd, arg),
+                ioctl::TCFLSH => crate::term::tcflsh(fd, arg),
                 ioctl::TIOCSWINSZ => {
                     let ws: Winsize = guest!(uaccess::read(arg));
                     let mut h: libc::winsize = std::mem::zeroed();
@@ -3530,9 +3536,10 @@ fn poll_now(p: &libc::pollfd) -> libc::c_short {
 }
 
 /// The events of `p` the host is asked for: no urgent data (`POLLPRI`,
-/// `POLLRDBAND`) of a file Linux reports none for (all but a device's),
-/// which macOS would report at once for a pipe holding data
-/// ([`linux_revents`]), so that a wait for it waits. A TCP socket's urgent
+/// `POLLRDBAND`) of a file Linux reports none for (all but a device's
+/// other than a terminal), which macOS would report at once for a pipe or
+/// a terminal holding data ([`linux_revents`]), so that a wait for it
+/// waits. A TCP socket's urgent
 /// data the host's `poll` does not report: [`poll_linux`] watches for it.
 fn host_events(p: &mut libc::pollfd) {
     if p.events & (libc::POLLPRI | libc::POLLRDBAND) == 0 {
@@ -3547,15 +3554,25 @@ fn host_events(p: &mut libc::pollfd) {
     if matches!(
         st.st_mode & libc::S_IFMT,
         libc::S_IFREG | libc::S_IFIFO | libc::S_IFDIR | libc::S_IFSOCK
-    ) {
+    ) || is_terminal(&st, p.fd)
+    {
         p.events &= !(libc::POLLPRI | libc::POLLRDBAND);
     }
+}
+
+/// Whether `fd`, of status `st`, is a terminal: a terminal has no urgent
+/// data on Linux (fwe has no pty packet mode), where macOS reports it as
+/// the terminal holds input.
+fn is_terminal(st: &libc::stat, fd: i32) -> bool {
+    // SAFETY: a plain host call on the caller's descriptor.
+    st.st_mode & libc::S_IFMT == libc::S_IFCHR && unsafe { libc::isatty(fd) } == 1
 }
 
 /// What the host reported ready on `p` as Linux reports it. Only a TCP
 /// socket's urgent data is `POLLPRI` there (which the caller adds), and
 /// nothing of these files is `POLLRDBAND`: macOS gives both to a regular
-/// file, to a pipe holding data, and to a pipe or socket that has hung up
+/// file, to a pipe or a terminal holding data, and to a pipe or socket
+/// that has hung up
 /// (NSPR takes `POLLPRI` on its pipe for an error, and Firefox's socket
 /// thread then remakes the pipe for ever). A pipe or FIFO whose writers
 /// have gone with nothing left to read has hung up (`POLLHUP`) but is not
@@ -3575,6 +3592,7 @@ fn linux_revents(p: &mut libc::pollfd) {
     }
     match st.st_mode & libc::S_IFMT {
         libc::S_IFREG => p.revents &= !(libc::POLLPRI | libc::POLLRDBAND),
+        libc::S_IFCHR if is_terminal(&st, p.fd) => p.revents &= !(libc::POLLPRI | libc::POLLRDBAND),
         libc::S_IFIFO => {
             p.revents &= !(libc::POLLPRI | libc::POLLRDBAND);
             let mut queued: libc::c_int = 0;
@@ -4851,6 +4869,38 @@ mod tests {
         assert_eq!(kernel().syscall(nr::UNAME, [&mut u as *mut _ as u64, 0, 0, 0, 0, 0]), 0);
         assert!(u.sysname.starts_with(b"Linux\0"));
         assert!(u.machine.starts_with(b"aarch64\0"));
+    }
+
+    /// A terminal holding input is readable, and has no urgent data, as
+    /// on Linux (where `select`'s exceptional set never holds a terminal):
+    /// a wait for urgent data alone waits out its time.
+    #[test]
+    fn a_terminal_has_no_urgent_data() {
+        let (mut master, mut slave) = (0i32, 0i32);
+        // SAFETY: valid out pointers; the rest are NULL (defaults).
+        let r = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
+        // SAFETY: a write of two bytes to the pty made here.
+        assert_eq!(unsafe { libc::write(master, b"x\n".as_ptr().cast(), 2) }, 2);
+        let mut both =
+            [libc::pollfd { fd: slave, events: libc::POLLIN | libc::POLLPRI, revents: 0 }];
+        assert_eq!(poll_linux(&mut both, 1_000_000_000, false), Ok(1));
+        assert_eq!(both[0].revents, libc::POLLIN);
+        let mut urgent = [libc::pollfd { fd: slave, events: libc::POLLPRI, revents: 0 }];
+        assert_eq!(poll_linux(&mut urgent, 20_000_000, false), Ok(0));
+        // SAFETY: plain host cleanup of the pty made here.
+        unsafe {
+            libc::close(master);
+            libc::close(slave);
+        }
     }
 
     /// Terminal requests on something that is not a terminal fail with

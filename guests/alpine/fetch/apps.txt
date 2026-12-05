@@ -83,6 +83,8 @@ v3.24/main/aarch64/gettext-libs-1.0-r0.apk 4d8b812efcc60a7a643f4e0ba463ef181db76
 v3.24/main/aarch64/glib-2.88.4-r0.apk 0605a48319f3cca14b3d026175fd7c41a28c854632cda48fc12d1a1318ab5919
 v3.24/main/aarch64/glib-dev-2.88.4-r0.apk dfe136b442df575546ce07e1f13b3a892e45eabc2f20ed24a014c53616986e83
 v3.24/community/aarch64/glib-networking-2.80.1-r2.apk 3e07668de529cbb07cce4f05666a63bd2ba9e69c5ecf7e6357d91a25d3f88bf5
+v3.24/community/aarch64/glycin-2.1.5-r0.apk 94457e278f1266ccdcc696c8332f7dda75fd9039be92d92975a0d763dfa9e57a
+v3.24/community/aarch64/glycin-image-rs-2.1.5-r0.apk fde0fba5de115054135ee76cd8b3dc93ebb732894a3cb9dc940235fb5f3abb7d
 v3.24/main/aarch64/gmp-6.3.0-r4.apk 4dab6e86b850fe1b5bc0cf2fac17efa4d7f648bea44f3d9019694cc1e1cb12b7
 v3.24/community/aarch64/gnome-keyring-50.0-r0.apk f938c236ba1edc08d924851a76abbb9c232b6d0c0cbfe839576c89ffc3932c98
 v3.24/main/aarch64/gnutls-3.8.14-r0.apk 08b57e617c3e829736103d62178bf88d7abb5eb0e52e7e98dce65bacf87066a7

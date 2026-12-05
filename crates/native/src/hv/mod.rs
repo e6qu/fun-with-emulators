@@ -138,6 +138,19 @@ pub fn vm_always() -> bool {
 
 /// The leading options every fwe that fwe starts for the guest is given:
 /// `--vm`, the stand-in and the flight recorder, when in use.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+/// The host descriptors a fresh fwe continuing this process takes over,
+/// with their close-on-exec flags, but `skip` (see `fork`).
+pub(crate) fn fork_descriptors(skip: &[i32]) -> Vec<(i32, bool)> {
+    fork::descriptors(skip)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+/// What tells this build of fwe from another, for state it hands itself.
+pub(crate) fn fork_build_id() -> u64 {
+    fork::build_id()
+}
+
 pub fn passed_on() -> Vec<Vec<u8>> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {

@@ -241,7 +241,7 @@ fn fetch_into(
 fn download(url: &str, out: &Path) -> Result<(), String> {
     run(
         Command::new("curl")
-            .args(["-fsSL", "--proto", "=https,file", "--retry", "3"])
+            .args(["-fsSL", "--proto", "=https,file", "--retry", "3", "--retry-all-errors"])
             .args(["--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60"])
             .arg("-o")
             .arg(out)

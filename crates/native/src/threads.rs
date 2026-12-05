@@ -189,7 +189,7 @@ fn fp_controls() -> (u64, u64) {
 }
 
 /// The calling thread's guest thread pointer.
-fn thread_pointer() -> u64 {
+pub(crate) fn thread_pointer() -> u64 {
     let key = (thread_pointer_slot() / 8) as libc::pthread_key_t;
     // SAFETY: `key` is the process-wide key fwe allocated for the slot.
     unsafe { libc::pthread_getspecific(key) as u64 }
@@ -201,4 +201,57 @@ fn set_thread_pointer(tls: u64) {
     let key = (thread_pointer_slot() / 8) as libc::pthread_key_t;
     // SAFETY: `key` is the process-wide key fwe allocated for the slot.
     unsafe { libc::pthread_setspecific(key, tls as *const libc::c_void) };
+}
+
+/// Start a thread of a process that moved into this fwe
+/// ([`crate::moving`]), from its record: its registers, thread pointer and
+/// own state. Whether a host thread runs it.
+pub(crate) fn start_moved(record: Vec<u8>) -> bool {
+    let arg = Box::into_raw(Box::new(record)).cast::<libc::c_void>();
+    // SAFETY: a detached pthread with the default stack; `moved_main`
+    // takes ownership of the boxed record passed as its argument.
+    unsafe {
+        let mut attr: libc::pthread_attr_t = std::mem::zeroed();
+        libc::pthread_attr_init(&mut attr);
+        libc::pthread_attr_setdetachstate(&mut attr, libc::PTHREAD_CREATE_DETACHED);
+        let mut handle: libc::pthread_t = 0;
+        let r = fwe_kernel::host::with_signals_blocked(|| {
+            libc::pthread_create(&mut handle, &attr, moved_main, arg)
+        });
+        libc::pthread_attr_destroy(&mut attr);
+        if r != 0 {
+            drop(Box::from_raw(arg.cast::<Vec<u8>>()));
+            return false;
+        }
+    }
+    true
+}
+
+extern "C" fn moved_main(arg: *mut libc::c_void) -> *mut libc::c_void {
+    // SAFETY: `arg` is the record box handed to `pthread_create`.
+    let record = unsafe { Box::from_raw(arg.cast::<Vec<u8>>()) };
+    trap::install_thread_altstack();
+    crate::interactive();
+    become_moved(&record)
+}
+
+/// The calling host thread becomes the thread of a moved process `record`
+/// describes, and runs it from its registers.
+pub(crate) fn become_moved(record: &[u8]) -> ! {
+    let mut d = fwe_kernel::snapshot::Dec::new(record);
+    let mut regs = fwe_kernel::moving::read_regs(&mut d);
+    let tls = d.u64();
+    fwe_kernel::moving::load_thread(&mut d);
+    let (fpcr, fpsr) = (u64::from(regs.fp.fpcr), u64::from(regs.fp.fpsr));
+    // SAFETY: the guest's floating-point controls, which fwe's own code
+    // runs under too.
+    unsafe { core::arch::asm!("msr fpcr, {}", "msr fpsr, {}", in(reg) fpcr, in(reg) fpsr) };
+    set_thread_pointer(tls);
+    trap::set_guest_x18(regs.x[18]);
+    // What is pending acted on before it goes on; the call it parked on
+    // runs again.
+    crate::KERNEL.deliver_pending(&mut regs);
+    trap::prepare_guest_entry();
+    // SAFETY: `regs` are the thread's as it parked, in the same memory.
+    unsafe { trap::enter_guest_full(&regs) }
 }

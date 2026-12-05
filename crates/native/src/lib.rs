@@ -24,6 +24,8 @@ mod mach;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod mmgroup;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod moving;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod pool;
 pub mod prepare;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -826,11 +828,53 @@ pub fn syscall_gate() -> u64 {
     0
 }
 
+/// The slots a stub uses, kept: [`thread_pointer_slot`]'s,
+/// [`x18_slot`]'s and [`scratch_slots`]'s.
+static TP_SLOT: OnceLock<u32> = OnceLock::new();
+static X18_SLOT: OnceLock<u32> = OnceLock::new();
+static SCRATCH_SLOTS: OnceLock<[u32; rewrite::SCRATCH]> = OnceLock::new();
+
+/// Take the thread-specific data keys whose slots are at byte offsets
+/// `tp`, `x18` and `scratch` for the slots a stub uses: in the new image
+/// of a process that moved ([`moving`]), whose stubs name the old image's
+/// slots. Keys are handed out lowest free first: those below each are
+/// taken and given back, and one already taken fails.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn adopt_slots(tp: u32, x18: u32, scratch: &[u32]) -> Result<(), String> {
+    let scratch: [u32; rewrite::SCRATCH] =
+        scratch.try_into().map_err(|_| "another build's stub slots".to_string())?;
+    let mut want: Vec<libc::pthread_key_t> =
+        [tp, x18].iter().chain(&scratch).map(|&o| (o / 8) as libc::pthread_key_t).collect();
+    want.sort_unstable();
+    let mut spare = Vec::new();
+    let mut got = 0;
+    while got < want.len() {
+        let mut key: libc::pthread_key_t = 0;
+        // SAFETY: creating a key without destructor.
+        if unsafe { libc::pthread_key_create(&mut key, None) } != 0 {
+            return Err("no thread-specific data key left".into());
+        }
+        if want.contains(&key) {
+            got += 1;
+        } else if key > *want.last().expect("keys wanted") {
+            return Err(format!("thread-specific data keys {want:?} are taken here"));
+        } else {
+            spare.push(key);
+        }
+    }
+    for key in spare {
+        // SAFETY: a key made above and used by nothing.
+        unsafe { libc::pthread_key_delete(key) };
+    }
+    let fresh =
+        TP_SLOT.set(tp).is_ok() && X18_SLOT.set(x18).is_ok() && SCRATCH_SLOTS.set(scratch).is_ok();
+    if fresh { Ok(()) } else { Err("the stub slots were taken already".into()) }
+}
+
 /// The host TSD slot holding the guest thread pointer, as a byte offset
 /// from the TSD base that `TPIDRRO_EL0` points to.
 pub fn thread_pointer_slot() -> u32 {
-    static SLOT: OnceLock<u32> = OnceLock::new();
-    *SLOT.get_or_init(|| {
+    *TP_SLOT.get_or_init(|| {
         let mut key: libc::pthread_key_t = 0;
         // SAFETY: creating a key without destructor; it lives forever.
         let r = unsafe { libc::pthread_key_create(&mut key, None) };
@@ -846,8 +890,7 @@ pub fn thread_pointer_slot() -> u32 {
 /// base. Every thread's slot defaults to zero (a fresh pthread key reads NULL),
 /// which matches the guest's initial `x18`, so no per-thread setup is needed.
 pub fn x18_slot() -> u32 {
-    static SLOT: OnceLock<u32> = OnceLock::new();
-    *SLOT.get_or_init(|| {
+    *X18_SLOT.get_or_init(|| {
         let mut key: libc::pthread_key_t = 0;
         // SAFETY: creating a key without destructor; it lives forever.
         let r = unsafe { libc::pthread_key_create(&mut key, None) };
@@ -881,8 +924,7 @@ pub fn parked_slots() -> (u32, u32) {
 /// system call), as byte offsets from the TSD base, within reach of an
 /// `ldr`/`str` with an unsigned offset from it.
 pub fn scratch_slots() -> [u32; rewrite::SCRATCH] {
-    static SLOTS: OnceLock<[u32; rewrite::SCRATCH]> = OnceLock::new();
-    *SLOTS.get_or_init(|| {
+    *SCRATCH_SLOTS.get_or_init(|| {
         std::array::from_fn(|_| {
             let mut key: libc::pthread_key_t = 0;
             // SAFETY: creating a key without destructor; it lives forever.
@@ -1496,6 +1538,9 @@ fn start(
         // A fresh start: what earlier runs left behind and no process holds
         // goes (see `fwe_kernel::shared::collect`).
         fwe_kernel::shared::collect();
+        // fwe's add-ons (its display, its sound server), each if installed
+        // and not running (see `fwe_kernel::addon`).
+        fwe_kernel::addon::start_all();
     }
     let args = &guest_args(args, options);
     fwe_kernel::timing::mark("collect");
@@ -1614,6 +1659,8 @@ fn guest_exe_path(path: &Path, options: &Options, fs: &fwe_kernel::Fs) -> Vec<u8
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn enter(sp: u64, entry: u64) -> Result<std::convert::Infallible, Error> {
     trap::install_handlers();
+    // A fork child of its that opens the GPU moves into a fresh fwe.
+    moving::install();
     // Signals the guest inherits as ignored stay ignored; the rest go to
     // their default action until the guest says otherwise.
     KERNEL.lock().as_mut().unwrap().adopt_host_signals();

@@ -1438,6 +1438,11 @@ pub fn take_stop(wanted: impl Fn(Tracee) -> bool, peek: bool) -> Option<(Tracee,
         if state == STOPPED {
             if !peek {
                 mb.word(W_STATE).store(REPORTED, Ordering::Release);
+                // A process's group stop is reported with it, as Linux's
+                // one stop code is taken once: not again to its parent.
+                if tracee.id == tracee.process.get() {
+                    let _ = crate::signote::take_job_change(tracee.process, true, false, false);
+                }
             }
             return Some((tracee, mb.word(W_STATUS).load(Ordering::Acquire) as i32));
         }

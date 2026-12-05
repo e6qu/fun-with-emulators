@@ -18,9 +18,9 @@
 //! elsewhere, which [`uaccess`] translates.
 
 pub mod acct;
+pub mod addon;
 pub mod aio;
-#[cfg(test)]
-mod alone;
+pub mod alone;
 pub mod anonfd;
 pub mod atime;
 pub mod bpf;
@@ -37,6 +37,7 @@ pub mod cpuid;
 pub mod creds;
 pub(crate) mod deferred;
 pub mod devnodes;
+pub mod display;
 pub mod dnotify;
 pub mod epoll;
 pub mod exclusive;
@@ -82,6 +83,7 @@ pub mod mountapi;
 mod mountops;
 pub mod mounts;
 pub mod mountwatch;
+pub mod moving;
 pub mod mqueue;
 pub mod net;
 pub mod netlink;
@@ -706,8 +708,15 @@ impl<P: Platform> Kernel<P> {
         fdtable::restore(d);
         if !trace_file.is_empty() {
             // The parent's trace file, which this fresh process opens again
-            // (above the guest's descriptors, now placed).
-            let _ = trace::to_file(&trace_file);
+            // (above the guest's descriptors, now placed); a failure said,
+            // as the run's trace goes on without this process.
+            if let Err(e) = trace::to_file(&trace_file) {
+                eprintln!(
+                    "fwe: process {}: its trace file {}: {e}",
+                    crate::host::pid(),
+                    String::from_utf8_lossy(&trace_file)
+                );
+            }
         }
         specialfd::restore(d, snapshot::Restoring::NewProcess);
         signalfd::restore(d);
@@ -1348,6 +1357,12 @@ impl<P: Platform> Kernel<P> {
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
     pub fn complete_syscall(&mut self, regs: &mut Regs, nr: u64, args: &[u64; 6], result: i64) {
+        // The GPU's open in a fork child: the process moves into a fresh
+        // fwe, where the call runs again, and is traced ([`moving`]).
+        if result == fwe_abi::err(moving::MOVE) {
+            moving::asked();
+            return;
+        }
         self.tracer.syscall(nr, args, result);
         // (`restart_syscall`'s own `EINTR` is its answer, not a host's.)
         if result == fwe_abi::err(fwe_abi::errno::EINTR) && nr != fwe_abi::nr::RESTART_SYSCALL {

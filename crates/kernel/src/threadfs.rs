@@ -39,6 +39,11 @@ pub(crate) fn thread_reused() {
     CURRENT.with(|c| c.set(std::ptr::null_mut()));
 }
 
+/// Whether the calling thread has a view of its own.
+pub fn has_own() -> bool {
+    CURRENT.with(|c| !c.get().is_null())
+}
+
 /// Each thread's own view, by thread id.
 static OWNERS: Mutex<Option<HashMap<i32, Own>>> = Mutex::new(None);
 

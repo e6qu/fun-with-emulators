@@ -76,6 +76,11 @@ pub(crate) fn thread_reused() {
     THREAD.with(|t| t.borrow_mut().take());
 }
 
+/// Whether the calling thread has a namespace of its own.
+pub fn has_own() -> bool {
+    THREAD.with(|t| t.borrow().is_some())
+}
+
 /// The calling thread's network namespace, if it is one of fwe's: in a
 /// socket call, the socket's.
 pub fn current() -> Option<Arc<Record<Net>>> {

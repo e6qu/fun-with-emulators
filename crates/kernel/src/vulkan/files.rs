@@ -5,6 +5,14 @@
 //! Vulkan packages (the loader, Mesa's drivers) put theirs in
 //! `/usr/share/vulkan/icd.d`, which stays the rootfs's.
 //!
+//! Mesa's configuration of the GPU's kernel driver is fwe's too: fwe answers
+//! `/etc/drirc` ([`DRICONF`]), the system's driconf file, which names Zink
+//! as the Mesa driver of the render node's kernel driver (`fwe`,
+//! [`super::drm`]): driconf's `dri_driver` option is how Mesa is told the
+//! driver of a kernel driver it has none of its own for. Mesa's files stay
+//! the rootfs's
+//! (`/usr/share/drirc.d`), and a user's settings go in `~/.drirc`.
+//!
 //! The files are fwe's, written once (read-only) to a directory of fwe's
 //! named for their contents, so each build of fwe has its own.
 
@@ -16,6 +24,29 @@ pub const PLACE: &[u8] = b"/etc/vulkan/icd.d";
 pub const MANIFEST: &[u8] = b"fwe_icd.aarch64.json";
 /// The library's name.
 pub const LIBRARY: &[u8] = b"libvulkan_fwe.so";
+
+/// Where the guest finds fwe's driconf file, and its name in fwe's
+/// directory.
+pub const DRICONF: &[u8] = b"/etc/drirc";
+const DRICONF_NAME: &[u8] = b"drirc";
+
+/// The driconf file: Zink, for the render node's kernel driver.
+pub fn driconf() -> Vec<u8> {
+    format!(
+        "<?xml version=\"1.0\" standalone=\"yes\"?>\n\
+         <!-- fwe's GPU: its render node's kernel driver has no Mesa driver of\n     \
+         its own; Mesa draws on it with Zink, on fwe's Vulkan driver. -->\n\
+         <driconf>\n    \
+         <device driver=\"loader\" kernel_driver=\"{}\">\n        \
+         <application name=\"Default\">\n            \
+         <option name=\"dri_driver\" value=\"zink\" />\n        \
+         </application>\n    \
+         </device>\n\
+         </driconf>\n",
+        String::from_utf8_lossy(super::drm::DRIVER)
+    )
+    .into_bytes()
+}
 
 /// The library, built for this fwe (`crates/kernel/build.rs`).
 #[cfg(target_os = "macos")]
@@ -42,7 +73,8 @@ pub fn dir() -> Result<Vec<u8>, i32> {
         return Err(errno::ENODEV);
     }
     let manifest = manifest();
-    let id = fnv(&[LIBRARY_BYTES, &manifest]);
+    let driconf = driconf();
+    let id = fnv(&[LIBRARY_BYTES, &manifest, &driconf]);
     let base = crate::mounts::join(
         &crate::fs::shm::user_dir()?,
         format!("v{}-vulkan-{id:016x}", crate::shared::FORMAT).as_bytes(),
@@ -60,8 +92,12 @@ pub fn dir() -> Result<Vec<u8>, i32> {
     let _ = set_mode(&inner, 0o755);
     let _ = std::fs::remove_dir_all(os(&building));
     std::fs::create_dir_all(os(&inner)).map_err(io)?;
-    for (name, bytes) in [(MANIFEST, &manifest[..]), (LIBRARY, LIBRARY_BYTES)] {
-        let path = crate::mounts::join(&inner, name);
+    for (dir, name, bytes) in [
+        (&inner, MANIFEST, &manifest[..]),
+        (&inner, LIBRARY, LIBRARY_BYTES),
+        (&building, DRICONF_NAME, &driconf[..]),
+    ] {
+        let path = crate::mounts::join(dir, name);
         std::fs::write(os(&path), bytes).map_err(io)?;
         set_mode(&path, 0o444)?;
     }
@@ -109,8 +145,8 @@ fn fnv(parts: &[&[u8]]) -> u64 {
 }
 
 /// Where in fwe's directory of the files guest path `name` is, `name`
-/// being `icd.d` or a name in it (from [`PLACE`]'s parent on): the host
-/// directory and the name in it.
+/// being `icd.d` or a name in it (from [`PLACE`]'s parent on), or
+/// `drirc` ([`DRICONF`]): the host directory and the name in it.
 pub fn place(name: &[u8]) -> Result<(Vec<u8>, Vec<u8>), i32> {
     let base = dir()?;
     match name.strip_prefix(b"icd.d/") {

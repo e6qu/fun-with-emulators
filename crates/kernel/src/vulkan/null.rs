@@ -314,7 +314,7 @@ pub(super) fn call(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
                 (w2[3], w2[4]) = (b, o);
             }
         }
-        cmd::vkCmdBindVertexBuffers2 => {
+        cmd::vkCmdBindVertexBuffers2 | cmd::vkCmdBindVertexBuffers2EXT => {
             if let Some([b, o, s]) = fix_vertex(&d, w[2], w[3], w[4], w[5], &mut copies)? {
                 (w2[3], w2[4], w2[5]) = (b, o, s);
             }
@@ -389,7 +389,8 @@ pub(super) fn features(driver: &Driver, pd: u64, features: u64) {
 
 /// Whether the driver has null descriptors for physical device `pd`.
 fn native(driver: &Driver, pd: u64) -> bool {
-    let Some(f) = objects::function(driver, cmd::vkGetPhysicalDeviceFeatures2, pd) else {
+    let names = [cmd::vkGetPhysicalDeviceFeatures2, cmd::vkGetPhysicalDeviceFeatures2KHR];
+    let Some((index, f)) = objects::function_of(driver, &names, pd) else {
         return false;
     };
     let mut rb2 = [0u64; 4];
@@ -399,9 +400,7 @@ fn native(driver: &Driver, pd: u64) -> bool {
     f2[1] = rb2.as_mut_ptr() as u64;
     // SAFETY: the driver's function for `pd`, given a features structure
     // and a robustness2 one of fwe's, chained.
-    unsafe {
-        generated::call(cmd::vkGetPhysicalDeviceFeatures2, f, &words(&[pd, f2.as_mut_ptr() as u64]))
-    };
+    unsafe { generated::call(index, f, &words(&[pd, f2.as_mut_ptr() as u64])) };
     (rb2[3] & 0xffff_ffff) != 0
 }
 
@@ -434,35 +433,40 @@ pub(super) fn device_wants(driver: &Driver, pd: u64, chain: u64) -> bool {
 }
 
 /// A call of the device's function `index` with `args`.
-fn device_call(driver: &Driver, device: u64, index: usize, args: &[u64]) -> Result<u64, i32> {
+pub(super) fn device_call(
+    driver: &Driver,
+    device: u64,
+    index: usize,
+    args: &[u64],
+) -> Result<u64, i32> {
     let f = objects::function(driver, index, device).ok_or(errno::EINVAL)?;
     // SAFETY: the driver's function for the device, with arguments of
     // fwe's own built for it.
     Ok(unsafe { generated::call(index, f, &words(args)) })
 }
 
-fn vk_ok(r: u64) -> Result<(), i32> {
+pub(super) fn vk_ok(r: u64) -> Result<(), i32> {
     if r as u32 as i32 == result::SUCCESS { Ok(()) } else { Err(errno::ENOMEM) }
 }
 
 #[repr(C)]
-struct BufferInfo {
-    s_type: u32,
-    next: u64,
-    flags: u32,
-    size: u64,
-    usage: u32,
-    sharing: u32,
-    families: u32,
-    family_list: u64,
+pub(super) struct BufferInfo {
+    pub s_type: u32,
+    pub next: u64,
+    pub flags: u32,
+    pub size: u64,
+    pub usage: u32,
+    pub sharing: u32,
+    pub families: u32,
+    pub family_list: u64,
 }
 
 #[repr(C)]
-struct AllocateInfo {
-    s_type: u32,
-    next: u64,
-    size: u64,
-    type_index: u32,
+pub(super) struct AllocateInfo {
+    pub s_type: u32,
+    pub next: u64,
+    pub size: u64,
+    pub type_index: u32,
 }
 
 #[repr(C)]
@@ -509,10 +513,10 @@ struct ImageViewInfo {
 
 #[repr(C)]
 #[derive(Default)]
-struct Requirements {
-    size: u64,
-    alignment: u64,
-    type_bits: u32,
+pub(super) struct Requirements {
+    pub size: u64,
+    pub alignment: u64,
+    pub type_bits: u32,
 }
 
 #[repr(C)]
@@ -540,9 +544,18 @@ const R32_UINT: u32 = 98;
 
 /// Memory of `bits` the process can write (to zero it): host-visible and
 /// coherent.
-fn host_memory(driver: &Driver, pd: u64, bits: u32) -> Result<u32, i32> {
-    let f = objects::function(driver, cmd::vkGetPhysicalDeviceMemoryProperties, pd)
-        .ok_or(errno::EINVAL)?;
+pub(super) fn host_memory(driver: &Driver, pd: u64, bits: u32) -> Result<u32, i32> {
+    const WANT: u32 = 0x2 | 0x4; // host-visible, host-coherent
+    let types = memory_types(driver, pd).ok_or(errno::EINVAL)?;
+    (0..types.len() as u32)
+        .find(|&i| bits >> i & 1 == 1 && types[i as usize] & WANT == WANT)
+        .ok_or(errno::ENOMEM)
+}
+
+/// The property flags of each memory type of physical device `pd`, by
+/// index.
+pub(super) fn memory_types(driver: &Driver, pd: u64) -> Option<Vec<u32>> {
+    let f = objects::function(driver, cmd::vkGetPhysicalDeviceMemoryProperties, pd)?;
     // SAFETY: zeroed bytes are a valid `MemoryProperties`.
     let mut props: MemoryProperties = unsafe { std::mem::zeroed() };
     // SAFETY: the driver's function for `pd`, with an out-parameter of
@@ -554,10 +567,7 @@ fn host_memory(driver: &Driver, pd: u64, bits: u32) -> Result<u32, i32> {
             &words(&[pd, &mut props as *mut MemoryProperties as u64]),
         )
     };
-    const WANT: u32 = 0x2 | 0x4; // host-visible, host-coherent
-    (0..props.type_count.min(32))
-        .find(|&i| bits >> i & 1 == 1 && props.types[i as usize][0] & WANT == WANT)
-        .ok_or(errno::ENOMEM)
+    Some(props.types[..props.type_count.min(32) as usize].iter().map(|t| t[0]).collect())
 }
 
 /// Allocate memory for `req`, zeroed: its handle.

@@ -223,6 +223,55 @@ pub fn whole(id: u64, len: u64, read_only: bool) -> Result<Option<OwnedFd>, i32>
     object(id, 0, read_only, true)
 }
 
+/// A descriptor of the object of data `id`'s first extent, for a process
+/// of the host's that maps the rest by name ([`map_for_host`]), for
+/// reading and writing unless `read_only`; made if it was not.
+pub fn first_object(id: u64, read_only: bool) -> Result<OwnedFd, i32> {
+    object(id, 0, read_only, true)?.ok_or(fwe_abi::errno::EIO)
+}
+
+/// For a process of the host's (fwe's display): a mapping of the first
+/// `len` bytes of the file whose first extent's object `first` is (as
+/// [`first_object`] handed it), to read: each extent's object mapped at
+/// the file's own offsets, by name past the first, and zeroes where the
+/// file holds nothing (an extent never made). `EINVAL` for a descriptor
+/// of another object.
+#[cfg(target_os = "macos")]
+pub fn map_for_host(first: i32, len: u64) -> Result<crate::hostmap::HostMap, i32> {
+    let (kind, named, _) = crate::memobj::identify(first).ok_or(fwe_abi::errno::EINVAL)?;
+    let (id, k) = of_object(named);
+    if kind != KIND || k != 0 || len == 0 || len > SIZE {
+        return Err(fwe_abi::errno::EINVAL);
+    }
+    let whole = len.div_ceil(PAGE) * PAGE;
+    let map = crate::hostmap::HostMap::anonymous(whole as usize, libc::PROT_READ)
+        .map_err(|e| e.linux())?;
+    let mut k = 0;
+    loop {
+        let (start, end) = extent(id, k);
+        if start >= whole {
+            break;
+        }
+        let end = end.min(whole);
+        let held = if k == 0 {
+            None
+        } else {
+            match object(id, k, true, false)? {
+                Some(fd) => Some(fd),
+                None => {
+                    k += 1;
+                    continue;
+                }
+            }
+        };
+        let fd = held.as_ref().map_or(first, |fd| fd.as_raw_fd());
+        map.share_over_at(start as usize, (end - start) as usize, fd, start, libc::PROT_READ)
+            .map_err(|e| e.linux())?;
+        k += 1;
+    }
+    Ok(map)
+}
+
 /// A descriptor of the object whose identity is `object`
 /// ([`crate::memobj::identify`]'s), for reading and writing.
 pub fn open_object(object: u64) -> Result<OwnedFd, i32> {

@@ -775,7 +775,7 @@ fn read_events(fd: i32, buf: u64, len: u64, wait: bool) -> Option<i64> {
             None if !out.is_empty() => break,
             None if nonblock => return Some(err(errno::EAGAIN)),
             None => {
-                if crate::thread::deliverable() != 0 {
+                if crate::thread::wait_ends() {
                     return Some(err(errno::EINTR));
                 }
                 let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };

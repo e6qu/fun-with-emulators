@@ -1461,7 +1461,7 @@ the flags and pid arguments need translating:
 | `WCONTINUED` | 8 | `0x10` | translated |
 | `__WALL`, `__WCLONE`, `__WNOTHREAD` | select which children | none | accepted; every child is an fwe process, so they change nothing |
 | a reaper's `wait` | its children and adopted orphans | its children only | its host children, then the orphans fwe recorded for it ([orphans and reapers](#orphans-and-reapers)) |
-| a tracer's `wait` | its tracees' stops and ends | its children only | tracees' stops and ends from their mailboxes first ([ptrace](#ptrace)), then its children as any parent's `wait` finds them (adopted and `CLONE_PARENT` ones too) |
+| a tracer's `wait` | its tracees' stops and ends; a traced child's group stop only as its trace stop | its children only | tracees' stops and ends from their mailboxes first ([ptrace](#ptrace)), then its children as any parent's `wait` finds them (adopted and `CLONE_PARENT` ones too), but for the group stops of those it traces |
 | `waitid(P_PIDFD, fd)` | the process a pidfd names | none | `P_PID` of the host pid the descriptor names; with `PIDFD_NONBLOCK` as `WNOHANG`, `EAGAIN` when nothing changed |
 
 What comes back (the status word, `rusage`, `SIGCHLD`):
@@ -1769,9 +1769,25 @@ other arguments, and Unix-socket names macOS does not support:
 #### Displays
 
 A Linux program draws through an X server (or a Wayland compositor) it
-reaches by a Unix socket. macOS has no Linux display of its own, but runs
-X servers: XQuartz on the screen, Xvfb without one. fwe hands the guest
-the one fwe's own `DISPLAY` names (`crates/kernel/src/x11.rs`):
+reaches by a Unix socket. macOS has no Linux display of its own. fwe's
+display add-on (`fwe-display`, installed beside fwe) is one: a Wayland
+compositor whose windows are the Mac's, with Xwayland, run by fwe in a
+userland of its own (`~/Library/Caches/fwe/xwayland`, made from Alpine's
+image with `apk` under fwe as an X client first connects) as its X
+server `:0` (`crates/kernel/src/display.rs`); a Wayland program's
+selection and an X program's `CLIPBOARD` are the Mac's pasteboard, both
+ways. Where it is installed, a guest's
+`/tmp/.X11-unix/X0` and `/run/user/UID/wayland-0` reach it (unless the
+guest's root has a socket of its own there); a guest is given
+`DISPLAY=:0`, `WAYLAND_DISPLAY=wayland-0` and `XDG_RUNTIME_DIR=/run/user/0`
+(its user's, made in its root if missing, `/run/user` open to every user
+as `systemd-logind` makes it), as a Linux session gives them, unless
+fwe's environment names its own; and no host X server is relayed. Both
+sockets are in fwe's directory for the Mac user, and every guest user is
+the Mac user, so a program of any guest user (a browser run as `nobody`)
+is let in, by Xwayland too. Without it, macOS runs X servers (XQuartz on the
+screen, Xvfb without one), and fwe hands the guest the one fwe's own
+`DISPLAY` names (`crates/kernel/src/x11.rs`):
 
 | Linux | macOS | fwe |
 |---|---|---|
@@ -1787,14 +1803,21 @@ the one fwe's own `DISPLAY` names (`crates/kernel/src/x11.rs`):
 
 A Linux program plays sound through a sound server it reaches by a Unix
 socket (PulseAudio, or PipeWire's PulseAudio layer), or through ALSA's
-devices. macOS has neither, but runs PulseAudio (Homebrew's, playing on
-CoreAudio). fwe hands the guest the Mac's server as the system-wide one
-(`crates/kernel/src/pulse.rs`):
+devices. macOS has neither: its sound is CoreAudio's. fwe's sound add-on
+(`fwe-sound`, installed beside fwe, `crates/sound`) is a PulseAudio
+server: it speaks PulseAudio's native protocol, plays on the Mac's
+default output and records from its default input, following the device
+the Mac's settings choose as it changes. Where it is installed, the
+guest's PulseAudio sockets reach it (unless the guest's root has a socket
+of its own there), and no other server is relayed. Without it, macOS
+runs PulseAudio (Homebrew's, playing on CoreAudio), and fwe hands the
+guest that server as the system-wide one (`crates/kernel/src/pulse.rs`):
 
 | Linux | macOS | fwe |
 |---|---|---|
-| a client finds its server by `PULSE_SERVER`, its user's runtime directory, then the system server's socket `/run/pulse/native` | Homebrew's server's socket at `~/.config/pulse/HOST-runtime/native`, or where `PULSE_SERVER` names one | the system server's socket, `/run/pulse/native` or `/var/run/pulse/native`, in any root, reaches the Mac's server: the one fwe's `PULSE_SERVER` names (a Unix socket), else the default one; where fwe's names one, the guest's `PULSE_SERVER` is `unix:/run/pulse/native` |
-| the client's `AUTH`: its cookie, and shared memory and memfds offered for the sound | the server knows a client only by its cookie (it takes no socket credentials), and maps no segment of fwe's | the first packet goes with the Mac user's cookie (fwe's `PULSE_COOKIE`, else `.config/pulse/cookie` in the user's home) and no shared memory offered: the sound travels over the socket; the guest's environment has no `PULSE_COOKIE` of fwe's, a path of the Mac's |
+| a client finds its server by `PULSE_SERVER`, its user's runtime directory (`$XDG_RUNTIME_DIR/pulse/native`), then the system server's socket `/run/pulse/native` | fwe's server's socket, in fwe's directory for the user; without it, Homebrew's server's socket at `~/.config/pulse/HOST-runtime/native`, or where `PULSE_SERVER` names one | the system server's socket (`/run/pulse/native`, `/var/run/pulse/native`) and each user's runtime directory's (`/run/user/UID/pulse/native`), in any root, reach fwe's server. Without it, the system server's socket reaches the Mac's server: the one fwe's `PULSE_SERVER` names (a Unix socket), else the default one. Where fwe's environment names a server, the guest's `PULSE_SERVER` is `unix:/run/pulse/native` |
+| the client's `AUTH`: its cookie, and shared memory and memfds offered for the sound | fwe's server takes any client of its socket, which only the user reaches; Homebrew's knows a client only by its cookie (it takes no socket credentials), and maps no segment of fwe's | fwe's server: the first packet goes as it is, and the server accepts no shared memory: the sound travels over the socket. The Mac's: the first packet goes with the Mac user's cookie (fwe's `PULSE_COOKIE`, else `.config/pulse/cookie` in the user's home) and no shared memory offered. The guest's environment has no `PULSE_COOKIE` of fwe's, a path of the Mac's |
+| a server's sinks and sources: a sink for each output device, its monitor source, a source for each input | the default output and input devices, chosen in System Settings, each of its own format | fwe's server: one sink, `fwe`, on the default output, its monitor `fwe.monitor` exactly what the sink plays, and one source, `fwe.input`, the default input; a stream of any of PulseAudio's sample formats and rates and up to 32 channels, converted to the sink's 32-bit float stereo at 48 kHz, which CoreAudio converts to the device's |
 | ALSA's programs: a device in `/dev/snd`, or ALSA's PulseAudio plugin (`-D pulse`) | no ALSA | no `/dev/snd`: they play through the plugin |
 | PipeWire's programs: the PipeWire daemon, which plays on ALSA or forwards to a PulseAudio server (`libpipewire-module-pulse-tunnel`) | none | the daemon in the guest, with its PulseAudio tunnel to the system server's socket |
 
@@ -1881,8 +1904,9 @@ native one is.
 **`uid_map`, `gid_map`** are written once, with Linux's rules: no
 privilege needed, at most 340 lines, each extent within one of the parent
 namespace's (`EPERM` for any writer), an unprivileged writer its own id
-only, `gid_map` after `setgroups` `deny`. The initial namespace's maps
-read as identity (writes `EPERM`).
+only, `gid_map` after `setgroups` `deny`. A new namespace starts with
+its parent's `setgroups`, and `deny` is never allowed again (`EPERM`).
+The initial namespace's maps read as identity (writes `EPERM`).
 
 **A network namespace** has a loopback interface, down until brought up,
 and the links made in it: veth pairs and bridges
@@ -2274,7 +2298,15 @@ numbers mean nothing there. fwe keeps its own:
   | a command, run by the driver in the process | its arguments packed into words and passed with one ioctl; fwe calls the Mac driver's function for it with them, in the same process, the guest's pointers the driver's to read and write |
   | the driver's descriptors and threads, in the process | the Mac driver's descriptors kept out of the guest's descriptor range; its threads take no signal of the guest's |
   | a swapchain of an X window (xcb, Xlib) | the Mac driver's swapchain of no window; each frame copied to the window with `xcb_put_image` |
+  | a swapchain of a Wayland surface | the Mac driver's swapchain of no window; each frame copied to a `wl_shm` buffer the compositor has released, attached and committed, paced by its frame callbacks in the FIFO modes |
+  | a process forked to use the GPU in (Chromium's GPU process, forked from its zygote) | a host fork child cannot use the Mac's libraries (Metal's shader compiler is out of its reach) until it is exec'd: its first open of the device moves it into a fresh fwe, exec'd in place with its pid, memory, threads and kernel state kept, about 7 ms once ([architecture.md](architecture.md#moving-into-a-fresh-fwe)); its copies of its parent's opens fail with `ENODEV` |
+  | a GPU's DRM device, its primary node `/dev/dri/card0` and render node `/dev/dri/renderD128`, with its device in `/sys`, which libdrm, Mesa and WebKit find a GPU by | fwe's device on the faux bus (`fwe-gpu`), its nodes 226:0 and 226:128, answering as Linux's DRM core does for a driver without buffers, sync objects or modesetting, whose master is the display (the Mac's); the Vulkan device names them (`VK_EXT_physical_device_drm`), and fwe's `/etc/drirc` names Zink as Mesa's driver for their kernel driver, so Mesa draws OpenGL on the render node with Zink, as Mesa's EGL on Wayland takes it from the display's `linux-dmabuf` feedback |
+  | memory shared as a descriptor (`VK_KHR_external_memory_fd`: opaque descriptors, dma-bufs) | none: the Mac's GPU memory is not a descriptor's; the extension is offered with no handle type, and an import or export fails |
   | robustness2's null descriptors | the Mac driver's, or stand-ins of fwe's where it has none (MoltenVK) |
+  | the lazily allocated memory types of every transient attachment | the Mac driver's, or added by fwe where it leaves them out (MoltenVK, for an input attachment): such an image bound to lazily allocated memory is bound to device-local memory fwe allocates for it |
+  | a primitive's flat values from its last vertex (`VK_EXT_provoking_vertex`) | the Mac driver's, or fwe's where it has only the first (MoltenVK, Metal taking the first vertex's): such a draw is drawn with each primitive's vertices rotated, its last first, the indexed and indirect ones' lists made by a compute shader of fwe's before the render pass |
+  | a vertex shader's outputs captured into buffers (`VK_EXT_transform_feedback`) | the Mac driver's, or fwe's where it has none (MoltenVK): a capture pipeline of fwe's stores each captured output through buffer addresses, from the vertices compute shaders of fwe's unrolled in Vulkan's order before the render pass, and the space, counters and queries they accounted in order |
+  | a SPIR-V shader the Mac's driver translates to Metal | MoltenVK translates it; fwe first rewrites what MoltenVK's translation gets wrong, keeping its meaning (a composite argument passed through a copy of the caller's, an array copied element by element; a location split into components between the vertex and fragment shaders made whole on both sides) |
   | host image copy, as the driver's image format queries report it | offered for an image only as the Mac driver's memory requirements back it: MoltenVK's give a depth-stencil attachment with host transfer no memory type, so fwe reports that unsupported, and reports host transfer as costly where it moves an image out of private memory |
   | the device after `fork` | unusable in the child (macOS's libraries do not work there): its calls `ENODEV` until it calls `execve` |
 
@@ -2716,10 +2748,12 @@ the array goes to the host `poll` with its bits translated as above, and
 the answer is corrected where macOS's differs from Linux's:
 
 - macOS gives `POLLPRI` and `POLLRDBAND` to a regular file, to a pipe
-  holding data and to anything hung up, where Linux gives `POLLPRI` only
-  for a TCP socket's urgent data (NSPR takes it on its pipe for an error,
-  and Firefox's socket thread then remakes the pipe for ever), so fwe
-  asks the host for neither and drops them from its answer.
+  or a terminal holding data and to anything hung up, where Linux gives
+  `POLLPRI` only for a TCP socket's urgent data (NSPR takes it on its
+  pipe for an error, and Firefox's socket thread then remakes the pipe
+  for ever; readline's `select` of a terminal in its exceptional set
+  would count it twice), so fwe asks the host for neither and drops them
+  from its answer.
 - The host's `poll` does not report urgent data, so while it waits the
   thread's kqueue watches each TCP socket asked for `POLLPRI` with
   `EVFILT_EXCEPT`/`NOTE_OOB` (as `epoll` does), and the wait ends when it
@@ -2747,8 +2781,8 @@ the answer is corrected where macOS's differs from Linux's:
   eventfd that can be written is writable (its pipe's read end never is
   to the host).
 
-`pselect6` turns its exception set into `POLLPRI`, so it sees a pipe
-holding data as Linux does, not exceptional; it reads at most 1024
+`pselect6` turns its exception set into `POLLPRI`, so it sees a pipe or
+a terminal holding data as Linux does, not exceptional; it reads at most 1024
 descriptors and fails with `EBADF` for one of fwe's own. Both write back
 the time left unless the personality has `STICKY_TIMEOUTS`.
 
@@ -3394,7 +3428,8 @@ sequenceDiagram
         F->>X: SIGINT reset to the host default and raised
         X-->>T: the shell's wait sees death by SIGINT
     else guest ignores SIGINT
-        X->>X: host disposition is SIG_IGN, nothing reaches fwe
+        X->>F: host SIGINT, caught all the same
+        F->>F: dropped as it lands (kept pending while the guest blocks it)
     end
 ```
 
@@ -3409,14 +3444,17 @@ sequenceDiagram
 | Ctrl-T (`VSTATUS`, macOS only): `SIGINFO` to the foreground group | dropped ([Signals with no counterpart](#signals-with-no-counterpart)); once the guest sets its `termios`, which has no such key, Ctrl-T and Ctrl-Y (`VDSUSP`) are disabled (`_POSIX_VDISABLE`) | nothing; with the keys disabled, the character as input |
 | Ctrl-D, Ctrl-S/Ctrl-Q, erase, kill, `VLNEXT` and the rest of canonical editing | done by the host's line discipline as the guest's `termios` sets it | the edited line; `read` returns 0 at end of file |
 | a background job reads (or, with `TOSTOP`, writes) the terminal: `SIGTTIN`/`SIGTTOU` | relayed; a default stop is fwe's, as for `SIGTSTP` | the job stops |
+| a background process changes the terminal (`tcsetpgrp`, `tcsetattr`) or reads it while ignoring or blocking `SIGTTOU`/`SIGTTIN` | the host's terminal checks the host's disposition and mask: a guest's ignored `SIGTTIN`/`SIGTTOU` is the host's `SIG_IGN`, and a blocked one stays blocked on the host | as Linux: the change is made (a shell takes the terminal back after its job ends, its group orphaned as a login shell's is), and a read fails with `EIO` |
 
 #### termios and terminal requests
 
 | Linux | macOS | fwe (`crates/kernel/src/term.rs`, `sys_ioctl`) |
 |---|---|---|
 | `TCGETS`, `TCSETS`/`TCSETSW`/`TCSETSF` | `tcgetattr`, `tcsetattr(TCSANOW / TCSADRAIN / TCSAFLUSH)` | translated field by field |
+| a drain (`TCSETSW`, `TCSETSF`, `TCSBRK`'s `tcdrain`) on a pty: done once the output is in the pty's buffer, never waiting for the other side to read it | `TCSADRAIN`/`TCSAFLUSH`, `tcdrain`: wait until the other side has read all of it | on a pty, Linux's: `TCSETSW` is `TCSANOW`, `TCSETSF` is `TCSANOW` with the input thrown away, `tcdrain` and a break return at once (a shell restoring its settings after a command line goes on to run the command while the terminal has not read the line's echo yet, so a Ctrl-C typed then reaches the command); other terminals drain as the host's do |
+| `TCXONC` (`tcflow`), `TCFLSH` (`tcflush`), `TCSBRK`/`TCSBRKP` (`tcsendbreak`) | `tcflow`, `tcflush`, `tcsendbreak`, their arguments numbered otherwise | the arguments mapped by name; one Linux has not is `EINVAL` |
 | 32-bit flag words | 64-bit `tcflag_t`, other bit positions | each flag both have mapped by name; `CSIZE` mapped |
-| `c_cc[19]` in Linux's order | `c_cc[20]` in another order, with `VSTATUS` and `VDSUSP` | the 16 characters both have mapped by name; a guest's `TCSETS` writes the macOS-only ones as 0, which macOS takes as the NUL character (its "disabled" value is `0xff`) |
+| `c_cc[19]` in Linux's order, a character disabled as 0 | `c_cc[20]` in another order, with `VSTATUS` and `VDSUSP`, a character disabled as `0xff` (`_POSIX_VDISABLE`), 0 being NUL | the 16 characters both have mapped by name, a disabled one as each kernel has it (`VMIN` and `VTIME` are counts, kept as they are); a guest's `TCSETS` disables the macOS-only ones |
 | baud in `c_cflag` | `c_ispeed`/`c_ospeed` | reported as `B38400`; set to 38400 |
 | `TIOCGWINSZ`, `TIOCSWINSZ` | the same | passed through |
 | `TIOCGPGRP`, `TIOCSPGRP` | `tcgetpgrp`, `tcsetpgrp` | the group mapped through the pid namespace; one not in it is `EPERM` |

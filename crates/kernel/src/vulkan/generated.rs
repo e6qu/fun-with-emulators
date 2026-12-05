@@ -9,7 +9,7 @@ pub const REGISTRY: &str = "1.4.363";
 /// The most arguments a command has.
 pub const MOST_ARGS: usize = 15;
 /// How many commands there are.
-pub const COMMANDS: usize = 702;
+pub const COMMANDS: usize = 704;
 /// The device's one ioctl: `_IOWR('F', 1, struct fwe_vk_call)`.
 pub const IOCTL_CALL: u64 = 0xc0184601;
 /// The size of its record: command, word count, words' address, result.
@@ -327,6 +327,8 @@ pub static NAMES: [&str; COMMANDS] = [
     "vkTrimCommandPoolKHR",
     "vkEnumeratePhysicalDeviceGroupsKHR",
     "vkGetPhysicalDeviceExternalBufferPropertiesKHR",
+    "vkGetMemoryFdKHR",
+    "vkGetMemoryFdPropertiesKHR",
     "vkGetPhysicalDeviceExternalSemaphorePropertiesKHR",
     "vkCmdPushDescriptorSetKHR",
     "vkCmdPushDescriptorSetWithTemplateKHR",
@@ -1033,6 +1035,8 @@ pub static LEVELS: [Level; COMMANDS] = [
     Level::Device,
     Level::Instance,
     Level::Instance,
+    Level::Device,
+    Level::Device,
     Level::Instance,
     Level::Device,
     Level::Device,
@@ -1739,6 +1743,8 @@ pub static RESULTS: [bool; COMMANDS] = [
     false,
     true,
     false,
+    true,
+    true,
     false,
     false,
     false,
@@ -2171,8 +2177,93 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
+    true,
+    true,
+    true,
     false,
     false,
+    false,
+    false,
+    true,
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false,
+    false,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    true,
+    true,
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    true,
+    true,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    true,
     true,
     true,
     false,
@@ -2190,60 +2281,31 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     true,
+    true,
+    true,
+    true,
+    true,
+    true,
     false,
     false,
     false,
     false,
+    true,
+    false,
+    true,
+    true,
+    false,
+    true,
     false,
     false,
     false,
+    true,
     false,
     false,
+    true,
+    true,
     false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
+    true,
     false,
     false,
     false,
@@ -2253,64 +2315,24 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
+    true,
+    true,
     false,
     false,
     false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
+    true,
     false,
     true,
     false,
     false,
     false,
     false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
+    true,
+    true,
     false,
     true,
     false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    true,
-    false,
-    false,
-    true,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    true,
-    true,
     true,
     false,
     false,
@@ -2325,34 +2347,18 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
+    false,
+    true,
+    true,
+    true,
     false,
     false,
+    true,
+    true,
     false,
     false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
+    true,
     false,
     false,
     true,
@@ -2362,9 +2368,9 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
     false,
-    false,
-    false,
+    true,
     true,
     true,
     false,
@@ -2376,21 +2382,9 @@ pub static SPECIAL: [bool; COMMANDS] = [
     true,
     true,
     false,
-    false,
     true,
     true,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
+    true,
     false,
     true,
     false,
@@ -2402,37 +2396,6 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    true,
     false,
     false,
     true,
@@ -2454,6 +2417,11 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
+    true,
+    true,
+    true,
+    true,
     false,
     false,
     false,
@@ -2464,9 +2432,16 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
+    true,
     false,
+    true,
+    true,
     false,
+    true,
+    true,
     false,
+    true,
     false,
     false,
     false,
@@ -2475,6 +2450,9 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
+    true,
+    true,
     false,
     false,
     false,
@@ -2488,44 +2466,9 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
     false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
+    true,
     false,
     false,
     false,
@@ -2586,6 +2529,7 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
     false,
     false,
     false,
@@ -2606,6 +2550,99 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false,
+    false,
+    true,
+    false,
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
     true,
     true,
     false,
@@ -2661,8 +2698,10 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
     false,
     false,
+    true,
     false,
     false,
     false,
@@ -2685,6 +2724,7 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
     false,
     false,
     false,
@@ -2745,6 +2785,7 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
     false,
     false,
     false,
@@ -2777,6 +2818,7 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
     false,
     false,
     false,
@@ -2813,43 +2855,9 @@ pub static SPECIAL: [bool; COMMANDS] = [
     false,
     false,
     false,
+    true,
     false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
+    true,
     false,
     false,
     false,
@@ -3152,415 +3160,417 @@ pub mod cmd {
     pub const vkTrimCommandPoolKHR: usize = 290;
     pub const vkEnumeratePhysicalDeviceGroupsKHR: usize = 291;
     pub const vkGetPhysicalDeviceExternalBufferPropertiesKHR: usize = 292;
-    pub const vkGetPhysicalDeviceExternalSemaphorePropertiesKHR: usize = 293;
-    pub const vkCmdPushDescriptorSetKHR: usize = 294;
-    pub const vkCmdPushDescriptorSetWithTemplateKHR: usize = 295;
-    pub const vkCmdBeginConditionalRenderingEXT: usize = 296;
-    pub const vkCmdEndConditionalRenderingEXT: usize = 297;
-    pub const vkCreateDescriptorUpdateTemplateKHR: usize = 298;
-    pub const vkDestroyDescriptorUpdateTemplateKHR: usize = 299;
-    pub const vkUpdateDescriptorSetWithTemplateKHR: usize = 300;
-    pub const vkCmdSetViewportWScalingNV: usize = 301;
-    pub const vkCmdSetDiscardRectangleEXT: usize = 302;
-    pub const vkCmdSetDiscardRectangleEnableEXT: usize = 303;
-    pub const vkCmdSetDiscardRectangleModeEXT: usize = 304;
-    pub const vkCreateRenderPass2KHR: usize = 305;
-    pub const vkCmdBeginRenderPass2KHR: usize = 306;
-    pub const vkCmdNextSubpass2KHR: usize = 307;
-    pub const vkCmdEndRenderPass2KHR: usize = 308;
-    pub const vkGetPhysicalDeviceExternalFencePropertiesKHR: usize = 309;
-    pub const vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR: usize = 310;
-    pub const vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR: usize = 311;
-    pub const vkAcquireProfilingLockKHR: usize = 312;
-    pub const vkReleaseProfilingLockKHR: usize = 313;
-    pub const vkGetPhysicalDeviceSurfaceCapabilities2KHR: usize = 314;
-    pub const vkGetPhysicalDeviceSurfaceFormats2KHR: usize = 315;
-    pub const vkCreateGpaSessionAMD: usize = 316;
-    pub const vkDestroyGpaSessionAMD: usize = 317;
-    pub const vkSetGpaDeviceClockModeAMD: usize = 318;
-    pub const vkGetGpaDeviceClockInfoAMD: usize = 319;
-    pub const vkCmdBeginGpaSessionAMD: usize = 320;
-    pub const vkCmdEndGpaSessionAMD: usize = 321;
-    pub const vkCmdBeginGpaSampleAMD: usize = 322;
-    pub const vkCmdEndGpaSampleAMD: usize = 323;
-    pub const vkGetGpaSessionStatusAMD: usize = 324;
-    pub const vkGetGpaSessionResultsAMD: usize = 325;
-    pub const vkResetGpaSessionAMD: usize = 326;
-    pub const vkCmdCopyGpaSessionResultsAMD: usize = 327;
-    pub const vkWriteSamplerDescriptorsEXT: usize = 328;
-    pub const vkWriteResourceDescriptorsEXT: usize = 329;
-    pub const vkCmdBindSamplerHeapEXT: usize = 330;
-    pub const vkCmdBindResourceHeapEXT: usize = 331;
-    pub const vkCmdPushDataEXT: usize = 332;
-    pub const vkGetImageOpaqueCaptureDataEXT: usize = 333;
-    pub const vkGetPhysicalDeviceDescriptorSizeEXT: usize = 334;
-    pub const vkRegisterCustomBorderColorEXT: usize = 335;
-    pub const vkUnregisterCustomBorderColorEXT: usize = 336;
-    pub const vkGetTensorOpaqueCaptureDataARM: usize = 337;
-    pub const vkCmdSetSampleLocationsEXT: usize = 338;
-    pub const vkGetPhysicalDeviceMultisamplePropertiesEXT: usize = 339;
-    pub const vkGetImageMemoryRequirements2KHR: usize = 340;
-    pub const vkGetBufferMemoryRequirements2KHR: usize = 341;
-    pub const vkGetImageSparseMemoryRequirements2KHR: usize = 342;
-    pub const vkCreateAccelerationStructureKHR: usize = 343;
-    pub const vkDestroyAccelerationStructureKHR: usize = 344;
-    pub const vkCmdBuildAccelerationStructuresKHR: usize = 345;
-    pub const vkCmdBuildAccelerationStructuresIndirectKHR: usize = 346;
-    pub const vkBuildAccelerationStructuresKHR: usize = 347;
-    pub const vkCopyAccelerationStructureKHR: usize = 348;
-    pub const vkCopyAccelerationStructureToMemoryKHR: usize = 349;
-    pub const vkCopyMemoryToAccelerationStructureKHR: usize = 350;
-    pub const vkWriteAccelerationStructuresPropertiesKHR: usize = 351;
-    pub const vkCmdCopyAccelerationStructureKHR: usize = 352;
-    pub const vkCmdCopyAccelerationStructureToMemoryKHR: usize = 353;
-    pub const vkCmdCopyMemoryToAccelerationStructureKHR: usize = 354;
-    pub const vkGetAccelerationStructureDeviceAddressKHR: usize = 355;
-    pub const vkCmdWriteAccelerationStructuresPropertiesKHR: usize = 356;
-    pub const vkGetDeviceAccelerationStructureCompatibilityKHR: usize = 357;
-    pub const vkGetAccelerationStructureBuildSizesKHR: usize = 358;
-    pub const vkCmdTraceRaysKHR: usize = 359;
-    pub const vkCreateRayTracingPipelinesKHR: usize = 360;
-    pub const vkGetRayTracingShaderGroupHandlesKHR: usize = 361;
-    pub const vkGetRayTracingCaptureReplayShaderGroupHandlesKHR: usize = 362;
-    pub const vkCmdTraceRaysIndirectKHR: usize = 363;
-    pub const vkGetRayTracingShaderGroupStackSizeKHR: usize = 364;
-    pub const vkCmdSetRayTracingPipelineStackSizeKHR: usize = 365;
-    pub const vkCreateSamplerYcbcrConversionKHR: usize = 366;
-    pub const vkDestroySamplerYcbcrConversionKHR: usize = 367;
-    pub const vkBindBufferMemory2KHR: usize = 368;
-    pub const vkBindImageMemory2KHR: usize = 369;
-    pub const vkCreateValidationCacheEXT: usize = 370;
-    pub const vkDestroyValidationCacheEXT: usize = 371;
-    pub const vkMergeValidationCachesEXT: usize = 372;
-    pub const vkGetValidationCacheDataEXT: usize = 373;
-    pub const vkCmdBindShadingRateImageNV: usize = 374;
-    pub const vkCmdSetViewportShadingRatePaletteNV: usize = 375;
-    pub const vkCmdSetCoarseSampleOrderNV: usize = 376;
-    pub const vkCreateAccelerationStructureNV: usize = 377;
-    pub const vkDestroyAccelerationStructureNV: usize = 378;
-    pub const vkGetAccelerationStructureMemoryRequirementsNV: usize = 379;
-    pub const vkBindAccelerationStructureMemoryNV: usize = 380;
-    pub const vkCmdBuildAccelerationStructureNV: usize = 381;
-    pub const vkCmdCopyAccelerationStructureNV: usize = 382;
-    pub const vkCmdTraceRaysNV: usize = 383;
-    pub const vkCreateRayTracingPipelinesNV: usize = 384;
-    pub const vkGetRayTracingShaderGroupHandlesNV: usize = 385;
-    pub const vkGetAccelerationStructureHandleNV: usize = 386;
-    pub const vkCmdWriteAccelerationStructuresPropertiesNV: usize = 387;
-    pub const vkCompileDeferredNV: usize = 388;
-    pub const vkGetDescriptorSetLayoutSupportKHR: usize = 389;
-    pub const vkCmdDrawIndirectCountKHR: usize = 390;
-    pub const vkCmdDrawIndexedIndirectCountKHR: usize = 391;
-    pub const vkCmdWriteBufferMarkerAMD: usize = 392;
-    pub const vkCmdWriteBufferMarker2AMD: usize = 393;
-    pub const vkGetPhysicalDeviceCalibrateableTimeDomainsEXT: usize = 394;
-    pub const vkGetCalibratedTimestampsEXT: usize = 395;
-    pub const vkCmdDrawMeshTasksNV: usize = 396;
-    pub const vkCmdDrawMeshTasksIndirectNV: usize = 397;
-    pub const vkCmdDrawMeshTasksIndirectCountNV: usize = 398;
-    pub const vkCmdSetExclusiveScissorEnableNV: usize = 399;
-    pub const vkCmdSetExclusiveScissorNV: usize = 400;
-    pub const vkCmdSetCheckpointNV: usize = 401;
-    pub const vkGetQueueCheckpointDataNV: usize = 402;
-    pub const vkGetQueueCheckpointData2NV: usize = 403;
-    pub const vkGetSemaphoreCounterValueKHR: usize = 404;
-    pub const vkWaitSemaphoresKHR: usize = 405;
-    pub const vkSignalSemaphoreKHR: usize = 406;
-    pub const vkInitializePerformanceApiINTEL: usize = 407;
-    pub const vkUninitializePerformanceApiINTEL: usize = 408;
-    pub const vkCmdSetPerformanceMarkerINTEL: usize = 409;
-    pub const vkCmdSetPerformanceStreamMarkerINTEL: usize = 410;
-    pub const vkCmdSetPerformanceOverrideINTEL: usize = 411;
-    pub const vkAcquirePerformanceConfigurationINTEL: usize = 412;
-    pub const vkReleasePerformanceConfigurationINTEL: usize = 413;
-    pub const vkQueueSetPerformanceConfigurationINTEL: usize = 414;
-    pub const vkGetPerformanceParameterINTEL: usize = 415;
-    pub const vkGetPhysicalDeviceFragmentShadingRatesKHR: usize = 416;
-    pub const vkCmdSetFragmentShadingRateKHR: usize = 417;
-    pub const vkCmdSetRenderingAttachmentLocationsKHR: usize = 418;
-    pub const vkCmdSetRenderingInputAttachmentIndicesKHR: usize = 419;
-    pub const vkGetBufferDeviceAddressEXT: usize = 420;
-    pub const vkGetPhysicalDeviceCooperativeMatrixPropertiesNV: usize = 421;
-    pub const vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV: usize = 422;
-    pub const vkCreateHeadlessSurfaceEXT: usize = 423;
-    pub const vkGetBufferDeviceAddressKHR: usize = 424;
-    pub const vkGetBufferOpaqueCaptureAddressKHR: usize = 425;
-    pub const vkGetDeviceMemoryOpaqueCaptureAddressKHR: usize = 426;
-    pub const vkCmdSetLineStippleEXT: usize = 427;
-    pub const vkResetQueryPoolEXT: usize = 428;
-    pub const vkCmdSetCullModeEXT: usize = 429;
-    pub const vkCmdSetFrontFaceEXT: usize = 430;
-    pub const vkCmdSetPrimitiveTopologyEXT: usize = 431;
-    pub const vkCmdSetViewportWithCountEXT: usize = 432;
-    pub const vkCmdSetScissorWithCountEXT: usize = 433;
-    pub const vkCmdBindVertexBuffers2EXT: usize = 434;
-    pub const vkCmdSetDepthTestEnableEXT: usize = 435;
-    pub const vkCmdSetDepthWriteEnableEXT: usize = 436;
-    pub const vkCmdSetDepthCompareOpEXT: usize = 437;
-    pub const vkCmdSetDepthBoundsTestEnableEXT: usize = 438;
-    pub const vkCmdSetStencilTestEnableEXT: usize = 439;
-    pub const vkCmdSetStencilOpEXT: usize = 440;
-    pub const vkCreateDeferredOperationKHR: usize = 441;
-    pub const vkDestroyDeferredOperationKHR: usize = 442;
-    pub const vkGetDeferredOperationMaxConcurrencyKHR: usize = 443;
-    pub const vkGetDeferredOperationResultKHR: usize = 444;
-    pub const vkDeferredOperationJoinKHR: usize = 445;
-    pub const vkGetPipelineExecutablePropertiesKHR: usize = 446;
-    pub const vkGetPipelineExecutableStatisticsKHR: usize = 447;
-    pub const vkGetPipelineExecutableInternalRepresentationsKHR: usize = 448;
-    pub const vkCopyMemoryToImageEXT: usize = 449;
-    pub const vkCopyImageToMemoryEXT: usize = 450;
-    pub const vkCopyImageToImageEXT: usize = 451;
-    pub const vkTransitionImageLayoutEXT: usize = 452;
-    pub const vkGetImageSubresourceLayout2EXT: usize = 453;
-    pub const vkMapMemory2KHR: usize = 454;
-    pub const vkUnmapMemory2KHR: usize = 455;
-    pub const vkGetGeneratedCommandsMemoryRequirementsNV: usize = 456;
-    pub const vkCmdPreprocessGeneratedCommandsNV: usize = 457;
-    pub const vkCmdExecuteGeneratedCommandsNV: usize = 458;
-    pub const vkCmdBindPipelineShaderGroupNV: usize = 459;
-    pub const vkCreateIndirectCommandsLayoutNV: usize = 460;
-    pub const vkDestroyIndirectCommandsLayoutNV: usize = 461;
-    pub const vkCmdSetDepthBias2EXT: usize = 462;
-    pub const vkCreatePrivateDataSlotEXT: usize = 463;
-    pub const vkDestroyPrivateDataSlotEXT: usize = 464;
-    pub const vkSetPrivateDataEXT: usize = 465;
-    pub const vkGetPrivateDataEXT: usize = 466;
-    pub const vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR: usize = 467;
-    pub const vkGetEncodedVideoSessionParametersKHR: usize = 468;
-    pub const vkCmdEncodeVideoKHR: usize = 469;
-    pub const vkQueueSetPerfHintQCOM: usize = 470;
-    pub const vkCmdDispatchTileQCOM: usize = 471;
-    pub const vkCmdBeginPerTileExecutionQCOM: usize = 472;
-    pub const vkCmdEndPerTileExecutionQCOM: usize = 473;
-    pub const vkSetLatencySleepModeLegacyNV: usize = 474;
-    pub const vkLatencySleepLegacyNV: usize = 475;
-    pub const vkSetLatencyMarkerLegacyNV: usize = 476;
-    pub const vkGetLatencyTimingsLegacyNV: usize = 477;
-    pub const vkQueueNotifyOutOfBandLegacyNV: usize = 478;
-    pub const vkGetSleepStatusLegacyNV: usize = 479;
-    pub const vkShutdownLatencyDeviceLegacyNV: usize = 480;
-    pub const vkCmdSetEvent2KHR: usize = 481;
-    pub const vkCmdResetEvent2KHR: usize = 482;
-    pub const vkCmdWaitEvents2KHR: usize = 483;
-    pub const vkCmdPipelineBarrier2KHR: usize = 484;
-    pub const vkCmdWriteTimestamp2KHR: usize = 485;
-    pub const vkQueueSubmit2KHR: usize = 486;
-    pub const vkGetDescriptorSetLayoutSizeEXT: usize = 487;
-    pub const vkGetDescriptorSetLayoutBindingOffsetEXT: usize = 488;
-    pub const vkGetDescriptorEXT: usize = 489;
-    pub const vkCmdBindDescriptorBuffersEXT: usize = 490;
-    pub const vkCmdSetDescriptorBufferOffsetsEXT: usize = 491;
-    pub const vkCmdBindDescriptorBufferEmbeddedSamplersEXT: usize = 492;
-    pub const vkGetBufferOpaqueCaptureDescriptorDataEXT: usize = 493;
-    pub const vkGetImageOpaqueCaptureDescriptorDataEXT: usize = 494;
-    pub const vkGetImageViewOpaqueCaptureDescriptorDataEXT: usize = 495;
-    pub const vkGetSamplerOpaqueCaptureDescriptorDataEXT: usize = 496;
-    pub const vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT: usize = 497;
-    pub const vkCmdBindIndexBuffer3KHR: usize = 498;
-    pub const vkCmdBindVertexBuffers3KHR: usize = 499;
-    pub const vkCmdDrawIndirect2KHR: usize = 500;
-    pub const vkCmdDrawIndexedIndirect2KHR: usize = 501;
-    pub const vkCmdDispatchIndirect2KHR: usize = 502;
-    pub const vkCmdCopyMemoryKHR: usize = 503;
-    pub const vkCmdCopyMemoryToImageKHR: usize = 504;
-    pub const vkCmdCopyImageToMemoryKHR: usize = 505;
-    pub const vkCmdUpdateMemoryKHR: usize = 506;
-    pub const vkCmdFillMemoryKHR: usize = 507;
-    pub const vkCmdCopyQueryPoolResultsToMemoryKHR: usize = 508;
-    pub const vkCmdDrawIndirectCount2KHR: usize = 509;
-    pub const vkCmdDrawIndexedIndirectCount2KHR: usize = 510;
-    pub const vkCmdBeginConditionalRendering2EXT: usize = 511;
-    pub const vkCmdBindTransformFeedbackBuffers2EXT: usize = 512;
-    pub const vkCmdBeginTransformFeedback2EXT: usize = 513;
-    pub const vkCmdEndTransformFeedback2EXT: usize = 514;
-    pub const vkCmdDrawIndirectByteCount2EXT: usize = 515;
-    pub const vkCmdDrawMeshTasksIndirect2EXT: usize = 516;
-    pub const vkCmdDrawMeshTasksIndirectCount2EXT: usize = 517;
-    pub const vkCmdWriteMarkerToMemoryAMD: usize = 518;
-    pub const vkCreateAccelerationStructure2KHR: usize = 519;
-    pub const vkCmdSetFragmentShadingRateEnumNV: usize = 520;
-    pub const vkCmdDrawMeshTasksEXT: usize = 521;
-    pub const vkCmdDrawMeshTasksIndirectEXT: usize = 522;
-    pub const vkCmdDrawMeshTasksIndirectCountEXT: usize = 523;
-    pub const vkCmdCopyBuffer2KHR: usize = 524;
-    pub const vkCmdCopyImage2KHR: usize = 525;
-    pub const vkCmdCopyBufferToImage2KHR: usize = 526;
-    pub const vkCmdCopyImageToBuffer2KHR: usize = 527;
-    pub const vkCmdBlitImage2KHR: usize = 528;
-    pub const vkCmdResolveImage2KHR: usize = 529;
-    pub const vkGetDeviceFaultInfoEXT: usize = 530;
-    pub const vkCmdSetVertexInputEXT: usize = 531;
-    pub const vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI: usize = 532;
-    pub const vkCmdSubpassShadingHUAWEI: usize = 533;
-    pub const vkCmdBindInvocationMaskHUAWEI: usize = 534;
-    pub const vkGetMemoryRemoteAddressNV: usize = 535;
-    pub const vkGetPipelinePropertiesEXT: usize = 536;
-    pub const vkCmdSetPatchControlPointsEXT: usize = 537;
-    pub const vkCmdSetRasterizerDiscardEnableEXT: usize = 538;
-    pub const vkCmdSetDepthBiasEnableEXT: usize = 539;
-    pub const vkCmdSetLogicOpEXT: usize = 540;
-    pub const vkCmdSetPrimitiveRestartEnableEXT: usize = 541;
-    pub const vkCmdSetColorWriteEnableEXT: usize = 542;
-    pub const vkCmdTraceRaysIndirect2KHR: usize = 543;
-    pub const vkCmdDrawMultiEXT: usize = 544;
-    pub const vkCmdDrawMultiIndexedEXT: usize = 545;
-    pub const vkCreateMicromapEXT: usize = 546;
-    pub const vkDestroyMicromapEXT: usize = 547;
-    pub const vkCmdBuildMicromapsEXT: usize = 548;
-    pub const vkBuildMicromapsEXT: usize = 549;
-    pub const vkCopyMicromapEXT: usize = 550;
-    pub const vkCopyMicromapToMemoryEXT: usize = 551;
-    pub const vkCopyMemoryToMicromapEXT: usize = 552;
-    pub const vkWriteMicromapsPropertiesEXT: usize = 553;
-    pub const vkCmdCopyMicromapEXT: usize = 554;
-    pub const vkCmdCopyMicromapToMemoryEXT: usize = 555;
-    pub const vkCmdCopyMemoryToMicromapEXT: usize = 556;
-    pub const vkCmdWriteMicromapsPropertiesEXT: usize = 557;
-    pub const vkGetDeviceMicromapCompatibilityEXT: usize = 558;
-    pub const vkGetMicromapBuildSizesEXT: usize = 559;
-    pub const vkCmdDrawClusterHUAWEI: usize = 560;
-    pub const vkCmdDrawClusterIndirectHUAWEI: usize = 561;
-    pub const vkSetDeviceMemoryPriorityEXT: usize = 562;
-    pub const vkGetDeviceBufferMemoryRequirementsKHR: usize = 563;
-    pub const vkGetDeviceImageMemoryRequirementsKHR: usize = 564;
-    pub const vkGetDeviceImageSparseMemoryRequirementsKHR: usize = 565;
-    pub const vkCmdSetDispatchParametersARM: usize = 566;
-    pub const vkGetDescriptorSetLayoutHostMappingInfoVALVE: usize = 567;
-    pub const vkGetDescriptorSetHostMappingVALVE: usize = 568;
-    pub const vkCmdCopyMemoryIndirectNV: usize = 569;
-    pub const vkCmdCopyMemoryToImageIndirectNV: usize = 570;
-    pub const vkCmdDecompressMemoryNV: usize = 571;
-    pub const vkCmdDecompressMemoryIndirectCountNV: usize = 572;
-    pub const vkGetPipelineIndirectMemoryRequirementsNV: usize = 573;
-    pub const vkCmdUpdatePipelineIndirectBufferNV: usize = 574;
-    pub const vkGetPipelineIndirectDeviceAddressNV: usize = 575;
-    pub const vkCmdSetDepthClampEnableEXT: usize = 576;
-    pub const vkCmdSetPolygonModeEXT: usize = 577;
-    pub const vkCmdSetRasterizationSamplesEXT: usize = 578;
-    pub const vkCmdSetSampleMaskEXT: usize = 579;
-    pub const vkCmdSetAlphaToCoverageEnableEXT: usize = 580;
-    pub const vkCmdSetAlphaToOneEnableEXT: usize = 581;
-    pub const vkCmdSetLogicOpEnableEXT: usize = 582;
-    pub const vkCmdSetColorBlendEnableEXT: usize = 583;
-    pub const vkCmdSetColorBlendEquationEXT: usize = 584;
-    pub const vkCmdSetColorWriteMaskEXT: usize = 585;
-    pub const vkCmdSetTessellationDomainOriginEXT: usize = 586;
-    pub const vkCmdSetRasterizationStreamEXT: usize = 587;
-    pub const vkCmdSetConservativeRasterizationModeEXT: usize = 588;
-    pub const vkCmdSetExtraPrimitiveOverestimationSizeEXT: usize = 589;
-    pub const vkCmdSetDepthClipEnableEXT: usize = 590;
-    pub const vkCmdSetSampleLocationsEnableEXT: usize = 591;
-    pub const vkCmdSetColorBlendAdvancedEXT: usize = 592;
-    pub const vkCmdSetProvokingVertexModeEXT: usize = 593;
-    pub const vkCmdSetLineRasterizationModeEXT: usize = 594;
-    pub const vkCmdSetLineStippleEnableEXT: usize = 595;
-    pub const vkCmdSetDepthClipNegativeOneToOneEXT: usize = 596;
-    pub const vkCmdSetViewportWScalingEnableNV: usize = 597;
-    pub const vkCmdSetViewportSwizzleNV: usize = 598;
-    pub const vkCmdSetCoverageToColorEnableNV: usize = 599;
-    pub const vkCmdSetCoverageToColorLocationNV: usize = 600;
-    pub const vkCmdSetCoverageModulationModeNV: usize = 601;
-    pub const vkCmdSetCoverageModulationTableEnableNV: usize = 602;
-    pub const vkCmdSetCoverageModulationTableNV: usize = 603;
-    pub const vkCmdSetShadingRateImageEnableNV: usize = 604;
-    pub const vkCmdSetRepresentativeFragmentTestEnableNV: usize = 605;
-    pub const vkCmdSetCoverageReductionModeNV: usize = 606;
-    pub const vkCreateTensorARM: usize = 607;
-    pub const vkDestroyTensorARM: usize = 608;
-    pub const vkCreateTensorViewARM: usize = 609;
-    pub const vkDestroyTensorViewARM: usize = 610;
-    pub const vkGetTensorMemoryRequirementsARM: usize = 611;
-    pub const vkBindTensorMemoryARM: usize = 612;
-    pub const vkGetDeviceTensorMemoryRequirementsARM: usize = 613;
-    pub const vkCmdCopyTensorARM: usize = 614;
-    pub const vkGetPhysicalDeviceExternalTensorPropertiesARM: usize = 615;
-    pub const vkGetTensorOpaqueCaptureDescriptorDataARM: usize = 616;
-    pub const vkGetTensorViewOpaqueCaptureDescriptorDataARM: usize = 617;
-    pub const vkGetShaderModuleIdentifierEXT: usize = 618;
-    pub const vkGetShaderModuleCreateInfoIdentifierEXT: usize = 619;
-    pub const vkGetPhysicalDeviceOpticalFlowImageFormatsNV: usize = 620;
-    pub const vkCreateOpticalFlowSessionNV: usize = 621;
-    pub const vkDestroyOpticalFlowSessionNV: usize = 622;
-    pub const vkBindOpticalFlowSessionImageNV: usize = 623;
-    pub const vkCmdOpticalFlowExecuteNV: usize = 624;
-    pub const vkCmdBindIndexBuffer2KHR: usize = 625;
-    pub const vkGetRenderingAreaGranularityKHR: usize = 626;
-    pub const vkGetDeviceImageSubresourceLayoutKHR: usize = 627;
-    pub const vkGetImageSubresourceLayout2KHR: usize = 628;
-    pub const vkAntiLagUpdateAMD: usize = 629;
-    pub const vkCreateShadersEXT: usize = 630;
-    pub const vkDestroyShaderEXT: usize = 631;
-    pub const vkGetShaderBinaryDataEXT: usize = 632;
-    pub const vkCmdBindShadersEXT: usize = 633;
-    pub const vkCmdSetDepthClampRangeEXT: usize = 634;
-    pub const vkGetFramebufferTilePropertiesQCOM: usize = 635;
-    pub const vkGetDynamicRenderingTilePropertiesQCOM: usize = 636;
-    pub const vkGetPhysicalDeviceCooperativeVectorPropertiesNV: usize = 637;
-    pub const vkConvertCooperativeVectorMatrixNV: usize = 638;
-    pub const vkCmdConvertCooperativeVectorMatrixNV: usize = 639;
-    pub const vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR: usize = 640;
-    pub const vkCreateDataGraphPipelinesARM: usize = 641;
-    pub const vkCreateDataGraphPipelineSessionARM: usize = 642;
-    pub const vkGetDataGraphPipelineSessionBindPointRequirementsARM: usize = 643;
-    pub const vkGetDataGraphPipelineSessionMemoryRequirementsARM: usize = 644;
-    pub const vkBindDataGraphPipelineSessionMemoryARM: usize = 645;
-    pub const vkDestroyDataGraphPipelineSessionARM: usize = 646;
-    pub const vkCmdDispatchDataGraphARM: usize = 647;
-    pub const vkGetDataGraphPipelineAvailablePropertiesARM: usize = 648;
-    pub const vkGetDataGraphPipelinePropertiesARM: usize = 649;
-    pub const vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM: usize = 650;
-    pub const vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM: usize = 651;
-    pub const vkGetPhysicalDeviceQueueFamilyDataGraphEngineOperationPropertiesARM: usize = 652;
-    pub const vkCmdSetAttachmentFeedbackLoopEnableEXT: usize = 653;
-    pub const vkCmdSetLineStippleKHR: usize = 654;
-    pub const vkGetPhysicalDeviceCalibrateableTimeDomainsKHR: usize = 655;
-    pub const vkGetCalibratedTimestampsKHR: usize = 656;
-    pub const vkCmdBindDescriptorSets2KHR: usize = 657;
-    pub const vkCmdPushConstants2KHR: usize = 658;
-    pub const vkCmdPushDescriptorSet2KHR: usize = 659;
-    pub const vkCmdPushDescriptorSetWithTemplate2KHR: usize = 660;
-    pub const vkCmdSetDescriptorBufferOffsets2EXT: usize = 661;
-    pub const vkCmdBindDescriptorBufferEmbeddedSamplers2EXT: usize = 662;
-    pub const vkCmdBindTileMemoryQCOM: usize = 663;
-    pub const vkCmdCopyMemoryIndirectKHR: usize = 664;
-    pub const vkCmdCopyMemoryToImageIndirectKHR: usize = 665;
-    pub const vkCmdDecompressMemoryEXT: usize = 666;
-    pub const vkCmdDecompressMemoryIndirectCountEXT: usize = 667;
-    pub const vkCreateExternalComputeQueueNV: usize = 668;
-    pub const vkDestroyExternalComputeQueueNV: usize = 669;
-    pub const vkGetExternalComputeQueueDataNV: usize = 670;
-    pub const vkGetClusterAccelerationStructureBuildSizesNV: usize = 671;
-    pub const vkCmdBuildClusterAccelerationStructureIndirectNV: usize = 672;
-    pub const vkGetPartitionedAccelerationStructuresBuildSizesNV: usize = 673;
-    pub const vkCmdBuildPartitionedAccelerationStructuresNV: usize = 674;
-    pub const vkGetGeneratedCommandsMemoryRequirementsEXT: usize = 675;
-    pub const vkCmdPreprocessGeneratedCommandsEXT: usize = 676;
-    pub const vkCmdExecuteGeneratedCommandsEXT: usize = 677;
-    pub const vkCreateIndirectCommandsLayoutEXT: usize = 678;
-    pub const vkDestroyIndirectCommandsLayoutEXT: usize = 679;
-    pub const vkCreateIndirectExecutionSetEXT: usize = 680;
-    pub const vkDestroyIndirectExecutionSetEXT: usize = 681;
-    pub const vkUpdateIndirectExecutionSetPipelineEXT: usize = 682;
-    pub const vkUpdateIndirectExecutionSetShaderEXT: usize = 683;
-    pub const vkGetDeviceFaultReportsKHR: usize = 684;
-    pub const vkGetDeviceFaultDebugInfoKHR: usize = 685;
-    pub const vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV: usize = 686;
-    pub const vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM: usize = 687;
-    pub const vkEnumeratePhysicalDeviceShaderInstrumentationMetricsARM: usize = 688;
-    pub const vkCreateShaderInstrumentationARM: usize = 689;
-    pub const vkDestroyShaderInstrumentationARM: usize = 690;
-    pub const vkCmdBeginShaderInstrumentationARM: usize = 691;
-    pub const vkCmdEndShaderInstrumentationARM: usize = 692;
-    pub const vkGetShaderInstrumentationValuesARM: usize = 693;
-    pub const vkClearShaderInstrumentationMetricsARM: usize = 694;
-    pub const vkCmdEndRendering2EXT: usize = 695;
-    pub const vkCmdBeginCustomResolveEXT: usize = 696;
-    pub const vkCmdEndRendering2KHR: usize = 697;
-    pub const vkGetPhysicalDeviceQueueFamilyDataGraphOpticalFlowImageFormatsARM: usize = 698;
-    pub const vkCmdSetComputeOccupancyPriorityNV: usize = 699;
-    pub const vkGetPhysicalDeviceCooperativeMatrixProperties2EXT: usize = 700;
-    pub const vkCmdSetPrimitiveRestartIndexEXT: usize = 701;
+    pub const vkGetMemoryFdKHR: usize = 293;
+    pub const vkGetMemoryFdPropertiesKHR: usize = 294;
+    pub const vkGetPhysicalDeviceExternalSemaphorePropertiesKHR: usize = 295;
+    pub const vkCmdPushDescriptorSetKHR: usize = 296;
+    pub const vkCmdPushDescriptorSetWithTemplateKHR: usize = 297;
+    pub const vkCmdBeginConditionalRenderingEXT: usize = 298;
+    pub const vkCmdEndConditionalRenderingEXT: usize = 299;
+    pub const vkCreateDescriptorUpdateTemplateKHR: usize = 300;
+    pub const vkDestroyDescriptorUpdateTemplateKHR: usize = 301;
+    pub const vkUpdateDescriptorSetWithTemplateKHR: usize = 302;
+    pub const vkCmdSetViewportWScalingNV: usize = 303;
+    pub const vkCmdSetDiscardRectangleEXT: usize = 304;
+    pub const vkCmdSetDiscardRectangleEnableEXT: usize = 305;
+    pub const vkCmdSetDiscardRectangleModeEXT: usize = 306;
+    pub const vkCreateRenderPass2KHR: usize = 307;
+    pub const vkCmdBeginRenderPass2KHR: usize = 308;
+    pub const vkCmdNextSubpass2KHR: usize = 309;
+    pub const vkCmdEndRenderPass2KHR: usize = 310;
+    pub const vkGetPhysicalDeviceExternalFencePropertiesKHR: usize = 311;
+    pub const vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR: usize = 312;
+    pub const vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR: usize = 313;
+    pub const vkAcquireProfilingLockKHR: usize = 314;
+    pub const vkReleaseProfilingLockKHR: usize = 315;
+    pub const vkGetPhysicalDeviceSurfaceCapabilities2KHR: usize = 316;
+    pub const vkGetPhysicalDeviceSurfaceFormats2KHR: usize = 317;
+    pub const vkCreateGpaSessionAMD: usize = 318;
+    pub const vkDestroyGpaSessionAMD: usize = 319;
+    pub const vkSetGpaDeviceClockModeAMD: usize = 320;
+    pub const vkGetGpaDeviceClockInfoAMD: usize = 321;
+    pub const vkCmdBeginGpaSessionAMD: usize = 322;
+    pub const vkCmdEndGpaSessionAMD: usize = 323;
+    pub const vkCmdBeginGpaSampleAMD: usize = 324;
+    pub const vkCmdEndGpaSampleAMD: usize = 325;
+    pub const vkGetGpaSessionStatusAMD: usize = 326;
+    pub const vkGetGpaSessionResultsAMD: usize = 327;
+    pub const vkResetGpaSessionAMD: usize = 328;
+    pub const vkCmdCopyGpaSessionResultsAMD: usize = 329;
+    pub const vkWriteSamplerDescriptorsEXT: usize = 330;
+    pub const vkWriteResourceDescriptorsEXT: usize = 331;
+    pub const vkCmdBindSamplerHeapEXT: usize = 332;
+    pub const vkCmdBindResourceHeapEXT: usize = 333;
+    pub const vkCmdPushDataEXT: usize = 334;
+    pub const vkGetImageOpaqueCaptureDataEXT: usize = 335;
+    pub const vkGetPhysicalDeviceDescriptorSizeEXT: usize = 336;
+    pub const vkRegisterCustomBorderColorEXT: usize = 337;
+    pub const vkUnregisterCustomBorderColorEXT: usize = 338;
+    pub const vkGetTensorOpaqueCaptureDataARM: usize = 339;
+    pub const vkCmdSetSampleLocationsEXT: usize = 340;
+    pub const vkGetPhysicalDeviceMultisamplePropertiesEXT: usize = 341;
+    pub const vkGetImageMemoryRequirements2KHR: usize = 342;
+    pub const vkGetBufferMemoryRequirements2KHR: usize = 343;
+    pub const vkGetImageSparseMemoryRequirements2KHR: usize = 344;
+    pub const vkCreateAccelerationStructureKHR: usize = 345;
+    pub const vkDestroyAccelerationStructureKHR: usize = 346;
+    pub const vkCmdBuildAccelerationStructuresKHR: usize = 347;
+    pub const vkCmdBuildAccelerationStructuresIndirectKHR: usize = 348;
+    pub const vkBuildAccelerationStructuresKHR: usize = 349;
+    pub const vkCopyAccelerationStructureKHR: usize = 350;
+    pub const vkCopyAccelerationStructureToMemoryKHR: usize = 351;
+    pub const vkCopyMemoryToAccelerationStructureKHR: usize = 352;
+    pub const vkWriteAccelerationStructuresPropertiesKHR: usize = 353;
+    pub const vkCmdCopyAccelerationStructureKHR: usize = 354;
+    pub const vkCmdCopyAccelerationStructureToMemoryKHR: usize = 355;
+    pub const vkCmdCopyMemoryToAccelerationStructureKHR: usize = 356;
+    pub const vkGetAccelerationStructureDeviceAddressKHR: usize = 357;
+    pub const vkCmdWriteAccelerationStructuresPropertiesKHR: usize = 358;
+    pub const vkGetDeviceAccelerationStructureCompatibilityKHR: usize = 359;
+    pub const vkGetAccelerationStructureBuildSizesKHR: usize = 360;
+    pub const vkCmdTraceRaysKHR: usize = 361;
+    pub const vkCreateRayTracingPipelinesKHR: usize = 362;
+    pub const vkGetRayTracingShaderGroupHandlesKHR: usize = 363;
+    pub const vkGetRayTracingCaptureReplayShaderGroupHandlesKHR: usize = 364;
+    pub const vkCmdTraceRaysIndirectKHR: usize = 365;
+    pub const vkGetRayTracingShaderGroupStackSizeKHR: usize = 366;
+    pub const vkCmdSetRayTracingPipelineStackSizeKHR: usize = 367;
+    pub const vkCreateSamplerYcbcrConversionKHR: usize = 368;
+    pub const vkDestroySamplerYcbcrConversionKHR: usize = 369;
+    pub const vkBindBufferMemory2KHR: usize = 370;
+    pub const vkBindImageMemory2KHR: usize = 371;
+    pub const vkCreateValidationCacheEXT: usize = 372;
+    pub const vkDestroyValidationCacheEXT: usize = 373;
+    pub const vkMergeValidationCachesEXT: usize = 374;
+    pub const vkGetValidationCacheDataEXT: usize = 375;
+    pub const vkCmdBindShadingRateImageNV: usize = 376;
+    pub const vkCmdSetViewportShadingRatePaletteNV: usize = 377;
+    pub const vkCmdSetCoarseSampleOrderNV: usize = 378;
+    pub const vkCreateAccelerationStructureNV: usize = 379;
+    pub const vkDestroyAccelerationStructureNV: usize = 380;
+    pub const vkGetAccelerationStructureMemoryRequirementsNV: usize = 381;
+    pub const vkBindAccelerationStructureMemoryNV: usize = 382;
+    pub const vkCmdBuildAccelerationStructureNV: usize = 383;
+    pub const vkCmdCopyAccelerationStructureNV: usize = 384;
+    pub const vkCmdTraceRaysNV: usize = 385;
+    pub const vkCreateRayTracingPipelinesNV: usize = 386;
+    pub const vkGetRayTracingShaderGroupHandlesNV: usize = 387;
+    pub const vkGetAccelerationStructureHandleNV: usize = 388;
+    pub const vkCmdWriteAccelerationStructuresPropertiesNV: usize = 389;
+    pub const vkCompileDeferredNV: usize = 390;
+    pub const vkGetDescriptorSetLayoutSupportKHR: usize = 391;
+    pub const vkCmdDrawIndirectCountKHR: usize = 392;
+    pub const vkCmdDrawIndexedIndirectCountKHR: usize = 393;
+    pub const vkCmdWriteBufferMarkerAMD: usize = 394;
+    pub const vkCmdWriteBufferMarker2AMD: usize = 395;
+    pub const vkGetPhysicalDeviceCalibrateableTimeDomainsEXT: usize = 396;
+    pub const vkGetCalibratedTimestampsEXT: usize = 397;
+    pub const vkCmdDrawMeshTasksNV: usize = 398;
+    pub const vkCmdDrawMeshTasksIndirectNV: usize = 399;
+    pub const vkCmdDrawMeshTasksIndirectCountNV: usize = 400;
+    pub const vkCmdSetExclusiveScissorEnableNV: usize = 401;
+    pub const vkCmdSetExclusiveScissorNV: usize = 402;
+    pub const vkCmdSetCheckpointNV: usize = 403;
+    pub const vkGetQueueCheckpointDataNV: usize = 404;
+    pub const vkGetQueueCheckpointData2NV: usize = 405;
+    pub const vkGetSemaphoreCounterValueKHR: usize = 406;
+    pub const vkWaitSemaphoresKHR: usize = 407;
+    pub const vkSignalSemaphoreKHR: usize = 408;
+    pub const vkInitializePerformanceApiINTEL: usize = 409;
+    pub const vkUninitializePerformanceApiINTEL: usize = 410;
+    pub const vkCmdSetPerformanceMarkerINTEL: usize = 411;
+    pub const vkCmdSetPerformanceStreamMarkerINTEL: usize = 412;
+    pub const vkCmdSetPerformanceOverrideINTEL: usize = 413;
+    pub const vkAcquirePerformanceConfigurationINTEL: usize = 414;
+    pub const vkReleasePerformanceConfigurationINTEL: usize = 415;
+    pub const vkQueueSetPerformanceConfigurationINTEL: usize = 416;
+    pub const vkGetPerformanceParameterINTEL: usize = 417;
+    pub const vkGetPhysicalDeviceFragmentShadingRatesKHR: usize = 418;
+    pub const vkCmdSetFragmentShadingRateKHR: usize = 419;
+    pub const vkCmdSetRenderingAttachmentLocationsKHR: usize = 420;
+    pub const vkCmdSetRenderingInputAttachmentIndicesKHR: usize = 421;
+    pub const vkGetBufferDeviceAddressEXT: usize = 422;
+    pub const vkGetPhysicalDeviceCooperativeMatrixPropertiesNV: usize = 423;
+    pub const vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV: usize = 424;
+    pub const vkCreateHeadlessSurfaceEXT: usize = 425;
+    pub const vkGetBufferDeviceAddressKHR: usize = 426;
+    pub const vkGetBufferOpaqueCaptureAddressKHR: usize = 427;
+    pub const vkGetDeviceMemoryOpaqueCaptureAddressKHR: usize = 428;
+    pub const vkCmdSetLineStippleEXT: usize = 429;
+    pub const vkResetQueryPoolEXT: usize = 430;
+    pub const vkCmdSetCullModeEXT: usize = 431;
+    pub const vkCmdSetFrontFaceEXT: usize = 432;
+    pub const vkCmdSetPrimitiveTopologyEXT: usize = 433;
+    pub const vkCmdSetViewportWithCountEXT: usize = 434;
+    pub const vkCmdSetScissorWithCountEXT: usize = 435;
+    pub const vkCmdBindVertexBuffers2EXT: usize = 436;
+    pub const vkCmdSetDepthTestEnableEXT: usize = 437;
+    pub const vkCmdSetDepthWriteEnableEXT: usize = 438;
+    pub const vkCmdSetDepthCompareOpEXT: usize = 439;
+    pub const vkCmdSetDepthBoundsTestEnableEXT: usize = 440;
+    pub const vkCmdSetStencilTestEnableEXT: usize = 441;
+    pub const vkCmdSetStencilOpEXT: usize = 442;
+    pub const vkCreateDeferredOperationKHR: usize = 443;
+    pub const vkDestroyDeferredOperationKHR: usize = 444;
+    pub const vkGetDeferredOperationMaxConcurrencyKHR: usize = 445;
+    pub const vkGetDeferredOperationResultKHR: usize = 446;
+    pub const vkDeferredOperationJoinKHR: usize = 447;
+    pub const vkGetPipelineExecutablePropertiesKHR: usize = 448;
+    pub const vkGetPipelineExecutableStatisticsKHR: usize = 449;
+    pub const vkGetPipelineExecutableInternalRepresentationsKHR: usize = 450;
+    pub const vkCopyMemoryToImageEXT: usize = 451;
+    pub const vkCopyImageToMemoryEXT: usize = 452;
+    pub const vkCopyImageToImageEXT: usize = 453;
+    pub const vkTransitionImageLayoutEXT: usize = 454;
+    pub const vkGetImageSubresourceLayout2EXT: usize = 455;
+    pub const vkMapMemory2KHR: usize = 456;
+    pub const vkUnmapMemory2KHR: usize = 457;
+    pub const vkGetGeneratedCommandsMemoryRequirementsNV: usize = 458;
+    pub const vkCmdPreprocessGeneratedCommandsNV: usize = 459;
+    pub const vkCmdExecuteGeneratedCommandsNV: usize = 460;
+    pub const vkCmdBindPipelineShaderGroupNV: usize = 461;
+    pub const vkCreateIndirectCommandsLayoutNV: usize = 462;
+    pub const vkDestroyIndirectCommandsLayoutNV: usize = 463;
+    pub const vkCmdSetDepthBias2EXT: usize = 464;
+    pub const vkCreatePrivateDataSlotEXT: usize = 465;
+    pub const vkDestroyPrivateDataSlotEXT: usize = 466;
+    pub const vkSetPrivateDataEXT: usize = 467;
+    pub const vkGetPrivateDataEXT: usize = 468;
+    pub const vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR: usize = 469;
+    pub const vkGetEncodedVideoSessionParametersKHR: usize = 470;
+    pub const vkCmdEncodeVideoKHR: usize = 471;
+    pub const vkQueueSetPerfHintQCOM: usize = 472;
+    pub const vkCmdDispatchTileQCOM: usize = 473;
+    pub const vkCmdBeginPerTileExecutionQCOM: usize = 474;
+    pub const vkCmdEndPerTileExecutionQCOM: usize = 475;
+    pub const vkSetLatencySleepModeLegacyNV: usize = 476;
+    pub const vkLatencySleepLegacyNV: usize = 477;
+    pub const vkSetLatencyMarkerLegacyNV: usize = 478;
+    pub const vkGetLatencyTimingsLegacyNV: usize = 479;
+    pub const vkQueueNotifyOutOfBandLegacyNV: usize = 480;
+    pub const vkGetSleepStatusLegacyNV: usize = 481;
+    pub const vkShutdownLatencyDeviceLegacyNV: usize = 482;
+    pub const vkCmdSetEvent2KHR: usize = 483;
+    pub const vkCmdResetEvent2KHR: usize = 484;
+    pub const vkCmdWaitEvents2KHR: usize = 485;
+    pub const vkCmdPipelineBarrier2KHR: usize = 486;
+    pub const vkCmdWriteTimestamp2KHR: usize = 487;
+    pub const vkQueueSubmit2KHR: usize = 488;
+    pub const vkGetDescriptorSetLayoutSizeEXT: usize = 489;
+    pub const vkGetDescriptorSetLayoutBindingOffsetEXT: usize = 490;
+    pub const vkGetDescriptorEXT: usize = 491;
+    pub const vkCmdBindDescriptorBuffersEXT: usize = 492;
+    pub const vkCmdSetDescriptorBufferOffsetsEXT: usize = 493;
+    pub const vkCmdBindDescriptorBufferEmbeddedSamplersEXT: usize = 494;
+    pub const vkGetBufferOpaqueCaptureDescriptorDataEXT: usize = 495;
+    pub const vkGetImageOpaqueCaptureDescriptorDataEXT: usize = 496;
+    pub const vkGetImageViewOpaqueCaptureDescriptorDataEXT: usize = 497;
+    pub const vkGetSamplerOpaqueCaptureDescriptorDataEXT: usize = 498;
+    pub const vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT: usize = 499;
+    pub const vkCmdBindIndexBuffer3KHR: usize = 500;
+    pub const vkCmdBindVertexBuffers3KHR: usize = 501;
+    pub const vkCmdDrawIndirect2KHR: usize = 502;
+    pub const vkCmdDrawIndexedIndirect2KHR: usize = 503;
+    pub const vkCmdDispatchIndirect2KHR: usize = 504;
+    pub const vkCmdCopyMemoryKHR: usize = 505;
+    pub const vkCmdCopyMemoryToImageKHR: usize = 506;
+    pub const vkCmdCopyImageToMemoryKHR: usize = 507;
+    pub const vkCmdUpdateMemoryKHR: usize = 508;
+    pub const vkCmdFillMemoryKHR: usize = 509;
+    pub const vkCmdCopyQueryPoolResultsToMemoryKHR: usize = 510;
+    pub const vkCmdDrawIndirectCount2KHR: usize = 511;
+    pub const vkCmdDrawIndexedIndirectCount2KHR: usize = 512;
+    pub const vkCmdBeginConditionalRendering2EXT: usize = 513;
+    pub const vkCmdBindTransformFeedbackBuffers2EXT: usize = 514;
+    pub const vkCmdBeginTransformFeedback2EXT: usize = 515;
+    pub const vkCmdEndTransformFeedback2EXT: usize = 516;
+    pub const vkCmdDrawIndirectByteCount2EXT: usize = 517;
+    pub const vkCmdDrawMeshTasksIndirect2EXT: usize = 518;
+    pub const vkCmdDrawMeshTasksIndirectCount2EXT: usize = 519;
+    pub const vkCmdWriteMarkerToMemoryAMD: usize = 520;
+    pub const vkCreateAccelerationStructure2KHR: usize = 521;
+    pub const vkCmdSetFragmentShadingRateEnumNV: usize = 522;
+    pub const vkCmdDrawMeshTasksEXT: usize = 523;
+    pub const vkCmdDrawMeshTasksIndirectEXT: usize = 524;
+    pub const vkCmdDrawMeshTasksIndirectCountEXT: usize = 525;
+    pub const vkCmdCopyBuffer2KHR: usize = 526;
+    pub const vkCmdCopyImage2KHR: usize = 527;
+    pub const vkCmdCopyBufferToImage2KHR: usize = 528;
+    pub const vkCmdCopyImageToBuffer2KHR: usize = 529;
+    pub const vkCmdBlitImage2KHR: usize = 530;
+    pub const vkCmdResolveImage2KHR: usize = 531;
+    pub const vkGetDeviceFaultInfoEXT: usize = 532;
+    pub const vkCmdSetVertexInputEXT: usize = 533;
+    pub const vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI: usize = 534;
+    pub const vkCmdSubpassShadingHUAWEI: usize = 535;
+    pub const vkCmdBindInvocationMaskHUAWEI: usize = 536;
+    pub const vkGetMemoryRemoteAddressNV: usize = 537;
+    pub const vkGetPipelinePropertiesEXT: usize = 538;
+    pub const vkCmdSetPatchControlPointsEXT: usize = 539;
+    pub const vkCmdSetRasterizerDiscardEnableEXT: usize = 540;
+    pub const vkCmdSetDepthBiasEnableEXT: usize = 541;
+    pub const vkCmdSetLogicOpEXT: usize = 542;
+    pub const vkCmdSetPrimitiveRestartEnableEXT: usize = 543;
+    pub const vkCmdSetColorWriteEnableEXT: usize = 544;
+    pub const vkCmdTraceRaysIndirect2KHR: usize = 545;
+    pub const vkCmdDrawMultiEXT: usize = 546;
+    pub const vkCmdDrawMultiIndexedEXT: usize = 547;
+    pub const vkCreateMicromapEXT: usize = 548;
+    pub const vkDestroyMicromapEXT: usize = 549;
+    pub const vkCmdBuildMicromapsEXT: usize = 550;
+    pub const vkBuildMicromapsEXT: usize = 551;
+    pub const vkCopyMicromapEXT: usize = 552;
+    pub const vkCopyMicromapToMemoryEXT: usize = 553;
+    pub const vkCopyMemoryToMicromapEXT: usize = 554;
+    pub const vkWriteMicromapsPropertiesEXT: usize = 555;
+    pub const vkCmdCopyMicromapEXT: usize = 556;
+    pub const vkCmdCopyMicromapToMemoryEXT: usize = 557;
+    pub const vkCmdCopyMemoryToMicromapEXT: usize = 558;
+    pub const vkCmdWriteMicromapsPropertiesEXT: usize = 559;
+    pub const vkGetDeviceMicromapCompatibilityEXT: usize = 560;
+    pub const vkGetMicromapBuildSizesEXT: usize = 561;
+    pub const vkCmdDrawClusterHUAWEI: usize = 562;
+    pub const vkCmdDrawClusterIndirectHUAWEI: usize = 563;
+    pub const vkSetDeviceMemoryPriorityEXT: usize = 564;
+    pub const vkGetDeviceBufferMemoryRequirementsKHR: usize = 565;
+    pub const vkGetDeviceImageMemoryRequirementsKHR: usize = 566;
+    pub const vkGetDeviceImageSparseMemoryRequirementsKHR: usize = 567;
+    pub const vkCmdSetDispatchParametersARM: usize = 568;
+    pub const vkGetDescriptorSetLayoutHostMappingInfoVALVE: usize = 569;
+    pub const vkGetDescriptorSetHostMappingVALVE: usize = 570;
+    pub const vkCmdCopyMemoryIndirectNV: usize = 571;
+    pub const vkCmdCopyMemoryToImageIndirectNV: usize = 572;
+    pub const vkCmdDecompressMemoryNV: usize = 573;
+    pub const vkCmdDecompressMemoryIndirectCountNV: usize = 574;
+    pub const vkGetPipelineIndirectMemoryRequirementsNV: usize = 575;
+    pub const vkCmdUpdatePipelineIndirectBufferNV: usize = 576;
+    pub const vkGetPipelineIndirectDeviceAddressNV: usize = 577;
+    pub const vkCmdSetDepthClampEnableEXT: usize = 578;
+    pub const vkCmdSetPolygonModeEXT: usize = 579;
+    pub const vkCmdSetRasterizationSamplesEXT: usize = 580;
+    pub const vkCmdSetSampleMaskEXT: usize = 581;
+    pub const vkCmdSetAlphaToCoverageEnableEXT: usize = 582;
+    pub const vkCmdSetAlphaToOneEnableEXT: usize = 583;
+    pub const vkCmdSetLogicOpEnableEXT: usize = 584;
+    pub const vkCmdSetColorBlendEnableEXT: usize = 585;
+    pub const vkCmdSetColorBlendEquationEXT: usize = 586;
+    pub const vkCmdSetColorWriteMaskEXT: usize = 587;
+    pub const vkCmdSetTessellationDomainOriginEXT: usize = 588;
+    pub const vkCmdSetRasterizationStreamEXT: usize = 589;
+    pub const vkCmdSetConservativeRasterizationModeEXT: usize = 590;
+    pub const vkCmdSetExtraPrimitiveOverestimationSizeEXT: usize = 591;
+    pub const vkCmdSetDepthClipEnableEXT: usize = 592;
+    pub const vkCmdSetSampleLocationsEnableEXT: usize = 593;
+    pub const vkCmdSetColorBlendAdvancedEXT: usize = 594;
+    pub const vkCmdSetProvokingVertexModeEXT: usize = 595;
+    pub const vkCmdSetLineRasterizationModeEXT: usize = 596;
+    pub const vkCmdSetLineStippleEnableEXT: usize = 597;
+    pub const vkCmdSetDepthClipNegativeOneToOneEXT: usize = 598;
+    pub const vkCmdSetViewportWScalingEnableNV: usize = 599;
+    pub const vkCmdSetViewportSwizzleNV: usize = 600;
+    pub const vkCmdSetCoverageToColorEnableNV: usize = 601;
+    pub const vkCmdSetCoverageToColorLocationNV: usize = 602;
+    pub const vkCmdSetCoverageModulationModeNV: usize = 603;
+    pub const vkCmdSetCoverageModulationTableEnableNV: usize = 604;
+    pub const vkCmdSetCoverageModulationTableNV: usize = 605;
+    pub const vkCmdSetShadingRateImageEnableNV: usize = 606;
+    pub const vkCmdSetRepresentativeFragmentTestEnableNV: usize = 607;
+    pub const vkCmdSetCoverageReductionModeNV: usize = 608;
+    pub const vkCreateTensorARM: usize = 609;
+    pub const vkDestroyTensorARM: usize = 610;
+    pub const vkCreateTensorViewARM: usize = 611;
+    pub const vkDestroyTensorViewARM: usize = 612;
+    pub const vkGetTensorMemoryRequirementsARM: usize = 613;
+    pub const vkBindTensorMemoryARM: usize = 614;
+    pub const vkGetDeviceTensorMemoryRequirementsARM: usize = 615;
+    pub const vkCmdCopyTensorARM: usize = 616;
+    pub const vkGetPhysicalDeviceExternalTensorPropertiesARM: usize = 617;
+    pub const vkGetTensorOpaqueCaptureDescriptorDataARM: usize = 618;
+    pub const vkGetTensorViewOpaqueCaptureDescriptorDataARM: usize = 619;
+    pub const vkGetShaderModuleIdentifierEXT: usize = 620;
+    pub const vkGetShaderModuleCreateInfoIdentifierEXT: usize = 621;
+    pub const vkGetPhysicalDeviceOpticalFlowImageFormatsNV: usize = 622;
+    pub const vkCreateOpticalFlowSessionNV: usize = 623;
+    pub const vkDestroyOpticalFlowSessionNV: usize = 624;
+    pub const vkBindOpticalFlowSessionImageNV: usize = 625;
+    pub const vkCmdOpticalFlowExecuteNV: usize = 626;
+    pub const vkCmdBindIndexBuffer2KHR: usize = 627;
+    pub const vkGetRenderingAreaGranularityKHR: usize = 628;
+    pub const vkGetDeviceImageSubresourceLayoutKHR: usize = 629;
+    pub const vkGetImageSubresourceLayout2KHR: usize = 630;
+    pub const vkAntiLagUpdateAMD: usize = 631;
+    pub const vkCreateShadersEXT: usize = 632;
+    pub const vkDestroyShaderEXT: usize = 633;
+    pub const vkGetShaderBinaryDataEXT: usize = 634;
+    pub const vkCmdBindShadersEXT: usize = 635;
+    pub const vkCmdSetDepthClampRangeEXT: usize = 636;
+    pub const vkGetFramebufferTilePropertiesQCOM: usize = 637;
+    pub const vkGetDynamicRenderingTilePropertiesQCOM: usize = 638;
+    pub const vkGetPhysicalDeviceCooperativeVectorPropertiesNV: usize = 639;
+    pub const vkConvertCooperativeVectorMatrixNV: usize = 640;
+    pub const vkCmdConvertCooperativeVectorMatrixNV: usize = 641;
+    pub const vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR: usize = 642;
+    pub const vkCreateDataGraphPipelinesARM: usize = 643;
+    pub const vkCreateDataGraphPipelineSessionARM: usize = 644;
+    pub const vkGetDataGraphPipelineSessionBindPointRequirementsARM: usize = 645;
+    pub const vkGetDataGraphPipelineSessionMemoryRequirementsARM: usize = 646;
+    pub const vkBindDataGraphPipelineSessionMemoryARM: usize = 647;
+    pub const vkDestroyDataGraphPipelineSessionARM: usize = 648;
+    pub const vkCmdDispatchDataGraphARM: usize = 649;
+    pub const vkGetDataGraphPipelineAvailablePropertiesARM: usize = 650;
+    pub const vkGetDataGraphPipelinePropertiesARM: usize = 651;
+    pub const vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM: usize = 652;
+    pub const vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM: usize = 653;
+    pub const vkGetPhysicalDeviceQueueFamilyDataGraphEngineOperationPropertiesARM: usize = 654;
+    pub const vkCmdSetAttachmentFeedbackLoopEnableEXT: usize = 655;
+    pub const vkCmdSetLineStippleKHR: usize = 656;
+    pub const vkGetPhysicalDeviceCalibrateableTimeDomainsKHR: usize = 657;
+    pub const vkGetCalibratedTimestampsKHR: usize = 658;
+    pub const vkCmdBindDescriptorSets2KHR: usize = 659;
+    pub const vkCmdPushConstants2KHR: usize = 660;
+    pub const vkCmdPushDescriptorSet2KHR: usize = 661;
+    pub const vkCmdPushDescriptorSetWithTemplate2KHR: usize = 662;
+    pub const vkCmdSetDescriptorBufferOffsets2EXT: usize = 663;
+    pub const vkCmdBindDescriptorBufferEmbeddedSamplers2EXT: usize = 664;
+    pub const vkCmdBindTileMemoryQCOM: usize = 665;
+    pub const vkCmdCopyMemoryIndirectKHR: usize = 666;
+    pub const vkCmdCopyMemoryToImageIndirectKHR: usize = 667;
+    pub const vkCmdDecompressMemoryEXT: usize = 668;
+    pub const vkCmdDecompressMemoryIndirectCountEXT: usize = 669;
+    pub const vkCreateExternalComputeQueueNV: usize = 670;
+    pub const vkDestroyExternalComputeQueueNV: usize = 671;
+    pub const vkGetExternalComputeQueueDataNV: usize = 672;
+    pub const vkGetClusterAccelerationStructureBuildSizesNV: usize = 673;
+    pub const vkCmdBuildClusterAccelerationStructureIndirectNV: usize = 674;
+    pub const vkGetPartitionedAccelerationStructuresBuildSizesNV: usize = 675;
+    pub const vkCmdBuildPartitionedAccelerationStructuresNV: usize = 676;
+    pub const vkGetGeneratedCommandsMemoryRequirementsEXT: usize = 677;
+    pub const vkCmdPreprocessGeneratedCommandsEXT: usize = 678;
+    pub const vkCmdExecuteGeneratedCommandsEXT: usize = 679;
+    pub const vkCreateIndirectCommandsLayoutEXT: usize = 680;
+    pub const vkDestroyIndirectCommandsLayoutEXT: usize = 681;
+    pub const vkCreateIndirectExecutionSetEXT: usize = 682;
+    pub const vkDestroyIndirectExecutionSetEXT: usize = 683;
+    pub const vkUpdateIndirectExecutionSetPipelineEXT: usize = 684;
+    pub const vkUpdateIndirectExecutionSetShaderEXT: usize = 685;
+    pub const vkGetDeviceFaultReportsKHR: usize = 686;
+    pub const vkGetDeviceFaultDebugInfoKHR: usize = 687;
+    pub const vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV: usize = 688;
+    pub const vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM: usize = 689;
+    pub const vkEnumeratePhysicalDeviceShaderInstrumentationMetricsARM: usize = 690;
+    pub const vkCreateShaderInstrumentationARM: usize = 691;
+    pub const vkDestroyShaderInstrumentationARM: usize = 692;
+    pub const vkCmdBeginShaderInstrumentationARM: usize = 693;
+    pub const vkCmdEndShaderInstrumentationARM: usize = 694;
+    pub const vkGetShaderInstrumentationValuesARM: usize = 695;
+    pub const vkClearShaderInstrumentationMetricsARM: usize = 696;
+    pub const vkCmdEndRendering2EXT: usize = 697;
+    pub const vkCmdBeginCustomResolveEXT: usize = 698;
+    pub const vkCmdEndRendering2KHR: usize = 699;
+    pub const vkGetPhysicalDeviceQueueFamilyDataGraphOpticalFlowImageFormatsARM: usize = 700;
+    pub const vkCmdSetComputeOccupancyPriorityNV: usize = 701;
+    pub const vkGetPhysicalDeviceCooperativeMatrixProperties2EXT: usize = 702;
+    pub const vkCmdSetPrimitiveRestartIndexEXT: usize = 703;
 }
 
 /// Each command's index by name.
@@ -5045,83 +5055,83 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             293 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            294 => {
+                let f: unsafe extern "C" fn(*mut c_void, i32, i32, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as u32 as i32, a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            295 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 0
             }
-            294 => {
+            296 => {
                 let f: unsafe extern "C" fn(*mut c_void, i32, u64, u32, u32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2], a[3] as u32, a[4] as u32, a[5] as usize as *mut c_void);
                 0
             }
-            295 => {
+            297 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u64, u32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as u32, a[4] as usize as *mut c_void);
                 0
             }
-            296 => {
+            298 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
-            297 => {
+            299 => {
                 let f: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void);
                 0
             }
-            298 => {
+            300 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            299 => {
+            301 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
                 0
             }
-            300 => {
+            302 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as usize as *mut c_void);
                 0
             }
-            301 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
-                0
-            }
-            302 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
-                0
-            }
             303 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
+                0
+            }
+            304 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
+                0
+            }
+            305 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
             }
-            304 => {
+            306 => {
                 let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
                 0
             }
-            305 => {
+            307 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            306 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
-            307 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
             308 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 0
             }
             309 => {
@@ -5130,9 +5140,9 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             310 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void);
-                r as u32 as u64
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
             }
             311 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
@@ -5140,74 +5150,74 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             312 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            313 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            314 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 r as u32 as u64
             }
-            313 => {
+            315 => {
                 let f: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void);
                 0
             }
-            314 => {
+            316 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
-            315 => {
+            317 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            316 => {
+            318 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            317 => {
+            319 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
                 0
             }
-            318 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            319 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                r as u32 as u64
-            }
             320 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1]);
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 r as u32 as u64
             }
             321 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            322 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1]);
                 r as u32 as u64
             }
-            322 => {
+            323 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1]);
+                r as u32 as u64
+            }
+            324 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            323 => {
+            325 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2] as u32);
                 0
-            }
-            324 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1]);
-                r as u32 as u64
-            }
-            325 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void);
-                r as u32 as u64
             }
             326 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
@@ -5215,29 +5225,29 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 r as u32 as u64
             }
             327 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            328 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1]);
+                r as u32 as u64
+            }
+            329 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1]);
                 0
             }
-            328 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            329 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
             330 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                r as u32 as u64
             }
             331 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                r as u32 as u64
             }
             332 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
@@ -5245,88 +5255,88 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             333 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            334 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32) -> u64 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
-                r
-            }
-            335 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as u32, a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            336 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
-                0
-            }
-            337 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            338 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
+            334 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            335 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            336 => {
+                let f: unsafe extern "C" fn(*mut c_void, i32) -> u64 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
+                r
+            }
+            337 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as u32, a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            338 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
+                0
+            }
             339 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            340 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            341 => {
                 let f: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as usize as *mut c_void);
                 0
             }
-            340 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
-            341 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
             342 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            343 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            344 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
                 0
             }
-            343 => {
+            345 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            344 => {
+            346 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
                 0
             }
-            345 => {
+            347 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
                 0
             }
-            346 => {
+            348 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void, a[5] as usize as *mut c_void);
                 0
             }
-            347 => {
+            349 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            348 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            349 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
             350 => {
@@ -5335,19 +5345,19 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 r as u32 as u64
             }
             351 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, i32, usize, *mut c_void, usize) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as u32 as i32, a[4] as usize, a[5] as usize as *mut c_void, a[6] as usize);
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
             352 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
+                r as u32 as u64
             }
             353 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, i32, usize, *mut c_void, usize) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as u32 as i32, a[4] as usize, a[5] as usize as *mut c_void, a[6] as usize);
+                r as u32 as u64
             }
             354 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
@@ -5355,274 +5365,274 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             355 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                r
-            }
-            356 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, i32, u64, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as u32 as i32, a[4], a[5] as u32);
-                0
-            }
-            357 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
-            358 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32, *mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void);
-                0
-            }
-            359 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void, *mut c_void, u32, u32, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void, a[5] as u32, a[6] as u32, a[7] as u32);
-                0
-            }
-            360 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as u32, a[4] as usize as *mut c_void, std::ptr::null_mut(), a[6] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            361 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u32, u32, usize, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as u32, a[4] as usize, a[5] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            362 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u32, u32, usize, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as u32, a[4] as usize, a[5] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            363 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void, *mut c_void, u64) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void, a[5]);
-                0
-            }
-            364 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u32, i32) -> u64 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as u32 as i32);
-                r
-            }
-            365 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
-                0
-            }
-            366 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            367 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
-                0
-            }
-            368 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            369 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            370 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            371 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
-                0
-            }
-            372 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            373 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            374 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2] as u32 as i32);
-                0
-            }
-            375 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
-                0
-            }
-            376 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as u32, a[3] as usize as *mut c_void);
-                0
-            }
-            377 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            378 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
-                0
-            }
-            379 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
-            380 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            381 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, u64, u64, u32, u64, u64, u64, u64) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2], a[3], a[4] as u32, a[5], a[6], a[7], a[8]);
-                0
-            }
-            382 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as u32 as i32);
-                0
-            }
-            383 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u32, u32, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12] as u32, a[13] as u32, a[14] as u32);
-                0
-            }
-            384 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as usize as *mut c_void, std::ptr::null_mut(), a[5] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            385 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u32, u32, usize, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as u32, a[4] as usize, a[5] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            386 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, usize, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize, a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            387 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, i32, u64, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as u32 as i32, a[4], a[5] as u32);
-                0
-            }
-            388 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u32) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32);
-                r as u32 as u64
-            }
-            389 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
-            390 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64, u32, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4], a[5] as u32, a[6] as u32);
-                0
-            }
-            391 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64, u32, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4], a[5] as u32, a[6] as u32);
-                0
-            }
-            392 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32, u64, u64, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2], a[3], a[4] as u32);
-                0
-            }
-            393 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4] as u32);
-                0
-            }
-            394 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            395 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            396 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32);
-                0
-            }
-            397 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u32, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as u32, a[4] as u32);
-                0
-            }
-            398 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64, u32, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4], a[5] as u32, a[6] as u32);
-                0
-            }
-            399 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
-                0
-            }
-            400 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
-                0
-            }
-            401 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
-            402 => {
+            356 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            357 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                r
+            }
+            358 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, i32, u64, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as u32 as i32, a[4], a[5] as u32);
+                0
+            }
+            359 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            360 => {
+                let f: unsafe extern "C" fn(*mut c_void, i32, *mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void);
+                0
+            }
+            361 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void, *mut c_void, u32, u32, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void, a[5] as u32, a[6] as u32, a[7] as u32);
+                0
+            }
+            362 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as u32, a[4] as usize as *mut c_void, std::ptr::null_mut(), a[6] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            363 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u32, u32, usize, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as u32, a[4] as usize, a[5] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            364 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u32, u32, usize, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as u32, a[4] as usize, a[5] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            365 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void, *mut c_void, u64) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void, a[5]);
+                0
+            }
+            366 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u32, i32) -> u64 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as u32 as i32);
+                r
+            }
+            367 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
+                0
+            }
+            368 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            369 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
+                0
+            }
+            370 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            371 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            372 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            373 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
+                0
+            }
+            374 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            375 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            376 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2] as u32 as i32);
+                0
+            }
+            377 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
+                0
+            }
+            378 => {
+                let f: unsafe extern "C" fn(*mut c_void, i32, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as u32, a[3] as usize as *mut c_void);
+                0
+            }
+            379 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            380 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
+                0
+            }
+            381 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            382 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            383 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, u64, u64, u32, u64, u64, u64, u64) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2], a[3], a[4] as u32, a[5], a[6], a[7], a[8]);
+                0
+            }
+            384 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as u32 as i32);
+                0
+            }
+            385 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u32, u32, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12] as u32, a[13] as u32, a[14] as u32);
+                0
+            }
+            386 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as usize as *mut c_void, std::ptr::null_mut(), a[5] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            387 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u32, u32, usize, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as u32, a[4] as usize, a[5] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            388 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, usize, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize, a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            389 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, i32, u64, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as u32 as i32, a[4], a[5] as u32);
+                0
+            }
+            390 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u32) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32);
+                r as u32 as u64
+            }
+            391 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            392 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64, u32, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4], a[5] as u32, a[6] as u32);
+                0
+            }
+            393 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64, u32, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4], a[5] as u32, a[6] as u32);
+                0
+            }
+            394 => {
+                let f: unsafe extern "C" fn(*mut c_void, i32, u64, u64, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2], a[3], a[4] as u32);
+                0
+            }
+            395 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4] as u32);
+                0
+            }
+            396 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            397 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            398 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32);
+                0
+            }
+            399 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u32, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as u32, a[4] as u32);
+                0
+            }
+            400 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64, u32, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4], a[5] as u32, a[6] as u32);
+                0
+            }
+            401 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
+                0
+            }
+            402 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
                 0
             }
             403 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            404 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 0
             }
-            404 => {
+            405 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            406 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
-            405 => {
+            407 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, u64) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2]);
                 r as u32 as u64
             }
-            406 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            407 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                r as u32 as u64
-            }
             408 => {
-                let f: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                r as u32 as u64
             }
             409 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
@@ -5630,9 +5640,9 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 r as u32 as u64
             }
             410 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                r as u32 as u64
+                let f: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void);
+                0
             }
             411 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
@@ -5640,74 +5650,74 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 r as u32 as u64
             }
             412 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            413 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            414 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
-            413 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1]);
-                r as u32 as u64
-            }
-            414 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1]);
-                r as u32 as u64
-            }
             415 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1]);
+                r as u32 as u64
+            }
+            416 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1]);
+                r as u32 as u64
+            }
+            417 => {
                 let f: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
-            416 => {
+            418 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
-            417 => {
+            419 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 0
             }
-            418 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
-            }
-            419 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
-            }
             420 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            421 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            422 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 r
             }
-            421 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            422 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
             423 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
             424 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                r
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                r as u32 as u64
             }
             425 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                r
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
+                r as u32 as u64
             }
             426 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64 = std::mem::transmute(f);
@@ -5715,58 +5725,58 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 r
             }
             427 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                r
+            }
+            428 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                r
+            }
+            429 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, u16) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u16);
                 0
             }
-            428 => {
+            430 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u32, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as u32);
                 0
             }
-            429 => {
+            431 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
             }
-            430 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
-                0
-            }
-            431 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
-                0
-            }
             432 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
                 0
             }
             433 => {
+                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
+                0
+            }
+            434 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
                 0
             }
-            434 => {
+            435 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
+                0
+            }
+            436 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void, *mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void, a[5] as usize as *mut c_void, a[6] as usize as *mut c_void);
                 0
             }
-            435 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
-                0
-            }
-            436 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
-                0
-            }
             437 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
             }
             438 => {
@@ -5775,48 +5785,48 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             439 => {
+                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
+                0
+            }
+            440 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
             }
-            440 => {
+            441 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
+                0
+            }
+            442 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, i32, i32, i32, i32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32 as i32, a[3] as u32 as i32, a[4] as u32 as i32, a[5] as u32 as i32);
                 0
             }
-            441 => {
+            443 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, std::ptr::null_mut(), a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
-            442 => {
+            444 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
                 0
             }
-            443 => {
+            445 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64) -> u32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1]);
                 u64::from(r)
             }
-            444 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1]);
-                r as u32 as u64
-            }
-            445 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1]);
-                r as u32 as u64
-            }
             446 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1]);
                 r as u32 as u64
             }
             447 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, u64) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1]);
                 r as u32 as u64
             }
             448 => {
@@ -5825,13 +5835,13 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 r as u32 as u64
             }
             449 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
             450 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
             451 => {
@@ -5840,98 +5850,98 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 r as u32 as u64
             }
             452 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            453 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            454 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
-            453 => {
+            455 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
                 0
             }
-            454 => {
+            456 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
-            455 => {
+            457 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 r as u32 as u64
             }
-            456 => {
+            458 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 0
             }
-            457 => {
+            459 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
-            458 => {
+            460 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
                 0
             }
-            459 => {
+            461 => {
                 let f: unsafe extern "C" fn(*mut c_void, i32, u64, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2], a[3] as u32);
                 0
             }
-            460 => {
+            462 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            461 => {
+            463 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
                 0
             }
-            462 => {
+            464 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
-            463 => {
+            465 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            464 => {
+            466 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
                 0
             }
-            465 => {
+            467 => {
                 let f: unsafe extern "C" fn(*mut c_void, i32, u64, u64, u64) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2], a[3], a[4]);
                 r as u32 as u64
             }
-            466 => {
+            468 => {
                 let f: unsafe extern "C" fn(*mut c_void, i32, u64, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2], a[3], a[4] as usize as *mut c_void);
                 0
             }
-            467 => {
+            469 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
-            468 => {
+            470 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            469 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
-            }
-            470 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 r as u32 as u64
             }
             471 => {
@@ -5940,9 +5950,9 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             472 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                r as u32 as u64
             }
             473 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
@@ -5950,28 +5960,28 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             474 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as u32);
-                0
-            }
-            475 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2]);
-                0
-            }
-            476 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2] as u32);
-                0
-            }
-            477 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
+            475 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            476 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as u32);
+                0
+            }
+            477 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2]);
+                0
+            }
             478 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
+                let f: unsafe extern "C" fn(*mut c_void, u64, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2] as u32);
                 0
             }
             479 => {
@@ -5980,79 +5990,79 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             480 => {
-                let f: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
             }
             481 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
-                0
-            }
-            482 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2]);
-                0
-            }
-            483 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                0
-            }
-            484 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
-            485 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as u32);
+            482 => {
+                let f: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void);
                 0
             }
-            486 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, u64) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3]);
-                r as u32 as u64
-            }
-            487 => {
+            483 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
                 0
             }
+            484 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2]);
+                0
+            }
+            485 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                0
+            }
+            486 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            487 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as u32);
+                0
+            }
             488 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, u64) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3]);
+                r as u32 as u64
+            }
+            489 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
+                0
+            }
+            490 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as usize as *mut c_void);
                 0
             }
-            489 => {
+            491 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize, a[3] as usize as *mut c_void);
                 0
             }
-            490 => {
+            492 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
                 0
             }
-            491 => {
+            493 => {
                 let f: unsafe extern "C" fn(*mut c_void, i32, u64, u32, u32, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2], a[3] as u32, a[4] as u32, a[5] as usize as *mut c_void, a[6] as usize as *mut c_void);
                 0
             }
-            492 => {
+            494 => {
                 let f: unsafe extern "C" fn(*mut c_void, i32, u64, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2], a[3] as u32);
                 0
-            }
-            493 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            494 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                r as u32 as u64
             }
             495 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
@@ -6070,14 +6080,14 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 r as u32 as u64
             }
             498 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                r as u32 as u64
             }
             499 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                r as u32 as u64
             }
             500 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
@@ -6085,8 +6095,8 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             501 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
                 0
             }
             502 => {
@@ -6110,28 +6120,28 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             506 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            507 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            508 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as u32, a[3], a[4] as usize as *mut c_void);
                 0
             }
-            507 => {
+            509 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as u32, a[3] as u32);
                 0
             }
-            508 => {
+            510 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u32, u32, *mut c_void, u32, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as u32, a[4] as usize as *mut c_void, a[5] as u32, a[6] as u32);
-                0
-            }
-            509 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
-            }
-            510 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
             511 => {
@@ -6140,13 +6150,13 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             512 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
             513 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
             514 => {
@@ -6155,18 +6165,18 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             515 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void, u32, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void, a[4] as u32, a[5] as u32);
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
                 0
             }
             516 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
                 0
             }
             517 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void, u32, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void, a[4] as u32, a[5] as u32);
                 0
             }
             518 => {
@@ -6175,38 +6185,38 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             519 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            520 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            521 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            520 => {
+            522 => {
                 let f: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as usize as *mut c_void);
                 0
             }
-            521 => {
+            523 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, u32, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as u32);
                 0
             }
-            522 => {
+            524 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u64, u32, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as u32, a[4] as u32);
                 0
             }
-            523 => {
+            525 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64, u32, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4], a[5] as u32, a[6] as u32);
-                0
-            }
-            524 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
-            }
-            525 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
             526 => {
@@ -6230,49 +6240,49 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             530 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            531 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            532 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
-            531 => {
+            533 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, u32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as u32, a[4] as usize as *mut c_void);
                 0
             }
-            532 => {
+            534 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
-            533 => {
+            535 => {
                 let f: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void);
                 0
             }
-            534 => {
+            536 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, i32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2] as u32 as i32);
                 0
             }
-            535 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            536 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
             537 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                r as u32 as u64
             }
             538 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                r as u32 as u64
             }
             539 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
@@ -6280,8 +6290,8 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             540 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
             }
             541 => {
@@ -6290,53 +6300,53 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             542 => {
+                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
+                0
+            }
+            543 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
+                0
+            }
+            544 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
                 0
             }
-            543 => {
+            545 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1]);
                 0
             }
-            544 => {
+            546 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, u32, u32, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as u32, a[4] as u32, a[5] as u32);
                 0
             }
-            545 => {
+            547 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, u32, u32, u32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as u32, a[4] as u32, a[5] as u32, a[6] as usize as *mut c_void);
                 0
             }
-            546 => {
+            548 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            547 => {
+            549 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
                 0
             }
-            548 => {
+            550 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
                 0
             }
-            549 => {
+            551 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            550 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            551 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
             552 => {
@@ -6345,19 +6355,19 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 r as u32 as u64
             }
             553 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, i32, usize, *mut c_void, usize) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as u32 as i32, a[4] as usize, a[5] as usize as *mut c_void, a[6] as usize);
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
             554 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
+                r as u32 as u64
             }
             555 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, i32, usize, *mut c_void, usize) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as u32 as i32, a[4] as usize, a[5] as usize as *mut c_void, a[6] as usize);
+                r as u32 as u64
             }
             556 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
@@ -6365,128 +6375,128 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             557 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, i32, u64, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as u32 as i32, a[4], a[5] as u32);
-                0
-            }
-            558 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
-            559 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                0
-            }
-            560 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as u32);
-                0
-            }
-            561 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2]);
-                0
-            }
-            562 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, f32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], f32::from_bits(a[2] as u32));
-                0
-            }
-            563 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
-            564 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
-            565 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                0
-            }
-            566 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
-            567 => {
+            558 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            559 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, i32, u64, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as u32 as i32, a[4], a[5] as u32);
+                0
+            }
+            560 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 0
             }
+            561 => {
+                let f: unsafe extern "C" fn(*mut c_void, i32, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                0
+            }
+            562 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as u32);
+                0
+            }
+            563 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2]);
+                0
+            }
+            564 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, f32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], f32::from_bits(a[2] as u32));
+                0
+            }
+            565 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            566 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            567 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                0
+            }
             568 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            569 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            570 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
                 0
             }
-            569 => {
+            571 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u32, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as u32);
                 0
             }
-            570 => {
+            572 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u32, u32, u64, i32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as u32, a[4], a[5] as u32 as i32, a[6] as usize as *mut c_void);
                 0
             }
-            571 => {
+            573 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
                 0
             }
-            572 => {
+            574 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u64, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as u32);
                 0
             }
-            573 => {
+            575 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 0
             }
-            574 => {
+            576 => {
                 let f: unsafe extern "C" fn(*mut c_void, i32, u64) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2]);
                 0
             }
-            575 => {
+            577 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 r
             }
-            576 => {
+            578 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32);
-                0
-            }
-            577 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
-                0
-            }
-            578 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
                 0
             }
             579 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
                 0
             }
             580 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
+                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
                 0
             }
             581 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
+                let f: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as usize as *mut c_void);
                 0
             }
             582 => {
@@ -6495,13 +6505,13 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             583 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
             }
             584 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
             }
             585 => {
@@ -6510,13 +6520,13 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             586 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
                 0
             }
             587 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
                 0
             }
             588 => {
@@ -6525,43 +6535,43 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             589 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
+                0
+            }
+            590 => {
+                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
+                0
+            }
+            591 => {
                 let f: unsafe extern "C" fn(*mut c_void, f32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, f32::from_bits(a[1] as u32));
                 0
             }
-            590 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
-                0
-            }
-            591 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
-                0
-            }
             592 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
+                0
+            }
+            593 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
+                0
+            }
+            594 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
                 0
             }
-            593 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
-                0
-            }
-            594 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
-                0
-            }
             595 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
+                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
                 0
             }
             596 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
+                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
                 0
             }
             597 => {
@@ -6570,8 +6580,8 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             598 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
             }
             599 => {
@@ -6580,13 +6590,13 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             600 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32);
+                let f: unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u32, a[3] as usize as *mut c_void);
                 0
             }
             601 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
             }
             602 => {
@@ -6595,8 +6605,8 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             603 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
                 0
             }
             604 => {
@@ -6605,23 +6615,23 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             605 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
+                0
+            }
+            606 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
             }
-            606 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
+            607 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
             }
-            607 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
             608 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
+                let f: unsafe extern "C" fn(*mut c_void, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32);
                 0
             }
             609 => {
@@ -6635,14 +6645,14 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             611 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
+                r as u32 as u64
             }
             612 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
-                r as u32 as u64
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
+                0
             }
             613 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
@@ -6650,9 +6660,9 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             614 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
+                r as u32 as u64
             }
             615 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
@@ -6660,184 +6670,184 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             616 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            617 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            618 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
-                0
-            }
-            619 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
-            620 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            621 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            622 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
-                0
-            }
-            623 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, i32, u64, i32) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32 as i32, a[3], a[4] as u32 as i32);
-                r as u32 as u64
-            }
-            624 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
-                0
-            }
-            625 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, i32) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4] as u32 as i32);
-                0
-            }
-            626 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
-            627 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
-            628 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                0
-            }
-            629 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
-            630 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, std::ptr::null_mut(), a[4] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            631 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
-                0
-            }
-            632 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            633 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                0
-            }
-            634 => {
-                let f: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as usize as *mut c_void);
-                0
-            }
-            635 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            636 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            637 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            638 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            639 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
-                0
-            }
-            640 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            641 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as u32, a[4] as usize as *mut c_void, std::ptr::null_mut(), a[6] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            642 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            643 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            644 => {
+            617 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 0
             }
-            645 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
+            618 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
-            646 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
-                0
+            619 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                r as u32 as u64
             }
-            647 => {
+            620 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
                 0
             }
-            648 => {
+            621 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            622 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            649 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as u32, a[3] as usize as *mut c_void);
+            623 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            650 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+            624 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
+                0
+            }
+            625 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, i32, u64, i32) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as u32 as i32, a[3], a[4] as u32 as i32);
                 r as u32 as u64
             }
-            651 => {
+            626 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
+                0
+            }
+            627 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, i32) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4] as u32 as i32);
+                0
+            }
+            628 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 0
+            }
+            629 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            630 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                0
+            }
+            631 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            632 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, std::ptr::null_mut(), a[4] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            633 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
+                0
+            }
+            634 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            635 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                0
+            }
+            636 => {
+                let f: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32 as i32, a[2] as usize as *mut c_void);
+                0
+            }
+            637 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            638 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            639 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            640 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            641 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
+                0
+            }
+            642 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            643 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u64, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1], a[2], a[3] as u32, a[4] as usize as *mut c_void, std::ptr::null_mut(), a[6] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            644 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            645 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            646 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            647 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            648 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
+                0
+            }
+            649 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void);
+                0
+            }
+            650 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            651 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as u32, a[3] as usize as *mut c_void);
+                r as u32 as u64
             }
             652 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
@@ -6845,34 +6855,34 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 r as u32 as u64
             }
             653 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                0
+            }
+            654 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            655 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
             }
-            654 => {
+            656 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, u16) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as u16);
                 0
             }
-            655 => {
+            657 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 r as u32 as u64
             }
-            656 => {
+            658 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void);
                 r as u32 as u64
-            }
-            657 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
-            }
-            658 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
             }
             659 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
@@ -6915,33 +6925,33 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             667 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            668 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            669 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, u64, u64, u32, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], a[2], a[3], a[4] as u32, a[5] as u32);
                 0
             }
-            668 => {
+            670 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            669 => {
+            671 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut());
                 0
             }
-            670 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
-            671 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                0
-            }
             672 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 0
             }
             673 => {
@@ -6960,23 +6970,23 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             676 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            677 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 0
             }
-            677 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
+            678 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
                 0
             }
-            678 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
-                r as u32 as u64
-            }
             679 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void);
                 0
             }
             680 => {
@@ -6990,33 +7000,33 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             682 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as usize as *mut c_void);
-                0
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
+                r as u32 as u64
             }
             683 => {
-                let f: unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as usize as *mut c_void);
+                let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
                 0
             }
             684 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as usize as *mut c_void);
+                0
+            }
+            685 => {
+                let f: unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1], a[2] as u32, a[3] as usize as *mut c_void);
+                0
+            }
+            686 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            685 => {
+            687 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            686 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
-                r as u32 as u64
-            }
-            687 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void);
                 r as u32 as u64
             }
             688 => {
@@ -7025,43 +7035,43 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 r as u32 as u64
             }
             689 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            690 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            691 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, std::ptr::null_mut(), a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            690 => {
+            692 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1], std::ptr::null_mut());
                 0
             }
-            691 => {
+            693 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1]);
                 0
             }
-            692 => {
+            694 => {
                 let f: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void);
                 0
             }
-            693 => {
+            695 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64, *mut c_void, *mut c_void, u32) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1], a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as u32);
                 r as u32 as u64
             }
-            694 => {
+            696 => {
                 let f: unsafe extern "C" fn(*mut c_void, u64) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1]);
-                0
-            }
-            695 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
-                0
-            }
-            696 => {
-                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
-                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
                 0
             }
             697 => {
@@ -7070,9 +7080,9 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             698 => {
-                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
-                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void, a[5] as usize as *mut c_void);
-                r as u32 as u64
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
             }
             699 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
@@ -7080,11 +7090,21 @@ pub unsafe fn call(index: usize, f: *const c_void, a: &[u64; MOST_ARGS]) -> u64 
                 0
             }
             700 => {
+                let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
+                let r = f(a[0] as usize as *mut c_void, a[1] as u32, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void, a[4] as usize as *mut c_void, a[5] as usize as *mut c_void);
+                r as u32 as u64
+            }
+            701 => {
+                let f: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(f);
+                f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void);
+                0
+            }
+            702 => {
                 let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32 = std::mem::transmute(f);
                 let r = f(a[0] as usize as *mut c_void, a[1] as usize as *mut c_void, a[2] as usize as *mut c_void, a[3] as usize as *mut c_void);
                 r as u32 as u64
             }
-            701 => {
+            703 => {
                 let f: unsafe extern "C" fn(*mut c_void, u32) = std::mem::transmute(f);
                 f(a[0] as usize as *mut c_void, a[1] as u32);
                 0
@@ -7458,361 +7478,364 @@ pub fn outputs(
             out(a[2], 1, 32, true);
         }
         293 => {
+            out(a[2], 1, 4, false);
+        }
+        294 => {
+            out(a[3], 1, 24, true);
+        }
+        295 => {
             out(a[2], 1, 32, true);
         }
-        298 => {
+        300 => {
             out(a[3], 1, 8, false);
         }
-        305 => {
+        307 => {
             out(a[3], 1, 8, false);
         }
-        309 => {
+        311 => {
             out(a[2], 1, 32, true);
         }
-        310 => {
+        312 => {
             out(a[2], 1, 4, false);
             out(a[3], read_count(a[2], 4), 48, true);
             out(a[4], read_count(a[2], 4), 792, true);
         }
-        311 => {
+        313 => {
             out(a[2], 1, 4, false);
         }
-        314 => {
+        316 => {
             out(a[2], 1, 72, true);
         }
-        315 => {
+        317 => {
             out(a[2], 1, 4, false);
             out(a[3], read_count(a[2], 4), 24, true);
         }
-        316 => {
+        318 => {
             out(a[3], 1, 8, false);
         }
-        318 => {
+        320 => {
             out(a[1], 1, 32, true);
         }
-        319 => {
+        321 => {
             out(a[1], 1, 32, true);
         }
-        322 => {
+        324 => {
             out(a[3], 1, 4, false);
         }
-        325 => {
+        327 => {
             out(a[3], 1, 8, false);
             out(a[4], read_count(a[3], 8), 1, false);
         }
-        333 => {
-            out(a[3], a[1], 16, false);
-        }
         335 => {
-            out(a[3], 1, 4, false);
+            out(a[3], a[1], 16, false);
         }
         337 => {
-            out(a[3], a[1], 16, false);
+            out(a[3], 1, 4, false);
         }
         339 => {
-            out(a[2], 1, 24, true);
-        }
-        340 => {
-            out(a[2], 1, 40, true);
+            out(a[3], a[1], 16, false);
         }
         341 => {
-            out(a[2], 1, 40, true);
+            out(a[2], 1, 24, true);
         }
         342 => {
+            out(a[2], 1, 40, true);
+        }
+        343 => {
+            out(a[2], 1, 40, true);
+        }
+        344 => {
             out(a[2], 1, 4, false);
             out(a[3], read_count(a[2], 4), 64, true);
         }
-        343 => {
+        345 => {
             out(a[3], 1, 8, false);
         }
-        351 => {
+        353 => {
             out(a[5], a[4], 1, false);
         }
-        357 => {
+        359 => {
             out(a[2], 1, 4, false);
         }
-        358 => {
+        360 => {
             out(a[4], 1, 40, true);
         }
-        360 => {
+        362 => {
             out(a[6], a[3], 8, false);
         }
-        361 => {
+        363 => {
             out(a[5], a[4], 1, false);
         }
-        362 => {
+        364 => {
             out(a[5], a[4], 1, false);
         }
-        366 => {
+        368 => {
             out(a[3], 1, 8, false);
         }
-        370 => {
+        372 => {
             out(a[3], 1, 8, false);
         }
-        373 => {
+        375 => {
             out(a[2], 1, 8, false);
             out(a[3], read_count(a[2], 8), 1, false);
         }
-        377 => {
+        379 => {
             out(a[3], 1, 8, false);
         }
-        379 => {
+        381 => {
             out(a[2], 1, 40, true);
         }
-        384 => {
+        386 => {
             out(a[5], a[2], 8, false);
         }
-        385 => {
+        387 => {
             out(a[5], a[4], 1, false);
         }
-        386 => {
+        388 => {
             out(a[3], a[2], 1, false);
         }
-        389 => {
+        391 => {
             out(a[2], 1, 24, true);
         }
-        394 => {
+        396 => {
             out(a[1], 1, 4, false);
             out(a[2], read_count(a[1], 4), 4, false);
         }
-        395 => {
+        397 => {
             out(a[3], a[1], 8, false);
             out(a[4], 1, 8, false);
         }
-        402 => {
-            out(a[1], 1, 4, false);
-            out(a[2], read_count(a[1], 4), 32, true);
-        }
-        403 => {
-            out(a[1], 1, 4, false);
-            out(a[2], read_count(a[1], 4), 32, true);
-        }
         404 => {
+            out(a[1], 1, 4, false);
+            out(a[2], read_count(a[1], 4), 32, true);
+        }
+        405 => {
+            out(a[1], 1, 4, false);
+            out(a[2], read_count(a[1], 4), 32, true);
+        }
+        406 => {
             out(a[2], 1, 8, false);
         }
-        412 => {
+        414 => {
             out(a[2], 1, 8, false);
         }
-        415 => {
+        417 => {
             out(a[2], 1, 16, false);
         }
-        416 => {
-            out(a[1], 1, 4, false);
-            out(a[2], read_count(a[1], 4), 32, true);
-        }
-        421 => {
-            out(a[1], 1, 4, false);
-            out(a[2], read_count(a[1], 4), 48, true);
-        }
-        422 => {
+        418 => {
             out(a[1], 1, 4, false);
             out(a[2], read_count(a[1], 4), 32, true);
         }
         423 => {
+            out(a[1], 1, 4, false);
+            out(a[2], read_count(a[1], 4), 48, true);
+        }
+        424 => {
+            out(a[1], 1, 4, false);
+            out(a[2], read_count(a[1], 4), 32, true);
+        }
+        425 => {
             out(a[3], 1, 8, false);
         }
-        441 => {
+        443 => {
             out(a[2], 1, 8, false);
-        }
-        446 => {
-            out(a[2], 1, 4, false);
-            out(a[3], read_count(a[2], 4), 536, true);
-        }
-        447 => {
-            out(a[2], 1, 4, false);
-            out(a[3], read_count(a[2], 4), 544, true);
         }
         448 => {
             out(a[2], 1, 4, false);
+            out(a[3], read_count(a[2], 4), 536, true);
+        }
+        449 => {
+            out(a[2], 1, 4, false);
+            out(a[3], read_count(a[2], 4), 544, true);
+        }
+        450 => {
+            out(a[2], 1, 4, false);
             out(a[3], read_count(a[2], 4), 552, true);
         }
-        453 => {
+        455 => {
             out(a[3], 1, 56, true);
         }
-        454 => {
+        456 => {
             out(a[2], 1, 8, false);
         }
-        456 => {
+        458 => {
             out(a[2], 1, 40, true);
         }
-        460 => {
+        462 => {
             out(a[3], 1, 8, false);
         }
-        463 => {
+        465 => {
             out(a[3], 1, 8, false);
-        }
-        466 => {
-            out(a[4], 1, 8, false);
-        }
-        467 => {
-            out(a[2], 1, 24, true);
         }
         468 => {
+            out(a[4], 1, 8, false);
+        }
+        469 => {
+            out(a[2], 1, 24, true);
+        }
+        470 => {
             out(a[2], 1, 24, true);
             out(a[3], 1, 8, false);
             out(a[4], read_count(a[3], 8), 1, false);
         }
-        479 => {
+        481 => {
             out(a[1], 1, 4, false);
         }
-        487 => {
+        489 => {
             out(a[2], 1, 8, false);
         }
-        488 => {
+        490 => {
             out(a[3], 1, 8, false);
         }
-        489 => {
+        491 => {
             out(a[3], a[2], 1, false);
         }
-        519 => {
+        521 => {
             out(a[3], 1, 8, false);
         }
-        530 => {
+        532 => {
             out(a[1], 1, 32, true);
             out(a[2], 1, 296, true);
         }
-        532 => {
+        534 => {
             out(a[2], 1, 8, false);
         }
-        536 => {
+        538 => {
             out(a[2], 1, 16, false);
         }
-        546 => {
+        548 => {
             out(a[3], 1, 8, false);
         }
-        553 => {
+        555 => {
             out(a[5], a[4], 1, false);
         }
-        558 => {
+        560 => {
             out(a[2], 1, 4, false);
         }
-        559 => {
+        561 => {
             out(a[3], 1, 40, true);
         }
-        563 => {
-            out(a[2], 1, 40, true);
-        }
-        564 => {
-            out(a[2], 1, 40, true);
-        }
         565 => {
+            out(a[2], 1, 40, true);
+        }
+        566 => {
+            out(a[2], 1, 40, true);
+        }
+        567 => {
             out(a[2], 1, 4, false);
             out(a[3], read_count(a[2], 4), 64, true);
         }
-        567 => {
+        569 => {
             out(a[2], 1, 32, true);
         }
-        568 => {
+        570 => {
             out(a[2], 1, 8, false);
         }
-        573 => {
+        575 => {
             out(a[2], 1, 40, true);
-        }
-        607 => {
-            out(a[3], 1, 8, false);
         }
         609 => {
             out(a[3], 1, 8, false);
         }
         611 => {
-            out(a[2], 1, 40, true);
+            out(a[3], 1, 8, false);
         }
         613 => {
             out(a[2], 1, 40, true);
         }
         615 => {
+            out(a[2], 1, 40, true);
+        }
+        617 => {
             out(a[2], 1, 32, true);
         }
-        618 => {
-            out(a[2], 1, 56, true);
-        }
-        619 => {
-            out(a[2], 1, 56, true);
-        }
         620 => {
+            out(a[2], 1, 56, true);
+        }
+        621 => {
+            out(a[2], 1, 56, true);
+        }
+        622 => {
             out(a[2], 1, 4, false);
             out(a[3], read_count(a[2], 4), 24, true);
         }
-        621 => {
+        623 => {
             out(a[3], 1, 8, false);
         }
-        626 => {
+        628 => {
             out(a[2], 1, 8, false);
         }
-        627 => {
+        629 => {
             out(a[2], 1, 56, true);
         }
-        628 => {
+        630 => {
             out(a[3], 1, 56, true);
         }
-        630 => {
+        632 => {
             out(a[4], a[1], 8, false);
         }
-        632 => {
+        634 => {
             out(a[2], 1, 8, false);
             out(a[3], read_count(a[2], 8), 1, false);
         }
-        635 => {
+        637 => {
             out(a[2], 1, 4, false);
             out(a[3], read_count(a[2], 4), 48, true);
         }
-        636 => {
+        638 => {
             out(a[2], 1, 48, true);
         }
-        637 => {
+        639 => {
             out(a[1], 1, 4, false);
             out(a[2], read_count(a[1], 4), 40, true);
         }
-        640 => {
+        642 => {
             out(a[1], 1, 4, false);
             out(a[2], read_count(a[1], 4), 56, true);
         }
-        641 => {
+        643 => {
             out(a[6], a[3], 8, false);
         }
-        642 => {
+        644 => {
             out(a[3], 1, 8, false);
         }
-        643 => {
+        645 => {
             out(a[2], 1, 4, false);
             out(a[3], read_count(a[2], 4), 32, true);
         }
-        644 => {
+        646 => {
             out(a[2], 1, 40, true);
-        }
-        648 => {
-            out(a[2], 1, 4, false);
-            out(a[3], read_count(a[2], 4), 4, false);
-        }
-        649 => {
-            out(a[3], a[2], 40, true);
         }
         650 => {
             out(a[2], 1, 4, false);
-            out(a[3], read_count(a[2], 4), 160, true);
+            out(a[3], read_count(a[2], 4), 4, false);
         }
         651 => {
-            out(a[2], 1, 24, true);
+            out(a[3], a[2], 40, true);
         }
         652 => {
+            out(a[2], 1, 4, false);
+            out(a[3], read_count(a[2], 4), 160, true);
+        }
+        653 => {
+            out(a[2], 1, 24, true);
+        }
+        654 => {
             out(a[3], 1, 16, false);
         }
-        655 => {
+        657 => {
             out(a[1], 1, 4, false);
             out(a[2], read_count(a[1], 4), 4, false);
         }
-        656 => {
+        658 => {
             out(a[3], a[1], 8, false);
             out(a[4], 1, 8, false);
         }
-        668 => {
+        670 => {
             out(a[3], 1, 8, false);
         }
-        670 => {
+        672 => {
             out(a[1], 1, 24, true);
-        }
-        671 => {
-            out(a[2], 1, 40, true);
         }
         673 => {
             out(a[2], 1, 40, true);
@@ -7820,43 +7843,46 @@ pub fn outputs(
         675 => {
             out(a[2], 1, 40, true);
         }
-        678 => {
-            out(a[3], 1, 8, false);
+        677 => {
+            out(a[2], 1, 40, true);
         }
         680 => {
             out(a[3], 1, 8, false);
         }
-        684 => {
+        682 => {
+            out(a[3], 1, 8, false);
+        }
+        686 => {
             out(a[2], 1, 4, false);
             out(a[3], read_count(a[2], 4), 608, true);
         }
-        685 => {
+        687 => {
             out(a[1], 1, 32, true);
         }
-        686 => {
+        688 => {
             out(a[1], 1, 4, false);
             out(a[2], read_count(a[1], 4), 56, true);
         }
-        687 => {
+        689 => {
             out(a[2], 1, 4, false);
             out(a[3], read_count(a[2], 4), 24, true);
             out(a[4], read_count(a[2], 4), 280, true);
         }
-        688 => {
+        690 => {
             out(a[1], 1, 4, false);
             out(a[2], read_count(a[1], 4), 528, true);
         }
-        689 => {
+        691 => {
             out(a[3], 1, 8, false);
         }
-        693 => {
+        695 => {
             out(a[2], 1, 4, false);
         }
-        698 => {
+        700 => {
             out(a[4], 1, 4, false);
             out(a[5], read_count(a[4], 4), 24, true);
         }
-        700 => {
+        702 => {
             out(a[2], 1, 4, false);
             out(a[3], read_count(a[2], 4), 48, true);
         }
@@ -8013,6 +8039,9 @@ pub fn struct_size(stype: u32) -> Option<u64> {
         1000072000 => 24, // VkExternalMemoryBufferCreateInfo
         1000072001 => 24, // VkExternalMemoryImageCreateInfo
         1000072002 => 24, // VkExportMemoryAllocateInfo
+        1000074000 => 24, // VkImportMemoryFdInfoKHR
+        1000074001 => 24, // VkMemoryFdPropertiesKHR
+        1000074002 => 32, // VkMemoryGetFdInfoKHR
         1000076000 => 24, // VkPhysicalDeviceExternalSemaphoreInfo
         1000076001 => 32, // VkExternalSemaphoreProperties
         1000077000 => 24, // VkExportSemaphoreCreateInfo
@@ -9077,6 +9106,7 @@ pub static EXTENSIONS: &[(&str, Level)] = &[
     ("VK_KHR_external_fence_capabilities", Level::Instance),
     ("VK_KHR_external_memory", Level::Device),
     ("VK_KHR_external_memory_capabilities", Level::Instance),
+    ("VK_KHR_external_memory_fd", Level::Device),
     ("VK_KHR_external_semaphore", Level::Device),
     ("VK_KHR_external_semaphore_capabilities", Level::Instance),
     ("VK_KHR_format_feature_flags2", Level::Device),

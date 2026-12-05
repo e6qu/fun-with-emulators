@@ -1,31 +1,52 @@
-/* fwe's Linux Vulkan driver: the window systems (X11, through xcb or Xlib).
+/* fwe's Linux Vulkan driver: the window systems (X11, through xcb or Xlib,
+ * and Wayland).
  *
- * A program's surface is the library's, of an X window, laid out as the
- * loader's VkIcdSurfaceXcb or VkIcdSurfaceXlib: the loader asks the driver
- * for a surface of its own and hands the driver that. Its swapchain is the Mac driver's, made on a surface
- * of no window (VK_EXT_headless_surface), so acquiring an image, and the
- * fences and semaphores of it, are the driver's own; the swapchain's handle
- * is the driver's, and every command of it but present and its end is the
- * driver's. The surface's queries ask the driver of a surface of no window,
- * and the X server of the window's size.
+ * A program's surface is the library's, of an X window or a Wayland
+ * surface, laid out as the loader's VkIcdSurfaceXcb, VkIcdSurfaceXlib or
+ * VkIcdSurfaceWayland: the loader asks the driver for a surface of its own
+ * and hands the driver that. Its swapchain is the Mac driver's, made on a
+ * surface of no window (VK_EXT_headless_surface), so acquiring an image,
+ * and the fences and semaphores of it, are the driver's own; the
+ * swapchain's handle is the driver's, and every command of it but present
+ * and its end is the driver's. The surface's queries ask the driver of a
+ * surface of no window, and the X server of an X window's size (a Wayland
+ * surface's is the swapchain's).
  *
  * Present copies the image to memory the process reads, on the queue the
  * program presents on (after the semaphores it gave), waits for the copy,
- * puts the pixels in the window (xcb_put_image), and presents the image to
- * the driver's swapchain, which makes it acquirable again. The window's
- * size, asked of the X server after each frame, paces frames to what the
- * server takes, and says when the window has a size other than the
- * swapchain's (VK_SUBOPTIMAL_KHR).
+ * shows the pixels, and presents the image to the driver's swapchain,
+ * which makes it acquirable again.
+ * - An X window's: put in the window (xcb_put_image). The window's size,
+ *   asked of the X server after each frame, paces frames to what the
+ *   server takes, and says when the window has a size other than the
+ *   swapchain's (VK_SUBOPTIMAL_KHR).
+ * - A Wayland surface's: copied to a shared memory buffer (wl_shm, a
+ *   memfd) the compositor has released, attached to the surface and
+ *   committed, on an event queue of the library's own. In the FIFO modes
+ *   a frame is committed once the compositor's frame callback for the
+ *   last has come.
  *
- * xcb and Xlib are the program's: the library finds them with dlopen. */
+ * xcb, Xlib and libwayland-client are the program's: the library finds
+ * them with dlopen. */
 #include "fwe_vk.h"
 
 /* The C library's, where the process has them (glibc 2.34 on, musl). */
 extern void *dlopen(const char *, int) __attribute__((weak, visibility("default")));
 extern void *dlsym(void *, const char *) __attribute__((weak, visibility("default")));
 #define RTLD_NOW 2
+/* The global scope: the program, then the libraries it loaded. */
+#define RTLD_DEFAULT ((void *)0)
 
 #define SYS_sched_yield 124
+#define SYS_close 57
+#define SYS_ftruncate 46
+#define SYS_mmap 222
+#define SYS_munmap 215
+#define SYS_memfd_create 279
+#define PROT_READ 1
+#define PROT_WRITE 2
+#define MAP_SHARED 1
+#define MFD_CLOEXEC 1
 
 /* Vulkan's values used here. */
 #define VK_SUCCESS 0
@@ -73,8 +94,12 @@ extern void *dlsym(void *, const char *) __attribute__((weak, visibility("defaul
 #define VK_QUEUE_FAMILY_IGNORED (~0u)
 #define VK_DEVICE_GROUP_PRESENT_MODE_LOCAL_BIT_KHR 0x1
 
+#define VK_ICD_WSI_PLATFORM_WAYLAND 1
 #define VK_ICD_WSI_PLATFORM_XCB 3
 #define VK_ICD_WSI_PLATFORM_XLIB 4
+#define VK_PRESENT_MODE_FIFO_KHR 2
+#define VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR 0x1
+#define VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR 0x2
 
 /* Vulkan's structures used here, as its headers lay them out. */
 struct extent {
@@ -280,10 +305,17 @@ struct icd_surface_xlib {
     unsigned long window;
 };
 
+struct icd_surface_wayland {
+    uint32_t platform;
+    void *display;
+    void *surface;
+};
+
 union icd_surface {
     uint32_t platform;
     struct icd_surface_xcb xcb;
     struct icd_surface_xlib xlib;
+    struct icd_surface_wayland wayland;
 };
 
 /* VkXcbSurfaceCreateInfoKHR, VkXlibSurfaceCreateInfoKHR. */
@@ -304,6 +336,15 @@ struct xlib_surface_info {
     unsigned long window;
 };
 _Static_assert(sizeof(struct xlib_surface_info) == 40, "VkXlibSurfaceCreateInfoKHR");
+
+struct wayland_surface_info {
+    uint32_t type;
+    const void *next;
+    uint32_t flags;
+    void *display;
+    void *surface;
+};
+_Static_assert(sizeof(struct wayland_surface_info) == 40, "VkWaylandSurfaceCreateInfoKHR");
 
 /* VkAllocationCallbacks: the program's, called in its own process. */
 struct allocation_callbacks {
@@ -371,7 +412,12 @@ static int load_xcb(void) {
         FIND(flush, "xcb_flush");
         FIND(maximum_request_length, "xcb_get_maximum_request_length");
         FIND(connection_has_error, "xcb_connection_has_error");
-        FIND(free, "free");
+        /* The free of libxcb's malloc, which frees its replies: the
+         * program's where it has its own (Chromium's PartitionAlloc,
+         * Firefox's jemalloc), found first in the global scope as libxcb's
+         * own calls find it; libxcb's handle would find the C library's,
+         * which stops the program at a chunk of another allocator. */
+        *(void **)&xcb.free = dlsym(RTLD_DEFAULT, "free");
         found = xcb.get_geometry && xcb.get_geometry_reply && xcb.generate_id && xcb.create_gc &&
                 xcb.free_gc && xcb.put_image && xcb.flush && xcb.maximum_request_length &&
                 xcb.connection_has_error && xcb.free;
@@ -425,6 +471,108 @@ static int geometry_of(const struct window *w, struct geometry *g) {
     g->depth = r->depth;
     xcb.free(r);
     return 1;
+}
+
+/* libwayland-client's functions and interfaces, the program's own. Its
+ * requests are made by their opcodes, as its headers' inline functions
+ * make them. */
+struct wl_interface {
+    const char *name;
+    int version;
+};
+
+static struct {
+    void *(*marshal_flags)(void *proxy, uint32_t opcode, const void *interface, uint32_t version,
+                           uint32_t flags, ...);
+    int (*add_listener)(void *proxy, void (**implementation)(void), void *data);
+    void *(*create_wrapper)(void *proxy);
+    void (*wrapper_destroy)(void *wrapper);
+    void (*set_queue)(void *proxy, void *queue);
+    uint32_t (*get_version)(void *proxy);
+    void (*destroy)(void *proxy);
+    void *(*create_queue)(void *display);
+    void (*queue_destroy)(void *queue);
+    int (*roundtrip_queue)(void *display, void *queue);
+    int (*dispatch_queue)(void *display, void *queue);
+    int (*flush)(void *display);
+    const struct wl_interface *registry, *shm, *shm_pool, *buffer, *callback;
+} wl;
+
+#define WL_MARSHAL_FLAG_DESTROY 1
+#define WL_DISPLAY_GET_REGISTRY 1
+#define WL_REGISTRY_BIND 0
+#define WL_SHM_CREATE_POOL 0
+#define WL_SHM_POOL_CREATE_BUFFER 0
+#define WL_SHM_POOL_DESTROY 1
+#define WL_BUFFER_DESTROY 0
+#define WL_SURFACE_ATTACH 1
+#define WL_SURFACE_DAMAGE 2
+#define WL_SURFACE_FRAME 3
+#define WL_SURFACE_COMMIT 6
+#define WL_SURFACE_DAMAGE_BUFFER 9
+#define WL_SHM_FORMAT_ARGB8888 0
+#define WL_SHM_FORMAT_XRGB8888 1
+
+/* 0: not looked for; 1: being looked for; 2: found; 3: not there. */
+static int wl_state;
+
+static int load_wayland(void) {
+    for (;;) {
+        int s = __atomic_load_n(&wl_state, __ATOMIC_ACQUIRE);
+        if (s >= 2) return s == 2;
+        int none = 0;
+        if (s == 0 && __atomic_compare_exchange_n(&wl_state, &none, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            break;
+        fwe_syscall(SYS_sched_yield, 0, 0, 0, 0, 0, 0);
+    }
+    int found = 0;
+    void *lib = dlopen ? dlopen("libwayland-client.so.0", RTLD_NOW) : 0;
+    if (lib && dlsym) {
+#define FIND(field, name) *(void **)&wl.field = dlsym(lib, name)
+        FIND(marshal_flags, "wl_proxy_marshal_flags");
+        FIND(add_listener, "wl_proxy_add_listener");
+        FIND(create_wrapper, "wl_proxy_create_wrapper");
+        FIND(wrapper_destroy, "wl_proxy_wrapper_destroy");
+        FIND(set_queue, "wl_proxy_set_queue");
+        FIND(get_version, "wl_proxy_get_version");
+        FIND(destroy, "wl_proxy_destroy");
+        FIND(create_queue, "wl_display_create_queue");
+        FIND(queue_destroy, "wl_event_queue_destroy");
+        FIND(roundtrip_queue, "wl_display_roundtrip_queue");
+        FIND(dispatch_queue, "wl_display_dispatch_queue");
+        FIND(flush, "wl_display_flush");
+        FIND(registry, "wl_registry_interface");
+        FIND(shm, "wl_shm_interface");
+        FIND(shm_pool, "wl_shm_pool_interface");
+        FIND(buffer, "wl_buffer_interface");
+        FIND(callback, "wl_callback_interface");
+#undef FIND
+        found = wl.marshal_flags && wl.add_listener && wl.create_wrapper && wl.wrapper_destroy && wl.set_queue &&
+                wl.get_version && wl.destroy && wl.create_queue && wl.queue_destroy && wl.roundtrip_queue &&
+                wl.dispatch_queue && wl.flush && wl.registry && wl.shm && wl.shm_pool && wl.buffer && wl.callback;
+    }
+    __atomic_store_n(&wl_state, found ? 2 : 3, __ATOMIC_RELEASE);
+    return found;
+}
+
+/* What a surface shows in: an X window, or a Wayland surface. */
+struct target {
+    int wayland;
+    struct window x;
+    void *display, *surface;
+};
+
+static int target_of(uint64_t surface, struct target *t) {
+    const uint32_t *platform = (const uint32_t *)(uintptr_t)surface;
+    if (platform && *platform == VK_ICD_WSI_PLATFORM_WAYLAND) {
+        const struct icd_surface_wayland *s = (const void *)platform;
+        t->wayland = 1;
+        t->display = s->display;
+        t->surface = s->surface;
+        return t->display && t->surface && load_wayland();
+    }
+    t->wayland = 0;
+    return window_of(surface, &t->x);
 }
 
 /* Depths whose pixels are 32 bits, as B8G8R8A8 images' are. */
@@ -482,6 +630,16 @@ static int32_t create_xlib_surface(void *instance, const void *info, const void 
     return VK_SUCCESS;
 }
 
+static int32_t create_wayland_surface(void *instance, const void *info, const void *allocator, uint64_t *surface) {
+    (void)instance;
+    const struct wayland_surface_info *i = info;
+    union icd_surface *s = new_surface(allocator);
+    if (!s) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    s->wayland = (struct icd_surface_wayland){VK_ICD_WSI_PLATFORM_WAYLAND, i->display, i->surface};
+    *surface = (uint64_t)(uintptr_t)s;
+    return VK_SUCCESS;
+}
+
 void fwe_wsi_vkDestroySurfaceKHR(void *instance, uint64_t surface, void *allocator) {
     (void)instance;
     void *s = (void *)(uintptr_t)surface;
@@ -495,22 +653,32 @@ void fwe_wsi_vkDestroySurfaceKHR(void *instance, uint64_t surface, void *allocat
 
 int32_t fwe_wsi_vkGetPhysicalDeviceSurfaceSupportKHR(void *pd, uint32_t family, uint64_t surface, void *supported) {
     (void)pd, (void)family;
-    struct window w;
+    struct target t;
     struct geometry g;
-    *(uint32_t *)supported = window_of(surface, &w) && geometry_of(&w, &g) && depth_shown(g.depth);
+    int ok = target_of(surface, &t);
+    *(uint32_t *)supported = ok && (t.wayland || (geometry_of(&t.x, &g) && depth_shown(g.depth)));
     return VK_SUCCESS;
 }
 
 static int32_t capabilities(void *pd, uint64_t surface, struct surface_capabilities *caps) {
-    struct window w;
+    struct target t;
     struct geometry g;
-    if (!window_of(surface, &w) || !geometry_of(&w, &g)) return VK_ERROR_SURFACE_LOST_KHR;
+    if (!target_of(surface, &t) || (!t.wayland && !geometry_of(&t.x, &g))) return VK_ERROR_SURFACE_LOST_KHR;
     void *instance;
     uint64_t h = headless(pd, &instance);
     if (!h) return VK_ERROR_INITIALIZATION_FAILED;
     int32_t r = fwe_host_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pd, h, caps);
     fwe_host_vkDestroySurfaceKHR(instance, h, 0);
     if (r != VK_SUCCESS) return r;
+    if (t.wayland) {
+        /* A Wayland surface's size is its swapchain's; the compositor
+         * blends with premultiplied alpha. */
+        caps->current_extent = (struct extent){~0u, ~0u};
+        caps->min_image_extent = (struct extent){1, 1};
+        caps->supported_composite_alpha =
+            VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+        return VK_SUCCESS;
+    }
     /* An X window's images are its size, as Linux's drivers have them. */
     struct extent e = {g.width, g.height};
     caps->current_extent = caps->min_image_extent = caps->max_image_extent = e;
@@ -529,8 +697,8 @@ int32_t fwe_wsi_vkGetPhysicalDeviceSurfaceCapabilities2KHR(void *pd, void *info,
 /* The formats the window shows (32-bit pixels, blue first: X's) that the
  * driver's swapchains have: up to 2. */
 static int32_t formats(void *pd, uint64_t surface, struct surface_format *out, uint32_t *n) {
-    struct window w;
-    if (!window_of(surface, &w)) return VK_ERROR_SURFACE_LOST_KHR;
+    struct target t;
+    if (!target_of(surface, &t)) return VK_ERROR_SURFACE_LOST_KHR;
     void *instance;
     uint64_t h = headless(pd, &instance);
     if (!h) return VK_ERROR_INITIALIZATION_FAILED;
@@ -567,8 +735,8 @@ int32_t fwe_wsi_vkGetPhysicalDeviceSurfaceFormats2KHR(void *pd, void *info, void
 }
 
 int32_t fwe_wsi_vkGetPhysicalDeviceSurfacePresentModesKHR(void *pd, uint64_t surface, void *count, void *out) {
-    struct window w;
-    if (!window_of(surface, &w)) return VK_ERROR_SURFACE_LOST_KHR;
+    struct target t;
+    if (!target_of(surface, &t)) return VK_ERROR_SURFACE_LOST_KHR;
     void *instance;
     uint64_t h = headless(pd, &instance);
     if (!h) return VK_ERROR_INITIALIZATION_FAILED;
@@ -590,12 +758,25 @@ int32_t fwe_wsi_vkGetDeviceGroupSurfacePresentModesKHR(void *device, uint64_t su
 
 int32_t fwe_wsi_vkGetPhysicalDevicePresentRectanglesKHR(void *pd, uint64_t surface, void *count, void *out) {
     (void)pd;
-    struct window w;
+    struct target t;
     struct geometry g;
-    if (!window_of(surface, &w) || !geometry_of(&w, &g)) return VK_ERROR_SURFACE_LOST_KHR;
-    struct rect2d whole = {0, 0, {g.width, g.height}};
+    if (!target_of(surface, &t)) return VK_ERROR_SURFACE_LOST_KHR;
+    /* A Wayland surface's is whatever its swapchain's size is. */
+    struct rect2d whole = {0, 0, {~0u, ~0u}};
+    if (!t.wayland) {
+        if (!geometry_of(&t.x, &g)) return VK_ERROR_SURFACE_LOST_KHR;
+        whole.extent = (struct extent){g.width, g.height};
+    }
     return enumerate(count, out, &whole, 1, sizeof whole);
 }
+
+/* A Wayland surface's buffer: its object, and whether the compositor
+ * holds it (attached and not yet released). */
+#define WAYLAND_BUFFERS 3
+struct wayland_buffer {
+    void *buffer;
+    int busy;
+};
 
 /* A swapchain's own: the window it shows in, the memory its frames are
  * read to, and the commands that copy each image there. */
@@ -605,8 +786,18 @@ struct chain {
     uint64_t swapchain;
     void *device, *instance;
     uint64_t surface; /* of no window, the swapchain's */
+    struct target target;
     struct window window;
     uint32_t gc, depth;
+    /* A Wayland surface's: the library's event queue, its wrappers of the
+     * display and the surface on it, wl_shm, and the buffers' pool and
+     * memory; the frame callback awaited, in a FIFO mode. */
+    void *queue, *display, *surface_on_queue, *registry, *shm, *shm_pool, *frame;
+    uint8_t *shared;
+    uint64_t shared_size;
+    int memfd, fifo;
+    uint32_t wl_format;
+    struct wayland_buffer buffers[WAYLAND_BUFFERS];
     struct extent extent;
     /* The frame's memory, mapped. */
     uint64_t buffer, memory;
@@ -660,8 +851,11 @@ static int read_memory_type(void *pd, uint32_t bits, int *coherent) {
     return -1;
 }
 
+static void destroy_wayland(struct chain *c);
+
 static void destroy_chain(struct chain *c) {
     void *d = c->device;
+    if (c->target.wayland) destroy_wayland(c);
     if (c->pool) fwe_host_vkDestroyCommandPool(d, c->pool, 0);
     if (c->fence) fwe_host_vkDestroyFence(d, c->fence, 0);
     if (c->pixels) fwe_host_vkUnmapMemory(d, c->memory);
@@ -674,6 +868,130 @@ static void destroy_chain(struct chain *c) {
         xcb.flush(c->window.connection);
     }
     fwe_free(c, c->size);
+}
+
+static int same(const char *a, const char *b);
+
+static void registry_global(void *data, void *registry, uint32_t name, const char *interface, uint32_t version) {
+    (void)version;
+    struct chain *c = data;
+    if (!c->shm && same(interface, "wl_shm"))
+        c->shm = wl.marshal_flags(registry, WL_REGISTRY_BIND, wl.shm, 1, 0, name, wl.shm->name, 1u, (void *)0);
+}
+
+static void registry_global_remove(void *data, void *registry, uint32_t name) { (void)data, (void)registry, (void)name; }
+
+static void (*registry_listener[2])(void) = {(void (*)(void))registry_global, (void (*)(void))registry_global_remove};
+
+static void buffer_released(void *data, void *buffer) {
+    (void)buffer;
+    ((struct wayland_buffer *)data)->busy = 0;
+}
+
+static void (*buffer_listener[1])(void) = {(void (*)(void))buffer_released};
+
+static void frame_done(void *data, void *callback, uint32_t time) {
+    (void)time;
+    struct chain *c = data;
+    wl.destroy(callback);
+    c->frame = 0;
+}
+
+static void (*frame_listener[1])(void) = {(void (*)(void))frame_done};
+
+/* A Wayland surface's chain: its queue, wl_shm, and the buffers its frames
+ * are copied to, in a memfd the compositor maps. */
+static int32_t wayland_chain(struct chain *c, uint32_t composite_alpha, uint32_t present_mode) {
+    void *display = c->target.display;
+    c->memfd = -1;
+    c->fifo = present_mode >= VK_PRESENT_MODE_FIFO_KHR;
+    c->wl_format = composite_alpha == VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR ? WL_SHM_FORMAT_ARGB8888
+                                                                                : WL_SHM_FORMAT_XRGB8888;
+    if (!(c->queue = wl.create_queue(display))) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (!(c->display = wl.create_wrapper(display))) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    wl.set_queue(c->display, c->queue);
+    c->registry = wl.marshal_flags(c->display, WL_DISPLAY_GET_REGISTRY, wl.registry, wl.get_version(c->display), 0,
+                                   (void *)0);
+    if (!c->registry) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    wl.add_listener(c->registry, registry_listener, c);
+    if (wl.roundtrip_queue(display, c->queue) < 0 || !c->shm) return VK_ERROR_SURFACE_LOST_KHR;
+    if (!(c->surface_on_queue = wl.create_wrapper(c->target.surface))) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    wl.set_queue(c->surface_on_queue, c->queue);
+    uint64_t frame = (uint64_t)c->extent.width * c->extent.height * 4;
+    c->shared_size = frame * WAYLAND_BUFFERS;
+    if (c->shared_size > 0x7fffffff) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    long fd = fwe_syscall(SYS_memfd_create, (long)"fwe-vulkan-frames", MFD_CLOEXEC, 0, 0, 0, 0);
+    if (fd < 0) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    c->memfd = (int)fd;
+    if (fwe_syscall(SYS_ftruncate, fd, (long)c->shared_size, 0, 0, 0, 0) < 0) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    long at = fwe_syscall(SYS_mmap, 0, (long)c->shared_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (at < 0 && at > -4096) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    c->shared = (uint8_t *)at;
+    c->shm_pool = wl.marshal_flags(c->shm, WL_SHM_CREATE_POOL, wl.shm_pool, wl.get_version(c->shm), 0, (void *)0,
+                                   c->memfd, (int32_t)c->shared_size);
+    if (!c->shm_pool) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    for (uint32_t i = 0; i < WAYLAND_BUFFERS; i++) {
+        void *b = wl.marshal_flags(c->shm_pool, WL_SHM_POOL_CREATE_BUFFER, wl.buffer, wl.get_version(c->shm_pool), 0,
+                                   (void *)0, (int32_t)(i * frame), (int32_t)c->extent.width,
+                                   (int32_t)c->extent.height, (int32_t)(c->extent.width * 4), c->wl_format);
+        if (!b) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        c->buffers[i].buffer = b;
+        wl.add_listener(b, buffer_listener, &c->buffers[i]);
+    }
+    wl.flush(display);
+    return VK_SUCCESS;
+}
+
+static void destroy_wayland(struct chain *c) {
+    if (c->frame) wl.destroy(c->frame);
+    for (uint32_t i = 0; i < WAYLAND_BUFFERS; i++)
+        if (c->buffers[i].buffer)
+            wl.marshal_flags(c->buffers[i].buffer, WL_BUFFER_DESTROY, (void *)0,
+                             wl.get_version(c->buffers[i].buffer), WL_MARSHAL_FLAG_DESTROY);
+    if (c->shm_pool)
+        wl.marshal_flags(c->shm_pool, WL_SHM_POOL_DESTROY, (void *)0, wl.get_version(c->shm_pool),
+                         WL_MARSHAL_FLAG_DESTROY);
+    if (c->shm) wl.destroy(c->shm);
+    if (c->registry) wl.destroy(c->registry);
+    if (c->surface_on_queue) wl.wrapper_destroy(c->surface_on_queue);
+    if (c->display) wl.wrapper_destroy(c->display);
+    if (c->queue) {
+        wl.flush(c->target.display);
+        wl.queue_destroy(c->queue);
+    }
+    if (c->shared) fwe_syscall(SYS_munmap, (long)c->shared, (long)c->shared_size, 0, 0, 0, 0);
+    if (c->memfd >= 0) fwe_syscall(SYS_close, c->memfd, 0, 0, 0, 0, 0);
+}
+
+/* Show the frame's pixels on a Wayland surface: in a buffer the
+ * compositor has released, attached and committed; in a FIFO mode, once
+ * the last frame's callback has come. */
+static int32_t show_wayland(struct chain *c) {
+    void *display = c->target.display;
+    while (c->fifo && c->frame)
+        if (wl.dispatch_queue(display, c->queue) < 0) return VK_ERROR_SURFACE_LOST_KHR;
+    int b = -1;
+    for (;;) {
+        for (int i = 0; i < WAYLAND_BUFFERS && b < 0; i++)
+            if (!c->buffers[i].busy) b = i;
+        if (b >= 0) break;
+        if (wl.dispatch_queue(display, c->queue) < 0) return VK_ERROR_SURFACE_LOST_KHR;
+    }
+    uint64_t frame = (uint64_t)c->extent.width * c->extent.height * 4;
+    memcpy(c->shared + (uint64_t)b * frame, c->pixels, frame);
+    c->buffers[b].busy = 1;
+    void *surface = c->surface_on_queue;
+    uint32_t version = wl.get_version(surface);
+    wl.marshal_flags(surface, WL_SURFACE_ATTACH, (void *)0, version, 0, c->buffers[b].buffer, 0, 0);
+    wl.marshal_flags(surface, version >= 4 ? WL_SURFACE_DAMAGE_BUFFER : WL_SURFACE_DAMAGE, (void *)0, version, 0, 0, 0,
+                     0x7fffffff, 0x7fffffff);
+    if (c->fifo) {
+        c->frame = wl.marshal_flags(surface, WL_SURFACE_FRAME, wl.callback, version, 0, (void *)0);
+        if (c->frame) wl.add_listener(c->frame, frame_listener, c);
+    }
+    wl.marshal_flags(surface, WL_SURFACE_COMMIT, (void *)0, version, 0);
+    wl.flush(display);
+    return VK_SUCCESS;
 }
 
 /* The memory a frame is read to, and the fence its copy signals. */
@@ -700,10 +1018,11 @@ static int32_t frame_memory(struct chain *c, void *pd) {
 int32_t fwe_wsi_vkCreateSwapchainKHR(void *device, void *info, void *allocator, void *out) {
     (void)allocator;
     const struct swapchain_info *given = info;
-    struct window w;
-    struct geometry g;
-    if (!window_of(given->surface, &w) || !geometry_of(&w, &g)) return VK_ERROR_SURFACE_LOST_KHR;
-    if (!depth_shown(g.depth)) return VK_ERROR_INITIALIZATION_FAILED;
+    struct target t;
+    struct geometry g = {0, 0, 0};
+    if (!target_of(given->surface, &t)) return VK_ERROR_SURFACE_LOST_KHR;
+    if (!t.wayland && !geometry_of(&t.x, &g)) return VK_ERROR_SURFACE_LOST_KHR;
+    if (!t.wayland && !depth_shown(g.depth)) return VK_ERROR_INITIALIZATION_FAILED;
     if (given->image_format != VK_FORMAT_B8G8R8A8_UNORM && given->image_format != VK_FORMAT_B8G8R8A8_SRGB)
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
     void *pd = fwe_vk_parent(device);
@@ -733,11 +1052,13 @@ int32_t fwe_wsi_vkCreateSwapchainKHR(void *device, void *info, void *allocator, 
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     c->size = size;
+    c->memfd = -1;
     c->swapchain = swapchain;
     c->device = device;
     c->instance = instance;
     c->surface = surface;
-    c->window = w;
+    c->target = t;
+    c->window = t.x;
     c->depth = g.depth;
     c->extent = given->image_extent;
     c->image_count = n;
@@ -745,12 +1066,15 @@ int32_t fwe_wsi_vkCreateSwapchainKHR(void *device, void *info, void *allocator, 
     c->copies = (void **)(c->images + n);
     r = fwe_host_vkGetSwapchainImagesKHR(device, swapchain, &c->image_count, c->images);
     if (r == VK_SUCCESS) r = frame_memory(c, pd);
+    if (r == VK_SUCCESS && t.wayland) r = wayland_chain(c, given->composite_alpha, given->present_mode);
     if (r != VK_SUCCESS) {
         destroy_chain(c);
         return r;
     }
-    c->gc = xcb.generate_id(w.connection);
-    xcb.create_gc(w.connection, c->gc, w.id, 0, 0);
+    if (!t.wayland) {
+        c->gc = xcb.generate_id(t.x.connection);
+        xcb.create_gc(t.x.connection, c->gc, t.x.id, 0, 0);
+    }
     lock();
     c->next = chains;
     chains = c;
@@ -845,12 +1169,16 @@ static int32_t present_one(void *queue, struct chain *c, uint32_t index, const s
         struct mapped_range range = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, 0, c->memory, 0, ~0ull};
         fwe_host_vkInvalidateMappedMemoryRanges(c->device, 1, &range);
     }
-    show(c);
+    if (c->target.wayland) {
+        if ((r = show_wayland(c)) != VK_SUCCESS) return r;
+    } else {
+        show(c);
+    }
     /* The image back to the driver's swapchain, to be acquired again. */
     int32_t presented = VK_SUCCESS;
     struct present_info hp = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, 0, 0, 0, 1, &c->swapchain, &index, &presented};
     r = fwe_host_vkQueuePresentKHR(queue, &hp);
-    if (r < 0) return r;
+    if (r < 0 || c->target.wayland) return r;
     struct geometry g;
     if (!geometry_of(&c->window, &g)) return VK_ERROR_SURFACE_LOST_KHR;
     if (g.width != c->extent.width || g.height != c->extent.height) return VK_SUBOPTIMAL_KHR;
@@ -884,6 +1212,11 @@ static uint32_t xlib_presentation_support(void *pd, uint32_t family, void *displ
     return 1;
 }
 
+static uint32_t wayland_presentation_support(void *pd, uint32_t family, void *display) {
+    (void)pd, (void)family, (void)display;
+    return load_wayland();
+}
+
 static int same(const char *a, const char *b) {
     while (*a && *a == *b) a++, b++;
     return *a == *b;
@@ -892,11 +1225,14 @@ static int same(const char *a, const char *b) {
 fwe_vk_fn fwe_wsi_physical_device_proc(const char *name) {
     if (same(name, "vkGetPhysicalDeviceXcbPresentationSupportKHR")) return (fwe_vk_fn)xcb_presentation_support;
     if (same(name, "vkGetPhysicalDeviceXlibPresentationSupportKHR")) return (fwe_vk_fn)xlib_presentation_support;
+    if (same(name, "vkGetPhysicalDeviceWaylandPresentationSupportKHR"))
+        return (fwe_vk_fn)wayland_presentation_support;
     return 0;
 }
 
 fwe_vk_fn fwe_wsi_instance_proc(const char *name) {
     if (same(name, "vkCreateXcbSurfaceKHR")) return (fwe_vk_fn)create_xcb_surface;
     if (same(name, "vkCreateXlibSurfaceKHR")) return (fwe_vk_fn)create_xlib_surface;
+    if (same(name, "vkCreateWaylandSurfaceKHR")) return (fwe_vk_fn)create_wayland_surface;
     return fwe_wsi_physical_device_proc(name);
 }

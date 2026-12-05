@@ -2185,6 +2185,189 @@ fn a_stop_halts_every_thread_and_is_told_to_the_parent() {
     }
 }
 
+/// A program run on a pty of the test's, as a terminal runs it: in a
+/// session of its own with the pty as its controlling terminal. What it
+/// writes is read as it comes, and keys are typed into it.
+struct OnAPty {
+    master: std::fs::File,
+    child: std::process::Child,
+    seen: String,
+    /// How far [`OnAPty::expect`] has matched in `seen`.
+    at: usize,
+}
+
+impl OnAPty {
+    fn start(mut cmd: Command) -> OnAPty {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        use std::os::unix::process::CommandExt;
+        let (mut m, mut sl) = (0, 0);
+        // SAFETY: openpty writes the two descriptors it makes; the other
+        // arguments may be null.
+        let r = unsafe {
+            libc::openpty(
+                &mut m,
+                &mut sl,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
+        // SAFETY: both descriptors were just made and are owned here.
+        let (master, slave) = unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(sl)) };
+        cmd.stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave));
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY.into(), 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn().expect("spawn on a pty");
+        OnAPty { master: std::fs::File::from(master), child, seen: String::new(), at: 0 }
+    }
+
+    /// Read until `text` has been written since what was last expected,
+    /// within 30 s; what follows it is what the next looks in.
+    fn expect(&mut self, text: &str) {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(i) = self.seen[self.at..].find(text) {
+                self.at += i + text.len();
+                return;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "no {text:?} on the pty; it showed:\n{}", self.seen);
+            let mut p =
+                libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one pollfd, as the count says.
+            let n = unsafe { libc::poll(&mut p, 1, left.as_millis().min(1000) as i32) };
+            if n <= 0 {
+                continue;
+            }
+            let mut buf = [0u8; 4096];
+            match self.master.read(&mut buf) {
+                Ok(0) | Err(_) => {
+                    assert!(
+                        self.seen[self.at..].contains(text),
+                        "the pty closed before {text:?}:\n{}",
+                        self.seen
+                    );
+                }
+                Ok(k) => self.seen.push_str(&String::from_utf8_lossy(&buf[..k])),
+            }
+        }
+    }
+
+    fn type_keys(&mut self, keys: &[u8]) {
+        use std::io::Write;
+        self.master.write_all(keys).unwrap();
+    }
+
+    /// How the program ended, within 30 s; what it writes meanwhile is
+    /// read, as a terminal does (macOS's last close of a pty's slave waits
+    /// until its output has been read, so a process that leaves output
+    /// unread ends only once it is).
+    fn ended(&mut self) -> std::process::ExitStatus {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut open = true;
+        loop {
+            if let Some(st) = self.child.try_wait().unwrap() {
+                return st;
+            }
+            if Instant::now() > deadline {
+                let _ = self.child.kill();
+                panic!("still running; the pty showed:\n{}", self.seen);
+            }
+            let mut p =
+                libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one pollfd, as the count says.
+            let n = if open { unsafe { libc::poll(&mut p, 1, 20) } } else { 0 };
+            if n > 0 {
+                let mut buf = [0u8; 4096];
+                match self.master.read(&mut buf) {
+                    Ok(0) | Err(_) => open = false,
+                    Ok(k) => self.seen.push_str(&String::from_utf8_lossy(&buf[..k])),
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+/// Ctrl-C typed on the terminal ends the foreground job, as on Linux: a
+/// shell's job (a fork child, and one that called `execve`) dies of
+/// `SIGINT`, and the shell, which catches it, takes the terminal back
+/// (its `SIGTTOU` ignored, as bash's, or blocked, as `sudo` has it) and
+/// goes on, its read at the prompt interrupted; a program run by fwe
+/// directly dies of it too (guests/c/ctrlc.c).
+#[test]
+fn ctrl_c_ends_the_foreground_job() {
+    for lc in [Libc::Glibc, Libc::Musl] {
+        let prog = build_c_dynamic("ctrlc", lc, true);
+        let root = libc_rootfs(lc, "ctrlc");
+        // In the root, so the job's `execve` of `argv[0]` finds it.
+        std::fs::copy(&prog, root.join("ctrlc")).unwrap();
+        let prog = root.join("ctrlc");
+        for how in ["ignores", "blocks"] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+            cmd.arg("--root").arg(&root).arg(&prog).args(["shell", how]);
+            let mut pty = OnAPty::start(cmd);
+            for job in ["fork", "exec"] {
+                pty.expect(&format!("ready {job}"));
+                std::thread::sleep(Duration::from_millis(200));
+                pty.type_keys(b"\x03");
+                pty.expect(&format!("{job}: "));
+                pty.expect("\n");
+            }
+            pty.expect("prompt\r\n");
+            std::thread::sleep(Duration::from_millis(200));
+            pty.type_keys(b"\x03");
+            pty.expect("prompt: ");
+            let st = pty.ended();
+            pty.expect("ours ");
+            std::thread::sleep(Duration::from_millis(100));
+            // The terminal echoes each Ctrl-C as `^C`.
+            let seen = pty.seen.replace("\r\n", "\n").replace("^C", "");
+            let lines: Vec<&str> = seen.lines().filter(|l| l.contains(": ")).collect();
+            assert_eq!(
+                lines,
+                [
+                    "fork: signal 2",
+                    "exec: signal 2",
+                    "prompt: read interrupted, SIGINT caught 1, foreground ours 1"
+                ],
+                "{lc:?} {how}:\n{}",
+                pty.seen
+            );
+            assert_eq!(st.code(), Some(0), "{lc:?}:\n{}", pty.seen);
+        }
+
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("--root").arg(&root).arg(&prog).arg("wait");
+        let mut pty = OnAPty::start(cmd);
+        std::thread::sleep(Duration::from_millis(500));
+        pty.type_keys(b"\x03");
+        let st = pty.ended();
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&st),
+            Some(libc::SIGINT),
+            "{lc:?}: {st:?}\n{}",
+            pty.seen
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 /// A thread made after another ended starts as a new one, whatever host
 /// thread runs it: no signal stack, and its creator's name, signal mask
 /// and floating-point rounding mode, round after round.
@@ -2248,6 +2431,73 @@ fn c_guest_prints_on(libc: Libc, name: &str, args: &[&str], want: &str) {
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(stdout(&out), want, "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0));
+}
+
+/// A userland's session (`fwe -r`, `guests/c/session.c`): its program is
+/// found in Linux's `PATH` in its root and named as typed; it starts in
+/// the home of the root's `root` user, with that account's `HOME`, `SHELL`
+/// and names, Linux's `PATH`, `LANG` `C.UTF-8`, the Mac's `TERM`,
+/// fwe.toml's `[env]` and `-e`'s, and none of fwe's own environment. One
+/// argument with a space is a command line for `/bin/sh -c`; none is a
+/// login shell. fwe.toml's `cwd` is where it starts.
+#[test]
+fn a_userlands_session_is_a_linux_login() {
+    let prog = build_c_dynamic("session", Libc::Musl, true);
+    let land = std::env::temp_dir().join(format!("fwe-userland-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&land);
+    std::fs::create_dir_all(&land).unwrap();
+    let root = land.join("linux");
+    std::fs::rename(libc_rootfs(Libc::Musl, "userland-root"), &root).unwrap();
+    for d in ["usr/bin", "bin", "etc", "root", "work"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    std::fs::copy(&prog, root.join("usr/bin/session")).unwrap();
+    std::fs::copy(&prog, root.join("bin/sh")).unwrap();
+    std::fs::write(root.join("etc/passwd"), "root:x:0:0:root:/root:/bin/sh\n").unwrap();
+    let config = |extra: &str| {
+        let text = format!("root = \"linux\"\n{extra}[env]\nEDITOR = \"vi\"\n");
+        std::fs::write(land.join("fwe.toml"), text).unwrap();
+    };
+    config("");
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("-r").arg(&land).args(["-e", "FROM_E=given"]).args(args);
+        cmd.env("TERM", "xterm-fwe").env("FWE_LEAK", "1").env("HOME", "/Users/nobody");
+        let out = run_bounded(cmd);
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        stdout(&out)
+    };
+    let session = "HOME=/root\nUSER=root\nLOGNAME=root\nSHELL=/bin/sh\n\
+                   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n\
+                   LANG=C.UTF-8\nTERM=xterm-fwe\nEDITOR=vi\nFROM_E=given\n";
+    assert_eq!(
+        run(&["session", "a", "b c"]),
+        format!("argv[0] session\nargv[1] a\nargv[2] b c\ncwd /root\n{session}")
+    );
+    assert_eq!(
+        run(&["session one two"]),
+        format!("argv[0] sh\nargv[1] -c\nargv[2] session one two\ncwd /root\n{session}")
+    );
+    assert_eq!(run(&[]), format!("argv[0] -sh\ncwd /root\n{session}"));
+    config("cwd = \"/work\"\n");
+    assert_eq!(
+        run(&["/usr/bin/session"]),
+        format!("argv[0] /usr/bin/session\ncwd /work\n{session}")
+    );
+
+    // A program the PATH has not, and a key fwe.toml does not take.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("-r").arg(&land).arg("nope");
+    let out = run_bounded(cmd);
+    assert_eq!(out.status.code(), Some(127));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no nope in the userland's PATH"));
+    config("user = \"me\"\n");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("-r").arg(&land).arg("session");
+    let out = run_bounded(cmd);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no key user"), "{out:?}");
+    let _ = std::fs::remove_dir_all(&land);
 }
 
 /// A process's signal sets in its `status`, and a thread's in its own, as
@@ -2531,6 +2781,23 @@ fn a_tracer_waits_for_its_untraced_and_foster_children() {
     );
 }
 
+/// A tracer that detaches from its child with `SIGSTOP` and attaches again,
+/// as gVisor's Sentry does with each stub process's syscall thread: each
+/// attach's stop is reported once, as a ptrace stop, and the child is then
+/// in it, its group stop not reported apart to its parent, which traces
+/// it (`guests/c/tracedstop.c`).
+#[test]
+fn a_traced_childs_group_stop_is_reported_once_as_its_trace_stop() {
+    c_guest_prints_on(
+        Libc::Musl,
+        "tracedstop",
+        &[],
+        "attaches that stopped: 200 of 200\n\
+         options set: 200 of 200\n\
+         stops reported twice: 0\n",
+    );
+}
+
 /// A program that copies a piece of its own code holding a system call
 /// into memory it maps and runs the copy runs what it was built with, not
 /// the branch fwe put at the call in place (`guests/c/copiedcode.c`), as
@@ -2721,6 +2988,13 @@ fn a_fetch_fault_with_no_return_address_is_reported() {
     assert_eq!(out.status.signal(), Some(libc::SIGSEGV), "{err}");
     assert!(report.contains("fetch fault at 0x10 "), "{report}");
     assert!(report.contains("x30=0x0;"), "{report}");
+    // The fault as the program takes it, where it is and what is there.
+    assert!(
+        report.contains(
+            "fault: signal 11 at 0x10 (nothing mapped), pc 0x10 (nothing mapped), lr 0x0"
+        ),
+        "{report}"
+    );
     let prog = build_c_dynamic("fetchfault", Libc::Glibc, true);
     let root = libc_rootfs(Libc::Glibc, "glibc-fetchfault-translated");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
@@ -2961,6 +3235,83 @@ fn a_parent_death_fault_signal_reaches_its_handler() {
 #[test]
 fn an_exclusive_epoll_wake_reaches_one_waiter() {
     c_guest_prints("epollx", &[], "each write woke one waiter: yes\n");
+}
+
+/// A listening Unix socket fwe did not make, handed to the program as
+/// descriptor 3 (as fwe's display hands Xwayland its X socket, `-listenfd
+/// 3`), non-blocking as the display has it: it names itself as what it is
+/// (a listening Unix stream socket, at its path), the program's epoll set
+/// sees a connection come, it accepts it, reads the client's request as it
+/// comes and answers (guests/c/listenfd.c).
+#[test]
+fn a_listening_socket_handed_to_a_program_takes_connections() {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let prog = build_c_dynamic("listenfd", Libc::Glibc, true);
+    let root = libc_rootfs(Libc::Glibc, "listenfd");
+    let path = root.with_extension("sock");
+    let _ = std::fs::remove_file(&path);
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    // A copy numbered 10 or more, as the display hands it: `dup2` of a
+    // descriptor onto itself would leave it close-on-exec.
+    // SAFETY: a plain host call duplicating the listener's descriptor.
+    let fd = unsafe { libc::fcntl(listener.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    assert!(fd >= 10);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--root").arg(&root).arg(&prog);
+    // SAFETY: only dup2 between fork and exec, which is async-signal-safe;
+    // the listener is open across the fork.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::dup2(fd, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn_alone().unwrap();
+    drop(listener);
+    // SAFETY: the copy made above, closed once.
+    unsafe { libc::close(fd) };
+    // A client, as an X client is: connected, its request written in two
+    // parts, the answer awaited.
+    std::thread::sleep(Duration::from_millis(500));
+    let mut client = match std::os::unix::net::UnixStream::connect(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            let out = child.wait_with_output().unwrap();
+            panic!(
+                "connect: {e}; the program said {:?} ({:?}): {}",
+                stdout(&out),
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    };
+    client.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    client.write_all(b"l\0\x0b\0").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    client.write_all(b"\0\0\0\0\0\0\0\0").unwrap();
+    let mut answer = [0u8; 8];
+    let read = client.read_exact(&mut answer);
+    let out = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_file(&path);
+    // Its name, the host's path, which the program did not bind; a
+    // listening stream socket.
+    let said = stdout(&out);
+    assert!(
+        said.starts_with("getsockname: 0 family 1 ")
+            && said.contains(&format!("path \"{}\"\n", path.display()))
+            && said.ends_with("type 1 accepting 1\nlistening socket ready: 1\nrequest: 12 bytes\n"),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(read.is_ok(), "no answer: {read:?}");
+    assert_eq!(&answer, b"accepted");
+    assert_eq!(out.status.code(), Some(0));
 }
 
 /// Memory below `sp` is the program's (guests/c/belowsp.c): a system call
@@ -4291,7 +4642,7 @@ fn fetch_pinned(name: &str, urls: &[String], sha256_hex: &str, tag: &str) -> Pat
     let part = cache.join(format!("{name}.{tag}.{}-{n}.part", std::process::id()));
     let fetched = urls.iter().any(|url| {
         Command::new("curl")
-            .args(["-fsSL", "--retry", "3", "-o"])
+            .args(["-fsSL", "--retry", "3", "--retry-all-errors", "-o"])
             .arg(&part)
             .arg(url)
             .status_alone()
@@ -4473,8 +4824,34 @@ fn fetched_program_tests(var: &str) -> bool {
     let on = std::env::var_os(var).is_some();
     if !on {
         eprintln!("skipped: set {var}=1 to run them");
+    } else if var == "FWE_DISPLAY_TESTS" {
+        display_started_traced();
     }
     on
+}
+
+/// Where `FWE_DISPLAY_TRACE` is set (CI's `display` job), fwe's display
+/// started by an fwe with the test process's environment, which has it,
+/// before any test's own fwe, whose environment is cleared, starts it
+/// without: the display traces the Xwayland it starts ([`display_log`]).
+fn display_started_traced() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    if std::env::var_os("FWE_DISPLAY_TRACE").is_none() {
+        return;
+    }
+    STARTED.call_once(|| {
+        let _ = display_dir_of_fwe();
+        let root = alpine_root("display");
+        let out = Command::new(env!("CARGO_BIN_EXE_fwe"))
+            .arg("--root")
+            .arg(&root)
+            .arg(root.join("bin/busybox"))
+            .arg("true")
+            .stdin(Stdio::null())
+            .output_alone()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    });
 }
 
 /// Whether the debugger tests run: they need Alpine's strace and gdb
@@ -4504,11 +4881,10 @@ fn pulled_and_run(image: &str, sh: &str, script: &str) -> Output {
     );
     eprintln!("--- pull {image}:\n{}", String::from_utf8_lossy(&pull.stderr));
     assert_eq!(pull.status.code(), Some(0), "pull {image}");
+    // The userland, as a user runs it: its root's environment from fwe.
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-    cmd.arg("--root").arg(&root).arg("--cwd").arg("/");
-    cmd.arg(root.join(sh.trim_start_matches('/'))).args(["-c", script]);
-    cmd.env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin").env("HOME", "/root");
-    cmd.env("TERM", "dumb");
+    cmd.arg("-r").arg(&root).arg("--cwd").arg("/").arg(sh).args(["-c", script]);
+    cmd.env_clear().env("TERM", "dumb");
     let out = run_bounded_for(cmd, &[], Duration::from_secs(180));
     let _ = std::fs::remove_dir_all(&root);
     eprintln!("--- {image} stderr:\n{}", String::from_utf8_lossy(&out.stderr));
@@ -4556,10 +4932,61 @@ fn pulled_images_run() {
     assert_eq!(out.status.code(), Some(0));
 }
 
+/// `fwe --pull` into a userland it pulled before updates it: a changed tag
+/// makes the root exactly the new image (a file put there in between is
+/// gone), and the same tag again leaves it as it is; a root an earlier fwe
+/// pulled into the directory itself, with no record of its image, is made
+/// a userland and replaced whole. Only where `FWE_PULL_TESTS` is set (CI).
+#[test]
+fn pulling_again_updates_the_root() {
+    if !fetched_program_tests("FWE_PULL_TESTS") {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("fwe-repull-{}", std::process::id()));
+    let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&dir).status();
+    let _ = std::fs::remove_dir_all(&dir);
+    // The userland's root is named after it.
+    let root = dir.join(dir.file_name().unwrap());
+    let pull = |image: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        c.arg("--pull").arg(image).arg(&dir);
+        let out = run_bounded_for(c, &[], Duration::from_secs(300));
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        eprintln!("--- pull {image}:\n{err}");
+        assert_eq!(out.status.code(), Some(0), "pull {image}");
+        err
+    };
+    let release = || std::fs::read_to_string(root.join("etc/alpine-release")).unwrap();
+    pull("alpine:3.23");
+    assert!(release().starts_with("3.23."), "{}", release());
+    std::fs::write(root.join("root/mine"), "x").unwrap();
+    let said = pull("alpine:3.24");
+    assert!(said.contains("holds alpine:3.23; it becomes alpine:3.24"), "{said}");
+    assert!(release().starts_with("3.24."), "{}", release());
+    assert!(!root.join("root/mine").exists(), "the old root's file is gone");
+    std::fs::write(root.join("root/mine"), "x").unwrap();
+    let said = pull("alpine:3.24");
+    assert!(said.contains("is up to date with alpine:3.24"), "{said}");
+    assert!(root.join("root/mine").exists(), "an unchanged image leaves the root as it is");
+    // A root an earlier fwe pulled into the directory itself, with no
+    // record of its image: the userland's root, moved up.
+    let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&dir).status();
+    let old = dir.with_extension("old");
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::rename(&root, &old).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::rename(&old, &dir).unwrap();
+    let said = pull("alpine:3.24");
+    assert!(said.contains("holds an image fwe did not record; it becomes alpine:3.24"), "{said}");
+    assert!(release().starts_with("3.24."), "{}", release());
+    assert!(!root.join("root/mine").exists(), "the unrecorded root is replaced whole");
+    let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&dir).status();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The user guide's tested recipes (`docs/user-guide.md`), run as written:
-/// each block marked `<!-- tested: NAME -->` runs in `bash` on the host
-/// (after the guide's `linux` function), in order, sharing a home
-/// directory, with `fwe` on the `PATH`, and passes if it prints what the
+/// each block marked `<!-- tested: NAME -->` runs in `bash` on the host,
+/// in order, sharing a home directory, with `fwe` on the `PATH`, and passes if it prints what the
 /// `text` block after it shows. Only where `FWE_PULL_TESTS` is set (CI): they
 /// pull images and run their programs.
 #[test]
@@ -4573,9 +5000,6 @@ fn user_guide_recipes() {
         let end = guide[start..].find("\n```")? + start;
         Some((guide[start..end].trim_start_matches('\n').to_string(), end + 4))
     };
-    let helper_at = guide.find("linux() {").expect("the guide's linux function");
-    let helper_start = guide[..helper_at].rfind("```sh").unwrap();
-    let (helper, _) = block(helper_start, "```sh").unwrap();
     let home = std::env::temp_dir().join(format!("fwe-guide-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
@@ -4591,7 +5015,7 @@ fn user_guide_recipes() {
         let (want, after) = block(after, "```text").unwrap();
         at = after;
         let mut cmd = Command::new("bash");
-        cmd.args(["-euo", "pipefail", "-c", &format!("{helper}\n{script}")]);
+        cmd.args(["-euo", "pipefail", "-c", &script]);
         cmd.env_clear().env("HOME", &home);
         cmd.env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()));
         let out = run_bounded_for(cmd, &[], Duration::from_secs(900));
@@ -4603,29 +5027,20 @@ fn user_guide_recipes() {
         ran.push(name);
     }
     let _ = std::fs::remove_dir_all(&home);
-    assert_eq!(ran, ["debian", "alpine", "podman"]);
+    assert_eq!(ran, ["debian", "alpine", "podman", "docker"]);
     assert!(failed.is_empty(), "guide recipes that failed: {failed:?}");
 }
 
-/// The Mac's PulseAudio server for the sound tests: Homebrew's (`PULSEAUDIO`
-/// names it), with one null sink, its socket and
-/// cookie in a directory of its own; ended when dropped. The sink renders
-/// 50 ms ahead (`norewinds`): by default, with no stream asking for a
-/// latency, it renders two seconds ahead, and a stream that then asks for
-/// less can rewind it only by as much, so it is not played until the
-/// sink's clock has caught up, up to two seconds later (PulseAudio 17's
-/// `module-null-sink`; the Mac's own output, its CoreAudio sink, is
-/// other code).
-struct PulseServer {
+/// fwe's sound server (`fwe-sound`, which fwe starts) for the sound
+/// tests: what its sink plays is recorded through its test interface; the
+/// end of its log is kept beside the display tests' files when dropped.
+struct SoundServer {
     test: String,
-    /// When it started, as Unix time, which its log's times count from.
-    began: Duration,
+    /// Its directory: its sockets and its log.
     dir: PathBuf,
-    bin: PathBuf,
-    child: std::process::Child,
 }
 
-/// What a recording of [`PulseServer::recorded`] held: its frames, those of
+/// What a recording of [`SoundServer::recorded`] held: its frames, those of
 /// sound, and the silences between the first and the last of them (where,
 /// and how long, in frames), for a failure's report.
 struct Recording {
@@ -4680,98 +5095,75 @@ impl Recording {
     }
 }
 
-impl PulseServer {
-    fn start(test: &str) -> PulseServer {
-        let bin = std::env::var_os("PULSEAUDIO").map(PathBuf::from).unwrap_or_else(|| {
-            panic!("the sound tests need PULSEAUDIO: the path of Homebrew's pulseaudio")
-        });
-        // Short, as a socket's path is at most 104 bytes on macOS.
-        let dir = std::env::temp_dir().join(format!("fwe-pa-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let socket = dir.join("native");
-        let child = Command::new(&bin)
-            .args(["-n", "--daemonize=no", "--exit-idle-time=-1", "--use-pid-file=no"])
-            // Its clients and streams, with times, for a failure's report.
-            .args(["--log-level=info", "--log-time=1"])
-            .args(["-L", "module-null-sink sink_name=nul norewinds=1"])
-            .arg("-L")
-            .arg(format!("module-native-protocol-unix socket={}", socket.display()))
-            .env_clear()
-            .env("HOME", &dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(dir.join("server.err")).unwrap())
-            .spawn_alone()
-            .unwrap();
-        let began = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
-        let mut server = PulseServer { test: test.to_string(), began, dir, bin, child };
+impl SoundServer {
+    /// The server, checking that the add-on is built beside fwe.
+    fn start(test: &str) -> SoundServer {
+        let addon = Path::new(env!("CARGO_BIN_EXE_fwe")).with_file_name("fwe-sound");
+        assert!(
+            addon.is_file(),
+            "the sound tests need fwe-sound beside fwe: cargo build -p fwe-sound"
+        );
+        let socket = fwe_kernel::addon::SOUND.socket().expect("fwe's directory for the user");
+        let socket = PathBuf::from(
+            <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(socket),
+        );
+        SoundServer { test: test.to_string(), dir: socket.parent().unwrap().to_path_buf() }
+    }
+
+    /// A command of its test interface, and its answer: once a program fwe
+    /// started afresh has started the server.
+    fn command(&self, line: &str) -> String {
+        use std::io::{Read, Write};
+        let control = self.dir.join("control");
         let began = Instant::now();
-        while !socket.exists() {
-            let said =
-                || std::fs::read_to_string(server.dir.join("server.err")).unwrap_or_default();
-            if let Some(status) = server.child.try_wait().unwrap() {
-                panic!("pulseaudio ended ({status}): {}", said());
+        let mut s = loop {
+            match std::os::unix::net::UnixStream::connect(&control) {
+                Ok(s) => break s,
+                Err(e) => assert!(
+                    began.elapsed() < Duration::from_secs(30),
+                    "no fwe-sound ({e}): {}",
+                    self.log()
+                ),
             }
-            assert!(began.elapsed() < Duration::from_secs(30), "no pulseaudio: {}", said());
             std::thread::sleep(Duration::from_millis(100));
-        }
-        server
+        };
+        s.write_all(format!("{line}\n").as_bytes()).unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).unwrap();
+        answer
     }
 
-    /// fwe's environment for its programs to reach this server, as a Mac's
-    /// `PULSE_SERVER` and `PULSE_COOKIE` name a server and its cookie.
-    fn env(&self) -> [(String, String); 2] {
-        [
-            ("PULSE_SERVER".into(), format!("unix:{}", self.dir.join("native").display())),
-            ("PULSE_COOKIE".into(), self.dir.join(".config/pulse/cookie").display().to_string()),
-        ]
+    /// The end of its log.
+    fn log(&self) -> String {
+        let log = std::fs::read_to_string(self.dir.join("log")).unwrap_or_default();
+        let lines: Vec<&str> = log.lines().collect();
+        lines[lines.len().saturating_sub(60)..].join("\n")
     }
 
-    /// The frames of sound (not silence) its null sink's monitor records
-    /// while `play` runs, and a second after: in fragments of 20 ms (the
-    /// server holds a recorder's sound until a fragment is full, two
-    /// seconds' by default, which would keep the end of what was played).
+    /// The frames of sound (not silence) its sink plays while `play` runs,
+    /// and a second after, recorded from its monitor as 16-bit stereo at
+    /// 44.1 kHz.
     fn recorded(&self, play: impl FnOnce()) -> Recording {
-        let raw = self.dir.join("monitor.raw");
-        let mut parec = Command::new(self.bin.with_file_name("parec"))
-            .arg("-s")
-            .arg(format!("unix:{}", self.dir.join("native").display()))
-            .args(["-d", "nul.monitor", "--latency-msec=20", "--format=s16le", "--rate=44100"])
-            .args(["--channels=2", "--raw"])
-            .env_clear()
-            .env("HOME", &self.dir)
-            .stdin(Stdio::null())
-            .stdout(std::fs::File::create(&raw).unwrap())
-            .stderr(Stdio::null())
-            .spawn_alone()
-            .unwrap();
-        // Recording once silence arrives.
-        let began = Instant::now();
-        while std::fs::metadata(&raw).map_or(0, |m| m.len()) == 0 {
-            assert!(began.elapsed() < Duration::from_secs(30), "parec recorded nothing");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let raw = std::env::temp_dir().join(format!(
+            "fwe-sound-{}-{}.raw",
+            self.test,
+            std::process::id()
+        ));
+        let raw_name = raw.display();
+        assert_eq!(self.command(&format!("record {raw_name} 44100 2")), "ok\n");
         play();
         std::thread::sleep(Duration::from_secs(1));
-        // SAFETY: a signal to the child this test made.
-        unsafe { libc::kill(parec.id() as i32, libc::SIGINT) };
-        let _ = parec.wait();
-        Recording::of(&std::fs::read(&raw).unwrap())
+        let stopped = self.command(&format!("stop {raw_name}"));
+        assert!(stopped.starts_with("ok "), "{stopped}");
+        let rec = Recording::of(&std::fs::read(&raw).unwrap());
+        let _ = std::fs::remove_file(&raw);
+        rec
     }
 }
 
-impl Drop for PulseServer {
+impl Drop for SoundServer {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        // Its log, beside the display tests' files, with when it started.
-        let log = std::fs::read_to_string(self.dir.join("server.err")).unwrap_or_default();
-        let _ = std::fs::write(
-            display_dir().join(format!("pulse-{}.err", self.test)),
-            format!("started at {:.3} (Unix time)\n{log}", self.began.as_secs_f64()),
-        );
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::write(display_dir().join(format!("sound-{}.log", self.test)), self.log());
     }
 }
 
@@ -4804,19 +5196,20 @@ fn tone_wav(secs: u32, silence_ms: u32) -> Vec<u8> {
     w
 }
 
-/// Linux's sound clients play on the Mac's PulseAudio server, which fwe's
-/// `PULSE_SERVER` names: the guest's own names it as Linux's system-wide
-/// server (`/run/pulse/native`), and a second of tone played by
+/// Linux's sound clients play on fwe's sound server (`fwe-sound`), which
+/// they find where a Linux session has its PulseAudio server, given no
+/// `PULSE_SERVER`: `pactl` lists it, and a second of tone played by
 /// PulseAudio's `paplay`, by ALSA's `aplay` (through ALSA's PulseAudio
 /// plugin) and by PipeWire's `pw-play` (through the guest's PipeWire and
-/// WirePlumber, to a sink PipeWire's PulseAudio tunnel makes) reaches the
-/// server's null sink, whose monitor records it.
+/// WirePlumber, to a sink PipeWire's PulseAudio tunnel makes, to the
+/// system server's socket, `/run/pulse/native`) reaches the server's
+/// sink, whose monitor records it.
 #[test]
-fn sound_clients_play_on_the_macs_pulseaudio_server() {
+fn sound_clients_play_on_fwes_sound_server() {
     if !fetched_program_tests("FWE_SOUND_TESTS") {
         return;
     }
-    let pulse = PulseServer::start("clients");
+    let sound = SoundServer::start("clients");
     let root = std::env::temp_dir().join(format!("fwe-sound-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     run_checked(Command::new("cp").arg("-cpR").arg(fetched_system("sound")).arg(&root));
@@ -4824,7 +5217,7 @@ fn sound_clients_play_on_the_macs_pulseaudio_server() {
     std::fs::write(root.0.join("tmp/tone.wav"), tone_wav(1, 500)).unwrap();
     // For PipeWire, silence for longer than its tunnel holds.
     std::fs::write(root.0.join("tmp/tone-long.wav"), tone_wav(1, 2000)).unwrap();
-    // PipeWire's sink on the Mac's server, as a user's configuration adds it.
+    // PipeWire's sink on fwe's server, as a user's configuration adds it.
     // The tunnel keeps half its `pulse.latency` (200 ms by default) at the
     // server and as much in its own ring, and answers a request of the
     // server's its ring cannot fill with silence; PipeWire with no device
@@ -4848,13 +5241,13 @@ fn sound_clients_play_on_the_macs_pulseaudio_server() {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
         cmd.arg("--root").arg(&root.0).arg(root.0.join(&args[0][1..])).args(&args[1..]);
         cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/bin:/bin");
-        cmd.envs(pulse.env());
         let out = run_bounded_for(cmd, &[], Duration::from_secs(120));
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
         stdout(&out)
     };
     let info = run(&["/usr/bin/pactl", "info"]);
-    assert!(info.contains("Server String: unix:/run/pulse/native"), "{info}");
+    assert!(info.contains("Server Name: PulseAudio (on fwe)"), "{info}");
+    assert!(info.contains("Default Sink: fwe\n"), "{info}");
     // A second of tone is 44100 frames, those at its zero crossings silent
     // (900 of them): all are recorded.
     // PipeWire and its session manager, for as long as pw-play plays.
@@ -4870,7 +5263,7 @@ fn sound_clients_play_on_the_macs_pulseaudio_server() {
         &["/usr/bin/aplay", "-q", "-D", "pulse", "/tmp/tone.wav"],
         &["/bin/sh", "-c", pipewire],
     ] {
-        let rec = pulse.recorded(|| {
+        let rec = sound.recorded(|| {
             run(player);
         });
         eprintln!("{player:?}: {rec}");
@@ -4893,11 +5286,9 @@ fn sound_clients_play_on_the_macs_pulseaudio_server() {
 /// (of that size, if given) has drawn; then its processes are ended. A
 /// block marked `vm` runs only where `FWE_README_VM` is set (CI), its
 /// `fwe` on the hypervisor stand-in: VM programs are not run on a
-/// development Mac. Their sound goes to a PulseAudio server of the test's
-/// (`PULSEAUDIO`), which the `fwe` on the `PATH` names (`PULSE_SERVER`,
-/// as a Mac's environment can, the README's `env -i` keeping fwe's
-/// environment from the guest); a block marked `sound` has to have played
-/// some once its window has drawn.
+/// development Mac. Their sound goes to fwe's sound server (`fwe-sound`,
+/// built beside fwe); a block marked `sound` has to have played some once
+/// its window has drawn.
 #[test]
 fn readme_examples() {
     let Some(display) = std::env::var("FWE_README_DISPLAY").ok() else {
@@ -4905,7 +5296,7 @@ fn readme_examples() {
         return;
     };
     let x = XServer::running(&display);
-    let pulse = PulseServer::start("readme");
+    let server = SoundServer::start("readme");
     let readme = std::fs::read_to_string(repo().join("README.md")).unwrap();
     let home = std::env::temp_dir().join(format!("fwe-readme-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
@@ -4937,8 +5328,7 @@ fn readme_examples() {
             eprintln!("skipped: README example {name} runs in the VM (FWE_README_VM)");
             continue;
         }
-        // `fwe` on the PATH, naming the test's sound server: the
-        // stand-in's for the VM.
+        // `fwe` on the PATH: the stand-in's for the VM.
         let bin = home.join(format!(".fwe-{name}"));
         std::fs::create_dir_all(&bin).unwrap();
         let fwe = bin.join("fwe");
@@ -4952,9 +5342,7 @@ fn readme_examples() {
         } else {
             format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_fwe"))
         };
-        let names: String =
-            pulse.env().iter().map(|(k, v)| format!("export {k}='{v}'\n")).collect();
-        std::fs::write(&fwe, format!("#!/bin/sh\n{names}{line}\n")).unwrap();
+        std::fs::write(&fwe, format!("#!/bin/sh\n{line}\n")).unwrap();
         std::fs::set_permissions(&fwe, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
         // `fwe-fetch` beside it, as Homebrew and the release install it.
@@ -4976,7 +5364,7 @@ fn readme_examples() {
                 // What it plays a while after: on the stand-in, a while
                 // longer.
                 let secs = if in_vm { 120 } else { 20 };
-                let rec = pulse.recorded(|| std::thread::sleep(Duration::from_secs(secs)));
+                let rec = server.recorded(|| std::thread::sleep(Duration::from_secs(secs)));
                 assert!(rec.sound > 4_410, "{name} played {rec}: {}", gui.report());
             }
         }));
@@ -5874,7 +6262,8 @@ fn runsc_do_makes_its_network_as_root_with_runsc() {
         "sh".to_owned(),
         "-c".to_owned(),
         format!(
-            "runsc --network=host --platform=systrap do /bin/sh -c \
+            "mkdir -p /tmp/runsc; runsc --debug --debug-log=/tmp/runsc/ --network=host \
+             --platform=systrap do /bin/sh -c \
              'echo through its network | nc {mac} {port}; echo sent'; \
              iptables -t nat -S POSTROUTING | grep -c MASQUERADE"
         ),
@@ -5885,6 +6274,13 @@ fn runsc_do_makes_its_network_as_root_with_runsc() {
         let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
         let _ = std::fs::create_dir_all(&kept);
         let _ = std::fs::copy(&trace, kept.join("runsc-net.trace"));
+        // runsc's own debug log, of each of its processes.
+        let _ = std::fs::remove_dir_all(kept.join("runsc-net"));
+        let _ = Command::new("cp")
+            .arg("-R")
+            .arg(root.join("tmp/runsc"))
+            .arg(kept.join("runsc-net"))
+            .status();
     }
     let _ = std::fs::remove_dir_all(&root);
     // runsc takes its rules away as it ends.
@@ -6138,6 +6534,81 @@ fn alpine_podman_runs_the_jdk_workload_with_runsc() {
     }
 }
 
+/// DTrace watching every fwe process's host calls that close descriptor
+/// `fd`, or make it another's (`dup2` onto it), and its reads that fail
+/// with `EBADF`, with their call stacks, written to `out`: where a guest's
+/// descriptor went that the guest did not close. On CI, with
+/// `FWE_WATCH_CLOSES` set (it takes `sudo -n dtrace`); nothing otherwise.
+struct CloseWatch {
+    dtrace: Option<std::process::Child>,
+}
+
+impl CloseWatch {
+    fn start(fd: i32, out: &Path) -> CloseWatch {
+        if std::env::var_os("FWE_WATCH_CLOSES").is_none() {
+            return CloseWatch { dtrace: None };
+        }
+        let _ = std::fs::remove_file(out);
+        let script = format!(
+            "syscall::close:entry, syscall::close_nocancel:entry \
+               /execname == \"fwe\" && arg0 == {fd}/ \
+               {{ printf(\"%d/%d %s({fd}) at %d\\n\", pid, tid, probefunc, timestamp); ustack(48); }} \
+             syscall::dup2:entry /execname == \"fwe\" && arg1 == {fd}/ \
+               {{ printf(\"%d/%d dup2(%d, {fd}) at %d\\n\", pid, tid, arg0, timestamp); ustack(48); }} \
+             syscall::read:entry, syscall::read_nocancel:entry \
+               /execname == \"fwe\" && arg0 == {fd}/ {{ self->reading = 1; }} \
+             syscall::read:return, syscall::read_nocancel:return /self->reading && errno == 9/ \
+               {{ printf(\"%d/%d read({fd}) EBADF at %d\\n\", pid, tid, timestamp); ustack(48); }} \
+             syscall::read:return, syscall::read_nocancel:return {{ self->reading = 0; }}"
+        );
+        // In a process group of its own: sudo relays no signal sent from
+        // its command's group, which a child left in the test's would be.
+        use std::os::unix::process::CommandExt;
+        let dtrace = Command::new("sudo")
+            .args(["-n", "dtrace", "-q", "-x", "switchrate=1000hz", "-x", "bufsize=64m", "-o"])
+            .arg(out)
+            .args(["-n", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .ok();
+        // Its probes in place before the work starts.
+        std::thread::sleep(Duration::from_secs(3));
+        CloseWatch { dtrace }
+    }
+}
+
+impl Drop for CloseWatch {
+    fn drop(&mut self) {
+        let Some(mut d) = self.dtrace.take() else { return };
+        // sudo's child, DTrace, ends at sudo's SIGINT, which sudo relays to
+        // it from outside its group, and writes what it has.
+        let pid = d.id() as i32;
+        if pid <= 0 {
+            return;
+        }
+        // SAFETY: `pid` is the tracer's own child (sudo), positive.
+        unsafe { libc::kill(pid, libc::SIGINT) };
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(60) {
+            if d.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Not ended: its group (sudo's, made for it, DTrace in it) ended as
+        // root, rather than a test that waits for good.
+        eprintln!("--- the close watch did not end at SIGINT: its group is killed");
+        let _ = Command::new("sudo")
+            .args(["-n", "kill", "-KILL", "--", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .status();
+        let _ = d.wait();
+    }
+}
+
 /// What the container prints in [`alpine_containerd_runs_an_image`].
 const IN_CONTAINERD: &str = "cat /etc/alpine-release; echo pid $$; id -u; \
     grep -E 'NoNewPrivs|Seccomp:' /proc/self/status; touch /made-here && echo writable; \
@@ -6165,6 +6636,11 @@ fn alpine_containerd_runs_an_image() {
     .unwrap();
     alpine_oci_archive("containerd", &root.join("tmp/alpine.tar"), false);
     let _workload = workload();
+    // runc's stage-0 once found its synchronising socket (descriptor 9)
+    // gone between a write and a read: whatever closes it is named.
+    let closes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces/containerd-closes-9.txt");
+    let _ = std::fs::create_dir_all(closes.parent().unwrap());
+    let watch = CloseWatch::start(9, &closes);
     // Each process's calls, for a step that fails: the daemon's (its
     // shims' and runc's with them), and each ctr's.
     let fwe = |prog: &str, trace: &str| {
@@ -6234,10 +6710,19 @@ fn alpine_containerd_runs_an_image() {
     // SAFETY: plain call, to the daemon this test started.
     unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) };
     let _ = daemon.wait();
+    drop(watch);
     eprintln!(
         "--- containerd log:\n{}",
         std::fs::read_to_string(root.join("tmp/containerd.log")).unwrap_or_default()
     );
+    // Where a read of descriptor 9 failed: the closes of it before, each
+    // with its stack (the whole is kept with the traces).
+    let watched = std::fs::read_to_string(&closes).unwrap_or_default();
+    if watched.contains("EBADF") {
+        eprintln!("--- closes of descriptor 9 and its failed reads:\n{watched}");
+    } else {
+        let _ = std::fs::remove_file(&closes);
+    }
     let _ = std::fs::remove_dir_all(&root);
     assert!(stdout(&imported).contains("docker.io/library/alpine:3.20"), "{}", stdout(&imported));
     assert_eq!(stdout(&images), "docker.io/library/alpine:3.20\n");
@@ -6922,6 +7407,21 @@ fn alpine_wine_runs_windows_programs() {
     let prefix = root.join("root/.wine/system.reg").exists();
     let batch = wine("wine cmd /c echo hello from cmd");
     let program = wine("wine /tmp/winprog.exe");
+    // What Wine's memory calls ask of 4 KiB pages on the host's 16 KiB
+    // ones (tools/pages-probe.py), for running it natively.
+    let traces: Vec<PathBuf> =
+        (1..=step).map(|k| root.join(format!("tmp/step-{k}.trace"))).collect();
+    let probe = Command::new("python3")
+        .arg("-I")
+        .arg(repo().join("tools/pages-probe.py"))
+        .args(&traces)
+        .output_alone()
+        .unwrap();
+    eprintln!(
+        "--- Wine's memory calls at 4 KiB:\n{}{}",
+        stdout(&probe),
+        String::from_utf8_lossy(&probe.stderr)
+    );
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(stdout(&version), "wine-11.0\n");
     assert!(boot.status.success() && prefix, "wineboot: {} prefix {prefix}", boot.status);
@@ -8784,6 +9284,385 @@ fn debian_bash_kills_a_background_job() {
     assert_eq!(stdout(&out), "status=143\n");
 }
 
+/// Real Debian bash, interactive on a terminal: Ctrl-C ends the program
+/// it runs in the foreground (`cat`, waiting for input), the prompt comes
+/// back with status 130, and a Ctrl-C at the prompt leaves bash running,
+/// as on Linux.
+#[test]
+fn debian_bash_ctrl_c_ends_the_foreground_program() {
+    let root = libc_rootfs(Libc::Glibc, "debian-ctrlc");
+    for entry in std::fs::read_dir(repo().join("guests/debian/lib")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), root.join("lib").join(entry.file_name())).unwrap();
+    }
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    for name in ["bash", "cat"] {
+        std::fs::copy(debian_bin(name), root.join("bin").join(name)).unwrap();
+    }
+    // fwe's trace of every process, shown should the test fail.
+    let trace = root.with_extension("trace");
+    let _shown = TraceOnFailure(trace.clone());
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--strace").arg(format!("--strace-file={}", trace.display()));
+    cmd.arg("--root").arg(&root).arg(root.join("bin/bash")).args(["--norc", "--noprofile", "-i"]);
+    cmd.env_clear()
+        .env("LD_LIBRARY_PATH", "/lib")
+        .env("HOME", "/")
+        .env("PATH", "/bin")
+        .env("TERM", "dumb")
+        .env("PS1", "prompt> ");
+    let mut pty = OnAPty::start(cmd);
+    pty.expect("prompt> ");
+    pty.type_keys(b"cat\n");
+    std::thread::sleep(Duration::from_millis(500));
+    pty.type_keys(b"\x03");
+    pty.expect("prompt> ");
+    pty.type_keys(b"echo status=$?\n");
+    pty.expect("status=130");
+    pty.expect("prompt> ");
+    // A line half typed, then Ctrl+C, once bash reads it (it echoes it):
+    // pressed before bash reads, the terminal drops the line and bash,
+    // between its prompt and its wait for input, takes the interrupt
+    // with no new prompt until the next key, as on Linux.
+    pty.type_keys(b"half a line");
+    pty.expect("half a line");
+    pty.type_keys(b"\x03");
+    pty.expect("prompt> ");
+    pty.type_keys(b"echo still here\n");
+    pty.expect("still here\r\n");
+    pty.type_keys(b"exit\n");
+    let st = pty.ended();
+    assert_eq!(st.code(), Some(0), "{}", pty.seen);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A Wayland program's window is the Mac's, on fwe's display
+/// (`fwe-display`, which fwe starts): the program's toplevel, drawn from
+/// a pool of a memfd grown past the first extent of its data in fwe's
+/// store, is shown, its contents are the program's, and a key and a close
+/// asked through the display's test interface reach the program
+/// (guests/c/wlclient.c), which finds the display as a Linux session's
+/// program does, by the environment fwe gives it, as root and as another
+/// user.
+#[test]
+fn display_wayland_window_is_the_macs() {
+    if !fetched_program_tests("FWE_DISPLAY_TESTS") {
+        return;
+    }
+    let command = display_command;
+    // Each C library's client, and one run as another user than root
+    // (`nobody`): the display serves every user of the session.
+    for (lc, user) in [(Libc::Glibc, None), (Libc::Musl, None), (Libc::Musl, Some("65534"))] {
+        let prog = build_c_dynamic("wlclient", lc, true);
+        let root = libc_rootfs(lc, "wlclient");
+        std::fs::copy(&prog, root.join("wlclient")).unwrap();
+        let title = format!("fwe-wl-{}-{lc:?}-{}", std::process::id(), user.unwrap_or("root"));
+        let mut child = Command::new(env!("CARGO_BIN_EXE_fwe"))
+            .arg("--root")
+            .arg(&root)
+            .arg(root.join("wlclient"))
+            .arg(&title)
+            .args(user)
+            // (The display's: fwe gives it the guest, `XDG_RUNTIME_DIR`
+            // and `WAYLAND_DISPLAY`, as a Linux session does.)
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let out = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        let next = || rx.recv_timeout(Duration::from_secs(30)).unwrap_or_default();
+        let drawn = next();
+        assert_eq!(drawn, "drawn", "{lc:?}: the client said {drawn:?}");
+
+        // The window, shown at the program's size.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let id = loop {
+            let windows = command("windows");
+            let ours = windows.lines().find(|l| l.ends_with(&format!(" 64x48 shown [] {title}")));
+            if let Some(line) = ours {
+                break line.split(' ').next().unwrap().to_string();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{lc:?}: no window shown; the display has:\n{windows}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let image = root.join("window.ppm");
+        assert_eq!(command(&format!("capture {id} {}", image.display())), "ok\n");
+        let ppm = std::fs::read(&image).unwrap();
+        let header = b"P6\n64 48\n255\n";
+        assert!(ppm.starts_with(header), "{lc:?}: {:?}", &ppm[..ppm.len().min(16)]);
+        let pixels = &ppm[header.len()..];
+        assert_eq!(pixels.len(), 64 * 48 * 3);
+        assert!(
+            pixels.chunks(3).all(|p| p == [0x40, 0xc0, 0x20]),
+            "{lc:?}: the window shows {:02x?}, not the second buffer's colour",
+            &pixels[..3]
+        );
+
+        // A key, and the close, reach the program.
+        assert_eq!(command(&format!("key {id} 30")), "ok\n");
+        assert_eq!((next(), next()), ("key 30 1".to_string(), "key 30 0".to_string()), "{lc:?}");
+        assert_eq!(command(&format!("close {id}")), "ok\n");
+        assert_eq!(next(), "closed", "{lc:?}");
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{lc:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// fwe's display's directory (its sockets and its log), checking that the
+/// add-on is built beside fwe.
+fn display_dir_of_fwe() -> PathBuf {
+    let addon = Path::new(env!("CARGO_BIN_EXE_fwe")).with_file_name("fwe-display");
+    assert!(addon.is_file(), "the test needs fwe-display beside fwe: cargo build -p fwe-display");
+    let socket = PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(
+        fwe_kernel::display::socket().expect("fwe's directory for the user"),
+    ));
+    socket.parent().unwrap().to_path_buf()
+}
+
+/// A command of fwe's display's test interface, and its answer (none if
+/// the display does not run).
+fn display_command(line: &str) -> String {
+    use std::io::{Read, Write};
+    let control = display_dir_of_fwe().join("control");
+    let mut s = match std::os::unix::net::UnixStream::connect(&control) {
+        Ok(s) => s,
+        // Said, for a failure's report; no command's answer is this.
+        Err(e) => return format!("(no display at {}: {e})", control.display()),
+    };
+    s.write_all(format!("{line}\n").as_bytes()).unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+/// The end of fwe's display's log (what it and the Xwayland it starts
+/// said), for a failure's report.
+fn display_log() -> String {
+    let log = std::fs::read_to_string(display_dir_of_fwe().join("log")).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().collect();
+    let mut said = lines[lines.len().saturating_sub(60)..].join("\n");
+    // Xwayland's last calls, where they are traced (FWE_DISPLAY_TRACE).
+    let trace = std::fs::read(display_dir_of_fwe().join("xwayland.trace")).unwrap_or_default();
+    if !trace.is_empty() {
+        // The whole of it with the job's artifacts.
+        let _ = std::fs::write(display_dir().join("xwayland.trace"), &trace);
+        let trace =
+            String::from_utf8_lossy(&trace[trace.len().saturating_sub(64 << 10)..]).into_owned();
+        let lines: Vec<&str> = trace.lines().collect();
+        said += "\n--- Xwayland's last calls:\n";
+        said += &lines[lines.len().saturating_sub(80)..].join("\n");
+    }
+    // Where Xwayland's threads are, where it is still there: a second's
+    // sample of its stacks (fwe's code and the guest's, by address).
+    let xwayland = log
+        .rsplit("(Xwayland's is ")
+        .next()
+        .and_then(|rest| rest.split(')').next().and_then(|n| n.parse::<u32>().ok()));
+    if let Some(pid) = xwayland.filter(|_| log.contains("(Xwayland's is "))
+        && let Ok(out) = Command::new("sample").args([&pid.to_string(), "1"]).output()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let graph: Vec<&str> =
+            text.lines().skip_while(|l| !l.starts_with("Call graph:")).take(150).collect();
+        said += &format!("\n--- Xwayland ({pid}) sampled:\n{}", graph.join("\n"));
+    }
+    said
+}
+
+/// fwe's display's X server: a guest's X client of its own
+/// (`guests/c/xwindow.c`) connects to `:0`, which starts the display's
+/// Xwayland under fwe (in the userland the display keeps for it,
+/// `~/Library/Caches/fwe/xwayland`: here a clone of the display tests'
+/// Alpine root); its window is a Mac window, titled as the program titles
+/// it and showing its background's colour; a key typed into it and the
+/// user's close reach the program. Its `CLIPBOARD` is the Mac's
+/// pasteboard (`pbpaste` reads what it copied), and what the Mac's
+/// pasteboard holds (`pbcopy`'s) it pastes.
+#[test]
+fn display_x_window_is_the_macs() {
+    if !fetched_program_tests("FWE_DISPLAY_TESTS") {
+        return;
+    }
+    place_xwayland_root();
+    let prog = build_c("xwindow", Libc::Musl, true, true);
+    let root = libc_rootfs(Libc::Musl, "xwindow");
+    let title = format!("fwe-x-{}", std::process::id());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fwe"))
+        .arg("--root")
+        .arg(&root)
+        .arg(&prog)
+        .args([":0", &title])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let out = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let next = |secs| rx.recv_timeout(Duration::from_secs(secs)).unwrap_or_default();
+    // Xwayland starts under fwe first.
+    let mapped = next(180);
+    assert_eq!(
+        mapped,
+        "mapped",
+        "the client said {mapped:?}; the display's log:\n{}",
+        display_log()
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let id = loop {
+        let windows = display_command("windows");
+        let ours =
+            windows.lines().find(|l| l.ends_with(&format!(" 64x48 shown [xwindow] {title}")));
+        if let Some(line) = ours {
+            break line.split(' ').next().unwrap().to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no window shown; the display has:\n{windows}\nits log:\n{}",
+            display_log()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let image = root.join("window.ppm");
+    // The server draws the background as the window is mapped.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert_eq!(display_command(&format!("capture {id} {}", image.display())), "ok\n");
+        let ppm = std::fs::read(&image).unwrap();
+        let header = b"P6\n64 48\n255\n";
+        assert!(ppm.starts_with(header), "{:?}", &ppm[..ppm.len().min(16)]);
+        let pixels = &ppm[header.len()..];
+        if pixels.chunks(3).all(|p| p == [0x40, 0xc0, 0x20]) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the window shows {:02x?}, not its background's colour",
+            &pixels[..3]
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // A key, once the window has the keyboard, and the close.
+    assert_eq!(display_command(&format!("focus {id}")), "ok\n");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(display_command(&format!("key {id} 30")), "ok\n");
+    assert_eq!((next(30), next(30)), ("key 30 1".to_string(), "key 30 0".to_string()));
+
+    // The program copies (C): the Mac's pasteboard has its text.
+    assert_eq!(display_command(&format!("key {id} 46")), "ok\n");
+    let said: Vec<String> = (0..3).map(|_| next(30)).collect();
+    assert_eq!(said, ["key 46 1", "owned", "key 46 0"]);
+    let pasteboard = || {
+        let out = Command::new("pbpaste").stdin(Stdio::null()).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while pasteboard() != "copied in an X window" {
+        assert!(
+            Instant::now() < deadline,
+            "the Mac's pasteboard has {:?}; the display's log:\n{}",
+            pasteboard(),
+            display_log()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // The Mac copies, and the program pastes (V) what it copied: once the
+    // display has read the pasteboard (as a window of its becoming key
+    // does), the program's paste is the Mac's.
+    let mut copy = Command::new("pbcopy").stdin(Stdio::piped()).spawn().unwrap();
+    {
+        use std::io::Write;
+        copy.stdin.take().unwrap().write_all(b"copied on the Mac").unwrap();
+    }
+    assert!(copy.wait().unwrap().success());
+    assert_eq!(display_command("pasteboard"), "ok\n");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert_eq!(display_command(&format!("key {id} 47")), "ok\n");
+        let pasted = loop {
+            let line = next(30);
+            if line.is_empty() || line.starts_with("pasted") {
+                break line;
+            }
+        };
+        if pasted == "pasted copied on the Mac" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the program pasted {pasted:?}; the display's log:\n{}",
+            display_log()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // (The paste's key release, said before or after it.)
+    while let Ok(line) = rx.recv_timeout(Duration::from_millis(500)) {
+        assert!(line.starts_with("key 47 "), "{line:?}");
+    }
+    assert_eq!(display_command(&format!("close {id}")), "ok\n");
+    assert_eq!(next(30), "closed");
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A trace file of fwe's, printed (its terminal's reads and writes, and
+/// its terminal and signal calls) if the test panics, and removed.
+struct TraceOnFailure(PathBuf);
+
+impl Drop for TraceOnFailure {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let text = std::fs::read_to_string(&self.0).unwrap_or_default();
+            // The terminal's reads and writes (with their bytes), and the
+            // calls that wait on it, set it or signal.
+            let wanted = [
+                "read(0x0,",
+                "read(0xff,",
+                "write(0x0,",
+                "write(0x1,",
+                "write(0x2,",
+                "write(0xff,",
+                "pselect",
+                "rt_sig",
+                "ioctl",
+                "kill",
+                "wait",
+                "execve",
+                "--- SIG",
+            ];
+            eprintln!("--- fwe's trace ({}):", self.0.display());
+            for line in text.lines().filter(|l| wanted.iter().any(|w| l.contains(w))) {
+                eprintln!("{line}");
+            }
+        }
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 #[test]
 fn debian_bash_runs_trap_handlers() {
     let out = run_debian(
@@ -8885,6 +9764,21 @@ fn procfs_self_is_a_link_wherever_procfs_is_mounted() {
     }
     want += "child exited 0\n";
     assert_eq!(namespaces("procself"), want);
+}
+
+/// A process in pid and user namespaces of its own reaches its directory
+/// through a `/proc` opened before its clone and since gone from its
+/// mount tree, as bubblewrap does to write its maps once it has pivoted
+/// into its new root (glycin's image loaders, which GTK's programs use,
+/// run in it): a descriptor keeps its mount.
+#[test]
+fn procfs_self_through_a_proc_opened_before_a_pid_namespace() {
+    assert_eq!(
+        namespaces("procself-pidns"),
+        "as nobody: true\nmapped: true\n/proc detached: true\n\
+         in the child, pid 1: a user namespace inside: true, its directory through /proc \
+         opened before: opened, mapped through it: true, uid 65534\nchild exited 0\n"
+    );
 }
 
 /// The root a container runtime makes: `pivot_root(".", ".")` onto a bind
@@ -12809,10 +13703,11 @@ struct XServer {
 
 /// Who runs an X server, and how the host's tools reach it.
 enum Run {
-    /// Homebrew's Xvfb, headless, started by the tests (`XVFB` names it;
-    /// the tests skip without it, as on a development machine), listening
-    /// on its Unix socket only ([`XServer::start`]).
-    Host(std::process::Child),
+    /// fwe's display (`fwe-display`, which fwe starts), its X server the
+    /// display's Xwayland, display `:0` ([`XServer::start`]): the tests
+    /// look at and type into its windows through its test interface
+    /// ([`display_command`]).
+    Fwe,
     /// A root's own Xvfb run by fwe, in a process group of its own: the
     /// host's tools reach it over TCP ([`XServer::in_root`]).
     InRoot(std::process::Child),
@@ -12822,68 +13717,17 @@ enum Run {
 }
 
 impl XServer {
+    /// fwe's display, for the display tests (where `FWE_DISPLAY_TESTS` is
+    /// set: CI's `display` job; never on a development machine), its
+    /// Xwayland's root placed where the display looks for it
+    /// ([`place_xwayland_root`]).
     fn start() -> Option<XServer> {
-        let Some(xvfb) = std::env::var_os("XVFB") else {
-            eprintln!("skipped: set XVFB to an Xvfb to run the display tests");
+        if !fetched_program_tests("FWE_DISPLAY_TESTS") {
+            eprintln!("skipped: set FWE_DISPLAY_TESTS to run the display tests");
             return None;
-        };
-        // The servers' socket directory, made once before any starts, as a
-        // system makes it at boot: an X server not run as root that finds
-        // it made by another starting at the same moment gives up
-        // (`mkdir` fails with `EEXIST` and it cannot make it itself).
-        static SOCKETS: OnceLock<()> = OnceLock::new();
-        SOCKETS.get_or_init(|| {
-            use std::os::unix::fs::PermissionsExt;
-            let dir = Path::new("/tmp/.X11-unix");
-            if std::fs::create_dir(dir).is_ok() {
-                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o1777)).unwrap();
-            }
-            assert!(dir.is_dir(), "{} is not a directory", dir.display());
-        });
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let number = 70 + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let socket = PathBuf::from(format!("/tmp/.X11-unix/X{number}"));
-        let err = display_dir().join(format!("xvfb-{number}.err"));
-        let child = Command::new(xvfb)
-            // `-audit 4`: each client the server takes or refuses, and why,
-            // in its log. `-noreset`: no reset as the last client goes (a
-            // tool's look at the display, say), which would close the
-            // connections being made then. `-r`: no key repeats
-            // (Xserver(1)), so a key the tests type is one key however late
-            // its release comes.
-            .args([
-                &format!(":{number}"),
-                "-screen",
-                "0",
-                "1024x768x24",
-                "-nolisten",
-                "tcp",
-                "-noreset",
-                "-r",
-                "-audit",
-                "4",
-            ])
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&err).unwrap())
-            .spawn()
-            .unwrap();
-        let mut x = XServer { number, run: Run::Host(child) };
-        let began = Instant::now();
-        // Up once its socket takes a connection: a socket file can be one
-        // that a server of this number killed earlier left behind.
-        while std::os::unix::net::UnixStream::connect(&socket).is_err() {
-            let said = || std::fs::read_to_string(&err).unwrap_or_default();
-            if let Some(status) = x.ended() {
-                panic!("Xvfb :{number} ended ({status}): {}", said());
-            }
-            assert!(
-                began.elapsed() < Duration::from_secs(30),
-                "Xvfb :{number} did not start: {}",
-                said()
-            );
-            std::thread::sleep(Duration::from_millis(100));
         }
-        Some(x)
+        place_xwayland_root();
+        Some(XServer { number: 0, run: Run::Fwe })
     }
 
     /// The root's own Xvfb (Alpine's, which has GLX, as Homebrew's has
@@ -12949,19 +13793,11 @@ impl XServer {
         XServer { number, run: Run::Running }
     }
 
-    /// How the server the tests started ended, if it has.
-    fn ended(&mut self) -> Option<std::process::ExitStatus> {
-        match &mut self.run {
-            Run::Host(child) | Run::InRoot(child) => child.try_wait().unwrap(),
-            Run::Running => None,
-        }
-    }
-
     /// The display as the host's tools (and fwe's `DISPLAY`) name it.
     fn display(&self) -> String {
         match self.run {
             Run::InRoot(_) => format!("127.0.0.1:{}", self.number),
-            Run::Host(_) | Run::Running => format!(":{}", self.number),
+            Run::Fwe | Run::Running => format!(":{}", self.number),
         }
     }
 }
@@ -12977,25 +13813,7 @@ impl Drop for XServer {
                 unsafe { libc::kill(-pgid, libc::SIGKILL) };
                 let _ = child.wait();
             }
-            Run::Host(child) => {
-                // Asked to end, it removes its socket and lock file; killed
-                // after 10 s.
-                let pid = child.id() as i32;
-                assert!(pid > 1);
-                // SAFETY: a signal to the server this test started, never
-                // pid 0, 1 or -1.
-                unsafe { libc::kill(pid, libc::SIGTERM) };
-                let began = Instant::now();
-                while child.try_wait().ok().flatten().is_none() {
-                    if began.elapsed() > Duration::from_secs(10) {
-                        let _ = child.kill();
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                let _ = child.wait();
-            }
-            Run::Running => {}
+            Run::Fwe | Run::Running => {}
         }
     }
 }
@@ -13047,14 +13865,89 @@ fn display_x11_client_draws_from_a_fork_child_in_the_vm() {
 }
 
 /// Whether the tests of a fetched root's graphical programs run, and their
-/// X server: only where `FWE_DISPLAY_TESTS` is set (CI's `display` job,
-/// with Homebrew's Xvfb, xdotool and libX11: `XVFB`, `LIBX11`), never on a
-/// development machine.
+/// display: fwe's ([`XServer::start`]), only where `FWE_DISPLAY_TESTS` is
+/// set (CI's `display` job), never on a development machine.
 fn display_tests() -> Option<XServer> {
-    if !fetched_program_tests("FWE_DISPLAY_TESTS") {
+    XServer::start()
+}
+
+/// The windows fwe's display shows or hides: each with its size, whether
+/// it is shown, its class and its title.
+fn fwe_windows() -> Vec<(Window, bool, String, String)> {
+    display_command("windows")
+        .lines()
+        .filter_map(|line| {
+            // `ID WIDTHxHEIGHT shown|hidden [CLASS] TITLE`
+            let (id, rest) = line.split_once(' ')?;
+            let (size, rest) = rest.split_once(' ')?;
+            let (shown, rest) = rest.split_once(' ')?;
+            let rest = rest.strip_prefix('[')?;
+            let (class, title) = rest.split_once("] ")?;
+            let (w, h) = size.split_once('x')?;
+            let size = |v: &str| v.parse::<f64>().ok().map(|v| v.round() as i32);
+            let w = Window { id: id.into(), x: 0, y: 0, w: size(w)?, h: size(h)? };
+            Some((w, shown == "shown", class.to_string(), title.to_string()))
+        })
+        .collect()
+}
+
+/// What window `w` of fwe's display shows now (its capture, kept as
+/// `<name>.ppm`), with `tools/display/shot.py`'s measures; `None` if it is
+/// no more.
+fn fwe_shot(w: &Window, name: &str) -> Option<Shot> {
+    let ppm = display_dir().join(format!("{name}.ppm"));
+    let answer = display_command(&format!("capture {} {}", w.id, ppm.display()));
+    if answer.starts_with("error: no window") {
         return None;
     }
-    Some(XServer::start().expect("XVFB: the display tests need Xvfb"))
+    assert_eq!(answer, "ok\n", "capturing window {}", w.id);
+    let image = std::fs::read(&ppm).unwrap();
+    // `P6\nW H\n255\n`, then the pixels.
+    let mut at = 0;
+    for _ in 0..3 {
+        at += image[at..].iter().position(|&b| b == b'\n').unwrap() + 1;
+    }
+    let pixels = &image[at..];
+    let mut counts: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+    for p in pixels.as_chunks::<3>().0 {
+        let rgb = u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]);
+        *counts.entry(rgb).or_default() += 1;
+    }
+    let mut colours: Vec<(u32, u64)> = counts.into_iter().collect();
+    colours.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let total = (pixels.len() / 3) as u64;
+    let drawn = total - colours.first().map_or(0, |c| c.1);
+    colours.truncate(32);
+    let digest = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        pixels.hash(&mut h);
+        format!("{:016x}", h.finish())
+    };
+    Some(Shot { pixels: total, drawn, colours, digest })
+}
+
+/// Xwayland's userland for fwe's display, placed where the display looks
+/// for it (`~/Library/Caches/fwe/xwayland`, its root `xwayland` in it, as
+/// `fwe --pull` names it): the display tests' Alpine root, made ready for
+/// an X server (its fonts' indexes), cloned there once, so that the tests
+/// fetch nothing.
+fn place_xwayland_root() {
+    static PLACED: OnceLock<()> = OnceLock::new();
+    PLACED.get_or_init(|| {
+        let cached = alpine_root("display");
+        drop(display_root(&cached, "xwayland"));
+        let land = PathBuf::from(std::env::var_os("HOME").expect("HOME"))
+            .join("Library/Caches/fwe/xwayland");
+        let xroot = land.join("xwayland");
+        if !xroot.join("usr/bin/Xwayland").is_file() {
+            let _ = std::fs::remove_dir_all(&land);
+            std::fs::create_dir_all(&land).unwrap();
+            std::fs::write(land.join("fwe.toml"), "image = \"alpine:3.24\"\nroot = \"xwayland\"\n")
+                .unwrap();
+            run_checked(Command::new("cp").arg("-cpR").arg(&cached).arg(&xroot));
+        }
+    });
 }
 
 /// A root of its own for display test `test`, cloned from `cached` (a
@@ -13182,9 +14075,13 @@ impl Gui {
             .env_clear()
             .env("HOME", "/root")
             .env("PATH", "/usr/bin:/bin")
-            .env("XDG_RUNTIME_DIR", "/tmp/xdg")
             .env("LANG", "C.UTF-8")
             .env("DISPLAY", x.display());
+        // On fwe's display, the session fwe gives (`/run/user/0`, where its
+        // Wayland socket is); on an X server of a test's, one of its own.
+        if !matches!(x.run, Run::Fwe) {
+            cmd.env("XDG_RUNTIME_DIR", "/tmp/xdg");
+        }
         // fwe's own choice of the Mac's Vulkan driver (CI's names MoltenVK:
         // KosmicKrisp, which fwe takes first, has no device on a runner).
         if let Some(driver) = std::env::var_os("FWE_VULKAN_DRIVER") {
@@ -13308,12 +14205,11 @@ impl XServer {
             return out;
         }
         match &self.run {
-            Run::Host(child) => sample_process(child.id() as i32, "Xvfb", "Xvfb"),
             Run::InRoot(child) => {
                 sample_process(child.id() as i32, "fwe: Xvfb", "fwe_");
                 print_last_calls(&display_dir().join(format!("xvfb-{}.trace", self.number)));
             }
-            Run::Running => {}
+            Run::Fwe | Run::Running => {}
         }
         panic!(
             "X server :{} left {what} unanswered for {TOOL_TIMEOUT:?}: {}",
@@ -13336,6 +14232,9 @@ impl XServer {
         size: Option<(i32, i32)>,
         secs: u64,
     ) -> Window {
+        if let Run::Fwe = self.run {
+            return self.fwe_window(gui, search, size, secs);
+        }
         let began = Instant::now();
         loop {
             let mut args = vec!["search", "--onlyvisible"];
@@ -13377,7 +14276,26 @@ impl XServer {
         }
     }
 
+    /// Window `id`'s title.
+    fn title(&self, id: &str) -> String {
+        if let Run::Fwe = self.run {
+            return fwe_windows()
+                .into_iter()
+                .find(|(w, _, _, _)| w.id == id)
+                .map(|(_, _, _, title)| title)
+                .unwrap_or_default();
+        }
+        stdout(&self.xdotool(&["getwindowname", id])).trim().to_string()
+    }
+
     fn geometry(&self, id: &str) -> Window {
+        if let Run::Fwe = self.run {
+            return fwe_windows()
+                .into_iter()
+                .find(|(w, _, _, _)| w.id == id)
+                .map(|(w, _, _, _)| w)
+                .unwrap_or_else(|| panic!("no window {id} on fwe's display"));
+        }
         let out = self.xdotool(&["getwindowgeometry", "--shell", id]);
         let text = stdout(&out);
         let get = |k: &str| {
@@ -13391,19 +14309,31 @@ impl XServer {
 
     /// What window `w` shows now, its screenshot saved as `<name>.png`.
     fn shot(&self, w: &Window, name: &str) -> Shot {
-        self.shot_of(w, name).unwrap_or_else(|| panic!("window {} is gone", w.id))
+        self.shot_of(w, name).unwrap_or_else(|| match self.run {
+            // What fwe's display has instead, and what it said.
+            Run::Fwe => panic!(
+                "window {} is gone; fwe's display has:\n{}\nits log:\n{}",
+                w.id,
+                display_command("windows"),
+                display_log()
+            ),
+            _ => panic!("window {} is gone", w.id),
+        })
     }
 
     /// What window `w` shows now, its screenshot saved as `<name>.png`;
     /// `None` if it is no more (`shot.py`'s status 2).
     fn shot_of(&self, w: &Window, name: &str) -> Option<Shot> {
+        if let Run::Fwe = self.run {
+            return fwe_shot(w, name);
+        }
         let lib = std::env::var("LIBX11").expect("LIBX11: Homebrew's libX11");
         let png = display_dir().join(format!("{name}.png"));
         // Its place on the root window; on XQuartz, whose root shows none
         // of its windows, the window itself.
         let place = match self.run {
-            Run::Host(_) | Run::InRoot(_) => [w.x, w.y, w.w, w.h].map(|v| v.to_string()).to_vec(),
-            Run::Running => vec!["window".to_string(), w.id.clone()],
+            Run::InRoot(_) => [w.x, w.y, w.w, w.h].map(|v| v.to_string()).to_vec(),
+            Run::Fwe | Run::Running => vec!["window".to_string(), w.id.clone()],
         };
         let mut cmd = Command::new("python3");
         cmd.arg(repo().join("tools/display/shot.py")).arg(lib).arg(self.display()).arg(&png);
@@ -13516,6 +14446,12 @@ impl XServer {
     /// are (XTEST): toolkits that drop sent events (`XSendEvent`'s) take
     /// them.
     fn type_into(&self, w: &Window, text: &str) {
+        if let Run::Fwe = self.run {
+            let text = text.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
+            let answer = display_command(&format!("type {} {text}", w.id));
+            assert_eq!(answer, "ok\n", "typing into window {}", w.id);
+            return;
+        }
         let out = self.xdotool(&["windowfocus", "--sync", &w.id, "type", "--delay", "40", text]);
         assert!(out.status.success(), "xdotool type: {}", String::from_utf8_lossy(&out.stderr));
     }
@@ -13523,6 +14459,10 @@ impl XServer {
     /// Window `w` asked to close, as a window manager's close button asks
     /// (`tools/display/close.py`: there is no window manager to).
     fn close(&self, w: &Window) {
+        if let Run::Fwe = self.run {
+            assert_eq!(display_command(&format!("close {}", w.id)), "ok\n");
+            return;
+        }
         let lib = std::env::var("LIBX11").expect("LIBX11: Homebrew's libX11");
         let mut cmd = Command::new("python3");
         cmd.arg(repo().join("tools/display/close.py")).arg(lib).arg(self.display()).arg(&w.id);
@@ -13534,8 +14474,86 @@ impl XServer {
     /// `w` focused, through the server as a keyboard's are (XTEST): a
     /// popup's grab gets them first, as it would a user's.
     fn key_into(&self, w: &Window, keys: &str) {
+        if let Run::Fwe = self.run {
+            let answer = display_command(&format!("keys {} {keys}", w.id));
+            assert_eq!(answer, "ok\n", "keys {keys:?} into window {}", w.id);
+            return;
+        }
         let out = self.xdotool(&["windowfocus", "--sync", &w.id, "key", keys]);
         assert!(out.status.success(), "xdotool key: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// The pointer moved to (`x`, `y`) in window `w`.
+    fn point(&self, w: &Window, x: i32, y: i32) {
+        match self.run {
+            Run::Fwe => assert_eq!(display_command(&format!("point {} {x} {y}", w.id)), "ok\n"),
+            _ => {
+                let (px, py) = ((w.x + x).to_string(), (w.y + y).to_string());
+                let o = self.xdotool(&["mousemove", &px, &py]);
+                assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            }
+        }
+    }
+
+    /// [`XServer::window_sized`] on fwe's display: the window shown whose
+    /// title (`--name`) or class (`--class`) matches `search` (xdotool's
+    /// patterns as the tests write them: text, `^` and `$` its anchors,
+    /// letters of either case), of `size` if given; the largest.
+    fn fwe_window(
+        &self,
+        gui: &mut Gui,
+        search: &[&str],
+        size: Option<(i32, i32)>,
+        secs: u64,
+    ) -> Window {
+        let (field, pattern) = match search {
+            ["--name", p] => (1, *p),
+            ["--class", p] | ["--classname", p] => (0, *p),
+            _ => panic!("a search fwe's display does not take: {search:?}"),
+        };
+        let matches = |text: &str| {
+            let (text, pattern) = (text.to_lowercase(), pattern.to_lowercase());
+            let (start, rest) = match pattern.strip_prefix('^') {
+                Some(r) => (true, r),
+                None => (false, pattern.as_str()),
+            };
+            let (end, body) = match rest.strip_suffix('$') {
+                Some(b) => (true, b),
+                None => (false, rest),
+            };
+            match (start, end) {
+                (true, true) => text == body,
+                (true, false) => text.starts_with(body),
+                (false, true) => text.ends_with(body),
+                (false, false) => text.contains(body),
+            }
+        };
+        let began = Instant::now();
+        loop {
+            let windows = fwe_windows();
+            let best = windows
+                .iter()
+                .filter(|(_, shown, _, _)| *shown)
+                .filter(|(_, _, class, title)| matches(if field == 0 { class } else { title }))
+                .map(|(w, _, _, _)| w)
+                .filter(|w| w.w > 1 && w.h > 1)
+                .filter(|w| size.is_none_or(|(sw, sh)| w.w == sw && w.h == sh))
+                .max_by_key(|w| w.w * w.h);
+            if let Some(w) = best {
+                return w.clone();
+            }
+            assert!(!gui.ended(), "no window {search:?}: {}", gui.report());
+            if began.elapsed() >= Duration::from_secs(secs) {
+                panic!(
+                    "no window {search:?} on fwe's display after {secs} s; it has:\n{}\n\
+                     its log:\n{}\n{}",
+                    display_command("windows"),
+                    display_log(),
+                    gui.report()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 }
 
@@ -13546,7 +14564,7 @@ fn x11_root(test: &str) -> ScratchRoot {
 }
 
 /// xeyes draws its eyes, and they follow the pointer: what its window
-/// shows changes as the pointer moves from one side of it to the other.
+/// shows changes as the pointer moves from one corner of it to the other.
 #[test]
 fn alpine_display_xeyes_follows_the_pointer() {
     let Some(x) = display_tests() else { return };
@@ -13554,14 +14572,12 @@ fn alpine_display_xeyes_follows_the_pointer() {
     let mut gui =
         Gui::start(&x, "xeyes", &root, "/usr/bin/xeyes", &["-geometry", "300x200+0+0"], &[]);
     let w = x.window(&mut gui, &["--class", "xeyes"], 120);
-    let pointer = |px: i32, py: i32| {
-        let o = x.xdotool(&["mousemove", &px.to_string(), &py.to_string()]);
-        assert!(o.status.success());
-    };
-    pointer(w.x + w.w + 200, w.y + w.h / 2);
+    // (A program of a Wayland display's sees the pointer over its own
+    // windows: its two corners.)
+    x.point(&w, w.w - 2, 2);
     let right = x.drawn(&w, "xeyes-right", 1000, 60);
     assert!(right.drawn > 1000, "xeyes drew {right:?}: {}", gui.report());
-    pointer(w.x, w.y + w.h + 200);
+    x.point(&w, 2, w.h - 2);
     let down = x.changes(&w, &right, "xeyes-down", 30);
     assert_ne!(down.digest, right.digest, "the eyes did not move: {}", gui.report());
 }
@@ -13672,8 +14688,10 @@ fn display_output(
         );
         std::thread::sleep(Duration::from_millis(200));
     };
-    assert!(status.success(), "{name}: {}", gui.report());
-    std::fs::read_to_string(display_dir().join(format!("{name}.out"))).unwrap()
+    let out =
+        std::fs::read_to_string(display_dir().join(format!("{name}.out"))).unwrap_or_default();
+    assert!(status.success(), "{name}: it said:\n{out}\n{}", gui.report());
+    out
 }
 
 /// What a program needs to draw with Vulkan on the Mac's GPU: fwe's driver
@@ -13732,6 +14750,64 @@ fn alpine_display_a_shells_child_compiles_a_new_shader_on_the_gpu() {
     assert!(out.ends_with("compute pipeline: 0\nexit 0\n"), "{out}");
 }
 
+/// Vulkan's last-vertex provoking mode on the Mac's GPU, whose driver
+/// (MoltenVK) has only the first: the device lists the extension, which
+/// is enabled by name, and each topology fwe rotates, drawn by each
+/// kind of draw, gives each primitive's flat value from its last vertex,
+/// and a pipeline in the first-vertex mode from its first
+/// (guests/c/vkprovoking.c).
+#[test]
+fn alpine_display_last_vertex_provoking_on_the_gpu() {
+    let Some(x) = display_tests() else { return };
+    let root = x11_root("vkprovoking");
+    let prog = build_c_dynamic("vkprovoking", Libc::Musl, true);
+    std::fs::copy(&prog, root.0.join("usr/bin/vkprovoking")).unwrap();
+    let out = display_output(&x, "vkprovoking", &root, &["/usr/bin/vkprovoking"], &FWE_VULKAN, 120);
+    assert!(out.starts_with("last-vertex provoking: 1, its extension listed\n"), "{out}");
+    // A draw with a count only where the device has them.
+    let cases = if out.contains("indirect count: 1") { 31 } else { 30 };
+    assert!(out.ends_with(&format!("{cases} of {cases} cases ok\n")), "{out}");
+}
+
+/// fwe's Vulkan driver in a program with its own `malloc`, as Chromium's
+/// and Firefox's: the replies libxcb makes with it for an X window's
+/// surface are freed by the program's `free`, never the C library's
+/// (guests/c/vkxcbmalloc.c).
+#[test]
+fn alpine_display_vulkan_surface_in_a_program_with_its_own_malloc() {
+    let Some(x) = display_tests() else { return };
+    let root = x11_root("vkxcbmalloc");
+    let prog = build_c_dynamic("vkxcbmalloc", Libc::Musl, true);
+    std::fs::copy(&prog, root.0.join("usr/bin/vkxcbmalloc")).unwrap();
+    let out = display_output(&x, "vkxcbmalloc", &root, &["/usr/bin/vkxcbmalloc"], &FWE_VULKAN, 120);
+    assert_eq!(
+        out,
+        "supported: 1\n\
+         capabilities: 0, extent 64x48\n\
+         the window's replies freed by the program's free: yes\n"
+    );
+}
+
+/// Vulkan's transform feedback on the Mac's GPU, whose driver (MoltenVK)
+/// has none: a vertex shader's outputs are captured in Vulkan's order for
+/// each topology and kind of draw, with instances and a restart; a buffer
+/// too small keeps whole primitives and its query counts them; counter
+/// buffers resume a capture in the next render pass
+/// (guests/c/vkxfb.c).
+#[test]
+fn alpine_display_transform_feedback_on_the_gpu() {
+    let Some(x) = display_tests() else { return };
+    let root = x11_root("vkxfb");
+    let prog = build_c_dynamic("vkxfb", Libc::Musl, true);
+    std::fs::copy(&prog, root.0.join("usr/bin/vkxfb")).unwrap();
+    let out = display_output(&x, "vkxfb", &root, &["/usr/bin/vkxfb"], &FWE_VULKAN, 120);
+    assert!(out.starts_with("transform feedback: 1\n"), "{out}");
+    // Draws with a count (one for each topology) only where the device
+    // has them.
+    let cases = if out.contains("indirect count: 1") { 40 } else { 34 };
+    assert!(out.ends_with(&format!("{cases} of {cases} cases ok\n")), "{out}");
+}
+
 /// vkcube draws its cube with Vulkan on the Mac's GPU (fwe's driver, its
 /// commands run by the Mac's), and it turns.
 #[test]
@@ -13742,13 +14818,29 @@ fn alpine_display_vkcube_draws_on_the_gpu() {
     let args = ["--wsi", "xcb", "--width", "300", "--height", "300"];
     let mut gui =
         Gui::start_traced(&x, "vkcube", &root, "/usr/bin/vkcube", &args, &FWE_VULKAN, true);
-    // Its window's name is `_NET_WM_NAME` only, which xdotool does not
-    // read (`WM_NAME`, XGetWMName): the one window of its size here with
-    // no name xdotool sees.
-    let w = x.window_sized(&mut gui, &["--name", "^$"], Some((300, 300)), 120);
+    // Its window's title (`_NET_WM_NAME`, which fwe's display reads).
+    let w = x.window_sized(&mut gui, &["--name", "^Vkcube X11$"], Some((300, 300)), 120);
     let first = x.drawn(&w, "vkcube-first", 10_000, 60);
     assert!(first.drawn > 10_000, "vkcube drew {first:?}: {}", gui.report());
     let next = x.changes(&w, &first, "vkcube-next", 10);
+    assert_ne!(next.digest, first.digest, "the cube did not turn: {}", gui.report());
+}
+
+/// vkcube on Wayland: its surface's frames, drawn on the GPU by fwe's
+/// driver, reach fwe's display through shared memory buffers, paced by the
+/// display's frame callbacks; the cube turns.
+#[test]
+fn alpine_display_vkcube_draws_on_wayland() {
+    let Some(x) = display_tests() else { return };
+    let root = x11_root("vkcube-wayland");
+    let args = ["--wsi", "wayland", "--width", "300", "--height", "300"];
+    let mut gui =
+        Gui::start_traced(&x, "vkcube-wayland", &root, "/usr/bin/vkcube", &args, &FWE_VULKAN, true);
+    // Its toplevel's title: vkcube names no app id on Wayland.
+    let w = x.window_sized(&mut gui, &["--name", "^vkcube$"], Some((300, 300)), 120);
+    let first = x.drawn(&w, "vkcube-wayland-first", 10_000, 60);
+    assert!(first.drawn > 10_000, "vkcube drew {first:?}: {}", gui.report());
+    let next = x.changes(&w, &first, "vkcube-wayland-next", 10);
     assert_ne!(next.digest, first.digest, "the cube did not turn: {}", gui.report());
 }
 
@@ -13795,7 +14887,7 @@ fn alpine_display_vulkaninfo_finds_the_macs_driver_through_fwes() {
 
     // On an X display: the loader asks fwe's driver for a surface of its
     // own of an X window, which the device presents to.
-    let x = XServer::start().expect("XVFB: the display tests need Xvfb");
+    let x = XServer::start().expect("the display tests' display, fwe's");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
     cmd.arg("--root")
         .arg(root)
@@ -13844,46 +14936,105 @@ fn alpine_display_vulkan_through_a_loader_in_the_global_scope() {
     assert_eq!(out.status.code(), Some(0));
 }
 
-/// A fork child has no GPU device until it is exec'd (macOS's libraries,
-/// Metal's shader compiler among them, work only in a process exec'd since
-/// its fork): its copy of its parent's open and an open of its own fail,
-/// whether or not the parent used the device; an `execve` makes it a
-/// process with a device of its own, and the parent's open goes on working.
+/// A fork child's copy of its parent's open of the GPU device fails (the
+/// driver's objects are the parent's); its own open moves it into a fresh
+/// fwe (macOS's libraries, Metal's shader compiler among them, work only in
+/// a process exec'd since its fork) and works, whether or not the parent
+/// used the device, its pid, memory and other threads (blocked in a read,
+/// a futex wait and an epoll wait) going on as they were, its heap too
+/// (glibc's and musl's malloc: chunks allocated before the move freed
+/// after it), and memory it shares with its parent stays shared; after an `execve` its own open works too, and the parent's
+/// open goes on working.
 #[test]
 fn gpu_device_across_fork_and_exec() {
     let Some(driver) = mock_vulkan_driver() else { return };
-    let prog = build_c_dynamic("gpufork", Libc::Glibc, true);
-    let root = libc_rootfs(Libc::Glibc, "gpufork");
-    // Inside the root, where `/proc/self/exe` leads back to it.
-    let inside = root.join("gpufork");
+    for libc in [Libc::Glibc, Libc::Musl] {
+        let prog = build_c_dynamic("gpufork", libc, true);
+        let root = libc_rootfs(libc, &format!("gpufork-{libc:?}"));
+        // Inside the root, where `/proc/self/exe` leads back to it.
+        let inside = root.join("gpufork");
+        std::fs::copy(&prog, &inside).unwrap();
+        let run = |args: &[&str]| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+            cmd.arg("--root").arg(&root).arg(&inside).args(args).env("FWE_VULKAN_DRIVER", &driver);
+            run_bounded(cmd)
+        };
+        let used = run(&[]);
+        let fresh = run(&["fresh"]);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            stdout(&used),
+            "parent: the driver works\n\
+             child: inherited open ENODEV, own open works\n\
+             child: pid kept, memory kept, its threads went on\n\
+             child: its heap kept and goes on\n\
+             exec'd child: its own open works\n\
+             parent: shared memory written by the moved child\n\
+             parent: child exit 0, its open works\n",
+            "{libc:?}: {}",
+            String::from_utf8_lossy(&used.stderr)
+        );
+        assert_eq!(used.status.code(), Some(0), "{libc:?}");
+        assert_eq!(
+            stdout(&fresh),
+            "child: own open works\n\
+             child: pid kept, memory kept, its threads went on\n\
+             child: its heap kept and goes on\n\
+             exec'd child: its own open works\n\
+             parent: shared memory written by the moved child\n\
+             parent: child exit 0\n",
+            "{libc:?}: {}",
+            String::from_utf8_lossy(&fresh.stderr)
+        );
+        assert_eq!(fresh.status.code(), Some(0), "{libc:?}");
+    }
+}
+
+/// The GPU's DRM device as libdrm finds it: `/dev/dri/card0` (226:0) and
+/// `/dev/dri/renderD128` (226:128), one device on the `faux` bus through
+/// `/sys/dev/char`, listed in `/sys/class/drm`; the render node's ioctls
+/// name the driver `fwe`, give a render node's capabilities, and refuse
+/// buffers and the primary node's calls; the primary node's give the
+/// device's unique name and a magic number, and refuse the master (the
+/// display's) and modesetting (guests/c/drmnode.c).
+#[test]
+fn gpu_drm_device_as_libdrm_finds_it() {
+    let Some(driver) = mock_vulkan_driver() else { return };
+    let prog = build_c_dynamic("drmnode", Libc::Glibc, true);
+    let root = libc_rootfs(Libc::Glibc, "drmnode");
+    let inside = root.join("drmnode");
     std::fs::copy(&prog, &inside).unwrap();
-    let run = |args: &[&str]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-        cmd.arg("--root").arg(&root).arg(&inside).args(args).env("FWE_VULKAN_DRIVER", &driver);
-        run_bounded(cmd)
-    };
-    let used = run(&[]);
-    let fresh = run(&["fresh"]);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--root").arg(&root).arg(&inside).env("FWE_VULKAN_DRIVER", &driver);
+    let out = run_bounded(cmd);
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(
-        stdout(&used),
-        "parent: the driver works\n\
-         child: inherited open ENODEV, own open ENODEV\n\
-         exec'd child: its own open works\n\
-         parent: child exit 0, its open works\n",
+        stdout(&out),
+        "/dev/dri: card0 renderD128\n\
+         node: char 226:128\n\
+         /sys/dev/char/226:128/device/drm: there\n\
+         subsystem: faux\n\
+         device: /sys/devices/faux/fwe-gpu\n\
+         its drm: card0 renderD128\n\
+         uevent: MAJOR=226 MINOR=128 DEVNAME=dri/renderD128 DEVTYPE=drm_minor \n\
+         /sys/class/drm: card0 renderD128\n\
+         open: char 226:128\n\
+         version: fwe 1.0.0, its name 3 bytes\n\
+         timestamps monotonic: 1, prime: 3\n\
+         prime import: EOPNOTSUPP\n\
+         render node's magic: errno 13\n\
+         primary node: char 226:0\n\
+         its device: /sys/devices/faux/fwe-gpu\n\
+         its version: fwe\n\
+         unique: fwe-gpu\n\
+         magic: given\n\
+         set master: EBUSY\n\
+         modesetting: EOPNOTSUPP\n\
+         driconf: the node's kernel driver takes zink\n",
         "{}",
-        String::from_utf8_lossy(&used.stderr)
+        String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(used.status.code(), Some(0));
-    assert_eq!(
-        stdout(&fresh),
-        "child: own open ENODEV\n\
-         exec'd child: its own open works\n\
-         parent: child exit 0\n",
-        "{}",
-        String::from_utf8_lossy(&fresh.stderr)
-    );
-    assert_eq!(fresh.status.code(), Some(0));
+    assert_eq!(out.status.code(), Some(0));
 }
 
 /// The tests' Mac Vulkan driver (`tests/fake_vulkan_driver.c`), which does
@@ -13987,6 +15138,56 @@ fn alpine_display_glxgears_draws_on_the_gpu() {
     assert_ne!(next.digest, first.digest, "the gears did not turn: {}", gui.report());
 }
 
+/// Mesa's Zink on the Mac's GPU gives OpenGL 3.0 and OpenGL ES 3.0, which
+/// need transform feedback (fwe's driver's, MoltenVK having none):
+/// `glxinfo` names the GPU and the versions.
+#[test]
+fn alpine_display_zink_gives_opengl_3_on_the_gpu() {
+    if !fetched_program_tests("FWE_DISPLAY_TESTS") {
+        return;
+    }
+    let root = x11_root("zink-versions");
+    let x = XServer::in_root(&root);
+    let mut env = FWE_VULKAN.to_vec();
+    env.extend([("MESA_LOADER_DRIVER_OVERRIDE", "zink"), ("LIBGL_KOPPER_DRI2", "1")]);
+    let glxinfo = format!("DISPLAY=:{} exec /usr/bin/glxinfo -B", x.number);
+    let info = display_output(&x, "zink-versions", &root, &["/bin/sh", "-c", &glxinfo], &env, 120);
+    let renderer = info.lines().find(|l| l.contains("OpenGL renderer string")).unwrap_or_default();
+    assert!(renderer.contains("zink") && renderer.contains("Apple"), "not on the GPU:\n{info}");
+    // The major and minor version after `label` on its line.
+    let version = |label: &str| -> (u32, u32) {
+        let line = info.lines().find(|l| l.contains(label)).unwrap_or_default();
+        let at = line.find(label).map_or(line.len(), |i| i + label.len());
+        let text = line[at..].trim_start_matches(|c: char| !c.is_ascii_digit());
+        let mut parts = text.split(|c: char| !c.is_ascii_digit());
+        let major = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+        let minor = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+        (major, minor)
+    };
+    assert!(version("OpenGL core profile version string:") >= (3, 0), "{info}");
+    assert!(version("OpenGL ES profile version string:") >= (3, 0), "{info}");
+}
+
+/// Mesa's OpenGL on Wayland on the Mac's GPU, as a program finds it with
+/// nothing set for Mesa: EGL takes the render node fwe's display names,
+/// Mesa has no driver of its own for it and takes Zink, over fwe's Vulkan
+/// driver.
+#[test]
+fn alpine_display_opengl_on_wayland_on_the_gpu() {
+    let Some(x) = display_tests() else { return };
+    let root = x11_root("eglinfo-wayland");
+    let info = display_output(
+        &x,
+        "eglinfo-wayland",
+        &root,
+        &["/usr/bin/eglinfo", "-B", "-p", "wayland"],
+        &FWE_VULKAN,
+        120,
+    );
+    let on_gpu = |l: &&str| l.contains("renderer") && l.contains("zink") && l.contains("Apple");
+    assert!(info.lines().any(|l| on_gpu(&l)), "not on the GPU:\n{info}");
+}
+
 /// Wine's Notepad, a Windows program, drawn through Wine's X11 driver in
 /// the VM (Wine needs 4 KiB pages: on the stand-in here): its window drawn,
 /// and what is typed into it shown.
@@ -14006,7 +15207,7 @@ fn alpine_display_wine_notepad_in_the_vm() {
             .env("HOME", "/root")
             .env("PATH", "/usr/bin:/bin")
             .env("WINEPREFIX", "/root/.wine")
-            .env("WINEDEBUG", "err+all")
+            .env("WINEDEBUG", "err+all,warn+x11drv,+timestamp,+pid")
             .env("WINEDLLOVERRIDES", "mscoree,mshtml=")
             .env("DISPLAY", x.display());
         Gui::run(name, cmd)
@@ -14248,9 +15449,13 @@ fn apps_root(test: &str) -> ScratchRoot {
         std::fs::write(&stamp, &made).unwrap();
     }
     let scratch = display_root(&root, test);
-    let home = scratch.0.join("tmp/nobody");
-    std::fs::create_dir_all(&home).unwrap();
-    run_checked(Command::new("chmod").arg("777").arg(&home));
+    // nobody's home, and its session's runtime directory, where fwe's
+    // display answers (writable by it: its programs make sockets there).
+    for dir in ["tmp/nobody", "run/user/65534"] {
+        let dir = scratch.0.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        run_checked(Command::new("chmod").arg("777").arg(&dir));
+    }
     scratch
 }
 
@@ -14298,25 +15503,33 @@ fn browsers_root(test: &str) -> ScratchRoot {
         let e = e.unwrap();
         std::fs::copy(e.path(), pages.join(e.file_name())).unwrap();
     }
-    let home = root.0.join("tmp/nobody");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o777)).unwrap();
+    // Its home, and its session's runtime directory, where fwe's display
+    // answers for every user (writable by it: its programs make sockets
+    // there).
+    for dir in ["tmp/nobody", "run/user/65534"] {
+        let dir = root.0.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    }
     let prefs = root.0.join("usr/lib/firefox/defaults/pref");
     std::fs::create_dir_all(&prefs).unwrap();
     std::fs::write(
         prefs.join("fwe-autoplay.js"),
         "pref(\"media.autoplay.default\", 0);\n\
          pref(\"media.autoplay.blocking_policy\", 0);\n\
-         pref(\"media.autoplay.block-webaudio\", false);\n",
+         pref(\"media.autoplay.block-webaudio\", false);\n\
+         pref(\"webgl.force-enabled\", true);\n\
+         pref(\"webgl.sanitize-unmasked-renderer\", false);\n",
     )
     .unwrap();
     root
 }
 
 /// `/bin/su`'s arguments running `cmd` as `nobody` (Alpine has no
-/// `setpriv`), its home and runtime directory `/tmp/nobody`.
+/// `setpriv`), its home `/tmp/nobody` and its runtime directory a Linux
+/// session's, `/run/user/65534`.
 fn su_nobody(cmd: &str) -> Vec<String> {
-    let cmd = format!("HOME=/tmp/nobody XDG_RUNTIME_DIR=/tmp/nobody exec {cmd}");
+    let cmd = format!("HOME=/tmp/nobody XDG_RUNTIME_DIR=/run/user/65534 exec {cmd}");
     ["-s", "/bin/sh", "nobody", "-c", &cmd].map(String::from).to_vec()
 }
 
@@ -14340,11 +15553,85 @@ fn alpine_display_chromium_draws_a_page_sandboxed() {
     shows_the_test_page(&x, &w, "chromium-page", &mut gui);
 }
 
+/// What the WebGL test page (`guests/apps/pages/webgl.html`) shows in
+/// window `w` once it has drawn: its title (the WebGL version, the
+/// multisampling's samples and the renderer), checked to be WebGL 2,
+/// antialiased, on the Mac's GPU, and its green triangle on magenta.
+fn shows_webgl_on_the_gpu(x: &XServer, w: &Window, name: &str, gui: &mut Gui) {
+    let began = Instant::now();
+    let title = loop {
+        let title = x.title(&w.id);
+        if title.len() > "fwe-webgl".len() {
+            break title;
+        }
+        assert!(began.elapsed() < Duration::from_secs(120), "{name}: no WebGL: {}", gui.report());
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    let words: Vec<&str> = title.split_whitespace().collect();
+    let samples: u32 = words.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
+    assert!(
+        words.get(1) == Some(&"2") && words.get(2) == Some(&"aa") && samples > 1,
+        "{name}: not antialiased WebGL 2: {title:?}: {}",
+        gui.report()
+    );
+    assert!(title.contains("Apple"), "{name}: not on the Mac's GPU: {title:?}: {}", gui.report());
+    let began = Instant::now();
+    loop {
+        let shot = x.shot(w, name);
+        let (magenta, green) = (shot.count(0xff00ff), shot.count(0x00ff00));
+        if magenta > 10_000 && green > 50_000 {
+            return;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "{name} shows {magenta} magenta and {green} green pixels: {shot:?}: {}",
+            gui.report()
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// The environment a browser's GPU process takes fwe's Vulkan driver
+/// from, as a command's prefix (`su` leaves the caller's environment).
+const ON_FWE_VULKAN: &str = "env VK_DRIVER_FILES=/etc/vulkan/icd.d/fwe_icd.aarch64.json";
+
+/// Chromium's WebGL on the Mac's GPU: its GPU process draws by ANGLE on
+/// Vulkan (fwe's driver, MoltenVK), WebGL 2 antialiased, and composites
+/// there.
+#[test]
+fn alpine_display_chromium_webgl_on_the_gpu() {
+    let Some(_x) = display_tests() else { return };
+    let root = browsers_root("chromium-webgl");
+    let x = XServer::in_root(&root);
+    let args = su_nobody(&format!(
+        "{ON_FWE_VULKAN} {CHROMIUM} --use-gl=angle --use-angle=vulkan \
+         --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan --ignore-gpu-blocklist \
+         file:///tmp/fwe-pages/webgl.html"
+    ));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut gui = Gui::start(&x, "chromium-webgl", &root, "/bin/su", &args, &[]);
+    let w = x.window(&mut gui, &["--name", "^fwe-webgl"], 180);
+    shows_webgl_on_the_gpu(&x, &w, "chromium-webgl", &mut gui);
+}
+
+/// Firefox's WebGL on the Mac's GPU: by Mesa's Zink on fwe's Vulkan
+/// driver, WebGL 2 antialiased.
+#[test]
+fn alpine_display_firefox_webgl_on_the_gpu() {
+    let Some(x) = display_tests() else { return };
+    let root = browsers_root("firefox-webgl");
+    let args = su_nobody(&format!("{ON_FWE_VULKAN} {FIREFOX} file:///tmp/fwe-pages/webgl.html"));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut gui = Gui::start(&x, "firefox-webgl", &root, "/bin/su", &args, &[]);
+    let w = x.window(&mut gui, &["--name", "^fwe-webgl"], 180);
+    shows_webgl_on_the_gpu(&x, &w, "firefox-webgl", &mut gui);
+}
+
 /// Chromium plays a video with its sound ([`plays_the_test_video`]).
 #[test]
 fn alpine_display_chromium_plays_a_video_with_its_sound() {
     let Some(_x) = display_tests() else { return };
-    let pulse = PulseServer::start("chromium");
+    let sound = SoundServer::start("chromium");
     let root = browsers_root("chromium-video");
     let x = XServer::in_root(&root);
     // Its audio service's and devices' steps logged, with times, for a
@@ -14354,10 +15641,8 @@ fn alpine_display_chromium_plays_a_video_with_its_sound() {
          --vmodule=*/media/audio/*=1,*/services/audio/*=1 file:///tmp/fwe-pages/video.html"
     ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let env = pulse.env();
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let mut gui = Gui::start(&x, "chromium-video", &root, "/bin/su", &args, &env);
-    plays_the_test_video(&x, "chromium-video", &mut gui, &pulse);
+    let mut gui = Gui::start(&x, "chromium-video", &root, "/bin/su", &args, &[]);
+    plays_the_test_video(&x, "chromium-video", &mut gui, &sound);
 }
 
 /// Firefox's command for a test's run: an instance of its own, its
@@ -14380,22 +15665,20 @@ fn alpine_display_firefox_draws_a_page_sandboxed() {
 #[test]
 fn alpine_display_firefox_plays_a_video_with_its_sound() {
     let Some(x) = display_tests() else { return };
-    let pulse = PulseServer::start("firefox");
+    let sound = SoundServer::start("firefox");
     let root = browsers_root("firefox-video");
     let args = su_nobody(&format!("{FIREFOX} file:///tmp/fwe-pages/video.html"));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let env = pulse.env();
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let mut gui = Gui::start(&x, "firefox-video", &root, "/bin/su", &args, &env);
-    plays_the_test_video(&x, "firefox-video", &mut gui, &pulse);
+    let mut gui = Gui::start(&x, "firefox-video", &root, "/bin/su", &args, &[]);
+    plays_the_test_video(&x, "firefox-video", &mut gui, &sound);
 }
 
 /// A browser showing `guests/apps/pages/video.html` plays its video: the
 /// page says it plays (its title), what the window shows changes from one
 /// look to the next (the bar crossing the video), the page's own magenta
-/// covering less than all of it, and the Mac's sound server `pulse` plays
-/// its tone (a second of sound in three).
-fn plays_the_test_video(x: &XServer, name: &str, gui: &mut Gui, pulse: &PulseServer) {
+/// covering less than all of it, and fwe's sound server `sound` plays its
+/// tone (a second of sound in three).
+fn plays_the_test_video(x: &XServer, name: &str, gui: &mut Gui, sound: &SoundServer) {
     let w = x.window(gui, &["--name", "^fwe-video: playing"], 180);
     let mut seen = std::collections::BTreeSet::new();
     for n in 0..8 {
@@ -14414,7 +15697,7 @@ fn plays_the_test_video(x: &XServer, name: &str, gui: &mut Gui, pulse: &PulseSer
         seen.len(),
         gui.report()
     );
-    let rec = pulse.recorded(|| std::thread::sleep(Duration::from_secs(3)));
+    let rec = sound.recorded(|| std::thread::sleep(Duration::from_secs(3)));
     assert!(rec.sound > 44_100, "{name}'s video is silent: {rec}: {}", gui.report());
 }
 
@@ -14424,7 +15707,7 @@ fn debian_display_electron_app_draws_its_page() {
     let Some(x) = display_tests() else { return };
     let root = apps_root("electron");
     let args = as_nobody("/opt/electron/electron", &["/opt/fwe-hello"]);
-    let env = [("HOME", "/tmp/nobody"), ("XDG_RUNTIME_DIR", "/tmp/nobody")];
+    let env = [("HOME", "/tmp/nobody"), ("XDG_RUNTIME_DIR", "/run/user/65534")];
     let mut gui = Gui::start(&x, "electron", &root, "/usr/bin/setpriv", &args, &env);
     let w = x.window(&mut gui, &["--name", "^fwe-hello$"], 180);
     shows_the_test_page(&x, &w, "electron", &mut gui);
@@ -14485,19 +15768,20 @@ fn debian_display_vscode_edits_a_file() {
             "/tmp/nobody/project/hello.txt",
         ],
     );
-    let env = [("HOME", "/tmp/nobody"), ("XDG_RUNTIME_DIR", "/tmp/nobody")];
+    let env = [("HOME", "/tmp/nobody"), ("XDG_RUNTIME_DIR", "/run/user/65534")];
     let mut gui = Gui::start(&x, "vscode", &root, "/usr/bin/setpriv", &args, &env);
     let w = x.window(&mut gui, &["--name", "hello.txt"], 300);
     saves_what_is_typed(&x, &w, &mut gui, &file, "vscode");
 }
 
-/// Zed, drawn by Mesa's software Vulkan driver (lavapipe): its window opens
-/// a file and shows it, and what is typed into it is saved. (On the GPU,
-/// MoltenVK cannot compile its vertex shader: ROADMAP's M7 PR 6.)
+/// Zed, drawn on the Mac's GPU through fwe's driver (its shaders
+/// rewritten where MoltenVK would translate them wrong): its window opens
+/// a file and shows it, and what is typed into it is saved.
 #[test]
 fn debian_display_zed_edits_a_file() {
     let Some(x) = display_tests() else { return };
     let root = apps_root("zed");
+    assert_vulkan_on_the_gpu(&x, &root, "zed");
     let file = editable_file(&root.0.join("tmp/nobody/project"));
     // The file is opened in a project, which is trusted (Zed asks
     // otherwise, a file on its own too, and keys typed go to its
@@ -14509,20 +15793,16 @@ fn debian_display_zed_edits_a_file() {
         r#"{ "session": { "trust_all_worktrees": true }, "auto_update": false }"#,
     )
     .unwrap();
-    let env = [
-        ("HOME", "/tmp/nobody"),
-        ("XDG_RUNTIME_DIR", "/tmp/nobody"),
-        ("VK_DRIVER_FILES", "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json"),
-        // Zed asks before it draws by software otherwise.
-        ("ZED_ALLOW_EMULATED_GPU", "1"),
-    ];
+    let env = [("HOME", "/tmp/nobody"), ("XDG_RUNTIME_DIR", "/run/user/65534"), FWE_VULKAN[0]];
     // As `nobody`: Zed refuses to run as root.
     let args = as_nobody(
         "/opt/zed.app/libexec/zed-editor",
         &["/tmp/nobody/project", "/tmp/nobody/project/hello.txt"],
     );
     let mut gui = Gui::start(&x, "zed", &root, "/usr/bin/setpriv", &args, &env);
-    let w = x.window(&mut gui, &["--name", "hello.txt"], 300);
+    // The project's window with the file (Zed can show a window of the
+    // file alone first, and close it as the project's opens).
+    let w = x.window(&mut gui, &["--name", "^project — hello.txt$"], 300);
     saves_what_is_typed(&x, &w, &mut gui, &file, "zed");
 }
 
@@ -14644,7 +15924,11 @@ fn alpine_display_tauri_app_draws_its_page() {
         "target/release/fwe-tauri",
     );
     let root = alpine_app_root("tauri", &program, "fwe-tauri");
-    let mut gui = Gui::start(&x, "tauri", &root, "/usr/local/bin/fwe-tauri", &[], &[]);
+    // PROBE: WebKit's buffers with the render node: every call, and
+    // Mesa's and WebKit's logs.
+    let probe = [("LIBGL_DEBUG", "verbose"), ("EGL_LOG_LEVEL", "debug"), ("WEBKIT_DEBUG", "all")];
+    let mut gui =
+        Gui::start_traced(&x, "tauri", &root, "/usr/local/bin/fwe-tauri", &[], &probe, true);
     let w = x.window(&mut gui, &["--name", "^fwe-tauri$"], 180);
     shows_the_test_page(&x, &w, "tauri", &mut gui);
 }

@@ -598,14 +598,17 @@ pub fn dev_of(st: &libc::stat) -> u64 {
 /// message queue's notice, a wake): only to one of fwe's processes
 /// ([`is_fwe`]: its record's, of a process that started when this one
 /// did), as a pid kept from a process that ended might be the host's now
-/// (`ESRCH`). One refused is told on the standard error, with where it
-/// was sent from. A guest's own signal to a process it names goes by
+/// (`ESRCH`). One refused that is there is told on the standard error,
+/// with where it was sent from. A guest's own signal to a process it names goes by
 /// [`signal_named`]; whether a process is there, by [`probe`].
 #[track_caller]
 pub fn kill_process(pid: HostPid, sig: libc::c_int) -> i64 {
     // ([`kill`] looks for its wake signal itself.)
     if sig != WAKE_SIGNAL && !is_fwe(pid) {
-        refused_signal(pid.get(), sig, std::panic::Location::caller());
+        // One that ended since is not told: its pid was fwe's.
+        if !matches!(probe(pid), Probe::Gone) {
+            refused_signal(pid.get(), sig, std::panic::Location::caller());
+        }
         return fwe_abi::err(fwe_abi::errno::ESRCH);
     }
     kill(pid, sig)
@@ -895,9 +898,15 @@ pub fn host_sigset(mask: u64) -> libc::sigset_t {
 /// pending, with its sender, which macOS forgets of a signal it holds
 /// blocked. A `signalfd` reads them from there too. What stays blocked on
 /// the host is the signals whose default action or ignoring the host
-/// applies itself, which need to wait while the guest blocks them.
+/// applies itself, which need to wait while the guest blocks them, and
+/// `SIGTTIN` and `SIGTTOU` whenever the guest blocks them: the host's
+/// terminal lets a background process that blocks them change it, as
+/// Linux's does (`sudo` blocks `SIGTTOU` around its `tcsetpgrp`), and one
+/// arriving meanwhile waits on the host, to be taken where the guest
+/// unblocks it.
 pub fn host_mask_for(mask: u64) -> libc::sigset_t {
-    host_sigset(mask & !(crate::signal::caught() | crate::signalfd::watched()))
+    let taken = crate::signal::caught() | crate::signalfd::watched();
+    host_sigset(mask & !(taken & !crate::signal::TTY_JOB))
 }
 
 /// Stop the process on the host with host stop signal `sig` (`SIGTSTP`,
