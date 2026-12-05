@@ -6238,7 +6238,8 @@ fn runsc_do_makes_its_network_as_root_with_runsc() {
         "sh".to_owned(),
         "-c".to_owned(),
         format!(
-            "runsc --network=host --platform=systrap do /bin/sh -c \
+            "mkdir -p /tmp/runsc; runsc --debug --debug-log=/tmp/runsc/ --network=host \
+             --platform=systrap do /bin/sh -c \
              'echo through its network | nc {mac} {port}; echo sent'; \
              iptables -t nat -S POSTROUTING | grep -c MASQUERADE"
         ),
@@ -6249,6 +6250,13 @@ fn runsc_do_makes_its_network_as_root_with_runsc() {
         let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
         let _ = std::fs::create_dir_all(&kept);
         let _ = std::fs::copy(&trace, kept.join("runsc-net.trace"));
+        // runsc's own debug log, of each of its processes.
+        let _ = std::fs::remove_dir_all(kept.join("runsc-net"));
+        let _ = Command::new("cp")
+            .arg("-R")
+            .arg(root.join("tmp/runsc"))
+            .arg(kept.join("runsc-net"))
+            .status();
     }
     let _ = std::fs::remove_dir_all(&root);
     // runsc takes its rules away as it ends.

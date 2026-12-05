@@ -598,14 +598,17 @@ pub fn dev_of(st: &libc::stat) -> u64 {
 /// message queue's notice, a wake): only to one of fwe's processes
 /// ([`is_fwe`]: its record's, of a process that started when this one
 /// did), as a pid kept from a process that ended might be the host's now
-/// (`ESRCH`). One refused is told on the standard error, with where it
-/// was sent from. A guest's own signal to a process it names goes by
+/// (`ESRCH`). One refused that is there is told on the standard error,
+/// with where it was sent from. A guest's own signal to a process it names goes by
 /// [`signal_named`]; whether a process is there, by [`probe`].
 #[track_caller]
 pub fn kill_process(pid: HostPid, sig: libc::c_int) -> i64 {
     // ([`kill`] looks for its wake signal itself.)
     if sig != WAKE_SIGNAL && !is_fwe(pid) {
-        refused_signal(pid.get(), sig, std::panic::Location::caller());
+        // One that ended since is not told: its pid was fwe's.
+        if !matches!(probe(pid), Probe::Gone) {
+            refused_signal(pid.get(), sig, std::panic::Location::caller());
+        }
         return fwe_abi::err(fwe_abi::errno::ESRCH);
     }
     kill(pid, sig)
