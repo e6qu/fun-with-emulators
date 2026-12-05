@@ -14285,7 +14285,16 @@ impl XServer {
 
     /// What window `w` shows now, its screenshot saved as `<name>.png`.
     fn shot(&self, w: &Window, name: &str) -> Shot {
-        self.shot_of(w, name).unwrap_or_else(|| panic!("window {} is gone", w.id))
+        self.shot_of(w, name).unwrap_or_else(|| match self.run {
+            // What fwe's display has instead, and what it said.
+            Run::Fwe => panic!(
+                "window {} is gone; fwe's display has:\n{}\nits log:\n{}",
+                w.id,
+                display_command("windows"),
+                display_log()
+            ),
+            _ => panic!("window {} is gone", w.id),
+        })
     }
 
     /// What window `w` shows now, its screenshot saved as `<name>.png`;
@@ -15494,8 +15503,12 @@ fn alpine_display_chromium_webgl_on_the_gpu() {
 fn alpine_display_firefox_webgl_on_the_gpu() {
     let Some(x) = display_tests() else { return };
     let root = browsers_root("firefox-webgl");
+    // PROBE: Mesa's EGL and loader say which driver they take, for why
+    // Firefox's WebGL is llvmpipe's (its processes never load Vulkan's
+    // loader).
     let args = su_nobody(&format!(
         "{ON_FWE_VULKAN} MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=1 \
+         EGL_LOG_LEVEL=debug LIBGL_DEBUG=verbose \
          {FIREFOX} file:///tmp/fwe-pages/webgl.html"
     ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
