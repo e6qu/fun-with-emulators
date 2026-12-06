@@ -443,9 +443,10 @@ fn mirror(at: u64, len: u64) -> Result<(), i32> {
         if r == 0 {
             // Writable where the memory can be (a shared mapping of a file
             // open only for reading cannot): the guest's own protections
-            // say what fwe writes ([`valid`]).
+            // say what fwe writes ([`valid`]). (It has the memory's own
+            // protection, which can be that already.)
             let prot = (libc::PROT_READ | libc::PROT_WRITE) & max;
-            mach::mach_vm_protect(task, target, len, 0, prot)
+            if cur == prot { 0 } else { mach::mach_vm_protect(task, target, len, 0, prot) }
         } else {
             r
         }
@@ -522,7 +523,7 @@ impl Mem {
                 (Some(Backing::Shared(..)), Backing::Own) => {
                     // Shared memory replaced, parts of it private now: fwe's
                     // own memory, its parts' contents set by the caller.
-                    map_own(page, HOST)?;
+                    map_own(page, HOST, libc::PROT_NONE)?;
                     mirror(page, HOST)?;
                 }
                 _ => {}
@@ -539,23 +540,46 @@ impl Mem {
                     }
                 }
             }
-            map_own(at, len)?;
-            mirror(at, len)?;
+        }
+        // Fresh pages are made with their protections (their second view
+        // readable and writable whatever they are).
+        let mut i = 0;
+        while i < fresh.len() {
+            let prot = self.page_prot(fresh[i]);
+            let mut n = 1;
+            while i + n < fresh.len()
+                && fresh[i + n] == fresh[i] + n as u64 * HOST
+                && self.page_prot(fresh[i + n]) == prot
+            {
+                n += 1;
+            }
+            let len = n as u64 * HOST;
+            map_own(fresh[i], len, prot)?;
+            mirror(fresh[i], len)?;
+            i += n;
         }
         for (at, len) in runs(&gone) {
             unmirror(at, len);
             // SAFETY: the guest's pages, none of whose parts it has now.
             unsafe { fwe_kernel::room::unmap(at, len) };
         }
-        self.protect(lo, hi);
+        self.protect_but(lo, hi, &fresh);
         Ok(())
     }
 
     /// Give host pages `[lo, hi)` the protections their parts make.
     fn protect(&self, lo: u64, hi: u64) {
+        self.protect_but(lo, hi, &[]);
+    }
+
+    /// [`protect`](Mem::protect), but for the pages `made` (sorted), made
+    /// with theirs.
+    fn protect_but(&self, lo: u64, hi: u64, made: &[u64]) {
         let mut page = lo;
         while page < hi {
-            if !matches!(self.backing(page), Ok(Backing::None)) {
+            if !matches!(self.backing(page), Ok(Backing::None))
+                && made.binary_search(&page).is_err()
+            {
                 let prot = self.page_prot(page);
                 // SAFETY: a guest page of fwe's making.
                 unsafe { libc::mprotect(page as *mut libc::c_void, HOST as usize, prot) };
@@ -576,14 +600,15 @@ impl Mem {
     }
 }
 
-/// Fresh anonymous memory at host pages `[at, at + len)`.
-fn map_own(at: u64, len: u64) -> Result<(), i32> {
+/// Fresh anonymous memory at host pages `[at, at + len)`, with host
+/// protection `prot`.
+fn map_own(at: u64, len: u64, prot: i32) -> Result<(), i32> {
     // SAFETY: guest pages fwe took for them.
     let p = unsafe {
         libc::mmap(
             at as *mut libc::c_void,
             len as usize,
-            libc::PROT_NONE,
+            prot,
             libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED,
             -1,
             0,
@@ -943,12 +968,18 @@ impl Mem {
             let _ = self.realize(at, end, &now);
             return err(e);
         }
-        // Private memory's contents: zeros, or the file's.
+        // Private memory's contents: zeros (which fresh host pages hold
+        // already), or the file's.
         if area.shared.is_none() {
             let r = match &area.source {
                 Some(s) => fill(at, len, &s.file, s.offset),
                 None => {
-                    view(at, len).fill(0);
+                    for (page, was) in &before {
+                        if matches!(was, Backing::Own) {
+                            let (s, e) = ((*page).max(at), (page + HOST).min(end));
+                            view(s, e - s).fill(0);
+                        }
+                    }
                     Ok(())
                 }
             };
