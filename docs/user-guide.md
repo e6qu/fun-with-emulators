@@ -570,10 +570,19 @@ firewall_driver = "nftables"
 
 ## Seeing what a program does
 
+`--strace` traces a program's system calls, apart from what it prints:
+
+<!-- tested: strace -->
 ```sh
-fwe --strace ./program                         # each system call, to standard error
-fwe --strace=failures ./program                # only the calls that fail
-fwe --strace --strace-file=trace.log ./program # every process of the run, to a file
+fwe --strace -r ~/alpine echo traced                          # each system call, to standard error
+fwe --strace=failures -r ~/alpine echo traced                 # only the calls that fail, and fwe's notes
+fwe --strace --strace-file=trace.log -r ~/alpine echo traced  # every process of the run, to a file
+```
+
+```text
+traced
+traced
+traced
 ```
 
 A call `fwe` does not implement fails with `ENOSYS`, as on a Linux kernel
