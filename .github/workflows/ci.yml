@@ -217,13 +217,13 @@ jobs:
             target/tmp/podman-traces
             target/tmp/samples
 
-  # Alpine's Wine (fetched) running Windows programs built for ARM64, in the
-  # VM (on the stand-in here; zig builds the Windows test program). It runs
-  # here only (FWE_WINE_TESTS), not on a development machine.
+  # Alpine's Wine (fetched) running Windows programs built for ARM64,
+  # natively (zig builds the Windows test program). It runs here only
+  # (FWE_WINE_TESTS), not on a development machine.
   wine:
     name: Wine (macos-26)
     runs-on: macos-26
-    timeout-minutes: 150
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -231,7 +231,6 @@ jobs:
         with:
           path: target/fetched-packages
           key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
-      - run: brew list unicorn >/dev/null 2>&1 || brew install unicorn
       - run: brew list zig >/dev/null 2>&1 || brew install zig
       - run: cargo test -p fwe --test guests -- alpine_wine --nocapture
         env:
@@ -273,7 +272,7 @@ jobs:
         with:
           path: target/built-apps
           key: built-apps-${{ hashFiles('guests/apps/tauri/**', 'guests/apps/wails/**', 'guests/alpine/fetch/apps.txt') }}
-      # Unicorn: the hypervisor stand-in, Wine's VM.
+      # Unicorn: the hypervisor stand-in, a display test's VM.
       - run: brew install xdotool unicorn molten-vk vulkan-tools
       # The Mac's Vulkan drivers, each one's devices, and whether each has
       # what Zink needs (robustness2's nullDescriptor): a record of the
@@ -321,8 +320,7 @@ jobs:
   # The README's examples as written (README.md), on fwe's display and
   # sound server (`fwe-display`, `fwe-sound`, built beside fwe as a user
   # installs them), with MoltenVK, the Vulkan driver installed with fwe;
-  # checked by the display's window list and captures. Its VM examples run
-  # on the hypervisor stand-in (Unicorn).
+  # checked by the display's window list and captures.
   readme:
     name: README examples (macos-26)
     runs-on: macos-26
@@ -330,7 +328,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: brew install unicorn molten-vk
+      - run: brew install molten-vk
       - name: The README's examples
         run: |
           FWE_VULKAN_DRIVER="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
@@ -339,7 +337,6 @@ jobs:
           cargo test -p fwe --test guests -- --exact readme_examples --nocapture
         env:
           FWE_README_TESTS: "1"
-          FWE_README_VM: "1"
       # What each example said and its screenshots, and the display's log.
       - if: failure()
         uses: actions/upload-artifact@v4

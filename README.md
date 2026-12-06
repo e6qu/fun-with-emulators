@@ -58,10 +58,9 @@ What runs unmodified, its output checked in CI:
   each other by name, and the Mac reaches their published ports. The
   [user guide](docs/user-guide.md#containers) shows how to run them and
   where they keep their images and containers.
-- **Windows:** Wine runs ARM64 Windows console programs in the VM
-  (`fwe --vm`, on the stand-in), and Notepad, PuTTY, OpenTTD with its
-  sounds, Microsoft's File Manager and Wine's Minesweeper on an X
-  display.
+- **Windows:** Wine runs ARM64 Windows programs natively: console
+  programs, and Notepad, PuTTY, OpenTTD with its sounds, Microsoft's File
+  Manager and Wine's Minesweeper on fwe's display.
 - **Graphical, natively:** X11 clients, GTK, Qt, Tk and software OpenGL
   on an X server on the Mac; Weston with Wayland clients and Xwayland;
   Vulkan (`vkcube`) and OpenGL (`glxgears`, through Zink) on the Mac's
@@ -148,19 +147,14 @@ fwe -r ~/debian vkcube
 
 ### PuTTY, a Windows program
 
-PuTTY's build for Windows on Arm, run by Alpine's Wine. Wine needs 4 KiB
-pages, so it runs in fwe's VM (`--vm`), which needs `fwe` signed with
-the hypervisor entitlement (Homebrew's is) on a Mac that offers the
-hypervisor ([user guide](docs/user-guide.md#programs-linked-below-4-gib)).
-The VM has been tested only on CI's software stand-in for
-Hypervisor.framework. Once Wine runs natively
-([M6 PR 7](ROADMAP.md)), the example runs without `--vm`.
+PuTTY's build for Windows on Arm, run by Alpine's Wine. Windows programs
+expect 4 KiB pages; Wine keeps them itself on the Mac's 16 KiB pages.
 
-<!-- example: putty, window "PuTTY Configuration", vm -->
+<!-- example: putty, window "PuTTY Configuration" -->
 ```sh
 fwe -r ~/alpine apk add -q wine font-dejavu libxcursor libxi libxinerama libxrandr libxcomposite
 fwe-fetch putty ~/alpine
-fwe --vm -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine putty/putty.exe
+fwe -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine putty/putty.exe
 ```
 
 `fwe-fetch`, installed with `fwe`, fetches a Windows program from its
@@ -173,15 +167,15 @@ programs is kept in this repository.
 
 OpenTTD's build for Windows on Arm, with its free graphics and sounds
 (OpenGFX and OpenSFX, which it reads from its `baseset` directory), run
-by Alpine's Wine in fwe's VM as PuTTY is. Wine plays the game's sounds
+by Alpine's Wine as PuTTY is. Wine plays the game's sounds
 through its PulseAudio driver. Its music (OpenMSX) needs a MIDI device,
 which Wine has none of here.
 
-<!-- example: openttd, window "OpenTTD", vm, sound -->
+<!-- example: openttd, window "OpenTTD", sound -->
 ```sh
 fwe -r ~/alpine apk add -q wine font-dejavu libpulse libxcursor libxi libxinerama libxrandr libxcomposite
 fwe-fetch openttd ~/alpine
-fwe --vm -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine openttd/openttd.exe
+fwe -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine openttd/openttd.exe
 ```
 
 ### Windows File Manager and Minesweeper
@@ -189,11 +183,11 @@ fwe --vm -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine openttd/openttd.ex
 Microsoft's File Manager, open source since 2018 (MIT), in its build for
 Windows on Arm, fetched from Microsoft's GitHub releases:
 
-<!-- example: winfile, window "File Manager", vm -->
+<!-- example: winfile, window "File Manager" -->
 ```sh
 fwe -r ~/alpine apk add -q wine font-dejavu libxcursor libxi libxinerama libxrandr libxcomposite
 fwe-fetch winfile ~/alpine
-fwe --vm -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine winfile/Winfile.exe
+fwe -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine winfile/Winfile.exe
 ```
 
 Microsoft's own Minesweeper, Solitaire and WordPad have no legal source
@@ -201,10 +195,10 @@ outside Windows. Wine brings its own, built for ARM64 with it:
 Minesweeper (`winemine`), WordPad (`wordpad`), Notepad (`notepad`) and a
 file manager (`winefile`):
 
-<!-- example: winemine, window "WineMine", vm -->
+<!-- example: winemine, window "WineMine" -->
 ```sh
 fwe -r ~/alpine apk add -q wine font-dejavu libxcursor libxi libxinerama libxrandr libxcomposite
-fwe --vm -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine winemine
+fwe -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine winemine
 ```
 
 ## Testing

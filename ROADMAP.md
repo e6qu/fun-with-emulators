@@ -174,10 +174,11 @@ hold 0.5× macOS (unless the directory cache is not planned), and
 
 #### PR 6 — 4 KiB pages natively
 
-In M7 PR 6's pull request, for Wine.
+In M7 PR 6's pull request.
 
 - [ ] `mmap`, `mprotect` and `munmap` at 4 KiB granularity on 16 KiB
-  pages, 4096 in `AT_PAGESZ` for programs that need it: a host page whose
+  pages, 4096 in `AT_PAGESZ` for programs linked for 4 KiB pages (their
+  segments aligned to less than 16 KiB): a host page whose
   4 KiB parts hold different contents becomes fwe's, their contents
   copied in; one whose parts' protections differ gets the strictest of
   them, and fwe completes an access a part allows. A layout fwe cannot
@@ -192,9 +193,10 @@ reason.
 In M7 PR 6's pull request.
 
 - [ ] Code Wine maps executable prepared as a program's own (its `x18`
-  uses rewritten, as Windows keeps the TEB there), its images' 4 KiB
-  sections mapped as above; Windows programs built for ARM64 run without
-  `--vm`, benchmarked against the same sources built for macOS.
+  uses rewritten, as Windows keeps the TEB there); Windows programs built
+  for ARM64 run without `--vm`, Wine keeping their 4 KiB pages itself on
+  16 KiB ones (as on Linux on Apple Silicon), benchmarked against the
+  same sources built for macOS.
 
 **Done when:** Wine's test program runs natively in CI and its benchmarks
 hold 1.5×.

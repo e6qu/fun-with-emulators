@@ -5327,15 +5327,12 @@ fn sound_clients_play_on_fwes_sound_server() {
 /// `FWE_README_TESTS` is set (CI), on fwe's display (`fwe-display`, built
 /// beside fwe, which fwe starts and makes its X server's userland for, as
 /// for a user): each block marked `<!-- example: NAME, window
-/// "SEARCH"[ WxH][, vm][, sound] -->` runs in `bash`, in order, sharing a
-/// home directory, with `fwe` and `fwe-fetch` (`tools/fwe-fetch`) on the
-/// `PATH` and nothing else set, until a window whose title SEARCH finds
-/// (of that size, if given) has drawn; then its processes are ended. A
-/// block marked `vm` runs only where `FWE_README_VM` is set (CI), its
-/// `fwe` on the hypervisor stand-in: VM programs are not run on a
-/// development Mac. Their sound goes to fwe's sound server (`fwe-sound`,
-/// built beside fwe); a block marked `sound` has to have played some once
-/// its window has drawn.
+/// "SEARCH"[ WxH][, sound] -->` runs in `bash`, in order, sharing a home
+/// directory, with `fwe` and `fwe-fetch` (`tools/fwe-fetch`) on the `PATH`
+/// and nothing else set, until a window whose title SEARCH finds (of that
+/// size, if given) has drawn; then its processes are ended. Their sound
+/// goes to fwe's sound server (`fwe-sound`, built beside fwe); a block
+/// marked `sound` has to have played some once its window has drawn.
 #[test]
 fn readme_examples() {
     if std::env::var_os("FWE_README_TESTS").is_none() {
@@ -5350,7 +5347,6 @@ fn readme_examples() {
     let home = std::env::temp_dir().join(format!("fwe-readme-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
-    let vm = std::env::var_os("FWE_README_VM").is_some();
     let mut ran = Vec::new();
     // Every example runs, so one run of CI shows each that fails.
     let mut failed = Vec::new();
@@ -5363,8 +5359,8 @@ fn readme_examples() {
         let mut parts = rest.split(',').map(str::trim);
         let size = parts.next().unwrap_or_default();
         let flags: Vec<&str> = parts.collect();
-        assert!(flags.iter().all(|f| matches!(*f, "vm" | "sound")), "{marker}");
-        let (in_vm, sound) = (flags.contains(&"vm"), flags.contains(&"sound"));
+        assert!(flags.iter().all(|f| *f == "sound"), "{marker}");
+        let sound = flags.contains(&"sound");
         let size = (!size.is_empty()).then(|| {
             let (w, h) = size.split_once('x').unwrap();
             (w.parse().unwrap(), h.parse().unwrap())
@@ -5373,24 +5369,11 @@ fn readme_examples() {
         let end = start + readme[start..].find("\n```").unwrap();
         let script = &readme[start..end];
         at = end;
-        if in_vm && !vm {
-            eprintln!("skipped: README example {name} runs in the VM (FWE_README_VM)");
-            continue;
-        }
-        // `fwe` on the PATH: the stand-in's for the VM.
+        // `fwe` on the PATH.
         let bin = home.join(format!(".fwe-{name}"));
         std::fs::create_dir_all(&bin).unwrap();
         let fwe = bin.join("fwe");
-        let line = if in_vm {
-            match hv_mode().expect("FWE_README_VM: the VM examples need a hypervisor") {
-                HvMode::Real(signed) => format!("exec '{}' \"$@\"", signed.display()),
-                HvMode::Standin => {
-                    format!("exec '{}' --hv-standin \"$@\"", env!("CARGO_BIN_EXE_fwe"))
-                }
-            }
-        } else {
-            format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_fwe"))
-        };
+        let line = format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_fwe"));
         std::fs::write(&fwe, format!("#!/bin/sh\n{line}\n")).unwrap();
         std::fs::set_permissions(&fwe, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
@@ -5409,17 +5392,13 @@ fn readme_examples() {
         let shot = format!("readme-{name}");
         let drew = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut gui = Gui::run(&shot, cmd);
-            // Its downloads and installs first: Wine's on the stand-in
-            // take the longest.
-            let secs = if in_vm { 3600 } else { 1200 };
-            x.window_sized(&mut gui, &["--name", search], size, secs);
+            // Its downloads and installs first.
+            x.window_sized(&mut gui, &["--name", search], size, 1200);
             let drawn = x.drawn_found(&mut gui, &["--name", search], size, &shot, 10_000, 300);
             assert!(drawn.drawn > 10_000, "{name} drew {drawn:?}: {}", gui.report());
             if sound {
-                // What it plays a while after: on the stand-in, a while
-                // longer.
-                let secs = if in_vm { 120 } else { 20 };
-                let rec = server.recorded(|| std::thread::sleep(Duration::from_secs(secs)));
+                // What it plays a while after.
+                let rec = server.recorded(|| std::thread::sleep(Duration::from_secs(20)));
                 assert!(rec.sound > 4_410, "{name} played {rec}: {}", gui.report());
             }
         }));
@@ -5433,12 +5412,7 @@ fn readme_examples() {
     let _ = std::fs::write(display_dir().join("readme-display.log"), log);
     run_checked(Command::new("chmod").arg("-R").arg("u+rwX").arg(&home));
     let _ = std::fs::remove_dir_all(&home);
-    let want: &[&str] = if vm {
-        &["tuxracer", "xonotic", "vkcube", "putty", "openttd", "winfile", "winemine"]
-    } else {
-        &["tuxracer", "xonotic", "vkcube"]
-    };
-    assert_eq!(ran, want);
+    assert_eq!(ran, ["tuxracer", "xonotic", "vkcube", "putty", "openttd", "winfile", "winemine"]);
     assert!(failed.is_empty(), "README examples that failed: {failed:?}");
 }
 
@@ -7399,11 +7373,11 @@ fn debian_podman_runs_in_the_vm() {
 }
 
 /// Alpine's Wine 11 (fetched: `guests/alpine/fetch/wine.txt`) running
-/// Windows programs built for ARM64, in the VM (`--vm`: Windows images want
-/// 4 KiB pages), only where `FWE_WINE_TESTS` is set (CI's `wine` job):
-/// `wineboot` makes a prefix, `cmd` runs a batch command, and a C program
-/// (`guests/windows/winprog.c`, built with zig) uses files, threads, an
-/// exception and a child process.
+/// Windows programs built for ARM64, natively (Wine keeps Windows' 4 KiB
+/// pages on the host's 16 KiB ones itself), only where `FWE_WINE_TESTS` is
+/// set (CI's `wine` job): `wineboot` makes a prefix, `cmd` runs a batch
+/// command, and a C program (`guests/windows/winprog.c`, built with zig)
+/// uses files, threads, an exception and a child process.
 #[test]
 fn alpine_wine_runs_windows_programs() {
     use std::os::unix::process::CommandExt;
@@ -7430,7 +7404,7 @@ fn alpine_wine_runs_windows_programs() {
     let mut step = 0;
     // Processes beyond what a step needs fail to start, rather than a run
     // that goes wrong taking the machine's: the user's processes now, and
-    // room for Wine's (each VM process has a stand-in watcher too).
+    // room for Wine's.
     // SAFETY: getuid cannot fail.
     let uid = unsafe { libc::getuid() };
     let mine =
@@ -7438,10 +7412,10 @@ fn alpine_wine_runs_windows_programs() {
     let cap = (stdout(&mine).lines().count() + 300) as libc::rlim_t;
     let mut wine = |command: &str| {
         step += 1;
-        let mut cmd = hv_command().unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
         let trace = root.join(format!("tmp/step-{step}.trace"));
         let err = format!("/tmp/step-{step}.err");
-        cmd.arg("--vm").arg("--strace").arg(format!("--strace-file={}", trace.display()));
+        cmd.arg("--strace").arg(format!("--strace-file={}", trace.display()));
         // Wine's messages to a file: wineserver holds the standard error it
         // was given.
         // busybox by name: `/bin/sh` is an absolute link the host would
@@ -7470,7 +7444,8 @@ fn alpine_wine_runs_windows_programs() {
                 Ok(())
             });
         }
-        let out = run_hv_for(cmd, "wine", Duration::from_secs(1800));
+        let out = run_bounded_for(cmd, b"", Duration::from_secs(600));
+        eprintln!("--- fwe's standard error:\n{}", String::from_utf8_lossy(&out.stderr));
         let messages =
             std::fs::read_to_string(root.join(err.trim_start_matches('/'))).unwrap_or_default();
         eprintln!("--- {command} ({}) stdout:\n{}", out.status, stdout(&out));
@@ -7486,21 +7461,6 @@ fn alpine_wine_runs_windows_programs() {
     let prefix = root.join("root/.wine/system.reg").exists();
     let batch = wine("wine cmd /c echo hello from cmd");
     let program = wine("wine /tmp/winprog.exe");
-    // What Wine's memory calls ask of 4 KiB pages on the host's 16 KiB
-    // ones (tools/pages-probe.py), for running it natively.
-    let traces: Vec<PathBuf> =
-        (1..=step).map(|k| root.join(format!("tmp/step-{k}.trace"))).collect();
-    let probe = Command::new("python3")
-        .arg("-I")
-        .arg(repo().join("tools/pages-probe.py"))
-        .args(&traces)
-        .output_alone()
-        .unwrap();
-    eprintln!(
-        "--- Wine's memory calls at 4 KiB:\n{}{}",
-        stdout(&probe),
-        String::from_utf8_lossy(&probe.stderr)
-    );
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(stdout(&version), "wine-11.0\n");
     assert!(boot.status.success() && prefix, "wineboot: {} prefix {prefix}", boot.status);
@@ -15392,17 +15352,15 @@ fn alpine_display_opengl_on_x_on_the_gpu() {
     assert_ne!(next.digest, first.digest, "the gears did not turn: {}", gui.report());
 }
 
-/// Wine's Notepad, a Windows program, drawn through Wine's X11 driver in
-/// the VM (Wine needs 4 KiB pages: on the stand-in here): its window drawn,
-/// and what is typed into it shown.
+/// Wine's Notepad, a Windows program, drawn through Wine's X11 driver,
+/// natively: its window drawn, and what is typed into it shown.
 #[test]
-fn alpine_display_wine_notepad_in_the_vm() {
+fn alpine_display_wine_notepad() {
     let Some(x) = display_tests() else { return };
     let root = display_root(&alpine_root("wine-x11"), "wine");
     let wine = |name: &str, command: &str| {
-        let mut cmd = hv_command().expect("the hypervisor stand-in");
-        cmd.arg("--vm")
-            .arg(format!("--strace-file={}", display_dir().join(format!("{name}.trace")).display()))
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg(format!("--strace-file={}", display_dir().join(format!("{name}.trace")).display()))
             .arg("--root")
             .arg(&root.0)
             .arg(root.0.join("bin/busybox"))
@@ -15417,10 +15375,10 @@ fn alpine_display_wine_notepad_in_the_vm() {
         Gui::run(name, cmd)
     };
     let mut boot = wine("wineboot", "wine wineboot --init; wineserver -w");
-    let status = boot.exits(1800);
+    let status = boot.exits(600);
     assert!(status.success(), "wineboot: {status}: {}", boot.report());
     let mut notepad = wine("notepad", "wine notepad");
-    let w = x.window(&mut notepad, &["--name", "Notepad"], 1800);
+    let w = x.window(&mut notepad, &["--name", "Notepad"], 300);
     let before = x.drawn(&w, "notepad-before", 5000, 120);
     assert!(before.drawn > 5000, "Notepad drew {before:?}: {}", notepad.report());
     x.type_into(&w, "typed into Notepad");
