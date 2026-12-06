@@ -14220,6 +14220,9 @@ impl Drop for ScratchRoot {
 struct Gui {
     name: String,
     child: std::process::Child,
+    /// Its root (its command's `--root`), for the guest's view of
+    /// its processes in a failure's report.
+    root: Option<String>,
 }
 
 /// Where the display tests keep what their programs said, and their
@@ -14291,10 +14294,15 @@ impl Gui {
             .stdout(std::fs::File::create(dir.join(format!("{name}.out"))).unwrap())
             .stderr(std::fs::File::create(dir.join(format!("{name}.err"))).unwrap())
             .process_group(0);
-        Gui { name: name.into(), child: cmd.spawn_alone().unwrap() }
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let root = args.iter().position(|a| a == "--root");
+        let root = root.and_then(|i| args.get(i + 1)).cloned();
+        Gui { name: name.into(), child: cmd.spawn_alone().unwrap(), root }
     }
 
-    /// What the program said and its last calls, for a failure.
+    /// What the program said and its last calls, for a failure; where it
+    /// still runs, what its processes and threads are in (printed: the
+    /// guest's view of its root, [`print_guest_view`]).
     fn report(&mut self) -> String {
         let dir = display_dir();
         let err = std::fs::read_to_string(dir.join(format!("{}.err", self.name)));
@@ -14303,7 +14311,12 @@ impl Gui {
         print_last_calls(&dir.join(format!("{}.trace", self.name)));
         let state = match self.child.try_wait() {
             Ok(Some(s)) => format!("ended: {s}"),
-            _ => "running".to_string(),
+            _ => {
+                if let Some(root) = &self.root {
+                    print_guest_view(root);
+                }
+                "running".to_string()
+            }
         };
         format!(
             "{}: {state}\n--- its last errors:\n{}",
