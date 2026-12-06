@@ -15825,15 +15825,9 @@ fn alpine_display_firefox_plays_a_video_with_its_sound() {
         "env MOZ_LOG=Dmabuf:5,PlatformDecoderModule:5,FFmpegVideo:5 {FIREFOX} file:///tmp/fwe-pages/video.html"
     ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // PROBE: Mesa's GL errors, MoltenVK's warnings and Metal's API
-    // validation (fwe's process; the guest is given the same environment).
-    let env = [
-        ("MESA_DEBUG", "1"),
-        ("MVK_CONFIG_LOG_LEVEL", "2"),
-        ("MTL_DEBUG_LAYER", "1"),
-        ("MTL_DEBUG_LAYER_ERROR_MODE", "nslog"),
-        ("MTL_DEBUG_LAYER_WARNING_MODE", "nslog"),
-    ];
+    // PROBE: Mesa's GL errors and MoltenVK's warnings (fwe's process; the
+    // guest is given the same environment).
+    let env = [("MESA_DEBUG", "1"), ("MVK_CONFIG_LOG_LEVEL", "2")];
     let mut gui = Gui::start(&x, "firefox-video", &root, "/bin/su", &args, &env);
     plays_the_test_video(&x, "firefox-video", &mut gui, &sound);
 }
@@ -15850,8 +15844,13 @@ fn plays_the_test_video(x: &XServer, name: &str, gui: &mut Gui, sound: &SoundSer
         let shot = x.shot(&w, &format!("{name}-{n}"));
         assert!(
             shot.count(0xff00ff) < shot.pixels.saturating_sub(200_000),
-            "{name} shows no video: {shot:?}: {}",
-            gui.report()
+            "{name} shows no video: {shot:?}: {}{}",
+            gui.report(),
+            // PROBE: the windows' titles (the page's readings).
+            match x.run {
+                Run::Fwe => format!("\n--- windows:\n{}", display_command("windows")),
+                _ => String::new(),
+            }
         );
         seen.insert(shot.digest);
         std::thread::sleep(Duration::from_millis(400));

@@ -56,8 +56,32 @@
         log("stopped");
         v.onerror = () => failed(`video: ${v.error && v.error.code} ${v.error && v.error.message}`);
         v.src = URL.createObjectURL(new Blob(parts, { type: "video/webm" }));
-        v.play().then(() => { document.title = "fwe-video: playing"; log("playing"); }, (e) => failed(e.name));
+        v.play().then(() => { document.title = "fwe-video: playing"; log("playing"); probe(); }, (e) => failed(e.name));
       };
+      // PROBE: the playing video read back each second, through a 2D
+      // canvas and through WebGL, in the title and the console.
+      const probe = () => setInterval(() => {
+        const k = document.createElement("canvas");
+        k.width = 64; k.height = 48;
+        const k2 = k.getContext("2d");
+        k2.drawImage(v, 0, 0, 64, 48);
+        const p = k2.getImageData(8, 24, 1, 1).data;
+        const w = document.createElement("canvas").getContext("webgl");
+        let gl = "no webgl";
+        if (w) {
+          const t = w.createTexture();
+          w.bindTexture(w.TEXTURE_2D, t);
+          w.texImage2D(w.TEXTURE_2D, 0, w.RGBA, w.RGBA, w.UNSIGNED_BYTE, v);
+          const f = w.createFramebuffer();
+          w.bindFramebuffer(w.FRAMEBUFFER, f);
+          w.framebufferTexture2D(w.FRAMEBUFFER, w.COLOR_ATTACHMENT0, w.TEXTURE_2D, t, 0);
+          const q = new Uint8Array(4);
+          w.readPixels(16, 240, 1, 1, w.RGBA, w.UNSIGNED_BYTE, q);
+          gl = `${q} (error ${w.getError()}, status ${w.checkFramebufferStatus(w.FRAMEBUFFER)})`;
+        }
+        document.title = `fwe-video: playing; probe: ${v.videoWidth}x${v.videoHeight} 2d ${p.slice(0, 4)} webgl ${gl}`;
+        log(`probe: ${v.videoWidth}x${v.videoHeight} at ${v.currentTime.toFixed(2)} s, 2d ${p.slice(0, 4)}, webgl ${gl}`);
+      }, 1000);
       const tick = setInterval(() => {
         draw();
         if (first >= 0 && n - first >= 60) {
