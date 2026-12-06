@@ -2140,7 +2140,7 @@ fn four_kib_pages_natively() {
     cmd.arg("--root").arg(&root).arg(&prog);
     let out = run_bounded(cmd);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(stdout(&out).ends_with("15 of 15 cases ok\n"), "{}{err}", stdout(&out));
+    assert!(stdout(&out).ends_with("16 of 16 cases ok\n"), "{}{err}", stdout(&out));
     assert_eq!(out.status.code(), Some(0), "{err}");
     let _ = std::fs::remove_dir_all(&root);
 }

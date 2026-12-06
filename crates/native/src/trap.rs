@@ -336,15 +336,38 @@ pub fn set_tracing(on: bool) {
     TRACING.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Make the guest's current mask the one the host restores when the handler
-/// owning `ctx` returns to guest code.
+/// The guest goes on as `ctx` has it when the handler owning `ctx`
+/// returns: with its current mask, the one the host restores, and, with 4
+/// KiB pages (where all of its code runs by translation), at the
+/// translation of the program address in its `pc` (one fwe set: a
+/// handler's, or one a call such as `rt_sigreturn` gave), entered as a
+/// fetch from there would enter it, without the fault.
 ///
 /// # Safety
 /// `ctx` is the ucontext passed to the running handler.
-unsafe fn return_with_guest_mask(ctx: *mut libc::c_void) {
-    let mask = host::host_mask_for(thread::mask());
-    // SAFETY: guaranteed by the caller; macOS's sigset_t is a u32.
-    unsafe { (*(ctx as *mut Ucontext)).uc_sigmask = mask };
+unsafe fn resume_guest(ctx: *mut libc::c_void) {
+    // SAFETY: guaranteed by the caller.
+    let uc = unsafe { &mut *(ctx as *mut Ucontext) };
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if crate::small::active() {
+        // SAFETY: the handler's machine context.
+        let ss = unsafe { &mut (*uc.uc_mcontext).ss };
+        let pc = ss.pc;
+        if !crate::jit::in_cache(pc) {
+            let held = (0..31)
+                .filter(|&r| match r {
+                    29 => ss.fp,
+                    30 => ss.lr,
+                    r => ss.x[r],
+                } == pc)
+                .fold(0, |m, r| m | 1 << r);
+            if let Some(t) = crate::jit::enter(pc, ss.lr, held, (ss.x[16], ss.x[17])) {
+                ss.pc = t;
+            }
+        }
+    }
+    // macOS's sigset_t is a u32.
+    uc.uc_sigmask = host::host_mask_for(thread::mask());
 }
 
 /// Fwe's own code is running on this thread for the life of the value: it
@@ -797,7 +820,7 @@ extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mu
         settle(&mut regs);
         regs_to(mc, &regs);
         // SAFETY: `ctx` is this handler's ucontext.
-        unsafe { return_with_guest_mask(ctx) };
+        unsafe { resume_guest(ctx) };
         return;
     }
     // The gate's trap: the guest's state is in this thread's block.
@@ -820,7 +843,7 @@ extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mu
             settle(&mut regs);
             regs_to(mc, &regs);
             // SAFETY: `ctx` is this handler's ucontext.
-            unsafe { return_with_guest_mask(ctx) };
+            unsafe { resume_guest(ctx) };
             return;
         }
         // As if the guest had trapped at its system call.
@@ -865,7 +888,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
                 settle(&mut regs);
                 regs_to(mc, &regs);
                 // SAFETY: `ctx` is this handler's ucontext.
-                unsafe { return_with_guest_mask(ctx) };
+                unsafe { resume_guest(ctx) };
                 return;
             }
         }
@@ -910,7 +933,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
             settle(&mut regs);
             regs_to(mc, &regs);
             // SAFETY: `ctx` is this handler's ucontext.
-            unsafe { return_with_guest_mask(ctx) };
+            unsafe { resume_guest(ctx) };
             return;
         }
     }
@@ -949,7 +972,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
         settle(&mut regs);
         regs_to(mc, &regs);
         // SAFETY: `ctx` is this handler's ucontext.
-        unsafe { return_with_guest_mask(ctx) };
+        unsafe { resume_guest(ctx) };
         return;
     }
     KERNEL.before_call(nr, &args);
@@ -1035,7 +1058,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
     settle(&mut regs);
     regs_to(mc, &regs);
     // SAFETY: `ctx` is this handler's ucontext.
-    unsafe { return_with_guest_mask(ctx) };
+    unsafe { resume_guest(ctx) };
 }
 
 /// The host handler for every signal the guest catches (and for the wake
@@ -1148,7 +1171,7 @@ fn take_async(
     settle(&mut regs);
     regs_to(mc, &regs);
     // SAFETY: `ctx` is this handler's ucontext.
-    unsafe { return_with_guest_mask(ctx) };
+    unsafe { resume_guest(ctx) };
 }
 
 /// The `T` at host address `addr`, or `None` where nothing readable is,
@@ -1488,7 +1511,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         regs_to(mc, &regs);
         fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Emulated, began);
         // SAFETY: `ctx` is this handler's ucontext.
-        unsafe { return_with_guest_mask(ctx) };
+        unsafe { resume_guest(ctx) };
         return;
     }
 
@@ -1588,7 +1611,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         settle(&mut regs);
         regs_to(mc, &regs);
         // SAFETY: `ctx` is this handler's ucontext.
-        unsafe { return_with_guest_mask(ctx) };
+        unsafe { resume_guest(ctx) };
         return;
     }
 

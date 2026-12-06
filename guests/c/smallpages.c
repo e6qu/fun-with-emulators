@@ -20,6 +20,8 @@
  *     writes to the shared one seen; a writable shared mapping of that
  *     file refused (EACCES);
  *   - a private file mapping grown by mremap, its new part the file's;
+ *   - a handler of SIGSEGV run for faults on an inaccessible 4 KiB page,
+ *     its program going on past each, as the handler had it;
  *   - a vfork child's write seen by its parent.
  * Each case prints "NAME: ok", or what it found, and the last line counts
  * them.
@@ -33,6 +35,16 @@ unsigned long getauxval(unsigned long type);
 int mprotect(void *addr, size_t len, int prot);
 void *mremap(void *old, size_t old_len, size_t new_len, int flags, ...);
 pid_t vfork(void);
+
+/* Linux's sigaction as musl takes it. */
+struct ksigaction {
+    void (*handler)(int, void *, void *);
+    unsigned long mask[16];
+    int flags;
+    void (*restorer)(void);
+};
+int sigaction(int sig, const struct ksigaction *act, struct ksigaction *old);
+#define SA_SIGINFO 4
 
 #define AT_PAGESZ 6
 #define PROT_NONE 0
@@ -51,6 +63,17 @@ pid_t vfork(void);
 #define SIGSEGV 11
 
 static int passed, cases;
+
+/* SIGSEGV's handler for the fault case: the address noted, and the
+ * program on past the faulting load (`uc_mcontext.pc`, at 440 in arm64's
+ * ucontext; `si_addr` at 16 in its siginfo). */
+static volatile unsigned long handled, handled_at;
+static void step_past(int sig, void *si, void *ctx) {
+    (void)sig;
+    handled_at = *(unsigned long *)((char *)si + 16);
+    *(unsigned long *)((char *)ctx + 440) += 4;
+    handled++;
+}
 
 static void check(const char *name, int ok, const char *detail, unsigned long value) {
     cases++;
@@ -256,6 +279,24 @@ int main(void) {
           "byte", g2 != (void *)-1 ? g2[PAGE] : 0);
     close(fd);
     unlink("/tmp/smallpages.ro");
+
+    /* Faults on an inaccessible 4 KiB page beside a writable one, each
+     * handled and stepped past. */
+    unsigned char *faulty = mmap(0, HOST, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    mprotect(faulty + PAGE, PAGE, PROT_NONE);
+    struct ksigaction sa = {0}, old;
+    sa.handler = step_past;
+    sa.flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, &old);
+    int wrong_at = 0;
+    for (int i = 0; i < 1000; i++) {
+        faulty[0] = (unsigned char)i;
+        __asm__ volatile("ldr x9, [%0]" ::"r"(faulty + PAGE) : "x9", "memory");
+        wrong_at |= handled_at != (unsigned long)(faulty + PAGE);
+    }
+    sigaction(SIGSEGV, &old, 0);
+    check("a fault's handler, returned from", handled == 1000 && !wrong_at && faulty[0] == (unsigned char)999,
+          "handled", handled);
 
     /* A vfork child's write, in its parent's memory. */
     static volatile int from_child;
