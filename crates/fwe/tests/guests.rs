@@ -4735,17 +4735,23 @@ fn sha256(f: &Path) -> String {
 }
 
 /// A file fetched from the first of `urls` that serves it with SHA-256
-/// `sha256`, cached under `name`.
+/// `sha256`, cached under `name`. Tests of this process that want the same
+/// file at once wait for one download of it, not two at once from the
+/// same server.
 fn fetch_pinned(name: &str, urls: &[String], sha256_hex: &str, tag: &str) -> PathBuf {
+    type Fetches = std::collections::BTreeMap<String, std::sync::Arc<std::sync::Mutex<()>>>;
+    static FETCHING: std::sync::Mutex<Fetches> = std::sync::Mutex::new(Fetches::new());
+    let one = FETCHING.lock().unwrap().entry(name.to_string()).or_default().clone();
+    let _fetching = one.lock().unwrap_or_else(|e| e.into_inner());
     let cache = fetch_cache();
     std::fs::create_dir_all(&cache).unwrap();
     let file = cache.join(name);
     if file.exists() && sha256(&file) == sha256_hex {
         return file;
     }
-    // Tests fetch at once, and manifests share packages: each download goes
-    // to a name of its own and is renamed into place once it checks out.
-    // (A name of this fetch's own: two tests can fetch the same file.)
+    // Other processes fetch at once too, and manifests share packages: each
+    // download goes to a name of its own and is renamed into place once it
+    // checks out.
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let part = cache.join(format!("{name}.{tag}.{}-{n}.part", std::process::id()));
