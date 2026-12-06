@@ -73,9 +73,11 @@ options:
                FWE_HV_RECORD; goes first; see docs/hypervisor.md)
   --gvisor     run the program in gVisor (runsc do, its systrap platform):
                natively gVisor's 16 KiB port, with --vm upstream gVisor.
-               The program is a path in the root; runsc comes from fwe's
-               release (fetched once into ~/Library/Caches/fwe) or from
-               FWE_GVISOR, a directory of builds
+               With -r, the program is found as the userland's session
+               finds it; with --root, it is a path in the root. runsc
+               comes from fwe's release (fetched once into
+               ~/Library/Caches/fwe) or from FWE_GVISOR, a directory of
+               builds
   --runsc      run it in upstream gVisor, which needs --vm (4 KiB pages)
   --runsc-patched
                run it in gVisor's 16 KiB port, natively or with --vm
@@ -452,6 +454,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         options.bind_read_only = Some((dir, gvisor::POINT.to_vec()));
+        // A userland's program, found as its session finds it, is given to
+        // runsc by its path in the root, which is runsc's view; runsc runs
+        // as itself, with the session's environment, which it passes on.
+        if session.is_some() {
+            options.argv0 = None;
+            if let (Some(first), Some(root)) = (guest_args.first_mut(), &options.root)
+                && let Ok(rest) = std::path::Path::new(first.as_os_str()).strip_prefix(root)
+            {
+                *first = std::path::Path::new("/").join(rest).into_os_string();
+            }
+        }
         guest_args = gvisor::argv(&network, debug_log.as_deref(), guest_args);
     } else if network != "none" || debug_log.is_some() {
         let which = if network != "none" { "--gvisor-network" } else { "--runsc-debug-log" };

@@ -234,12 +234,13 @@ Hypervisor.framework ([roadmap](../ROADMAP.md)).
 
 `fwe --gvisor` runs a program in [gVisor](https://gvisor.dev), Google's
 Linux kernel in user space, as a container runtime's sandbox does
-(`runsc do`, its Sentry on the systrap platform). The program is a path
-in the root, given with `--root`:
+(`runsc do`, its Sentry on the systrap platform). A userland's program
+runs as its session finds it, with the session's environment
+(`--root` takes a path in the root, with fwe's environment):
 
 <!-- ci: gvisor -->
 ```sh
-fwe --gvisor --root ~/alpine/alpine /bin/sh -c "uname -r; dmesg | head -1 | sed 's/^\[[^]]*\] //'"
+fwe --gvisor -r ~/alpine "uname -r; dmesg | head -1 | sed 's/^\[[^]]*\] //'"
 ```
 
 ```text
@@ -336,7 +337,7 @@ programs on its X server (`DISPLAY` `:0`), Xwayland, which the display
 runs in a userland it makes the first time
 (`~/Library/Caches/fwe/xwayland`):
 
-<!-- example: guide-xterm, window "xterm" -->
+<!-- example: guide-xterm, window "xterm", text -->
 ```sh
 fwe -r ~/alpine apk add -q xeyes xterm font-dejavu
 fwe -r ~/alpine xterm -fa monospace
@@ -384,7 +385,7 @@ GPU with nothing set; `FWE_VULKAN_DRIVER`, in fwe's environment (not the
 session's), names another driver's manifest. (Alpine's `vulkan-tools`
 loads Vulkan's loader as it starts, without depending on it.)
 
-<!-- example: guide-vkcube, window 500x500 -->
+<!-- example: guide-vkcube, window "vkcube" 500x500 -->
 ```sh
 fwe -r ~/alpine apk add -q vulkan-tools vulkan-loader
 fwe -r ~/alpine vkcube
