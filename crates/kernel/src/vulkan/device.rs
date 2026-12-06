@@ -305,7 +305,10 @@ fn run(key: u32, arg: u64) -> i64 {
                 Ok(v) => format!("VkResult {}", v as i32),
                 Err(e) => format!("errno {e}"),
             };
-            crate::trace::note_to_file(&format!("vulkan: {name} failed: {how}"));
+            crate::trace::note_to_file(&format!(
+                "vulkan: {name} failed: {how}{}",
+                asked(index, &w)
+            ));
         }
     }
     match r {
@@ -315,6 +318,39 @@ fn run(key: u32, arg: u64) -> i64 {
         },
         Err(e) => -(e as i64),
     }
+}
+
+/// What a failed command asked, where it is a question whose answer can be
+/// no (an image format's support): its format, type, tiling, usage, flags
+/// and the structures chained to it, by `sType`.
+fn asked(index: usize, w: &[u64; MOST_ARGS]) -> String {
+    use crate::uaccess::read;
+    if index == cmd::vkGetPhysicalDeviceImageFormatProperties {
+        return format!(
+            " (format {}, type {}, tiling {}, usage {:#x}, flags {:#x})",
+            w[1], w[2], w[3], w[4], w[5]
+        );
+    }
+    if index != cmd::vkGetPhysicalDeviceImageFormatProperties2
+        && index != cmd::vkGetPhysicalDeviceImageFormatProperties2KHR
+    {
+        return String::new();
+    }
+    let field = |at: u64| read::<u32>(w[1] + at).unwrap_or(u32::MAX);
+    let mut chained = Vec::new();
+    let mut at = read::<u64>(w[1] + 8).unwrap_or(0);
+    while at != 0 && chained.len() < 16 {
+        chained.push(read::<u32>(at).unwrap_or(u32::MAX));
+        at = read::<u64>(at + 8).unwrap_or(0);
+    }
+    format!(
+        " (format {}, type {}, tiling {}, usage {:#x}, flags {:#x}, chained {chained:?})",
+        field(16),
+        field(20),
+        field(24),
+        field(28),
+        field(32)
+    )
 }
 
 /// The commands run and the time they took, by command, for `FWE_TIMING`.
