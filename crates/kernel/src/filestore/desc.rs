@@ -172,6 +172,22 @@ pub fn open(file: File, flags: u64, id: u64) -> Result<i32, i32> {
     Ok(fd)
 }
 
+/// [`open`], the descriptor fwe's own: in the reserved range, closed on
+/// exec ([`crate::fdtable::reserve`]), for a file fwe holds for the guest
+/// (a dma-buf's, while the GPU's memory of it lives).
+pub fn open_aside(file: File, flags: u64, id: u64) -> Result<i32, i32> {
+    let flags = flags | fwe_abi::fcntl::O_CLOEXEC;
+    // SAFETY: a NUL-terminated path; the descriptor is this call's.
+    let fd = unsafe { libc::open(c"/dev/null".as_ptr(), host_flags(flags)) };
+    if fd < 0 {
+        return Err(crate::host::errno_to_linux(crate::host::last_errno()));
+    }
+    let fd = crate::fdtable::reserve(fd)?;
+    adopt(fd, file, id, false);
+    sync(&[]);
+    Ok(fd)
+}
+
 /// The number of the description a re-executed fwe was handed its program
 /// on ([`adopt_exe`]): one no other description takes.
 const EXE_KEY: u32 = u32::MAX;

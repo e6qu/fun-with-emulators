@@ -1492,1367 +1492,1371 @@ int32_t fwe_host_vkBindImageMemory2KHR(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
     return (int32_t)fwe_vk_call(371, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
+int32_t fwe_host_vkGetImageDrmFormatModifierPropertiesEXT(void * a0, uint64_t a1, void * a2) {
+    uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
+    return (int32_t)fwe_vk_call(372, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+}
 int32_t fwe_host_vkCreateValidationCacheEXT(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(372, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(373, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyValidationCacheEXT(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(373, w, 3, 0);
+    fwe_vk_call(374, w, 3, 0);
 }
 int32_t fwe_host_vkMergeValidationCachesEXT(void * a0, uint64_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(374, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(375, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetValidationCacheDataEXT(void * a0, uint64_t a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(375, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(376, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdBindShadingRateImageNV(void * a0, uint64_t a1, int32_t a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uint32_t)a2};
-    fwe_vk_call(376, w, 3, 0);
+    fwe_vk_call(377, w, 3, 0);
 }
 void fwe_host_vkCmdSetViewportShadingRatePaletteNV(void * a0, uint32_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(377, w, 4, 0);
+    fwe_vk_call(378, w, 4, 0);
 }
 void fwe_host_vkCmdSetCoarseSampleOrderNV(void * a0, int32_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(378, w, 4, 0);
+    fwe_vk_call(379, w, 4, 0);
 }
 int32_t fwe_host_vkCreateAccelerationStructureNV(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(379, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(380, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyAccelerationStructureNV(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(380, w, 3, 0);
+    fwe_vk_call(381, w, 3, 0);
 }
 void fwe_host_vkGetAccelerationStructureMemoryRequirementsNV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(381, w, 3, 0);
+    fwe_vk_call(382, w, 3, 0);
 }
 int32_t fwe_host_vkBindAccelerationStructureMemoryNV(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(382, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(383, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdBuildAccelerationStructureNV(void * a0, void * a1, uint64_t a2, uint64_t a3, uint32_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8) {
     uint64_t w[9] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4, (uint64_t)a5, (uint64_t)a6, (uint64_t)a7, (uint64_t)a8};
-    fwe_vk_call(383, w, 9, 0);
+    fwe_vk_call(384, w, 9, 0);
 }
 void fwe_host_vkCmdCopyAccelerationStructureNV(void * a0, uint64_t a1, uint64_t a2, int32_t a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uint32_t)a3};
-    fwe_vk_call(384, w, 4, 0);
+    fwe_vk_call(385, w, 4, 0);
 }
 void fwe_host_vkCmdTraceRaysNV(void * a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9, uint64_t a10, uint64_t a11, uint32_t a12, uint32_t a13, uint32_t a14) {
     uint64_t w[15] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4, (uint64_t)a5, (uint64_t)a6, (uint64_t)a7, (uint64_t)a8, (uint64_t)a9, (uint64_t)a10, (uint64_t)a11, (uint64_t)a12, (uint64_t)a13, (uint64_t)a14};
-    fwe_vk_call(385, w, 15, 0);
+    fwe_vk_call(386, w, 15, 0);
 }
 int32_t fwe_host_vkCreateRayTracingPipelinesNV(void * a0, uint64_t a1, uint32_t a2, void * a3, void * a4, void * a5) {
     uint64_t w[6] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3, (uint64_t)(uintptr_t)a4, (uint64_t)(uintptr_t)a5};
-    return (int32_t)fwe_vk_call(386, w, 6, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(387, w, 6, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetRayTracingShaderGroupHandlesNV(void * a0, uint64_t a1, uint32_t a2, uint32_t a3, size_t a4, void * a5) {
     uint64_t w[6] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4, (uint64_t)(uintptr_t)a5};
-    return (int32_t)fwe_vk_call(387, w, 6, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(388, w, 6, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetAccelerationStructureHandleNV(void * a0, uint64_t a1, size_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(388, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(389, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdWriteAccelerationStructuresPropertiesNV(void * a0, uint32_t a1, void * a2, int32_t a3, uint64_t a4, uint32_t a5) {
     uint64_t w[6] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uint32_t)a3, (uint64_t)a4, (uint64_t)a5};
-    fwe_vk_call(389, w, 6, 0);
+    fwe_vk_call(390, w, 6, 0);
 }
 int32_t fwe_host_vkCompileDeferredNV(void * a0, uint64_t a1, uint32_t a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2};
-    return (int32_t)fwe_vk_call(390, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(391, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkGetDescriptorSetLayoutSupportKHR(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(391, w, 3, 0);
+    fwe_vk_call(392, w, 3, 0);
 }
 void fwe_host_vkCmdDrawIndirectCountKHR(void * a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint32_t a5, uint32_t a6) {
     uint64_t w[7] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4, (uint64_t)a5, (uint64_t)a6};
-    fwe_vk_call(392, w, 7, 0);
+    fwe_vk_call(393, w, 7, 0);
 }
 void fwe_host_vkCmdDrawIndexedIndirectCountKHR(void * a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint32_t a5, uint32_t a6) {
     uint64_t w[7] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4, (uint64_t)a5, (uint64_t)a6};
-    fwe_vk_call(393, w, 7, 0);
+    fwe_vk_call(394, w, 7, 0);
 }
 void fwe_host_vkCmdWriteBufferMarkerAMD(void * a0, int32_t a1, uint64_t a2, uint64_t a3, uint32_t a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4};
-    fwe_vk_call(394, w, 5, 0);
+    fwe_vk_call(395, w, 5, 0);
 }
 void fwe_host_vkCmdWriteBufferMarker2AMD(void * a0, uint64_t a1, uint64_t a2, uint64_t a3, uint32_t a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4};
-    fwe_vk_call(395, w, 5, 0);
+    fwe_vk_call(396, w, 5, 0);
 }
 int32_t fwe_host_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(396, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(397, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 int32_t fwe_host_vkGetCalibratedTimestampsEXT(void * a0, uint32_t a1, void * a2, void * a3, void * a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3, (uint64_t)(uintptr_t)a4};
-    return (int32_t)fwe_vk_call(397, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(398, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdDrawMeshTasksNV(void * a0, uint32_t a1, uint32_t a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2};
-    fwe_vk_call(398, w, 3, 0);
+    fwe_vk_call(399, w, 3, 0);
 }
 void fwe_host_vkCmdDrawMeshTasksIndirectNV(void * a0, uint64_t a1, uint64_t a2, uint32_t a3, uint32_t a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4};
-    fwe_vk_call(399, w, 5, 0);
+    fwe_vk_call(400, w, 5, 0);
 }
 void fwe_host_vkCmdDrawMeshTasksIndirectCountNV(void * a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint32_t a5, uint32_t a6) {
     uint64_t w[7] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4, (uint64_t)a5, (uint64_t)a6};
-    fwe_vk_call(400, w, 7, 0);
+    fwe_vk_call(401, w, 7, 0);
 }
 void fwe_host_vkCmdSetExclusiveScissorEnableNV(void * a0, uint32_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(401, w, 4, 0);
+    fwe_vk_call(402, w, 4, 0);
 }
 void fwe_host_vkCmdSetExclusiveScissorNV(void * a0, uint32_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(402, w, 4, 0);
+    fwe_vk_call(403, w, 4, 0);
 }
 void fwe_host_vkCmdSetCheckpointNV(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(403, w, 2, 0);
+    fwe_vk_call(404, w, 2, 0);
 }
 void fwe_host_vkGetQueueCheckpointDataNV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(404, w, 3, 0);
+    fwe_vk_call(405, w, 3, 0);
 }
 void fwe_host_vkGetQueueCheckpointData2NV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(405, w, 3, 0);
+    fwe_vk_call(406, w, 3, 0);
 }
 int32_t fwe_host_vkGetSemaphoreCounterValueKHR(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(406, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(407, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkWaitSemaphoresKHR(void * a0, void * a1, uint64_t a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)a2};
     w[2] = fwe_vk_deadline(a2);
-    return (int32_t)fwe_vk_call(407, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(408, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkSignalSemaphoreKHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (int32_t)fwe_vk_call(408, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(409, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkInitializePerformanceApiINTEL(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (int32_t)fwe_vk_call(409, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(410, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkUninitializePerformanceApiINTEL(void * a0) {
     uint64_t w[1] = {(uint64_t)(uintptr_t)a0};
-    fwe_vk_call(410, w, 1, 0);
+    fwe_vk_call(411, w, 1, 0);
 }
 int32_t fwe_host_vkCmdSetPerformanceMarkerINTEL(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (int32_t)fwe_vk_call(411, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(412, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkCmdSetPerformanceStreamMarkerINTEL(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (int32_t)fwe_vk_call(412, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(413, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkCmdSetPerformanceOverrideINTEL(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (int32_t)fwe_vk_call(413, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(414, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkAcquirePerformanceConfigurationINTEL(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(414, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(415, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkReleasePerformanceConfigurationINTEL(void * a0, uint64_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    return (int32_t)fwe_vk_call(415, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(416, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkQueueSetPerformanceConfigurationINTEL(void * a0, uint64_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    return (int32_t)fwe_vk_call(416, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(417, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetPerformanceParameterINTEL(void * a0, int32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(417, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(418, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetPhysicalDeviceFragmentShadingRatesKHR(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(418, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(419, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 void fwe_host_vkCmdSetFragmentShadingRateKHR(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(419, w, 3, 0);
+    fwe_vk_call(420, w, 3, 0);
 }
 void fwe_host_vkCmdSetRenderingAttachmentLocationsKHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(420, w, 2, 0);
+    fwe_vk_call(421, w, 2, 0);
 }
 void fwe_host_vkCmdSetRenderingInputAttachmentIndicesKHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(421, w, 2, 0);
+    fwe_vk_call(422, w, 2, 0);
 }
 uint64_t fwe_host_vkGetBufferDeviceAddressEXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (uint64_t)fwe_vk_call(422, w, 2, 0);
+    return (uint64_t)fwe_vk_call(423, w, 2, 0);
 }
 int32_t fwe_host_vkGetPhysicalDeviceCooperativeMatrixPropertiesNV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(423, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(424, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 int32_t fwe_host_vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(424, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(425, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 int32_t fwe_host_vkCreateHeadlessSurfaceEXT(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(425, w, 4, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(426, w, 4, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 uint64_t fwe_host_vkGetBufferDeviceAddressKHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (uint64_t)fwe_vk_call(426, w, 2, 0);
+    return (uint64_t)fwe_vk_call(427, w, 2, 0);
 }
 uint64_t fwe_host_vkGetBufferOpaqueCaptureAddressKHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (uint64_t)fwe_vk_call(427, w, 2, 0);
+    return (uint64_t)fwe_vk_call(428, w, 2, 0);
 }
 uint64_t fwe_host_vkGetDeviceMemoryOpaqueCaptureAddressKHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (uint64_t)fwe_vk_call(428, w, 2, 0);
+    return (uint64_t)fwe_vk_call(429, w, 2, 0);
 }
 void fwe_host_vkCmdSetLineStippleEXT(void * a0, uint32_t a1, uint16_t a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2};
-    fwe_vk_call(429, w, 3, 0);
+    fwe_vk_call(430, w, 3, 0);
 }
 void fwe_host_vkResetQueryPoolEXT(void * a0, uint64_t a1, uint32_t a2, uint32_t a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3};
-    fwe_vk_call(430, w, 4, 0);
+    fwe_vk_call(431, w, 4, 0);
 }
 void fwe_host_vkCmdSetCullModeEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(431, w, 2, 0);
+    fwe_vk_call(432, w, 2, 0);
 }
 void fwe_host_vkCmdSetFrontFaceEXT(void * a0, int32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1};
-    fwe_vk_call(432, w, 2, 0);
+    fwe_vk_call(433, w, 2, 0);
 }
 void fwe_host_vkCmdSetPrimitiveTopologyEXT(void * a0, int32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1};
-    fwe_vk_call(433, w, 2, 0);
+    fwe_vk_call(434, w, 2, 0);
 }
 void fwe_host_vkCmdSetViewportWithCountEXT(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(434, w, 3, 0);
+    fwe_vk_call(435, w, 3, 0);
 }
 void fwe_host_vkCmdSetScissorWithCountEXT(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(435, w, 3, 0);
+    fwe_vk_call(436, w, 3, 0);
 }
 void fwe_host_vkCmdBindVertexBuffers2EXT(void * a0, uint32_t a1, uint32_t a2, void * a3, void * a4, void * a5, void * a6) {
     uint64_t w[7] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3, (uint64_t)(uintptr_t)a4, (uint64_t)(uintptr_t)a5, (uint64_t)(uintptr_t)a6};
-    fwe_vk_call(436, w, 7, 0);
+    fwe_vk_call(437, w, 7, 0);
 }
 void fwe_host_vkCmdSetDepthTestEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(437, w, 2, 0);
+    fwe_vk_call(438, w, 2, 0);
 }
 void fwe_host_vkCmdSetDepthWriteEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(438, w, 2, 0);
+    fwe_vk_call(439, w, 2, 0);
 }
 void fwe_host_vkCmdSetDepthCompareOpEXT(void * a0, int32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1};
-    fwe_vk_call(439, w, 2, 0);
+    fwe_vk_call(440, w, 2, 0);
 }
 void fwe_host_vkCmdSetDepthBoundsTestEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(440, w, 2, 0);
+    fwe_vk_call(441, w, 2, 0);
 }
 void fwe_host_vkCmdSetStencilTestEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(441, w, 2, 0);
+    fwe_vk_call(442, w, 2, 0);
 }
 void fwe_host_vkCmdSetStencilOpEXT(void * a0, uint32_t a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5) {
     uint64_t w[6] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uint32_t)a2, (uint64_t)(uint32_t)a3, (uint64_t)(uint32_t)a4, (uint64_t)(uint32_t)a5};
-    fwe_vk_call(442, w, 6, 0);
+    fwe_vk_call(443, w, 6, 0);
 }
 int32_t fwe_host_vkCreateDeferredOperationKHR(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(443, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(444, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyDeferredOperationKHR(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(444, w, 3, 0);
+    fwe_vk_call(445, w, 3, 0);
 }
 uint32_t fwe_host_vkGetDeferredOperationMaxConcurrencyKHR(void * a0, uint64_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    return (uint32_t)fwe_vk_call(445, w, 2, 0);
+    return (uint32_t)fwe_vk_call(446, w, 2, 0);
 }
 int32_t fwe_host_vkGetDeferredOperationResultKHR(void * a0, uint64_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    return (int32_t)fwe_vk_call(446, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(447, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkDeferredOperationJoinKHR(void * a0, uint64_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    return (int32_t)fwe_vk_call(447, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(448, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetPipelineExecutablePropertiesKHR(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(448, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(449, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetPipelineExecutableStatisticsKHR(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(449, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(450, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetPipelineExecutableInternalRepresentationsKHR(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(450, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(451, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkCopyMemoryToImageEXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (int32_t)fwe_vk_call(451, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(452, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkCopyImageToMemoryEXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (int32_t)fwe_vk_call(452, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(453, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkCopyImageToImageEXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (int32_t)fwe_vk_call(453, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(454, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkTransitionImageLayoutEXT(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(454, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(455, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkGetImageSubresourceLayout2EXT(void * a0, uint64_t a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(455, w, 4, 0);
+    fwe_vk_call(456, w, 4, 0);
 }
 int32_t fwe_host_vkMapMemory2KHR(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(456, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(457, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkUnmapMemory2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (int32_t)fwe_vk_call(457, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(458, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkGetGeneratedCommandsMemoryRequirementsNV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(458, w, 3, 0);
+    fwe_vk_call(459, w, 3, 0);
 }
 void fwe_host_vkCmdPreprocessGeneratedCommandsNV(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(459, w, 2, 0);
+    fwe_vk_call(460, w, 2, 0);
 }
 void fwe_host_vkCmdExecuteGeneratedCommandsNV(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(460, w, 3, 0);
+    fwe_vk_call(461, w, 3, 0);
 }
 void fwe_host_vkCmdBindPipelineShaderGroupNV(void * a0, int32_t a1, uint64_t a2, uint32_t a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1, (uint64_t)a2, (uint64_t)a3};
-    fwe_vk_call(461, w, 4, 0);
+    fwe_vk_call(462, w, 4, 0);
 }
 int32_t fwe_host_vkCreateIndirectCommandsLayoutNV(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(462, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(463, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyIndirectCommandsLayoutNV(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(463, w, 3, 0);
+    fwe_vk_call(464, w, 3, 0);
 }
 void fwe_host_vkCmdSetDepthBias2EXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(464, w, 2, 0);
+    fwe_vk_call(465, w, 2, 0);
 }
 int32_t fwe_host_vkCreatePrivateDataSlotEXT(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(465, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(466, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyPrivateDataSlotEXT(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(466, w, 3, 0);
+    fwe_vk_call(467, w, 3, 0);
 }
 int32_t fwe_host_vkSetPrivateDataEXT(void * a0, int32_t a1, uint64_t a2, uint64_t a3, uint64_t a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4};
-    return (int32_t)fwe_vk_call(467, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(468, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkGetPrivateDataEXT(void * a0, int32_t a1, uint64_t a2, uint64_t a3, void * a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)(uintptr_t)a4};
-    fwe_vk_call(468, w, 5, 0);
+    fwe_vk_call(469, w, 5, 0);
 }
 int32_t fwe_host_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(469, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(470, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 int32_t fwe_host_vkGetEncodedVideoSessionParametersKHR(void * a0, void * a1, void * a2, void * a3, void * a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3, (uint64_t)(uintptr_t)a4};
-    return (int32_t)fwe_vk_call(470, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(471, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdEncodeVideoKHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(471, w, 2, 0);
+    fwe_vk_call(472, w, 2, 0);
 }
 int32_t fwe_host_vkQueueSetPerfHintQCOM(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (int32_t)fwe_vk_call(472, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(473, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdDispatchTileQCOM(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(473, w, 2, 0);
+    fwe_vk_call(474, w, 2, 0);
 }
 void fwe_host_vkCmdBeginPerTileExecutionQCOM(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(474, w, 2, 0);
+    fwe_vk_call(475, w, 2, 0);
 }
 void fwe_host_vkCmdEndPerTileExecutionQCOM(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(475, w, 2, 0);
+    fwe_vk_call(476, w, 2, 0);
 }
 void fwe_host_vkSetLatencySleepModeLegacyNV(void * a0, uint32_t a1, uint32_t a2, uint32_t a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3};
-    fwe_vk_call(476, w, 4, 0);
+    fwe_vk_call(477, w, 4, 0);
 }
 void fwe_host_vkLatencySleepLegacyNV(void * a0, uint64_t a1, uint64_t a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2};
-    fwe_vk_call(477, w, 3, 0);
+    fwe_vk_call(478, w, 3, 0);
 }
 void fwe_host_vkSetLatencyMarkerLegacyNV(void * a0, uint64_t a1, uint32_t a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2};
-    fwe_vk_call(478, w, 3, 0);
+    fwe_vk_call(479, w, 3, 0);
 }
 void fwe_host_vkGetLatencyTimingsLegacyNV(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(479, w, 2, 0);
+    fwe_vk_call(480, w, 2, 0);
 }
 void fwe_host_vkQueueNotifyOutOfBandLegacyNV(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(480, w, 2, 0);
+    fwe_vk_call(481, w, 2, 0);
 }
 void fwe_host_vkGetSleepStatusLegacyNV(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(481, w, 2, 0);
+    fwe_vk_call(482, w, 2, 0);
 }
 void fwe_host_vkShutdownLatencyDeviceLegacyNV(void * a0) {
     uint64_t w[1] = {(uint64_t)(uintptr_t)a0};
-    fwe_vk_call(482, w, 1, 0);
+    fwe_vk_call(483, w, 1, 0);
 }
 void fwe_host_vkCmdSetEvent2KHR(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(483, w, 3, 0);
+    fwe_vk_call(484, w, 3, 0);
 }
 void fwe_host_vkCmdResetEvent2KHR(void * a0, uint64_t a1, uint64_t a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2};
-    fwe_vk_call(484, w, 3, 0);
+    fwe_vk_call(485, w, 3, 0);
 }
 void fwe_host_vkCmdWaitEvents2KHR(void * a0, uint32_t a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(485, w, 4, 0);
+    fwe_vk_call(486, w, 4, 0);
 }
 void fwe_host_vkCmdPipelineBarrier2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(486, w, 2, 0);
+    fwe_vk_call(487, w, 2, 0);
 }
 void fwe_host_vkCmdWriteTimestamp2KHR(void * a0, uint64_t a1, uint64_t a2, uint32_t a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3};
-    fwe_vk_call(487, w, 4, 0);
+    fwe_vk_call(488, w, 4, 0);
 }
 int32_t fwe_host_vkQueueSubmit2KHR(void * a0, uint32_t a1, void * a2, uint64_t a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)a3};
-    return (int32_t)fwe_vk_call(488, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(489, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkGetDescriptorSetLayoutSizeEXT(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(489, w, 3, 0);
+    fwe_vk_call(490, w, 3, 0);
 }
 void fwe_host_vkGetDescriptorSetLayoutBindingOffsetEXT(void * a0, uint64_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(490, w, 4, 0);
+    fwe_vk_call(491, w, 4, 0);
 }
 void fwe_host_vkGetDescriptorEXT(void * a0, void * a1, size_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(491, w, 4, 0);
+    fwe_vk_call(492, w, 4, 0);
 }
 void fwe_host_vkCmdBindDescriptorBuffersEXT(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(492, w, 3, 0);
+    fwe_vk_call(493, w, 3, 0);
 }
 void fwe_host_vkCmdSetDescriptorBufferOffsetsEXT(void * a0, int32_t a1, uint64_t a2, uint32_t a3, uint32_t a4, void * a5, void * a6) {
     uint64_t w[7] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4, (uint64_t)(uintptr_t)a5, (uint64_t)(uintptr_t)a6};
-    fwe_vk_call(493, w, 7, 0);
+    fwe_vk_call(494, w, 7, 0);
 }
 void fwe_host_vkCmdBindDescriptorBufferEmbeddedSamplersEXT(void * a0, int32_t a1, uint64_t a2, uint32_t a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1, (uint64_t)a2, (uint64_t)a3};
-    fwe_vk_call(494, w, 4, 0);
+    fwe_vk_call(495, w, 4, 0);
 }
 int32_t fwe_host_vkGetBufferOpaqueCaptureDescriptorDataEXT(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(495, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(496, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetImageOpaqueCaptureDescriptorDataEXT(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(496, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(497, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetImageViewOpaqueCaptureDescriptorDataEXT(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(497, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(498, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetSamplerOpaqueCaptureDescriptorDataEXT(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(498, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(499, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(499, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(500, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdBindIndexBuffer3KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(500, w, 2, 0);
+    fwe_vk_call(501, w, 2, 0);
 }
 void fwe_host_vkCmdBindVertexBuffers3KHR(void * a0, uint32_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(501, w, 4, 0);
+    fwe_vk_call(502, w, 4, 0);
 }
 void fwe_host_vkCmdDrawIndirect2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(502, w, 2, 0);
+    fwe_vk_call(503, w, 2, 0);
 }
 void fwe_host_vkCmdDrawIndexedIndirect2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(503, w, 2, 0);
+    fwe_vk_call(504, w, 2, 0);
 }
 void fwe_host_vkCmdDispatchIndirect2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(504, w, 2, 0);
+    fwe_vk_call(505, w, 2, 0);
 }
 void fwe_host_vkCmdCopyMemoryKHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(505, w, 2, 0);
+    fwe_vk_call(506, w, 2, 0);
 }
 void fwe_host_vkCmdCopyMemoryToImageKHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(506, w, 2, 0);
+    fwe_vk_call(507, w, 2, 0);
 }
 void fwe_host_vkCmdCopyImageToMemoryKHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(507, w, 2, 0);
+    fwe_vk_call(508, w, 2, 0);
 }
 void fwe_host_vkCmdUpdateMemoryKHR(void * a0, void * a1, uint32_t a2, uint64_t a3, void * a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)(uintptr_t)a4};
-    fwe_vk_call(508, w, 5, 0);
+    fwe_vk_call(509, w, 5, 0);
 }
 void fwe_host_vkCmdFillMemoryKHR(void * a0, void * a1, uint32_t a2, uint32_t a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)a2, (uint64_t)a3};
-    fwe_vk_call(509, w, 4, 0);
+    fwe_vk_call(510, w, 4, 0);
 }
 void fwe_host_vkCmdCopyQueryPoolResultsToMemoryKHR(void * a0, uint64_t a1, uint32_t a2, uint32_t a3, void * a4, uint32_t a5, uint32_t a6) {
     uint64_t w[7] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)(uintptr_t)a4, (uint64_t)a5, (uint64_t)a6};
-    fwe_vk_call(510, w, 7, 0);
+    fwe_vk_call(511, w, 7, 0);
 }
 void fwe_host_vkCmdDrawIndirectCount2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(511, w, 2, 0);
+    fwe_vk_call(512, w, 2, 0);
 }
 void fwe_host_vkCmdDrawIndexedIndirectCount2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(512, w, 2, 0);
+    fwe_vk_call(513, w, 2, 0);
 }
 void fwe_host_vkCmdBeginConditionalRendering2EXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(513, w, 2, 0);
+    fwe_vk_call(514, w, 2, 0);
 }
 void fwe_host_vkCmdBindTransformFeedbackBuffers2EXT(void * a0, uint32_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(514, w, 4, 0);
+    fwe_vk_call(515, w, 4, 0);
 }
 void fwe_host_vkCmdBeginTransformFeedback2EXT(void * a0, uint32_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(515, w, 4, 0);
+    fwe_vk_call(516, w, 4, 0);
 }
 void fwe_host_vkCmdEndTransformFeedback2EXT(void * a0, uint32_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(516, w, 4, 0);
+    fwe_vk_call(517, w, 4, 0);
 }
 void fwe_host_vkCmdDrawIndirectByteCount2EXT(void * a0, uint32_t a1, uint32_t a2, void * a3, uint32_t a4, uint32_t a5) {
     uint64_t w[6] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3, (uint64_t)a4, (uint64_t)a5};
-    fwe_vk_call(517, w, 6, 0);
+    fwe_vk_call(518, w, 6, 0);
 }
 void fwe_host_vkCmdDrawMeshTasksIndirect2EXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(518, w, 2, 0);
+    fwe_vk_call(519, w, 2, 0);
 }
 void fwe_host_vkCmdDrawMeshTasksIndirectCount2EXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(519, w, 2, 0);
+    fwe_vk_call(520, w, 2, 0);
 }
 void fwe_host_vkCmdWriteMarkerToMemoryAMD(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(520, w, 2, 0);
+    fwe_vk_call(521, w, 2, 0);
 }
 int32_t fwe_host_vkCreateAccelerationStructure2KHR(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(521, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(522, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdSetFragmentShadingRateEnumNV(void * a0, int32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(522, w, 3, 0);
+    fwe_vk_call(523, w, 3, 0);
 }
 void fwe_host_vkCmdDrawMeshTasksEXT(void * a0, uint32_t a1, uint32_t a2, uint32_t a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3};
-    fwe_vk_call(523, w, 4, 0);
+    fwe_vk_call(524, w, 4, 0);
 }
 void fwe_host_vkCmdDrawMeshTasksIndirectEXT(void * a0, uint64_t a1, uint64_t a2, uint32_t a3, uint32_t a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4};
-    fwe_vk_call(524, w, 5, 0);
+    fwe_vk_call(525, w, 5, 0);
 }
 void fwe_host_vkCmdDrawMeshTasksIndirectCountEXT(void * a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint32_t a5, uint32_t a6) {
     uint64_t w[7] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4, (uint64_t)a5, (uint64_t)a6};
-    fwe_vk_call(525, w, 7, 0);
+    fwe_vk_call(526, w, 7, 0);
 }
 void fwe_host_vkCmdCopyBuffer2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(526, w, 2, 0);
+    fwe_vk_call(527, w, 2, 0);
 }
 void fwe_host_vkCmdCopyImage2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(527, w, 2, 0);
+    fwe_vk_call(528, w, 2, 0);
 }
 void fwe_host_vkCmdCopyBufferToImage2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(528, w, 2, 0);
+    fwe_vk_call(529, w, 2, 0);
 }
 void fwe_host_vkCmdCopyImageToBuffer2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(529, w, 2, 0);
+    fwe_vk_call(530, w, 2, 0);
 }
 void fwe_host_vkCmdBlitImage2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(530, w, 2, 0);
+    fwe_vk_call(531, w, 2, 0);
 }
 void fwe_host_vkCmdResolveImage2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(531, w, 2, 0);
+    fwe_vk_call(532, w, 2, 0);
 }
 int32_t fwe_host_vkGetDeviceFaultInfoEXT(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(532, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(533, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdSetVertexInputEXT(void * a0, uint32_t a1, void * a2, uint32_t a3, void * a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)a3, (uint64_t)(uintptr_t)a4};
-    fwe_vk_call(533, w, 5, 0);
+    fwe_vk_call(534, w, 5, 0);
 }
 int32_t fwe_host_vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(534, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(535, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdSubpassShadingHUAWEI(void * a0) {
     uint64_t w[1] = {(uint64_t)(uintptr_t)a0};
-    fwe_vk_call(535, w, 1, 0);
+    fwe_vk_call(536, w, 1, 0);
 }
 void fwe_host_vkCmdBindInvocationMaskHUAWEI(void * a0, uint64_t a1, int32_t a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uint32_t)a2};
-    fwe_vk_call(536, w, 3, 0);
+    fwe_vk_call(537, w, 3, 0);
 }
 int32_t fwe_host_vkGetMemoryRemoteAddressNV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(537, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(538, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetPipelinePropertiesEXT(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(538, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(539, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdSetPatchControlPointsEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(539, w, 2, 0);
+    fwe_vk_call(540, w, 2, 0);
 }
 void fwe_host_vkCmdSetRasterizerDiscardEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(540, w, 2, 0);
+    fwe_vk_call(541, w, 2, 0);
 }
 void fwe_host_vkCmdSetDepthBiasEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(541, w, 2, 0);
+    fwe_vk_call(542, w, 2, 0);
 }
 void fwe_host_vkCmdSetLogicOpEXT(void * a0, int32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1};
-    fwe_vk_call(542, w, 2, 0);
+    fwe_vk_call(543, w, 2, 0);
 }
 void fwe_host_vkCmdSetPrimitiveRestartEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(543, w, 2, 0);
+    fwe_vk_call(544, w, 2, 0);
 }
 void fwe_host_vkCmdSetColorWriteEnableEXT(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(544, w, 3, 0);
+    fwe_vk_call(545, w, 3, 0);
 }
 void fwe_host_vkCmdTraceRaysIndirect2KHR(void * a0, uint64_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(545, w, 2, 0);
+    fwe_vk_call(546, w, 2, 0);
 }
 void fwe_host_vkCmdDrawMultiEXT(void * a0, uint32_t a1, void * a2, uint32_t a3, uint32_t a4, uint32_t a5) {
     uint64_t w[6] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)a3, (uint64_t)a4, (uint64_t)a5};
-    fwe_vk_call(546, w, 6, 0);
+    fwe_vk_call(547, w, 6, 0);
 }
 void fwe_host_vkCmdDrawMultiIndexedEXT(void * a0, uint32_t a1, void * a2, uint32_t a3, uint32_t a4, uint32_t a5, void * a6) {
     uint64_t w[7] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)a3, (uint64_t)a4, (uint64_t)a5, (uint64_t)(uintptr_t)a6};
-    fwe_vk_call(547, w, 7, 0);
+    fwe_vk_call(548, w, 7, 0);
 }
 int32_t fwe_host_vkCreateMicromapEXT(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(548, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(549, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyMicromapEXT(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(549, w, 3, 0);
+    fwe_vk_call(550, w, 3, 0);
 }
 void fwe_host_vkCmdBuildMicromapsEXT(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(550, w, 3, 0);
+    fwe_vk_call(551, w, 3, 0);
 }
 int32_t fwe_host_vkBuildMicromapsEXT(void * a0, uint64_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(551, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(552, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkCopyMicromapEXT(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(552, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(553, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkCopyMicromapToMemoryEXT(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(553, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(554, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkCopyMemoryToMicromapEXT(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(554, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(555, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkWriteMicromapsPropertiesEXT(void * a0, uint32_t a1, void * a2, int32_t a3, size_t a4, void * a5, size_t a6) {
     uint64_t w[7] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uint32_t)a3, (uint64_t)a4, (uint64_t)(uintptr_t)a5, (uint64_t)a6};
-    return (int32_t)fwe_vk_call(555, w, 7, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(556, w, 7, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdCopyMicromapEXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(556, w, 2, 0);
+    fwe_vk_call(557, w, 2, 0);
 }
 void fwe_host_vkCmdCopyMicromapToMemoryEXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(557, w, 2, 0);
+    fwe_vk_call(558, w, 2, 0);
 }
 void fwe_host_vkCmdCopyMemoryToMicromapEXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(558, w, 2, 0);
+    fwe_vk_call(559, w, 2, 0);
 }
 void fwe_host_vkCmdWriteMicromapsPropertiesEXT(void * a0, uint32_t a1, void * a2, int32_t a3, uint64_t a4, uint32_t a5) {
     uint64_t w[6] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uint32_t)a3, (uint64_t)a4, (uint64_t)a5};
-    fwe_vk_call(559, w, 6, 0);
+    fwe_vk_call(560, w, 6, 0);
 }
 void fwe_host_vkGetDeviceMicromapCompatibilityEXT(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(560, w, 3, 0);
+    fwe_vk_call(561, w, 3, 0);
 }
 void fwe_host_vkGetMicromapBuildSizesEXT(void * a0, int32_t a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(561, w, 4, 0);
+    fwe_vk_call(562, w, 4, 0);
 }
 void fwe_host_vkCmdDrawClusterHUAWEI(void * a0, uint32_t a1, uint32_t a2, uint32_t a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3};
-    fwe_vk_call(562, w, 4, 0);
+    fwe_vk_call(563, w, 4, 0);
 }
 void fwe_host_vkCmdDrawClusterIndirectHUAWEI(void * a0, uint64_t a1, uint64_t a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2};
-    fwe_vk_call(563, w, 3, 0);
+    fwe_vk_call(564, w, 3, 0);
 }
 void fwe_host_vkSetDeviceMemoryPriorityEXT(void * a0, uint64_t a1, float a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, fwe_f32_bits(a2)};
-    fwe_vk_call(564, w, 3, 0);
+    fwe_vk_call(565, w, 3, 0);
 }
 void fwe_host_vkGetDeviceBufferMemoryRequirementsKHR(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(565, w, 3, 0);
+    fwe_vk_call(566, w, 3, 0);
 }
 void fwe_host_vkGetDeviceImageMemoryRequirementsKHR(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(566, w, 3, 0);
+    fwe_vk_call(567, w, 3, 0);
 }
 void fwe_host_vkGetDeviceImageSparseMemoryRequirementsKHR(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(567, w, 4, 0);
+    fwe_vk_call(568, w, 4, 0);
 }
 void fwe_host_vkCmdSetDispatchParametersARM(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(568, w, 2, 0);
+    fwe_vk_call(569, w, 2, 0);
 }
 void fwe_host_vkGetDescriptorSetLayoutHostMappingInfoVALVE(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(569, w, 3, 0);
+    fwe_vk_call(570, w, 3, 0);
 }
 void fwe_host_vkGetDescriptorSetHostMappingVALVE(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(570, w, 3, 0);
+    fwe_vk_call(571, w, 3, 0);
 }
 void fwe_host_vkCmdCopyMemoryIndirectNV(void * a0, uint64_t a1, uint32_t a2, uint32_t a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3};
-    fwe_vk_call(571, w, 4, 0);
+    fwe_vk_call(572, w, 4, 0);
 }
 void fwe_host_vkCmdCopyMemoryToImageIndirectNV(void * a0, uint64_t a1, uint32_t a2, uint32_t a3, uint64_t a4, int32_t a5, void * a6) {
     uint64_t w[7] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4, (uint64_t)(uint32_t)a5, (uint64_t)(uintptr_t)a6};
-    fwe_vk_call(572, w, 7, 0);
+    fwe_vk_call(573, w, 7, 0);
 }
 void fwe_host_vkCmdDecompressMemoryNV(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(573, w, 3, 0);
+    fwe_vk_call(574, w, 3, 0);
 }
 void fwe_host_vkCmdDecompressMemoryIndirectCountNV(void * a0, uint64_t a1, uint64_t a2, uint32_t a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3};
-    fwe_vk_call(574, w, 4, 0);
+    fwe_vk_call(575, w, 4, 0);
 }
 void fwe_host_vkGetPipelineIndirectMemoryRequirementsNV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(575, w, 3, 0);
+    fwe_vk_call(576, w, 3, 0);
 }
 void fwe_host_vkCmdUpdatePipelineIndirectBufferNV(void * a0, int32_t a1, uint64_t a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1, (uint64_t)a2};
-    fwe_vk_call(576, w, 3, 0);
+    fwe_vk_call(577, w, 3, 0);
 }
 uint64_t fwe_host_vkGetPipelineIndirectDeviceAddressNV(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (uint64_t)fwe_vk_call(577, w, 2, 0);
+    return (uint64_t)fwe_vk_call(578, w, 2, 0);
 }
 void fwe_host_vkCmdSetDepthClampEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(578, w, 2, 0);
+    fwe_vk_call(579, w, 2, 0);
 }
 void fwe_host_vkCmdSetPolygonModeEXT(void * a0, int32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1};
-    fwe_vk_call(579, w, 2, 0);
+    fwe_vk_call(580, w, 2, 0);
 }
 void fwe_host_vkCmdSetRasterizationSamplesEXT(void * a0, int32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1};
-    fwe_vk_call(580, w, 2, 0);
+    fwe_vk_call(581, w, 2, 0);
 }
 void fwe_host_vkCmdSetSampleMaskEXT(void * a0, int32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(581, w, 3, 0);
+    fwe_vk_call(582, w, 3, 0);
 }
 void fwe_host_vkCmdSetAlphaToCoverageEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(582, w, 2, 0);
+    fwe_vk_call(583, w, 2, 0);
 }
 void fwe_host_vkCmdSetAlphaToOneEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(583, w, 2, 0);
+    fwe_vk_call(584, w, 2, 0);
 }
 void fwe_host_vkCmdSetLogicOpEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(584, w, 2, 0);
+    fwe_vk_call(585, w, 2, 0);
 }
 void fwe_host_vkCmdSetColorBlendEnableEXT(void * a0, uint32_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(585, w, 4, 0);
+    fwe_vk_call(586, w, 4, 0);
 }
 void fwe_host_vkCmdSetColorBlendEquationEXT(void * a0, uint32_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(586, w, 4, 0);
+    fwe_vk_call(587, w, 4, 0);
 }
 void fwe_host_vkCmdSetColorWriteMaskEXT(void * a0, uint32_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(587, w, 4, 0);
+    fwe_vk_call(588, w, 4, 0);
 }
 void fwe_host_vkCmdSetTessellationDomainOriginEXT(void * a0, int32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1};
-    fwe_vk_call(588, w, 2, 0);
+    fwe_vk_call(589, w, 2, 0);
 }
 void fwe_host_vkCmdSetRasterizationStreamEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(589, w, 2, 0);
+    fwe_vk_call(590, w, 2, 0);
 }
 void fwe_host_vkCmdSetConservativeRasterizationModeEXT(void * a0, int32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1};
-    fwe_vk_call(590, w, 2, 0);
+    fwe_vk_call(591, w, 2, 0);
 }
 void fwe_host_vkCmdSetExtraPrimitiveOverestimationSizeEXT(void * a0, float a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, fwe_f32_bits(a1)};
-    fwe_vk_call(591, w, 2, 0);
+    fwe_vk_call(592, w, 2, 0);
 }
 void fwe_host_vkCmdSetDepthClipEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(592, w, 2, 0);
+    fwe_vk_call(593, w, 2, 0);
 }
 void fwe_host_vkCmdSetSampleLocationsEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(593, w, 2, 0);
+    fwe_vk_call(594, w, 2, 0);
 }
 void fwe_host_vkCmdSetColorBlendAdvancedEXT(void * a0, uint32_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(594, w, 4, 0);
+    fwe_vk_call(595, w, 4, 0);
 }
 void fwe_host_vkCmdSetProvokingVertexModeEXT(void * a0, int32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1};
-    fwe_vk_call(595, w, 2, 0);
+    fwe_vk_call(596, w, 2, 0);
 }
 void fwe_host_vkCmdSetLineRasterizationModeEXT(void * a0, int32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1};
-    fwe_vk_call(596, w, 2, 0);
+    fwe_vk_call(597, w, 2, 0);
 }
 void fwe_host_vkCmdSetLineStippleEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(597, w, 2, 0);
+    fwe_vk_call(598, w, 2, 0);
 }
 void fwe_host_vkCmdSetDepthClipNegativeOneToOneEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(598, w, 2, 0);
+    fwe_vk_call(599, w, 2, 0);
 }
 void fwe_host_vkCmdSetViewportWScalingEnableNV(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(599, w, 2, 0);
+    fwe_vk_call(600, w, 2, 0);
 }
 void fwe_host_vkCmdSetViewportSwizzleNV(void * a0, uint32_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(600, w, 4, 0);
+    fwe_vk_call(601, w, 4, 0);
 }
 void fwe_host_vkCmdSetCoverageToColorEnableNV(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(601, w, 2, 0);
+    fwe_vk_call(602, w, 2, 0);
 }
 void fwe_host_vkCmdSetCoverageToColorLocationNV(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(602, w, 2, 0);
+    fwe_vk_call(603, w, 2, 0);
 }
 void fwe_host_vkCmdSetCoverageModulationModeNV(void * a0, int32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1};
-    fwe_vk_call(603, w, 2, 0);
+    fwe_vk_call(604, w, 2, 0);
 }
 void fwe_host_vkCmdSetCoverageModulationTableEnableNV(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(604, w, 2, 0);
+    fwe_vk_call(605, w, 2, 0);
 }
 void fwe_host_vkCmdSetCoverageModulationTableNV(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(605, w, 3, 0);
+    fwe_vk_call(606, w, 3, 0);
 }
 void fwe_host_vkCmdSetShadingRateImageEnableNV(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(606, w, 2, 0);
+    fwe_vk_call(607, w, 2, 0);
 }
 void fwe_host_vkCmdSetRepresentativeFragmentTestEnableNV(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(607, w, 2, 0);
+    fwe_vk_call(608, w, 2, 0);
 }
 void fwe_host_vkCmdSetCoverageReductionModeNV(void * a0, int32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1};
-    fwe_vk_call(608, w, 2, 0);
+    fwe_vk_call(609, w, 2, 0);
 }
 int32_t fwe_host_vkCreateTensorARM(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(609, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(610, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyTensorARM(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(610, w, 3, 0);
+    fwe_vk_call(611, w, 3, 0);
 }
 int32_t fwe_host_vkCreateTensorViewARM(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(611, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(612, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyTensorViewARM(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(612, w, 3, 0);
+    fwe_vk_call(613, w, 3, 0);
 }
 void fwe_host_vkGetTensorMemoryRequirementsARM(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(613, w, 3, 0);
+    fwe_vk_call(614, w, 3, 0);
 }
 int32_t fwe_host_vkBindTensorMemoryARM(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(614, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(615, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkGetDeviceTensorMemoryRequirementsARM(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(615, w, 3, 0);
+    fwe_vk_call(616, w, 3, 0);
 }
 void fwe_host_vkCmdCopyTensorARM(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(616, w, 2, 0);
+    fwe_vk_call(617, w, 2, 0);
 }
 void fwe_host_vkGetPhysicalDeviceExternalTensorPropertiesARM(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(617, w, 3, 0);
+    fwe_vk_call(618, w, 3, 0);
 }
 int32_t fwe_host_vkGetTensorOpaqueCaptureDescriptorDataARM(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(618, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(619, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetTensorViewOpaqueCaptureDescriptorDataARM(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(619, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(620, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkGetShaderModuleIdentifierEXT(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(620, w, 3, 0);
+    fwe_vk_call(621, w, 3, 0);
 }
 void fwe_host_vkGetShaderModuleCreateInfoIdentifierEXT(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(621, w, 3, 0);
+    fwe_vk_call(622, w, 3, 0);
 }
 int32_t fwe_host_vkGetPhysicalDeviceOpticalFlowImageFormatsNV(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(622, w, 4, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(623, w, 4, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 int32_t fwe_host_vkCreateOpticalFlowSessionNV(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(623, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(624, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyOpticalFlowSessionNV(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(624, w, 3, 0);
+    fwe_vk_call(625, w, 3, 0);
 }
 int32_t fwe_host_vkBindOpticalFlowSessionImageNV(void * a0, uint64_t a1, int32_t a2, uint64_t a3, int32_t a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uint32_t)a2, (uint64_t)a3, (uint64_t)(uint32_t)a4};
-    return (int32_t)fwe_vk_call(625, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(626, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdOpticalFlowExecuteNV(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(626, w, 3, 0);
+    fwe_vk_call(627, w, 3, 0);
 }
 void fwe_host_vkCmdBindIndexBuffer2KHR(void * a0, uint64_t a1, uint64_t a2, uint64_t a3, int32_t a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)(uint32_t)a4};
-    fwe_vk_call(627, w, 5, 0);
+    fwe_vk_call(628, w, 5, 0);
 }
 void fwe_host_vkGetRenderingAreaGranularityKHR(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(628, w, 3, 0);
+    fwe_vk_call(629, w, 3, 0);
 }
 void fwe_host_vkGetDeviceImageSubresourceLayoutKHR(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(629, w, 3, 0);
+    fwe_vk_call(630, w, 3, 0);
 }
 void fwe_host_vkGetImageSubresourceLayout2KHR(void * a0, uint64_t a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(630, w, 4, 0);
+    fwe_vk_call(631, w, 4, 0);
 }
 void fwe_host_vkAntiLagUpdateAMD(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(631, w, 2, 0);
+    fwe_vk_call(632, w, 2, 0);
 }
 int32_t fwe_host_vkCreateShadersEXT(void * a0, uint32_t a1, void * a2, void * a3, void * a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3, (uint64_t)(uintptr_t)a4};
-    return (int32_t)fwe_vk_call(632, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(633, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyShaderEXT(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(633, w, 3, 0);
+    fwe_vk_call(634, w, 3, 0);
 }
 int32_t fwe_host_vkGetShaderBinaryDataEXT(void * a0, uint64_t a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(634, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(635, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdBindShadersEXT(void * a0, uint32_t a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(635, w, 4, 0);
+    fwe_vk_call(636, w, 4, 0);
 }
 void fwe_host_vkCmdSetDepthClampRangeEXT(void * a0, int32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uint32_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(636, w, 3, 0);
+    fwe_vk_call(637, w, 3, 0);
 }
 int32_t fwe_host_vkGetFramebufferTilePropertiesQCOM(void * a0, uint64_t a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(637, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(638, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetDynamicRenderingTilePropertiesQCOM(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(638, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(639, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetPhysicalDeviceCooperativeVectorPropertiesNV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(639, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(640, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 int32_t fwe_host_vkConvertCooperativeVectorMatrixNV(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (int32_t)fwe_vk_call(640, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(641, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdConvertCooperativeVectorMatrixNV(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(641, w, 3, 0);
+    fwe_vk_call(642, w, 3, 0);
 }
 int32_t fwe_host_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(642, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(643, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 int32_t fwe_host_vkCreateDataGraphPipelinesARM(void * a0, uint64_t a1, uint64_t a2, uint32_t a3, void * a4, void * a5, void * a6) {
     uint64_t w[7] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)(uintptr_t)a4, (uint64_t)(uintptr_t)a5, (uint64_t)(uintptr_t)a6};
-    return (int32_t)fwe_vk_call(643, w, 7, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(644, w, 7, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkCreateDataGraphPipelineSessionARM(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(644, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(645, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetDataGraphPipelineSessionBindPointRequirementsARM(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(645, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(646, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkGetDataGraphPipelineSessionMemoryRequirementsARM(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(646, w, 3, 0);
+    fwe_vk_call(647, w, 3, 0);
 }
 int32_t fwe_host_vkBindDataGraphPipelineSessionMemoryARM(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(647, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(648, w, 3, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyDataGraphPipelineSessionARM(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(648, w, 3, 0);
+    fwe_vk_call(649, w, 3, 0);
 }
 void fwe_host_vkCmdDispatchDataGraphARM(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(649, w, 3, 0);
+    fwe_vk_call(650, w, 3, 0);
 }
 int32_t fwe_host_vkGetDataGraphPipelineAvailablePropertiesARM(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(650, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(651, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetDataGraphPipelinePropertiesARM(void * a0, void * a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(651, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(652, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM(void * a0, uint32_t a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(652, w, 4, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(653, w, 4, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 void fwe_host_vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(653, w, 3, 0);
+    fwe_vk_call(654, w, 3, 0);
 }
 int32_t fwe_host_vkGetPhysicalDeviceQueueFamilyDataGraphEngineOperationPropertiesARM(void * a0, uint32_t a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(654, w, 4, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(655, w, 4, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 void fwe_host_vkCmdSetAttachmentFeedbackLoopEnableEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(655, w, 2, 0);
+    fwe_vk_call(656, w, 2, 0);
 }
 void fwe_host_vkCmdSetLineStippleKHR(void * a0, uint32_t a1, uint16_t a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2};
-    fwe_vk_call(656, w, 3, 0);
+    fwe_vk_call(657, w, 3, 0);
 }
 int32_t fwe_host_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(657, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(658, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 int32_t fwe_host_vkGetCalibratedTimestampsKHR(void * a0, uint32_t a1, void * a2, void * a3, void * a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3, (uint64_t)(uintptr_t)a4};
-    return (int32_t)fwe_vk_call(658, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(659, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkCmdBindDescriptorSets2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(659, w, 2, 0);
+    fwe_vk_call(660, w, 2, 0);
 }
 void fwe_host_vkCmdPushConstants2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(660, w, 2, 0);
+    fwe_vk_call(661, w, 2, 0);
 }
 void fwe_host_vkCmdPushDescriptorSet2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(661, w, 2, 0);
+    fwe_vk_call(662, w, 2, 0);
 }
 void fwe_host_vkCmdPushDescriptorSetWithTemplate2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(662, w, 2, 0);
+    fwe_vk_call(663, w, 2, 0);
 }
 void fwe_host_vkCmdSetDescriptorBufferOffsets2EXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(663, w, 2, 0);
+    fwe_vk_call(664, w, 2, 0);
 }
 void fwe_host_vkCmdBindDescriptorBufferEmbeddedSamplers2EXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(664, w, 2, 0);
+    fwe_vk_call(665, w, 2, 0);
 }
 void fwe_host_vkCmdBindTileMemoryQCOM(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(665, w, 2, 0);
+    fwe_vk_call(666, w, 2, 0);
 }
 void fwe_host_vkCmdCopyMemoryIndirectKHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(666, w, 2, 0);
+    fwe_vk_call(667, w, 2, 0);
 }
 void fwe_host_vkCmdCopyMemoryToImageIndirectKHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(667, w, 2, 0);
+    fwe_vk_call(668, w, 2, 0);
 }
 void fwe_host_vkCmdDecompressMemoryEXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(668, w, 2, 0);
+    fwe_vk_call(669, w, 2, 0);
 }
 void fwe_host_vkCmdDecompressMemoryIndirectCountEXT(void * a0, uint64_t a1, uint64_t a2, uint64_t a3, uint32_t a4, uint32_t a5) {
     uint64_t w[6] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)a3, (uint64_t)a4, (uint64_t)a5};
-    fwe_vk_call(669, w, 6, 0);
+    fwe_vk_call(670, w, 6, 0);
 }
 int32_t fwe_host_vkCreateExternalComputeQueueNV(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(670, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(671, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyExternalComputeQueueNV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(671, w, 3, 0);
+    fwe_vk_call(672, w, 3, 0);
 }
 void fwe_host_vkGetExternalComputeQueueDataNV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(672, w, 3, 0);
+    fwe_vk_call(673, w, 3, 0);
 }
 void fwe_host_vkGetClusterAccelerationStructureBuildSizesNV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(673, w, 3, 0);
+    fwe_vk_call(674, w, 3, 0);
 }
 void fwe_host_vkCmdBuildClusterAccelerationStructureIndirectNV(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(674, w, 2, 0);
+    fwe_vk_call(675, w, 2, 0);
 }
 void fwe_host_vkGetPartitionedAccelerationStructuresBuildSizesNV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(675, w, 3, 0);
+    fwe_vk_call(676, w, 3, 0);
 }
 void fwe_host_vkCmdBuildPartitionedAccelerationStructuresNV(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(676, w, 2, 0);
+    fwe_vk_call(677, w, 2, 0);
 }
 void fwe_host_vkGetGeneratedCommandsMemoryRequirementsEXT(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(677, w, 3, 0);
+    fwe_vk_call(678, w, 3, 0);
 }
 void fwe_host_vkCmdPreprocessGeneratedCommandsEXT(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(678, w, 3, 0);
+    fwe_vk_call(679, w, 3, 0);
 }
 void fwe_host_vkCmdExecuteGeneratedCommandsEXT(void * a0, uint32_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(679, w, 3, 0);
+    fwe_vk_call(680, w, 3, 0);
 }
 int32_t fwe_host_vkCreateIndirectCommandsLayoutEXT(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(680, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(681, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyIndirectCommandsLayoutEXT(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(681, w, 3, 0);
+    fwe_vk_call(682, w, 3, 0);
 }
 int32_t fwe_host_vkCreateIndirectExecutionSetEXT(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(682, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(683, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyIndirectExecutionSetEXT(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(683, w, 3, 0);
+    fwe_vk_call(684, w, 3, 0);
 }
 void fwe_host_vkUpdateIndirectExecutionSetPipelineEXT(void * a0, uint64_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(684, w, 4, 0);
+    fwe_vk_call(685, w, 4, 0);
 }
 void fwe_host_vkUpdateIndirectExecutionSetShaderEXT(void * a0, uint64_t a1, uint32_t a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)a2, (uint64_t)(uintptr_t)a3};
-    fwe_vk_call(685, w, 4, 0);
+    fwe_vk_call(686, w, 4, 0);
 }
 int32_t fwe_host_vkGetDeviceFaultReportsKHR(void * a0, uint64_t a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(686, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(687, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetDeviceFaultDebugInfoKHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    return (int32_t)fwe_vk_call(687, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(688, w, 2, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 int32_t fwe_host_vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(688, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(689, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 int32_t fwe_host_vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM(void * a0, uint32_t a1, void * a2, void * a3, void * a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3, (uint64_t)(uintptr_t)a4};
-    return (int32_t)fwe_vk_call(689, w, 5, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(690, w, 5, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 int32_t fwe_host_vkEnumeratePhysicalDeviceShaderInstrumentationMetricsARM(void * a0, void * a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2};
-    return (int32_t)fwe_vk_call(690, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(691, w, 3, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 int32_t fwe_host_vkCreateShaderInstrumentationARM(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(691, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(692, w, 4, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkDestroyShaderInstrumentationARM(void * a0, uint64_t a1, void * a2) {
     uint64_t w[3] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2};
-    fwe_vk_call(692, w, 3, 0);
+    fwe_vk_call(693, w, 3, 0);
 }
 void fwe_host_vkCmdBeginShaderInstrumentationARM(void * a0, uint64_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(693, w, 2, 0);
+    fwe_vk_call(694, w, 2, 0);
 }
 void fwe_host_vkCmdEndShaderInstrumentationARM(void * a0) {
     uint64_t w[1] = {(uint64_t)(uintptr_t)a0};
-    fwe_vk_call(694, w, 1, 0);
+    fwe_vk_call(695, w, 1, 0);
 }
 int32_t fwe_host_vkGetShaderInstrumentationValuesARM(void * a0, uint64_t a1, void * a2, void * a3, uint32_t a4) {
     uint64_t w[5] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3, (uint64_t)a4};
-    return (int32_t)fwe_vk_call(695, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
+    return (int32_t)fwe_vk_call(696, w, 5, (uint64_t)(int64_t)FWE_VK_LOST);
 }
 void fwe_host_vkClearShaderInstrumentationMetricsARM(void * a0, uint64_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(696, w, 2, 0);
+    fwe_vk_call(697, w, 2, 0);
 }
 void fwe_host_vkCmdEndRendering2EXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(697, w, 2, 0);
+    fwe_vk_call(698, w, 2, 0);
 }
 void fwe_host_vkCmdBeginCustomResolveEXT(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(698, w, 2, 0);
+    fwe_vk_call(699, w, 2, 0);
 }
 void fwe_host_vkCmdEndRendering2KHR(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(699, w, 2, 0);
+    fwe_vk_call(700, w, 2, 0);
 }
 int32_t fwe_host_vkGetPhysicalDeviceQueueFamilyDataGraphOpticalFlowImageFormatsARM(void * a0, uint32_t a1, void * a2, void * a3, void * a4, void * a5) {
     uint64_t w[6] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3, (uint64_t)(uintptr_t)a4, (uint64_t)(uintptr_t)a5};
-    return (int32_t)fwe_vk_call(700, w, 6, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(701, w, 6, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 void fwe_host_vkCmdSetComputeOccupancyPriorityNV(void * a0, void * a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1};
-    fwe_vk_call(701, w, 2, 0);
+    fwe_vk_call(702, w, 2, 0);
 }
 int32_t fwe_host_vkGetPhysicalDeviceCooperativeMatrixProperties2EXT(void * a0, void * a1, void * a2, void * a3) {
     uint64_t w[4] = {(uint64_t)(uintptr_t)a0, (uint64_t)(uintptr_t)a1, (uint64_t)(uintptr_t)a2, (uint64_t)(uintptr_t)a3};
-    return (int32_t)fwe_vk_call(702, w, 4, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
+    return (int32_t)fwe_vk_call(703, w, 4, (uint64_t)(int64_t)FWE_VK_INIT_FAILED);
 }
 void fwe_host_vkCmdSetPrimitiveRestartIndexEXT(void * a0, uint32_t a1) {
     uint64_t w[2] = {(uint64_t)(uintptr_t)a0, (uint64_t)a1};
-    fwe_vk_call(703, w, 2, 0);
+    fwe_vk_call(704, w, 2, 0);
 }
 
 /* Every command's stub by name, sorted for a binary search. */
 const struct fwe_vk_entry fwe_vk_entries[] = {
     {"vkAcquireNextImage2KHR", (fwe_vk_fn)fwe_host_vkAcquireNextImage2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 245},
     {"vkAcquireNextImageKHR", (fwe_vk_fn)fwe_host_vkAcquireNextImageKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 240},
-    {"vkAcquirePerformanceConfigurationINTEL", (fwe_vk_fn)fwe_host_vkAcquirePerformanceConfigurationINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 414},
+    {"vkAcquirePerformanceConfigurationINTEL", (fwe_vk_fn)fwe_host_vkAcquirePerformanceConfigurationINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 415},
     {"vkAcquireProfilingLockKHR", (fwe_vk_fn)fwe_host_vkAcquireProfilingLockKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 314},
     {"vkAllocateCommandBuffers", (fwe_vk_fn)fwe_host_vkAllocateCommandBuffers, FWE_VK_DEVICE, FWE_VK_USE_STUB, 53},
     {"vkAllocateDescriptorSets", (fwe_vk_fn)fwe_host_vkAllocateDescriptorSets, FWE_VK_DEVICE, FWE_VK_USE_STUB, 95},
     {"vkAllocateMemory", (fwe_vk_fn)fwe_host_vkAllocateMemory, FWE_VK_DEVICE, FWE_VK_USE_STUB, 19},
-    {"vkAntiLagUpdateAMD", (fwe_vk_fn)fwe_host_vkAntiLagUpdateAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 631},
+    {"vkAntiLagUpdateAMD", (fwe_vk_fn)fwe_host_vkAntiLagUpdateAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 632},
     {"vkBeginCommandBuffer", (fwe_vk_fn)fwe_host_vkBeginCommandBuffer, FWE_VK_DEVICE, FWE_VK_USE_STUB, 55},
-    {"vkBindAccelerationStructureMemoryNV", (fwe_vk_fn)fwe_host_vkBindAccelerationStructureMemoryNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 382},
+    {"vkBindAccelerationStructureMemoryNV", (fwe_vk_fn)fwe_host_vkBindAccelerationStructureMemoryNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 383},
     {"vkBindBufferMemory", (fwe_vk_fn)fwe_host_vkBindBufferMemory, FWE_VK_DEVICE, FWE_VK_USE_STUB, 26},
     {"vkBindBufferMemory2", (fwe_vk_fn)fwe_host_vkBindBufferMemory2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 136},
     {"vkBindBufferMemory2KHR", (fwe_vk_fn)fwe_host_vkBindBufferMemory2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 370},
-    {"vkBindDataGraphPipelineSessionMemoryARM", (fwe_vk_fn)fwe_host_vkBindDataGraphPipelineSessionMemoryARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 647},
+    {"vkBindDataGraphPipelineSessionMemoryARM", (fwe_vk_fn)fwe_host_vkBindDataGraphPipelineSessionMemoryARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 648},
     {"vkBindImageMemory", (fwe_vk_fn)fwe_host_vkBindImageMemory, FWE_VK_DEVICE, FWE_VK_USE_STUB, 27},
     {"vkBindImageMemory2", (fwe_vk_fn)fwe_host_vkBindImageMemory2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 137},
     {"vkBindImageMemory2KHR", (fwe_vk_fn)fwe_host_vkBindImageMemory2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 371},
-    {"vkBindOpticalFlowSessionImageNV", (fwe_vk_fn)fwe_host_vkBindOpticalFlowSessionImageNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 625},
-    {"vkBindTensorMemoryARM", (fwe_vk_fn)fwe_host_vkBindTensorMemoryARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 614},
+    {"vkBindOpticalFlowSessionImageNV", (fwe_vk_fn)fwe_host_vkBindOpticalFlowSessionImageNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 626},
+    {"vkBindTensorMemoryARM", (fwe_vk_fn)fwe_host_vkBindTensorMemoryARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 615},
     {"vkBindVideoSessionMemoryKHR", (fwe_vk_fn)fwe_host_vkBindVideoSessionMemoryKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 251},
     {"vkBuildAccelerationStructuresKHR", (fwe_vk_fn)fwe_host_vkBuildAccelerationStructuresKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 349},
-    {"vkBuildMicromapsEXT", (fwe_vk_fn)fwe_host_vkBuildMicromapsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 551},
-    {"vkClearShaderInstrumentationMetricsARM", (fwe_vk_fn)fwe_host_vkClearShaderInstrumentationMetricsARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 696},
-    {"vkCmdBeginConditionalRendering2EXT", (fwe_vk_fn)fwe_host_vkCmdBeginConditionalRendering2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 513},
+    {"vkBuildMicromapsEXT", (fwe_vk_fn)fwe_host_vkBuildMicromapsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 552},
+    {"vkClearShaderInstrumentationMetricsARM", (fwe_vk_fn)fwe_host_vkClearShaderInstrumentationMetricsARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 697},
+    {"vkCmdBeginConditionalRendering2EXT", (fwe_vk_fn)fwe_host_vkCmdBeginConditionalRendering2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 514},
     {"vkCmdBeginConditionalRenderingEXT", (fwe_vk_fn)fwe_host_vkCmdBeginConditionalRenderingEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 298},
-    {"vkCmdBeginCustomResolveEXT", (fwe_vk_fn)fwe_host_vkCmdBeginCustomResolveEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 698},
+    {"vkCmdBeginCustomResolveEXT", (fwe_vk_fn)fwe_host_vkCmdBeginCustomResolveEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 699},
     {"vkCmdBeginGpaSampleAMD", (fwe_vk_fn)fwe_host_vkCmdBeginGpaSampleAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 324},
     {"vkCmdBeginGpaSessionAMD", (fwe_vk_fn)fwe_host_vkCmdBeginGpaSessionAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 322},
-    {"vkCmdBeginPerTileExecutionQCOM", (fwe_vk_fn)fwe_host_vkCmdBeginPerTileExecutionQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 474},
+    {"vkCmdBeginPerTileExecutionQCOM", (fwe_vk_fn)fwe_host_vkCmdBeginPerTileExecutionQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 475},
     {"vkCmdBeginQuery", (fwe_vk_fn)fwe_host_vkCmdBeginQuery, FWE_VK_DEVICE, FWE_VK_USE_STUB, 65},
     {"vkCmdBeginQueryIndexedEXT", (fwe_vk_fn)fwe_host_vkCmdBeginQueryIndexedEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 262},
     {"vkCmdBeginRenderPass", (fwe_vk_fn)fwe_host_vkCmdBeginRenderPass, FWE_VK_DEVICE, FWE_VK_USE_STUB, 132},
@@ -2860,351 +2864,351 @@ const struct fwe_vk_entry fwe_vk_entries[] = {
     {"vkCmdBeginRenderPass2KHR", (fwe_vk_fn)fwe_host_vkCmdBeginRenderPass2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 308},
     {"vkCmdBeginRendering", (fwe_vk_fn)fwe_host_vkCmdBeginRendering, FWE_VK_DEVICE, FWE_VK_USE_STUB, 196},
     {"vkCmdBeginRenderingKHR", (fwe_vk_fn)fwe_host_vkCmdBeginRenderingKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 277},
-    {"vkCmdBeginShaderInstrumentationARM", (fwe_vk_fn)fwe_host_vkCmdBeginShaderInstrumentationARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 693},
-    {"vkCmdBeginTransformFeedback2EXT", (fwe_vk_fn)fwe_host_vkCmdBeginTransformFeedback2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 515},
+    {"vkCmdBeginShaderInstrumentationARM", (fwe_vk_fn)fwe_host_vkCmdBeginShaderInstrumentationARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 694},
+    {"vkCmdBeginTransformFeedback2EXT", (fwe_vk_fn)fwe_host_vkCmdBeginTransformFeedback2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 516},
     {"vkCmdBeginTransformFeedbackEXT", (fwe_vk_fn)fwe_host_vkCmdBeginTransformFeedbackEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 260},
     {"vkCmdBeginVideoCodingKHR", (fwe_vk_fn)fwe_host_vkCmdBeginVideoCodingKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 255},
-    {"vkCmdBindDescriptorBufferEmbeddedSamplers2EXT", (fwe_vk_fn)fwe_host_vkCmdBindDescriptorBufferEmbeddedSamplers2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 664},
-    {"vkCmdBindDescriptorBufferEmbeddedSamplersEXT", (fwe_vk_fn)fwe_host_vkCmdBindDescriptorBufferEmbeddedSamplersEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 494},
-    {"vkCmdBindDescriptorBuffersEXT", (fwe_vk_fn)fwe_host_vkCmdBindDescriptorBuffersEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 492},
+    {"vkCmdBindDescriptorBufferEmbeddedSamplers2EXT", (fwe_vk_fn)fwe_host_vkCmdBindDescriptorBufferEmbeddedSamplers2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 665},
+    {"vkCmdBindDescriptorBufferEmbeddedSamplersEXT", (fwe_vk_fn)fwe_host_vkCmdBindDescriptorBufferEmbeddedSamplersEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 495},
+    {"vkCmdBindDescriptorBuffersEXT", (fwe_vk_fn)fwe_host_vkCmdBindDescriptorBuffersEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 493},
     {"vkCmdBindDescriptorSets", (fwe_vk_fn)fwe_host_vkCmdBindDescriptorSets, FWE_VK_DEVICE, FWE_VK_USE_STUB, 99},
     {"vkCmdBindDescriptorSets2", (fwe_vk_fn)fwe_host_vkCmdBindDescriptorSets2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 223},
-    {"vkCmdBindDescriptorSets2KHR", (fwe_vk_fn)fwe_host_vkCmdBindDescriptorSets2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 659},
+    {"vkCmdBindDescriptorSets2KHR", (fwe_vk_fn)fwe_host_vkCmdBindDescriptorSets2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 660},
     {"vkCmdBindIndexBuffer", (fwe_vk_fn)fwe_host_vkCmdBindIndexBuffer, FWE_VK_DEVICE, FWE_VK_USE_STUB, 122},
     {"vkCmdBindIndexBuffer2", (fwe_vk_fn)fwe_host_vkCmdBindIndexBuffer2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 228},
-    {"vkCmdBindIndexBuffer2KHR", (fwe_vk_fn)fwe_host_vkCmdBindIndexBuffer2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 627},
-    {"vkCmdBindIndexBuffer3KHR", (fwe_vk_fn)fwe_host_vkCmdBindIndexBuffer3KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 500},
-    {"vkCmdBindInvocationMaskHUAWEI", (fwe_vk_fn)fwe_host_vkCmdBindInvocationMaskHUAWEI, FWE_VK_DEVICE, FWE_VK_USE_STUB, 536},
+    {"vkCmdBindIndexBuffer2KHR", (fwe_vk_fn)fwe_host_vkCmdBindIndexBuffer2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 628},
+    {"vkCmdBindIndexBuffer3KHR", (fwe_vk_fn)fwe_host_vkCmdBindIndexBuffer3KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 501},
+    {"vkCmdBindInvocationMaskHUAWEI", (fwe_vk_fn)fwe_host_vkCmdBindInvocationMaskHUAWEI, FWE_VK_DEVICE, FWE_VK_USE_STUB, 537},
     {"vkCmdBindPipeline", (fwe_vk_fn)fwe_host_vkCmdBindPipeline, FWE_VK_DEVICE, FWE_VK_USE_STUB, 98},
-    {"vkCmdBindPipelineShaderGroupNV", (fwe_vk_fn)fwe_host_vkCmdBindPipelineShaderGroupNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 461},
+    {"vkCmdBindPipelineShaderGroupNV", (fwe_vk_fn)fwe_host_vkCmdBindPipelineShaderGroupNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 462},
     {"vkCmdBindResourceHeapEXT", (fwe_vk_fn)fwe_host_vkCmdBindResourceHeapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 333},
     {"vkCmdBindSamplerHeapEXT", (fwe_vk_fn)fwe_host_vkCmdBindSamplerHeapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 332},
-    {"vkCmdBindShadersEXT", (fwe_vk_fn)fwe_host_vkCmdBindShadersEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 635},
-    {"vkCmdBindShadingRateImageNV", (fwe_vk_fn)fwe_host_vkCmdBindShadingRateImageNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 376},
-    {"vkCmdBindTileMemoryQCOM", (fwe_vk_fn)fwe_host_vkCmdBindTileMemoryQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 665},
-    {"vkCmdBindTransformFeedbackBuffers2EXT", (fwe_vk_fn)fwe_host_vkCmdBindTransformFeedbackBuffers2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 514},
+    {"vkCmdBindShadersEXT", (fwe_vk_fn)fwe_host_vkCmdBindShadersEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 636},
+    {"vkCmdBindShadingRateImageNV", (fwe_vk_fn)fwe_host_vkCmdBindShadingRateImageNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 377},
+    {"vkCmdBindTileMemoryQCOM", (fwe_vk_fn)fwe_host_vkCmdBindTileMemoryQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 666},
+    {"vkCmdBindTransformFeedbackBuffers2EXT", (fwe_vk_fn)fwe_host_vkCmdBindTransformFeedbackBuffers2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 515},
     {"vkCmdBindTransformFeedbackBuffersEXT", (fwe_vk_fn)fwe_host_vkCmdBindTransformFeedbackBuffersEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 259},
     {"vkCmdBindVertexBuffers", (fwe_vk_fn)fwe_host_vkCmdBindVertexBuffers, FWE_VK_DEVICE, FWE_VK_USE_STUB, 123},
     {"vkCmdBindVertexBuffers2", (fwe_vk_fn)fwe_host_vkCmdBindVertexBuffers2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 203},
-    {"vkCmdBindVertexBuffers2EXT", (fwe_vk_fn)fwe_host_vkCmdBindVertexBuffers2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 436},
-    {"vkCmdBindVertexBuffers3KHR", (fwe_vk_fn)fwe_host_vkCmdBindVertexBuffers3KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 501},
+    {"vkCmdBindVertexBuffers2EXT", (fwe_vk_fn)fwe_host_vkCmdBindVertexBuffers2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 437},
+    {"vkCmdBindVertexBuffers3KHR", (fwe_vk_fn)fwe_host_vkCmdBindVertexBuffers3KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 502},
     {"vkCmdBlitImage", (fwe_vk_fn)fwe_host_vkCmdBlitImage, FWE_VK_DEVICE, FWE_VK_USE_STUB, 128},
     {"vkCmdBlitImage2", (fwe_vk_fn)fwe_host_vkCmdBlitImage2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 194},
-    {"vkCmdBlitImage2KHR", (fwe_vk_fn)fwe_host_vkCmdBlitImage2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 530},
-    {"vkCmdBuildAccelerationStructureNV", (fwe_vk_fn)fwe_host_vkCmdBuildAccelerationStructureNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 383},
+    {"vkCmdBlitImage2KHR", (fwe_vk_fn)fwe_host_vkCmdBlitImage2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 531},
+    {"vkCmdBuildAccelerationStructureNV", (fwe_vk_fn)fwe_host_vkCmdBuildAccelerationStructureNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 384},
     {"vkCmdBuildAccelerationStructuresIndirectKHR", (fwe_vk_fn)fwe_host_vkCmdBuildAccelerationStructuresIndirectKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 348},
     {"vkCmdBuildAccelerationStructuresKHR", (fwe_vk_fn)fwe_host_vkCmdBuildAccelerationStructuresKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 347},
-    {"vkCmdBuildClusterAccelerationStructureIndirectNV", (fwe_vk_fn)fwe_host_vkCmdBuildClusterAccelerationStructureIndirectNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 674},
-    {"vkCmdBuildMicromapsEXT", (fwe_vk_fn)fwe_host_vkCmdBuildMicromapsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 550},
-    {"vkCmdBuildPartitionedAccelerationStructuresNV", (fwe_vk_fn)fwe_host_vkCmdBuildPartitionedAccelerationStructuresNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 676},
+    {"vkCmdBuildClusterAccelerationStructureIndirectNV", (fwe_vk_fn)fwe_host_vkCmdBuildClusterAccelerationStructureIndirectNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 675},
+    {"vkCmdBuildMicromapsEXT", (fwe_vk_fn)fwe_host_vkCmdBuildMicromapsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 551},
+    {"vkCmdBuildPartitionedAccelerationStructuresNV", (fwe_vk_fn)fwe_host_vkCmdBuildPartitionedAccelerationStructuresNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 677},
     {"vkCmdClearAttachments", (fwe_vk_fn)fwe_host_vkCmdClearAttachments, FWE_VK_DEVICE, FWE_VK_USE_STUB, 130},
     {"vkCmdClearColorImage", (fwe_vk_fn)fwe_host_vkCmdClearColorImage, FWE_VK_DEVICE, FWE_VK_USE_STUB, 100},
     {"vkCmdClearDepthStencilImage", (fwe_vk_fn)fwe_host_vkCmdClearDepthStencilImage, FWE_VK_DEVICE, FWE_VK_USE_STUB, 129},
     {"vkCmdControlVideoCodingKHR", (fwe_vk_fn)fwe_host_vkCmdControlVideoCodingKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 257},
-    {"vkCmdConvertCooperativeVectorMatrixNV", (fwe_vk_fn)fwe_host_vkCmdConvertCooperativeVectorMatrixNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 641},
+    {"vkCmdConvertCooperativeVectorMatrixNV", (fwe_vk_fn)fwe_host_vkCmdConvertCooperativeVectorMatrixNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 642},
     {"vkCmdCopyAccelerationStructureKHR", (fwe_vk_fn)fwe_host_vkCmdCopyAccelerationStructureKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 354},
-    {"vkCmdCopyAccelerationStructureNV", (fwe_vk_fn)fwe_host_vkCmdCopyAccelerationStructureNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 384},
+    {"vkCmdCopyAccelerationStructureNV", (fwe_vk_fn)fwe_host_vkCmdCopyAccelerationStructureNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 385},
     {"vkCmdCopyAccelerationStructureToMemoryKHR", (fwe_vk_fn)fwe_host_vkCmdCopyAccelerationStructureToMemoryKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 355},
     {"vkCmdCopyBuffer", (fwe_vk_fn)fwe_host_vkCmdCopyBuffer, FWE_VK_DEVICE, FWE_VK_USE_STUB, 58},
     {"vkCmdCopyBuffer2", (fwe_vk_fn)fwe_host_vkCmdCopyBuffer2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 184},
-    {"vkCmdCopyBuffer2KHR", (fwe_vk_fn)fwe_host_vkCmdCopyBuffer2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 526},
+    {"vkCmdCopyBuffer2KHR", (fwe_vk_fn)fwe_host_vkCmdCopyBuffer2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 527},
     {"vkCmdCopyBufferToImage", (fwe_vk_fn)fwe_host_vkCmdCopyBufferToImage, FWE_VK_DEVICE, FWE_VK_USE_STUB, 60},
     {"vkCmdCopyBufferToImage2", (fwe_vk_fn)fwe_host_vkCmdCopyBufferToImage2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 186},
-    {"vkCmdCopyBufferToImage2KHR", (fwe_vk_fn)fwe_host_vkCmdCopyBufferToImage2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 528},
+    {"vkCmdCopyBufferToImage2KHR", (fwe_vk_fn)fwe_host_vkCmdCopyBufferToImage2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 529},
     {"vkCmdCopyGpaSessionResultsAMD", (fwe_vk_fn)fwe_host_vkCmdCopyGpaSessionResultsAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 329},
     {"vkCmdCopyImage", (fwe_vk_fn)fwe_host_vkCmdCopyImage, FWE_VK_DEVICE, FWE_VK_USE_STUB, 59},
     {"vkCmdCopyImage2", (fwe_vk_fn)fwe_host_vkCmdCopyImage2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 185},
-    {"vkCmdCopyImage2KHR", (fwe_vk_fn)fwe_host_vkCmdCopyImage2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 527},
+    {"vkCmdCopyImage2KHR", (fwe_vk_fn)fwe_host_vkCmdCopyImage2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 528},
     {"vkCmdCopyImageToBuffer", (fwe_vk_fn)fwe_host_vkCmdCopyImageToBuffer, FWE_VK_DEVICE, FWE_VK_USE_STUB, 61},
     {"vkCmdCopyImageToBuffer2", (fwe_vk_fn)fwe_host_vkCmdCopyImageToBuffer2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 187},
-    {"vkCmdCopyImageToBuffer2KHR", (fwe_vk_fn)fwe_host_vkCmdCopyImageToBuffer2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 529},
-    {"vkCmdCopyImageToMemoryKHR", (fwe_vk_fn)fwe_host_vkCmdCopyImageToMemoryKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 507},
-    {"vkCmdCopyMemoryIndirectKHR", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryIndirectKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 666},
-    {"vkCmdCopyMemoryIndirectNV", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryIndirectNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 571},
-    {"vkCmdCopyMemoryKHR", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 505},
+    {"vkCmdCopyImageToBuffer2KHR", (fwe_vk_fn)fwe_host_vkCmdCopyImageToBuffer2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 530},
+    {"vkCmdCopyImageToMemoryKHR", (fwe_vk_fn)fwe_host_vkCmdCopyImageToMemoryKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 508},
+    {"vkCmdCopyMemoryIndirectKHR", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryIndirectKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 667},
+    {"vkCmdCopyMemoryIndirectNV", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryIndirectNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 572},
+    {"vkCmdCopyMemoryKHR", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 506},
     {"vkCmdCopyMemoryToAccelerationStructureKHR", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryToAccelerationStructureKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 356},
-    {"vkCmdCopyMemoryToImageIndirectKHR", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryToImageIndirectKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 667},
-    {"vkCmdCopyMemoryToImageIndirectNV", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryToImageIndirectNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 572},
-    {"vkCmdCopyMemoryToImageKHR", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryToImageKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 506},
-    {"vkCmdCopyMemoryToMicromapEXT", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryToMicromapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 558},
-    {"vkCmdCopyMicromapEXT", (fwe_vk_fn)fwe_host_vkCmdCopyMicromapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 556},
-    {"vkCmdCopyMicromapToMemoryEXT", (fwe_vk_fn)fwe_host_vkCmdCopyMicromapToMemoryEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 557},
+    {"vkCmdCopyMemoryToImageIndirectKHR", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryToImageIndirectKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 668},
+    {"vkCmdCopyMemoryToImageIndirectNV", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryToImageIndirectNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 573},
+    {"vkCmdCopyMemoryToImageKHR", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryToImageKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 507},
+    {"vkCmdCopyMemoryToMicromapEXT", (fwe_vk_fn)fwe_host_vkCmdCopyMemoryToMicromapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 559},
+    {"vkCmdCopyMicromapEXT", (fwe_vk_fn)fwe_host_vkCmdCopyMicromapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 557},
+    {"vkCmdCopyMicromapToMemoryEXT", (fwe_vk_fn)fwe_host_vkCmdCopyMicromapToMemoryEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 558},
     {"vkCmdCopyQueryPoolResults", (fwe_vk_fn)fwe_host_vkCmdCopyQueryPoolResults, FWE_VK_DEVICE, FWE_VK_USE_STUB, 69},
-    {"vkCmdCopyQueryPoolResultsToMemoryKHR", (fwe_vk_fn)fwe_host_vkCmdCopyQueryPoolResultsToMemoryKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 510},
-    {"vkCmdCopyTensorARM", (fwe_vk_fn)fwe_host_vkCmdCopyTensorARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 616},
+    {"vkCmdCopyQueryPoolResultsToMemoryKHR", (fwe_vk_fn)fwe_host_vkCmdCopyQueryPoolResultsToMemoryKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 511},
+    {"vkCmdCopyTensorARM", (fwe_vk_fn)fwe_host_vkCmdCopyTensorARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 617},
     {"vkCmdCuLaunchKernelNVX", (fwe_vk_fn)fwe_host_vkCmdCuLaunchKernelNVX, FWE_VK_DEVICE, FWE_VK_USE_STUB, 269},
     {"vkCmdDecodeVideoKHR", (fwe_vk_fn)fwe_host_vkCmdDecodeVideoKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 258},
-    {"vkCmdDecompressMemoryEXT", (fwe_vk_fn)fwe_host_vkCmdDecompressMemoryEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 668},
-    {"vkCmdDecompressMemoryIndirectCountEXT", (fwe_vk_fn)fwe_host_vkCmdDecompressMemoryIndirectCountEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 669},
-    {"vkCmdDecompressMemoryIndirectCountNV", (fwe_vk_fn)fwe_host_vkCmdDecompressMemoryIndirectCountNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 574},
-    {"vkCmdDecompressMemoryNV", (fwe_vk_fn)fwe_host_vkCmdDecompressMemoryNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 573},
+    {"vkCmdDecompressMemoryEXT", (fwe_vk_fn)fwe_host_vkCmdDecompressMemoryEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 669},
+    {"vkCmdDecompressMemoryIndirectCountEXT", (fwe_vk_fn)fwe_host_vkCmdDecompressMemoryIndirectCountEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 670},
+    {"vkCmdDecompressMemoryIndirectCountNV", (fwe_vk_fn)fwe_host_vkCmdDecompressMemoryIndirectCountNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 575},
+    {"vkCmdDecompressMemoryNV", (fwe_vk_fn)fwe_host_vkCmdDecompressMemoryNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 574},
     {"vkCmdDispatch", (fwe_vk_fn)fwe_host_vkCmdDispatch, FWE_VK_DEVICE, FWE_VK_USE_STUB, 101},
     {"vkCmdDispatchBase", (fwe_vk_fn)fwe_host_vkCmdDispatchBase, FWE_VK_DEVICE, FWE_VK_USE_STUB, 156},
     {"vkCmdDispatchBaseKHR", (fwe_vk_fn)fwe_host_vkCmdDispatchBaseKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 289},
-    {"vkCmdDispatchDataGraphARM", (fwe_vk_fn)fwe_host_vkCmdDispatchDataGraphARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 649},
+    {"vkCmdDispatchDataGraphARM", (fwe_vk_fn)fwe_host_vkCmdDispatchDataGraphARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 650},
     {"vkCmdDispatchIndirect", (fwe_vk_fn)fwe_host_vkCmdDispatchIndirect, FWE_VK_DEVICE, FWE_VK_USE_STUB, 102},
-    {"vkCmdDispatchIndirect2KHR", (fwe_vk_fn)fwe_host_vkCmdDispatchIndirect2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 504},
-    {"vkCmdDispatchTileQCOM", (fwe_vk_fn)fwe_host_vkCmdDispatchTileQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 473},
+    {"vkCmdDispatchIndirect2KHR", (fwe_vk_fn)fwe_host_vkCmdDispatchIndirect2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 505},
+    {"vkCmdDispatchTileQCOM", (fwe_vk_fn)fwe_host_vkCmdDispatchTileQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 474},
     {"vkCmdDraw", (fwe_vk_fn)fwe_host_vkCmdDraw, FWE_VK_DEVICE, FWE_VK_USE_STUB, 124},
-    {"vkCmdDrawClusterHUAWEI", (fwe_vk_fn)fwe_host_vkCmdDrawClusterHUAWEI, FWE_VK_DEVICE, FWE_VK_USE_STUB, 562},
-    {"vkCmdDrawClusterIndirectHUAWEI", (fwe_vk_fn)fwe_host_vkCmdDrawClusterIndirectHUAWEI, FWE_VK_DEVICE, FWE_VK_USE_STUB, 563},
+    {"vkCmdDrawClusterHUAWEI", (fwe_vk_fn)fwe_host_vkCmdDrawClusterHUAWEI, FWE_VK_DEVICE, FWE_VK_USE_STUB, 563},
+    {"vkCmdDrawClusterIndirectHUAWEI", (fwe_vk_fn)fwe_host_vkCmdDrawClusterIndirectHUAWEI, FWE_VK_DEVICE, FWE_VK_USE_STUB, 564},
     {"vkCmdDrawIndexed", (fwe_vk_fn)fwe_host_vkCmdDrawIndexed, FWE_VK_DEVICE, FWE_VK_USE_STUB, 125},
     {"vkCmdDrawIndexedIndirect", (fwe_vk_fn)fwe_host_vkCmdDrawIndexedIndirect, FWE_VK_DEVICE, FWE_VK_USE_STUB, 127},
-    {"vkCmdDrawIndexedIndirect2KHR", (fwe_vk_fn)fwe_host_vkCmdDrawIndexedIndirect2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 503},
+    {"vkCmdDrawIndexedIndirect2KHR", (fwe_vk_fn)fwe_host_vkCmdDrawIndexedIndirect2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 504},
     {"vkCmdDrawIndexedIndirectCount", (fwe_vk_fn)fwe_host_vkCmdDrawIndexedIndirectCount, FWE_VK_DEVICE, FWE_VK_USE_STUB, 171},
-    {"vkCmdDrawIndexedIndirectCount2KHR", (fwe_vk_fn)fwe_host_vkCmdDrawIndexedIndirectCount2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 512},
+    {"vkCmdDrawIndexedIndirectCount2KHR", (fwe_vk_fn)fwe_host_vkCmdDrawIndexedIndirectCount2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 513},
     {"vkCmdDrawIndexedIndirectCountAMD", (fwe_vk_fn)fwe_host_vkCmdDrawIndexedIndirectCountAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 275},
-    {"vkCmdDrawIndexedIndirectCountKHR", (fwe_vk_fn)fwe_host_vkCmdDrawIndexedIndirectCountKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 393},
+    {"vkCmdDrawIndexedIndirectCountKHR", (fwe_vk_fn)fwe_host_vkCmdDrawIndexedIndirectCountKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 394},
     {"vkCmdDrawIndirect", (fwe_vk_fn)fwe_host_vkCmdDrawIndirect, FWE_VK_DEVICE, FWE_VK_USE_STUB, 126},
-    {"vkCmdDrawIndirect2KHR", (fwe_vk_fn)fwe_host_vkCmdDrawIndirect2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 502},
-    {"vkCmdDrawIndirectByteCount2EXT", (fwe_vk_fn)fwe_host_vkCmdDrawIndirectByteCount2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 517},
+    {"vkCmdDrawIndirect2KHR", (fwe_vk_fn)fwe_host_vkCmdDrawIndirect2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 503},
+    {"vkCmdDrawIndirectByteCount2EXT", (fwe_vk_fn)fwe_host_vkCmdDrawIndirectByteCount2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 518},
     {"vkCmdDrawIndirectByteCountEXT", (fwe_vk_fn)fwe_host_vkCmdDrawIndirectByteCountEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 264},
     {"vkCmdDrawIndirectCount", (fwe_vk_fn)fwe_host_vkCmdDrawIndirectCount, FWE_VK_DEVICE, FWE_VK_USE_STUB, 170},
-    {"vkCmdDrawIndirectCount2KHR", (fwe_vk_fn)fwe_host_vkCmdDrawIndirectCount2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 511},
+    {"vkCmdDrawIndirectCount2KHR", (fwe_vk_fn)fwe_host_vkCmdDrawIndirectCount2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 512},
     {"vkCmdDrawIndirectCountAMD", (fwe_vk_fn)fwe_host_vkCmdDrawIndirectCountAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 274},
-    {"vkCmdDrawIndirectCountKHR", (fwe_vk_fn)fwe_host_vkCmdDrawIndirectCountKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 392},
-    {"vkCmdDrawMeshTasksEXT", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 523},
-    {"vkCmdDrawMeshTasksIndirect2EXT", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksIndirect2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 518},
-    {"vkCmdDrawMeshTasksIndirectCount2EXT", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksIndirectCount2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 519},
-    {"vkCmdDrawMeshTasksIndirectCountEXT", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksIndirectCountEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 525},
-    {"vkCmdDrawMeshTasksIndirectCountNV", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksIndirectCountNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 400},
-    {"vkCmdDrawMeshTasksIndirectEXT", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksIndirectEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 524},
-    {"vkCmdDrawMeshTasksIndirectNV", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksIndirectNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 399},
-    {"vkCmdDrawMeshTasksNV", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 398},
-    {"vkCmdDrawMultiEXT", (fwe_vk_fn)fwe_host_vkCmdDrawMultiEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 546},
-    {"vkCmdDrawMultiIndexedEXT", (fwe_vk_fn)fwe_host_vkCmdDrawMultiIndexedEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 547},
-    {"vkCmdEncodeVideoKHR", (fwe_vk_fn)fwe_host_vkCmdEncodeVideoKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 471},
+    {"vkCmdDrawIndirectCountKHR", (fwe_vk_fn)fwe_host_vkCmdDrawIndirectCountKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 393},
+    {"vkCmdDrawMeshTasksEXT", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 524},
+    {"vkCmdDrawMeshTasksIndirect2EXT", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksIndirect2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 519},
+    {"vkCmdDrawMeshTasksIndirectCount2EXT", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksIndirectCount2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 520},
+    {"vkCmdDrawMeshTasksIndirectCountEXT", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksIndirectCountEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 526},
+    {"vkCmdDrawMeshTasksIndirectCountNV", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksIndirectCountNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 401},
+    {"vkCmdDrawMeshTasksIndirectEXT", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksIndirectEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 525},
+    {"vkCmdDrawMeshTasksIndirectNV", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksIndirectNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 400},
+    {"vkCmdDrawMeshTasksNV", (fwe_vk_fn)fwe_host_vkCmdDrawMeshTasksNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 399},
+    {"vkCmdDrawMultiEXT", (fwe_vk_fn)fwe_host_vkCmdDrawMultiEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 547},
+    {"vkCmdDrawMultiIndexedEXT", (fwe_vk_fn)fwe_host_vkCmdDrawMultiIndexedEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 548},
+    {"vkCmdEncodeVideoKHR", (fwe_vk_fn)fwe_host_vkCmdEncodeVideoKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 472},
     {"vkCmdEndConditionalRenderingEXT", (fwe_vk_fn)fwe_host_vkCmdEndConditionalRenderingEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 299},
     {"vkCmdEndGpaSampleAMD", (fwe_vk_fn)fwe_host_vkCmdEndGpaSampleAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 325},
     {"vkCmdEndGpaSessionAMD", (fwe_vk_fn)fwe_host_vkCmdEndGpaSessionAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 323},
-    {"vkCmdEndPerTileExecutionQCOM", (fwe_vk_fn)fwe_host_vkCmdEndPerTileExecutionQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 475},
+    {"vkCmdEndPerTileExecutionQCOM", (fwe_vk_fn)fwe_host_vkCmdEndPerTileExecutionQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 476},
     {"vkCmdEndQuery", (fwe_vk_fn)fwe_host_vkCmdEndQuery, FWE_VK_DEVICE, FWE_VK_USE_STUB, 66},
     {"vkCmdEndQueryIndexedEXT", (fwe_vk_fn)fwe_host_vkCmdEndQueryIndexedEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 263},
     {"vkCmdEndRenderPass", (fwe_vk_fn)fwe_host_vkCmdEndRenderPass, FWE_VK_DEVICE, FWE_VK_USE_STUB, 134},
     {"vkCmdEndRenderPass2", (fwe_vk_fn)fwe_host_vkCmdEndRenderPass2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 175},
     {"vkCmdEndRenderPass2KHR", (fwe_vk_fn)fwe_host_vkCmdEndRenderPass2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 310},
     {"vkCmdEndRendering", (fwe_vk_fn)fwe_host_vkCmdEndRendering, FWE_VK_DEVICE, FWE_VK_USE_STUB, 197},
-    {"vkCmdEndRendering2EXT", (fwe_vk_fn)fwe_host_vkCmdEndRendering2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 697},
-    {"vkCmdEndRendering2KHR", (fwe_vk_fn)fwe_host_vkCmdEndRendering2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 699},
+    {"vkCmdEndRendering2EXT", (fwe_vk_fn)fwe_host_vkCmdEndRendering2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 698},
+    {"vkCmdEndRendering2KHR", (fwe_vk_fn)fwe_host_vkCmdEndRendering2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 700},
     {"vkCmdEndRenderingKHR", (fwe_vk_fn)fwe_host_vkCmdEndRenderingKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 278},
-    {"vkCmdEndShaderInstrumentationARM", (fwe_vk_fn)fwe_host_vkCmdEndShaderInstrumentationARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 694},
-    {"vkCmdEndTransformFeedback2EXT", (fwe_vk_fn)fwe_host_vkCmdEndTransformFeedback2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 516},
+    {"vkCmdEndShaderInstrumentationARM", (fwe_vk_fn)fwe_host_vkCmdEndShaderInstrumentationARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 695},
+    {"vkCmdEndTransformFeedback2EXT", (fwe_vk_fn)fwe_host_vkCmdEndTransformFeedback2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 517},
     {"vkCmdEndTransformFeedbackEXT", (fwe_vk_fn)fwe_host_vkCmdEndTransformFeedbackEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 261},
     {"vkCmdEndVideoCodingKHR", (fwe_vk_fn)fwe_host_vkCmdEndVideoCodingKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 256},
     {"vkCmdExecuteCommands", (fwe_vk_fn)fwe_host_vkCmdExecuteCommands, FWE_VK_DEVICE, FWE_VK_USE_STUB, 70},
-    {"vkCmdExecuteGeneratedCommandsEXT", (fwe_vk_fn)fwe_host_vkCmdExecuteGeneratedCommandsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 679},
-    {"vkCmdExecuteGeneratedCommandsNV", (fwe_vk_fn)fwe_host_vkCmdExecuteGeneratedCommandsNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 460},
+    {"vkCmdExecuteGeneratedCommandsEXT", (fwe_vk_fn)fwe_host_vkCmdExecuteGeneratedCommandsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 680},
+    {"vkCmdExecuteGeneratedCommandsNV", (fwe_vk_fn)fwe_host_vkCmdExecuteGeneratedCommandsNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 461},
     {"vkCmdFillBuffer", (fwe_vk_fn)fwe_host_vkCmdFillBuffer, FWE_VK_DEVICE, FWE_VK_USE_STUB, 63},
-    {"vkCmdFillMemoryKHR", (fwe_vk_fn)fwe_host_vkCmdFillMemoryKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 509},
+    {"vkCmdFillMemoryKHR", (fwe_vk_fn)fwe_host_vkCmdFillMemoryKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 510},
     {"vkCmdNextSubpass", (fwe_vk_fn)fwe_host_vkCmdNextSubpass, FWE_VK_DEVICE, FWE_VK_USE_STUB, 133},
     {"vkCmdNextSubpass2", (fwe_vk_fn)fwe_host_vkCmdNextSubpass2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 174},
     {"vkCmdNextSubpass2KHR", (fwe_vk_fn)fwe_host_vkCmdNextSubpass2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 309},
-    {"vkCmdOpticalFlowExecuteNV", (fwe_vk_fn)fwe_host_vkCmdOpticalFlowExecuteNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 626},
+    {"vkCmdOpticalFlowExecuteNV", (fwe_vk_fn)fwe_host_vkCmdOpticalFlowExecuteNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 627},
     {"vkCmdPipelineBarrier", (fwe_vk_fn)fwe_host_vkCmdPipelineBarrier, FWE_VK_DEVICE, FWE_VK_USE_STUB, 64},
     {"vkCmdPipelineBarrier2", (fwe_vk_fn)fwe_host_vkCmdPipelineBarrier2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 181},
-    {"vkCmdPipelineBarrier2KHR", (fwe_vk_fn)fwe_host_vkCmdPipelineBarrier2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 486},
-    {"vkCmdPreprocessGeneratedCommandsEXT", (fwe_vk_fn)fwe_host_vkCmdPreprocessGeneratedCommandsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 678},
-    {"vkCmdPreprocessGeneratedCommandsNV", (fwe_vk_fn)fwe_host_vkCmdPreprocessGeneratedCommandsNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 459},
+    {"vkCmdPipelineBarrier2KHR", (fwe_vk_fn)fwe_host_vkCmdPipelineBarrier2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 487},
+    {"vkCmdPreprocessGeneratedCommandsEXT", (fwe_vk_fn)fwe_host_vkCmdPreprocessGeneratedCommandsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 679},
+    {"vkCmdPreprocessGeneratedCommandsNV", (fwe_vk_fn)fwe_host_vkCmdPreprocessGeneratedCommandsNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 460},
     {"vkCmdPushConstants", (fwe_vk_fn)fwe_host_vkCmdPushConstants, FWE_VK_DEVICE, FWE_VK_USE_STUB, 106},
     {"vkCmdPushConstants2", (fwe_vk_fn)fwe_host_vkCmdPushConstants2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 224},
-    {"vkCmdPushConstants2KHR", (fwe_vk_fn)fwe_host_vkCmdPushConstants2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 660},
+    {"vkCmdPushConstants2KHR", (fwe_vk_fn)fwe_host_vkCmdPushConstants2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 661},
     {"vkCmdPushDataEXT", (fwe_vk_fn)fwe_host_vkCmdPushDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 334},
     {"vkCmdPushDescriptorSet", (fwe_vk_fn)fwe_host_vkCmdPushDescriptorSet, FWE_VK_DEVICE, FWE_VK_USE_STUB, 221},
     {"vkCmdPushDescriptorSet2", (fwe_vk_fn)fwe_host_vkCmdPushDescriptorSet2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 225},
-    {"vkCmdPushDescriptorSet2KHR", (fwe_vk_fn)fwe_host_vkCmdPushDescriptorSet2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 661},
+    {"vkCmdPushDescriptorSet2KHR", (fwe_vk_fn)fwe_host_vkCmdPushDescriptorSet2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 662},
     {"vkCmdPushDescriptorSetKHR", (fwe_vk_fn)fwe_host_vkCmdPushDescriptorSetKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 296},
     {"vkCmdPushDescriptorSetWithTemplate", (fwe_vk_fn)fwe_host_vkCmdPushDescriptorSetWithTemplate, FWE_VK_DEVICE, FWE_VK_USE_STUB, 222},
     {"vkCmdPushDescriptorSetWithTemplate2", (fwe_vk_fn)fwe_host_vkCmdPushDescriptorSetWithTemplate2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 226},
-    {"vkCmdPushDescriptorSetWithTemplate2KHR", (fwe_vk_fn)fwe_host_vkCmdPushDescriptorSetWithTemplate2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 662},
+    {"vkCmdPushDescriptorSetWithTemplate2KHR", (fwe_vk_fn)fwe_host_vkCmdPushDescriptorSetWithTemplate2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 663},
     {"vkCmdPushDescriptorSetWithTemplateKHR", (fwe_vk_fn)fwe_host_vkCmdPushDescriptorSetWithTemplateKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 297},
     {"vkCmdResetEvent", (fwe_vk_fn)fwe_host_vkCmdResetEvent, FWE_VK_DEVICE, FWE_VK_USE_STUB, 104},
     {"vkCmdResetEvent2", (fwe_vk_fn)fwe_host_vkCmdResetEvent2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 192},
-    {"vkCmdResetEvent2KHR", (fwe_vk_fn)fwe_host_vkCmdResetEvent2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 484},
+    {"vkCmdResetEvent2KHR", (fwe_vk_fn)fwe_host_vkCmdResetEvent2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 485},
     {"vkCmdResetQueryPool", (fwe_vk_fn)fwe_host_vkCmdResetQueryPool, FWE_VK_DEVICE, FWE_VK_USE_STUB, 67},
     {"vkCmdResolveImage", (fwe_vk_fn)fwe_host_vkCmdResolveImage, FWE_VK_DEVICE, FWE_VK_USE_STUB, 131},
     {"vkCmdResolveImage2", (fwe_vk_fn)fwe_host_vkCmdResolveImage2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 195},
-    {"vkCmdResolveImage2KHR", (fwe_vk_fn)fwe_host_vkCmdResolveImage2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 531},
-    {"vkCmdSetAlphaToCoverageEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetAlphaToCoverageEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 582},
-    {"vkCmdSetAlphaToOneEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetAlphaToOneEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 583},
-    {"vkCmdSetAttachmentFeedbackLoopEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetAttachmentFeedbackLoopEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 655},
+    {"vkCmdResolveImage2KHR", (fwe_vk_fn)fwe_host_vkCmdResolveImage2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 532},
+    {"vkCmdSetAlphaToCoverageEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetAlphaToCoverageEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 583},
+    {"vkCmdSetAlphaToOneEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetAlphaToOneEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 584},
+    {"vkCmdSetAttachmentFeedbackLoopEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetAttachmentFeedbackLoopEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 656},
     {"vkCmdSetBlendConstants", (fwe_vk_fn)fwe_host_vkCmdSetBlendConstants, FWE_VK_DEVICE, FWE_VK_USE_STUB, 117},
-    {"vkCmdSetCheckpointNV", (fwe_vk_fn)fwe_host_vkCmdSetCheckpointNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 403},
-    {"vkCmdSetCoarseSampleOrderNV", (fwe_vk_fn)fwe_host_vkCmdSetCoarseSampleOrderNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 378},
-    {"vkCmdSetColorBlendAdvancedEXT", (fwe_vk_fn)fwe_host_vkCmdSetColorBlendAdvancedEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 594},
-    {"vkCmdSetColorBlendEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetColorBlendEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 585},
-    {"vkCmdSetColorBlendEquationEXT", (fwe_vk_fn)fwe_host_vkCmdSetColorBlendEquationEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 586},
-    {"vkCmdSetColorWriteEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetColorWriteEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 544},
-    {"vkCmdSetColorWriteMaskEXT", (fwe_vk_fn)fwe_host_vkCmdSetColorWriteMaskEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 587},
-    {"vkCmdSetComputeOccupancyPriorityNV", (fwe_vk_fn)fwe_host_vkCmdSetComputeOccupancyPriorityNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 701},
-    {"vkCmdSetConservativeRasterizationModeEXT", (fwe_vk_fn)fwe_host_vkCmdSetConservativeRasterizationModeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 590},
-    {"vkCmdSetCoverageModulationModeNV", (fwe_vk_fn)fwe_host_vkCmdSetCoverageModulationModeNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 603},
-    {"vkCmdSetCoverageModulationTableEnableNV", (fwe_vk_fn)fwe_host_vkCmdSetCoverageModulationTableEnableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 604},
-    {"vkCmdSetCoverageModulationTableNV", (fwe_vk_fn)fwe_host_vkCmdSetCoverageModulationTableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 605},
-    {"vkCmdSetCoverageReductionModeNV", (fwe_vk_fn)fwe_host_vkCmdSetCoverageReductionModeNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 608},
-    {"vkCmdSetCoverageToColorEnableNV", (fwe_vk_fn)fwe_host_vkCmdSetCoverageToColorEnableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 601},
-    {"vkCmdSetCoverageToColorLocationNV", (fwe_vk_fn)fwe_host_vkCmdSetCoverageToColorLocationNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 602},
+    {"vkCmdSetCheckpointNV", (fwe_vk_fn)fwe_host_vkCmdSetCheckpointNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 404},
+    {"vkCmdSetCoarseSampleOrderNV", (fwe_vk_fn)fwe_host_vkCmdSetCoarseSampleOrderNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 379},
+    {"vkCmdSetColorBlendAdvancedEXT", (fwe_vk_fn)fwe_host_vkCmdSetColorBlendAdvancedEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 595},
+    {"vkCmdSetColorBlendEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetColorBlendEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 586},
+    {"vkCmdSetColorBlendEquationEXT", (fwe_vk_fn)fwe_host_vkCmdSetColorBlendEquationEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 587},
+    {"vkCmdSetColorWriteEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetColorWriteEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 545},
+    {"vkCmdSetColorWriteMaskEXT", (fwe_vk_fn)fwe_host_vkCmdSetColorWriteMaskEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 588},
+    {"vkCmdSetComputeOccupancyPriorityNV", (fwe_vk_fn)fwe_host_vkCmdSetComputeOccupancyPriorityNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 702},
+    {"vkCmdSetConservativeRasterizationModeEXT", (fwe_vk_fn)fwe_host_vkCmdSetConservativeRasterizationModeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 591},
+    {"vkCmdSetCoverageModulationModeNV", (fwe_vk_fn)fwe_host_vkCmdSetCoverageModulationModeNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 604},
+    {"vkCmdSetCoverageModulationTableEnableNV", (fwe_vk_fn)fwe_host_vkCmdSetCoverageModulationTableEnableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 605},
+    {"vkCmdSetCoverageModulationTableNV", (fwe_vk_fn)fwe_host_vkCmdSetCoverageModulationTableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 606},
+    {"vkCmdSetCoverageReductionModeNV", (fwe_vk_fn)fwe_host_vkCmdSetCoverageReductionModeNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 609},
+    {"vkCmdSetCoverageToColorEnableNV", (fwe_vk_fn)fwe_host_vkCmdSetCoverageToColorEnableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 602},
+    {"vkCmdSetCoverageToColorLocationNV", (fwe_vk_fn)fwe_host_vkCmdSetCoverageToColorLocationNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 603},
     {"vkCmdSetCullMode", (fwe_vk_fn)fwe_host_vkCmdSetCullMode, FWE_VK_DEVICE, FWE_VK_USE_STUB, 198},
-    {"vkCmdSetCullModeEXT", (fwe_vk_fn)fwe_host_vkCmdSetCullModeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 431},
+    {"vkCmdSetCullModeEXT", (fwe_vk_fn)fwe_host_vkCmdSetCullModeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 432},
     {"vkCmdSetDepthBias", (fwe_vk_fn)fwe_host_vkCmdSetDepthBias, FWE_VK_DEVICE, FWE_VK_USE_STUB, 116},
-    {"vkCmdSetDepthBias2EXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthBias2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 464},
+    {"vkCmdSetDepthBias2EXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthBias2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 465},
     {"vkCmdSetDepthBiasEnable", (fwe_vk_fn)fwe_host_vkCmdSetDepthBiasEnable, FWE_VK_DEVICE, FWE_VK_USE_STUB, 211},
-    {"vkCmdSetDepthBiasEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthBiasEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 541},
+    {"vkCmdSetDepthBiasEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthBiasEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 542},
     {"vkCmdSetDepthBounds", (fwe_vk_fn)fwe_host_vkCmdSetDepthBounds, FWE_VK_DEVICE, FWE_VK_USE_STUB, 118},
     {"vkCmdSetDepthBoundsTestEnable", (fwe_vk_fn)fwe_host_vkCmdSetDepthBoundsTestEnable, FWE_VK_DEVICE, FWE_VK_USE_STUB, 207},
-    {"vkCmdSetDepthBoundsTestEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthBoundsTestEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 440},
-    {"vkCmdSetDepthClampEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthClampEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 578},
-    {"vkCmdSetDepthClampRangeEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthClampRangeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 636},
-    {"vkCmdSetDepthClipEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthClipEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 592},
-    {"vkCmdSetDepthClipNegativeOneToOneEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthClipNegativeOneToOneEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 598},
+    {"vkCmdSetDepthBoundsTestEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthBoundsTestEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 441},
+    {"vkCmdSetDepthClampEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthClampEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 579},
+    {"vkCmdSetDepthClampRangeEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthClampRangeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 637},
+    {"vkCmdSetDepthClipEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthClipEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 593},
+    {"vkCmdSetDepthClipNegativeOneToOneEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthClipNegativeOneToOneEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 599},
     {"vkCmdSetDepthCompareOp", (fwe_vk_fn)fwe_host_vkCmdSetDepthCompareOp, FWE_VK_DEVICE, FWE_VK_USE_STUB, 206},
-    {"vkCmdSetDepthCompareOpEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthCompareOpEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 439},
+    {"vkCmdSetDepthCompareOpEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthCompareOpEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 440},
     {"vkCmdSetDepthTestEnable", (fwe_vk_fn)fwe_host_vkCmdSetDepthTestEnable, FWE_VK_DEVICE, FWE_VK_USE_STUB, 204},
-    {"vkCmdSetDepthTestEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthTestEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 437},
+    {"vkCmdSetDepthTestEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthTestEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 438},
     {"vkCmdSetDepthWriteEnable", (fwe_vk_fn)fwe_host_vkCmdSetDepthWriteEnable, FWE_VK_DEVICE, FWE_VK_USE_STUB, 205},
-    {"vkCmdSetDepthWriteEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthWriteEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 438},
-    {"vkCmdSetDescriptorBufferOffsets2EXT", (fwe_vk_fn)fwe_host_vkCmdSetDescriptorBufferOffsets2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 663},
-    {"vkCmdSetDescriptorBufferOffsetsEXT", (fwe_vk_fn)fwe_host_vkCmdSetDescriptorBufferOffsetsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 493},
+    {"vkCmdSetDepthWriteEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetDepthWriteEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 439},
+    {"vkCmdSetDescriptorBufferOffsets2EXT", (fwe_vk_fn)fwe_host_vkCmdSetDescriptorBufferOffsets2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 664},
+    {"vkCmdSetDescriptorBufferOffsetsEXT", (fwe_vk_fn)fwe_host_vkCmdSetDescriptorBufferOffsetsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 494},
     {"vkCmdSetDeviceMask", (fwe_vk_fn)fwe_host_vkCmdSetDeviceMask, FWE_VK_DEVICE, FWE_VK_USE_STUB, 139},
     {"vkCmdSetDeviceMaskKHR", (fwe_vk_fn)fwe_host_vkCmdSetDeviceMaskKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 288},
     {"vkCmdSetDiscardRectangleEXT", (fwe_vk_fn)fwe_host_vkCmdSetDiscardRectangleEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 304},
     {"vkCmdSetDiscardRectangleEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetDiscardRectangleEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 305},
     {"vkCmdSetDiscardRectangleModeEXT", (fwe_vk_fn)fwe_host_vkCmdSetDiscardRectangleModeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 306},
-    {"vkCmdSetDispatchParametersARM", (fwe_vk_fn)fwe_host_vkCmdSetDispatchParametersARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 568},
+    {"vkCmdSetDispatchParametersARM", (fwe_vk_fn)fwe_host_vkCmdSetDispatchParametersARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 569},
     {"vkCmdSetEvent", (fwe_vk_fn)fwe_host_vkCmdSetEvent, FWE_VK_DEVICE, FWE_VK_USE_STUB, 103},
     {"vkCmdSetEvent2", (fwe_vk_fn)fwe_host_vkCmdSetEvent2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 191},
-    {"vkCmdSetEvent2KHR", (fwe_vk_fn)fwe_host_vkCmdSetEvent2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 483},
-    {"vkCmdSetExclusiveScissorEnableNV", (fwe_vk_fn)fwe_host_vkCmdSetExclusiveScissorEnableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 401},
-    {"vkCmdSetExclusiveScissorNV", (fwe_vk_fn)fwe_host_vkCmdSetExclusiveScissorNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 402},
-    {"vkCmdSetExtraPrimitiveOverestimationSizeEXT", (fwe_vk_fn)fwe_host_vkCmdSetExtraPrimitiveOverestimationSizeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 591},
-    {"vkCmdSetFragmentShadingRateEnumNV", (fwe_vk_fn)fwe_host_vkCmdSetFragmentShadingRateEnumNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 522},
-    {"vkCmdSetFragmentShadingRateKHR", (fwe_vk_fn)fwe_host_vkCmdSetFragmentShadingRateKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 419},
+    {"vkCmdSetEvent2KHR", (fwe_vk_fn)fwe_host_vkCmdSetEvent2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 484},
+    {"vkCmdSetExclusiveScissorEnableNV", (fwe_vk_fn)fwe_host_vkCmdSetExclusiveScissorEnableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 402},
+    {"vkCmdSetExclusiveScissorNV", (fwe_vk_fn)fwe_host_vkCmdSetExclusiveScissorNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 403},
+    {"vkCmdSetExtraPrimitiveOverestimationSizeEXT", (fwe_vk_fn)fwe_host_vkCmdSetExtraPrimitiveOverestimationSizeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 592},
+    {"vkCmdSetFragmentShadingRateEnumNV", (fwe_vk_fn)fwe_host_vkCmdSetFragmentShadingRateEnumNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 523},
+    {"vkCmdSetFragmentShadingRateKHR", (fwe_vk_fn)fwe_host_vkCmdSetFragmentShadingRateKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 420},
     {"vkCmdSetFrontFace", (fwe_vk_fn)fwe_host_vkCmdSetFrontFace, FWE_VK_DEVICE, FWE_VK_USE_STUB, 199},
-    {"vkCmdSetFrontFaceEXT", (fwe_vk_fn)fwe_host_vkCmdSetFrontFaceEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 432},
-    {"vkCmdSetLineRasterizationModeEXT", (fwe_vk_fn)fwe_host_vkCmdSetLineRasterizationModeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 596},
+    {"vkCmdSetFrontFaceEXT", (fwe_vk_fn)fwe_host_vkCmdSetFrontFaceEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 433},
+    {"vkCmdSetLineRasterizationModeEXT", (fwe_vk_fn)fwe_host_vkCmdSetLineRasterizationModeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 597},
     {"vkCmdSetLineStipple", (fwe_vk_fn)fwe_host_vkCmdSetLineStipple, FWE_VK_DEVICE, FWE_VK_USE_STUB, 227},
-    {"vkCmdSetLineStippleEXT", (fwe_vk_fn)fwe_host_vkCmdSetLineStippleEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 429},
-    {"vkCmdSetLineStippleEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetLineStippleEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 597},
-    {"vkCmdSetLineStippleKHR", (fwe_vk_fn)fwe_host_vkCmdSetLineStippleKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 656},
+    {"vkCmdSetLineStippleEXT", (fwe_vk_fn)fwe_host_vkCmdSetLineStippleEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 430},
+    {"vkCmdSetLineStippleEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetLineStippleEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 598},
+    {"vkCmdSetLineStippleKHR", (fwe_vk_fn)fwe_host_vkCmdSetLineStippleKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 657},
     {"vkCmdSetLineWidth", (fwe_vk_fn)fwe_host_vkCmdSetLineWidth, FWE_VK_DEVICE, FWE_VK_USE_STUB, 115},
-    {"vkCmdSetLogicOpEXT", (fwe_vk_fn)fwe_host_vkCmdSetLogicOpEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 542},
-    {"vkCmdSetLogicOpEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetLogicOpEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 584},
-    {"vkCmdSetPatchControlPointsEXT", (fwe_vk_fn)fwe_host_vkCmdSetPatchControlPointsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 539},
-    {"vkCmdSetPerformanceMarkerINTEL", (fwe_vk_fn)fwe_host_vkCmdSetPerformanceMarkerINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 411},
-    {"vkCmdSetPerformanceOverrideINTEL", (fwe_vk_fn)fwe_host_vkCmdSetPerformanceOverrideINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 413},
-    {"vkCmdSetPerformanceStreamMarkerINTEL", (fwe_vk_fn)fwe_host_vkCmdSetPerformanceStreamMarkerINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 412},
-    {"vkCmdSetPolygonModeEXT", (fwe_vk_fn)fwe_host_vkCmdSetPolygonModeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 579},
+    {"vkCmdSetLogicOpEXT", (fwe_vk_fn)fwe_host_vkCmdSetLogicOpEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 543},
+    {"vkCmdSetLogicOpEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetLogicOpEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 585},
+    {"vkCmdSetPatchControlPointsEXT", (fwe_vk_fn)fwe_host_vkCmdSetPatchControlPointsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 540},
+    {"vkCmdSetPerformanceMarkerINTEL", (fwe_vk_fn)fwe_host_vkCmdSetPerformanceMarkerINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 412},
+    {"vkCmdSetPerformanceOverrideINTEL", (fwe_vk_fn)fwe_host_vkCmdSetPerformanceOverrideINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 414},
+    {"vkCmdSetPerformanceStreamMarkerINTEL", (fwe_vk_fn)fwe_host_vkCmdSetPerformanceStreamMarkerINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 413},
+    {"vkCmdSetPolygonModeEXT", (fwe_vk_fn)fwe_host_vkCmdSetPolygonModeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 580},
     {"vkCmdSetPrimitiveRestartEnable", (fwe_vk_fn)fwe_host_vkCmdSetPrimitiveRestartEnable, FWE_VK_DEVICE, FWE_VK_USE_STUB, 212},
-    {"vkCmdSetPrimitiveRestartEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetPrimitiveRestartEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 543},
-    {"vkCmdSetPrimitiveRestartIndexEXT", (fwe_vk_fn)fwe_host_vkCmdSetPrimitiveRestartIndexEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 703},
+    {"vkCmdSetPrimitiveRestartEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetPrimitiveRestartEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 544},
+    {"vkCmdSetPrimitiveRestartIndexEXT", (fwe_vk_fn)fwe_host_vkCmdSetPrimitiveRestartIndexEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 704},
     {"vkCmdSetPrimitiveTopology", (fwe_vk_fn)fwe_host_vkCmdSetPrimitiveTopology, FWE_VK_DEVICE, FWE_VK_USE_STUB, 200},
-    {"vkCmdSetPrimitiveTopologyEXT", (fwe_vk_fn)fwe_host_vkCmdSetPrimitiveTopologyEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 433},
-    {"vkCmdSetProvokingVertexModeEXT", (fwe_vk_fn)fwe_host_vkCmdSetProvokingVertexModeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 595},
-    {"vkCmdSetRasterizationSamplesEXT", (fwe_vk_fn)fwe_host_vkCmdSetRasterizationSamplesEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 580},
-    {"vkCmdSetRasterizationStreamEXT", (fwe_vk_fn)fwe_host_vkCmdSetRasterizationStreamEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 589},
+    {"vkCmdSetPrimitiveTopologyEXT", (fwe_vk_fn)fwe_host_vkCmdSetPrimitiveTopologyEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 434},
+    {"vkCmdSetProvokingVertexModeEXT", (fwe_vk_fn)fwe_host_vkCmdSetProvokingVertexModeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 596},
+    {"vkCmdSetRasterizationSamplesEXT", (fwe_vk_fn)fwe_host_vkCmdSetRasterizationSamplesEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 581},
+    {"vkCmdSetRasterizationStreamEXT", (fwe_vk_fn)fwe_host_vkCmdSetRasterizationStreamEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 590},
     {"vkCmdSetRasterizerDiscardEnable", (fwe_vk_fn)fwe_host_vkCmdSetRasterizerDiscardEnable, FWE_VK_DEVICE, FWE_VK_USE_STUB, 210},
-    {"vkCmdSetRasterizerDiscardEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetRasterizerDiscardEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 540},
+    {"vkCmdSetRasterizerDiscardEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetRasterizerDiscardEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 541},
     {"vkCmdSetRayTracingPipelineStackSizeKHR", (fwe_vk_fn)fwe_host_vkCmdSetRayTracingPipelineStackSizeKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 367},
     {"vkCmdSetRenderingAttachmentLocations", (fwe_vk_fn)fwe_host_vkCmdSetRenderingAttachmentLocations, FWE_VK_DEVICE, FWE_VK_USE_STUB, 230},
-    {"vkCmdSetRenderingAttachmentLocationsKHR", (fwe_vk_fn)fwe_host_vkCmdSetRenderingAttachmentLocationsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 420},
+    {"vkCmdSetRenderingAttachmentLocationsKHR", (fwe_vk_fn)fwe_host_vkCmdSetRenderingAttachmentLocationsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 421},
     {"vkCmdSetRenderingInputAttachmentIndices", (fwe_vk_fn)fwe_host_vkCmdSetRenderingInputAttachmentIndices, FWE_VK_DEVICE, FWE_VK_USE_STUB, 231},
-    {"vkCmdSetRenderingInputAttachmentIndicesKHR", (fwe_vk_fn)fwe_host_vkCmdSetRenderingInputAttachmentIndicesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 421},
-    {"vkCmdSetRepresentativeFragmentTestEnableNV", (fwe_vk_fn)fwe_host_vkCmdSetRepresentativeFragmentTestEnableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 607},
+    {"vkCmdSetRenderingInputAttachmentIndicesKHR", (fwe_vk_fn)fwe_host_vkCmdSetRenderingInputAttachmentIndicesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 422},
+    {"vkCmdSetRepresentativeFragmentTestEnableNV", (fwe_vk_fn)fwe_host_vkCmdSetRepresentativeFragmentTestEnableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 608},
     {"vkCmdSetSampleLocationsEXT", (fwe_vk_fn)fwe_host_vkCmdSetSampleLocationsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 340},
-    {"vkCmdSetSampleLocationsEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetSampleLocationsEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 593},
-    {"vkCmdSetSampleMaskEXT", (fwe_vk_fn)fwe_host_vkCmdSetSampleMaskEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 581},
+    {"vkCmdSetSampleLocationsEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetSampleLocationsEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 594},
+    {"vkCmdSetSampleMaskEXT", (fwe_vk_fn)fwe_host_vkCmdSetSampleMaskEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 582},
     {"vkCmdSetScissor", (fwe_vk_fn)fwe_host_vkCmdSetScissor, FWE_VK_DEVICE, FWE_VK_USE_STUB, 114},
     {"vkCmdSetScissorWithCount", (fwe_vk_fn)fwe_host_vkCmdSetScissorWithCount, FWE_VK_DEVICE, FWE_VK_USE_STUB, 202},
-    {"vkCmdSetScissorWithCountEXT", (fwe_vk_fn)fwe_host_vkCmdSetScissorWithCountEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 435},
-    {"vkCmdSetShadingRateImageEnableNV", (fwe_vk_fn)fwe_host_vkCmdSetShadingRateImageEnableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 606},
+    {"vkCmdSetScissorWithCountEXT", (fwe_vk_fn)fwe_host_vkCmdSetScissorWithCountEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 436},
+    {"vkCmdSetShadingRateImageEnableNV", (fwe_vk_fn)fwe_host_vkCmdSetShadingRateImageEnableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 607},
     {"vkCmdSetStencilCompareMask", (fwe_vk_fn)fwe_host_vkCmdSetStencilCompareMask, FWE_VK_DEVICE, FWE_VK_USE_STUB, 119},
     {"vkCmdSetStencilOp", (fwe_vk_fn)fwe_host_vkCmdSetStencilOp, FWE_VK_DEVICE, FWE_VK_USE_STUB, 209},
-    {"vkCmdSetStencilOpEXT", (fwe_vk_fn)fwe_host_vkCmdSetStencilOpEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 442},
+    {"vkCmdSetStencilOpEXT", (fwe_vk_fn)fwe_host_vkCmdSetStencilOpEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 443},
     {"vkCmdSetStencilReference", (fwe_vk_fn)fwe_host_vkCmdSetStencilReference, FWE_VK_DEVICE, FWE_VK_USE_STUB, 121},
     {"vkCmdSetStencilTestEnable", (fwe_vk_fn)fwe_host_vkCmdSetStencilTestEnable, FWE_VK_DEVICE, FWE_VK_USE_STUB, 208},
-    {"vkCmdSetStencilTestEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetStencilTestEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 441},
+    {"vkCmdSetStencilTestEnableEXT", (fwe_vk_fn)fwe_host_vkCmdSetStencilTestEnableEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 442},
     {"vkCmdSetStencilWriteMask", (fwe_vk_fn)fwe_host_vkCmdSetStencilWriteMask, FWE_VK_DEVICE, FWE_VK_USE_STUB, 120},
-    {"vkCmdSetTessellationDomainOriginEXT", (fwe_vk_fn)fwe_host_vkCmdSetTessellationDomainOriginEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 588},
-    {"vkCmdSetVertexInputEXT", (fwe_vk_fn)fwe_host_vkCmdSetVertexInputEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 533},
+    {"vkCmdSetTessellationDomainOriginEXT", (fwe_vk_fn)fwe_host_vkCmdSetTessellationDomainOriginEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 589},
+    {"vkCmdSetVertexInputEXT", (fwe_vk_fn)fwe_host_vkCmdSetVertexInputEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 534},
     {"vkCmdSetViewport", (fwe_vk_fn)fwe_host_vkCmdSetViewport, FWE_VK_DEVICE, FWE_VK_USE_STUB, 113},
-    {"vkCmdSetViewportShadingRatePaletteNV", (fwe_vk_fn)fwe_host_vkCmdSetViewportShadingRatePaletteNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 377},
-    {"vkCmdSetViewportSwizzleNV", (fwe_vk_fn)fwe_host_vkCmdSetViewportSwizzleNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 600},
-    {"vkCmdSetViewportWScalingEnableNV", (fwe_vk_fn)fwe_host_vkCmdSetViewportWScalingEnableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 599},
+    {"vkCmdSetViewportShadingRatePaletteNV", (fwe_vk_fn)fwe_host_vkCmdSetViewportShadingRatePaletteNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 378},
+    {"vkCmdSetViewportSwizzleNV", (fwe_vk_fn)fwe_host_vkCmdSetViewportSwizzleNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 601},
+    {"vkCmdSetViewportWScalingEnableNV", (fwe_vk_fn)fwe_host_vkCmdSetViewportWScalingEnableNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 600},
     {"vkCmdSetViewportWScalingNV", (fwe_vk_fn)fwe_host_vkCmdSetViewportWScalingNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 303},
     {"vkCmdSetViewportWithCount", (fwe_vk_fn)fwe_host_vkCmdSetViewportWithCount, FWE_VK_DEVICE, FWE_VK_USE_STUB, 201},
-    {"vkCmdSetViewportWithCountEXT", (fwe_vk_fn)fwe_host_vkCmdSetViewportWithCountEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 434},
-    {"vkCmdSubpassShadingHUAWEI", (fwe_vk_fn)fwe_host_vkCmdSubpassShadingHUAWEI, FWE_VK_DEVICE, FWE_VK_USE_STUB, 535},
-    {"vkCmdTraceRaysIndirect2KHR", (fwe_vk_fn)fwe_host_vkCmdTraceRaysIndirect2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 545},
+    {"vkCmdSetViewportWithCountEXT", (fwe_vk_fn)fwe_host_vkCmdSetViewportWithCountEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 435},
+    {"vkCmdSubpassShadingHUAWEI", (fwe_vk_fn)fwe_host_vkCmdSubpassShadingHUAWEI, FWE_VK_DEVICE, FWE_VK_USE_STUB, 536},
+    {"vkCmdTraceRaysIndirect2KHR", (fwe_vk_fn)fwe_host_vkCmdTraceRaysIndirect2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 546},
     {"vkCmdTraceRaysIndirectKHR", (fwe_vk_fn)fwe_host_vkCmdTraceRaysIndirectKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 365},
     {"vkCmdTraceRaysKHR", (fwe_vk_fn)fwe_host_vkCmdTraceRaysKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 361},
-    {"vkCmdTraceRaysNV", (fwe_vk_fn)fwe_host_vkCmdTraceRaysNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 385},
+    {"vkCmdTraceRaysNV", (fwe_vk_fn)fwe_host_vkCmdTraceRaysNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 386},
     {"vkCmdUpdateBuffer", (fwe_vk_fn)fwe_host_vkCmdUpdateBuffer, FWE_VK_DEVICE, FWE_VK_USE_STUB, 62},
-    {"vkCmdUpdateMemoryKHR", (fwe_vk_fn)fwe_host_vkCmdUpdateMemoryKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 508},
-    {"vkCmdUpdatePipelineIndirectBufferNV", (fwe_vk_fn)fwe_host_vkCmdUpdatePipelineIndirectBufferNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 576},
+    {"vkCmdUpdateMemoryKHR", (fwe_vk_fn)fwe_host_vkCmdUpdateMemoryKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 509},
+    {"vkCmdUpdatePipelineIndirectBufferNV", (fwe_vk_fn)fwe_host_vkCmdUpdatePipelineIndirectBufferNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 577},
     {"vkCmdWaitEvents", (fwe_vk_fn)fwe_host_vkCmdWaitEvents, FWE_VK_DEVICE, FWE_VK_USE_STUB, 105},
     {"vkCmdWaitEvents2", (fwe_vk_fn)fwe_host_vkCmdWaitEvents2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 193},
-    {"vkCmdWaitEvents2KHR", (fwe_vk_fn)fwe_host_vkCmdWaitEvents2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 485},
+    {"vkCmdWaitEvents2KHR", (fwe_vk_fn)fwe_host_vkCmdWaitEvents2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 486},
     {"vkCmdWriteAccelerationStructuresPropertiesKHR", (fwe_vk_fn)fwe_host_vkCmdWriteAccelerationStructuresPropertiesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 358},
-    {"vkCmdWriteAccelerationStructuresPropertiesNV", (fwe_vk_fn)fwe_host_vkCmdWriteAccelerationStructuresPropertiesNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 389},
-    {"vkCmdWriteBufferMarker2AMD", (fwe_vk_fn)fwe_host_vkCmdWriteBufferMarker2AMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 395},
-    {"vkCmdWriteBufferMarkerAMD", (fwe_vk_fn)fwe_host_vkCmdWriteBufferMarkerAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 394},
-    {"vkCmdWriteMarkerToMemoryAMD", (fwe_vk_fn)fwe_host_vkCmdWriteMarkerToMemoryAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 520},
-    {"vkCmdWriteMicromapsPropertiesEXT", (fwe_vk_fn)fwe_host_vkCmdWriteMicromapsPropertiesEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 559},
+    {"vkCmdWriteAccelerationStructuresPropertiesNV", (fwe_vk_fn)fwe_host_vkCmdWriteAccelerationStructuresPropertiesNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 390},
+    {"vkCmdWriteBufferMarker2AMD", (fwe_vk_fn)fwe_host_vkCmdWriteBufferMarker2AMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 396},
+    {"vkCmdWriteBufferMarkerAMD", (fwe_vk_fn)fwe_host_vkCmdWriteBufferMarkerAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 395},
+    {"vkCmdWriteMarkerToMemoryAMD", (fwe_vk_fn)fwe_host_vkCmdWriteMarkerToMemoryAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 521},
+    {"vkCmdWriteMicromapsPropertiesEXT", (fwe_vk_fn)fwe_host_vkCmdWriteMicromapsPropertiesEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 560},
     {"vkCmdWriteTimestamp", (fwe_vk_fn)fwe_host_vkCmdWriteTimestamp, FWE_VK_DEVICE, FWE_VK_USE_STUB, 68},
     {"vkCmdWriteTimestamp2", (fwe_vk_fn)fwe_host_vkCmdWriteTimestamp2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 182},
-    {"vkCmdWriteTimestamp2KHR", (fwe_vk_fn)fwe_host_vkCmdWriteTimestamp2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 487},
-    {"vkCompileDeferredNV", (fwe_vk_fn)fwe_host_vkCompileDeferredNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 390},
-    {"vkConvertCooperativeVectorMatrixNV", (fwe_vk_fn)fwe_host_vkConvertCooperativeVectorMatrixNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 640},
+    {"vkCmdWriteTimestamp2KHR", (fwe_vk_fn)fwe_host_vkCmdWriteTimestamp2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 488},
+    {"vkCompileDeferredNV", (fwe_vk_fn)fwe_host_vkCompileDeferredNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 391},
+    {"vkConvertCooperativeVectorMatrixNV", (fwe_vk_fn)fwe_host_vkConvertCooperativeVectorMatrixNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 641},
     {"vkCopyAccelerationStructureKHR", (fwe_vk_fn)fwe_host_vkCopyAccelerationStructureKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 350},
     {"vkCopyAccelerationStructureToMemoryKHR", (fwe_vk_fn)fwe_host_vkCopyAccelerationStructureToMemoryKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 351},
     {"vkCopyImageToImage", (fwe_vk_fn)fwe_host_vkCopyImageToImage, FWE_VK_DEVICE, FWE_VK_USE_STUB, 219},
-    {"vkCopyImageToImageEXT", (fwe_vk_fn)fwe_host_vkCopyImageToImageEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 453},
+    {"vkCopyImageToImageEXT", (fwe_vk_fn)fwe_host_vkCopyImageToImageEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 454},
     {"vkCopyImageToMemory", (fwe_vk_fn)fwe_host_vkCopyImageToMemory, FWE_VK_DEVICE, FWE_VK_USE_STUB, 218},
-    {"vkCopyImageToMemoryEXT", (fwe_vk_fn)fwe_host_vkCopyImageToMemoryEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 452},
+    {"vkCopyImageToMemoryEXT", (fwe_vk_fn)fwe_host_vkCopyImageToMemoryEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 453},
     {"vkCopyMemoryToAccelerationStructureKHR", (fwe_vk_fn)fwe_host_vkCopyMemoryToAccelerationStructureKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 352},
     {"vkCopyMemoryToImage", (fwe_vk_fn)fwe_host_vkCopyMemoryToImage, FWE_VK_DEVICE, FWE_VK_USE_STUB, 217},
-    {"vkCopyMemoryToImageEXT", (fwe_vk_fn)fwe_host_vkCopyMemoryToImageEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 451},
-    {"vkCopyMemoryToMicromapEXT", (fwe_vk_fn)fwe_host_vkCopyMemoryToMicromapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 554},
-    {"vkCopyMicromapEXT", (fwe_vk_fn)fwe_host_vkCopyMicromapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 552},
-    {"vkCopyMicromapToMemoryEXT", (fwe_vk_fn)fwe_host_vkCopyMicromapToMemoryEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 553},
-    {"vkCreateAccelerationStructure2KHR", (fwe_vk_fn)fwe_host_vkCreateAccelerationStructure2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 521},
+    {"vkCopyMemoryToImageEXT", (fwe_vk_fn)fwe_host_vkCopyMemoryToImageEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 452},
+    {"vkCopyMemoryToMicromapEXT", (fwe_vk_fn)fwe_host_vkCopyMemoryToMicromapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 555},
+    {"vkCopyMicromapEXT", (fwe_vk_fn)fwe_host_vkCopyMicromapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 553},
+    {"vkCopyMicromapToMemoryEXT", (fwe_vk_fn)fwe_host_vkCopyMicromapToMemoryEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 554},
+    {"vkCreateAccelerationStructure2KHR", (fwe_vk_fn)fwe_host_vkCreateAccelerationStructure2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 522},
     {"vkCreateAccelerationStructureKHR", (fwe_vk_fn)fwe_host_vkCreateAccelerationStructureKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 345},
-    {"vkCreateAccelerationStructureNV", (fwe_vk_fn)fwe_host_vkCreateAccelerationStructureNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 379},
+    {"vkCreateAccelerationStructureNV", (fwe_vk_fn)fwe_host_vkCreateAccelerationStructureNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 380},
     {"vkCreateBuffer", (fwe_vk_fn)fwe_host_vkCreateBuffer, FWE_VK_DEVICE, FWE_VK_USE_STUB, 43},
     {"vkCreateBufferView", (fwe_vk_fn)fwe_host_vkCreateBufferView, FWE_VK_DEVICE, FWE_VK_USE_STUB, 76},
     {"vkCreateCommandPool", (fwe_vk_fn)fwe_host_vkCreateCommandPool, FWE_VK_DEVICE, FWE_VK_USE_STUB, 50},
     {"vkCreateComputePipelines", (fwe_vk_fn)fwe_host_vkCreateComputePipelines, FWE_VK_DEVICE, FWE_VK_USE_STUB, 84},
     {"vkCreateCuFunctionNVX", (fwe_vk_fn)fwe_host_vkCreateCuFunctionNVX, FWE_VK_DEVICE, FWE_VK_USE_STUB, 266},
     {"vkCreateCuModuleNVX", (fwe_vk_fn)fwe_host_vkCreateCuModuleNVX, FWE_VK_DEVICE, FWE_VK_USE_STUB, 265},
-    {"vkCreateDataGraphPipelineSessionARM", (fwe_vk_fn)fwe_host_vkCreateDataGraphPipelineSessionARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 644},
-    {"vkCreateDataGraphPipelinesARM", (fwe_vk_fn)fwe_host_vkCreateDataGraphPipelinesARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 643},
-    {"vkCreateDeferredOperationKHR", (fwe_vk_fn)fwe_host_vkCreateDeferredOperationKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 443},
+    {"vkCreateDataGraphPipelineSessionARM", (fwe_vk_fn)fwe_host_vkCreateDataGraphPipelineSessionARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 645},
+    {"vkCreateDataGraphPipelinesARM", (fwe_vk_fn)fwe_host_vkCreateDataGraphPipelinesARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 644},
+    {"vkCreateDeferredOperationKHR", (fwe_vk_fn)fwe_host_vkCreateDeferredOperationKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 444},
     {"vkCreateDescriptorPool", (fwe_vk_fn)fwe_host_vkCreateDescriptorPool, FWE_VK_DEVICE, FWE_VK_USE_STUB, 92},
     {"vkCreateDescriptorSetLayout", (fwe_vk_fn)fwe_host_vkCreateDescriptorSetLayout, FWE_VK_DEVICE, FWE_VK_USE_STUB, 90},
     {"vkCreateDescriptorUpdateTemplate", (fwe_vk_fn)fwe_host_vkCreateDescriptorUpdateTemplate, FWE_VK_DEVICE, FWE_VK_USE_STUB, 157},
     {"vkCreateDescriptorUpdateTemplateKHR", (fwe_vk_fn)fwe_host_vkCreateDescriptorUpdateTemplateKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 300},
     {"vkCreateDevice", (fwe_vk_fn)fwe_host_vkCreateDevice, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 9},
     {"vkCreateEvent", (fwe_vk_fn)fwe_host_vkCreateEvent, FWE_VK_DEVICE, FWE_VK_USE_STUB, 71},
-    {"vkCreateExternalComputeQueueNV", (fwe_vk_fn)fwe_host_vkCreateExternalComputeQueueNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 670},
+    {"vkCreateExternalComputeQueueNV", (fwe_vk_fn)fwe_host_vkCreateExternalComputeQueueNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 671},
     {"vkCreateFence", (fwe_vk_fn)fwe_host_vkCreateFence, FWE_VK_DEVICE, FWE_VK_USE_STUB, 33},
     {"vkCreateFramebuffer", (fwe_vk_fn)fwe_host_vkCreateFramebuffer, FWE_VK_DEVICE, FWE_VK_USE_STUB, 108},
     {"vkCreateGpaSessionAMD", (fwe_vk_fn)fwe_host_vkCreateGpaSessionAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 318},
     {"vkCreateGraphicsPipelines", (fwe_vk_fn)fwe_host_vkCreateGraphicsPipelines, FWE_VK_DEVICE, FWE_VK_USE_STUB, 107},
-    {"vkCreateHeadlessSurfaceEXT", (fwe_vk_fn)fwe_host_vkCreateHeadlessSurfaceEXT, FWE_VK_INSTANCE, FWE_VK_USE_INTERNAL, 425},
+    {"vkCreateHeadlessSurfaceEXT", (fwe_vk_fn)fwe_host_vkCreateHeadlessSurfaceEXT, FWE_VK_INSTANCE, FWE_VK_USE_INTERNAL, 426},
     {"vkCreateImage", (fwe_vk_fn)fwe_host_vkCreateImage, FWE_VK_DEVICE, FWE_VK_USE_STUB, 45},
     {"vkCreateImageView", (fwe_vk_fn)fwe_host_vkCreateImageView, FWE_VK_DEVICE, FWE_VK_USE_STUB, 48},
-    {"vkCreateIndirectCommandsLayoutEXT", (fwe_vk_fn)fwe_host_vkCreateIndirectCommandsLayoutEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 680},
-    {"vkCreateIndirectCommandsLayoutNV", (fwe_vk_fn)fwe_host_vkCreateIndirectCommandsLayoutNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 462},
-    {"vkCreateIndirectExecutionSetEXT", (fwe_vk_fn)fwe_host_vkCreateIndirectExecutionSetEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 682},
+    {"vkCreateIndirectCommandsLayoutEXT", (fwe_vk_fn)fwe_host_vkCreateIndirectCommandsLayoutEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 681},
+    {"vkCreateIndirectCommandsLayoutNV", (fwe_vk_fn)fwe_host_vkCreateIndirectCommandsLayoutNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 463},
+    {"vkCreateIndirectExecutionSetEXT", (fwe_vk_fn)fwe_host_vkCreateIndirectExecutionSetEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 683},
     {"vkCreateInstance", (fwe_vk_fn)fwe_host_vkCreateInstance, FWE_VK_GLOBAL, FWE_VK_USE_STUB, 0},
-    {"vkCreateMicromapEXT", (fwe_vk_fn)fwe_host_vkCreateMicromapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 548},
-    {"vkCreateOpticalFlowSessionNV", (fwe_vk_fn)fwe_host_vkCreateOpticalFlowSessionNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 623},
+    {"vkCreateMicromapEXT", (fwe_vk_fn)fwe_host_vkCreateMicromapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 549},
+    {"vkCreateOpticalFlowSessionNV", (fwe_vk_fn)fwe_host_vkCreateOpticalFlowSessionNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 624},
     {"vkCreatePipelineCache", (fwe_vk_fn)fwe_host_vkCreatePipelineCache, FWE_VK_DEVICE, FWE_VK_USE_STUB, 80},
     {"vkCreatePipelineLayout", (fwe_vk_fn)fwe_host_vkCreatePipelineLayout, FWE_VK_DEVICE, FWE_VK_USE_STUB, 86},
     {"vkCreatePrivateDataSlot", (fwe_vk_fn)fwe_host_vkCreatePrivateDataSlot, FWE_VK_DEVICE, FWE_VK_USE_STUB, 177},
-    {"vkCreatePrivateDataSlotEXT", (fwe_vk_fn)fwe_host_vkCreatePrivateDataSlotEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 465},
+    {"vkCreatePrivateDataSlotEXT", (fwe_vk_fn)fwe_host_vkCreatePrivateDataSlotEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 466},
     {"vkCreateQueryPool", (fwe_vk_fn)fwe_host_vkCreateQueryPool, FWE_VK_DEVICE, FWE_VK_USE_STUB, 40},
     {"vkCreateRayTracingPipelinesKHR", (fwe_vk_fn)fwe_host_vkCreateRayTracingPipelinesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 362},
-    {"vkCreateRayTracingPipelinesNV", (fwe_vk_fn)fwe_host_vkCreateRayTracingPipelinesNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 386},
+    {"vkCreateRayTracingPipelinesNV", (fwe_vk_fn)fwe_host_vkCreateRayTracingPipelinesNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 387},
     {"vkCreateRenderPass", (fwe_vk_fn)fwe_host_vkCreateRenderPass, FWE_VK_DEVICE, FWE_VK_USE_STUB, 110},
     {"vkCreateRenderPass2", (fwe_vk_fn)fwe_host_vkCreateRenderPass2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 172},
     {"vkCreateRenderPass2KHR", (fwe_vk_fn)fwe_host_vkCreateRenderPass2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 307},
@@ -3212,62 +3216,62 @@ const struct fwe_vk_entry fwe_vk_entries[] = {
     {"vkCreateSamplerYcbcrConversion", (fwe_vk_fn)fwe_host_vkCreateSamplerYcbcrConversion, FWE_VK_DEVICE, FWE_VK_USE_STUB, 161},
     {"vkCreateSamplerYcbcrConversionKHR", (fwe_vk_fn)fwe_host_vkCreateSamplerYcbcrConversionKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 368},
     {"vkCreateSemaphore", (fwe_vk_fn)fwe_host_vkCreateSemaphore, FWE_VK_DEVICE, FWE_VK_USE_STUB, 38},
-    {"vkCreateShaderInstrumentationARM", (fwe_vk_fn)fwe_host_vkCreateShaderInstrumentationARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 691},
+    {"vkCreateShaderInstrumentationARM", (fwe_vk_fn)fwe_host_vkCreateShaderInstrumentationARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 692},
     {"vkCreateShaderModule", (fwe_vk_fn)fwe_host_vkCreateShaderModule, FWE_VK_DEVICE, FWE_VK_USE_STUB, 78},
-    {"vkCreateShadersEXT", (fwe_vk_fn)fwe_host_vkCreateShadersEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 632},
+    {"vkCreateShadersEXT", (fwe_vk_fn)fwe_host_vkCreateShadersEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 633},
     {"vkCreateSwapchainKHR", (fwe_vk_fn)fwe_wsi_vkCreateSwapchainKHR, FWE_VK_DEVICE, FWE_VK_USE_WSI, 237},
-    {"vkCreateTensorARM", (fwe_vk_fn)fwe_host_vkCreateTensorARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 609},
-    {"vkCreateTensorViewARM", (fwe_vk_fn)fwe_host_vkCreateTensorViewARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 611},
-    {"vkCreateValidationCacheEXT", (fwe_vk_fn)fwe_host_vkCreateValidationCacheEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 372},
+    {"vkCreateTensorARM", (fwe_vk_fn)fwe_host_vkCreateTensorARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 610},
+    {"vkCreateTensorViewARM", (fwe_vk_fn)fwe_host_vkCreateTensorViewARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 612},
+    {"vkCreateValidationCacheEXT", (fwe_vk_fn)fwe_host_vkCreateValidationCacheEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 373},
     {"vkCreateVideoSessionKHR", (fwe_vk_fn)fwe_host_vkCreateVideoSessionKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 248},
     {"vkCreateVideoSessionParametersKHR", (fwe_vk_fn)fwe_host_vkCreateVideoSessionParametersKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 252},
-    {"vkDeferredOperationJoinKHR", (fwe_vk_fn)fwe_host_vkDeferredOperationJoinKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 447},
+    {"vkDeferredOperationJoinKHR", (fwe_vk_fn)fwe_host_vkDeferredOperationJoinKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 448},
     {"vkDestroyAccelerationStructureKHR", (fwe_vk_fn)fwe_host_vkDestroyAccelerationStructureKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 346},
-    {"vkDestroyAccelerationStructureNV", (fwe_vk_fn)fwe_host_vkDestroyAccelerationStructureNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 380},
+    {"vkDestroyAccelerationStructureNV", (fwe_vk_fn)fwe_host_vkDestroyAccelerationStructureNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 381},
     {"vkDestroyBuffer", (fwe_vk_fn)fwe_host_vkDestroyBuffer, FWE_VK_DEVICE, FWE_VK_USE_STUB, 44},
     {"vkDestroyBufferView", (fwe_vk_fn)fwe_host_vkDestroyBufferView, FWE_VK_DEVICE, FWE_VK_USE_STUB, 77},
     {"vkDestroyCommandPool", (fwe_vk_fn)fwe_host_vkDestroyCommandPool, FWE_VK_DEVICE, FWE_VK_USE_STUB, 51},
     {"vkDestroyCuFunctionNVX", (fwe_vk_fn)fwe_host_vkDestroyCuFunctionNVX, FWE_VK_DEVICE, FWE_VK_USE_STUB, 268},
     {"vkDestroyCuModuleNVX", (fwe_vk_fn)fwe_host_vkDestroyCuModuleNVX, FWE_VK_DEVICE, FWE_VK_USE_STUB, 267},
-    {"vkDestroyDataGraphPipelineSessionARM", (fwe_vk_fn)fwe_host_vkDestroyDataGraphPipelineSessionARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 648},
-    {"vkDestroyDeferredOperationKHR", (fwe_vk_fn)fwe_host_vkDestroyDeferredOperationKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 444},
+    {"vkDestroyDataGraphPipelineSessionARM", (fwe_vk_fn)fwe_host_vkDestroyDataGraphPipelineSessionARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 649},
+    {"vkDestroyDeferredOperationKHR", (fwe_vk_fn)fwe_host_vkDestroyDeferredOperationKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 445},
     {"vkDestroyDescriptorPool", (fwe_vk_fn)fwe_host_vkDestroyDescriptorPool, FWE_VK_DEVICE, FWE_VK_USE_STUB, 93},
     {"vkDestroyDescriptorSetLayout", (fwe_vk_fn)fwe_host_vkDestroyDescriptorSetLayout, FWE_VK_DEVICE, FWE_VK_USE_STUB, 91},
     {"vkDestroyDescriptorUpdateTemplate", (fwe_vk_fn)fwe_host_vkDestroyDescriptorUpdateTemplate, FWE_VK_DEVICE, FWE_VK_USE_STUB, 158},
     {"vkDestroyDescriptorUpdateTemplateKHR", (fwe_vk_fn)fwe_host_vkDestroyDescriptorUpdateTemplateKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 301},
     {"vkDestroyDevice", (fwe_vk_fn)fwe_host_vkDestroyDevice, FWE_VK_DEVICE, FWE_VK_USE_STUB, 10},
     {"vkDestroyEvent", (fwe_vk_fn)fwe_host_vkDestroyEvent, FWE_VK_DEVICE, FWE_VK_USE_STUB, 72},
-    {"vkDestroyExternalComputeQueueNV", (fwe_vk_fn)fwe_host_vkDestroyExternalComputeQueueNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 671},
+    {"vkDestroyExternalComputeQueueNV", (fwe_vk_fn)fwe_host_vkDestroyExternalComputeQueueNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 672},
     {"vkDestroyFence", (fwe_vk_fn)fwe_host_vkDestroyFence, FWE_VK_DEVICE, FWE_VK_USE_STUB, 34},
     {"vkDestroyFramebuffer", (fwe_vk_fn)fwe_host_vkDestroyFramebuffer, FWE_VK_DEVICE, FWE_VK_USE_STUB, 109},
     {"vkDestroyGpaSessionAMD", (fwe_vk_fn)fwe_host_vkDestroyGpaSessionAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 319},
     {"vkDestroyImage", (fwe_vk_fn)fwe_host_vkDestroyImage, FWE_VK_DEVICE, FWE_VK_USE_STUB, 46},
     {"vkDestroyImageView", (fwe_vk_fn)fwe_host_vkDestroyImageView, FWE_VK_DEVICE, FWE_VK_USE_STUB, 49},
-    {"vkDestroyIndirectCommandsLayoutEXT", (fwe_vk_fn)fwe_host_vkDestroyIndirectCommandsLayoutEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 681},
-    {"vkDestroyIndirectCommandsLayoutNV", (fwe_vk_fn)fwe_host_vkDestroyIndirectCommandsLayoutNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 463},
-    {"vkDestroyIndirectExecutionSetEXT", (fwe_vk_fn)fwe_host_vkDestroyIndirectExecutionSetEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 683},
+    {"vkDestroyIndirectCommandsLayoutEXT", (fwe_vk_fn)fwe_host_vkDestroyIndirectCommandsLayoutEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 682},
+    {"vkDestroyIndirectCommandsLayoutNV", (fwe_vk_fn)fwe_host_vkDestroyIndirectCommandsLayoutNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 464},
+    {"vkDestroyIndirectExecutionSetEXT", (fwe_vk_fn)fwe_host_vkDestroyIndirectExecutionSetEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 684},
     {"vkDestroyInstance", (fwe_vk_fn)fwe_host_vkDestroyInstance, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 1},
-    {"vkDestroyMicromapEXT", (fwe_vk_fn)fwe_host_vkDestroyMicromapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 549},
-    {"vkDestroyOpticalFlowSessionNV", (fwe_vk_fn)fwe_host_vkDestroyOpticalFlowSessionNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 624},
+    {"vkDestroyMicromapEXT", (fwe_vk_fn)fwe_host_vkDestroyMicromapEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 550},
+    {"vkDestroyOpticalFlowSessionNV", (fwe_vk_fn)fwe_host_vkDestroyOpticalFlowSessionNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 625},
     {"vkDestroyPipeline", (fwe_vk_fn)fwe_host_vkDestroyPipeline, FWE_VK_DEVICE, FWE_VK_USE_STUB, 85},
     {"vkDestroyPipelineCache", (fwe_vk_fn)fwe_host_vkDestroyPipelineCache, FWE_VK_DEVICE, FWE_VK_USE_STUB, 81},
     {"vkDestroyPipelineLayout", (fwe_vk_fn)fwe_host_vkDestroyPipelineLayout, FWE_VK_DEVICE, FWE_VK_USE_STUB, 87},
     {"vkDestroyPrivateDataSlot", (fwe_vk_fn)fwe_host_vkDestroyPrivateDataSlot, FWE_VK_DEVICE, FWE_VK_USE_STUB, 178},
-    {"vkDestroyPrivateDataSlotEXT", (fwe_vk_fn)fwe_host_vkDestroyPrivateDataSlotEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 466},
+    {"vkDestroyPrivateDataSlotEXT", (fwe_vk_fn)fwe_host_vkDestroyPrivateDataSlotEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 467},
     {"vkDestroyQueryPool", (fwe_vk_fn)fwe_host_vkDestroyQueryPool, FWE_VK_DEVICE, FWE_VK_USE_STUB, 41},
     {"vkDestroyRenderPass", (fwe_vk_fn)fwe_host_vkDestroyRenderPass, FWE_VK_DEVICE, FWE_VK_USE_STUB, 111},
     {"vkDestroySampler", (fwe_vk_fn)fwe_host_vkDestroySampler, FWE_VK_DEVICE, FWE_VK_USE_STUB, 89},
     {"vkDestroySamplerYcbcrConversion", (fwe_vk_fn)fwe_host_vkDestroySamplerYcbcrConversion, FWE_VK_DEVICE, FWE_VK_USE_STUB, 162},
     {"vkDestroySamplerYcbcrConversionKHR", (fwe_vk_fn)fwe_host_vkDestroySamplerYcbcrConversionKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 369},
     {"vkDestroySemaphore", (fwe_vk_fn)fwe_host_vkDestroySemaphore, FWE_VK_DEVICE, FWE_VK_USE_STUB, 39},
-    {"vkDestroyShaderEXT", (fwe_vk_fn)fwe_host_vkDestroyShaderEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 633},
-    {"vkDestroyShaderInstrumentationARM", (fwe_vk_fn)fwe_host_vkDestroyShaderInstrumentationARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 692},
+    {"vkDestroyShaderEXT", (fwe_vk_fn)fwe_host_vkDestroyShaderEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 634},
+    {"vkDestroyShaderInstrumentationARM", (fwe_vk_fn)fwe_host_vkDestroyShaderInstrumentationARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 693},
     {"vkDestroyShaderModule", (fwe_vk_fn)fwe_host_vkDestroyShaderModule, FWE_VK_DEVICE, FWE_VK_USE_STUB, 79},
     {"vkDestroySurfaceKHR", (fwe_vk_fn)fwe_wsi_vkDestroySurfaceKHR, FWE_VK_INSTANCE, FWE_VK_USE_WSI, 232},
     {"vkDestroySwapchainKHR", (fwe_vk_fn)fwe_wsi_vkDestroySwapchainKHR, FWE_VK_DEVICE, FWE_VK_USE_WSI, 238},
-    {"vkDestroyTensorARM", (fwe_vk_fn)fwe_host_vkDestroyTensorARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 610},
-    {"vkDestroyTensorViewARM", (fwe_vk_fn)fwe_host_vkDestroyTensorViewARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 612},
-    {"vkDestroyValidationCacheEXT", (fwe_vk_fn)fwe_host_vkDestroyValidationCacheEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 373},
+    {"vkDestroyTensorARM", (fwe_vk_fn)fwe_host_vkDestroyTensorARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 611},
+    {"vkDestroyTensorViewARM", (fwe_vk_fn)fwe_host_vkDestroyTensorViewARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 613},
+    {"vkDestroyValidationCacheEXT", (fwe_vk_fn)fwe_host_vkDestroyValidationCacheEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 374},
     {"vkDestroyVideoSessionKHR", (fwe_vk_fn)fwe_host_vkDestroyVideoSessionKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 249},
     {"vkDestroyVideoSessionParametersKHR", (fwe_vk_fn)fwe_host_vkDestroyVideoSessionParametersKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 254},
     {"vkDeviceWaitIdle", (fwe_vk_fn)fwe_host_vkDeviceWaitIdle, FWE_VK_DEVICE, FWE_VK_USE_STUB, 18},
@@ -3279,9 +3283,9 @@ const struct fwe_vk_entry fwe_vk_entries[] = {
     {"vkEnumerateInstanceVersion", (fwe_vk_fn)fwe_host_vkEnumerateInstanceVersion, FWE_VK_GLOBAL, FWE_VK_USE_STUB, 135},
     {"vkEnumeratePhysicalDeviceGroups", (fwe_vk_fn)fwe_host_vkEnumeratePhysicalDeviceGroups, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 140},
     {"vkEnumeratePhysicalDeviceGroupsKHR", (fwe_vk_fn)fwe_host_vkEnumeratePhysicalDeviceGroupsKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 291},
-    {"vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM", (fwe_vk_fn)fwe_host_vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 689},
+    {"vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM", (fwe_vk_fn)fwe_host_vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 690},
     {"vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR", (fwe_vk_fn)fwe_host_vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 312},
-    {"vkEnumeratePhysicalDeviceShaderInstrumentationMetricsARM", (fwe_vk_fn)fwe_host_vkEnumeratePhysicalDeviceShaderInstrumentationMetricsARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 690},
+    {"vkEnumeratePhysicalDeviceShaderInstrumentationMetricsARM", (fwe_vk_fn)fwe_host_vkEnumeratePhysicalDeviceShaderInstrumentationMetricsARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 691},
     {"vkEnumeratePhysicalDevices", (fwe_vk_fn)fwe_host_vkEnumeratePhysicalDevices, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 2},
     {"vkFlushMappedMemoryRanges", (fwe_vk_fn)fwe_host_vkFlushMappedMemoryRanges, FWE_VK_DEVICE, FWE_VK_USE_STUB, 23},
     {"vkFreeCommandBuffers", (fwe_vk_fn)fwe_host_vkFreeCommandBuffers, FWE_VK_DEVICE, FWE_VK_USE_STUB, 54},
@@ -3289,100 +3293,101 @@ const struct fwe_vk_entry fwe_vk_entries[] = {
     {"vkFreeMemory", (fwe_vk_fn)fwe_host_vkFreeMemory, FWE_VK_DEVICE, FWE_VK_USE_STUB, 20},
     {"vkGetAccelerationStructureBuildSizesKHR", (fwe_vk_fn)fwe_host_vkGetAccelerationStructureBuildSizesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 360},
     {"vkGetAccelerationStructureDeviceAddressKHR", (fwe_vk_fn)fwe_host_vkGetAccelerationStructureDeviceAddressKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 357},
-    {"vkGetAccelerationStructureHandleNV", (fwe_vk_fn)fwe_host_vkGetAccelerationStructureHandleNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 388},
-    {"vkGetAccelerationStructureMemoryRequirementsNV", (fwe_vk_fn)fwe_host_vkGetAccelerationStructureMemoryRequirementsNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 381},
-    {"vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT", (fwe_vk_fn)fwe_host_vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 499},
+    {"vkGetAccelerationStructureHandleNV", (fwe_vk_fn)fwe_host_vkGetAccelerationStructureHandleNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 389},
+    {"vkGetAccelerationStructureMemoryRequirementsNV", (fwe_vk_fn)fwe_host_vkGetAccelerationStructureMemoryRequirementsNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 382},
+    {"vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT", (fwe_vk_fn)fwe_host_vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 500},
     {"vkGetBufferDeviceAddress", (fwe_vk_fn)fwe_host_vkGetBufferDeviceAddress, FWE_VK_DEVICE, FWE_VK_USE_STUB, 167},
-    {"vkGetBufferDeviceAddressEXT", (fwe_vk_fn)fwe_host_vkGetBufferDeviceAddressEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 422},
-    {"vkGetBufferDeviceAddressKHR", (fwe_vk_fn)fwe_host_vkGetBufferDeviceAddressKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 426},
+    {"vkGetBufferDeviceAddressEXT", (fwe_vk_fn)fwe_host_vkGetBufferDeviceAddressEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 423},
+    {"vkGetBufferDeviceAddressKHR", (fwe_vk_fn)fwe_host_vkGetBufferDeviceAddressKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 427},
     {"vkGetBufferMemoryRequirements", (fwe_vk_fn)fwe_host_vkGetBufferMemoryRequirements, FWE_VK_DEVICE, FWE_VK_USE_STUB, 28},
     {"vkGetBufferMemoryRequirements2", (fwe_vk_fn)fwe_host_vkGetBufferMemoryRequirements2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 142},
     {"vkGetBufferMemoryRequirements2KHR", (fwe_vk_fn)fwe_host_vkGetBufferMemoryRequirements2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 343},
     {"vkGetBufferOpaqueCaptureAddress", (fwe_vk_fn)fwe_host_vkGetBufferOpaqueCaptureAddress, FWE_VK_DEVICE, FWE_VK_USE_STUB, 168},
-    {"vkGetBufferOpaqueCaptureAddressKHR", (fwe_vk_fn)fwe_host_vkGetBufferOpaqueCaptureAddressKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 427},
-    {"vkGetBufferOpaqueCaptureDescriptorDataEXT", (fwe_vk_fn)fwe_host_vkGetBufferOpaqueCaptureDescriptorDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 495},
-    {"vkGetCalibratedTimestampsEXT", (fwe_vk_fn)fwe_host_vkGetCalibratedTimestampsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 397},
-    {"vkGetCalibratedTimestampsKHR", (fwe_vk_fn)fwe_host_vkGetCalibratedTimestampsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 658},
-    {"vkGetClusterAccelerationStructureBuildSizesNV", (fwe_vk_fn)fwe_host_vkGetClusterAccelerationStructureBuildSizesNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 673},
-    {"vkGetDataGraphPipelineAvailablePropertiesARM", (fwe_vk_fn)fwe_host_vkGetDataGraphPipelineAvailablePropertiesARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 650},
-    {"vkGetDataGraphPipelinePropertiesARM", (fwe_vk_fn)fwe_host_vkGetDataGraphPipelinePropertiesARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 651},
-    {"vkGetDataGraphPipelineSessionBindPointRequirementsARM", (fwe_vk_fn)fwe_host_vkGetDataGraphPipelineSessionBindPointRequirementsARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 645},
-    {"vkGetDataGraphPipelineSessionMemoryRequirementsARM", (fwe_vk_fn)fwe_host_vkGetDataGraphPipelineSessionMemoryRequirementsARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 646},
-    {"vkGetDeferredOperationMaxConcurrencyKHR", (fwe_vk_fn)fwe_host_vkGetDeferredOperationMaxConcurrencyKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 445},
-    {"vkGetDeferredOperationResultKHR", (fwe_vk_fn)fwe_host_vkGetDeferredOperationResultKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 446},
-    {"vkGetDescriptorEXT", (fwe_vk_fn)fwe_host_vkGetDescriptorEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 491},
-    {"vkGetDescriptorSetHostMappingVALVE", (fwe_vk_fn)fwe_host_vkGetDescriptorSetHostMappingVALVE, FWE_VK_DEVICE, FWE_VK_USE_STUB, 570},
-    {"vkGetDescriptorSetLayoutBindingOffsetEXT", (fwe_vk_fn)fwe_host_vkGetDescriptorSetLayoutBindingOffsetEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 490},
-    {"vkGetDescriptorSetLayoutHostMappingInfoVALVE", (fwe_vk_fn)fwe_host_vkGetDescriptorSetLayoutHostMappingInfoVALVE, FWE_VK_DEVICE, FWE_VK_USE_STUB, 569},
-    {"vkGetDescriptorSetLayoutSizeEXT", (fwe_vk_fn)fwe_host_vkGetDescriptorSetLayoutSizeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 489},
+    {"vkGetBufferOpaqueCaptureAddressKHR", (fwe_vk_fn)fwe_host_vkGetBufferOpaqueCaptureAddressKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 428},
+    {"vkGetBufferOpaqueCaptureDescriptorDataEXT", (fwe_vk_fn)fwe_host_vkGetBufferOpaqueCaptureDescriptorDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 496},
+    {"vkGetCalibratedTimestampsEXT", (fwe_vk_fn)fwe_host_vkGetCalibratedTimestampsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 398},
+    {"vkGetCalibratedTimestampsKHR", (fwe_vk_fn)fwe_host_vkGetCalibratedTimestampsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 659},
+    {"vkGetClusterAccelerationStructureBuildSizesNV", (fwe_vk_fn)fwe_host_vkGetClusterAccelerationStructureBuildSizesNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 674},
+    {"vkGetDataGraphPipelineAvailablePropertiesARM", (fwe_vk_fn)fwe_host_vkGetDataGraphPipelineAvailablePropertiesARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 651},
+    {"vkGetDataGraphPipelinePropertiesARM", (fwe_vk_fn)fwe_host_vkGetDataGraphPipelinePropertiesARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 652},
+    {"vkGetDataGraphPipelineSessionBindPointRequirementsARM", (fwe_vk_fn)fwe_host_vkGetDataGraphPipelineSessionBindPointRequirementsARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 646},
+    {"vkGetDataGraphPipelineSessionMemoryRequirementsARM", (fwe_vk_fn)fwe_host_vkGetDataGraphPipelineSessionMemoryRequirementsARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 647},
+    {"vkGetDeferredOperationMaxConcurrencyKHR", (fwe_vk_fn)fwe_host_vkGetDeferredOperationMaxConcurrencyKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 446},
+    {"vkGetDeferredOperationResultKHR", (fwe_vk_fn)fwe_host_vkGetDeferredOperationResultKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 447},
+    {"vkGetDescriptorEXT", (fwe_vk_fn)fwe_host_vkGetDescriptorEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 492},
+    {"vkGetDescriptorSetHostMappingVALVE", (fwe_vk_fn)fwe_host_vkGetDescriptorSetHostMappingVALVE, FWE_VK_DEVICE, FWE_VK_USE_STUB, 571},
+    {"vkGetDescriptorSetLayoutBindingOffsetEXT", (fwe_vk_fn)fwe_host_vkGetDescriptorSetLayoutBindingOffsetEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 491},
+    {"vkGetDescriptorSetLayoutHostMappingInfoVALVE", (fwe_vk_fn)fwe_host_vkGetDescriptorSetLayoutHostMappingInfoVALVE, FWE_VK_DEVICE, FWE_VK_USE_STUB, 570},
+    {"vkGetDescriptorSetLayoutSizeEXT", (fwe_vk_fn)fwe_host_vkGetDescriptorSetLayoutSizeEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 490},
     {"vkGetDescriptorSetLayoutSupport", (fwe_vk_fn)fwe_host_vkGetDescriptorSetLayoutSupport, FWE_VK_DEVICE, FWE_VK_USE_STUB, 160},
-    {"vkGetDescriptorSetLayoutSupportKHR", (fwe_vk_fn)fwe_host_vkGetDescriptorSetLayoutSupportKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 391},
+    {"vkGetDescriptorSetLayoutSupportKHR", (fwe_vk_fn)fwe_host_vkGetDescriptorSetLayoutSupportKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 392},
     {"vkGetDeviceAccelerationStructureCompatibilityKHR", (fwe_vk_fn)fwe_host_vkGetDeviceAccelerationStructureCompatibilityKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 359},
     {"vkGetDeviceBufferMemoryRequirements", (fwe_vk_fn)fwe_host_vkGetDeviceBufferMemoryRequirements, FWE_VK_DEVICE, FWE_VK_USE_STUB, 188},
-    {"vkGetDeviceBufferMemoryRequirementsKHR", (fwe_vk_fn)fwe_host_vkGetDeviceBufferMemoryRequirementsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 565},
+    {"vkGetDeviceBufferMemoryRequirementsKHR", (fwe_vk_fn)fwe_host_vkGetDeviceBufferMemoryRequirementsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 566},
     {"vkGetDeviceCombinedImageSamplerIndexNVX", (fwe_vk_fn)fwe_host_vkGetDeviceCombinedImageSamplerIndexNVX, FWE_VK_DEVICE, FWE_VK_USE_STUB, 273},
-    {"vkGetDeviceFaultDebugInfoKHR", (fwe_vk_fn)fwe_host_vkGetDeviceFaultDebugInfoKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 687},
-    {"vkGetDeviceFaultInfoEXT", (fwe_vk_fn)fwe_host_vkGetDeviceFaultInfoEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 532},
-    {"vkGetDeviceFaultReportsKHR", (fwe_vk_fn)fwe_host_vkGetDeviceFaultReportsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 686},
+    {"vkGetDeviceFaultDebugInfoKHR", (fwe_vk_fn)fwe_host_vkGetDeviceFaultDebugInfoKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 688},
+    {"vkGetDeviceFaultInfoEXT", (fwe_vk_fn)fwe_host_vkGetDeviceFaultInfoEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 533},
+    {"vkGetDeviceFaultReportsKHR", (fwe_vk_fn)fwe_host_vkGetDeviceFaultReportsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 687},
     {"vkGetDeviceGroupPeerMemoryFeatures", (fwe_vk_fn)fwe_host_vkGetDeviceGroupPeerMemoryFeatures, FWE_VK_DEVICE, FWE_VK_USE_STUB, 138},
     {"vkGetDeviceGroupPeerMemoryFeaturesKHR", (fwe_vk_fn)fwe_host_vkGetDeviceGroupPeerMemoryFeaturesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 287},
     {"vkGetDeviceGroupPresentCapabilitiesKHR", (fwe_vk_fn)fwe_host_vkGetDeviceGroupPresentCapabilitiesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 242},
     {"vkGetDeviceGroupSurfacePresentModesKHR", (fwe_vk_fn)fwe_wsi_vkGetDeviceGroupSurfacePresentModesKHR, FWE_VK_DEVICE, FWE_VK_USE_WSI, 243},
     {"vkGetDeviceImageMemoryRequirements", (fwe_vk_fn)fwe_host_vkGetDeviceImageMemoryRequirements, FWE_VK_DEVICE, FWE_VK_USE_STUB, 189},
-    {"vkGetDeviceImageMemoryRequirementsKHR", (fwe_vk_fn)fwe_host_vkGetDeviceImageMemoryRequirementsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 566},
+    {"vkGetDeviceImageMemoryRequirementsKHR", (fwe_vk_fn)fwe_host_vkGetDeviceImageMemoryRequirementsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 567},
     {"vkGetDeviceImageSparseMemoryRequirements", (fwe_vk_fn)fwe_host_vkGetDeviceImageSparseMemoryRequirements, FWE_VK_DEVICE, FWE_VK_USE_STUB, 190},
-    {"vkGetDeviceImageSparseMemoryRequirementsKHR", (fwe_vk_fn)fwe_host_vkGetDeviceImageSparseMemoryRequirementsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 567},
+    {"vkGetDeviceImageSparseMemoryRequirementsKHR", (fwe_vk_fn)fwe_host_vkGetDeviceImageSparseMemoryRequirementsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 568},
     {"vkGetDeviceImageSubresourceLayout", (fwe_vk_fn)fwe_host_vkGetDeviceImageSubresourceLayout, FWE_VK_DEVICE, FWE_VK_USE_STUB, 215},
-    {"vkGetDeviceImageSubresourceLayoutKHR", (fwe_vk_fn)fwe_host_vkGetDeviceImageSubresourceLayoutKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 629},
+    {"vkGetDeviceImageSubresourceLayoutKHR", (fwe_vk_fn)fwe_host_vkGetDeviceImageSubresourceLayoutKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 630},
     {"vkGetDeviceMemoryCommitment", (fwe_vk_fn)fwe_host_vkGetDeviceMemoryCommitment, FWE_VK_DEVICE, FWE_VK_USE_STUB, 25},
     {"vkGetDeviceMemoryOpaqueCaptureAddress", (fwe_vk_fn)fwe_host_vkGetDeviceMemoryOpaqueCaptureAddress, FWE_VK_DEVICE, FWE_VK_USE_STUB, 169},
-    {"vkGetDeviceMemoryOpaqueCaptureAddressKHR", (fwe_vk_fn)fwe_host_vkGetDeviceMemoryOpaqueCaptureAddressKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 428},
-    {"vkGetDeviceMicromapCompatibilityEXT", (fwe_vk_fn)fwe_host_vkGetDeviceMicromapCompatibilityEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 560},
+    {"vkGetDeviceMemoryOpaqueCaptureAddressKHR", (fwe_vk_fn)fwe_host_vkGetDeviceMemoryOpaqueCaptureAddressKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 429},
+    {"vkGetDeviceMicromapCompatibilityEXT", (fwe_vk_fn)fwe_host_vkGetDeviceMicromapCompatibilityEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 561},
     {"vkGetDeviceQueue", (fwe_vk_fn)fwe_host_vkGetDeviceQueue, FWE_VK_DEVICE, FWE_VK_USE_STUB, 15},
     {"vkGetDeviceQueue2", (fwe_vk_fn)fwe_host_vkGetDeviceQueue2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 152},
-    {"vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI", (fwe_vk_fn)fwe_host_vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI, FWE_VK_DEVICE, FWE_VK_USE_STUB, 534},
-    {"vkGetDeviceTensorMemoryRequirementsARM", (fwe_vk_fn)fwe_host_vkGetDeviceTensorMemoryRequirementsARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 615},
-    {"vkGetDynamicRenderingTilePropertiesQCOM", (fwe_vk_fn)fwe_host_vkGetDynamicRenderingTilePropertiesQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 638},
-    {"vkGetEncodedVideoSessionParametersKHR", (fwe_vk_fn)fwe_host_vkGetEncodedVideoSessionParametersKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 470},
+    {"vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI", (fwe_vk_fn)fwe_host_vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI, FWE_VK_DEVICE, FWE_VK_USE_STUB, 535},
+    {"vkGetDeviceTensorMemoryRequirementsARM", (fwe_vk_fn)fwe_host_vkGetDeviceTensorMemoryRequirementsARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 616},
+    {"vkGetDynamicRenderingTilePropertiesQCOM", (fwe_vk_fn)fwe_host_vkGetDynamicRenderingTilePropertiesQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 639},
+    {"vkGetEncodedVideoSessionParametersKHR", (fwe_vk_fn)fwe_host_vkGetEncodedVideoSessionParametersKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 471},
     {"vkGetEventStatus", (fwe_vk_fn)fwe_host_vkGetEventStatus, FWE_VK_DEVICE, FWE_VK_USE_STUB, 73},
-    {"vkGetExternalComputeQueueDataNV", (fwe_vk_fn)fwe_host_vkGetExternalComputeQueueDataNV, FWE_VK_GLOBAL, FWE_VK_USE_STUB, 672},
+    {"vkGetExternalComputeQueueDataNV", (fwe_vk_fn)fwe_host_vkGetExternalComputeQueueDataNV, FWE_VK_GLOBAL, FWE_VK_USE_STUB, 673},
     {"vkGetFenceStatus", (fwe_vk_fn)fwe_host_vkGetFenceStatus, FWE_VK_DEVICE, FWE_VK_USE_STUB, 36},
-    {"vkGetFramebufferTilePropertiesQCOM", (fwe_vk_fn)fwe_host_vkGetFramebufferTilePropertiesQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 637},
-    {"vkGetGeneratedCommandsMemoryRequirementsEXT", (fwe_vk_fn)fwe_host_vkGetGeneratedCommandsMemoryRequirementsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 677},
-    {"vkGetGeneratedCommandsMemoryRequirementsNV", (fwe_vk_fn)fwe_host_vkGetGeneratedCommandsMemoryRequirementsNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 458},
+    {"vkGetFramebufferTilePropertiesQCOM", (fwe_vk_fn)fwe_host_vkGetFramebufferTilePropertiesQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 638},
+    {"vkGetGeneratedCommandsMemoryRequirementsEXT", (fwe_vk_fn)fwe_host_vkGetGeneratedCommandsMemoryRequirementsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 678},
+    {"vkGetGeneratedCommandsMemoryRequirementsNV", (fwe_vk_fn)fwe_host_vkGetGeneratedCommandsMemoryRequirementsNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 459},
     {"vkGetGpaDeviceClockInfoAMD", (fwe_vk_fn)fwe_host_vkGetGpaDeviceClockInfoAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 321},
     {"vkGetGpaSessionResultsAMD", (fwe_vk_fn)fwe_host_vkGetGpaSessionResultsAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 327},
     {"vkGetGpaSessionStatusAMD", (fwe_vk_fn)fwe_host_vkGetGpaSessionStatusAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 326},
+    {"vkGetImageDrmFormatModifierPropertiesEXT", (fwe_vk_fn)fwe_host_vkGetImageDrmFormatModifierPropertiesEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 372},
     {"vkGetImageMemoryRequirements", (fwe_vk_fn)fwe_host_vkGetImageMemoryRequirements, FWE_VK_DEVICE, FWE_VK_USE_STUB, 29},
     {"vkGetImageMemoryRequirements2", (fwe_vk_fn)fwe_host_vkGetImageMemoryRequirements2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 141},
     {"vkGetImageMemoryRequirements2KHR", (fwe_vk_fn)fwe_host_vkGetImageMemoryRequirements2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 342},
     {"vkGetImageOpaqueCaptureDataEXT", (fwe_vk_fn)fwe_host_vkGetImageOpaqueCaptureDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 335},
-    {"vkGetImageOpaqueCaptureDescriptorDataEXT", (fwe_vk_fn)fwe_host_vkGetImageOpaqueCaptureDescriptorDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 496},
+    {"vkGetImageOpaqueCaptureDescriptorDataEXT", (fwe_vk_fn)fwe_host_vkGetImageOpaqueCaptureDescriptorDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 497},
     {"vkGetImageSparseMemoryRequirements", (fwe_vk_fn)fwe_host_vkGetImageSparseMemoryRequirements, FWE_VK_DEVICE, FWE_VK_USE_STUB, 30},
     {"vkGetImageSparseMemoryRequirements2", (fwe_vk_fn)fwe_host_vkGetImageSparseMemoryRequirements2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 143},
     {"vkGetImageSparseMemoryRequirements2KHR", (fwe_vk_fn)fwe_host_vkGetImageSparseMemoryRequirements2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 344},
     {"vkGetImageSubresourceLayout", (fwe_vk_fn)fwe_host_vkGetImageSubresourceLayout, FWE_VK_DEVICE, FWE_VK_USE_STUB, 47},
     {"vkGetImageSubresourceLayout2", (fwe_vk_fn)fwe_host_vkGetImageSubresourceLayout2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 216},
-    {"vkGetImageSubresourceLayout2EXT", (fwe_vk_fn)fwe_host_vkGetImageSubresourceLayout2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 455},
-    {"vkGetImageSubresourceLayout2KHR", (fwe_vk_fn)fwe_host_vkGetImageSubresourceLayout2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 630},
+    {"vkGetImageSubresourceLayout2EXT", (fwe_vk_fn)fwe_host_vkGetImageSubresourceLayout2EXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 456},
+    {"vkGetImageSubresourceLayout2KHR", (fwe_vk_fn)fwe_host_vkGetImageSubresourceLayout2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 631},
     {"vkGetImageViewAddressNVX", (fwe_vk_fn)fwe_host_vkGetImageViewAddressNVX, FWE_VK_DEVICE, FWE_VK_USE_STUB, 272},
     {"vkGetImageViewHandle64NVX", (fwe_vk_fn)fwe_host_vkGetImageViewHandle64NVX, FWE_VK_DEVICE, FWE_VK_USE_STUB, 271},
     {"vkGetImageViewHandleNVX", (fwe_vk_fn)fwe_host_vkGetImageViewHandleNVX, FWE_VK_DEVICE, FWE_VK_USE_STUB, 270},
-    {"vkGetImageViewOpaqueCaptureDescriptorDataEXT", (fwe_vk_fn)fwe_host_vkGetImageViewOpaqueCaptureDescriptorDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 497},
-    {"vkGetLatencyTimingsLegacyNV", (fwe_vk_fn)fwe_host_vkGetLatencyTimingsLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 479},
+    {"vkGetImageViewOpaqueCaptureDescriptorDataEXT", (fwe_vk_fn)fwe_host_vkGetImageViewOpaqueCaptureDescriptorDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 498},
+    {"vkGetLatencyTimingsLegacyNV", (fwe_vk_fn)fwe_host_vkGetLatencyTimingsLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 480},
     {"vkGetMemoryFdKHR", (fwe_vk_fn)fwe_host_vkGetMemoryFdKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 293},
     {"vkGetMemoryFdPropertiesKHR", (fwe_vk_fn)fwe_host_vkGetMemoryFdPropertiesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 294},
-    {"vkGetMemoryRemoteAddressNV", (fwe_vk_fn)fwe_host_vkGetMemoryRemoteAddressNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 537},
-    {"vkGetMicromapBuildSizesEXT", (fwe_vk_fn)fwe_host_vkGetMicromapBuildSizesEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 561},
-    {"vkGetPartitionedAccelerationStructuresBuildSizesNV", (fwe_vk_fn)fwe_host_vkGetPartitionedAccelerationStructuresBuildSizesNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 675},
-    {"vkGetPerformanceParameterINTEL", (fwe_vk_fn)fwe_host_vkGetPerformanceParameterINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 417},
-    {"vkGetPhysicalDeviceCalibrateableTimeDomainsEXT", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 396},
-    {"vkGetPhysicalDeviceCalibrateableTimeDomainsKHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 657},
-    {"vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 688},
-    {"vkGetPhysicalDeviceCooperativeMatrixProperties2EXT", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCooperativeMatrixProperties2EXT, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 702},
-    {"vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 642},
-    {"vkGetPhysicalDeviceCooperativeMatrixPropertiesNV", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCooperativeMatrixPropertiesNV, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 423},
-    {"vkGetPhysicalDeviceCooperativeVectorPropertiesNV", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCooperativeVectorPropertiesNV, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 639},
+    {"vkGetMemoryRemoteAddressNV", (fwe_vk_fn)fwe_host_vkGetMemoryRemoteAddressNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 538},
+    {"vkGetMicromapBuildSizesEXT", (fwe_vk_fn)fwe_host_vkGetMicromapBuildSizesEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 562},
+    {"vkGetPartitionedAccelerationStructuresBuildSizesNV", (fwe_vk_fn)fwe_host_vkGetPartitionedAccelerationStructuresBuildSizesNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 676},
+    {"vkGetPerformanceParameterINTEL", (fwe_vk_fn)fwe_host_vkGetPerformanceParameterINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 418},
+    {"vkGetPhysicalDeviceCalibrateableTimeDomainsEXT", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 397},
+    {"vkGetPhysicalDeviceCalibrateableTimeDomainsKHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 658},
+    {"vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 689},
+    {"vkGetPhysicalDeviceCooperativeMatrixProperties2EXT", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCooperativeMatrixProperties2EXT, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 703},
+    {"vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 643},
+    {"vkGetPhysicalDeviceCooperativeMatrixPropertiesNV", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCooperativeMatrixPropertiesNV, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 424},
+    {"vkGetPhysicalDeviceCooperativeVectorPropertiesNV", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceCooperativeVectorPropertiesNV, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 640},
     {"vkGetPhysicalDeviceDescriptorSizeEXT", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceDescriptorSizeEXT, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 336},
     {"vkGetPhysicalDeviceExternalBufferProperties", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceExternalBufferProperties, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 153},
     {"vkGetPhysicalDeviceExternalBufferPropertiesKHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceExternalBufferPropertiesKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 292},
@@ -3391,14 +3396,14 @@ const struct fwe_vk_entry fwe_vk_entries[] = {
     {"vkGetPhysicalDeviceExternalImageFormatPropertiesNV", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceExternalImageFormatPropertiesNV, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 279},
     {"vkGetPhysicalDeviceExternalSemaphoreProperties", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceExternalSemaphoreProperties, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 155},
     {"vkGetPhysicalDeviceExternalSemaphorePropertiesKHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 295},
-    {"vkGetPhysicalDeviceExternalTensorPropertiesARM", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceExternalTensorPropertiesARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 617},
+    {"vkGetPhysicalDeviceExternalTensorPropertiesARM", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceExternalTensorPropertiesARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 618},
     {"vkGetPhysicalDeviceFeatures", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceFeatures, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 3},
     {"vkGetPhysicalDeviceFeatures2", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceFeatures2, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 144},
     {"vkGetPhysicalDeviceFeatures2KHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceFeatures2KHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 280},
     {"vkGetPhysicalDeviceFormatProperties", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceFormatProperties, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 4},
     {"vkGetPhysicalDeviceFormatProperties2", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceFormatProperties2, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 146},
     {"vkGetPhysicalDeviceFormatProperties2KHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceFormatProperties2KHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 282},
-    {"vkGetPhysicalDeviceFragmentShadingRatesKHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceFragmentShadingRatesKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 418},
+    {"vkGetPhysicalDeviceFragmentShadingRatesKHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceFragmentShadingRatesKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 419},
     {"vkGetPhysicalDeviceImageFormatProperties", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceImageFormatProperties, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 5},
     {"vkGetPhysicalDeviceImageFormatProperties2", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceImageFormatProperties2, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 147},
     {"vkGetPhysicalDeviceImageFormatProperties2KHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceImageFormatProperties2KHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 283},
@@ -3406,15 +3411,15 @@ const struct fwe_vk_entry fwe_vk_entries[] = {
     {"vkGetPhysicalDeviceMemoryProperties2", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceMemoryProperties2, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 149},
     {"vkGetPhysicalDeviceMemoryProperties2KHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceMemoryProperties2KHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 285},
     {"vkGetPhysicalDeviceMultisamplePropertiesEXT", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceMultisamplePropertiesEXT, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 341},
-    {"vkGetPhysicalDeviceOpticalFlowImageFormatsNV", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceOpticalFlowImageFormatsNV, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 622},
+    {"vkGetPhysicalDeviceOpticalFlowImageFormatsNV", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceOpticalFlowImageFormatsNV, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 623},
     {"vkGetPhysicalDevicePresentRectanglesKHR", (fwe_vk_fn)fwe_wsi_vkGetPhysicalDevicePresentRectanglesKHR, FWE_VK_INSTANCE, FWE_VK_USE_WSI, 244},
     {"vkGetPhysicalDeviceProperties", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceProperties, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 6},
     {"vkGetPhysicalDeviceProperties2", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceProperties2, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 145},
     {"vkGetPhysicalDeviceProperties2KHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceProperties2KHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 281},
-    {"vkGetPhysicalDeviceQueueFamilyDataGraphEngineOperationPropertiesARM", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceQueueFamilyDataGraphEngineOperationPropertiesARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 654},
-    {"vkGetPhysicalDeviceQueueFamilyDataGraphOpticalFlowImageFormatsARM", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceQueueFamilyDataGraphOpticalFlowImageFormatsARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 700},
-    {"vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 653},
-    {"vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 652},
+    {"vkGetPhysicalDeviceQueueFamilyDataGraphEngineOperationPropertiesARM", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceQueueFamilyDataGraphEngineOperationPropertiesARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 655},
+    {"vkGetPhysicalDeviceQueueFamilyDataGraphOpticalFlowImageFormatsARM", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceQueueFamilyDataGraphOpticalFlowImageFormatsARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 701},
+    {"vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 654},
+    {"vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 653},
     {"vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 313},
     {"vkGetPhysicalDeviceQueueFamilyProperties", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceQueueFamilyProperties, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 7},
     {"vkGetPhysicalDeviceQueueFamilyProperties2", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceQueueFamilyProperties2, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 148},
@@ -3422,7 +3427,7 @@ const struct fwe_vk_entry fwe_vk_entries[] = {
     {"vkGetPhysicalDeviceSparseImageFormatProperties", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceSparseImageFormatProperties, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 31},
     {"vkGetPhysicalDeviceSparseImageFormatProperties2", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceSparseImageFormatProperties2, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 150},
     {"vkGetPhysicalDeviceSparseImageFormatProperties2KHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceSparseImageFormatProperties2KHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 286},
-    {"vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 424},
+    {"vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 425},
     {"vkGetPhysicalDeviceSurfaceCapabilities2KHR", (fwe_vk_fn)fwe_wsi_vkGetPhysicalDeviceSurfaceCapabilities2KHR, FWE_VK_INSTANCE, FWE_VK_USE_WSI, 316},
     {"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", (fwe_vk_fn)fwe_wsi_vkGetPhysicalDeviceSurfaceCapabilitiesKHR, FWE_VK_INSTANCE, FWE_VK_USE_WSI, 234},
     {"vkGetPhysicalDeviceSurfaceFormats2KHR", (fwe_vk_fn)fwe_wsi_vkGetPhysicalDeviceSurfaceFormats2KHR, FWE_VK_INSTANCE, FWE_VK_USE_WSI, 317},
@@ -3432,62 +3437,62 @@ const struct fwe_vk_entry fwe_vk_entries[] = {
     {"vkGetPhysicalDeviceToolProperties", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceToolProperties, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 176},
     {"vkGetPhysicalDeviceToolPropertiesEXT", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceToolProperties, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 176},
     {"vkGetPhysicalDeviceVideoCapabilitiesKHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceVideoCapabilitiesKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 246},
-    {"vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 469},
+    {"vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 470},
     {"vkGetPhysicalDeviceVideoFormatPropertiesKHR", (fwe_vk_fn)fwe_host_vkGetPhysicalDeviceVideoFormatPropertiesKHR, FWE_VK_INSTANCE, FWE_VK_USE_STUB, 247},
     {"vkGetPipelineCacheData", (fwe_vk_fn)fwe_host_vkGetPipelineCacheData, FWE_VK_DEVICE, FWE_VK_USE_STUB, 82},
-    {"vkGetPipelineExecutableInternalRepresentationsKHR", (fwe_vk_fn)fwe_host_vkGetPipelineExecutableInternalRepresentationsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 450},
-    {"vkGetPipelineExecutablePropertiesKHR", (fwe_vk_fn)fwe_host_vkGetPipelineExecutablePropertiesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 448},
-    {"vkGetPipelineExecutableStatisticsKHR", (fwe_vk_fn)fwe_host_vkGetPipelineExecutableStatisticsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 449},
-    {"vkGetPipelineIndirectDeviceAddressNV", (fwe_vk_fn)fwe_host_vkGetPipelineIndirectDeviceAddressNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 577},
-    {"vkGetPipelineIndirectMemoryRequirementsNV", (fwe_vk_fn)fwe_host_vkGetPipelineIndirectMemoryRequirementsNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 575},
-    {"vkGetPipelinePropertiesEXT", (fwe_vk_fn)fwe_host_vkGetPipelinePropertiesEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 538},
+    {"vkGetPipelineExecutableInternalRepresentationsKHR", (fwe_vk_fn)fwe_host_vkGetPipelineExecutableInternalRepresentationsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 451},
+    {"vkGetPipelineExecutablePropertiesKHR", (fwe_vk_fn)fwe_host_vkGetPipelineExecutablePropertiesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 449},
+    {"vkGetPipelineExecutableStatisticsKHR", (fwe_vk_fn)fwe_host_vkGetPipelineExecutableStatisticsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 450},
+    {"vkGetPipelineIndirectDeviceAddressNV", (fwe_vk_fn)fwe_host_vkGetPipelineIndirectDeviceAddressNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 578},
+    {"vkGetPipelineIndirectMemoryRequirementsNV", (fwe_vk_fn)fwe_host_vkGetPipelineIndirectMemoryRequirementsNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 576},
+    {"vkGetPipelinePropertiesEXT", (fwe_vk_fn)fwe_host_vkGetPipelinePropertiesEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 539},
     {"vkGetPrivateData", (fwe_vk_fn)fwe_host_vkGetPrivateData, FWE_VK_DEVICE, FWE_VK_USE_STUB, 180},
-    {"vkGetPrivateDataEXT", (fwe_vk_fn)fwe_host_vkGetPrivateDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 468},
+    {"vkGetPrivateDataEXT", (fwe_vk_fn)fwe_host_vkGetPrivateDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 469},
     {"vkGetQueryPoolResults", (fwe_vk_fn)fwe_host_vkGetQueryPoolResults, FWE_VK_DEVICE, FWE_VK_USE_STUB, 42},
-    {"vkGetQueueCheckpointData2NV", (fwe_vk_fn)fwe_host_vkGetQueueCheckpointData2NV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 405},
-    {"vkGetQueueCheckpointDataNV", (fwe_vk_fn)fwe_host_vkGetQueueCheckpointDataNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 404},
+    {"vkGetQueueCheckpointData2NV", (fwe_vk_fn)fwe_host_vkGetQueueCheckpointData2NV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 406},
+    {"vkGetQueueCheckpointDataNV", (fwe_vk_fn)fwe_host_vkGetQueueCheckpointDataNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 405},
     {"vkGetRayTracingCaptureReplayShaderGroupHandlesKHR", (fwe_vk_fn)fwe_host_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 364},
     {"vkGetRayTracingShaderGroupHandlesKHR", (fwe_vk_fn)fwe_host_vkGetRayTracingShaderGroupHandlesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 363},
-    {"vkGetRayTracingShaderGroupHandlesNV", (fwe_vk_fn)fwe_host_vkGetRayTracingShaderGroupHandlesNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 387},
+    {"vkGetRayTracingShaderGroupHandlesNV", (fwe_vk_fn)fwe_host_vkGetRayTracingShaderGroupHandlesNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 388},
     {"vkGetRayTracingShaderGroupStackSizeKHR", (fwe_vk_fn)fwe_host_vkGetRayTracingShaderGroupStackSizeKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 366},
     {"vkGetRenderAreaGranularity", (fwe_vk_fn)fwe_host_vkGetRenderAreaGranularity, FWE_VK_DEVICE, FWE_VK_USE_STUB, 112},
     {"vkGetRenderingAreaGranularity", (fwe_vk_fn)fwe_host_vkGetRenderingAreaGranularity, FWE_VK_DEVICE, FWE_VK_USE_STUB, 229},
-    {"vkGetRenderingAreaGranularityKHR", (fwe_vk_fn)fwe_host_vkGetRenderingAreaGranularityKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 628},
-    {"vkGetSamplerOpaqueCaptureDescriptorDataEXT", (fwe_vk_fn)fwe_host_vkGetSamplerOpaqueCaptureDescriptorDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 498},
+    {"vkGetRenderingAreaGranularityKHR", (fwe_vk_fn)fwe_host_vkGetRenderingAreaGranularityKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 629},
+    {"vkGetSamplerOpaqueCaptureDescriptorDataEXT", (fwe_vk_fn)fwe_host_vkGetSamplerOpaqueCaptureDescriptorDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 499},
     {"vkGetSemaphoreCounterValue", (fwe_vk_fn)fwe_host_vkGetSemaphoreCounterValue, FWE_VK_DEVICE, FWE_VK_USE_STUB, 164},
-    {"vkGetSemaphoreCounterValueKHR", (fwe_vk_fn)fwe_host_vkGetSemaphoreCounterValueKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 406},
-    {"vkGetShaderBinaryDataEXT", (fwe_vk_fn)fwe_host_vkGetShaderBinaryDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 634},
+    {"vkGetSemaphoreCounterValueKHR", (fwe_vk_fn)fwe_host_vkGetSemaphoreCounterValueKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 407},
+    {"vkGetShaderBinaryDataEXT", (fwe_vk_fn)fwe_host_vkGetShaderBinaryDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 635},
     {"vkGetShaderInfoAMD", (fwe_vk_fn)fwe_host_vkGetShaderInfoAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 276},
-    {"vkGetShaderInstrumentationValuesARM", (fwe_vk_fn)fwe_host_vkGetShaderInstrumentationValuesARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 695},
-    {"vkGetShaderModuleCreateInfoIdentifierEXT", (fwe_vk_fn)fwe_host_vkGetShaderModuleCreateInfoIdentifierEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 621},
-    {"vkGetShaderModuleIdentifierEXT", (fwe_vk_fn)fwe_host_vkGetShaderModuleIdentifierEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 620},
-    {"vkGetSleepStatusLegacyNV", (fwe_vk_fn)fwe_host_vkGetSleepStatusLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 481},
+    {"vkGetShaderInstrumentationValuesARM", (fwe_vk_fn)fwe_host_vkGetShaderInstrumentationValuesARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 696},
+    {"vkGetShaderModuleCreateInfoIdentifierEXT", (fwe_vk_fn)fwe_host_vkGetShaderModuleCreateInfoIdentifierEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 622},
+    {"vkGetShaderModuleIdentifierEXT", (fwe_vk_fn)fwe_host_vkGetShaderModuleIdentifierEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 621},
+    {"vkGetSleepStatusLegacyNV", (fwe_vk_fn)fwe_host_vkGetSleepStatusLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 482},
     {"vkGetSwapchainImagesKHR", (fwe_vk_fn)fwe_host_vkGetSwapchainImagesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 239},
-    {"vkGetTensorMemoryRequirementsARM", (fwe_vk_fn)fwe_host_vkGetTensorMemoryRequirementsARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 613},
+    {"vkGetTensorMemoryRequirementsARM", (fwe_vk_fn)fwe_host_vkGetTensorMemoryRequirementsARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 614},
     {"vkGetTensorOpaqueCaptureDataARM", (fwe_vk_fn)fwe_host_vkGetTensorOpaqueCaptureDataARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 339},
-    {"vkGetTensorOpaqueCaptureDescriptorDataARM", (fwe_vk_fn)fwe_host_vkGetTensorOpaqueCaptureDescriptorDataARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 618},
-    {"vkGetTensorViewOpaqueCaptureDescriptorDataARM", (fwe_vk_fn)fwe_host_vkGetTensorViewOpaqueCaptureDescriptorDataARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 619},
-    {"vkGetValidationCacheDataEXT", (fwe_vk_fn)fwe_host_vkGetValidationCacheDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 375},
+    {"vkGetTensorOpaqueCaptureDescriptorDataARM", (fwe_vk_fn)fwe_host_vkGetTensorOpaqueCaptureDescriptorDataARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 619},
+    {"vkGetTensorViewOpaqueCaptureDescriptorDataARM", (fwe_vk_fn)fwe_host_vkGetTensorViewOpaqueCaptureDescriptorDataARM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 620},
+    {"vkGetValidationCacheDataEXT", (fwe_vk_fn)fwe_host_vkGetValidationCacheDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 376},
     {"vkGetVideoSessionMemoryRequirementsKHR", (fwe_vk_fn)fwe_host_vkGetVideoSessionMemoryRequirementsKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 250},
-    {"vkInitializePerformanceApiINTEL", (fwe_vk_fn)fwe_host_vkInitializePerformanceApiINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 409},
+    {"vkInitializePerformanceApiINTEL", (fwe_vk_fn)fwe_host_vkInitializePerformanceApiINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 410},
     {"vkInvalidateMappedMemoryRanges", (fwe_vk_fn)fwe_host_vkInvalidateMappedMemoryRanges, FWE_VK_DEVICE, FWE_VK_USE_STUB, 24},
-    {"vkLatencySleepLegacyNV", (fwe_vk_fn)fwe_host_vkLatencySleepLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 477},
+    {"vkLatencySleepLegacyNV", (fwe_vk_fn)fwe_host_vkLatencySleepLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 478},
     {"vkMapMemory", (fwe_vk_fn)fwe_host_vkMapMemory, FWE_VK_DEVICE, FWE_VK_USE_STUB, 21},
     {"vkMapMemory2", (fwe_vk_fn)fwe_host_vkMapMemory2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 213},
-    {"vkMapMemory2KHR", (fwe_vk_fn)fwe_host_vkMapMemory2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 456},
+    {"vkMapMemory2KHR", (fwe_vk_fn)fwe_host_vkMapMemory2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 457},
     {"vkMergePipelineCaches", (fwe_vk_fn)fwe_host_vkMergePipelineCaches, FWE_VK_DEVICE, FWE_VK_USE_STUB, 83},
-    {"vkMergeValidationCachesEXT", (fwe_vk_fn)fwe_host_vkMergeValidationCachesEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 374},
+    {"vkMergeValidationCachesEXT", (fwe_vk_fn)fwe_host_vkMergeValidationCachesEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 375},
     {"vkQueueBindSparse", (fwe_vk_fn)fwe_host_vkQueueBindSparse, FWE_VK_DEVICE, FWE_VK_USE_STUB, 32},
-    {"vkQueueNotifyOutOfBandLegacyNV", (fwe_vk_fn)fwe_host_vkQueueNotifyOutOfBandLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 480},
+    {"vkQueueNotifyOutOfBandLegacyNV", (fwe_vk_fn)fwe_host_vkQueueNotifyOutOfBandLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 481},
     {"vkQueuePresentKHR", (fwe_vk_fn)fwe_wsi_vkQueuePresentKHR, FWE_VK_DEVICE, FWE_VK_USE_WSI, 241},
-    {"vkQueueSetPerfHintQCOM", (fwe_vk_fn)fwe_host_vkQueueSetPerfHintQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 472},
-    {"vkQueueSetPerformanceConfigurationINTEL", (fwe_vk_fn)fwe_host_vkQueueSetPerformanceConfigurationINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 416},
+    {"vkQueueSetPerfHintQCOM", (fwe_vk_fn)fwe_host_vkQueueSetPerfHintQCOM, FWE_VK_DEVICE, FWE_VK_USE_STUB, 473},
+    {"vkQueueSetPerformanceConfigurationINTEL", (fwe_vk_fn)fwe_host_vkQueueSetPerformanceConfigurationINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 417},
     {"vkQueueSubmit", (fwe_vk_fn)fwe_host_vkQueueSubmit, FWE_VK_DEVICE, FWE_VK_USE_STUB, 16},
     {"vkQueueSubmit2", (fwe_vk_fn)fwe_host_vkQueueSubmit2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 183},
-    {"vkQueueSubmit2KHR", (fwe_vk_fn)fwe_host_vkQueueSubmit2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 488},
+    {"vkQueueSubmit2KHR", (fwe_vk_fn)fwe_host_vkQueueSubmit2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 489},
     {"vkQueueWaitIdle", (fwe_vk_fn)fwe_host_vkQueueWaitIdle, FWE_VK_DEVICE, FWE_VK_USE_STUB, 17},
     {"vkRegisterCustomBorderColorEXT", (fwe_vk_fn)fwe_host_vkRegisterCustomBorderColorEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 337},
-    {"vkReleasePerformanceConfigurationINTEL", (fwe_vk_fn)fwe_host_vkReleasePerformanceConfigurationINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 415},
+    {"vkReleasePerformanceConfigurationINTEL", (fwe_vk_fn)fwe_host_vkReleasePerformanceConfigurationINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 416},
     {"vkReleaseProfilingLockKHR", (fwe_vk_fn)fwe_host_vkReleaseProfilingLockKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 315},
     {"vkResetCommandBuffer", (fwe_vk_fn)fwe_host_vkResetCommandBuffer, FWE_VK_DEVICE, FWE_VK_USE_STUB, 57},
     {"vkResetCommandPool", (fwe_vk_fn)fwe_host_vkResetCommandPool, FWE_VK_DEVICE, FWE_VK_USE_STUB, 52},
@@ -3496,39 +3501,39 @@ const struct fwe_vk_entry fwe_vk_entries[] = {
     {"vkResetFences", (fwe_vk_fn)fwe_host_vkResetFences, FWE_VK_DEVICE, FWE_VK_USE_STUB, 35},
     {"vkResetGpaSessionAMD", (fwe_vk_fn)fwe_host_vkResetGpaSessionAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 328},
     {"vkResetQueryPool", (fwe_vk_fn)fwe_host_vkResetQueryPool, FWE_VK_DEVICE, FWE_VK_USE_STUB, 163},
-    {"vkResetQueryPoolEXT", (fwe_vk_fn)fwe_host_vkResetQueryPoolEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 430},
-    {"vkSetDeviceMemoryPriorityEXT", (fwe_vk_fn)fwe_host_vkSetDeviceMemoryPriorityEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 564},
+    {"vkResetQueryPoolEXT", (fwe_vk_fn)fwe_host_vkResetQueryPoolEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 431},
+    {"vkSetDeviceMemoryPriorityEXT", (fwe_vk_fn)fwe_host_vkSetDeviceMemoryPriorityEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 565},
     {"vkSetEvent", (fwe_vk_fn)fwe_host_vkSetEvent, FWE_VK_DEVICE, FWE_VK_USE_STUB, 74},
     {"vkSetGpaDeviceClockModeAMD", (fwe_vk_fn)fwe_host_vkSetGpaDeviceClockModeAMD, FWE_VK_DEVICE, FWE_VK_USE_STUB, 320},
-    {"vkSetLatencyMarkerLegacyNV", (fwe_vk_fn)fwe_host_vkSetLatencyMarkerLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 478},
-    {"vkSetLatencySleepModeLegacyNV", (fwe_vk_fn)fwe_host_vkSetLatencySleepModeLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 476},
+    {"vkSetLatencyMarkerLegacyNV", (fwe_vk_fn)fwe_host_vkSetLatencyMarkerLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 479},
+    {"vkSetLatencySleepModeLegacyNV", (fwe_vk_fn)fwe_host_vkSetLatencySleepModeLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 477},
     {"vkSetPrivateData", (fwe_vk_fn)fwe_host_vkSetPrivateData, FWE_VK_DEVICE, FWE_VK_USE_STUB, 179},
-    {"vkSetPrivateDataEXT", (fwe_vk_fn)fwe_host_vkSetPrivateDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 467},
-    {"vkShutdownLatencyDeviceLegacyNV", (fwe_vk_fn)fwe_host_vkShutdownLatencyDeviceLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 482},
+    {"vkSetPrivateDataEXT", (fwe_vk_fn)fwe_host_vkSetPrivateDataEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 468},
+    {"vkShutdownLatencyDeviceLegacyNV", (fwe_vk_fn)fwe_host_vkShutdownLatencyDeviceLegacyNV, FWE_VK_DEVICE, FWE_VK_USE_STUB, 483},
     {"vkSignalSemaphore", (fwe_vk_fn)fwe_host_vkSignalSemaphore, FWE_VK_DEVICE, FWE_VK_USE_STUB, 166},
-    {"vkSignalSemaphoreKHR", (fwe_vk_fn)fwe_host_vkSignalSemaphoreKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 408},
+    {"vkSignalSemaphoreKHR", (fwe_vk_fn)fwe_host_vkSignalSemaphoreKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 409},
     {"vkTransitionImageLayout", (fwe_vk_fn)fwe_host_vkTransitionImageLayout, FWE_VK_DEVICE, FWE_VK_USE_STUB, 220},
-    {"vkTransitionImageLayoutEXT", (fwe_vk_fn)fwe_host_vkTransitionImageLayoutEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 454},
+    {"vkTransitionImageLayoutEXT", (fwe_vk_fn)fwe_host_vkTransitionImageLayoutEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 455},
     {"vkTrimCommandPool", (fwe_vk_fn)fwe_host_vkTrimCommandPool, FWE_VK_DEVICE, FWE_VK_USE_STUB, 151},
     {"vkTrimCommandPoolKHR", (fwe_vk_fn)fwe_host_vkTrimCommandPoolKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 290},
-    {"vkUninitializePerformanceApiINTEL", (fwe_vk_fn)fwe_host_vkUninitializePerformanceApiINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 410},
+    {"vkUninitializePerformanceApiINTEL", (fwe_vk_fn)fwe_host_vkUninitializePerformanceApiINTEL, FWE_VK_DEVICE, FWE_VK_USE_STUB, 411},
     {"vkUnmapMemory", (fwe_vk_fn)fwe_host_vkUnmapMemory, FWE_VK_DEVICE, FWE_VK_USE_STUB, 22},
     {"vkUnmapMemory2", (fwe_vk_fn)fwe_host_vkUnmapMemory2, FWE_VK_DEVICE, FWE_VK_USE_STUB, 214},
-    {"vkUnmapMemory2KHR", (fwe_vk_fn)fwe_host_vkUnmapMemory2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 457},
+    {"vkUnmapMemory2KHR", (fwe_vk_fn)fwe_host_vkUnmapMemory2KHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 458},
     {"vkUnregisterCustomBorderColorEXT", (fwe_vk_fn)fwe_host_vkUnregisterCustomBorderColorEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 338},
     {"vkUpdateDescriptorSetWithTemplate", (fwe_vk_fn)fwe_host_vkUpdateDescriptorSetWithTemplate, FWE_VK_DEVICE, FWE_VK_USE_STUB, 159},
     {"vkUpdateDescriptorSetWithTemplateKHR", (fwe_vk_fn)fwe_host_vkUpdateDescriptorSetWithTemplateKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 302},
     {"vkUpdateDescriptorSets", (fwe_vk_fn)fwe_host_vkUpdateDescriptorSets, FWE_VK_DEVICE, FWE_VK_USE_STUB, 97},
-    {"vkUpdateIndirectExecutionSetPipelineEXT", (fwe_vk_fn)fwe_host_vkUpdateIndirectExecutionSetPipelineEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 684},
-    {"vkUpdateIndirectExecutionSetShaderEXT", (fwe_vk_fn)fwe_host_vkUpdateIndirectExecutionSetShaderEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 685},
+    {"vkUpdateIndirectExecutionSetPipelineEXT", (fwe_vk_fn)fwe_host_vkUpdateIndirectExecutionSetPipelineEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 685},
+    {"vkUpdateIndirectExecutionSetShaderEXT", (fwe_vk_fn)fwe_host_vkUpdateIndirectExecutionSetShaderEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 686},
     {"vkUpdateVideoSessionParametersKHR", (fwe_vk_fn)fwe_host_vkUpdateVideoSessionParametersKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 253},
     {"vkWaitForFences", (fwe_vk_fn)fwe_host_vkWaitForFences, FWE_VK_DEVICE, FWE_VK_USE_STUB, 37},
     {"vkWaitSemaphores", (fwe_vk_fn)fwe_host_vkWaitSemaphores, FWE_VK_DEVICE, FWE_VK_USE_STUB, 165},
-    {"vkWaitSemaphoresKHR", (fwe_vk_fn)fwe_host_vkWaitSemaphoresKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 407},
+    {"vkWaitSemaphoresKHR", (fwe_vk_fn)fwe_host_vkWaitSemaphoresKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 408},
     {"vkWriteAccelerationStructuresPropertiesKHR", (fwe_vk_fn)fwe_host_vkWriteAccelerationStructuresPropertiesKHR, FWE_VK_DEVICE, FWE_VK_USE_STUB, 353},
-    {"vkWriteMicromapsPropertiesEXT", (fwe_vk_fn)fwe_host_vkWriteMicromapsPropertiesEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 555},
+    {"vkWriteMicromapsPropertiesEXT", (fwe_vk_fn)fwe_host_vkWriteMicromapsPropertiesEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 556},
     {"vkWriteResourceDescriptorsEXT", (fwe_vk_fn)fwe_host_vkWriteResourceDescriptorsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 331},
     {"vkWriteSamplerDescriptorsEXT", (fwe_vk_fn)fwe_host_vkWriteSamplerDescriptorsEXT, FWE_VK_DEVICE, FWE_VK_USE_STUB, 330},
 };
-const unsigned fwe_vk_entry_count = 705;
+const unsigned fwe_vk_entry_count = 706;
 

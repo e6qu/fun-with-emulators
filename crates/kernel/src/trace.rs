@@ -291,6 +291,8 @@ fn passed_fds(line: &mut String, msg: u64) {
     for fd in fds {
         let kind = if crate::memfd::name(fd).is_some() {
             "(memfd)"
+        } else if crate::dmabuf::is(fd) {
+            "(dmabuf)"
         } else if crate::filestore::desc::of(fd).is_some() {
             "(store)"
         } else {

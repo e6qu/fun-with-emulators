@@ -130,11 +130,10 @@ EXCLUDED_EXTENSIONS = {
     "VK_KHR_present_mode_fifo_latest_ready",
     "VK_EXT_present_mode_fifo_latest_ready",
     # External objects of other systems (descriptors, Metal objects); memory
-    # by descriptor is fwe's own (external.rs).
+    # by descriptor, dma-bufs and their layouts are fwe's own (external.rs,
+    # dmabuf.rs).
     "VK_KHR_external_semaphore_fd",
     "VK_KHR_external_fence_fd",
-    "VK_EXT_external_memory_dma_buf",
-    "VK_EXT_image_drm_format_modifier",
     "VK_EXT_external_memory_host",
     "VK_EXT_metal_objects",
     "VK_EXT_external_memory_metal",
@@ -290,6 +289,22 @@ HOST_SPECIAL = {
     "vkResetQueryPool",
     "vkResetQueryPoolEXT",
     "vkGetQueryPoolResults",
+    # dma-bufs, fwe's own (dmabuf.rs): their formats' layouts, their
+    # images' layouts, their memory's mappings, and the work submitted
+    # that writes them.
+    "vkGetPhysicalDeviceFormatProperties2",
+    "vkGetPhysicalDeviceFormatProperties2KHR",
+    "vkGetImageSubresourceLayout",
+    "vkGetImageSubresourceLayout2",
+    "vkGetImageSubresourceLayout2KHR",
+    "vkGetImageSubresourceLayout2EXT",
+    "vkGetImageDrmFormatModifierPropertiesEXT",
+    "vkFlushMappedMemoryRanges",
+    "vkInvalidateMappedMemoryRanges",
+    "vkQueueSubmit",
+    "vkQueueSubmit2",
+    "vkQueueSubmit2KHR",
+    "vkQueueBindSparse",
 }
 
 # The device's interface, between the guest library and fwe (both written

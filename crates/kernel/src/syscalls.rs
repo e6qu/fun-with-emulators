@@ -403,56 +403,7 @@ impl<P: Platform> Kernel<P> {
                 crate::after_write(n, &a, r);
                 r
             }
-            nr::CLOSE => {
-                let fd = a[0] as i32;
-                let _numbers = crate::fdtable::numbers_held();
-                crate::fdgroup::closing(fd);
-                crate::epoll::closed(fd);
-                crate::mountwatch::closed(fd);
-                crate::atime::closed(fd);
-                crate::tmpfile::closed(fd);
-                // A port bound in a network namespace is free once its
-                // socket is.
-                let mark = crate::fdmarks::marked(fd);
-                if matches!(mark, Some(crate::fdmarks::Mark::NetBound { .. }))
-                    && !crate::fdmarks::shared_elsewhere(fd)
-                {
-                    crate::netns::as_socket(fd, || crate::netns::closed(mark));
-                }
-                crate::netlink::closed(fd);
-                crate::net::closed(fd);
-                crate::mountapi::closed(fd);
-                crate::nsfd::closed(fd);
-                crate::inotify::closed(fd);
-                crate::dnotify::closed(fd);
-                crate::loopdev::closed(fd);
-                crate::vulkan::device::fd_closed(fd);
-                let queue = crate::mqueue::closing(fd, &self.creds);
-                let stored = crate::filestore::desc::closing(fd);
-                crate::fdmarks::closed(fd);
-                if let Some(after) = queue {
-                    // SAFETY: plain host call.
-                    let r = ret(unsafe { libc::close(fd) });
-                    after();
-                    r
-                } else if let Some(after) = stored {
-                    // SAFETY: plain host call.
-                    let r = ret(unsafe { libc::close(fd) });
-                    after();
-                    r
-                } else if let Some(r) = crate::specialfd::try_close(fd) {
-                    r
-                } else if let Some(r) = crate::signalfd::try_close(fd) {
-                    r
-                } else if let Some(r) = crate::pty::try_close(fd) {
-                    r
-                } else if let Some(r) = crate::synthdir::try_close(fd) {
-                    r
-                } else {
-                    // SAFETY: plain host call.
-                    ret(unsafe { libc::close(fd) })
-                }
-            }
+            nr::CLOSE => close_fd(a[0] as i32, &self.creds),
             nr::DUP => {
                 // SAFETY: plain host call.
                 let r = ret(unsafe { libc::dup(a[0] as i32) });
@@ -1710,6 +1661,9 @@ impl<P: Platform> Kernel<P> {
             return r;
         }
         if let Some(r) = crate::vulkan::drm::ioctl(fd, req, arg, &self.creds) {
+            return r;
+        }
+        if let Some(r) = crate::dmabuf::ioctl(fd, req, arg) {
             return r;
         }
         if let Some(r) = crate::filestore::io::ioctl(fd, req, arg, &self.creds) {
@@ -4536,6 +4490,58 @@ fn changes_mappings(n: u64) -> bool {
             | nr::SHMDT
             | nr::REMAP_FILE_PAGES
     )
+}
+
+/// `close(fd)` for a process of `creds`: what every registry of fwe's
+/// that knows the descriptor forgets of it, then the host's close.
+pub(crate) fn close_fd(fd: i32, creds: &crate::creds::Creds) -> i64 {
+    let _numbers = crate::fdtable::numbers_held();
+    crate::fdgroup::closing(fd);
+    crate::epoll::closed(fd);
+    crate::mountwatch::closed(fd);
+    crate::atime::closed(fd);
+    crate::tmpfile::closed(fd);
+    // A port bound in a network namespace is free once its
+    // socket is.
+    let mark = crate::fdmarks::marked(fd);
+    if matches!(mark, Some(crate::fdmarks::Mark::NetBound { .. }))
+        && !crate::fdmarks::shared_elsewhere(fd)
+    {
+        crate::netns::as_socket(fd, || crate::netns::closed(mark));
+    }
+    crate::netlink::closed(fd);
+    crate::net::closed(fd);
+    crate::mountapi::closed(fd);
+    crate::nsfd::closed(fd);
+    crate::inotify::closed(fd);
+    crate::dnotify::closed(fd);
+    crate::loopdev::closed(fd);
+    crate::vulkan::device::fd_closed(fd);
+    let queue = crate::mqueue::closing(fd, creds);
+    let stored = crate::filestore::desc::closing(fd);
+    crate::fdmarks::closed(fd);
+    if let Some(after) = queue {
+        // SAFETY: plain host call.
+        let r = ret(unsafe { libc::close(fd) });
+        after();
+        r
+    } else if let Some(after) = stored {
+        // SAFETY: plain host call.
+        let r = ret(unsafe { libc::close(fd) });
+        after();
+        r
+    } else if let Some(r) = crate::specialfd::try_close(fd) {
+        r
+    } else if let Some(r) = crate::signalfd::try_close(fd) {
+        r
+    } else if let Some(r) = crate::pty::try_close(fd) {
+        r
+    } else if let Some(r) = crate::synthdir::try_close(fd) {
+        r
+    } else {
+        // SAFETY: plain host call.
+        ret(unsafe { libc::close(fd) })
+    }
 }
 
 #[cfg(test)]

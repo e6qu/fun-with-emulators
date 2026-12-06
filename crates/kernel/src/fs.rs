@@ -1777,6 +1777,9 @@ impl Fs {
         if let Some(name) = crate::memfd::name(fd) {
             return [&b"/memfd:"[..], &name, b" (deleted)"].concat();
         }
+        if let Some(link) = crate::dmabuf::link(fd) {
+            return link;
+        }
         if crate::bpf::prog_of(fd).is_some() {
             return b"anon_inode:bpf-prog".to_vec();
         }
@@ -4896,9 +4899,9 @@ pub(crate) fn host_path_in(dir: i32, name: &[u8]) -> Option<Vec<u8>> {
 
 /// Whether `target`, what `/proc/self/fd/<fd>` links to, is a path the
 /// file can be opened by again; otherwise opening the link duplicates the
-/// descriptor (a pipe, a socket, a memfd).
+/// descriptor (a pipe, a socket, a memfd, a dma-buf).
 pub(crate) fn has_path(fd: i32, target: &[u8]) -> bool {
-    target.starts_with(b"/") && crate::memfd::name(fd).is_none()
+    target.starts_with(b"/") && crate::memfd::name(fd).is_none() && !crate::dmabuf::is(fd)
 }
 
 /// Whether `fd` is open on a regular file (as the guest sees it).

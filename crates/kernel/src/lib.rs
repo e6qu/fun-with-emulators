@@ -38,6 +38,7 @@ pub mod creds;
 pub(crate) mod deferred;
 pub mod devnodes;
 pub mod display;
+pub mod dmabuf;
 pub mod dnotify;
 pub mod epoll;
 pub mod exclusive;

@@ -1684,6 +1684,26 @@ pub mod memfd {
     pub const NAME_MAX: usize = 249;
 }
 
+/// dma-bufs: `<linux/dma-buf.h>`.
+pub mod dmabuf {
+    /// `DMA_BUF_IOCTL_SYNC`, its `struct dma_buf_sync { __u64 flags; }`.
+    pub const IOCTL_SYNC: u64 = 0x4008_6200;
+    pub const SYNC_READ: u64 = 1 << 0;
+    pub const SYNC_WRITE: u64 = 1 << 1;
+    pub const SYNC_RW: u64 = SYNC_READ | SYNC_WRITE;
+    pub const SYNC_START: u64 = 0;
+    pub const SYNC_END: u64 = 1 << 2;
+    /// `DMA_BUF_SET_NAME`, as `_IOW('b', 1, const char *)` and as the
+    /// `_IOW('b', 1, u32)` and `_IOW('b', 1, u64)` it is also made with.
+    pub const SET_NAME: u64 = 0x4008_6201;
+    pub const SET_NAME_A: u64 = 0x4004_6201;
+    /// The longest name (`DMA_BUF_NAME_LEN`), with its NUL.
+    pub const NAME_LEN: usize = 32;
+    /// `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` and `DMA_BUF_IOCTL_IMPORT_SYNC_FILE`.
+    pub const EXPORT_SYNC_FILE: u64 = 0xc008_6202;
+    pub const IMPORT_SYNC_FILE: u64 = 0x4008_6203;
+}
+
 /// `fallocate` modes.
 pub mod falloc {
     pub const FALLOC_FL_KEEP_SIZE: u64 = 0x01;

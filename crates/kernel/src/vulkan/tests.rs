@@ -288,13 +288,14 @@ unsafe extern "C" fn no_proc_addr(_: *mut c_void, _: *const std::ffi::c_char) ->
     std::ptr::null()
 }
 
-fn fake_driver() -> &'static super::driver::Driver {
+pub(super) fn fake_driver() -> &'static super::driver::Driver {
     static FAKE: std::sync::OnceLock<super::driver::Driver> = std::sync::OnceLock::new();
     FAKE.get_or_init(|| super::driver::Driver {
         get_instance_proc_addr: no_proc_addr,
         interface: 7,
         portability: false,
         manifest: "fake.json".into(),
+        set_mtl_texture: None,
     })
 }
 
@@ -486,6 +487,7 @@ fn a_command_is_found_under_the_name_the_driver_gave() {
         interface: 7,
         portability: false,
         manifest: "mock.json".into(),
+        set_mtl_texture: None,
     };
     let names = [cmd::vkGetBufferDeviceAddress, cmd::vkGetBufferDeviceAddressKHR];
     let (only_khr, both, neither) = (0x7e57_0001, 0x7e57_0002, 0x7e57_0003);
@@ -512,12 +514,13 @@ fn chained(stype: u32, next: u64, field: u32) -> [u64; 4] {
 }
 
 #[test]
-fn memory_and_images_by_descriptor_are_not_the_devices() {
+fn memory_and_images_of_opaque_descriptors_are_not_the_devices() {
     use super::external::{allocation, buffer_properties, image_format};
     let mut w = [0u64; MOST_ARGS];
-    // An image of an opaque descriptor's memory, of a dma-buf's: not
-    // supported; of another handle type, or none: the driver's to answer.
-    for (handle, refused) in [(0x1, true), (0x200, true), (0x10, false)] {
+    // An image of an opaque descriptor's memory: not supported; of a
+    // dma-buf's (dmabuf.rs answers), another handle type, or none: not
+    // refused here.
+    for (handle, refused) in [(0x1, true), (0x200, false), (0x10, false)] {
         let external = chained(1_000_071_000, 0, handle);
         let info = chained(1_000_059_004, external.as_ptr() as u64, 0);
         w[1] = info.as_ptr() as u64;
@@ -536,6 +539,12 @@ fn memory_and_images_by_descriptor_are_not_the_devices() {
     let export = chained(1_000_072_002, 0, 0x10);
     let allocate = chained(5, export.as_ptr() as u64, 0);
     assert_eq!(allocation(allocate.as_ptr() as u64), None);
+    // A dma-buf's memory, exported or imported: dmabuf.rs's, not refused.
+    for stype in [1_000_072_002, 1_000_074_000] {
+        let dma = chained(stype, 0, 0x200);
+        let allocate = chained(5, dma.as_ptr() as u64, 0);
+        assert_eq!(allocation(allocate.as_ptr() as u64), None, "{stype}");
+    }
     // A buffer of an opaque descriptor's memory: no features.
     let info = [1_000_071_002u64, 0, 0, 0x1];
     let mut properties = [1_000_071_003u64, 0, u64::MAX, u64::MAX];

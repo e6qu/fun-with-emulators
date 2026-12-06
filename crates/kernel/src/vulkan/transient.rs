@@ -356,6 +356,7 @@ mod tests {
             interface: 7,
             portability: false,
             manifest: "mock.json".into(),
+            set_mtl_texture: None,
         })
     }
 

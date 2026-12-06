@@ -46,6 +46,7 @@
 
 pub mod chain;
 pub mod device;
+pub mod dmabuf;
 pub mod driver;
 pub mod drm;
 pub mod external;
@@ -54,6 +55,7 @@ pub mod fixes;
 #[rustfmt::skip]
 pub mod generated;
 pub mod hostcopy;
+pub mod metal;
 pub mod null;
 pub mod objects;
 pub mod provoking;
@@ -311,8 +313,8 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
             if w[1] != 0 {
                 return vk(result::ERROR_LAYER_NOT_PRESENT);
             }
-            let list = device_extensions(driver, w[0]).ok_or(errno::EINVAL)?;
-            let mut list = offered(&list, Level::Device);
+            let host = device_extensions(driver, w[0]).ok_or(errno::EINVAL)?;
+            let mut list = offered(&host, Level::Device);
             if xfb::possible(driver, w[0]) {
                 list.push((xfb::EXTENSION.to_bytes().to_vec(), xfb::EXTENSION_VERSION));
             }
@@ -320,6 +322,7 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
                 list.push((provoking::EXTENSION.to_bytes().to_vec(), provoking::EXTENSION_VERSION));
             }
             list.extend(external::offered());
+            list.extend(dmabuf::offered(driver, &host));
             vk(give_extensions(w[2], w[3], &list))
         }
         cmd::vkCreateInstance => objects::create_instance(driver, w),
@@ -329,6 +332,7 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
             plain(driver, index, w)
         }
         cmd::vkDestroyDevice => {
+            dmabuf::stop(driver, w[0]);
             null::stop(driver, w[0]);
             provoking::stop(driver, w[0]);
             transient::stop(driver, w[0]);
@@ -348,8 +352,27 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
             external::properties(w[1]);
             Ok(r)
         }
-        cmd::vkGetMemoryFdKHR => vk(external::get_fd()),
-        cmd::vkGetMemoryFdPropertiesKHR => vk(external::fd_properties()),
+        cmd::vkGetMemoryFdKHR
+        | cmd::vkGetMemoryFdPropertiesKHR
+        | cmd::vkGetPhysicalDeviceFormatProperties2
+        | cmd::vkGetPhysicalDeviceFormatProperties2KHR
+        | cmd::vkGetImageSubresourceLayout
+        | cmd::vkGetImageSubresourceLayout2
+        | cmd::vkGetImageSubresourceLayout2KHR
+        | cmd::vkGetImageSubresourceLayout2EXT
+        | cmd::vkGetImageDrmFormatModifierPropertiesEXT
+        | cmd::vkMapMemory
+        | cmd::vkMapMemory2
+        | cmd::vkMapMemory2KHR
+        | cmd::vkUnmapMemory
+        | cmd::vkUnmapMemory2
+        | cmd::vkUnmapMemory2KHR
+        | cmd::vkFlushMappedMemoryRanges
+        | cmd::vkInvalidateMappedMemoryRanges
+        | cmd::vkQueueSubmit
+        | cmd::vkQueueSubmit2
+        | cmd::vkQueueSubmit2KHR
+        | cmd::vkQueueBindSparse => dmabuf::call(driver, index, w, |w| next(driver, index, w)),
         cmd::vkGetPhysicalDeviceExternalBufferProperties
         | cmd::vkGetPhysicalDeviceExternalBufferPropertiesKHR => {
             external::buffer_properties(w).unwrap_or_else(|| plain(driver, index, w))
@@ -362,6 +385,12 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
         | cmd::vkCmdPushDescriptorSetWithTemplate2
         | cmd::vkCreateDescriptorUpdateTemplate
         | cmd::vkDestroyDescriptorUpdateTemplate => null::call(driver, index, w),
+        cmd::vkGetPhysicalDeviceImageFormatProperties2
+        | cmd::vkGetPhysicalDeviceImageFormatProperties2KHR
+            if let Some(r) = dmabuf::image_format(driver, w) =>
+        {
+            r
+        }
         cmd::vkGetPhysicalDeviceImageFormatProperties2
         | cmd::vkGetPhysicalDeviceImageFormatProperties2KHR
             if let Some(r) = external::image_format(w) =>
@@ -407,9 +436,9 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
         | cmd::vkFreeMemory
         | cmd::vkBindImageMemory
         | cmd::vkBindImageMemory2
-        | cmd::vkBindImageMemory2KHR => {
+        | cmd::vkBindImageMemory2KHR => dmabuf::call(driver, index, w, |w| {
             transient::call(driver, index, w, |w| next(driver, index, w))
-        }
+        }),
         _ => next(driver, index, w),
     }
 }

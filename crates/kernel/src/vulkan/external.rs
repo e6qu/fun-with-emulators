@@ -6,12 +6,13 @@
 //!   226:128. Zink matches a render node a program found to a Vulkan
 //!   device by these numbers.
 //! - **`VK_KHR_external_memory_fd`**: memory by descriptor, which Zink
-//!   takes a device with a render node to have. The Mac's driver has no
-//!   memory a descriptor holds (Metal's memory is shared by Metal's own
-//!   objects), so the device reports no descriptor handle types (opaque
-//!   descriptors, dma-bufs): its buffers and images of them are not
-//!   supported, and memory is neither exported as one nor imported from
-//!   one ([`get_fd`], [`fd_properties`], [`allocation`]).
+//!   takes a device with a render node to have. Its handle type is the
+//!   dma-buf's alone, an image's ([`super::dmabuf`]): an opaque
+//!   descriptor holds none of the Mac's driver's memory (Metal's memory is
+//!   shared by Metal's own objects), so the device reports no such handle
+//!   type, buffers of a descriptor are not supported, and memory is
+//!   neither exported as an opaque descriptor nor imported from one
+//!   ([`get_fd`], [`fd_properties`], [`allocation`]).
 
 use super::generated::MOST_ARGS;
 use super::provoking::find;
@@ -36,6 +37,8 @@ const EXPORT_MEMORY_ALLOCATE_INFO: u32 = 1_000_072_002;
 
 /// The handle types a descriptor holds: `OPAQUE_FD` and `DMA_BUF_EXT`.
 const FD_HANDLES: u32 = 0x1 | 0x200;
+/// `OPAQUE_FD`, which no memory of the device is.
+const OPAQUE_FD: u32 = 0x1;
 
 /// `VK_ERROR_INVALID_EXTERNAL_HANDLE` and `VK_ERROR_TOO_MANY_OBJECTS`.
 const ERROR_INVALID_EXTERNAL_HANDLE: i32 = -1_000_072_003;
@@ -56,14 +59,19 @@ pub(super) fn offered() -> Vec<(Vec<u8>, u32)> {
 /// Whether `name` is one of these extensions (fwe's, not the driver's to
 /// enable).
 pub(super) fn is_own(name: &[u8]) -> bool {
-    [DRM, MEMORY_FD].iter().any(|e| e.to_bytes() == name)
+    [DRM, MEMORY_FD].iter().any(|e| e.to_bytes() == name) || super::dmabuf::is_own(name)
 }
 
 /// Whether command `index` is one of these extensions' (fwe's to answer,
 /// for every device: the driver has none of them).
 pub(super) fn answers(index: usize) -> bool {
     use super::generated::cmd;
-    [cmd::vkGetMemoryFdKHR, cmd::vkGetMemoryFdPropertiesKHR].contains(&index)
+    [
+        cmd::vkGetMemoryFdKHR,
+        cmd::vkGetMemoryFdPropertiesKHR,
+        cmd::vkGetImageDrmFormatModifierPropertiesEXT,
+    ]
+    .contains(&index)
 }
 
 /// After `vkGetPhysicalDeviceProperties2(pd, properties)`: the nodes'
@@ -98,31 +106,36 @@ pub(super) fn buffer_properties(w: &[u64; MOST_ARGS]) -> Option<Result<u64, i32>
 }
 
 /// Before `vkGetPhysicalDeviceImageFormatProperties2(pd, info, ...)`: an
-/// image of a descriptor's handle type is not supported.
+/// image of an opaque descriptor's handle type is not supported (a
+/// dma-buf's is [`super::dmabuf`]'s to answer).
 pub(super) fn image_format(w: &[u64; MOST_ARGS]) -> Option<i32> {
     let at = find(w[1], EXTERNAL_IMAGE_FORMAT_INFO)?;
     let handle = uaccess::read::<u32>(at + 16).ok()?;
-    (handle & FD_HANDLES != 0).then_some(result::ERROR_FORMAT_NOT_SUPPORTED)
+    (handle & OPAQUE_FD != 0).then_some(result::ERROR_FORMAT_NOT_SUPPORTED)
 }
 
-/// `vkGetMemoryFdKHR`: no memory was made exportable as a descriptor, so
-/// none is made.
+/// `vkGetMemoryFdKHR` of memory not a dma-buf's: none was made
+/// exportable as a descriptor, so none is made.
 pub(super) fn get_fd() -> i32 {
     ERROR_TOO_MANY_OBJECTS
 }
 
-/// `vkGetMemoryFdPropertiesKHR`: no descriptor is memory of the device's.
+/// `vkGetMemoryFdPropertiesKHR` of a descriptor not a dma-buf: not memory
+/// of the device's.
 pub(super) fn fd_properties() -> i32 {
     ERROR_INVALID_EXTERNAL_HANDLE
 }
 
-/// Before `vkAllocateMemory(device, info, ...)`: memory imported from a
-/// descriptor, or exported as one, is refused (the device has neither).
+/// Before `vkAllocateMemory(device, info, ...)`: memory imported from an
+/// opaque descriptor, or exported as one, is refused (the device has
+/// neither; a dma-buf's is [`super::dmabuf`]'s).
 pub(super) fn allocation(info: u64) -> Option<i32> {
-    if find(info, IMPORT_MEMORY_FD_INFO).is_some() {
-        return Some(ERROR_INVALID_EXTERNAL_HANDLE);
+    if let Some(at) = find(info, IMPORT_MEMORY_FD_INFO) {
+        let handle = uaccess::read::<u32>(at + 16).ok()?;
+        return (handle & OPAQUE_FD != 0 || handle & FD_HANDLES == 0)
+            .then_some(ERROR_INVALID_EXTERNAL_HANDLE);
     }
     let at = find(info, EXPORT_MEMORY_ALLOCATE_INFO)?;
     let handles = uaccess::read::<u32>(at + 16).ok()?;
-    (handles & FD_HANDLES != 0).then_some(ERROR_INVALID_EXTERNAL_HANDLE)
+    (handles & OPAQUE_FD != 0).then_some(ERROR_INVALID_EXTERNAL_HANDLE)
 }

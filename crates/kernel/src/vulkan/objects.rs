@@ -12,7 +12,7 @@ use super::{Function, Level, result, words};
 use crate::uaccess;
 use fwe_abi::errno;
 use std::collections::BTreeMap;
-use std::ffi::{CString, c_void};
+use std::ffi::{CStr, CString, c_void};
 use std::sync::{Arc, OnceLock};
 
 /// An object's functions, by command index (0 where it has none).
@@ -55,6 +55,19 @@ fn proc_addr(driver: &Driver, instance: u64, name: &str) -> usize {
     // SAFETY: the driver's `vk_icdGetInstanceProcAddr`, with an instance of
     // the driver's (or NULL) and a NUL-terminated name.
     unsafe { (driver.get_instance_proc_addr)(instance as *mut c_void, name.as_ptr()) as usize }
+}
+
+/// The driver's function of device `device` named `name`, one fwe's
+/// commands do not cover (0 if it has none).
+pub(super) fn device_proc(driver: &Driver, device: u64, name: &CStr) -> usize {
+    let gdpa = proc_addr(driver, grandparent(device), "vkGetDeviceProcAddr");
+    if gdpa == 0 {
+        return 0;
+    }
+    // SAFETY: the driver's `vkGetDeviceProcAddr`, by its name.
+    let gdpa: GetDeviceProcAddr = unsafe { std::mem::transmute(gdpa) };
+    // SAFETY: a device of the driver's, and a NUL-terminated name.
+    unsafe { gdpa(device as *mut c_void, name.as_ptr()) }
 }
 
 /// The driver's function for global command `index`.
@@ -557,7 +570,10 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
         }
         // fwe's own descriptions of the device (its render node, memory by
         // descriptor): not the driver's to enable.
-        names.retain(|n| !super::external::is_own(n));
+        if let Some(e) = super::dmabuf::host_extension(&names) {
+            extra.push(e);
+        }
+        names.retain(|n| !super::external::is_own(n) && !super::dmabuf::is_own(n));
         if last || xfb {
             super::provoking::enable(info, xfb, &mut copies, &mut extra);
         }
