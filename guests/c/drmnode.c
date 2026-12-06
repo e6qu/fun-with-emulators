@@ -7,9 +7,11 @@
  * node's ioctls (the driver's version and name, its capabilities, a buffer call
  * it has not, a primary node's call it refuses) and the primary node's
  * (the device's unique name, a magic number, a master the display holds,
- * a modesetting call the driver has not); and the driconf file naming
- * Mesa's driver for the nodes' kernel driver. Each line says what was
- * found. Run as root.
+ * a modesetting call the driver has not); the render node and
+ * `/dev/full` sent to another process (`SCM_RIGHTS`, as Xwayland sends its
+ * render node to an X client that asks for it with DRI3), which takes
+ * them for what they are; and the driconf file naming Mesa's driver for
+ * the nodes' kernel driver. Each line says what was found. Run as root.
  *
  * Built freestanding against glibc's shared library (no system headers),
  * as the other kernel-interface guests. */
@@ -28,6 +30,28 @@ char *realpath(const char *path, char *resolved);
 #define EOPNOTSUPP 95
 #define EINVAL 22
 #define EBUSY 16
+#define ENOSPC 28
+#define AF_UNIX 1
+#define SOCK_STREAM 1
+#define SOL_SOCKET 1
+#define SCM_RIGHTS 1
+
+struct iovec {
+    void *base;
+    size_t len;
+};
+struct msghdr {
+    void *name;
+    unsigned namelen;
+    struct iovec *iov;
+    size_t iovlen;
+    void *control;
+    size_t controllen;
+    int flags;
+};
+int socketpair(int domain, int type, int protocol, int fds[2]);
+ssize_t sendmsg(int fd, const struct msghdr *m, int flags);
+ssize_t recvmsg(int fd, struct msghdr *m, int flags);
 
 /* arm64's `struct stat`, as far as the test reads it. */
 struct kstat {
@@ -153,6 +177,56 @@ static unsigned long cap(int fd, unsigned long which) {
     return c.value;
 }
 
+/* The render node `node` and `/dev/full` sent to a fork child, which
+ * receives them at numbers of its own and asks the node the driver's
+ * name and writes to `/dev/full`. */
+static void sent(int node) {
+    int full = open("/dev/full", O_WRONLY | O_CLOEXEC);
+    int s[2];
+    if (full < 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, s) != 0) {
+        printf("sent: errno %d\n", errno);
+        return;
+    }
+    fflush(0);
+    pid_t child = fork();
+    if (child == 0) {
+        close(s[0]);
+        char byte;
+        struct iovec iov = {&byte, 1};
+        unsigned long ctl[4] = {0};
+        struct msghdr m = {0, 0, &iov, 1, ctl, sizeof ctl, 0};
+        if (recvmsg(s[1], &m, 0) != 1) {
+            printf("received: errno %d\n", errno);
+            fflush(0);
+            _exit(1);
+        }
+        int *fds = (int *)((char *)ctl + 16);
+        int got = fds[0], dev_full = fds[1];
+        char name[64] = "";
+        struct drm_version v = {0, 0, 0, sizeof name - 1, name, 0, 0, 0, 0};
+        int other = got != node && dev_full != full;
+        if (ioctl(got, DRM_IOCTL_VERSION, &v) != 0)
+            printf("sent render node's version: errno %d\n", errno);
+        else
+            printf("sent render node's version: %s%s\n", name, other ? "" : " (at the same number)");
+        int w = write(dev_full, "x", 1);
+        printf("write to sent /dev/full: %s\n", w < 0 && errno == ENOSPC ? "ENOSPC" : "another result");
+        fflush(0);
+        _exit(0);
+    }
+    close(s[1]);
+    char byte = 'f';
+    struct iovec iov = {&byte, 1};
+    unsigned long ctl[3] = {24, (unsigned long)SOL_SOCKET | ((unsigned long)SCM_RIGHTS << 32),
+                            (unsigned long)(unsigned)node | ((unsigned long)(unsigned)full << 32)};
+    struct msghdr m = {0, 0, &iov, 1, ctl, 24, 0};
+    if (sendmsg(s[0], &m, 0) != 1) printf("send: errno %d\n", errno);
+    int status = 0;
+    waitpid(child, &status, 0);
+    close(s[0]);
+    close(full);
+}
+
 int main(void) {
     list("/dev/dri", "/dev/dri");
     struct kstat st;
@@ -195,6 +269,7 @@ int main(void) {
     printf("prime import of no dma-buf: %s\n", r == 0 ? "works" : errno == EINVAL ? "EINVAL" : "another error");
     unsigned magic = 0;
     printf("render node's magic: errno %d\n", ioctl(fd, DRM_IOCTL_GET_MAGIC, &magic) ? errno : 0);
+    sent(fd);
     close(fd);
 
     describe("primary node", syscall(SYS_newfstatat, AT_FDCWD, "/dev/dri/card0", &st, 0), &st);

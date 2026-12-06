@@ -2934,6 +2934,7 @@ message:
 | netlink socket | the same socket, answered through the same host end, for the namespace it was made in |
 | process descriptor | a kqueue of its own watching the same process (a `PIDFD_THREAD` one of another process's thread watches that process) |
 | `SOCK_SEQPACKET` socket | itself: its buffer size says what it is |
+| an open of a DRM node, a sync file, `/dev/full` | the same open (a node file of fwe's, a pipe), still a DRM node's (its kind, authentication and magic number; none of the sender's buffer handles, which are each process's), a sync file, `/dev/full`: the render node Xwayland sends an X client for DRI3 takes its DRM calls |
 | a file of fwe's store (a memfd, a tmpfs or `/dev/shm` file) | the same open file description of the same file, its offset and flags shared; a process of the host's (an X server: a peer that was no process of fwe's when the connection was made) is handed the shared memory object of the file's data instead, which it maps, writable only if the description allows writing: the file's first extent, which holds all of a file sized before it held data; one grown past it is refused (`EOPNOTSUPP`) |
 
 macOS collects sockets in flight that it finds no process can reach,

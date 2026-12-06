@@ -36,8 +36,10 @@
 //!   driver without them), the modesetting calls with `EOPNOTSUPP` (or
 //!   `ENOSYS` for dumb buffers, `EACCES` for the master's), and the
 //!   drivers' own with `EINVAL` (it has none). An open's handles are its
-//!   process's: a fork child or a new program (`execve`) has the open but
-//!   none of them, as each process's Vulkan objects are its own.
+//!   process's: a fork child, a new program (`execve`) or a process the
+//!   open is sent to (`SCM_RIGHTS`, which carries what it is,
+//!   [`crate::fdmarks`]) has the open but none of them, as each process's
+//!   Vulkan objects are its own.
 //! - **Its device** is a platform device, as the Mac's GPU is to Linux
 //!   (a device of the machine's own, on no bus that is probed):
 //!   `/sys/devices/platform/fwe-gpu`, of the driver `fwe`, its uevent

@@ -9,7 +9,8 @@
 //!
 //! fwe's is a pipe: the guest holds its reading end, which polls readable
 //! (`POLLIN`) once the work is done, as a sync file does, and passes
-//! between processes as any descriptor does; fwe holds the writing end
+//! between processes as any descriptor does, a sync file still
+//! ([`crate::fdmarks`] carries its mark); fwe holds the writing end
 //! ([`Signal`]) and writes a byte to it then. Marked as a sync file
 //! ([`crate::fdmarks::Mark::SyncFile`]), it is named
 //! `anon_inode:sync_file`, and a read or write of it is refused (`EINVAL`),

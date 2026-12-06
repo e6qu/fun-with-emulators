@@ -15240,6 +15240,8 @@ fn gpu_drm_device_as_libdrm_finds_it() {
          timestamps monotonic: 1, prime: 3\n\
          prime import of no dma-buf: EINVAL\n\
          render node's magic: errno 13\n\
+         sent render node's version: fwe\n\
+         write to sent /dev/full: ENOSPC\n\
          primary node: char 226:0\n\
          its device: /sys/devices/platform/fwe-gpu\n\
          its version: fwe\n\

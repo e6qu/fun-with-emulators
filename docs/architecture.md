@@ -2286,9 +2286,13 @@ Sockets and terminals are the host's; fwe translates their interfaces
     read) tells a thread of the sender's, `fwe-bundles`, waiting on the
     other end.
   - The manifest also carries what fwe keeps of a file sent: the overlay
-    it is a file of, its mount's flags and type, its path and whether it
-    is `O_PATH`. So a directory of an overlay walks every layer in the
-    receiver too (runsc's gofer sends its Sentry the container's root so).
+    it is a file of, its mount's flags and type, its path, whether it is
+    `O_PATH`, and what it is where the host object alone does not say: an
+    open of a DRM node (a node file of fwe's), a sync file (a pipe) or
+    `/dev/full`. So a directory of an overlay walks every layer in the
+    receiver too (runsc's gofer sends its Sentry the container's root so),
+    and the render node Xwayland sends an X client (DRI3) takes the
+    client's DRM calls.
   - The mount is the sender's namespace's, so the receiver records the
     file as in no mount of its own.
 - **Netlink** (`crates/kernel/src/netlink.rs`): the guest's descriptor is
@@ -2437,8 +2441,8 @@ flowchart TD
     dma-buf, as Zink and GBM take it to, `PRIME_HANDLE_TO_FD` a descriptor
     of it, `GEM_CLOSE` and `GEM_CHANGE_HANDLE` close and renumber one),
     each held by a descriptor of fwe's until it is closed or the open's
-    last descriptor is; they are the process's, so a fork child or a new
-    program has the open but not them. Global names, sync objects and
+    last descriptor is; they are the process's, so a fork child, a new
+    program or a process the open is sent to has the open but not them. Global names, sync objects and
     modesetting give `EOPNOTSUPP` (dumb buffers `ENOSYS`), a driver's own
     ioctls and numbers with no call `EINVAL`; the render
     node refuses the calls not allowed it (`EACCES`). The device's master
