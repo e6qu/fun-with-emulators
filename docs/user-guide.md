@@ -58,11 +58,11 @@ Building REQUIRES Rust 1.95 or later and the Xcode command line tools'
 `clang`, which builds fwe's Linux Vulkan driver. The Rust toolchain's
 `rust-lld` links the driver (rustup's toolchains have it); with a
 toolchain that lacks it, `FWE_LLD` MUST name an `ld.lld`, such as
-Homebrew's `lld`. Then build `fwe` and its sound server, and sign `fwe`
-with the entitlements:
+Homebrew's `lld`. Then build `fwe` and its add-ons, its display and its
+sound server, and sign `fwe` with the entitlements:
 
 ```sh
-cargo build --release -p fwe -p fwe-sound
+cargo build --release -p fwe -p fwe-display -p fwe-sound
 codesign --sign - --force --options runtime \
   --entitlements hypervisor.entitlements target/release/fwe
 ```
