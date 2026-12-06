@@ -2257,7 +2257,11 @@ Sockets and terminals are the host's; fwe translates their interfaces
   two of the largest messages, and that odd size marks the socket, so one
   received with `SCM_RIGHTS` is recognised. A message is sent or taken
   under the socket's lock for that direction (a mutex within a process, a
-  lock in the process store between processes).
+  lock in the process store between processes), held only while the frame
+  goes: a receive waits for a message, and a send for room for its frame,
+  holding neither, and a nonblocking call waits for a lock another holds.
+  So `EAGAIN` means no message or no room, as on Linux: a program that then
+  waits for epoll's next edge gets one.
 - **Control messages** (`crates/kernel/src/scm.rs`,
   [linux-on-macos.md](linux-on-macos.md#socket-calls)): a descriptor fwe
   stands in for travels with a bundle.
