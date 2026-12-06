@@ -1174,10 +1174,10 @@ from, as Linux can return; any other such call fails with `EINVAL`.
   - Each 16 KiB host page holds four guest pages. Private memory
     (anonymous, or a file's, copied in from any 4 KiB offset) is fwe's
     own; a shared mapping (of a file or of shared memory) has its host
-    pages to itself, its file offset matching its address within 16 KiB.
-    A layout that puts a shared mapping elsewhere, or beside another
-    mapping in a host page, fails with `EINVAL`, its reason noted in the
-    trace.
+    pages to itself, its file offset matching its address within 16 KiB,
+    and fwe places the ones it places so. A layout the program fixes
+    that puts a shared mapping elsewhere, or beside another mapping in a
+    host page, fails with `EINVAL`, its reason noted in the trace.
   - A host page whose 4 KiB parts' protections differ gets the
     strictest: what every part allows, and no access at all where one
     part is writable and another not. An access a part allows that its
@@ -1193,8 +1193,10 @@ from, as Linux can return; any other such call fails with `EINVAL`.
   - The host never runs a guest page: all of the program's code runs by
     translation ([Code made executable at run time](#code-made-executable-at-run-time-translated)),
     each block within its 4 KiB page.
-  - A `fork` child makes its own second view; an `execve` of a program
-    of the other page size starts a fresh fwe.
+  - A `fork` child makes its own second view, and a `vfork` child shares
+    the memory; a `clone` of the address space into another process
+    (`CLONE_VM` without `CLONE_VFORK`) fails with `EINVAL`. An `execve`
+    to or from such a program starts a fresh fwe.
 - **In the VM, with the reason `--strace` gives:** a program linked for
   4 KiB pages below 4 GiB (4 KiB pages natively span 512 GiB, below
   where fwe moves a low-linked program), and, under `--vm`, a program

@@ -2361,8 +2361,11 @@ impl<P: Platform> Kernel<P> {
             return self.mmap_call(addr, len, prot, flags, fd, p.at, object, file(p));
         }
         let place = mman::MAP_FIXED | mman::MAP_FIXED_NOREPLACE;
-        let reserve = mman::MAP_PRIVATE | mman::MAP_ANONYMOUS | (flags & place);
-        let r = self.mmap_call(addr, len, mman::PROT_NONE, reserve, u64::MAX, 0, false, None);
+        let shared =
+            flags & mman::MAP_TYPE != mman::MAP_PRIVATE && self.platform.shared_reservations();
+        let (kind, at) = if shared { (mman::MAP_SHARED, offset) } else { (mman::MAP_PRIVATE, 0) };
+        let reserve = kind | mman::MAP_ANONYMOUS | (flags & place);
+        let r = self.mmap_call(addr, len, mman::PROT_NONE, reserve, u64::MAX, at, false, None);
         if r < 0 {
             return r;
         }

@@ -12,8 +12,15 @@
  *   - read(2) into a writable page beside a read-only one, and into the
  *     read-only one (EFAULT);
  *   - a private mapping of a file at a 4 KiB offset;
- *   - code written into a page whose neighbour is writable, then run;
- *   - a fork child, whose copy of all of it behaves the same.
+ *   - code written into a page beside one of other protections (its
+ *     host page inaccessible), the caches cleaned there, then run;
+ *   - a fork child, whose copy of all of it behaves the same;
+ *   - shared mappings fwe places (anonymous, and of a file open only for
+ *     reading), private memory placed after them, and a fork child's
+ *     writes to the shared one seen; a writable shared mapping of that
+ *     file refused (EACCES);
+ *   - a private file mapping grown by mremap, its new part the file's;
+ *   - a vfork child's write seen by its parent.
  * Each case prints "NAME: ok", or what it found, and the last line counts
  * them.
  *
@@ -24,6 +31,8 @@
 
 unsigned long getauxval(unsigned long type);
 int mprotect(void *addr, size_t len, int prot);
+void *mremap(void *old, size_t old_len, size_t new_len, int flags, ...);
+pid_t vfork(void);
 
 #define AT_PAGESZ 6
 #define PROT_NONE 0
@@ -37,6 +46,8 @@ int mprotect(void *addr, size_t len, int prot);
 #define PAGE 4096ul
 #define HOST (16 * 1024ul)
 #define EFAULT 14
+#define EACCES 13
+#define MREMAP_MAYMOVE 1
 #define SIGSEGV 11
 
 static int passed, cases;
@@ -182,12 +193,14 @@ int main(void) {
     close(fd);
     unlink("/tmp/smallpages.data");
 
-    /* Code in a page beside a writable one. */
+    /* Code in a page beside one of other protections: its host page
+     * inaccessible while the code is written and the caches cleaned. */
     unsigned char *c = host_page();
     static const unsigned words[] = {0x52800540, 0xd65f03c0}; /* mov w0, #42; ret */
+    r = mprotect(c + 2 * PAGE, PAGE, PROT_READ | PROT_EXEC);
     memcpy(c + PAGE, words, sizeof words);
     sync_code(c + PAGE, sizeof words);
-    r = mprotect(c + PAGE, PAGE, PROT_READ | PROT_EXEC);
+    r |= mprotect(c + PAGE, PAGE, PROT_READ | PROT_EXEC);
     int (*fn)(void) = (int (*)(void))(c + PAGE);
     int got = r == 0 ? fn() : -1;
     c[0] = 1;
@@ -203,6 +216,57 @@ int main(void) {
     int status = -1;
     waitpid(pid, &status, 0);
     check("a fork child's copy", status == 0 && *(unsigned long *)counter_at == 40000, "status", (unsigned long)status);
+
+    /* Shared mappings fwe places, and private memory placed after them. */
+    unsigned char *sh = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    unsigned char *pv = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int ok = sh != (void *)-1 && pv != (void *)-1;
+    if (ok) {
+        sh[5] = 1;
+        pv[5] = 2;
+        fflush(0);
+        pid = fork();
+        if (pid == 0) {
+            sh[6] = 3;
+            pv[6] = 4;
+            _exit(0);
+        }
+        waitpid(pid, &status, 0);
+        ok = sh[5] == 1 && sh[6] == 3 && pv[5] == 2 && pv[6] == 0;
+    }
+    check("shared memory fwe places", ok, "at", (unsigned long)sh);
+
+    /* A file open only for reading, mapped shared at 4 KiB offsets. */
+    fd = open("/tmp/smallpages.ro", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    write(fd, data, sizeof data);
+    close(fd);
+    fd = open("/tmp/smallpages.ro", O_RDONLY);
+    unsigned char *ro = mmap(0, PAGE, PROT_READ, MAP_SHARED, fd, 2 * PAGE);
+    errno = 0;
+    void *rw = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    e = errno;
+    check("a read-only file mapped shared", ro != (void *)-1 && all(ro, 0x42, PAGE) && rw == (void *)-1 && e == EACCES,
+          "errno", (unsigned long)e);
+
+    /* A private mapping of it grown: the new part the file's. */
+    unsigned char *g = mmap(0, PAGE, PROT_READ, MAP_PRIVATE, fd, 0);
+    unsigned char *g2 = g != (void *)-1 ? mremap(g, PAGE, 3 * PAGE, MREMAP_MAYMOVE) : (void *)-1;
+    check("a private file mapping grown",
+          g2 != (void *)-1 && all(g2, 0x40, PAGE) && all(g2 + PAGE, 0x41, PAGE) && all(g2 + 2 * PAGE, 0x42, PAGE),
+          "byte", g2 != (void *)-1 ? g2[PAGE] : 0);
+    close(fd);
+    unlink("/tmp/smallpages.ro");
+
+    /* A vfork child's write, in its parent's memory. */
+    static volatile int from_child;
+    fflush(0);
+    pid = vfork();
+    if (pid == 0) {
+        from_child = 7;
+        _exit(0);
+    }
+    waitpid(pid, &status, 0);
+    check("a vfork child's write", from_child == 7, "value", (unsigned long)from_child);
 
     printf("%d of %d cases ok\n", passed, cases);
     return passed == cases ? 0 : 1;

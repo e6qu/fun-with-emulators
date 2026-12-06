@@ -2116,7 +2116,9 @@ fn a_stopped_process_holds_no_shared_state() {
 /// 4096, one 4 KiB page of a 16 KiB host page replaced, unmapped or given
 /// other protections apart from its neighbours, their accesses (plain,
 /// atomic, exclusive, a `read`'s) as Linux makes them, a file mapped at a
-/// 4 KiB offset, code beside a writable page, and a fork child's copy
+/// 4 KiB offset, code beside a page of other protections, a fork child's
+/// copy, shared mappings fwe places, a read-only file mapped shared, a
+/// private file mapping grown, and a vfork child's write
 /// (`guests/c/smallpages.c`); and a static PIE linked so, whose segments
 /// share one 16 KiB host page (read-only, code and data: no access on the
 /// host), its code run from there.
@@ -2138,7 +2140,7 @@ fn four_kib_pages_natively() {
     cmd.arg("--root").arg(&root).arg(&prog);
     let out = run_bounded(cmd);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(stdout(&out).ends_with("11 of 11 cases ok\n"), "{}{err}", stdout(&out));
+    assert!(stdout(&out).ends_with("15 of 15 cases ok\n"), "{}{err}", stdout(&out));
     assert_eq!(out.status.code(), Some(0), "{err}");
     let _ = std::fs::remove_dir_all(&root);
 }

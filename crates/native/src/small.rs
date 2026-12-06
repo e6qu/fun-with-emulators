@@ -161,6 +161,10 @@ struct Mem {
     /// Where mappings the guest leaves to fwe start, going down: below the
     /// main thread's stack and the gap above it ([`set_stack`]).
     mmap_top: u64,
+    /// fwe's descriptor of each file its mappings hold, by the file's
+    /// identity and whether it is open for writing: one for every mapping
+    /// of it (macOS gives a process 10240 at most).
+    files: std::collections::HashMap<(u64, u64, bool), std::sync::Weak<OwnedFd>>,
 }
 
 static MEM: Mutex<Option<Mem>> = Mutex::new(None);
@@ -232,7 +236,10 @@ pub fn start() -> Result<(), String> {
     fwe_kernel::uaccess::translate_args();
     let mmap_top = STACK_TOP - STACK_GAP;
     *MEM.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(Mem { vmas: Vmas::default(), kept, floor, mmap_top });
+        Some(Mem { vmas: Vmas::default(), kept, floor, mmap_top, files: Default::default() });
+    // Taken with the kernel's own across a host fork, all at once: threads
+    // take it with those held (a futex word read under its table's lock).
+    fwe_kernel::forklock::register(&MEM);
     ACTIVE.store(true, Ordering::Relaxed);
     Ok(())
 }
@@ -419,7 +426,11 @@ fn mirror(at: u64, len: u64) -> Result<(), i32> {
             mach::VM_INHERIT_NONE,
         );
         if r == 0 {
-            mach::mach_vm_protect(task, target, len, 0, libc::PROT_READ | libc::PROT_WRITE)
+            // Writable where the memory can be (a shared mapping of a file
+            // open only for reading cannot): the guest's own protections
+            // say what fwe writes ([`valid`]).
+            let prot = (libc::PROT_READ | libc::PROT_WRITE) & max;
+            mach::mach_vm_protect(task, target, len, 0, prot)
         } else {
             r
         }
@@ -670,28 +681,79 @@ fn held_fd(fd: i32) -> Result<Arc<OwnedFd>, i32> {
     Ok(Arc::new(unsafe { OwnedFd::from_raw_fd(d) }))
 }
 
+/// Whether descriptor `fd` is open for writing.
+fn writable_fd(fd: i32) -> bool {
+    // SAFETY: F_GETFL only queries the descriptor.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    flags & libc::O_ACCMODE != libc::O_RDONLY
+}
+
+/// The size of the file `fd` holds.
+fn file_size(fd: &OwnedFd) -> Option<u64> {
+    // SAFETY: a `stat` of a local.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    (unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0).then_some(st.st_size as u64)
+}
+
+impl Mem {
+    /// fwe's descriptor of the file guest descriptor `fd` holds: the one
+    /// it holds already for another mapping of the file, opened the same
+    /// way, or a new one.
+    fn held(&mut self, fd: i32) -> Result<Arc<OwnedFd>, i32> {
+        // SAFETY: a `stat` of a local.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        let id = (unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_ino != 0)
+            .then(|| (st.st_dev as u64, st.st_ino, writable_fd(fd)));
+        if let Some(id) = id
+            && let Some(f) = self.files.get(&id).and_then(std::sync::Weak::upgrade)
+        {
+            return Ok(f);
+        }
+        let f = held_fd(fd)?;
+        if let Some(id) = id {
+            self.files.retain(|_, w| w.strong_count() > 0);
+            self.files.insert(id, Arc::downgrade(&f));
+        }
+        Ok(f)
+    }
+}
+
 impl Mem {
     /// A place for `len` bytes the guest left to fwe (`hint` if it is
-    /// free), on an `align` boundary: from the top of the mappings' area
-    /// (`mmap_top`, below the stack) down, the first gap that fits.
-    fn place(&self, hint: u64, len: u64, align: u64) -> Option<u64> {
+    /// free), on an `align` boundary: from the top of the mappings' area (`mmap_top`, below the
+    /// stack) down, the first gap that fits. A shared mapping (`skew` its
+    /// offset within the host's page) goes where its offset falls on the
+    /// host's page as the host maps it, its host pages its own; private
+    /// memory goes against its neighbours, in no shared mapping's host
+    /// page.
+    fn place(&self, hint: u64, len: u64, skew: Option<u64>, align: u64) -> Option<u64> {
+        let shared = skew.is_some();
+        let (span, align, skew) = match skew {
+            Some(k) => (page_up(k + len), align.max(HOST), k),
+            None => (len, align.max(PART), 0),
+        };
+        let fits = |base: u64| {
+            if shared { self.free_pages(base, base + span) } else { self.free(base, base + span) }
+        };
         if hint != 0 {
-            let h = hint & !(PART - 1);
+            let h = (hint & !(PART - 1)).wrapping_sub(skew);
             if h.is_multiple_of(align)
-                && h.checked_add(len).is_some_and(|e| e <= GUEST_TOP)
-                && self.free(h, h + len)
+                && h.checked_add(span).is_some_and(|e| e <= GUEST_TOP)
+                && fits(h)
             {
-                return Some(h);
+                return Some(h + skew);
             }
         }
         let mut top = self.mmap_top;
         loop {
-            let at = self.vmas.find_free(len, self.floor, top, align, true)?;
-            let end = at + len;
+            let at = self.vmas.find_free(span, self.floor, top, align, true)?;
+            let end = at + span;
             match self.kept.iter().filter(|&&(s, e)| at < e && end > s).map(|&(s, _)| s).min() {
                 // A range the host keeps: below it.
                 Some(s) => top = s,
-                None if self.free(at, end) => return Some(at),
+                None if fits(at) => return Some(at + skew),
                 None => top = at,
             }
         }
@@ -699,21 +761,27 @@ impl Mem {
 
     /// Whether `[start, end)` holds nothing of the guest's and is the
     /// guest's to have: every host page it touches that has no part of the
-    /// guest's is still the room's.
+    /// guest's is still the room's, and none holds a shared mapping (which
+    /// has its host pages to itself).
     fn free(&self, start: u64, end: u64) -> bool {
         if !self.guests(page_down(start), page_up(end)) || self.vmas.any(start, end) {
             return false;
         }
         let mut page = page_down(start);
         while page < end {
-            if matches!(self.backing(page), Ok(Backing::None))
-                && !fwe_kernel::room::all_room(page, HOST)
-            {
-                return false;
+            match self.backing(page) {
+                Ok(Backing::None) if !fwe_kernel::room::all_room(page, HOST) => return false,
+                Ok(Backing::Shared(..)) | Err(_) => return false,
+                _ => {}
             }
             page += HOST;
         }
         true
+    }
+
+    /// Whether host pages `[lo, hi)` are free whole ([`free`](Mem::free)).
+    fn free_pages(&self, lo: u64, hi: u64) -> bool {
+        self.free(page_down(lo), page_up(hi))
     }
 }
 
@@ -775,26 +843,15 @@ impl Mem {
             _ => return err(errno::EINVAL),
         };
         let anonymous = flags & mman::MAP_ANONYMOUS != 0;
+        // A file open only for reading is no file to write through.
+        if shared && !anonymous && prot & mman::PROT_WRITE != 0 && !writable_fd(fd) {
+            return err(errno::EACCES);
+        }
         let fixed = flags & mman::MAP_FIXED != 0;
         let noreplace = flags & mman::MAP_FIXED_NOREPLACE != 0 && !fixed;
-        let at = if fixed || noreplace {
-            if addr & (PART - 1) != 0 {
-                return err(errno::EINVAL);
-            }
-            if !self.guests(page_down(addr), page_up(addr + len)) {
-                return err(if noreplace { errno::EEXIST } else { errno::ENOMEM });
-            }
-            if noreplace && self.vmas.any(addr, addr + len) {
-                return err(errno::EEXIST);
-            }
-            addr
-        } else {
-            match self.place(addr, len, PART) {
-                Some(a) => a,
-                None => return err(errno::ENOMEM),
-            }
-        };
-        let end = at + len;
+        if (fixed || noreplace) && addr & (PART - 1) != 0 {
+            return err(errno::EINVAL);
+        }
         // Shared memory: the guest's file, or fresh shared memory for an
         // anonymous one (a fork child maps the same).
         let (shared_file, shared_offset) = if !shared {
@@ -805,13 +862,13 @@ impl Mem {
                 Err(e) => return err(e),
             }
         } else {
-            match held_fd(fd) {
+            match self.held(fd) {
                 Ok(f) => (Some(f), offset),
                 Err(e) => return err(e),
             }
         };
         let source = if !shared && !anonymous {
-            match held_fd(fd) {
+            match self.held(fd) {
                 Ok(f) => Some(Source { file: f, offset }),
                 Err(e) => return err(e),
             }
@@ -819,6 +876,33 @@ impl Mem {
             None
         };
         let area = Area { prot, shared: shared_file, offset: shared_offset, source };
+        let at = if fixed || noreplace {
+            if !self.guests(page_down(addr), page_up(addr + len)) {
+                return err(if noreplace { errno::EEXIST } else { errno::ENOMEM });
+            }
+            if noreplace && self.vmas.any(addr, addr + len) {
+                return err(errno::EEXIST);
+            }
+            addr
+        } else {
+            // (Shared anonymous memory placed by the offset it was given:
+            // the reservation for a file's pieces, which go where their
+            // offsets fall.)
+            let by = if anonymous { offset } else { area.offset };
+            match self.place(addr, len, area.shared.is_some().then_some(by % HOST), PART) {
+                Some(a) => a,
+                None => return err(errno::ENOMEM),
+            }
+        };
+        self.map_area(at, len, area)
+    }
+
+    /// `area` mapped over `[at, at + len)`, in place of what was there:
+    /// its host pages made, and private memory's contents (zeros, or its
+    /// file's) written. `EINVAL` for a layout fwe cannot keep, with its
+    /// reason in the trace.
+    fn map_area(&mut self, at: u64, len: u64, area: Area) -> i64 {
+        let end = at + len;
         let before = self.backings(at, end);
         let removed = self.vmas.remove(at, end);
         self.vmas.insert(at, end, area.clone());
@@ -860,7 +944,7 @@ impl Mem {
                 return err(e);
             }
         }
-        code_mapped(at, end, prot);
+        code_mapped(at, end, area.prot);
         at as i64
     }
 
@@ -989,25 +1073,26 @@ impl Mem {
         if (fixed && !may_move) || flags & !(mman::MREMAP_MAYMOVE | mman::MREMAP_FIXED) != 0 {
             return err(errno::EINVAL);
         }
+        // One mapping, as Linux remaps one.
         let Some(first) = self.vmas.get(old) else { return err(errno::EFAULT) };
-        let area = first.value.at(old - first.start);
-        if old_len == 0 || !self.vmas.covered(old, old + old_len) {
+        if old_len == 0 || first.end < old + old_len {
             return err(errno::EFAULT);
         }
+        let area = first.value.at(old - first.start);
         if !fixed && new_len <= old_len {
             if new_len < old_len {
                 self.munmap(old + new_len, old_len - new_len);
             }
             return old as i64;
         }
-        if !fixed && self.free(old + old_len, old + new_len) {
-            let flags = mman::MAP_FIXED
-                | if area.shared.is_some() {
-                    mman::MAP_SHARED
-                } else {
-                    mman::MAP_PRIVATE | mman::MAP_ANONYMOUS
-                };
-            return self.grow(old, old_len, new_len, &area, flags);
+        if !fixed
+            && self.vmas.get(old + old_len).is_none()
+            && self.free(old + old_len, old + new_len)
+        {
+            let r = self.map_area(old + old_len, new_len - old_len, area.at(old_len));
+            if r >= 0 || !may_move {
+                return if r < 0 { r } else { old as i64 };
+            }
         }
         if !may_move {
             return err(errno::ENOMEM);
@@ -1020,64 +1105,28 @@ impl Mem {
             self.munmap(new_addr, new_len);
             new_addr
         } else {
-            match self.place(0, new_len, PART) {
+            match self.place(0, new_len, area.shared.is_some().then_some(area.offset % HOST), PART)
+            {
                 Some(a) => a,
                 None => return err(errno::ENOMEM),
             }
         };
-        self.moved(old, old_len, to, new_len, &area)
+        self.moved(old, old_len, to, new_len, area)
     }
 
-    /// `[old, old + old_len)` grown in place to `new_len`.
-    fn grow(&mut self, old: u64, old_len: u64, new_len: u64, area: &Area, flags: u64) -> i64 {
-        let end = old + old_len;
-        let more = new_len - old_len;
-        let r = match &area.shared {
-            Some(f) => {
-                let fd = f.as_raw_fd();
-                let flags = flags & !mman::MAP_ANONYMOUS;
-                self.mmap(end, more, area.prot, flags, fd, area.offset + old_len)
-            }
-            None => self.mmap(end, more, area.prot, flags, -1, 0),
-        };
-        if r < 0 { r } else { old as i64 }
-    }
-
-    /// `[old, old + old_len)` moved to `to`, `new_len` long.
-    fn moved(&mut self, old: u64, old_len: u64, to: u64, new_len: u64, area: &Area) -> i64 {
+    /// `[old, old + old_len)` moved to `to`, `new_len` long: the same
+    /// mapping (a private one's contents carried, its file's past them).
+    fn moved(&mut self, old: u64, old_len: u64, to: u64, new_len: u64, area: Area) -> i64 {
         let keep = old_len.min(new_len);
-        let r = match &area.shared {
-            Some(f) => {
-                let fd = f.as_raw_fd();
-                self.mmap(
-                    to,
-                    new_len,
-                    area.prot,
-                    mman::MAP_SHARED | mman::MAP_FIXED,
-                    fd,
-                    area.offset,
-                )
-            }
-            None => {
-                let flags = mman::MAP_PRIVATE | mman::MAP_ANONYMOUS | mman::MAP_FIXED;
-                let r = self.mmap(to, new_len, area.prot, flags, -1, 0);
-                if r >= 0 {
-                    // The contents, through the second view.
-                    let from: Vec<u8> = view(old, keep).to_vec();
-                    view(to, keep).copy_from_slice(&from);
-                    // A private file mapping's file comes along.
-                    if let Some(s) = &area.source {
-                        self.vmas.update(to, to + new_len, |a| Area {
-                            source: Some(s.clone()),
-                            ..a.clone()
-                        });
-                    }
-                }
-                r
-            }
-        };
+        let private = area.shared.is_none();
+        let r = self.map_area(to, new_len, area);
         if r < 0 {
             return r;
+        }
+        if private {
+            // The contents, through the second view.
+            let from: Vec<u8> = view(old, keep).to_vec();
+            view(to, keep).copy_from_slice(&from);
         }
         self.munmap(old, old_len);
         to as i64
@@ -1149,10 +1198,10 @@ fn map_private_held(
     Ok(at)
 }
 
-/// A place for `len` bytes on an `align` boundary at `hint` or below the
-/// top, for the loader.
+/// A place for `len` bytes of private memory on an `align` boundary at
+/// `hint` or below the top, for the loader.
 pub fn place(hint: u64, len: u64, align: u64) -> Option<u64> {
-    mem().place(hint, part_up(len), align.max(PART))
+    mem().place(hint, part_up(len), None, align)
 }
 
 /// The main thread's stack goes down to `lowest`: mappings fwe places go
@@ -1266,7 +1315,17 @@ impl memop::Memory for Guest<'_> {
         let mut at = addr;
         while at < end {
             match self.m.vmas.get(at) {
-                Some(p) if allows(p.value.prot, write) => at = p.end,
+                // (A shared file's page past its end is none to reach: the
+                // guest's fault, as Linux's `SIGBUS`, not the host's in fwe.)
+                Some(p)
+                    if allows(p.value.prot, write)
+                        && p.value.shared.as_ref().is_none_or(|f| {
+                            let off = p.value.offset + (at - p.start);
+                            file_size(f).is_some_and(|size| off & !(PART - 1) < size)
+                        }) =>
+                {
+                    at = (at & !(PART - 1)) + PART;
+                }
                 _ => return Err(at),
             }
         }
@@ -1274,11 +1333,59 @@ impl memop::Memory for Guest<'_> {
     }
 
     fn read(&mut self, addr: u64, out: &mut [u8]) {
-        out.copy_from_slice(view(addr, out.len() as u64));
+        let at = addr + MIRROR;
+        // SAFETY: the second view, checked mapped and readable; an aligned
+        // access of a register's size read as one, as the instruction's
+        // own is (single-copy atomic).
+        unsafe {
+            match out.len() {
+                1 => out[0] = (at as *const u8).read_volatile(),
+                2 if at.is_multiple_of(2) => {
+                    out.copy_from_slice(&(at as *const u16).read_volatile().to_ne_bytes());
+                }
+                4 if at.is_multiple_of(4) => {
+                    out.copy_from_slice(&(at as *const u32).read_volatile().to_ne_bytes());
+                }
+                8 if at.is_multiple_of(8) => {
+                    out.copy_from_slice(&(at as *const u64).read_volatile().to_ne_bytes());
+                }
+                16 if at.is_multiple_of(16) => {
+                    let lo = (at as *const u64).read_volatile();
+                    let hi = ((at + 8) as *const u64).read_volatile();
+                    out[..8].copy_from_slice(&lo.to_ne_bytes());
+                    out[8..].copy_from_slice(&hi.to_ne_bytes());
+                }
+                _ => out.copy_from_slice(view(addr, out.len() as u64)),
+            }
+        }
     }
 
     fn write(&mut self, addr: u64, data: &[u8]) {
-        view(addr, data.len() as u64).copy_from_slice(data);
+        let at = addr + MIRROR;
+        // SAFETY: as for `read`, writable.
+        unsafe {
+            match data.len() {
+                1 => (at as *mut u8).write_volatile(data[0]),
+                2 if at.is_multiple_of(2) => {
+                    (at as *mut u16).write_volatile(u16::from_ne_bytes([data[0], data[1]]));
+                }
+                4 if at.is_multiple_of(4) => {
+                    let w = u32::from_ne_bytes(data.try_into().expect("4 bytes"));
+                    (at as *mut u32).write_volatile(w);
+                }
+                8 if at.is_multiple_of(8) => {
+                    let w = u64::from_ne_bytes(data.try_into().expect("8 bytes"));
+                    (at as *mut u64).write_volatile(w);
+                }
+                16 if at.is_multiple_of(16) => {
+                    let lo = u64::from_ne_bytes(data[..8].try_into().expect("8 bytes"));
+                    let hi = u64::from_ne_bytes(data[8..].try_into().expect("8 bytes"));
+                    (at as *mut u64).write_volatile(lo);
+                    ((at + 8) as *mut u64).write_volatile(hi);
+                }
+                _ => view(addr, data.len() as u64).copy_from_slice(data),
+            }
+        }
     }
 
     fn rmw(&mut self, addr: u64, size: usize, op: memop::AtomicOp, operand: u64) -> u64 {
@@ -1416,28 +1523,58 @@ pub fn fault(addr: u64, insn: u32, regs: &mut fwe_kernel::Regs, zva: u64) -> Com
     // thread's, for the moment its memory call takes.)
     let Ok(guard) = MEM.try_lock() else { return Completed::Again };
     let Some(m) = guard.as_ref() else { return Completed::No };
-    if !mixed(m, page_down(addr)) {
+    // (An access across host pages can be reported at either: the one
+    // before and after count too.)
+    let page = page_down(addr);
+    if ![page.wrapping_sub(HOST), page, page + HOST].iter().any(|&p| p < GUEST_TOP && mixed(m, p)) {
         return Completed::No;
+    }
+    if let Some(done) = cache_maintenance(m, insn, regs) {
+        return done;
     }
     let mut g = Guest { m };
     let done = MONITOR.with(|mon| memop::emulate(insn, regs, &mut g, &mut mon.borrow_mut(), zva));
     if done == Ok(true) { Completed::Done } else { Completed::No }
 }
 
-/// The guest's memory held across a host fork ([`hold`]), so that no other
-/// thread's change is half made in the child's copy.
-pub struct Hold(Option<Held>);
-
-/// The guest's memory, held across a host fork (taken after the
-/// translator's, as the translator's reads take it).
-pub fn hold() -> Hold {
-    Hold(active().then(mem))
+/// `insn` if it is a cache maintenance instruction by address (`dc cvau`,
+/// `cvac`, `civac`, `cvap`, `cvadp`, `ic ivau`) a part allows (one it can
+/// read, as the processor asks): carried out on the second view, the same
+/// memory, and `regs` moved past it. `None` for any other instruction.
+fn cache_maintenance(m: &Mem, insn: u32, regs: &mut fwe_kernel::Regs) -> Option<Completed> {
+    // SYS #3, C7, Cm, #1, Xt: the line of the address in Xt.
+    const OPS: [u32; 6] =
+        [0xd50b_7b20, 0xd50b_7a20, 0xd50b_7e20, 0xd50b_7c20, 0xd50b_7d20, 0xd50b_7520];
+    let op = insn & !0x1f;
+    if !OPS.contains(&op) {
+        return None;
+    }
+    let rt = (insn & 0x1f) as usize;
+    let addr = if rt == 31 { 0 } else { regs.x[rt] };
+    if !m.vmas.get(addr).is_some_and(|p| allows(p.value.prot, false)) {
+        return Some(Completed::No);
+    }
+    let at = addr + MIRROR;
+    // SAFETY: cache maintenance of the second view's line, mapped; it
+    // changes no memory's contents.
+    unsafe {
+        if op == 0xd50b_7520 {
+            std::arch::asm!("ic ivau, {0}", in(reg) at, options(nostack, preserves_flags));
+        } else {
+            std::arch::asm!("dc civac, {0}", in(reg) at, options(nostack, preserves_flags));
+        }
+    }
+    regs.pc += 4;
+    Some(Completed::Done)
 }
 
-/// In a fork child, given what [`hold`] took: the second view, made again
-/// (the host gives a child none of it).
-pub fn forked(held: Hold) {
-    let Some(m) = held.0 else { return };
+/// The host pages the guest's memory is in, as runs `(start, len)`: what
+/// a child sharing the address space for its `vfork` shares.
+pub fn host_ranges() -> Vec<(u64, u64)> {
+    if !active() {
+        return Vec::new();
+    }
+    let m = mem();
     let mut pages = Vec::new();
     let mut last = 0;
     for p in m.vmas.iter() {
@@ -1448,7 +1585,14 @@ pub fn forked(held: Hold) {
         }
         last = page;
     }
-    for (at, len) in runs(&pages) {
+    runs(&pages)
+}
+
+/// In a fork child: the second view, made again (the host gives a child
+/// none of it). The guest's memory was held across the fork with the
+/// kernel's locks ([`fwe_kernel::forklock::register`]).
+pub fn forked() {
+    for (at, len) in host_ranges() {
         let _ = mirror(at, len);
     }
 }

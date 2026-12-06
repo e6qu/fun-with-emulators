@@ -550,8 +550,8 @@ A program linked for 4 KiB pages (any loadable segment aligned to less
 than 16 KiB) runs natively with them (`crates/native/src/small.rs`;
 what the guest sees:
 [linux-on-macos.md](linux-on-macos.md#4-kib-pages)). The choice is made
-as fwe starts the program, by its own segments; an `execve` of a program
-of the other page size starts a fresh fwe.
+as fwe starts the program, by its own segments; an `execve` from such a
+program, or of one, starts a fresh fwe.
 
 - **The record:** `small.rs` keeps the guest's mappings at 4 KiB, each
   with its protection and backing (fwe's private memory, or a shared
@@ -572,10 +572,20 @@ of the other page size starts a fresh fwe.
   `uaccess` (the second view, checked against the record), a block stays
   within its 4 KiB page, and a fetch fault in a page the record says is
   executable is translated whatever the host's protection.
-- **Lock order:** the translator's lock, then `MEM`. Changes the
+- **Locks:** the translator's lock comes before `MEM`; changes the
   translator hears of (code unmapped or made unwritable) are told after
-  `MEM` is let go. A host `fork` holds `MEM` after the translator's, and
-  the child makes its second view again (`small::forked`).
+  `MEM` is let go. Threads take `MEM` while they hold some of the
+  kernel's locks (a futex word read under its table's lock), so a host
+  `fork` takes it with them, all at once or not at all
+  (`fwe_kernel::forklock::register`), and the child makes its second view
+  again (`small::forked`).
+- **Placement:** a shared mapping fwe places goes where its offset falls
+  on the host's page as the host maps it, its host pages its own; private
+  memory goes against its neighbours, in no shared mapping's host page. A
+  shared mapping made of several pieces of a file reserves its range as
+  shared memory placed so (`Platform::shared_reservations`).
+- **`vfork`:** the child shares the host pages the guest's memory is in
+  (`small::host_ranges`).
 - **Guest memory access** translates through the second view and checks
   against the record (`uaccess::set_translations`, `set_validator`), as
   in the VM ([Guest memory access](#guest-memory-access)).
@@ -3376,13 +3386,21 @@ mark what holds in one backend only.
   16 KiB host pages.
 - Native, 4 KiB pages: a shared mapping has its 16 KiB host pages to
   itself, its file offset matching its address within 16 KiB; a layout
-  that needs otherwise (a shared mapping at a 4 KiB offset, or beside
-  another mapping in a host page) fails with `EINVAL`, its reason noted
-  in the trace. `fwe --vm` runs such a program.
+  that needs otherwise (a shared mapping a program places at an address
+  its offset does not fall on as the host maps it, or beside another
+  mapping in a host page) fails with `EINVAL`, its reason noted in the
+  trace. `fwe --vm` runs such a program.
 - Native, 4 KiB pages: every access to a host page whose parts are
   writable and not faults, and fwe completes it, some microseconds each.
 - Native, 4 KiB pages: the address space is 512 GiB (39 bits), as
   Linux's arm64 kernels configured for it give.
+- Native, 4 KiB pages: `clone` with `CLONE_VM` but neither
+  `CLONE_THREAD` nor `CLONE_VFORK` fails with `EINVAL`, its reason in the
+  trace: the guest's memory is fwe's record of it, which two processes
+  could not keep the same. A `vfork` child shares the memory, and a
+  mapping it changes is its own, as natively with 16 KiB pages.
+- Native, 4 KiB pages: a private file mapping's pages wholly past the
+  file's end read as zeros, where Linux sends `SIGBUS`.
 - VM: another process's `Rss` is exact for a mapping that is a host
   region of its own. For one inside a larger region (all of a VM
   process's guest memory) it is as much of the region as is resident,

@@ -199,6 +199,13 @@ impl Platform for NativePlatform {
         })
     }
 
+    /// A program with 4 KiB pages: its shared mappings go where their
+    /// offsets fall on the host's pages ([`small`]).
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn shared_reservations(&self) -> bool {
+        small::active()
+    }
+
     /// A program with 4 KiB pages has its memory kept by
     /// [`small`], over the host's 16 KiB pages.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

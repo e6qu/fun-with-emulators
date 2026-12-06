@@ -48,7 +48,7 @@ pub mod fdstate;
 pub mod fdtable;
 pub mod fifo;
 pub mod filestore;
-mod forklock;
+pub mod forklock;
 #[cfg(not(target_os = "linux"))]
 pub mod forward;
 pub mod fs;
@@ -286,6 +286,15 @@ pub trait Platform {
     /// address space of its own that it manages (the hypervisor backend);
     /// `None` leaves it to the kernel, which maps host memory at the
     /// guest's addresses. `brk` is the program break, which `Brk` moves.
+    /// Whether a shared mapping made of several pieces reserves its range
+    /// as shared memory placed by the file offset (`MAP_SHARED |
+    /// MAP_ANONYMOUS`, the offset given): for a backend whose shared
+    /// mappings' places depend on their offsets (the native backend's 4 KiB
+    /// pages, where a shared mapping's offset falls on the host's page).
+    fn shared_reservations(&self) -> bool {
+        false
+    }
+
     fn memory(&mut self, _call: MemCall, _brk: &mut mm::Brk) -> Option<i64> {
         None
     }

@@ -186,7 +186,22 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &crate::vulkan::transient::IMAGES,
         &crate::vulkan::transient::LAZY,
     ]);
+    v.extend(BACKEND.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().copied());
     v
+}
+
+/// The backend's locks of the same kind ([`register`]).
+static BACKEND: Mutex<Vec<&'static dyn ForkLock>> = Mutex::new(Vec::new());
+
+/// Add the backend's lock `lock` to those [`hold`] takes all at once: one
+/// that threads take while they hold one of [`locks`] (a guest memory
+/// copy's, under a futex table's lock), which a fork taking it on its own
+/// before them would wait for with them held.
+pub fn register<T: Send + 'static>(lock: &'static Mutex<T>) {
+    let mut b = BACKEND.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !b.iter().any(|l| std::ptr::addr_eq(*l as *const dyn ForkLock, lock as *const Mutex<T>)) {
+        b.push(lock);
+    }
 }
 
 /// Run `fork` holding every lock of [`locks`], taken all at once.
