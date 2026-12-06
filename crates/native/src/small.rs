@@ -1214,8 +1214,8 @@ fn call_held(c: fwe_kernel::MemCall, brk: &mut Brk) -> i64 {
     }
 }
 
-/// Map `len` bytes of private memory at `at` (fixed), its contents
-/// written by `fill` through their second view, then given `prot`: for the
+/// Map `len` bytes of private memory at `at` (fixed), zeros until `fill`
+/// writes them through their second view, then given `prot`: for the
 /// loader, the program's segments and its stack.
 pub fn map_private(at: u64, len: u64, prot: u64, fill: impl FnOnce(&mut [u8])) -> Result<u64, i32> {
     let r = map_private_held(at, len, prot, fill);
@@ -1310,8 +1310,8 @@ pub fn load(
                 let from = (file_start + skip) as usize;
                 let to = (file_end as usize).min(data.len());
                 let n = to.saturating_sub(from).min(out.len());
+                // (The rest, zeros, as the mapping is made.)
                 out[..n].copy_from_slice(&data[from..from + n]);
-                out[n..].fill(0);
             })
             .map_err(|e| format!("mapping a segment at {start:#x}: errno {e}"))?;
         }

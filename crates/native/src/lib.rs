@@ -1572,7 +1572,7 @@ fn small_stack(
     let at = small::place(hint, stack + page, page)
         .ok_or_else(|| Error::Unsupported("no room for the stack".into()))?;
     let rw = fwe_abi::mman::PROT_READ | fwe_abi::mman::PROT_WRITE;
-    small::map_private(at, stack + page, rw, |b| b.fill(0))
+    small::map_private(at, stack + page, rw, |_| {})
         .map_err(|e| Error::Unsupported(format!("mapping the stack: errno {e}")))?;
     small::map_private(at, page, fwe_abi::mman::PROT_NONE, |_| {})
         .map_err(|e| Error::Unsupported(format!("the stack's guard page: errno {e}")))?;
