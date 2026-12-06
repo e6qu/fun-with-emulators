@@ -5394,24 +5394,31 @@ fn sound_clients_play_on_fwes_sound_server() {
 
 /// Memory below 4 GiB at a fixed address (`guests/c/lowmap.c`), which
 /// macOS keeps from every arm64 program: natively both requests fail
-/// (`MAP_FIXED_NOREPLACE` with `EEXIST`, the range listed as taken), and
-/// fwe says once, on standard error, that such a program runs in its VM.
+/// (`MAP_FIXED_NOREPLACE` with `EEXIST`, the range listed as taken). A
+/// program that then fails, as Wine does, is told once, on standard error,
+/// that such a program runs in fwe's VM; one that maps elsewhere and ends
+/// well, as HotSpot does, is told nothing.
 #[test]
-fn memory_below_4_gib_names_the_vm() {
+fn memory_below_4_gib_names_the_vm_to_a_program_that_fails() {
     let prog = build_c("lowmap", Libc::Musl, true, true);
     let root = libc_rootfs(Libc::Musl, "lowmap");
+    let refused = "noreplace at 0x7ffe0000: EEXIST\nfixed at 0x10000000: ENOMEM\n";
+    let note = "below 4 GiB, which macOS keeps from every arm64 program: a program that needs \
+                it (Wine) runs in fwe's VM (fwe --vm)";
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
     cmd.arg("--root").arg(&root).arg(&prog);
     let out = run_bounded(cmd);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(
-        stdout(&out),
-        "noreplace at 0x7ffe0000: EEXIST\nfixed at 0x10000000: ENOMEM\n",
-        "{err}"
-    );
-    let note = "below 4 GiB, which macOS keeps from every arm64 program: a program that needs \
-                it (Wine) runs in fwe's VM (fwe --vm)";
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert_eq!(stdout(&out), refused, "{err}");
     assert_eq!(err.matches(note).count(), 1, "{err}");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--root").arg(&root).arg(&prog).arg("elsewhere");
+    let out = run_bounded(cmd);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert_eq!(stdout(&out), format!("{refused}anywhere: mapped elsewhere\n"), "{err}");
+    assert!(!err.contains("below 4 GiB"), "{err}");
 }
 
 /// The examples of the README (`README.md`) and of the user guide

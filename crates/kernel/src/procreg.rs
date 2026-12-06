@@ -1889,6 +1889,8 @@ pub fn reaped(pid: HostPid) {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn exiting(status: i32) {
+    // Memory below 4 GiB it was refused, said if it failed.
+    crate::mm::low_memory_at_end(status);
     // The robust futexes its threads hold.
     crate::release_robust_lists();
     // Its files closed, as it ends (inotify's close events), and its

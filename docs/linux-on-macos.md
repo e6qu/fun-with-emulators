@@ -107,7 +107,11 @@ The guest sees the 4 GiB as `vm.mmap_min_addr`, the lowest address a
 mapping can be at ([Security](#security)). macOS maps nothing between
 4 GiB and fwe's own image, which ASLR slides some way above 4 GiB; to the
 guest that space is the host's, as below 4 GiB: a fixed mapping there is
-`ENOMEM`, and `MAP_FIXED_NOREPLACE` finds it taken (`EEXIST`).
+`ENOMEM`, and `MAP_FIXED_NOREPLACE` finds it taken (`EEXIST`). A process
+refused memory below 4 GiB that then ends with a status other than 0, as
+Wine does, is told on standard error that such a program runs in fwe's
+VM (`fwe --vm`); one that maps elsewhere and goes on, as HotSpot does
+with its heap's first choice, is told nothing.
 
 A static `ET_EXEC` program linked below 4 GiB still runs natively, moved
 1 TiB higher (a multiple of 4 GiB), when its link kept its relocations

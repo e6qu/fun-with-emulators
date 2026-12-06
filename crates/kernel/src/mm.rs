@@ -5036,20 +5036,45 @@ mod pieces_tests {
     }
 }
 
+/// The first fixed mapping this process asked for below what macOS maps
+/// for an arm64 program (0: none), which [`low_memory_at_end`] names.
+#[cfg(target_os = "macos")]
+static LOW_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// A fixed mapping asked for at host address `at`, below what macOS maps
 /// for an arm64 program ([`crate::room::LOWEST_MAPPABLE`]): fails as the
-/// host fails it, and the first in a process says so on standard error,
-/// naming the VM, whose memory has no such floor. (Wine maps Windows'
-/// shared user data at 0x7ffe0000.)
+/// host fails it, noted in the trace, and kept for the process's end
+/// ([`low_memory_at_end`]). (Wine maps Windows' shared user data at
+/// 0x7ffe0000; HotSpot tries 0x90000000 with `MAP_FIXED_NOREPLACE` for its
+/// heap and goes elsewhere when refused.)
 #[cfg(target_os = "macos")]
 fn low_memory_noted(at: u64) {
-    static NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let message = format!(
-        "fwe: memory at {at:#x} asked for, below 4 GiB, which macOS keeps from every arm64 \
-         program: a program that needs it (Wine) runs in fwe's VM (fwe --vm)"
+    crate::trace::note_to_file(&format!(
+        "fwe: memory at {at:#x} asked for, below 4 GiB, which macOS keeps from every arm64 program"
+    ));
+    let _ = LOW_ASKED.compare_exchange(
+        0,
+        at,
+        std::sync::atomic::Ordering::Relaxed,
+        std::sync::atomic::Ordering::Relaxed,
     );
-    crate::trace::note_to_file(&message);
-    if !NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        eprintln!("{message}");
+}
+
+/// This process ends with Linux wait status `status`: if it failed (a
+/// status other than 0) after asking for memory below 4 GiB, standard
+/// error says so, naming the VM, whose memory has no such floor. A program
+/// that is refused and goes elsewhere, and ends well, prints nothing of it.
+pub fn low_memory_at_end(status: i32) {
+    #[cfg(target_os = "macos")]
+    {
+        let at = LOW_ASKED.load(std::sync::atomic::Ordering::Relaxed);
+        if at != 0 && status != 0 {
+            eprintln!(
+                "fwe: memory at {at:#x} asked for, below 4 GiB, which macOS keeps from every \
+                 arm64 program: a program that needs it (Wine) runs in fwe's VM (fwe --vm)"
+            );
+        }
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = status;
 }
