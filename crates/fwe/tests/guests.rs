@@ -4001,7 +4001,8 @@ fn dynamic_hello_runs_through_musl_startup() {
 /// shared libc, so this drives the path musl never did: load `ld-linux`, have
 /// it map `libc.so.6` itself at run time (translated through the section-aware
 /// `mmap` path, since libc.so.6's code segment also holds its symbol and
-/// string tables), resolve `_exit`, and hand off.
+/// string tables), resolve `_exit`, and hand off. The trace names where it
+/// ended, in libc.
 #[test]
 fn dynamic_glibc_exit_maps_shared_libc() {
     let prog = build_c_dynamic("dynexit", Libc::Glibc, false);
@@ -4009,8 +4010,12 @@ fn dynamic_glibc_exit_maps_shared_libc() {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
     cmd.arg("--strace").arg("--root").arg(&root).arg(&prog);
     let out = run_bounded(cmd);
-    eprintln!("--- dynexit(glibc) stderr:\n{}", String::from_utf8_lossy(&out.stderr));
+    let err = String::from_utf8_lossy(&out.stderr);
+    eprintln!("--- dynexit(glibc) stderr:\n{err}");
     assert_eq!(out.status.code(), Some(42));
+    // The trace names where the process ended: `_exit`, in libc.
+    let ended = err.lines().find(|l| l.contains("exit_group(42) = ? from "));
+    assert!(ended.is_some_and(|l| l.contains("libc.so.6+0x")), "{err}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -133,6 +133,41 @@ impl Tracer {
         }
     }
 
+    /// `exit_group(status)`, which returns nothing to trace: with a
+    /// status other than 0, where it was called from (`pc`, `lr`, and the
+    /// return addresses of the frame records from `x29`), so a process
+    /// that ends failing without a word names the code that ended it.
+    pub fn exit_group(&self, status: u64, regs: &crate::Regs) {
+        if !self.enabled || status & 0xff == 0 {
+            return;
+        }
+        let place = |a: u64| crate::maps::place_of(a).unwrap_or_else(|| format!("{a:#x}"));
+        let mut line = format!(
+            "exit_group({}) = ? from {}, lr {}",
+            status as i32,
+            place(regs.pc),
+            place(regs.x[30])
+        );
+        let mut fp = regs.x[29];
+        for _ in 0..16 {
+            let (Ok(next), Ok(ret)) =
+                (crate::uaccess::read::<u64>(fp), crate::uaccess::read::<u64>(fp.wrapping_add(8)))
+            else {
+                break;
+            };
+            if ret == 0 {
+                break;
+            }
+            // Without a pointer authentication code.
+            let _ = write!(line, ", {}", place(ret & 0x0000_ffff_ffff_ffff));
+            if next <= fp {
+                break;
+            }
+            fp = next;
+        }
+        self.write_line(&line);
+    }
+
     pub fn note(&self, message: &str) {
         if self.enabled {
             self.write_line(message);

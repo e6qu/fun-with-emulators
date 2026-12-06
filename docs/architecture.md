@@ -246,7 +246,10 @@ A bad pointer argument MUST fail the call with `EFAULT`, not crash fwe.
 - **`--strace`** prints to standard error each call with its arguments
   (paths and names as strings) and result, and the backend's notes (what
   was loaded and prepared). **`--strace=failures`** prints only failing
-  calls and the notes, cheap enough to keep a run's timing.
+  calls and the notes, cheap enough to keep a run's timing. Under either,
+  an `exit_group` with a status other than 0 is printed with where it was
+  called from: `pc`, `lr` and the frame records' return addresses, each
+  as a mapping and an offset in it.
 - **Fault reports:** under either, a guest fault that ends its process is
   reported: where it was, the registers, the code there, and why no
   handler took it (the signal's action, whether the thread blocks it, its

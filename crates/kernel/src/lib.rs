@@ -1341,6 +1341,9 @@ impl<P: Platform> Kernel<P> {
         }
         let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4], regs.x[5]];
         let nr = regs.x[8];
+        if nr == fwe_abi::nr::EXIT_GROUP {
+            self.tracer.exit_group(args[0], regs);
+        }
         let mut result = match uaccess::args_for_host(nr, args) {
             Ok(host) => self.dispatch(nr, host),
             Err(e) => fwe_abi::err(e),
