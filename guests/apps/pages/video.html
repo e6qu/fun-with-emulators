@@ -59,28 +59,55 @@
         v.play().then(() => { document.title = "fwe-video: playing"; log("playing"); probe(); }, (e) => failed(e.name));
       };
       // PROBE: the playing video read back each second, through a 2D
-      // canvas and through WebGL, in the title and the console.
+      // canvas and through WebGL 2 (uploaded, then sampled by a shader),
+      // and textures of the formats video planes use (R8, RG8, LUMINANCE)
+      // sampled the same way, in the title and the console.
+      const sampled = (source) => {
+        const c = document.createElement("canvas");
+        c.width = 4; c.height = 4;
+        const g = c.getContext("webgl2", { preserveDrawingBuffer: true });
+        if (!g) return "no webgl2";
+        const sh = (type, text) => { const o = g.createShader(type); g.shaderSource(o, text); g.compileShader(o); return o; };
+        const prog = g.createProgram();
+        g.attachShader(prog, sh(g.VERTEX_SHADER, "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0, 1); }"));
+        g.attachShader(prog, sh(g.FRAGMENT_SHADER, "#version 300 es\nprecision mediump float; uniform sampler2D s; out vec4 o; void main() { o = texture(s, vec2(0.5)); }"));
+        g.linkProgram(prog);
+        g.useProgram(prog);
+        const b = g.createBuffer();
+        g.bindBuffer(g.ARRAY_BUFFER, b);
+        g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), g.STATIC_DRAW);
+        g.enableVertexAttribArray(0);
+        g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0);
+        const t = g.createTexture();
+        g.bindTexture(g.TEXTURE_2D, t);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.NEAREST);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.NEAREST);
+        g.pixelStorei(g.UNPACK_ALIGNMENT, 1);
+        source(g);
+        g.clearColor(0.2, 0.2, 0.2, 0.2);
+        g.clear(g.COLOR_BUFFER_BIT);
+        g.drawArrays(g.TRIANGLES, 0, 3);
+        const q = new Uint8Array(4);
+        g.readPixels(1, 1, 1, 1, g.RGBA, g.UNSIGNED_BYTE, q);
+        return `${q}${g.getError() ? " error " + g.getError() : ""}`;
+      };
+      const plane = (internal, format, n) => (g) =>
+        g.texImage2D(g.TEXTURE_2D, 0, g[internal], 4, 4, 0, g[format], g.UNSIGNED_BYTE, new Uint8Array(16 * n).map((_, k) => [200, 100, 50, 255][k % n]));
       const probe = () => setInterval(() => {
         const k = document.createElement("canvas");
         k.width = 64; k.height = 48;
         const k2 = k.getContext("2d");
         k2.drawImage(v, 0, 0, 64, 48);
-        const p = k2.getImageData(8, 24, 1, 1).data;
-        const w = document.createElement("canvas").getContext("webgl");
-        let gl = "no webgl";
-        if (w) {
-          const t = w.createTexture();
-          w.bindTexture(w.TEXTURE_2D, t);
-          w.texImage2D(w.TEXTURE_2D, 0, w.RGBA, w.RGBA, w.UNSIGNED_BYTE, v);
-          const f = w.createFramebuffer();
-          w.bindFramebuffer(w.FRAMEBUFFER, f);
-          w.framebufferTexture2D(w.FRAMEBUFFER, w.COLOR_ATTACHMENT0, w.TEXTURE_2D, t, 0);
-          const q = new Uint8Array(4);
-          w.readPixels(16, 240, 1, 1, w.RGBA, w.UNSIGNED_BYTE, q);
-          gl = `${q} (error ${w.getError()}, status ${w.checkFramebufferStatus(w.FRAMEBUFFER)})`;
-        }
-        document.title = `fwe-video: playing; probe: ${v.videoWidth}x${v.videoHeight} 2d ${p.slice(0, 4)} webgl ${gl}`;
-        log(`probe: ${v.videoWidth}x${v.videoHeight} at ${v.currentTime.toFixed(2)} s, 2d ${p.slice(0, 4)}, webgl ${gl}`);
+        const p = k2.getImageData(32, 24, 1, 1).data;
+        const gl = [
+          `video ${sampled((g) => g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, v))}`,
+          `rgba8 ${sampled(plane("RGBA8", "RGBA", 4))}`,
+          `r8 ${sampled(plane("R8", "RED", 1))}`,
+          `rg8 ${sampled(plane("RG8", "RG", 2))}`,
+          `lum ${sampled(plane("LUMINANCE", "LUMINANCE", 1))}`,
+        ].join(", ");
+        document.title = `fwe-video: playing; probe: ${v.videoWidth}x${v.videoHeight} 2d ${p.slice(0, 4)}, ${gl}`;
+        log(`probe: ${v.videoWidth}x${v.videoHeight} at ${v.currentTime.toFixed(2)} s, 2d ${p.slice(0, 4)}, ${gl}`);
       }, 1000);
       const tick = setInterval(() => {
         draw();
