@@ -318,34 +318,42 @@ driver, as Linux programs do ([Sound](#sound)).
 
 ### Programs with windows
 
-Linux programs draw their windows through an X server on the Mac:
-XQuartz (`brew install --cask xquartz`), or any X server listening on a
-Unix socket. `fwe` gives a program the display its own `DISPLAY` names,
-which XQuartz sets for every program you start once it is installed; the
-program sees it as Linux's display `:0` (`:N` for the Mac's `:N`).
-XQuartz lets in only clients with its cookie: a program that brings none
-is sent with yours, from `~/.Xauthority` (or the file `XAUTHORITY`
-names in fwe's environment), as `ssh -X` sends a forwarded program's:
+Programs with windows draw on `fwe-display`, fwe's display, which is
+installed beside `fwe` and started by it: each window is a Mac window,
+taking the Mac's keyboard and pointer. A program finds it where a Linux
+session has its display, with no setting in the userland: Wayland
+programs on its Wayland socket (`WAYLAND_DISPLAY` `wayland-0`), X
+programs on its X server (`DISPLAY` `:0`), Xwayland, which the display
+runs in a userland it makes the first time
+(`~/Library/Caches/fwe/xwayland`):
 
 ```sh
 fwe -r ~/alpine apk add -q xeyes xterm font-dejavu
 fwe -r ~/alpine xterm -fa monospace
 ```
 
-X11 clients, Tk (tkinter), GTK 3 and 4 and Qt draw this way. Images go
-to the server through shared memory (MIT-SHM) where the server takes it
-by descriptor (MIT-SHM 1.2, as Xvfb's does). Wayland programs run in a
-Weston started in the userland with its X11 back end
-(`weston --backend=x11`), which draws in a window on the X server;
-`--xwayland` adds Xwayland for X11 programs inside it.
+X11 clients, Tk (tkinter), GTK 3 and 4, Qt, browsers and Wayland
+programs draw this way, OpenGL and Vulkan on the Mac's GPU
+([The GPU](#the-gpu)).
 
-OpenGL on the CPU, through Mesa's software renderer
-(`LIBGL_ALWAYS_SOFTWARE=1`), needs a server with GLX that Mesa can use.
-Homebrew's Xvfb has no GLX, and Mesa finds none of XQuartz's GLX
-configurations usable; the userland's own X servers have it, run by fwe:
-Xephyr, which shows its screen in a window on XQuartz, or Xvfb. Start
-one, and give its programs its display inside, as the
-[README's games](../README.md#extreme-tux-racer) do:
+Without `fwe-display` beside `fwe`, programs draw through an X server on
+the Mac: XQuartz (`brew install --cask xquartz`), or any X server
+listening on a Unix socket. `fwe` gives a program the display its own
+`DISPLAY` names, which XQuartz sets for every program you start once it
+is installed; the program sees it as Linux's display `:0` (`:N` for the
+Mac's `:N`). XQuartz lets in only clients with its cookie: a program
+that brings none is sent with yours, from `~/.Xauthority` (or the file
+`XAUTHORITY` names in fwe's environment), as `ssh -X` sends a forwarded
+program's. Images go to the server through shared memory (MIT-SHM)
+where the server takes it by descriptor (MIT-SHM 1.2, as Xvfb's does).
+Wayland programs run in a Weston started in the userland with its X11
+back end (`weston --backend=x11`), which draws in a window on the X
+server; `--xwayland` adds Xwayland for X11 programs inside it. OpenGL
+there is Mesa's software renderer (`LIBGL_ALWAYS_SOFTWARE=1`), which
+needs a server with GLX that Mesa can use: Homebrew's Xvfb has no GLX,
+and Mesa finds none of XQuartz's GLX configurations usable, so OpenGL
+programs draw on one of the userland's own X servers, run by fwe:
+Xephyr, which shows its screen in a window on XQuartz, or Xvfb:
 
 ```sh
 fwe -r ~/alpine apk add -q xorg-server-xephyr mesa-dri-gallium mesa-demos
@@ -357,19 +365,17 @@ fwe -r ~/alpine 'Xephyr :1 -screen 800x600 & until [ -S /tmp/.X11-unix/X1 ]; do 
 
 Vulkan programs run natively draw on the Mac's GPU through fwe's own
 Linux Vulkan driver, which passes each Vulkan command to the Mac's
-Vulkan driver. Once the Mac has one, fwe puts its driver where a Linux
-Vulkan loader looks (`/etc/vulkan/icd.d`). The Mac's driver is
-KosmicKrisp (Homebrew's `mesa`, on macOS 26 with an Apple GPU) if
-installed, else MoltenVK (`brew install molten-vk`); `FWE_VULKAN_DRIVER`,
-in fwe's environment (not the session's), names another driver's
-manifest.
-`VK_DRIVER_FILES` makes fwe's driver the only one a program sees (a
-userland's Mesa drivers draw on the CPU):
+Vulkan driver: MoltenVK, which Homebrew installs with `fwe`, or
+KosmicKrisp (Homebrew's `mesa`, on macOS 26 with an Apple GPU), which
+fwe takes first where it is installed. fwe puts its driver where a
+Linux Vulkan loader looks (`/etc/vulkan/icd.d`), so a program finds the
+GPU with nothing set; `FWE_VULKAN_DRIVER`, in fwe's environment (not the
+session's), names another driver's manifest. (Alpine's `vulkan-tools`
+loads Vulkan's loader as it starts, without depending on it.)
 
 ```sh
-brew install molten-vk
-fwe -r ~/alpine apk add -q vulkan-tools
-fwe -r ~/alpine -e VK_DRIVER_FILES=/etc/vulkan/icd.d/fwe_icd.aarch64.json vkcube --wsi xcb
+fwe -r ~/alpine apk add -q vulkan-tools vulkan-loader
+fwe -r ~/alpine vkcube
 ```
 
 OpenGL programs use the GPU through Mesa's Zink. A Wayland or X program
