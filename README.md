@@ -140,7 +140,7 @@ fwe -r ~/alpine xonotic-sdl
 Vulkan programs draw on the Mac's GPU through fwe's own Vulkan driver,
 on MoltenVK (which Homebrew installs with `fwe`):
 
-<!-- example: vkcube, window "vkcube" 500x500 -->
+<!-- example: vkcube, window 500x500 -->
 ```sh
 fwe -r ~/debian 'apt-get update -qq && apt-get install -qq -y --no-install-recommends vulkan-tools'
 fwe -r ~/debian vkcube

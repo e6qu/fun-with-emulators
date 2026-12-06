@@ -5393,7 +5393,9 @@ fn sound_clients_play_on_fwes_sound_server() {
 /// "SEARCH"[ WxH][, sound] -->` runs in `bash`, in order, sharing a home
 /// directory, with `fwe` and `fwe-fetch` (`tools/fwe-fetch`) on the `PATH`
 /// and nothing else set, until a window whose title SEARCH finds (of that
-/// size, if given) has drawn; then its processes are ended. Their sound
+/// size, if given) has drawn; then its processes are ended. A block marked
+/// `window WxH` instead waits for a window of that size with no title (its
+/// program names none: vkcube's on X). Their sound
 /// goes to fwe's sound server (`fwe-sound`, built beside fwe); a block
 /// marked `sound` has to have played some once its window has drawn.
 #[test]
@@ -5417,8 +5419,12 @@ fn readme_examples() {
     while let Some(i) = readme[at..].find("<!-- example: ") {
         let i = i + at + "<!-- example: ".len();
         let marker = &readme[i..i + readme[i..].find(" -->").unwrap()];
-        let (name, rest) = marker.split_once(", window \"").expect("NAME, window \"SEARCH\"");
-        let (search, rest) = rest.split_once('"').unwrap();
+        let (name, rest) = marker.split_once(", window ").expect("NAME, window ...");
+        let (search, rest) = match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"').unwrap(),
+            // An untitled window, found by its size.
+            None => ("^$", rest),
+        };
         let mut parts = rest.split(',').map(str::trim);
         let size = parts.next().unwrap_or_default();
         let flags: Vec<&str> = parts.collect();
