@@ -5323,12 +5323,13 @@ fn sound_clients_play_on_fwes_sound_server() {
     }
 }
 
-/// The README's examples (`README.md`), run as written on the XQuartz
-/// display `FWE_README_DISPLAY` names (`:N`, a server running already):
-/// each block marked `<!-- example: NAME, window "SEARCH"[ WxH][, vm][,
-/// sound] -->` runs in `bash`, in order, sharing a home directory, with
-/// `fwe` and `fwe-fetch` (`tools/fwe-fetch`) on the `PATH`, until a
-/// window xdotool finds by `--name SEARCH`
+/// The README's examples (`README.md`), run as written where
+/// `FWE_README_TESTS` is set (CI), on fwe's display (`fwe-display`, built
+/// beside fwe, which fwe starts and makes its X server's userland for, as
+/// for a user): each block marked `<!-- example: NAME, window
+/// "SEARCH"[ WxH][, vm][, sound] -->` runs in `bash`, in order, sharing a
+/// home directory, with `fwe` and `fwe-fetch` (`tools/fwe-fetch`) on the
+/// `PATH` and nothing else set, until a window whose title SEARCH finds
 /// (of that size, if given) has drawn; then its processes are ended. A
 /// block marked `vm` runs only where `FWE_README_VM` is set (CI), its
 /// `fwe` on the hypervisor stand-in: VM programs are not run on a
@@ -5337,11 +5338,13 @@ fn sound_clients_play_on_fwes_sound_server() {
 /// its window has drawn.
 #[test]
 fn readme_examples() {
-    let Some(display) = std::env::var("FWE_README_DISPLAY").ok() else {
-        eprintln!("skipped: set FWE_README_DISPLAY to an XQuartz display to run them");
+    if std::env::var_os("FWE_README_TESTS").is_none() {
+        eprintln!("skipped: set FWE_README_TESTS to run them");
         return;
-    };
-    let x = XServer::running(&display);
+    }
+    let addon = Path::new(env!("CARGO_BIN_EXE_fwe")).with_file_name("fwe-display");
+    assert!(addon.is_file(), "{}: build fwe-display beside fwe", addon.display());
+    let x = XServer { number: 0, run: Run::Fwe };
     let server = SoundServer::start("readme");
     let readme = std::fs::read_to_string(repo().join("README.md")).unwrap();
     let home = std::env::temp_dir().join(format!("fwe-readme-{}", std::process::id()));
@@ -5395,8 +5398,14 @@ fn readme_examples() {
         std::fs::copy(repo().join("tools/fwe-fetch"), bin.join("fwe-fetch")).unwrap();
         let mut cmd = Command::new("bash");
         cmd.args(["-euo", "pipefail", "-c", script]);
-        cmd.env_clear().env("HOME", &home).env("DISPLAY", x.display());
+        cmd.env_clear().env("HOME", &home);
         cmd.env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()));
+        // The machine's choice of the Mac's Vulkan driver (CI's names
+        // MoltenVK: KosmicKrisp, which fwe takes first, has no device on a
+        // runner).
+        if let Some(driver) = std::env::var_os("FWE_VULKAN_DRIVER") {
+            cmd.env("FWE_VULKAN_DRIVER", driver);
+        }
         let shot = format!("readme-{name}");
         let drew = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut gui = Gui::run(&shot, cmd);
@@ -5419,6 +5428,9 @@ fn readme_examples() {
         }
         ran.push(name.to_string());
     }
+    // The display's log, with what each example left.
+    let log = std::fs::read(display_dir_of_fwe().join("log")).unwrap_or_default();
+    let _ = std::fs::write(display_dir().join("readme-display.log"), log);
     run_checked(Command::new("chmod").arg("-R").arg("u+rwX").arg(&home));
     let _ = std::fs::remove_dir_all(&home);
     let want: &[&str] = if vm {
@@ -13861,9 +13873,6 @@ enum Run {
     /// A root's own Xvfb run by fwe, in a process group of its own: the
     /// host's tools reach it over TCP ([`XServer::in_root`]).
     InRoot(std::process::Child),
-    /// A server running already, which the tests leave running: XQuartz,
-    /// on its Unix socket ([`XServer::running`]).
-    Running,
 }
 
 impl XServer {
@@ -13929,25 +13938,11 @@ impl XServer {
         x
     }
 
-    /// The server running already at `display` (`:N`), left running.
-    fn running(display: &str) -> XServer {
-        let number = display
-            .strip_prefix(':')
-            .and_then(|n| n.split('.').next())
-            .and_then(|n| n.parse().ok())
-            .unwrap_or_else(|| panic!("{display}: not a local display (:N)"));
-        assert!(
-            Path::new(&format!("/tmp/.X11-unix/X{number}")).exists(),
-            "no X server at {display}"
-        );
-        XServer { number, run: Run::Running }
-    }
-
     /// The display as the host's tools (and fwe's `DISPLAY`) name it.
     fn display(&self) -> String {
         match self.run {
             Run::InRoot(_) => format!("127.0.0.1:{}", self.number),
-            Run::Fwe | Run::Running => format!(":{}", self.number),
+            Run::Fwe => format!(":{}", self.number),
         }
     }
 }
@@ -13963,7 +13958,7 @@ impl Drop for XServer {
                 unsafe { libc::kill(-pgid, libc::SIGKILL) };
                 let _ = child.wait();
             }
-            Run::Fwe | Run::Running => {}
+            Run::Fwe => {}
         }
     }
 }
@@ -14359,7 +14354,7 @@ impl XServer {
                 sample_process(child.id() as i32, "fwe: Xvfb", "fwe_");
                 print_last_calls(&display_dir().join(format!("xvfb-{}.trace", self.number)));
             }
-            Run::Fwe | Run::Running => {}
+            Run::Fwe => {}
         }
         panic!(
             "X server :{} left {what} unanswered for {TOOL_TIMEOUT:?}: {}",
@@ -14479,12 +14474,8 @@ impl XServer {
         }
         let lib = std::env::var("LIBX11").expect("LIBX11: Homebrew's libX11");
         let png = display_dir().join(format!("{name}.png"));
-        // Its place on the root window; on XQuartz, whose root shows none
-        // of its windows, the window itself.
-        let place = match self.run {
-            Run::InRoot(_) => [w.x, w.y, w.w, w.h].map(|v| v.to_string()).to_vec(),
-            Run::Fwe | Run::Running => vec!["window".to_string(), w.id.clone()],
-        };
+        // Its place on the root window.
+        let place = [w.x, w.y, w.w, w.h].map(|v| v.to_string()).to_vec();
         let mut cmd = Command::new("python3");
         cmd.arg(repo().join("tools/display/shot.py")).arg(lib).arg(self.display()).arg(&png);
         cmd.args(&place);

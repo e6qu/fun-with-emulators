@@ -315,12 +315,11 @@ jobs:
           name: display
           path: target/tmp/display
 
-  # The README's examples as written (README.md), on XQuartz's own server
-  # (`Xquartz`, as a Mac user's display is), their sound on fwe's sound
-  # server (`fwe-sound`, built beside fwe as a user installs it), checked
-  # by xdotool and screenshots (libX11, `LIBX11`); its VM examples on the
-  # hypervisor stand-in (Unicorn). vkcube draws through fwe's Vulkan driver
-  # on MoltenVK, the Vulkan driver a user installs.
+  # The README's examples as written (README.md), on fwe's display and
+  # sound server (`fwe-display`, `fwe-sound`, built beside fwe as a user
+  # installs them), with MoltenVK, the Vulkan driver installed with fwe;
+  # checked by the display's window list and captures. Its VM examples run
+  # on the hypervisor stand-in (Unicorn).
   readme:
     name: README examples (macos-26)
     runs-on: macos-26
@@ -328,39 +327,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: brew install --cask xquartz
-      # XQuartz's server starts its app's (`org.xquartz.X11`), which
-      # LaunchServices does not know of until it is registered or first
-      # opened: a server started before then finds no app and ends.
-      - run: /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/Utilities/XQuartz.app
-      - run: brew install xdotool unicorn molten-vk
+      - run: brew install unicorn molten-vk
       - name: The README's examples
         run: |
-          /opt/X11/bin/Xquartz :4 -nolisten tcp > xquartz.log 2>&1 &
-          for i in $(seq 60); do [ -S /tmp/.X11-unix/X4 ] && break; sleep 1; done
-          if [ ! -S /tmp/.X11-unix/X4 ]; then
-            echo "::error::no XQuartz server after 60 s"
-            pgrep -ilf "xquartz|X11" || true
-            ls -la /tmp/.X11-unix || true
-            cat xquartz.log
-            exit 1
-          fi
-          echo "XQuartz's socket after $i s"
-          LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
-          export LIBX11
-          cargo build -p fwe-sound
+          FWE_VULKAN_DRIVER="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
+          export FWE_VULKAN_DRIVER
+          cargo build -p fwe-display -p fwe-sound
           cargo test -p fwe --test guests -- --exact readme_examples --nocapture
         env:
-          FWE_README_DISPLAY: ":4"
+          FWE_README_TESTS: "1"
           FWE_README_VM: "1"
-      # What each example said and its screenshots, and the server's log.
+      # What each example said and its screenshots, and the display's log.
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: readme
-          path: |
-            target/tmp/display
-            xquartz.log
+          path: target/tmp/display
 
   # Alpine's OpenJDK (fetched) compiling and running a multi-threaded
   # application natively: HotSpot's JIT, threads and garbage collector.

@@ -100,55 +100,50 @@ programs, containers and what does not work.
 
 ## Examples
 
-Programs with windows draw on XQuartz (`brew install --cask xquartz`,
-then log out and back in, so programs get its `DISPLAY`). Their sound
-plays on the Mac's output through fwe's sound server, installed with
-`fwe`. Each example runs programs in a userland
-(`fwe -r ~/debian`, `fwe -r ~/alpine`, made the first time), as the
+Programs with windows draw on fwe's display: each window is a Mac
+window, X programs' through its X server, and OpenGL and Vulkan draw on
+the Mac's GPU. Their sound plays on the Mac's output through fwe's sound
+server. Both come with `fwe`, and nothing is set for them. Each example
+runs programs in a userland (`fwe -r ~/debian`, `fwe -r ~/alpine`, made
+the first time), as the
 [user guide](docs/user-guide.md#a-linux-userland) explains. CI runs every
-example as written here, on XQuartz, and checks that its window draws
-and, for a game, that it plays sound.
+example as written here, with nothing installed but fwe and what Homebrew
+installs with it (the VM's on its software stand-in), and checks that its
+window draws and, for a game, that it plays sound.
 
 ### Extreme Tux Racer
 
-A Debian game drawn with OpenGL. Mesa finds none of XQuartz's GLX
-configurations usable, so the game draws in Xephyr, the userland's own
-X server, which shows its screen in an XQuartz window. Mesa renders on
-the CPU: through Zink, on the Mac's GPU, one of the game's shaders does
-not yet build on MoltenVK ([M7 PR 6](ROADMAP.md)). Its music plays
-through OpenAL's PulseAudio client (`libpulse0`, which OpenAL only
-recommends).
+A Debian game drawn with OpenGL, on the Mac's GPU through Mesa's Zink
+(`libgl1-mesa-dri`). Its music plays through OpenAL's PulseAudio client
+(`libpulse0`, which OpenAL only recommends).
 
 <!-- example: tuxracer, window "Extreme Tux Racer", sound -->
 ```sh
-fwe -r ~/debian 'apt-get update -qq && apt-get install -qq -y --no-install-recommends extremetuxracer xserver-xephyr libgl1-mesa-dri libpulse0'
-fwe -r ~/debian 'Xephyr :1 -screen 1024x768 -title "Extreme Tux Racer" & until [ -S /tmp/.X11-unix/X1 ]; do sleep 0.1; done
-  DISPLAY=:1 LIBGL_ALWAYS_SOFTWARE=1 /usr/games/etr; kill $!'
+fwe -r ~/debian 'apt-get update -qq && apt-get install -qq -y --no-install-recommends extremetuxracer libgl1-mesa-dri libpulse0'
+fwe -r ~/debian /usr/games/etr
 ```
 
 ### Xonotic
 
-An arena shooter from Alpine (its data is 1.2 GB), drawn with OpenGL in
-Xephyr on the CPU as Tux Racer is, its music played through SDL's
-PulseAudio client:
+An arena shooter from Alpine (its data is 1.2 GB), drawn with OpenGL on
+the Mac's GPU as Tux Racer is, its music played through SDL's PulseAudio
+client:
 
 <!-- example: xonotic, window "Xonotic", sound -->
 ```sh
-fwe -r ~/alpine apk add -q xonotic-sdl xonotic-data xorg-server-xephyr mesa-dri-gallium libpulse
-fwe -r ~/alpine 'Xephyr :1 -screen 1024x768 -title Xonotic & until [ -S /tmp/.X11-unix/X1 ]; do sleep 0.1; done
-  DISPLAY=:1 LIBGL_ALWAYS_SOFTWARE=1 xonotic-sdl; kill $!'
+fwe -r ~/alpine apk add -q xonotic-sdl xonotic-data mesa-dri-gallium libpulse
+fwe -r ~/alpine xonotic-sdl
 ```
 
 ### vkcube, on the GPU
 
 Vulkan programs draw on the Mac's GPU through fwe's own Vulkan driver,
-on MoltenVK (`brew install molten-vk`), and show their frames on XQuartz
-directly:
+on MoltenVK (which Homebrew installs with `fwe`):
 
-<!-- example: vkcube, window "^$" 500x500 -->
+<!-- example: vkcube, window "vkcube" 500x500 -->
 ```sh
 fwe -r ~/debian 'apt-get update -qq && apt-get install -qq -y --no-install-recommends vulkan-tools'
-fwe -r ~/debian -e VK_DRIVER_FILES=/etc/vulkan/icd.d/fwe_icd.aarch64.json vkcube --wsi xcb
+fwe -r ~/debian vkcube
 ```
 
 ### PuTTY, a Windows program
