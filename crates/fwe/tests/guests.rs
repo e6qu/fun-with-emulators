@@ -15641,8 +15641,11 @@ fn alpine_display_wine_notepad_in_the_vm() {
 /// renderer), with a Wayland client and an X11 one in it. foot (a Wayland
 /// terminal) is drawn in Weston's window and runs what is typed into it
 /// (the keys going from the X server through Weston to foot); then xeyes,
-/// on the display of Weston's Xwayland (the guest's own `:0`), is drawn
-/// there too.
+/// on the display of Weston's Xwayland, is drawn there too. That display
+/// is `:1`: fwe's display holds `:0`, its abstract name too, which an X
+/// server of the guest's own cannot bind, as on a Linux system with `:0`
+/// running (and an X client of another root, which tries `:0`'s abstract
+/// name first, reaches fwe's display, not Weston's).
 #[test]
 fn alpine_display_weston_runs_wayland_and_xwayland_clients() {
     let Some(x) = display_tests() else { return };
@@ -15687,10 +15690,12 @@ fn alpine_display_weston_runs_wayland_and_xwayland_clients() {
         assert!(began.elapsed() < Duration::from_secs(60), "foot ran nothing: {}", foot.report());
         std::thread::sleep(Duration::from_millis(500));
     }
-    // Xwayland's display is the guest's own: fwe's `DISPLAY` stays the
-    // host's, the guest's names `:0`.
+    // Xwayland's display is the guest's own, the number Weston says.
+    let log = std::fs::read_to_string(display_dir().join("weston.err")).unwrap_or_default();
+    let number = log.lines().find_map(|l| l.split("xserver listening on display :").nth(1));
+    assert_eq!(number, Some("1"), "{}", weston.report());
     let before = x.shot(&w, "weston-before-xeyes");
-    let xeyes = ["-c", "DISPLAY=:0 exec /usr/bin/xeyes"];
+    let xeyes = ["-c", "DISPLAY=:1 exec /usr/bin/xeyes"];
     let mut eyes = Gui::start(&x, "xeyes-xwayland", &root, "/bin/sh", &xeyes, &[]);
     let with_eyes = x.changes(&w, &before, "weston-xeyes", 180);
     assert_ne!(with_eyes.digest, before.digest, "xeyes drew nothing: {}", eyes.report());

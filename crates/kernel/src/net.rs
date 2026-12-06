@@ -68,7 +68,8 @@ fn root_unix_path(raw: &[u8], follow: bool) -> Result<Vec<u8>, i64> {
     // The host display's socket, by either of its names ([`crate::x11`]),
     // the Mac's sound server's ([`crate::pulse`]), and, to connect, fwe's
     // display's ([`crate::display`]) and sound server's ([`crate::pulse`])
-    // where the guest has no socket there.
+    // where the guest has no socket there, and fwe's display's by `:0`'s
+    // abstract name.
     let name = if raw[0] == 0 {
         &raw[1..]
     } else {
@@ -83,6 +84,14 @@ fn root_unix_path(raw: &[u8], follow: bool) -> Result<Vec<u8>, i64> {
             .or_else(|| crate::pulse::own_host_socket(name, || guest_socket_at(name)))
     {
         return Ok(host);
+    }
+    // `:0`'s abstract name, which fwe's display's X server holds: a guest
+    // connects to the display by it, and cannot bind it.
+    if raw[0] == 0 && crate::display::holds_abstract(name) {
+        if !follow {
+            return Err(err(errno::EADDRINUSE));
+        }
+        return crate::display::x_socket().ok_or(err(errno::ECONNREFUSED));
     }
     if raw[0] == 0 {
         // Abstract namespace: no macOS equivalent. Map the name to a stable

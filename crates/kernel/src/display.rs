@@ -14,7 +14,12 @@
 //! client first connects) is the guest's display `:0` the same way: a
 //! connection to `/tmp/.X11-unix/X0` reaches `display/X0`, unless the
 //! guest has a socket of its own there (an X server it runs itself); with
-//! the add-on installed, fwe relays no host display ([`crate::x11`]).
+//! the add-on installed, fwe relays no host display ([`crate::x11`]). The
+//! display's X server holds `:0`'s abstract name, which Linux's libxcb
+//! tries first, in the initial network namespace, as a Linux system's X
+//! server holds its own ([`holds_abstract`]): a connection by it reaches
+//! the display, and a guest's X server cannot bind it (`EADDRINUSE`), so
+//! it takes another number, as it would beside a running `:0`.
 //!
 //! The display is an add-on of fwe's ([`crate::addon`]): one process for
 //! the user's session, started by a fresh fwe if it is installed beside
@@ -75,6 +80,13 @@ pub fn host_socket(name: &[u8], own_socket: impl FnOnce() -> bool) -> Option<Vec
         return None;
     }
     crate::addon::DISPLAY.file(file)
+}
+
+/// Whether abstract name `name` (without its leading NUL) is the
+/// display's: `:0`'s, in the initial network namespace, with the add-on
+/// installed.
+pub fn holds_abstract(name: &[u8]) -> bool {
+    name == X_GUEST && crate::netns::current().is_none() && addon().is_some()
 }
 
 /// The display's X socket.

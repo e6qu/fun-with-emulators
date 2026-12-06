@@ -1845,7 +1845,11 @@ server `:0` (`crates/kernel/src/display.rs`); a Wayland program's
 selection and an X program's `CLIPBOARD` are the Mac's pasteboard, both
 ways. Where it is installed, a guest's
 `/tmp/.X11-unix/X0` and `/run/user/UID/wayland-0` reach it (unless the
-guest's root has a socket of its own there); a guest is given
+guest's root has a socket of its own there), and so does `:0`'s abstract
+name `@/tmp/.X11-unix/X0` in the initial network namespace, which it
+holds as a Linux system's X server does: a guest's own X server cannot
+bind it (`EADDRINUSE`) and takes another number, as Weston's Xwayland
+takes `:1`; a guest is given
 `DISPLAY=:0`, `WAYLAND_DISPLAY=wayland-0` and `XDG_RUNTIME_DIR=/run/user/0`
 (its user's, made in its root if missing, `/run/user` open to every user
 as `systemd-logind` makes it), as a Linux session gives them, unless
