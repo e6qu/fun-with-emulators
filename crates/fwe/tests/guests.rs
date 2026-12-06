@@ -15820,7 +15820,10 @@ fn alpine_display_firefox_plays_a_video_with_its_sound() {
     let Some(x) = display_tests() else { return };
     let sound = SoundServer::start("firefox");
     let root = browsers_root("firefox-video");
-    let args = su_nobody(&format!("{FIREFOX} file:///tmp/fwe-pages/video.html"));
+    // PROBE: Firefox's own log of its dma-bufs and decoders.
+    let args = su_nobody(&format!(
+        "env MOZ_LOG=Dmabuf:5,PlatformDecoderModule:5,FFmpegVideo:5 {FIREFOX} file:///tmp/fwe-pages/video.html"
+    ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut gui = Gui::start(&x, "firefox-video", &root, "/bin/su", &args, &[]);
     plays_the_test_video(&x, "firefox-video", &mut gui, &sound);
