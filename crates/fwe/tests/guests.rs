@@ -15825,7 +15825,16 @@ fn alpine_display_firefox_plays_a_video_with_its_sound() {
         "env MOZ_LOG=Dmabuf:5,PlatformDecoderModule:5,FFmpegVideo:5 {FIREFOX} file:///tmp/fwe-pages/video.html"
     ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut gui = Gui::start(&x, "firefox-video", &root, "/bin/su", &args, &[]);
+    // PROBE: Mesa's GL errors, MoltenVK's warnings and Metal's API
+    // validation (fwe's process; the guest is given the same environment).
+    let env = [
+        ("MESA_DEBUG", "1"),
+        ("MVK_CONFIG_LOG_LEVEL", "2"),
+        ("MTL_DEBUG_LAYER", "1"),
+        ("MTL_DEBUG_LAYER_ERROR_MODE", "nslog"),
+        ("MTL_DEBUG_LAYER_WARNING_MODE", "nslog"),
+    ];
+    let mut gui = Gui::start(&x, "firefox-video", &root, "/bin/su", &args, &env);
     plays_the_test_video(&x, "firefox-video", &mut gui, &sound);
 }
 
