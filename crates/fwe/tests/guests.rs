@@ -15356,6 +15356,30 @@ fn alpine_display_opengl_on_wayland_on_the_gpu() {
     assert!(info.lines().any(|l| on_gpu(&l)), "not on the GPU:\n{info}");
 }
 
+/// Mesa's OpenGL in an X program on fwe's display, on the Mac's GPU with
+/// nothing set for Mesa: the display's Xwayland draws with glamor (Zink, by
+/// dma-bufs of fwe's Vulkan driver the display imports) and offers DRI3,
+/// which Mesa's GLX takes Zink to need; `glxinfo` names the GPU, and
+/// glxgears' frames, dma-bufs it hands Xwayland, are drawn and turn.
+#[test]
+fn alpine_display_opengl_on_x_on_the_gpu() {
+    let Some(x) = display_tests() else { return };
+    let root = x11_root("glx-on-display");
+    let info =
+        display_output(&x, "glxinfo-display", &root, &["/usr/bin/glxinfo", "-B"], &FWE_VULKAN, 120);
+    let renderer = info.lines().find(|l| l.contains("OpenGL renderer string")).unwrap_or_default();
+    assert!(renderer.contains("zink") && renderer.contains("Apple"), "not on the GPU:\n{info}");
+    assert!(info.contains("direct rendering: Yes"), "{info}");
+    let args = ["-geometry", "300x300"];
+    let mut gui =
+        Gui::start(&x, "glxgears-display", &root, "/usr/bin/glxgears", &args, &FWE_VULKAN);
+    let w = x.window(&mut gui, &["--name", "glxgears"], 120);
+    let first = x.drawn(&w, "glxgears-display-first", 10_000, 60);
+    assert!(first.drawn > 10_000, "glxgears drew {first:?}: {}", gui.report());
+    let next = x.changes(&w, &first, "glxgears-display-next", 10);
+    assert_ne!(next.digest, first.digest, "the gears did not turn: {}", gui.report());
+}
+
 /// Wine's Notepad, a Windows program, drawn through Wine's X11 driver in
 /// the VM (Wine needs 4 KiB pages: on the stand-in here): its window drawn,
 /// and what is typed into it shown.

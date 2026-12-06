@@ -411,6 +411,11 @@ impl Xserver {
             .args(["-listenfd", "3", "-wm", "4", "-displayfd", "5", "-ac"])
             .env_clear()
             .stdin(std::process::Stdio::null());
+        // fwe's own choice of the Mac's Vulkan driver, which glamor draws
+        // with, as the display was started with it.
+        if let Some(driver) = std::env::var_os("FWE_VULKAN_DRIVER") {
+            cmd.env("FWE_VULKAN_DRIVER", driver);
+        }
         use std::os::unix::process::CommandExt;
         // SAFETY: only dup2 between fork and exec, which is async-signal-
         // safe; the descriptors are this process's, open across the fork.
