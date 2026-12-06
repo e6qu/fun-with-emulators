@@ -18,18 +18,20 @@
 //!   is the driver's of linear tiling, its rows aligned as Metal needs
 //!   them, or as the layout an import names gives them. Every such image
 //!   is dedicated to its memory, as the driver's textures are.
-//! - **Writes:** the last page of each dma-buf records, for each process
-//!   that has it as memory, the work it submitted to the GPU and the work
-//!   done ([`SLOTS`]). A submission of a device with such memory counts
-//!   one more, and a thread of fwe's marks it done once the queue finishes
-//!   it ([`Completer`]). What reads the memory waits for the others' work:
-//!   a submission of a process that imported it, a program's own reads of
-//!   its mapping (`DMA_BUF_IOCTL_SYNC`), and fwe's display before it shows
-//!   a buffer of it ([`wait_written`]) — as Linux's implicit fences of a
-//!   dma-buf order them.
+//! - **Writes:** a page of each dma-buf's object past its pixels
+//!   ([`crate::dmabuf::record_offset`]) records, for each process that has
+//!   it as memory, the work it submitted to the GPU and the work done
+//!   ([`Writes`], [`SLOTS`]). A submission of a device with such memory
+//!   counts one more, and a thread of fwe's marks it done once the queue
+//!   finishes it ([`Completer`]). What reads the memory waits for the
+//!   others' work: a submission of a process that imported it, a program's
+//!   own reads of its mapping (`DMA_BUF_IOCTL_SYNC`), and fwe's display
+//!   before it shows a buffer of it ([`Writes::wait`]) — as Linux's
+//!   implicit fences of a dma-buf order them.
 //!
 //! A device has these extensions where the driver gives an image a texture
-//! of fwe's (MoltenVK) and exports its Metal device (`VK_EXT_metal_objects`).
+//! of fwe's (MoltenVK) and exports its Metal device (`VK_EXT_metal_objects`),
+//! and with them `VK_EXT_queue_family_foreign` ([`FOREIGN`]).
 
 use super::chain::Copies;
 use super::driver::Driver;
@@ -43,7 +45,7 @@ use crate::uaccess;
 use fwe_abi::errno;
 use std::collections::BTreeMap;
 use std::ffi::CStr;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -52,6 +54,12 @@ pub(super) const DMA_BUF: &CStr = c"VK_EXT_external_memory_dma_buf";
 pub(super) const DMA_BUF_VERSION: u32 = 1;
 pub(super) const MODIFIER: &CStr = c"VK_EXT_image_drm_format_modifier";
 pub(super) const MODIFIER_VERSION: u32 = 2;
+/// Barriers that pass a dma-buf's image to and from another process's use
+/// (`VK_QUEUE_FAMILY_FOREIGN_EXT`), which Zink takes dma-bufs to need: the
+/// driver ignores a barrier's queue families, and the processes' work on
+/// the memory is ordered by its record of writes.
+pub(super) const FOREIGN: &CStr = c"VK_EXT_queue_family_foreign";
+pub(super) const FOREIGN_VERSION: u32 = 1;
 /// The driver's extension fwe makes them with.
 const METAL_OBJECTS: &CStr = c"VK_EXT_metal_objects";
 
@@ -116,23 +124,55 @@ impl Image {
 }
 
 /// A dma-buf's memory in this process: its device, fwe's descriptor of
-/// the dma-buf, fwe's mapping of all of it (its record of writes in the
-/// last page, [`slots`]), and the Metal objects on that mapping. A
-/// submission not yet marked done holds the mapping too.
+/// the dma-buf, fwe's mapping of its pixels, the Metal objects on that
+/// mapping, and its record of writes mapped ([`Writes`]), which a
+/// submission not yet marked done holds too.
 #[derive(Clone, Debug)]
 pub(crate) struct Memory {
     device: u64,
     held: i32,
     map: Option<Arc<HostMap>>,
+    record: Option<Arc<Writes>>,
     buffer: usize,
     texture: usize,
 }
 
-/// The record of writes of the dma-buf `map` maps all of.
-fn slots(map: &HostMap) -> &[Slot; SLOTS] {
-    // SAFETY: the mapping's last page, mapped while it lives, of plain
-    // words every process holding the dma-buf shares.
-    unsafe { &*((map.addr() + map.len() - PAGE as usize) as *const [Slot; SLOTS]) }
+/// A dma-buf's record of the GPU writes of the processes that have it as
+/// memory, mapped: one page ([`crate::dmabuf::record_offset`]).
+#[derive(Debug)]
+pub struct Writes(HostMap);
+
+impl Writes {
+    /// The record of dma-buf object `object`, mapped (for writing where
+    /// `writes`: this process's submissions are counted in it).
+    pub fn of(object: std::os::fd::BorrowedFd, writes: bool) -> Result<Writes, i32> {
+        let at = crate::dmabuf::record_offset(object)?;
+        let prot = if writes { libc::PROT_READ | libc::PROT_WRITE } else { libc::PROT_READ };
+        HostMap::file(object.as_raw_fd(), at, PAGE as usize, prot, true)
+            .map(Writes)
+            .map_err(|e| e.linux())
+    }
+
+    /// Wait until the work submitted so far to the GPU that writes the
+    /// dma-buf, by every process, is done: for a program's own reads of its
+    /// pixels.
+    pub fn wait(&self) {
+        wait_slots(slots(self), false, None);
+    }
+
+    /// [`Writes::wait`] for at most `limit`: for fwe's display, which shows
+    /// a buffer's pixels as they are if its writer's work never ends (a
+    /// GPU's work that hangs, or a record a program wrote), so that no
+    /// program holds up the others' windows. Whether the work was done.
+    pub fn wait_at_most(&self, limit: std::time::Duration) -> bool {
+        wait_slots(slots(self), false, Some(std::time::Instant::now() + limit))
+    }
+}
+
+fn slots(record: &Writes) -> &[Slot; SLOTS] {
+    // SAFETY: the page the record maps, while it lives, of plain words
+    // every process holding the dma-buf shares.
+    unsafe { &*(record.0.addr() as *const [Slot; SLOTS]) }
 }
 
 /// Such images and memory, by handle; each device's Metal device. Held
@@ -156,18 +196,22 @@ pub(super) fn offered(driver: &Driver, host: &[(Vec<u8>, u32)]) -> Vec<(Vec<u8>,
     vec![
         (DMA_BUF.to_bytes().to_vec(), DMA_BUF_VERSION),
         (MODIFIER.to_bytes().to_vec(), MODIFIER_VERSION),
+        (FOREIGN.to_bytes().to_vec(), FOREIGN_VERSION),
     ]
 }
 
 /// Whether `name` is one of these extensions (fwe's, not the driver's).
 pub(super) fn is_own(name: &[u8]) -> bool {
-    [DMA_BUF, MODIFIER].iter().any(|e| e.to_bytes() == name)
+    [DMA_BUF, MODIFIER, FOREIGN].iter().any(|e| e.to_bytes() == name)
 }
 
 /// The driver's extension a device that enables `names` (the guest's) is
-/// made with too.
+/// made with too: its Metal objects, for dma-bufs' memory.
 pub(super) fn host_extension(names: &[Vec<u8>]) -> Option<&'static CStr> {
-    names.iter().any(|n| is_own(n)).then_some(METAL_OBJECTS)
+    names
+        .iter()
+        .any(|n| [DMA_BUF, MODIFIER].iter().any(|e| e.to_bytes() == n.as_slice()))
+        .then_some(METAL_OBJECTS)
 }
 
 /// The commands fwe answers here, passed on by `next` otherwise.
@@ -560,8 +604,9 @@ fn allocate(driver: &Driver, w: &[u64; MOST_ARGS]) -> Option<Result<u64, i32>> {
     let need = i.extent();
     let failed =
         if imported.is_some() { ERROR_INVALID_EXTERNAL_HANDLE } else { ERROR_OUT_OF_DEVICE_MEMORY };
-    // The dma-buf: a new one, with its record of writes after the pixels,
-    // or the one imported, which holds them (one of fwe's).
+    // The dma-buf: a new one, a page longer than its pixels (so they never
+    // reach its record of writes), or the one imported, which holds them
+    // (one of fwe's).
     let made = match imported {
         None => match crate::dmabuf::create(need + PAGE) {
             Ok(held) => Some(held),
@@ -570,9 +615,9 @@ fn allocate(driver: &Driver, w: &[u64; MOST_ARGS]) -> Option<Result<u64, i32>> {
         Some(_) => None,
     };
     let source = made.or(imported).unwrap_or(-1);
-    let mapped = crate::dmabuf::object(source)
-        .ok()
-        .filter(|(_, len)| *len >= need + PAGE && len.is_multiple_of(PAGE));
+    let mapped = crate::dmabuf::object(source).ok().filter(|(object, len)| {
+        *len >= need && crate::dmabuf::record_offset(object.as_fd()).is_ok_and(|at| at >= need)
+    });
     let Some((object, len)) = mapped else {
         if let Some(held) = made {
             crate::dmabuf::release(held);
@@ -588,37 +633,40 @@ fn allocate(driver: &Driver, w: &[u64; MOST_ARGS]) -> Option<Result<u64, i32>> {
         libc::PROT_READ | libc::PROT_WRITE,
         true,
     );
+    let record = Writes::of(object.as_fd(), true);
     drop(object);
     let mut m = Memory {
         device,
         held: made.unwrap_or(-1),
         map: map.ok().map(Arc::new),
+        record: record.ok().map(Arc::new),
         buffer: 0,
         texture: 0,
     };
-    let textured = m.map.clone().is_some_and(|map| {
-        // SAFETY: the mapping just made, page-aligned, whole pages, which
-        // the memory holds until the buffer is released ([`let_go`]).
-        m.buffer =
-            unsafe { metal::buffer_on(metal_device(driver, device), map.ptr(), need) } as usize;
-        // SAFETY: the buffer just made holds the image's rows.
-        m.texture = unsafe {
-            metal::texture_on(
-                m.buffer as metal::Id,
-                i.pixel,
-                i.width,
-                i.height,
-                i.offset,
-                i.row_pitch,
-            )
-        } as usize;
-        m.texture != 0
-            && driver.set_mtl_texture.is_some_and(|f| {
-                // SAFETY: MoltenVK's function, given an image of its own not
-                // bound yet and a texture of its device.
-                unsafe { f(dedicated, m.texture as metal::Id) == result::SUCCESS }
-            })
-    });
+    let textured = m.record.is_some()
+        && m.map.clone().is_some_and(|map| {
+            // SAFETY: the mapping just made, page-aligned, whole pages, which
+            // the memory holds until the buffer is released ([`let_go`]).
+            m.buffer =
+                unsafe { metal::buffer_on(metal_device(driver, device), map.ptr(), need) } as usize;
+            // SAFETY: the buffer just made holds the image's rows.
+            m.texture = unsafe {
+                metal::texture_on(
+                    m.buffer as metal::Id,
+                    i.pixel,
+                    i.width,
+                    i.height,
+                    i.offset,
+                    i.row_pitch,
+                )
+            } as usize;
+            m.texture != 0
+                && driver.set_mtl_texture.is_some_and(|f| {
+                    // SAFETY: MoltenVK's function, given an image of its own not
+                    // bound yet and a texture of its device.
+                    unsafe { f(dedicated, m.texture as metal::Id) == result::SUCCESS }
+                })
+        });
     if !textured {
         let_go(m);
         return vk(failed);
@@ -767,8 +815,9 @@ fn own_slot(slots: &[Slot; SLOTS]) -> Option<&Slot> {
 }
 
 /// Wait until the work submitted so far to the GPU by every process of
-/// `slots` (other than this one if `others`) that lives is done.
-fn wait_slots(slots: &[Slot; SLOTS], others: bool) {
+/// `slots` (other than this one if `others`) that lives is done, or until
+/// `deadline`: whether it was done.
+fn wait_slots(slots: &[Slot; SLOTS], others: bool, deadline: Option<std::time::Instant>) -> bool {
     let me = crate::sysvipc::me();
     for s in slots {
         let pid = s.pid.load(Ordering::Acquire);
@@ -788,37 +837,26 @@ fn wait_slots(slots: &[Slot; SLOTS], others: bool) {
             {
                 break;
             }
-            crate::shared::guest_wait_word(&s.done, done, std::time::Duration::from_millis(10));
+            let slice = std::time::Duration::from_millis(10);
+            let slice = match deadline {
+                Some(d) => match d.checked_duration_since(std::time::Instant::now()) {
+                    Some(left) if !left.is_zero() => slice.min(left),
+                    _ => return false,
+                },
+                None => slice,
+            };
+            crate::shared::guest_wait_word(&s.done, done, slice);
         }
     }
+    true
 }
 
 /// For a program's own reads and writes of dma-buf `fd`'s mapping
 /// (`DMA_BUF_IOCTL_SYNC`): wait for the GPU work submitted that writes it.
 pub(crate) fn wait_for_writes(fd: i32) -> Result<(), i32> {
-    let (object, len) = crate::dmabuf::object(fd)?;
-    if len < 2 * PAGE || !len.is_multiple_of(PAGE) {
-        return Ok(());
-    }
-    let record =
-        HostMap::file(object.as_raw_fd(), len - PAGE, PAGE as usize, libc::PROT_READ, true)
-            .map_err(|_| errno::ENOMEM)?;
-    wait_slots(slots(&record), false);
+    let (object, _) = crate::dmabuf::object(fd)?;
+    Writes::of(object.as_fd(), false)?.wait();
     Ok(())
-}
-
-/// For fwe's display, which shows a buffer of a dma-buf it maps at `at`,
-/// `len` bytes: wait for the GPU work submitted that writes it.
-///
-/// # Safety
-///
-/// `[at, at + len)` MUST be a mapping of all of a dma-buf.
-pub unsafe fn wait_written(at: *const u8, len: u64) {
-    if len < 2 * PAGE || !len.is_multiple_of(PAGE) {
-        return;
-    }
-    // SAFETY: the dma-buf's last page, as the caller promises.
-    wait_slots(unsafe { &*(at.add((len - PAGE) as usize) as *const [Slot; SLOTS]) }, false);
 }
 
 /// A queue submission (`vkQueueSubmit`, `vkQueueSubmit2`,
@@ -832,16 +870,16 @@ fn submit(
 ) -> Result<u64, i32> {
     let queue = w[0];
     let device = objects::parent(queue);
-    let records: Vec<Arc<HostMap>> = read(&MEMORIES)
+    let records: Vec<Arc<Writes>> = read(&MEMORIES)
         .values()
         .filter(|m| m.device == device)
-        .filter_map(|m| m.map.clone())
+        .filter_map(|m| m.record.clone())
         .collect();
     if records.is_empty() {
         return next(w);
     }
     for r in &records {
-        wait_slots(slots(r), true);
+        wait_slots(slots(r), true, None);
     }
     let r = next(w)?;
     if r as u32 as i32 != result::SUCCESS {
@@ -859,7 +897,7 @@ fn submit(
 }
 
 /// What a fence's signal marks done: each record and its count.
-type Counted = Vec<(Arc<HostMap>, u64)>;
+type Counted = Vec<(Arc<Writes>, u64)>;
 
 /// A device's thread of fwe's that marks submitted work done: each
 /// submission is followed by an empty one with a fence of fwe's on its
@@ -980,8 +1018,8 @@ pub(super) fn stop(driver: &Driver, device: u64) {
 mod tests {
     use super::*;
 
-    fn record() -> HostMap {
-        HostMap::anonymous(PAGE as usize, libc::PROT_READ | libc::PROT_WRITE).unwrap()
+    fn record() -> Writes {
+        Writes(HostMap::anonymous(PAGE as usize, libc::PROT_READ | libc::PROT_WRITE).unwrap())
     }
 
     /// A process's submissions are counted in a slot of its own, which its
@@ -994,9 +1032,9 @@ mod tests {
         assert!(std::ptr::eq(s, own_slot(slots(&map)).unwrap()));
         s.submitted.fetch_add(2, Ordering::Relaxed);
         // Its own work is not waited for by its own submissions.
-        wait_slots(slots(&map), true);
+        wait_slots(slots(&map), true, None);
         s.done.store(2, Ordering::Relaxed);
-        wait_slots(slots(&map), false);
+        wait_slots(slots(&map), false, None);
         // Marked done through a mapping of the record of its own.
         s.submitted.fetch_add(1, Ordering::Relaxed);
         mark_done(vec![(Arc::new(map), 3)]);
@@ -1014,14 +1052,19 @@ mod tests {
             s.start.store(1, Ordering::Relaxed);
             s.submitted.store(5, Ordering::Relaxed);
         }
-        wait_slots(slots(&map), false);
+        wait_slots(slots(&map), false, None);
         let s = own_slot(slots(&map)).unwrap();
         assert_eq!(s.pid.load(Ordering::Relaxed), crate::sysvipc::me().0 as u64);
         assert_eq!(s.done.load(Ordering::Relaxed), 5);
         // A slot being claimed is no process's.
         let other = &slots(&map)[1];
         other.pid.store(CLAIMING, Ordering::Relaxed);
-        wait_slots(slots(&map), false);
+        wait_slots(slots(&map), false, None);
+        // Work a live process never finishes: a wait with a limit ends.
+        s.submitted.fetch_add(1, Ordering::Relaxed);
+        assert!(!map.wait_at_most(std::time::Duration::from_millis(30)));
+        s.done.fetch_add(1, Ordering::Relaxed);
+        assert!(map.wait_at_most(std::time::Duration::from_millis(30)));
     }
 
     /// An image's layout is its rows from its offset; its memory holds
@@ -1055,7 +1098,8 @@ mod tests {
         format_modifiers(driver, 0, 44, props.as_ptr() as u64);
         assert_eq!(list[2] as u32, 0);
         assert_eq!(entries, [u64::MAX; 2]);
-        assert!(is_own(DMA_BUF.to_bytes()) && is_own(MODIFIER.to_bytes()));
+        assert!([DMA_BUF, MODIFIER, FOREIGN].iter().all(|e| is_own(e.to_bytes())));
+        assert_eq!(host_extension(&[FOREIGN.to_bytes().to_vec()]), None);
         assert_eq!(host_extension(&[DMA_BUF.to_bytes().to_vec()]), Some(METAL_OBJECTS));
         assert_eq!(host_extension(&[b"VK_KHR_swapchain".to_vec()]), None);
     }

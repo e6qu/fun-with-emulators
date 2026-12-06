@@ -1026,10 +1026,13 @@ fn the_cursor_is_the_programs() {
 }
 
 /// The dma-buf feedback names the GPU's render node (226:128) and the
-/// formats, each linear; a buffer of dma-bufs fails, the display importing
-/// none. Without a Vulkan driver there is no GPU, and no `linux-dmabuf`.
+/// formats, each linear; a buffer of a dma-buf of fwe's, linear, is the
+/// display's (its pixels, red first or blue first, reach the window side),
+/// and one of another descriptor, or of a modifier other than linear,
+/// fails. Without a Vulkan driver there is no GPU, and no `linux-dmabuf`.
+#[cfg(target_os = "macos")]
 #[test]
-fn dma_buf_feedback_names_the_render_node() {
+fn dma_bufs_of_the_render_node() {
     let compositor = Compositor::start("wayland-g");
     let (conn, mut queue, mut client) = connect(&compositor);
     let qh = queue.handle();
@@ -1066,7 +1069,64 @@ fn dma_buf_feedback_names_the_render_node() {
         (0..4).map(entry).collect::<Vec<_>>(),
         [(0x3432_5241, 0), (0x3432_5258, 0), (0x3432_4241, 0), (0x3432_4258, 0)]
     );
-    let params = dmabuf.create_params(&qh, ());
-    params.create(8, 8, 0x3432_5241, zwp_linux_buffer_params_v1::Flags::empty());
-    until(&mut queue, &mut client, &conn, "dma-buf buffer failed");
+    let no_flags = zwp_linux_buffer_params_v1::Flags::empty;
+
+    // A dma-buf of fwe's: 5×2 pixels, 32 bytes a row, from byte 64.
+    let page = fwe_kernel::filestore::data::PAGE;
+    let held = fwe_kernel::dmabuf::create(2 * page).unwrap();
+    let (object, _) = fwe_kernel::dmabuf::object(held).unwrap();
+    let map = fwe_kernel::hostmap::HostMap::file(
+        object.as_raw_fd(),
+        0,
+        page as usize,
+        libc::PROT_READ | libc::PROT_WRITE,
+        true,
+    )
+    .unwrap();
+    let (w, h, stride, offset) = (5u32, 2u32, 32u32, 64u32);
+    let pixels: Vec<u8> = (0..stride * h).map(|k| k as u8).collect();
+    // SAFETY: the mapping just made, a page long.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            pixels.as_ptr(),
+            map.ptr().cast::<u8>().add(offset as usize),
+            pixels.len(),
+        )
+    };
+    let surface = client.compositor.as_ref().expect("a compositor").create_surface(&qh, ());
+    for (format, red_first) in [(0x3432_5241, false), (0x3432_4258, true)] {
+        let params = dmabuf.create_params(&qh, ());
+        params.add(object.as_fd(), 0, offset, stride, 0, 0);
+        let buffer = params.create_immed(w as i32, h as i32, format, no_flags(), &qh, ());
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        conn.flush().unwrap();
+        let contents = compositor.next_of(|m| match m {
+            ToUi::Contents { contents, .. } => Some(contents),
+            _ => None,
+        });
+        let mut want = pixels.clone();
+        if red_first {
+            for row in want.chunks_mut(stride as usize) {
+                for p in row[..w as usize * 4].chunks_mut(4) {
+                    p.swap(0, 2);
+                }
+            }
+        }
+        let c = contents;
+        assert_eq!((c.width, c.height, c.stride, c.opaque), (w, h, stride, red_first));
+        assert_eq!(&c.pixels[..], &want[..], "{format:#x}");
+    }
+
+    // A descriptor no dma-buf's, and a modifier not linear: failed.
+    let file = pool_file(&[0; 4096]);
+    for (fd, modifier) in [(file.as_fd(), 0u64), (object.as_fd(), 1 << 56 | 1)] {
+        let params = dmabuf.create_params(&qh, ());
+        params.add(fd, 0, 0, 32, (modifier >> 32) as u32, modifier as u32);
+        params.create(8, 8, 0x3432_5241, no_flags());
+        until(&mut queue, &mut client, &conn, "dma-buf buffer failed");
+        client.seen.retain(|s| s != "dma-buf buffer failed");
+    }
+    drop(map);
+    fwe_kernel::dmabuf::release(held);
 }

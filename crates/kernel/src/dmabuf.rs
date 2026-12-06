@@ -93,6 +93,23 @@ pub fn object(fd: i32) -> Result<(std::os::fd::OwnedFd, u64), i32> {
     Ok((object, len))
 }
 
+/// Where in dma-buf object `object` (its file's first extent, as
+/// [`object`] or `SCM_RIGHTS` hand it over) the record of its GPU writes
+/// is ([`crate::vulkan::dmabuf`]): that extent's last page, which fwe's
+/// processes and its display alike find from the object's identity alone.
+/// A dma-buf is made a page longer than its pixels, so they never reach
+/// it. `EINVAL` for another object.
+pub fn record_offset(object: std::os::fd::BorrowedFd) -> Result<u64, i32> {
+    use crate::filestore::data;
+    use std::os::fd::AsRawFd;
+    let (kind, named, _) = crate::memobj::identify(object.as_raw_fd()).ok_or(errno::EINVAL)?;
+    let (id, k) = data::of_object(named);
+    if kind != data::KIND || k != 0 {
+        return Err(errno::EINVAL);
+    }
+    Ok(data::extent(id, 0).1 - data::PAGE)
+}
+
 /// `ioctl(fd, req, arg)` of a dma-buf (`None` for another descriptor, or a
 /// request not of dma-bufs).
 pub fn ioctl(fd: i32, req: u64, arg: u64) -> Option<i64> {

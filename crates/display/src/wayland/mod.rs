@@ -40,7 +40,8 @@
 //!   windows the display's window manager ([`xwm`]) makes the
 //!   compositor's.
 //! - **dma-bufs** ([`dmabuf`]): the feedback names the GPU's render node,
-//!   where OpenGL programs find the GPU; no dma-buf is imported.
+//!   where OpenGL programs find the GPU; a buffer of a dma-buf of fwe's
+//!   Vulkan driver is read as a pool's, once the GPU's writes are done.
 
 mod cursor;
 mod data;

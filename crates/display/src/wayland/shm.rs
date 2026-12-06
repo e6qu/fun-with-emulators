@@ -13,7 +13,7 @@ pub(super) fn globals(dh: &DisplayHandle) {
 }
 
 /// A pool of a client's shared memory.
-enum Pool {
+pub(super) enum Pool {
     /// A file of fwe's store (a guest's memfd): its data mapped here
     /// ([`fwe_kernel::filestore::data::map_for_host`]), from the first
     /// extent's object fwe handed over, the descriptor kept to map it
@@ -39,6 +39,13 @@ fn store_map(_fd: i32, _len: usize) -> Result<fwe_kernel::hostmap::HostMap, i32>
 }
 
 impl Pool {
+    /// A file of fwe's store whose first extent's object is `fd` (a
+    /// dma-buf's, [`super::dmabuf`]), its first `len` bytes mapped.
+    pub(super) fn store(fd: OwnedFd, len: usize) -> Result<Pool, i32> {
+        let map = store_map(fd.as_raw_fd(), len)?;
+        Ok(Pool::Store { fd, map })
+    }
+
     fn new(fd: OwnedFd, len: usize) -> Option<Pool> {
         match store_map(fd.as_raw_fd(), len) {
             Ok(map) => Some(Pool::Store { fd, map }),
@@ -108,22 +115,41 @@ impl Pool {
     }
 }
 
-/// A buffer: where its pixels are in a pool.
+/// A buffer: where its pixels are in a pool, their order, and for a
+/// dma-buf's, the record of the GPU's writes of them.
 pub(super) struct Buffer {
-    pool: Arc<Mutex<Pool>>,
-    offset: usize,
+    pub(super) pool: Arc<Mutex<Pool>>,
+    pub(super) offset: usize,
     pub(super) width: u32,
     pub(super) height: u32,
-    stride: u32,
-    opaque: bool,
+    pub(super) stride: u32,
+    pub(super) opaque: bool,
+    /// Red first in memory (`DRM_FORMAT_ABGR8888`), not blue.
+    pub(super) red_first: bool,
+    pub(super) writes: Option<fwe_kernel::vulkan::dmabuf::Writes>,
 }
 
+/// How long the display waits for a buffer's writes on the GPU before it
+/// shows the buffer as it is ([`fwe_kernel::vulkan::dmabuf::Writes::wait_at_most`]).
+const WRITES_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 impl Buffer {
-    /// Its pixels, copied, if the pool holds them.
+    /// Its pixels, copied, if the pool holds them, once the GPU's writes
+    /// of them are done.
     pub(super) fn contents(&self) -> Option<Contents> {
+        if let Some(w) = &self.writes {
+            w.wait_at_most(WRITES_LIMIT);
+        }
         let pool = self.pool.lock().ok()?;
         let len = (self.stride as usize).checked_mul(self.height as usize)?;
-        let pixels = pool.read(self.offset, len)?;
+        let mut pixels = pool.read(self.offset, len)?;
+        if self.red_first {
+            for row in pixels.chunks_mut(self.stride as usize) {
+                for p in row[..self.width as usize * 4].as_chunks_mut::<4>().0 {
+                    p.swap(0, 2);
+                }
+            }
+        }
         Some(Contents {
             width: self.width,
             height: self.height,
@@ -196,8 +222,16 @@ impl Dispatch<wl_shm_pool::WlShmPool, Arc<Mutex<Pool>>> for State {
                     (Ok(offset), (Ok(width), Ok(height), Ok(stride)))
                         if width > 0 && height > 0 && stride >= width * 4 =>
                     {
-                        let buffer =
-                            Buffer { pool: pool.clone(), offset, width, height, stride, opaque };
+                        let buffer = Buffer {
+                            pool: pool.clone(),
+                            offset,
+                            width,
+                            height,
+                            stride,
+                            opaque,
+                            red_first: false,
+                            writes: None,
+                        };
                         data_init.init(id, buffer);
                     }
                     _ => pool_resource.post_error(

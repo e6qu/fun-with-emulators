@@ -16,14 +16,17 @@
 //! display as a Wayland client like any other, by its socket; its
 //! connection is told by its process (the peer's), and only it
 //! is offered `xwayland_shell_v1`, by which it names each X window's
-//! surface by a serial ([`State::x_serials`]). Its windows' buffers are
-//! shared memory (`-shm`): the display imports no dma-buf, which Xwayland's
-//! glamor would hand it, finding the GPU's render node in the display's
-//! feedback. It ends as its last client does (`-terminate`), and the next
+//! surface by a serial ([`State::x_serials`]). It draws on the GPU
+//! (glamor, over Mesa's GBM and Zink on fwe's Vulkan driver), finding the
+//! GPU's render node in the display's dma-buf feedback: its windows'
+//! buffers are dma-bufs the display imports, and X programs drawing with
+//! OpenGL get the GPU too (DRI3, which Mesa's GLX takes Zink to need).
+//! Where the display has no GPU (no feedback), Xwayland draws in shared
+//! memory. It ends as its last client does (`-terminate`), and the next
 //! connection starts it again.
 //!
 //! Its userland is made the first time a client connects, if Xwayland is
-//! not in it: Alpine's image pulled by fwe ([`IMAGE`]), then Xwayland and
+//! not in it (or it has other packages than this display installs): Alpine's image pulled by fwe ([`IMAGE`]), then Xwayland and
 //! the X server's fonts and keymaps installed into it by Alpine's `apk`
 //! run under fwe ([`PACKAGES`]); one an earlier display left half made is
 //! made again. The clients wait meanwhile (their connections in the
@@ -59,9 +62,15 @@ pub(super) struct Xserver {
 const IMAGE: &str = "alpine:3.24";
 
 /// What `apk` installs into it: Xwayland, the keymaps it compiles (by
-/// `xkbcomp`), and the core fonts' default (`fixed`) with what indexes
-/// them.
-const PACKAGES: &str = "xwayland xkbcomp xkeyboard-config mkfontscale font-misc-misc font-alias";
+/// `xkbcomp`), the core fonts' default (`fixed`) with what indexes them,
+/// and glamor's GPU (Mesa's GBM, EGL and Zink, and Vulkan's loader, which
+/// finds fwe's driver). The userland records them ([`RECORD`]): one made
+/// with others is made again.
+const PACKAGES: &str = "xwayland xkbcomp xkeyboard-config mkfontscale font-misc-misc font-alias \
+                        mesa-gbm mesa-egl mesa-dri-gallium vulkan-loader";
+
+/// Where in its root the userland records [`PACKAGES`], once installed.
+const RECORD: &str = "xwayland/etc/fwe-xwayland-packages";
 
 /// A step of making Xwayland's root.
 #[derive(Clone, Copy, Debug)]
@@ -129,9 +138,11 @@ pub(super) fn userland() -> Option<PathBuf> {
 }
 
 /// Whether Xwayland is in its userland: its root (named after the
-/// userland, as `fwe --pull` names it) has it.
+/// userland, as `fwe --pull` names it) has it, and the packages it
+/// records are [`PACKAGES`].
 fn made(userland: &Path) -> bool {
     userland.join("xwayland/usr/bin/Xwayland").is_file()
+        && std::fs::read_to_string(userland.join(RECORD)).is_ok_and(|r| r.trim() == PACKAGES)
 }
 
 /// Remove `path` and all it holds, giving the user write and search
@@ -295,9 +306,11 @@ impl Xserver {
                 cmd.env("HOME", home().ok_or("the user has no home directory")?);
             }
             Step::Install => {
+                let record = RECORD.trim_start_matches("xwayland");
                 let script = format!(
                     "apk add -q --no-progress {PACKAGES} && \
-                     mkfontscale /usr/share/fonts/misc && mkfontdir /usr/share/fonts/misc"
+                     mkfontscale /usr/share/fonts/misc && mkfontdir /usr/share/fonts/misc && \
+                     echo '{PACKAGES}' > {record}"
                 );
                 cmd.arg("-r").arg(&land).args(["/bin/sh", "-c", &script]).env_clear();
             }
@@ -384,17 +397,13 @@ impl Xserver {
             cmd.arg("--strace").arg(format!("--strace-file={}", trace.display()));
         }
         // (Its userland's session: the display's Wayland socket is its
-        // runtime directory's, given as `-e` for it to name.) Its windows'
-        // buffers are shared memory (`-shm`), the only ones the display
-        // takes: with glamor, which finds the GPU's render node in the
-        // display's dma-buf feedback, they would be the GPU's, which the
-        // display does not import.
+        // runtime directory's, given as `-e` for it to name.)
         cmd.arg("-r")
             .arg(&land)
             .arg("-e")
             .arg(format!("XDG_RUNTIME_DIR={runtime}"))
             .args(["-e", "WAYLAND_DISPLAY=wayland-0"])
-            .args(["/usr/bin/Xwayland", ":0", "-rootless", "-terminate", "-shm"])
+            .args(["/usr/bin/Xwayland", ":0", "-rootless", "-terminate"])
             .args(["-listenfd", "3", "-wm", "4", "-displayfd", "5", "-ac"])
             .env_clear()
             .stdin(std::process::Stdio::null());
