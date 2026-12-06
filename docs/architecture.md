@@ -2394,15 +2394,45 @@ flowchart TD
     226:0, render 226:128), so Zink, which Mesa takes for a render node
     with no driver of Mesa's, matches the render node to the device;
   - memory by descriptor (`VK_KHR_external_memory_fd`), which Zink
-    requires of such a device, is offered with no handle type: the Mac's
-    GPU memory is not a descriptor's, so buffers and images of opaque
-    descriptors and dma-bufs are not supported, and an allocation that
-    imports or exports one fails (`VK_ERROR_INVALID_EXTERNAL_HANDLE`);
+    requires of such a device, holds dma-bufs and no opaque descriptor
+    (the Mac's GPU memory is not a descriptor's): buffers and images of
+    opaque descriptors are not supported, and an allocation that imports
+    or exports one fails (`VK_ERROR_INVALID_EXTERNAL_HANDLE`);
+  - images are shared as dma-bufs (`VK_EXT_external_memory_dma_buf`,
+    `VK_EXT_image_drm_format_modifier`, `VK_EXT_queue_family_foreign`;
+    `vulkan/dmabuf.rs`, `dmabuf.rs`), where the Mac's driver gives an
+    image a Metal texture of fwe's and exports its Metal device
+    (MoltenVK):
+    - a dma-buf is a file of fwe's store made as a memfd is, of a size
+      that stays, so its data is one host shared memory object; the
+      driver's memory holds it on a descriptor of fwe's out of the
+      guest's range, and an export gives the guest a duplicate of it, as
+      Linux's `dma_buf_fd` does; an import takes the guest's descriptor;
+    - its image is of one modifier, `DRM_FORMAT_MOD_LINEAR`, of 2D
+      formats Metal has a linear texture of, one mip level, layer and
+      sample: the driver's image of linear tiling, whose texture is a
+      linear Metal texture on a Metal buffer made on fwe's mapping of the
+      object, with no copy (the GPU's memory is the processor's on an
+      Apple GPU). The image is bound to memory of fwe's of a type the
+      processor does not map, so the driver never copies over the
+      texture; a mapping of the memory is fwe's of the dma-buf;
+    - the GPU's writes are ordered as Linux's implicit fences order them:
+      a page of the object past the pixels records each process's work
+      submitted on a device with such memory and the work done (a thread
+      of fwe's waits for a fence after each submission); a submission
+      waits for the other processes' work, `DMA_BUF_IOCTL_SYNC` for all
+      of it, and the display waits for it, at most a second, before it
+      shows a buffer. `DMA_BUF_SET_NAME` names one; sync files
+      (`EXPORT_SYNC_FILE`, `IMPORT_SYNC_FILE`) are not supported
+      (`ENOTTY`, as before Linux 6.0);
   - fwe's display names the node in its `linux-dmabuf` (version 4)
-    feedback, with four linear 32-bit formats; it imports no dma-buf
-    (`failed`), and starts its Xwayland with shared-memory buffers
-    (`-shm`), whose glamor would otherwise draw on the node and hand it
-    dma-bufs. Mesa's EGL on Wayland takes the node from there;
+    feedback, with four linear 32-bit formats, and imports a buffer of
+    one plane of a linear dma-buf, mapped as a memfd's pool is; another
+    descriptor, modifier or plane count fails (`failed`). Mesa's EGL on
+    Wayland takes the node from there, and so does its Xwayland, which
+    draws with glamor (Mesa's GBM and Zink) and offers X programs DRI3,
+    which Mesa's GLX takes Zink to need; with no GPU it draws in shared
+    memory;
   - Mesa has no driver of its own for the node's kernel driver (`fwe`):
     fwe answers `/etc/drirc` in the root (`vulkan/files.rs`), a driconf
     file whose `dri_driver` option names Zink for that kernel driver, so

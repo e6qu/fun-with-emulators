@@ -363,9 +363,10 @@ fwe -r ~/alpine apk add -q vulkan-tools
 fwe -r ~/alpine -e VK_DRIVER_FILES=/etc/vulkan/icd.d/fwe_icd.aarch64.json vkcube --wsi xcb
 ```
 
-OpenGL programs use the GPU through Mesa's Zink. A Wayland program on
-fwe's display finds it with nothing set (Mesa takes Zink for the GPU's
-render node, which the display names); an X program needs
+OpenGL programs use the GPU through Mesa's Zink. A Wayland or X program
+on fwe's display finds it with nothing set (Mesa takes Zink for the GPU's
+render node, which the display names, and the display's X server offers
+DRI3). On another X server an X program needs
 `MESA_LOADER_DRIVER_OVERRIDE=zink`, with `LIBGL_KOPPER_DRI2=1` on a server
 without DRI3, as Xvfb is.
 

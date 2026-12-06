@@ -270,8 +270,9 @@ Apple Silicon Mac runs, come with it.
   they cost now. Chromium forks its GPU process from its zygote.
 - [ ] **Browsers on the GPU:** Firefox's WebGL 1 and 2 by Zink, and
   Chromium's GPU process by ANGLE on Vulkan.
-- [ ] **GPU memory between processes,** if Chromium's compositing needs
-  it: what its processes export and import, found by a probe.
+- [ ] **GPU memory between processes:** images shared as dma-bufs, as
+  Mesa's GBM, Xwayland's glamor and Wayland programs share them, imported
+  by fwe's display; X programs' OpenGL gets Zink by the display's DRI3.
 - [ ] **Zed, Extreme Tux Racer and Xonotic on the GPU.**
 - [ ] **The examples as written:** every command of the README and the
   user guide runs in CI as a user runs it, on a Homebrew install with
