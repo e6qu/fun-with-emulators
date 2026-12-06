@@ -160,7 +160,11 @@ fn exec_program(path: Vec<u8>, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<
     if !vm {
         crate::check_image(&file, fs).map_err(err)?;
     }
-    if vm || fresh {
+    // A program of the other page size than this process's (4 KiB pages
+    // or the host's, [`crate::small`]) starts in a fresh fwe, which keeps
+    // its pages from the start.
+    let pages = fwe_elf::Elf::parse(&file).is_ok_and(|e| crate::small::needed(&e));
+    if vm || fresh || pages != crate::small::active() {
         return Err(start_fresh(k, vm, &path, &run_by, &args, &env));
     }
     fwe_kernel::timing::mark("exec: checked for re-exec");
@@ -376,6 +380,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         trap::FORKING.store(host::pid().get(), Ordering::SeqCst);
         // The translations whole in the child.
         let mut jit = crate::jit::hold();
+        let small = crate::small::hold();
         let members = crate::mmgroup::hold();
         let pid = fwe_kernel::fork_locked(|| {
             fwe_kernel::timing::mark("fork: locked");
@@ -414,8 +419,10 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // The child's code cache's views, its own.
         if pid == 0 {
             crate::jit::forked(&mut jit);
+            crate::small::forked(small);
             members.forked();
         } else {
+            drop(small);
             drop(members);
         }
         drop(jit);

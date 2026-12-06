@@ -48,6 +48,7 @@ limactl shell --workdir "$repo" "$vm" sh -euc "
     command -v docker >/dev/null && command -v gcc >/dev/null && command -v Xvfb >/dev/null ||
         { sudo apt-get update -q && sudo apt-get install -qy docker.io gcc xvfb; }
     gcc -O2 -static-pie -o $out/bench guests/c/bench.c
+    gcc -O2 -static-pie -Wl,-z,max-page-size=4096 -o $out/bench-4k guests/c/bench.c
     sudo docker run --rm -v $repo:/w:ro -v $out:/out -w /w alpine:3.24 sh -c \
         'apk add -q gcc musl-dev vulkan-headers && gcc -O2 -o /out/vkbench tools/bench/vkbench.c'
     sudo python3 tools/bench/run.py linux --bench $out/bench --cache $out/cache --roots $out/roots --xvfb /usr/bin/Xvfb --out $out/linux-vm.json
@@ -65,14 +66,14 @@ if $fwe_vm; then
     codesign --sign - --entitlements hypervisor.entitlements --force target/release/fwe
     printf '#!/bin/sh\nexec "%s" --vm "$@"\n' "$repo/target/release/fwe" > "$out/fwe-vm"
     chmod +x "$out/fwe-vm"
-    python3 tools/bench/run.py macos --fwe "$out/fwe-vm" --bench "$out/bench" \
+    python3 tools/bench/run.py macos --fwe "$out/fwe-vm" --bench "$out/bench" --bench-4k "$out/bench-4k" \
         --native "$out/bench-mac" --brew "$(brew --prefix)" --cache target/bench-cache \
         --roots target/bench-roots --xvfb "$(brew --prefix)/bin/Xvfb" --vkbench "$out/vkbench" \
         --vkbench-native "$out/vkbench-mac" --no-gpu --out "$out/macos-vm.json" || true
     with_vm="--fwe-vm $out/macos-vm.json"
 fi
 # shellcheck disable=SC2086 # `with_vm` is two words or none
-python3 tools/bench/run.py macos --fwe target/release/fwe --bench "$out/bench" \
+python3 tools/bench/run.py macos --fwe target/release/fwe --bench "$out/bench" --bench-4k "$out/bench-4k" \
     --native "$out/bench-mac" --brew "$(brew --prefix)" --cache target/bench-cache \
     --roots target/bench-roots --xvfb "$(brew --prefix)/bin/Xvfb" --vkbench "$out/vkbench" \
     --vkbench-native "$out/vkbench-mac" \

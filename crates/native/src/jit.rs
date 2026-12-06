@@ -1281,13 +1281,13 @@ fn entry_spots() -> String {
         .take(8)
         .map(|&((pc, lr), (n, held))| {
             let at = lr.wrapping_sub(4);
-            let w = crate::trap::read_host::<u32>(at);
+            let w = guest_word(at);
             let before = w.map_or("?".into(), |w| format!("{w:08x}"));
             // A call's target's first words (as they are now).
             let to = w.filter(|w| w & 0xfc00_0000 == 0x9400_0000).map(|w| {
                 let to = at.wrapping_add_signed(i64::from(((w << 6) as i32) >> 4));
                 let words: Vec<String> = (0..8)
-                    .map_while(|k| crate::trap::read_host::<u32>(to + 4 * k))
+                    .map_while(|k| guest_word(to + 4 * k))
                     .map(|w| format!("{w:08x}"))
                     .collect();
                 format!(" (to {to:#x}: {})", words.join(" "))
@@ -1437,6 +1437,12 @@ static LOCK_WAIT_NS: AtomicU64 = AtomicU64::new(0);
 
 fn page_size() -> u64 {
     fwe_kernel::mm::host_page_size()
+}
+
+/// The page a block's words stay within: the program's own (4 KiB ones
+/// can each be another mapping's, [`crate::small`]), the host's otherwise.
+fn code_page() -> u64 {
+    if crate::small::active() { crate::small::PART } else { page_size() }
 }
 
 /// The table entry program address `g`'s bits pick: its key (an
@@ -2018,8 +2024,14 @@ pub fn enter(pc: u64, lr: u64, held: u32, x16_x17: (u64, u64)) -> Option<u64> {
     // Code not translated yet that it cannot read (its page's protections
     // taken away without fwe) is no code to run: the fetch's fault is the
     // program's. (Read as the host copies, which reports a hole rather
-    // than fault with the lock held.)
-    if !s.by_g.contains_key(&pc) && crate::trap::read_host::<u32>(pc).is_none() {
+    // than fault with the lock held.) With 4 KiB pages, whose host page
+    // is never executable, its own page says.
+    let runnable = if crate::small::active() {
+        crate::small::executable(pc)
+    } else {
+        crate::trap::read_host::<u32>(pc).is_some()
+    };
+    if !s.by_g.contains_key(&pc) && !runnable {
         return None;
     }
     ENTERED.fetch_add(1, Ordering::Relaxed);
@@ -2106,7 +2118,7 @@ fn call_site(s: &State, at: u64, held: u32) -> Option<CallSite> {
         return None;
     }
     // The program's own word, where the site is linked already.
-    let w = crate::prepare::original(at, crate::trap::read_host::<u32>(at)?);
+    let w = crate::prepare::original(at, guest_word(at)?);
     if w & 0xffff_fc1f == 0xd63f_0000 {
         let n = (w >> 5) & 0x1f;
         return (held & 1 << n != 0 && !matches!(n, 18 | 30)).then_some(CallSite::Call(n));
@@ -3512,6 +3524,19 @@ fn emit(s: &mut State, hot: &[u32], cold: &[u32]) -> (u64, u64) {
 /// The program's instruction at `g`, from the words [`with_snapshot`]
 /// holds there while it translates, or read from its memory: 0 (`udf
 /// #0`) where nothing is there to read ([`words_at`]).
+/// The program's word at `at` as it is now, or none where nothing is
+/// there to read. Read as the host copies, which reports a hole rather
+/// than fault (with a lock held), or with 4 KiB pages through fwe's view
+/// of the guest's memory, whose host pages can refuse the guest's own
+/// accesses.
+pub(crate) fn guest_word(at: u64) -> Option<u32> {
+    if crate::small::active() {
+        fwe_kernel::uaccess::read::<u32>(at).ok()
+    } else {
+        crate::trap::read_host::<u32>(at)
+    }
+}
+
 fn read(g: u64) -> u32 {
     let (base, words, n) = SNAPSHOT.with(std::cell::Cell::get);
     if g >= base && g < base + 4 * n as u64 {
@@ -3522,17 +3547,18 @@ fn read(g: u64) -> u32 {
         return unsafe { words.add(k).read() };
     }
     let mut w = [0u8; 4];
-    fwe_kernel::uaccess::read_host(g, &mut w).map_or(0, |()| u32::from_le_bytes(w))
+    fwe_kernel::uaccess::read_into(g, &mut w).map_or(0, |()| u32::from_le_bytes(w))
 }
 
 /// The program's `n` words from `g` as its memory holds them now, or
 /// `None` where they are not there to read: code that runs by translation
 /// can go while fwe reads it (another thread, or another process sharing
 /// the address space, unmaps it), and the program's own fetch there would
-/// fault, not fwe. Read as a copy from the guest is, its fault recovered.
+/// fault, not fwe. Read as a copy from the guest is, its fault recovered
+/// (through fwe's view of it, with 4 KiB pages: [`crate::small`]).
 fn words_at(g: u64, n: usize) -> Option<Vec<u32>> {
     let mut bytes = vec![0u8; 4 * n];
-    fwe_kernel::uaccess::read_host(g, &mut bytes).ok()?;
+    fwe_kernel::uaccess::read_into(g, &mut bytes).ok()?;
     Some(bytes.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c)).collect())
 }
 
@@ -3546,9 +3572,10 @@ thread_local! {
 }
 
 /// The program's words from `g` as far as a block made there reads them:
-/// up to its page's end. `None` where they are not there to read.
+/// up to its page's end (its own, with 4 KiB pages, whose neighbours can
+/// be other mappings'). `None` where they are not there to read.
 fn snapshot(g: u64) -> Option<Vec<u32>> {
-    let page = page_size();
+    let page = code_page();
     let n = (BLOCK_INSNS + 16).min((((g | (page - 1)) + 1 - g) / 4) as usize);
     words_at(g, n)
 }
@@ -3745,7 +3772,7 @@ fn body_of(
     c: &mut Calls,
     a: &mut Asm<Word>,
 ) -> Body {
-    let page = page_size();
+    let page = code_page();
     // The words made first, with `x16` and `x17` saved.
     let first = saved;
     let mut pc = g;
@@ -3953,7 +3980,7 @@ struct Body {
 /// Whether the block at `g` names `x18` before it restores the program's
 /// `x16` and `x17` or branches ([`body_of`]).
 fn uses_x18_first(g: u64) -> bool {
-    let page = page_size();
+    let page = code_page();
     let mut pc = g;
     for _ in 0..BLOCK_INSNS {
         let w = crate::prepare::original(pc, read(pc));
@@ -4176,7 +4203,7 @@ fn x18_beside(w: u32, quiet: u32) -> Option<(Vec<u32>, usize)> {
 /// know: scratch registers whose values nothing soon waits for. Each
 /// instruction is decoded once, the masks made from the last back.
 fn overwritten_after(g: u64) -> Vec<u32> {
-    let page = page_size();
+    let page = code_page();
     let n = (BLOCK_INSNS + 16).min((((g | (page - 1)) + 1 - g) / 4) as usize);
     // What each instruction reads and writes, or none where the way on
     // stops.

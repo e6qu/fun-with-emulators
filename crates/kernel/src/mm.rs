@@ -2308,7 +2308,7 @@ impl<P: Platform> Kernel<P> {
             crate::maps::record().no_write(r as u64, len);
         }
         if shared && self.platform.translates_jit() {
-            self.platform.jit_mapped(crate::uaccess::g2h(r as u64), len);
+            self.platform.jit_mapped(r as u64, len);
         }
         // Writes through a shared writable mapping are not seen one by one:
         // a set-ID file mapped so loses its bits as it is mapped, as one
@@ -2424,7 +2424,7 @@ impl<P: Platform> Kernel<P> {
             crate::maps::record().no_write(r as u64, len);
         }
         if self.platform.translates_jit() {
-            self.platform.jit_mapped(crate::uaccess::g2h(r as u64), len);
+            self.platform.jit_mapped(r as u64, len);
         }
         if locked {
             populate(r as u64, len, self.page_size);
@@ -2688,7 +2688,7 @@ impl<P: Platform> Kernel<P> {
             let prot = prot & (mman::PROT_READ | mman::PROT_WRITE | mman::PROT_EXEC);
             crate::maps::record().protected(addr, self.page_up(len), prot);
             if self.platform.translates_jit() {
-                self.platform.jit_mapped(crate::uaccess::g2h(addr), self.page_up(len));
+                self.platform.jit_mapped(addr, self.page_up(len));
             }
         }
         if r >= 0 {

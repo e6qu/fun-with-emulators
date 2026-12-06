@@ -235,6 +235,11 @@ A bad pointer argument MUST fail the call with `EFAULT`, not crash fwe.
 - In the VM, every guest pointer is checked against the guest's mappings
   (`set_validator`) and translated (`g2h`, `host_arg`)
   ([linux-on-macos.md](linux-on-macos.md#pages-and-translation)).
+- Natively with 4 KiB pages ([4 KiB pages](#4-kib-pages)), too: there the
+  kernel translates the pointer arguments of the calls it runs itself
+  (`uaccess::args_for_host`, which `translate_args` turns on), with the
+  VM's table of which arguments are pointers, and fails a buffer the host
+  is given whole that the guest could not access so with `EFAULT`.
 
 ### Tracing
 
@@ -538,6 +543,42 @@ The mask in a handler:
   `mmap` and the like, outside `--strace`) runs with them blocked, two
   host calls fewer; a signal arriving meanwhile is delivered as the
   handler returns.
+
+### 4 KiB pages
+
+A program linked for 4 KiB pages (any loadable segment aligned to less
+than 16 KiB) runs natively with them (`crates/native/src/small.rs`;
+what the guest sees:
+[linux-on-macos.md](linux-on-macos.md#4-kib-pages)). The choice is made
+as fwe starts the program, by its own segments; an `execve` of a program
+of the other page size starts a fresh fwe.
+
+- **The record:** `small.rs` keeps the guest's mappings at 4 KiB, each
+  with its protection and backing (fwe's private memory, or a shared
+  mapping's descriptor and offset), under one lock, `MEM`. The kernel's
+  memory calls come to it through `Platform::memory`, as the VM's do,
+  and the kernel records them for `/proc` as it does any backend's.
+- **The host's pages** are made from the record after each change: a
+  host page's memory (`mach_vm_remap`-ed shared memory, or fwe's own
+  anonymous memory, contents copied in when its parts held different
+  memories), its protection (the parts' strictest, never executable),
+  and its second view at `MIRROR` above (`mach_vm_remap` of the same
+  memory, inheritance none).
+- **Faults** in a host page whose protection is stricter than its part's
+  are completed by `small::fault` with `crate::memop` on the second view,
+  from `on_fault` after the translator's own check. One taken while
+  another thread holds `MEM` returns to run the instruction again.
+- **Code** runs by translation only: the translator's reads go through
+  `uaccess` (the second view, checked against the record), a block stays
+  within its 4 KiB page, and a fetch fault in a page the record says is
+  executable is translated whatever the host's protection.
+- **Lock order:** the translator's lock, then `MEM`. Changes the
+  translator hears of (code unmapped or made unwritable) are told after
+  `MEM` is let go. A host `fork` holds `MEM` after the translator's, and
+  the child makes its second view again (`small::forked`).
+- **Guest memory access** translates through the second view and checks
+  against the record (`uaccess::set_translations`, `set_validator`), as
+  in the VM ([Guest memory access](#guest-memory-access)).
 
 ### The system-call gate
 
@@ -3124,10 +3165,15 @@ mark what holds in one backend only.
 
 ### Running guest code
 
-- A non-PIE executable linked below 4 GiB, unless it is static and its
-  link kept its relocations, runs only in the VM backend, which needs
-  `fwe` signed with the hypervisor entitlement and a bare-metal Apple
-  Silicon Mac.
+- A non-PIE executable linked below 4 GiB, unless it is static, its link
+  kept its relocations and its pages are 16 KiB or more, runs only in the
+  VM backend, which needs `fwe` signed with the hypervisor entitlement
+  and a bare-metal Apple Silicon Mac.
+- Native, 4 KiB pages: a pointer-authenticated load (`LDRAA`, `LDRAB`)
+  that a 4 KiB page allows but its host page refuses is not completed,
+  and the program gets `SIGSEGV`. Linux's arm64 programs sign return
+  addresses only (`paciasp`, `autiasp`); these loads are Apple's
+  arm64e's.
 - Native: the program shares its address space with fwe, so a `MAP_FIXED`
   mapping over memory fwe keeps for itself replaces it, and fwe fails:
   its own code, heap and stacks, the stubs, the code cache, the tables of
@@ -3326,7 +3372,17 @@ mark what holds in one backend only.
 - VM: a `MAP_FIXED` mapping placed exactly where fwe keeps another
   translated range's memory makes their addresses ambiguous within a call
   that translated a pointer into that range.
-- VM: residency (`mincore`, `Rss`) is by 16 KiB host pages.
+- VM and native with 4 KiB pages: residency (`mincore`, `Rss`) is by
+  16 KiB host pages.
+- Native, 4 KiB pages: a shared mapping has its 16 KiB host pages to
+  itself, its file offset matching its address within 16 KiB; a layout
+  that needs otherwise (a shared mapping at a 4 KiB offset, or beside
+  another mapping in a host page) fails with `EINVAL`, its reason noted
+  in the trace. `fwe --vm` runs such a program.
+- Native, 4 KiB pages: every access to a host page whose parts are
+  writable and not faults, and fwe completes it, some microseconds each.
+- Native, 4 KiB pages: the address space is 512 GiB (39 bits), as
+  Linux's arm64 kernels configured for it give.
 - VM: another process's `Rss` is exact for a mapping that is a host
   region of its own. For one inside a larger region (all of a VM
   process's guest memory) it is as much of the region as is resident,

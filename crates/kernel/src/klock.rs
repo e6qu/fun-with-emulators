@@ -238,7 +238,12 @@ impl<P: Platform> KernelLock<P> {
         // the lock: [`crate::fdgroup`].)
         if crate::syscalls::shares(nr) && !crate::fdgroup::active() {
             let shared = self.shared();
-            if let Some(r) = shared.as_ref().and_then(|k| k.dispatch_shared(nr, args)) {
+            let r = match crate::uaccess::args_for_host(nr, args) {
+                Ok(host) => shared.as_ref().and_then(|k| k.dispatch_shared(nr, host)),
+                Err(e) => Some(fwe_abi::err(e)),
+            };
+            crate::uaccess::args_done();
+            if let Some(r) = r {
                 self.finish_holding(shared, regs, nr, &args, r);
                 return;
             }

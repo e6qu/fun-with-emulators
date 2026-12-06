@@ -665,9 +665,9 @@ fn fetch_fault_report(regs: &Regs) {
                 .any(|p| p.value.prot & fwe_abi::mman::PROT_READ != 0)
         })
     };
+    // (Read as the kernel reads guest memory: where fwe sees it.)
     let word = |a: u64| -> Option<u32> {
-        // SAFETY: an address the guest's mappings say is readable.
-        readable(a).then(|| unsafe { (a as *const u32).read() })
+        readable(a).then(|| fwe_kernel::uaccess::read(a).ok()).flatten()
     };
     let dump = |from: u64, n: u64| -> String {
         (0..n)
@@ -1359,6 +1359,10 @@ pub fn post_early() {
     thread::post_process(sig, info);
 }
 
+/// The bytes `DC ZVA` zeroes (`DCZID_EL0`'s block size on Apple's
+/// processors: 4-byte words, 2 to the 4th).
+const ZVA_BLOCK: u64 = 64;
+
 /// ESR's exception classes for a misaligned `pc` and `sp`.
 const ESR_EC_PC_ALIGNMENT: u32 = 0x22;
 const ESR_EC_SP_ALIGNMENT: u32 = 0x26;
@@ -1503,6 +1507,26 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Translated, began);
         return;
     }
+    // An access a 4 KiB page allows, refused by its host page, whose
+    // other parts have other protections: carried out here.
+    if crate::small::active() && !exec && matches!(sig, libc::SIGSEGV | libc::SIGBUS) {
+        // SAFETY: the instruction that faulted on its data was fetched.
+        if let Some(word) = unsafe { insn(mc.ss.pc) } {
+            let mut regs = regs_from(mc);
+            match crate::small::fault(addr, word, &mut regs, ZVA_BLOCK) {
+                crate::small::Completed::Done => {
+                    regs_to(mc, &regs);
+                    fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Emulated, began);
+                    return;
+                }
+                crate::small::Completed::Again => {
+                    fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Stale, began);
+                    return;
+                }
+                crate::small::Completed::No => {}
+            }
+        }
+    }
     // A page of a private mapping of a file with no name, first written:
     // it becomes a copy, and the write is tried again.
     let write = !exec && mc.es.esr & (1 << 6) != 0;
@@ -1636,13 +1660,11 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         let mut code = String::from("[fwe] code near pc (pc marked *):");
         for off in (-24i64..=8).map(|k| k * 4) {
             let at = mc.ss.pc.wrapping_add(off as u64);
-            // Only read within the faulting instruction's page.
-            if at & !0x3fff == mc.ss.pc & !0x3fff {
-                // SAFETY: same page as the mapped pc.
-                if let Some(w) = unsafe { insn(at) } {
-                    let mark = if off == 0 { "*" } else { "" };
-                    code.push_str(&format!(" {mark}{w:08x}"));
-                }
+            // Read as the kernel reads guest memory: where fwe sees it,
+            // and none where nothing readable is.
+            if let Ok(w) = fwe_kernel::uaccess::read::<u32>(at) {
+                let mark = if off == 0 { "*" } else { "" };
+                code.push_str(&format!(" {mark}{w:08x}"));
             }
         }
         code.push('\n');

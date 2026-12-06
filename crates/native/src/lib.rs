@@ -34,6 +34,8 @@ mod process;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod quiesce;
 pub mod rewrite;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod small;
 pub mod stack;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod stacks;
@@ -195,6 +197,13 @@ impl Platform for NativePlatform {
             prepare::image_abandon();
             fwe_kernel::PrepareFailed { errno: fwe_abi::errno::ENOMEM, why: e.to_string() }
         })
+    }
+
+    /// A program with 4 KiB pages has its memory kept by
+    /// [`small`], over the host's 16 KiB pages.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn memory(&mut self, call: fwe_kernel::MemCall, brk: &mut Brk) -> Option<i64> {
+        small::active().then(|| small::call(call, brk))
     }
 
     fn translates_jit(&self) -> bool {
@@ -1292,6 +1301,16 @@ pub fn vm_reason(file: &[u8]) -> Option<String> {
     }
     let page = page_size();
     let start = fwe_elf::LoadPlan::new(&elf, page).start;
+    // A program linked for 4 KiB pages below 4 GiB: the address space
+    // fwe gives 4 KiB pages ends below where a low program is moved to.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if small::needed(&elf) && loader::moved(&elf, page).is_some() {
+        return Some(format!(
+            "linked for 4 KiB pages at {start:#x}, below 4 GiB, which macOS reserves; \
+             4 KiB pages natively span {} GiB, below where fwe moves such a program",
+            small::GUEST_TOP >> 30
+        ));
+    }
     match loader::moved(&elf, page)? {
         Ok(_) => None,
         Err(why) => Some(format!(
@@ -1356,44 +1375,59 @@ pub fn load_image(
 
     let strace = tracer.enabled;
     let slots = platform.slots;
-    let load_object = |elf: &Elf, id, at, what: &str| -> Result<loader::Loaded, Error> {
-        let loaded = loader::load(elf, page, id, slots, at, |a, l, known, arena, cache| {
-            let stats =
-                platform.prepare(a, l, Some(arena), known, cache).map_err(|e| e.to_string())?;
-            if strace {
-                tracer.note(&format!(
-                    "prepared {what} {a:#x}+{l:#x}: {} system calls, {} stubs, \
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let small = small::active();
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let small = false;
+    let load_object =
+        |elf: &Elf, id, at: Option<u64>, what: &str| -> Result<loader::Loaded, Error> {
+            // 4 KiB pages: copied in, all of the code run by translation.
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if small {
+                let hint = at.map_or(0, |_| small::PIE_BASE);
+                let loaded = small::load(elf, hint).map_err(Error::Unsupported)?;
+                if strace {
+                    tracer.note(&format!("{what} at {:#x} with 4 KiB pages", loaded.load_base));
+                }
+                return Ok(loaded);
+            }
+            let loaded = loader::load(elf, page, id, slots, at, |a, l, known, arena, cache| {
+                let stats =
+                    platform.prepare(a, l, Some(arena), known, cache).map_err(|e| e.to_string())?;
+                if strace {
+                    tracer.note(&format!(
+                        "prepared {what} {a:#x}+{l:#x}: {} system calls, {} stubs, \
                      {} x18 uses left unrewritten",
-                    stats.syscalls, stats.stubs, stats.x18_deferred
+                        stats.syscalls, stats.stubs, stats.x18_deferred
+                    ));
+                }
+                Ok(stats.beyond)
+            })
+            .map_err(Error::Load)?;
+            // Code no stub space reaches (the middle of an image larger than a
+            // branch reaches across) runs by translation.
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            for &(a, l) in &loaded.translated {
+                jit::code(a, l);
+            }
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            if let Some(&(start, _)) = loaded.translated.first() {
+                return Err(Error::Load(loader::LoadError::Prepare {
+                    start,
+                    reason: "code beyond its stubs' reach, and no translation here".into(),
+                }));
+            }
+            if strace && !loaded.translated.is_empty() {
+                let kib: u64 = loaded.translated.iter().map(|r| r.1 >> 10).sum();
+                tracer.note(&format!(
+                    "{what}: {kib} KiB of code beyond its stubs' reach, run by translation"
                 ));
             }
-            Ok(stats.beyond)
-        })
-        .map_err(Error::Load)?;
-        // Code no stub space reaches (the middle of an image larger than a
-        // branch reaches across) runs by translation.
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        for &(a, l) in &loaded.translated {
-            jit::code(a, l);
-        }
-        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-        if let Some(&(start, _)) = loaded.translated.first() {
-            return Err(Error::Load(loader::LoadError::Prepare {
-                start,
-                reason: "code beyond its stubs' reach, and no translation here".into(),
-            }));
-        }
-        if strace && !loaded.translated.is_empty() {
-            let kib: u64 = loaded.translated.iter().map(|r| r.1 >> 10).sum();
-            tracer.note(&format!(
-                "{what}: {kib} KiB of code beyond its stubs' reach, run by translation"
-            ));
-        }
-        if strace && loaded.from_image {
-            tracer.note(&format!("{what} from its prepared image"));
-        }
-        Ok(loaded)
-    };
+            if strace && loaded.from_image {
+                tracer.note(&format!("{what} from its prepared image"));
+            }
+            Ok(loaded)
+        };
 
     let loaded = load_object(&elf, file_id, Some(loader::PIE_BASE), "exe")?;
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -1402,11 +1436,14 @@ pub fn load_image(
     fwe_kernel::maps::record().loaded(&elf, loaded.bias, page, fwe_kernel::maps::Name::Exe, (0, 0));
 
     // The break starts after the main image and its stub space, reserved
-    // before anything else is mapped (the dynamic linker would land there).
-    let brk = Brk::reserve(
-        loaded.stub_arena.end.max((loaded.end + page - 1) & !(page - 1)),
-        Brk::RESERVATION,
-    );
+    // before anything else is mapped (the dynamic linker would land there);
+    // with 4 KiB pages, its pages are mapped as it grows.
+    let brk_start = loaded.stub_arena.end.max((loaded.end + page - 1) & !(page - 1));
+    let brk = if small {
+        Brk { start: brk_start, current: brk_start, limit: brk_start + Brk::RESERVATION }
+    } else {
+        Brk::reserve(brk_start, Brk::RESERVATION)
+    };
 
     // A dynamically linked executable names an interpreter (the dynamic
     // linker); load it too and start the guest there. It maps the executable's
@@ -1445,6 +1482,11 @@ pub fn load_image(
     // an inaccessible guard page below it, ending at `loader::STACK_TOP`
     // where that is free.
     let stack = stack_size(stack_limit, page);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if small {
+        let strings = StackImage { args, env, execfn };
+        return small_stack(loaded, interp, entry, brk, stack, strings, ids, tracer);
+    }
     let hint = loader::STACK_TOP - stack - page;
     // In the guest's room where it is held (the first place free from the
     // hint up), else where the host puts it.
@@ -1472,6 +1514,97 @@ pub fn load_image(
     fwe_kernel::maps::record().set_stack(stack_base as u64 + page, stack_top);
     fwe_kernel::maps::record().set_heap(brk.start, brk.start, brk.limit);
 
+    let aux = auxiliary(&loaded, interp_base, page, ids);
+
+    let image =
+        stack::InitialStack { args, env, execfn, auxv: &aux, random: random16() }.build(stack_top);
+    if stack_top - image.sp > stack / 2 {
+        return Err(Error::Unsupported("argument list too long".into()));
+    }
+    // SAFETY: the image fits in the stack mapping, ending at its top.
+    unsafe {
+        std::ptr::copy_nonoverlapping(image.bytes.as_ptr(), image.sp as *mut u8, image.bytes.len())
+    };
+
+    if strace {
+        tracer.note(&format!(
+            "loaded exe entry {:#x}, interp base {interp_base:#x}, start entry {entry:#x}, \
+             brk {:#x}, stack top {stack_top:#x}",
+            loaded.entry, brk.start
+        ));
+    }
+    Ok(Loadout { entry, sp: image.sp, brk, auxv: image.auxv })
+}
+
+/// A program's strings for its initial stack.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+struct StackImage<'a> {
+    args: &'a [&'a [u8]],
+    env: &'a [&'a [u8]],
+    execfn: &'a [u8],
+}
+
+/// The rest of [`load_image`] for a program with 4 KiB pages: its stack,
+/// a guard page below it, both kept by [`small`], and its initial image
+/// written through fwe's view of guest memory.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[allow(clippy::too_many_arguments)]
+fn small_stack(
+    loaded: loader::Loaded,
+    interp: Option<loader::Loaded>,
+    entry: u64,
+    brk: Brk,
+    stack: u64,
+    strings: StackImage<'_>,
+    ids: fwe_kernel::AuxIds,
+    tracer: Tracer,
+) -> Result<Loadout, Error> {
+    let page = small::PART;
+    let hint = small::STACK_TOP - stack - page;
+    let at = small::place(hint, stack + page, page)
+        .ok_or_else(|| Error::Unsupported("no room for the stack".into()))?;
+    let rw = fwe_abi::mman::PROT_READ | fwe_abi::mman::PROT_WRITE;
+    small::map_private(at, stack + page, rw, |b| b.fill(0))
+        .map_err(|e| Error::Unsupported(format!("mapping the stack: errno {e}")))?;
+    small::map_private(at, page, fwe_abi::mman::PROT_NONE, |_| {})
+        .map_err(|e| Error::Unsupported(format!("the stack's guard page: errno {e}")))?;
+    small::set_stack(at);
+    let stack_top = at + stack + page;
+    fwe_kernel::maps::record().set_stack(at + page, stack_top);
+    fwe_kernel::maps::record().set_heap(brk.start, brk.start, brk.limit);
+    let interp_base = interp.as_ref().map_or(0, |i| i.load_base);
+    let aux = auxiliary(&loaded, interp_base, page, ids);
+    let image = stack::InitialStack {
+        args: strings.args,
+        env: strings.env,
+        execfn: strings.execfn,
+        auxv: &aux,
+        random: random16(),
+    }
+    .build(stack_top);
+    if stack_top - image.sp > stack / 2 {
+        return Err(Error::Unsupported("argument list too long".into()));
+    }
+    fwe_kernel::uaccess::write_from(image.sp, &image.bytes)
+        .map_err(|e| Error::Unsupported(format!("writing the initial stack: errno {e}")))?;
+    if tracer.enabled {
+        tracer.note(&format!(
+            "loaded exe entry {:#x} (4 KiB pages), interp base {interp_base:#x}, start entry \
+             {entry:#x}, brk {:#x}, stack top {stack_top:#x}",
+            loaded.entry, brk.start
+        ));
+    }
+    Ok(Loadout { entry, sp: image.sp, brk, auxv: image.auxv })
+}
+
+/// The auxiliary vector of a program loaded as `loaded`, its dynamic
+/// linker at `interp_base`, with pages of `page` bytes.
+fn auxiliary(
+    loaded: &loader::Loaded,
+    interp_base: u64,
+    page: u64,
+    ids: fwe_kernel::AuxIds,
+) -> Vec<(u64, u64)> {
     let (hwcap, hwcap2) = hwcap::detect();
     let mut aux = vec![
         (auxv::AT_HWCAP, hwcap),
@@ -1493,25 +1626,7 @@ pub fn load_image(
     if let Some(phdr) = loaded.phdr {
         aux.push((auxv::AT_PHDR, phdr));
     }
-
-    let image =
-        stack::InitialStack { args, env, execfn, auxv: &aux, random: random16() }.build(stack_top);
-    if stack_top - image.sp > stack / 2 {
-        return Err(Error::Unsupported("argument list too long".into()));
-    }
-    // SAFETY: the image fits in the stack mapping, ending at its top.
-    unsafe {
-        std::ptr::copy_nonoverlapping(image.bytes.as_ptr(), image.sp as *mut u8, image.bytes.len())
-    };
-
-    if strace {
-        tracer.note(&format!(
-            "loaded exe entry {:#x}, interp base {interp_base:#x}, start entry {entry:#x}, \
-             brk {:#x}, stack top {stack_top:#x}",
-            loaded.entry, brk.start
-        ));
-    }
-    Ok(Loadout { entry, sp: image.sp, brk, auxv: image.auxv })
+    aux
 }
 
 fn start(
@@ -1565,6 +1680,16 @@ fn start(
     }
     fwe_kernel::timing::mark("backend: native");
 
+    // A program linked for 4 KiB pages has them ([`small`]).
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let page = if Elf::parse(&data).is_ok_and(|e| small::needed(&e)) {
+        small::start().map_err(|why| Error::Unsupported(format!("4 KiB pages: {why}")))?;
+        options.strace.note("4 KiB pages: the program is linked for them");
+        small::PART
+    } else {
+        page_size()
+    };
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     let page = page_size();
     let tracer = options.strace;
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

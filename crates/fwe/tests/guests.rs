@@ -709,16 +709,22 @@ fn scripts_run_their_interpreter() {
 
 /// Build one assembly guest object and link it with the given extra flags.
 fn build_asm(name: &str, link_args: &[&str]) -> PathBuf {
+    build_asm_as(name, name, link_args)
+}
+
+/// [`build_asm`], the program named `bin_name`: one source linked more
+/// than one way.
+fn build_asm_as(name: &str, bin_name: &str, link_args: &[&str]) -> PathBuf {
     let out = out_dir().join("asm");
     std::fs::create_dir_all(&out).unwrap();
-    let obj = out.join(format!("{name}.o"));
+    let obj = out.join(format!("{bin_name}.o"));
     run_checked(
         Command::new("clang")
             .args(["--target=aarch64-linux-gnu", "-c", "-o"])
             .arg(&obj)
             .arg(repo().join("guests/asm").join(format!("{name}.S"))),
     );
-    let bin = out.join(name);
+    let bin = out.join(bin_name);
     let mut cmd = Command::new(rust_lld());
     cmd.args(["-flavor", "gnu"]).args(link_args).arg("-o").arg(&bin).arg(&obj);
     run_checked(&mut cmd);
@@ -859,6 +865,30 @@ fn link_c_with(obj: &Path, bin: &Path, libc: Libc, crt: bool, pie: bool, options
         cmd.arg(lib.join("crtn.o"));
     }
     run_checked(&mut cmd);
+}
+
+/// `guests/c/smallpages.c`, linked for 4 KiB pages (its segments aligned
+/// to 4 KiB, `-z max-page-size=4096`), against musl.
+fn build_small_pages() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let out = out_dir().join("c");
+            std::fs::create_dir_all(&out).unwrap();
+            let obj = out.join("smallpages.o");
+            run_checked(
+                Command::new("clang")
+                    .args(["-O2", "--target=aarch64-linux-gnu", "-fno-stack-protector", "-fPIC"])
+                    .args(["-ffreestanding", "-c", "-o"])
+                    .arg(&obj)
+                    .arg(repo().join("guests/c/smallpages.c")),
+            );
+            let bin = out.join("smallpages");
+            let options = ["-z", "max-page-size=4096", "-z", "common-page-size=4096"];
+            link_c_with(&obj, &bin, Libc::Musl, true, true, &options);
+            bin
+        })
+        .clone()
 }
 
 /// `guests/c/lowlinked.c`, a static executable linked at lld's default
@@ -2078,6 +2108,37 @@ fn a_stopped_process_holds_no_shared_state() {
     let out = run_bounded(cmd);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(stdout(&out), "ok\n", "{err}");
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A program linked for 4 KiB pages runs natively with them: `AT_PAGESZ`
+/// 4096, one 4 KiB page of a 16 KiB host page replaced, unmapped or given
+/// other protections apart from its neighbours, their accesses (plain,
+/// atomic, exclusive, a `read`'s) as Linux makes them, a file mapped at a
+/// 4 KiB offset, code beside a writable page, and a fork child's copy
+/// (`guests/c/smallpages.c`); and a static PIE linked so, whose segments
+/// share one 16 KiB host page (read-only, code and data: no access on the
+/// host), its code run from there.
+#[test]
+fn four_kib_pages_natively() {
+    let hello = build_asm_as(
+        "hello",
+        "hello-4k",
+        &["-pie", "--no-dynamic-linker", "-z", "max-page-size=4096"],
+    );
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg(&hello);
+    let out = run_bounded(cmd);
+    assert_eq!(stdout(&out), "hello from linux\n", "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0));
+    let prog = build_small_pages();
+    let root = libc_rootfs(Libc::Musl, "smallpages");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--root").arg(&root).arg(&prog);
+    let out = run_bounded(cmd);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout(&out).ends_with("11 of 11 cases ok\n"), "{}{err}", stdout(&out));
     assert_eq!(out.status.code(), Some(0), "{err}");
     let _ = std::fs::remove_dir_all(&root);
 }

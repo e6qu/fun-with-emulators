@@ -1,0 +1,209 @@
+/* A program linked for 4 KiB pages (-z max-page-size=4096), as Linux runs
+ * one on 4 KiB pages: fwe gives it 4 KiB pages on the Mac's 16 KiB ones.
+ *   - AT_PAGESZ is 4096, and the program's segments are where it was
+ *     linked to have them;
+ *   - one 4 KiB page of a mapping replaced at a fixed place, unmapped, made
+ *     read-only or inaccessible, its neighbours in the same 16 KiB page
+ *     keep their contents and protections: an access the neighbours allow
+ *     works, one the page refuses faults (a fork child's, which dies of
+ *     SIGSEGV);
+ *   - plain, atomic and exclusive accesses (two threads counting with
+ *     both) in a page whose neighbour is read-only;
+ *   - read(2) into a writable page beside a read-only one, and into the
+ *     read-only one (EFAULT);
+ *   - a private mapping of a file at a 4 KiB offset;
+ *   - code written into a page whose neighbour is writable, then run;
+ *   - a fork child, whose copy of all of it behaves the same.
+ * Each case prints "NAME: ok", or what it found, and the last line counts
+ * them.
+ *
+ * Built freestanding and linked against the target libc's shared library
+ * (no system headers), as the other dynamic guests. */
+
+#include "kapi.h"
+
+unsigned long getauxval(unsigned long type);
+int mprotect(void *addr, size_t len, int prot);
+
+#define AT_PAGESZ 6
+#define PROT_NONE 0
+#define PROT_READ 1
+#define PROT_WRITE 2
+#define PROT_EXEC 4
+#define MAP_SHARED 1
+#define MAP_PRIVATE 2
+#define MAP_FIXED 0x10
+#define MAP_ANONYMOUS 0x20
+#define PAGE 4096ul
+#define HOST (16 * 1024ul)
+#define EFAULT 14
+#define SIGSEGV 11
+
+static int passed, cases;
+
+static void check(const char *name, int ok, const char *detail, unsigned long value) {
+    cases++;
+    if (ok) {
+        passed++;
+        printf("%s: ok\n", name);
+    } else {
+        printf("%s: %s %#lx\n", name, detail, value);
+    }
+    fflush(0);
+}
+
+/* Whether `*at` (written if `write`) faults: a fork child's access, which
+ * dies of SIGSEGV if it does. */
+static int faults(volatile unsigned char *at, int write) {
+    fflush(0);
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (write)
+            *at = 1;
+        else
+            (void)*at;
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return (status & 0x7f) == SIGSEGV;
+}
+
+/* A host page's worth of 4 KiB pages, on a 16 KiB boundary, each filled
+ * with its own byte. */
+static unsigned char *host_page(void) {
+    unsigned char *m = mmap(0, 2 * HOST, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == (void *)-1)
+        return 0;
+    unsigned char *at = (unsigned char *)(((unsigned long)m + HOST - 1) & ~(HOST - 1));
+    for (int k = 0; k < 4; k++)
+        memset(at + k * PAGE, 0x10 + k, PAGE);
+    return at;
+}
+
+static int all(const unsigned char *at, unsigned char b, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (at[i] != b)
+            return 0;
+    return 1;
+}
+
+static unsigned long counter_at;
+
+static void *count(void *arg) {
+    (void)arg;
+    volatile unsigned long *c = (unsigned long *)counter_at;
+    for (int i = 0; i < 20000; i++) {
+        if (i & 1) {
+            __atomic_fetch_add(c, 1, __ATOMIC_SEQ_CST);
+        } else {
+            unsigned long old = __atomic_load_n(c, __ATOMIC_RELAXED);
+            while (!__atomic_compare_exchange_n(c, &old, old + 1, 1, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
+                ;
+        }
+    }
+    return 0;
+}
+
+/* Clean and invalidate the caches over `[at, at + n)` for code written
+ * there, as __clear_cache does. */
+static void sync_code(unsigned char *at, size_t n) {
+    for (size_t i = 0; i < n; i += 64)
+        __asm__ volatile("dc cvau, %0" ::"r"(at + i) : "memory");
+    __asm__ volatile("dsb ish" ::: "memory");
+    for (size_t i = 0; i < n; i += 64)
+        __asm__ volatile("ic ivau, %0" ::"r"(at + i) : "memory");
+    __asm__ volatile("dsb ish\n isb" ::: "memory");
+}
+
+/* The cases on host page `h`, its pages 1 read-only and 2 inaccessible,
+ * 0 and 3 writable: in this process or a fork child's copy. */
+static int mixed_ok(unsigned char *h) {
+    h[0] = 0x55;
+    h[3 * PAGE + 7] = 0x66;
+    return h[0] == 0x55 && h[3 * PAGE + 7] == 0x66 && all(h + PAGE, 0x11, PAGE);
+}
+
+int main(void) {
+    check("page size", getauxval(AT_PAGESZ) == PAGE, "AT_PAGESZ", getauxval(AT_PAGESZ));
+
+    /* One page replaced at a fixed place. */
+    unsigned char *h = host_page();
+    unsigned char *p = mmap(h + PAGE, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    check("a page replaced", p == h + PAGE && all(h + PAGE, 0, PAGE) && all(h, 0x10, PAGE) && all(h + 2 * PAGE, 0x12, PAGE) &&
+              all(h + 3 * PAGE, 0x13, PAGE),
+          "at", (unsigned long)p);
+
+    /* One page unmapped. */
+    h = host_page();
+    int r = munmap(h + 2 * PAGE, PAGE);
+    check("a page unmapped", r == 0 && faults(h + 2 * PAGE, 0) && all(h + PAGE, 0x11, PAGE) && all(h + 3 * PAGE, 0x13, PAGE),
+          "munmap", (unsigned long)r);
+
+    /* Pages of other protections beside writable ones. */
+    h = host_page();
+    r = mprotect(h + PAGE, PAGE, PROT_READ) | mprotect(h + 2 * PAGE, PAGE, PROT_NONE);
+    check("mixed protections", r == 0 && mixed_ok(h), "mprotect", (unsigned long)r);
+    check("a read-only page", faults(h + PAGE, 1) && !faults(h + PAGE, 0), "page", (unsigned long)(h + PAGE));
+    check("an inaccessible page", faults(h + 2 * PAGE, 0), "page", (unsigned long)(h + 2 * PAGE));
+
+    /* Atomics and exclusives beside the read-only page, from two threads. */
+    counter_at = (unsigned long)(h + 3 * PAGE + 64);
+    *(unsigned long *)counter_at = 0;
+    pthread_t t1, t2;
+    pthread_create(&t1, 0, count, 0);
+    pthread_create(&t2, 0, count, 0);
+    pthread_join(t1, 0);
+    pthread_join(t2, 0);
+    check("atomics beside a read-only page", *(unsigned long *)counter_at == 40000, "count", *(unsigned long *)counter_at);
+
+    /* read(2) into the writable page and into the read-only one. */
+    int fds[2];
+    pipe(fds);
+    write(fds[1], "abcdef", 6);
+    ssize_t n = read(fds[0], h + 3 * PAGE + 128, 3);
+    errno = 0;
+    ssize_t refused = read(fds[0], h + PAGE, 3);
+    int e = errno;
+    check("read into pages beside a read-only one",
+          n == 3 && !memcmp(h + 3 * PAGE + 128, "abc", 3) && refused == -1 && e == EFAULT, "errno", (unsigned long)e);
+    close(fds[0]);
+    close(fds[1]);
+
+    /* A file mapped at a 4 KiB offset. */
+    mkdir("/tmp", 01777);
+    int fd = open("/tmp/smallpages.data", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    static unsigned char data[3 * PAGE];
+    for (int k = 0; k < 3; k++)
+        memset(data + k * PAGE, 0x40 + k, PAGE);
+    write(fd, data, sizeof data);
+    unsigned char *f = mmap(0, PAGE, PROT_READ, MAP_PRIVATE, fd, PAGE);
+    check("a file at a 4 KiB offset", f != (void *)-1 && all(f, 0x41, PAGE), "byte", f != (void *)-1 ? f[0] : 0);
+    close(fd);
+    unlink("/tmp/smallpages.data");
+
+    /* Code in a page beside a writable one. */
+    unsigned char *c = host_page();
+    static const unsigned words[] = {0x52800540, 0xd65f03c0}; /* mov w0, #42; ret */
+    memcpy(c + PAGE, words, sizeof words);
+    sync_code(c + PAGE, sizeof words);
+    r = mprotect(c + PAGE, PAGE, PROT_READ | PROT_EXEC);
+    int (*fn)(void) = (int (*)(void))(c + PAGE);
+    int got = r == 0 ? fn() : -1;
+    c[0] = 1;
+    check("code beside a writable page", got == 42 && c[0] == 1, "returned", (unsigned long)got);
+
+    /* A fork child's copy. */
+    fflush(0);
+    pid_t pid = fork();
+    if (pid == 0) {
+        __atomic_fetch_add((unsigned long *)counter_at, 1, __ATOMIC_SEQ_CST);
+        _exit(mixed_ok(h) && *(unsigned long *)counter_at == 40001 && fn() == 42 ? 0 : 1);
+    }
+    int status = -1;
+    waitpid(pid, &status, 0);
+    check("a fork child's copy", status == 0 && *(unsigned long *)counter_at == 40000, "status", (unsigned long)status);
+
+    printf("%d of %d cases ok\n", passed, cases);
+    return passed == cases ? 0 : 1;
+}

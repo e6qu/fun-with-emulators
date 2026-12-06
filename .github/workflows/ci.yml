@@ -543,6 +543,9 @@ jobs:
           path: /tmp/bench-cache
           key: bench-linux-cache-${{ hashFiles('tools/bench/run.py') }}
       - run: gcc -O2 -static-pie -o bench guests/c/bench.c
+      # The same linked for 4 KiB pages, as some distributions' programs
+      # are: fwe runs it with them (tools/bench/run.py, MICRO_4K).
+      - run: gcc -O2 -static-pie -Wl,-z,max-page-size=4096 -o bench-4k guests/c/bench.c
       # The Vulkan benchmark, for Alpine (it runs in an Alpine root).
       - run: docker run --rm -v "$PWD:/w" -w /w alpine:3.24 sh -c 'apk add -q gcc musl-dev vulkan-headers && gcc -O2 -o vkbench tools/bench/vkbench.c'
       # An X server for the X benchmarks.
@@ -556,6 +559,7 @@ jobs:
           name: bench-linux
           path: |
             bench
+            bench-4k
             vkbench
             linux.json
 
@@ -585,7 +589,7 @@ jobs:
       - run: brew install llvm@22 python@3.14 sqlite git xz openjdk@25 node@24 luajit postgresql@18 xorg-server molten-vk vulkan-tools vulkan-headers pulseaudio
       # The Vulkan benchmark for macOS, with Homebrew's headers.
       - run: clang -O2 -I"$(brew --prefix)/include" -o vkbench-mac tools/bench/vkbench.c
-      - run: chmod +x bench vkbench && python3 tools/bench/run.py macos --fwe target/release/fwe --bench ./bench --native ./bench-mac --brew "$(brew --prefix)" --cache target/bench-cache --roots "$RUNNER_TEMP/bench-roots" --xvfb "$(brew --prefix)/bin/Xvfb" --vkbench ./vkbench --vkbench-native ./vkbench-mac --linux linux.json --out macos.json
+      - run: chmod +x bench bench-4k vkbench && python3 tools/bench/run.py macos --fwe target/release/fwe --bench ./bench --bench-4k ./bench-4k --native ./bench-mac --brew "$(brew --prefix)" --cache target/bench-cache --roots "$RUNNER_TEMP/bench-roots" --xvfb "$(brew --prefix)/bin/Xvfb" --vkbench ./vkbench --vkbench-native ./vkbench-mac --linux linux.json --out macos.json
       # fwe processes that died of a signal during the run, failed or not:
       # a guest program killed by one nobody sent is a bug of fwe's.
       - if: always()

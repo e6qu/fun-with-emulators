@@ -176,7 +176,7 @@ hold 0.5× macOS (unless the directory cache is not planned), and
 
 In M7 PR 6's pull request.
 
-- [ ] `mmap`, `mprotect` and `munmap` at 4 KiB granularity on 16 KiB
+- [x] `mmap`, `mprotect` and `munmap` at 4 KiB granularity on 16 KiB
   pages, 4096 in `AT_PAGESZ` for programs linked for 4 KiB pages (their
   segments aligned to less than 16 KiB): a host page whose
   4 KiB parts hold different contents becomes fwe's, their contents

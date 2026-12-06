@@ -185,6 +185,10 @@ image, is replaced whole; any other directory with files is refused.
   processes, one `fwe` for each Linux process.
 - **Programs that make code as they run** (the JIT compilers of Node.js,
   Java, LuaJIT, Racket, Guile) run natively too ([jit.md](jit.md)).
+- **Page size:** a program sees the Mac's 16 KiB pages, as on Linux on
+  Apple Silicon, unless it was linked for 4 KiB pages (its segments
+  aligned to less, as with `-z max-page-size=4096`): then it gets 4 KiB
+  pages, natively ([4 KiB pages](linux-on-macos.md#4-kib-pages)).
 - **Daemons:** one that detaches outlives the `fwe` command that started
   it, as on Linux. No Linux init or service manager runs; to keep a Linux
   daemon running as a macOS service, a `launchd` job runs `fwe` with the
@@ -210,8 +214,10 @@ For the VM, `fwe` MUST be signed with the hypervisor entitlement
 (Homebrew's and the releases' are) and run on a Mac that offers the
 hypervisor (`sysctl kern.hv_support` prints `1`). Otherwise `fwe` says
 the program needs the hypervisor backend and exits with status 126.
-`fwe --vm` runs every program in the VM, whose pages are 4 KiB, for
-programs that share memory at any 4 KiB offset (upstream gVisor). CI's
+A program linked for 4 KiB pages below 4 GiB runs in the VM too. `fwe
+--vm` runs every program in the VM, whose pages are 4 KiB, for programs
+that share memory at any 4 KiB offset (upstream gVisor), which 4 KiB
+pages natively refuse. CI's
 machines offer no hypervisor, so CI tests the VM backend only on a
 software stand-in for Hypervisor.framework ([roadmap](../ROADMAP.md)).
 

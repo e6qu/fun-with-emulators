@@ -1487,8 +1487,22 @@ mod tests {
             libc::close(a);
             libc::close(c);
             libc::close(s);
-            assert!(!in_use(TCP, port, true));
+            assert!(!in_use(TCP, port, true), "port {port} taken: {}", holders(port));
         }
+    }
+
+    /// The host's TCP sockets on local port `port`, as Linux lists them
+    /// (`/proc/net/tcp` and `tcp6`: state in hex, `06` TIME_WAIT, `0A`
+    /// LISTEN), for a failure's message; none elsewhere.
+    fn holders(port: u16) -> String {
+        let at = format!(":{port:04X}");
+        ["/proc/net/tcp", "/proc/net/tcp6"]
+            .iter()
+            .filter_map(|f| std::fs::read_to_string(f).ok())
+            .flat_map(|t| t.lines().map(str::to_owned).collect::<Vec<_>>())
+            .filter(|l| l.split_whitespace().nth(1).is_some_and(|local| local.ends_with(&at)))
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 
     /// A socket made in a namespace belongs to it whichever namespace the

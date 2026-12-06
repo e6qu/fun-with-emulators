@@ -363,8 +363,9 @@ pub trait Platform {
     /// what the backend knows of code it prepared there goes with it.
     fn code_gone(&mut self, _addr: u64, _len: u64) {}
 
-    /// `[addr, addr + len)` (host addresses) was just mapped or given
-    /// other protections, and the record of mappings says so: a mapping
+    /// `[addr, addr + len)` (guest addresses, where its code runs) was
+    /// just mapped or given other protections, and the record of mappings
+    /// says so: a mapping
     /// of a file's pages code was translated from is noted as theirs (an
     /// instruction cache flush through it is a flush of their code).
     fn jit_mapped(&mut self, _addr: u64, _len: u64) {}
@@ -1331,7 +1332,11 @@ impl<P: Platform> Kernel<P> {
         }
         let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4], regs.x[5]];
         let nr = regs.x[8];
-        let mut result = self.dispatch(nr, args);
+        let mut result = match uaccess::args_for_host(nr, args) {
+            Ok(host) => self.dispatch(nr, host),
+            Err(e) => fwe_abi::err(e),
+        };
+        uaccess::args_done();
         // The descriptors it made and closed, in a table shared with other
         // processes ([`fdgroup`]).
         if fdgroup::active() {
@@ -1820,6 +1825,23 @@ pub unsafe fn blocking_syscall(nr: u64, a: [u64; 6]) -> Option<i64> {
     if syscalls::shares(nr) || syscalls::plain_memory(nr, &a) {
         return None;
     }
+    let a = match uaccess::args_for_host(nr, a) {
+        Ok(a) => a,
+        Err(e) => return Some(fwe_abi::err(e)),
+    };
+    // SAFETY: the caller's, the pointers translated as the host takes
+    // them.
+    let r = unsafe { blocking_syscall_of(nr, a) };
+    uaccess::args_done();
+    r
+}
+
+/// [`blocking_syscall`], its arguments as the host is given them.
+///
+/// # Safety
+///
+/// As [`blocking_syscall`]'s.
+unsafe fn blocking_syscall_of(nr: u64, a: [u64; 6]) -> Option<i64> {
     let _call = fdmarks::Call::begin();
     // A root or working directory another process sharing them changed.
     if fsshare::active()

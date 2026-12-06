@@ -8,11 +8,13 @@ macOS and natively on Linux.
         natively; Lua is built, and the workloads run, in an Alpine 3.24
         container (docker).
 
-    run.py macos --fwe FWE --bench BENCH --native NATIVE --brew PREFIX
-                 --cache DIR --roots DIR --xvfb XVFB [--linux linux.json]
-                 [--no-build] --out macos.json
+    run.py macos --fwe FWE --bench BENCH --bench-4k BENCH4K --native NATIVE
+                 --brew PREFIX --cache DIR --roots DIR --xvfb XVFB
+                 [--linux linux.json] [--no-build] --out macos.json
         On macOS: BENCH (the Linux build) runs under FWE; NATIVE (the same
-        source built for macOS) runs natively. Lua is built with clang under
+        source built for macOS) runs natively; BENCH4K (the Linux build
+        linked for 4 KiB pages) runs under FWE with them, beside NATIVE
+        (MICRO_4K). Lua is built with clang under
         FWE in an Alpine root (guests/alpine/fetch/clang.txt, fetched into
         the --cache DIR and unpacked in the --roots DIR, which no cache
         keeps), and natively with Homebrew's clang of the same release
@@ -275,6 +277,19 @@ MICRO = [
     ("shared memory file's life in /tmp", ["mem", "segment", "/tmp", "2000"], "us"),
 ]
 
+# Micro-benchmarks of a program linked for 4 KiB pages, which fwe runs
+# with them on the Mac's 16 KiB ones (its memory read and written by fwe
+# through a second view, and each 16 KiB page whose 4 KiB parts differ
+# kept by fwe): under fwe, against the same rows of the program natively
+# on macOS. Its system calls hold the system calls' budget.
+MICRO_4K = [
+    ("getpid", ["getpid", "200000"], "ns"),
+    ("pread 4 KiB", ["file", "pread", "100000"], "ns"),
+    ("mmap+munmap", ["file", "mmap", "50000"], "ns"),
+    ("fork+exit+wait", ["fork", "200"], "us"),
+    ("SIGSEGV handled", ["fault", "50000"], "us"),
+]
+
 # Micro-benchmarks of what macOS has no counterpart of: under fwe and on
 # Linux only.
 MICRO_LINUX = [
@@ -332,6 +347,8 @@ BUDGETS = {
     "startup (ms)": 4.0,
     "startup, the host's allocator chosen beforehand (ms)": 3.0,
     "getpid (ns)": 1.5,
+    "getpid, 4 KiB pages (ns)": 1.5,
+    "pread 4 KiB, 4 KiB pages (ns)": 1.5,
     "getppid (ns)": 1.5,
     "getppid, 3 threads (ns)": 1.5,
     "fstat, 3 threads (ns)": 1.5,
@@ -742,6 +759,22 @@ def micro(prefix, bench):
     return r
 
 
+def micro_4k(fwe, guest, native):
+    """MICRO_4K's rows: `guest`, linked for 4 KiB pages, under fwe (`fwe`
+    its command) and `native` natively, their rounds taken in turn."""
+    ours, theirs = {}, {}
+    for name, args, unit in MICRO_4K:
+        a, b = [], []
+        for _ in range(MICRO_ROUNDS):
+            a.append(run_bench(fwe, guest, args))
+            b.append(run_bench([], native, args))
+        row = f"{name}, 4 KiB pages ({unit})"
+        print(f"{row}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in a)
+              + ", natively " + ", ".join(f"{t:.4g}" for t in b), file=sys.stderr)
+        ours[row], theirs[row] = min(a), min(b)
+    return ours, theirs
+
+
 def micro_pair(fwe, guest, native):
     """The micro-benchmarks under fwe (`fwe` its command, `guest` the Linux
     build) and natively (`native`), their rounds taken in turn: a runner's
@@ -926,6 +959,9 @@ def macos(a):
         r = subprocess.run(fwe + [a.bench] + args, env=env, capture_output=True, text=True)
         print(r.stderr, file=sys.stderr)
     ours, theirs = micro_pair(fwe, a.bench, a.native)
+    small_ours, small_theirs = micro_4k(fwe, a.bench_4k, a.native)
+    ours.update(small_ours)
+    theirs.update(small_theirs)
     # Where the file calls' time goes under fwe, for the log.
     for name, args, _ in MICRO:
         if args[0] == "file":
@@ -2913,6 +2949,8 @@ def main():
     mc = sub.add_parser("macos")
     mc.add_argument("--fwe", required=True)
     mc.add_argument("--bench", required=True)
+    mc.add_argument("--bench-4k", required=True,
+                    help="BENCH linked for 4 KiB pages: run under fwe with them")
     mc.add_argument("--native", required=True)
     mc.add_argument("--cache", required=True, help="where downloads are kept")
     mc.add_argument("--roots", required=True,

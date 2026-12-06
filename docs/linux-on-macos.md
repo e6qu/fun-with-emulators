@@ -70,11 +70,11 @@ the first three differently and share the rest:
 |---|---|---|
 | Runs | every PIE; `ET_EXEC` images linked at or above 4 GiB; static ones linked below it whose link kept its relocations (moved) | other non-PIE executables linked below 4 GiB; under `--vm`, every program of the run |
 | Guest code | in the `fwe` process, a few instructions rewritten ([Which instructions get translated](#which-instructions-get-translated-and-how)); code made at run time translated | unmodified, at EL0 in a Hypervisor.framework VM with an address space of its own ([How the VM is used](#how-the-vm-is-actually-used)) |
-| Page size the guest sees | 16 KiB (the host's) | 4 KiB |
+| Page size the guest sees | 16 KiB (the host's); 4 KiB for a program linked for them ([4 KiB pages](#4-kib-pages)) | 4 KiB |
 | Guest addresses | host addresses | host addresses, except fixed-address ranges outside the memory set aside for the VM (the *slab*), such as a low-linked image, which are translated |
 | A system call | a function call into fwe's gate | a VM exit |
 | Host signals reach the guest | the handler rewrites the interrupted guest context | the handler stops the vCPU, the run loop delivers |
-| Pointer arguments | copies that fail with `EFAULT` rather than crash | checked against the guest's mappings, turned into host addresses ([Pages and translation](#pages-and-translation)) |
+| Pointer arguments | copies that fail with `EFAULT` rather than crash; with 4 KiB pages, also checked against the guest's mappings and turned into addresses of fwe's view of its memory | checked against the guest's mappings, turned into host addresses ([Pages and translation](#pages-and-translation)) |
 | The `mmap` family | host `mmap`, `mprotect`, `munmap` at the guest's addresses | the slab's pages and fwe's stage-1 page tables; a `MAP_SHARED` segment is a host `mmap` |
 | A new thread | a host thread | a host thread with a vCPU of its own |
 | `fork`, `vfork` | host `fork` ([fork](#fork)) | a fresh fwe process, sent the parent's memory and kernel state |
@@ -125,7 +125,7 @@ changed to match: 64-bit pointers in data, addresses built in code from
 ### How fwe decides
 
 A non-PIE executable whose lowest loaded page lies below 4 GiB, and that
-cannot be moved above it, runs in the VM (`vm_reason` in
+cannot be moved above it or is linked for 4 KiB pages, runs in the VM (`vm_reason` in
 `crates/native/src/lib.rs`; `--strace` says why); every other program
 runs natively:
 
@@ -136,7 +136,7 @@ flowchart TD
     elf -- "ET_DYN (PIE)" --> native["native: placed two thirds<br/>up the address space"]
     elf -- "ET_EXEC" --> where{"lowest page<br/>below 4 GiB?"}
     where -- no --> native2["native: at its link address"]
-    where -- yes --> moves{"static,<br/>relocations kept?"}
+    where -- yes --> moves{"static, relocations kept,<br/>16 KiB pages or more?"}
     moves -- yes --> native3["native: moved 1 TiB higher"]
     moves -- no --> vm["VM: Hypervisor.framework"]
 ```
@@ -147,6 +147,8 @@ flowchart TD
 | static PIE | `musl-gcc -static-pie`, Rust's `+crt-static` with PIE | native |
 | static non-PIE linked at or above 4 GiB | fwe's test guests, linked at 1 TiB (`--image-base=0x10000000000`) | native |
 | static non-PIE linked below 4 GiB, relocations kept (`--emit-relocs`) | fwe's `lowlinked` test guest, at `0x200000` | native, moved |
+| PIE linked for 4 KiB pages (`-z max-page-size=4096`) | fwe's `smallpages` test guest | native, with 4 KiB pages |
+| non-PIE linked for 4 KiB pages below 4 GiB | | VM |
 | non-PIE linked below 4 GiB, dynamic | Debian's `python3.13` and GCC, at `0x400000` | VM |
 | non-PIE linked below 4 GiB, static, no relocations kept | static Go programs at `0x10000`; fwe's `rust-low` test guests | VM |
 
@@ -1129,7 +1131,7 @@ flowchart LR
 
 | | Linux | macOS | fwe |
 |---|---|---|---|
-| Page size | 4 KiB on most arm64 kernels; 16 and 64 KiB exist | 16 KiB | native: the host's 16 KiB, reported in `AT_PAGESZ` (the arm64 ABI allows it); VM: 4 KiB |
+| Page size | 4 KiB on most arm64 kernels; 16 and 64 KiB exist | 16 KiB | native: the host's 16 KiB, reported in `AT_PAGESZ` (the arm64 ABI allows it), or 4 KiB for a program linked for them ([4 KiB pages](#4-kib-pages)); VM: 4 KiB |
 | Translation | one stage, the kernel's tables | one stage, XNU's pmap | native: XNU's; VM: fwe's stage 1 and the framework's stage 2 |
 
 Natively, a guest address is a host address. In the VM both stages are
@@ -1153,6 +1155,55 @@ buffer that runs over the edge of a translated range has no single host
 address: a `read`, `write`, `pread64` or `pwrite64` of a file, pipe or
 stream is cut where the range ends, a shorter count the program goes on
 from, as Linux can return; any other such call fails with `EINVAL`.
+
+#### 4 KiB pages
+
+- **Linux:** most arm64 kernels have 4 KiB pages. A program linked for
+  them (its segments aligned to 4 KiB, `-z max-page-size=4096`) maps,
+  protects and unmaps 4 KiB at a time, at any file offset that is a
+  multiple of 4 KiB. Linux on Apple Silicon has 16 KiB pages and cannot
+  run it.
+- **macOS:** `mmap`, `mprotect` and `munmap` take whole 16 KiB pages,
+  and file offsets that are multiples of 16 KiB.
+- **fwe:** a program whose segments are aligned to less than 16 KiB runs
+  natively with 4 KiB pages (`crates/native/src/small.rs`):
+  - `AT_PAGESZ` is 4096, and the address space is 39 bits (512 GiB), a
+    configuration Linux on arm64 has: the program two thirds of the way
+    up, the stack at the top, mappings placed down from below it, each
+    against the one before, as Linux places them.
+  - Each 16 KiB host page holds four guest pages. Private memory
+    (anonymous, or a file's, copied in from any 4 KiB offset) is fwe's
+    own; a shared mapping (of a file or of shared memory) has its host
+    pages to itself, its file offset matching its address within 16 KiB.
+    A layout that puts a shared mapping elsewhere, or beside another
+    mapping in a host page, fails with `EINVAL`, its reason noted in the
+    trace.
+  - A host page whose 4 KiB parts' protections differ gets the
+    strictest: what every part allows, and no access at all where one
+    part is writable and another not. An access a part allows that its
+    host page refuses faults, and fwe carries the instruction out (a
+    load, store or atomic; an exclusive pair as a compare-and-swap) on a
+    second view of the memory, then goes on past it.
+  - The second view, 4 TiB above, maps all of the guest's memory
+    readable and writable. fwe's copies of guest memory, and the host
+    calls given guest buffers, go through it after checking the guest's
+    own protections: a `read` into a writable 4 KiB page beside a
+    read-only one fills it, and one into the read-only page fails with
+    `EFAULT`.
+  - The host never runs a guest page: all of the program's code runs by
+    translation ([Code made executable at run time](#code-made-executable-at-run-time-translated)),
+    each block within its 4 KiB page.
+  - A `fork` child makes its own second view; an `execve` of a program
+    of the other page size starts a fresh fwe.
+- **In the VM, with the reason `--strace` gives:** a program linked for
+  4 KiB pages below 4 GiB (4 KiB pages natively span 512 GiB, below
+  where fwe moves a low-linked program), and, under `--vm`, a program
+  that shares memory at 4 KiB offsets the native layout refuses
+  (upstream gVisor).
+
+Every access to a host page whose parts are writable and not is a fault
+fwe completes, some microseconds each; the benchmarks' rows marked
+"4 KiB pages" measure the calls and faults of such a program.
 
 #### The mmap family
 

@@ -1907,7 +1907,7 @@ fn pointer_ok(n: u64, i: usize, a: &[u64; 6]) -> bool {
     if path {
         return uaccess::read_cstr(p, uaccess::PATH_MAX).is_ok();
     }
-    let (len, write) = host_buffer(n, i, a).unwrap_or((1, false));
+    let (len, write) = uaccess::host_buffer_arg(n, i, a).unwrap_or((1, false));
     mem::prepare_access(p, len.max(PAGE));
     // `ioctl`'s argument is a pointer only for some requests: translated,
     // and fetched for a vfork child, but not refused.
@@ -1919,7 +1919,7 @@ fn pointer_ok(n: u64, i: usize, a: &[u64; 6]) -> bool {
 /// for it. (Paths and structures the kernel copies are split where they
 /// cross; see `uaccess`.)
 fn one_host_range(n: u64, i: usize, a: &[u64; 6]) -> bool {
-    host_buffer(n, i, a).is_none_or(|(len, _)| !uaccess::crosses(a[i], len))
+    uaccess::host_buffer_arg(n, i, a).is_none_or(|(len, _)| !uaccess::crosses(a[i], len))
 }
 
 /// Whether descriptor `fd` is a socket whose messages a shorter read
@@ -1939,25 +1939,6 @@ fn datagram(fd: i32) -> bool {
         )
     };
     r == 0 && kind != libc::SOCK_STREAM
-}
-
-/// Pointer argument `i` of system call `n` as a buffer of known length the
-/// host is given whole: its length, and whether the host writes it.
-fn host_buffer(n: u64, i: usize, a: &[u64; 6]) -> Option<(u64, bool)> {
-    Some(match (n, i) {
-        (nr::READ | nr::PREAD64 | nr::GETDENTS64 | nr::RECVFROM, 1) => (a[2], true),
-        (nr::WRITE | nr::PWRITE64 | nr::SENDTO, 1) => (a[2], false),
-        (nr::READLINKAT, 2) => (a[3], true),
-        (nr::GETCWD | nr::GETRANDOM, 0) => (a[1], true),
-        (nr::SETSOCKOPT, 3) => (a[4], false),
-        // The length is what the word at `optlen` says.
-        (nr::GETSOCKOPT, 3) => (uaccess::read::<u32>(a[4]).map_or(0, u64::from), true),
-        (nr::GETSOCKOPT, 4) => (4, true),
-        // A struct itimerval.
-        (nr::SETITIMER, 1) => (32, false),
-        (nr::SETITIMER, 2) | (nr::GETITIMER, 1) => (32, true),
-        _ => return None,
-    })
 }
 
 /// Run the system call in `regs` (number in `x8`), leaving its result and
@@ -1998,12 +1979,7 @@ fn syscall(vcpu: &Vcpu, regs: &mut Regs) {
     // names that this process does not hold, fetched.
     KERNEL.before_call(n, &args);
     // The kernel and the host see host addresses for guest pointers.
-    let mask = match n {
-        nr::FUTEX => uaccess::futex_pointer_args(args[1]),
-        nr::FCNTL => uaccess::fcntl_pointer_args(args[1]),
-        nr::PRCTL => uaccess::prctl_pointer_args(args[0]),
-        _ => uaccess::pointer_args(n),
-    };
+    let mask = uaccess::call_pointer_args(n, &args);
     // Guest pointers the host is given are guest memory, or the call fails
     // with `EFAULT`: the host's
     // memory behind them is accessible either way (see `mem`). A vfork
