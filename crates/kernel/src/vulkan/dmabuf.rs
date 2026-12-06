@@ -45,7 +45,7 @@ use crate::uaccess;
 use fwe_abi::errno;
 use std::collections::BTreeMap;
 use std::ffi::CStr;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -859,6 +859,125 @@ pub(crate) fn wait_for_writes(fd: i32) -> Result<(), i32> {
     Ok(())
 }
 
+/// `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` of dma-buf `fd`: a sync file
+/// signaled once the work submitted so far that writes it, by every
+/// process, is done (work submitted later is not waited for).
+pub(crate) fn export_sync(fd: i32) -> Result<i32, i32> {
+    let (object, _) = crate::dmabuf::object(fd)?;
+    let record = Writes::of(object.as_fd(), false)?;
+    // Each living process's slot and the count it is to reach.
+    let wanted: Vec<(usize, u64, u64, u64)> = slots(&record)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let pid = s.pid.load(Ordering::Acquire);
+            let start = s.start.load(Ordering::Acquire);
+            let want = s.submitted.load(Ordering::Acquire);
+            (pid != 0 && pid != CLAIMING && s.done.load(Ordering::Acquire) < want)
+                .then_some((i, pid, start, want))
+        })
+        .collect();
+    if wanted.is_empty() {
+        return crate::syncfile::signaled();
+    }
+    let (out, signal) = crate::syncfile::create()?;
+    let me = crate::sysvipc::me();
+    let own = wanted.iter().all(|&(_, pid, start, _)| (pid as i32, start) == me);
+    let id = own.then(|| crate::syncfile::id(out)).flatten();
+    if let Some(id) = id {
+        OWN_WORK.lock().unwrap_or_else(|e| e.into_inner()).insert(id);
+    }
+    let waited = std::thread::Builder::new().name("fwe-syncfile".into()).spawn(move || {
+        let s = slots(&record);
+        for (i, pid, start, want) in wanted {
+            let slot = &s[i];
+            loop {
+                let done = slot.done.load(Ordering::Acquire);
+                if done >= want
+                    || slot.pid.load(Ordering::Acquire) != pid
+                    || !crate::procreg::alive_kept((pid as i32, start))
+                {
+                    break;
+                }
+                crate::shared::guest_wait_word(
+                    &slot.done,
+                    done,
+                    std::time::Duration::from_millis(10),
+                );
+            }
+        }
+        if let Some(id) = id {
+            OWN_WORK.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        }
+        signal.signal();
+    });
+    if waited.is_err() {
+        crate::syscalls::close_fd(out, &crate::creds::Creds::default());
+        return Err(errno::ENOMEM);
+    }
+    Ok(out)
+}
+
+/// Sync files of this process's that stand for its own work alone, not yet
+/// done (by [`crate::syncfile::id`]): work its device's queue does in the
+/// order submitted, so that a later submission on it needs no wait for
+/// them ([`own_work`]).
+static OWN_WORK: std::sync::Mutex<std::collections::BTreeSet<(u64, u64)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether sync file `fd` stands for this process's own work on the GPU
+/// alone (one [`export_sync`] made).
+pub(super) fn own_work(fd: i32) -> bool {
+    crate::syncfile::id(fd)
+        .is_some_and(|id| OWN_WORK.lock().unwrap_or_else(|e| e.into_inner()).contains(&id))
+}
+
+/// `DMA_BUF_IOCTL_IMPORT_SYNC_FILE` of dma-buf `fd`: the work sync file
+/// `sync` stands for counts as this process's writing it, so that its
+/// readers wait for it.
+pub(crate) fn import_sync(fd: i32, sync: i32) -> Result<(), i32> {
+    let (object, _) = crate::dmabuf::object(fd)?;
+    // A descriptor no poll can tell of is no sync file.
+    let ready = crate::syncfile::wait(sync, 0)?;
+    let record = Arc::new(Writes::of(object.as_fd(), true)?);
+    let Some(slot) = own_slot(slots(&record)) else { return Err(errno::ENOSPC) };
+    let n = slot.submitted.fetch_add(1, Ordering::AcqRel) + 1;
+    // Done now if the work before it is: else marked by a thread of its
+    // own, not holding up the caller until the GPU's work is.
+    let follows = slot.done.load(Ordering::Acquire) + 1 >= n;
+    let counted = vec![(record, n)];
+    if ready && follows {
+        mark_done(counted);
+        return Ok(());
+    }
+    // Marked done however the wait ends: a count left owed would hold up
+    // every count after it.
+    let owed = Owed(Some(counted));
+    // Waited for by a thread of its own, on fwe's own descriptor of it.
+    let held = crate::fdtable::dup_reserved(sync)?;
+    // SAFETY: the descriptor just made, owned by the thread from now on.
+    let held = unsafe { std::os::fd::OwnedFd::from_raw_fd(held) };
+    std::thread::Builder::new()
+        .name("fwe-syncfile".into())
+        .spawn(move || {
+            let _ = crate::syncfile::wait(held.as_raw_fd(), -1);
+            drop(owed);
+        })
+        .map(|_| ())
+        .map_err(|_| errno::ENOMEM)
+}
+
+/// Counts marked done as they are dropped.
+struct Owed(Option<Counted>);
+
+impl Drop for Owed {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.take() {
+            mark_done(c);
+        }
+    }
+}
+
 /// A queue submission (`vkQueueSubmit`, `vkQueueSubmit2`,
 /// `vkQueueBindSparse`) on a device with dma-buf memory: first the
 /// others' writes of that memory waited for, then the submission counted
@@ -870,18 +989,23 @@ fn submit(
 ) -> Result<u64, i32> {
     let queue = w[0];
     let device = objects::parent(queue);
+    QUEUES.lock().unwrap_or_else(|e| e.into_inner()).insert(device, queue);
     let records: Vec<Arc<Writes>> = read(&MEMORIES)
         .values()
         .filter(|m| m.device == device)
         .filter_map(|m| m.record.clone())
         .collect();
     if records.is_empty() {
+        let _queue = SUBMITTING.lock().unwrap_or_else(|e| e.into_inner());
         return next(w);
     }
     for r in &records {
         wait_slots(slots(r), true, None);
     }
-    let r = next(w)?;
+    let r = {
+        let _queue = SUBMITTING.lock().unwrap_or_else(|e| e.into_inner());
+        next(w)?
+    };
     if r as u32 as i32 != result::SUCCESS {
         return Ok(r);
     }
@@ -892,20 +1016,111 @@ fn submit(
             counted.push((rec, n));
         }
     }
-    mark_when_done(driver, device, queue, counted);
+    follow(driver, device, queue, None, counted, Vec::new());
     Ok(r)
 }
 
 /// What a fence's signal marks done: each record and its count.
 type Counted = Vec<(Arc<Writes>, u64)>;
 
+/// Held by each submission to a queue: fwe's own submissions
+/// ([`submit_empty`]) are made on threads of the program's (Zink submits
+/// on one thread and imports sync files on another), and a queue is to be
+/// used by one thread at a time.
+static SUBMITTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The queue of each device its work was last submitted to.
+static QUEUES: std::sync::Mutex<BTreeMap<u64, u64>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// A queue of `device`'s for fwe's own submissions: the one its work was
+/// last submitted to, or its first queue (family 0, index 0), where every
+/// driver fwe runs on has its graphics queue.
+fn queue_of(driver: &Driver, device: u64) -> Option<u64> {
+    if let Some(&q) = QUEUES.lock().unwrap_or_else(|e| e.into_inner()).get(&device) {
+        return Some(q);
+    }
+    let mut queue = 0u64;
+    let _ = device_call(
+        driver,
+        device,
+        cmd::vkGetDeviceQueue,
+        &[device, 0, 0, &mut queue as *mut u64 as u64],
+    );
+    (queue != 0).then_some(queue)
+}
+
+/// `VK_STRUCTURE_TYPE_SUBMIT_INFO`, and `VK_PIPELINE_STAGE_ALL_COMMANDS_BIT`.
+const SUBMIT_INFO: u64 = 4;
+const ALL_COMMANDS: u32 = 0x1_0000;
+
+/// A submission of no work to `queue` of `device`, which waits for
+/// semaphore `wait` and signals `signal` (each if not 0), with `fence`
+/// (or none, 0): whether the driver took it.
+fn submit_empty(
+    driver: &Driver,
+    device: u64,
+    queue: u64,
+    wait: u64,
+    signal: u64,
+    fence: u64,
+) -> bool {
+    let stage = ALL_COMMANDS;
+    let (waits, signals) = ([wait], [signal]);
+    // `VkSubmitInfo`, word by word: its type, no chain; the waits, their
+    // stages; no command buffers; the signals.
+    let info: [u64; 9] = [
+        SUBMIT_INFO,
+        0,
+        u64::from(wait != 0),
+        waits.as_ptr() as u64,
+        &stage as *const u32 as u64,
+        0,
+        0,
+        u64::from(signal != 0),
+        signals.as_ptr() as u64,
+    ];
+    let _queue = SUBMITTING.lock().unwrap_or_else(|e| e.into_inner());
+    let r =
+        device_call(driver, device, cmd::vkQueueSubmit, &[queue, 1, info.as_ptr() as u64, fence]);
+    r.is_ok_and(|r| r as u32 as i32 == result::SUCCESS)
+}
+
+/// Semaphore `semaphore` of `device` signaled by the queue at once (its
+/// payload imported from a sync file signaled already): whether it was.
+pub(super) fn signal_now(driver: &Driver, device: u64, semaphore: u64) -> bool {
+    queue_of(driver, device)
+        .is_some_and(|queue| submit_empty(driver, device, queue, 0, semaphore, 0))
+}
+
+/// Once the work submitted so far to `device`'s queue is done, and with it
+/// what signals semaphore `wait` (whose signal this takes, as an export of
+/// its payload does): sync files `signals` signaled.
+pub(super) fn after_work(
+    driver: &Driver,
+    device: u64,
+    wait: u64,
+    signals: Vec<crate::syncfile::Signal>,
+) {
+    match queue_of(driver, device) {
+        Some(queue) => follow(driver, device, queue, Some(wait), Vec::new(), signals),
+        // No queue, so no work: done.
+        None => signals.into_iter().for_each(crate::syncfile::Signal::signal),
+    }
+}
+
+/// What follows a fence of fwe's: the counts it marks done and the sync
+/// files it signals.
+type Followed = (u64, Counted, Vec<crate::syncfile::Signal>);
+
 /// A device's thread of fwe's that marks submitted work done: each
 /// submission is followed by an empty one with a fence of fwe's on its
 /// queue, signaled once the queue finished all before it; the thread waits
-/// for the fences in turn and marks each submission's count done.
+/// for the fences in turn, marks each submission's count done and signals
+/// the sync files that wait for it.
 struct Completer {
-    /// The fences to wait for and what each marks; `None` ends the thread.
-    send: std::sync::mpsc::Sender<Option<(u64, Counted)>>,
+    /// The fences to wait for and what follows each; `None` ends the
+    /// thread.
+    send: std::sync::mpsc::Sender<Option<Followed>>,
     /// Fences waited for, to use again.
     free: Arc<std::sync::Mutex<Vec<u64>>>,
     thread: std::thread::JoinHandle<()>,
@@ -914,10 +1129,19 @@ struct Completer {
 static COMPLETERS: std::sync::Mutex<BTreeMap<u64, Completer>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-/// Mark `counted` done.
+/// Mark `counted` done, each count once the one before it is: the work a
+/// sync file imported into a dma-buf counts, and can be done after work
+/// submitted later ([`import_sync`]).
 fn mark_done(counted: Counted) {
     for (map, n) in counted {
         if let Some(s) = own_slot(slots(&map)) {
+            loop {
+                let done = s.done.load(Ordering::Acquire);
+                if done + 1 >= n {
+                    break;
+                }
+                crate::shared::guest_wait_word(&s.done, done, std::time::Duration::from_millis(10));
+            }
             s.done.fetch_max(n, Ordering::AcqRel);
             crate::shared::wake_word(&s.done);
         }
@@ -926,14 +1150,14 @@ fn mark_done(counted: Counted) {
 
 /// Device `device`'s thread, made.
 fn completer(device: u64) -> Option<Completer> {
-    let (send, recv) = std::sync::mpsc::channel::<Option<(u64, Counted)>>();
+    let (send, recv) = std::sync::mpsc::channel::<Option<Followed>>();
     let free = Arc::new(std::sync::Mutex::new(Vec::new()));
     let back = free.clone();
     let thread = std::thread::Builder::new()
         .name("fwe-dmabuf".into())
         .spawn(move || {
             let Ok(driver) = super::driver::get() else { return };
-            while let Ok(Some((fence, counted))) = recv.recv() {
+            while let Ok(Some((fence, counted, signals))) = recv.recv() {
                 // One fence, all of them, no timeout.
                 let fences = [fence];
                 let _ = device_call(
@@ -943,6 +1167,7 @@ fn completer(device: u64) -> Option<Completer> {
                     &[device, 1, fences.as_ptr() as u64, 1, u64::MAX],
                 );
                 mark_done(counted);
+                signals.into_iter().for_each(crate::syncfile::Signal::signal);
                 let _ = device_call(
                     driver,
                     device,
@@ -957,9 +1182,17 @@ fn completer(device: u64) -> Option<Completer> {
 }
 
 /// Follow the submission just made on `queue` (of `device`) with an empty
-/// one and a fence of fwe's, whose signal marks `counted` done; where
-/// there is no fence or thread for it, the queue is waited for here.
-fn mark_when_done(driver: &Driver, device: u64, queue: u64, counted: Counted) {
+/// one (waiting for semaphore `wait`, if any) and a fence of fwe's, whose
+/// signal marks `counted` done and signals `signals`; where there is no
+/// fence or thread for it, the queue is waited for here.
+fn follow(
+    driver: &Driver,
+    device: u64,
+    queue: u64,
+    wait: Option<u64>,
+    counted: Counted,
+    signals: Vec<crate::syncfile::Signal>,
+) {
     let mut all = COMPLETERS.lock().unwrap_or_else(|e| e.into_inner());
     if !all.contains_key(&device)
         && let Some(c) = completer(device)
@@ -979,8 +1212,7 @@ fn mark_when_done(driver: &Driver, device: u64, queue: u64, counted: Counted) {
             );
             (r.is_ok_and(|r| r as u32 as i32 == result::SUCCESS) && fence != 0).then_some(fence)
         })?;
-        let r = device_call(driver, device, cmd::vkQueueSubmit, &[queue, 0, 0, fence]);
-        if r.is_ok_and(|r| r as u32 as i32 == result::SUCCESS) {
+        if submit_empty(driver, device, queue, wait.unwrap_or(0), 0, fence) {
             Some((c, fence))
         } else {
             c.free.lock().unwrap_or_else(|e| e.into_inner()).push(fence);
@@ -989,12 +1221,16 @@ fn mark_when_done(driver: &Driver, device: u64, queue: u64, counted: Counted) {
     });
     match fenced {
         Some((c, fence)) => {
-            let _ = c.send.send(Some((fence, counted)));
+            let _ = c.send.send(Some((fence, counted, signals)));
         }
         None => {
             drop(all);
+            if let Some(w) = wait {
+                submit_empty(driver, device, queue, w, 0, 0);
+            }
             let _ = device_call(driver, device, cmd::vkQueueWaitIdle, &[queue]);
             mark_done(counted);
+            signals.into_iter().for_each(crate::syncfile::Signal::signal);
         }
     }
 }
@@ -1002,6 +1238,7 @@ fn mark_when_done(driver: &Driver, device: u64, queue: u64, counted: Counted) {
 /// Device `device` goes: its thread ends once the work under way is done,
 /// and its fences and Metal device are forgotten.
 pub(super) fn stop(driver: &Driver, device: u64) {
+    QUEUES.lock().unwrap_or_else(|e| e.into_inner()).remove(&device);
     let gone = COMPLETERS.lock().unwrap_or_else(|e| e.into_inner()).remove(&device);
     if let Some(c) = gone {
         let _ = device_call(driver, device, cmd::vkDeviceWaitIdle, &[device]);

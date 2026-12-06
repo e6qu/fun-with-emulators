@@ -1795,6 +1795,9 @@ impl Fs {
         if crate::landlock::is_ruleset(fd) {
             return b"anon_inode:[landlock-ruleset]".to_vec();
         }
+        if crate::syncfile::is(fd) {
+            return b"anon_inode:sync_file".to_vec();
+        }
         if let Some(name) = crate::specialfd::anon_name(fd) {
             return format!("anon_inode:{name}").into_bytes();
         }

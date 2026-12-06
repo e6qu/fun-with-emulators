@@ -130,9 +130,8 @@ EXCLUDED_EXTENSIONS = {
     "VK_KHR_present_mode_fifo_latest_ready",
     "VK_EXT_present_mode_fifo_latest_ready",
     # External objects of other systems (descriptors, Metal objects); memory
-    # by descriptor, dma-bufs and their layouts are fwe's own (external.rs,
-    # dmabuf.rs).
-    "VK_KHR_external_semaphore_fd",
+    # by descriptor, dma-bufs and their layouts, and semaphores' sync files
+    # are fwe's own (external.rs, dmabuf.rs, syncfile.rs).
     "VK_KHR_external_fence_fd",
     "VK_EXT_external_memory_host",
     "VK_EXT_metal_objects",
@@ -197,6 +196,12 @@ HOST_SPECIAL = {
     "vkBindImageMemory",
     "vkBindImageMemory2",
     "vkBindImageMemory2KHR",
+    # Semaphores' sync files, fwe's own (syncfile.rs).
+    "vkCreateSemaphore",
+    "vkGetSemaphoreFdKHR",
+    "vkImportSemaphoreFdKHR",
+    "vkGetPhysicalDeviceExternalSemaphoreProperties",
+    "vkGetPhysicalDeviceExternalSemaphorePropertiesKHR",
     # Memory by descriptor, fwe's own, and the handle types the device
     # has for it (external.rs).
     "vkGetMemoryFdKHR",

@@ -18,9 +18,13 @@
 //!
 //! Its calls are Linux's: `DMA_BUF_IOCTL_SYNC` brackets a program's own
 //! reads and writes of its mapping, which wait for what the GPU has yet to
-//! write first; `DMA_BUF_SET_NAME` names it. A sync file (`EXPORT_SYNC_FILE`,
-//! `IMPORT_SYNC_FILE`) fwe has none of: refused with `ENOTTY`, as a kernel
-//! before Linux 6.0 refuses it.
+//! write first; `DMA_BUF_SET_NAME` names it; `DMA_BUF_IOCTL_EXPORT_SYNC_FILE`
+//! gives a sync file ([`crate::syncfile`]) signaled once the work submitted
+//! so far that writes it is done, and `DMA_BUF_IOCTL_IMPORT_SYNC_FILE` makes
+//! the work a sync file stands for this process's writing it, which its
+//! readers then wait for ([`crate::vulkan::dmabuf::export_sync`],
+//! [`crate::vulkan::dmabuf::import_sync`]). fwe counts every access of
+//! the GPU's as a write, so a read's sync file and a write's are the same.
 
 use crate::creds::Creds;
 use fwe_abi::{dmabuf as abi, err, errno};
@@ -132,9 +136,42 @@ pub fn ioctl(fd: i32, req: u64, arg: u64) -> Option<i64> {
                 Err(e) => Err(e),
             }
         }
+        abi::EXPORT_SYNC_FILE => export_sync_file(fd, arg),
+        abi::IMPORT_SYNC_FILE => import_sync_file(fd, arg),
         _ => Err(errno::ENOTTY),
     };
     Some(r.map_or_else(err, |()| 0))
+}
+
+/// The flags of `struct dma_buf_export_sync_file` and
+/// `struct dma_buf_import_sync_file` (`{ u32 flags; s32 fd; }`) at `arg`,
+/// and their descriptor: `EINVAL` unless they name reads, writes or both.
+fn sync_file_arg(arg: u64) -> Result<(u32, i32), i32> {
+    let [flags, fd]: [u32; 2] = crate::uaccess::read(arg)?;
+    if u64::from(flags) & !abi::SYNC_RW != 0 || u64::from(flags) & abi::SYNC_RW == 0 {
+        return Err(errno::EINVAL);
+    }
+    Ok((flags, fd as i32))
+}
+
+/// `DMA_BUF_IOCTL_EXPORT_SYNC_FILE`: a sync file of the work that writes
+/// dma-buf `fd`, its descriptor written back.
+fn export_sync_file(fd: i32, arg: u64) -> Result<(), i32> {
+    let (flags, _) = sync_file_arg(arg)?;
+    let out = crate::vulkan::dmabuf::export_sync(fd)?;
+    if let Err(e) = crate::uaccess::write(arg, [flags, out as u32]) {
+        crate::syscalls::close_fd(out, &Creds::default());
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// `DMA_BUF_IOCTL_IMPORT_SYNC_FILE`: the work of the sync file named
+/// writes dma-buf `fd` (`EINVAL` for a descriptor that is none).
+fn import_sync_file(fd: i32, arg: u64) -> Result<(), i32> {
+    let (_, sync) = sync_file_arg(arg)?;
+    crate::vulkan::dmabuf::import_sync(fd, sync)
+        .map_err(|e| if e == errno::EBADF { errno::EINVAL } else { e })
 }
 
 /// `DMA_BUF_IOCTL_SYNC`: the start of the program's reads or writes of its
@@ -187,7 +224,15 @@ mod tests {
         assert_eq!(ioctl_of(fd, abi::IOCTL_SYNC, &flags(abi::SYNC_RW | abi::SYNC_END)), Some(0));
         assert_eq!(ioctl_of(fd, abi::IOCTL_SYNC, &flags(abi::SYNC_END)), Some(err(errno::EINVAL)));
         assert_eq!(ioctl_of(fd, abi::IOCTL_SYNC, &flags(8 | 1)), Some(err(errno::EINVAL)));
-        assert_eq!(ioctl_of(fd, abi::EXPORT_SYNC_FILE, &[0; 8]), Some(err(errno::ENOTTY)));
+        // Sync files: of no work, signaled; one taken in.
+        let mut exported = [abi::SYNC_RW as u32, u32::MAX];
+        assert_eq!(ioctl(fd, abi::EXPORT_SYNC_FILE, exported.as_mut_ptr() as u64), Some(0));
+        let sync = exported[1] as i32;
+        assert_eq!(crate::syncfile::wait(sync, 0), Ok(true));
+        let import = [abi::SYNC_WRITE as u32, sync as u32];
+        assert_eq!(ioctl(fd, abi::IMPORT_SYNC_FILE, import.as_ptr() as u64), Some(0));
+        assert_eq!(ioctl_of(fd, abi::IMPORT_SYNC_FILE, &[0; 8]), Some(err(errno::EINVAL)));
+        crate::syscalls::close_fd(sync, &Creds::default());
         // Another request, or another descriptor: not a dma-buf's.
         assert_eq!(ioctl_of(fd, 0x5401, &[0; 8]), None);
 

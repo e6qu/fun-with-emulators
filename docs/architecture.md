@@ -2422,9 +2422,21 @@ flowchart TD
       of fwe's waits for a fence after each submission); a submission
       waits for the other processes' work, `DMA_BUF_IOCTL_SYNC` for all
       of it, and the display waits for it, at most a second, before it
-      shows a buffer. `DMA_BUF_SET_NAME` names one; sync files
-      (`EXPORT_SYNC_FILE`, `IMPORT_SYNC_FILE`) are not supported
-      (`ENOTTY`, as before Linux 6.0);
+      shows a buffer. `DMA_BUF_SET_NAME` names one;
+    - sync files (`crates/kernel/src/syncfile.rs`) are pipes whose
+      reading end the guest holds (`anon_inode:sync_file`, polled
+      readable once the work is done) and whose writing end fwe signals.
+      `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` gives one signaled once the
+      record's work counted so far is done; `IMPORT_SYNC_FILE` counts the
+      work of one as the process's writing the dma-buf. The driver offers
+      `VK_KHR_external_semaphore_fd` of `SYNC_FD` handles, as Zink takes a
+      driver with dma-bufs to: a semaphore's export follows the queue's
+      work with a submission of no work that waits for the semaphore and
+      a fence the device's thread signals the file at; an import waits for
+      the file (not for one standing for the process's own work alone,
+      which its queue does first) and signals the semaphore with a
+      submission of no work. fwe's own submissions take a lock every
+      submission takes, as a queue is used by one thread at a time;
   - fwe's display names the node in its `linux-dmabuf` (version 4)
     feedback, with four linear 32-bit formats, and imports a buffer of
     one plane of a linear dma-buf, mapped as a memfd's pool is; another

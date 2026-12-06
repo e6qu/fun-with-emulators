@@ -103,6 +103,8 @@ pub enum Mark {
     Landlock(u32),
     /// fwe's GPU device, open, by its number ([`crate::vulkan::device`]).
     Gpu(u32),
+    /// A sync file ([`crate::syncfile`]).
+    SyncFile,
     /// An interface's setting of the network namespace
     /// (`/proc/sys/net/ipv4/conf/<interface>/<key>`, or IPv6's), opened
     /// for writing: the interface's index (`all` and `default` the
@@ -973,6 +975,7 @@ pub fn save(e: &mut Enc) {
             Some(Mark::Gpu(_)) => 28,
             Some(Mark::NetConf { .. }) => 29,
             Some(Mark::Drm(_)) => 30,
+            Some(Mark::SyncFile) => 31,
         });
         if let Some(Mark::Drm(o)) = rec.mark {
             e.bool(o.kind == crate::vulkan::drm::Kind::Render);
@@ -1085,6 +1088,7 @@ pub fn load(d: &mut Dec) {
             27 => Some(Mark::Landlock(d.u32())),
             28 => Some(Mark::Gpu(crate::vulkan::device::restored(d.u32()))),
             29 => Some(Mark::NetConf { index: d.u32(), key: d.u8() }),
+            31 => Some(Mark::SyncFile),
             30 => Some(Mark::Drm(crate::vulkan::drm::Open {
                 kind: if d.bool() {
                     crate::vulkan::drm::Kind::Render

@@ -59,7 +59,9 @@ pub(super) fn offered() -> Vec<(Vec<u8>, u32)> {
 /// Whether `name` is one of these extensions (fwe's, not the driver's to
 /// enable).
 pub(super) fn is_own(name: &[u8]) -> bool {
-    [DRM, MEMORY_FD].iter().any(|e| e.to_bytes() == name) || super::dmabuf::is_own(name)
+    [DRM, MEMORY_FD].iter().any(|e| e.to_bytes() == name)
+        || super::dmabuf::is_own(name)
+        || super::syncfile::is_own(name)
 }
 
 /// Whether command `index` is one of these extensions' (fwe's to answer,
@@ -70,6 +72,8 @@ pub(super) fn answers(index: usize) -> bool {
         cmd::vkGetMemoryFdKHR,
         cmd::vkGetMemoryFdPropertiesKHR,
         cmd::vkGetImageDrmFormatModifierPropertiesEXT,
+        cmd::vkGetSemaphoreFdKHR,
+        cmd::vkImportSemaphoreFdKHR,
     ]
     .contains(&index)
 }

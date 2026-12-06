@@ -13,7 +13,13 @@
  *   - another process (this program exec'd, the descriptor inherited)
  *     imports it and clears it on the GPU to a second color, which the
  *     first process then reads by its own mapping of the memory, by the
- *     descriptor's, and on the GPU.
+ *     descriptor's, and on the GPU;
+ *   - sync files (VK_KHR_external_semaphore_fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE
+ *     and IMPORT_SYNC_FILE), as Zink keeps a dma-buf's implicit sync: the
+ *     dma-buf's sync file, imported into a semaphore, is waited for by a
+ *     clear to a third color, whose signal semaphore's sync file is
+ *     imported into the dma-buf; a fork child polls that sync file and
+ *     then finds the third color by its mapping, with no sync of its own.
  * Each case prints "NAME: ok", or what it found, and the last line counts
  * them.
  *
@@ -26,6 +32,8 @@ void *dlopen(const char *path, int flags);
 void *dlsym(void *lib, const char *name);
 char *dlerror(void);
 int execv(const char *path, char *const argv[]);
+struct pollfd { int fd; short events, revents; };
+int poll(struct pollfd *fds, unsigned long n, int timeout);
 int dup(int fd);
 ssize_t readlink(const char *path, char *buf, size_t n);
 
@@ -41,6 +49,10 @@ ssize_t readlink(const char *path, char *buf, size_t n);
 #define DMA_BUF_SET_NAME 0x40086201ul
 #define SYNC_READ 1ul
 #define SYNC_END 4ul
+#define DMA_BUF_IOCTL_EXPORT_SYNC_FILE 0xc0086202ul
+#define DMA_BUF_IOCTL_IMPORT_SYNC_FILE 0x40086203ul
+#define SYNC_RW 3u
+#define SYNC_FD 0x10
 
 typedef unsigned long u64;
 typedef void (*vk_fn)(void);
@@ -85,6 +97,13 @@ struct begin_info { int type; const void *next; unsigned flags; const void *inhe
 struct image_barrier { int type; const void *next; unsigned src, dst, old_layout, new_layout, src_queue, dst_queue; u64 image; unsigned range[5]; };
 struct submit_info { int type; const void *next; unsigned waits; const void *wait_list, *stages; unsigned cbs; void *const *cb_list; unsigned signals; const void *signal_list; };
 struct copy_region { u64 offset; unsigned row_length, image_height; unsigned subresource[4]; int image_offset[3]; unsigned extent[3]; };
+struct semaphore_info { int type; const void *next; unsigned flags; };
+struct export_semaphore_info { int type; const void *next; unsigned handles; };
+struct external_semaphore_info { int type; const void *next; unsigned handle; };
+struct external_semaphore_properties { int type; void *next; unsigned export_from, compatible, features; };
+struct import_semaphore_fd { int type; const void *next; u64 semaphore; unsigned flags, handle; int fd; };
+struct semaphore_get_fd { int type; const void *next; u64 semaphore; unsigned handle; };
+struct sync_file_arg { unsigned flags; int fd; };
 
 static int passed, cases;
 
@@ -156,9 +175,10 @@ static int setup(const char *name) {
     unsigned n = 1;
     FN(int (*)(void *, unsigned *, void **), "vkEnumeratePhysicalDevices")(instance, &n, &gpu);
     float priority = 1;
-    const char *extensions[] = {"VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf", "VK_EXT_image_drm_format_modifier"};
+    const char *extensions[] = {"VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf", "VK_EXT_image_drm_format_modifier",
+                                "VK_KHR_external_semaphore_fd"};
     struct queue_info qi = {2, 0, 0, 0, 1, &priority};
-    struct device_info di = {3, 0, 0, 1, &qi, 0, 0, 3, extensions, 0};
+    struct device_info di = {3, 0, 0, 1, &qi, 0, 0, 4, extensions, 0};
     int r = FN(int (*)(void *, const struct device_info *, const void *, void **), "vkCreateDevice")(gpu, &di, 0, &device);
     if (r != 0) {
         printf("device: %d\n", r);
@@ -310,8 +330,9 @@ int main(int argc, char **argv) {
     FN(int (*)(void *, const char *, unsigned *, struct extension *), "vkEnumerateDeviceExtensionProperties")(gpu, 0, &n, extensions);
     int found = 0;
     for (unsigned k = 0; k < n; k++)
-        found += !strcmp(extensions[k].name, "VK_EXT_external_memory_dma_buf") + !strcmp(extensions[k].name, "VK_EXT_image_drm_format_modifier");
-    check("extensions", found == 2, "found", (u64)found);
+        found += !strcmp(extensions[k].name, "VK_EXT_external_memory_dma_buf") + !strcmp(extensions[k].name, "VK_EXT_image_drm_format_modifier") +
+                 !strcmp(extensions[k].name, "VK_KHR_external_semaphore_fd");
+    check("extensions", found == 3, "found", (u64)found);
     struct modifier entries[4];
     memset(entries, 0xff, sizeof entries);
     struct modifier_list list = {1000158000, 0, 4, entries};
@@ -403,6 +424,57 @@ int main(int argc, char **argv) {
     check("its pixels by a mapping", ok, "pixel", seen);
     ok = read_on_gpu(image, pixels) && all_are((unsigned char *)pixels, W * 4, second, &seen);
     check("its pixels on the GPU", ok, "pixel", seen);
+
+    /* Sync files, as Zink keeps the dma-buf's implicit sync. */
+    struct external_semaphore_info esi = {1000076000, 0, SYNC_FD};
+    struct external_semaphore_properties esp = {1000076001, 0, 0, 0, 0};
+    FN(void (*)(void *, const struct external_semaphore_info *, struct external_semaphore_properties *),
+       "vkGetPhysicalDeviceExternalSemaphoreProperties")(gpu, &esi, &esp);
+    check("semaphores as sync files", (esp.features & 0x3) == 0x3 && (esp.compatible & SYNC_FD), "features", esp.features);
+    struct sync_file_arg exported = {SYNC_RW, -1};
+    r = ioctl(fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &exported);
+    snprintf(path, sizeof path, "/proc/self/fd/%d", exported.fd);
+    len = readlink(path, link, sizeof link - 1);
+    link[len > 0 ? len : 0] = 0;
+    check("the dma-buf's sync file", r == 0 && exported.fd >= 0 && !strcmp(link, "anon_inode:sync_file"), link, (u64)exported.fd);
+    struct export_semaphore_info esem = {1000077000, 0, SYNC_FD};
+    struct semaphore_info sem_info = {9, &esem, 0};
+    u64 waited = 0, signaled = 0;
+    FN(int (*)(void *, const struct semaphore_info *, const void *, u64 *), "vkCreateSemaphore")(device, &sem_info, 0, &waited);
+    FN(int (*)(void *, const struct semaphore_info *, const void *, u64 *), "vkCreateSemaphore")(device, &sem_info, 0, &signaled);
+    /* Temporary, as a sync file's import is. */
+    struct import_semaphore_fd import = {1000079000, 0, waited, 0x1, SYNC_FD, exported.fd};
+    r = FN(int (*)(void *, const struct import_semaphore_fd *), "vkImportSemaphoreFdKHR")(device, &import);
+    check("imported into a semaphore", waited && signaled && r == 0, "result", (u64)(unsigned)r);
+    begin();
+    barrier(image, 1);
+    float color[4] = {0.2f, 0.4f, 1.0f, 1};
+    unsigned range[5] = {1, 0, 1, 0, 1};
+    FN(void (*)(void *, u64, unsigned, const float *, unsigned, const unsigned *), "vkCmdClearColorImage")(cb, image, 1, color, 1, range);
+    FN(int (*)(void *), "vkEndCommandBuffer")(cb);
+    unsigned stage = 0x10000;
+    struct submit_info si = {4, 0, 1, &waited, &stage, 1, &cb, 1, &signaled};
+    FN(int (*)(void *, unsigned, const struct submit_info *, u64), "vkQueueSubmit")(queue, 1, &si, 0);
+    struct semaphore_get_fd get = {1000079001, 0, signaled, SYNC_FD};
+    int done_fd = -1;
+    r = FN(int (*)(void *, const struct semaphore_get_fd *, int *), "vkGetSemaphoreFdKHR")(device, &get, &done_fd);
+    struct sync_file_arg handed = {SYNC_RW, done_fd};
+    int handed_r = ioctl(fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &handed);
+    check("the semaphore's sync file into the dma-buf", r == 0 && done_fd >= 0 && handed_r == 0, "result", (u64)(unsigned)handed_r);
+    unsigned third = bgra(0.2f, 0.4f, 1.0f);
+    fflush(0);
+    pid = fork();
+    if (pid == 0) {
+        struct pollfd p = {done_fd, 1 /* POLLIN */, 0};
+        if (poll(&p, 1, 30000) != 1 || !(p.revents & 1))
+            _exit(2);
+        unsigned char *at = mmap(0, layout.offset + layout.size, 1, 1, fd, 0);
+        _exit(at != (void *)-1 && all_are(at + layout.offset, layout.row_pitch, third, &seen) ? 0 : 1);
+    }
+    waitpid(pid, &status, 0);
+    check("the work done once its sync file is", status == 0, "status", (u64)status);
+    ok = read_by_descriptor(fd, &layout, third, &seen);
+    check("its pixels after the sync files", ok, "pixel", seen);
 
 done:
     printf("%d of %d cases ok\n", passed, cases);

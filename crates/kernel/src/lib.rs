@@ -144,6 +144,7 @@ pub mod specialwrite;
 pub mod splice;
 pub mod storenodes;
 mod storeops;
+pub mod syncfile;
 pub mod synthdir;
 mod syscalls;
 pub mod syscpu;
@@ -2455,6 +2456,9 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
         return Some(r);
     }
     if let Some(r) = landlock::io(nr, &a) {
+        return Some(r);
+    }
+    if let Some(r) = syncfile::io(nr, &a) {
         return Some(r);
     }
     if let Some(r) = inotify::io(nr, &a) {

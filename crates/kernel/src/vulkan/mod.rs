@@ -64,6 +64,7 @@ pub mod shaders;
 pub mod spirv;
 #[rustfmt::skip]
 pub mod spirv_grammar;
+pub mod syncfile;
 pub mod transient;
 pub mod xfb;
 
@@ -322,6 +323,7 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
                 list.push((provoking::EXTENSION.to_bytes().to_vec(), provoking::EXTENSION_VERSION));
             }
             list.extend(external::offered());
+            list.push(syncfile::offered());
             list.extend(dmabuf::offered(driver, &host));
             vk(give_extensions(w[2], w[3], &list))
         }
@@ -373,6 +375,13 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
         | cmd::vkQueueSubmit2
         | cmd::vkQueueSubmit2KHR
         | cmd::vkQueueBindSparse => dmabuf::call(driver, index, w, |w| next(driver, index, w)),
+        cmd::vkCreateSemaphore
+        | cmd::vkGetSemaphoreFdKHR
+        | cmd::vkImportSemaphoreFdKHR
+        | cmd::vkGetPhysicalDeviceExternalSemaphoreProperties
+        | cmd::vkGetPhysicalDeviceExternalSemaphorePropertiesKHR => {
+            syncfile::call(driver, index, w, |w| next(driver, index, w))
+        }
         cmd::vkGetPhysicalDeviceExternalBufferProperties
         | cmd::vkGetPhysicalDeviceExternalBufferPropertiesKHR => {
             external::buffer_properties(w).unwrap_or_else(|| plain(driver, index, w))
