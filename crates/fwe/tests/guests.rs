@@ -3696,15 +3696,17 @@ fn datagrams_tell_where_they_were_sent() {
 /// that has it: the options (`SO_GET_FILTER`, `SO_LOCK_FILTER`,
 /// `SO_BPF_EXTENSIONS`, the checks); a Unix datagram socket's filter on
 /// what a fork child sends, a new image sends, and what is sent to it once
-/// passed to another process; an eBPF filter counting in a map the sender
-/// has no descriptor of; an accepted TCP connection with its listener's
-/// filter and lock, bytes held back until it is taken off, bytes trimmed
-/// read in pieces; a listener's filter dropping SYNs, the connection held
-/// until the next SYN after it is taken off, ending at a send timeout or
-/// with `ETIMEDOUT` once `TCP_SYNCNT`'s are spent; UDP filters reading the
-/// IP and UDP headers, dropping and trimming, an eBPF one reading the
-/// packet's protocol and device, one loading it (`BPF_ABS`); and a
-/// netlink socket's.
+/// passed to another process; none on sockets made after a process with
+/// filtered ones was killed (the host gives their handles again); an eBPF
+/// filter counting in a map the sender has no descriptor of; an accepted
+/// TCP connection with its listener's filter and lock, kept when its
+/// connection is dropped, bytes held back until it is taken off, bytes
+/// trimmed read in pieces; a listener's filter dropping SYNs, the
+/// connection held until the next SYN after it is taken off, ending at a
+/// send timeout or with `ETIMEDOUT` once `TCP_SYNCNT`'s are spent; UDP
+/// filters reading the IP and UDP headers, dropping and trimming, an eBPF
+/// one reading the packet's protocol and device, one loading it
+/// (`BPF_ABS`); and a netlink socket's.
 #[test]
 fn socket_filters_are_linuxs() {
     c_guest_prints_on(
@@ -3717,11 +3719,13 @@ fn socket_filters_are_linuxs() {
          checked: no return -22, unknown ancillary -22, protocol 0\n\
          child sent: 2 2\n\
          from a fork child: k1\n\
+         made after a filtered process was killed: filtered 0\n\
          after execve: k2\n\
          passed: k3\n\
          eBPF on a Unix socket: attached 0, dump -13, counted 2 by a process without the map\n\
          received: a b\n\
          accepted: filter of 10, locked 1\n\
+         dropped: 0, filter of 10, locked 1\n\
          held back: ready 0, receive -11; taken off 0: ready 1, got xdata\n\
          trimmed: abc def gh\n\
          UDP: attached 0\n\

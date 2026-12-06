@@ -2583,11 +2583,13 @@ pub fn closed(fd: i32) {
     flush_corked(fd);
 }
 
-/// A new socket is descriptor `fd` (made, accepted or received): what fwe
-/// keeps of a socket starts empty, whatever a socket that had the number
-/// left (one closed out of fwe's sight).
+/// A new socket is descriptor `fd` (made or accepted): what fwe keeps of a
+/// socket starts empty, whatever a socket that had the number left (one
+/// closed out of fwe's sight), and no filter entry is its but one it gets
+/// from now on ([`crate::sockfilter::made`]).
 pub(crate) fn fresh(fd: i32) {
     crate::sockstate::fresh(fd);
+    crate::sockfilter::made(fd);
     take_corked(fd);
 }
 
@@ -3872,6 +3874,8 @@ fn disconnect(fd: i32) -> Option<i64> {
     }
     // One IPv6 socket that `IPV6_ADDRFORM` made IPv4 is IPv4 from now on.
     let fam = if v4_viewed(fd) { libc::AF_INET } else { fam };
+    // Its filter and lock, which the socket keeps.
+    let filter = if crate::sockfilter::any() { crate::sockfilter::own_entry(fd) } else { None };
     // SAFETY: plain host calls; `new` is a fresh socket this owns until it
     // takes `fd`'s place.
     unsafe {
@@ -3905,6 +3909,7 @@ fn disconnect(fd: i32) -> Option<i64> {
         s.v4_view = false;
         s.memberships.clear();
     });
+    crate::sockfilter::replaced(fd, filter);
     take_corked(fd);
     Some(0)
 }
