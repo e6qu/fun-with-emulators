@@ -1392,7 +1392,8 @@ pub fn load_image(
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             if small {
                 let hint = at.map_or(0, |_| small::PIE_BASE);
-                let loaded = small::load(elf, hint).map_err(Error::Unsupported)?;
+                let loaded =
+                    small::load(elf, hint, what == "interp").map_err(Error::Unsupported)?;
                 if strace {
                     tracer.note(&format!("{what} at {:#x} with 4 KiB pages", loaded.load_base));
                 }

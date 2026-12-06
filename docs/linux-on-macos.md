@@ -1184,11 +1184,14 @@ from, as Linux can return; any other such call fails with `EINVAL`.
     that puts a shared mapping elsewhere, or beside another mapping in a
     host page, fails with `EINVAL`, its reason noted in the trace.
   - A host page whose 4 KiB parts' protections differ gets the
-    strictest: what every part allows, and no access at all where one
-    part is writable and another not. An access a part allows that its
-    host page refuses faults, and fwe carries the instruction out (a
-    load, store or atomic; an exclusive pair as a compare-and-swap) on a
-    second view of the memory, then goes on past it.
+    strictest: what every part allows (read-only beside writable parts
+    is readable). An access a part allows that its host page refuses
+    faults, and fwe carries the instruction out (a load, store or
+    atomic; an exclusive pair as a compare-and-swap) on a second view of
+    the memory, then goes on past it. An exclusive store to a readable
+    page of writable parts fails once, as one can at any time, and the
+    page is inaccessible until such a store succeeds: the program's next
+    try's exclusive load faults too, and fwe carries out the pair.
   - The second view, 4 TiB above, maps all of the guest's memory
     readable and writable. fwe's copies of guest memory, and the host
     calls given guest buffers, go through it after checking the guest's

@@ -561,7 +561,9 @@ program, or of one, starts a fresh fwe.
 - **The host's pages** are made from the record after each change: a
   host page's memory (`mach_vm_remap`-ed shared memory, or fwe's own
   anonymous memory, contents copied in when its parts held different
-  memories), its protection (the parts' strictest, never executable),
+  memories), its protection (the parts' strictest, never executable;
+  none while an exclusive pair to a page of read-only and writable
+  parts is under way, `Mem::exclusive`),
   and its second view at `MIRROR` above (`mach_vm_remap` of the same
   memory, inheritance none).
 - **Faults** in a host page whose protection is stricter than its part's

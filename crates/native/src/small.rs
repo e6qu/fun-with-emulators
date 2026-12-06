@@ -18,9 +18,13 @@
 //!   fails with `EINVAL`, its reason noted in the trace.
 //! - **Protections**: a host page whose parts have one protection has it;
 //!   one whose parts' protections differ (or some of which are unmapped)
-//!   gets the strictest: what every part allows, and nothing at all where
-//!   one part is writable and another not (so that an exclusive load
-//!   faults as the store that pairs with it does). The host never runs a
+//!   gets the strictest: what every part allows (a page of read-only and
+//!   writable parts is read on the host, and its stores are completed by
+//!   fwe). One of read-only and writable parts that an exclusive store is
+//!   made to becomes inaccessible ([`fault`]): the store fails, as one can
+//!   at any time, and the program's next try's exclusive load faults as the
+//!   store that pairs with it does, both completed by fwe, and the page is
+//!   read on the host again once such a store succeeds. The host never runs a
 //!   guest page: all of the program's code runs by translation
 //!   ([`crate::jit`]), its pages readable on the host.
 //! - **An access a part allows** that its host page refuses faults, and is
@@ -165,6 +169,11 @@ struct Mem {
     /// identity and whether it is open for writing: one for every mapping
     /// of it (macOS gives a process 10240 at most).
     files: std::collections::HashMap<(u64, u64, bool), std::sync::Weak<OwnedFd>>,
+    /// The host pages of read-only and writable parts an exclusive store
+    /// was made to and none has succeeded on since: inaccessible on the
+    /// host, so that the exclusive loads paired with their stores are
+    /// completed by fwe too ([`fault`]).
+    exclusive: std::collections::BTreeSet<u64>,
 }
 
 static MEM: Mutex<Option<Mem>> = Mutex::new(None);
@@ -235,8 +244,14 @@ pub fn start() -> Result<(), String> {
     fwe_kernel::uaccess::set_validator(valid);
     fwe_kernel::uaccess::translate_args();
     let mmap_top = STACK_TOP - STACK_GAP;
-    *MEM.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(Mem { vmas: Vmas::default(), kept, floor, mmap_top, files: Default::default() });
+    *MEM.lock().unwrap_or_else(|e| e.into_inner()) = Some(Mem {
+        vmas: Vmas::default(),
+        kept,
+        floor,
+        mmap_top,
+        files: Default::default(),
+        exclusive: Default::default(),
+    });
     // Taken with the kernel's own across a host fork, all at once: threads
     // take it with those held (a futex word read under its table's lock).
     fwe_kernel::forklock::register(&MEM);
@@ -366,7 +381,7 @@ impl Mem {
         }
         let hp: Vec<i32> = parts.iter().map(|p| p.map_or(0, host_prot)).collect();
         let writes = hp.iter().filter(|&&p| p & libc::PROT_WRITE != 0).count();
-        if writes != 0 && writes != 4 {
+        if writes != 0 && writes != 4 && self.exclusive.contains(&page) {
             return libc::PROT_NONE;
         }
         hp.into_iter().fold(libc::PROT_READ | libc::PROT_WRITE, |a, p| a & p)
@@ -1213,16 +1228,28 @@ pub fn set_stack(lowest: u64) {
 /// Load `elf` (whose file's bytes it holds) as a program or its dynamic
 /// linker, at `hint` for a position-independent one: each loadable
 /// segment's pages copied from the file and given its protections, its
-/// code run by translation.
-pub fn load(elf: &fwe_elf::Elf<'_>, hint: u64) -> Result<crate::loader::Loaded, String> {
+/// code run by translation. A program is placed on its segments' largest
+/// alignment, as Linux places one; a dynamic linker (`interp`) on a 4 KiB
+/// page, which is all its segments need here (an alignment past it is for
+/// larger pages), against the mapping before it, so that no unmapped part
+/// is left in its last host page, which would leave the page inaccessible
+/// and every access to the linker's data completed by fwe.
+pub fn load(
+    elf: &fwe_elf::Elf<'_>,
+    hint: u64,
+    interp: bool,
+) -> Result<crate::loader::Loaded, String> {
     let loads: Vec<_> = elf.loads().collect();
     let lo = loads.iter().map(|ph| ph.vaddr & !(PART - 1)).min().ok_or("no loadable segment")?;
     let hi =
         loads.iter().map(|ph| part_up(ph.vaddr + ph.memsz)).max().ok_or("no loadable segment")?;
     let span = hi - lo;
     let bias = if elf.is_pie() {
-        let align =
-            loads.iter().map(|ph| ph.align).filter(|a| a.is_power_of_two()).fold(PART, u64::max);
+        let align = if interp {
+            PART
+        } else {
+            loads.iter().map(|ph| ph.align).filter(|a| a.is_power_of_two()).fold(PART, u64::max)
+        };
         let at = place(hint, span, align).ok_or("no room for the program")?;
         at - lo
     } else {
@@ -1521,20 +1548,47 @@ pub fn fault(addr: u64, insn: u32, regs: &mut fwe_kernel::Regs, zva: u64) -> Com
     }
     // (A guest thread holds no lock of fwe's: one held is another
     // thread's, for the moment its memory call takes.)
-    let Ok(guard) = MEM.try_lock() else { return Completed::Again };
-    let Some(m) = guard.as_ref() else { return Completed::No };
+    let Ok(mut guard) = MEM.try_lock() else { return Completed::Again };
+    let Some(m) = guard.as_mut() else { return Completed::No };
     // (An access across host pages can be reported at either: the one
     // before and after count too.)
     let page = page_down(addr);
     if ![page.wrapping_sub(HOST), page, page + HOST].iter().any(|&p| p < GUEST_TOP && mixed(m, p)) {
         return Completed::No;
     }
+    // An exclusive store to a page of read-only and writable parts, which
+    // the host reads: its exclusive load ran on the host, unseen, so the
+    // page is made inaccessible until an exclusive store to it succeeds,
+    // the program's next try's exclusive load completed by fwe; this store
+    // fails ([`memop`]'s monitor holds no load for it).
+    let exclusive = store_exclusive(insn);
+    if exclusive && m.page_prot(page) == libc::PROT_READ && m.exclusive.insert(page) {
+        // SAFETY: a guest page of fwe's making.
+        unsafe { libc::mprotect(page as *mut libc::c_void, HOST as usize, libc::PROT_NONE) };
+    }
     if let Some(done) = cache_maintenance(m, insn, regs) {
         return done;
     }
-    let mut g = Guest { m };
+    let mut g = Guest { m: &*m };
     let done = MONITOR.with(|mon| memop::emulate(insn, regs, &mut g, &mut mon.borrow_mut(), zva));
-    if done == Ok(true) { Completed::Done } else { Completed::No }
+    if done != Ok(true) {
+        return Completed::No;
+    }
+    // An exclusive store that succeeded (its status register 0) ends the
+    // pair: the page is read on the host again.
+    let status = ((insn >> 16) & 0x1f) as usize;
+    if exclusive && (status == 31 || regs.x[status] == 0) && m.exclusive.remove(&page) {
+        let prot = m.page_prot(page);
+        // SAFETY: a guest page of fwe's making.
+        unsafe { libc::mprotect(page as *mut libc::c_void, HOST as usize, prot) };
+    }
+    Completed::Done
+}
+
+/// Whether `insn` is an exclusive store (`STXR`, `STLXR`, `STXP`,
+/// `STLXP`): the load/store exclusive class with `L` and `o2` clear.
+fn store_exclusive(insn: u32) -> bool {
+    insn & 0x3fc0_0000 == 0x0800_0000
 }
 
 /// `insn` if it is a cache maintenance instruction by address (`dc cvau`,
@@ -1606,8 +1660,8 @@ mod tests {
     }
 
     /// A host page's protection: the parts' own where they agree, the
-    /// strictest where they differ, nothing where one writes and another
-    /// does not.
+    /// strictest where they differ; of read-only and writable parts,
+    /// readable, until an exclusive store is made to it.
     #[test]
     fn a_host_page_takes_its_parts_strictest_protection() {
         let mut m = Mem::default();
@@ -1621,8 +1675,11 @@ mod tests {
         assert_eq!(m.page_prot(page), libc::PROT_READ | libc::PROT_WRITE);
         assert!(!mixed(&m, page));
         m.vmas.insert(page, page + PART, area(r));
-        assert_eq!(m.page_prot(page), libc::PROT_NONE);
+        assert_eq!(m.page_prot(page), libc::PROT_READ);
         assert!(mixed(&m, page));
+        m.exclusive.insert(page);
+        assert_eq!(m.page_prot(page), libc::PROT_NONE);
+        m.exclusive.clear();
         m.vmas.insert(page, page + HOST, area(r));
         m.vmas.insert(page + PART, page + 2 * PART, area(rx));
         assert_eq!(m.page_prot(page), libc::PROT_READ);
