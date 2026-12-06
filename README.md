@@ -126,11 +126,12 @@ fwe -r ~/debian /usr/games/etr
 
 An arena shooter from Alpine (its data is 1.2 GB), drawn with OpenGL on
 the Mac's GPU as Tux Racer is, its music played through SDL's PulseAudio
-client:
+client (`mesa-gl` brings the OpenGL and X libraries SDL loads as it
+starts):
 
 <!-- example: xonotic, window "Xonotic", sound -->
 ```sh
-fwe -r ~/alpine apk add -q xonotic-sdl xonotic-data mesa-dri-gallium libpulse
+fwe -r ~/alpine apk add -q xonotic-sdl xonotic-data mesa-gl mesa-dri-gallium libpulse
 fwe -r ~/alpine xonotic-sdl
 ```
 

@@ -26,6 +26,7 @@ char *realpath(const char *path, char *resolved);
 #define S_IFMT 0170000
 #define S_IFCHR 0020000
 #define EOPNOTSUPP 95
+#define EINVAL 22
 #define EBUSY 16
 
 /* arm64's `struct stat`, as far as the test reads it. */
@@ -191,7 +192,7 @@ int main(void) {
     printf("timestamps monotonic: %lu, prime: %lu\n", cap(fd, DRM_CAP_TIMESTAMP_MONOTONIC), cap(fd, DRM_CAP_PRIME));
     struct drm_prime_handle h = {0, 0, 0};
     int r = ioctl(fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &h);
-    printf("prime import: %s\n", r == 0 ? "works" : errno == EOPNOTSUPP ? "EOPNOTSUPP" : "another error");
+    printf("prime import of no dma-buf: %s\n", r == 0 ? "works" : errno == EINVAL ? "EINVAL" : "another error");
     unsigned magic = 0;
     printf("render node's magic: errno %d\n", ioctl(fd, DRM_IOCTL_GET_MAGIC, &magic) ? errno : 0);
     close(fd);

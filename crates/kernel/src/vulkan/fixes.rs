@@ -27,6 +27,14 @@
 //!   a component that its vertex shader writes as part of a whole
 //!   location is not linked by Metal; whole on both sides, it is.
 //!
+//! - **Names that hide Metal's types** are renamed: a variable's debug
+//!   name (`OpName`) of `sampler`, as Mesa names a sampled image (Zink's
+//!   shaders: glamor's, WebKit's, Firefox's), becomes the parameter's
+//!   name in Metal, where it hides the `sampler` type the next parameter
+//!   is of, and Metal's compiler refuses the function. SPIRV-Cross renames
+//!   the other names Metal reserves; a debug name means nothing to a
+//!   shader.
+//!
 //! Modules are rewritten as they are made (`vkCreateShaderModule`) and
 //! where a pipeline's stage has its module inline
 //! (`VkShaderModuleCreateInfo` in its chain).
@@ -69,7 +77,28 @@ pub(super) fn rewrite(words: &[u32]) -> Option<Vec<u32>> {
     let mut m = Module::parse(words).ok()?;
     let copied = copy_composite_arguments(&mut m);
     let whole = whole_locations(&mut m);
-    (copied || whole).then(|| m.words())
+    let renamed = metal_names(&mut m);
+    (copied || whole || renamed).then(|| m.words())
+}
+
+/// The debug names SPIRV-Cross leaves as they are that hide a type of
+/// Metal's where they name an entry point's parameter.
+const HIDE_METAL_TYPES: [&str; 1] = ["sampler"];
+
+/// Every debug name of [`HIDE_METAL_TYPES`] given a `_`: whether any was.
+fn metal_names(m: &mut Module) -> bool {
+    let mut any = false;
+    for inst in m.insts.iter_mut().filter(|i| i.op == op::OpName) {
+        let Some((&target, text)) = inst.operands.split_first() else { continue };
+        let (name, _) = super::spirv::string(text);
+        if HIDE_METAL_TYPES.contains(&name.as_str()) {
+            let mut operands = vec![target];
+            operands.extend(super::spirv::string_words(&format!("{name}_")));
+            inst.operands = operands;
+            any = true;
+        }
+    }
+    any
 }
 
 /// An interface variable of a location split into components: its id,
@@ -1149,6 +1178,41 @@ mod tests {
         let bare: Vec<u8> = bare.iter().flat_map(|w| w.to_ne_bytes()).collect();
         let bare = copies.bytes(&bare) as u64;
         assert_eq!(inline_words(&copies, bare), None);
+    }
+
+    /// A variable named `sampler` (Zink's sampled image) is renamed, the
+    /// rest of the module as it was; one named otherwise is kept.
+    #[test]
+    fn a_name_that_hides_metals_sampler_is_renamed() {
+        let source = "
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main \"main\"
+               OpExecutionMode %main OriginUpperLeft
+               OpName %img \"sampler\"
+               OpName %main \"main\"
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+      %float = OpTypeFloat 32
+        %tex = OpTypeImage %float 2D 0 0 0 1 Unknown
+        %sim = OpTypeSampledImage %tex
+        %ptr = OpTypePointer UniformConstant %sim
+        %img = OpVariable %ptr UniformConstant
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+               OpReturn
+               OpFunctionEnd
+";
+        let words = rewrite(&assemble(source)).expect("renamed");
+        let m = Module::parse(&words).unwrap();
+        let names: Vec<String> = m
+            .insts
+            .iter()
+            .filter(|i| i.op == op::OpName)
+            .map(|i| super::super::spirv::string(&i.operands[1..]).0)
+            .collect();
+        assert_eq!(names, ["sampler_", "main"]);
+        assert_eq!(rewrite(&assemble(&source.replace("\"sampler\"", "\"image\""))), None);
     }
 
     /// A module with no composite argument is left as it is.

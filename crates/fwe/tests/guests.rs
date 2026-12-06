@@ -15224,8 +15224,8 @@ fn gpu_drm_device_as_libdrm_finds_it() {
          /sys/class/drm: card0 renderD128\n\
          open: char 226:128\n\
          version: fwe 1.0.0, its name 3 bytes\n\
-         timestamps monotonic: 1, prime: 0\n\
-         prime import: EOPNOTSUPP\n\
+         timestamps monotonic: 1, prime: 3\n\
+         prime import of no dma-buf: EINVAL\n\
          render node's magic: errno 13\n\
          primary node: char 226:0\n\
          its device: /sys/devices/platform/fwe-gpu\n\
