@@ -21,6 +21,7 @@ mod jitcount;
 pub mod loader;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod mach;
+pub mod memop;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod mmgroup;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
