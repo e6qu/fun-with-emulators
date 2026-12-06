@@ -14090,10 +14090,10 @@ fn place_xwayland_root() {
         let land = PathBuf::from(std::env::var_os("HOME").expect("HOME"))
             .join("Library/Caches/fwe/xwayland");
         let xroot = land.join("xwayland");
-        if !xroot.join("usr/bin/Xwayland").is_file() {
+        if !xroot.join("usr/lib/dri/zink_dri.so").exists() {
             let _ = std::fs::remove_dir_all(&land);
             std::fs::create_dir_all(&land).unwrap();
-            std::fs::write(land.join("fwe.toml"), "image = \"alpine:3.24\"\nroot = \"xwayland\"\n")
+            std::fs::write(land.join("fwe.toml"), "image = \"alpine:3.25\"\nroot = \"xwayland\"\n")
                 .unwrap();
             run_checked(Command::new("cp").arg("-cpR").arg(&cached).arg(&xroot));
         }
