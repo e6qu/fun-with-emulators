@@ -129,7 +129,10 @@ impl Platform for HvPlatform {
 // and panics, execve — first stops and destroys every vCPU and then the VM,
 // and a host fork, which would copy a VM the child cannot own, is refused.
 
-/// Live vCPUs, readable from signal handlers. A slot holds `vcpu + 1`, or 0.
+/// Live vCPUs, readable from signal handlers. A slot holds `vcpu + 1`,
+/// [`CREATING`] while its thread makes its vCPU, or 0: a thread takes its
+/// slot before it makes the vCPU, so teardown waits for every vCPU the
+/// framework holds, one being made included.
 static VCPU_SLOTS: [std::sync::atomic::AtomicU64; 256] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 256];
 /// The VM exists.
@@ -286,6 +289,8 @@ thread_local! {
     /// The process began ending while this thread was in such a call: it
     /// gives up its vCPU as the call returns.
     static RETIRE_AFTER: Cell<bool> = const { Cell::new(false) };
+    /// The slot this thread took for the vCPU it is making ([`CREATING`]).
+    static TAKEN: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// Make framework call `f` on this thread's vCPU. The wake signal that
@@ -388,14 +393,33 @@ pub(super) fn resume_others() {
     PAUSE.1.notify_all();
 }
 
-fn register_vcpu(id: hv_vcpu_t) -> bool {
+/// Take a slot for the vCPU this thread is about to make ([`TAKEN`]):
+/// false if every slot is taken.
+fn take_slot() -> bool {
     use std::sync::atomic::Ordering::SeqCst;
-    VCPU_SLOTS.iter().any(|s| s.compare_exchange(0, id + 1, SeqCst, SeqCst).is_ok())
+    let Some(at) =
+        VCPU_SLOTS.iter().position(|s| s.compare_exchange(0, CREATING, SeqCst, SeqCst).is_ok())
+    else {
+        return false;
+    };
+    TAKEN.with(|c| c.set(Some(at)));
+    true
+}
+
+/// Give back the slot this thread took and holds no vCPU in, if any.
+/// Async-signal-safe.
+fn give_back_slot() {
+    if let Some(at) = TAKEN.with(Cell::take) {
+        VCPU_SLOTS[at].store(0, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// A vCPU slot's mark while its vCPU is being destroyed: no longer
 /// stopped by others, still waited for by teardown.
 const RETIRING: u64 = 1 << 63;
+/// A vCPU slot's value while its thread makes the vCPU: not stopped by
+/// others (there is nothing yet to stop), still waited for by teardown.
+const CREATING: u64 = 1 << 62;
 
 /// Threads inside [`stop_others`]' call on other threads' vCPUs.
 static STOPPING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -417,7 +441,7 @@ fn stop_others(own: Option<hv_vcpu_t>) {
     let mut n = 0;
     for s in &VCPU_SLOTS {
         let v = s.load(SeqCst);
-        if v != 0 && v & RETIRING == 0 && Some(v - 1) != own {
+        if v != 0 && v & (RETIRING | CREATING) == 0 && Some(v - 1) != own {
             ids[n] = v - 1;
             n += 1;
         }
@@ -431,9 +455,11 @@ fn stop_others(own: Option<hv_vcpu_t>) {
     IN_STOP.with(|c| c.set(false));
 }
 
-/// Destroy the calling thread's vCPU, if it has one. Async-signal-safe.
+/// Destroy the calling thread's vCPU, if it has one; give back a slot it
+/// took for one it has not made. Async-signal-safe.
 fn retire_vcpu() {
     use std::sync::atomic::Ordering::SeqCst;
+    give_back_slot();
     if let Some(id) = VCPU.with(|c| c.take()) {
         let slot = VCPU_SLOTS
             .iter()
@@ -452,14 +478,15 @@ fn retire_vcpu() {
     }
 }
 
-/// Every vCPU of the process, ones being destroyed included.
+/// Every vCPU of the process, ones being made (as `hv_vcpu_t::MAX`, which
+/// no thread's own is) and destroyed included.
 fn live_vcpus() -> Vec<hv_vcpu_t> {
     use std::sync::atomic::Ordering::SeqCst;
     VCPU_SLOTS
         .iter()
         .map(|s| s.load(SeqCst))
         .filter(|&v| v != 0)
-        .map(|v| (v & !RETIRING) - 1)
+        .map(|v| if v & CREATING != 0 { hv_vcpu_t::MAX } else { (v & !RETIRING) - 1 })
         .collect()
 }
 
@@ -496,17 +523,36 @@ pub(super) fn teardown() {
         unsafe { libc::usleep(50) };
     }
     let own = VCPU.with(Cell::get);
-    if live_vcpus().iter().any(|&v| Some(v) != own) {
+    // Every other vCPU gone before the VM goes, however long that takes:
+    // threads running guest code are stopped, ones blocked in a system
+    // call are interrupted and destroy their vCPU from the wake signal's
+    // handler, and one making its vCPU destroys it as it sees the end.
+    // Both are sent again until none is left, for a thread that took
+    // neither (one that had not yet registered for the wake).
+    let mut rounds = 0u32;
+    while live_vcpus().iter().any(|&v| Some(v) != own) {
         stop_others(own);
-        // Threads blocked in a system call are interrupted, and destroy their
-        // vCPU from the wake signal's handler.
         thread::wake_others(host::WAKE_SIGNAL);
-        for _ in 0..2000 {
+        for _ in 0..100 {
             if live_vcpus().iter().all(|&v| Some(v) == own) {
                 break;
             }
             // SAFETY: plain host call.
             unsafe { libc::usleep(500) };
+        }
+        rounds += 1;
+        if rounds == 20 {
+            // A second on: said once, so a teardown that never ends is
+            // seen for what it waits on.
+            let left = live_vcpus().iter().filter(|&&v| Some(v) != own).count() as u64;
+            record::Line::new()
+                .s("the VM's teardown waits on ")
+                .dec(left)
+                .s(" vCPUs of other threads")
+                .emit();
+            let msg = b"fwe: the VM's teardown waits a second on vCPUs of other threads\n";
+            // SAFETY: writing a diagnostic to standard error.
+            unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
         }
     }
     retire_vcpu();
@@ -1119,16 +1165,27 @@ impl Vcpu {
     pub(super) fn create() -> Result<Vcpu, String> {
         let mut id = 0;
         let mut exit = std::ptr::null_mut();
+        // Its slot taken first, so a teardown from here on waits for it
+        // (and one under way already is seen by the look in `hvf`, which
+        // gives the slot back and stops instead of making the vCPU).
+        if !take_slot() {
+            return Err("too many vCPUs".into());
+        }
         // Known as this thread's at once, so an end of the process during
         // the call destroys it.
         let rc = hvf(|| {
             // SAFETY: out-parameters for a vCPU owned by this thread.
             let rc = unsafe { hv_vcpu_create(&mut id, &mut exit, std::ptr::null_mut()) };
             if rc == 0 {
+                let at = TAKEN.with(Cell::take).expect("the slot taken for the vCPU");
+                VCPU_SLOTS[at].store(id + 1, std::sync::atomic::Ordering::SeqCst);
                 VCPU.with(|c| c.set(Some(id)));
             }
             rc
         });
+        if rc != 0 {
+            give_back_slot();
+        }
         check(rc, "hv_vcpu_create")?;
         let v = Vcpu { id, exit };
         // What the VM offers, asked of its first vCPU.
@@ -1149,11 +1206,6 @@ impl Vcpu {
         match VTIMER_OFFSET.load(SeqCst) {
             u64::MAX => VTIMER_OFFSET.store(v.vtimer_offset(), SeqCst),
             offset => v.set_vtimer_offset(offset),
-        }
-        VCPU.with(|c| c.set(Some(id)));
-        if !register_vcpu(id) {
-            retire_vcpu();
-            return Err("too many vCPUs".into());
         }
         Ok(v)
     }
