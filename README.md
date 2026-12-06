@@ -84,6 +84,7 @@ MoltenVK are left to 1.0 ([ROADMAP.md](ROADMAP.md)).
 
 ## Usage
 
+<!-- not run: an overview: it installs the formula of GitHub's main branch (CI's Homebrew job installs this commit's), opens a shell and runs a program of the reader's -->
 ```sh
 brew tap e6qu/fwe https://github.com/e6qu/fun-with-emulators
 brew install --HEAD fwe
@@ -204,6 +205,7 @@ fwe -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine winemine
 
 ## Testing
 
+<!-- ci: tests -->
 ```sh
 cargo test
 ```
@@ -231,6 +233,7 @@ cargo test
 LTP's system-call tests run under `fwe` against `tools/ltp/baseline.txt`;
 CI fails if a test in the baseline stops passing:
 
+<!-- not run: CI builds LTP and fwe as here, and runs LTP's runner in eight shards (--shard) -->
 ```sh
 tools/ltp/build.sh target/ltp      # needs zig 0.17.0: LTP in an Alpine root
 cargo build --profile checked -p fwe   # optimized, its checks kept

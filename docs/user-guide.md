@@ -11,7 +11,8 @@ tested exactly as written and checks the output shown after each
 (`user_guide_recipes` in `crates/fwe/tests/guests.rs`), and runs the
 examples of programs with windows and sound as written too, on fwe's
 display, checking that each window draws or each sound plays
-(`readme_examples`).
+(`readme_examples`). Every other command block is run as written by a
+step of CI's, or says why it is not (`tools/doc-blocks.py`).
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
 "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and
@@ -25,6 +26,7 @@ when, and only when, they appear in all capitals, as shown here.
 
 From the project's repository as a tap:
 
+<!-- not run: it installs the formula of GitHub's main branch; CI's Homebrew job installs this commit's -->
 ```sh
 brew tap e6qu/fwe https://github.com/e6qu/fun-with-emulators
 brew install --HEAD fwe   # the main branch
@@ -51,6 +53,7 @@ unpack it and put them on your `PATH`, side by side. A release signed
 without a Developer ID is not notarized, and macOS refuses to run it
 while it carries its quarantine mark, so the mark MUST be removed first:
 
+<!-- ci: quarantine -->
 ```sh
 xattr -d com.apple.quarantine fwe fwe-sound fwe-display
 ```
@@ -64,6 +67,7 @@ toolchain that lacks it, `FWE_LLD` MUST name an `ld.lld`, such as
 Homebrew's `lld`. Then build `fwe` and its add-ons, its display and its
 sound server, and sign `fwe` with the entitlements:
 
+<!-- ci: from-source -->
 ```sh
 cargo build --release -p fwe -p fwe-display -p fwe-sound
 codesign --sign - --force --options runtime \
@@ -164,6 +168,7 @@ Beyond unpacking, `--pull`:
   image has one such file, a manual page. A case-sensitive APFS volume
   keeps them all:
 
+  <!-- ci: case-sensitive -->
   ```sh
   hdiutil create -size 20g -fs 'Case-sensitive APFS' -volname linux -type SPARSE linux.sparseimage
   hdiutil attach linux.sparseimage    # then pull into /Volumes/linux/...
@@ -231,6 +236,7 @@ Linux kernel in user space, as a container runtime's sandbox does
 (`runsc do`, its Sentry on the systrap platform). The program is a path
 in the root, given with `--root`:
 
+<!-- ci: gvisor -->
 ```sh
 fwe --gvisor --root ~/alpine/alpine /bin/sh -c "uname -r; dmesg | head -1 | sed 's/^\[[^]]*\] //'"
 ```
@@ -278,6 +284,7 @@ beside it and named in its `containers.conf`. The 16 KiB port, from
 `FWE_GVISOR`'s `asahi-16k/`), into the Alpine root of the
 [Podman recipe](#podman):
 
+<!-- not run: it copies the build a --gvisor run fetches from a release, and none is published yet; the runsc 16 KiB job gives Podman the port so -->
 ```sh
 build=~/Library/Caches/fwe/gvisor/"$(fwe --version | cut -d' ' -f2)"/asahi-16k
 cp -cpR "$build/runsc" "$build/gvisor-bin" ~/alpine/alpine/usr/local/bin/

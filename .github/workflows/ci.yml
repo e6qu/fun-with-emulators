@@ -37,7 +37,8 @@ jobs:
       # The SPIR-V rewrites' tests compile GLSL and validate what they
       # make with Khronos' tools.
       - run: sudo apt-get update -q && sudo apt-get install -qy glslang-tools spirv-tools
-      - run: cargo test
+      # The tests, as the README's Testing section runs them.
+      - run: bash -euo pipefail -c "$(python3 tools/doc-blocks.py show README.md tests)"
 
   # The documents: every Mermaid diagram renders with room in each label
   # for a wider font than it was laid out in (tools/check-mermaid.mjs),
@@ -57,6 +58,9 @@ jobs:
         env:
           MERMAID_CLI: ${{ runner.temp }}/mmdc/node_modules/@mermaid-js/mermaid-cli
       - run: python3 tools/check-links.py
+      # Every shell block of the README and the user guide says how CI
+      # runs it as written (tools/doc-blocks.py).
+      - run: python3 tools/doc-blocks.py check
       - run: shellcheck tools/fwe-fetch
 
   macos:
@@ -346,6 +350,24 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - run: brew install molten-vk
+      # The user guide's build from source, as written, and its removal of
+      # a release's quarantine mark, on that build marked so as a download
+      # is.
+      - name: The user guide's build from source
+        run: bash -euo pipefail -c "$(python3 tools/doc-blocks.py show docs/user-guide.md from-source)"
+      - name: The user guide's removal of the quarantine mark
+        working-directory: target/release
+        run: |
+          xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" fwe fwe-sound fwe-display
+          bash -euo pipefail -c "$(python3 ../../tools/doc-blocks.py show docs/user-guide.md quarantine)"
+          ./fwe --version
+      # The user guide's case-sensitive volume, as written.
+      - name: The user guide's case-sensitive volume
+        working-directory: ${{ runner.temp }}
+        run: |
+          bash -euo pipefail -c "$(python3 $GITHUB_WORKSPACE/tools/doc-blocks.py show docs/user-guide.md case-sensitive)"
+          diskutil info /Volumes/linux | grep "Case-sensitive APFS"
+          hdiutil detach /Volumes/linux
       - name: The examples of the README and the user guide
         run: |
           FWE_VULKAN_DRIVER="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
@@ -465,6 +487,20 @@ jobs:
         env:
           FWE_RUNSC: ${{ runner.temp }}/gvisor/asahi-16k
           FWE_GVISOR: ${{ runner.temp }}/gvisor
+      # The user guide's gVisor command, as written, in a userland made
+      # for it, printing what the guide shows; with these builds, which a
+      # build of fwe without a release takes through FWE_GVISOR, as the
+      # guide says.
+      - name: The user guide's gVisor command
+        env:
+          FWE_GVISOR: ${{ runner.temp }}/gvisor
+        run: |
+          export HOME="$RUNNER_TEMP/guide-home" PATH="$PWD/target/release:$PATH"
+          mkdir -p "$HOME"
+          fwe -r ~/alpine true
+          got=$(bash -euo pipefail -c "$(python3 tools/doc-blocks.py show docs/user-guide.md gvisor)")
+          want=$(python3 tools/doc-blocks.py show docs/user-guide.md gvisor --output)
+          [ "$got" = "$want" ] || { printf '::error::it printed:\n%s\n' "$got"; exit 1; }
       # Upstream runsc in the VM, on the hypervisor stand-in (Unicorn).
       - run: brew list unicorn >/dev/null 2>&1 || brew install unicorn
       - name: Upstream runsc's VM test runs, not skips
