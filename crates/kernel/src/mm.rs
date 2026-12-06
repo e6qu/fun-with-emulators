@@ -3185,6 +3185,10 @@ impl<P: Platform> Kernel<P> {
             return err(errno::EINVAL);
         }
         let mut haddr = if fixed { crate::uaccess::g2h(addr) } else { addr };
+        #[cfg(target_os = "macos")]
+        if fixed && haddr < crate::room::LOWEST_MAPPABLE {
+            low_memory_noted(haddr);
+        }
         let mut placed = false;
         let mut placed_roomy = false;
         if !fixed && crate::mmgroup::group() != 0 {
@@ -5029,5 +5033,23 @@ mod pieces_tests {
         }
         assert_eq!(pieces_of(&set, 0x2000, 0x3000), Pieces::One(None));
         assert_eq!(pieces_of(&set, 0x6000, 0x7000), Pieces::One(Some((0x6000, 0x7000))));
+    }
+}
+
+/// A fixed mapping asked for at host address `at`, below what macOS maps
+/// for an arm64 program ([`crate::room::LOWEST_MAPPABLE`]): fails as the
+/// host fails it, and the first in a process says so on standard error,
+/// naming the VM, whose memory has no such floor. (Wine maps Windows'
+/// shared user data at 0x7ffe0000.)
+#[cfg(target_os = "macos")]
+fn low_memory_noted(at: u64) {
+    static NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let message = format!(
+        "fwe: memory at {at:#x} asked for, below 4 GiB, which macOS keeps from every arm64 \
+         program: a program that needs it (Wine) runs in fwe's VM (fwe --vm)"
+    );
+    crate::trace::note_to_file(&message);
+    if !NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("{message}");
     }
 }

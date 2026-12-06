@@ -221,13 +221,13 @@ jobs:
             target/tmp/podman-traces
             target/tmp/samples
 
-  # Alpine's Wine (fetched) running Windows programs built for ARM64,
-  # natively (zig builds the Windows test program). It runs here only
-  # (FWE_WINE_TESTS), not on a development machine.
+  # Alpine's Wine (fetched) running Windows programs built for ARM64, in the
+  # VM (on the stand-in here; zig builds the Windows test program). It runs
+  # here only (FWE_WINE_TESTS), not on a development machine.
   wine:
     name: Wine (macos-26)
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -235,24 +235,8 @@ jobs:
         with:
           path: target/fetched-packages
           key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
+      - run: brew list unicorn >/dev/null 2>&1 || brew install unicorn
       - run: brew list zig >/dev/null 2>&1 || brew install zig
-      # PROBE (removed once read): what a process can map below 4 GiB, with
-      # Xcode 26.4's -x86_64_layout_emulation and without.
-      - run: |
-          xcodebuild -version; ld -v 2>&1 | head -2; sw_vers
-          for v in plain layout layout-pz pz; do
-            case $v in
-              plain) f="";;
-              layout) f="-Wl,-x86_64_layout_emulation";;
-              layout-pz) f="-Wl,-x86_64_layout_emulation -Wl,-pagezero_size,0x4000";;
-              pz) f="-Wl,-pagezero_size,0x4000";;
-            esac
-            echo "### $v: $f"
-            clang -O1 -Wno-deprecated-declarations $f -o "pzp-$v" tools/pagezero-probe.c || continue
-            codesign --sign - --force "pzp-$v"
-            otool -l "pzp-$v" | grep -A5 __PAGEZERO | head -6
-            "./pzp-$v"; echo "exit $?"
-          done
       - run: cargo test -p fwe --test guests -- alpine_wine --nocapture
         env:
           FWE_WINE_TESTS: "1"
@@ -293,7 +277,7 @@ jobs:
         with:
           path: target/built-apps
           key: built-apps-${{ hashFiles('guests/apps/tauri/**', 'guests/apps/wails/**', 'guests/alpine/fetch/apps.txt') }}
-      # Unicorn: the hypervisor stand-in, a display test's VM.
+      # Unicorn: the hypervisor stand-in, Wine's VM.
       - run: brew install xdotool unicorn molten-vk vulkan-tools
       # The Mac's Vulkan drivers, each one's devices, and whether each has
       # what Zink needs (robustness2's nullDescriptor): a record of the
@@ -341,7 +325,8 @@ jobs:
   # The README's examples as written (README.md), on fwe's display and
   # sound server (`fwe-display`, `fwe-sound`, built beside fwe as a user
   # installs them), with MoltenVK, the Vulkan driver installed with fwe;
-  # checked by the display's window list and captures.
+  # checked by the display's window list and captures. Its VM examples run
+  # on the hypervisor stand-in (Unicorn).
   readme:
     name: README examples (macos-26)
     runs-on: macos-26
@@ -349,7 +334,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: brew install molten-vk
+      - run: brew install unicorn molten-vk
       # The user guide's build from source, as written, and its removal of
       # a release's quarantine mark, on that build marked so as a download
       # is.
@@ -376,6 +361,7 @@ jobs:
           cargo test -p fwe --test guests -- --exact readme_examples --nocapture
         env:
           FWE_README_TESTS: "1"
+          FWE_README_VM: "1"
       # What each example said and its screenshots, and the display's log.
       - if: failure()
         uses: actions/upload-artifact@v4

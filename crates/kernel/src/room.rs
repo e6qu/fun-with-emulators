@@ -48,10 +48,15 @@ pub const TAG: u32 = 242;
 /// its own, so one still tagged so is a place held and never filled.
 pub const PLACE_TAG: u32 = 243;
 
-/// The lowest address the room can start at: macOS arm64 reserves the
-/// low 4 GiB of every process.
+/// The lowest address macOS maps for an arm64 process: it keeps the low
+/// 4 GiB of every one (its `__PAGEZERO`, which a program linked with less
+/// is killed at launch for).
 #[cfg(target_os = "macos")]
-const BOTTOM: u64 = 1 << 32;
+pub const LOWEST_MAPPABLE: u64 = 1 << 32;
+
+/// The lowest address the room can start at: [`LOWEST_MAPPABLE`].
+#[cfg(target_os = "macos")]
+const BOTTOM: u64 = LOWEST_MAPPABLE;
 
 /// The end of the band a fresh process's host mappings fall in before its
 /// own code runs: its image at 4 GiB and a slide, the dynamic loader,

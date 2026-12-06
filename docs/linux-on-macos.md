@@ -842,7 +842,8 @@ interpreter and both of its compilers at work):
 
 ### Wine
 
-Tested: Alpine's arm64 Wine 11 runs natively. `wineboot` makes a prefix,
+Tested: Alpine's arm64 Wine 11 runs under `fwe --vm` (in CI on the
+software stand-in for Hypervisor.framework). `wineboot` makes a prefix,
 `wine cmd /c` runs a batch command, and a C program built for ARM64
 Windows writes, reads and deletes a file, runs threads, has an exception
 taken by a vectored handler, and starts itself as a child process.
@@ -856,16 +857,20 @@ Notepad draws on fwe's display and takes what is typed into it.
 - **Backend:** Wine is position-independent throughout (the loader,
   `wineserver`, and `wine-preloader`, a static PIE that reserves the low
   ranges Windows programs expect with `MAP_FIXED` before loading the
-  dynamic linker and Wine), so it runs natively.
-- **Pages:** Windows images assume 4 KiB pages. Wine's ELF and PE files
-  are 64 KiB aligned, and fwe gives it 16 KiB in `AT_PAGESZ`, so Wine keeps
-  Windows' 4 KiB pages itself, as on Linux on Apple Silicon (Wine 10.5
-  and later): it tells Windows programs 4 KiB, keeps each 4 KiB page's
-  protection, and gives each 16 KiB page what any of its parts allows; an
-  image's section that does not start on a 16 KiB page is read into
-  memory rather than mapped. Its fault handling reads whether a fault
-  was a read, a write or a fetch from the syndrome record fwe writes in
-  the signal frame.
+  dynamic linker and Wine), so fwe runs it natively unless told
+  otherwise. Natively, fwe gives it 16 KiB in `AT_PAGESZ`, and Wine
+  keeps Windows' 4 KiB pages itself, as on Linux on Apple Silicon; but it
+  stops at memory below 4 GiB, which it needs and macOS keeps from every
+  arm64 program (its `__PAGEZERO`: one linked with less is killed at
+  launch): Windows' shared user data at 0x7ffe0000
+  (`virtual_alloc_first_teb`: "failed to map the shared user data") and
+  its first thread's block below 2 GiB. So Wine runs under `fwe --vm`
+  ([ROADMAP](../ROADMAP.md), M6 PR 7), where its fixed reservations are
+  backed by slab memory
+  ([Address-space layout](#address-space-layout)): each, even
+  `PROT_NONE`, takes its size out of the slab (28 GiB on an M1 or M2),
+  but host memory only for the pages touched; one reaching past fwe's
+  code page at 1 TiB fails with `ENOMEM`.
 - **`x18`:** the Windows ARM64 ABI keeps the thread's TEB in `x18`. In
   the VM `x18` is the guest's own. Natively, Windows code Wine makes
   executable runs by translation, `x18` kept in its translations

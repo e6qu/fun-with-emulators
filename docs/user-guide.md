@@ -223,11 +223,12 @@ For the VM, `fwe` MUST be signed with the hypervisor entitlement
 hypervisor (`sysctl kern.hv_support` prints `1`). Otherwise `fwe` says
 the program needs the hypervisor backend and exits with status 126.
 A program linked for 4 KiB pages below 4 GiB runs in the VM too. `fwe
---vm` runs every program in the VM, whose pages are 4 KiB, for programs
-that share memory at any 4 KiB offset (upstream gVisor), which 4 KiB
-pages natively refuse. CI's
-machines offer no hypervisor, so CI tests the VM backend only on a
-software stand-in for Hypervisor.framework ([roadmap](../ROADMAP.md)).
+--vm` runs every program in the VM, whose pages are 4 KiB: programs that
+share memory at any 4 KiB offset (upstream gVisor), which 4 KiB pages
+natively refuse, and Wine, which needs memory below 4 GiB
+([Windows programs](#windows-programs)). CI's machines offer no
+hypervisor, so CI tests the VM backend only on a software stand-in for
+Hypervisor.framework ([roadmap](../ROADMAP.md)).
 
 ### Programs in gVisor
 
@@ -296,16 +297,13 @@ Then `podman --runtime runsc` runs a container in gVisor, with
 
 ### Windows programs
 
-Windows programs built for ARM64 run through Alpine's Wine, natively.
-Windows programs expect 4 KiB pages, and Wine keeps them itself on the
-Mac's 16 KiB ones, as on Linux on Apple Silicon: each 16 KiB page takes
-what any of its 4 KiB parts allows. Wine's own Notepad, on the display
-([below](#programs-with-windows)):
+Windows programs built for ARM64 run through Alpine's Wine, in the VM.
+Wine's own Notepad, on the display ([below](#programs-with-windows)):
 
 <!-- example: guide-notepad, window "Notepad" -->
 ```sh
 fwe -r ~/alpine apk add -q wine font-dejavu
-fwe -r ~/alpine wine notepad
+fwe --vm -r ~/alpine wine notepad
 ```
 
 A program of your own runs as `wine /path/in/the/root/program.exe`.

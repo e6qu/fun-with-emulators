@@ -190,13 +190,18 @@ reason.
 
 #### PR 7 — Wine natively
 
-In M7 PR 6's pull request.
-
+- [ ] **Memory below 4 GiB:** Wine 11 maps Windows' shared user data at
+  0x7ffe0000 and its first thread's block (TEB, PEB, kernel stack) below
+  2 GiB. macOS keeps the lowest 4 GiB of every arm64 program unmapped
+  (its `__PAGEZERO`): an ad hoc signed program linked with a smaller one
+  is killed at launch, and Xcode 26.4's `-x86_64_layout_emulation` gives
+  it none either (tried on macOS 26.7 in CI). Until fwe has a way to that
+  memory, Wine runs in the VM (`--vm`).
 - [ ] Code Wine maps executable prepared as a program's own (its `x18`
-  uses rewritten, as Windows keeps the TEB there); Windows programs built
-  for ARM64 run without `--vm`, Wine keeping their 4 KiB pages itself on
-  16 KiB ones (as on Linux on Apple Silicon), benchmarked against the
-  same sources built for macOS.
+  uses rewritten, as Windows keeps the TEB there), Wine keeping Windows'
+  4 KiB pages itself on 16 KiB ones (as on Linux on Apple Silicon);
+  Windows programs built for ARM64 run without `--vm`, benchmarked
+  against the same sources built for macOS.
 
 **Done when:** Wine's test program runs natively in CI and its benchmarks
 hold 1.5×.
@@ -278,8 +283,9 @@ Apple Silicon Mac runs, come with it.
 - [ ] **Zed, Extreme Tux Racer and Xonotic on the GPU.**
 - [ ] **The examples as written:** every command of the README and the
   user guide runs in CI as a user runs it, on a Homebrew install with
-  nothing else; userlands by path (`fwe -r ~/debian`), Ctrl+C ending a
-  program, `--pull` updating a userland, Wine's programs natively.
+  nothing else, or says why it cannot (`tools/doc-blocks.py`); userlands
+  by path (`fwe -r ~/debian`), Ctrl+C ending a program, `--pull` updating
+  a userland, Wine's programs in the VM (natively with M6 PR 7).
 
 **Done when:** both browsers' WebGL names the Mac's GPU and draws the
 test page in CI, antialiased, Chromium composites on the GPU, Zed edits
