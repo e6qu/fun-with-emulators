@@ -301,7 +301,7 @@ Then `podman --runtime runsc` runs a container in gVisor, with
 Windows programs built for ARM64 run through Alpine's Wine, in the VM.
 Wine's own Notepad, on the display ([below](#programs-with-windows)):
 
-<!-- example: guide-notepad, window "Notepad" -->
+<!-- example: guide-notepad, window "Notepad", vm -->
 ```sh
 fwe -r ~/alpine apk add -q wine font-dejavu
 fwe --vm -r ~/alpine wine notepad

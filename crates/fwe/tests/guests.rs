@@ -5542,6 +5542,13 @@ fn examples_of(text: &str) -> Vec<Example> {
         let start = i + text[i..].find("```sh\n").unwrap() + "```sh\n".len();
         let end = start + text[start..].find("\n```").unwrap();
         let script = text[start..end].to_string();
+        // An example that runs fwe's VM is marked so: run with the stand-in
+        // here (or the real framework where the tests have it).
+        assert_eq!(
+            script.contains("fwe --vm"),
+            vm,
+            "{marker}: `fwe --vm` and the mark `vm` go together"
+        );
         at = end;
         out.push(Example { name, script, window, sound, text: text_only, vm });
     }
