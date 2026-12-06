@@ -5422,6 +5422,8 @@ fn memory_below_4_gib_names_the_vm() {
 /// (`fwe-sound`, built beside fwe); a block marked `sound` has to have
 /// played some once its window has drawn, and one marked `NAME, sound`
 /// alone, while it runs to its end, which it reaches with status 0. A
+/// window marked `text` shows text on a plain background (a terminal's
+/// prompt): a thousand pixels of it drawn, not ten thousand. A
 /// block marked `vm` runs only where `FWE_README_VM` is set (CI), its `fwe`
 /// on the hypervisor stand-in: VM programs are not run on a development
 /// Mac.
@@ -5498,6 +5500,8 @@ struct Example {
     /// The window it draws (a title's search, its size), if it draws one.
     window: Option<(String, Option<(i32, i32)>)>,
     sound: bool,
+    /// Whether its window shows text alone ([`readme_examples`]).
+    text: bool,
     /// Whether it runs in the VM (its `fwe` the stand-in's, or the real
     /// framework's where the tests have it).
     vm: bool,
@@ -5531,14 +5535,15 @@ fn examples_of(text: &str) -> Vec<Example> {
             None => (None, rest),
         };
         let flags: Vec<&str> = rest.split(',').map(str::trim).filter(|f| !f.is_empty()).collect();
-        assert!(flags.iter().all(|f| matches!(*f, "vm" | "sound")), "{marker}");
-        let (vm, sound) = (flags.contains(&"vm"), flags.contains(&"sound"));
+        assert!(flags.iter().all(|f| matches!(*f, "vm" | "sound" | "text")), "{marker}");
+        let (vm, sound, text_only) =
+            (flags.contains(&"vm"), flags.contains(&"sound"), flags.contains(&"text"));
         assert!(window.is_some() || sound, "{marker}: a window or sound to show it worked");
         let start = i + text[i..].find("```sh\n").unwrap() + "```sh\n".len();
         let end = start + text[start..].find("\n```").unwrap();
         let script = text[start..end].to_string();
         at = end;
-        out.push(Example { name, script, window, sound, vm });
+        out.push(Example { name, script, window, sound, text: text_only, vm });
     }
     out
 }
@@ -5588,8 +5593,9 @@ fn run_example(e: &Example, home: &Path, x: &XServer, server: &SoundServer) -> b
         // the longest.
         let secs = if e.vm { 3600 } else { 1200 };
         x.window_sized(&mut gui, &["--name", search], *size, secs);
-        let drawn = x.drawn_found(&mut gui, &["--name", search], *size, &shot, 10_000, 300);
-        assert!(drawn.drawn > 10_000, "{} drew {drawn:?}: {}", e.name, gui.report());
+        let least = if e.text { 1_000 } else { 10_000 };
+        let drawn = x.drawn_found(&mut gui, &["--name", search], *size, &shot, least, 300);
+        assert!(drawn.drawn > least, "{} drew {drawn:?}: {}", e.name, gui.report());
         if e.sound {
             // What it plays a while after: on the stand-in, a while longer.
             let secs = if e.vm { 120 } else { 20 };

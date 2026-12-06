@@ -388,6 +388,29 @@ fn first_channel(bytes: &[u8], channels: usize) -> Vec<f32> {
 
 /// The longest stretch of sound in `x` (samples above a floor), its
 /// peak and its frequency at `rate`, measured by its zero crossings.
+/// The silent stretches (each over a millisecond at `rate`) inside the
+/// loud part of `x`, as (start, frames): what a failed measure of a tone
+/// shows, a gap played as silence (an underrun) or none.
+fn gaps(x: &[f32], rate: u32) -> Vec<(usize, usize)> {
+    let first = x.iter().position(|v| v.abs() > 0.01).unwrap_or(0);
+    let last = x.iter().rposition(|v| v.abs() > 0.01).unwrap_or(0);
+    let mut out = Vec::new();
+    let mut run = None;
+    for (i, v) in x.iter().enumerate().take(last).skip(first) {
+        match (v.abs() <= 0.01, run) {
+            (true, None) => run = Some(i),
+            (false, Some(s)) => {
+                if i - s > rate as usize / 1000 {
+                    out.push((s, i - s));
+                }
+                run = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn measure(x: &[f32], rate: u32) -> (usize, f32, f64) {
     let loud: Vec<bool> = x.iter().map(|v| v.abs() > 0.01).collect();
     // The stretch: from the first loud sample to the last, of runs no
@@ -806,9 +829,15 @@ fn the_test_interface() {
     let stopped = served.control(&format!("stop {}", second.display()));
     let frames: usize = stopped.trim().strip_prefix("ok ").unwrap().parse().unwrap();
     assert_eq!(std::fs::read(&second).unwrap().len(), frames * 2);
-    let (_, peak, hz) = measure(&first_channel(&std::fs::read(&second).unwrap(), 1), 48_000);
+    let got = first_channel(&std::fs::read(&second).unwrap(), 1);
+    let (len, peak, hz) = measure(&got, 48_000);
     assert!((peak - 0.25).abs() < 0.02, "peak {peak}");
-    assert!((hz - 2000.0).abs() < 30.0, "{hz} Hz");
+    assert!(
+        (hz - 2000.0).abs() < 30.0,
+        "{hz} Hz over {len} of {} frames; silent stretches (start, frames): {:?}",
+        got.len(),
+        gaps(&got, 48_000)
+    );
     let streams = served.control("streams");
     assert!(
         streams.contains(&format!(
