@@ -6592,31 +6592,39 @@ fn alpine_podman_runs_the_jdk_workload_with_runsc() {
     }
 }
 
-/// DTrace watching every fwe process's host calls that close descriptor
-/// `fd`, or make it another's (`dup2` onto it), and its reads that fail
-/// with `EBADF`, with their call stacks, written to `out`: where a guest's
-/// descriptor went that the guest did not close. On CI, with
-/// `FWE_WATCH_CLOSES` set (it takes `sudo -n dtrace`); nothing otherwise.
+/// DTrace watching every fwe process's host calls that close one of
+/// descriptors `fds`, or make it another's (`dup2` onto it), and its reads
+/// of one that fail with `EBADF`, with their call stacks, written to
+/// `out`: where a guest's descriptor went that the guest did not close. On
+/// CI, with `FWE_WATCH_CLOSES` set (it takes `sudo -n dtrace`); nothing
+/// otherwise.
 struct CloseWatch {
     dtrace: Option<std::process::Child>,
 }
 
 impl CloseWatch {
-    fn start(fd: i32, out: &Path) -> CloseWatch {
+    fn start(fds: &[i32], out: &Path) -> CloseWatch {
         if std::env::var_os("FWE_WATCH_CLOSES").is_none() {
             return CloseWatch { dtrace: None };
         }
         let _ = std::fs::remove_file(out);
+        let any = |arg: &str| {
+            fds.iter().map(|fd| format!("{arg} == {fd}")).collect::<Vec<_>>().join(" || ")
+        };
+        let (closed, onto) = (any("arg0"), any("arg1"));
         let script = format!(
             "syscall::close:entry, syscall::close_nocancel:entry \
-               /execname == \"fwe\" && arg0 == {fd}/ \
-               {{ printf(\"%d/%d %s({fd}) at %d\\n\", pid, tid, probefunc, timestamp); ustack(48); }} \
-             syscall::dup2:entry /execname == \"fwe\" && arg1 == {fd}/ \
-               {{ printf(\"%d/%d dup2(%d, {fd}) at %d\\n\", pid, tid, arg0, timestamp); ustack(48); }} \
+               /execname == \"fwe\" && ({closed})/ \
+               {{ printf(\"%d/%d %s(%d) at %d\\n\", pid, tid, probefunc, arg0, timestamp); \
+                  ustack(48); }} \
+             syscall::dup2:entry /execname == \"fwe\" && ({onto})/ \
+               {{ printf(\"%d/%d dup2(%d, %d) at %d\\n\", pid, tid, arg0, arg1, timestamp); \
+                  ustack(48); }} \
              syscall::read:entry, syscall::read_nocancel:entry \
-               /execname == \"fwe\" && arg0 == {fd}/ {{ self->reading = 1; }} \
+               /execname == \"fwe\" && ({closed})/ {{ self->reading = arg0 + 1; }} \
              syscall::read:return, syscall::read_nocancel:return /self->reading && errno == 9/ \
-               {{ printf(\"%d/%d read({fd}) EBADF at %d\\n\", pid, tid, timestamp); ustack(48); }} \
+               {{ printf(\"%d/%d read(%d) EBADF at %d\\n\", pid, tid, self->reading - 1, \
+                  timestamp); ustack(48); }} \
              syscall::read:return, syscall::read_nocancel:return {{ self->reading = 0; }}"
         );
         // In a process group of its own: sudo relays no signal sent from
@@ -6694,11 +6702,12 @@ fn alpine_containerd_runs_an_image() {
     .unwrap();
     alpine_oci_archive("containerd", &root.join("tmp/alpine.tar"), false);
     let _workload = workload();
-    // runc's stage-0 once found its synchronising socket (descriptor 9)
-    // gone between a write and a read: whatever closes it is named.
-    let closes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces/containerd-closes-9.txt");
+    // runc's stage-0 has found a synchronising socket of its (descriptor 9
+    // or 11) gone between a write and a read, as a child made with
+    // `CLONE_PARENT` closed its own copy: whatever closes it is named.
+    let closes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces/containerd-closes.txt");
     let _ = std::fs::create_dir_all(closes.parent().unwrap());
-    let watch = CloseWatch::start(9, &closes);
+    let watch = CloseWatch::start(&[9, 11], &closes);
     // Each process's calls, for a step that fails: the daemon's (its
     // shims' and runc's with them), and each ctr's.
     let fwe = |prog: &str, trace: &str| {
@@ -6773,11 +6782,11 @@ fn alpine_containerd_runs_an_image() {
         "--- containerd log:\n{}",
         std::fs::read_to_string(root.join("tmp/containerd.log")).unwrap_or_default()
     );
-    // Where a read of descriptor 9 failed: the closes of it before, each
-    // with its stack (the whole is kept with the traces).
+    // Where a read of descriptor 9 or 11 failed: the closes of them
+    // before, each with its stack (the whole is kept with the traces).
     let watched = std::fs::read_to_string(&closes).unwrap_or_default();
     if watched.contains("EBADF") {
-        eprintln!("--- closes of descriptor 9 and its failed reads:\n{watched}");
+        eprintln!("--- closes of descriptors 9 and 11 and their failed reads:\n{watched}");
     } else {
         let _ = std::fs::remove_file(&closes);
     }
@@ -6949,6 +6958,11 @@ fn alpine_docker_runs_and_builds_images() {
     .unwrap();
     std::fs::create_dir_all(root.join("root")).unwrap();
     let _workload = workload();
+    // runc's stage-0 has found a synchronising socket of its (descriptor 9
+    // or 11) gone between a write and a read, as a child made with
+    // `CLONE_PARENT` closed its own copy: whatever closes it is named.
+    let closes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("docker-closes.txt");
+    let watch = CloseWatch::start(&[9, 11], &closes);
     // Each process's calls, for a step that fails: the daemon's (containerd's,
     // the shims' and runc's with them), and each docker's.
     let fwe = |prog: &str, trace: &str| {
@@ -7036,11 +7050,18 @@ fn alpine_docker_runs_and_builds_images() {
         let _ = daemon.kill();
         let _ = daemon.wait();
     }
+    drop(watch);
     eprintln!("--- dockerd log:\n{}", dockerd_log());
-    // The traces and the daemon's log, for CI to keep if a step fails.
+    // The traces and the daemon's log, for CI to keep if a step fails;
+    // with them where a read of descriptor 9 or 11 failed, if one did.
     let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("docker-traces");
     let _ = std::fs::remove_dir_all(&kept);
     std::fs::create_dir_all(&kept).unwrap();
+    let watched = std::fs::read_to_string(&closes).unwrap_or_default();
+    if watched.contains("EBADF") {
+        let _ = std::fs::copy(&closes, kept.join("closes.txt"));
+    }
+    let _ = std::fs::remove_file(&closes);
     for e in std::fs::read_dir(root.join("tmp")).unwrap().flatten() {
         let name = e.file_name();
         let name = name.to_string_lossy();

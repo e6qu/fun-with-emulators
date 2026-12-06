@@ -164,6 +164,8 @@ jobs:
 
   # Alpine's Docker Engine (fetched) loading, running and building images.
   # It runs here only (FWE_DOCKER_TESTS), not on a development machine.
+  # DTrace names what closes a descriptor runc lost (FWE_WATCH_CLOSES,
+  # which takes sudo).
   docker:
     name: Docker (macos-26)
     runs-on: macos-26
@@ -178,6 +180,7 @@ jobs:
       - run: cargo test -p fwe --test guests -- alpine_docker --nocapture
         env:
           FWE_DOCKER_TESTS: "1"
+          FWE_WATCH_CLOSES: "1"
       # Each process's calls and the daemon's log, for a step that failed.
       - if: failure()
         uses: actions/upload-artifact@v4
