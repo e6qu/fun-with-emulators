@@ -5386,18 +5386,20 @@ fn sound_clients_play_on_fwes_sound_server() {
     }
 }
 
-/// The README's examples (`README.md`), run as written where
-/// `FWE_README_TESTS` is set (CI), on fwe's display (`fwe-display`, built
-/// beside fwe, which fwe starts and makes its X server's userland for, as
-/// for a user): each block marked `<!-- example: NAME, window
-/// "SEARCH"[ WxH][, sound] -->` runs in `bash`, in order, sharing a home
-/// directory, with `fwe` and `fwe-fetch` (`tools/fwe-fetch`) on the `PATH`
-/// and nothing else set, until a window whose title SEARCH finds (of that
-/// size, if given) has drawn; then its processes are ended. A block marked
-/// `window WxH` instead waits for a window of that size with no title (its
-/// program names none: vkcube's on X). Their sound
-/// goes to fwe's sound server (`fwe-sound`, built beside fwe); a block
-/// marked `sound` has to have played some once its window has drawn.
+/// The examples of the README (`README.md`) and of the user guide
+/// (`docs/user-guide.md`), run as written where `FWE_README_TESTS` is set
+/// (CI), on fwe's display (`fwe-display`, built beside fwe, which fwe
+/// starts and makes its X server's userland for, as for a user). Each
+/// block marked `<!-- example: NAME, window "SEARCH"[ WxH][, sound] -->`
+/// runs in `bash`, in order, sharing a home directory, with `fwe` and
+/// `fwe-fetch` (`tools/fwe-fetch`) on the `PATH` and nothing else set,
+/// until a window whose title SEARCH finds (of that size, if given) has
+/// drawn; then its processes are ended. A block marked `window WxH`
+/// instead waits for a window of that size with no title (its program
+/// names none: vkcube's on X). Their sound goes to fwe's sound server
+/// (`fwe-sound`, built beside fwe); a block marked `sound` has to have
+/// played some once its window has drawn, and one marked `NAME, sound`
+/// alone, while it runs to its end, which it reaches with status 0.
 #[test]
 fn readme_examples() {
     if std::env::var_os("FWE_README_TESTS").is_none() {
@@ -5408,81 +5410,141 @@ fn readme_examples() {
     assert!(addon.is_file(), "{}: build fwe-display beside fwe", addon.display());
     let x = XServer { number: 0, run: Run::Fwe };
     let server = SoundServer::start("readme");
-    let readme = std::fs::read_to_string(repo().join("README.md")).unwrap();
     let home = std::env::temp_dir().join(format!("fwe-readme-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     let mut ran = Vec::new();
     // Every example runs, so one run of CI shows each that fails.
     let mut failed = Vec::new();
-    let mut at = 0;
-    while let Some(i) = readme[at..].find("<!-- example: ") {
-        let i = i + at + "<!-- example: ".len();
-        let marker = &readme[i..i + readme[i..].find(" -->").unwrap()];
-        let (name, rest) = marker.split_once(", window ").expect("NAME, window ...");
-        let (search, rest) = match rest.strip_prefix('"') {
-            Some(quoted) => quoted.split_once('"').unwrap(),
-            // An untitled window, found by its size.
-            None => ("^$", rest),
-        };
-        let mut parts = rest.split(',').map(str::trim);
-        let size = parts.next().unwrap_or_default();
-        let flags: Vec<&str> = parts.collect();
-        assert!(flags.iter().all(|f| *f == "sound"), "{marker}");
-        let sound = flags.contains(&"sound");
-        let size = (!size.is_empty()).then(|| {
-            let (w, h) = size.split_once('x').unwrap();
-            (w.parse().unwrap(), h.parse().unwrap())
-        });
-        let start = i + readme[i..].find("```sh\n").unwrap() + "```sh\n".len();
-        let end = start + readme[start..].find("\n```").unwrap();
-        let script = &readme[start..end];
-        at = end;
-        // `fwe` on the PATH.
-        let bin = home.join(format!(".fwe-{name}"));
-        std::fs::create_dir_all(&bin).unwrap();
-        let fwe = bin.join("fwe");
-        let line = format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_fwe"));
-        std::fs::write(&fwe, format!("#!/bin/sh\n{line}\n")).unwrap();
-        std::fs::set_permissions(&fwe, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
-        // `fwe-fetch` beside it, as Homebrew and the release install it.
-        std::fs::copy(repo().join("tools/fwe-fetch"), bin.join("fwe-fetch")).unwrap();
-        let mut cmd = Command::new("bash");
-        cmd.args(["-euo", "pipefail", "-c", script]);
-        cmd.env_clear().env("HOME", &home);
-        cmd.env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()));
-        // The machine's choice of the Mac's Vulkan driver (CI's names
-        // MoltenVK: KosmicKrisp, which fwe takes first, has no device on a
-        // runner).
-        if let Some(driver) = std::env::var_os("FWE_VULKAN_DRIVER") {
-            cmd.env("FWE_VULKAN_DRIVER", driver);
-        }
-        let shot = format!("readme-{name}");
-        let drew = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut gui = Gui::run(&shot, cmd);
-            // Its downloads and installs first.
-            x.window_sized(&mut gui, &["--name", search], size, 1200);
-            let drawn = x.drawn_found(&mut gui, &["--name", search], size, &shot, 10_000, 300);
-            assert!(drawn.drawn > 10_000, "{name} drew {drawn:?}: {}", gui.report());
-            if sound {
-                // What it plays a while after.
-                let rec = server.recorded(|| std::thread::sleep(Duration::from_secs(20)));
-                assert!(rec.sound > 4_410, "{name} played {rec}: {}", gui.report());
+    for doc in ["README.md", "docs/user-guide.md"] {
+        let text = std::fs::read_to_string(repo().join(doc)).unwrap();
+        for example in examples_of(&text) {
+            if !run_example(&example, &home, &x, &server) {
+                failed.push(example.name.clone());
             }
-        }));
-        if drew.is_err() {
-            failed.push(name.to_string());
+            ran.push(example.name);
         }
-        ran.push(name.to_string());
     }
     // The display's log, with what each example left.
     let log = std::fs::read(display_dir_of_fwe().join("log")).unwrap_or_default();
     let _ = std::fs::write(display_dir().join("readme-display.log"), log);
     run_checked(Command::new("chmod").arg("-R").arg("u+rwX").arg(&home));
     let _ = std::fs::remove_dir_all(&home);
-    assert_eq!(ran, ["tuxracer", "xonotic", "vkcube", "putty", "openttd", "winfile", "winemine"]);
-    assert!(failed.is_empty(), "README examples that failed: {failed:?}");
+    assert_eq!(
+        ran,
+        [
+            "tuxracer",
+            "xonotic",
+            "vkcube",
+            "putty",
+            "openttd",
+            "winfile",
+            "winemine",
+            "guide-notepad",
+            "guide-xterm",
+            "guide-xephyr",
+            "guide-vkcube",
+            "guide-sound"
+        ]
+    );
+    assert!(failed.is_empty(), "examples that failed: {failed:?}");
+}
+
+/// An example of a document's ([`readme_examples`]): its name, its
+/// script, and what shows it worked.
+struct Example {
+    name: String,
+    script: String,
+    /// The window it draws (a title's search, its size), if it draws one.
+    window: Option<(String, Option<(i32, i32)>)>,
+    sound: bool,
+}
+
+/// The examples marked in document `text`.
+fn examples_of(text: &str) -> Vec<Example> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(i) = text[at..].find("<!-- example: ") {
+        let i = i + at + "<!-- example: ".len();
+        let marker = &text[i..i + text[i..].find(" -->").unwrap()];
+        let mut fields = marker.splitn(2, ", ");
+        let name = fields.next().unwrap().to_string();
+        let rest = fields.next().unwrap_or_default();
+        let (window, rest) = match rest.strip_prefix("window ") {
+            Some(w) => {
+                let (search, rest) = match w.strip_prefix('"') {
+                    Some(quoted) => quoted.split_once('"').unwrap(),
+                    // An untitled window, found by its size.
+                    None => ("^$", w),
+                };
+                let mut parts = rest.splitn(2, ',');
+                let size = parts.next().unwrap_or_default().trim();
+                let size = (!size.is_empty()).then(|| {
+                    let (w, h) = size.split_once('x').unwrap();
+                    (w.parse().unwrap(), h.parse().unwrap())
+                });
+                (Some((search.to_string(), size)), parts.next().unwrap_or_default())
+            }
+            None => (None, rest),
+        };
+        let flags: Vec<&str> = rest.split(',').map(str::trim).filter(|f| !f.is_empty()).collect();
+        assert!(flags.iter().all(|f| *f == "sound"), "{marker}");
+        let sound = flags.contains(&"sound");
+        assert!(window.is_some() || sound, "{marker}: a window or sound to show it worked");
+        let start = i + text[i..].find("```sh\n").unwrap() + "```sh\n".len();
+        let end = start + text[start..].find("\n```").unwrap();
+        let script = text[start..end].to_string();
+        at = end;
+        out.push(Example { name, script, window, sound });
+    }
+    out
+}
+
+/// Example `e` run in home directory `home`, on display `x` with sound
+/// server `server`: whether it showed it worked.
+fn run_example(e: &Example, home: &Path, x: &XServer, server: &SoundServer) -> bool {
+    // `fwe` on the PATH.
+    let bin = home.join(format!(".fwe-{}", e.name));
+    std::fs::create_dir_all(&bin).unwrap();
+    let fwe = bin.join("fwe");
+    let line = format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_fwe"));
+    std::fs::write(&fwe, format!("#!/bin/sh\n{line}\n")).unwrap();
+    std::fs::set_permissions(&fwe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // `fwe-fetch` beside it, as Homebrew and the release install it.
+    std::fs::copy(repo().join("tools/fwe-fetch"), bin.join("fwe-fetch")).unwrap();
+    let mut cmd = Command::new("bash");
+    cmd.args(["-euo", "pipefail", "-c", &e.script]);
+    cmd.env_clear().env("HOME", home);
+    cmd.env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()));
+    // The machine's choice of the Mac's Vulkan driver (CI's names
+    // MoltenVK: KosmicKrisp, which fwe takes first, has no device on a
+    // runner).
+    if let Some(driver) = std::env::var_os("FWE_VULKAN_DRIVER") {
+        cmd.env("FWE_VULKAN_DRIVER", driver);
+    }
+    let shot = format!("readme-{}", e.name);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut gui = Gui::run(&shot, cmd);
+        let Some((search, size)) = &e.window else {
+            // Sound alone: what it plays as it runs to its end.
+            let mut status = None;
+            let rec = server.recorded(|| status = Some(gui.exits(1200)));
+            let status = status.unwrap();
+            assert!(status.success(), "{} ended: {status}: {}", e.name, gui.report());
+            assert!(rec.sound > 4_410, "{} played {rec}: {}", e.name, gui.report());
+            return;
+        };
+        // Its downloads and installs first.
+        x.window_sized(&mut gui, &["--name", search], *size, 1200);
+        let drawn = x.drawn_found(&mut gui, &["--name", search], *size, &shot, 10_000, 300);
+        assert!(drawn.drawn > 10_000, "{} drew {drawn:?}: {}", e.name, gui.report());
+        if e.sound {
+            // What it plays a while after.
+            let rec = server.recorded(|| std::thread::sleep(Duration::from_secs(20)));
+            assert!(rec.sound > 4_410, "{} played {rec}: {}", e.name, gui.report());
+        }
+    }))
+    .is_ok()
 }
 
 /// Run `args` (a program of the root, then its arguments) in a copy of the

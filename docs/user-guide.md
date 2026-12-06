@@ -8,7 +8,10 @@ with windows among them) and containers, and what does not work. How
 `fwe` maps each Linux feature onto macOS is in
 [linux-on-macos.md](linux-on-macos.md). CI runs the recipes marked as
 tested exactly as written and checks the output shown after each
-(`user_guide_recipes` in `crates/fwe/tests/guests.rs`).
+(`user_guide_recipes` in `crates/fwe/tests/guests.rs`), and runs the
+examples of programs with windows and sound as written too, on fwe's
+display, checking that each window draws or each sound plays
+(`readme_examples`).
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
 "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and
@@ -292,6 +295,7 @@ Mac's 16 KiB ones, as on Linux on Apple Silicon: each 16 KiB page takes
 what any of its 4 KiB parts allows. Wine's own Notepad, on the display
 ([below](#programs-with-windows)):
 
+<!-- example: guide-notepad, window "Notepad" -->
 ```sh
 fwe -r ~/alpine apk add -q wine font-dejavu
 fwe -r ~/alpine wine notepad
@@ -327,6 +331,7 @@ programs on its X server (`DISPLAY` `:0`), Xwayland, which the display
 runs in a userland it makes the first time
 (`~/Library/Caches/fwe/xwayland`):
 
+<!-- example: guide-xterm, window "xterm" -->
 ```sh
 fwe -r ~/alpine apk add -q xeyes xterm font-dejavu
 fwe -r ~/alpine xterm -fa monospace
@@ -355,6 +360,7 @@ and Mesa finds none of XQuartz's GLX configurations usable, so OpenGL
 programs draw on one of the userland's own X servers, run by fwe:
 Xephyr, which shows its screen in a window on XQuartz, or Xvfb:
 
+<!-- example: guide-xephyr, window "Xephyr" -->
 ```sh
 fwe -r ~/alpine apk add -q xorg-server-xephyr mesa-dri-gallium mesa-demos
 fwe -r ~/alpine 'Xephyr :1 -screen 800x600 & until [ -S /tmp/.X11-unix/X1 ]; do sleep 0.1; done
@@ -373,6 +379,7 @@ GPU with nothing set; `FWE_VULKAN_DRIVER`, in fwe's environment (not the
 session's), names another driver's manifest. (Alpine's `vulkan-tools`
 loads Vulkan's loader as it starts, without depending on it.)
 
+<!-- example: guide-vkcube, window 500x500 -->
 ```sh
 fwe -r ~/alpine apk add -q vulkan-tools vulkan-loader
 fwe -r ~/alpine vkcube
@@ -397,6 +404,7 @@ programs play on it directly, ALSA's through ALSA's PulseAudio plugin,
 and PipeWire's through a PipeWire daemon in the userland with its
 PulseAudio tunnel:
 
+<!-- example: guide-sound, sound -->
 ```sh
 fwe -r ~/debian apt-get install -qq -y pulseaudio-utils alsa-utils libasound2-plugins
 fwe -r ~/debian paplay /usr/share/sounds/alsa/Front_Center.wav
