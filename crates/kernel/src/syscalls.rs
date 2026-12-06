@@ -4517,6 +4517,7 @@ pub(crate) fn close_fd(fd: i32, creds: &crate::creds::Creds) -> i64 {
     crate::dnotify::closed(fd);
     crate::loopdev::closed(fd);
     crate::vulkan::device::fd_closed(fd);
+    crate::vulkan::drm::fd_closed(fd);
     let queue = crate::mqueue::closing(fd, creds);
     let stored = crate::filestore::desc::closing(fd);
     crate::fdmarks::closed(fd);

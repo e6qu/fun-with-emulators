@@ -14,6 +14,9 @@
  *     imports it and clears it on the GPU to a second color, which the
  *     first process then reads by its own mapping of the memory, by the
  *     descriptor's, and on the GPU;
+ *   - the render node's handle of it (PRIME), as Zink and GBM take one: the
+ *     same handle for each import, exported as a descriptor of the same
+ *     buffer, closed;
  *   - sync files (VK_KHR_external_semaphore_fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE
  *     and IMPORT_SYNC_FILE), as Zink keeps a dma-buf's implicit sync: the
  *     dma-buf's sync file, imported into a semaphore, is waited for by a
@@ -53,6 +56,10 @@ ssize_t readlink(const char *path, char *buf, size_t n);
 #define DMA_BUF_IOCTL_IMPORT_SYNC_FILE 0x40086203ul
 #define SYNC_RW 3u
 #define SYNC_FD 0x10
+#define DRM_IOCTL_GEM_CLOSE 0x40086409ul
+#define DRM_IOCTL_PRIME_HANDLE_TO_FD 0xc00c642dul
+#define DRM_IOCTL_PRIME_FD_TO_HANDLE 0xc00c642eul
+#define DRM_CLOEXEC 02000000u
 
 typedef unsigned long u64;
 typedef void (*vk_fn)(void);
@@ -104,6 +111,7 @@ struct external_semaphore_properties { int type; void *next; unsigned export_fro
 struct import_semaphore_fd { int type; const void *next; u64 semaphore; unsigned flags, handle; int fd; };
 struct semaphore_get_fd { int type; const void *next; u64 semaphore; unsigned handle; };
 struct sync_file_arg { unsigned flags; int fd; };
+struct prime_handle { unsigned handle, flags; int fd; };
 
 static int passed, cases;
 
@@ -378,6 +386,25 @@ int main(int argc, char **argv) {
     len = readlink(path, link, sizeof link - 1);
     link[len > 0 ? len : 0] = 0;
     check("named", !strcmp(link, "/dmabuf:vkdmabuf"), link, 0);
+
+    /* The render node's handle of it. */
+    int node = open("/dev/dri/renderD128", 2 /* O_RDWR */);
+    struct prime_handle first_import = {0, 0, fd}, second_import = {0, 0, dup(fd)};
+    int imports = ioctl(node, DRM_IOCTL_PRIME_FD_TO_HANDLE, &first_import) | ioctl(node, DRM_IOCTL_PRIME_FD_TO_HANDLE, &second_import);
+    close(second_import.fd);
+    struct prime_handle back = {first_import.handle, DRM_CLOEXEC, -1};
+    int exported_back = ioctl(node, DRM_IOCTL_PRIME_HANDLE_TO_FD, &back);
+    snprintf(path, sizeof path, "/proc/self/fd/%d", back.fd);
+    len = readlink(path, link, sizeof link - 1);
+    link[len > 0 ? len : 0] = 0;
+    unsigned gem_close[2] = {first_import.handle, 0};
+    int closed = ioctl(node, DRM_IOCTL_GEM_CLOSE, gem_close);
+    int closed_again = ioctl(node, DRM_IOCTL_GEM_CLOSE, gem_close);
+    check("a handle of the render node", node >= 0 && imports == 0 && first_import.handle && first_import.handle == second_import.handle &&
+          exported_back == 0 && !strcmp(link, "/dmabuf:vkdmabuf") && closed == 0 && closed_again != 0,
+          link, first_import.handle);
+    close(back.fd);
+    close(node);
 
     /* A process that never uses Vulkan reads it by its descriptor. */
     fflush(0);

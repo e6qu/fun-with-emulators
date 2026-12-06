@@ -2377,14 +2377,19 @@ flowchart TD
     device-tree data (Firefox's `gfxtest` reads a device's information
     without checking it has some); fwe follows `/sys`'s links in every
     path it answers, not only in the last name;
-  - their ioctls are Linux's DRM core's for a driver without buffers,
-    sync objects or modesetting, by the flags of Linux's table of calls:
-    the version (`fwe` 1.0.0), the capabilities (monotonic timestamps, no
-    PRIME: Linux gives every driver PRIME, as each of its drivers has
-    buffers; this one has none to share), the unique
-    name, a magic number and the client's record; buffers, PRIME, sync
-    objects and modesetting give `EOPNOTSUPP` (dumb buffers `ENOSYS`), a
-    driver's own ioctls and numbers with no call `EINVAL`; the render
+  - their ioctls are Linux's DRM core's for a driver whose buffers are
+    dma-bufs alone, without sync objects or modesetting, by the flags of
+    Linux's table of calls: the version (`fwe` 1.0.0), the capabilities
+    (monotonic timestamps, PRIME's import and export), the unique name, a
+    magic number and the client's record. An open's buffer handles are
+    dma-bufs' (`PRIME_FD_TO_HANDLE` gives the open's one handle of a
+    dma-buf, as Zink and GBM take it to, `PRIME_HANDLE_TO_FD` a descriptor
+    of it, `GEM_CLOSE` and `GEM_CHANGE_HANDLE` close and renumber one),
+    each held by a descriptor of fwe's until it is closed or the open's
+    last descriptor is; they are the process's, so a fork child or a new
+    program has the open but not them. Global names, sync objects and
+    modesetting give `EOPNOTSUPP` (dumb buffers `ENOSYS`), a driver's own
+    ioctls and numbers with no call `EINVAL`; the render
     node refuses the calls not allowed it (`EACCES`). The device's master
     is the display (the Mac's): no open is or becomes it, so the master's
     calls give `EACCES` and `DRM_IOCTL_SET_MASTER` `EBUSY` (`EACCES`

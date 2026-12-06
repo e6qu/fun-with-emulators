@@ -14934,8 +14934,9 @@ fn alpine_display_transform_feedback_on_the_gpu() {
 /// cleared on the Mac's GPU, exported as a dma-buf that a fork child reads
 /// by its own mapping once the GPU's writes are done, imported into a
 /// second image, and imported by another process that draws into it, whose
-/// pixels the first then reads by mapping and on the GPU; its sync files
-/// and semaphores' as Zink uses them (guests/c/vkdmabuf.c).
+/// pixels the first then reads by mapping and on the GPU; the render
+/// node's handle of it, and its sync files and semaphores', as Zink uses
+/// them (guests/c/vkdmabuf.c).
 #[test]
 fn alpine_display_dma_bufs_on_the_gpu() {
     let Some(x) = display_tests() else { return };
@@ -14943,7 +14944,7 @@ fn alpine_display_dma_bufs_on_the_gpu() {
     let prog = build_c_dynamic("vkdmabuf", Libc::Musl, true);
     std::fs::copy(&prog, root.0.join("usr/bin/vkdmabuf")).unwrap();
     let out = display_output(&x, "vkdmabuf", &root, &["/usr/bin/vkdmabuf"], &FWE_VULKAN, 120);
-    assert!(out.ends_with("19 of 19 cases ok\n"), "{out}");
+    assert!(out.ends_with("20 of 20 cases ok\n"), "{out}");
 }
 
 /// vkcube draws its cube with Vulkan on the Mac's GPU (fwe's driver, its

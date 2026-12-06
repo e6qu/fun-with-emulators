@@ -85,6 +85,14 @@ pub fn link(fd: i32) -> Option<Vec<u8>> {
     crate::memfd::dmabuf_name(fd).map(|name| [&b"/dmabuf:"[..], &name].concat())
 }
 
+/// What names dma-buf `fd`'s buffer across its descriptors and processes:
+/// its host object's identity.
+pub fn identity(fd: i32) -> Result<u64, i32> {
+    use std::os::fd::AsRawFd;
+    let (object, _) = object(fd)?;
+    crate::memobj::identify(object.as_raw_fd()).map(|(_, id, _)| id).ok_or(errno::EINVAL)
+}
+
 /// The host shared memory object holding all of dma-buf `fd` (the
 /// guest's or fwe's), open for reading and writing, and its length.
 pub fn object(fd: i32) -> Result<(std::os::fd::OwnedFd, u64), i32> {

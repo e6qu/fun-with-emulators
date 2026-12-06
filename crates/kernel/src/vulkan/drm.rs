@@ -7,8 +7,9 @@
 //! node's device through `/sys`, and groups the nodes of one device;
 //! Zink matches the render node to a Vulkan device by the numbers
 //! `VK_EXT_physical_device_drm` reports. The nodes are that identity and
-//! no more: the GPU's work goes through fwe's Vulkan driver
-//! ([`super::device`]), and the device has no buffers of its own.
+//! the handles of the buffers the device shares: the GPU's work goes
+//! through fwe's Vulkan driver ([`super::device`]), whose shared buffers
+//! are dma-bufs ([`super::dmabuf`]).
 //!
 //! - **The nodes** are fwe's (node files in its own directory of them,
 //!   [`crate::fs`]), 226:0 and 226:128, in `/dev/dri`, where the GPU is
@@ -16,19 +17,27 @@
 //!   desktop. Linux makes every DRM device a primary node, and a render
 //!   node besides for one that renders (programs, WebKit's among them, take
 //!   a device without one for no device of Linux's).
-//! - **Their ioctls** are those of Linux's DRM core for a driver without
-//!   buffers, sync objects or modesetting ([`ioctl`]), taken by the rules
-//!   of its table of calls: a render node takes only the calls allowed
-//!   it; the device's master is the display, the Mac's (the screen is
-//!   its), so no open of the primary node is the master or becomes it,
-//!   and one is authenticated only if its opener had `CAP_SYS_ADMIN`.
-//!   `DRM_IOCTL_VERSION` names the driver `fwe` (which Mesa has no driver
-//!   of: it takes Zink), `DRM_IOCTL_GET_CAP` gives the capabilities of a
-//!   driver without modesetting, and no PRIME (no buffers to share); the
-//!   buffer and sync object calls fail
-//!   with `EOPNOTSUPP` (a driver without them), the modesetting calls with
-//!   `EOPNOTSUPP` (or `ENOSYS` for dumb buffers, `EACCES` for the
-//!   master's), and the drivers' own with `EINVAL` (it has none).
+//! - **Their ioctls** are those of Linux's DRM core for a driver of
+//!   PRIME buffers alone, without sync objects or modesetting ([`ioctl`]),
+//!   taken by the rules of its table of calls: a render node takes only
+//!   the calls allowed it; the device's master is the display, the Mac's
+//!   (the screen is its), so no open of the primary node is the master or
+//!   becomes it, and one is authenticated only if its opener had
+//!   `CAP_SYS_ADMIN`. `DRM_IOCTL_VERSION` names the driver `fwe` (which
+//!   Mesa has no driver of: it takes Zink), `DRM_IOCTL_GET_CAP` gives the
+//!   capabilities of a driver without modesetting, PRIME's import and
+//!   export among them. An open's buffer handles are dma-bufs': a
+//!   dma-buf's import (`PRIME_FD_TO_HANDLE`) gives the open's handle of it,
+//!   the same each time, as Mesa's Zink and GBM take it to; the export of a
+//!   handle (`PRIME_HANDLE_TO_FD`) gives a descriptor of its dma-buf;
+//!   `GEM_CLOSE` and `GEM_CHANGE_HANDLE` close and renumber one, and the
+//!   open's last descriptor closes them all ([`fd_closed`]). Global names
+//!   (`GEM_FLINK`, `GEM_OPEN`) and sync objects fail with `EOPNOTSUPP` (a
+//!   driver without them), the modesetting calls with `EOPNOTSUPP` (or
+//!   `ENOSYS` for dumb buffers, `EACCES` for the master's), and the
+//!   drivers' own with `EINVAL` (it has none). An open's handles are its
+//!   process's: a fork child or a new program (`execve`) has the open but
+//!   none of them, as each process's Vulkan objects are its own.
 //! - **Its device** is a platform device, as the Mac's GPU is to Linux
 //!   (a device of the machine's own, on no bus that is probed):
 //!   `/sys/devices/platform/fwe-gpu`, of the driver `fwe`, its uevent
@@ -157,6 +166,103 @@ pub fn ioctl(fd: i32, req: u64, arg: u64, creds: &crate::creds::Creds) -> Option
     })
 }
 
+/// Descriptor `fd` is being closed: an open of a node goes with its last
+/// descriptor, and its handles with it.
+pub fn fd_closed(fd: i32) {
+    if let Some(crate::fdmarks::Mark::Drm(open)) = crate::fdmarks::marked(fd)
+        && !crate::fdmarks::shared_elsewhere(fd)
+    {
+        handles::forget(open.magic);
+    }
+}
+
+/// The buffer handles of each open (by its magic number, unique to it):
+/// dma-bufs, each held by a descriptor of fwe's.
+mod handles {
+    use fwe_abi::errno;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    /// A handle's buffer: its dma-buf's identity and fwe's descriptor of it.
+    pub(super) struct Buffer {
+        id: u64,
+        held: i32,
+    }
+
+    static OPENS: Mutex<BTreeMap<u32, BTreeMap<u32, Buffer>>> = Mutex::new(BTreeMap::new());
+
+    pub(super) fn opens() -> std::sync::MutexGuard<'static, BTreeMap<u32, BTreeMap<u32, Buffer>>> {
+        OPENS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Open `open`'s handle of dma-buf `fd`: the one it has, or a new
+    /// one, the lowest free from 1, as Linux numbers them. `EBADF` for a
+    /// descriptor not open, `EINVAL` for one not a dma-buf.
+    pub(super) fn import(open: u32, fd: i32) -> Result<u32, i32> {
+        // SAFETY: plain host call.
+        if !crate::fdtable::guest_visible(fd) || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+            return Err(errno::EBADF);
+        }
+        let id = crate::dmabuf::identity(fd).map_err(|_| errno::EINVAL)?;
+        let mut all = opens();
+        let table = all.entry(open).or_default();
+        if let Some((&h, _)) = table.iter().find(|(_, b)| b.id == id) {
+            return Ok(h);
+        }
+        let handle = (1..).find(|h| !table.contains_key(h)).ok_or(errno::ENOSPC)?;
+        let held = crate::fdtable::dup_reserved(fd)?;
+        crate::fdmarks::duplicated(fd, held);
+        table.insert(handle, Buffer { id, held });
+        Ok(handle)
+    }
+
+    /// A descriptor of handle `handle`'s dma-buf (`ENOENT` for no such
+    /// handle), closed on exec if `cloexec`.
+    pub(super) fn export(open: u32, handle: u32, cloexec: bool) -> Result<i32, i32> {
+        let held = opens().get(&open).and_then(|t| t.get(&handle)).map(|b| b.held);
+        let fd = crate::dmabuf::export(held.ok_or(errno::ENOENT)?)?;
+        if !cloexec {
+            // SAFETY: plain host call on the descriptor just made.
+            unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+        }
+        Ok(fd)
+    }
+
+    /// Handle `handle` closed (`EINVAL` for no such handle).
+    pub(super) fn close(open: u32, handle: u32) -> Result<(), i32> {
+        let gone = opens().get_mut(&open).and_then(|t| t.remove(&handle));
+        crate::dmabuf::release(gone.ok_or(errno::EINVAL)?.held);
+        Ok(())
+    }
+
+    /// Handle `handle` renumbered `new` (`ENOENT` for no such handle,
+    /// `EBUSY` for a number taken).
+    pub(super) fn change(open: u32, handle: u32, new: u32) -> Result<(), i32> {
+        let mut all = opens();
+        let table = all.get_mut(&open).ok_or(errno::ENOENT)?;
+        if !table.contains_key(&handle) {
+            return Err(errno::ENOENT);
+        }
+        if handle == new {
+            return Ok(());
+        }
+        if new == 0 || table.contains_key(&new) {
+            return Err(errno::EBUSY);
+        }
+        let b = table.remove(&handle).ok_or(errno::ENOENT)?;
+        table.insert(new, b);
+        Ok(())
+    }
+
+    /// Open `open` is gone: its handles with it.
+    pub(super) fn forget(open: u32) {
+        let gone = opens().remove(&open);
+        for b in gone.into_iter().flat_map(|t| t.into_values()) {
+            crate::dmabuf::release(b.held);
+        }
+    }
+}
+
 /// What a core call does for this driver, once it is let through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Call {
@@ -173,8 +279,16 @@ enum Call {
     Noop,
     /// Linux's `drm_invalid_op`: `EINVAL`.
     Invalid,
-    /// A buffer (GEM, PRIME) call: the driver has no buffers.
-    NoBuffers,
+    /// A buffer's handle given for a dma-buf (`PRIME_FD_TO_HANDLE`).
+    FdToHandle,
+    /// A descriptor of a handle's dma-buf (`PRIME_HANDLE_TO_FD`).
+    HandleToFd,
+    /// A handle closed (`GEM_CLOSE`).
+    Close,
+    /// A handle renumbered (`GEM_CHANGE_HANDLE`).
+    ChangeHandle,
+    /// A global name's call (`GEM_FLINK`, `GEM_OPEN`): the driver has none.
+    NoNames,
     /// A sync object call: the driver has none.
     NoSyncobj,
     /// A modesetting call (or a vertical blank's): the driver does none.
@@ -207,10 +321,11 @@ fn core(nr: u64) -> Option<(u8, Call)> {
         DROP_MASTER => (0, Call::DropMaster),
         FINISH => (AUTH, Call::Noop),
         WAIT_VBLANK | CRTC_GET_SEQUENCE | CRTC_QUEUE_SEQUENCE => (0, Call::NoModeset),
-        GEM_CLOSE | GEM_CHANGE_HANDLE | PRIME_HANDLE_TO_FD | PRIME_FD_TO_HANDLE => {
-            (RENDER_ALLOW, Call::NoBuffers)
-        }
-        GEM_FLINK | GEM_OPEN => (AUTH, Call::NoBuffers),
+        GEM_CLOSE => (RENDER_ALLOW, Call::Close),
+        GEM_CHANGE_HANDLE => (RENDER_ALLOW, Call::ChangeHandle),
+        PRIME_HANDLE_TO_FD => (RENDER_ALLOW, Call::HandleToFd),
+        PRIME_FD_TO_HANDLE => (RENDER_ALLOW, Call::FdToHandle),
+        GEM_FLINK | GEM_OPEN => (AUTH, Call::NoNames),
         SET_CLIENT_NAME => (RENDER_ALLOW, Call::ClientName),
         MODE_CREATE_DUMB | MODE_MAP_DUMB | MODE_DESTROY_DUMB => (0, Call::NoDumb),
         MODE_SETCRTC | MODE_CURSOR | MODE_SETGAMMA | MODE_ATTACHMODE | MODE_DETACHMODE
@@ -278,11 +393,9 @@ fn answer(open: Open, req: u64, arg: u64, admin: bool) -> Result<(), i32> {
             let capability = crate::uaccess::read::<u64>(arg).map_err(fault)?;
             let value = match capability {
                 abi::CAP_TIMESTAMP_MONOTONIC => 1,
-                // Linux gives every driver PRIME's import and export, as
-                // every one of its drivers has buffers; this one has none
-                // to share, which programs that share buffers between
-                // processes learn here.
-                abi::CAP_PRIME | abi::CAP_SYNCOBJ | abi::CAP_SYNCOBJ_TIMELINE => 0,
+                // As Linux gives every driver.
+                abi::CAP_PRIME => abi::PRIME_CAP_IMPORT | abi::PRIME_CAP_EXPORT,
+                abi::CAP_SYNCOBJ | abi::CAP_SYNCOBJ_TIMELINE => 0,
                 // The other capabilities are modesetting's.
                 _ => return Err(errno::EOPNOTSUPP),
             };
@@ -295,7 +408,37 @@ fn answer(open: Open, req: u64, arg: u64, admin: bool) -> Result<(), i32> {
         Call::ClientName => client_name(arg),
         Call::Noop => Ok(()),
         Call::Invalid => Err(errno::EINVAL),
-        Call::NoBuffers | Call::NoSyncobj | Call::NoModeset => Err(errno::EOPNOTSUPP),
+        Call::FdToHandle => {
+            // `struct drm_prime_handle`: handle, flags, fd.
+            let fd = crate::uaccess::read::<i32>(arg + 8).map_err(fault)?;
+            let handle = handles::import(open.magic, fd)?;
+            crate::uaccess::write(arg, handle).map_err(fault)
+        }
+        Call::HandleToFd => {
+            let [handle, flags]: [u32; 2] = crate::uaccess::read(arg).map_err(fault)?;
+            if flags & !(abi::CLOEXEC | abi::RDWR) != 0 {
+                return Err(errno::EINVAL);
+            }
+            let fd = handles::export(open.magic, handle, flags & abi::CLOEXEC != 0)?;
+            if let Err(e) = crate::uaccess::write(arg + 8, fd) {
+                crate::syscalls::close_fd(fd, &crate::creds::Creds::default());
+                return Err(fault(e));
+            }
+            Ok(())
+        }
+        Call::Close => {
+            // `struct drm_gem_close`: handle, pad.
+            let [handle, pad]: [u32; 2] = crate::uaccess::read(arg).map_err(fault)?;
+            if pad != 0 {
+                return Err(errno::EINVAL);
+            }
+            handles::close(open.magic, handle)
+        }
+        Call::ChangeHandle => {
+            let [handle, new]: [u32; 2] = crate::uaccess::read(arg).map_err(fault)?;
+            handles::change(open.magic, handle, new)
+        }
+        Call::NoNames | Call::NoSyncobj | Call::NoModeset => Err(errno::EOPNOTSUPP),
         Call::NoDumb => Err(errno::ENOSYS),
     }
 }
@@ -511,12 +654,21 @@ mod tests {
     fn calls_are_refused_as_linux_refuses_them() {
         // Not DRM's: a terminal's.
         assert_eq!(answer(USER, 0x5401, 0, false), Err(errno::ENOTTY));
-        // Buffers and sync objects: a driver without them, on either node.
+        // Handles there are not, descriptors not dma-bufs, and sync objects
+        // (a driver without them), on either node.
         for open in [USER, RENDER] {
-            assert_eq!(answer(open, call(abi::GEM_CLOSE), 0, false), Err(errno::EOPNOTSUPP));
+            let close = [77u32, 0];
+            let close = close.as_ptr() as u64;
+            assert_eq!(answer(open, call(abi::GEM_CLOSE), close, false), Err(errno::EINVAL));
+            let mut prime = [0u32, 0, u32::MAX];
+            let prime = prime.as_mut_ptr() as u64;
             assert_eq!(
-                answer(open, call(abi::PRIME_FD_TO_HANDLE), 0, false),
-                Err(errno::EOPNOTSUPP)
+                answer(open, call(abi::PRIME_FD_TO_HANDLE), prime, false),
+                Err(errno::EBADF)
+            );
+            assert_eq!(
+                answer(open, call(abi::PRIME_HANDLE_TO_FD), prime, false),
+                Err(errno::ENOENT)
             );
             assert_eq!(answer(open, call(abi::SYNCOBJ_CREATE), 0, false), Err(errno::EOPNOTSUPP));
             // A driver's own call, and a number with no call: none.
@@ -534,6 +686,62 @@ mod tests {
         assert_eq!(answer(ROOT, call(abi::MODE_ATOMIC), 0, true), Err(errno::EACCES));
         assert_eq!(answer(ROOT, call(abi::MODE_CREATE_LEASE), 0, true), Err(errno::EACCES));
         assert_eq!(answer(USER, call(abi::WAIT_VBLANK), 0, false), Err(errno::EOPNOTSUPP));
+    }
+
+    /// An open's handles are of dma-bufs: one per buffer, however often it
+    /// is imported; exported as a descriptor of it; renumbered, closed, and
+    /// gone with the open.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn handles_are_dma_bufs() {
+        const OPEN: Open = Open { kind: Kind::Render, authenticated: false, magic: 0x7_0001 };
+        let held = crate::dmabuf::create(2 * crate::filestore::data::PAGE).unwrap();
+        let fd = crate::dmabuf::export(held).unwrap();
+        let import = |fd: i32| {
+            let mut p = [0u32, 0, fd as u32];
+            answer(OPEN, call(abi::PRIME_FD_TO_HANDLE), p.as_mut_ptr() as u64, false).map(|()| p[0])
+        };
+        assert_eq!(import(fd), Ok(1));
+        let again = crate::dmabuf::export(held).unwrap();
+        assert_eq!(import(again), Ok(1));
+        // Not a dma-buf.
+        let (memfd, _) = crate::syncfile::create().unwrap();
+        assert_eq!(import(memfd), Err(errno::EINVAL));
+
+        let mut p = [1u32, abi::CLOEXEC | abi::RDWR, u32::MAX];
+        assert_eq!(
+            answer(OPEN, call(abi::PRIME_HANDLE_TO_FD), p.as_mut_ptr() as u64, false),
+            Ok(())
+        );
+        let exported = p[2] as i32;
+        assert!(crate::dmabuf::is(exported));
+        assert_eq!(crate::dmabuf::identity(exported), crate::dmabuf::identity(fd));
+        p[1] = 0x100;
+        assert_eq!(
+            answer(OPEN, call(abi::PRIME_HANDLE_TO_FD), p.as_mut_ptr() as u64, false),
+            Err(errno::EINVAL)
+        );
+
+        let change = [1u32, 5];
+        assert_eq!(
+            answer(OPEN, call(abi::GEM_CHANGE_HANDLE), change.as_ptr() as u64, false),
+            Ok(())
+        );
+        let close = [5u32, 0];
+        assert_eq!(answer(OPEN, call(abi::GEM_CLOSE), close.as_ptr() as u64, false), Ok(()));
+        assert_eq!(
+            answer(OPEN, call(abi::GEM_CLOSE), close.as_ptr() as u64, false),
+            Err(errno::EINVAL)
+        );
+        assert_eq!(import(fd), Ok(1));
+        handles::forget(OPEN.magic);
+        assert!(handles::opens().get(&OPEN.magic).is_none());
+
+        let creds = crate::creds::Creds::default();
+        for d in [fd, again, memfd, exported] {
+            crate::syscalls::close_fd(d, &creds);
+        }
+        crate::dmabuf::release(held);
     }
 
     #[test]
@@ -568,7 +776,7 @@ mod tests {
         assert_eq!(cap[1], 1);
         let mut cap = [abi::CAP_PRIME, 9];
         assert_eq!(answer(RENDER, call(abi::GET_CAP), cap.as_mut_ptr() as u64, false), Ok(()));
-        assert_eq!(cap[1], 0);
+        assert_eq!(cap[1], abi::PRIME_CAP_IMPORT | abi::PRIME_CAP_EXPORT);
         let good = b"fwe-test";
         let bad = b"fwe test";
         for (n, r) in [(good, Ok(())), (bad, Err(errno::EINVAL))] {

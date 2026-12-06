@@ -376,6 +376,13 @@ pub mod drm {
 
     /// Capabilities (`DRM_CAP_*`).
     pub const CAP_PRIME: u64 = 0x5;
+    /// `DRM_PRIME_CAP_IMPORT`, `DRM_PRIME_CAP_EXPORT`.
+    pub const PRIME_CAP_IMPORT: u64 = 0x1;
+    pub const PRIME_CAP_EXPORT: u64 = 0x2;
+    /// `DRM_CLOEXEC` and `DRM_RDWR`: the flags of a PRIME export (`O_CLOEXEC`,
+    /// `O_RDWR`).
+    pub const CLOEXEC: u32 = 0o2000000;
+    pub const RDWR: u32 = 0o2;
     pub const CAP_TIMESTAMP_MONOTONIC: u64 = 0x6;
     pub const CAP_SYNCOBJ: u64 = 0x13;
     pub const CAP_SYNCOBJ_TIMELINE: u64 = 0x14;
