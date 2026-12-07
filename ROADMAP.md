@@ -230,8 +230,11 @@ for Testing on macOS, their budgets back from 4× and 3×.
   interleaved, more of them for rows whose rounds spread (the JDK's,
   2.4-fold between rounds of one run), a figure's spread across runs
   recorded beside it.
+- [x] **Each row judged on its median round:** under fwe and natively
+  alike, so one round a shared runner sped up or slowed down moves a row
+  little.
 - [ ] **Judged on what fwe costs:** a multithreaded workload's CPU time
-  beside its wall time, and the median beside the best round.
+  beside its wall time.
 - [ ] **Budgets for every row with a native counterpart:** PostgreSQL,
   a handled `SIGSEGV` (M6 PR 5's), files' lives in `/tmp`.
 

@@ -47,8 +47,8 @@ macOS and natively on Linux.
 The X benchmarks talk to an X server run here (XVFB, an Xvfb), the same
 one for fwe's side and the native one.
 
-Each figure is the best of several runs: the machines are shared, and the
-best is the least disturbed.
+Each figure is the median of several rounds: the machines are shared, and
+one round sped up or slowed down by them moves the median little.
 """
 
 import argparse
@@ -79,7 +79,7 @@ import hostmem  # noqa: E402
 
 ROUNDS = 9
 # The micro-benchmarks', each a fraction of a second: more rounds, so a
-# runner's passing load spoils none of the best of them.
+# runner's passing load moves their median little.
 MICRO_ROUNDS = 21
 
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."))
@@ -483,7 +483,7 @@ ELECTRON_MAC = (
 # The pages the browser loads (guests/apps/pages), and the Electron app.
 PAGES = os.path.join(REPO, "guests/apps/pages")
 ELECTRON_APP = os.path.join(REPO, "guests/apps/electron")
-# Each browser figure's best of so many runs: a run starts a browser.
+# Each browser figure's median of so many runs: a run starts a browser.
 BROWSER_ROUNDS = 5
 
 # The workloads (tools/bench/workloads).
@@ -639,7 +639,7 @@ def gpu_env(brew):
 
 def vkcube_ms(cmd, env=None):
     """vkcube's time per frame as `cmd` runs it: the time of its
-    VKCUBE_FRAMES' more frames, the best of three."""
+    VKCUBE_FRAMES' more frames, the median of three."""
     def timed(n):
         start = time.monotonic()
         p = subprocess.run(cmd + ["--c", str(n)], env=env, capture_output=True, timeout=600)
@@ -648,7 +648,7 @@ def vkcube_ms(cmd, env=None):
             sys.exit(f"vkcube ended with {p.returncode}; it said:\n{said}")
         return time.monotonic() - start
     few, many = VKCUBE_FRAMES
-    return best(lambda: (timed(many) - timed(few)) * 1000 / (many - few), rounds=3)
+    return median(lambda: (timed(many) - timed(few)) * 1000 / (many - few), rounds=3)
 
 
 VK_SUBMIT = "Vulkan submission round trip (us)"
@@ -680,8 +680,8 @@ def vulkan(a, fwe, guest_env, results):
     for row, args in VKBENCH.items():
         # Rounds under fwe and natively in turn: the virtual GPU's speed
         # drifts over minutes (a native round trip of 29 us in one run, 45
-        # in another), and each side's best is taken from the same span.
-        results["fwe"][row], results["macOS"][row] = best_in_turn(
+        # in another), and each side's median is taken from the same span.
+        results["fwe"][row], results["macOS"][row] = median_in_turn(
             lambda: run_bench(guest[:-1], guest[-1], list(args)),
             lambda: float(subprocess.run(
                 [a.vkbench_native, *args, os.path.join(a.brew, "lib/libvulkan.1.dylib")],
@@ -693,7 +693,7 @@ def vulkan(a, fwe, guest_env, results):
             if "timing: exit:" in line:
                 print(f"{row}: {line}", flush=True)
     for row, args in VKBENCH_FWE.items():
-        results["fwe"][row] = best(lambda: run_bench(guest[:-1], guest[-1], list(args)))
+        results["fwe"][row] = median(lambda: run_bench(guest[:-1], guest[-1], list(args)))
         r = subprocess.run(guest[:2] + ["FWE_TIMING=1"] + guest[2:] + list(args),
                            capture_output=True, text=True, errors="replace", timeout=600)
         for line in r.stderr.splitlines():
@@ -715,18 +715,19 @@ def vulkan(a, fwe, guest_env, results):
             print(f"vkcube: {line}", flush=True)
 
 
-def best(f, rounds=ROUNDS):
-    return min(f() for _ in range(rounds))
+def median(f, rounds=ROUNDS):
+    """The median of `rounds` of measurement `f`."""
+    return statistics.median(f() for _ in range(rounds))
 
 
-def best_in_turn(ours, theirs, rounds=ROUNDS):
-    """The best of `rounds` of each of two measurements, taken in turn, so
-    that both see the same span of a machine whose speed drifts."""
+def median_in_turn(ours, theirs, rounds=ROUNDS):
+    """The median of `rounds` of each of two measurements, taken in turn,
+    so that both see the same span of a machine whose speed drifts."""
     a, b = [], []
     for _ in range(rounds):
         a.append(ours())
         b.append(theirs())
-    return min(a), min(b)
+    return statistics.median(a), statistics.median(b)
 
 
 def run_bench(prefix, bench, args):
@@ -745,17 +746,17 @@ def startup_ms(cmd, n=30):
             subprocess.run(cmd, check=True)
         return (time.perf_counter() - start) / n * 1e3
 
-    return best(once)
+    return median(once)
 
 
 def micro(prefix, bench):
     """The micro-benchmarks, with `prefix` (fwe and its options, or none)."""
     r = {"startup (ms)": startup_ms(prefix + [bench, "exit"])}
     for name, args, unit in MICRO + MICRO_LINUX:
-        r[f"{name} ({unit})"] = best(lambda: run_bench(prefix, bench, args))
+        r[f"{name} ({unit})"] = median(lambda: run_bench(prefix, bench, args))
     # fork + exec of the benchmark itself (under fwe without a root, the
     # guest sees host paths).
-    r["fork+exec+wait (us)"] = best(lambda: run_bench(prefix, bench, ["forkexec", "100", bench]))
+    r["fork+exec+wait (us)"] = median(lambda: run_bench(prefix, bench, ["forkexec", "100", bench]))
     return r
 
 
@@ -771,7 +772,7 @@ def micro_4k(fwe, guest, native):
         row = f"{name}, 4 KiB pages ({unit})"
         print(f"{row}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in a)
               + ", natively " + ", ".join(f"{t:.4g}" for t in b), file=sys.stderr)
-        ours[row], theirs[row] = min(a), min(b)
+        ours[row], theirs[row] = statistics.median(a), statistics.median(b)
     return ours, theirs
 
 
@@ -786,7 +787,7 @@ def micro_pair(fwe, guest, native):
             b.append(g())
         print(f"{name}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in a)
               + ", natively " + ", ".join(f"{t:.4g}" for t in b), file=sys.stderr)
-        return min(a), min(b)
+        return statistics.median(a), statistics.median(b)
 
     runs = [("startup (ms)", lambda p, b: startup_ms_once(p + [b, "exit"]))]
     # The same with macOS's allocator chosen before fwe starts: where the
@@ -811,12 +812,12 @@ def micro_pair(fwe, guest, native):
         took = [run_bench(fwe, guest, args) for _ in range(MICRO_ROUNDS)]
         print(f"{name} ({unit}): rounds under fwe " + ", ".join(f"{t:.4g}" for t in took),
               file=sys.stderr)
-        ours[f"{name} ({unit})"] = min(took)
+        ours[f"{name} ({unit})"] = statistics.median(took)
     for name, args, unit in MICRO_NATIVE:
         took = [run_bench([], native, args) for _ in range(MICRO_ROUNDS)]
         print(f"{name} ({unit}): rounds natively " + ", ".join(f"{t:.4g}" for t in took),
               file=sys.stderr)
-        theirs[f"{name} ({unit})"] = min(took)
+        theirs[f"{name} ({unit})"] = statistics.median(took)
     return ours, theirs
 
 
@@ -856,10 +857,10 @@ def checked(cmd, retrace=None):
 
 
 def lua_build_s(cmd_for, src, retrace=None):
-    """Seconds to build Lua from clean with `cmd_for(make_args)`, best of
-    three."""
+    """Seconds to build Lua from clean with `cmd_for(make_args)`, the
+    median of three."""
     # Alpine's clang, in the container.
-    return best(lambda: lua_build_once(cmd_for, "clang", retrace), 3)
+    return median(lambda: lua_build_once(cmd_for, "clang", retrace), 3)
 
 
 def lua_build_once(cmd_for, cc, retrace=None):
@@ -934,7 +935,7 @@ def linux(a):
                 ("PostgreSQL (s)", "chown postgres /tmp/w && su -s /bin/sh -c "
                  "'cd /tmp/w && sh /src/wl/postgres.sh /usr/libexec/postgresql18' postgres"),
             ):
-                r[row] = best(lambda cmd=cmd: timed(cmd), 3)
+                r[row] = median(lambda cmd=cmd: timed(cmd), 3)
         finally:
             subprocess.run(["docker", "rm", "-f", name], capture_output=True)
     write(a.out, r)
@@ -1103,11 +1104,11 @@ def build(a, fwe, results):
                 os.path.join(a.brew, BREW["clang"]),
             )
         )
-    results["fwe"]["build Lua (s)"] = min(ours)
+    results["fwe"]["build Lua (s)"] = statistics.median(ours)
     checked(make + ["clean"])
     results.setdefault(BACKEND, {})["build Lua (s)"] = backends(
         make + ["-j4", "posix", "CC=clang"])
-    results["macOS"]["build Lua (s)"] = min(theirs)
+    results["macOS"]["build Lua (s)"] = statistics.median(theirs)
     # Where one compile's time goes: fwe's marks (start-up, the code pages
     # written as they first ran), and what it and the native one cost the
     # host.
@@ -1461,8 +1462,8 @@ def browsers(a, fwe, results):
                            ("Chromium video frame (ms)", "frames.html", "frame")):
         # A first run, which also prepares the browser's code: the backends.
         _, results[BACKEND][row] = chromium(page, key, row, linux_env(FWE_TIMING="1"))
-        ours[row] = best(lambda: chromium(page, key, row)[0], BROWSER_ROUNDS)
-        theirs[row] = best(lambda: chrome_mac(page, key, row), BROWSER_ROUNDS)
+        ours[row] = median(lambda: chromium(page, key, row)[0], BROWSER_ROUNDS)
+        theirs[row] = median(lambda: chrome_mac(page, key, row), BROWSER_ROUNDS)
         print(f"{row}: fwe {ours[row]:.1f}, macOS {theirs[row]:.1f}", flush=True)
     # Electron: an app showing a page, quitting once it is loaded
     # (FWE_QUIT_LOADED), on the display of [`x_server`].
@@ -1496,8 +1497,8 @@ def browsers(a, fwe, results):
                       "/opt/fwe-hello"]
     results[BACKEND][row] = backends(
         ["env", "-i"] + [f"{k}={v}" for k, v in guest.items()] + ours_cmd)
-    ours[row] = best(lambda: started(ours_cmd, row, guest), BROWSER_ROUNDS)
-    theirs[row] = best(lambda: started(
+    ours[row] = median(lambda: started(ours_cmd, row, guest), BROWSER_ROUNDS)
+    theirs[row] = median(lambda: started(
         [os.path.join(mac_electron, "Electron.app/Contents/MacOS/Electron"), "--no-sandbox",
          ELECTRON_APP], row, host), BROWSER_ROUNDS)
     print(f"{row}: fwe {ours[row]:.0f}, macOS {theirs[row]:.0f}", flush=True)
@@ -1592,14 +1593,14 @@ def sound(a, fwe, results):
         server.kill()
         server.wait()
     for side, got in runs.items():
-        results[side]["sound stream latency (ms)"] = min(l for l, _ in got)
+        results[side]["sound stream latency (ms)"] = statistics.median(l for l, _ in got)
         results[side]["sound underruns"] = sum(u for _, u in got)
         print(f"sound {side}: {got}", flush=True)
 
 
 def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False):
     """Time workload `name`: command `ours` under fwe and `theirs` natively,
-    in turns, three rounds, the best of each kept. Each round starts with
+    in turns, three rounds, the median of each kept. Each round starts with
     the directories `fresh` empty. Both are checked to succeed and print
     the same. Then `ours` once more, traced (fwe's options go in at `at`,
     after fwe itself), its system calls counted in the log: where fwe's time
@@ -1631,7 +1632,7 @@ def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False
     if outs["fwe"] != outs["macOS"]:
         sys.exit(f"{name}: fwe printed {outs['fwe']!r}, macOS {outs['macOS']!r}")
     for side in times:
-        results[side][name] = min(times[side])
+        results[side][name] = statistics.median(times[side])
     # Each round, both sides: how far a runner's noise moves each.
     print(f"{name}: rounds under fwe " + ", ".join(f"{t:.2f}" for t in times["fwe"])
           + ", natively " + ", ".join(f"{t:.2f}" for t in times["macOS"]), file=sys.stderr)
@@ -2891,7 +2892,7 @@ def runsc(a):
         with open(os.path.join(kept, "output.txt"), "w") as f:
             f.write(f"{how}\n--- stdout\n{out}\n--- stderr\n{err}")
 
-    # Three rounds, the best kept, as the other workloads.
+    # Three rounds, the median kept, as the other workloads.
     times = []
     for _ in range(3):
         start = time.perf_counter()
@@ -2914,7 +2915,7 @@ def runsc(a):
             sys.exit(f"{RUNSC_ROW} {side} failed ({r.returncode}), all of it in {kept}: "
                      f"{r.stderr[-3000:]}\nits output: {r.stdout[-6000:]}")
     print(f"{RUNSC_ROW}: rounds " + ", ".join(f"{t:.2f}" for t in times), file=sys.stderr)
-    results = {side: {RUNSC_ROW: min(times)}}
+    results = {side: {RUNSC_ROW: statistics.median(times)}}
     if a.linux:
         with open(a.linux) as f:
             results.update(json.load(f))
