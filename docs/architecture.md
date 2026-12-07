@@ -261,8 +261,8 @@ A bad pointer argument MUST fail the call with `EFAULT`, not crash fwe.
   alternate stack). A fault in fwe's own code is reported traced or not:
   its signal, `pc`, address and syndrome, written without allocating.
 - **`--strace-file=PATH`** appends the trace of every process of the run
-  to `PATH`, each line naming its process and the time of day (UTC), as
-  a program's own log has it. A fault's report goes there as
+  to `PATH`, each line naming its process, the time of day (UTC), as a
+  program's own log has it, and the guest thread (`t` and its id). A fault's report goes there as
   well as to standard error, which can lead nowhere (a sandbox stub's).
   Without `--strace` it holds fwe's notes only, among them a file's times
   around each read whose access time fwe keeps or sets, and at the close

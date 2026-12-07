@@ -52,7 +52,8 @@ options:
                with `failures` among them every call that fails
   --strace-file=PATH
                trace to PATH (appended to) instead, every process of the
-               run, each line naming its process and the time (UTC)
+               run, each line naming its process, the time (UTC) and
+               the thread
   --root DIR   use DIR as the guest root filesystem, the program a path
                on the Mac and the environment fwe's
   --pull IMAGE DIR

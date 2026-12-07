@@ -13208,7 +13208,8 @@ fn unix_socket_nodes() {
 }
 
 /// `--strace-file` traces every process of a run to one file, each line
-/// naming its process and the time: here a parent and the child it forks;
+/// naming its process, the time and the thread: here a parent and the
+/// child it forks;
 /// and `--strace=failures,NAME` traces the calls that fail and every call
 /// NAME names, in the child as in its parent.
 #[test]
@@ -13241,17 +13242,19 @@ fn strace_file_follows_children() {
         trace.lines().filter_map(|l| l.strip_prefix("[fwe ")?.split(']').next()).collect();
     assert_eq!(pids.len(), 2, "{pids:?}");
     assert!(trace.contains("setuid("), "the child's calls are there");
-    // `HH:MM:SS.uuuuuu` after the process.
+    // `HH:MM:SS.uuuuuu` and `t<tid>` after the process.
     for line in trace.lines() {
-        let time = line.split_once("] ").map(|(_, rest)| &rest[..rest.len().min(15)]);
-        let shaped = time.is_some_and(|t| {
-            t.len() == 15
-                && t.char_indices().all(|(i, c)| match i {
-                    2 | 5 => c == ':',
-                    8 => c == '.',
-                    _ => c.is_ascii_digit(),
-                })
-        });
+        let mut words =
+            line.split_once("] ").map(|(_, rest)| rest.split(' ')).into_iter().flatten();
+        let shaped =
+            words.next().is_some_and(|t| {
+                t.len() == 15
+                    && t.char_indices().all(|(i, c)| match i {
+                        2 | 5 => c == ':',
+                        8 => c == '.',
+                        _ => c.is_ascii_digit(),
+                    })
+            }) && words.next().and_then(|t| t.strip_prefix('t')?.parse::<u32>().ok()).is_some();
         assert!(shaped, "{line}");
     }
     assert!(some.contains("setuid("), "{some}");

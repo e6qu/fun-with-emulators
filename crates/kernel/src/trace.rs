@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 static FILE: OnceLock<(Vec<u8>, i32)> = OnceLock::new();
 
 /// Trace to the file at host path `path`, appended to, each line naming
-/// the process and the time, instead of to standard error: so a run of many processes
+/// the process, the time and the thread, instead of to standard error: so a run of many processes
 /// (whose standard error another might hold) is traced whole. Called once
 /// the guest's descriptor range is placed ([`crate::fdtable::init`]).
 pub fn to_file(path: &[u8]) -> Result<(), String> {
@@ -268,19 +268,21 @@ impl Tracer {
         let fd = match FILE.get() {
             Some((_, fd)) => {
                 // With the time of day (UTC), as a program's own log has
-                // it, so the lines of a run's processes line up with it.
+                // it, so the lines of a run's processes line up with it,
+                // and the guest thread (`t0` for one of fwe's own).
                 let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
                 // SAFETY: a valid `timeval` to fill; no time zone asked.
                 unsafe { libc::gettimeofday(&mut now, std::ptr::null_mut()) };
                 let day = now.tv_sec.rem_euclid(86_400);
                 let _ = write!(
                     out,
-                    "[fwe {}] {:02}:{:02}:{:02}.{:06} ",
+                    "[fwe {}] {:02}:{:02}:{:02}.{:06} t{} ",
                     crate::host::pid(),
                     day / 3600,
                     day / 60 % 60,
                     day % 60,
-                    now.tv_usec
+                    now.tv_usec,
+                    crate::thread::tid()
                 );
                 *fd
             }
