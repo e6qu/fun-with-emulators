@@ -2815,8 +2815,11 @@ the Mac's default output and recording from its default input.
     place, so one found listens.
   - A guest `connect` made while it starts waits for its socket, up to
     10 s (`Addon::connect_waits`).
-  - It ends once no client is connected and its program file has been
-    replaced (fwe upgraded); the next fresh fwe starts the new one.
+  - Asked every 5 s that no client is connected: once its program file
+    has been replaced (fwe upgraded), it runs the new program in its
+    place, its lock held throughout, so a fresh fwe that found it running
+    (and so started none) is served by the new one; a `connect` meanwhile
+    waits as for one starting. It ends where its program file is gone.
 - **Connecting:** a guest `connect` to a name a client finds its server
   by (`/run/pulse/native`, `/var/run/pulse/native`,
   `/run/user/UID/pulse/native`) reaches the server's socket

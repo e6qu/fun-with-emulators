@@ -3,10 +3,12 @@
 //!
 //! `fwe-display [--lock-fd=N] SOCKET`: serve Wayland at `SOCKET`. fwe
 //! starts it ([`fwe_kernel::addon`]) holding the display's lock in
-//! descriptor `N`, which it keeps for its life. It ends once no client is
+//! descriptor `N`, which it keeps for its life. Once no client is
 //! connected and its program file is no longer the one it runs (fwe was
-//! upgraded): the next fresh fwe starts the new one. A panic on either
-//! thread ends it too.
+//! upgraded), it runs the new program in its place ([`run_anew`]), the
+//! lock held throughout: a fresh fwe that found it running, and so started
+//! none, is served by the new one. It ends where its program file is gone,
+//! and on a panic on either thread.
 
 use fwe_display::wayland;
 #[cfg(target_os = "macos")]
@@ -22,6 +24,25 @@ const USAGE: &str = "usage: fwe-display [--lock-fd=N] SOCKET";
 fn identity(path: &std::path::Path) -> Option<(u64, u64, i64)> {
     let m = std::fs::metadata(path).ok()?;
     Some((m.dev(), m.ino(), m.ctime()))
+}
+
+/// The program now installed where this one was run from, run in this
+/// process's place with its arguments: the lock's descriptor, which is not
+/// closed on exec, stays held across. Returns only where that fails.
+fn run_anew() -> std::io::Error {
+    let Ok(program) = std::env::current_exe() else {
+        return std::io::Error::other("its path is unknown");
+    };
+    let args: Vec<std::ffi::CString> = std::iter::once(program.into_os_string())
+        .chain(std::env::args_os().skip(1))
+        .filter_map(|a| std::ffi::CString::new(a.as_bytes()).ok())
+        .collect();
+    let mut argv: Vec<*const libc::c_char> = args.iter().map(|a| a.as_ptr()).collect();
+    argv.push(std::ptr::null());
+    // SAFETY: a NUL-terminated array of NUL-terminated strings that outlive
+    // the call.
+    unsafe { libc::execv(argv[0], argv.as_ptr()) };
+    std::io::Error::last_os_error()
 }
 
 fn main() {
@@ -82,7 +103,11 @@ fn main() {
             let control = socket.with_file_name("control");
             let x_socket = socket.with_file_name(std::ffi::OsStr::from_bytes(display::X_SOCKET));
             let code = match wayland::run(&socket, &x_socket, &control, link) {
-                Ok(()) => 0,
+                Ok(()) => {
+                    let e = run_anew();
+                    eprintln!("fwe-display: its new program: {e}");
+                    0
+                }
                 Err(e) => {
                     eprintln!("fwe-display: {e}");
                     1

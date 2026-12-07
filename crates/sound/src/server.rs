@@ -72,8 +72,9 @@ const SOURCE_LATENCY_MAX_USEC: u64 = 2_000_000;
 /// waits (and, past its `maxlength`, is dropped).
 const OUTPUT_MAX: usize = 4 << 20;
 
-/// How often a server with no client asks whether to end.
-const IDLE_CHECK: Duration = Duration::from_secs(60);
+/// How often a server with no client asks whether to end: soon after fwe
+/// is upgraded, so the new program serves.
+const IDLE_CHECK: Duration = Duration::from_secs(5);
 
 /// How a command went wrong: it broke the protocol (the connection ends),
 /// or it is answered with an error.

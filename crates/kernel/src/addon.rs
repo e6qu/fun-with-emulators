@@ -11,9 +11,11 @@
 //! out of the program's session. An add-on runs while its lock is held,
 //! which the starting fwe takes first and hands on (`--lock-fd=N`), so
 //! that a connection made while it starts waits for its socket
-//! ([`Addon::connect_waits`]) instead of failing. An add-on ends once no
-//! client is connected and its program file has been replaced (fwe
-//! upgraded); the next fresh fwe starts the new one.
+//! ([`Addon::connect_waits`]) instead of failing. Once no client is
+//! connected and its program file has been replaced (fwe upgraded), an
+//! add-on runs the new program in its place, holding the lock throughout:
+//! a fresh fwe that found it running, and so started none, is served by
+//! the new one (a connection meanwhile waits, as for one starting).
 //!
 //! Each add-on's sockets, lock and log are in a directory of its own in
 //! fwe's directory for the user ([`crate::fs::shm::user_dir`]), private to

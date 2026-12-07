@@ -279,7 +279,7 @@ pub struct UiLink {
     /// Written by the windowing side after it sends, to wake the
     /// compositor.
     pub wake: OwnedFd,
-    /// Asked each minute that no client is connected: whether to end
+    /// Asked every 5 seconds that no client is connected: whether to end
     /// ([`run`] returns).
     pub ends_when_idle: Box<dyn Fn() -> bool + Send>,
 }
@@ -666,8 +666,9 @@ impl ClientData for ClientState {
     }
 }
 
-/// How often an idle compositor asks whether to end.
-const IDLE_CHECK_MS: i32 = 60_000;
+/// How often an idle compositor asks whether to end: soon after fwe is
+/// upgraded, so the new program serves.
+const IDLE_CHECK_MS: i32 = 5_000;
 
 /// How the display paces frames: each frame callback's wait from the
 /// commit that asked for it to its done, how late each refresh comes after
