@@ -141,7 +141,8 @@ Budgets, held in CI against native macOS on the same runner:
 
 | Benchmark | Budget |
 |---|---|
-| a system call (`getpid`, `fstat`, `stat`, `open`+`close`, `pread`; one thread and several) | 1.5× |
+| a system call (`getpid`, `fstat`, `stat`, `pread`; one thread and several) | 1.5× |
+| `open`+`close` (fwe opens a file non-blocking, looks at it and makes it blocking again) | 1.75× |
 | `mmap`+`munmap` (each a host mapping replaced: the guest's over a place reserved in its room, and the place back over it) | 2.5× |
 | thread create and join; `fork` + exit + wait; start-up with the host's allocator chosen beforehand | 3× |
 | start-up (on macOS 26 fwe starts again, under the host allocator that leaves the guest's room alone) | 4× |
@@ -176,6 +177,9 @@ benchmarks holding, or listed as not planned with the counts.
 - [ ] **Directories cached,** checked before use against a kqueue watch.
 - [ ] **`O_PATH` descriptors** open the host file only when a call needs
   it; per-descriptor bookkeeping made when asked for.
+- [ ] **A file opened in one host call,** not opened non-blocking, looked
+  at (`fstat`) and made blocking again (`FIONBIO`): `open`+`close` within
+  1.5×, its budget back from 1.75×.
 - [ ] **Benchmarks:** an absent name, a `stat` in an image layer,
   `open`+`close`; Python's start-up, `git status` in a large tree, a
   command started in a container.

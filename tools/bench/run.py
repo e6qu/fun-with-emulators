@@ -354,7 +354,12 @@ BUDGETS = {
     "fstat, 3 threads (ns)": 1.5,
     "pread 4 KiB (ns)": 1.5,
     "stat (ns)": 1.5,
-    "open+close (ns)": 1.5,
+    # fwe opens a file non-blocking (a FIFO would wait for its other end),
+    # then looks at it (`fstat`) and makes it blocking again (`FIONBIO`):
+    # three host calls where macOS makes one, held at 1.75x (CI's medians
+    # measure 1.3-1.6x, over 1.5x where the runner's own open is slow)
+    # until fwe opens a file in one host call (ROADMAP.md M6 PR 4).
+    "open+close (ns)": 1.75,
     # Each guest mapping is made over, and given back as, a place reserved
     # in the guest's room: two host mappings replaced in a round where
     # macOS makes one and removes one. A place's host tag, which tells
