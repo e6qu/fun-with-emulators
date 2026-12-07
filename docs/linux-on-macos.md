@@ -162,8 +162,8 @@ twice: at 1 TiB to run natively, and at the toolchain's default address
 (`target/guests/rust-low`) to run in the VM.
 
 - `fwe --vm` runs every program of the run in the VM (each fwe it starts
-  gets `--vm` too), for programs that need 4 KiB pages, such as Wine; a
-  PIE is then placed in the slab.
+  gets `--vm` too), for programs that need memory below 4 GiB, such as
+  Wine; a PIE is then placed in the slab.
 - With no VM (fwe without the hypervisor entitlement, or a Mac without
   hardware virtualization, `kern.hv_support`, and no stand-in), a
   low-linked program given to fwe fails with a message saying so and

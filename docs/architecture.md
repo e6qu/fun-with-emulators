@@ -3788,8 +3788,10 @@ mark what holds in one backend only.
     output, which Metal has none of;
   - draws from a counter buffer (`vkCmdDrawIndirectByteCountEXT`) and
     streams other than the first are not offered.
-- GPU buffers and semaphores are not shared with other processes (no
-  external memory or semaphore descriptors).
+- Of the GPU's memory, only images are shared with other processes, as
+  dma-bufs of linear layout: buffers, opaque memory descriptors and
+  semaphores are not (no external semaphores; dma-bufs order their work
+  as Linux's implicit fences do).
 - Video coding, debug callbacks and the driver's layers are not offered.
 - A null image descriptor fwe stands in for is a 2D image of zeros
   whatever the shader's image type, and what is written to a stand-in can

@@ -23,8 +23,8 @@ requests are merged. Elsewhere:
 | M3 Containers | Done |
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
-| M6 Native speed and coverage | Under way: PRs 1 and 2 done |
-| M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3, 5 and 7 done |
+| M6 Native speed and coverage | Under way: PRs 1, 2 and 6 done |
+| M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3, 5, 6 and 7 done |
 | M8 Virtual networking | Done |
 
 ## Done
@@ -57,6 +57,12 @@ requests are merged. Elsewhere:
   in memory every fwe process maps, or in macOS's own objects, none of it
   on disk; System V semaphores and messages within 3× macOS, segments
   3.5×.
+- **M6 PR 6 — 4 KiB pages natively:** a program linked for 4 KiB pages
+  runs natively, seeing 4096 in `AT_PAGESZ`: `mmap`, `mprotect` and
+  `munmap` at 4 KiB granularity on 16 KiB pages, a host page whose parts
+  differ becoming fwe's, its contents copied in, with the strictest of
+  its parts' protections and fwe completing an access a part allows; a
+  non-PIE program linked for 4 KiB pages below 4 GiB runs in the VM.
 - **M7 PR 1 — A display:** X11 clients on an X server on the Mac
   (XQuartz, Xvfb), `MIT-SHM` where the server takes segments by
   descriptor; Weston and Xwayland in the guest; demo programs
@@ -83,6 +89,19 @@ requests are merged. Elsewhere:
   made with `CLONE_VM` or `CLONE_FILES` and without `CLONE_THREAD` share
   their address space or descriptor table, natively and in the VM; the
   JDK workload runs in gVisor, benchmarked against `runsc` on Linux.
+- **M7 PR 6 — Applications on the GPU, on fwe's own display:** a user
+  installs fwe and nothing else. fwe's display (`fwe-display`) makes
+  Linux programs' windows the Mac's: a Wayland compositor of fwe's, X
+  programs through Xwayland with fwe as their window manager, Vulkan
+  swapchains on Wayland surfaces. fwe's Vulkan driver gives what Zink and
+  ANGLE need and MoltenVK lacks (transform feedback, last-vertex flat
+  values, shaders MoltenVK translates wrongly rewritten), so OpenGL 3 and
+  OpenGL ES 3 run on MoltenVK; images are shared between processes as
+  dma-bufs, X programs' OpenGL reaching Zink by the display's DRI3; a
+  fork child that opens the GPU moves into a fresh fwe. Firefox's and
+  Chromium's WebGL, Zed, Extreme Tux Racer and Xonotic draw on the GPU in
+  CI, and every command of the README and the user guide runs as written
+  on a Homebrew install, or says why it cannot.
 - **M7 PR 7 — Sound:** PulseAudio's, ALSA's (through ALSA's PulseAudio
   plugin) and PipeWire's (through its PulseAudio tunnel) programs play
   on fwe's own PulseAudio server (`fwe-sound`, installed beside fwe),
@@ -177,22 +196,6 @@ hold 0.5× macOS (unless the directory cache is not planned), and
 **Done when:** `fork` + exit + wait holds 2× macOS, `fork` + `exec` + wait
 3×, git 1.5× (its budget back from 2×), and a handled `SIGSEGV` 2×.
 
-#### PR 6 — 4 KiB pages natively
-
-In M7 PR 6's pull request.
-
-- [x] `mmap`, `mprotect` and `munmap` at 4 KiB granularity on 16 KiB
-  pages, 4096 in `AT_PAGESZ` for programs linked for 4 KiB pages (their
-  segments aligned to less than 16 KiB): a host page whose
-  4 KiB parts hold different contents becomes fwe's, their contents
-  copied in; one whose parts' protections differ gets the strictest of
-  them, and fwe completes an access a part allows. A layout fwe cannot
-  keep fails with its reason.
-
-**Done when:** a program that needs 4 KiB pages runs natively in CI within
-the system-call budget, and what still needs the VM is listed with the
-reason.
-
 #### PR 7 — Wine natively
 
 - [ ] **Memory below 4 GiB:** Wine 11 maps Windows' shared user data at
@@ -253,52 +256,17 @@ test interface and checks what it draws by screenshot.
 
 #### PR 4 — Graphical Wine
 
-Natively, so after M6 PRs 6 and 7 (the VM has no GPU).
+Natively, so after M6 PR 7 (the VM has no GPU).
 
 - [ ] **Direct3D's way to the GPU chosen by a probe:** what DXVK and
   VKD3D-Proton need of Vulkan against what MoltenVK has (geometry
   shaders and transform feedback among them); fwe's driver gives what
-  they lack, or Direct3D goes through Wine's OpenGL on Zink once PR 6
-  gives OpenGL 3.
+  they lack, or Direct3D goes through Wine's OpenGL 3 on Zink.
 - [ ] Wine's Notepad, Minesweeper and `regedit`, and a Direct3D demo,
   natively through Wine's X11 driver, the demo on the GPU.
 
 **Done when:** they draw in CI, the demo on the GPU, and the probe's
 findings are in the docs.
-
-#### PR 6 — Applications on the GPU, on fwe's own display
-
-One pull request with M6 PR 6. A user installs fwe and nothing
-else: its display, its sound server and MoltenVK, the Vulkan driver every
-Apple Silicon Mac runs, come with it.
-
-- [ ] **fwe's display:** Linux programs' windows are the Mac's: a Wayland
-  compositor of fwe's, X programs through Xwayland with fwe as their
-  window manager, Vulkan swapchains on Wayland surfaces.
-- [ ] **OpenGL 3 and OpenGL ES 3 on MoltenVK:** fwe's Vulkan driver
-  gives what Zink and ANGLE need and MoltenVK lacks: transform feedback,
-  triangles whose flat values come from their last vertex, and shaders
-  MoltenVK translates wrongly rewritten.
-- [ ] **The GPU in a fork child:** a fork child not exec'd since (Metal
-  works only in an exec'd process) that opens the GPU moves into a fresh
-  fwe, its memory, threads and state carried over; plain forks cost what
-  they cost now. Chromium forks its GPU process from its zygote.
-- [ ] **Browsers on the GPU:** Firefox's WebGL 1 and 2 by Zink, and
-  Chromium's GPU process by ANGLE on Vulkan.
-- [ ] **GPU memory between processes:** images shared as dma-bufs, as
-  Mesa's GBM, Xwayland's glamor and Wayland programs share them, imported
-  by fwe's display; X programs' OpenGL gets Zink by the display's DRI3.
-- [ ] **Zed, Extreme Tux Racer and Xonotic on the GPU.**
-- [ ] **The examples as written:** every command of the README and the
-  user guide runs in CI as a user runs it, on a Homebrew install with
-  nothing else, or says why it cannot (`tools/doc-blocks.py`); userlands
-  by path (`fwe -r ~/debian`), Ctrl+C ending a program, `--pull` updating
-  a userland, Wine's programs in the VM (natively with M6 PR 7).
-
-**Done when:** both browsers' WebGL names the Mac's GPU and draws the
-test page in CI, antialiased, Chromium composites on the GPU, Zed edits
-a file and the README's games draw on the GPU, all on fwe's display, and
-every example runs as written.
 
 ### Across milestones — every test, every run
 
@@ -306,7 +274,9 @@ every example runs as written.
 
 - [ ] **Each failure seen, reproduced and fixed at its cause,** with its
   rate: the Vulkan loader test, Chromium's video, Wine's Notepad in the
-  VM, and those found running the suites again and again.
+  VM, the `RLIMIT_SIGPENDING` test's child taking too few signals (1 run
+  in 16, macOS 15), Weston's foot running nothing typed (1 run in 12),
+  and those found running the suites again and again.
 - [ ] **The VM's calls traced** as a native run's are, so its failures
   leave evidence.
 

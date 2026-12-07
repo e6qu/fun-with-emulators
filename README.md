@@ -62,16 +62,19 @@ What runs unmodified, its output checked in CI:
   (`fwe --vm`, on the stand-in), and Notepad, PuTTY, OpenTTD with its
   sounds, Microsoft's File Manager and Wine's Minesweeper on fwe's
   display.
-- **Graphical, natively:** X11 clients, GTK, Qt, Tk and software OpenGL
-  on an X server on the Mac; Weston with Wayland clients and Xwayland;
-  Vulkan (`vkcube`) and OpenGL (`glxgears`, through Zink) on the Mac's
-  GPU, through fwe's own Vulkan driver; Extreme Tux Racer and Xonotic.
+- **Graphical, natively:** on fwe's own display, each window a Mac
+  window: Wayland clients, and X11 clients through Xwayland (GTK, Qt,
+  Tk); Weston with its own clients; Vulkan (`vkcube`) and OpenGL 3 and
+  OpenGL ES 3 (through Zink) on the Mac's GPU, through fwe's own Vulkan
+  driver; Extreme Tux Racer and Xonotic. An X server on the Mac (XQuartz,
+  Xvfb) serves them too.
 - **Sound, natively:** PulseAudio's, ALSA's and PipeWire's programs play
   on the Mac's output and record from its input through fwe's own
   PulseAudio server; games play their music, browsers their videos'
   sound.
 - **Browsers and applications, natively:** Chromium and Firefox with
-  their sandboxes, showing pages and playing video; Electron, Visual
+  their sandboxes, showing pages, playing video and drawing WebGL on the
+  GPU; Electron, Visual
   Studio Code and Zed editing files; Tauri and Wails apps, built under fwe,
   drawing through WebKitGTK.
 - **gVisor:** Podman runs containers in gVisor's `runsc`, rootless too,
