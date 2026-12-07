@@ -23,12 +23,14 @@ fn identity(path: &std::path::Path) -> Option<(u64, u64, i64)> {
     Some((m.dev(), m.ino(), m.ctime()))
 }
 
-/// The program now installed where this one was run from, run in this
-/// process's place with its arguments: the lock's descriptor, which is not
-/// closed on exec, stays held across. Returns only where that fails.
-fn run_anew() -> std::io::Error {
+/// The program now installed at `program`, the path this one was run
+/// from (read as it started: Linux's `/proc/self/exe` names the replaced
+/// file once it is), run in this process's place with its arguments: the
+/// lock's descriptor, which is not closed on exec, stays held across.
+/// Returns only where that fails.
+fn run_anew(program: Option<std::path::PathBuf>) -> std::io::Error {
     use std::os::unix::ffi::OsStrExt;
-    let Ok(program) = std::env::current_exe() else {
+    let Some(program) = program else {
         return std::io::Error::other("its path is unknown");
     };
     let args: Vec<std::ffi::CString> = std::iter::once(program.into_os_string())
@@ -68,12 +70,13 @@ fn main() {
     }
     let Some(socket) = socket else { usage() };
     let program = std::env::current_exe().ok();
+    let anew = program.clone();
     let ran = program.as_deref().and_then(identity);
     let ends = move || program.as_deref().and_then(identity) != ran;
     let control = socket.with_file_name("control");
     let code = match server::run(&socket, &control, Options { devices }, &ends) {
         Ok(()) => {
-            let e = run_anew();
+            let e = run_anew(anew);
             eprintln!("fwe-sound: its new program: {e}");
             0
         }

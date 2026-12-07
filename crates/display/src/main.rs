@@ -26,11 +26,13 @@ fn identity(path: &std::path::Path) -> Option<(u64, u64, i64)> {
     Some((m.dev(), m.ino(), m.ctime()))
 }
 
-/// The program now installed where this one was run from, run in this
-/// process's place with its arguments: the lock's descriptor, which is not
-/// closed on exec, stays held across. Returns only where that fails.
-fn run_anew() -> std::io::Error {
-    let Ok(program) = std::env::current_exe() else {
+/// The program now installed at `program`, the path this one was run
+/// from (read as it started: Linux's `/proc/self/exe` names the replaced
+/// file once it is), run in this process's place with its arguments: the
+/// lock's descriptor, which is not closed on exec, stays held across.
+/// Returns only where that fails.
+fn run_anew(program: Option<std::path::PathBuf>) -> std::io::Error {
+    let Some(program) = program else {
         return std::io::Error::other("its path is unknown");
     };
     let args: Vec<std::ffi::CString> = std::iter::once(program.into_os_string())
@@ -78,6 +80,7 @@ fn main() {
         std::process::abort();
     }));
     let program = std::env::current_exe().ok();
+    let anew = program.clone();
     let ran = program.as_deref().and_then(identity);
     let (to_ui, ui_rx) = std::sync::mpsc::channel();
     let (from_ui, from_rx) = std::sync::mpsc::channel();
@@ -104,7 +107,7 @@ fn main() {
             let x_socket = socket.with_file_name(std::ffi::OsStr::from_bytes(display::X_SOCKET));
             let code = match wayland::run(&socket, &x_socket, &control, link) {
                 Ok(()) => {
-                    let e = run_anew();
+                    let e = run_anew(anew);
                     eprintln!("fwe-display: its new program: {e}");
                     0
                 }
