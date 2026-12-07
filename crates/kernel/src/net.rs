@@ -3306,7 +3306,7 @@ fn passcred_socket(fd: i32, on: bool) {
 /// them out (permuted, the same to every process), which each end of a
 /// connection sees the other way round.
 #[cfg(target_os = "macos")]
-fn socket_ids(fd: i32) -> Option<(u64, u64)> {
+pub(crate) fn socket_ids(fd: i32) -> Option<(u64, u64)> {
     // `struct socket_fdinfo` (792 bytes): `psi.soi_pcb` at 168,
     // `psi.soi_kind` at 256 (`SOCKINFO_UN`, 3, for a Unix socket), and
     // `psi.soi_proto.pri_un.unsi_conn_pcb` at 272.
@@ -3328,7 +3328,7 @@ fn socket_ids(fd: i32) -> Option<(u64, u64)> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn socket_ids(_: i32) -> Option<(u64, u64)> {
+pub(crate) fn socket_ids(_: i32) -> Option<(u64, u64)> {
     None
 }
 

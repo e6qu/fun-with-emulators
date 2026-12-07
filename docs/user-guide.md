@@ -582,10 +582,12 @@ firewall_driver = "nftables"
 ```sh
 fwe --strace -r ~/alpine echo traced                          # each system call, to standard error
 fwe --strace=failures -r ~/alpine echo traced                 # only the calls that fail, and fwe's notes
+fwe --strace=failures,execve -r ~/alpine echo traced          # those, and every call named
 fwe --strace --strace-file=trace.log -r ~/alpine echo traced  # every process of the run, to a file
 ```
 
 ```text
+traced
 traced
 traced
 traced

@@ -246,7 +246,12 @@ A bad pointer argument MUST fail the call with `EFAULT`, not crash fwe.
 - **`--strace`** prints to standard error each call with its arguments
   (paths and names as strings) and result, and the backend's notes (what
   was loaded and prepared). **`--strace=failures`** prints only failing
-  calls and the notes, cheap enough to keep a run's timing. Under either,
+  calls and the notes, cheap enough to keep a run's timing;
+  **`--strace=NAME,...`** prints every call of the calls named, with
+  `failures` among them the failing calls as well. A Unix socket's
+  `sendmsg`, `recvmsg`, `sendto` and `recvfrom` name the socket's host
+  identity and its peer's, which the other end's calls show the other way
+  round, and an `epoll_pwait` the events it returned. Under any of them,
   an `exit_group` with a status other than 0 is printed with where it was
   called from: `pc`, `lr` and the frame records' return addresses, each
   as a mapping and an offset in it.
@@ -256,7 +261,8 @@ A bad pointer argument MUST fail the call with `EFAULT`, not crash fwe.
   alternate stack). A fault in fwe's own code is reported traced or not:
   its signal, `pc`, address and syndrome, written without allocating.
 - **`--strace-file=PATH`** appends the trace of every process of the run
-  to `PATH`, each line naming its process. A fault's report goes there as
+  to `PATH`, each line naming its process and the time of day (UTC), as
+  a program's own log has it. A fault's report goes there as
   well as to standard error, which can lead nowhere (a sandbox stub's).
   Without `--strace` it holds fwe's notes only, among them a file's times
   around each read whose access time fwe keeps or sets, and at the close

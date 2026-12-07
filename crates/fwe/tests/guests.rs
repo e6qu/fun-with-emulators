@@ -13208,7 +13208,9 @@ fn unix_socket_nodes() {
 }
 
 /// `--strace-file` traces every process of a run to one file, each line
-/// naming its process: here a parent and the child it forks.
+/// naming its process and the time: here a parent and the child it forks;
+/// and `--strace=failures,NAME` traces the calls that fail and every call
+/// NAME names, in the child as in its parent.
 #[test]
 fn strace_file_follows_children() {
     let root = std::env::temp_dir().join(format!("fwe-trace-{}", std::process::id()));
@@ -13216,24 +13218,47 @@ fn strace_file_follows_children() {
     std::fs::create_dir_all(root.join("tmp")).unwrap();
     std::fs::copy(rust_guest("containers"), root.join("containers")).unwrap();
     let log = root.with_extension("log");
-    let _ = std::fs::remove_file(&log);
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-    cmd.arg("--strace")
-        .arg(format!("--strace-file={}", log.display()))
-        .arg("--root")
-        .arg(&root)
-        .arg(root.join("containers"))
-        .arg("modes");
-    let out = run_bounded(cmd);
-    let trace = std::fs::read_to_string(&log).unwrap_or_default();
+    let traced = |strace: &str| {
+        let _ = std::fs::remove_file(&log);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg(strace)
+            .arg(format!("--strace-file={}", log.display()))
+            .arg("--root")
+            .arg(&root)
+            .arg(root.join("containers"))
+            .arg("modes");
+        let out = run_bounded(cmd);
+        let trace = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(&log);
+        assert_eq!(out.status.code(), Some(0));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("mkdirat("), "traced to stderr");
+        trace
+    };
+    let trace = traced("--strace");
+    let some = traced("--strace=failures,setuid");
     let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_file(&log);
-    assert_eq!(out.status.code(), Some(0));
-    assert!(!String::from_utf8_lossy(&out.stderr).contains("mkdirat("), "traced to stderr");
     let pids: std::collections::BTreeSet<&str> =
         trace.lines().filter_map(|l| l.strip_prefix("[fwe ")?.split(']').next()).collect();
     assert_eq!(pids.len(), 2, "{pids:?}");
     assert!(trace.contains("setuid("), "the child's calls are there");
+    // `HH:MM:SS.uuuuuu` after the process.
+    for line in trace.lines() {
+        let time = line.split_once("] ").map(|(_, rest)| &rest[..rest.len().min(15)]);
+        let shaped = time.is_some_and(|t| {
+            t.len() == 15
+                && t.char_indices().all(|(i, c)| match i {
+                    2 | 5 => c == ':',
+                    8 => c == '.',
+                    _ => c.is_ascii_digit(),
+                })
+        });
+        assert!(shaped, "{line}");
+    }
+    assert!(some.contains("setuid("), "{some}");
+    assert!(trace.lines().any(|l| l.contains(" = 0x") && !l.contains("setuid(")));
+    for line in some.lines().filter(|l| l.contains(" = 0x")) {
+        assert!(line.contains("setuid("), "a call that succeeded, not named: {line}");
+    }
 }
 
 /// Run C guest `name` (built against glibc) as root in a glibc root
@@ -14412,11 +14437,12 @@ impl Gui {
         args: &[&str],
         env: &[(&str, &str)],
     ) -> Gui {
-        Gui::start_traced(x, name, root, program, args, env, false)
+        Gui::start_traced(x, name, root, program, args, env, "--strace=failures")
     }
 
-    /// As [`Gui::start`], every system call traced if `calls`, else those
-    /// that fail (with fwe's notes, for a failure's report).
+    /// As [`Gui::start`], traced as fwe's option `strace` says (`--strace`,
+    /// or `--strace=failures,...`: those that fail, with fwe's notes, for a
+    /// failure's report).
     fn start_traced(
         x: &XServer,
         name: &str,
@@ -14424,11 +14450,11 @@ impl Gui {
         program: &str,
         args: &[&str],
         env: &[(&str, &str)],
-        calls: bool,
+        strace: &str,
     ) -> Gui {
         let dir = display_dir();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-        cmd.arg(if calls { "--strace" } else { "--strace=failures" });
+        cmd.arg(strace);
         cmd.arg(format!("--strace-file={}", dir.join(format!("{name}.trace")).display()))
             .arg("--root")
             .arg(&root.0)
@@ -15043,7 +15069,7 @@ fn display_output(
 ) -> String {
     let mut env = env.to_vec();
     env.push(("VK_LOADER_DEBUG", "error,warn,driver"));
-    let mut gui = Gui::start_traced(x, name, root, args[0], &args[1..], &env, true);
+    let mut gui = Gui::start_traced(x, name, root, args[0], &args[1..], &env, "--strace");
     let began = Instant::now();
     let status = loop {
         if let Some(s) = gui.child.try_wait().unwrap() {
@@ -15202,7 +15228,7 @@ fn alpine_display_vkcube_draws_on_the_gpu() {
     assert_vulkan_on_the_gpu(&x, &root, "vkcube");
     let args = ["--wsi", "xcb", "--width", "300", "--height", "300"];
     let mut gui =
-        Gui::start_traced(&x, "vkcube", &root, "/usr/bin/vkcube", &args, &FWE_VULKAN, true);
+        Gui::start_traced(&x, "vkcube", &root, "/usr/bin/vkcube", &args, &FWE_VULKAN, "--strace");
     // Its window's title (`_NET_WM_NAME`, which fwe's display reads).
     let w = x.window_sized(&mut gui, &["--name", "^Vkcube X11$"], Some((300, 300)), 120);
     let first = x.drawn(&w, "vkcube-first", 10_000, 60);
@@ -15219,8 +15245,15 @@ fn alpine_display_vkcube_draws_on_wayland() {
     let Some(x) = display_tests() else { return };
     let root = x11_root("vkcube-wayland");
     let args = ["--wsi", "wayland", "--width", "300", "--height", "300"];
-    let mut gui =
-        Gui::start_traced(&x, "vkcube-wayland", &root, "/usr/bin/vkcube", &args, &FWE_VULKAN, true);
+    let mut gui = Gui::start_traced(
+        &x,
+        "vkcube-wayland",
+        &root,
+        "/usr/bin/vkcube",
+        &args,
+        &FWE_VULKAN,
+        "--strace",
+    );
     // Its toplevel's title: vkcube names no app id on Wayland.
     let w = x.window_sized(&mut gui, &["--name", "^vkcube$"], Some((300, 300)), 120);
     let first = x.drawn(&w, "vkcube-wayland-first", 10_000, 60);
@@ -15957,6 +15990,13 @@ fn su_nobody(cmd: &str) -> Vec<String> {
 const CHROMIUM: &str = "/usr/bin/chromium --no-first-run --user-data-dir=/tmp/nobody/chromium \
                         --enable-logging=stderr";
 
+/// A browser's trace: the calls that fail, and every message between its
+/// processes and every wait for one, with both ends of each (a child of
+/// Chromium's that ends after waiting 15 s for the browser shows whether
+/// the browser's answer was sent, and whether its wait woke for it).
+const BROWSER_TRACE: &str =
+    "--strace=failures,sendmsg,recvmsg,sendto,recvfrom,epoll_ctl,epoll_pwait,ppoll";
+
 /// Chromium, its sandboxes on: its window shows the test page.
 #[test]
 fn alpine_display_chromium_draws_a_page_sandboxed() {
@@ -15967,7 +16007,8 @@ fn alpine_display_chromium_draws_a_page_sandboxed() {
     let x = XServer::in_root(&root);
     let args = su_nobody(&format!("{CHROMIUM} file:///tmp/fwe-pages/page.html"));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut gui = Gui::start(&x, "chromium-page", &root, "/bin/su", &args, &[]);
+    let mut gui =
+        Gui::start_traced(&x, "chromium-page", &root, "/bin/su", &args, &[], BROWSER_TRACE);
     let w = x.window(&mut gui, &["--name", "^fwe-page"], 180);
     shows_the_test_page(&x, &w, "chromium-page", &mut gui);
 }
@@ -16028,7 +16069,8 @@ fn alpine_display_chromium_webgl_on_the_gpu() {
          file:///tmp/fwe-pages/webgl.html"
     ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut gui = Gui::start(&x, "chromium-webgl", &root, "/bin/su", &args, &[]);
+    let mut gui =
+        Gui::start_traced(&x, "chromium-webgl", &root, "/bin/su", &args, &[], BROWSER_TRACE);
     let w = x.window(&mut gui, &["--name", "^fwe-webgl"], 180);
     shows_webgl_on_the_gpu(&x, &w, "chromium-webgl", &mut gui);
 }
@@ -16075,7 +16117,8 @@ fn alpine_display_firefox_draws_a_page_sandboxed() {
     let root = browsers_root("firefox-page");
     let args = su_nobody(&format!("{FIREFOX} file:///tmp/fwe-pages/page.html"));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut gui = Gui::start(&x, "firefox-page", &root, "/bin/su", &args, &[]);
+    let mut gui =
+        Gui::start_traced(&x, "firefox-page", &root, "/bin/su", &args, &[], BROWSER_TRACE);
     let w = x.window(&mut gui, &["--name", "^fwe-page"], 180);
     shows_the_test_page(&x, &w, "firefox-page", &mut gui);
 }

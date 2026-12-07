@@ -672,11 +672,7 @@ pub(crate) fn reexec(
         vec![fwe.as_os_str().as_bytes().to_vec(), b"--host-allocator".to_vec()];
     argv.extend(hv::passed_on());
     argv.push(b"--guest-path".to_vec());
-    if strace.failures_only {
-        argv.push(b"--strace=failures".to_vec());
-    } else if strace.enabled {
-        argv.push(b"--strace".to_vec());
-    }
+    argv.extend(strace.option());
     if let Some(file) = fwe_kernel::trace::file() {
         argv.push([&b"--strace-file="[..], file].concat());
     }

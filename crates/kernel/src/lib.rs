@@ -579,8 +579,7 @@ impl<P: Platform> Kernel<P> {
         e.u64(self.brk.start);
         e.u64(self.brk.current);
         e.u64(self.brk.limit);
-        e.bool(self.tracer.enabled);
-        e.bool(self.tracer.failures_only);
+        self.tracer.save(e);
         e.bytes(trace::file().unwrap_or_default());
         fdmarks::save(e);
         sockstate::save(e);
@@ -664,7 +663,7 @@ impl<P: Platform> Kernel<P> {
     pub fn restore_for_fork(platform: P, d: &mut snapshot::Dec) -> Kernel<P> {
         let page_size = d.u64();
         let brk = Brk { start: d.u64(), current: d.u64(), limit: d.u64() };
-        let tracer = Tracer { enabled: d.bool(), failures_only: d.bool() };
+        let tracer = Tracer::load(d);
         trace::traces(tracer);
         let trace_file = d.bytes();
         fdmarks::load(d);

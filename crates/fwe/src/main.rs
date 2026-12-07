@@ -47,9 +47,12 @@ options:
   --strace     trace system calls to standard error
   --strace=failures
                trace only the calls that fail, and fwe's notes
+  --strace=NAME,...
+               trace every call of each NAME (recvmsg, epoll_pwait...),
+               with `failures` among them every call that fails
   --strace-file=PATH
                trace to PATH (appended to) instead, every process of the
-               run, each line naming its process
+               run, each line naming its process and the time (UTC)
   --root DIR   use DIR as the guest root filesystem, the program a path
                on the Mac and the environment fwe's
   --pull IMAGE DIR
@@ -210,10 +213,14 @@ fn main() -> ExitCode {
                 let dir = String::from_utf8_lossy(&a[b"--runsc-debug-log=".len()..]).into_owned();
                 debug_log = Some(dir);
             }
-            b"--strace" => options.strace.enabled = true,
-            b"--strace=failures" => {
-                options.strace.enabled = true;
-                options.strace.failures_only = true;
+            a if a == b"--strace" || a.starts_with(b"--strace=") => {
+                match fwe_kernel::Tracer::parse(a.strip_prefix(b"--strace=")) {
+                    Ok(t) => options.strace = t,
+                    Err(e) => {
+                        eprintln!("fwe: --strace: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
             }
             a if a.starts_with(b"--strace-file=") => {
                 if let Err(e) = fwe_native::trace_to_file(&a[b"--strace-file=".len()..]) {

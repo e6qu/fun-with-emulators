@@ -966,7 +966,7 @@ impl<P: Platform> Kernel<P> {
         if action.handler == signal::SIG_DFL || action.handler == signal::SIG_IGN {
             return false;
         }
-        if self.tracer.enabled && !self.tracer.failures_only {
+        if self.tracer.enabled && self.tracer.every {
             // As strace shows a delivery, with what the host gave the
             // signal it came as.
             let (code, pid) =
