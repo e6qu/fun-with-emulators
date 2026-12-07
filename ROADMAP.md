@@ -268,7 +268,7 @@ findings are in the docs.
 
 #### PR 6 — Applications on the GPU, on fwe's own display
 
-One pull request with M6 PRs 6 and 7. A user installs fwe and nothing
+One pull request with M6 PR 6. A user installs fwe and nothing
 else: its display, its sound server and MoltenVK, the Vulkan driver every
 Apple Silicon Mac runs, come with it.
 
