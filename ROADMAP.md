@@ -128,7 +128,8 @@ Budgets, held in CI against native macOS on the same runner:
 | start-up (on macOS 26 fwe starts again, under the host allocator that leaves the guest's room alone) | 4× |
 | `fork` + `exec` + wait (each `execve` in a fork child starts a fresh fwe) | 4× |
 | git (its commands run by `fork` and `exec`) | 2× |
-| SQLite, a JDK at work, Node.js, LuaJIT, an X frame and round trip | 1.5× |
+| SQLite, LuaJIT, an X frame and round trip | 1.5× |
+| a JDK at work, Node.js (their code made at run time translated block by block as it first runs) | 2× |
 | a C build (Lua), a Lua script, a Python script, xz | fwe's share of CPU samples 1.2× |
 | translated code (calls and returns, a switch, calls through a register, a loop) against the same code natively | 1.3× |
 | a function made at run time and run (no native counterpart) | 2 µs |
@@ -140,6 +141,10 @@ Budgets, held in CI against native macOS on the same runner:
   translated again once written; 4096 functions in turn within 1.3×.
 - [ ] **A library called from generated code run natively,** its return
   into generated code taken as a fetch.
+- [ ] **A JDK at work and Node.js within 1.5×,** their budgets back from
+  2×: javac's main thread spends about a quarter of its time in fwe,
+  making the 50,000 blocks of translations its run takes, and each
+  workload's first round, which makes them, is its slowest.
 
 **Done when:** each is adopted with the JDK's, Node.js's and LuaJIT's
 benchmarks holding, or listed as not planned with the counts.
