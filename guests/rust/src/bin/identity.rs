@@ -366,8 +366,15 @@ fn sigpending_limit() {
         };
         close(go[1]);
         let got = reap(child);
+        // What was taken, where not all of it in order: the count, or that
+        // the order broke (the child's 255).
+        let short = match got {
+            _ if got == sent => String::new(),
+            255 => " (out of order)".to_string(),
+            _ => format!(" ({got} of {sent})"),
+        };
         println!(
-            "another: then {}, past its limit {}, all taken in order {}",
+            "another: then {}, past its limit {}, all taken in order {}{short}",
             if refused == 11 { "EAGAIN" } else { "?" },
             sent >= 5,
             got == sent

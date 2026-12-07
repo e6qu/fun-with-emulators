@@ -16207,19 +16207,15 @@ fn alpine_display_firefox_plays_a_video_with_its_sound() {
     plays_the_test_video(&x, "firefox-video", &mut gui, &sound);
 }
 
-/// PROBE: Firefox's video with its decoder in the content process (no
-/// decoder process handing frames to the compositor), and with WebRender
-/// drawing in software (no GPU): which of the two shows the video tells
-/// whether the frames do not reach the compositor or its GPU draw of them
-/// shows nothing. Each run's magenta is printed, nothing asserted.
+/// PROBE: Firefox's video with WebRender drawing in software (no GPU):
+/// whether it shows the video tells whether the GPU's draw of the frames
+/// shows nothing. The run's magenta is printed, nothing asserted. (With
+/// its decoder in the content process, Firefox reads no video at all.)
 #[test]
 fn alpine_display_firefox_video_variants_with_its_sound() {
     let Some(x) = display_tests() else { return };
     let sound = SoundServer::start("firefox-variants");
-    for (name, pref) in [
-        ("firefox-video-no-rdd", "pref(\"media.rdd-process.enabled\", false);\n"),
-        ("firefox-video-software", "pref(\"gfx.webrender.software\", true);\n"),
-    ] {
+    for (name, pref) in [("firefox-video-software", "pref(\"gfx.webrender.software\", true);\n")] {
         let root = browsers_root(name);
         std::fs::write(root.0.join("usr/lib/firefox/defaults/pref/fwe-probe.js"), pref).unwrap();
         let args = su_nobody(&format!("{FIREFOX} file:///tmp/fwe-pages/video.html"));
