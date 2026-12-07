@@ -29,8 +29,8 @@
 //! - **Frames** are paced by the display: a surface's frame callbacks
 //!   are done at the next refresh of the screen after its commit. How
 //!   long they wait, how late refreshes come and how long each pass of
-//!   the display's loop works are counted ([`Pacing`], the test
-//!   interface's `frames`).
+//!   the display's loop works (the longest by part) are counted
+//!   ([`Pacing`], the test interface's `frames`).
 //! - **The seat** ([`seat`]): the pointer's surface is the topmost layer
 //!   under it whose input region holds it; the keyboard's is the focused
 //!   window's, or the topmost popup that grabbed it. One window has the
@@ -674,12 +674,55 @@ const IDLE_CHECK_MS: i32 = 5_000;
 /// commit that asked for it to its done, how late each refresh comes after
 /// it is due, and how long each pass of the display's loop works (from
 /// its `poll`'s return to the next `poll`), each as a count by bounds of
-/// [`PACING_BOUNDS_MS`] and the longest.
+/// [`PACING_BOUNDS_MS`] and the longest; and the longest pass's time by
+/// the part of the pass that took it ([`Parts`]).
 #[derive(Default)]
 struct Pacing {
     waits: Spread,
     late: Spread,
     passes: Spread,
+    longest_pass: Parts,
+}
+
+/// A pass of the display's loop, its time by part: each part's name and
+/// how long it took after the one before.
+#[derive(Clone, Copy)]
+struct Parts {
+    last: std::time::Instant,
+    spent: [(&'static str, std::time::Duration); 12],
+    n: usize,
+}
+
+impl Default for Parts {
+    fn default() -> Parts {
+        Parts::from(std::time::Instant::now())
+    }
+}
+
+impl Parts {
+    fn from(began: std::time::Instant) -> Parts {
+        Parts { last: began, spent: [("", std::time::Duration::ZERO); 12], n: 0 }
+    }
+
+    /// Part `name` ends now.
+    fn mark(&mut self, name: &'static str) {
+        let now = std::time::Instant::now();
+        if self.n < self.spent.len() {
+            self.spent[self.n] = (name, now - self.last);
+            self.n += 1;
+        }
+        self.last = now;
+    }
+
+    /// `NAME X ms, ...`, the parts that took a millisecond or more.
+    fn said(&self) -> String {
+        let parts: Vec<String> = self.spent[..self.n]
+            .iter()
+            .filter(|(_, d)| d.as_micros() >= 1000)
+            .map(|(name, d)| format!("{name} {:.1} ms", d.as_secs_f64() * 1000.0))
+            .collect();
+        if parts.is_empty() { "none over 1 ms".into() } else { parts.join(", ") }
+    }
 }
 
 /// The bounds, in milliseconds, [`Pacing`] counts under: a refresh at
@@ -720,17 +763,22 @@ impl Pacing {
         self.late.add(late);
     }
 
-    fn pass(&mut self, worked: std::time::Duration) {
+    fn pass(&mut self, worked: std::time::Duration, parts: Parts) {
+        if worked > self.passes.longest {
+            self.longest_pass = parts;
+        }
         self.passes.add(worked);
     }
 
     /// The test interface's answer to `frames`.
     fn said(&self) -> String {
         format!(
-            "frame callbacks waited {}\nrefreshes late by {}\nloop passes worked {}\n",
+            "frame callbacks waited {}\nrefreshes late by {}\nloop passes worked {}\n\
+             the longest pass's parts: {}\n",
             self.waits.said(),
             self.late.said(),
-            self.passes.said()
+            self.passes.said(),
+            self.longest_pass.said()
         )
     }
 }
@@ -747,9 +795,9 @@ impl Pacing {
 ///   shown|hidden [CLASS] TITLE` (its size in points, whether the Mac
 ///   shows it, and its program's app id or X class);
 /// - `capture ID FILE`: its contents, as a PPM image;
-/// - `frames`: how frames were paced ([`Pacing`]), three lines: frame
+/// - `frames`: how frames were paced ([`Pacing`]), four lines: frame
 ///   callbacks' waits, refreshes' lateness and loop passes' work, each
-///   counted by milliseconds;
+///   counted by milliseconds, and the longest pass's time by part;
 /// - `pasteboard`: the Mac's pasteboard read, as when one of the
 ///   display's windows becomes key;
 /// - `focus ID`, `key ID CODE` (a press and release, by Linux's evdev
@@ -809,6 +857,7 @@ pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result
         // SAFETY: as many pollfds as the count says.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
         let woke = std::time::Instant::now();
+        let mut parts = Parts::from(woke);
         if n < 0 {
             let e = std::io::Error::last_os_error();
             if e.kind() == std::io::ErrorKind::Interrupted {
@@ -819,6 +868,7 @@ pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result
         if state.next_tick.is_some_and(|at| at <= std::time::Instant::now()) {
             state.tick();
         }
+        parts.mark("refresh");
         if n == 0 && idle && state.next_tick.is_none() && (ui.ends_when_idle)() {
             let _ = std::fs::remove_file(socket);
             let _ = std::fs::remove_file(control);
@@ -845,6 +895,7 @@ pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result
                 }
             }
         }
+        parts.mark("new clients");
         if fds[2].revents != 0 {
             let mut buf = [0u8; 64];
             // SAFETY: a read into a buffer of its length.
@@ -853,26 +904,34 @@ pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result
                 state.input(event);
             }
         }
+        parts.mark("input");
         if fds[3].revents != 0 {
             while let Ok((stream, _)) = control_listener.accept() {
                 serve_control(&mut state, stream);
             }
         }
+        parts.mark("test interface");
         if fds[reading..].iter().any(|f| f.revents != 0) {
             state.read_selection();
         }
+        parts.mark("selection");
         for (i, (_, what)) in x_waits.into_iter().enumerate() {
             if fds[4 + i].revents != 0 {
                 xserver.ready(&mut state, what);
             }
         }
+        parts.mark("X server");
         display.dispatch_clients(&mut state).map_err(|e| e.to_string())?;
+        parts.mark("clients' requests");
         // The window manager's turn after the clients': the surfaces
         // Xwayland named, and what the compositor asked of X windows.
         xserver.serve(&mut state);
+        parts.mark("window manager");
         display.flush_clients().map_err(|e| e.to_string())?;
+        parts.mark("flush");
         (ui.wake_ui)();
-        state.pacing.pass(woke.elapsed());
+        parts.mark("windows woken");
+        state.pacing.pass(woke.elapsed(), parts);
     }
 }
 
@@ -892,8 +951,22 @@ fn serve_control(state: &mut State, stream: std::os::unix::net::UnixStream) {
 
 #[cfg(test)]
 mod tests {
-    use super::Spread;
-    use std::time::Duration;
+    use super::{Parts, Spread};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_pass_says_the_parts_that_took_a_millisecond_or_more() {
+        let began = Instant::now();
+        let mut parts = Parts::from(began);
+        parts.mark("refresh");
+        parts.last = Instant::now() - Duration::from_millis(30);
+        parts.mark("clients' requests");
+        parts.mark("flush");
+        let said = parts.said();
+        assert!(said.starts_with("clients' requests 3"), "{said}");
+        assert!(!said.contains("flush") && !said.contains("refresh"), "{said}");
+        assert_eq!(Parts::from(began).said(), "none over 1 ms");
+    }
 
     #[test]
     fn a_spread_counts_each_duration_under_its_bound() {
