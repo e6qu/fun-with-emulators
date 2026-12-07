@@ -16176,6 +16176,7 @@ fn alpine_display_firefox_video_variants_with_its_sound() {
             );
             std::thread::sleep(Duration::from_millis(400));
         }
+        eprintln!("PROBE {name}: the display's frames:\n{}", display_command("frames"));
         drop(gui);
     }
     drop(sound);
@@ -16195,9 +16196,14 @@ fn plays_the_test_video(x: &XServer, name: &str, gui: &mut Gui, sound: &SoundSer
             shot.count(0xff00ff) < shot.pixels.saturating_sub(200_000),
             "{name} shows no video: {shot:?}: {}{}",
             gui.report(),
-            // PROBE: the windows' titles (the page's readings).
+            // PROBE: the windows' titles (the page's readings), and how
+            // the display paced frames.
             match x.run {
-                Run::Fwe => format!("\n--- windows:\n{}", display_command("windows")),
+                Run::Fwe => format!(
+                    "\n--- windows:\n{}--- frames:\n{}",
+                    display_command("windows"),
+                    display_command("frames")
+                ),
                 _ => String::new(),
             }
         );

@@ -108,8 +108,9 @@ pub(super) struct Surface {
     /// Its subsurfaces under it and over it, bottom first.
     below: Vec<ObjectId>,
     above: Vec<ObjectId>,
-    /// Frame callbacks committed, done at the next refresh.
-    pub(super) frames: Vec<wl_callback::WlCallback>,
+    /// Frame callbacks committed, done at the next refresh, each with
+    /// when it was committed ([`super::Pacing`]).
+    pub(super) frames: Vec<(wl_callback::WlCallback, std::time::Instant)>,
     /// What it shows (copied from the buffer last committed).
     pub(super) contents: Option<Contents>,
     pub(super) scale: i32,
@@ -241,7 +242,8 @@ impl State {
         }
         let cursor = matches!(s.role, Role::Cursor);
         if !state.frames.is_empty() {
-            s.frames.extend(state.frames);
+            let now = std::time::Instant::now();
+            s.frames.extend(state.frames.into_iter().map(|f| (f, now)));
             self.frames_wait();
         }
         if cursor {

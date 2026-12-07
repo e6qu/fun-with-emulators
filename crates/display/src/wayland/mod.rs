@@ -27,7 +27,10 @@
 //!   with the Mac's shadow, its own shadows outside its geometry not
 //!   shown. A popup is a child window placed by its positioner.
 //! - **Frames** are paced by the display: a surface's frame callbacks
-//!   are done at the next refresh of the screen after its commit.
+//!   are done at the next refresh of the screen after its commit. How
+//!   long they wait, how late refreshes come and how long each pass of
+//!   the display's loop works are counted ([`Pacing`], the test
+//!   interface's `frames`).
 //! - **The seat** ([`seat`]): the pointer's surface is the topmost layer
 //!   under it whose input region holds it; the keyboard's is the focused
 //!   window's, or the topmost popup that grabbed it. One window has the
@@ -301,6 +304,8 @@ pub struct State {
     screen: output::Screen,
     /// When frame callbacks are next done (some wait).
     next_tick: Option<std::time::Instant>,
+    /// How frames are paced.
+    pacing: Pacing,
     to_ui: Sender<ToUi>,
     started: std::time::Instant,
     /// The display, to make offers of the selection with.
@@ -342,6 +347,7 @@ impl State {
             keyboard_in: None,
             screen: output::Screen::main(),
             next_tick: None,
+            pacing: Pacing::default(),
             to_ui,
             started: std::time::Instant::now(),
             display,
@@ -379,11 +385,15 @@ impl State {
 
     /// The refresh: every frame callback waiting is done.
     fn tick(&mut self) {
-        self.next_tick = None;
+        let at = std::time::Instant::now();
+        if let Some(due) = self.next_tick.take() {
+            self.pacing.ticked(at.saturating_duration_since(due));
+        }
         let now = self.now_ms();
         for s in self.surfaces.values_mut() {
-            for f in s.frames.drain(..) {
+            for (f, committed) in s.frames.drain(..) {
                 f.done(now);
+                self.pacing.done(at.saturating_duration_since(committed));
             }
         }
     }
@@ -491,6 +501,7 @@ impl State {
                     self.focus(window(1)?, true);
                     Ok("ok\n".into())
                 }
+                Some("frames") => Ok(self.pacing.said()),
                 Some("pasteboard") => {
                     self.send(ToUi::Pasteboard);
                     Ok("ok\n".into())
@@ -658,6 +669,71 @@ impl ClientData for ClientState {
 /// How often an idle compositor asks whether to end.
 const IDLE_CHECK_MS: i32 = 60_000;
 
+/// How the display paces frames: each frame callback's wait from the
+/// commit that asked for it to its done, how late each refresh comes after
+/// it is due, and how long each pass of the display's loop works (from
+/// its `poll`'s return to the next `poll`), each as a count by bounds of
+/// [`PACING_BOUNDS_MS`] and the longest.
+#[derive(Default)]
+struct Pacing {
+    waits: Spread,
+    late: Spread,
+    passes: Spread,
+}
+
+/// The bounds, in milliseconds, [`Pacing`] counts under: a refresh at
+/// 60 Hz, two and three of them, and longer.
+const PACING_BOUNDS_MS: [u64; 5] = [17, 33, 50, 100, 200];
+
+/// Durations counted under each of [`PACING_BOUNDS_MS`] and over the last,
+/// and the longest.
+#[derive(Default)]
+struct Spread {
+    counts: [u64; PACING_BOUNDS_MS.len() + 1],
+    longest: std::time::Duration,
+}
+
+impl Spread {
+    fn add(&mut self, d: std::time::Duration) {
+        let ms = d.as_millis() as u64;
+        let i = PACING_BOUNDS_MS.iter().position(|&b| ms < b).unwrap_or(PACING_BOUNDS_MS.len());
+        self.counts[i] += 1;
+        self.longest = self.longest.max(d);
+    }
+
+    /// `<17:N <33:N <50:N <100:N <200:N more:N longest X ms`.
+    fn said(&self) -> String {
+        let mut out: Vec<String> =
+            PACING_BOUNDS_MS.iter().zip(&self.counts).map(|(b, n)| format!("<{b}:{n}")).collect();
+        out.push(format!("more:{}", self.counts[PACING_BOUNDS_MS.len()]));
+        format!("{} longest {:.1} ms", out.join(" "), self.longest.as_secs_f64() * 1000.0)
+    }
+}
+
+impl Pacing {
+    fn done(&mut self, waited: std::time::Duration) {
+        self.waits.add(waited);
+    }
+
+    fn ticked(&mut self, late: std::time::Duration) {
+        self.late.add(late);
+    }
+
+    fn pass(&mut self, worked: std::time::Duration) {
+        self.passes.add(worked);
+    }
+
+    /// The test interface's answer to `frames`.
+    fn said(&self) -> String {
+        format!(
+            "frame callbacks waited {}\nrefreshes late by {}\nloop passes worked {}\n",
+            self.waits.said(),
+            self.late.said(),
+            self.passes.said()
+        )
+    }
+}
+
 /// Serve Wayland clients on `socket` and X clients on `x_socket` (by
 /// Xwayland, [`xwayland`]), with the windowing side at `ui`,
 /// until the process ends or, with no client connected, `ui` says to end
@@ -670,6 +746,9 @@ const IDLE_CHECK_MS: i32 = 60_000;
 ///   shown|hidden [CLASS] TITLE` (its size in points, whether the Mac
 ///   shows it, and its program's app id or X class);
 /// - `capture ID FILE`: its contents, as a PPM image;
+/// - `frames`: how frames were paced ([`Pacing`]), three lines: frame
+///   callbacks' waits, refreshes' lateness and loop passes' work, each
+///   counted by milliseconds;
 /// - `pasteboard`: the Mac's pasteboard read, as when one of the
 ///   display's windows becomes key;
 /// - `focus ID`, `key ID CODE` (a press and release, by Linux's evdev
@@ -728,6 +807,7 @@ pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result
         };
         // SAFETY: as many pollfds as the count says.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+        let woke = std::time::Instant::now();
         if n < 0 {
             let e = std::io::Error::last_os_error();
             if e.kind() == std::io::ErrorKind::Interrupted {
@@ -791,6 +871,7 @@ pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result
         xserver.serve(&mut state);
         display.flush_clients().map_err(|e| e.to_string())?;
         (ui.wake_ui)();
+        state.pacing.pass(woke.elapsed());
     }
 }
 
@@ -806,4 +887,21 @@ fn serve_control(state: &mut State, stream: std::os::unix::net::UnixStream) {
     }
     let answer = state.control(line.trim_end());
     let _ = (&stream).write_all(answer.as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Spread;
+    use std::time::Duration;
+
+    #[test]
+    fn a_spread_counts_each_duration_under_its_bound() {
+        let mut s = Spread::default();
+        for ms in [0, 16, 17, 40, 99, 150, 250, 900] {
+            s.add(Duration::from_millis(ms));
+        }
+        assert_eq!(s.counts, [2, 1, 1, 1, 1, 2]);
+        assert_eq!(s.longest, Duration::from_millis(900));
+        assert_eq!(s.said(), "<17:2 <33:1 <50:1 <100:1 <200:1 more:2 longest 900.0 ms");
+    }
 }
