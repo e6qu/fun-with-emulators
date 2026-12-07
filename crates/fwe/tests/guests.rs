@@ -16132,58 +16132,10 @@ fn alpine_display_firefox_plays_a_video_with_its_sound() {
     let Some(x) = display_tests() else { return };
     let sound = SoundServer::start("firefox");
     let root = browsers_root("firefox-video");
-    // PROBE: Firefox's own log of its dma-bufs, decoders and Wayland
-    // surfaces, and its Wayland requests (where the video's frames go).
-    let args = su_nobody(&format!(
-        "env MOZ_LOG=Dmabuf:5,FFmpegVideo:4,Widget:4,WidgetWayland:5 WAYLAND_DEBUG=client \
-         {FIREFOX} file:///tmp/fwe-pages/video.html"
-    ));
+    let args = su_nobody(&format!("{FIREFOX} file:///tmp/fwe-pages/video.html"));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // PROBE: Mesa's GL errors and MoltenVK's warnings (fwe's process; the
-    // guest is given the same environment).
-    let env = [("MESA_DEBUG", "1"), ("MVK_CONFIG_LOG_LEVEL", "2")];
-    let mut gui = Gui::start(&x, "firefox-video", &root, "/bin/su", &args, &env);
+    let mut gui = Gui::start(&x, "firefox-video", &root, "/bin/su", &args, &[]);
     plays_the_test_video(&x, "firefox-video", &mut gui, &sound);
-}
-
-/// PROBE: Firefox's video on the GPU (where it shows none; with WebRender
-/// in software it shows), each of WebRender's ways of uploading textures
-/// turned off in turn: batched uploads, uploads by pixel buffer, copies by
-/// draw calls. Which one shows the video tells the way that loses its
-/// planes. Each run's magenta is printed, nothing asserted.
-#[test]
-fn alpine_display_firefox_video_variants_with_its_sound() {
-    let Some(x) = display_tests() else { return };
-    let sound = SoundServer::start("firefox-variants");
-    for (name, pref) in [
-        ("firefox-video-no-batched", "pref(\"gfx.webrender.batched-texture-uploads\", false);\n"),
-        ("firefox-video-no-pbo", "pref(\"gfx.webrender.pbo-uploads\", false);\n"),
-        (
-            "firefox-video-no-draw-copy",
-            "pref(\"gfx.webrender.draw-calls-for-texture-copy\", false);\n",
-        ),
-    ] {
-        let root = browsers_root(name);
-        std::fs::write(root.0.join("usr/lib/firefox/defaults/pref/fwe-probe.js"), pref).unwrap();
-        let args = su_nobody(&format!("{FIREFOX} file:///tmp/fwe-pages/video.html"));
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let mut gui = Gui::start(&x, name, &root, "/bin/su", &args, &[]);
-        let w = x.window(&mut gui, &["--name", "^fwe-video: playing"], 180);
-        std::thread::sleep(Duration::from_secs(3));
-        for n in 0..3 {
-            let shot = x.shot(&w, &format!("{name}-{n}"));
-            eprintln!(
-                "PROBE {name}: {} of {} pixels magenta, digest {:?}",
-                shot.count(0xff00ff),
-                shot.pixels,
-                shot.digest
-            );
-            std::thread::sleep(Duration::from_millis(400));
-        }
-        eprintln!("PROBE {name}: the display's frames:\n{}", display_command("frames"));
-        drop(gui);
-    }
-    drop(sound);
 }
 
 /// A browser showing `guests/apps/pages/video.html` plays its video: the
@@ -16200,8 +16152,8 @@ fn plays_the_test_video(x: &XServer, name: &str, gui: &mut Gui, sound: &SoundSer
             shot.count(0xff00ff) < shot.pixels.saturating_sub(200_000),
             "{name} shows no video: {shot:?}: {}{}",
             gui.report(),
-            // PROBE: the windows' titles (the page's readings), and how
-            // the display paced frames.
+            // On fwe's display, the windows' titles (the page's readings)
+            // and how the display paced frames.
             match x.run {
                 Run::Fwe => format!(
                     "\n--- windows:\n{}--- frames:\n{}",
