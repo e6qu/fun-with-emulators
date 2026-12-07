@@ -674,14 +674,18 @@ const IDLE_CHECK_MS: i32 = 5_000;
 /// commit that asked for it to its done, how late each refresh comes after
 /// it is due, and how long each pass of the display's loop works (from
 /// its `poll`'s return to the next `poll`), each as a count by bounds of
-/// [`PACING_BOUNDS_MS`] and the longest; and the longest pass's time by
-/// the part of the pass that took it ([`Parts`]).
+/// [`PACING_BOUNDS_MS`] and the longest; the longest pass's time by the
+/// part of the pass that took it ([`Parts`]); and the test interface's
+/// slowest command.
 #[derive(Default)]
 struct Pacing {
     waits: Spread,
     late: Spread,
     passes: Spread,
     longest_pass: Parts,
+    /// The test interface's slowest command: its first word, and how long
+    /// it took.
+    longest_command: (String, std::time::Duration),
 }
 
 /// A pass of the display's loop, its time by part: each part's name and
@@ -774,11 +778,13 @@ impl Pacing {
     fn said(&self) -> String {
         format!(
             "frame callbacks waited {}\nrefreshes late by {}\nloop passes worked {}\n\
-             the longest pass's parts: {}\n",
+             the longest pass's parts: {}\nthe slowest test command: {} {:.1} ms\n",
             self.waits.said(),
             self.late.said(),
             self.passes.said(),
-            self.longest_pass.said()
+            self.longest_pass.said(),
+            self.longest_command.0,
+            self.longest_command.1.as_secs_f64() * 1000.0
         )
     }
 }
@@ -795,9 +801,10 @@ impl Pacing {
 ///   shown|hidden [CLASS] TITLE` (its size in points, whether the Mac
 ///   shows it, and its program's app id or X class);
 /// - `capture ID FILE`: its contents, as a PPM image;
-/// - `frames`: how frames were paced ([`Pacing`]), four lines: frame
+/// - `frames`: how frames were paced ([`Pacing`]), five lines: frame
 ///   callbacks' waits, refreshes' lateness and loop passes' work, each
-///   counted by milliseconds, and the longest pass's time by part;
+///   counted by milliseconds, the longest pass's time by part, and the
+///   slowest command of this interface;
 /// - `pasteboard`: the Mac's pasteboard read, as when one of the
 ///   display's windows becomes key;
 /// - `focus ID`, `key ID CODE` (a press and release, by Linux's evdev
@@ -945,7 +952,13 @@ fn serve_control(state: &mut State, stream: std::os::unix::net::UnixStream) {
     if reader.read_line(&mut line).is_err() {
         return;
     }
+    let began = std::time::Instant::now();
     let answer = state.control(line.trim_end());
+    let took = began.elapsed();
+    if took > state.pacing.longest_command.1 {
+        let name = line.split_whitespace().next().unwrap_or_default();
+        state.pacing.longest_command = (name.to_string(), took);
+    }
     let _ = (&stream).write_all(answer.as_bytes());
 }
 

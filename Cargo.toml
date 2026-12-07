@@ -54,5 +54,16 @@ opt-level = 2
 [profile.dev.package.fwe-kernel]
 opt-level = 2
 
+# fwe's display and sound server, as their users run them: the display's
+# loop serves every window, and a test's capture composites a window
+# pixel by pixel in it (unoptimized, a pass serving the test interface
+# took 7.6 s, every window's frames and keys held meanwhile); the sound
+# server keeps time.
+[profile.dev.package.fwe-display]
+opt-level = 2
+
+[profile.dev.package.fwe-sound]
+opt-level = 2
+
 [profile.dev.package.fwe-elf]
 opt-level = 2
