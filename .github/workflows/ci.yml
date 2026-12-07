@@ -289,7 +289,7 @@ jobs:
             VK_DRIVER_FILES="$icd" vulkaninfo 2>&1 \
               | grep -E "deviceName|driverName|apiVersion|nullDescriptor|ERROR|Cannot" | sort -u || true
           done
-      - name: The display and sound tests
+      - name: The display tests
         run: |
           LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
           FWE_VULKAN_DRIVER="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
@@ -297,16 +297,28 @@ jobs:
           # fwe's display and sound add-ons, beside fwe, which starts them.
           cargo build -p fwe-display -p fwe-sound
           cargo test -p fwe --test guests -- display_ sound_ --skip sound_ --skip with_its_sound --nocapture
-          # The tests whose sound is checked, one at a time and after the
-          # rest: what they check keeps time (an audio graph's quantum, the
-          # time Chromium gives its audio service to authorize an output
-          # device, past which it plays to nothing), which a runner of 3
-          # CPUs shared with the browsers and editors above does not.
-          cargo test -p fwe --test guests -- sound_ with_its_sound --test-threads=1 --nocapture
         env:
           FWE_DISPLAY_TESTS: "1"
           FWE_SOUND_TESTS: "1"
           # The display's Xwayland's calls, for a test's failure report.
+          FWE_DISPLAY_TRACE: "1"
+      # The tests whose sound is checked, one at a time and after the rest
+      # (whether the rest passed or not, so a run reports both): what they
+      # check keeps time (an audio graph's quantum, the time Chromium gives
+      # its audio service to authorize an output device, past which it
+      # plays to nothing), which a runner of 3 CPUs shared with the
+      # browsers and editors above does not.
+      - name: The sound tests
+        if: ${{ !cancelled() }}
+        run: |
+          LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
+          FWE_VULKAN_DRIVER="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
+          export LIBX11 FWE_VULKAN_DRIVER
+          cargo build -p fwe-display -p fwe-sound
+          cargo test -p fwe --test guests -- sound_ with_its_sound --test-threads=1 --nocapture
+        env:
+          FWE_DISPLAY_TESTS: "1"
+          FWE_SOUND_TESTS: "1"
           FWE_DISPLAY_TRACE: "1"
       # Where fwe itself crashed (tools/crash-reports.py), and the reports
       # kept with the programs' records.

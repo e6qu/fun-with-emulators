@@ -231,6 +231,65 @@ fn print_guest_view(root: &str) {
     );
 }
 
+/// PROBE: where the time of each fwe process under host process `top`
+/// goes, `after` it starts: each sampled for `secs` seconds at once, the
+/// heaviest frames of each (`sample`'s "Sort by top of stack") printed
+/// under `label`.
+fn probe_sample_tree(label: &'static str, top: u32, after: Duration, secs: u32) {
+    std::thread::spawn(move || {
+        std::thread::sleep(after);
+        let ps = Command::new("ps").args(["-A", "-o", "pid=,ppid=,command="]).output_alone();
+        let Ok(ps) = ps else { return };
+        let rows: Vec<(u32, u32, String)> = String::from_utf8_lossy(&ps.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.split_whitespace();
+                let pid = it.next()?.parse().ok()?;
+                let ppid = it.next()?.parse().ok()?;
+                Some((pid, ppid, it.collect::<Vec<_>>().join(" ")))
+            })
+            .collect();
+        let mut tree = vec![top];
+        let mut i = 0;
+        while i < tree.len() {
+            let p = tree[i];
+            tree.extend(rows.iter().filter(|r| r.1 == p).map(|r| r.0));
+            i += 1;
+        }
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("samples");
+        let _ = std::fs::create_dir_all(&dir);
+        let samplers: Vec<_> = tree
+            .iter()
+            .filter_map(|&pid| {
+                let file = dir.join(format!("probe-{label}-{pid}.txt"));
+                let child = Command::new("sample")
+                    .arg(pid.to_string())
+                    .arg(secs.to_string())
+                    .arg("-file")
+                    .arg(&file)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn_alone()
+                    .ok()?;
+                Some((pid, file, child))
+            })
+            .collect();
+        let mut out = String::new();
+        for (pid, file, mut child) in samplers {
+            let _ = child.wait();
+            let command = rows.iter().find(|r| r.0 == pid).map(|r| r.2.as_str()).unwrap_or("");
+            let command: String = command.chars().take(160).collect();
+            out += &format!("PROBE {label}: {pid} {command}\n");
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let top = text.lines().skip_while(|l| !l.starts_with("Sort by top of stack"));
+            for l in top.skip(1).take(14) {
+                out += &format!("PROBE {label}:     {}\n", l.trim());
+            }
+        }
+        eprint!("{out}");
+    });
+}
+
 /// Process `pid` (`command`) sampled: its host threads' stacks, kept in
 /// `target/tmp/samples` for CI to keep, and printed: each thread, with the
 /// innermost frame of its heaviest stack whose line holds `frames` (fwe's
@@ -16074,6 +16133,8 @@ fn alpine_display_chromium_webgl_on_the_gpu() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut gui =
         Gui::start_traced(&x, "chromium-webgl", &root, "/bin/su", &args, &[], BROWSER_TRACE);
+    probe_sample_tree("chromium-webgl-8s", gui.child.id(), Duration::from_secs(8), 4);
+    probe_sample_tree("chromium-webgl-22s", gui.child.id(), Duration::from_secs(22), 4);
     let w = x.window(&mut gui, &["--name", "^fwe-webgl"], 180);
     shows_webgl_on_the_gpu(&x, &w, "chromium-webgl", &mut gui);
 }
