@@ -5375,12 +5375,18 @@ fn sound_clients_play_on_fwes_sound_server() {
     // A second of tone is 44100 frames, those at its zero crossings silent
     // (900 of them): all are recorded.
     // PipeWire and its session manager, for as long as pw-play plays.
+    // WirePlumber links a stream to its own item for a node, made after
+    // PipeWire lists the node, and a stream that comes first is refused
+    // ("no target node available"): pw-play starts once WirePlumber's
+    // default sink, chosen among its items, is the tunnel's.
     let pipewire = "export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p -m 700 $XDG_RUNTIME_DIR
         pipewire 2>/tmp/pipewire.err & p=$!
         until [ -S $XDG_RUNTIME_DIR/pipewire-0 ]; do sleep 0.1; done
         wireplumber 2>/tmp/wireplumber.err & w=$!
-        until pw-cli ls Node 2>/dev/null | grep -q 'node.name = \"mac\"'; do sleep 0.1; done
+        until wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node.name = \"mac\"'
+        do sleep 0.1; done
         pw-play --target mac /tmp/tone-long.wav; r=$?
+        [ $r = 0 ] || cat /tmp/pipewire.err /tmp/wireplumber.err >&2
         kill $w $p; wait; exit $r";
     for player in [
         &["/usr/bin/paplay", "/tmp/tone.wav"][..],
@@ -16139,17 +16145,29 @@ fn alpine_display_firefox_plays_a_video_with_its_sound() {
 }
 
 /// A browser showing `guests/apps/pages/video.html` plays its video: the
-/// page says it plays (its title), what the window shows changes from one
-/// look to the next (the bar crossing the video), the page's own magenta
-/// covering less than all of it, and fwe's sound server `sound` plays its
-/// tone (a second of sound in three).
+/// page says it plays (its title), the video then shows within 30 s, the
+/// page's own magenta covering less than all of the window, what the
+/// window shows changes from one look to the next (the bar crossing the
+/// video), and fwe's sound server `sound` plays its tone (a second of
+/// sound in three).
+///
+/// The page says it plays once `play()` resolves, when playback starts:
+/// the first frame reaches the window after that, through the browser's
+/// compositor, its GPU and the display.
 fn plays_the_test_video(x: &XServer, name: &str, gui: &mut Gui, sound: &SoundServer) {
     let w = x.window(gui, &["--name", "^fwe-video: playing"], 180);
+    let shows = |shot: &Shot| shot.count(0xff00ff) < shot.pixels.saturating_sub(200_000);
+    let began = Instant::now();
+    while !shows(&x.shot(&w, &format!("{name}-first"))) && began.elapsed() < Duration::from_secs(30)
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!("{name}: the video showed {} ms after it played", began.elapsed().as_millis());
     let mut seen = std::collections::BTreeSet::new();
     for n in 0..8 {
         let shot = x.shot(&w, &format!("{name}-{n}"));
         assert!(
-            shot.count(0xff00ff) < shot.pixels.saturating_sub(200_000),
+            shows(&shot),
             "{name} shows no video: {shot:?}: {}{}",
             gui.report(),
             // On fwe's display, the windows' titles (the page's readings)
