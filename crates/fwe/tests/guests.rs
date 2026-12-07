@@ -16146,6 +16146,41 @@ fn alpine_display_firefox_plays_a_video_with_its_sound() {
     plays_the_test_video(&x, "firefox-video", &mut gui, &sound);
 }
 
+/// PROBE: Firefox's video with its decoder in the content process (no
+/// decoder process handing frames to the compositor), and with WebRender
+/// drawing in software (no GPU): which of the two shows the video tells
+/// whether the frames do not reach the compositor or its GPU draw of them
+/// shows nothing. Each run's magenta is printed, nothing asserted.
+#[test]
+fn alpine_display_firefox_video_variants_with_its_sound() {
+    let Some(x) = display_tests() else { return };
+    let sound = SoundServer::start("firefox-variants");
+    for (name, pref) in [
+        ("firefox-video-no-rdd", "pref(\"media.rdd-process.enabled\", false);\n"),
+        ("firefox-video-software", "pref(\"gfx.webrender.software\", true);\n"),
+    ] {
+        let root = browsers_root(name);
+        std::fs::write(root.0.join("usr/lib/firefox/defaults/pref/fwe-probe.js"), pref).unwrap();
+        let args = su_nobody(&format!("{FIREFOX} file:///tmp/fwe-pages/video.html"));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut gui = Gui::start(&x, name, &root, "/bin/su", &args, &[]);
+        let w = x.window(&mut gui, &["--name", "^fwe-video: playing"], 180);
+        std::thread::sleep(Duration::from_secs(3));
+        for n in 0..3 {
+            let shot = x.shot(&w, &format!("{name}-{n}"));
+            eprintln!(
+                "PROBE {name}: {} of {} pixels magenta, digest {:?}",
+                shot.count(0xff00ff),
+                shot.pixels,
+                shot.digest
+            );
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        drop(gui);
+    }
+    drop(sound);
+}
+
 /// A browser showing `guests/apps/pages/video.html` plays its video: the
 /// page says it plays (its title), what the window shows changes from one
 /// look to the next (the bar crossing the video), the page's own magenta
