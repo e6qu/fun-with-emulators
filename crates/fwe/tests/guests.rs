@@ -16132,9 +16132,11 @@ fn alpine_display_firefox_plays_a_video_with_its_sound() {
     let Some(x) = display_tests() else { return };
     let sound = SoundServer::start("firefox");
     let root = browsers_root("firefox-video");
-    // PROBE: Firefox's own log of its dma-bufs and decoders.
+    // PROBE: Firefox's own log of its dma-bufs, decoders and Wayland
+    // surfaces, and its Wayland requests (where the video's frames go).
     let args = su_nobody(&format!(
-        "env MOZ_LOG=Dmabuf:5,PlatformDecoderModule:5,FFmpegVideo:5 {FIREFOX} file:///tmp/fwe-pages/video.html"
+        "env MOZ_LOG=Dmabuf:5,FFmpegVideo:4,Widget:4,WidgetWayland:5 WAYLAND_DEBUG=client \
+         {FIREFOX} file:///tmp/fwe-pages/video.html"
     ));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     // PROBE: Mesa's GL errors and MoltenVK's warnings (fwe's process; the
