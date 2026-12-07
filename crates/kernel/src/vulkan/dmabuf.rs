@@ -1330,9 +1330,10 @@ mod tests {
         assert!(offered(driver, &host).is_empty());
         // `VkFormatProperties2` (linear features) chaining a modifier list.
         let mut entries = [u64::MAX; 2];
-        let list = [u64::from(MODIFIER_PROPERTIES_LIST), 0, 1, entries.as_mut_ptr() as u64];
-        let props = [5u64, list.as_ptr() as u64, 0xff, 0];
-        format_modifiers(driver, 0, 44, props.as_ptr() as u64);
+        // Both written by the call, through the addresses it is given.
+        let mut list = [u64::from(MODIFIER_PROPERTIES_LIST), 0, 1, entries.as_mut_ptr() as u64];
+        let mut props = [5u64, list.as_mut_ptr() as u64, 0xff, 0];
+        format_modifiers(driver, 0, 44, props.as_mut_ptr() as u64);
         assert_eq!(list[2] as u32, 0);
         assert_eq!(entries, [u64::MAX; 2]);
         assert!([DMA_BUF, MODIFIER, FOREIGN].iter().all(|e| is_own(e.to_bytes())));
