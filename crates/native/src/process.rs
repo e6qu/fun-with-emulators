@@ -304,6 +304,9 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
     let fwe_kernel::CloneArgs { flags, stack: child_stack, parent_tid, child_tid, .. } = a;
 
     let mut done = [-1i32; 2];
+    // In the child: whether its parent wrote its record and cleared what an
+    // earlier process of its pid left (`Kernel::fork_write_child`).
+    let mut cleared = false;
     let (pid, shown) = {
         let mut kernel = KERNEL.lock();
         // A pipe whose write end only the child holds: it closes when the
@@ -484,6 +487,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             // starts (a reaper's thread) makes descriptors of its own.
             fwe_kernel::restore_kqueues(&kqueues);
             fwe_kernel::timing::mark("fork: child's kqueues restored");
+            cleared = token.written();
             let r = k.fork_child(token);
             fwe_kernel::timing::mark("fork: child's record written");
             r
@@ -547,7 +551,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         } else {
             VFORK_DONE.store(-1, Ordering::SeqCst);
         }
-        thread::init_main(shown);
+        thread::init_main_left(shown, cleared);
         LIVE_THREADS.store(1, Ordering::SeqCst);
         FORK_CHILD.store(true, Ordering::SeqCst);
         // The GPU device's opens, and the Mac's driver, are the parent's.

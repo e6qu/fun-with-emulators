@@ -534,7 +534,15 @@ pub fn set_task_user(pid: HostPid, uid: u32) {
 
 /// This process has `n` threads.
 pub fn set_own_threads(n: u32) {
-    if let Some([_, threads]) = tasks_words(crate::host::pid()) {
+    set_threads_of(crate::host::pid(), n);
+}
+
+/// Host process `pid` has `n` threads ([`set_own_threads`]; a parent's
+/// for its child, just forked and waiting to go on).
+pub fn set_threads_of(pid: HostPid, n: u32) {
+    if let Some([_, threads]) = tasks_words(pid)
+        && threads.load(SeqCst) != n
+    {
         threads.store(n, SeqCst);
     }
 }
@@ -1314,6 +1322,12 @@ pub fn put_for(kind: Kind, pid: HostPid, bytes: &[u8]) {
     put_of(kind, pid, Some(bytes));
 }
 
+/// In a parent, its child `pid`, just forked and waiting to go on: its
+/// entry of `kind` holds nothing.
+pub fn clear_for(kind: Kind, pid: HostPid) {
+    put_of(kind, pid, None);
+}
+
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
@@ -1321,6 +1335,10 @@ pub fn put_for(kind: Kind, pid: HostPid, bytes: &[u8]) {
 fn put_of(kind: Kind, pid: HostPid, bytes: Option<&[u8]>) {
     let s = store();
     let Some(e) = s.entry_of(kind, pid) else { return };
+    // (None where there is none already writes nothing.)
+    if bytes.is_none() && e.head.load(SeqCst) == 0 {
+        return;
+    }
     let (head, len) = match bytes {
         Some(b) => (s.write_chain(b), b.len() as u32),
         None => (0, 0),

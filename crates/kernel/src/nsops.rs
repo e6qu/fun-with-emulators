@@ -93,6 +93,12 @@ impl ForkNs {
     pub fn set_written(&self, written: bool) {
         self.written.set(written);
     }
+
+    /// Whether its parent wrote its record and view for it (and cleared
+    /// what an earlier process of its pid left: [`crate::thread::clear_left_for`]).
+    pub fn written(&self) -> bool {
+        self.written.get()
+    }
 }
 
 impl<P: Platform> Kernel<P> {
@@ -561,6 +567,7 @@ impl<P: Platform> Kernel<P> {
         if let Some(view) = view {
             crate::procstore::put_for(crate::procstore::Kind::View, child, view);
         }
+        crate::thread::clear_left_for(child);
         t.written.set(true);
         true
     }

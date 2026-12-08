@@ -18,7 +18,6 @@
 
 use crate::uaccess;
 use fwe_abi::{err, errno};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
 /// Timers a process can have.
@@ -115,7 +114,8 @@ pub(crate) struct Notify {
 }
 
 /// Each timer's notification, by id.
-pub(crate) static NOTIFY: Mutex<Vec<Option<Notify>>> = Mutex::new(Vec::new());
+pub(crate) static NOTIFY: crate::firstlock::Mutex<Vec<Option<Notify>>> =
+    crate::firstlock::Mutex::new(Vec::new());
 
 /// The timer thread's wake pipe (read, write; -1: no thread yet).
 static WAKE_R: AtomicI32 = AtomicI32::new(-1);
@@ -282,12 +282,21 @@ pub(crate) fn own_fds(out: &mut Vec<i32>) {
 
 /// In a fork child: none of the parent's timers, and no timer thread.
 pub fn forked_child() {
+    // Only what is set is written (and a list never taken left alone): a
+    // written page is a copy.
     for s in &SLOTS {
-        s.used.store(false, Ordering::Release);
-        s.due.store(0, Ordering::Release);
-        s.pending.store(false, Ordering::Release);
+        if s.used.load(Ordering::Acquire)
+            || s.due.load(Ordering::Acquire) != 0
+            || s.pending.load(Ordering::Acquire)
+        {
+            s.used.store(false, Ordering::Release);
+            s.due.store(0, Ordering::Release);
+            s.pending.store(false, Ordering::Release);
+        }
     }
-    notify().clear();
+    if NOTIFY.taken() {
+        notify().clear();
+    }
     for fd in [WAKE_R.swap(-1, Ordering::AcqRel), WAKE_W.swap(-1, Ordering::AcqRel)] {
         if fd >= 0 {
             // SAFETY: fwe's inherited pipe end, no longer used here.

@@ -121,6 +121,16 @@ pub fn published_name(pid: HostPid, t: Tid) -> Option<Name> {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn init_main(pid: i32) {
+    init_main_left(pid, false);
+}
+
+/// [`init_main`] in a fork child whose parent cleared what an earlier
+/// process of its pid left ([`clear_left_for`]) if `cleared`.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub fn init_main_left(pid: i32, cleared: bool) {
     // The calling thread's name, which the child's one thread keeps.
     let name = name();
     TGID.store(pid, Ordering::SeqCst);
@@ -128,8 +138,12 @@ pub fn init_main(pid: i32) {
     ID.with(|t| t.set(0));
     // An end status and a thread list left by an earlier process of this
     // number.
-    crate::procreg::forget_end(crate::host::pid());
-    forget_published();
+    if !cleared {
+        clear_left_for(crate::host::pid());
+    }
+    if ROBUST.taken() {
+        ROBUST.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
     // The calling thread's own set is emptied: handlers post to the
     // process's from now on, and what landed in it before is moved there
     // (none lands in it while it is emptied).
@@ -153,11 +167,17 @@ pub fn init_main(pid: i32) {
         threads.clear();
         reused
     };
-    // The parent's threads are none of the child's.
+    // The parent's threads are none of the child's. (Only slots in use
+    // are written: a written page is a copy.)
     for d in &DIRECTED {
-        d.tid.store(0, Ordering::Release);
-        d.readers.store(0, Ordering::Release);
-        d.pending.store(std::ptr::null_mut(), Ordering::Release);
+        if d.tid.load(Ordering::Acquire) != 0
+            || d.readers.load(Ordering::Acquire) != 0
+            || !d.pending.load(Ordering::Acquire).is_null()
+        {
+            d.tid.store(0, Ordering::Release);
+            d.readers.store(0, Ordering::Release);
+            d.pending.store(std::ptr::null_mut(), Ordering::Release);
+        }
     }
     forget_wait_pipes();
     crate::procstore::forked_child_holds();
@@ -818,14 +838,22 @@ fn publish_tids(tids: &[Tid]) {
     crate::procstore::put_own(crate::procstore::Kind::Threads, Some(&b));
 }
 
-/// This process starts (or is a fork's child): a list its pid's earlier
-/// process left is not its own.
-pub(crate) fn forget_published() {
-    crate::procstore::set_own_threads(1);
-    crate::procstore::put_own(crate::procstore::Kind::Threads, None);
-    crate::procstore::put_own(crate::procstore::Kind::Robust, None);
-    crate::procstore::put_own(crate::procstore::Kind::ThreadNames, None);
-    ROBUST.lock().unwrap_or_else(|e| e.into_inner()).clear();
+/// What host process `pid` (this one, or a parent's child, just forked and
+/// waiting to go on) shows of its threads is none an earlier process of
+/// its number left: one thread, no list, no robust lists or names, no end.
+/// A parent does it for its child where every page it touches is mapped,
+/// of which each is a fault in the child.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub fn clear_left_for(pid: crate::ids::HostPid) {
+    use crate::procstore::Kind;
+    crate::procreg::forget_end(pid);
+    crate::procstore::set_threads_of(pid, 1);
+    for kind in [Kind::Threads, Kind::Robust, Kind::ThreadNames] {
+        crate::procstore::clear_for(kind, pid);
+    }
 }
 
 /// A new thread's numbers ([`alloc_tid`]).
@@ -952,7 +980,8 @@ pub fn robust_list_of(tid: i32) -> Option<u64> {
 // which only it writes, as ([`Tid`], head) pairs.
 
 /// The heads this process published, by id.
-pub(crate) static ROBUST: Mutex<Vec<(i32, u64)>> = Mutex::new(Vec::new());
+pub(crate) static ROBUST: crate::firstlock::Mutex<Vec<(i32, u64)>> =
+    crate::firstlock::Mutex::new(Vec::new());
 
 /// Record thread `t`'s robust-list head (0: none).
 fn publish_robust(t: Tid, head: u64) {
