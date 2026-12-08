@@ -116,6 +116,73 @@ pub fn new_written_pages() -> Vec<(Vec<u8>, Vec<u64>)> {
     out
 }
 
+/// The writes owed, for the process's move into a fresh fwe, whose
+/// memory holds the same pages ([`load`] there).
+pub fn save(e: &mut crate::snapshot::Enc) {
+    let pg = pages();
+    e.u64(pg.owed.len() as u64);
+    for (&p, o) in &pg.owed {
+        e.u64(p);
+        e.i32(o.prot);
+        e.u64(o.origin as u64);
+        e.u64(o.writes.len() as u64);
+        for &(at, was, now) in &o.writes {
+            e.u64(at);
+            e.u32(was);
+            e.u32(now);
+        }
+    }
+    e.u64(pg.done.len() as u64);
+    for &p in &pg.done {
+        e.u64(p);
+    }
+    e.u64(pg.origins.len() as u64);
+    for o in &pg.origins {
+        e.bytes(&o.key);
+        e.u64(o.start);
+        for set in [&o.written, &o.kept] {
+            e.u64(set.len() as u64);
+            for &p in set {
+                e.u64(p);
+            }
+        }
+    }
+    e.u64(LOW.load(Acquire));
+    e.u64(HIGH.load(Acquire));
+}
+
+/// In the fresh fwe a move made: the writes [`save`] found owed.
+pub fn load(d: &mut crate::snapshot::Dec) {
+    let mut pg = pages();
+    let n = d.count(28);
+    for _ in 0..n {
+        let p = d.u64();
+        let (prot, origin) = (d.i32(), d.u64() as usize);
+        let m = d.count(16);
+        let writes = (0..m).map(|_| (d.u64(), d.u32(), d.u32())).collect();
+        pg.owed.insert(p, Owed { writes, prot, origin });
+    }
+    let n = d.count(8);
+    for _ in 0..n {
+        let p = d.u64();
+        pg.done.insert(p);
+    }
+    let n = d.count(24);
+    for _ in 0..n {
+        let key = d.bytes();
+        let start = d.u64();
+        let mut sets = [std::collections::BTreeSet::new(), std::collections::BTreeSet::new()];
+        for set in &mut sets {
+            let m = d.count(8);
+            set.extend((0..m).map(|_| d.u64()));
+        }
+        let [written, kept] = sets;
+        pg.origins.push(Origin { key, start, written, kept });
+    }
+    LOW.fetch_min(d.u64(), Release);
+    HIGH.fetch_max(d.u64(), Release);
+}
+
 /// In a fork child: the pages written so far are its parent's to keep.
 pub fn forked() {
     let mut pg = pages();
@@ -295,6 +362,29 @@ fn write_run(start: u64, len: u64, writes: &[Write], prot: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The writes owed survive a move into a fresh fwe: what [`load`]
+    /// takes back is what [`save`] gave.
+    #[test]
+    fn owed_writes_are_carried_whole() {
+        if !crate::alone::in_own_process(module_path!(), "owed_writes_are_carried_whole") {
+            return;
+        }
+        let p = page();
+        owe(vec![(0x7000_0000, 1, 2), (0x7000_0000 + p + 8, 3, 4)], b"key", 0x7000_0000, &[1]);
+        pages().done.insert(0x6000_0000);
+        let mut e = crate::snapshot::Enc::new();
+        save(&mut e);
+        let saved = e.into_bytes();
+        *pages() = Pages::default();
+        let mut d = crate::snapshot::Dec::new(&saved);
+        load(&mut d);
+        d.finish().unwrap();
+        assert_eq!(pages().owed.len(), 2);
+        let mut again = crate::snapshot::Enc::new();
+        save(&mut again);
+        assert_eq!(again.into_bytes(), saved);
+    }
 
     /// Owed writes are made on the first run, and at once when the page is
     /// made writable.

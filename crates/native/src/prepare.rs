@@ -1071,6 +1071,97 @@ fn get_site(d: &mut fwe_kernel::snapshot::Dec, gate: u64) -> Option<Site> {
     })
 }
 
+/// What the process keeps of the code it prepared, for its move into a
+/// fresh fwe (`crate::moving`), whose memory holds the same stubs and
+/// sites: the stub regions, the sites, the words copied from sites, the
+/// call sites made calls to call stubs, and the room for call stubs.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn save(e: &mut fwe_kernel::snapshot::Enc) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let regions = STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
+    e.u64(regions.len() as u64);
+    for (&start, &end) in regions.iter() {
+        e.u64(start);
+        e.u64(end);
+    }
+    drop(regions);
+    e.u64(NOTED_LOW.load(SeqCst));
+    e.u64(NOTED_HIGH.load(SeqCst));
+    let sites = SITES.lock();
+    e.u64(sites.len() as u64);
+    for (&at, &site) in sites.iter() {
+        e.u64(at);
+        put_site(e, site);
+    }
+    drop(sites);
+    let copies = COPIES.lock();
+    e.u64(copies.len() as u64);
+    for (&at, &(word, site)) in copies.iter() {
+        e.u64(at);
+        e.u32(word);
+        e.u32(site);
+    }
+    drop(copies);
+    let calls = CALL_SITES.lock();
+    e.u64(calls.len() as u64);
+    for (&at, &own) in calls.iter() {
+        e.u64(at);
+        e.u32(own);
+    }
+    drop(calls);
+    let room = CALL_STUBS.lock().unwrap_or_else(|e| e.into_inner());
+    e.u64(room.len() as u64);
+    for &(start, end, next) in room.iter() {
+        e.u64(start);
+        e.u64(end);
+        e.u64(next);
+    }
+}
+
+/// In the fresh fwe a move made: what [`save`] kept, its system calls'
+/// and flushes' sites calling this image's gate, `gate`.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn load(d: &mut fwe_kernel::snapshot::Dec, gate: u64) -> Result<(), String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let n = d.count(16);
+    let mut regions = STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..n {
+        let (start, end) = (d.u64(), d.u64());
+        regions.insert(start, end);
+    }
+    drop(regions);
+    NOTED_LOW.fetch_min(d.u64(), SeqCst);
+    NOTED_HIGH.fetch_max(d.u64(), SeqCst);
+    let n = d.count(16);
+    let mut sites = SITES.lock();
+    for _ in 0..n {
+        let at = d.u64();
+        let site = get_site(d, gate).ok_or("a site of no kind")?;
+        sites.insert(at, site);
+    }
+    drop(sites);
+    let n = d.count(16);
+    let mut copies = COPIES.lock();
+    for _ in 0..n {
+        let at = d.u64();
+        copies.insert(at, (d.u32(), d.u32()));
+    }
+    drop(copies);
+    let n = d.count(12);
+    let mut calls = CALL_SITES.lock();
+    for _ in 0..n {
+        let at = d.u64();
+        calls.insert(at, d.u32());
+    }
+    drop(calls);
+    let n = d.count(24);
+    let mut room = CALL_STUBS.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..n {
+        room.push((d.u64(), d.u64(), d.u64()));
+    }
+    Ok(())
+}
+
 /// Encode `regions` as offsets from `origin`.
 fn put_regions(e: &mut fwe_kernel::snapshot::Enc, regions: &[ImageRegion], origin: u64) {
     e.u64(regions.len() as u64);
@@ -1441,6 +1532,38 @@ pub unsafe fn flush_icache(_addr: u64, _len: u64) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a move into a fresh fwe carries of the prepared code comes
+    /// back as it was, its system calls' sites calling the new gate.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn prepared_code_is_carried_whole() {
+        if !fwe_kernel::alone::in_own_process(module_path!(), "prepared_code_is_carried_whole") {
+            return;
+        }
+        note_stub_region(0x5000_0000, 0x5000_4000);
+        note_site(0x4000_0000, Site::Syscall { gate: 0x1_0000_1000 });
+        note_site(0x4000_0010, Site::X18 { insn: 0xd61f_0240 });
+        note_call_site(0x4000_0020, 0x9400_0010);
+        COPIES.lock().insert(0x4800_0000, (5, 6));
+        spare(0x5000_2000, 0x5000_4000);
+        let mut e = fwe_kernel::snapshot::Enc::new();
+        save(&mut e);
+        let saved = e.into_bytes();
+        STUB_REGIONS.lock().unwrap().clear();
+        SITES.lock().clear();
+        COPIES.lock().clear();
+        CALL_SITES.lock().clear();
+        CALL_STUBS.lock().unwrap().clear();
+        let mut d = fwe_kernel::snapshot::Dec::new(&saved);
+        load(&mut d, 0x1_0000_2000).unwrap();
+        d.finish().unwrap();
+        assert_eq!(SITES.lock().get(&0x4000_0000), Some(&Site::Syscall { gate: 0x1_0000_2000 }));
+        assert_eq!(original(0x4000_0020, 0x9400_0040), 0x9400_0010);
+        let mut again = fwe_kernel::snapshot::Enc::new();
+        save(&mut again);
+        assert_eq!(again.into_bytes(), saved);
+    }
 
     #[test]
     fn forgetting_a_range_keeps_what_is_outside_it() {

@@ -5,7 +5,8 @@
  * its memory and its other threads (blocked meanwhile in a read, a futex
  * wait and an epoll wait, their thread-local values kept) go on as they
  * were, and its heap: chunks allocated before are kept and freed after, and
- * it goes on growing; memory it shares with its parent (anonymous, a
+ * it goes on growing; code it made at run time, called before the move,
+ * is called after it as well; memory it shares with its parent (anonymous, a
  * memfd's) stays shared. After an execve its own
  * open works too; the parent's open goes on working. The driver's one
  * ioctl is used directly, its interface from fwe's driver's generated
@@ -26,6 +27,35 @@ int ftruncate(int fd, long len);
 #define SHARE_FILE 0x01 /* MAP_SHARED */
 void *malloc(unsigned long n);
 void free(void *p);
+
+/* Code made at run time, called through a register from the program's own
+ * code, before the move and after: fwe links the call site to the code's
+ * translation through a stub of its own, which goes on in the fresh fwe. */
+static unsigned *made;
+
+static long call_made(long v) {
+    register long x0 __asm__("x0") = v;
+    register void *t __asm__("x9") = made;
+    __asm__ volatile("blr %1" : "+r"(x0) : "r"(t) : "x30", "memory");
+    return x0;
+}
+
+#define MADE_CALLS 2000
+/* The sum of the calls' results: each adds 5 to its argument. */
+#define MADE_SUM ((long)MADE_CALLS * (MADE_CALLS - 1) / 2 + 5L * MADE_CALLS)
+
+static long calls_made(void) {
+    long sum = 0;
+    for (int k = 0; k < MADE_CALLS; k++) sum += call_made(k);
+    return sum;
+}
+
+static void make_code(void) {
+    made = mmap(0, 16384, 7, 0x22, -1, 0); /* read, write, run; private, anonymous */
+    made[0] = 0x91001400;                   /* add x0, x0, #5 */
+    made[1] = 0xd65f03c0;                   /* ret */
+    __asm__ volatile("dc cvau, %0\n\tdsb ish\n\tic ivau, %0\n\tdsb ish\n\tisb" ::"r"(made) : "memory");
+}
 
 /* Chunks of the heap the child allocates before the move, of many sizes
  * (the small ones' records in memory the break grows, as musl's malloc
@@ -175,7 +205,10 @@ int main(int argc, char **argv) {
         for (int k = 0; k < 3; k++) pthread_create(&t[k], 0, waiters[k], &seen[k]);
         char c;
         for (int k = 0; k < 3; k++) read(ready[0], &c, 1);
+        make_code();
+        long before = calls_made();
         long own = version(open_device());
+        long after = calls_made();
         write(wake[1], "w", 1);
         write(wake_epoll[1], "w", 1);
         __atomic_store_n(&gate, 1, __ATOMIC_SEQ_CST);
@@ -192,6 +225,8 @@ int main(int argc, char **argv) {
         printf("child: pid %s, memory %s, its threads %s\n", getpid() == me ? "kept" : "changed",
                heap[0] == 0x5a && heap[size - 1] == 0x5a ? "kept" : "lost", went_on ? "went on" : "lost");
         printf("child: its heap %s\n", heap_ok ? "kept and goes on" : "lost");
+        printf("child: code made at run time %s\n",
+               before == MADE_SUM && after == MADE_SUM ? "called before and after" : "lost");
         fflush(0);
         char *again[] = {argv[0], "exec", 0};
         execv("/proc/self/exe", again);

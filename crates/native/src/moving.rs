@@ -23,11 +23,14 @@
 //! - **What the new image's code is at.** The room starts past the band
 //!   a fresh process's start-up mappings fall in
 //!   ([`fwe_kernel::room::START_BAND_END`]), so the new image's land clear
-//!   of the guest's memory; the stubs, which call the old image's gate,
-//!   call the new one's ([`repoint`]); the thread-specific data slots the
-//!   stubs use are taken with the same numbers ([`crate::adopt_slots`]);
-//!   translations are made anew, the code that runs by translation noted
-//!   again.
+//!   of the guest's memory; the stubs, which call the old image's gates,
+//!   call the new one's ([`repoint`]: the system-call gate's literal and
+//!   the exit gate's load, [`crate::jit::exit_words`]); the thread-specific
+//!   data slots the stubs use are taken with the same numbers
+//!   ([`crate::adopt_slots`]); what fwe knows of the code it prepared
+//!   goes along ([`crate::prepare::save`], [`fwe_kernel::lazycode::save`],
+//!   [`crate::jit::save_call_stubs`]); translations are made anew, the
+//!   code that runs by translation noted again.
 //! - **The kernel's state** is what a fork child started as a fresh fwe
 //!   takes ([`fwe_kernel::Kernel::save_for_fork`]), with the process's
 //!   pending signals and each thread's own state; descriptors are
@@ -252,6 +255,13 @@ fn move_process(regs: &Regs) -> Result<std::convert::Infallible, String> {
         e.u64(s);
         e.u64(end);
     }
+    // What fwe keeps of the code it prepared, which the memory carried
+    // holds: its stubs and sites, the writes owed to pages not run yet,
+    // the call sites linked to call stubs and the exit gate those call.
+    e.u64(crate::gate::exit_address());
+    crate::prepare::save(&mut e);
+    fwe_kernel::lazycode::save(&mut e);
+    crate::jit::save_call_stubs(&mut e);
     e.i32(thread::tgid());
     // The kernel's, then the process's own and each thread's.
     let process_signals;
@@ -856,10 +866,18 @@ fn settle_in(intermediate: i32) -> Result<std::convert::Infallible, String> {
     let regions: Vec<Region> = (0..n).map(|_| Region::load(&mut d)).collect();
     map_back(&regions, entries)?;
     fwe_kernel::timing::mark("moved: memory mapped");
-    let stubs = repoint(&regions, old_gate, crate::syscall_gate());
-    fwe_kernel::timing::mark("moved: stubs repointed");
     let n = d.count(16);
     let code: Vec<(u64, u64)> = (0..n).map(|_| (d.u64(), d.u64())).collect();
+    let old_exit = d.u64();
+    let gates = Gates {
+        syscall: (old_gate, crate::syscall_gate()),
+        exit: (old_exit, crate::gate::exit_address()),
+    };
+    let stubs = repoint(&regions, gates);
+    fwe_kernel::timing::mark("moved: stubs repointed");
+    crate::prepare::load(&mut d, crate::syscall_gate())?;
+    fwe_kernel::lazycode::load(&mut d);
+    crate::jit::load_call_stubs(&mut d, old_exit)?;
     let tgid = d.i32();
 
     fwe_kernel::moving::drop_child_signal(intermediate);
@@ -1023,11 +1041,21 @@ fn map_back(regions: &[Region], entries: &[Port]) -> Result<(), String> {
     Ok(())
 }
 
-/// Point every stub at this image's gate: each literal holding the old
-/// image's gate address in a region of fwe's stubs. How many it changed.
-fn repoint(regions: &[Region], old: u64, new: u64) -> usize {
+/// The old image's gates and this one's: the system-call gate's, `(old,
+/// new)`, and the exit gate's.
+#[derive(Clone, Copy)]
+struct Gates {
+    syscall: (u64, u64),
+    exit: (u64, u64),
+}
+
+/// Point every stub at this image's gates, in each region of fwe's stubs:
+/// each literal holding the old image's system-call gate's address, and
+/// each load of the old exit gate's into `x17` (`crate::jit::exit_words`).
+/// How many it changed.
+fn repoint(regions: &[Region], gates: Gates) -> usize {
     use crate::mach::mach_vm_protect;
-    if old == new || old == 0 {
+    if gates.syscall.0 == gates.syscall.1 && gates.exit.0 == gates.exit.1 {
         return 0;
     }
     let mut n = 0;
@@ -1037,9 +1065,31 @@ fn repoint(regions: &[Region], old: u64, new: u64) -> usize {
         unsafe {
             mach_vm_protect(task(), r.start, r.len, 0, VM_PROT_READ | VM_PROT_WRITE | 0x10);
             let words = std::slice::from_raw_parts_mut(r.start as *mut u32, (r.len / 4) as usize);
-            n += repoint_words(words, old, new);
+            n += repoint_words(words, gates.syscall.0, gates.syscall.1);
+            n += repoint_exit(words, gates.exit.0, gates.exit.1);
             mach_vm_protect(task(), r.start, r.len, 0, r.prot);
             crate::prepare::flush_icache(r.start, r.len);
+        }
+    }
+    n
+}
+
+/// Replace each load of exit gate address `old` into `x17`
+/// (`crate::jit::exit_words`) in `words` with one of `new`: how many.
+fn repoint_exit(words: &mut [u32], old: u64, new: u64) -> usize {
+    if old == new || old == 0 {
+        return 0;
+    }
+    let (was, now) = (crate::jit::exit_words(old), crate::jit::exit_words(new));
+    let mut n = 0;
+    let mut i = 0;
+    while i + 4 <= words.len() {
+        if words[i..i + 4] == was {
+            words[i..i + 4].copy_from_slice(&now);
+            n += 1;
+            i += 4;
+        } else {
+            i += 1;
         }
     }
     n
@@ -1048,6 +1098,9 @@ fn repoint(regions: &[Region], old: u64, new: u64) -> usize {
 /// Replace each 64-bit literal `old` (two words, at any word) in `words`
 /// with `new`: how many.
 fn repoint_words(words: &mut [u32], old: u64, new: u64) -> usize {
+    if old == new || old == 0 {
+        return 0;
+    }
     let (lo, hi) = (old as u32, (old >> 32) as u32);
     let mut n = 0;
     let mut i = 0;
@@ -1067,6 +1120,24 @@ fn repoint_words(words: &mut [u32], old: u64, new: u64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each load of the old exit gate's address into `x17` becomes one of
+    /// the new address, whichever of its half-words are 0.
+    #[test]
+    fn the_exit_gates_load_is_repointed() {
+        let (old, new) = (0x0000_0001_0234_60b0u64, 0x0000_0001_0000_70b0u64);
+        let mut words = vec![7];
+        words.extend(crate::jit::exit_words(old));
+        words.push(9);
+        words.extend(crate::jit::exit_words(old));
+        assert_eq!(repoint_exit(&mut words, old, new), 2);
+        let mut want = vec![7];
+        want.extend(crate::jit::exit_words(new));
+        want.push(9);
+        want.extend(crate::jit::exit_words(new));
+        assert_eq!(words, want);
+        assert_eq!(repoint_exit(&mut words, old, new), 0);
+    }
 
     #[test]
     fn a_stubs_gate_literal_is_repointed_wherever_it_falls() {

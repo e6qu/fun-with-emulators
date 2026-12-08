@@ -2778,10 +2778,18 @@ that never opens the GPU costs what any fork costs.
   below `0x1_7000_0000` over 400 starts), and that band's free parts are
   held as the room is, so the new image's land clear of the guest's
   memory wherever ASLR puts them.
-- **What names the old image.** The stubs' literal of the gate's address
-  is set to the new image's gate; the thread-specific data keys the stubs
-  use are taken with the same numbers; translations are made anew, and
-  the code that runs by translation is noted again.
+- **What names the old image.** The stubs' literal of the system-call
+  gate's address is set to the new image's gate, and each load of the
+  exit gate's address into `x17` (a call stub's, a `br x18` stub's,
+  always a `movz` and three `movk`s) to the new exit gate's; the
+  thread-specific data keys the stubs use are taken with the same
+  numbers; translations are made anew, and the code that runs by
+  translation is noted again.
+- **What fwe knows of the code it prepared** goes with the memory that
+  holds it: the stubs' regions and sites, the copies of code it moved,
+  the writes still owed to pages not run yet (`crates/kernel/src/lazycode.rs`),
+  and the call sites linked to call stubs, so a call through a register
+  the program linked before the move runs its stub after it.
 - **The kernel's state** is what a fork child started as a fresh fwe
   takes (as the VM's fork child), with the process's pending signals,
   whether it holds record locks, and which opens of the GPU are its
