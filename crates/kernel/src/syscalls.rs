@@ -1408,6 +1408,8 @@ impl<P: Platform> Kernel<P> {
                     let r = libc::fcntl(fd, libc::F_SETFL, host::settable_flags_to_host(arg));
                     if r >= 0 {
                         crate::fdmarks::status_set(fd, arg);
+                        // Its `O_NONBLOCK` is the guest's own now.
+                        crate::nonblock::forget(fd);
                     }
                     // An epoll set is a kqueue, which keeps the flags but has
                     // no `FIONBIO` to tell (`ENOTTY`): Linux's set keeps

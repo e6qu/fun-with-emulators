@@ -3484,7 +3484,11 @@ fn hv_priority_inheritance_locks_are_linuxs() {
 /// reports it: an open's own flags less those it drops (`O_CLOEXEC`,
 /// `O_CREAT`), `O_LARGEFILE` only on what `open` and `memfd_create` made
 /// (Chromium's GPU sandbox kills a process that sets the bit back on a
-/// socket), and each anonymous file's access mode. Linux prints the same.
+/// socket), and each anonymous file's access mode; a file opened only to
+/// read, which fwe holds non-blocking for its own sake, with the flags its
+/// open asked for, through a duplicate and a fork child's number too, and
+/// `O_NONBLOCK` set through any of them seen through all. Linux prints the
+/// same.
 #[test]
 fn file_status_flags_are_linuxs_for_each_kind() {
     c_guest_prints(
@@ -3495,7 +3499,11 @@ fn file_status_flags_are_linuxs_for_each_kind() {
          file, O_NOATIME: 0x60000\nO_PATH | O_DIRECTORY: 0x204000\nO_TMPFILE: 0x424002\n\
          /dev/null: 0x20002\npipe read end: 0\npipe write end: 0x1\nnamed FIFO: 0x20802\n\
          TCP socket: 0x2\nUDP socket: 0x2\nsocketpair: 0x2\nepoll: 0x2\neventfd: 0x2\n\
-         signalfd: 0x2\ntimerfd: 0x2\ninotify: 0\nmemfd: 0x20002\npidfd: 0x2\n",
+         signalfd: 0x2\ntimerfd: 0x2\ninotify: 0\nmemfd: 0x20002\npidfd: 0x2\n\
+         file, read only: 0x20000\nits duplicate: 0x20000\n\
+         set non-blocking through its duplicate: 0x20800\n\
+         set blocking again through the first: 0x20000\nin a fork child: 0x20000\n\
+         set non-blocking by the child: 0x20800\n",
     );
 }
 

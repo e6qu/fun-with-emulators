@@ -93,6 +93,7 @@ pub mod netlinks;
 pub mod netns;
 pub mod nfeval;
 pub mod nftables;
+pub mod nonblock;
 pub mod ns;
 pub mod nsfd;
 pub mod nsops;
@@ -582,6 +583,8 @@ impl<P: Platform> Kernel<P> {
         e.u64(self.brk.limit);
         self.tracer.save(e);
         e.bytes(trace::file().unwrap_or_default());
+        // The child names the same descriptions ([`nonblock`]).
+        nonblock::settle_all();
         fdmarks::save(e);
         sockstate::save(e);
         netlink::save(e, false);
@@ -1162,6 +1165,9 @@ impl<P: Platform> Kernel<P> {
         e.u64(hard);
         e.u32(self.fs_opt().map_or(0o022, |fs| fs.umask()));
         rlimits::save(&mut e);
+        // The fresh fwe holds no description non-blocking for its own
+        // sake ([`nonblock`]).
+        nonblock::settle_all();
         // Which mount each open file came through (a record whose
         // descriptor does not survive is never trusted, see `fdmarks`).
         fdmarks::save(&mut e);
@@ -1754,6 +1760,9 @@ pub fn fork_locked(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
         };
         return -1;
     }
+    // The child names the same descriptions: none is left non-blocking
+    // for this process's sake alone.
+    nonblock::settle_all();
     // With no other thread in the process, none holds a lock the child
     // would find held: the locks are not taken, which would touch (and
     // copy, in both processes) the pages of every one of them.

@@ -627,6 +627,12 @@ pub fn status_flags(fd: i32, host: libc::c_int) -> u64 {
         if open & O_PATH != 0 {
             return open & (O_PATH | O_DIRECTORY | O_NOFOLLOW);
         }
+        // Non-blocking for fwe's sake, not the guest's ([`crate::nonblock`]).
+        let status = if open & O_NONBLOCK == 0 && crate::nonblock::held(fd) {
+            status & !O_NONBLOCK
+        } else {
+            status
+        };
         let now = O_APPEND | O_NONBLOCK | O_ASYNC;
         let gone = O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC;
         return open & !(gone | now) | status & now | O_LARGEFILE;
@@ -754,6 +760,7 @@ pub fn marks() -> Vec<(i32, Mark)> {
 
 /// `fd` was closed.
 pub fn closed(fd: i32) {
+    crate::nonblock::forget(fd);
     take(&mut records(), fd);
     published();
     crate::overlay::closed(fd);
@@ -798,6 +805,10 @@ pub fn forget_closed() {
 
 /// `new` is a duplicate of `old`.
 pub fn duplicated(old: i32, new: i32) {
+    // Two descriptors name `old`'s description now: none is held
+    // non-blocking for one's sake ([`crate::nonblock`]).
+    crate::nonblock::settle(old);
+    crate::nonblock::forget(new);
     crate::specialfd::duplicated(old, new);
     crate::epoll::duplicated(old, new);
     crate::fdstate::duplicated(old, new);
@@ -833,6 +844,7 @@ pub fn duplicated(old: i32, new: i32) {
 /// fwe's) is `new`'s too; what describes `old`'s description (`O_PATH`,
 /// its open flags, its owner, an epoll set's or eventfd's state) is not.
 pub fn reopened(old: i32, new: i32) {
+    crate::nonblock::forget(new);
     crate::procfile::duplicated(old, new);
     crate::synthdir::duplicated(old, new);
     let mut r = records();

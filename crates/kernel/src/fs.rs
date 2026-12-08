@@ -4483,9 +4483,10 @@ pub(crate) fn open_fifo_unlocked(dirfd: i32, path: u64, flags: u64) -> Result<()
         let v = v.view();
         // An open only to read, in one host call where it finds what the
         // walk would: opened here, without waiting (a FIFO's open would),
-        // and, a regular file or a directory, made to wait again and
-        // handed to the locked open, which neither looks it up again nor
-        // asks whether it is a FIFO first.
+        // and, a regular file or a directory, handed to the locked open,
+        // which neither looks it up again nor asks whether it is a FIFO
+        // first, and holds it non-blocking for fwe's sake
+        // ([`crate::nonblock`]).
         #[cfg(target_os = "macos")]
         if placed
             && reads_only(flags)
@@ -4509,12 +4510,8 @@ pub(crate) fn open_fifo_unlocked(dirfd: i32, path: u64, flags: u64) -> Result<()
                 let fd = unsafe { OwnedFd::from_raw_fd(fd) };
                 // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
                 let mut st: libc::stat = unsafe { std::mem::zeroed() };
-                let off: libc::c_int = 0;
-                // SAFETY: the descriptor above; a valid out-parameter, and
-                // `FIONBIO`'s `int`.
-                let plain = unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0
-                    && plain_file(&st)
-                    && unsafe { libc::ioctl(fd.as_raw_fd(), libc::FIONBIO, &off) } == 0;
+                // SAFETY: the descriptor above; a valid out-parameter.
+                let plain = unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0 && plain_file(&st);
                 if plain {
                     d.opened = Some((fd, st));
                     ahead::put_direct(&v, path, d);

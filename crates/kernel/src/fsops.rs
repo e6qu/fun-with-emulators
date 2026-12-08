@@ -931,8 +931,9 @@ impl<P: Platform> Kernel<P> {
             return None;
         }
         let mut d = self.fs().direct(dirfd, path)?;
-        // Opened already, without the lock ([`crate::fs::open_fifo_unlocked`]),
-        // or here.
+        // Opened already, without the lock ([`crate::fs::open_fifo_unlocked`])
+        // and non-blocking, or here.
+        let ahead = d.opened.is_some();
         let (fd, st) = match d.opened.take() {
             Some((fd, st)) => (std::os::fd::IntoRawFd::into_raw_fd(fd), st),
             None => {
@@ -986,6 +987,14 @@ impl<P: Platform> Kernel<P> {
         crate::fdmarks::opened_as(fd, file, ns, d.mount_id, d.mount_flags, d.fstype, None);
         // A number reused keeps no earlier open's word.
         crate::fdstate::update(fd, |s| s.created = false);
+        // Opened ahead non-blocking, which its guest did not ask for: held
+        // so for fwe's sake ([`crate::nonblock`]), a number the bits do not
+        // reach made blocking now.
+        if ahead && !crate::nonblock::hold(fd) {
+            let off: libc::c_int = 0;
+            // SAFETY: the descriptor just opened; `FIONBIO`'s `int`.
+            unsafe { libc::ioctl(fd, libc::FIONBIO, &off) };
+        }
         Some(fd as i64)
     }
 
