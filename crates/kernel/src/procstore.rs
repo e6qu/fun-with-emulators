@@ -723,24 +723,31 @@ impl Store {
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
     fn write_chain_ends(&self, bytes: &[u8]) -> (u32, u32) {
-        let mut chunks: Vec<&[u8]> = bytes.chunks(ROOM).collect();
-        if chunks.is_empty() {
-            chunks.push(&[]);
-        }
-        let mut blocks = Vec::with_capacity(chunks.len());
-        for _ in &chunks {
-            match self.take_block() {
-                Some(b) => blocks.push(b),
-                None => fatal(format_args!("the process records' memory is full")),
-            }
-        }
-        for (i, chunk) in chunks.iter().enumerate() {
-            let (link, room) = self.block(blocks[i]);
-            link.store(blocks.get(i + 1).copied().unwrap_or(0), SeqCst);
+        // Block by block, with nothing of the heap: a parent writes its
+        // child's record just after the host `fork`, where every page of
+        // its own it writes is a copy.
+        let take = || {
+            self.take_block()
+                .unwrap_or_else(|| fatal(format_args!("the process records' memory is full")))
+        };
+        let mut chunks = bytes.chunks(ROOM);
+        let (first, mut b) = {
+            let b = take();
+            (b, b)
+        };
+        let mut chunk = chunks.next().unwrap_or(&[]);
+        loop {
+            let (link, room) = self.block(b);
             // SAFETY: a block this writer took, `ROOM` bytes from `room`.
             unsafe { std::ptr::copy_nonoverlapping(chunk.as_ptr(), room, chunk.len()) };
+            let Some(next) = chunks.next() else {
+                link.store(0, SeqCst);
+                return (first, b);
+            };
+            let n = take();
+            link.store(n, SeqCst);
+            (b, chunk) = (n, next);
         }
-        (blocks[0], blocks[blocks.len() - 1])
     }
 
     /// The `len` bytes of the chain from block `b`, as they read now (the
@@ -1008,6 +1015,35 @@ pub fn get_of(kind: Kind, pid: HostPid) -> Option<Vec<u8>> {
                 && let Some(bytes) = bytes
             {
                 return bytes;
+            }
+        }
+        if round > 16 {
+            std::thread::yield_now();
+        }
+    }
+    None
+}
+
+/// The first `N` bytes of host pid `pid`'s record (`N` at most a block's
+/// room), read as [`get`] reads it but with nothing of the heap: `None`
+/// if it has no record or a shorter one.
+pub fn record_head<const N: usize>(pid: HostPid) -> Option<[u8; N]> {
+    const { assert!(N <= ROOM) };
+    let s = store();
+    let e = s.entry_of(Kind::Record, pid)?;
+    for round in 0..10_000 {
+        let seq = e.seq.load(SeqCst);
+        if seq % 2 == 0 {
+            let (head, len) = (e.head.load(SeqCst), e.len.load(SeqCst) as usize);
+            let mut out = [0u8; N];
+            let whole = head != 0 && head as usize <= BLOCKS && len >= N;
+            if whole {
+                let (_, room) = s.block(head);
+                // SAFETY: `N` bytes of a block's room, at most `ROOM`.
+                unsafe { std::ptr::copy_nonoverlapping(room, out.as_mut_ptr(), N) };
+            }
+            if e.seq.load(SeqCst) == seq {
+                return whole.then_some(out);
             }
         }
         if round > 16 {

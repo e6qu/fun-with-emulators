@@ -419,7 +419,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
                         }
                         // Its record written here, where every page is
                         // mapped already, before it goes on.
-                        if k.fork_write_child(&token, child) { WROTE } else { GO }
+                        if k.fork_write_child(&mut token, child) { WROTE } else { GO }
                     },
                 );
                 if pid == 0 {

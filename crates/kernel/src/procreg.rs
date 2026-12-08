@@ -1483,19 +1483,23 @@ impl Prepared {
 /// as its own, with its start time. False, writing nothing, when a record
 /// of it is there already (another process changed it since the fork):
 /// its record is then made into that one ([`own_whole`]).
-pub fn own_prepared(prepared: &Prepared) -> bool {
-    let me = me();
-    let Some(start) = start_time(me) else { return false };
-    let Some(held) = crate::procstore::lock(me) else { return false };
+pub fn own_prepared(prepared: &mut Prepared) -> bool {
+    write_prepared(me(), prepared)
+}
+
+/// Write `prepared` as host process `pid`'s record, with its start time
+/// (patched in: a record begins with it, [`encode`]), unless a record of
+/// it with that start time is there already.
+fn write_prepared(pid: HostPid, prepared: &mut Prepared) -> bool {
+    let Some(start) = start_time(pid) else { return false };
+    let Some(held) = crate::procstore::lock(pid) else { return false };
     let start = start.to_le_bytes();
-    // (A record begins with its start time, [`encode`].)
-    if crate::procstore::get(me).is_some_and(|b| b.get(..8) == Some(&start[..])) {
+    if crate::procstore::record_head::<8>(pid) == Some(start) {
         return false;
     }
-    let mut bytes = prepared.0.clone();
-    bytes[..8].copy_from_slice(&start);
-    crate::procstore::put(&held, me, &bytes);
-    crate::procstore::set_task_user(me, prepared.1);
+    prepared.0[..8].copy_from_slice(&start);
+    crate::procstore::put(&held, pid, &prepared.0);
+    crate::procstore::set_task_user(pid, prepared.1);
     true
 }
 
@@ -1503,18 +1507,8 @@ pub fn own_prepared(prepared: &Prepared) -> bool {
 /// record made for it ([`Prepared`]) written as the child's, with its start
 /// time. False, writing nothing, when the child is not there to tell its
 /// start time, or a record of it is there already.
-pub fn prepared_for(child: HostPid, prepared: &Prepared) -> bool {
-    let Some(start) = start_time(child) else { return false };
-    let Some(held) = crate::procstore::lock(child) else { return false };
-    let start = start.to_le_bytes();
-    if crate::procstore::get(child).is_some_and(|b| b.get(..8) == Some(&start[..])) {
-        return false;
-    }
-    let mut bytes = prepared.0.clone();
-    bytes[..8].copy_from_slice(&start);
-    crate::procstore::put(&held, child, &bytes);
-    crate::procstore::set_task_user(child, prepared.1);
-    true
+pub fn prepared_for(child: HostPid, prepared: &mut Prepared) -> bool {
+    write_prepared(child, prepared)
 }
 
 /// Make this process a child subreaper, or not, with the orphans below it

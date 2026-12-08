@@ -552,9 +552,9 @@ impl<P: Platform> Kernel<P> {
     /// go on: its record and view, prepared before the fork, written for
     /// it with its start time, so the child, whose every page touched is a
     /// fault, writes neither. Whether they were (the child is told).
-    pub fn fork_write_child(&self, t: &ForkNs, child: i32) -> bool {
+    pub fn fork_write_child(&self, t: &mut ForkNs, child: i32) -> bool {
         let Some(child) = crate::ids::HostPid::new(child) else { return false };
-        let Some((record, view)) = t.prepared.as_ref() else { return false };
+        let Some((record, view)) = t.prepared.as_mut() else { return false };
         if !crate::procreg::prepared_for(child, record) {
             return false;
         }
@@ -664,7 +664,7 @@ impl<P: Platform> Kernel<P> {
         // With the mappings it inherited, for other processes'
         // `/proc/<pid>/maps`.
         let prepared =
-            written || t.prepared.as_ref().is_some_and(|p| crate::procreg::own_prepared(&p.0));
+            written || t.prepared.as_mut().is_some_and(|p| crate::procreg::own_prepared(&mut p.0));
         let auxv = || self.fs_opt().map(|fs| fs.auxv().to_vec()).unwrap_or_default();
         match &t.child_writes {
             _ if prepared => {}
