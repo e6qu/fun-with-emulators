@@ -13,13 +13,30 @@
  *                        call per thread (the same for any T when calls
  *                        run in parallel)
  *   bench file OP N      N calls of OP on a file of 64 KiB in /tmp: pread
- *                        (4 KiB at offset 0), stat (of its path), open
+ *                        (4 KiB at offset 0), stat (of its path), absent
+ *                        (stat of a name beside it that is not there),
+ *                        layer (stat of a file through an overlay of two
+ *                        layers, an image's, by a program a child process
+ *                        runs with the overlay its root, in a user and
+ *                        mount namespace of its own, as a container's
+ *                        command; on macOS, which has no overlay, of the
+ *                        file in its layer), open
  *                        (open + close), mmap (64 KiB anonymous, mapped and
  *                        unmapped); nanoseconds per call; and on Linux
  *                        watched (open + close with an inotify watch on
  *                        another directory), nanoseconds per call, and
  *                        maps (/proc/self/maps read whole, with 2000
  *                        mappings), microseconds per read
+ *   bench container DIR N PROG [ARG...]
+ *                        PROG started N times (fork, execv, wait) in a
+ *                        container: on Linux, in a user and mount namespace
+ *                        of its own, with an overlay its root whose lower
+ *                        layer is the process's root and whose upper layer
+ *                        and work directory are in DIR (an empty
+ *                        directory), as a container runtime makes one of
+ *                        an image; on macOS, which has none, natively;
+ *                        milliseconds each, the first start (whose looks
+ *                        are the image's first) left out
  *   bench fault N        N loads through a null pointer, each a SIGSEGV
  *                        (or macOS's SIGBUS) its handler steps past, as a
  *                        JIT's implicit null checks are; microseconds each
@@ -103,6 +120,7 @@
 #ifdef __linux__
 #include <linux/futex.h>
 #include <sys/epoll.h>
+#include <sys/mount.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #endif
@@ -925,6 +943,128 @@ static double net(const char *what, long n) {
 }
 #endif
 
+#ifdef __linux__
+/* Write `text` to the file at `path`. */
+static int put(const char *path, const char *text) {
+    int fd = open(path, O_WRONLY);
+    int ok = fd >= 0 && write(fd, text, strlen(text)) == (long)strlen(text);
+    if (fd >= 0) close(fd);
+    return ok ? 0 : -1;
+}
+#endif
+
+/* PROG (ARGV[0], with ARGV) started once and waited for; whether it ended
+   with status 0. */
+static int started(char **argv) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    int status = -1;
+    if (pid > 0) waitpid(pid, &status, 0);
+    return status == 0;
+}
+
+/* `bench container`: PROG (ARGV) started N times in a container whose
+   layers are in DIR (see the usage above); milliseconds each, or -1. */
+static double container(const char *dir, long n, char **argv) {
+#ifdef __linux__
+    char p[600], opts[2000], map[64], gmap[64];
+    const char *dirs[] = {"upper", "work", "merged"};
+    for (size_t i = 0; i < sizeof dirs / sizeof *dirs; i++) {
+        snprintf(p, sizeof p, "%s/%s", dir, dirs[i]);
+        if (mkdir(p, 0700) != 0) return -1;
+    }
+    snprintf(map, sizeof map, "0 %d 1", (int)getuid());
+    snprintf(gmap, sizeof gmap, "0 %d 1", (int)getgid());
+    snprintf(opts, sizeof opts, "lowerdir=/,upperdir=%s/upper,workdir=%s/work", dir, dir);
+    snprintf(p, sizeof p, "%s/merged", dir);
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0 || put("/proc/self/setgroups", "deny") != 0
+        || put("/proc/self/uid_map", map) != 0 || put("/proc/self/gid_map", gmap) != 0
+        || mount("overlay", p, "overlay", 0, opts) != 0 || chroot(p) != 0 || chdir("/") != 0) {
+        return -1;
+    }
+#else
+    (void)dir;
+#endif
+    if (!started(argv)) return -1;
+    double start = now_ns();
+    for (long i = 0; i < n; i++) {
+        if (!started(argv)) return -1;
+    }
+    return (now_ns() - start) / n / 1e6;
+}
+
+/* `bench file layer`: in BASE, a bottom layer holding lib/file and a top
+   layer over it (holding lib, empty). On Linux, a child process mounts the
+   two as an overlay at BASE/merged, in a user and mount namespace of its
+   own, and runs this program again (`layer-in`), which takes the overlay
+   as its root and looks at /lib/file N times, as a container's command
+   does. On macOS, which has no overlay, the file is looked at in its
+   layer. Nanoseconds each, or -1. */
+static double layer_bench(const char *base, long n) {
+    char p[512];
+    if (mkdir(base, 0700) != 0) return -1;
+    const char *dirs[] = {"bottom", "bottom/lib", "top", "top/lib", "merged"};
+    for (size_t i = 0; i < sizeof dirs / sizeof *dirs; i++) {
+        snprintf(p, sizeof p, "%s/%s", base, dirs[i]);
+        if (mkdir(p, 0700) != 0) return -1;
+    }
+    snprintf(p, sizeof p, "%s/bottom/lib/file", base);
+    int fd = open(p, O_WRONLY | O_CREAT, 0600);
+    if (fd < 0) return -1;
+    close(fd);
+#ifdef __linux__
+    int out[2];
+    if (pipe(out) != 0) return -1;
+    int child = fork();
+    if (child == 0) {
+        char map[64], gmap[64], opts[1100], merged[512];
+        snprintf(map, sizeof map, "0 %d 1", (int)getuid());
+        snprintf(gmap, sizeof gmap, "0 %d 1", (int)getgid());
+        snprintf(opts, sizeof opts, "lowerdir=%s/top:%s/bottom", base, base);
+        snprintf(merged, sizeof merged, "%s/merged", base);
+        if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0 || put("/proc/self/setgroups", "deny") != 0
+            || put("/proc/self/uid_map", map) != 0 || put("/proc/self/gid_map", gmap) != 0
+            || mount("overlay", merged, "overlay", MS_RDONLY, opts) != 0
+            || dup2(out[1], 1) != 1) {
+            _exit(1);
+        }
+        char count[32];
+        snprintf(count, sizeof count, "%ld", n);
+        char *args[] = {"bench", "layer-in", merged, count, NULL};
+        execv("/proc/self/exe", args);
+        _exit(1);
+    }
+    close(out[1]);
+    double each = -1;
+    char got[64] = {0};
+    if (child > 0 && read(out[0], got, sizeof got - 1) > 0) each = atof(got);
+    close(out[0]);
+    int status;
+    if (child > 0) waitpid(child, &status, 0);
+    return each;
+#else
+    struct stat st;
+    volatile long sink = 0;
+    double start = now_ns();
+    for (long i = 0; i < n; i++) sink += stat(p, &st);
+    return (now_ns() - start) / n;
+#endif
+}
+
+/* Remove what `layer_bench` made in BASE. */
+static void layer_remove(const char *base) {
+    char p[512];
+    const char *gone[] = {"bottom/lib/file", "bottom/lib", "bottom", "top/lib", "top", "merged"};
+    for (size_t i = 0; i < sizeof gone / sizeof *gone; i++) {
+        snprintf(p, sizeof p, "%s/%s", base, gone[i]);
+        if (unlink(p) != 0) rmdir(p);
+    }
+    rmdir(base);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2 || strcmp(argv[1], "exit") == 0) {
         return 0;
@@ -959,6 +1099,13 @@ int main(int argc, char **argv) {
             waitpid(pid, NULL, 0);
         }
         printf("%.1f\n", (now_ns() - start) / n / 1e3);
+    } else if (strcmp(argv[1], "container") == 0 && argc > 4) {
+        double each = container(argv[2], atol(argv[3]), &argv[4]);
+        if (each < 0) {
+            fprintf(stderr, "container: failed\n");
+            return 1;
+        }
+        printf("%.3f\n", each);
     } else if (strcmp(argv[1], "forkexec") == 0) {
         char *const args[] = {argv[3], "exit", NULL};
         for (long i = 0; i < n; i++) {
@@ -1020,6 +1167,18 @@ int main(int argc, char **argv) {
             return 1;
         }
         printf("%.2f\n", each);
+#ifdef __linux__
+    } else if (strcmp(argv[1], "layer-in") == 0 && argc > 3) {
+        /* `bench file layer`'s command: ARGV[2] as its root, ARGV[3] stats
+           of /lib/file in it; nanoseconds each. */
+        struct stat st;
+        volatile long sink = 0;
+        long n = atol(argv[3]);
+        if (chroot(argv[2]) != 0 || chdir("/") != 0) return 1;
+        double start = now_ns();
+        for (long i = 0; i < n; i++) sink += stat("/lib/file", &st);
+        printf("%.1f\n", (now_ns() - start) / n);
+#endif
     } else if (strcmp(argv[1], "file") == 0) {
         const char *op = argv[2];
         n = argc > 3 ? atol(argv[3]) : 1000;
@@ -1031,6 +1190,22 @@ int main(int argc, char **argv) {
         }
         struct stat st;
         volatile long sink = 0;
+        char absent[sizeof path + 8];
+        snprintf(absent, sizeof absent, "%s-absent", path);
+        if (strcmp(op, "layer") == 0) {
+            char layers[sizeof path + 8];
+            snprintf(layers, sizeof layers, "%s-layers", path);
+            double each = layer_bench(layers, n);
+            close(fd);
+            unlink(path);
+            layer_remove(layers);
+            if (each < 0) {
+                fprintf(stderr, "file layer: no overlay\n");
+                return 1;
+            }
+            printf("%.1f\n", each);
+            return 0;
+        }
 #ifdef __linux__
         /* `watched`: a watch on a directory elsewhere, for entries made and
            removed there, as a browser keeps some; `maps`: 2000 mappings,
@@ -1057,6 +1232,8 @@ int main(int argc, char **argv) {
                 sink += pread(fd, buf, 4096, 0);
             } else if (strcmp(op, "stat") == 0) {
                 sink += stat(path, &st);
+            } else if (strcmp(op, "absent") == 0) {
+                sink += stat(absent, &st);
             } else if (strcmp(op, "open") == 0) {
                 int f = open(path, O_RDONLY);
                 sink += close(f);

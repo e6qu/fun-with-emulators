@@ -384,6 +384,19 @@ impl Drop for Call {
     }
 }
 
+/// This thread's call found `fd` to name the file `id` (as it opened it).
+fn remember_identity(fd: i32, id: (u64, u64)) {
+    let (depth, seq) = CALL.get();
+    if depth > 0 {
+        let slot = fd as usize % SEEN_SLOTS;
+        SEEN.with(|m| {
+            let mut all = m.get();
+            all[slot] = (seq, fd, id.0, id.1);
+            m.set(all);
+        });
+    }
+}
+
 /// What this thread's call knows of `fd`'s identity is forgotten.
 fn forget_identity(fd: i32) {
     let slot = fd as usize % SEEN_SLOTS;
@@ -432,6 +445,8 @@ pub fn opened_as(
     let had = kept(&r, fd, dev, ino);
     let (mark, net, open) = had.map_or((None, None, None), |rec| (rec.mark, rec.net, rec.open));
     insert(&mut r, fd, Record { dev, ino, origin, mark, net, open });
+    // What the call knows of it now (a mark the open adds asks no more).
+    remember_identity(fd, (dev, ino));
 }
 
 /// The record of `fd` that is of the file `dev`, `ino`, which a new
@@ -474,7 +489,8 @@ static PINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::n
 /// Whether descriptor `fd` is a ping socket whose receives fwe strips of
 /// the IP header ([`Mark::Ping`]).
 pub fn is_ping(fd: i32) -> bool {
-    PINGS.load(std::sync::atomic::Ordering::SeqCst) > 0 && marked(fd) == Some(Mark::Ping)
+    PINGS.load(std::sync::atomic::Ordering::SeqCst) > 0
+        && marked_if(fd, |m| *m == Mark::Ping).is_some()
 }
 
 /// Whether any descriptor was ever marked (so a write need not look).
@@ -627,6 +643,12 @@ pub fn status_flags(fd: i32, host: libc::c_int) -> u64 {
         if open & O_PATH != 0 {
             return open & (O_PATH | O_DIRECTORY | O_NOFOLLOW);
         }
+        // Non-blocking for fwe's sake, not the guest's ([`crate::nonblock`]).
+        let status = if open & O_NONBLOCK == 0 && crate::nonblock::held(fd) {
+            status & !O_NONBLOCK
+        } else {
+            status
+        };
         let now = O_APPEND | O_NONBLOCK | O_ASYNC;
         let gone = O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC;
         return open & !(gone | now) | status & now | O_LARGEFILE;
@@ -668,6 +690,17 @@ pub fn rebase(moved: impl Fn(&[u8]) -> Vec<u8>) {
 /// Mark `fd` as standing in for another kind of file.
 pub fn mark(fd: i32, mark: Mark) {
     let Some((dev, ino)) = identity_now(fd) else { return };
+    mark_as(fd, (dev, ino), mark);
+}
+
+/// [`mark`] of a descriptor this call has just opened, whose file its
+/// open looked at ([`opened_as`]).
+pub fn mark_opened(fd: i32, mark: Mark) {
+    let Some(id) = identity(fd) else { return };
+    mark_as(fd, id, mark);
+}
+
+fn mark_as(fd: i32, (dev, ino): (u64, u64), mark: Mark) {
     let mut r = records();
     let had = kept(&r, fd, dev, ino);
     let (origin, net, open) = had.map_or((None, None, None), |rec| (rec.origin, rec.net, rec.open));
@@ -711,7 +744,9 @@ pub fn origin(fd: i32) -> Option<Origin> {
 /// Whether `fd` is an `O_PATH` descriptor (a detached mount's is one).
 pub fn is_path(fd: i32) -> bool {
     any_marks()
-        && match marked(fd) {
+        && match marked_if(fd, |m| {
+            matches!(m, Mark::Path | Mark::Detached(_) | Mark::ProcLink | Mark::Store(_))
+        }) {
             Some(Mark::Path | Mark::Detached(_) | Mark::ProcLink) => true,
             // A file of fwe's store opened `O_PATH`.
             Some(Mark::Store(_)) => crate::filestore::desc::is_path(fd),
@@ -722,7 +757,7 @@ pub fn is_path(fd: i32) -> bool {
 /// The namespace path of the `/proc` link `fd` names, if it is an
 /// `O_PATH | O_NOFOLLOW` descriptor of one ([`Mark::ProcLink`]).
 pub fn proc_link(fd: i32) -> Option<Vec<u8>> {
-    if !any_marks() || marked(fd) != Some(Mark::ProcLink) {
+    if !any_marks() || marked_if(fd, |m| *m == Mark::ProcLink).is_none() {
         return None;
     }
     origin(fd).map(|o| o.ns_path)
@@ -730,6 +765,12 @@ pub fn proc_link(fd: i32) -> Option<Vec<u8>> {
 
 /// What `fd` stands in for, if anything.
 pub fn marked(fd: i32) -> Option<Mark> {
+    marked_if(fd, |_| true)
+}
+
+/// What `fd` stands in for, if it is a mark `wanted` takes: one of
+/// another kind asks the host nothing.
+pub fn marked_if(fd: i32, wanted: impl Fn(&Mark) -> bool) -> Option<Mark> {
     if !any_marks() {
         return None;
     }
@@ -738,7 +779,7 @@ pub fn marked(fd: i32) -> Option<Mark> {
     let (mark, dev, ino) = {
         let r = records();
         let rec = r.get(&fd)?;
-        (rec.mark?, rec.dev, rec.ino)
+        (rec.mark.filter(|m| wanted(m))?, rec.dev, rec.ino)
     };
     (identity(fd) == Some((dev, ino))).then_some(mark)
 }
@@ -754,6 +795,7 @@ pub fn marks() -> Vec<(i32, Mark)> {
 
 /// `fd` was closed.
 pub fn closed(fd: i32) {
+    crate::nonblock::forget(fd);
     take(&mut records(), fd);
     published();
     crate::overlay::closed(fd);
@@ -768,7 +810,9 @@ pub fn shared_elsewhere(fd: i32) -> bool {
     // and a descriptor of fwe's store stands on the host's `/dev/null`, as
     // all its others do: a bound socket's and a store descriptor's
     // duplicates carry its mark.
-    if let Some(m @ (Mark::NetBound { .. } | Mark::Store(_))) = marked(fd) {
+    if let Some(m @ (Mark::NetBound { .. } | Mark::Store(_))) =
+        marked_if(fd, |m| matches!(m, Mark::NetBound { .. } | Mark::Store(_)))
+    {
         let others: Vec<i32> = records()
             .iter()
             .filter(|(o, r)| **o != fd && r.mark == Some(m))
@@ -798,6 +842,10 @@ pub fn forget_closed() {
 
 /// `new` is a duplicate of `old`.
 pub fn duplicated(old: i32, new: i32) {
+    // Two descriptors name `old`'s description now: none is held
+    // non-blocking for one's sake ([`crate::nonblock`]).
+    crate::nonblock::settle(old);
+    crate::nonblock::forget(new);
     crate::specialfd::duplicated(old, new);
     crate::epoll::duplicated(old, new);
     crate::fdstate::duplicated(old, new);
@@ -833,6 +881,7 @@ pub fn duplicated(old: i32, new: i32) {
 /// fwe's) is `new`'s too; what describes `old`'s description (`O_PATH`,
 /// its open flags, its owner, an epoll set's or eventfd's state) is not.
 pub fn reopened(old: i32, new: i32) {
+    crate::nonblock::forget(new);
     crate::procfile::duplicated(old, new);
     crate::synthdir::duplicated(old, new);
     let mut r = records();
@@ -1167,7 +1216,7 @@ pub fn linux_result(nr: u64, a: &[u64; 6], r: i64) -> i64 {
     if r >= 0
         && writes
         && MARKS.load(std::sync::atomic::Ordering::SeqCst) > 0
-        && marked(a[0] as i32) == Some(Mark::DevFull)
+        && marked_if(a[0] as i32, |m| *m == Mark::DevFull).is_some()
     {
         return err(errno::ENOSPC);
     }

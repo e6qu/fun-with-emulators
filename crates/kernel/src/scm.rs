@@ -150,6 +150,8 @@ pub fn parse(ctl: &[u8]) -> Result<Outgoing, i32> {
                         if fd < 0 || !crate::fdtable::guest_visible(fd) || !open {
                             return Err(errno::EBADF);
                         }
+                        // Its description goes to another process too.
+                        crate::nonblock::settle(fd);
                         out.fds.push(fd);
                     }
                 }

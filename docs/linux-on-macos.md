@@ -2117,7 +2117,10 @@ follows:
   (0:0 device nodes) and opaque directories, copy-up as an APFS clone
   between host layers and as a copy otherwise, each change built in the
   work directory and renamed into place, a file made where a whiteout is
-  taking its place at once.
+  taking its place at once. A name in a lower layer on the host is looked
+  at once while the overlay is mounted, as Linux requires its lower
+  layers unchanged; what it is, every fwe process then knows without a
+  host call.
 - **Bind mounts:** a directory opened in one stays in that mount, with
   what is mounted below it.
 - **Namespace files:** a namespace's file (`/proc/<pid>/ns/<kind>`, a

@@ -9,13 +9,13 @@ v3.24/community/aarch64/docker-engine-29.9.3-r1.apk c1e681aa91897bf2cabb6d2f5d32
 v3.24/community/aarch64/docker-cli-29.9.3-r1.apk 6d943bbbb45c9fce457caffe1effa9cce001dff4f6ef2241bcb6d6392e5d092e
 v3.24/community/aarch64/docker-cli-buildx-0.38.1-r0.apk 4f5cbf73f1b748fefa00590a78dc0d4835824316b7e9c527365dac7376687e5e
 v3.24/community/aarch64/docker-cli-compose-5.7.2-r0.apk 2a88b9de9ede7064e4f8b74200ebaaf4acd596617ca8dc8a6f905b6b2861b6cb
-v3.24/community/aarch64/containerd-2.3.7-r0.apk 6ec45c52859e40f2b2ecf23a9be1d45d2199a86a5caa00f31586a29a53725646
+v3.24/community/aarch64/containerd-2.3.8-r0.apk 235d2b451b366be6f1cd872b6ba7669f636ab032eb08ca6522f7fd782a54c837
 v3.24/community/aarch64/runc-1.4.4-r0.apk 3b9e0ba89e287660343c1c867691fe8a8af67b2cec87da33d3e9970456417924
 v3.24/community/aarch64/tini-static-0.19.0-r3.apk 1cab1e98b70661fb92f53309f2dd7c2526c615eca9a1f57badc86b66f90607bc
 v3.24/main/aarch64/iptables-1.8.13-r0.apk 9d22aef2e74346e9d537f6dc964786ab14b35580e3ccc0e4001dc3a725e8fe77
 v3.24/main/aarch64/iproute2-7.0.0-r0.apk fbcfeece6ecf0d8273e946dcfbafc22c5a86982273f6e7763db06a52a329786b
 v3.24/main/aarch64/ca-certificates-20261020-r0.apk 6e3a34ed8b40718f9b9291319f7890638156a3d63807284a66d9672d3a8b1d3e
-v3.24/main/aarch64/libseccomp-2.6.1-r0.apk 9a2a2a5ff3b17ca394a484a5905bceaa57c7d4d392079f07d68a03e44cdcdcd6
+v3.24/main/aarch64/libseccomp-2.6.2-r0.apk 767decea988a5946595473934c5568145a41741008205bf1b4952860dfc7a9c3
 v3.24/main/aarch64/libmnl-1.0.5-r2.apk 0ca382c70f78affef3a4a28016aab25ad8c3ccf1bcdad59f3968d4536a7b2478
 v3.24/main/aarch64/libnftnl-1.3.1-r0.apk 8b31395671e910c294d7f0e29d3ac3c7efe9d89264db255f39aa9944dd4b6cac
 v3.24/main/aarch64/libxtables-1.8.13-r0.apk 7535f18d9c7229178bc5e3809e5fea171033e33dfa054d88846512e1f25eefa8

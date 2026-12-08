@@ -77,16 +77,17 @@ fn kind(fd: i32) -> Result<(Kind, bool, bool, i32), i32> {
         || crate::bpf::is_bpf_fd(fd)
         || crate::synthdir::path_of(fd).is_some()
         || crate::netlink::is(fd)
-        || matches!(
-            crate::fdmarks::any_marks().then(|| crate::fdmarks::marked(fd)).flatten(),
-            Some(
+        || crate::fdmarks::marked_if(fd, |m| {
+            matches!(
+                m,
                 crate::fdmarks::Mark::Mq(_)
                     | crate::fdmarks::Mark::FsContext(_)
                     | crate::fdmarks::Mark::Ns(_)
                     | crate::fdmarks::Mark::Inotify(_)
                     | crate::fdmarks::Mark::Pid { .. }
             )
-        );
+        })
+        .is_some();
     if special {
         return Ok((Kind::Other, reads, writes, fl));
     }

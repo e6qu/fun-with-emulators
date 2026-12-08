@@ -189,6 +189,37 @@ impl Record {
     }
 }
 
+/// Whether `dir`, not a userland, is a root an earlier fwe pulled: it
+/// carries fwe's record, or is a distribution's root (`etc/os-release`).
+fn pulled_root(dir: &Path) -> bool {
+    Record::of_root(dir).is_some() || std::fs::symlink_metadata(dir.join("etc/os-release")).is_ok()
+}
+
+/// Root `dir`, which an earlier fwe pulled (no `fwe.toml`), made a
+/// userland as `fwe -r` opens it, naming the image its record names, else
+/// the one `dir`'s name suggests ([`userland::default_image`]). Whether it
+/// was such a root.
+pub fn adopt_root(dir: &Path) -> Result<bool, String> {
+    if userland::is_userland(dir) || !has_files(dir) || !pulled_root(dir) {
+        return Ok(false);
+    }
+    let image = match Record::of_root(dir) {
+        Some(r) => r.image,
+        None => userland::default_image(dir)
+            .ok_or_else(|| {
+                format!(
+                    "{} is a root fwe did not record the image of: fwe --pull IMAGE {} makes \
+                     it a userland of IMAGE",
+                    dir.display(),
+                    dir.display()
+                )
+            })?
+            .to_string(),
+    };
+    into_userland(dir, &image)?;
+    Ok(true)
+}
+
 /// Root `dir`, which an earlier fwe pulled (no `fwe.toml`), made a
 /// userland: its files moved into `dir/NAME` (`dir`'s name), its record
 /// moved into `state`, and its configuration written, naming `image`.
@@ -267,9 +298,7 @@ pub fn pull(image: &str, dir: &Path) -> Result<(), String> {
     let r = Reference::parse(image)?;
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     if !userland::is_userland(dir) && has_files(dir) {
-        let pulled = Record::of_root(dir).is_some()
-            || std::fs::symlink_metadata(dir.join("etc/os-release")).is_ok();
-        if !pulled {
+        if !pulled_root(dir) {
             return Err(format!(
                 "{} is not empty, and is neither a userland nor a root fwe pulled",
                 dir.display()
@@ -1140,6 +1169,42 @@ mod tests {
         );
         assert_eq!(std::fs::read(dir.join("mine")).unwrap(), b"x");
         remove_tree(&dir).unwrap();
+    }
+
+    /// `fwe -r` makes a root an earlier fwe pulled a userland: of the image
+    /// its record names, else the one its name suggests; a root of neither
+    /// is refused, and a directory of other files left as it is.
+    #[test]
+    fn fwe_r_adopts_an_earlier_root() {
+        let base = std::env::temp_dir().join(format!("fwe-pull-adopt-{}", std::process::id()));
+        let _ = remove_tree(&base);
+        let root = |name: &str| {
+            let dir = base.join(name);
+            std::fs::create_dir_all(dir.join("etc")).unwrap();
+            std::fs::write(dir.join("etc/os-release"), "ID=alpine\n").unwrap();
+            dir
+        };
+        let alpine = root("alpine");
+        assert_eq!(adopt_root(&alpine), Ok(true));
+        let land = userland::Userland::open(&alpine).unwrap();
+        assert_eq!(land.config.image.as_deref(), Some("alpine:3.24"));
+        assert!(alpine.join("alpine/etc/os-release").is_file());
+        // Once a userland, nothing more to do.
+        assert_eq!(adopt_root(&alpine), Ok(false));
+
+        let other = root("other");
+        assert!(adopt_root(&other).unwrap_err().contains("fwe --pull IMAGE"));
+        assert!(!userland::is_userland(&other));
+
+        let mine = base.join("debian");
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::write(mine.join("notes.txt"), "mine").unwrap();
+        assert_eq!(adopt_root(&mine), Ok(false));
+        assert!(
+            userland::Userland::open(&mine).unwrap_err().contains("holds files fwe did not pull")
+        );
+        assert_eq!(std::fs::read(mine.join("notes.txt")).unwrap(), b"mine");
+        remove_tree(&base).unwrap();
     }
 
     /// A root an earlier fwe pulled (its record on the directory) is made a

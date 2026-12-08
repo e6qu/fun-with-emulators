@@ -40,7 +40,7 @@ const BUFFER: i32 = 2 * (HEADER + MAX) as i32 + 1;
 
 /// Whether `fd` is a `SOCK_SEQPACKET` socket of fwe's.
 pub fn is(fd: i32) -> bool {
-    fdmarks::any_marks() && fdmarks::marked(fd) == Some(Mark::SeqPacket)
+    fdmarks::any_marks() && fdmarks::marked_if(fd, |m| *m == Mark::SeqPacket).is_some()
 }
 
 fn sockopt(fd: i32, opt: i32) -> i32 {

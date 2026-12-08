@@ -159,7 +159,9 @@ fn next_magic() -> u32 {
 /// An ioctl on descriptor `fd`, if it is an open of a node, by a process
 /// whose credentials are `creds`.
 pub fn ioctl(fd: i32, req: u64, arg: u64, creds: &crate::creds::Creds) -> Option<i64> {
-    let Some(crate::fdmarks::Mark::Drm(open)) = crate::fdmarks::marked(fd) else {
+    let Some(crate::fdmarks::Mark::Drm(open)) =
+        crate::fdmarks::marked_if(fd, |m| matches!(m, crate::fdmarks::Mark::Drm(_)))
+    else {
         return None;
     };
     Some(match answer(open, req, arg, creds.has(crate::caps::CAP_SYS_ADMIN)) {
@@ -171,7 +173,8 @@ pub fn ioctl(fd: i32, req: u64, arg: u64, creds: &crate::creds::Creds) -> Option
 /// Descriptor `fd` is being closed: an open of a node goes with its last
 /// descriptor, and its handles with it.
 pub fn fd_closed(fd: i32) {
-    if let Some(crate::fdmarks::Mark::Drm(open)) = crate::fdmarks::marked(fd)
+    if let Some(crate::fdmarks::Mark::Drm(open)) =
+        crate::fdmarks::marked_if(fd, |m| matches!(m, crate::fdmarks::Mark::Drm(_)))
         && !crate::fdmarks::shared_elsewhere(fd)
     {
         handles::forget(open.magic);

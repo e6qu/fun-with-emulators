@@ -276,8 +276,10 @@ impl<P: Platform> Kernel<P> {
             let Some(path) = self.store_handle_path(&anchor, file) else {
                 return err(errno::ESTALE);
             };
-            let flags =
-                flags & !(fcntl::O_CREAT | fcntl::O_EXCL | fcntl::O_TMPFILE) | fcntl::O_NOFOLLOW;
+            // (`O_TMPFILE`'s own bit: `O_DIRECTORY`'s, which it holds, is
+            // the caller's still.)
+            let tmpfile = fcntl::O_TMPFILE & !fcntl::O_DIRECTORY;
+            let flags = flags & !(fcntl::O_CREAT | fcntl::O_EXCL | tmpfile) | fcntl::O_NOFOLLOW;
             let fd = self.open_with(fcntl::AT_FDCWD as u64, path, flags, 0);
             // Replaced at the path between the look and the open: stale.
             if fd >= 0 && crate::filestore::desc::of(fd as i32) != Some(file) {
@@ -298,8 +300,8 @@ impl<P: Platform> Kernel<P> {
         let Some(path) = self.handle_path(&anchor, of, ino) else { return err(errno::ESTALE) };
         // The file itself: a link opens as `O_NOFOLLOW` opens one (`ELOOP`,
         // or with `O_PATH` the link); nothing is made.
-        let flags =
-            flags & !(fcntl::O_CREAT | fcntl::O_EXCL | fcntl::O_TMPFILE) | fcntl::O_NOFOLLOW;
+        let tmpfile = fcntl::O_TMPFILE & !fcntl::O_DIRECTORY;
+        let flags = flags & !(fcntl::O_CREAT | fcntl::O_EXCL | tmpfile) | fcntl::O_NOFOLLOW;
         let fd = self.open_with(fcntl::AT_FDCWD as u64, path, flags, 0);
         // Replaced at the path between the look and the open: stale.
         if fd >= 0 && !same_file(fd as i32, of, ino) {

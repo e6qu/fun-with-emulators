@@ -92,7 +92,7 @@ Native speed and Wine natively, graphical Wine with it, are left to 1.0
 ```sh
 brew tap e6qu/fwe https://github.com/e6qu/fun-with-emulators
 brew install --HEAD fwe
-fwe -r ~/debian                            # a shell in a Debian userland, made the first time
+fwe -r ~/debian                            # a shell in a Debian userland, made the first time (~/debian new or empty)
 fwe -r ~/debian apt-get install -y cowsay  # a command in it
 fwe --pull ubuntu:24.04 ~/ubuntu           # a userland of any image
 fwe ./hello                                # a Linux arm64 executable

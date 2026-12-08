@@ -612,13 +612,15 @@ fn main() -> ExitCode {
 }
 
 /// Userland `dir`, made the first time from the image its name suggests
-/// ([`userland::default_image`]) where it is missing or empty.
+/// ([`userland::default_image`]) where it is missing or empty; a root an
+/// earlier fwe pulled there is made a userland ([`pull::adopt_root`]).
 fn open_userland(dir: &std::path::Path) -> Result<userland::Userland, String> {
     let empty = std::fs::read_dir(dir).map_or(true, |mut d| d.next().is_none());
     if empty && let Some(image) = userland::default_image(dir) {
         eprintln!("fwe: making userland {} from {image}", dir.display());
         pull::pull(image, dir)?;
     }
+    pull::adopt_root(dir)?;
     if !dir.exists() {
         return Err(format!(
             "no userland {}: fwe --pull IMAGE {} makes one",

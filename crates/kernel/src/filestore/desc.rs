@@ -89,7 +89,7 @@ fn key_of(fd: i32) -> Option<u32> {
     if fd < 0 || !ANY.load(Ordering::Relaxed) {
         return None;
     }
-    match fdmarks::marked(fd) {
+    match fdmarks::marked_if(fd, |m| matches!(m, Mark::Store(_))) {
         Some(Mark::Store(k)) => Some(k),
         _ => None,
     }

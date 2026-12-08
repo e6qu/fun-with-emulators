@@ -250,14 +250,17 @@ fn resolved_stat(r: &crate::fs::Resolved) -> Option<libc::stat> {
     if r.store.is_some() {
         return r.lstat();
     }
-    let mut out = r.lstat()?;
-    let name = r.name_c().ok()?;
-    let dir = r.dir.as_raw_fd();
-    let perm = crate::modes::guest_perm_at(dir, &name, &out);
-    let owner = crate::owners::of_at(dir, &name, &out);
+    Some(as_guest(r.dir.as_raw_fd(), &r.name_c().ok()?, r.lstat()?))
+}
+
+/// The host's status `out` of `name` in directory `dir`, with the guest's
+/// permission bits ([`crate::modes`]) and owner ([`crate::owners`]).
+fn as_guest(dir: i32, name: &CString, mut out: libc::stat) -> libc::stat {
+    let perm = crate::modes::guest_perm_at(dir, name, &out);
+    let owner = crate::owners::of_at(dir, name, &out);
     crate::modes::apply(&mut out, perm);
     crate::owners::apply(&mut out, owner);
-    Some(out)
+    out
 }
 
 /// The guest's status of what `r` resolved to, not following a link:
@@ -279,11 +282,7 @@ fn stat_at_with(dir: i32, name: &CString, flags: i32) -> Result<libc::stat, i32>
     if r < 0 {
         return Err(host::errno_to_linux(host::last_errno()));
     }
-    let perm = crate::modes::guest_perm_at(dir, name, &out);
-    let owner = crate::owners::of_at(dir, name, &out);
-    crate::modes::apply(&mut out, perm);
-    crate::owners::apply(&mut out, owner);
-    Ok(out)
+    Ok(as_guest(dir, name, out))
 }
 
 /// The Linux status of `name` in directory `dir`, whose host status is
@@ -541,7 +540,7 @@ impl<P: Platform> Kernel<P> {
             && crate::fdmarks::proc_link(r as i32).is_none()
             && crate::filestore::desc::of(r as i32).is_none()
         {
-            crate::fdmarks::mark(r as i32, crate::fdmarks::Mark::Path);
+            crate::fdmarks::mark_opened(r as i32, crate::fdmarks::Mark::Path);
         }
         // What `F_GETFL` reports of it ([`crate::fdmarks::status_flags`]).
         if r >= 0 {
@@ -632,6 +631,12 @@ impl<P: Platform> Kernel<P> {
     }
 
     fn open_path_inner(&mut self, dirfd: u64, path: Vec<u8>, flags: u64, mode: u64) -> i64 {
+        // In one host call, which follows no link: a name it finds missing
+        // has no link on its way, so none to a file of fwe's either.
+        #[cfg(target_os = "macos")]
+        if let Some(r) = self.open_direct(dirfd as i32, &path, flags) {
+            return r;
+        }
         let r = self.open_path_once(dirfd, path.clone(), flags, mode);
         if (r == err(errno::ENOENT) || r == err(errno::ELOOP))
             && flags & fcntl::O_NOFOLLOW == 0
@@ -649,10 +654,6 @@ impl<P: Platform> Kernel<P> {
         }
         if let Some(n) = pts_number(&path) {
             return crate::pty::open_slave(n, host::open_flags_to_host(flags));
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(r) = self.open_direct(dirfd as i32, &path, flags) {
-            return r;
         }
         let r = self.open_found(dirfd, path, flags, mode);
         // A file of the no-access-time flag (`FS_NOATIME_FL`) is read as
@@ -920,6 +921,7 @@ impl<P: Platform> Kernel<P> {
     /// whole way ([`Self::sys_openat_bytes`]).
     #[cfg(target_os = "macos")]
     fn open_direct(&mut self, dirfd: i32, path: &[u8], flags: u64) -> Option<i64> {
+        use crate::lookups::{Kind, counted};
         use crate::procstore::{Count, count};
         // (A FIFO opened already, waiting for its other end, is its.)
         if !crate::fs::reads_only(flags)
@@ -930,15 +932,42 @@ impl<P: Platform> Kernel<P> {
             return None;
         }
         let mut d = self.fs().direct(dirfd, path)?;
-        // Opened already, without the lock ([`crate::fs::open_fifo_unlocked`]),
-        // or here.
+        // `O_PATH` only names the file: the host, which has no such open,
+        // opens it to read, which waits for nothing and makes no terminal
+        // the controlling one; no permission to read it is asked for.
+        let path_only = flags & fcntl::O_PATH != 0;
+        // (Every other flag ignored, as on Linux.)
+        let flags = if path_only {
+            flags & (fcntl::O_PATH | fcntl::O_CLOEXEC | fcntl::O_DIRECTORY | fcntl::O_NOFOLLOW)
+        } else {
+            flags
+        };
+        if path_only && flags & fcntl::O_DIRECTORY == 0 {
+            // Only a file the walk would open (an open of a FIFO is a reader
+            // of it, which an `O_PATH` descriptor is not): looked at first.
+            // SAFETY: zeroed bytes are a valid `stat`; `fstatat` fills it.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: the root's descriptor, a NUL-terminated name and a
+            // valid out-parameter.
+            let r = unsafe {
+                libc::fstatat(d.dir, d.name.as_ptr(), &mut st, crate::fs::AT_SYMLINK_NOFOLLOW_ANY)
+            };
+            if r != 0 || !crate::fs::plain_file(&st) {
+                return None;
+            }
+        }
+        // Opened already, without the lock ([`crate::fs::open_fifo_unlocked`])
+        // and non-blocking, or here.
+        let ahead = d.opened.is_some();
         let (fd, st) = match d.opened.take() {
             Some((fd, st)) => (std::os::fd::IntoRawFd::into_raw_fd(fd), st),
             None => {
                 // No link anywhere on the way (the host refuses
                 // `O_NOFOLLOW` beside it, which it covers).
-                let host_flags =
-                    host::open_flags_to_host(flags) & !libc::O_NOFOLLOW | libc::O_NOFOLLOW_ANY;
+                let named = if path_only { libc::O_NONBLOCK | libc::O_NOCTTY } else { 0 };
+                let host_flags = host::open_flags_to_host(flags) & !libc::O_NOFOLLOW
+                    | libc::O_NOFOLLOW_ANY
+                    | named;
                 // SAFETY: the root's descriptor and a NUL-terminated name.
                 let fd = unsafe { host::openat(d.dir, &d.name, host_flags, 0) };
                 if fd < 0 {
@@ -946,7 +975,14 @@ impl<P: Platform> Kernel<P> {
                     // finds; a link, or a refusal root can pass, takes the
                     // whole way.
                     let e = host::last_errno();
-                    return matches!(e.raw(), libc::ENOENT | libc::ENOTDIR).then(last_error);
+                    let missing = matches!(e.raw(), libc::ENOENT | libc::ENOTDIR);
+                    if missing {
+                        counted(Kind::OneCall);
+                        if e.raw() == libc::ENOENT {
+                            counted(Kind::Absent);
+                        }
+                    }
+                    return missing.then(last_error);
                 }
                 // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
                 let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -960,9 +996,12 @@ impl<P: Platform> Kernel<P> {
             }
         };
         let plain = crate::fs::plain_file(&st);
+        if plain {
+            counted(Kind::OneCall);
+        }
         let mut guest = st;
         crate::owners::apply(&mut guest, crate::owners::host_owner(&st));
-        if !plain || !self.permits(&guest, open_wants(flags)) {
+        if !plain || !path_only && !self.permits(&guest, open_wants(flags)) {
             // SAFETY: closing the descriptor just opened.
             unsafe { libc::close(fd) };
             return None;
@@ -975,6 +1014,14 @@ impl<P: Platform> Kernel<P> {
         crate::fdmarks::opened_as(fd, file, ns, d.mount_id, d.mount_flags, d.fstype, None);
         // A number reused keeps no earlier open's word.
         crate::fdstate::update(fd, |s| s.created = false);
+        // Opened ahead non-blocking, which its guest did not ask for: held
+        // so for fwe's sake ([`crate::nonblock`]), a number the bits do not
+        // reach made blocking now.
+        if ahead && !crate::nonblock::hold(fd) {
+            let off: libc::c_int = 0;
+            // SAFETY: the descriptor just opened; `FIONBIO`'s `int`.
+            unsafe { libc::ioctl(fd, libc::FIONBIO, &off) };
+        }
         Some(fd as i64)
     }
 
@@ -1657,13 +1704,19 @@ impl<P: Platform> Kernel<P> {
         follow: bool,
         depth: u32,
     ) -> Result<(Stat, Extra), i32> {
-        match self.stat_once(dirfd, path, follow, depth) {
+        // In one host call, which follows no link: a name it finds missing
+        // has no link on its way, so none to a file of fwe's either.
+        #[cfg(target_os = "macos")]
+        if let Some(r) = self.stat_direct(dirfd, path, follow) {
+            return r;
+        }
+        match self.stat_walked(dirfd, path, follow, depth) {
             // A link of the host's to a file of fwe's, which the host cannot
             // follow: that file.
-            Err(errno::ENOENT | errno::ELOOP) if follow && depth < 40 => {
+            Err(e @ (errno::ENOENT | errno::ELOOP)) if follow && depth < 40 => {
                 match self.fs().synthetic_target(dirfd, path) {
                     Some(to) => self.stat_once(fcntl::AT_FDCWD as i32, &to, true, depth + 1),
-                    None => self.stat_once(dirfd, path, follow, depth),
+                    None => Err(e),
                 }
             }
             r => r,
@@ -1724,21 +1777,51 @@ impl<P: Platform> Kernel<P> {
         follow: bool,
         depth: u32,
     ) -> Result<(Stat, Extra), i32> {
-        // In one host call where it finds what the walk would: on a way
-        // with no mount but the root's, none of fwe's own files, and no
-        // link.
         #[cfg(target_os = "macos")]
-        if let Some(d) = self.fs().direct(dirfd, path) {
-            match stat_at_with(d.dir, &d.name, crate::fs::AT_SYMLINK_NOFOLLOW_ANY) {
-                Ok(s) if !(follow && s.st_mode & libc::S_IFMT == libc::S_IFLNK) => {
-                    return Ok(stat_result(d.dir, &d.name, &s, d.fstype, d.mount_id));
-                }
-                // A missing name on a way with no link, as the walk finds.
-                Err(e @ (errno::ENOENT | errno::ENOTDIR)) => return Err(e),
-                // A link: followed by the walk.
-                _ => {}
-            }
+        if let Some(r) = self.stat_direct(dirfd, path, follow) {
+            return r;
         }
+        self.stat_walked(dirfd, path, follow, depth)
+    }
+
+    /// `stat` in one host call where it finds what the walk would: on a
+    /// way with no mount but the root's, none of fwe's own files, and no
+    /// link. `None` where the walk is needed (a link on the way).
+    #[cfg(target_os = "macos")]
+    fn stat_direct(
+        &self,
+        dirfd: i32,
+        path: &[u8],
+        follow: bool,
+    ) -> Option<Result<(Stat, Extra), i32>> {
+        use crate::lookups::{Kind, counted};
+        let d = self.fs().direct(dirfd, path)?;
+        match stat_at_with(d.dir, &d.name, crate::fs::AT_SYMLINK_NOFOLLOW_ANY) {
+            Ok(s) if !(follow && s.st_mode & libc::S_IFMT == libc::S_IFLNK) => {
+                counted(Kind::OneCall);
+                Some(Ok(stat_result(d.dir, &d.name, &s, d.fstype, d.mount_id)))
+            }
+            // A missing name on a way with no link, as the walk finds.
+            Err(e @ (errno::ENOENT | errno::ENOTDIR)) => {
+                counted(Kind::OneCall);
+                if e == errno::ENOENT {
+                    counted(Kind::Absent);
+                }
+                Some(Err(e))
+            }
+            // A link: followed by the walk.
+            _ => None,
+        }
+    }
+
+    /// [`Self::stat_once`] name by name.
+    fn stat_walked(
+        &self,
+        dirfd: i32,
+        path: &[u8],
+        follow: bool,
+        depth: u32,
+    ) -> Result<(Stat, Extra), i32> {
         use crate::procfs::Entry;
         use fwe_abi::stat as st;
         if let Some(entry) = self.fs().synthetic(dirfd, path) {
@@ -1799,7 +1882,12 @@ impl<P: Platform> Kernel<P> {
             return Ok(store_stat_result(&s, flags & crate::filestore::io::FS_NODUMP_FL != 0));
         }
         let name = r.name_c()?;
-        let s = stat_at(r.dir.as_raw_fd(), &name)?;
+        // What the lookup saw of it (not followed, as this looks), if it
+        // looked: the host's, given the guest's mode and owner.
+        let s = match r.seen {
+            Some(Ok(st)) => as_guest(r.dir.as_raw_fd(), &name, st),
+            _ => stat_at(r.dir.as_raw_fd(), &name)?,
+        };
         let fstype = if r.ns_path.is_some() { r.fstype } else { crate::mounts::FsType::Ext4 };
         Ok(stat_result(r.dir.as_raw_fd(), &name, &s, fstype, r.mount_id))
     }
@@ -2222,10 +2310,9 @@ impl<P: Platform> Kernel<P> {
         if let Some(entry) = self.fs().synthetic(dirfd as i32, &path) {
             // Nothing is made in fwe's own filesystems: what is there exists,
             // and proc has no room for more (sysfs refuses outright).
-            let sysfs = self
-                .fs()
-                .absolute_path(dirfd as i32, &path)
-                .is_some_and(|a| self.fs().mount_of(&a).0.fstype == crate::mounts::FsType::Sysfs);
+            let sysfs = self.fs().absolute_path(dirfd as i32, &path).is_some_and(|a| {
+                self.fs().with_mount_of(&a, |m, _| m.fstype == crate::mounts::FsType::Sysfs)
+            });
             return err(match entry {
                 crate::procfs::Entry::Missing(_) if sysfs => errno::EPERM,
                 crate::procfs::Entry::Missing(e) => e,
@@ -3351,9 +3438,9 @@ impl<P: Platform> Kernel<P> {
     /// Whether the file of fwe's `/proc` or `/sys` at `path` (from `dirfd`)
     /// is reached through a read-only mount.
     fn synthetic_read_only(&self, dirfd: i32, path: &[u8]) -> bool {
-        self.fs()
-            .absolute_path(dirfd, path)
-            .is_some_and(|a| self.fs().mount_of(&a).0.flags & crate::mounts::ms::RDONLY != 0)
+        self.fs().absolute_path(dirfd, path).is_some_and(|a| {
+            self.fs().with_mount_of(&a, |m, _| m.flags & crate::mounts::ms::RDONLY != 0)
+        })
     }
 
     /// `fd` (or an error), just opened on a file of fwe's `/proc` or `/sys`
@@ -3454,11 +3541,11 @@ impl<P: Platform> Kernel<P> {
             return None;
         }
         let a = self.fs().absolute_path(dirfd, path)?;
-        let (m, fs_path) = self.fs().mount_of(&a);
-        if m.fstype != crate::mounts::FsType::Proc {
-            return None;
-        }
-        if let Some(e) = self.hidden_in(&m.options, &fs_path) {
+        // Only a `proc` mount's: of another, nothing is copied.
+        let (options, fs_path) = self.fs().with_mount_of(&a, |m, rest| {
+            (m.fstype == crate::mounts::FsType::Proc).then(|| (m.options.clone(), m.fs_path(rest)))
+        })?;
+        if let Some(e) = self.hidden_in(&options, &fs_path) {
             return Some(e);
         }
         let in_proc = crate::mounts::join(b"/proc", &fs_path);

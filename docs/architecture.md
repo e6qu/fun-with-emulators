@@ -85,7 +85,11 @@ A userland (`crates/fwe/src/userland.rs`) is a directory holding a root
 filesystem (`NAME/`), its configuration (`fwe.toml`, a subset of TOML
 fwe parses itself: `image`, `root`, `cwd`, `path` and `[env]`, anything
 else refused), fwe's records (`state/`) and its logs (`logs/`).
-`fwe -r DIR [COMMAND]` runs a session in it:
+`fwe -r DIR` makes a missing or empty `DIR` named `debian` or `alpine` a
+userland of that distribution's image, makes a root an earlier fwe
+pulled there a userland as `fwe --pull` does (of the image fwe recorded
+on it, else the one its name names), and refuses a directory of other
+files. `fwe -r DIR [COMMAND]` runs a session in it:
 
 - **the program:** a name looked up in the session's `PATH` in the root,
   a path of the root's, a command line (one argument with a space) for
@@ -1686,10 +1690,12 @@ guest's reach, and translates what comes back. The per-call mapping:
     `openat` (`O_NOFOLLOW_ANY`, opened to search, not to read).
   - A path under no mount but the root's, needing no search permission
     checked, is found in one host call from the root: a `stat`
-    (`AT_SYMLINK_NOFOLLOW_ANY`), or an open only to read
-    (`O_NOFOLLOW_ANY`) of a regular file or directory whose mode and owner
-    are the host's and that is not one of fwe's device nodes, while no
-    lease is held. A node's `stat` is its device's.
+    (`AT_SYMLINK_NOFOLLOW_ANY`), or an open only to read or name the file
+    (`O_PATH`; `O_NOFOLLOW_ANY`) of a regular file or directory whose mode
+    and owner are the host's and that is not one of fwe's device nodes,
+    while no lease is held. An `O_PATH` open without `O_DIRECTORY` looks
+    at the name first (`fstatat`), so a FIFO is never opened. A node's
+    `stat` is its device's.
   - That `stat` comes before the look for fwe's own files, which it never
     reaches (it crosses no mount or link).
   - With no root filesystem, the links at the top of macOS's sealed system
@@ -2772,10 +2778,18 @@ that never opens the GPU costs what any fork costs.
   below `0x1_7000_0000` over 400 starts), and that band's free parts are
   held as the room is, so the new image's land clear of the guest's
   memory wherever ASLR puts them.
-- **What names the old image.** The stubs' literal of the gate's address
-  is set to the new image's gate; the thread-specific data keys the stubs
-  use are taken with the same numbers; translations are made anew, and
-  the code that runs by translation is noted again.
+- **What names the old image.** The stubs' literal of the system-call
+  gate's address is set to the new image's gate, and each load of the
+  exit gate's address into `x17` (a call stub's, a `br x18` stub's,
+  always a `movz` and three `movk`s) to the new exit gate's; the
+  thread-specific data keys the stubs use are taken with the same
+  numbers; translations are made anew, and the code that runs by
+  translation is noted again.
+- **What fwe knows of the code it prepared** goes with the memory that
+  holds it: the stubs' regions and sites, the copies of code it moved,
+  the writes still owed to pages not run yet (`crates/kernel/src/lazycode.rs`),
+  and the call sites linked to call stubs, so a call through a register
+  the program linked before the move runs its stub after it.
 - **The kernel's state** is what a fork child started as a fresh fwe
   takes (as the VM's fork child), with the process's pending signals,
   whether it holds record locks, and which opens of the GPU are its
@@ -3031,6 +3045,17 @@ records they are kept in (`crates/kernel/src/shared.rs`, collected by
     it).
   - An opaque directory is marked `trusted.overlay.opaque`
     (`user.overlay.opaque` with `userxattr`).
+  - What a name in a lower layer on the host is (missing, a whiteout, an
+    opaque directory or not, another file and its status) is looked at
+    once while the overlay is mounted, Linux's overlay requiring its lower
+    layers unchanged (`crates/kernel/src/layercache.rs`). Each mount is an
+    instance of its own, as Linux's superblock; what is kept of an
+    instance is a record every fwe process maps (4096 names at most, then
+    all let go), held by each process that used it and removed with the
+    last mount and process. Each process keeps its own descriptors of the
+    layers' directories, 128 at most, in fwe's reserved range, and a
+    lookup shares them rather than copying them. A `stat` through an
+    image's layers makes no host call once its names are known.
   - The overlay's own attributes are hidden; `metacopy=on`,
     `redirect_dir=on` and `index=on` are refused.
 - **tmpfs** (`crates/kernel/src/tmpfs.rs`): a tmpfs mount is a new

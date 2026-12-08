@@ -3484,7 +3484,11 @@ fn hv_priority_inheritance_locks_are_linuxs() {
 /// reports it: an open's own flags less those it drops (`O_CLOEXEC`,
 /// `O_CREAT`), `O_LARGEFILE` only on what `open` and `memfd_create` made
 /// (Chromium's GPU sandbox kills a process that sets the bit back on a
-/// socket), and each anonymous file's access mode. Linux prints the same.
+/// socket), and each anonymous file's access mode; a file opened only to
+/// read, which fwe holds non-blocking for its own sake, with the flags its
+/// open asked for, through a duplicate and a fork child's number too, and
+/// `O_NONBLOCK` set through any of them seen through all. Linux prints the
+/// same.
 #[test]
 fn file_status_flags_are_linuxs_for_each_kind() {
     c_guest_prints(
@@ -3495,7 +3499,28 @@ fn file_status_flags_are_linuxs_for_each_kind() {
          file, O_NOATIME: 0x60000\nO_PATH | O_DIRECTORY: 0x204000\nO_TMPFILE: 0x424002\n\
          /dev/null: 0x20002\npipe read end: 0\npipe write end: 0x1\nnamed FIFO: 0x20802\n\
          TCP socket: 0x2\nUDP socket: 0x2\nsocketpair: 0x2\nepoll: 0x2\neventfd: 0x2\n\
-         signalfd: 0x2\ntimerfd: 0x2\ninotify: 0\nmemfd: 0x20002\npidfd: 0x2\n",
+         signalfd: 0x2\ntimerfd: 0x2\ninotify: 0\nmemfd: 0x20002\npidfd: 0x2\n\
+         file, read only: 0x20000\nits duplicate: 0x20000\n\
+         set non-blocking through its duplicate: 0x20800\n\
+         set blocking again through the first: 0x20000\nin a fork child: 0x20000\n\
+         set non-blocking by the child: 0x20800\n",
+    );
+}
+
+/// A link on the disk to a file fwe makes up (guests/c/hostlink.c), which
+/// the host cannot follow, is followed to that file by `stat` and `open`;
+/// a missing name (which fwe finds missing in one host call), a link to
+/// nothing and a name under a missing directory are `ENOENT`. Linux prints
+/// the same.
+#[test]
+fn a_link_to_a_file_fwe_makes_up_is_followed() {
+    c_guest_prints(
+        "hostlink",
+        &[],
+        "a link to /proc/self/mounts: stat a regular file, open read some\n\
+         a missing name: stat errno 2, open errno 2\n\
+         a link to nothing: stat errno 2, open errno 2\n\
+         under a missing directory: stat errno 2, open errno 2\n",
     );
 }
 
@@ -13039,6 +13064,20 @@ fn overlay_mounts() {
     }
 }
 
+/// What an overlay's lower layer was found to hold is every process's
+/// while the overlay is mounted, as on Linux: a program started after a
+/// lower file was removed behind the mount's back still finds it (fwe
+/// keeps it in memory every fwe process shares); a fresh mount of the same
+/// directories does not.
+#[test]
+fn overlay_lower_layers_are_kept_for_every_process() {
+    assert_eq!(
+        containers("overlay-kept"),
+        "mount: ok\nlooked at: found\nanother program: found\numount: ok\n\
+         mounted again: ok\na fresh mount: missing\n"
+    );
+}
+
 /// inotify through an overlay, as LTP's inotify07 and inotify08 watch: a
 /// directory's watch hears a lower file in it changed (copied up to be),
 /// and a lower file's watch hears it written, of host layers and of a
@@ -13510,6 +13549,13 @@ fn fsrules_then(scenario: &str, args: &[&str], check: impl FnOnce(&Path)) -> Str
     stdout(&out)
 }
 
+/// A directory a user makes in one given to it is the user's, by path and
+/// through a descriptor, as podman's check of its `~/.config` needs.
+#[test]
+fn a_directory_a_user_makes_is_the_users() {
+    assert_eq!(fsrules("made-by-user"), "made: 1000:1000 700\nopened: 1000:1000\n");
+}
+
 /// `access` answers as `open` checks: a user that is not root is held to
 /// the file's guest owner and mode, and to the search bits on the way; the
 /// real ids are checked unless `AT_EACCESS` asks for the effective ones;
@@ -13550,7 +13596,8 @@ fn a_tmpfile_in_another_groups_set_group_id_directory_links_in() {
 }
 
 /// `open_by_handle_at` opens as `openat` does, in the guest's own view:
-/// read through a handle, `O_PATH` for naming only, `EROFS` to write
+/// read through a handle, `O_PATH` for naming only, `O_DIRECTORY` for a
+/// directory only (`ENOTDIR`), `EROFS` to write
 /// through a read-only mount, the file's mode for a caller without
 /// `CAP_DAC_OVERRIDE`, `EPERM` without `CAP_DAC_READ_SEARCH`; a handle
 /// forged for a host file outside the root is stale, as is one used with
@@ -13566,7 +13613,8 @@ fn file_handles_open_within_the_guests_view() {
     let _ = std::fs::remove_file(&outside);
     assert_eq!(
         out,
-        "read: hello\nO_PATH read: EBADF\nread-only mount: write EROFS read ok\n\
+        "read: hello\nO_PATH read: EBADF\na file's as a directory: ENOTDIR\n\
+         read-only mount: write EROFS read ok\n\
          outside the root: ESTALE\nlink: ELOOP other file system: ESTALE\n\
          without CAP_DAC_OVERRIDE: write EACCES read ok\n\
          without CAP_DAC_READ_SEARCH: EPERM\n"
@@ -15370,8 +15418,11 @@ fn alpine_display_vulkan_through_a_loader_in_the_global_scope() {
 /// used the device, its pid, memory and other threads (blocked in a read,
 /// a futex wait and an epoll wait) going on as they were, its heap too
 /// (glibc's and musl's malloc: chunks allocated before the move freed
-/// after it), and memory it shares with its parent stays shared; after an `execve` its own open works too, and the parent's
-/// open goes on working.
+/// after it), code it made at run time and called through a register
+/// before the move called again after it (its call site linked to a stub
+/// that leaves for fwe's exit gate), and memory it shares with its parent
+/// stays shared; after an `execve` its own open works too, and the
+/// parent's open goes on working.
 #[test]
 fn gpu_device_across_fork_and_exec() {
     let Some(driver) = mock_vulkan_driver() else { return };
@@ -15395,6 +15446,7 @@ fn gpu_device_across_fork_and_exec() {
              child: inherited open ENODEV, own open works\n\
              child: pid kept, memory kept, its threads went on\n\
              child: its heap kept and goes on\n\
+             child: code made at run time called before and after\n\
              exec'd child: its own open works\n\
              parent: shared memory written by the moved child\n\
              parent: child exit 0, its open works\n",
@@ -15407,6 +15459,7 @@ fn gpu_device_across_fork_and_exec() {
             "child: own open works\n\
              child: pid kept, memory kept, its threads went on\n\
              child: its heap kept and goes on\n\
+             child: code made at run time called before and after\n\
              exec'd child: its own open works\n\
              parent: shared memory written by the moved child\n\
              parent: child exit 0\n",

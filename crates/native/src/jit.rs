@@ -2190,7 +2190,7 @@ fn link_call_site(s: &mut State, site: u64, call: CallSite) -> bool {
     words.push(0x1400_0000 | ((go_at as u32).wrapping_sub(words.len() as u32) & 0x3ff_ffff));
     let out = words.len();
     words.push(OUT);
-    materialize(17, crate::gate::exit_address(), &mut words);
+    words.extend(exit_words(crate::gate::exit_address()));
     words.push(GO);
     let restore = words.len() as u32;
     for (k, w) in words.iter_mut().enumerate() {
@@ -2543,7 +2543,7 @@ pub fn call_stub_site(pc: u64) -> Option<u64> {
 pub(crate) fn x18_branch_stub(site: u64, stub: u64) -> Vec<u32> {
     let mut words = save_words().to_vec();
     words.push(OUT);
-    materialize(17, crate::gate::exit_address(), &mut words);
+    words.extend(exit_words(crate::gate::exit_address()));
     words.push(GO);
     let back = stub + 4 * words.len() as u64;
     words.push(
@@ -4848,6 +4848,73 @@ fn lookup_tail(t: &Tail, a: &mut Asm<Word>) {
     gate_out(pc, Exit::Reg { n, link }, true, false, cold, a);
 }
 
+/// The words loading the exit gate's address `exit` into `x17` in a stub
+/// of fwe's (a call stub's, a `br x18`'s): a `movz` and three `movk`s,
+/// whatever the address, so that a move into a fresh fwe, whose gate is
+/// elsewhere, rewrites them in place (`crate::moving`).
+pub(crate) fn exit_words(exit: u64) -> [u32; 4] {
+    let part = |hw: u32| ((exit >> (16 * hw)) & 0xffff) as u32;
+    [
+        rewrite::MOVZ | part(0) << 5 | 17,
+        rewrite::MOVK | (1 << 21) | part(1) << 5 | 17,
+        rewrite::MOVK | (2 << 21) | part(2) << 5 | 17,
+        rewrite::MOVK | (3 << 21) | part(3) << 5 | 17,
+    ]
+}
+
+/// The linked call sites and their stubs, for the process's move into a
+/// fresh fwe, whose memory holds them ([`load_call_stubs`] there).
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn save_call_stubs(e: &mut fwe_kernel::snapshot::Enc) {
+    let s = state();
+    e.u64(s.call_stubs.len() as u64);
+    for (&stub, c) in &s.call_stubs {
+        e.u64(stub);
+        e.u64(c.site);
+        e.u64(c.out as u64);
+        match c.call {
+            CallSite::Call(n) => {
+                e.u8(0);
+                e.u64(u64::from(n));
+            }
+            CallSite::Direct(to) => {
+                e.u8(1);
+                e.u64(to);
+            }
+        }
+        e.u64(c.words.len() as u64);
+        for &w in &c.words {
+            e.u32(w);
+        }
+    }
+}
+
+/// In the fresh fwe a move made: the call stubs [`save_call_stubs`] kept,
+/// their words calling this image's exit gate where they called the old
+/// one's at `old_exit` (as their memory now does).
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn load_call_stubs(d: &mut fwe_kernel::snapshot::Dec, old_exit: u64) -> Result<(), String> {
+    let (was, now) = (exit_words(old_exit), exit_words(crate::gate::exit_address()));
+    let mut s = state();
+    let n = d.count(37);
+    for _ in 0..n {
+        let (stub, site, out) = (d.u64(), d.u64(), d.u64() as usize);
+        let call = match (d.u8(), d.u64()) {
+            (0, n) => CallSite::Call(n as u32),
+            (1, to) => CallSite::Direct(to),
+            _ => return Err("a call stub of no kind".into()),
+        };
+        let m = d.count(4);
+        let mut words: Vec<u32> = (0..m).map(|_| d.u32()).collect();
+        if let Some(k) = words.windows(4).position(|w| w == was) {
+            words[k..k + 4].copy_from_slice(&now);
+        }
+        s.call_sites.insert(site, true);
+        s.call_stubs.insert(stub, CallStub { site, words, call, out });
+    }
+    Ok(())
+}
+
 /// Load the value `v` into `x<rd>` with `movz`/`movk`.
 fn materialize(rd: u32, v: u64, out: &mut Vec<u32>) {
     out.extend(materialized(rd, v));
@@ -4885,6 +4952,40 @@ fn expansion(site: Site, pc: u64, start: u64, a: &mut Asm<Word>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The exit gate's address loads in four words, whatever it is, so a
+    /// move rewrites them in place; a call stub carried across one calls
+    /// the new image's exit gate.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn call_stubs_are_carried_to_the_new_exit_gate() {
+        if !fwe_kernel::alone::in_own_process(
+            module_path!(),
+            "call_stubs_are_carried_to_the_new_exit_gate",
+        ) {
+            return;
+        }
+        let old = 0x0000_0001_0000_40b0u64; // a half-word of 0
+        assert!(exit_words(old).iter().all(|w| w & 0x1f == 17));
+        let mut words = vec![OUT];
+        words.extend(exit_words(old));
+        words.push(GO);
+        state().call_stubs.insert(
+            0x5000_0000,
+            CallStub { site: 0x4000_0000, words: words.clone(), call: CallSite::Call(3), out: 0 },
+        );
+        let mut e = fwe_kernel::snapshot::Enc::new();
+        save_call_stubs(&mut e);
+        let saved = e.into_bytes();
+        state().call_stubs.clear();
+        let mut d = fwe_kernel::snapshot::Dec::new(&saved);
+        load_call_stubs(&mut d, old).unwrap();
+        d.finish().unwrap();
+        let s = state();
+        let c = s.call_stubs.get(&0x5000_0000).expect("the stub kept");
+        assert_eq!(c.words[1..5], exit_words(crate::gate::exit_address()));
+        assert_eq!(s.call_sites.get(&0x4000_0000), Some(&true));
+    }
 
     /// A load with a register offset, or an atomic operation, names
     /// registers at 0, 5 and 16 alone: its bits at 10 are none.

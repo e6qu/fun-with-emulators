@@ -242,7 +242,7 @@ fn inode(fd: i32) -> Option<u64> {
 
 /// Whether `fd` is one of fwe's netlink sockets.
 pub fn is(fd: i32) -> bool {
-    fdmarks::any_marks() && fdmarks::marked(fd) == Some(Mark::Netlink)
+    fdmarks::any_marks() && fdmarks::marked_if(fd, |m| *m == Mark::Netlink).is_some()
 }
 
 /// `socket(AF_NETLINK, type_, protocol)`: `type_` with its

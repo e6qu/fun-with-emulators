@@ -87,7 +87,7 @@ static NEXT_RULESET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 
 /// The number of the ruleset `fd` is a descriptor of, if it is one.
 fn ruleset_key(fd: i32) -> Option<u32> {
-    match crate::fdmarks::any_marks().then(|| crate::fdmarks::marked(fd)).flatten() {
+    match crate::fdmarks::marked_if(fd, |m| matches!(m, crate::fdmarks::Mark::Landlock(_))) {
         Some(crate::fdmarks::Mark::Landlock(k)) => Some(k),
         _ => None,
     }

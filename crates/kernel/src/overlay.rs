@@ -38,6 +38,7 @@
 use crate::filestore::tree::{self, New};
 use crate::fs::StoreDir;
 use crate::host::Rename;
+use crate::layercache::Seen;
 use fwe_abi::errno;
 use std::ffi::{CStr, CString};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -135,6 +136,11 @@ pub struct Layers {
     /// The overlay's own attributes are in `user.` (`userxattr`), not
     /// `trusted.`.
     pub userxattr: bool,
+    /// The filesystem its mount made, as Linux's superblock: unique to it,
+    /// its binds and the descriptors opened through it sharing it. What
+    /// fwe keeps of its lower layers is kept under it
+    /// ([`crate::layercache`]).
+    pub instance: u64,
 }
 
 impl Layers {
@@ -185,6 +191,7 @@ impl Layers {
             l.encode(e);
         }
         e.bool(self.userxattr);
+        e.u64(self.instance);
     }
 
     pub fn decode(d: &mut crate::snapshot::Dec) -> Layers {
@@ -193,7 +200,8 @@ impl Layers {
         let work = opt(d);
         let n = d.count(8);
         let lowers = (0..n).map(|_| Place::decode(d)).collect();
-        Layers { upper, work, lowers, userxattr: d.bool() }
+        let userxattr = d.bool();
+        Layers { upper, work, lowers, userxattr, instance: d.u64() }
     }
 }
 
@@ -806,6 +814,8 @@ pub fn copy_up_open(l: &Layers, fd: i32) -> Result<Option<(LDir, Vec<u8>)>, i32>
 #[derive(Clone, Debug)]
 pub struct Dir {
     pub dirs: Vec<Option<LDir>>,
+    /// Its path in the overlay, and so in each layer ("" for the top).
+    pub path: Vec<u8>,
 }
 
 impl Dir {
@@ -845,10 +855,93 @@ pub enum Found {
 /// The overlay's root directory: each layer's top directory.
 pub fn root(l: &Layers) -> Result<Dir, i32> {
     let mut dirs = Vec::with_capacity(l.count());
-    for p in l.places() {
-        dirs.push(Some(p.open()?));
+    for (i, p) in l.places().enumerate() {
+        dirs.push(Some(match kept(l, i) {
+            Some(Place::Host(path)) => LDir::Host(
+                crate::layercache::layer(l.instance, i, || open_host_dir(path))?.root.clone(),
+            ),
+            _ => p.open()?,
+        }));
     }
-    Ok(Dir { dirs })
+    Ok(Dir { dirs, path: Vec::new() })
+}
+
+/// Layer `i` of `l`, where what is looked at in it is kept
+/// ([`crate::layercache`]): a lower layer on the host.
+fn kept(l: &Layers, i: usize) -> Option<&Place> {
+    let p = l.places().nth(i)?;
+    (i >= l.first_lower() && matches!(p, Place::Host(_))).then_some(p)
+}
+
+/// What `name` in directory `ld` of layer `i` is, and the directory itself
+/// if it is one; from what is kept of a lower layer, or looked at (and
+/// kept) the first time.
+fn look(
+    l: &Layers,
+    i: usize,
+    ld: &LDir,
+    d: &Dir,
+    name: &[u8],
+) -> Result<(Seen, Option<LDir>), i32> {
+    let Some(Place::Host(top)) = kept(l, i) else {
+        return look_in(l, ld, name);
+    };
+    let layer = crate::layercache::layer(l.instance, i, || open_host_dir(top))?;
+    let path = in_layer(&d.path, name);
+    let seen = match layer.seen(&path) {
+        Some(seen) => seen,
+        None => {
+            let (seen, _) = look_in(l, ld, name)?;
+            layer.keep(&path, seen);
+            seen
+        }
+    };
+    let dir = match seen {
+        // Kept open in fwe's reserved range.
+        Seen::Dir { .. } => {
+            Some(LDir::Host(crate::layercache::dir(l.instance, i, &layer, &path, |top| {
+                open_dir(top.as_raw_fd(), &cstr(&path)?)
+            })?))
+        }
+        _ => None,
+    };
+    Ok((seen, dir))
+}
+
+/// What `name` in directory `ld` is, looked at.
+fn look_in(l: &Layers, ld: &LDir, name: &[u8]) -> Result<(Seen, Option<LDir>), i32> {
+    let st = match ld.stat(name) {
+        Ok(st) => st,
+        Err(errno::ENOENT) => return Ok((Seen::Missing, None)),
+        Err(e) => return Err(e),
+    };
+    if ld.is_whiteout(name, &st) {
+        return Ok((Seen::Whiteout, None));
+    }
+    if !is_dir(&st) {
+        return Ok((Seen::Other(st), None));
+    }
+    let child = ld.child(name)?;
+    let opaque = child.opaque(l);
+    Ok((Seen::Dir { opaque }, Some(child)))
+}
+
+/// The host status of `name` in overlay directory `d`, found in its layer
+/// `layer` by a lookup, as kept of a lower layer ([`crate::layercache`]);
+/// `None` where it is not kept.
+pub fn kept_stat(l: &Layers, d: &Dir, layer: usize, name: &[u8]) -> Option<libc::stat> {
+    let Place::Host(top) = kept(l, layer)? else { return None };
+    let kept = crate::layercache::layer(l.instance, layer, || open_host_dir(top)).ok()?;
+    match kept.seen(&in_layer(&d.path, name))? {
+        Seen::Other(st) => Some(st),
+        _ => None,
+    }
+}
+
+/// The path of `name` in directory `dir` of a layer, both from its top
+/// ("" for the top itself).
+fn in_layer(dir: &[u8], name: &[u8]) -> Vec<u8> {
+    if dir.is_empty() { name.to_vec() } else { [dir, b"/", name].concat() }
 }
 
 /// Look `name` up in the overlay directory `d`.
@@ -857,31 +950,28 @@ pub fn lookup(l: &Layers, d: &Dir, name: &[u8]) -> Result<Found, i32> {
     let mut any_dir = false;
     for (i, ld) in d.dirs.iter().enumerate() {
         let Some(ld) = ld else { continue };
-        let st = match ld.stat(name) {
-            Ok(st) => st,
-            Err(errno::ENOENT) => continue,
-            Err(e) => return Err(e),
-        };
-        if ld.is_whiteout(name, &st) {
-            break;
-        }
-        if !is_dir(&st) {
-            if any_dir {
-                // A directory above hides it.
-                break;
+        match look(l, i, ld, d, name)? {
+            (Seen::Missing, _) => continue,
+            (Seen::Whiteout, _) => break,
+            (Seen::Other(st), _) => {
+                if any_dir {
+                    // A directory above hides it.
+                    break;
+                }
+                let link = st.st_mode & libc::S_IFMT == libc::S_IFLNK;
+                return Ok(Found::Other { layer: i, link });
             }
-            let link = st.st_mode & libc::S_IFMT == libc::S_IFLNK;
-            return Ok(Found::Other { layer: i, link });
-        }
-        let child = ld.child(name)?;
-        let opaque = child.opaque(l);
-        dirs[i] = Some(child);
-        any_dir = true;
-        if opaque {
-            break;
+            (Seen::Dir { opaque }, child) => {
+                dirs[i] = child;
+                any_dir = true;
+                if opaque {
+                    break;
+                }
+            }
         }
     }
-    Ok(if any_dir { Found::Dir(Dir { dirs }) } else { Found::Missing })
+    let path = in_layer(&d.path, name);
+    Ok(if any_dir { Found::Dir(Dir { dirs, path }) } else { Found::Missing })
 }
 
 /// The overlay directory at `path` (a path in the overlay, from its root),
@@ -1531,7 +1621,10 @@ fn lower_has(l: &Layers, d: &Dir, name: &[u8]) -> Result<bool, i32> {
     if d.dirs[0].as_ref().is_some_and(|up| up.opaque(l)) {
         return Ok(false);
     }
-    let lower = Dir { dirs: std::iter::once(None).chain(d.dirs[1..].iter().cloned()).collect() };
+    let lower = Dir {
+        dirs: std::iter::once(None).chain(d.dirs[1..].iter().cloned()).collect(),
+        path: d.path.clone(),
+    };
     if !lower.dirs.iter().any(Option::is_some) {
         return Ok(false);
     }
@@ -1971,6 +2064,7 @@ mod tests {
             work: Some(p("work")),
             lowers: vec![p("lower1"), p("lower2")],
             userxattr: false,
+            instance: crate::shared::unique(),
         };
         (Tree(base), l)
     }

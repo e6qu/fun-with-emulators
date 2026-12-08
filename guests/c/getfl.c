@@ -5,6 +5,12 @@
  * the flags it knows, which on arm64 leave O_LARGEFILE out, so a socket's
  * flags set back with that bit kill the process.
  *
+ * A file opened only to read is one fwe opens non-blocking before taking
+ * its lock (a FIFO's open would wait) and leaves so, for its own sake:
+ * its flags are still those the open asked for, through a duplicate too;
+ * one set non-blocking through either number is so through both, and
+ * through a fork child's, which sets it for its parent as well.
+ *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */
 
@@ -25,8 +31,15 @@ int memfd_create(const char *name, unsigned flags);
 int sigemptyset(void *set);
 int getpid(void);
 long syscall(long nr, ...);
+int close(int fd);
+int dup(int fd);
+int fork(void);
+int waitpid(int pid, int *status, int options);
+void _exit(int status);
+int fflush(void *stream);
 
 #define F_GETFL 3
+#define F_SETFL 4
 #define O_RDONLY 0
 #define O_RDWR 2
 #define O_NONBLOCK 0x800
@@ -84,5 +97,29 @@ int main(void) {
     show("inotify", inotify_init1(0));
     show("memfd", memfd_create("getfl", 0));
     show("pidfd", (int)syscall(SYS_pidfd_open, getpid(), 0));
+    /* Opened only to read: non-blocking for fwe's sake alone. */
+    close(open("/getfl-read", O_RDWR | O_CREAT, 0600));
+    int r = open("/getfl-read", O_RDONLY);
+    show("file, read only", r);
+    int d = dup(r);
+    show("its duplicate", d);
+    fcntl(d, F_SETFL, O_NONBLOCK);
+    show("set non-blocking through its duplicate", r);
+    fcntl(r, F_SETFL, 0);
+    show("set blocking again through the first", d);
+    /* A fork child's number names the same description. */
+    int f = open("/getfl-read", O_RDONLY);
+    fflush(0);
+    int child = fork();
+    if (child == 0) {
+        show("in a fork child", f);
+        fcntl(f, F_SETFL, O_NONBLOCK);
+        fflush(0);
+        _exit(0);
+    }
+    int status;
+    waitpid(child, &status, 0);
+    show("set non-blocking by the child", f);
+    unlink("/getfl-read");
     return 0;
 }

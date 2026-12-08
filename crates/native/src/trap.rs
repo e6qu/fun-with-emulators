@@ -514,7 +514,7 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     let regs = &mut b.regs;
     let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4], regs.x[5]];
     KERNEL.before_call(nr, &args);
-    let began = fwe_kernel::timing::call_began();
+    let began = fwe_kernel::timing::guest_call_began();
     if thread_clone {
         let a = if nr == CLONE {
             Ok(fwe_kernel::CloneArgs::from_clone(&regs.x))
@@ -539,7 +539,7 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     } else {
         KERNEL.syscall(regs);
     }
-    fwe_kernel::timing::call_done(nr, began);
+    fwe_kernel::timing::guest_call_done(nr, began);
     b.ran = 1;
     // A changed mask is the host thread's now (the guest's is in force in
     // its code): a signal it unblocks that is pending is seen below.
@@ -976,7 +976,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
         return;
     }
     KERNEL.before_call(nr, &args);
-    let began = fwe_kernel::timing::call_began();
+    let began = fwe_kernel::timing::guest_call_began();
     if nr == fwe_abi::nr::CLONE || nr == fwe_abi::nr::CLONE3 {
         let a = if nr == fwe_abi::nr::CLONE {
             Ok(fwe_kernel::CloneArgs::from_clone(&regs.x))
@@ -1050,7 +1050,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
     } else {
         KERNEL.syscall(&mut regs);
     }
-    fwe_kernel::timing::call_done(nr, began);
+    fwe_kernel::timing::guest_call_done(nr, began);
     // The exit's stop, its result in `x0`.
     if syscall_stops {
         KERNEL.syscall_stop(&mut regs, false);

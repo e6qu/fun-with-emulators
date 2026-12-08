@@ -143,7 +143,7 @@ pub fn hash(bytes: &[u8]) -> u64 {
 /// name, so a record written by another fwe build is never read as this
 /// one's. Raised whenever a record's encoding, a namespace's initial
 /// contents or the stubs a kept image of prepared code holds change.
-pub const FORMAT: u32 = 70;
+pub const FORMAT: u32 = 71;
 
 /// A number no other call of any process gives: for the names of host
 /// objects of fwe's (a System V segment's memory, an eventfd's counter).
@@ -796,6 +796,8 @@ fn collect_in(base: &[u8]) {
     let mut shown: HashSet<Vec<u8>> = HashSet::new();
     // The filesystems of fwe's store they show.
     let mut stores: HashSet<u64> = HashSet::new();
+    // The overlays they show (their instances).
+    let mut overlays: HashSet<u64> = HashSet::new();
     // A namespace bound to a path in a live table (an nsfs mount) is live.
     // (The initial tables are kept for the next fwe on their rootfs, and
     // their mounts with them: the rootfs's `/dev/shm` among them.)
@@ -809,6 +811,7 @@ fn collect_in(base: &[u8]) {
             // An overlay keeps the tmpfs its layers are in, even
             // once that is unmounted.
             crate::mounts::Source::Overlay(l) => {
+                overlays.insert(l.instance);
                 for place in l.places().chain(l.work.as_ref()) {
                     let p = match place {
                         crate::overlay::Place::Host(p) => p,
@@ -884,6 +887,12 @@ fn collect_in(base: &[u8]) {
                         kind != b"cgroup" || rest.starts_with(b"cgroup-")
                     }
                 }
+                // What is kept of an overlay's layers no table shows and no
+                // live process holds.
+                b"layers" if !live.contains(&path) => rest
+                    .get(7..)
+                    .and_then(crate::layercache::instance_of)
+                    .is_none_or(|i| !overlays.contains(&i)),
                 // A filesystem of fwe's store no table shows and no live
                 // process holds a file of.
                 b"store" => {

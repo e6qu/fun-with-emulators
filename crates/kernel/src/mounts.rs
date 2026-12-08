@@ -528,9 +528,14 @@ impl Table {
     /// walking it from the root.
     pub fn locate<'a>(&'a self, path: &[u8]) -> (&'a Mount, Vec<u8>) {
         let mut m = self.root();
-        let mut at = b"/".to_vec();
+        // The path walked so far, as `join` makes it, in one buffer.
+        let mut at = Vec::with_capacity(path.len() + 1);
+        at.push(b'/');
         for comp in path.split(|&b| b == b'/').filter(|c| !c.is_empty()) {
-            at = join(&at, comp);
+            if at.len() > 1 {
+                at.push(b'/');
+            }
+            at.extend_from_slice(comp);
             if let Some(child) = self.child_at(m.id, &at) {
                 m = child;
             }

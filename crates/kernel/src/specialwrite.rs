@@ -24,20 +24,19 @@ const MOST: usize = 1 << 16;
 
 /// Whether `fd` is one of these files.
 pub fn is(fd: i32) -> bool {
-    fdmarks::cgroup_file(fd).is_some()
-        || (fdmarks::any_marks()
-            && matches!(
-                fdmarks::marked(fd),
-                Some(
-                    Mark::Sysctl(_)
-                        | Mark::NetConf { .. }
-                        | Mark::ProcMap { .. }
-                        | Mark::OomScore { .. }
-                        | Mark::TimerSlack { .. }
-                        | Mark::Comm { .. }
-                        | Mark::UtsName { .. }
-                )
-            ))
+    let written = |m: &Mark| {
+        matches!(
+            m,
+            Mark::Sysctl(_)
+                | Mark::NetConf { .. }
+                | Mark::ProcMap { .. }
+                | Mark::OomScore { .. }
+                | Mark::TimerSlack { .. }
+                | Mark::Comm { .. }
+                | Mark::UtsName { .. }
+        )
+    };
+    fdmarks::cgroup_file(fd).is_some() || fdmarks::marked_if(fd, written).is_some()
 }
 
 /// A write of `len` bytes from `src` to `fd`: if `fd` is one of these

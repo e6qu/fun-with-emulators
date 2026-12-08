@@ -247,8 +247,9 @@ mod tests {
         // An import takes the guest's descriptor.
         let again = adopt(fd).unwrap();
         assert!(!crate::fdtable::guest_visible(again));
-        // SAFETY: plain host call; `fd` is closed.
-        assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, -1);
+        // `fd` is closed: its number names no dma-buf (another test beside
+        // this one can have a descriptor of its own there by now).
+        assert!(!is(fd));
         assert_eq!(object(again).unwrap().1, 3 * page);
         release(again);
         release(held);
