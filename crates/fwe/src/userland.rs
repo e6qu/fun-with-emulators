@@ -284,9 +284,9 @@ impl Userland {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(format!(
-                    "{} is not a userland (it has no {CONFIG}): fwe --pull IMAGE {} makes it \
-                     one; a root filesystem by itself goes with --root",
-                    dir.display(),
+                    "{} is not a userland (it has no {CONFIG}) and holds files fwe did not \
+                     pull: name a new or empty directory, which fwe -r makes a userland, or \
+                     run a root filesystem by itself with --root",
                     dir.display()
                 ));
             }

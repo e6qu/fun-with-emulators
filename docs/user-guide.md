@@ -80,7 +80,11 @@ Linux programs expect a Linux filesystem around them: their libraries,
 `/etc`, `/usr/bin`. A *userland* is a directory holding one, with fwe's
 configuration for it. `fwe -r DIR COMMAND` runs a command in userland
 `DIR`; the first time, `fwe -r ~/debian` makes `~/debian` from Debian
-13's image, and `fwe -r ~/alpine` makes `~/alpine` from Alpine 3.24's:
+13's image, and `fwe -r ~/alpine` makes `~/alpine` from Alpine 3.24's,
+where the directory is missing or empty. A `~/debian` or `~/alpine`
+that an earlier fwe pulled as a root by itself becomes a userland as it
+is first opened; one holding other files is refused, so a directory of
+your own is never taken (name another, or move it aside):
 
 <!-- tested: debian -->
 ```sh
@@ -638,6 +642,9 @@ where `fwe` differs from Linux in detail is in the
 
 ## Troubleshooting
 
+- **`fwe: ... is not a userland`**: the directory given to `-r` holds
+  files fwe did not pull (a directory of your own of that name); name a
+  new or empty directory, or move the files aside.
 - **`fwe: no NAME in the userland's PATH`**: the userland has no such
   program; install it with the userland's package manager, or name it by
   its path in the userland.

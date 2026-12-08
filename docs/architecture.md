@@ -85,7 +85,11 @@ A userland (`crates/fwe/src/userland.rs`) is a directory holding a root
 filesystem (`NAME/`), its configuration (`fwe.toml`, a subset of TOML
 fwe parses itself: `image`, `root`, `cwd`, `path` and `[env]`, anything
 else refused), fwe's records (`state/`) and its logs (`logs/`).
-`fwe -r DIR [COMMAND]` runs a session in it:
+`fwe -r DIR` makes a missing or empty `DIR` named `debian` or `alpine` a
+userland of that distribution's image, makes a root an earlier fwe
+pulled there a userland as `fwe --pull` does (of the image fwe recorded
+on it, else the one its name names), and refuses a directory of other
+files. `fwe -r DIR [COMMAND]` runs a session in it:
 
 - **the program:** a name looked up in the session's `PATH` in the root,
   a path of the root's, a command line (one argument with a space) for
