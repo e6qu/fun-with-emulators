@@ -931,6 +931,19 @@ pub fn parked_slots() -> (u32, u32) {
     })
 }
 
+/// Whether `off` is the byte offset of one of the TSD slots of
+/// [`slots`] and [`parked_slots`], the only ones the groups of accesses
+/// through `x18` in fwe's code for the program reach ([`rewrite::TSD18`];
+/// the gate's own, by its block's key, is told by its place). A slot
+/// added for such a group MUST be added here: a fault of a group's access
+/// through a zeroed `x18` is told by its address, the slot's offset
+/// ([`trap`]'s `x18_restart`).
+pub fn is_tsd_slot(off: u64) -> bool {
+    let (s16, s17) = parked_slots();
+    let s = slots();
+    [s.tp, s.x18, s16, s17].iter().chain(&s.scratch).any(|&o| u64::from(o) == off)
+}
+
 /// The host TSD slots fwe's stubs keep the program's registers in while
 /// they use the registers themselves (memory below the program's `sp` is
 /// the program's: Go keeps a new thread's start there across its first

@@ -21,7 +21,9 @@
 //! [`IN_GUEST`], with the gate's own state ([`guest_interrupted`]), reliably
 //! tells whether an interrupted context is guest code;
 //! in between it unblocks the guest's mask, so a blocking host call made for
-//! the guest is interrupted (`EINTR`) by a signal the guest takes.
+//! the guest is interrupted (`EINTR`) by a signal the guest takes (a
+//! fault's handler, which waits for nothing but a tracer, unblocks only the
+//! access faults).
 
 use crate::rewrite::TRAP;
 use crate::{KERNEL, NativePlatform, X18Abi};
@@ -281,6 +283,20 @@ fn reblock() {
     if UNBLOCKED.with(Cell::get) {
         block_async_signals();
     }
+}
+
+/// Unblock `SIGSEGV` and `SIGBUS` on this thread, in a handler's host code
+/// that leaves the other signals blocked: a fault of a guest pointer fwe
+/// copies through is recovered from ([`fwe_kernel::uaccess::fixup`]),
+/// where macOS ends a process whose fault it holds blocked.
+fn unblock_access_faults() {
+    let mut set = host::empty_sigset();
+    // SAFETY: `set` is an initialized signal set.
+    unsafe {
+        libc::sigaddset(&mut set, libc::SIGSEGV);
+        libc::sigaddset(&mut set, libc::SIGBUS);
+    }
+    host::unblock_signals(&set);
 }
 
 /// Run under the host mask this thread's guest mask calls for.
@@ -559,9 +575,11 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     fwe_kernel::timing::guest_call_done(nr, began);
     b.ran = 1;
     // A changed mask is the host thread's now (the guest's is in force in
-    // its code): a signal it unblocks that is pending is seen below.
+    // its code): a signal it unblocks that is pending is seen below. (A
+    // handler's return changes the mask by its own signal, which the host
+    // mask often leaves out: a fault's, one fwe's handler takes.)
     let (_, now_mask) = thread::state();
-    if now_mask != mask {
+    if now_mask != mask && !host::same_host_mask(mask, now_mask) {
         apply_guest_mask();
         UNBLOCKED.with(|u| u.set(false));
     }
@@ -1263,6 +1281,12 @@ fn x18_restart(ss: &mut ThreadState, addr: u64) -> bool {
         ss.pc = to;
         return true;
     }
+    // Through a zeroed `x18`, a group's access lands at its slot's offset:
+    // any other address (a null pointer's, a JIT's null checks) is no
+    // such access, told without reading the code.
+    if !crate::is_tsd_slot(addr) {
+        return false;
+    }
     match crate::rewrite::restart_at(read_host::<u32>, ss.pc) {
         Some(to) => {
             ss.pc = to;
@@ -1518,7 +1542,19 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         end_by_fault(sig);
         return;
     }
-    let _host = HostCode::enter();
+    // What follows waits for nothing but a tracer: it runs with the other
+    // signals blocked, as the handler was entered, and one that arrives
+    // meanwhile is taken as the handler returns, before the guest's next
+    // instruction. Only the access faults are unblocked, so that a guest
+    // pointer fwe copies through is recovered from: one host call, where
+    // the guest's mask would take two (it, and the block again).
+    let _host = if fwe_kernel::ptrace::traced() {
+        HostCode::enter()
+    } else {
+        let host = HostCode::enter_blocked();
+        unblock_access_faults();
+        host
+    };
     // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
     let mc = unsafe { &mut *(*(ctx as *mut Ucontext)).uc_mcontext };
     // SAFETY: `info` is valid for SA_SIGINFO handlers.

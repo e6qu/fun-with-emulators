@@ -556,6 +556,12 @@ The mask in a handler:
   `mmap` and the like, outside `--strace`) runs with them blocked, two
   host calls fewer; a signal arriving meanwhile is delivered as the
   handler returns.
+- A fault's handler, outside a tracer, unblocks only `SIGSEGV` and
+  `SIGBUS` (a guest pointer it writes a frame through is recovered from),
+  one host call where the guest's mask would take two.
+- The gate's return from a signal's handler sets the host mask only when
+  the guest's restored mask calls for another one: the handler's own
+  signal, a fault's, is one the host mask leaves out.
 
 ### 4 KiB pages
 

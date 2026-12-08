@@ -909,6 +909,21 @@ pub fn host_mask_for(mask: u64) -> libc::sigset_t {
     host_sigset(mask & !(taken & !crate::signal::TTY_JOB))
 }
 
+/// Whether guest masks `a` and `b` call for the same host mask
+/// ([`host_mask_for`]): each signal they differ in is one it leaves out
+/// (one fwe's handlers take, or one not relayed, a fault's).
+pub fn same_host_mask(a: u64, b: u64) -> bool {
+    let taken = crate::signal::caught() | crate::signalfd::watched();
+    let mut differ = (a ^ b) & !(taken & !crate::signal::TTY_JOB);
+    while differ != 0 {
+        if crate::signal::relayed(u64::from(differ.trailing_zeros()) + 1) {
+            return false;
+        }
+        differ &= differ - 1;
+    }
+    true
+}
+
 /// Stop the process on the host with host stop signal `sig` (`SIGTSTP`,
 /// `SIGTTIN`, `SIGTTOU`, `SIGSTOP`) until it is continued, so that its
 /// parent, a process that is not fwe's (a shell), sees it stop: raised on
