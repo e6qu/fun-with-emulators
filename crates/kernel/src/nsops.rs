@@ -747,7 +747,13 @@ impl<P: Platform> Kernel<P> {
             saved, caps, dirs, nums, line, inherit, cgroup, child_writes, prepared, ..
         } = t;
         drop((saved, caps));
-        std::mem::forget((dirs, nums, line, inherit, cgroup, child_writes, prepared));
+        // Its line, which its end is recorded with, kept as made; and its
+        // start time, which the parent wrote at the head of its record.
+        crate::procreg::keep_line(line, inherit.foster);
+        if written && let Some(head) = crate::procstore::record_head::<8>(crate::host::pid()) {
+            crate::procreg::own_start_is(u64::from_le_bytes(head));
+        }
+        std::mem::forget((dirs, nums, inherit, cgroup, child_writes, prepared));
         pid
     }
 

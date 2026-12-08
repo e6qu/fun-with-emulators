@@ -876,8 +876,13 @@ is a host `fork` with the kernel's locks held:
     what its parent never set: a lock never taken
     (`crates/kernel/src/firstlock.rs`) still holds the value it was made
     with, and the first taking of a host mutex allocates it. It keeps the
-    forking thread's pending set, and reads only the head of its record as
-    it ends, so it makes next to nothing on the heap.
+    forking thread's pending set, counts its threads without listing them
+    (a list is made only to be published), and keeps its line of
+    ancestors, its bound and its foster flag as its parent made them
+    (they never change once the fork made them), so that it ends without
+    reading its record: it makes nothing on the heap, whose every page it
+    touched would be a fault. Its start time is the one its parent wrote
+    at the head of its record.
   - The host's fork costs more for every page of `malloc`'s regions
     written, and for a high descriptor ([Descriptors](#descriptors)). fwe
     maps its blocks of 32 KiB and more (a program's bytes, read into

@@ -304,18 +304,96 @@ pub fn start_time(pid: HostPid) -> Option<u64> {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn own_start() -> Option<u64> {
-    use std::sync::atomic::{AtomicI32, AtomicU64, Ordering::SeqCst};
-    static OF: AtomicI32 = AtomicI32::new(0);
-    static START: AtomicU64 = AtomicU64::new(0);
+    use std::sync::atomic::Ordering::SeqCst;
     let pid = crate::host::pid();
-    if OF.load(SeqCst) == pid.get() {
-        return Some(START.load(SeqCst));
+    if OWN_START_OF.load(SeqCst) == pid.get() {
+        return Some(OWN_START.load(SeqCst));
     }
     let (start, _, _) = host_info(pid)?;
-    // (Two threads asking at once store the same.)
-    START.store(start, SeqCst);
-    OF.store(pid.get(), SeqCst);
+    own_start_is(start);
     Some(start)
+}
+
+/// The process [`OWN_START`] is the start time of.
+static OWN_START_OF: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// This process's start time, once known ([`own_start`]).
+static OWN_START: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// This process's start time is `start`, as the host gave it to the
+/// process that wrote its record (a fork child's parent, which wrote it
+/// before the child went on): not asked of the host again.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub fn own_start_is(start: u64) {
+    use std::sync::atomic::Ordering::SeqCst;
+    // (Two threads storing at once store the same.)
+    OWN_START.store(start, SeqCst);
+    OWN_START_OF.store(crate::host::pid().get(), SeqCst);
+}
+
+/// The process whose line of ancestors, bound and foster flag are kept
+/// below ([`keep_line`]): a fork child of it inherits them, and keeps its
+/// own.
+static KEPT_FOR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static KEPT_LINEAGE: std::sync::atomic::AtomicPtr<Proc> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+static KEPT_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The bound's pid (0 for none) and start time.
+static KEPT_BOUND: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static KEPT_BOUND_START: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static KEPT_FOSTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// In a fork child, as it starts: its line of ancestors and its bound
+/// (`line`) and whether it is a foster child (`foster`), as its parent
+/// made them for its record. Nothing changes them in the record once the
+/// fork made them, so its end is recorded with these ([`exiting`]),
+/// without a read of its record, which would copy it to the heap: in a
+/// fork child, every page of the host allocator's it touches is a fault.
+/// (The line's memory is kept for the process's life: a fork child of
+/// this one keeps its own over it.) Called while the process has one
+/// thread.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub fn keep_line(line: (Vec<Proc>, Option<Proc>), foster: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (lineage, bound) = line;
+    let lineage = std::mem::ManuallyDrop::new(lineage);
+    KEPT_LINEAGE.store(lineage.as_ptr().cast_mut(), SeqCst);
+    KEPT_LEN.store(lineage.len(), SeqCst);
+    KEPT_BOUND.store(bound.map_or(0, |b| b.0.get()), SeqCst);
+    KEPT_BOUND_START.store(bound.map_or(0, |b| b.1), SeqCst);
+    KEPT_FOSTER.store(foster, SeqCst);
+    KEPT_FOR.store(crate::host::pid().get(), SeqCst);
+}
+
+/// What a process's end is recorded with: its start time, its line of
+/// ancestors, its bound and whether it is a foster child ([`exiting`]).
+type Ending = (u64, std::borrow::Cow<'static, [Proc]>, Option<Proc>, bool);
+
+/// What [`keep_line`] kept, if it kept it for this process.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn kept_line() -> Option<(&'static [Proc], Option<Proc>, bool)> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if KEPT_FOR.load(SeqCst) != crate::host::pid().get() {
+        return None;
+    }
+    let (at, len) = (KEPT_LINEAGE.load(SeqCst), KEPT_LEN.load(SeqCst));
+    let lineage: &'static [Proc] = if len == 0 {
+        &[]
+    } else {
+        // SAFETY: `keep_line` stored a vector's elements and length, and
+        // never lets that memory go.
+        unsafe { std::slice::from_raw_parts(at, len) }
+    };
+    let bound = HostPid::new(KEPT_BOUND.load(SeqCst)).map(|p| (p, KEPT_BOUND_START.load(SeqCst)));
+    Some((lineage, bound, KEPT_FOSTER.load(SeqCst)))
 }
 
 fn encode(r: &ProcRecord) -> Vec<u8> {
@@ -1939,17 +2017,29 @@ pub fn exiting(status: i32) {
     // checks its record and records how it ended under the same lock, so
     // it sees the record with this account written, or no record at all.
     let _lock = crate::procstore::lock(me);
-    // Only what its end is recorded with, read from the record as it is
-    // now (a fork child's, just written, is none this process has read).
-    let ending = if BATCHING.load(std::sync::atomic::Ordering::SeqCst) {
-        read(me).map(|r| (r.start, r.lineage, r.bound, r.foster))
+    // Only what its end is recorded with: a fork child's as it kept it
+    // ([`keep_line`]), once its record is seen to be its own; else read
+    // from the record as it is now (a fork child's, just written, is none
+    // this process has read).
+    let ending: Option<Ending> = if BATCHING.load(std::sync::atomic::Ordering::SeqCst) {
+        read(me).map(|r| (r.start, r.lineage.into(), r.bound, r.foster))
+    } else if let Some((lineage, bound, foster)) = kept_line() {
+        own_start()
+            .filter(|s| crate::procstore::record_head::<8>(me) == Some(s.to_le_bytes()))
+            .map(|start| (start, lineage.into(), bound, foster))
     } else {
         own_start().and_then(|start| {
-            crate::procstore::get(me).and_then(|b| decode_ending(&b)).filter(|&(s, ..)| s == start)
+            crate::procstore::get(me)
+                .and_then(|b| decode_ending(&b))
+                .filter(|&(s, ..)| s == start)
+                .map(|(s, lineage, bound, foster)| (s, lineage.into(), bound, foster))
         })
     };
-    if let Some((start, lineage, bound, foster)) = ending {
-        let ended = Ended {
+    if let Some((start, lineage, bound, foster)) = ending
+        && crate::reaper::takes_end((me, start), &lineage, bound, foster)
+        && !parent_autoreaps(&lineage)
+    {
+        write_ended(&Ended {
             pid: me,
             start,
             status,
@@ -1959,19 +2049,10 @@ pub fn exiting(status: i32) {
                 .iter()
                 .filter_map(|ns| Some((ns.dir().to_vec(), ns.get().number_of(me.get())?)))
                 .collect(),
-            lineage,
+            lineage: lineage.into_owned(),
             bound,
             foster,
-        };
-        if crate::reaper::takes_end(
-            (ended.pid, ended.start),
-            &ended.lineage,
-            ended.bound,
-            ended.foster,
-        ) && !parent_autoreaps(&ended.lineage)
-        {
-            write_ended(&ended);
-        }
+        });
     }
     // The record stays while the process is a zombie, for `/proc/<pid>`:
     // whoever reaps it, or finds it gone from the host, removes it

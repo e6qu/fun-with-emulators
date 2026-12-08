@@ -819,22 +819,31 @@ static TIDS_ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
-fn publish_tids(tids: &[Tid]) {
+fn publish_tids() {
     if TIDS_ENDED.load(Ordering::SeqCst) {
         return;
     }
-    // How many, for `RLIMIT_NPROC`.
-    crate::procstore::set_own_threads(tids.len() as u32);
+    // How many, for `RLIMIT_NPROC`: counted, the list made only to be
+    // published (a fork child's first allocation would be its list of
+    // one, every page of the host allocator's it touches a fault).
+    let main = Tid::main_of(crate::host::pid());
+    let n = 1 + THREADS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|r| r.id != main)
+        .count();
+    crate::procstore::set_own_threads(n as u32);
     let me = crate::host::pid().get();
     // Its threads take turns.
     let mut published = PUBLISHED.lock().unwrap_or_else(|e| e.into_inner());
     // A process that never had another thread has no list; one that had
     // keeps it, with the main thread alone in it again.
-    if tids.len() <= 1 && *published != me {
+    if n <= 1 && *published != me {
         return;
     }
     *published = me;
-    let b: Vec<u8> = tids.iter().flat_map(|t| t.get().to_ne_bytes()).collect();
+    let b: Vec<u8> = ids().iter().flat_map(|t| t.get().to_ne_bytes()).collect();
     crate::procstore::put_own(crate::procstore::Kind::Threads, Some(&b));
 }
 
@@ -1672,7 +1681,7 @@ fn register_with(new: NewThread, reused: Option<Arc<Pending>>) -> Arc<Pending> {
     }
     drop(threads);
     directed_add(new.id, Arc::as_ptr(&pending));
-    publish_tids(&ids());
+    publish_tids();
     pending
 }
 
@@ -1766,7 +1775,7 @@ pub fn unregister(pending: &Arc<Pending>) {
         directed_remove(id);
         crate::threadfs::forget(tid);
     }
-    publish_tids(&ids());
+    publish_tids();
 }
 
 /// Forget the calling thread's registration as it exits.
@@ -1783,7 +1792,7 @@ pub fn unregister_current() {
         publish_names(&threads);
     }
     drop(threads);
-    publish_tids(&ids());
+    publish_tids();
     if tid() != tgid() {
         publish_robust(id(), 0);
     }
