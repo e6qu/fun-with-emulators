@@ -181,7 +181,7 @@ benchmarks holding, or listed as not planned with the counts.
 
 - [ ] **Fewer mappings to fork:** fwe's code cache, tables and descriptor
   room made on first use, in as few host regions as they can be.
-- [ ] **`rt_sigreturn` through the gate,** without a host signal.
+- [x] **`rt_sigreturn` through the gate,** without a host signal.
 - [ ] **A fork child's `execve` started faster:** the fresh fwe it starts
   takes what it needs from its parent without looking it up again, and
   the forked address space it leaves is small to tear down.

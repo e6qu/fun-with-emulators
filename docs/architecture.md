@@ -660,8 +660,14 @@ flowchart TD
   - `wait4`, `waitid` and the IPC waits wait without the kernel lock, as
     the trap runs them.
   - The gate returns straight to the guest only when the call changed
-    nothing but `x0` and the mask and nothing is to be delivered;
-    otherwise it takes the trap (`brk #0x4c5a`), whose handler installs
+    nothing but `x0` and the mask and nothing is to be delivered.
+  - After an `rt_sigreturn` with nothing to deliver, the program goes on
+    where the frame says by translation (`jit::resume`): the gate leaves
+    through the exit gate's way out (`fwe_exit_gate_out`) into the
+    translation of that place, which runs until its function returns to
+    code that runs as it is. A place first returned to goes through the
+    trap once; one returned to again is translated.
+  - Otherwise it takes the trap (`brk #0x4c5a`), whose handler installs
     the block's state and delivers what is pending.
 - **Signals:** a host signal is taken at once only where the thread is in
   guest code: not in the gate's instructions, nor while the block is
