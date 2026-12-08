@@ -29,25 +29,44 @@
 //! - **Window systems** are the guest library's (`driver/vulkan/wsi.c`):
 //!   a program's swapchain is the driver's, on a surface of no window
 //!   (`VK_EXT_headless_surface`), whose frames the library shows in the
-//!   program's X window. fwe answers its queries of an object's parent and
+//!   program's X window or Wayland surface. fwe answers its queries of an object's parent and
 //!   a queue's family ([`generated::PARENT`], [`generated::QUEUE_FAMILY`]).
 //! - **Null descriptors** where the driver has none are stand-ins of fwe's
 //!   ([`null`]).
 //! - **Host image copy** is offered for an image only where the driver's
 //!   memory requirements back it ([`hostcopy`]).
+//! - **Last-vertex provoking** where the driver has only the first is
+//!   fwe's: such draws are drawn with their primitives' vertices rotated
+//!   ([`provoking`]).
+//! - **Transient attachments** get the lazily allocated memory types, as
+//!   Vulkan gives them, where the driver leaves them out ([`transient`]).
 //! - **Waits** with a timeout end at the deadline the stub computed, and
 //!   are made in slices of [`SLICE_NS`]: a signal for the waiting thread
 //!   ends the call with `EINTR`, and the stub makes it again.
 
 pub mod chain;
 pub mod device;
+pub mod dmabuf;
 pub mod driver;
+pub mod drm;
+pub mod external;
 pub mod files;
+pub mod fixes;
 #[rustfmt::skip]
 pub mod generated;
 pub mod hostcopy;
+pub mod metal;
 pub mod null;
 pub mod objects;
+pub mod provoking;
+#[rustfmt::skip]
+pub mod shaders;
+pub mod spirv;
+#[rustfmt::skip]
+pub mod spirv_grammar;
+pub mod syncfile;
+pub mod transient;
+pub mod xfb;
 
 use fwe_abi::errno;
 use generated::{COMMANDS, MOST_ARGS, cmd};
@@ -96,11 +115,14 @@ pub const SLICE_NS: u64 = 5_000_000;
 /// `VkResult`s fwe gives.
 pub mod result {
     pub const SUCCESS: i32 = 0;
+    pub const NOT_READY: i32 = 1;
     pub const TIMEOUT: i32 = 2;
     pub const INCOMPLETE: i32 = 5;
     pub const ERROR_INITIALIZATION_FAILED: i32 = -3;
+    pub const ERROR_DEVICE_LOST: i32 = -4;
     pub const ERROR_LAYER_NOT_PRESENT: i32 = -6;
     pub const ERROR_EXTENSION_NOT_PRESENT: i32 = -7;
+    pub const ERROR_FEATURE_NOT_PRESENT: i32 = -8;
     pub const ERROR_FORMAT_NOT_SUPPORTED: i32 = -11;
     pub const ERROR_INCOMPATIBLE_DRIVER: i32 = -9;
     pub const ERROR_UNKNOWN: i32 = -13;
@@ -113,10 +135,11 @@ const SURFACE: &[&CStr] = &[c"VK_KHR_surface", c"VK_EXT_headless_surface"];
 /// The extensions the guest library implements itself (the window
 /// systems), with their versions, and the driver's it builds each on:
 /// offered where the driver has those, which are enabled in its place.
-pub const GUEST_EXTENSIONS: [(&CStr, u32, Level, &[&CStr]); 4] = [
+pub const GUEST_EXTENSIONS: [(&CStr, u32, Level, &[&CStr]); 5] = [
     (c"VK_KHR_surface", 25, Level::Instance, SURFACE),
     (c"VK_KHR_xcb_surface", 6, Level::Instance, SURFACE),
     (c"VK_KHR_xlib_surface", 6, Level::Instance, SURFACE),
+    (c"VK_KHR_wayland_surface", 6, Level::Instance, SURFACE),
     (c"VK_KHR_swapchain", 70, Level::Device, &[c"VK_KHR_swapchain"]),
 ];
 
@@ -138,10 +161,30 @@ pub fn call(index: u32, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
     if index >= COMMANDS {
         return Err(errno::EINVAL);
     }
-    if generated::SPECIAL[index] {
-        return special(driver, index, w);
+    let r =
+        if generated::SPECIAL[index] { special(driver, index, w) } else { plain(driver, index, w) };
+    if let Err(e) = r
+        && !generated::RESULTS[index]
+    {
+        unreported(index, e);
     }
-    plain(driver, index, w)
+    r
+}
+
+/// Command `index`, which returns no `VkResult`, failed in fwe with `e`:
+/// the guest's library has no way to tell the program, so fwe says it,
+/// once a command on the standard error and each time in the trace file.
+fn unreported(index: usize, e: i32) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SAID: [AtomicBool; COMMANDS] = [const { AtomicBool::new(false) }; COMMANDS];
+    let message = format!(
+        "fwe: Vulkan's {} failed in fwe (errno {e}): what it does is not done",
+        generated::NAMES[index]
+    );
+    crate::trace::note_to_file(&message);
+    if !SAID[index].swap(true, Ordering::Relaxed) {
+        eprintln!("{message}");
+    }
 }
 
 /// Command `index` as the driver has it, after fwe makes ready the guest
@@ -271,12 +314,18 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
             if w[1] != 0 {
                 return vk(result::ERROR_LAYER_NOT_PRESENT);
             }
-            let f = objects::function(driver, index, w[0]).ok_or(errno::EINVAL)?;
-            let list = host_extensions(|count, props| {
-                // SAFETY: the driver's function, with valid out-parameters.
-                unsafe { generated::call(index, f, &words(&[w[0], 0, count, props])) as i32 }
-            });
-            vk(give_extensions(w[2], w[3], &offered(&list, Level::Device)))
+            let host = device_extensions(driver, w[0]).ok_or(errno::EINVAL)?;
+            let mut list = offered(&host, Level::Device);
+            if xfb::possible(driver, w[0]) {
+                list.push((xfb::EXTENSION.to_bytes().to_vec(), xfb::EXTENSION_VERSION));
+            }
+            if provoking::offered(driver, w[0]) {
+                list.push((provoking::EXTENSION.to_bytes().to_vec(), provoking::EXTENSION_VERSION));
+            }
+            list.extend(external::offered());
+            list.push(syncfile::offered());
+            list.extend(dmabuf::offered(driver, &host));
+            vk(give_extensions(w[2], w[3], &list))
         }
         cmd::vkCreateInstance => objects::create_instance(driver, w),
         cmd::vkCreateDevice => objects::create_device(driver, w),
@@ -285,13 +334,57 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
             plain(driver, index, w)
         }
         cmd::vkDestroyDevice => {
+            dmabuf::stop(driver, w[0]);
             null::stop(driver, w[0]);
+            provoking::stop(driver, w[0]);
+            transient::stop(driver, w[0]);
             plain(driver, index, w)
         }
         cmd::vkGetPhysicalDeviceFeatures2 | cmd::vkGetPhysicalDeviceFeatures2KHR => {
             let r = plain(driver, index, w)?;
             null::features(driver, w[0], w[1]);
+            provoking::features(driver, w[0], w[1]);
+            xfb::features(driver, w[0], w[1]);
             Ok(r)
+        }
+        cmd::vkGetPhysicalDeviceProperties2 | cmd::vkGetPhysicalDeviceProperties2KHR => {
+            let r = plain(driver, index, w)?;
+            provoking::properties(driver, w[0], w[1]);
+            xfb::properties(driver, w[0], w[1]);
+            external::properties(w[1]);
+            Ok(r)
+        }
+        cmd::vkGetMemoryFdKHR
+        | cmd::vkGetMemoryFdPropertiesKHR
+        | cmd::vkGetPhysicalDeviceFormatProperties2
+        | cmd::vkGetPhysicalDeviceFormatProperties2KHR
+        | cmd::vkGetImageSubresourceLayout
+        | cmd::vkGetImageSubresourceLayout2
+        | cmd::vkGetImageSubresourceLayout2KHR
+        | cmd::vkGetImageSubresourceLayout2EXT
+        | cmd::vkGetImageDrmFormatModifierPropertiesEXT
+        | cmd::vkMapMemory
+        | cmd::vkMapMemory2
+        | cmd::vkMapMemory2KHR
+        | cmd::vkUnmapMemory
+        | cmd::vkUnmapMemory2
+        | cmd::vkUnmapMemory2KHR
+        | cmd::vkFlushMappedMemoryRanges
+        | cmd::vkInvalidateMappedMemoryRanges
+        | cmd::vkQueueSubmit
+        | cmd::vkQueueSubmit2
+        | cmd::vkQueueSubmit2KHR
+        | cmd::vkQueueBindSparse => dmabuf::call(driver, index, w, |w| next(driver, index, w)),
+        cmd::vkCreateSemaphore
+        | cmd::vkGetSemaphoreFdKHR
+        | cmd::vkImportSemaphoreFdKHR
+        | cmd::vkGetPhysicalDeviceExternalSemaphoreProperties
+        | cmd::vkGetPhysicalDeviceExternalSemaphorePropertiesKHR => {
+            syncfile::call(driver, index, w, |w| next(driver, index, w))
+        }
+        cmd::vkGetPhysicalDeviceExternalBufferProperties
+        | cmd::vkGetPhysicalDeviceExternalBufferPropertiesKHR => {
+            external::buffer_properties(w).unwrap_or_else(|| plain(driver, index, w))
         }
         cmd::vkUpdateDescriptorSets
         | cmd::vkUpdateDescriptorSetWithTemplate
@@ -299,19 +392,70 @@ fn special(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Resul
         | cmd::vkCmdPushDescriptorSetWithTemplate
         | cmd::vkCmdPushDescriptorSet2
         | cmd::vkCmdPushDescriptorSetWithTemplate2
-        | cmd::vkCmdBindVertexBuffers
-        | cmd::vkCmdBindVertexBuffers2
         | cmd::vkCreateDescriptorUpdateTemplate
         | cmd::vkDestroyDescriptorUpdateTemplate => null::call(driver, index, w),
+        cmd::vkGetPhysicalDeviceImageFormatProperties2
+        | cmd::vkGetPhysicalDeviceImageFormatProperties2KHR
+            if let Some(r) = dmabuf::image_format(driver, w) =>
+        {
+            r
+        }
+        cmd::vkGetPhysicalDeviceImageFormatProperties2
+        | cmd::vkGetPhysicalDeviceImageFormatProperties2KHR
+            if let Some(r) = external::image_format(w) =>
+        {
+            vk(r)
+        }
         cmd::vkGetPhysicalDeviceImageFormatProperties
         | cmd::vkGetPhysicalDeviceImageFormatProperties2
         | cmd::vkGetPhysicalDeviceImageFormatProperties2KHR => hostcopy::query(driver, index, w),
+        cmd::vkAllocateMemory if let Some(r) = external::allocation(w[1]) => vk(r),
+        cmd::vkCmdBindVertexBuffers
+        | cmd::vkCmdBindVertexBuffers2
+        | cmd::vkCmdBindVertexBuffers2EXT => {
+            if provoking::any() {
+                xfb::track_vertex(index, w);
+            }
+            null::call(driver, index, w)
+        }
+        cmd::vkCreateShaderModule => fixes::create_module(driver, w),
+        cmd::vkDestroyShaderModule => {
+            fixes::destroy_module(w[1]);
+            if provoking::any() {
+                provoking::special(driver, index, w)
+            } else {
+                plain(driver, index, w)
+            }
+        }
+        cmd::vkCreateGraphicsPipelines | cmd::vkCreateComputePipelines => {
+            fixes::create_pipelines(driver, index, w)
+        }
         cmd::vkWaitForFences
         | cmd::vkWaitSemaphores
         | cmd::vkWaitSemaphoresKHR
         | cmd::vkAcquireNextImageKHR => wait(driver, index, w),
-        _ => plain(driver, index, w),
+        cmd::vkCreateImage
+        | cmd::vkDestroyImage
+        | cmd::vkGetImageMemoryRequirements
+        | cmd::vkGetImageMemoryRequirements2
+        | cmd::vkGetImageMemoryRequirements2KHR
+        | cmd::vkGetDeviceImageMemoryRequirements
+        | cmd::vkGetDeviceImageMemoryRequirementsKHR
+        | cmd::vkAllocateMemory
+        | cmd::vkFreeMemory
+        | cmd::vkBindImageMemory
+        | cmd::vkBindImageMemory2
+        | cmd::vkBindImageMemory2KHR => dmabuf::call(driver, index, w, |w| {
+            transient::call(driver, index, w, |w| next(driver, index, w))
+        }),
+        _ => next(driver, index, w),
     }
+}
+
+/// Command `index` passed on: to fwe's last-vertex and transform feedback
+/// work where a device has it, else to the driver.
+fn next(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {
+    if provoking::any() { provoking::special(driver, index, w) } else { plain(driver, index, w) }
 }
 
 /// A command's words from the first few.
@@ -348,7 +492,7 @@ fn wait(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u
         if r as u32 as i32 != result::TIMEOUT || left <= SLICE_NS {
             return Ok(r);
         }
-        if crate::thread::deliverable() != 0 {
+        if crate::thread::wait_ends() {
             return Err(errno::EINTR);
         }
     }
@@ -360,6 +504,16 @@ fn monotonic_ns() -> u64 {
     // SAFETY: a valid out-parameter.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+/// The driver's extensions of physical device `pd`.
+pub(super) fn device_extensions(driver: &driver::Driver, pd: u64) -> Option<Vec<(Vec<u8>, u32)>> {
+    let index = cmd::vkEnumerateDeviceExtensionProperties;
+    let f = objects::function(driver, index, pd)?;
+    Some(host_extensions(|count, props| {
+        // SAFETY: the driver's function, with valid out-parameters.
+        unsafe { generated::call(index, f, &words(&[pd, 0, count, props])) as i32 }
+    }))
 }
 
 /// The driver's extensions, from its enumeration function `enumerate`
@@ -392,6 +546,7 @@ pub fn offered(host: &[(Vec<u8>, u32)], level: Level) -> Vec<(Vec<u8>, u32)> {
                 .iter()
                 .any(|(n, l)| n.as_bytes() == name.as_slice() && *l == level)
                 && !GUEST_EXTENSIONS.iter().any(|(n, ..)| n.to_bytes() == name.as_slice())
+                && !external::is_own(name)
         })
         .cloned()
         .collect();

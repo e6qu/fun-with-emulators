@@ -1270,7 +1270,7 @@ mod imp {
             }
             // The write waits for room, as Linux's sleeps.
             crate::procstore::guest_sleep(std::time::Duration::from_millis(1));
-            if crate::thread::deliverable() != 0 {
+            if crate::thread::wait_ends() {
                 return Some(err(errno::EINTR));
             }
         }

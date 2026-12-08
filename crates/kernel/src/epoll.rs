@@ -949,7 +949,7 @@ unsafe fn pwait_kqueue(epfd: u64, events: u64, maxevents: u64, ns: i64) -> i64 {
         if !ready.is_empty() || deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             return write_events(events, &ready);
         }
-        if crate::thread::deliverable() != 0 {
+        if crate::thread::wait_ends() {
             return fwe_abi::err(fwe_abi::errno::EINTR);
         }
     }
@@ -1019,7 +1019,7 @@ fn wait_exclusive(ep: i32, events: u64, max: usize, ns: i64, exclusive: &[i32]) 
         if ns == 0 {
             return write_events(events, &[]);
         }
-        if crate::thread::deliverable() != 0 {
+        if crate::thread::wait_ends() {
             return fwe_abi::err(fwe_abi::errno::EINTR);
         }
         let slice = std::time::Duration::from_millis(10);
@@ -1763,10 +1763,28 @@ mod tests {
             unsafe { pwait(ep as u64, got.as_mut_ptr() as u64, 2, ms, 0, 0) }
         };
         assert_eq!(wait(0), 0);
+        // What the edge depends on, said when one is missed.
+        let state = || {
+            let mut bytes = 0i32;
+            // SAFETY: FIONREAD writes one int.
+            unsafe { libc::ioctl(efd, libc::FIONREAD, &mut bytes) };
+            #[cfg(not(target_os = "linux"))]
+            let seen = WRITES.lock().iter().filter(|k| (k.0, k.1) == (ep as i32, efd)).count();
+            #[cfg(target_os = "linux")]
+            let seen = 0;
+            format!(
+                "set {ep}, eventfd {efd}: writes {:?}, edge records {seen}, watched {:?}, \
+                 pipe bytes {bytes}",
+                crate::specialfd::eventfd_writes(efd),
+                watches(ep as i32, efd),
+            )
+        };
         for round in 0..3 {
             assert_eq!(write(1), 8);
-            assert_eq!(wait(1000), 1, "write {round}");
-            assert_eq!(wait(0), 0, "after write {round}");
+            let n = wait(1000);
+            assert_eq!(n, 1, "write {round}: {}", state());
+            let n = wait(0);
+            assert_eq!(n, 0, "after write {round}: {}", state());
         }
         closed(ep as i32);
         assert_eq!(crate::specialfd::try_close(efd).unwrap_or(0), 0);

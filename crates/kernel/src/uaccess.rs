@@ -245,6 +245,87 @@ pub fn host_arg(addr: u64) -> u64 {
     host
 }
 
+/// The pointer arguments of system call `nr` (with arguments `args`), as
+/// a bit mask ([`pointer_args`], and the commands' own for `futex`,
+/// `fcntl` and `prctl`).
+pub fn call_pointer_args(nr: u64, args: &[u64; 6]) -> u8 {
+    use fwe_abi::nr as n;
+    match nr {
+        n::FUTEX => futex_pointer_args(args[1]),
+        n::FCNTL => fcntl_pointer_args(args[1]),
+        n::PRCTL => prctl_pointer_args(args[0]),
+        _ => pointer_args(nr),
+    }
+}
+
+/// Whether the kernel translates the pointer arguments of the calls it
+/// runs itself ([`args_for_host`]): for a backend whose guest memory is at
+/// its own addresses but read and written by fwe and the host elsewhere
+/// (the native backend's 4 KiB pages). A backend that translates them
+/// before it calls the kernel (the VM's) leaves it off.
+static ARGS_TRANSLATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Have the kernel translate the pointer arguments of every call it runs
+/// ([`args_for_host`]).
+pub fn translate_args() {
+    ARGS_TRANSLATED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Pointer argument `i` of system call `nr` (with arguments `a`) as a
+/// buffer of known length the host is given whole: its length, and whether
+/// the host writes it.
+pub fn host_buffer_arg(nr: u64, i: usize, a: &[u64; 6]) -> Option<(u64, bool)> {
+    use fwe_abi::nr as n;
+    Some(match (nr, i) {
+        (n::READ | n::PREAD64 | n::GETDENTS64 | n::RECVFROM, 1) => (a[2], true),
+        (n::WRITE | n::PWRITE64 | n::SENDTO, 1) => (a[2], false),
+        (n::READLINKAT, 2) => (a[3], true),
+        (n::GETCWD | n::GETRANDOM, 0) => (a[1], true),
+        (n::SETSOCKOPT, 3) => (a[4], false),
+        // The length is what the word at `optlen` says.
+        (n::GETSOCKOPT, 3) => (read::<u32>(a[4]).map_or(0, u64::from), true),
+        (n::GETSOCKOPT, 4) => (4, true),
+        // A struct itimerval.
+        (n::SETITIMER, 1) => (32, false),
+        (n::SETITIMER, 2) | (n::GETITIMER, 1) => (32, true),
+        _ => return None,
+    })
+}
+
+/// Call `nr`'s arguments `args` as the host is to be given them: its
+/// pointer arguments translated ([`host_arg`]) where the kernel translates
+/// them ([`translate_args`]), else as they are. `EFAULT` for a buffer the
+/// host is given whole that is not guest memory it can access so (the
+/// host's own check sees fwe's view of it, which it can).
+pub fn args_for_host(nr: u64, args: [u64; 6]) -> Result<[u64; 6]> {
+    if !ARGS_TRANSLATED.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(args);
+    }
+    clear_host_args();
+    let mask = call_pointer_args(nr, &args);
+    let mut out = args;
+    for (i, a) in out.iter_mut().enumerate() {
+        if mask & (1 << i) == 0 || *a == 0 {
+            continue;
+        }
+        if let Some((len, write)) = host_buffer_arg(nr, i, &args)
+            && len != 0
+            && !valid(*a, len, write)
+        {
+            return Err(errno::EFAULT);
+        }
+        *a = host_arg(*a);
+    }
+    Ok(out)
+}
+
+/// The call [`args_for_host`] gave the arguments of is over.
+pub fn args_done() {
+    if ARGS_TRANSLATED.load(std::sync::atomic::Ordering::Relaxed) {
+        clear_host_args();
+    }
+}
+
 /// The system call [`host_arg`] translated arguments for is over.
 pub fn clear_host_args() {
     HOST_ARGS.with(|h| h.borrow_mut().clear());

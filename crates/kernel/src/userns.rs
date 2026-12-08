@@ -378,7 +378,7 @@ fn within_one(map: &[Extent], first: u32, count: u32) -> bool {
 }
 
 /// `setgroups` written to a namespace: "allow" or "deny", before its
-/// `gid_map` is.
+/// `gid_map` is; "allow" not once it is denied.
 pub fn write_setgroups(ns: &Record<UserNs>, text: &[u8]) -> Result<(), i32> {
     let deny = match std::str::from_utf8(text).map_err(|_| errno::EINVAL)?.trim() {
         "deny" => true,
@@ -386,7 +386,9 @@ pub fn write_setgroups(ns: &Record<UserNs>, text: &[u8]) -> Result<(), i32> {
         _ => return Err(errno::EINVAL),
     };
     ns.update(|n| {
-        if !n.gid_map.is_empty() {
+        // Once denied (here or in the parent it was copied from), never
+        // allowed again.
+        if !n.gid_map.is_empty() || n.setgroups_deny && !deny {
             return Err(errno::EPERM);
         }
         n.setgroups_deny = deny;
@@ -501,6 +503,18 @@ mod tests {
         // Inside the initial namespace: any ids.
         let top = Record::fresh("user", UserNs { owner: 0, ..Default::default() }).unwrap();
         assert_eq!(write_map(&top, false, b"0 100000 65536\n", true, 0), Ok(()));
+    }
+
+    /// `setgroups` once denied stays denied: "allow" is refused; an
+    /// unprivileged writer's own group maps without writing it again.
+    #[test]
+    fn setgroups_denied_is_not_allowed_again() {
+        let ns =
+            Record::fresh("user", UserNs { owner: 0, setgroups_deny: true, ..Default::default() })
+                .unwrap();
+        assert_eq!(write_setgroups(&ns, b"allow\n"), Err(errno::EPERM));
+        assert_eq!(write_setgroups(&ns, b"deny\n"), Ok(()));
+        assert_eq!(write_map(&ns, true, b"65534 0 1\n", false, 0), Ok(()));
     }
 
     #[test]

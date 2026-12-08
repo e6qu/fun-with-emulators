@@ -1325,11 +1325,11 @@ pub mod region {
         /// The most `protection` can become.
         pub max_protection: c_int,
         /// A file (an external pager) backs the region.
-        file_backed: bool,
+        pub file_backed: bool,
         /// The mapping is `MAP_PRIVATE` (inherits by copy). A `MAP_SHARED`
         /// anonymous mapping with a single reference looks private in every
         /// other respect, so this is what tells them apart.
-        private: bool,
+        pub private: bool,
         /// Its memory tag (`vmmap`'s "Memory Tag"): [`crate::room::TAG`]
         /// for the guest's room.
         pub tag: u32,
@@ -2308,7 +2308,7 @@ impl<P: Platform> Kernel<P> {
             crate::maps::record().no_write(r as u64, len);
         }
         if shared && self.platform.translates_jit() {
-            self.platform.jit_mapped(crate::uaccess::g2h(r as u64), len);
+            self.platform.jit_mapped(r as u64, len);
         }
         // Writes through a shared writable mapping are not seen one by one:
         // a set-ID file mapped so loses its bits as it is mapped, as one
@@ -2361,8 +2361,11 @@ impl<P: Platform> Kernel<P> {
             return self.mmap_call(addr, len, prot, flags, fd, p.at, object, file(p));
         }
         let place = mman::MAP_FIXED | mman::MAP_FIXED_NOREPLACE;
-        let reserve = mman::MAP_PRIVATE | mman::MAP_ANONYMOUS | (flags & place);
-        let r = self.mmap_call(addr, len, mman::PROT_NONE, reserve, u64::MAX, 0, false, None);
+        let shared =
+            flags & mman::MAP_TYPE != mman::MAP_PRIVATE && self.platform.shared_reservations();
+        let (kind, at) = if shared { (mman::MAP_SHARED, offset) } else { (mman::MAP_PRIVATE, 0) };
+        let reserve = kind | mman::MAP_ANONYMOUS | (flags & place);
+        let r = self.mmap_call(addr, len, mman::PROT_NONE, reserve, u64::MAX, at, false, None);
         if r < 0 {
             return r;
         }
@@ -2424,7 +2427,7 @@ impl<P: Platform> Kernel<P> {
             crate::maps::record().no_write(r as u64, len);
         }
         if self.platform.translates_jit() {
-            self.platform.jit_mapped(crate::uaccess::g2h(r as u64), len);
+            self.platform.jit_mapped(r as u64, len);
         }
         if locked {
             populate(r as u64, len, self.page_size);
@@ -2688,7 +2691,7 @@ impl<P: Platform> Kernel<P> {
             let prot = prot & (mman::PROT_READ | mman::PROT_WRITE | mman::PROT_EXEC);
             crate::maps::record().protected(addr, self.page_up(len), prot);
             if self.platform.translates_jit() {
-                self.platform.jit_mapped(crate::uaccess::g2h(addr), self.page_up(len));
+                self.platform.jit_mapped(addr, self.page_up(len));
             }
         }
         if r >= 0 {
@@ -3182,6 +3185,10 @@ impl<P: Platform> Kernel<P> {
             return err(errno::EINVAL);
         }
         let mut haddr = if fixed { crate::uaccess::g2h(addr) } else { addr };
+        #[cfg(target_os = "macos")]
+        if fixed && haddr < crate::room::LOWEST_MAPPABLE {
+            low_memory_noted(haddr);
+        }
         let mut placed = false;
         let mut placed_roomy = false;
         if !fixed && crate::mmgroup::group() != 0 {
@@ -5027,4 +5034,47 @@ mod pieces_tests {
         assert_eq!(pieces_of(&set, 0x2000, 0x3000), Pieces::One(None));
         assert_eq!(pieces_of(&set, 0x6000, 0x7000), Pieces::One(Some((0x6000, 0x7000))));
     }
+}
+
+/// The first fixed mapping this process asked for below what macOS maps
+/// for an arm64 program (0: none), which [`low_memory_at_end`] names.
+#[cfg(target_os = "macos")]
+static LOW_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A fixed mapping asked for at host address `at`, below what macOS maps
+/// for an arm64 program ([`crate::room::LOWEST_MAPPABLE`]): fails as the
+/// host fails it, noted in the trace, and kept for the process's end
+/// ([`low_memory_at_end`]). (Wine maps Windows' shared user data at
+/// 0x7ffe0000; HotSpot tries 0x90000000 with `MAP_FIXED_NOREPLACE` for its
+/// heap and goes elsewhere when refused.)
+#[cfg(target_os = "macos")]
+fn low_memory_noted(at: u64) {
+    crate::trace::note_to_file(&format!(
+        "fwe: memory at {at:#x} asked for, below 4 GiB, which macOS keeps from every arm64 program"
+    ));
+    let _ = LOW_ASKED.compare_exchange(
+        0,
+        at,
+        std::sync::atomic::Ordering::Relaxed,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// This process ends with Linux wait status `status`: if it failed (a
+/// status other than 0) after asking for memory below 4 GiB, standard
+/// error says so, naming the VM, whose memory has no such floor. A program
+/// that is refused and goes elsewhere, and ends well, prints nothing of it.
+pub fn low_memory_at_end(status: i32) {
+    #[cfg(target_os = "macos")]
+    {
+        let at = LOW_ASKED.load(std::sync::atomic::Ordering::Relaxed);
+        if at != 0 && status != 0 {
+            eprintln!(
+                "fwe: memory at {at:#x} asked for, below 4 GiB, which macOS keeps from every \
+                 arm64 program: a program that needs it (Wine) runs in fwe's VM (fwe --vm)"
+            );
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = status;
 }

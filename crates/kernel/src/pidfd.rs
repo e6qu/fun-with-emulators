@@ -786,7 +786,7 @@ mod imp {
             if n > 0 && p[1].revents != 0 {
                 return err(errno::ESRCH);
             }
-            if crate::thread::deliverable() != 0 {
+            if crate::thread::wait_ends() {
                 return err(errno::EINTR);
             }
         }

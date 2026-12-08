@@ -143,7 +143,7 @@ pub fn hash(bytes: &[u8]) -> u64 {
 /// name, so a record written by another fwe build is never read as this
 /// one's. Raised whenever a record's encoding, a namespace's initial
 /// contents or the stubs a kept image of prepared code holds change.
-pub const FORMAT: u32 = 69;
+pub const FORMAT: u32 = 70;
 
 /// A number no other call of any process gives: for the names of host
 /// objects of fwe's (a System V segment's memory, an eventfd's counter).
@@ -492,7 +492,7 @@ impl<T: Data> Record<T> {
             if self.generation() != seen {
                 return Ok(());
             }
-            if crate::thread::deliverable() != 0 {
+            if crate::thread::wait_ends() {
                 return Err(errno::EINTR);
             }
             let now = std::time::Instant::now();
@@ -650,11 +650,17 @@ pub fn collect() {
 /// standard ones, so that whoever reads the output of the process that started
 /// [`collect`] does not wait for it too.
 fn detach_descriptors() {
+    detach_descriptors_keeping(-1);
+}
+
+/// [`detach_descriptors`], but for descriptor `keep`, which stays open.
+pub(crate) fn detach_descriptors_keeping(keep: i32) {
     let fds: Vec<i32> = std::fs::read_dir("/dev/fd")
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .filter(|&fd| fd != keep)
         .collect();
     for fd in fds {
         // SAFETY: closing a descriptor this process inherited (the one the

@@ -66,7 +66,10 @@ fn root_unix_path(raw: &[u8], follow: bool) -> Result<Vec<u8>, i64> {
         return Ok(Vec::new()); // unnamed / autobind
     }
     // The host display's socket, by either of its names ([`crate::x11`]),
-    // and the Mac's sound server's ([`crate::pulse`]).
+    // the Mac's sound server's ([`crate::pulse`]), and, to connect, fwe's
+    // display's ([`crate::display`]) and sound server's ([`crate::pulse`])
+    // where the guest has no socket there, and fwe's display's by `:0`'s
+    // abstract name.
     let name = if raw[0] == 0 {
         &raw[1..]
     } else {
@@ -74,6 +77,21 @@ fn root_unix_path(raw: &[u8], follow: bool) -> Result<Vec<u8>, i64> {
     };
     if let Some(host) = crate::x11::host_socket(name).or_else(|| crate::pulse::host_socket(name)) {
         return Ok(host);
+    }
+    if follow
+        && raw[0] != 0
+        && let Some(host) = crate::display::host_socket(name, || guest_socket_at(name))
+            .or_else(|| crate::pulse::own_host_socket(name, || guest_socket_at(name)))
+    {
+        return Ok(host);
+    }
+    // `:0`'s abstract name, which fwe's display's X server holds: a guest
+    // connects to the display by it, and cannot bind it.
+    if raw[0] == 0 && crate::display::holds_abstract(name) {
+        if !follow {
+            return Err(err(errno::EADDRINUSE));
+        }
+        return crate::display::x_socket().ok_or(err(errno::ECONNREFUSED));
     }
     if raw[0] == 0 {
         // Abstract namespace: no macOS equivalent. Map the name to a stable
@@ -117,6 +135,16 @@ fn root_unix_path(raw: &[u8], follow: bool) -> Result<Vec<u8>, i64> {
     Ok(host)
 }
 
+/// Whether the guest's filesystem has a socket at path `name`.
+fn guest_socket_at(name: &[u8]) -> bool {
+    let Ok(host) = crate::fs::resolve_host(name, false) else { return false };
+    let Ok(c) = std::ffi::CString::new(host) else { return false };
+    // SAFETY: zeroed bytes are a valid `stat`; `lstat` fills it.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is NUL-terminated; `st` is a valid out-parameter.
+    unsafe { libc::lstat(c.as_ptr(), &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFSOCK }
+}
+
 /// Whether the caller can write to the Unix socket file host address `hb`
 /// names (`a`'s), which connecting or sending to it needs: as `open`
 /// checks, the caller's file-system ids against the node's guest owner
@@ -125,6 +153,17 @@ fn root_unix_path(raw: &[u8], follow: bool) -> Result<Vec<u8>, i64> {
 /// owner kept) are left to the host's checks.
 fn may_write_socket(hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> Result<(), i32> {
     if family(hb) != libc::AF_UNIX || hb[2] == 0 {
+        return Ok(());
+    }
+    // A server fwe gives every user of the session (its display's and its
+    // sound server's sockets, and the Mac's display and sound server it
+    // relays to): as a Linux session's are (its runtime directory's, the
+    // user's; X's, writable by all), not the host file's owner's alone.
+    if node_path(hb, a).is_some_and(|p| {
+        crate::addon::of_socket(&p).is_some()
+            || crate::x11::is_host_socket(&p)
+            || crate::pulse::is_host_server(&p)
+    }) {
         return Ok(());
     }
     let access = crate::creds::access();
@@ -1938,7 +1977,27 @@ fn connect_host(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> i64 {
         connecting(fd, false);
         return 0;
     }
-    let e = crate::host::last_errno();
+    let mut e = crate::host::last_errno();
+    // An add-on of fwe's (its display, its sound server), starting: its
+    // socket is waited for ([`crate::addon::Addon::connect_waits`]); not
+    // running: refused, and said.
+    if family(hb) == libc::AF_UNIX
+        && let Some(path) = node_path(hb, a)
+        && let Some(addon) = crate::addon::of_socket(&path)
+    {
+        let since = std::time::Instant::now();
+        while addon.connect_waits(e.raw(), since) {
+            crate::procstore::guest_sleep(std::time::Duration::from_millis(10));
+            if bind_or_connect(fd, hb, a, false) == 0 {
+                connecting(fd, false);
+                return 0;
+            }
+            e = crate::host::last_errno();
+        }
+        if matches!(e.raw(), libc::ENOENT | libc::ECONNREFUSED) {
+            addon.refused();
+        }
+    }
     match e.raw() {
         libc::EINTR | libc::EINPROGRESS => {
             connecting(fd, true);
@@ -2009,7 +2068,7 @@ fn connect_when_room(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> i64 {
                 + std::time::Duration::new(tv.tv_sec as u64, tv.tv_usec as u32 * 1000)
         });
     loop {
-        if crate::thread::deliverable() != 0 {
+        if crate::thread::wait_ends() {
             return err(errno::EINTR);
         }
         let left = until.map(|u| u.saturating_duration_since(std::time::Instant::now()));
@@ -2533,11 +2592,13 @@ pub fn closed(fd: i32) {
     flush_corked(fd);
 }
 
-/// A new socket is descriptor `fd` (made, accepted or received): what fwe
-/// keeps of a socket starts empty, whatever a socket that had the number
-/// left (one closed out of fwe's sight).
+/// A new socket is descriptor `fd` (made or accepted): what fwe keeps of a
+/// socket starts empty, whatever a socket that had the number left (one
+/// closed out of fwe's sight), and no filter entry is its but one it gets
+/// from now on ([`crate::sockfilter::made`]).
 pub(crate) fn fresh(fd: i32) {
     crate::sockstate::fresh(fd);
+    crate::sockfilter::made(fd);
     take_corked(fd);
 }
 
@@ -3245,7 +3306,7 @@ fn passcred_socket(fd: i32, on: bool) {
 /// them out (permuted, the same to every process), which each end of a
 /// connection sees the other way round.
 #[cfg(target_os = "macos")]
-fn socket_ids(fd: i32) -> Option<(u64, u64)> {
+pub(crate) fn socket_ids(fd: i32) -> Option<(u64, u64)> {
     // `struct socket_fdinfo` (792 bytes): `psi.soi_pcb` at 168,
     // `psi.soi_kind` at 256 (`SOCKINFO_UN`, 3, for a Unix socket), and
     // `psi.soi_proto.pri_un.unsi_conn_pcb` at 272.
@@ -3267,7 +3328,7 @@ fn socket_ids(fd: i32) -> Option<(u64, u64)> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn socket_ids(_: i32) -> Option<(u64, u64)> {
+pub(crate) fn socket_ids(_: i32) -> Option<(u64, u64)> {
     None
 }
 
@@ -3822,6 +3883,8 @@ fn disconnect(fd: i32) -> Option<i64> {
     }
     // One IPv6 socket that `IPV6_ADDRFORM` made IPv4 is IPv4 from now on.
     let fam = if v4_viewed(fd) { libc::AF_INET } else { fam };
+    // Its filter and lock, which the socket keeps.
+    let filter = if crate::sockfilter::any() { crate::sockfilter::own_entry(fd) } else { None };
     // SAFETY: plain host calls; `new` is a fresh socket this owns until it
     // takes `fd`'s place.
     unsafe {
@@ -3855,6 +3918,7 @@ fn disconnect(fd: i32) -> Option<i64> {
         s.v4_view = false;
         s.memberships.clear();
     });
+    crate::sockfilter::replaced(fd, filter);
     take_corked(fd);
     Some(0)
 }
@@ -5269,8 +5333,9 @@ fn send_control(
     to: Option<&[u8]>,
 ) -> Result<Option<crate::scm::Prepared>, i32> {
     if len == 0 {
-        return creds_for(fd, to)
-            .map_or(Ok(None), |c| crate::scm::prepare(&[], Some(c), false).map(Some));
+        return creds_for(fd, to).map_or(Ok(None), |c| {
+            crate::scm::prepare(&[], Some(c), crate::scm::Peer::Fwe).map(Some)
+        });
     }
     let ctl = uaccess::read_bytes(control, (len as usize).min(64 * 1024))?;
     if !is_unix(fd) {
@@ -5285,7 +5350,12 @@ fn send_control(
     if out.fds.is_empty() && creds.is_none() {
         return Ok(None);
     }
-    crate::scm::prepare(&out.fds, creds, host_peer(fd)).map(Some)
+    let peer = match host_peer(fd) {
+        false => crate::scm::Peer::Fwe,
+        true if peer_is_display(fd) => crate::scm::Peer::Display,
+        true => crate::scm::Peer::Host,
+    };
+    crate::scm::prepare(&out.fds, creds, peer).map(Some)
 }
 
 /// Check the source an IP socket's datagram is sent from, if control data
@@ -5343,6 +5413,21 @@ fn host_peer(fd: i32) -> bool {
         Some(p) => p.host,
         None => live_peer(fd).is_ok_and(|p| p.host),
     }
+}
+
+/// Whether connected Unix socket `fd`'s peer is fwe's display: the name
+/// it listens at is the display's socket ([`crate::display`]).
+#[cfg(not(target_os = "linux"))]
+fn peer_is_display(fd: i32) -> bool {
+    // SAFETY: zeroed bytes are a valid `sockaddr_un`.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    // SAFETY: an address buffer of the length given.
+    if unsafe { libc::getpeername(fd, (&raw mut addr).cast(), &mut len) } != 0 {
+        return false;
+    }
+    let path: Vec<u8> = addr.sun_path.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+    crate::display::is_host_socket(&path)
 }
 
 #[cfg(test)]

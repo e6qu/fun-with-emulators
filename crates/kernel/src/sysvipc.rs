@@ -872,6 +872,11 @@ pub(crate) fn thread_reused() {
     THREAD.with(|t| t.borrow_mut().take());
 }
 
+/// Whether the calling thread has a namespace of its own.
+pub fn has_own() -> bool {
+    THREAD.with(|t| t.borrow().is_some())
+}
+
 /// Make `ipc` this thread's own (`Some`), or the process's again (`None`).
 #[cfg_attr(
     target_os = "macos",

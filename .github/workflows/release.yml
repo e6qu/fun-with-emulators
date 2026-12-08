@@ -1,8 +1,10 @@
 name: Release
 
 # A release: fwe built for Apple Silicon, signed with the entitlements in
-# hypervisor.entitlements under the hardened runtime, checked by running an
-# Alpine image, and published with its SHA-256 on the tag's release page;
+# hypervisor.entitlements under the hardened runtime, and its sound server
+# (fwe-sound) with those in sound.entitlements, checked by running an
+# Alpine image, and its display (fwe-display) under the hardened runtime,
+# and published with its SHA-256 on the tag's release page;
 # beside it, the two builds of gVisor's runsc --gvisor runs (upstream and
 # the 16 KiB port, by tools/gvisor/build.py with this fwe), as archives
 # named for fwe's version with a file of their SHA-256s, which fwe checks
@@ -30,6 +32,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - hypervisor.entitlements
+      - sound.entitlements
 
 permissions:
   contents: write
@@ -40,7 +43,7 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-      - run: cargo build --release --locked -p fwe
+      - run: cargo build --release --locked -p fwe -p fwe-sound -p fwe-display
       - name: Sign
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
@@ -71,11 +74,15 @@ jobs:
             --entitlements hypervisor.entitlements target/release/fwe
           codesign --verify --strict --verbose=2 target/release/fwe
           codesign -d --entitlements - target/release/fwe
+          codesign --sign "$identity" --force --options runtime "$timestamp" \
+            --entitlements sound.entitlements target/release/fwe-sound
+          codesign --verify --strict --verbose=2 target/release/fwe-sound
+          codesign --sign "$identity" --force --options runtime "$timestamp" target/release/fwe-display
+          codesign --verify --strict --verbose=2 target/release/fwe-display
       - name: Check it runs an image
         run: |
           target/release/fwe --pull alpine:3.24 "$RUNNER_TEMP/alpine"
-          root="$RUNNER_TEMP/alpine"
-          out=$(env -i PATH=/usr/bin:/bin target/release/fwe --root "$root" "$root/bin/sh" -c 'echo ok')
+          out=$(env -i PATH=/usr/bin:/bin target/release/fwe -r "$RUNNER_TEMP/alpine" sh -c 'echo ok')
           test "$out" = ok
       - uses: actions/setup-go@v5
         with:
@@ -106,7 +113,8 @@ jobs:
           cat "gvisor-dist/v$version/fwe-$version-gvisor.sha256"
       - name: Check --gvisor fetches and runs them
         run: |
-          root="$RUNNER_TEMP/alpine"
+          # The userland's root filesystem.
+          root="$RUNNER_TEMP/alpine/alpine"
           out=$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP/home" \
             FWE_GVISOR_RELEASES="file://$PWD/gvisor-dist" \
             target/release/fwe --gvisor --root "$root" /bin/sh -c 'echo ok; uname -r')
@@ -118,7 +126,8 @@ jobs:
           [ "$GITHUB_REF_TYPE" = tag ] || version="0.0.0-${GITHUB_SHA::7}"
           name="fwe-$version-macos-arm64"
           mkdir -p "dist/$name"
-          cp target/release/fwe tools/fwe-fetch LICENSE README.md "dist/$name/"
+          cp target/release/fwe target/release/fwe-sound target/release/fwe-display tools/fwe-fetch \
+            LICENSE README.md "dist/$name/"
           # ditto keeps the signature; zip, as notarytool takes.
           (cd dist && ditto -c -k --keepParent "$name" "$name.zip")
           echo "name=$name" >> "$GITHUB_OUTPUT"

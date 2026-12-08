@@ -810,6 +810,22 @@ pub fn record() -> Held {
     h
 }
 
+/// What guest address `addr` is in, for a report: the file mapped there
+/// and the offset in it, or the kind of memory and its mapping's bounds.
+pub fn describe(addr: u64) -> String {
+    let h = record();
+    let Some(p) = h.areas_in(addr, addr + 1).into_iter().next() else {
+        return "nothing mapped".into();
+    };
+    let a = &p.value;
+    let off = a.file_offset() + (addr - p.start);
+    match &a.object.name {
+        Name::Path(path) => format!("{}+{off:#x}", String::from_utf8_lossy(path)),
+        Name::Exe => format!("the program+{off:#x}"),
+        kind => format!("{kind:?} {:#x}-{:#x} prot {}", p.start, p.end, a.prot),
+    }
+}
+
 /// The guest mapped `[start, start + len)` with `prot` (`shared` or
 /// private), nothing named, `fresh` where nothing was (not `MAP_FIXED`):
 /// as [`Record::mapped`], but kept apart until something looks, without

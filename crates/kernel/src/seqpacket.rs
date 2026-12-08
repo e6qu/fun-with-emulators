@@ -16,6 +16,11 @@
 //!   direction: a mutex for the threads of a process, and between
 //!   processes that share the socket a lock in memory every fwe process
 //!   maps ([`Exclusive`]), so that no two interleave or split a frame.
+//!   The locks are held only while a frame goes: a receive waits for one
+//!   to be there, and a send for room for its frame, holding neither, and
+//!   a nonblocking call waits out a taker's lock, as Linux's does its
+//!   socket's. `EAGAIN` says only that there is no message, or no room,
+//!   which a program waiting for epoll's next edge relies on.
 
 use crate::fdmarks::{self, Mark};
 use crate::host::{self, last_error};
@@ -112,12 +117,11 @@ struct Exclusive {
 }
 
 impl Exclusive {
-    /// Take the lock of socket `fd` for `way`, waiting for it unless
-    /// `nonblock`: `EAGAIN` if another process holds it and `nonblock`,
-    /// `EINTR` if a signal came first.
-    fn take(fd: i32, way: Way, nonblock: bool) -> Result<Exclusive, i32> {
+    /// Take the lock of socket `fd` for `way`, waiting for it: `EINTR` if
+    /// a signal came first.
+    fn take(fd: i32, way: Way) -> Result<Exclusive, i32> {
         let key = (inode(fd), way as u64);
-        let held = crate::keylock::lock(crate::procstore::Area::SeqPacketLocks, key, !nonblock)?;
+        let held = crate::keylock::lock(crate::procstore::Area::SeqPacketLocks, key, true)?;
         Ok(Exclusive { _held: held })
     }
 }
@@ -148,6 +152,10 @@ fn nonblocking(fd: i32, host_flags: i32) -> bool {
     host_flags & libc::MSG_DONTWAIT != 0
         || unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0
 }
+
+/// How long a blocking send waits before it looks again for room for its
+/// whole frame, while there is room for some of it.
+const ROOM_NAP_NS: i64 = 200_000;
 
 /// Wait until `fd` is ready for `events`; `Err` when a signal came first.
 fn wait(fd: i32, events: i16) -> Result<(), ()> {
@@ -184,22 +192,35 @@ pub fn send(
     }
     let nonblock = nonblocking(fd, host_flags);
     let lock = lock_of(fd);
-    let _held = if nonblock {
-        match lock.try_lock() {
-            Ok(g) => g,
-            Err(_) => return err(errno::EAGAIN),
-        }
-    } else {
-        lock.lock().unwrap_or_else(|e| e.into_inner())
-    };
-    let _between = match Exclusive::take(fd, Way::Send, nonblock) {
-        Ok(x) => x,
-        Err(e) => return err(e),
-    };
     let total = HEADER + len;
-    if nonblock && !has_room(fd, total) {
-        return err(errno::EAGAIN);
-    }
+    let (_held, _between) = loop {
+        let held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let between = match Exclusive::take(fd, Way::Send) {
+            Ok(x) => x,
+            Err(e) => return err(e),
+        };
+        // (`has_room` sets the socket's low-water mark: only under the
+        // lock.)
+        if has_room(fd, total) {
+            break (held, between);
+        }
+        if nonblock {
+            return err(errno::EAGAIN);
+        }
+        drop((between, held));
+        // Waited for holding nothing. With room for some of the frame, the
+        // reader is draining: looked at again soon; with none, waited for.
+        let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+        // SAFETY: one valid pollfd; no wait.
+        if unsafe { libc::poll(&mut p, 1, 0) } > 0 {
+            if crate::thread::wait_ends() {
+                return err(errno::EINTR);
+            }
+            crate::thread::nap_ns(ROOM_NAP_NS);
+        } else if wait(fd, libc::POLLOUT).is_err() {
+            return err(errno::EINTR);
+        }
+    };
     let header = (len as u32).to_le_bytes();
     let mut frame = vec![libc::iovec { iov_base: header.as_ptr() as *mut _, iov_len: HEADER }];
     frame.extend_from_slice(iov);
@@ -215,7 +236,8 @@ pub fn send(
         return last_error();
     }
     // A frame is never left half sent: the rest goes, waiting for room
-    // (only a blocking send gets here with any of it left).
+    // (there was room for all of it: none is left but when the host sent
+    // less than it had room for).
     while (sent as usize) < total {
         let mut skip = sent as usize;
         let rest: Vec<libc::iovec> = frame
@@ -345,39 +367,44 @@ pub fn recv(
     let peek = linux_flags & MSG_PEEK != 0;
     let nonblock = nonblocking(fd, host_flags);
     let lock = lock_of(fd);
-    let _held = if nonblock {
-        match lock.try_lock() {
-            Ok(g) => g,
-            Err(_) => return fail(err(errno::EAGAIN)),
-        }
-    } else {
-        lock.lock().unwrap_or_else(|e| e.into_inner())
-    };
-    let _between = match Exclusive::take(fd, Way::Receive, nonblock) {
-        Ok(x) => x,
-        Err(e) => return fail(err(e)),
-    };
     let mut header = [0u8; HEADER];
-    if nonblock {
-        // Only a whole frame is a message to take now.
+    let (_held, _between) = loop {
+        // A blocking receive waits for something to take holding nothing.
+        if !nonblock && wait(fd, libc::POLLIN).is_err() {
+            return fail(err(errno::EINTR));
+        }
+        let held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let between = match Exclusive::take(fd, Way::Receive) {
+            Ok(x) => x,
+            Err(e) => return fail(err(e)),
+        };
         // SAFETY: a valid buffer.
         let n = unsafe {
             libc::recv(fd, header.as_mut_ptr().cast(), HEADER, libc::MSG_PEEK | libc::MSG_DONTWAIT)
         };
         if n < 0 {
+            if !nonblock && host::last_errno().is(libc::EAGAIN) {
+                // Another receiver took what there was.
+                continue;
+            }
             return fail(last_error());
         }
         if n == 0 {
             return eof();
         }
-        let mut ready: libc::c_int = 0;
-        // SAFETY: a valid out-parameter.
-        unsafe { libc::ioctl(fd, libc::FIONREAD, &mut ready) };
-        let len = u32::from_le_bytes(header) as usize;
-        if len <= MAX && ((n as usize) < HEADER || (ready as usize) < HEADER + len) {
-            return fail(err(errno::EAGAIN));
+        if nonblock {
+            // Only a whole frame is a message to take now. (A blocking
+            // receive takes one begun: its sender is sending the rest.)
+            let mut ready: libc::c_int = 0;
+            // SAFETY: a valid out-parameter.
+            unsafe { libc::ioctl(fd, libc::FIONREAD, &mut ready) };
+            let len = u32::from_le_bytes(header) as usize;
+            if len <= MAX && ((n as usize) < HEADER || (ready as usize) < HEADER + len) {
+                return fail(err(errno::EAGAIN));
+            }
         }
-    }
+        break (held, between);
+    };
     // The frame's length (and the descriptors sent with it).
     let (len, controllen, cflags) = match read_exact(fd, &mut header, control, peek, false) {
         Ok((n, ..)) if n < HEADER => return eof(),
@@ -433,4 +460,93 @@ pub fn read(fd: i32, iov: &[libc::iovec]) -> i64 {
 /// `write`/`writev` of a `SOCK_SEQPACKET` socket: one message.
 pub fn write(fd: i32, iov: &[libc::iovec]) -> i64 {
     send(fd, iov, (std::ptr::null_mut(), 0), 0)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// A seqpacket pair of fwe's, the second end nonblocking if asked.
+    fn pair(nonblocking: bool) -> (i32, i32) {
+        let mut sv = [0; 2];
+        // SAFETY: a valid out-parameter.
+        let made =
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) };
+        assert_eq!(made, 0);
+        make(sv[0]);
+        make(sv[1]);
+        if nonblocking {
+            // SAFETY: plain host calls on a descriptor of this test's.
+            unsafe {
+                libc::fcntl(
+                    sv[1],
+                    libc::F_SETFL,
+                    libc::fcntl(sv[1], libc::F_GETFL) | libc::O_NONBLOCK,
+                )
+            };
+        }
+        (sv[0], sv[1])
+    }
+
+    fn close(fds: (i32, i32)) {
+        // SAFETY: descriptors of this test's.
+        unsafe {
+            libc::close(fds.0);
+            libc::close(fds.1);
+        }
+    }
+
+    /// Receive into a buffer of `n` bytes: the result and the bytes.
+    fn receive(fd: i32, n: usize) -> (i64, Vec<u8>) {
+        let mut buf = vec![0u8; n];
+        let iov = [libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: n }];
+        let r = read(fd, &iov);
+        buf.truncate(r.max(0) as usize);
+        (r, buf)
+    }
+
+    /// A nonblocking receive that finds the socket's lock held, with a
+    /// message there, waits for the lock and takes the message: `EAGAIN`
+    /// would leave a program waiting for an epoll edge that has come.
+    #[test]
+    fn a_nonblocking_receive_waits_out_a_held_lock() {
+        let (a, b) = pair(true);
+        let msg = [libc::iovec { iov_base: b"hello".as_ptr() as *mut _, iov_len: 5 }];
+        assert_eq!(write(a, &msg), 5);
+        let held = Exclusive::take(b, Way::Receive).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let t = std::thread::spawn(move || tx.send(receive(b, 16)).unwrap());
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "taken under a held lock");
+        drop(held);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), (5, b"hello".to_vec()));
+        t.join().unwrap();
+        // With nothing there, `EAGAIN` at once.
+        assert_eq!(receive(b, 16).0, err(errno::EAGAIN));
+        close((a, b));
+    }
+
+    /// A blocking receive waiting for a message holds no lock: another
+    /// taker gets the lock meanwhile, and the message, once sent, reaches
+    /// the waiter.
+    #[test]
+    fn a_receive_waiting_for_a_message_holds_no_lock() {
+        let (a, b) = pair(false);
+        let (tx, rx) = mpsc::channel();
+        let t = std::thread::spawn(move || tx.send(receive(b, 16)).unwrap());
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "a message from nowhere");
+        let (taken_tx, taken) = mpsc::channel();
+        let taker = std::thread::spawn(move || {
+            let x = Exclusive::take(b, Way::Receive).map(drop);
+            taken_tx.send(x).unwrap();
+        });
+        assert_eq!(taken.recv_timeout(Duration::from_secs(5)).unwrap(), Ok(()));
+        taker.join().unwrap();
+        let msg = [libc::iovec { iov_base: b"there".as_ptr() as *mut _, iov_len: 5 }];
+        assert_eq!(write(a, &msg), 5);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), (5, b"there".to_vec()));
+        t.join().unwrap();
+        close((a, b));
+    }
 }

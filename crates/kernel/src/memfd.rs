@@ -44,9 +44,27 @@ pub fn create(name: &[u8], flags: u64, creds: &Creds) -> i64 {
     }
 }
 
-/// The name of the memfd `fd` is open on, if it is one.
+/// The name of the memfd `fd` is open on, if it is one (not a dma-buf).
 pub fn name(fd: i32) -> Option<Vec<u8>> {
     imp::name(fd)
+}
+
+/// A new file of `len` bytes for a dma-buf ([`crate::dmabuf`]): a memfd
+/// that is marked as one, of a size that stays, open for reading and
+/// writing on a descriptor of fwe's own (out of the guest's range).
+pub fn create_dmabuf(len: u64, creds: &Creds) -> Result<i32, i32> {
+    imp::create_dmabuf(len, creds)
+}
+
+/// The name of the dma-buf `fd` is open on (`DMA_BUF_SET_NAME`'s, empty
+/// before one is set), if it is one.
+pub fn dmabuf_name(fd: i32) -> Option<Vec<u8>> {
+    imp::dmabuf_name(fd)
+}
+
+/// Name the dma-buf `fd` is open on `name`.
+pub fn set_dmabuf_name(fd: i32, name: &[u8]) -> Result<(), i32> {
+    imp::set_dmabuf_name(fd, name)
 }
 
 /// `F_GET_SEALS`.
@@ -99,6 +117,19 @@ mod imp {
         Some(rest.strip_suffix(b" (deleted)").unwrap_or(rest).to_vec())
     }
 
+    pub fn create_dmabuf(_len: u64, _creds: &Creds) -> Result<i32, i32> {
+        // fwe makes no GPU memory on a Linux host.
+        Err(errno::ENODEV)
+    }
+
+    pub fn dmabuf_name(_fd: i32) -> Option<Vec<u8>> {
+        None
+    }
+
+    pub fn set_dmabuf_name(_fd: i32, _name: &[u8]) -> Result<(), i32> {
+        Err(errno::ENOTTY)
+    }
+
     pub fn get_seals(fd: i32) -> i64 {
         // SAFETY: plain host call.
         let r = unsafe { libc::fcntl(fd, libc::F_GET_SEALS) };
@@ -126,6 +157,10 @@ mod imp {
     /// first byte is NUL), so none sees or changes it.
     pub const NAME: &[u8] = b"\0memfd.name";
 
+    /// The attribute a dma-buf's file has in place of a memfd's name,
+    /// holding the dma-buf's name.
+    pub const DMABUF: &[u8] = b"\0memfd.dmabuf";
+
     /// The count of files in the filesystem of memfds when this process
     /// last swept it: it sweeps again once there are twice as many.
     static SWEPT_AT: AtomicU64 = AtomicU64::new(0);
@@ -136,6 +171,41 @@ mod imp {
         mode: u32,
         seals: u32,
         creds: &Creds,
+    ) -> Result<i32, i32> {
+        create_as(NAME, name, 0, cloexec, mode, seals, creds, false)
+    }
+
+    pub fn create_dmabuf(len: u64, creds: &Creds) -> Result<i32, i32> {
+        let seals = fcntl::F_SEAL_SHRINK | fcntl::F_SEAL_GROW | fcntl::F_SEAL_SEAL;
+        create_as(DMABUF, b"", len, true, 0o600, seals, creds, true)
+    }
+
+    pub fn dmabuf_name(fd: i32) -> Option<Vec<u8>> {
+        let file = desc::of(fd)?;
+        file.fs().ok()?.lock().ok()?.xattr(file.ino, DMABUF).ok()
+    }
+
+    pub fn set_dmabuf_name(fd: i32, name: &[u8]) -> Result<(), i32> {
+        let file = desc::of(fd).ok_or(errno::ENOTTY)?;
+        let fs = file.fs()?;
+        let mut t = fs.lock()?;
+        t.xattr(file.ino, DMABUF).map_err(|_| errno::ENOTTY)?;
+        t.set_xattr(file.ino, DMABUF, Some(name))
+    }
+
+    /// A new memfd, its name `name` held in attribute `attribute`, `len`
+    /// bytes long (before its seals hold), on a descriptor of fwe's own if
+    /// `aside`.
+    #[allow(clippy::too_many_arguments)]
+    fn create_as(
+        attribute: &[u8],
+        name: &[u8],
+        len: u64,
+        cloexec: bool,
+        mode: u32,
+        seals: u32,
+        creds: &Creds,
+        aside: bool,
     ) -> Result<i32, i32> {
         let fs = sfs::memfds()?;
         // Not counted as open for writing, as Linux's `alloc_file_pseudo`
@@ -162,8 +232,9 @@ mod imp {
             // descriptor counts.
             let made = t
                 .hold(ino, crate::sysvipc::me(), &[(id, 1)])
-                .and_then(|_| t.set_seals(ino, seals))
-                .and_then(|()| t.set_xattr(ino, NAME, Some(name)));
+                .and_then(|_| if len > 0 { t.truncate(ino, len) } else { Ok(()) })
+                .and_then(|()| t.set_seals(ino, seals))
+                .and_then(|()| t.set_xattr(ino, attribute, Some(name)));
             if let Err(e) = made {
                 let _ = t.hold(ino, crate::sysvipc::me(), &[]);
                 return Err(e);
@@ -172,7 +243,9 @@ mod imp {
         };
         let flags = fcntl::O_RDWR | if cloexec { fcntl::O_CLOEXEC } else { 0 };
         let file = File { fs: fs.id, ino };
-        desc::open(file, flags, id).inspect_err(|_| {
+        let opened =
+            if aside { desc::open_aside(file, flags, id) } else { desc::open(file, flags, id) };
+        opened.inspect_err(|_| {
             if let Ok(mut t) = fs.lock()
                 && let Ok(gone) = t.hold(ino, crate::sysvipc::me(), &[])
                 && let Some(o) = gone.data

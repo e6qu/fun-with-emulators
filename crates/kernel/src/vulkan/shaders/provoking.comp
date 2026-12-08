@@ -1,0 +1,255 @@
+// fwe's last-vertex index lists (crates/kernel/src/vulkan/provoking.rs):
+// one workgroup for each draw job of a render pass instance, which writes
+// the draw's primitives as a list of 32-bit indices, each primitive
+// starting with the vertex Vulkan's last-vertex mode makes its provoking
+// one (Metal's flat values are the first vertex's), and the draw's
+// VkDrawIndexedIndirectCommand. Compiled by tools/gen-shaders.py.
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x = 256) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words {
+    uint w[];
+};
+
+// A chunk of jobs: its dispatch's arguments (the jobs of the whole chain
+// as groups), the next chunk, then the jobs.
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Chunk {
+    uint groups;
+    uint one_y;
+    uint one_z;
+    uint unused;
+    uint64_t next;
+    uint64_t unused2;
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Job {
+    // The guest's index data at its binding's offset; 0 for a draw that
+    // is not indexed (its indices from fwe's table, only its command
+    // written).
+    uint64_t src;
+    // Where the indices go.
+    uint64_t dst;
+    // The guest's indirect command, 0 for a direct draw (whose command is
+    // the fields below).
+    uint64_t command;
+    // Where the draw's VkDrawIndexedIndirectCommand goes.
+    uint64_t result;
+    // The guest's draw count (vkCmdDraw*IndirectCount), 0 for none.
+    uint64_t count_at;
+    uint count;
+    uint first;
+    uint instances;
+    int vertex_offset;
+    uint first_instance;
+    // Topology (0 triangle list, 1 strip, 2 fan, 3 line list, 4 strip),
+    // index size << 8 (0, 1, 2 or 4), restart << 16, indexed command << 17.
+    uint kind;
+    // How many indices fit at dst.
+    uint capacity;
+    // dst's first index in the buffer bound for the draw.
+    uint dst_first;
+    // Which of a multi-draw's draws this is.
+    uint draw;
+    uint unused3;
+};
+
+const uint CHUNK_HEADER = 32;
+const uint JOB_SIZE = 80;
+const uint CHUNK_JOBS = 818;
+
+layout(push_constant) uniform Push {
+    uint64_t chunk;
+} pc;
+
+shared uint scan[256];
+shared uint s_count;
+shared uint s_first;
+shared uint s_instances;
+shared int s_vertex_offset;
+shared uint s_first_instance;
+shared uint s_last_restart;
+shared uint s_emitted;
+
+uint index_at(uint64_t src, uint size, uint p) {
+    uint64_t at = src + uint64_t(p) * uint64_t(size);
+    uint word = Words(at & ~uint64_t(3)).w[0];
+    if (size == 4) {
+        return word;
+    }
+    uint shift = uint(at & uint64_t(3)) * 8;
+    return size == 2 ? (word >> shift) & 0xffffu : (word >> shift) & 0xffu;
+}
+
+// An inclusive scan of scan[] over the workgroup: a sum, or a maximum.
+void scan_add(uint t) {
+    for (uint d = 1; d < 256; d <<= 1) {
+        barrier();
+        uint v = t >= d ? scan[t - d] : 0;
+        barrier();
+        scan[t] += v;
+    }
+    barrier();
+}
+
+void scan_max(uint t) {
+    for (uint d = 1; d < 256; d <<= 1) {
+        barrier();
+        uint v = t >= d ? scan[t - d] : 0;
+        barrier();
+        scan[t] = max(scan[t], v);
+    }
+    barrier();
+}
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    uint g = gl_WorkGroupID.x;
+    uint64_t chunk = pc.chunk;
+    while (g >= CHUNK_JOBS) {
+        chunk = Chunk(chunk).next;
+        g -= CHUNK_JOBS;
+    }
+    Job job = Job(chunk + CHUNK_HEADER + uint64_t(g) * JOB_SIZE);
+    uint kind = job.kind;
+    uint topology = kind & 0xffu;
+    uint size = (kind >> 8) & 0xffu;
+    bool restart = ((kind >> 16) & 1u) != 0;
+    bool indexed_command = ((kind >> 17) & 1u) != 0;
+    uint verts = topology < 3 ? 3 : 2;
+
+    if (t == 0) {
+        uint count = job.count;
+        uint first = job.first;
+        uint instances = job.instances;
+        int vertex_offset = job.vertex_offset;
+        uint first_instance = job.first_instance;
+        if (job.command != 0) {
+            Words c = Words(job.command);
+            count = c.w[0];
+            instances = c.w[1];
+            first = c.w[2];
+            if (indexed_command) {
+                vertex_offset = int(c.w[3]);
+                first_instance = c.w[4];
+            } else {
+                // A draw that is not indexed: its first vertex is the
+                // offset of fwe's table's indices.
+                vertex_offset = int(first);
+                first = 0;
+                first_instance = c.w[3];
+            }
+        }
+        if (job.count_at != 0 && job.draw >= Words(job.count_at).w[0]) {
+            count = 0;
+        }
+        s_count = count;
+        s_first = first;
+        s_instances = instances;
+        s_vertex_offset = vertex_offset;
+        s_first_instance = first_instance;
+        s_last_restart = 0;
+        s_emitted = 0;
+    }
+    barrier();
+    uint count = s_count;
+
+    if (job.src == 0) {
+        // fwe's table: the draw's primitives, as many as fit.
+        if (t == 0) {
+            uint prims;
+            if (topology == 0) {
+                prims = count / 3;
+            } else if (topology == 3) {
+                prims = count / 2;
+            } else if (topology == 4) {
+                prims = count >= 1 ? count - 1 : 0;
+            } else {
+                prims = count >= 2 ? count - 2 : 0;
+            }
+            Words r = Words(job.result);
+            r.w[0] = min(prims * verts, job.capacity);
+            r.w[1] = s_instances;
+            r.w[2] = job.dst_first;
+            r.w[3] = uint(s_vertex_offset);
+            r.w[4] = s_first_instance;
+        }
+        return;
+    }
+
+    uint64_t src = job.src;
+    uint first = s_first;
+    uint restart_value = size == 4 ? 0xffffffffu : (size == 2 ? 0xffffu : 0xffu);
+    Words dst = Words(job.dst);
+    uint capacity = job.capacity;
+    for (uint base = 0; base < count; base += 256) {
+        uint q = base + t;
+        bool inside = q < count;
+        uint index = inside ? index_at(src, size, first + q) : 0;
+        bool is_restart = restart && inside && index == restart_value;
+        // Where the primitives around q start: after the last restart at
+        // or before it.
+        scan[t] = is_restart ? q + 1 : 0;
+        scan_max(t);
+        uint start = max(scan[t], s_last_restart);
+        barrier();
+        uint k = q - start;
+        bool ends = inside && !is_restart;
+        if (topology == 0) {
+            ends = ends && k % 3 == 2;
+        } else if (topology == 3) {
+            ends = ends && k % 2 == 1;
+        } else if (topology == 4) {
+            ends = ends && k >= 1;
+        } else {
+            ends = ends && k >= 2;
+        }
+        scan[t] = ends ? 1 : 0;
+        scan_add(t);
+        uint slot = s_emitted + scan[t] - (ends ? 1 : 0);
+        uint total = scan[255];
+        if (ends && (slot + 1) * verts <= capacity) {
+            uint at = slot * verts;
+            uint a = index;
+            uint b = index_at(src, size, first + q - 1);
+            if (topology == 0) {
+                // (3i+2, 3i, 3i+1)
+                dst.w[at] = a;
+                dst.w[at + 1] = index_at(src, size, first + q - 2);
+                dst.w[at + 2] = b;
+            } else if (topology == 1) {
+                uint c = index_at(src, size, first + q - 2);
+                // Triangle i = k - 2 of the strip: (i, i+1, i+2) when i is
+                // even, (i, i+2, i+1) when odd; i+2 first, winding kept.
+                dst.w[at] = a;
+                dst.w[at + 1] = (k % 2 == 0) ? c : b;
+                dst.w[at + 2] = (k % 2 == 0) ? b : c;
+            } else if (topology == 2) {
+                // (i+1, i+2, centre) as (i+2, centre, i+1).
+                dst.w[at] = a;
+                dst.w[at + 1] = index_at(src, size, first + start);
+                dst.w[at + 2] = b;
+            } else {
+                dst.w[at] = a;
+                dst.w[at + 1] = b;
+            }
+        }
+        barrier();
+        if (t == 255) {
+            // Thread 255's start takes in every restart so far.
+            s_last_restart = start;
+            s_emitted += total;
+        }
+        barrier();
+    }
+    if (t == 0) {
+        Words r = Words(job.result);
+        r.w[0] = min(s_emitted * verts, capacity);
+        r.w[1] = s_instances;
+        r.w[2] = job.dst_first;
+        r.w[3] = uint(s_vertex_offset);
+        r.w[4] = s_first_instance;
+    }
+}

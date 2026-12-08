@@ -18,8 +18,9 @@
 //!   process only once it has been exec'd (in a fork child, Metal's shader
 //!   compiler is out of reach, and the driver's threads, dispatch queues and
 //!   Metal objects are its parent's). Its copies of its parent's opens fail
-//!   with `ENODEV`, as do its own; its `execve` starts a fresh process
-//!   (`fwe_native`'s `execve`), whose opens work.
+//!   with `ENODEV`; its own first open moves it into a fresh fwe
+//!   ([`crate::moving`]), where the open works, as do the opens of a
+//!   process its `execve` starts.
 
 use crate::fdmarks::{self, Mark};
 use fwe_abi::errno;
@@ -99,12 +100,38 @@ pub fn fd_closed(fd: i32) {
 }
 
 /// The device can be opened: it is there, and this process is not a fork
-/// child.
+/// child. A fork child asks to move into a fresh fwe, where it can
+/// ([`crate::moving::MOVE`]), unless a move failed before.
 pub fn check_open() -> Result<(), i32> {
-    if !present() || FORK_CHILD.load(Relaxed) {
+    if !present() {
         return Err(errno::ENODEV);
     }
+    if FORK_CHILD.load(Relaxed) {
+        return Err(if crate::moving::may_ask() { crate::moving::MOVE } else { errno::ENODEV });
+    }
     Ok(())
+}
+
+/// The opens of the device, for a process moving into a fresh fwe: which
+/// are its parent's, whose calls go on failing there.
+pub fn save_opens(e: &mut crate::snapshot::Enc) {
+    let files = files();
+    e.u64(files.len() as u64);
+    for (&key, f) in files.iter() {
+        e.u32(key);
+        e.bool(f.parents);
+    }
+}
+
+/// The opens [`save_opens`] wrote.
+pub fn load_opens(d: &mut crate::snapshot::Dec) {
+    let n = d.count(5);
+    let mut files = files();
+    for _ in 0..n {
+        let (key, parents) = (d.u32(), d.bool());
+        NEXT_KEY.fetch_max(key + 1, Relaxed);
+        files.insert(key, File { parents });
+    }
 }
 
 /// In a fork child: the opens it has are its parent's, and it has no
@@ -278,7 +305,10 @@ fn run(key: u32, arg: u64) -> i64 {
                 Ok(v) => format!("VkResult {}", v as i32),
                 Err(e) => format!("errno {e}"),
             };
-            crate::trace::note_to_file(&format!("vulkan: {name} failed: {how}"));
+            crate::trace::note_to_file(&format!(
+                "vulkan: {name} failed: {how}{}",
+                asked(index, &w)
+            ));
         }
     }
     match r {
@@ -288,6 +318,39 @@ fn run(key: u32, arg: u64) -> i64 {
         },
         Err(e) => -(e as i64),
     }
+}
+
+/// What a failed command asked, where it is a question whose answer can be
+/// no (an image format's support): its format, type, tiling, usage, flags
+/// and the structures chained to it, by `sType`.
+fn asked(index: usize, w: &[u64; MOST_ARGS]) -> String {
+    use crate::uaccess::read;
+    if index == cmd::vkGetPhysicalDeviceImageFormatProperties {
+        return format!(
+            " (format {}, type {}, tiling {}, usage {:#x}, flags {:#x})",
+            w[1], w[2], w[3], w[4], w[5]
+        );
+    }
+    if index != cmd::vkGetPhysicalDeviceImageFormatProperties2
+        && index != cmd::vkGetPhysicalDeviceImageFormatProperties2KHR
+    {
+        return String::new();
+    }
+    let field = |at: u64| read::<u32>(w[1] + at).unwrap_or(u32::MAX);
+    let mut chained = Vec::new();
+    let mut at = read::<u64>(w[1] + 8).unwrap_or(0);
+    while at != 0 && chained.len() < 16 {
+        chained.push(read::<u32>(at).unwrap_or(u32::MAX));
+        at = read::<u64>(at + 8).unwrap_or(0);
+    }
+    format!(
+        " (format {}, type {}, tiling {}, usage {:#x}, flags {:#x}, chained {chained:?})",
+        field(16),
+        field(20),
+        field(24),
+        field(28),
+        field(32)
+    )
 }
 
 /// The commands run and the time they took, by command, for `FWE_TIMING`.

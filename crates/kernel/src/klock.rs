@@ -238,7 +238,12 @@ impl<P: Platform> KernelLock<P> {
         // the lock: [`crate::fdgroup`].)
         if crate::syscalls::shares(nr) && !crate::fdgroup::active() {
             let shared = self.shared();
-            if let Some(r) = shared.as_ref().and_then(|k| k.dispatch_shared(nr, args)) {
+            let r = match crate::uaccess::args_for_host(nr, args) {
+                Ok(host) => shared.as_ref().and_then(|k| k.dispatch_shared(nr, host)),
+                Err(e) => Some(fwe_abi::err(e)),
+            };
+            crate::uaccess::args_done();
+            if let Some(r) = r {
                 self.finish_holding(shared, regs, nr, &args, r);
                 return;
             }
@@ -356,6 +361,8 @@ impl<P: Platform> KernelLock<P> {
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
     pub fn deliver_pending(&self, regs: &mut Regs) {
+        // A move into a fresh fwe: made here, or waited for ([`crate::moving`]).
+        crate::moving::take_request(regs);
         let mut carried = None;
         loop {
             let met = match self.lock().as_mut() {
@@ -400,7 +407,49 @@ impl<P: Platform> KernelLock<P> {
             }
         }
         let info = crate::signal::fault_info(sig, addr, esr);
-        self.lock().as_mut().is_some_and(|k| k.deliver_to_handler(regs, sig, info, addr, esr))
+        self.lock().as_mut().is_some_and(|k| {
+            // Where the program faulted, before its handler (a crash
+            // reporter's, which re-raises it) hides it.
+            if k.tracer.enabled {
+                let mut note = format!(
+                    "fault: signal {sig} at {addr:#x} ({}), pc {:#x} ({}), lr {:#x} ({}), \
+                     sp {:#x}, esr {}",
+                    crate::maps::describe(addr),
+                    regs.pc,
+                    crate::maps::describe(regs.pc),
+                    regs.x[30],
+                    crate::maps::describe(regs.x[30]),
+                    regs.sp,
+                    esr.map_or_else(|| "none".to_string(), |e| format!("{e:#x}"))
+                );
+                // The program's frame-pointer chain, its return addresses
+                // named by their mappings (read from its memory, which
+                // ends the chain where it is not).
+                let mut frame = regs.x[29];
+                for _ in 0..16 {
+                    if frame == 0 || !frame.is_multiple_of(8) {
+                        break;
+                    }
+                    let (Ok(next), Ok(ret)) = (
+                        crate::uaccess::read::<u64>(frame),
+                        crate::uaccess::read::<u64>(frame + 8),
+                    ) else {
+                        break;
+                    };
+                    let ret = ret & ((1 << 48) - 1);
+                    let _ = std::fmt::Write::write_fmt(
+                        &mut note,
+                        format_args!("\n  called from {ret:#x} ({})", crate::maps::describe(ret)),
+                    );
+                    if next <= frame {
+                        break;
+                    }
+                    frame = next;
+                }
+                k.tracer.note(&note);
+            }
+            k.deliver_to_handler(regs, sig, info, addr, esr)
+        })
     }
 
     /// A system call's entry stop (`entry`) or exit stop, if the tracer

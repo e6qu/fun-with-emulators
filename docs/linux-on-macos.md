@@ -70,11 +70,11 @@ the first three differently and share the rest:
 |---|---|---|
 | Runs | every PIE; `ET_EXEC` images linked at or above 4 GiB; static ones linked below it whose link kept its relocations (moved) | other non-PIE executables linked below 4 GiB; under `--vm`, every program of the run |
 | Guest code | in the `fwe` process, a few instructions rewritten ([Which instructions get translated](#which-instructions-get-translated-and-how)); code made at run time translated | unmodified, at EL0 in a Hypervisor.framework VM with an address space of its own ([How the VM is used](#how-the-vm-is-actually-used)) |
-| Page size the guest sees | 16 KiB (the host's) | 4 KiB |
+| Page size the guest sees | 16 KiB (the host's); 4 KiB for a program linked for them ([4 KiB pages](#4-kib-pages)) | 4 KiB |
 | Guest addresses | host addresses | host addresses, except fixed-address ranges outside the memory set aside for the VM (the *slab*), such as a low-linked image, which are translated |
 | A system call | a function call into fwe's gate | a VM exit |
 | Host signals reach the guest | the handler rewrites the interrupted guest context | the handler stops the vCPU, the run loop delivers |
-| Pointer arguments | copies that fail with `EFAULT` rather than crash | checked against the guest's mappings, turned into host addresses ([Pages and translation](#pages-and-translation)) |
+| Pointer arguments | copies that fail with `EFAULT` rather than crash; with 4 KiB pages, also checked against the guest's mappings and turned into addresses of fwe's view of its memory | checked against the guest's mappings, turned into host addresses ([Pages and translation](#pages-and-translation)) |
 | The `mmap` family | host `mmap`, `mprotect`, `munmap` at the guest's addresses | the slab's pages and fwe's stage-1 page tables; a `MAP_SHARED` segment is a host `mmap` |
 | A new thread | a host thread | a host thread with a vCPU of its own |
 | `fork`, `vfork` | host `fork` ([fork](#fork)) | a fresh fwe process, sent the parent's memory and kernel state |
@@ -107,7 +107,11 @@ The guest sees the 4 GiB as `vm.mmap_min_addr`, the lowest address a
 mapping can be at ([Security](#security)). macOS maps nothing between
 4 GiB and fwe's own image, which ASLR slides some way above 4 GiB; to the
 guest that space is the host's, as below 4 GiB: a fixed mapping there is
-`ENOMEM`, and `MAP_FIXED_NOREPLACE` finds it taken (`EEXIST`).
+`ENOMEM`, and `MAP_FIXED_NOREPLACE` finds it taken (`EEXIST`). A process
+refused memory below 4 GiB that then ends with a status other than 0, as
+Wine does, is told on standard error that such a program runs in fwe's
+VM (`fwe --vm`); one that maps elsewhere and goes on, as HotSpot does
+with its heap's first choice, is told nothing.
 
 A static `ET_EXEC` program linked below 4 GiB still runs natively, moved
 1 TiB higher (a multiple of 4 GiB), when its link kept its relocations
@@ -125,7 +129,7 @@ changed to match: 64-bit pointers in data, addresses built in code from
 ### How fwe decides
 
 A non-PIE executable whose lowest loaded page lies below 4 GiB, and that
-cannot be moved above it, runs in the VM (`vm_reason` in
+cannot be moved above it or is linked for 4 KiB pages, runs in the VM (`vm_reason` in
 `crates/native/src/lib.rs`; `--strace` says why); every other program
 runs natively:
 
@@ -136,7 +140,7 @@ flowchart TD
     elf -- "ET_DYN (PIE)" --> native["native: placed two thirds<br/>up the address space"]
     elf -- "ET_EXEC" --> where{"lowest page<br/>below 4 GiB?"}
     where -- no --> native2["native: at its link address"]
-    where -- yes --> moves{"static,<br/>relocations kept?"}
+    where -- yes --> moves{"static, relocations kept,<br/>16 KiB pages or more?"}
     moves -- yes --> native3["native: moved 1 TiB higher"]
     moves -- no --> vm["VM: Hypervisor.framework"]
 ```
@@ -147,6 +151,8 @@ flowchart TD
 | static PIE | `musl-gcc -static-pie`, Rust's `+crt-static` with PIE | native |
 | static non-PIE linked at or above 4 GiB | fwe's test guests, linked at 1 TiB (`--image-base=0x10000000000`) | native |
 | static non-PIE linked below 4 GiB, relocations kept (`--emit-relocs`) | fwe's `lowlinked` test guest, at `0x200000` | native, moved |
+| PIE linked for 4 KiB pages (`-z max-page-size=4096`) | fwe's `smallpages` test guest | native, with 4 KiB pages |
+| non-PIE linked for 4 KiB pages below 4 GiB | | VM |
 | non-PIE linked below 4 GiB, dynamic | Debian's `python3.13` and GCC, at `0x400000` | VM |
 | non-PIE linked below 4 GiB, static, no relocations kept | static Go programs at `0x10000`; fwe's `rust-low` test guests | VM |
 
@@ -156,8 +162,8 @@ twice: at 1 TiB to run natively, and at the toolchain's default address
 (`target/guests/rust-low`) to run in the VM.
 
 - `fwe --vm` runs every program of the run in the VM (each fwe it starts
-  gets `--vm` too), for programs that need 4 KiB pages, such as Wine; a
-  PIE is then placed in the slab.
+  gets `--vm` too), for programs that need memory below 4 GiB, such as
+  Wine; a PIE is then placed in the slab.
 - With no VM (fwe without the hypervisor entitlement, or a Mac without
   hardware virtualization, `kern.hv_support`, and no stand-in), a
   low-linked program given to fwe fails with a message saying so and
@@ -845,7 +851,7 @@ software stand-in for Hypervisor.framework). `wineboot` makes a prefix,
 `wine cmd /c` runs a batch command, and a C program built for ARM64
 Windows writes, reads and deletes a file, runs threads, has an exception
 taken by a vectored handler, and starts itself as a child process.
-Notepad draws on an X display and takes what is typed into it.
+Notepad draws on fwe's display and takes what is typed into it.
 
 - **Which Wine:** fwe runs only arm64 Linux code, so an arm64 Wine, which
   runs Windows programs built for ARM64. x86 or x64 Windows programs need
@@ -855,9 +861,16 @@ Notepad draws on an X display and takes what is typed into it.
 - **Backend:** Wine is position-independent throughout (the loader,
   `wineserver`, and `wine-preloader`, a static PIE that reserves the low
   ranges Windows programs expect with `MAP_FIXED` before loading the
-  dynamic linker and Wine), so by default it would run natively with
-  16 KiB pages. Windows images assume 4 KiB pages, so Wine runs under
-  `fwe --vm`, where its fixed reservations are backed by slab memory
+  dynamic linker and Wine), so fwe runs it natively unless told
+  otherwise. Natively, fwe gives it 16 KiB in `AT_PAGESZ`, and Wine
+  keeps Windows' 4 KiB pages itself, as on Linux on Apple Silicon; but it
+  stops at memory below 4 GiB, which it needs and macOS keeps from every
+  arm64 program (its `__PAGEZERO`: one linked with less is killed at
+  launch): Windows' shared user data at 0x7ffe0000
+  (`virtual_alloc_first_teb`: "failed to map the shared user data") and
+  its first thread's block below 2 GiB. So Wine runs under `fwe --vm`
+  ([ROADMAP](../ROADMAP.md), M6 PR 7), where its fixed reservations are
+  backed by slab memory
   ([Address-space layout](#address-space-layout)): each, even
   `PROT_NONE`, takes its size out of the slab (28 GiB on an M1 or M2),
   but host memory only for the pages touched; one reaching past fwe's
@@ -1127,7 +1140,7 @@ flowchart LR
 
 | | Linux | macOS | fwe |
 |---|---|---|---|
-| Page size | 4 KiB on most arm64 kernels; 16 and 64 KiB exist | 16 KiB | native: the host's 16 KiB, reported in `AT_PAGESZ` (the arm64 ABI allows it); VM: 4 KiB |
+| Page size | 4 KiB on most arm64 kernels; 16 and 64 KiB exist | 16 KiB | native: the host's 16 KiB, reported in `AT_PAGESZ` (the arm64 ABI allows it), or 4 KiB for a program linked for them ([4 KiB pages](#4-kib-pages)); VM: 4 KiB |
 | Translation | one stage, the kernel's tables | one stage, XNU's pmap | native: XNU's; VM: fwe's stage 1 and the framework's stage 2 |
 
 Natively, a guest address is a host address. In the VM both stages are
@@ -1151,6 +1164,60 @@ buffer that runs over the edge of a translated range has no single host
 address: a `read`, `write`, `pread64` or `pwrite64` of a file, pipe or
 stream is cut where the range ends, a shorter count the program goes on
 from, as Linux can return; any other such call fails with `EINVAL`.
+
+#### 4 KiB pages
+
+- **Linux:** most arm64 kernels have 4 KiB pages. A program linked for
+  them (its segments aligned to 4 KiB, `-z max-page-size=4096`) maps,
+  protects and unmaps 4 KiB at a time, at any file offset that is a
+  multiple of 4 KiB. Linux on Apple Silicon has 16 KiB pages and cannot
+  run it.
+- **macOS:** `mmap`, `mprotect` and `munmap` take whole 16 KiB pages,
+  and file offsets that are multiples of 16 KiB.
+- **fwe:** a program whose segments are aligned to less than 16 KiB runs
+  natively with 4 KiB pages (`crates/native/src/small.rs`):
+  - `AT_PAGESZ` is 4096, and the address space is 39 bits (512 GiB), a
+    configuration Linux on arm64 has: the program two thirds of the way
+    up, the stack at the top, mappings placed down from below it, each
+    against the one before, as Linux places them.
+  - Each 16 KiB host page holds four guest pages. Private memory
+    (anonymous, or a file's, copied in from any 4 KiB offset) is fwe's
+    own; a shared mapping (of a file or of shared memory) has its host
+    pages to itself, its file offset matching its address within 16 KiB,
+    and fwe places the ones it places so. A layout the program fixes
+    that puts a shared mapping elsewhere, or beside another mapping in a
+    host page, fails with `EINVAL`, its reason noted in the trace.
+  - A host page whose 4 KiB parts' protections differ gets the
+    strictest: what every part allows (read-only beside writable parts
+    is readable). An access a part allows that its host page refuses
+    faults, and fwe carries the instruction out (a load, store or
+    atomic; an exclusive pair as a compare-and-swap) on a second view of
+    the memory, then goes on past it. An exclusive store to a readable
+    page of writable parts fails once, as one can at any time, and the
+    page is inaccessible until such a store succeeds: the program's next
+    try's exclusive load faults too, and fwe carries out the pair.
+  - The second view, 4 TiB above, maps all of the guest's memory
+    readable and writable. fwe's copies of guest memory, and the host
+    calls given guest buffers, go through it after checking the guest's
+    own protections: a `read` into a writable 4 KiB page beside a
+    read-only one fills it, and one into the read-only page fails with
+    `EFAULT`.
+  - The host never runs a guest page: all of the program's code runs by
+    translation ([Code made executable at run time](#code-made-executable-at-run-time-translated)),
+    each block within its 4 KiB page.
+  - A `fork` child makes its own second view, and a `vfork` child shares
+    the memory; a `clone` of the address space into another process
+    (`CLONE_VM` without `CLONE_VFORK`) fails with `EINVAL`. An `execve`
+    to or from such a program starts a fresh fwe.
+- **In the VM, with the reason `--strace` gives:** a program linked for
+  4 KiB pages below 4 GiB (4 KiB pages natively span 512 GiB, below
+  where fwe moves a low-linked program), and, under `--vm`, a program
+  that shares memory at 4 KiB offsets the native layout refuses
+  (upstream gVisor).
+
+Every access to a host page whose parts are writable and not is a fault
+fwe completes, some microseconds each; the benchmarks' rows marked
+"4 KiB pages" measure the calls and faults of such a program.
 
 #### The mmap family
 
@@ -1461,7 +1528,7 @@ the flags and pid arguments need translating:
 | `WCONTINUED` | 8 | `0x10` | translated |
 | `__WALL`, `__WCLONE`, `__WNOTHREAD` | select which children | none | accepted; every child is an fwe process, so they change nothing |
 | a reaper's `wait` | its children and adopted orphans | its children only | its host children, then the orphans fwe recorded for it ([orphans and reapers](#orphans-and-reapers)) |
-| a tracer's `wait` | its tracees' stops and ends | its children only | tracees' stops and ends from their mailboxes first ([ptrace](#ptrace)), then its children as any parent's `wait` finds them (adopted and `CLONE_PARENT` ones too) |
+| a tracer's `wait` | its tracees' stops and ends; a traced child's group stop only as its trace stop | its children only | tracees' stops and ends from their mailboxes first ([ptrace](#ptrace)), then its children as any parent's `wait` finds them (adopted and `CLONE_PARENT` ones too), but for the group stops of those it traces |
 | `waitid(P_PIDFD, fd)` | the process a pidfd names | none | `P_PID` of the host pid the descriptor names; with `PIDFD_NONBLOCK` as `WNOHANG`, `EAGAIN` when nothing changed |
 
 What comes back (the status word, `rusage`, `SIGCHLD`):
@@ -1762,16 +1829,36 @@ other arguments, and Unix-socket names macOS does not support:
 | multicast membership on a TCP socket | refused | as Linux has it: `IP_ADD_MEMBERSHIP`, `IPV6_ADD_MEMBERSHIP` and their drops `EPROTO`; the source and `MCAST_*` options' groups, filter modes and sources kept by fwe and checked as Linux checks them (no multicast reaches one) |
 | `MSG_MORE` | none | a TCP or UDP send's data held back and sent with the next send without it, as one segment or datagram |
 | a later `connect` of a socket whose connect was interrupted or left in progress (`EINPROGRESS`) waits for the connection under way, then returns 0 (or its error); after that, `EISCONN` | `EALREADY` while the connection is made, `EISCONN` once it is | fwe marks the socket connecting and answers a later `connect` (its own rerun after a signal the guest does not see too) as Linux does, waiting for the host's connection if the socket blocks |
-| `connect` to `AF_UNSPEC` | dissolves a datagram socket's peer, reporting an error | a datagram socket's peer forgotten; a TCP socket's connection reset and a fresh host socket put in its place |
+| `connect` to `AF_UNSPEC` | dissolves a datagram socket's peer, reporting an error | a datagram socket's peer forgotten; a TCP socket's connection reset and a fresh host socket put in its place, with the socket's filter and lock |
 | `IPV6_ADDRFORM` | none | an IPv6 socket with an IPv4-mapped peer reports its names as IPv4, and a reset makes it an IPv4 socket |
 | interface requests (`SIOCGIFCONF`, `SIOCGIFFLAGS`, `SIOCGIFADDR`, `SIOCSIFMTU`, ...) | a 32-byte `ifreq`, other flag bits | in an fwe network namespace, answered for `lo`; elsewhere the host's interfaces, `lo0` as `lo`, their flags in Linux's numbering (`IFF_MULTICAST` moved, none for `lo`, `IFF_LOWER_UP` while running), which the guest cannot change (`EPERM`) |
 
 #### Displays
 
 A Linux program draws through an X server (or a Wayland compositor) it
-reaches by a Unix socket. macOS has no Linux display of its own, but runs
-X servers: XQuartz on the screen, Xvfb without one. fwe hands the guest
-the one fwe's own `DISPLAY` names (`crates/kernel/src/x11.rs`):
+reaches by a Unix socket. macOS has no Linux display of its own. fwe's
+display add-on (`fwe-display`, installed beside fwe) is one: a Wayland
+compositor whose windows are the Mac's, with Xwayland, run by fwe in a
+userland of its own (`~/Library/Caches/fwe/xwayland`, made from Alpine's
+image with `apk` under fwe as an X client first connects) as its X
+server `:0` (`crates/kernel/src/display.rs`); a Wayland program's
+selection and an X program's `CLIPBOARD` are the Mac's pasteboard, both
+ways. Where it is installed, a guest's
+`/tmp/.X11-unix/X0` and `/run/user/UID/wayland-0` reach it (unless the
+guest's root has a socket of its own there), and so does `:0`'s abstract
+name `@/tmp/.X11-unix/X0` in the initial network namespace, which it
+holds as a Linux system's X server does: a guest's own X server cannot
+bind it (`EADDRINUSE`) and takes another number, as Weston's Xwayland
+takes `:1`; a guest is given
+`DISPLAY=:0`, `WAYLAND_DISPLAY=wayland-0` and `XDG_RUNTIME_DIR=/run/user/0`
+(its user's, made in its root if missing, `/run/user` open to every user
+as `systemd-logind` makes it), as a Linux session gives them, unless
+fwe's environment names its own; and no host X server is relayed. Both
+sockets are in fwe's directory for the Mac user, and every guest user is
+the Mac user, so a program of any guest user (a browser run as `nobody`)
+is let in, by Xwayland too. Without it, macOS runs X servers (XQuartz on the
+screen, Xvfb without one), and fwe hands the guest the one fwe's own
+`DISPLAY` names (`crates/kernel/src/x11.rs`):
 
 | Linux | macOS | fwe |
 |---|---|---|
@@ -1787,14 +1874,21 @@ the one fwe's own `DISPLAY` names (`crates/kernel/src/x11.rs`):
 
 A Linux program plays sound through a sound server it reaches by a Unix
 socket (PulseAudio, or PipeWire's PulseAudio layer), or through ALSA's
-devices. macOS has neither, but runs PulseAudio (Homebrew's, playing on
-CoreAudio). fwe hands the guest the Mac's server as the system-wide one
-(`crates/kernel/src/pulse.rs`):
+devices. macOS has neither: its sound is CoreAudio's. fwe's sound add-on
+(`fwe-sound`, installed beside fwe, `crates/sound`) is a PulseAudio
+server: it speaks PulseAudio's native protocol, plays on the Mac's
+default output and records from its default input, following the device
+the Mac's settings choose as it changes. Where it is installed, the
+guest's PulseAudio sockets reach it (unless the guest's root has a socket
+of its own there), and no other server is relayed. Without it, macOS
+runs PulseAudio (Homebrew's, playing on CoreAudio), and fwe hands the
+guest that server as the system-wide one (`crates/kernel/src/pulse.rs`):
 
 | Linux | macOS | fwe |
 |---|---|---|
-| a client finds its server by `PULSE_SERVER`, its user's runtime directory, then the system server's socket `/run/pulse/native` | Homebrew's server's socket at `~/.config/pulse/HOST-runtime/native`, or where `PULSE_SERVER` names one | the system server's socket, `/run/pulse/native` or `/var/run/pulse/native`, in any root, reaches the Mac's server: the one fwe's `PULSE_SERVER` names (a Unix socket), else the default one; where fwe's names one, the guest's `PULSE_SERVER` is `unix:/run/pulse/native` |
-| the client's `AUTH`: its cookie, and shared memory and memfds offered for the sound | the server knows a client only by its cookie (it takes no socket credentials), and maps no segment of fwe's | the first packet goes with the Mac user's cookie (fwe's `PULSE_COOKIE`, else `.config/pulse/cookie` in the user's home) and no shared memory offered: the sound travels over the socket; the guest's environment has no `PULSE_COOKIE` of fwe's, a path of the Mac's |
+| a client finds its server by `PULSE_SERVER`, its user's runtime directory (`$XDG_RUNTIME_DIR/pulse/native`), then the system server's socket `/run/pulse/native` | fwe's server's socket, in fwe's directory for the user; without it, Homebrew's server's socket at `~/.config/pulse/HOST-runtime/native`, or where `PULSE_SERVER` names one | the system server's socket (`/run/pulse/native`, `/var/run/pulse/native`) and each user's runtime directory's (`/run/user/UID/pulse/native`), in any root, reach fwe's server. Without it, the system server's socket reaches the Mac's server: the one fwe's `PULSE_SERVER` names (a Unix socket), else the default one. Where fwe's environment names a server, the guest's `PULSE_SERVER` is `unix:/run/pulse/native` |
+| the client's `AUTH`: its cookie, and shared memory and memfds offered for the sound | fwe's server takes any client of its socket, which only the user reaches; Homebrew's knows a client only by its cookie (it takes no socket credentials), and maps no segment of fwe's | fwe's server: the first packet goes as it is, and the server accepts no shared memory: the sound travels over the socket. The Mac's: the first packet goes with the Mac user's cookie (fwe's `PULSE_COOKIE`, else `.config/pulse/cookie` in the user's home) and no shared memory offered. The guest's environment has no `PULSE_COOKIE` of fwe's, a path of the Mac's |
+| a server's sinks and sources: a sink for each output device, its monitor source, a source for each input | the default output and input devices, chosen in System Settings, each of its own format | fwe's server: one sink, `fwe`, on the default output, its monitor `fwe.monitor` exactly what the sink plays, and one source, `fwe.input`, the default input; a stream of any of PulseAudio's sample formats and rates and up to 32 channels, converted to the sink's 32-bit float stereo at 48 kHz, which CoreAudio converts to the device's |
 | ALSA's programs: a device in `/dev/snd`, or ALSA's PulseAudio plugin (`-D pulse`) | no ALSA | no `/dev/snd`: they play through the plugin |
 | PipeWire's programs: the PipeWire daemon, which plays on ALSA or forwards to a PulseAudio server (`libpipewire-module-pulse-tunnel`) | none | the daemon in the guest, with its PulseAudio tunnel to the system server's socket |
 
@@ -1881,8 +1975,9 @@ native one is.
 **`uid_map`, `gid_map`** are written once, with Linux's rules: no
 privilege needed, at most 340 lines, each extent within one of the parent
 namespace's (`EPERM` for any writer), an unprivileged writer its own id
-only, `gid_map` after `setgroups` `deny`. The initial namespace's maps
-read as identity (writes `EPERM`).
+only, `gid_map` after `setgroups` `deny`. A new namespace starts with
+its parent's `setgroups`, and `deny` is never allowed again (`EPERM`).
+The initial namespace's maps read as identity (writes `EPERM`).
 
 **A network namespace** has a loopback interface, down until brought up,
 and the links made in it: veth pairs and bridges
@@ -2274,7 +2369,18 @@ numbers mean nothing there. fwe keeps its own:
   | a command, run by the driver in the process | its arguments packed into words and passed with one ioctl; fwe calls the Mac driver's function for it with them, in the same process, the guest's pointers the driver's to read and write |
   | the driver's descriptors and threads, in the process | the Mac driver's descriptors kept out of the guest's descriptor range; its threads take no signal of the guest's |
   | a swapchain of an X window (xcb, Xlib) | the Mac driver's swapchain of no window; each frame copied to the window with `xcb_put_image` |
+  | a swapchain of a Wayland surface | the Mac driver's swapchain of no window; each frame copied to a `wl_shm` buffer the compositor has released, attached and committed, paced by its frame callbacks in the FIFO modes |
+  | a process forked to use the GPU in (Chromium's GPU process, forked from its zygote) | a host fork child cannot use the Mac's libraries (Metal's shader compiler is out of its reach) until it is exec'd: its first open of the device moves it into a fresh fwe, exec'd in place with its pid, memory, threads and kernel state kept, about 7 ms once ([architecture.md](architecture.md#moving-into-a-fresh-fwe)); its copies of its parent's opens fail with `ENODEV` |
+  | a GPU's DRM device, its primary node `/dev/dri/card0` and render node `/dev/dri/renderD128`, with its device in `/sys`, which libdrm, Mesa and WebKit find a GPU by | fwe's platform device (`fwe-gpu`, of the driver `fwe`), its nodes 226:0 and 226:128, answering as Linux's DRM core does for a driver whose buffers are dma-bufs alone (PRIME handles of them, a process's own), without sync objects or modesetting, whose master is the display (the Mac's); the Vulkan device names them (`VK_EXT_physical_device_drm`), and fwe's `/etc/drirc` names Zink as Mesa's driver for their kernel driver, so Mesa draws OpenGL on the render node with Zink, as Mesa's EGL on Wayland takes it from the display's `linux-dmabuf` feedback |
+  | memory shared as a descriptor (`VK_KHR_external_memory_fd`: opaque descriptors, dma-bufs) | dma-bufs, no opaque descriptor (the Mac's GPU memory is not a descriptor's) |
+  | an image shared as a dma-buf (`VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier`), as GBM, Xwayland's glamor and Wayland programs share their buffers, the kernel ordering the GPU's writes of it by implicit fences | a file of fwe's store sized once, whose one host shared memory object every process maps; the image, of the linear modifier, is the Mac driver's linear image whose Metal texture lies on that memory, uncopied (MoltenVK); a record past its pixels counts each process's submitted and finished GPU work, which other processes' submissions, `DMA_BUF_IOCTL_SYNC` and fwe's display wait for |
+  | sync files: a dma-buf's implicit fences as a descriptor (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, `IMPORT_SYNC_FILE`) and a semaphore's (`VK_KHR_external_semaphore_fd`, `SYNC_FD`), which Zink passes between them at each submission | a pipe of fwe's, polled readable once fwe's thread for the device sees the work done (a fence after it); a semaphore's export waits for the semaphore in a submission of no work, its import signals the semaphore in one once the file is signaled |
+  | a compositor importing a client's dma-buf (`linux-dmabuf`) | fwe's display maps the dma-buf's object as it maps a memfd's pool, and reads its pixels once the GPU's writes are done |
   | robustness2's null descriptors | the Mac driver's, or stand-ins of fwe's where it has none (MoltenVK) |
+  | the lazily allocated memory types of every transient attachment | the Mac driver's, or added by fwe where it leaves them out (MoltenVK, for an input attachment): such an image bound to lazily allocated memory is bound to device-local memory fwe allocates for it |
+  | a primitive's flat values from its last vertex (`VK_EXT_provoking_vertex`) | the Mac driver's, or fwe's where it has only the first (MoltenVK, Metal taking the first vertex's): such a draw is drawn with each primitive's vertices rotated, its last first, the indexed and indirect ones' lists made by a compute shader of fwe's before the render pass |
+  | a vertex shader's outputs captured into buffers (`VK_EXT_transform_feedback`) | the Mac driver's, or fwe's where it has none (MoltenVK): a capture pipeline of fwe's stores each captured output through buffer addresses, from the vertices compute shaders of fwe's unrolled in Vulkan's order before the render pass, and the space, counters and queries they accounted in order |
+  | a SPIR-V shader the Mac's driver translates to Metal | MoltenVK translates it; fwe first rewrites what MoltenVK's translation gets wrong, keeping its meaning (a composite argument passed through a copy of the caller's, an array copied element by element; a location split into components between the vertex and fragment shaders made whole on both sides) |
   | host image copy, as the driver's image format queries report it | offered for an image only as the Mac driver's memory requirements back it: MoltenVK's give a depth-stencil attachment with host transfer no memory type, so fwe reports that unsupported, and reports host transfer as costly where it moves an image out of private memory |
   | the device after `fork` | unusable in the child (macOS's libraries do not work there): its calls `ENODEV` until it calls `execve` |
 
@@ -2716,10 +2822,12 @@ the array goes to the host `poll` with its bits translated as above, and
 the answer is corrected where macOS's differs from Linux's:
 
 - macOS gives `POLLPRI` and `POLLRDBAND` to a regular file, to a pipe
-  holding data and to anything hung up, where Linux gives `POLLPRI` only
-  for a TCP socket's urgent data (NSPR takes it on its pipe for an error,
-  and Firefox's socket thread then remakes the pipe for ever), so fwe
-  asks the host for neither and drops them from its answer.
+  or a terminal holding data and to anything hung up, where Linux gives
+  `POLLPRI` only for a TCP socket's urgent data (NSPR takes it on its
+  pipe for an error, and Firefox's socket thread then remakes the pipe
+  for ever; readline's `select` of a terminal in its exceptional set
+  would count it twice), so fwe asks the host for neither and drops them
+  from its answer.
 - The host's `poll` does not report urgent data, so while it waits the
   thread's kqueue watches each TCP socket asked for `POLLPRI` with
   `EVFILT_EXCEPT`/`NOTE_OOB` (as `epoll` does), and the wait ends when it
@@ -2747,8 +2855,8 @@ the answer is corrected where macOS's differs from Linux's:
   eventfd that can be written is writable (its pipe's read end never is
   to the host).
 
-`pselect6` turns its exception set into `POLLPRI`, so it sees a pipe
-holding data as Linux does, not exceptional; it reads at most 1024
+`pselect6` turns its exception set into `POLLPRI`, so it sees a pipe or
+a terminal holding data as Linux does, not exceptional; it reads at most 1024
 descriptors and fails with `EBADF` for one of fwe's own. Both write back
 the time left unless the personality has `STICKY_TIMEOUTS`.
 
@@ -2842,6 +2950,7 @@ message:
 | netlink socket | the same socket, answered through the same host end, for the namespace it was made in |
 | process descriptor | a kqueue of its own watching the same process (a `PIDFD_THREAD` one of another process's thread watches that process) |
 | `SOCK_SEQPACKET` socket | itself: its buffer size says what it is |
+| an open of a DRM node, a sync file, `/dev/full` | the same open (a node file of fwe's, a pipe), still a DRM node's (its kind, authentication and magic number; none of the sender's buffer handles, which are each process's), a sync file, `/dev/full`: the render node Xwayland sends an X client for DRI3 takes its DRM calls |
 | a file of fwe's store (a memfd, a tmpfs or `/dev/shm` file) | the same open file description of the same file, its offset and flags shared; a process of the host's (an X server: a peer that was no process of fwe's when the connection was made) is handed the shared memory object of the file's data instead, which it maps, writable only if the description allows writing: the file's first extent, which holds all of a file sized before it held data; one grown past it is refused (`EOPNOTSUPP`) |
 
 macOS collects sockets in flight that it finds no process can reach,
@@ -3394,7 +3503,8 @@ sequenceDiagram
         F->>X: SIGINT reset to the host default and raised
         X-->>T: the shell's wait sees death by SIGINT
     else guest ignores SIGINT
-        X->>X: host disposition is SIG_IGN, nothing reaches fwe
+        X->>F: host SIGINT, caught all the same
+        F->>F: dropped as it lands (kept pending while the guest blocks it)
     end
 ```
 
@@ -3409,14 +3519,17 @@ sequenceDiagram
 | Ctrl-T (`VSTATUS`, macOS only): `SIGINFO` to the foreground group | dropped ([Signals with no counterpart](#signals-with-no-counterpart)); once the guest sets its `termios`, which has no such key, Ctrl-T and Ctrl-Y (`VDSUSP`) are disabled (`_POSIX_VDISABLE`) | nothing; with the keys disabled, the character as input |
 | Ctrl-D, Ctrl-S/Ctrl-Q, erase, kill, `VLNEXT` and the rest of canonical editing | done by the host's line discipline as the guest's `termios` sets it | the edited line; `read` returns 0 at end of file |
 | a background job reads (or, with `TOSTOP`, writes) the terminal: `SIGTTIN`/`SIGTTOU` | relayed; a default stop is fwe's, as for `SIGTSTP` | the job stops |
+| a background process changes the terminal (`tcsetpgrp`, `tcsetattr`) or reads it while ignoring or blocking `SIGTTOU`/`SIGTTIN` | the host's terminal checks the host's disposition and mask: a guest's ignored `SIGTTIN`/`SIGTTOU` is the host's `SIG_IGN`, and a blocked one stays blocked on the host | as Linux: the change is made (a shell takes the terminal back after its job ends, its group orphaned as a login shell's is), and a read fails with `EIO` |
 
 #### termios and terminal requests
 
 | Linux | macOS | fwe (`crates/kernel/src/term.rs`, `sys_ioctl`) |
 |---|---|---|
 | `TCGETS`, `TCSETS`/`TCSETSW`/`TCSETSF` | `tcgetattr`, `tcsetattr(TCSANOW / TCSADRAIN / TCSAFLUSH)` | translated field by field |
+| a drain (`TCSETSW`, `TCSETSF`, `TCSBRK`'s `tcdrain`) on a pty: done once the output is in the pty's buffer, never waiting for the other side to read it | `TCSADRAIN`/`TCSAFLUSH`, `tcdrain`: wait until the other side has read all of it | on a pty, Linux's: `TCSETSW` is `TCSANOW`, `TCSETSF` is `TCSANOW` with the input thrown away, `tcdrain` and a break return at once (a shell restoring its settings after a command line goes on to run the command while the terminal has not read the line's echo yet, so a Ctrl-C typed then reaches the command); other terminals drain as the host's do |
+| `TCXONC` (`tcflow`), `TCFLSH` (`tcflush`), `TCSBRK`/`TCSBRKP` (`tcsendbreak`) | `tcflow`, `tcflush`, `tcsendbreak`, their arguments numbered otherwise | the arguments mapped by name; one Linux has not is `EINVAL` |
 | 32-bit flag words | 64-bit `tcflag_t`, other bit positions | each flag both have mapped by name; `CSIZE` mapped |
-| `c_cc[19]` in Linux's order | `c_cc[20]` in another order, with `VSTATUS` and `VDSUSP` | the 16 characters both have mapped by name; a guest's `TCSETS` writes the macOS-only ones as 0, which macOS takes as the NUL character (its "disabled" value is `0xff`) |
+| `c_cc[19]` in Linux's order, a character disabled as 0 | `c_cc[20]` in another order, with `VSTATUS` and `VDSUSP`, a character disabled as `0xff` (`_POSIX_VDISABLE`), 0 being NUL | the 16 characters both have mapped by name, a disabled one as each kernel has it (`VMIN` and `VTIME` are counts, kept as they are); a guest's `TCSETS` disables the macOS-only ones |
 | baud in `c_cflag` | `c_ispeed`/`c_ospeed` | reported as `B38400`; set to 38400 |
 | `TIOCGWINSZ`, `TIOCSWINSZ` | the same | passed through |
 | `TIOCGPGRP`, `TIOCSPGRP` | `tcgetpgrp`, `tcsetpgrp` | the group mapped through the pid namespace; one not in it is `EPERM` |

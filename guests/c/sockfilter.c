@@ -9,8 +9,11 @@
  *   sends (a fork child), on what a new image sends (execve), and on what
  *   is sent to a socket passed to another process (SCM_RIGHTS) whose
  *   sender has let go of it; an eBPF filter counts in a map that the
- *   process sending holds no descriptor of.
- * - TCP: an accepted connection has its listener's filter and lock; bytes
+ *   process sending holds no descriptor of. A socket made where a killed
+ *   process's filtered ones were (the host gives a closed socket's handle
+ *   to the next one made) has no filter.
+ * - TCP: an accepted connection has its listener's filter and lock, kept
+ *   when its connection is dropped (connect to AF_UNSPEC); bytes
  *   it drops are held back (not readable, not received) until it is taken
  *   off; bytes it trims are read in pieces. A listener's filter that drops
  *   SYNs holds a connection back (not writable) until it is taken off and
@@ -92,6 +95,8 @@ int getsockname(int fd, void *addr, socklen_t *len);
 int poll(struct pollfd *fds, unsigned long n, int timeout);
 int fcntl(int fd, int cmd, ...);
 int fork(void);
+int getpid(void);
+int kill(int pid, int sig);
 int waitpid(int pid, int *status, int options);
 int execv(const char *path, char *const argv[]);
 void _exit(int code);
@@ -257,6 +262,30 @@ static void forked(void) {
     drain("from a fork child", sv[1]);
     close(sv[0]);
     close(sv[1]);
+}
+
+/* Sockets made after a process with filtered ones was killed: none has a
+ * filter, whichever of the killed process's handles the host gives it. */
+static void gone(void) {
+    int pid = fork();
+    if (pid == 0) {
+        for (int i = 0; i < 16; i++)
+            attach(socket(AF_UNIX, SOCK_DGRAM, 0), no_x, 4);
+        kill(getpid(), 9);
+    }
+    waitpid(pid, 0, 0);
+    int fds[64], filtered = 0;
+    for (int i = 0; i < 64; i++) {
+        fds[i] = socket(AF_UNIX, SOCK_DGRAM, 0);
+        struct sock_filter back[1];
+        socklen_t l = 0;
+        if (getsockopt(fds[i], SOL_SOCKET, SO_GET_FILTER, back, &l) != 0 || l != 0)
+            filtered++;
+    }
+    for (int i = 0; i < 64; i++)
+        close(fds[i]);
+    printf("made after a filtered process was killed: filtered %d\n", filtered);
+    fflush(0);
 }
 
 /* ... and on what a new image sends, the socket kept across execve. */
@@ -467,6 +496,14 @@ static void tcp(void) {
     struct sock_filter back[10];
     getsockopt(a1, SOL_SOCKET, SO_GET_FILTER, back, &n);
     printf("accepted: filter of %u, locked %d\n", n, get_int(a1, SOL_SOCKET, SO_LOCK_FILTER));
+    /* ... which it keeps when its connection is dropped (AF_UNSPEC). */
+    struct sockaddr_in unspec;
+    memset(&unspec, 0, sizeof unspec);
+    int dropped = connect(a1, &unspec, sizeof unspec) == 0 ? 0 : -errno;
+    n = 0;
+    getsockopt(a1, SOL_SOCKET, SO_GET_FILTER, back, &n);
+    printf("dropped: %d, filter of %u, locked %d\n", dropped, n,
+           get_int(a1, SOL_SOCKET, SO_LOCK_FILTER));
     /* Bytes it drops are held back, until it is taken off. */
     int l2 = listener();
     attach(l2, drop_x, 10);
@@ -710,6 +747,7 @@ int main(int argc, char **argv) {
     }
     options();
     forked();
+    gone();
     exec_kept(argv[0]);
     passed();
     counted();

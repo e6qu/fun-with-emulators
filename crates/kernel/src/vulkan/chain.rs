@@ -26,10 +26,40 @@ pub struct Copies {
 }
 
 impl Copies {
-    /// Copy guest structure `addr` of `size` bytes; its copy's address.
+    /// Copy structure `addr` of `size` bytes, the guest's or one of these
+    /// copies; its copy's address.
     pub fn structure(&mut self, addr: u64, size: usize) -> Result<*mut u8, i32> {
-        let bytes = uaccess::read_bytes(addr, size).map_err(|_| errno::EFAULT)?;
+        let bytes = self.read_bytes(addr, size)?;
         Ok(self.bytes(&bytes))
+    }
+
+    /// The copy of these that `[addr, addr + len)` is in, if one is.
+    fn owned(&self, addr: u64, len: usize) -> Option<*const u8> {
+        let end = addr.checked_add(len as u64)?;
+        self.nodes.iter().find_map(|n| {
+            let start = n.as_ptr() as u64;
+            (addr >= start && end <= start + (n.len() * 8) as u64).then_some(addr as *const u8)
+        })
+    }
+
+    /// `len` bytes at `addr`: of one of these copies, or else the guest's.
+    pub fn read_bytes(&self, addr: u64, len: usize) -> Result<Vec<u8>, i32> {
+        match self.owned(addr, len) {
+            // SAFETY: the range is within one of these copies, alive as
+            // long as `self`.
+            Some(p) => Ok(unsafe { std::slice::from_raw_parts(p, len) }.to_vec()),
+            None => uaccess::read_bytes(addr, len).map_err(|_| errno::EFAULT),
+        }
+    }
+
+    /// The `T` at `addr`: of one of these copies, or else the guest's.
+    pub fn read<T: Copy>(&self, addr: u64) -> Result<T, i32> {
+        match self.owned(addr, size_of::<T>()) {
+            // SAFETY: the range is within one of these copies; the read is
+            // unaligned-safe, and `T` is plain data.
+            Some(p) => Ok(unsafe { p.cast::<T>().read_unaligned() }),
+            None => uaccess::read(addr).map_err(|_| errno::EFAULT),
+        }
     }
 
     /// A copy of `bytes`, aligned for any structure; its address.
@@ -45,7 +75,8 @@ impl Copies {
         p
     }
 
-    /// A copy of the chain from guest address `first` on, keeping the
+    /// A copy of the chain from `first` on (the guest's, or of these
+    /// copies), keeping the
     /// structures `keep` allows of the types fwe knows; the copy's first
     /// structure's address (0 for none).
     pub fn chain(&mut self, first: u64, keep: impl Fn(u32) -> bool) -> Result<u64, i32> {
@@ -55,7 +86,7 @@ impl Copies {
             if at == 0 {
                 break;
             }
-            let header: [u64; 2] = uaccess::read(at).map_err(|_| errno::EFAULT)?;
+            let header: [u64; 2] = self.read(at)?;
             let stype = header[0] as u32;
             if let Some(size) = struct_size(stype).filter(|_| keep(stype)) {
                 kept.push(self.structure(at, size as usize)?);

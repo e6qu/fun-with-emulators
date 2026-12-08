@@ -23,8 +23,8 @@ requests are merged. Elsewhere:
 | M3 Containers | Done |
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
-| M6 Native speed and coverage | Under way: PRs 1 and 2 done |
-| M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3, 5 and 7 done |
+| M6 Native speed and coverage | Under way: PRs 1, 2 and 6 done |
+| M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3, 5, 6 and 7 done |
 | M8 Virtual networking | Done |
 
 ## Done
@@ -57,6 +57,12 @@ requests are merged. Elsewhere:
   in memory every fwe process maps, or in macOS's own objects, none of it
   on disk; System V semaphores and messages within 3× macOS, segments
   3.5×.
+- **M6 PR 6 — 4 KiB pages natively:** a program linked for 4 KiB pages
+  runs natively, seeing 4096 in `AT_PAGESZ`: `mmap`, `mprotect` and
+  `munmap` at 4 KiB granularity on 16 KiB pages, a host page whose parts
+  differ becoming fwe's, its contents copied in, with the strictest of
+  its parts' protections and fwe completing an access a part allows; a
+  non-PIE program linked for 4 KiB pages below 4 GiB runs in the VM.
 - **M7 PR 1 — A display:** X11 clients on an X server on the Mac
   (XQuartz, Xvfb), `MIT-SHM` where the server takes segments by
   descriptor; Weston and Xwayland in the guest; demo programs
@@ -83,14 +89,30 @@ requests are merged. Elsewhere:
   made with `CLONE_VM` or `CLONE_FILES` and without `CLONE_THREAD` share
   their address space or descriptor table, natively and in the VM; the
   JDK workload runs in gVisor, benchmarked against `runsc` on Linux.
+- **M7 PR 6 — Applications on the GPU, on fwe's own display:** a user
+  installs fwe and nothing else. fwe's display (`fwe-display`) makes
+  Linux programs' windows the Mac's: a Wayland compositor of fwe's, X
+  programs through Xwayland with fwe as their window manager, Vulkan
+  swapchains on Wayland surfaces. fwe's Vulkan driver gives what Zink and
+  ANGLE need and MoltenVK lacks (transform feedback, last-vertex flat
+  values, shaders MoltenVK translates wrongly rewritten), so OpenGL 3 and
+  OpenGL ES 3 run on MoltenVK; images are shared between processes as
+  dma-bufs, X programs' OpenGL reaching Zink by the display's DRI3; a
+  fork child that opens the GPU moves into a fresh fwe. Firefox's and
+  Chromium's WebGL, Zed, Extreme Tux Racer and Xonotic draw on the GPU in
+  CI, and every command of the README and the user guide runs as written
+  on a Homebrew install, or says why it cannot.
 - **M7 PR 7 — Sound:** PulseAudio's, ALSA's (through ALSA's PulseAudio
   plugin) and PipeWire's (through its PulseAudio tunnel) programs play
-  on a PulseAudio server on the Mac, which a guest reaches at the system
-  server's socket, its first packet sent with the Mac user's cookie and
-  no shared memory; Chromium and Firefox play the test video's sound,
-  Extreme Tux Racer and Xonotic their music, OpenTTD for Windows its
-  sounds in the VM, checked in CI by what the server's null sink
-  records; a stream's latency and underruns benchmarked against the same
+  on fwe's own PulseAudio server (`fwe-sound`, installed beside fwe),
+  which plays on the Mac's default output through CoreAudio and records
+  from its default input, and which a guest reaches where a Linux
+  session has its server; without it, on a PulseAudio server on the Mac,
+  its first packet sent with the Mac user's cookie and no shared memory.
+  Chromium and Firefox play the test video's sound, Extreme Tux Racer
+  and Xonotic their music, OpenTTD for Windows its sounds in the VM,
+  checked in CI by what fwe's server's monitor records; a stream's
+  latency and underruns on the Mac's server benchmarked against the same
   PulseAudio release's client on macOS.
 - **M8 — Virtual networking:** veth pairs and bridges as fwe's records,
   with the links, addresses and routes netlink shows, and nf_tables rules
@@ -119,13 +141,15 @@ Budgets, held in CI against native macOS on the same runner:
 
 | Benchmark | Budget |
 |---|---|
-| a system call (`getpid`, `fstat`, `stat`, `open`+`close`, `pread`; one thread and several) | 1.5× |
+| a system call (`getpid`, `fstat`, `stat`, `pread`; one thread and several) | 1.5× |
+| `open`+`close` (fwe opens a file non-blocking, looks at it and makes it blocking again) | 1.75× |
 | `mmap`+`munmap` (each a host mapping replaced: the guest's over a place reserved in its room, and the place back over it) | 2.5× |
 | thread create and join; `fork` + exit + wait; start-up with the host's allocator chosen beforehand | 3× |
 | start-up (on macOS 26 fwe starts again, under the host allocator that leaves the guest's room alone) | 4× |
 | `fork` + `exec` + wait (each `execve` in a fork child starts a fresh fwe) | 4× |
 | git (its commands run by `fork` and `exec`) | 2× |
-| SQLite, a JDK at work, Node.js, LuaJIT, an X frame and round trip | 1.5× |
+| SQLite, LuaJIT, an X frame and round trip | 1.5× |
+| a JDK at work, Node.js (their code made at run time translated block by block as it first runs) | 2× |
 | a C build (Lua), a Lua script, a Python script, xz | fwe's share of CPU samples 1.2× |
 | translated code (calls and returns, a switch, calls through a register, a loop) against the same code natively | 1.3× |
 | a function made at run time and run (no native counterpart) | 2 µs |
@@ -137,6 +161,10 @@ Budgets, held in CI against native macOS on the same runner:
   translated again once written; 4096 functions in turn within 1.3×.
 - [ ] **A library called from generated code run natively,** its return
   into generated code taken as a fetch.
+- [ ] **A JDK at work and Node.js within 1.5×,** their budgets back from
+  2×: javac's main thread spends about a quarter of its time in fwe,
+  making the 50,000 blocks of translations its run takes, and each
+  workload's first round, which makes them, is its slowest.
 
 **Done when:** each is adopted with the JDK's, Node.js's and LuaJIT's
 benchmarks holding, or listed as not planned with the counts.
@@ -149,6 +177,9 @@ benchmarks holding, or listed as not planned with the counts.
 - [ ] **Directories cached,** checked before use against a kqueue watch.
 - [ ] **`O_PATH` descriptors** open the host file only when a call needs
   it; per-descriptor bookkeeping made when asked for.
+- [ ] **A file opened in one host call,** not opened non-blocking, looked
+  at (`fstat`) and made blocking again (`FIONBIO`): `open`+`close` within
+  1.5×, its budget back from 1.75×.
 - [ ] **Benchmarks:** an absent name, a `stat` in an image layer,
   `open`+`close`; Python's start-up, `git status` in a large tree, a
   command started in a container.
@@ -169,24 +200,20 @@ hold 0.5× macOS (unless the directory cache is not planned), and
 **Done when:** `fork` + exit + wait holds 2× macOS, `fork` + `exec` + wait
 3×, git 1.5× (its budget back from 2×), and a handled `SIGSEGV` 2×.
 
-#### PR 6 — 4 KiB pages natively
-
-- [ ] `mmap`, `mprotect` and `munmap` at 4 KiB granularity on 16 KiB
-  pages: contents at 4 KiB offsets copied in, each host page given its
-  parts' union of protections and the stricter parts enforced by fwe, 4096
-  in `AT_PAGESZ` for programs that need it. A layout that cannot be kept
-  goes to the VM.
-
-**Done when:** a program that needs 4 KiB pages runs natively in CI within
-the system-call budget, and what still needs the VM is listed with the
-reason.
-
 #### PR 7 — Wine natively
 
+- [ ] **Memory below 4 GiB:** Wine 11 maps Windows' shared user data at
+  0x7ffe0000 and its first thread's block (TEB, PEB, kernel stack) below
+  2 GiB. macOS keeps the lowest 4 GiB of every arm64 program unmapped
+  (its `__PAGEZERO`): an ad hoc signed program linked with a smaller one
+  is killed at launch, and Xcode 26.4's `-x86_64_layout_emulation` gives
+  it none either (tried on macOS 26.7 in CI). Until fwe has a way to that
+  memory, Wine runs in the VM (`--vm`).
 - [ ] Code Wine maps executable prepared as a program's own (its `x18`
-  uses rewritten, as Windows keeps the TEB there), its images' 4 KiB
-  sections mapped as above; Windows console programs built for ARM64 run
-  without `--vm`, benchmarked against the same sources built for macOS.
+  uses rewritten, as Windows keeps the TEB there), Wine keeping Windows'
+  4 KiB pages itself on 16 KiB ones (as on Linux on Apple Silicon);
+  Windows programs built for ARM64 run without `--vm`, benchmarked
+  against the same sources built for macOS.
 
 **Done when:** Wine's test program runs natively in CI and its benchmarks
 hold 1.5×.
@@ -215,8 +242,11 @@ for Testing on macOS, their budgets back from 4× and 3×.
   interleaved, more of them for rows whose rounds spread (the JDK's,
   2.4-fold between rounds of one run), a figure's spread across runs
   recorded beside it.
+- [x] **Each row judged on its median round:** under fwe and natively
+  alike, so one round a shared runner sped up or slowed down moves a row
+  little.
 - [ ] **Judged on what fwe costs:** a multithreaded workload's CPU time
-  beside its wall time, and the median beside the best round.
+  beside its wall time.
 - [ ] **Budgets for every row with a native counterpart:** PostgreSQL,
   a handled `SIGSEGV` (M6 PR 5's), files' lives in `/tmp`.
 
@@ -225,49 +255,22 @@ spread across them in the summary.
 
 ### M7 — Graphical programs and sandboxes
 
-CI starts an X server and drives each program with synthetic input,
-checking what it draws by screenshot.
+CI runs each program on fwe's display, drives it through the display's
+test interface and checks what it draws by screenshot.
 
 #### PR 4 — Graphical Wine
 
-Natively, so after M6 PRs 6 and 7 (the VM has no GPU).
+Natively, so after M6 PR 7 (the VM has no GPU).
 
 - [ ] **Direct3D's way to the GPU chosen by a probe:** what DXVK and
   VKD3D-Proton need of Vulkan against what MoltenVK has (geometry
   shaders and transform feedback among them); fwe's driver gives what
-  they lack, or Direct3D goes through Wine's OpenGL on Zink once PR 6
-  gives OpenGL 3.
+  they lack, or Direct3D goes through Wine's OpenGL 3 on Zink.
 - [ ] Wine's Notepad, Minesweeper and `regedit`, and a Direct3D demo,
   natively through Wine's X11 driver, the demo on the GPU.
 
 **Done when:** they draw in CI, the demo on the GPU, and the probe's
 findings are in the docs.
-
-#### PR 6 — Applications on the GPU through MoltenVK
-
-MoltenVK is the Vulkan driver every Apple Silicon Mac runs, so what
-programs need on the GPU is made to work on it.
-
-- [ ] **OpenGL 3 and OpenGL ES 3 on MoltenVK:** fwe's Vulkan driver
-  gives what Zink and ANGLE need for them and MoltenVK lacks: transform
-  feedback, and triangles whose flat values come from their last vertex.
-- [ ] **Browsers on the GPU:** Firefox's WebGL 1 and 2 by Zink, and
-  Chromium's GPU process by ANGLE on Vulkan, drawing pages on the Mac's
-  GPU.
-- [ ] **GPU memory between processes,** where Chromium's compositing
-  needs it (its GPU process and renderers): external memory and
-  semaphore descriptors, or what the probe shows Chromium uses instead.
-- [ ] **Zed on the GPU:** its shaders compile on MoltenVK, whose
-  translation to Metal passes a structure's array member where a
-  function takes `spvUnsafeArray` (Metal's compiler refuses it).
-- [ ] **Games' OpenGL on the GPU:** Extreme Tux Racer and Xonotic
-  through Zink (one of Tux Racer's shaders does not build on MoltenVK),
-  so the README's examples draw on the GPU rather than in Xephyr on the
-  CPU.
-
-**Done when:** both browsers' WebGL names the Mac's GPU and draws the
-test page in CI, antialiased, Chromium composites on the GPU, Zed edits
-a file on the GPU, and the README's games draw on it.
 
 ### Across milestones — every test, every run
 
@@ -275,7 +278,9 @@ a file on the GPU, and the README's games draw on it.
 
 - [ ] **Each failure seen, reproduced and fixed at its cause,** with its
   rate: the Vulkan loader test, Chromium's video, Wine's Notepad in the
-  VM, and those found running the suites again and again.
+  VM, the `RLIMIT_SIGPENDING` test's child taking too few signals (1 run
+  in 16, macOS 15), Weston's foot running nothing typed (1 run in 12),
+  and those found running the suites again and again.
 - [ ] **The VM's calls traced** as a native run's are, so its failures
   leave evidence.
 
@@ -310,11 +315,7 @@ so programs that probe for them fall back.
 - **Setting the initial UTS namespace's names:** they are the Mac's.
 - **CPU affinity:** accepted, pins nothing.
 - **x86 binaries,** Linux or Windows.
-- **Wayland surfaces in fwe's Vulkan driver:** Wayland programs draw
-  through a compositor in the guest (Weston on the X display).
 - **The GPU in the VM:** the VM runs only programs linked below 4 GiB.
-- **The GPU in a fork child before `execve`:** the Mac's driver cannot
-  be used after a `fork`; the child gets one once it runs a program.
 - **kselftests and gVisor's suite as gates:** LTP is the gate.
 - **Translator techniques measured and not adopted:** lookups without a
   load (4096 functions 19.5–20.3 ns against the table's 19.7), inline

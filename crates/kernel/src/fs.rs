@@ -63,6 +63,12 @@ fn vulkan_name(absolute: &[u8]) -> Option<&[u8]> {
     Some(&absolute[at + b"/etc/vulkan/".len()..])
 }
 
+/// Whether `absolute` names fwe's driconf file (`…/etc/drirc`), where the
+/// GPU is ([`crate::vulkan::files::DRICONF`]).
+fn is_driconf(absolute: &[u8]) -> bool {
+    absolute.ends_with(crate::vulkan::files::DRICONF) && crate::vulkan::device::present()
+}
+
 /// The standard device node `absolute` names in the rootfs's own /dev,
 /// wherever the rootfs is mounted (a sandbox's `pivot_root` puts it under
 /// the new root, its /dev at `<put_old>/dev`): `absolute` is in mount `m`
@@ -152,6 +158,7 @@ fn direct_in(v: &View, dirfd: i32, path: &[u8]) -> Option<Direct> {
         || names.clone().any(|c| c == b"..")
         || first == b".."
         || vulkan_name(path).is_some()
+        || is_driconf(path)
     {
         return None;
     }
@@ -1498,6 +1505,12 @@ impl Fs {
     /// `/proc` or `/sys`, as that filesystem shows it), whatever is
     /// mounted where.
     fn synthetic_entry(&self, absolute: Vec<u8>) -> Option<crate::procfs::Entry> {
+        // Through the links of `/sys` on the way.
+        let absolute = if absolute.starts_with(b"/sys/") {
+            crate::procfs::through_sys_links(&absolute)
+        } else {
+            absolute
+        };
         // Through the `/proc/net` link, the reader's own.
         if let Some(rest) = absolute.strip_prefix(b"/proc/net/") {
             return self.synthetic_entry([b"/proc/self/net/", rest].concat());
@@ -1764,6 +1777,9 @@ impl Fs {
         if let Some(name) = crate::memfd::name(fd) {
             return [&b"/memfd:"[..], &name, b" (deleted)"].concat();
         }
+        if let Some(link) = crate::dmabuf::link(fd) {
+            return link;
+        }
         if crate::bpf::prog_of(fd).is_some() {
             return b"anon_inode:bpf-prog".to_vec();
         }
@@ -1778,6 +1794,9 @@ impl Fs {
         }
         if crate::landlock::is_ruleset(fd) {
             return b"anon_inode:[landlock-ruleset]".to_vec();
+        }
+        if crate::syncfile::is(fd) {
+            return b"anon_inode:sync_file".to_vec();
         }
         if let Some(name) = crate::specialfd::anon_name(fd) {
             return format!("anon_inode:{name}").into_bytes();
@@ -1987,9 +2006,27 @@ impl Fs {
         proc_target_of(&self.synthetic_path(dirfd, path)?)
     }
 
+    /// The path in fwe's synthetic tree (`/proc/...`, `/sys/...`) of
+    /// `path` relative to a descriptor whose mount is no longer where it
+    /// was opened (a detached tree of `proc` or `sysfs`, or a synthetic
+    /// directory its path no longer leads to): a descriptor keeps its
+    /// mount, and a path relative to it stays in that filesystem.
+    pub(crate) fn in_kept_mount(&self, dirfd: i32, path: &[u8]) -> Option<Vec<u8>> {
+        if path.first() == Some(&b'/')
+            || (crate::mountapi::detached_synthetic(dirfd).is_none()
+                && self.synthetic_dir_off_path(dirfd).is_none())
+        {
+            return None;
+        }
+        self.absolute(dirfd, path)
+    }
+
     /// The path in fwe's synthetic tree (`/proc/...`, `/sys/...`) that
     /// `path` names, if it is in a `proc` or `sysfs` mount.
     fn synthetic_path(&self, dirfd: i32, path: &[u8]) -> Option<Vec<u8>> {
+        if let Some(kept) = self.in_kept_mount(dirfd, path) {
+            return Some(kept);
+        }
         let ns = self.absolute_ns(dirfd, path)?;
         let (m, fs_path) = self.mount_of_ns(&ns);
         match m.fstype {
@@ -2095,6 +2132,9 @@ impl Fs {
                     .map(|fd| (fd.to_string().into_bytes(), crate::procfs::DT_LNK)),
             );
             return Some(out);
+        }
+        if absolute.starts_with(b"/sys/") {
+            return crate::procfs::children(&crate::procfs::through_sys_links(&absolute));
         }
         crate::procfs::children(&absolute)
     }
@@ -3192,6 +3232,31 @@ fn resolve_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<R
         let (dir, name) = crate::vulkan::files::place(&name)?;
         return fixed_place(&dir, name, ns, mount_flags, fstype, mount_id);
     }
+    // fwe's driconf file, the rootfs's own /etc/drirc, wherever the rootfs
+    // is mounted.
+    let driconf = absolute.as_deref().filter(|a| is_driconf(a)).and_then(|a| {
+        let ns = to_ns(v.proc_root, a);
+        let (m, rest) = table.locate(&ns);
+        (is_rootfs(m, v.root_host) && rest == crate::vulkan::files::DRICONF)
+            .then_some((ns, m.flags, m.fstype, m.id))
+    });
+    if let Some((ns, mount_flags, fstype, mount_id)) = driconf {
+        let (dir, name) = crate::vulkan::files::place(b"drirc")?;
+        return fixed_place(&dir, name, ns, mount_flags, fstype, mount_id);
+    }
+    // The GPU's DRM nodes and their directory, `/dev/dri`, in the
+    // rootfs's own /dev, wherever the rootfs is mounted.
+    let dri = absolute.as_deref().and_then(|a| {
+        let rel = crate::vulkan::drm::dev_path(a)?;
+        let ns = to_ns(v.proc_root, a);
+        let (m, rest) = table.locate(&ns);
+        (is_rootfs(m, v.root_host) && rest.strip_prefix(b"/dev/") == Some(rel))
+            .then(|| (rel.to_vec(), ns, m.flags, m.fstype, m.id))
+    });
+    if let Some((rel, ns, mount_flags, fstype, mount_id)) = dri {
+        let (dir, name) = dri_place(&rel)?;
+        return fixed_place(&dir, name, ns, mount_flags, fstype, mount_id);
+    }
     if let Some((name, own, ns, mount_flags, fstype, mount_id)) = device {
         // The host has no /dev/full, no loop devices and no GPU device:
         // fwe's own nodes stand in for them.
@@ -3956,6 +4021,32 @@ fn fixed_place(
     // Where it is in the namespace, which an open of it records.
     (r.ns_path, r.mount_flags, r.fstype, r.mount_id) = (Some(ns), mount_flags, fstype, mount_id);
     Ok(r)
+}
+
+/// Where `/dev/dri` or one of the GPU's DRM nodes (`rel`, the path under
+/// `/dev`) is in fwe's directory of device nodes: the directory holding
+/// it, and its name there; the directory and the nodes are made on first
+/// use.
+fn dri_place(rel: &[u8]) -> Result<(Vec<u8>, Vec<u8>), i32> {
+    let devices = fwe_device_dir()?;
+    let dri = mounts::join(&devices, b"dri");
+    for d in [&devices, &dri] {
+        let c = cstr(d)?;
+        // SAFETY: a NUL-terminated path in fwe's private directory.
+        unsafe { libc::mkdir(c.as_ptr(), 0o755) };
+    }
+    let fd = open_host_dir(&dri)?;
+    // Anyone can use the GPU, as the seat's user can a Linux desktop's.
+    for kind in crate::vulkan::drm::Kind::ALL {
+        match crate::devnodes::make_exact(fd.as_raw_fd(), &cstr(kind.name())?, kind.node(), 0o666) {
+            Ok(()) | Err(errno::EEXIST) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(match rel.strip_prefix(b"dri/") {
+        Some(name) => (dri, name.to_vec()),
+        None => (devices, b"dri".to_vec()),
+    })
 }
 
 /// fwe's directory of the device nodes Linux has and the host does not.
@@ -4811,9 +4902,9 @@ pub(crate) fn host_path_in(dir: i32, name: &[u8]) -> Option<Vec<u8>> {
 
 /// Whether `target`, what `/proc/self/fd/<fd>` links to, is a path the
 /// file can be opened by again; otherwise opening the link duplicates the
-/// descriptor (a pipe, a socket, a memfd).
+/// descriptor (a pipe, a socket, a memfd, a dma-buf).
 pub(crate) fn has_path(fd: i32, target: &[u8]) -> bool {
-    target.starts_with(b"/") && crate::memfd::name(fd).is_none()
+    target.starts_with(b"/") && crate::memfd::name(fd).is_none() && !crate::dmabuf::is(fd)
 }
 
 /// Whether `fd` is open on a regular file (as the guest sees it).
@@ -4839,9 +4930,11 @@ pub fn device_of_fd(fd: i32) -> Option<Vec<u8>> {
     if let Some(name) = p.strip_prefix(b"/dev/") {
         return DEVICES.contains(&name).then_some(p);
     }
-    // One of fwe's own nodes (`/dev/full`, a loop device).
+    // One of fwe's own nodes (`/dev/full`, a loop device, the GPU's
+    // render node).
     let (dir, _) = split_host(&p);
-    (fwe_device_dir().ok()? == dir).then_some(p)
+    let devices = fwe_device_dir().ok()?;
+    (devices == dir || mounts::join(&devices, b"dri") == dir).then_some(p)
 }
 
 /// The whole contents of the file `fd` is open on, from its start whatever

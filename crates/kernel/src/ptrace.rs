@@ -422,6 +422,8 @@ fn end() {
     match open(tag, None) {
         Some(mb) if alive(mb.word(W_TRACER).load(Ordering::Acquire) as i32) => {
             mb.word(W_STATE).store(GONE, Ordering::Release);
+            // A tracer waits for it in its detach ([`detached`]).
+            wake_word(mb.word(W_STATE));
         }
         _ => crate::procstore::free_page(tag),
     }
@@ -1438,6 +1440,11 @@ pub fn take_stop(wanted: impl Fn(Tracee) -> bool, peek: bool) -> Option<(Tracee,
         if state == STOPPED {
             if !peek {
                 mb.word(W_STATE).store(REPORTED, Ordering::Release);
+                // A process's group stop is reported with it, as Linux's
+                // one stop code is taken once: not again to its parent.
+                if tracee.id == tracee.process.get() {
+                    let _ = crate::signote::take_job_change(tracee.process, true, false, false);
+                }
             }
             return Some((tracee, mb.word(W_STATUS).load(Ordering::Acquire) as i32));
         }
@@ -1469,7 +1476,28 @@ pub fn resume(pid: i32, op: u64, sig: u64) -> Result<(), i32> {
         PTRACE_SINGLESTEP => OP_STEP,
         _ => OP_DETACH,
     };
-    ask(&mb, pid, op, 0, sig).map(|_| ())
+    ask(&mb, pid, op, 0, sig)?;
+    if op == OP_DETACH {
+        detached(pid);
+    }
+    Ok(())
+}
+
+/// Wait until tracee `pid`, which took this process's detach, is traced
+/// no more: Linux unlinks a tracee from its tracer in `PTRACE_DETACH`, so
+/// an attach right after it finds the tracee untraced (gVisor's Sentry
+/// detaches and attaches again). The tracee marks its mailbox so
+/// ([`end`]) once it has answered, before it goes on; a mailbox freed
+/// meanwhile (by another of this process's threads' `wait`) is ended too.
+fn detached(pid: i32) {
+    let busy = crate::procstore::Busy::new();
+    while let Some(mb) = open(mailbox_tag(pid), None) {
+        let state = mb.word(W_STATE).load(Ordering::Acquire);
+        if matches!(state, EXITED | GONE) || !alive(proc_of(&mb)) {
+            return;
+        }
+        busy_wait_word(&busy, mb.word(W_STATE), state, Duration::from_millis(100));
+    }
 }
 
 /// The register set `kind` of stopped tracee `pid`.

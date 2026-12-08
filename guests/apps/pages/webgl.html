@@ -1,0 +1,48 @@
+<!doctype html>
+<html>
+  <head><meta charset="utf-8"><title>fwe-webgl</title></head>
+  <body style="margin:0;background:#ff00ff">
+    <canvas id="c" width="600" height="600"></canvas>
+    <script>
+      // A green triangle on magenta, drawn with WebGL 2 (or 1), antialiased
+      // where the context is: the title names the version, the samples
+      // and the renderer ("fwe-webgl 2 aa 4 <renderer>").
+      const c = document.getElementById("c");
+      let version = 2;
+      let gl = c.getContext("webgl2", { antialias: true });
+      if (!gl) {
+        version = 1;
+        gl = c.getContext("webgl", { antialias: true });
+      }
+      if (!gl) {
+        document.title = "fwe-webgl none";
+      } else {
+        const info = gl.getExtension("WEBGL_debug_renderer_info");
+        const renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+        const v = gl.createShader(gl.VERTEX_SHADER);
+        gl.shaderSource(v, "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }");
+        gl.compileShader(v);
+        const f = gl.createShader(gl.FRAGMENT_SHADER);
+        gl.shaderSource(f, "void main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }");
+        gl.compileShader(f);
+        const prog = gl.createProgram();
+        gl.attachShader(prog, v);
+        gl.attachShader(prog, f);
+        gl.linkProgram(prog);
+        gl.useProgram(prog);
+        const buf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-0.9, -0.9, 0.9, -0.7, -0.2, 0.9]), gl.STATIC_DRAW);
+        const at = gl.getAttribLocation(prog, "p");
+        gl.enableVertexAttribArray(at);
+        gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
+        gl.clearColor(1, 0, 1, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        const samples = gl.getParameter(gl.SAMPLES);
+        const aa = gl.getContextAttributes().antialias ? samples : 0;
+        document.title = "fwe-webgl " + version + " aa " + aa + " " + renderer;
+      }
+    </script>
+  </body>
+</html>

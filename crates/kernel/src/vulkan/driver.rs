@@ -23,6 +23,8 @@ pub const MANIFESTS: [&str; 2] = [
 const INTERFACE: u32 = 7;
 
 pub type GetProcAddr = unsafe extern "C" fn(*mut c_void, *const c_char) -> *const c_void;
+/// MoltenVK's `vkSetMTLTextureMVK(image, texture)`.
+pub type SetMtlTexture = unsafe extern "C" fn(u64, *mut c_void) -> i32;
 type Negotiate = unsafe extern "C" fn(*mut u32) -> i32;
 
 /// A driver, loaded.
@@ -38,6 +40,9 @@ pub struct Driver {
     pub portability: bool,
     /// Its manifest.
     pub manifest: PathBuf,
+    /// Its `vkSetMTLTextureMVK`, which gives an image the Metal texture it
+    /// is drawn in (MoltenVK's; fwe's dma-bufs are made with it).
+    pub set_mtl_texture: Option<SetMtlTexture>,
 }
 
 // SAFETY: the driver's functions are callable from any thread (Vulkan's
@@ -134,6 +139,11 @@ fn load() -> Result<Driver, String> {
         interface,
         portability,
         manifest,
+        set_mtl_texture: {
+            let f = symbol(c"vkSetMTLTextureMVK");
+            // SAFETY: MoltenVK's function of this name, of this type.
+            (!f.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, SetMtlTexture>(f) })
+        },
     })
 }
 

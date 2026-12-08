@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 static FILE: OnceLock<(Vec<u8>, i32)> = OnceLock::new();
 
 /// Trace to the file at host path `path`, appended to, each line naming
-/// the process, instead of to standard error: so a run of many processes
+/// the process, the time and the thread, instead of to standard error: so a run of many processes
 /// (whose standard error another might hold) is traced whole. Called once
 /// the guest's descriptor range is placed ([`crate::fdtable::init`]).
 pub fn to_file(path: &[u8]) -> Result<(), String> {
@@ -36,7 +36,7 @@ static ALL_CALLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 /// The run traces every call, as `tracer` says.
 pub fn traces(tracer: Tracer) {
-    ALL_CALLS.store(tracer.enabled && !tracer.failures_only, std::sync::atomic::Ordering::Relaxed);
+    ALL_CALLS.store(tracer.enabled && tracer.every, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Whether every call is traced, to a file.
@@ -49,8 +49,13 @@ pub fn calls_traced() -> bool {
 /// shows. Nothing without a trace file.
 pub fn note_to_file(message: &str) {
     if FILE.get().is_some() {
-        Tracer { enabled: true, failures_only: false }.write_line(message);
+        Tracer::default().write_line(message);
     }
+}
+
+/// Whether the run traces to a file.
+pub fn to_a_file() -> bool {
+    FILE.get().is_some()
 }
 
 /// Write `text` as it is to the trace file, when the run traces to one: a
@@ -89,22 +94,111 @@ pub fn file() -> Option<&'static [u8]> {
     FILE.get().map(|(p, _)| p.as_slice())
 }
 
-/// Writes one line per system call to the host's standard error when enabled.
-#[derive(Debug, Default, Clone, Copy)]
+/// A set of system calls, by number: those `--strace=NAME,...` names.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Calls([u64; 8]);
+
+const _: () = assert!(fwe_abi::SYSCALL_COUNT <= 8 * 64, "Calls holds every call");
+
+impl Calls {
+    /// Call `nr` in the set.
+    pub fn insert(&mut self, nr: u64) {
+        if nr < 8 * 64 {
+            self.0[(nr / 64) as usize] |= 1 << (nr % 64);
+        }
+    }
+
+    /// Whether call `nr` is in the set.
+    #[inline(always)]
+    pub fn has(&self, nr: u64) -> bool {
+        nr < 8 * 64 && self.0[(nr / 64) as usize] & 1 << (nr % 64) != 0
+    }
+
+    /// The calls in the set, by number.
+    pub fn iter(&self) -> impl Iterator<Item = u64> + '_ {
+        (0..8 * 64).filter(|&nr| self.has(nr))
+    }
+}
+
+/// Which system calls are traced, with fwe's notes, when any is: to the
+/// host's standard error, or the trace file ([`to_file`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Tracer {
+    /// Anything is traced: some calls, and fwe's notes.
     pub enabled: bool,
-    /// Only the calls that fail, and the notes (`--strace=failures`): cheap
-    /// enough to leave the timing of a run much as it is.
-    pub failures_only: bool,
+    /// Every call (`--strace`).
+    pub every: bool,
+    /// Every call that fails (`--strace=failures`): cheap enough to leave
+    /// the timing of a run much as it is.
+    pub failures: bool,
+    /// Every call of these (`--strace=NAME,...`, with `failures` or not).
+    pub calls: Calls,
 }
 
 impl Tracer {
+    /// The tracer `--strace` gives (`spec` `None`), or `--strace=SPEC`: a
+    /// list of system call names, separated by commas, each call of which
+    /// is traced, with `failures` among them for every call that fails.
+    pub fn parse(spec: Option<&[u8]>) -> Result<Tracer, String> {
+        let Some(spec) = spec else {
+            return Ok(Tracer { enabled: true, every: true, ..Tracer::default() });
+        };
+        let mut t = Tracer { enabled: true, ..Tracer::default() };
+        for name in spec.split(|&b| b == b',') {
+            if name == b"failures" {
+                t.failures = true;
+                continue;
+            }
+            let nr = (0..fwe_abi::SYSCALL_COUNT)
+                .find(|&nr| syscall_name(nr).is_some_and(|n| n.as_bytes() == name))
+                .ok_or_else(|| format!("no system call {:?}", String::from_utf8_lossy(name)))?;
+            t.calls.insert(nr);
+        }
+        Ok(t)
+    }
+
+    /// The option that gives this tracer ([`Tracer::parse`]), for a fwe
+    /// started to carry on the run; `None` when nothing is traced.
+    pub fn option(&self) -> Option<Vec<u8>> {
+        if !self.enabled {
+            return None;
+        }
+        if self.every {
+            return Some(b"--strace".to_vec());
+        }
+        let mut names: Vec<&str> = self.failures.then_some("failures").into_iter().collect();
+        names.extend(self.calls.iter().filter_map(syscall_name));
+        Some(format!("--strace={}", names.join(",")).into_bytes())
+    }
+
+    /// The tracer, for a process carrying on this one's run.
+    pub fn save(&self, e: &mut crate::snapshot::Enc) {
+        e.bool(self.enabled);
+        e.bool(self.every);
+        e.bool(self.failures);
+        for w in self.calls.0 {
+            e.u64(w);
+        }
+    }
+
+    /// The tracer [`Tracer::save`] wrote.
+    pub fn load(d: &mut crate::snapshot::Dec) -> Tracer {
+        let (enabled, every, failures) = (d.bool(), d.bool(), d.bool());
+        let mut calls = Calls::default();
+        for w in &mut calls.0 {
+            *w = d.u64();
+        }
+        Tracer { enabled, every, failures, calls }
+    }
+
     #[cfg_attr(
         target_os = "macos",
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
     pub fn syscall(&self, nr: u64, args: &[u64; 6], result: i64) {
-        if !self.enabled || self.failures_only && !(-4095..0).contains(&result) {
+        if !self.enabled
+            || !(self.every || self.failures && (-4095..0).contains(&result) || self.calls.has(nr))
+        {
             return;
         }
         let mut line = call_line(nr, args);
@@ -121,11 +215,46 @@ impl Tracer {
     /// A call that was not made, and why (`seccomp's SIGSYS`): `= ?`, as
     /// it returns nothing of its own.
     pub fn not_made(&self, nr: u64, args: &[u64; 6], why: &str) {
-        if self.enabled && !self.failures_only {
+        if self.enabled && (self.every || self.calls.has(nr)) {
             let mut line = call_line(nr, args);
             let _ = write!(line, "? ({why})");
             self.write_line(&line);
         }
+    }
+
+    /// `exit_group(status)`, which returns nothing to trace: with a
+    /// status other than 0, where it was called from (`pc`, `lr`, and the
+    /// return addresses of the frame records from `x29`), so a process
+    /// that ends failing without a word names the code that ended it.
+    pub fn exit_group(&self, status: u64, regs: &crate::Regs) {
+        if !self.enabled || status & 0xff == 0 {
+            return;
+        }
+        let place = |a: u64| crate::maps::place_of(a).unwrap_or_else(|| format!("{a:#x}"));
+        let mut line = format!(
+            "exit_group({}) = ? from {}, lr {}",
+            status as i32,
+            place(regs.pc),
+            place(regs.x[30])
+        );
+        let mut fp = regs.x[29];
+        for _ in 0..16 {
+            let (Ok(next), Ok(ret)) =
+                (crate::uaccess::read::<u64>(fp), crate::uaccess::read::<u64>(fp.wrapping_add(8)))
+            else {
+                break;
+            };
+            if ret == 0 {
+                break;
+            }
+            // Without a pointer authentication code.
+            let _ = write!(line, ", {}", place(ret & 0x0000_ffff_ffff_ffff));
+            if next <= fp {
+                break;
+            }
+            fp = next;
+        }
+        self.write_line(&line);
     }
 
     pub fn note(&self, message: &str) {
@@ -138,7 +267,23 @@ impl Tracer {
         let mut out = String::with_capacity(line.len() + 16);
         let fd = match FILE.get() {
             Some((_, fd)) => {
-                let _ = write!(out, "[fwe {}] ", crate::host::pid());
+                // With the time of day (UTC), as a program's own log has
+                // it, so the lines of a run's processes line up with it,
+                // and the guest thread (`t0` for one of fwe's own).
+                let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
+                // SAFETY: a valid `timeval` to fill; no time zone asked.
+                unsafe { libc::gettimeofday(&mut now, std::ptr::null_mut()) };
+                let day = now.tv_sec.rem_euclid(86_400);
+                let _ = write!(
+                    out,
+                    "[fwe {}] {:02}:{:02}:{:02}.{:06} t{} ",
+                    crate::host::pid(),
+                    day / 3600,
+                    day / 60 % 60,
+                    day % 60,
+                    now.tv_usec,
+                    crate::thread::tid()
+                );
                 *fd
             }
             None => {
@@ -194,13 +339,35 @@ fn call_line(nr: u64, args: &[u64; 6]) -> String {
 }
 
 /// What a call gave back or was given in memory that says what happened:
-/// a `ppoll`'s returned events (each descriptor's, up to 16), a Unix
+/// the bytes a `read` or `write` moved (up to 64, escaped), the
+/// descriptors a `pselect6` reported in each set (those under 64), a
+/// `ppoll`'s returned events (each descriptor's, up to 16), a Unix
 /// socket's address in `connect` and `bind` (`@` for an abstract name),
 /// and the descriptors a `sendmsg` sent or a `recvmsg` received
 /// (`SCM_RIGHTS`), each memfd and other file of fwe's store marked.
 fn returned(line: &mut String, nr: u64, args: &[u64; 6], result: i64) {
     use fwe_abi::nr as n;
     match nr {
+        n::READ | n::WRITE if result > 0 => {
+            let Ok(bytes) = crate::uaccess::read_bytes(args[1], (result as usize).min(64)) else {
+                return;
+            };
+            let more = if result > 64 { "..." } else { "" };
+            let _ = write!(line, " [\"{}\"{more}]", bytes.escape_ascii());
+        }
+        n::PSELECT6 if result > 0 => {
+            line.push_str(" [");
+            for (set, name) in args[1..4].iter().zip(["read", "write", "except"]) {
+                let Ok(word) = crate::uaccess::read::<u64>(*set) else { continue };
+                if *set == 0 || word == 0 {
+                    continue;
+                }
+                let fds: Vec<String> =
+                    (0..64).filter(|b| word & 1 << b != 0).map(|b| b.to_string()).collect();
+                let _ = write!(line, " {name}:{}", fds.join(","));
+            }
+            line.push_str(" ]");
+        }
         n::PPOLL if result > 0 => {
             let count = args[1].min(16) as usize;
             let Ok(fds) = crate::uaccess::read_bytes(args[0], count * 8) else { return };
@@ -212,7 +379,24 @@ fn returned(line: &mut String, nr: u64, args: &[u64; 6], result: i64) {
             }
             line.push(']');
         }
-        n::SENDMSG | n::RECVMSG if result >= 0 => passed_fds(line, args[1]),
+        n::SENDMSG | n::RECVMSG if result >= 0 => {
+            passed_fds(line, args[1]);
+            unix_ends(line, args[0] as i32);
+        }
+        n::SENDTO | n::RECVFROM if result >= 0 => unix_ends(line, args[0] as i32),
+        n::EPOLL_PWAIT | n::EPOLL_PWAIT2 if result > 0 => {
+            // Each `struct epoll_event` (16 bytes on arm64): its events,
+            // then at 8 its data, as `data:events`.
+            let count = (result as usize).min(16);
+            let Ok(got) = crate::uaccess::read_bytes(args[1], count * 16) else { return };
+            line.push_str(" [");
+            for (i, e) in got.as_chunks::<16>().0.iter().enumerate() {
+                let events = u32::from_ne_bytes([e[0], e[1], e[2], e[3]]);
+                let data = u64::from_ne_bytes(e[8..].try_into().expect("eight bytes"));
+                let _ = write!(line, "{}{data:#x}:{events:#x}", if i > 0 { " " } else { "" });
+            }
+            line.push(']');
+        }
         n::CONNECT | n::BIND => {
             let len = args[2].min(110) as usize;
             let Ok(addr) = crate::uaccess::read_bytes(args[1], len) else { return };
@@ -228,6 +412,19 @@ fn returned(line: &mut String, nr: u64, args: &[u64; 6], result: i64) {
         _ => {}
     }
 }
+
+/// Unix socket `fd`'s host identity and its peer's, as
+/// ` [unix 0x1f.. to 0x2e..]`: a message's two ends, which the other end's
+/// calls show the other way round. Nothing for another socket.
+#[cfg(not(target_os = "linux"))]
+fn unix_ends(line: &mut String, fd: i32) {
+    if let Some((own, peer)) = crate::net::socket_ids(fd) {
+        let _ = write!(line, " [unix {own:#x} to {peer:#x}]");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn unix_ends(_: &mut String, _: i32) {}
 
 /// The descriptors of the `SCM_RIGHTS` messages of `msghdr` `msg`, as
 /// ` [fds 3 4(memfd) 5(store)]`.
@@ -264,6 +461,8 @@ fn passed_fds(line: &mut String, msg: u64) {
     for fd in fds {
         let kind = if crate::memfd::name(fd).is_some() {
             "(memfd)"
+        } else if crate::dmabuf::is(fd) {
+            "(dmabuf)"
         } else if crate::filestore::desc::of(fd).is_some() {
             "(store)"
         } else {
@@ -295,5 +494,44 @@ fn string_args(nr: u64) -> u8 {
         | n::LREMOVEXATTR => 0b11,
         n::FSETXATTR | n::FGETXATTR | n::FREMOVEXATTR => 0b10,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strace_options_name_what_is_traced() {
+        let every = Tracer::parse(None).unwrap();
+        assert!(every.enabled && every.every && !every.failures);
+        assert_eq!(every.option().as_deref(), Some(&b"--strace"[..]));
+
+        let failures = Tracer::parse(Some(b"failures")).unwrap();
+        assert!(failures.enabled && !failures.every && failures.failures);
+        assert_eq!(failures.calls, Calls::default());
+        assert_eq!(failures.option().as_deref(), Some(&b"--strace=failures"[..]));
+
+        let some = Tracer::parse(Some(b"recvmsg,failures,epoll_pwait")).unwrap();
+        assert!(some.failures && !some.every);
+        assert!(some.calls.has(fwe_abi::nr::RECVMSG) && some.calls.has(fwe_abi::nr::EPOLL_PWAIT));
+        assert!(!some.calls.has(fwe_abi::nr::SENDMSG));
+        // In the calls' order, as a process carrying on the run takes it.
+        assert_eq!(some.option().as_deref(), Some(&b"--strace=failures,epoll_pwait,recvmsg"[..]));
+        assert_eq!(Tracer::parse(Some(&some.option().unwrap()[9..])).unwrap(), some);
+
+        let named = Tracer::parse(Some(b"rseq_slice_yield")).unwrap();
+        assert!(!named.failures && named.calls.has(fwe_abi::SYSCALL_COUNT - 1));
+        assert!(Tracer::parse(Some(b"recvmsg,nosuchcall")).is_err());
+        assert_eq!(Tracer::default().option(), None);
+    }
+
+    #[test]
+    fn a_tracer_carries_over_to_a_fork_child() {
+        let t = Tracer::parse(Some(b"failures,sendmsg,recvfrom")).unwrap();
+        let mut e = crate::snapshot::Enc::new();
+        t.save(&mut e);
+        let bytes = e.into_bytes();
+        assert_eq!(Tracer::load(&mut crate::snapshot::Dec::new(&bytes)), t);
     }
 }

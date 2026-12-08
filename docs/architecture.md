@@ -79,9 +79,35 @@ flowchart TD
     `.linux()` and compares only with a host constant (`.is(libc::E…)`),
     so a host number is never returned as Linux's.
 
-### Root filesystems
+### Userlands and root filesystems
 
-`fwe --pull IMAGE DIR` (`crates/fwe/src/pull.rs`):
+A userland (`crates/fwe/src/userland.rs`) is a directory holding a root
+filesystem (`NAME/`), its configuration (`fwe.toml`, a subset of TOML
+fwe parses itself: `image`, `root`, `cwd`, `path` and `[env]`, anything
+else refused), fwe's records (`state/`) and its logs (`logs/`).
+`fwe -r DIR [COMMAND]` runs a session in it:
+
+- **the program:** a name looked up in the session's `PATH` in the root,
+  a path of the root's, a command line (one argument with a space) for
+  its `/bin/sh -c`, or with no command the root user's login shell
+  (`argv[0]` `-sh`, as `login` starts one);
+- **the environment:** built afresh, not fwe's: the root user's account
+  from the root's `/etc/passwd`, Linux's default `PATH`, `LANG=C.UTF-8`,
+  the Mac's `TERM` and `COLORTERM`, `[env]`, then `-e`'s, and the
+  display's and sound server's names as fwe hands them to any guest;
+- **the directory:** `cwd`, else the user's home;
+- **its trace:** `--strace` writes to `logs/strace` unless
+  `--strace-file` names a file.
+
+`fwe -r ~/debian` and `fwe -r ~/alpine` make their userland from
+Debian's and Alpine's current images the first time. `--root DIR` stays
+the bare form: `DIR` is the root, the program a path on the Mac, and the
+environment fwe's.
+
+`fwe --pull IMAGE DIR` (`crates/fwe/src/pull.rs`) makes userland `DIR`
+(its root named after it) where `DIR` is missing or empty, updates its
+root where it is one, and first makes a userland of a root an earlier
+fwe pulled into `DIR` itself (its files moved into `DIR/NAME`). It:
 
 - fetches the image's linux/arm64 variant from its registry (`curl`, with
   an anonymous token where asked);
@@ -92,10 +118,20 @@ flowchart TD
   guest: owners other than root (`org.fwe.owner`), set-ID bits and modes
   that deny the owner (`org.fwe.mode`). Every file gets the user's group,
   which the guest sees as root's;
-- on a case-insensitive volume, leaves out and lists a name that differs
-  from an earlier one only in case;
+- on a case-insensitive volume, keeps the first of names that differ
+  only in case and notes the others;
 - writes `/etc/resolv.conf` with the host's name servers, and `/etc/hosts`
-  where the image has none, as a container runtime does.
+  where the image has none, as a container runtime does;
+- records the image in the userland's `state/image` (its name and
+  layers' digests; an earlier fwe kept it as the root's `org.fwe.image`
+  attribute, which a pull moves there). Pulling into a userland updates
+  its root: nothing changes when the layers are the same, otherwise the
+  new image is made beside the root and put in its place. A root with no
+  record, pulled before fwe kept one, is known by its `etc/os-release`
+  and replaced; any other directory with files is refused;
+- keeps layers by digest in `~/Library/Caches/fwe/layers`, so an update
+  downloads only new ones, and removes a layer once no userland's record
+  names it.
 
 ### Programs in gVisor
 
@@ -199,20 +235,34 @@ A bad pointer argument MUST fail the call with `EFAULT`, not crash fwe.
 - In the VM, every guest pointer is checked against the guest's mappings
   (`set_validator`) and translated (`g2h`, `host_arg`)
   ([linux-on-macos.md](linux-on-macos.md#pages-and-translation)).
+- Natively with 4 KiB pages ([4 KiB pages](#4-kib-pages)), too: there the
+  kernel translates the pointer arguments of the calls it runs itself
+  (`uaccess::args_for_host`, which `translate_args` turns on), with the
+  VM's table of which arguments are pointers, and fails a buffer the host
+  is given whole that the guest could not access so with `EFAULT`.
 
 ### Tracing
 
 - **`--strace`** prints to standard error each call with its arguments
   (paths and names as strings) and result, and the backend's notes (what
   was loaded and prepared). **`--strace=failures`** prints only failing
-  calls and the notes, cheap enough to keep a run's timing.
+  calls and the notes, cheap enough to keep a run's timing;
+  **`--strace=NAME,...`** prints every call of the calls named, with
+  `failures` among them the failing calls as well. A Unix socket's
+  `sendmsg`, `recvmsg`, `sendto` and `recvfrom` name the socket's host
+  identity and its peer's, which the other end's calls show the other way
+  round, and an `epoll_pwait` the events it returned. Under any of them,
+  an `exit_group` with a status other than 0 is printed with where it was
+  called from: `pc`, `lr` and the frame records' return addresses, each
+  as a mapping and an offset in it.
 - **Fault reports:** under either, a guest fault that ends its process is
   reported: where it was, the registers, the code there, and why no
   handler took it (the signal's action, whether the thread blocks it, its
   alternate stack). A fault in fwe's own code is reported traced or not:
   its signal, `pc`, address and syndrome, written without allocating.
 - **`--strace-file=PATH`** appends the trace of every process of the run
-  to `PATH`, each line naming its process. A fault's report goes there as
+  to `PATH`, each line naming its process, the time of day (UTC), as a
+  program's own log has it, and the guest thread (`t` and its id). A fault's report goes there as
   well as to standard error, which can lead nowhere (a sandbox stub's).
   Without `--strace` it holds fwe's notes only, among them a file's times
   around each read whose access time fwe keeps or sets, and at the close
@@ -502,6 +552,54 @@ The mask in a handler:
   `mmap` and the like, outside `--strace`) runs with them blocked, two
   host calls fewer; a signal arriving meanwhile is delivered as the
   handler returns.
+
+### 4 KiB pages
+
+A program linked for 4 KiB pages (any loadable segment aligned to less
+than 16 KiB) runs natively with them (`crates/native/src/small.rs`;
+what the guest sees:
+[linux-on-macos.md](linux-on-macos.md#4-kib-pages)). The choice is made
+as fwe starts the program, by its own segments; an `execve` from such a
+program, or of one, starts a fresh fwe.
+
+- **The record:** `small.rs` keeps the guest's mappings at 4 KiB, each
+  with its protection and backing (fwe's private memory, or a shared
+  mapping's descriptor and offset), under one lock, `MEM`. The kernel's
+  memory calls come to it through `Platform::memory`, as the VM's do,
+  and the kernel records them for `/proc` as it does any backend's.
+- **The host's pages** are made from the record after each change: a
+  host page's memory (`mach_vm_remap`-ed shared memory, or fwe's own
+  anonymous memory, contents copied in when its parts held different
+  memories), its protection (the parts' strictest, never executable;
+  none while an exclusive pair to a page of read-only and writable
+  parts is under way, `Mem::exclusive`),
+  and its second view at `MIRROR` above (`mach_vm_remap` of the same
+  memory, inheritance none).
+- **Faults** in a host page whose protection is stricter than its part's
+  are completed by `small::fault` with `crate::memop` on the second view,
+  from `on_fault` after the translator's own check. One taken while
+  another thread holds `MEM` returns to run the instruction again.
+- **Code** runs by translation only: the translator's reads go through
+  `uaccess` (the second view, checked against the record), a block stays
+  within its 4 KiB page, and a fetch fault in a page the record says is
+  executable is translated whatever the host's protection.
+- **Locks:** the translator's lock comes before `MEM`; changes the
+  translator hears of (code unmapped or made unwritable) are told after
+  `MEM` is let go. Threads take `MEM` while they hold some of the
+  kernel's locks (a futex word read under its table's lock), so a host
+  `fork` takes it with them, all at once or not at all
+  (`fwe_kernel::forklock::register`), and the child makes its second view
+  again (`small::forked`).
+- **Placement:** a shared mapping fwe places goes where its offset falls
+  on the host's page as the host maps it, its host pages its own; private
+  memory goes against its neighbours, in no shared mapping's host page. A
+  shared mapping made of several pieces of a file reserves its range as
+  shared memory placed so (`Platform::shared_reservations`).
+- **`vfork`:** the child shares the host pages the guest's memory is in
+  (`small::host_ranges`).
+- **Guest memory access** translates through the second view and checks
+  against the record (`uaccess::set_translations`, `set_validator`), as
+  in the VM ([Guest memory access](#guest-memory-access)).
 
 ### The system-call gate
 
@@ -1437,7 +1535,9 @@ while its tracer lives.
   a time with its result, handed over through shared host address waits.
 - A tracee detached or ended marks it so, and its tracer frees it as it
   next looks, so no tracer's request lands in a page made again for
-  another tracee.
+  another tracee. `PTRACE_DETACH` returns once the tracee has marked it,
+  as Linux unlinks the tracee in the call: an attach right after it
+  finds the tracee untraced.
 
 **Stops:**
 
@@ -1470,7 +1570,10 @@ while its tracer lives.
 - in its `wait4` and `waitid`, sees a tracee's stop from the mailbox
   before the host's children, looking again as tracees stop. They also
   report the end of a tracee that is not its child, which the tracee
-  leaves in its mailbox, even once the tracee is gone;
+  leaves in its mailbox, even once the tracee is gone. A child's group
+  stop is not reported to a parent that traces it: the child stops for it
+  as a tracee, and that stop is reported once, as Linux's `wait` hides the
+  group stop from such a parent;
 - in a wait for a process group, matches a traced thread by its process's
   group; a wait for a thread looks only at its mailbox (it is no host
   child).
@@ -2163,7 +2266,11 @@ Sockets and terminals are the host's; fwe translates their interfaces
   two of the largest messages, and that odd size marks the socket, so one
   received with `SCM_RIGHTS` is recognised. A message is sent or taken
   under the socket's lock for that direction (a mutex within a process, a
-  lock in the process store between processes).
+  lock in the process store between processes), held only while the frame
+  goes: a receive waits for a message, and a send for room for its frame,
+  holding neither, and a nonblocking call waits for a lock another holds.
+  So `EAGAIN` means no message or no room, as on Linux: a program that then
+  waits for epoll's next edge gets one.
 - **Control messages** (`crates/kernel/src/scm.rs`,
   [linux-on-macos.md](linux-on-macos.md#socket-calls)): a descriptor fwe
   stands in for travels with a bundle.
@@ -2194,9 +2301,13 @@ Sockets and terminals are the host's; fwe translates their interfaces
     read) tells a thread of the sender's, `fwe-bundles`, waiting on the
     other end.
   - The manifest also carries what fwe keeps of a file sent: the overlay
-    it is a file of, its mount's flags and type, its path and whether it
-    is `O_PATH`. So a directory of an overlay walks every layer in the
-    receiver too (runsc's gofer sends its Sentry the container's root so).
+    it is a file of, its mount's flags and type, its path, whether it is
+    `O_PATH`, and what it is where the host object alone does not say: an
+    open of a DRM node (a node file of fwe's), a sync file (a pipe) or
+    `/dev/full`. So a directory of an overlay walks every layer in the
+    receiver too (runsc's gofer sends its Sentry the container's root so),
+    and the render node Xwayland sends an X client (DRI3) takes the
+    client's DRM calls.
   - The mount is the sender's namespace's, so the receiver records the
     file as in no mount of its own.
 - **Netlink** (`crates/kernel/src/netlink.rs`): the guest's descriptor is
@@ -2322,6 +2433,98 @@ flowchart TD
     program links the loader, never stand in for its own.
   - Every command is a stub that packs its arguments into 64-bit words and
     makes one ioctl on `/dev/fwe-gpu` (char 10:241, mode 0666).
+- **The DRM device** (`vulkan/drm.rs`, `vulkan/external.rs`): where the
+  GPU is, `/dev/dri/card0` (char 226:0) and `/dev/dri/renderD128` (char
+  226:128) are the GPU's DRM primary and render nodes, as Mesa, libdrm
+  and WebKit find a GPU (Linux gives every DRM device a primary node;
+  WebKit stops at a device without one):
+  - their device in `/sys` is `fwe-gpu`, a platform device of the driver
+    `fwe`, as the Mac's GPU is to Linux (`/sys/devices/platform/fwe-gpu`,
+    with `/sys/dev/char/226:0`, `/sys/dev/char/226:128` and
+    `/sys/class/drm` linking to its nodes), so `drmGetDevices2` finds one
+    device with both, and its information: the uevent's modalias
+    (`platform:fwe-gpu`) gives its names, as a platform device's without
+    device-tree data (Firefox's `gfxtest` reads a device's information
+    without checking it has some); fwe follows `/sys`'s links in every
+    path it answers, not only in the last name;
+  - their ioctls are Linux's DRM core's for a driver whose buffers are
+    dma-bufs alone, without sync objects or modesetting, by the flags of
+    Linux's table of calls: the version (`fwe` 1.0.0), the capabilities
+    (monotonic timestamps, PRIME's import and export), the unique name, a
+    magic number and the client's record. An open's buffer handles are
+    dma-bufs' (`PRIME_FD_TO_HANDLE` gives the open's one handle of a
+    dma-buf, as Zink and GBM take it to, `PRIME_HANDLE_TO_FD` a descriptor
+    of it, `GEM_CLOSE` and `GEM_CHANGE_HANDLE` close and renumber one),
+    each held by a descriptor of fwe's until it is closed or the open's
+    last descriptor is; they are the process's, so a fork child, a new
+    program or a process the open is sent to has the open but not them. Global names, sync objects and
+    modesetting give `EOPNOTSUPP` (dumb buffers `ENOSYS`), a driver's own
+    ioctls and numbers with no call `EINVAL`; the render
+    node refuses the calls not allowed it (`EACCES`). The device's master
+    is the display (the Mac's): no open is or becomes it, so the master's
+    calls give `EACCES` and `DRM_IOCTL_SET_MASTER` `EBUSY` (`EACCES`
+    without `CAP_SYS_ADMIN`); an open by a process with `CAP_SYS_ADMIN` is
+    authenticated, as Linux's is;
+  - the Vulkan device names them (`VK_EXT_physical_device_drm`, primary
+    226:0, render 226:128), so Zink, which Mesa takes for a render node
+    with no driver of Mesa's, matches the render node to the device;
+  - memory by descriptor (`VK_KHR_external_memory_fd`), which Zink
+    requires of such a device, holds dma-bufs and no opaque descriptor
+    (the Mac's GPU memory is not a descriptor's): buffers and images of
+    opaque descriptors are not supported, and an allocation that imports
+    or exports one fails (`VK_ERROR_INVALID_EXTERNAL_HANDLE`);
+  - images are shared as dma-bufs (`VK_EXT_external_memory_dma_buf`,
+    `VK_EXT_image_drm_format_modifier`, `VK_EXT_queue_family_foreign`;
+    `vulkan/dmabuf.rs`, `dmabuf.rs`), where the Mac's driver gives an
+    image a Metal texture of fwe's and exports its Metal device
+    (MoltenVK):
+    - a dma-buf is a file of fwe's store made as a memfd is, of a size
+      that stays, so its data is one host shared memory object; the
+      driver's memory holds it on a descriptor of fwe's out of the
+      guest's range, and an export gives the guest a duplicate of it, as
+      Linux's `dma_buf_fd` does; an import takes the guest's descriptor;
+    - its image is of one modifier, `DRM_FORMAT_MOD_LINEAR`, of 2D
+      formats Metal has a linear texture of, one mip level, layer and
+      sample: the driver's image of linear tiling, whose texture is a
+      linear Metal texture on a Metal buffer made on fwe's mapping of the
+      object, with no copy (the GPU's memory is the processor's on an
+      Apple GPU). The image is bound to memory of fwe's of a type the
+      processor does not map, so the driver never copies over the
+      texture; a mapping of the memory is fwe's of the dma-buf;
+    - the GPU's writes are ordered as Linux's implicit fences order them:
+      a page of the object past the pixels records each process's work
+      submitted on a device with such memory and the work done (a thread
+      of fwe's waits for a fence after each submission); a submission
+      waits for the other processes' work, `DMA_BUF_IOCTL_SYNC` for all
+      of it, and the display waits for it, at most a second, before it
+      shows a buffer. `DMA_BUF_SET_NAME` names one;
+    - sync files (`crates/kernel/src/syncfile.rs`) are pipes whose
+      reading end the guest holds (`anon_inode:sync_file`, polled
+      readable once the work is done) and whose writing end fwe signals.
+      `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` gives one signaled once the
+      record's work counted so far is done; `IMPORT_SYNC_FILE` counts the
+      work of one as the process's writing the dma-buf. The driver offers
+      `VK_KHR_external_semaphore_fd` of `SYNC_FD` handles, as Zink takes a
+      driver with dma-bufs to: a semaphore's export follows the queue's
+      work with a submission of no work that waits for the semaphore and
+      a fence the device's thread signals the file at; an import waits for
+      the file (not for one standing for the process's own work alone,
+      which its queue does first) and signals the semaphore with a
+      submission of no work. fwe's own submissions take a lock every
+      submission takes, as a queue is used by one thread at a time;
+  - fwe's display names the node in its `linux-dmabuf` (version 4)
+    feedback, with four linear 32-bit formats, and imports a buffer of
+    one plane of a linear dma-buf, mapped as a memfd's pool is; another
+    descriptor, modifier or plane count fails (`failed`). Mesa's EGL on
+    Wayland takes the node from there, and so does its Xwayland, which
+    draws with glamor (Mesa's GBM and Zink) and offers X programs DRI3,
+    which Mesa's GLX takes Zink to need; with no GPU it draws in shared
+    memory;
+  - Mesa has no driver of its own for the node's kernel driver (`fwe`):
+    fwe answers `/etc/drirc` in the root (`vulkan/files.rs`), a driconf
+    file whose `dri_driver` option names Zink for that kernel driver, so
+    Mesa draws on the node with Zink on the GPU, presenting through
+    Vulkan's window system.
 - **Generated calls:** the stubs, and fwe's typed calls of the Mac
   driver's functions, are generated from Vulkan's registry
   (`tools/gen-vulkan.py`, which checks every layout it relies on against
@@ -2367,19 +2570,46 @@ flowchart TD
   - A fault in the driver on a bad guest pointer ends the process with
     `SIGSEGV`, as a fault in a Linux driver's code in the process does.
 - **Window systems** are the guest library's (`driver/vulkan/wsi.c`):
-  - A program's surface is the library's, of an X window (xcb or Xlib),
-    made when the loader asks the driver for one of its own.
+  - A program's surface is the library's, of an X window (xcb or Xlib)
+    or a Wayland surface, made when the loader asks the driver for one of
+    its own.
   - Its swapchain is the driver's, on a surface of no window
     (`VK_EXT_headless_surface`), so acquiring images and their fences and
     semaphores are the driver's own.
   - Present copies the image to memory the process reads, on the queue the
-    program presents on, after its semaphores; puts the pixels in the
-    window with `xcb_put_image`; and gives the image back to the driver's
-    swapchain.
-  - Asking the window's size after each frame paces frames to the X server
-    and reports a resized window (`VK_SUBOPTIMAL_KHR`).
-  - The library finds xcb and Xlib, the program's, with `dlopen`; it asks
-    fwe for an object's parent and a queue's family.
+    program presents on, after its semaphores; shows the pixels; and gives
+    the image back to the driver's swapchain.
+  - An X window's pixels are put in it with `xcb_put_image`; asking the
+    window's size after each frame paces frames to the X server and
+    reports a resized window (`VK_SUBOPTIMAL_KHR`).
+  - A Wayland surface's are copied to one of three `wl_shm` buffers in a
+    memfd (one the compositor has released), attached and committed, on
+    an event queue of the library's own; in the FIFO modes a frame is
+    committed once the compositor's frame callback for the last has come.
+    The surface's size is its swapchain's.
+  - The library finds xcb, Xlib and libwayland-client, the program's,
+    with `dlopen`; it asks fwe for an object's parent and a queue's
+    family. It frees xcb's replies with the `free` of the global scope,
+    the one xcb's `malloc` pairs with: the program's own where it has
+    one (Chromium's, Firefox's), not the C library's.
+- **Shaders MoltenVK translates wrong** are rewritten before the driver
+  sees them (`vulkan/fixes.rs`), in every module made and every inline
+  module of a pipeline's stage, keeping their meaning:
+  - a function call's argument of an array or structure type goes
+    through a variable of the caller's: MoltenVK's translation passes an
+    array loaded from a buffer as the buffer's own (`const device
+    float4[2]`) where the function takes `spvUnsafeArray`, which Metal's
+    compiler refuses (naga's shaders, as Zed's are, pass arrays so);
+  - a location that a vertex shader's outputs or a fragment shader's
+    inputs split into components (as Mesa packs them) becomes one
+    four-component variable, copied from or to private variables of the
+    parts' types: MoltenVK names a component's variable apart
+    (`user(locn1_3)`) and a whole location's by the location alone
+    (`user(locn1)`), so Metal would not link a component read to the
+    whole location written.
+  - A pipeline the driver refuses is noted in the trace file, when the run
+    traces to one, with each stage's entry point and code as the driver
+    got it.
 - **Null descriptors** (robustness2's `nullDescriptor`, which Zink needs)
   are fwe's where the driver lacks them (MoltenVK, `vulkan/null.rs`): the
   feature is reported, taken out of the device's create info, and the
@@ -2387,6 +2617,80 @@ flowchart TD
   1×1 2D image's view), put in the place of every null handle a
   descriptor write, update template, push descriptor or vertex buffer
   binding has.
+- **Transient attachments' memory types** are Vulkan's where the driver's
+  differ (MoltenVK, `vulkan/transient.rs`): Vulkan gives every transient
+  image of optimal tiling the same memory types, the lazily allocated
+  ones among them, and ANGLE allocates its multisampled images from
+  those alone; MoltenVK leaves them out for one that is an input
+  attachment too, which Metal reads through a texture that memoryless
+  storage cannot back. fwe asks the driver each transient image's
+  requirements as it is made, adds the lazily allocated types to those of
+  an image without them, and binds such an image, where the program binds
+  it to lazily allocated memory, to device-local memory fwe allocates for
+  it alone, freed with the image.
+- **Last-vertex provoking** (`VK_EXT_provoking_vertex`'s
+  `provokingVertexLast`, which ANGLE's ES 3.0 and Zink's OpenGL need) is
+  fwe's where the driver has only the first (MoltenVK,
+  `vulkan/provoking.rs`): Metal takes a flat value from a primitive's
+  first vertex, so a pipeline in the last-vertex mode whose fragment
+  shader has a flat input is drawn with each primitive's vertices
+  rotated, its last first and its winding kept.
+  - The extension is listed where the driver lists none (Homebrew's
+    MoltenVK lists it only on Metal's private interfaces), and taken out
+    of the names the driver gets; the feature is reported and taken out
+    of the device's create info;
+    the device gets buffer device addresses and 64-bit shader integers,
+    the guest's index and indirect buffers device addresses, and its
+    memory is allocated with them. fwe calls a command under the name
+    the driver gives the device: below Vulkan 1.2 (the program's API
+    version), the extension's (`vkGetBufferDeviceAddressKHR`).
+  - A shader module's fragment entry points with flat inputs are found in
+    its SPIR-V (`vulkan/spirv.rs`, its tables generated from Khronos'
+    grammar by `tools/gen-spirv.py`) when it is made; a pipeline's mode
+    is the first for the driver, and one drawing strips, fans or with
+    restart has a variant of fwe's drawing lists without restart (or,
+    with those states dynamic, they are set for each draw and set back).
+  - A draw that is not indexed is drawn indexed from fwe's table of
+    rotated indices for its topology, its first vertex the vertex offset.
+    An indexed or indirect draw writes a job; before each render pass
+    instance, fwe dispatches its compute shader
+    (`vulkan/shaders/provoking.comp`, compiled by `tools/gen-shaders.py`)
+    over the instance's jobs, which reads the guest's indices at their
+    device addresses, takes restarts out and writes the rotated lists and
+    the draws' indirect commands; the draw is then drawn indirectly from
+    them. A secondary command buffer's jobs join its primary's pass.
+- **Transform feedback** (`VK_EXT_transform_feedback`, which Zink's
+  OpenGL 3.0 and ES 3.0 need) is fwe's where the driver has none
+  (MoltenVK, `vulkan/xfb.rs`): one stream, four buffers, and its queries,
+  offered where the driver has buffer device addresses, 64-bit shader
+  integers, stores from vertex shaders and several indirect draws in one.
+  - The extension and its feature are taken out of the device's create
+    info and what fwe's capture takes turned on; transform feedback
+    buffers and counters are storage buffers with device addresses for
+    the driver, vertex buffers get device addresses, and its stages and
+    accesses in barriers and events are the vertex and compute shaders'.
+  - A vertex shader's captured outputs (`XfbBuffer`, `Offset`,
+    `XfbStride`) are found in its SPIR-V; the driver gets the shader
+    without them, and each pipeline of it a capture pipeline of fwe's: the
+    vertex shader rewritten to store each captured output at its buffer's
+    device address, slot and offset, drawn as points with the rasterizer
+    discarding, its vertex index the original's from fwe's list.
+  - Each draw while transform feedback is active writes a gather job and
+    an event. Before its render pass instance, fwe dispatches
+    `vulkan/shaders/xfb_gather.comp`, which unrolls each draw's vertices
+    in Vulkan's order (restarts taken out) and gathers its vertex-rate
+    records in that order, then `vulkan/shaders/xfb_account.comp`, which
+    goes through the instance's events in order: where each buffer is
+    written (from its counter buffer at a begin), how many of a draw's
+    primitives fit every buffer it writes (whole ones), the counters at
+    an end, and the queries' primitives written and needed. After the
+    guest's draw, its capture draw is drawn from the commands the
+    accounting wrote: the whole instances that fit, then the rest of the
+    last.
+  - Its query pools are fwe's, standing for a pool of the driver's: each
+    query's record holds the primitives written and needed and whether
+    it is available, read by `vkGetQueryPoolResults` and copied by
+    `vkCmdCopyQueryPoolResults`.
 - **Host image copy** (`VK_IMAGE_USAGE_HOST_TRANSFER_BIT`) is offered for
   an image only as the driver's memory requirements back it
   (`vulkan/hostcopy.rs`).
@@ -2415,20 +2719,177 @@ flowchart TD
   - `execve` from a process with the driver loaded starts a fresh fwe,
     with the driver's descriptors made close-on-exec
     (`vulkan::device::before_exec`).
-  - A fork child never calls the driver: macOS's libraries work in a
-    process only once it has been exec'd (in a fork child, a pipeline
-    Metal has not compiled before fails with
-    `XPC_ERROR_CONNECTION_INVALID`: its shader compiler is out of reach),
+  - macOS's libraries work in a process only once it has been exec'd: in
+    a host fork child, a pipeline Metal has not compiled before fails with
+    `XPC_ERROR_CONNECTION_INVALID` (its shader compiler is out of reach),
     and the driver's threads and objects in its memory are its parent's.
-  - Its copies of its parent's opens, and its own opens, fail with
-    `ENODEV`. Its `execve` starts a fresh fwe, as every fork child's does
-    ([execve in linux-on-macos.md](linux-on-macos.md#execve)), whose
-    opens work.
+    So a fork child's copies of its parent's opens fail with `ENODEV`.
+  - A fork child's own first open moves the process into a fresh fwe
+    ([Moving into a fresh fwe](#moving-into-a-fresh-fwe)), where the open
+    runs again and works; Chromium forks its GPU process from its zygote
+    without an `execve`. A fork child's `execve` starts a fresh fwe, as
+    every fork child's does
+    ([execve in linux-on-macos.md](linux-on-macos.md#execve)), whose opens
+    work too.
   - In the VM backend there is no device.
+
+#### Moving into a fresh fwe
+
+A host fork child (not exec'd since) whose program opens the GPU becomes
+a fresh fwe, exec'd in place (`posix_spawn` with `POSIX_SPAWN_SETEXEC`),
+its pid kept, so its host parent waits for it as before
+(`crates/kernel/src/moving.rs`, `crates/native/src/moving.rs`). A fork
+that never opens the GPU costs what any fork costs.
+
+- **The request.** The open fails inside fwe with an error no Linux call
+  returns; the call is left to run again, and the thread that made it
+  moves the process on its way back to the program, holding no lock.
+- **Threads.** fwe's wake signal brings every other guest thread to where
+  the kernel delivers signals, with the program's registers (a wait it is
+  in ends, and its call runs again, as after a signal the program does
+  not see); each parks there with its registers, thread pointer and own
+  state (thread id, masks, alternate stack, robust list, the signals
+  pending for it), every host signal blocked, so one sent meanwhile stays
+  pending across the exec.
+- **Memory.** Every region of the guest's room but the room's own
+  reservations, and fwe's stubs in the host's window, becomes a Mach
+  memory entry of the region's most protection: copy-on-write for
+  private memory, the memory itself for shared (an entry that shares asks
+  for no more than the region's protection then, so a shared region has
+  its most for the moment). macOS refuses shared memory writable and
+  executable at once, so a shared region whose most is both keeps, of
+  the two, what it has now (writable, if it has neither), as its entry's
+  and its mapping's most. No port name survives an exec, so a keeper holds them: an fwe
+  process the moving one starts (a grandchild, detached, so no `wait` of
+  the program's reaps it; the `SIGCHLD` of the process between them is
+  dropped by pid). The new image finds the keeper through a registered
+  port (`mach_ports_register`, which an exec keeps; the bootstrap port
+  stays the real one, which `libxpc` reads before `main`) and maps each
+  entry back at its address. No page is copied.
+- **The new image's own mappings.** The room starts past the band a
+  fresh process's start-up mappings fall in (its image at 4 GiB and a
+  slide, the dynamic loader, `malloc`'s first regions, the main stack:
+  below `0x1_7000_0000` over 400 starts), and that band's free parts are
+  held as the room is, so the new image's land clear of the guest's
+  memory wherever ASLR puts them.
+- **What names the old image.** The stubs' literal of the gate's address
+  is set to the new image's gate; the thread-specific data keys the stubs
+  use are taken with the same numbers; translations are made anew, and
+  the code that runs by translation is noted again.
+- **The kernel's state** is what a fork child started as a fresh fwe
+  takes (as the VM's fork child), with the process's pending signals,
+  whether it holds record locks, and which opens of the GPU are its
+  parent's. Descriptors are inherited, close-on-exec ones too (the flag
+  cleared for the exec and set back), but kqueues, which the kernel
+  rebuilds.
+- **What it costs:** about 7 ms once (debug build: parking 0.2 ms,
+  entries and state 0.3 ms, the keeper 2.6 ms, the exec 2.7 ms, the new
+  image 1.3 ms).
+- **What is not carried** fails the move, and the open with `ENODEV`,
+  its reason in the trace: a traced process, one sharing its address
+  space or descriptor table with another, a thread with its own
+  namespaces or file-system view, POSIX timers, AIO contexts, an ended
+  main thread.
 
 ### Sound
 
-`crates/kernel/src/pulse.rs`: the Mac's PulseAudio server is the guest's
+How a Linux program's sound maps onto the Mac's:
+[linux-on-macos.md](linux-on-macos.md#sound). The guest's PulseAudio
+server is fwe's own where its sound add-on is installed, else the Mac's
+(`crates/kernel/src/pulse.rs`).
+
+#### fwe's sound server
+
+`crates/sound`, the program `fwe-sound`: a PulseAudio server, playing on
+the Mac's default output and recording from its default input.
+
+- **An add-on** (`crates/kernel/src/addon.rs`), as fwe's display is:
+  - A fresh fwe starts each add-on installed beside it (the path fwe was
+    run by) that is not running, from a process of its own that ends at
+    once, out of the program's session, before the guest runs. It hands
+    on the add-on's lock (`--lock-fd=N`), which the add-on holds for its
+    life.
+  - The add-on's socket (`native`), its test interface (`control`), lock
+    and log are in `sound` in fwe's directory for the user, private to
+    the user. A socket is bound under another name and renamed into
+    place, so one found listens.
+  - A guest `connect` made while it starts waits for its socket, up to
+    10 s (`Addon::connect_waits`).
+  - Asked every 5 s that no client is connected: once its program file
+    has been replaced (fwe upgraded), it runs the new program in its
+    place, its lock held throughout, so a fresh fwe that found it running
+    (and so started none) is served by the new one; a `connect` meanwhile
+    waits as for one starting. It ends where its program file is gone.
+- **Connecting:** a guest `connect` to a name a client finds its server
+  by (`/run/pulse/native`, `/var/run/pulse/native`,
+  `/run/user/UID/pulse/native`) reaches the server's socket
+  (`pulse::own_host_socket`, `net::root_unix_path`), unless the guest's
+  root has a socket there. The connection is not followed: its packets go
+  as they are. No Mac server is relayed (`pulse::set_host` sets none).
+- **The protocol** (`server.rs`): PulseAudio's native protocol, version
+  35, as libpulse 17 speaks it, its packets and memory blocks
+  (`frame.rs`) holding tag structures (`tagstruct.rs`).
+  - `AUTH` is answered with no shared memory or memfds, whatever cookie
+    it carries; the descriptors a client sends (fwe's bundle of its
+    credentials) are closed as they arrive.
+  - Each command is answered as PulseAudio's server answers it; one it
+    has no counterpart for (modules, cards, ports, extensions) with an
+    error, so no client waits. A command that does not parse ends the
+    connection.
+  - Changes reach the clients subscribed to their facility as events.
+- **Streams:** a playback stream's queue (`queue.rs`) keeps PulseAudio's
+  indexes and buffer attributes, with PulseAudio's defaults and fix-ups.
+  - The server asks for what the sink took (`REQUEST`) once it reaches
+    the stream's minimum request; says `UNDERFLOW` once as the stream runs
+    dry and `STARTED` as it plays again; answers a drain once the stream
+    has played out.
+  - A stream's sound is decoded (`sample.rs`: every PulseAudio sample
+    format), its volume applied (cubic, per channel), remixed by a matrix
+    (a channel to the same position, else to its side, a centre one at
+    -3 dB, an LFE one only to an LFE, each row scaled to sum to one) and
+    resampled (`resample.rs`: a windowed sinc, a Blackman-Harris window
+    over 16 zero crossings, its cut-off 3% below the lower Nyquist
+    frequency) to the sink's 32-bit float stereo at 48 kHz.
+  - The streams and samples playing are mixed, and the sink's volume
+    applied: the mix is what the output plays and what the monitor
+    records.
+  - A record stream converts the other way and is sent in whole
+    fragments; with `PEAK_DETECT` each frame is the peak of its span. One
+    on a sink input (`direct_on_input`) records that stream alone.
+- **The sample cache:** an upload stream's sound is kept by name;
+  `PLAY_SAMPLE` plays it converted, as a sink input of no client.
+- **The clock** (`engine.rs`): the sink mixes every 10 ms while anything
+  plays or records.
+  - With the output open, the device is the clock: the sink keeps 50 ms
+    (or two of the device's largest requests and a tick) queued for it,
+    and its latency is what is queued and a request's worth.
+  - Without an output (none on a runner), while it opens, and after it
+    takes nothing for 500 ms, the host's monotonic clock is: the sink
+    makes its rate's frames for the time gone by.
+  - The output opens as something plays and closes 5 s after nothing
+    does; one that fails to open is tried again after 5 s, and one that
+    stopped taking frames once the Mac's default output is another.
+- **CoreAudio** (`device.rs`, plain FFI to AudioToolbox and CoreAudio):
+  - Output: the default output unit, which follows the Mac's default
+    output device and converts the sink's frames to its format. Its render
+    callback takes them from a ring the mixer fills (`ring.rs`, lock-free,
+    one producer and one consumer), and plays silence for what the ring
+    lacks.
+  - Input: a HAL unit on the default input device, opened while a stream
+    records from `fwe.input` and opened again on a new default as it
+    changes; its callback fills a ring, which the server converts from the
+    device's rate and channels. Without an input device, `fwe.input` is
+    silence at the sink's pace.
+- **The test interface** (`control`): a connection sends one line and
+  reads the answer. `record FILE [RATE [CHANNELS]]` records the monitor to
+  a file of raw 16-bit frames, side by side with other recordings, until
+  `stop FILE`; `streams` lists the streams, `status` what plays and
+  records. CI's sound tests record what Linux's sound clients and
+  browsers play through it.
+
+#### The Mac's PulseAudio server
+
+Without the add-on, the Mac's PulseAudio server is the guest's
 system-wide one.
 
 - **The server** is the one fwe's `PULSE_SERVER` names (a Unix socket;
@@ -2451,11 +2912,14 @@ system-wide one.
 
   A packet written in pieces is changed as each piece passes, and a short
   send keeps what was sent. Later packets go as they are.
-- **Other sound systems:** ALSA's programs play through ALSA's PulseAudio
-  plugin; PipeWire's through PipeWire's daemon in the guest and its
-  PulseAudio tunnel to the system server's socket. PipeWire's graph wakes
-  on eventfds and timerfds it duplicates, which share their counter and
-  schedule ([Event descriptors](#event-descriptors-and-inotify)).
+
+#### Other sound systems
+
+ALSA's programs play through ALSA's PulseAudio plugin; PipeWire's through
+PipeWire's daemon in the guest and its PulseAudio tunnel to the system
+server's socket. PipeWire's graph wakes on eventfds and timerfds it
+duplicates, which share their counter and schedule
+([Event descriptors](#event-descriptors-and-inotify)).
 
 Its limitations are under
 [Graphics and sound](#graphics-and-sound).
@@ -2546,7 +3010,10 @@ records they are kept in (`crates/kernel/src/shared.rs`, collected by
   - A directory of fwe's `/proc` or `/sys` open past its mount's lazy
     unmounting (or with another mounted over it) keeps its filesystem: a
     path relative to it is looked up there (`synthdir`'s path in its
-    filesystem), as Linux's descriptor keeps its mount.
+    filesystem), and a directory opened through it keeps it too, as
+    Linux's descriptor keeps its mount (bubblewrap maps its inner user
+    namespace through `/proc/self` of a `/proc` it opened before
+    pivoting into its new root and letting the old one go).
   - `pivot_root` replaces the mount at the caller's root, the namespace's
     or a chroot's.
   - A `chroot` that leaves the working directory outside the new root has
@@ -2730,10 +3197,15 @@ mark what holds in one backend only.
 
 ### Running guest code
 
-- A non-PIE executable linked below 4 GiB, unless it is static and its
-  link kept its relocations, runs only in the VM backend, which needs
-  `fwe` signed with the hypervisor entitlement and a bare-metal Apple
-  Silicon Mac.
+- A non-PIE executable linked below 4 GiB, unless it is static, its link
+  kept its relocations and its pages are 16 KiB or more, runs only in the
+  VM backend, which needs `fwe` signed with the hypervisor entitlement
+  and a bare-metal Apple Silicon Mac.
+- Native, 4 KiB pages: a pointer-authenticated load (`LDRAA`, `LDRAB`)
+  that a 4 KiB page allows but its host page refuses is not completed,
+  and the program gets `SIGSEGV`. Linux's arm64 programs sign return
+  addresses only (`paciasp`, `autiasp`); these loads are Apple's
+  arm64e's.
 - Native: the program shares its address space with fwe, so a `MAP_FIXED`
   mapping over memory fwe keeps for itself replaces it, and fwe fails:
   its own code, heap and stacks, the stubs, the code cache, the tables of
@@ -2932,7 +3404,25 @@ mark what holds in one backend only.
 - VM: a `MAP_FIXED` mapping placed exactly where fwe keeps another
   translated range's memory makes their addresses ambiguous within a call
   that translated a pointer into that range.
-- VM: residency (`mincore`, `Rss`) is by 16 KiB host pages.
+- VM and native with 4 KiB pages: residency (`mincore`, `Rss`) is by
+  16 KiB host pages.
+- Native, 4 KiB pages: a shared mapping has its 16 KiB host pages to
+  itself, its file offset matching its address within 16 KiB; a layout
+  that needs otherwise (a shared mapping a program places at an address
+  its offset does not fall on as the host maps it, or beside another
+  mapping in a host page) fails with `EINVAL`, its reason noted in the
+  trace. `fwe --vm` runs such a program.
+- Native, 4 KiB pages: every access to a host page whose parts are
+  writable and not faults, and fwe completes it, some microseconds each.
+- Native, 4 KiB pages: the address space is 512 GiB (39 bits), as
+  Linux's arm64 kernels configured for it give.
+- Native, 4 KiB pages: `clone` with `CLONE_VM` but neither
+  `CLONE_THREAD` nor `CLONE_VFORK` fails with `EINVAL`, its reason in the
+  trace: the guest's memory is fwe's record of it, which two processes
+  could not keep the same. A `vfork` child shares the memory, and a
+  mapping it changes is its own, as natively with 16 KiB pages.
+- Native, 4 KiB pages: a private file mapping's pages wholly past the
+  file's end read as zeros, where Linux sends `SIGBUS`.
 - VM: another process's `Rss` is exact for a mapping that is a host
   region of its own. For one inside a larger region (all of a VM
   process's guest memory) it is as much of the region as is resident,
@@ -2997,12 +3487,15 @@ mark what holds in one backend only.
   its first extent (its size when it first held data, at least 2 MiB) is
   not: sending one is refused (`EOPNOTSUPP`).
 - `/dev` has `null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx`,
-  `pts`, the loop devices, `fwe-gpu` (where a Mac Vulkan driver is
-  installed) and the `/proc/self/fd` links. A node `mknod` makes opens a
+  `pts`, the loop devices, `fwe-gpu`, `dri/card0` and `dri/renderD128` (where a Mac
+  Vulkan driver is installed) and the `/proc/self/fd` links. A node `mknod` makes opens a
   device only for those numbers (`ENXIO` otherwise) and lists as a regular
   file in `getdents64`; `/dev`'s listing does not show fwe's own.
 - A file owner other than fwe's user, not given by the guest, reads as
   65534.
+- Where the GPU is, `/etc/drirc` is fwe's (Mesa's driver for the GPU's
+  render node): a root's own is not read; Mesa's settings for a user go
+  in `~/.drirc`.
 - Without a root filesystem, the host's own files are not held to their
   bits for a guest that is not root.
 - Access control lists are not kept, nor `fs.protected_fifos` and
@@ -3270,24 +3763,35 @@ mark what holds in one backend only.
 - The GPU is Vulkan through fwe's driver, OpenGL through Mesa's Zink on
   it.
 - The GPU's window systems are X11's (xcb and Xlib surfaces, of 24- and
-  32-bit windows, B8G8R8A8 images), each frame copied to the X server.
-  There are no Wayland surfaces, so Wayland programs need a compositor run
-  in the guest (Weston, drawing on the X display).
-- On MoltenVK, Zink gives OpenGL 2.1 and OpenGL ES 2.0:
-  - OpenGL 3.0 and ES 3.0 need transform feedback, which MoltenVK has not;
-  - ANGLE's ES 3.0 on Vulkan needs triangles whose flat values come from
-    their last vertex, which MoltenVK's do not;
-  - so browsers offer no WebGL 2 on the GPU, Chromium's GPU process
-    composites in software, and Firefox's antialiased WebGL 1 draws
-    nothing: ES 2.0 makes it a multisampled drawing buffer it has no blit
-    to resolve.
-- MoltenVK 1.4.2 cannot compile Zed's vertex shader: its translation to
-  Metal passes a structure's array member where a function takes an
-  `spvUnsafeArray`, which Metal's compiler refuses. The pipeline fails
-  (`VK_ERROR_INITIALIZATION_FAILED`) and Zed draws nothing on the GPU; it
-  draws through Mesa's lavapipe.
-- GPU buffers and semaphores are not shared with other processes (no
-  external memory or semaphore descriptors).
+  32-bit windows) and Wayland's, of B8G8R8A8 images, each frame copied
+  to the X server or a shared memory buffer.
+- Last-vertex draws (fwe's, on MoltenVK):
+  - an indexed draw reads its indices as they were when its render pass
+    instance began, not as a shader of the instance wrote them;
+  - a render pass instance resumed in another command buffer than the
+    one that began it draws its last-vertex draws with the first vertex
+    provoking (fwe says so once);
+  - an indirect draw that is not indexed draws at most 1,048,576
+    primitives;
+  - an indexed indirect draw's lists take at most 256 MiB; fwe says when
+    it cuts one to fit.
+- Transform feedback (fwe's, on MoltenVK):
+  - a draw reads its indices and vertices as they were when its render
+    pass instance began;
+  - a draw in a render pass instance resumed in another command buffer,
+    or in a secondary command buffer where transform feedback was begun
+    in its primary, is not captured (fwe says so once);
+  - an indirect draw that is not indexed captures at most 262,144
+    vertices of each instance;
+  - transform feedback after a tessellation or geometry shader is
+    refused (`VK_ERROR_FEATURE_NOT_PRESENT`), as is a captured 64-bit
+    output, which Metal has none of;
+  - draws from a counter buffer (`vkCmdDrawIndirectByteCountEXT`) and
+    streams other than the first are not offered.
+- Of the GPU's memory, only images are shared with other processes, as
+  dma-bufs of linear layout: buffers, opaque memory descriptors and
+  semaphores are not (no external semaphores; dma-bufs order their work
+  as Linux's implicit fences do).
 - Video coding, debug callbacks and the driver's layers are not offered.
 - A null image descriptor fwe stands in for is a 2D image of zeros
   whatever the shader's image type, and what is written to a stand-in can
@@ -3295,11 +3799,24 @@ mark what holds in one backend only.
 - Memory the driver maps for a program (`vkMapMemory`) is the driver's,
   placed by the host below the guest's mappings, and is not in
   `/proc/self/maps`, as fwe's own is not.
-- A fork child has no GPU until it calls `execve`, and the VM backend has
-  none.
+- A fork child moves into a fresh fwe to use the GPU only if it is not
+  traced, shares no address space or descriptor table with another
+  process, has no thread with namespaces or a file-system view of its
+  own, no POSIX timers and no AIO contexts, and its main thread is alive
+  ([Moving into a fresh fwe](#moving-into-a-fresh-fwe)). The VM backend
+  has no GPU.
 - There is no ALSA device (`/dev/snd`): a program that opens one finds
   none, and only ALSA's PulseAudio plugin plays.
-- The Mac's PulseAudio server takes no shared memory of the guest's, so
-  every client's sound is copied through the socket.
+- fwe's sound server, and the Mac's PulseAudio server, take no shared
+  memory of the guest's, so every client's sound is copied through the
+  socket.
+- fwe's sound server has one sink and one input, the Mac's default
+  output and input devices, at 48 kHz stereo: a stream of more channels
+  is mixed down to two, and the Mac's device converts to its own rate
+  and channels. It has no modules, cards, ports or extensions: loading a
+  module fails (`NOTSUPPORTED`), and `pactl` lists none. Compressed
+  formats (passthrough) are refused.
+- Its sink's volume is its own: the Mac's output volume applies after it,
+  and is not shown to the guest.
 - A PulseAudio server named by TCP (`PULSE_SERVER=tcp:…`) is reached as
   any host connection, its cookie the guest's own.

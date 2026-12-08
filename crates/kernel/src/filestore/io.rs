@@ -494,9 +494,10 @@ pub fn add_seals(fd: i32, add: u64) -> Option<i64> {
 /// reading and for writing if it can write: the file's first extent, which
 /// holds all it holds if it was sized before it held data
 /// ([`data::make`]); one that grew past it lies in more than one object,
-/// which no single descriptor hands over (`EOPNOTSUPP`). `None` for
-/// another descriptor.
-pub fn host_object(fd: i32) -> Option<Result<std::os::fd::OwnedFd, i32>> {
+/// which no single descriptor hands over (`EOPNOTSUPP`), unless the
+/// process maps the rest by name (`by_name`: fwe's display,
+/// [`data::map_for_host`]). `None` for another descriptor.
+pub fn host_object(fd: i32, by_name: bool) -> Option<Result<std::os::fd::OwnedFd, i32>> {
     let file = desc::of(fd)?;
     if desc::is_path(fd) {
         return None;
@@ -519,6 +520,9 @@ pub fn host_object(fd: i32) -> Option<Result<std::os::fd::OwnedFd, i32>> {
         };
         drop(t);
         desc::made_data(file, object, None);
+        if by_name {
+            return data::first_object(object, !writes);
+        }
         data::whole(object, st.size, !writes)?.ok_or(errno::EOPNOTSUPP)
     })())
 }

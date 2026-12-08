@@ -160,7 +160,11 @@ fn exec_program(path: Vec<u8>, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<
     if !vm {
         crate::check_image(&file, fs).map_err(err)?;
     }
-    if vm || fresh {
+    // A program with 4 KiB pages ([`crate::small`]), or one this process
+    // gave them, starts in a fresh fwe, which keeps its pages from the
+    // start: none of the old program's memory is left to it.
+    let pages = fwe_elf::Elf::parse(&file).is_ok_and(|e| crate::small::needed(&e));
+    if vm || fresh || pages || crate::small::active() {
         return Err(start_fresh(k, vm, &path, &run_by, &args, &env));
     }
     fwe_kernel::timing::mark("exec: checked for re-exec");
@@ -343,7 +347,18 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // Neither fork comes between a change and its passing on: the
         // group's lock is held across it.
         let joining = if share && (!wait || fwe_kernel::mmgroup::group() != 0) {
-            match crate::mmgroup::prepare() {
+            // With 4 KiB pages, the guest's memory is fwe's record of it,
+            // which members of a group could not keep the same.
+            let prepared = if crate::small::active() {
+                k.tracer.note(
+                    "clone: CLONE_VM without CLONE_VFORK refused: 4 KiB pages keep no \
+                     address space two processes share",
+                );
+                Err(fwe_abi::errno::EINVAL)
+            } else {
+                crate::mmgroup::prepare()
+            };
+            match prepared {
                 Ok(j) => Some(j),
                 Err(e) => {
                     for fd in done.into_iter().filter(|&fd| fd >= 0) {
@@ -363,8 +378,12 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // are shared for the fork, then copied again by any later one (in
         // either process). The kernel lock keeps the guest's mappings as
         // they are.
-        let share =
-            if share { region::private_parts(&fwe_kernel::mm::tracked()) } else { Vec::new() };
+        // (With 4 KiB pages, the host pages fwe makes them in.)
+        let share = match share {
+            false => Vec::new(),
+            true if crate::small::active() => region::private_parts(&crate::small::host_ranges()),
+            true => region::private_parts(&fwe_kernel::mm::tracked()),
+        };
         let set_shared = |on: bool| {
             for &(start, len) in &share {
                 region::set_shared_on_fork(start, len, on);
@@ -414,6 +433,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // The child's code cache's views, its own.
         if pid == 0 {
             crate::jit::forked(&mut jit);
+            crate::small::forked();
             members.forked();
         } else {
             drop(members);
@@ -879,7 +899,7 @@ fn reaper_wait(
         if nohang {
             return 0;
         }
-        if fwe_kernel::thread::deliverable() != 0 {
+        if fwe_kernel::thread::wait_ends() {
             // A child ready is reported though a signal is pending, as
             // Linux's `wait` does: the reaper raises an adopted one's
             // SIGCHLD as it records its end, which can be after the look.
@@ -944,7 +964,7 @@ fn wait4_tracer(
             if host_options & libc::WNOHANG != 0 {
                 return 0;
             }
-            if fwe_kernel::thread::deliverable() != 0 {
+            if fwe_kernel::thread::wait_ends() {
                 return err(errno::EINTR);
             }
             fwe_kernel::ptrace::wait_for_stop(seen, std::time::Duration::from_millis(20));
@@ -975,7 +995,7 @@ fn wait4_tracer(
         if host_options & libc::WNOHANG != 0 {
             return 0;
         }
-        if fwe_kernel::thread::deliverable() != 0 {
+        if fwe_kernel::thread::wait_ends() {
             return err(errno::EINTR);
         }
         fwe_kernel::ptrace::wait_for_stop(seen, std::time::Duration::from_millis(20));
@@ -1040,7 +1060,7 @@ fn waitid_tracer(
                 }
                 return 0;
             }
-            if fwe_kernel::thread::deliverable() != 0 {
+            if fwe_kernel::thread::wait_ends() {
                 return err(errno::EINTR);
             }
             fwe_kernel::ptrace::wait_for_stop(seen, std::time::Duration::from_millis(20));
@@ -1083,7 +1103,7 @@ fn waitid_tracer(
             }
             return 0;
         }
-        if fwe_kernel::thread::deliverable() != 0 {
+        if fwe_kernel::thread::wait_ends() {
             return err(errno::EINTR);
         }
         fwe_kernel::ptrace::wait_for_stop(seen, std::time::Duration::from_millis(20));

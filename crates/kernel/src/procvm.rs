@@ -278,7 +278,7 @@ fn remote_copy(
                     if !crate::host::probe(host).exists() {
                         return Err(errno::ESRCH);
                     }
-                    if crate::thread::deliverable() != 0 {
+                    if crate::thread::wait_ends() {
                         return Err(errno::EINTR);
                     }
                 }

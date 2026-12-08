@@ -335,7 +335,7 @@ pub fn wait(uaddr: u64, val: u32, deadline: Option<Instant>, bits: u32) -> i64 {
             Ok(()) => err(e),
             Err(()) => 0,
         };
-        if crate::thread::deliverable() != 0 {
+        if crate::thread::wait_ends() {
             return gone(errno::EINTR);
         }
         if crate::thread::pending() & crate::signalfd::watched() != 0 {

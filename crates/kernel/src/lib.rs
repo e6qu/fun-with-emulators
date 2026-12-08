@@ -18,9 +18,9 @@
 //! elsewhere, which [`uaccess`] translates.
 
 pub mod acct;
+pub mod addon;
 pub mod aio;
-#[cfg(test)]
-mod alone;
+pub mod alone;
 pub mod anonfd;
 pub mod atime;
 pub mod bpf;
@@ -37,6 +37,8 @@ pub mod cpuid;
 pub mod creds;
 pub(crate) mod deferred;
 pub mod devnodes;
+pub mod display;
+pub mod dmabuf;
 pub mod dnotify;
 pub mod epoll;
 pub mod exclusive;
@@ -46,7 +48,7 @@ pub mod fdstate;
 pub mod fdtable;
 pub mod fifo;
 pub mod filestore;
-mod forklock;
+pub mod forklock;
 #[cfg(not(target_os = "linux"))]
 pub mod forward;
 pub mod fs;
@@ -82,6 +84,7 @@ pub mod mountapi;
 mod mountops;
 pub mod mounts;
 pub mod mountwatch;
+pub mod moving;
 pub mod mqueue;
 pub mod net;
 pub mod netlink;
@@ -141,6 +144,7 @@ pub mod specialwrite;
 pub mod splice;
 pub mod storenodes;
 mod storeops;
+pub mod syncfile;
 pub mod synthdir;
 mod syscalls;
 pub mod syscpu;
@@ -282,6 +286,15 @@ pub trait Platform {
     /// address space of its own that it manages (the hypervisor backend);
     /// `None` leaves it to the kernel, which maps host memory at the
     /// guest's addresses. `brk` is the program break, which `Brk` moves.
+    /// Whether a shared mapping made of several pieces reserves its range
+    /// as shared memory placed by the file offset (`MAP_SHARED |
+    /// MAP_ANONYMOUS`, the offset given): for a backend whose shared
+    /// mappings' places depend on their offsets (the native backend's 4 KiB
+    /// pages, where a shared mapping's offset falls on the host's page).
+    fn shared_reservations(&self) -> bool {
+        false
+    }
+
     fn memory(&mut self, _call: MemCall, _brk: &mut mm::Brk) -> Option<i64> {
         None
     }
@@ -359,8 +372,9 @@ pub trait Platform {
     /// what the backend knows of code it prepared there goes with it.
     fn code_gone(&mut self, _addr: u64, _len: u64) {}
 
-    /// `[addr, addr + len)` (host addresses) was just mapped or given
-    /// other protections, and the record of mappings says so: a mapping
+    /// `[addr, addr + len)` (guest addresses, where its code runs) was
+    /// just mapped or given other protections, and the record of mappings
+    /// says so: a mapping
     /// of a file's pages code was translated from is noted as theirs (an
     /// instruction cache flush through it is a flush of their code).
     fn jit_mapped(&mut self, _addr: u64, _len: u64) {}
@@ -565,8 +579,7 @@ impl<P: Platform> Kernel<P> {
         e.u64(self.brk.start);
         e.u64(self.brk.current);
         e.u64(self.brk.limit);
-        e.bool(self.tracer.enabled);
-        e.bool(self.tracer.failures_only);
+        self.tracer.save(e);
         e.bytes(trace::file().unwrap_or_default());
         fdmarks::save(e);
         sockstate::save(e);
@@ -650,7 +663,7 @@ impl<P: Platform> Kernel<P> {
     pub fn restore_for_fork(platform: P, d: &mut snapshot::Dec) -> Kernel<P> {
         let page_size = d.u64();
         let brk = Brk { start: d.u64(), current: d.u64(), limit: d.u64() };
-        let tracer = Tracer { enabled: d.bool(), failures_only: d.bool() };
+        let tracer = Tracer::load(d);
         trace::traces(tracer);
         let trace_file = d.bytes();
         fdmarks::load(d);
@@ -706,8 +719,15 @@ impl<P: Platform> Kernel<P> {
         fdtable::restore(d);
         if !trace_file.is_empty() {
             // The parent's trace file, which this fresh process opens again
-            // (above the guest's descriptors, now placed).
-            let _ = trace::to_file(&trace_file);
+            // (above the guest's descriptors, now placed); a failure said,
+            // as the run's trace goes on without this process.
+            if let Err(e) = trace::to_file(&trace_file) {
+                eprintln!(
+                    "fwe: process {}: its trace file {}: {e}",
+                    crate::host::pid(),
+                    String::from_utf8_lossy(&trace_file)
+                );
+            }
         }
         specialfd::restore(d, snapshot::Restoring::NewProcess);
         signalfd::restore(d);
@@ -1320,7 +1340,14 @@ impl<P: Platform> Kernel<P> {
         }
         let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4], regs.x[5]];
         let nr = regs.x[8];
-        let mut result = self.dispatch(nr, args);
+        if nr == fwe_abi::nr::EXIT_GROUP {
+            self.tracer.exit_group(args[0], regs);
+        }
+        let mut result = match uaccess::args_for_host(nr, args) {
+            Ok(host) => self.dispatch(nr, host),
+            Err(e) => fwe_abi::err(e),
+        };
+        uaccess::args_done();
         // The descriptors it made and closed, in a table shared with other
         // processes ([`fdgroup`]).
         if fdgroup::active() {
@@ -1348,6 +1375,12 @@ impl<P: Platform> Kernel<P> {
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
     pub fn complete_syscall(&mut self, regs: &mut Regs, nr: u64, args: &[u64; 6], result: i64) {
+        // The GPU's open in a fork child: the process moves into a fresh
+        // fwe, where the call runs again, and is traced ([`moving`]).
+        if result == fwe_abi::err(moving::MOVE) {
+            moving::asked();
+            return;
+        }
         self.tracer.syscall(nr, args, result);
         // (`restart_syscall`'s own `EINTR` is its answer, not a host's.)
         if result == fwe_abi::err(fwe_abi::errno::EINTR) && nr != fwe_abi::nr::RESTART_SYSCALL {
@@ -1803,6 +1836,23 @@ pub unsafe fn blocking_syscall(nr: u64, a: [u64; 6]) -> Option<i64> {
     if syscalls::shares(nr) || syscalls::plain_memory(nr, &a) {
         return None;
     }
+    let a = match uaccess::args_for_host(nr, a) {
+        Ok(a) => a,
+        Err(e) => return Some(fwe_abi::err(e)),
+    };
+    // SAFETY: the caller's, the pointers translated as the host takes
+    // them.
+    let r = unsafe { blocking_syscall_of(nr, a) };
+    uaccess::args_done();
+    r
+}
+
+/// [`blocking_syscall`], its arguments as the host is given them.
+///
+/// # Safety
+///
+/// As [`blocking_syscall`]'s.
+unsafe fn blocking_syscall_of(nr: u64, a: [u64; 6]) -> Option<i64> {
     let _call = fdmarks::Call::begin();
     // A root or working directory another process sharing them changed.
     if fsshare::active()
@@ -2439,6 +2489,9 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
         return Some(r);
     }
     if let Some(r) = landlock::io(nr, &a) {
+        return Some(r);
+    }
+    if let Some(r) = syncfile::io(nr, &a) {
         return Some(r);
     }
     if let Some(r) = inotify::io(nr, &a) {

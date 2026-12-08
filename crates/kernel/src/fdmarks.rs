@@ -50,6 +50,8 @@ pub enum Mark {
     Sysctl(u8),
     /// `/dev/full`, whose writes fail with `ENOSPC`.
     DevFull,
+    /// An open of one of the GPU's DRM nodes ([`crate::vulkan::drm`]).
+    Drm(crate::vulkan::drm::Open),
     /// A socket bound in a network namespace of fwe's, to its port `port`
     /// (of the wildcard address if `any`), or to a low loopback port of the
     /// host's namespace that fwe mapped; `key` is the protocol its table
@@ -101,6 +103,8 @@ pub enum Mark {
     Landlock(u32),
     /// fwe's GPU device, open, by its number ([`crate::vulkan::device`]).
     Gpu(u32),
+    /// A sync file ([`crate::syncfile`]).
+    SyncFile,
     /// An interface's setting of the network namespace
     /// (`/proc/sys/net/ipv4/conf/<interface>/<key>`, or IPv6's), opened
     /// for writing: the interface's index (`all` and `default` the
@@ -889,13 +893,16 @@ fn decode_origin(d: &mut Dec) -> Option<Origin> {
 /// What a file's record takes to a process it is sent to (`SCM_RIGHTS`,
 /// [`crate::scm`]): where it was opened (the overlay whose file it is,
 /// the mount's flags and type, its path), whether it is an `O_PATH`
-/// descriptor, and its open flags. A Linux file keeps these wherever it
-/// goes; the host descriptor alone is only the file of one layer.
+/// descriptor, its open flags, and what it is where its mark says so of
+/// the file itself ([`carried`]: a DRM node's open, a sync file,
+/// `/dev/full`). A Linux file keeps these wherever it goes; the host
+/// descriptor alone is only the file of one layer (a node file, a pipe).
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn export(fd: i32) -> Option<crate::scm::Export> {
     let rec = record(fd)?;
     let path = rec.mark == Some(Mark::Path);
-    if rec.origin.is_none() && !path {
+    let carried = rec.mark.and_then(carried);
+    if rec.origin.is_none() && !path && carried.is_none() {
         return None;
     }
     let mut e = Enc::new();
@@ -903,12 +910,58 @@ pub(crate) fn export(fd: i32) -> Option<crate::scm::Export> {
     e.bool(path);
     e.bool(rec.open.is_some());
     e.u64(rec.open.unwrap_or(0));
+    encode_carried(carried, &mut e);
     Some(crate::scm::Export {
         kind: crate::scm::kind::FILE,
         state: e.into_bytes(),
         companions: Vec::new(),
         placeholder: false,
     })
+}
+
+/// The marks that say what a file is, which a process it is sent to has
+/// it be as well: a DRM node's open (its kind, authentication and magic
+/// number: the same open; its buffer handles are its process's, so the
+/// process it is sent to has none of them, [`crate::vulkan::drm`]), a
+/// sync file and `/dev/full`: `mark`, if it is one of them.
+#[cfg(not(target_os = "linux"))]
+fn carried(mark: Mark) -> Option<Mark> {
+    matches!(mark, Mark::Drm(_) | Mark::SyncFile | Mark::DevFull).then_some(mark)
+}
+
+/// A [`carried`] mark, or none, into `e`.
+#[cfg(not(target_os = "linux"))]
+fn encode_carried(mark: Option<Mark>, e: &mut Enc) {
+    match mark {
+        Some(Mark::Drm(o)) => {
+            e.u8(1);
+            e.bool(o.kind == crate::vulkan::drm::Kind::Render);
+            e.bool(o.authenticated);
+            e.u32(o.magic);
+        }
+        Some(Mark::SyncFile) => e.u8(2),
+        Some(Mark::DevFull) => e.u8(3),
+        _ => e.u8(0),
+    }
+}
+
+/// What [`encode_carried`] wrote.
+#[cfg(not(target_os = "linux"))]
+fn decode_carried(d: &mut Dec) -> Option<Mark> {
+    match d.u8() {
+        1 => Some(Mark::Drm(crate::vulkan::drm::Open {
+            kind: if d.bool() {
+                crate::vulkan::drm::Kind::Render
+            } else {
+                crate::vulkan::drm::Kind::Primary
+            },
+            authenticated: d.bool(),
+            magic: d.u32(),
+        })),
+        2 => Some(Mark::SyncFile),
+        3 => Some(Mark::DevFull),
+        _ => None,
+    }
 }
 
 /// Take what [`export`] sent for received descriptor `fd`, adding to the
@@ -921,10 +974,12 @@ pub(crate) fn import(fd: i32, d: &mut Dec) -> bool {
     let origin = decode_origin(d).map(|o| Origin { mount: 0, ..o });
     let path = d.bool();
     let (some, open) = (d.bool(), d.u64());
+    let carried = decode_carried(d);
     let Some((dev, ino)) = identity_now(fd) else { return false };
     let mut r = records();
     let had = kept(&r, fd, dev, ino);
     let mark = had.as_ref().and_then(|h| h.mark).or(path.then_some(Mark::Path));
+    let mark = mark.or(carried);
     let open = some.then_some(open).or(had.and_then(|h| h.open));
     insert(&mut r, fd, Record { dev, ino, origin, mark, net: None, open });
     true
@@ -970,7 +1025,14 @@ pub fn save(e: &mut Enc) {
             Some(Mark::Landlock(_)) => 27,
             Some(Mark::Gpu(_)) => 28,
             Some(Mark::NetConf { .. }) => 29,
+            Some(Mark::Drm(_)) => 30,
+            Some(Mark::SyncFile) => 31,
         });
+        if let Some(Mark::Drm(o)) = rec.mark {
+            e.bool(o.kind == crate::vulkan::drm::Kind::Render);
+            e.bool(o.authenticated);
+            e.u32(o.magic);
+        }
         if let Some(Mark::Comm { tid }) = rec.mark {
             e.i32(tid);
         }
@@ -1077,6 +1139,16 @@ pub fn load(d: &mut Dec) {
             27 => Some(Mark::Landlock(d.u32())),
             28 => Some(Mark::Gpu(crate::vulkan::device::restored(d.u32()))),
             29 => Some(Mark::NetConf { index: d.u32(), key: d.u8() }),
+            31 => Some(Mark::SyncFile),
+            30 => Some(Mark::Drm(crate::vulkan::drm::Open {
+                kind: if d.bool() {
+                    crate::vulkan::drm::Kind::Render
+                } else {
+                    crate::vulkan::drm::Kind::Primary
+                },
+                authenticated: d.bool(),
+                magic: d.u32(),
+            })),
             _ => None,
         };
         let net = crate::shared::load_opt(d).ok().flatten().map(Net);

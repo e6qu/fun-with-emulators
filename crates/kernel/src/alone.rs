@@ -1,7 +1,10 @@
 //! Unit tests whose work changes what is the whole process's (the tables a
-//! re-executed fwe loads, the file store's numbering), each run in a
-//! process of its own: the test binary started again for that test alone,
-//! so the tests running beside it in the test process keep theirs.
+//! re-executed fwe loads, the file store's numbering), or that a process
+//! another test forks would disturb (a `flock` the child's copy of the
+//! descriptor holds until it execs), each run in a process of its own: the
+//! test binary started again for that test alone, so the tests running
+//! beside it in the test process keep theirs. (For the unit tests of this
+//! crate and of the crates built on it.)
 
 /// The environment variable naming the test a process runs alone.
 const ALONE: &str = "FWE_UNIT_TEST_ALONE";

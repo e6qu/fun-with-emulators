@@ -336,15 +336,38 @@ pub fn set_tracing(on: bool) {
     TRACING.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Make the guest's current mask the one the host restores when the handler
-/// owning `ctx` returns to guest code.
+/// The guest goes on as `ctx` has it when the handler owning `ctx`
+/// returns: with its current mask, the one the host restores, and, with 4
+/// KiB pages (where all of its code runs by translation), at the
+/// translation of the program address in its `pc` (one fwe set: a
+/// handler's, or one a call such as `rt_sigreturn` gave), entered as a
+/// fetch from there would enter it, without the fault.
 ///
 /// # Safety
 /// `ctx` is the ucontext passed to the running handler.
-unsafe fn return_with_guest_mask(ctx: *mut libc::c_void) {
-    let mask = host::host_mask_for(thread::mask());
-    // SAFETY: guaranteed by the caller; macOS's sigset_t is a u32.
-    unsafe { (*(ctx as *mut Ucontext)).uc_sigmask = mask };
+unsafe fn resume_guest(ctx: *mut libc::c_void) {
+    // SAFETY: guaranteed by the caller.
+    let uc = unsafe { &mut *(ctx as *mut Ucontext) };
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if crate::small::active() {
+        // SAFETY: the handler's machine context.
+        let ss = unsafe { &mut (*uc.uc_mcontext).ss };
+        let pc = ss.pc;
+        if !crate::jit::in_cache(pc) {
+            let held = (0..31)
+                .filter(|&r| match r {
+                    29 => ss.fp,
+                    30 => ss.lr,
+                    r => ss.x[r],
+                } == pc)
+                .fold(0, |m, r| m | 1 << r);
+            if let Some(t) = crate::jit::enter(pc, ss.lr, held, (ss.x[16], ss.x[17])) {
+                ss.pc = t;
+            }
+        }
+    }
+    // macOS's sigset_t is a u32.
+    uc.uc_sigmask = host::host_mask_for(thread::mask());
 }
 
 /// Fwe's own code is running on this thread for the life of the value: it
@@ -665,9 +688,9 @@ fn fetch_fault_report(regs: &Regs) {
                 .any(|p| p.value.prot & fwe_abi::mman::PROT_READ != 0)
         })
     };
+    // (Read as the kernel reads guest memory: where fwe sees it.)
     let word = |a: u64| -> Option<u32> {
-        // SAFETY: an address the guest's mappings say is readable.
-        readable(a).then(|| unsafe { (a as *const u32).read() })
+        readable(a).then(|| fwe_kernel::uaccess::read(a).ok()).flatten()
     };
     let dump = |from: u64, n: u64| -> String {
         (0..n)
@@ -797,7 +820,7 @@ extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mu
         settle(&mut regs);
         regs_to(mc, &regs);
         // SAFETY: `ctx` is this handler's ucontext.
-        unsafe { return_with_guest_mask(ctx) };
+        unsafe { resume_guest(ctx) };
         return;
     }
     // The gate's trap: the guest's state is in this thread's block.
@@ -820,7 +843,7 @@ extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mu
             settle(&mut regs);
             regs_to(mc, &regs);
             // SAFETY: `ctx` is this handler's ucontext.
-            unsafe { return_with_guest_mask(ctx) };
+            unsafe { resume_guest(ctx) };
             return;
         }
         // As if the guest had trapped at its system call.
@@ -865,7 +888,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
                 settle(&mut regs);
                 regs_to(mc, &regs);
                 // SAFETY: `ctx` is this handler's ucontext.
-                unsafe { return_with_guest_mask(ctx) };
+                unsafe { resume_guest(ctx) };
                 return;
             }
         }
@@ -910,7 +933,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
             settle(&mut regs);
             regs_to(mc, &regs);
             // SAFETY: `ctx` is this handler's ucontext.
-            unsafe { return_with_guest_mask(ctx) };
+            unsafe { resume_guest(ctx) };
             return;
         }
     }
@@ -949,7 +972,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
         settle(&mut regs);
         regs_to(mc, &regs);
         // SAFETY: `ctx` is this handler's ucontext.
-        unsafe { return_with_guest_mask(ctx) };
+        unsafe { resume_guest(ctx) };
         return;
     }
     KERNEL.before_call(nr, &args);
@@ -1035,7 +1058,7 @@ fn syscall_trap(ctx: *mut libc::c_void, in_guest: bool, known: bool) {
     settle(&mut regs);
     regs_to(mc, &regs);
     // SAFETY: `ctx` is this handler's ucontext.
-    unsafe { return_with_guest_mask(ctx) };
+    unsafe { resume_guest(ctx) };
 }
 
 /// The host handler for every signal the guest catches (and for the wake
@@ -1080,6 +1103,12 @@ fn take_async(
             }
             // The host's SIGCONT is the guest's only from outside fwe.
             if lsig == fwe_abi::signal::SIGCONT && !fwe_kernel::signal::host_continued(info.pid) {
+                return;
+            }
+            // The end of the process that started a move's keeper.
+            if lsig == fwe_abi::signal::SIGCHLD
+                && fwe_kernel::moving::is_dropped_child_signal(info.pid)
+            {
                 return;
             }
             if in_fork_child() {
@@ -1142,7 +1171,7 @@ fn take_async(
     settle(&mut regs);
     regs_to(mc, &regs);
     // SAFETY: `ctx` is this handler's ucontext.
-    unsafe { return_with_guest_mask(ctx) };
+    unsafe { resume_guest(ctx) };
 }
 
 /// The `T` at host address `addr`, or `None` where nothing readable is,
@@ -1353,6 +1382,10 @@ pub fn post_early() {
     thread::post_process(sig, info);
 }
 
+/// The bytes `DC ZVA` zeroes (`DCZID_EL0`'s block size on Apple's
+/// processors: 4-byte words, 2 to the 4th).
+const ZVA_BLOCK: u64 = 64;
+
 /// ESR's exception classes for a misaligned `pc` and `sp`.
 const ESR_EC_PC_ALIGNMENT: u32 = 0x22;
 const ESR_EC_SP_ALIGNMENT: u32 = 0x26;
@@ -1437,7 +1470,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         }
         // Anywhere else in fwe's own code (the kernel lock might be held):
         // fatal, reported without allocating (the allocator might be held).
-        let pc = ss.pc;
+        let (pc, fp, lr) = (ss.pc, ss.fp, ss.lr);
         // SAFETY: `info` is valid for SA_SIGINFO handlers, and the kernel
         // passes a valid ucontext for them.
         let (addr, esr) =
@@ -1450,6 +1483,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
             ),
         );
         report(line.as_str());
+        report_frames(pc, lr, fp);
         end_by_fault(sig);
         return;
     }
@@ -1477,7 +1511,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         regs_to(mc, &regs);
         fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Emulated, began);
         // SAFETY: `ctx` is this handler's ucontext.
-        unsafe { return_with_guest_mask(ctx) };
+        unsafe { resume_guest(ctx) };
         return;
     }
 
@@ -1495,6 +1529,26 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         mc.ss.pc = t;
         fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Translated, began);
         return;
+    }
+    // An access a 4 KiB page allows, refused by its host page, whose
+    // other parts have other protections: carried out here.
+    if crate::small::active() && !exec && matches!(sig, libc::SIGSEGV | libc::SIGBUS) {
+        // SAFETY: the instruction that faulted on its data was fetched.
+        if let Some(word) = unsafe { insn(mc.ss.pc) } {
+            let mut regs = regs_from(mc);
+            match crate::small::fault(addr, word, &mut regs, ZVA_BLOCK) {
+                crate::small::Completed::Done => {
+                    regs_to(mc, &regs);
+                    fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Emulated, began);
+                    return;
+                }
+                crate::small::Completed::Again => {
+                    fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::Stale, began);
+                    return;
+                }
+                crate::small::Completed::No => {}
+            }
+        }
     }
     // A page of a private mapping of a file with no name, first written:
     // it becomes a copy, and the write is tried again.
@@ -1557,7 +1611,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         settle(&mut regs);
         regs_to(mc, &regs);
         // SAFETY: `ctx` is this handler's ucontext.
-        unsafe { return_with_guest_mask(ctx) };
+        unsafe { resume_guest(ctx) };
         return;
     }
 
@@ -1629,13 +1683,11 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         let mut code = String::from("[fwe] code near pc (pc marked *):");
         for off in (-24i64..=8).map(|k| k * 4) {
             let at = mc.ss.pc.wrapping_add(off as u64);
-            // Only read within the faulting instruction's page.
-            if at & !0x3fff == mc.ss.pc & !0x3fff {
-                // SAFETY: same page as the mapped pc.
-                if let Some(w) = unsafe { insn(at) } {
-                    let mark = if off == 0 { "*" } else { "" };
-                    code.push_str(&format!(" {mark}{w:08x}"));
-                }
+            // Read as the kernel reads guest memory: where fwe sees it,
+            // and none where nothing readable is.
+            if let Ok(w) = fwe_kernel::uaccess::read::<u32>(at) {
+                let mark = if off == 0 { "*" } else { "" };
+                code.push_str(&format!(" {mark}{w:08x}"));
             }
         }
         code.push('\n');
@@ -1680,6 +1732,85 @@ pub fn install_probe_reporter() {
 fn restore_default(sig: libc::c_int) {
     // SAFETY: resetting a signal disposition.
     unsafe { libc::signal(sig, libc::SIG_DFL) };
+}
+
+/// The frames of a fault in fwe's own code, a line each: the faulting
+/// `pc`, the link register `lr` (the caller, where the function has not
+/// yet saved it), then the return addresses of the frame-pointer chain
+/// from `fp`, read through [`read_host`] (a record that is not memory ends
+/// it, never faults) while each record is above the last, on whatever
+/// stack the thread is. Each is named by its image and the nearest symbol
+/// `dladdr` finds (a return address by its call). No allocation: the
+/// allocator might be held. (macOS writes no crash report of a fault fwe
+/// ends the process of.)
+fn report_frames(pc: u64, lr: u64, fp: u64) {
+    let mut frame = fp;
+    for k in 0..48u32 {
+        let at = match k {
+            0 => pc,
+            1 => lr,
+            _ => {
+                if frame == 0 || !frame.is_multiple_of(8) {
+                    return;
+                }
+                let Some([next, ret]) = read_host::<[u64; 2]>(frame) else { return };
+                // The chain goes up the stack, or ends.
+                frame = if next > frame { next } else { 0 };
+                ret
+            }
+        };
+        // Without the authentication bits an arm64e image's return
+        // addresses carry (Apple's frameworks').
+        let at = at & ((1 << 47) - 1);
+        if at == 0 {
+            if k >= 2 {
+                return;
+            }
+            continue;
+        }
+        // A return address is named by its call, the instruction before it.
+        let named = if k == 0 { at } else { at - 4 };
+        // SAFETY: zeroed is a valid `Dl_info`, which dladdr fills.
+        let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+        // SAFETY: dladdr reads only `info`, which it fills.
+        let found = unsafe { libc::dladdr(named as *const libc::c_void, &mut info) } != 0;
+        let cstr = |p: *const libc::c_char| {
+            if p.is_null() {
+                ""
+            } else {
+                // SAFETY: dladdr's names are C strings that live as long
+                // as their images.
+                unsafe { std::ffi::CStr::from_ptr(p) }.to_str().unwrap_or("?")
+            }
+        };
+        let (image, symbol, base, start) = if found {
+            let path = cstr(info.dli_fname);
+            (
+                path.rsplit('/').next().unwrap_or(path),
+                cstr(info.dli_sname),
+                info.dli_fbase as u64,
+                info.dli_saddr as u64,
+            )
+        } else {
+            ("?", "", 0, 0)
+        };
+        let mut line = Line::new();
+        let _ = std::fmt::Write::write_fmt(
+            &mut line,
+            format_args!("fwe:   #{k} {at:#x} {image}+{:#x} ", at.wrapping_sub(base)),
+        );
+        // The symbol cut to what the line holds, its offset kept.
+        let room = Line::CAP.saturating_sub(line.len + 24);
+        let mut cut = symbol.len().min(room);
+        while !symbol.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let _ = std::fmt::Write::write_fmt(
+            &mut line,
+            format_args!("{}+{:#x}\n", &symbol[..cut], at.wrapping_sub(start)),
+        );
+        report(line.as_str());
+    }
 }
 
 /// End the process of fault signal `sig`, from its handler: with its

@@ -12,7 +12,7 @@ use super::{Function, Level, result, words};
 use crate::uaccess;
 use fwe_abi::errno;
 use std::collections::BTreeMap;
-use std::ffi::{CString, c_void};
+use std::ffi::{CStr, CString, c_void};
 use std::sync::{Arc, OnceLock};
 
 /// An object's functions, by command index (0 where it has none).
@@ -57,6 +57,19 @@ fn proc_addr(driver: &Driver, instance: u64, name: &str) -> usize {
     unsafe { (driver.get_instance_proc_addr)(instance as *mut c_void, name.as_ptr()) as usize }
 }
 
+/// The driver's function of device `device` named `name`, one fwe's
+/// commands do not cover (0 if it has none).
+pub(super) fn device_proc(driver: &Driver, device: u64, name: &CStr) -> usize {
+    let gdpa = proc_addr(driver, grandparent(device), "vkGetDeviceProcAddr");
+    if gdpa == 0 {
+        return 0;
+    }
+    // SAFETY: the driver's `vkGetDeviceProcAddr`, by its name.
+    let gdpa: GetDeviceProcAddr = unsafe { std::mem::transmute(gdpa) };
+    // SAFETY: a device of the driver's, and a NUL-terminated name.
+    unsafe { gdpa(device as *mut c_void, name.as_ptr()) }
+}
+
 /// The driver's function for global command `index`.
 pub fn global(driver: &Driver, index: usize) -> Option<Function> {
     GLOBAL
@@ -81,6 +94,16 @@ pub fn function(driver: &Driver, index: usize, first: u64) -> Option<Function> {
     objects().get(&first)?.table.get(index)
 }
 
+/// For fwe's own call of a command the driver can have under several
+/// names (its core name, from a Vulkan version, and an extension's alias,
+/// the same command): the first of `names` the driver gave object
+/// `first`, with its function. A driver gives a core command only where
+/// the program's API version has it (MoltenVK), and the extension's name
+/// only where the extension is enabled.
+pub fn function_of(driver: &Driver, names: &[usize], first: u64) -> Option<(usize, Function)> {
+    names.iter().find_map(|&i| function(driver, i, first).map(|f| (i, f)))
+}
+
 /// Whether object `handle` (0: none, for a global command) has command
 /// `index`: what `vkGet*ProcAddr` answers with the guest library's stub
 /// or NULL.
@@ -93,6 +116,8 @@ pub fn has(driver: &Driver, handle: u64, index: u64) -> bool {
         return LEVELS[index] == Level::Global && global(driver, index).is_some();
     }
     function(driver, index, handle).is_some()
+        || super::xfb::answers(index, handle)
+        || super::external::answers(index)
 }
 
 /// Instance `instance`'s functions.
@@ -519,14 +544,41 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
     let mut copies = Copies::default();
     let info = copies.structure(w[1], DEVICE_INFO)?;
     let null_descriptors;
+    let last;
+    let mut xfb = false;
     // SAFETY: `info` is a copy of the guest's `VkDeviceCreateInfo`.
     unsafe {
         let next = *field::<u64>(info, 8);
         *field::<u64>(info, 8) = copies.chain(next, |_| true)?;
         null_descriptors = super::null::device_wants(driver, w[0], *field::<u64>(info, 8));
-        let names = chain::read_names(*field::<u64>(info, 56), *field::<u32>(info, 48))?;
-        let names = super::host_names(names);
         let mut extra = Vec::new();
+        last = super::provoking::device_wants(driver, w[0], info);
+        let mut names = chain::read_names(*field::<u64>(info, 56), *field::<u32>(info, 48))?;
+        // Transform feedback fwe gives: not the driver's extension.
+        let xfb_name = super::xfb::EXTENSION.to_bytes();
+        if names.iter().any(|n| n.as_slice() == xfb_name) && super::xfb::possible(driver, w[0]) {
+            names.retain(|n| n.as_slice() != xfb_name);
+            xfb = super::xfb::device_wants(driver, w[0], info);
+        }
+        // The last-vertex mode's extension, where fwe gives it: not the
+        // driver's either.
+        let provoking_name = super::provoking::EXTENSION.to_bytes();
+        if names.iter().any(|n| n.as_slice() == provoking_name)
+            && super::provoking::offered(driver, w[0])
+        {
+            names.retain(|n| n.as_slice() != provoking_name);
+        }
+        // fwe's own descriptions of the device (its render node, memory by
+        // descriptor): not the driver's to enable.
+        if let Some(e) = super::dmabuf::host_extension(&names) {
+            extra.push(e);
+        }
+        names.retain(|n| !super::external::is_own(n) && !super::dmabuf::is_own(n));
+        if last || xfb {
+            super::provoking::enable(info, xfb, &mut copies, &mut extra);
+        }
+        let names = super::host_names(names);
+        extra.retain(|e| !names.iter().any(|n| n.as_slice() == e.to_bytes()));
         if has_subset && !names.iter().any(|n| n.as_slice() == subset.to_bytes()) {
             extra.push(subset);
         }
@@ -552,9 +604,12 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
     if r as u32 as i32 == result::SUCCESS {
         let table = device_table(driver, instance, device, &of_instance);
         add(device, Arc::new(table), w[0], instance);
-        // Null descriptors the driver lacks: stand-ins of fwe's, or no
-        // device.
-        if null_descriptors && super::null::start(driver, device, w[0]).is_err() {
+        // Null descriptors, last-vertex provoking and transform feedback
+        // the driver lacks: fwe's, or no device.
+        let started = (!null_descriptors || super::null::start(driver, device, w[0]).is_ok())
+            && (!(last || xfb) || super::provoking::start(driver, device, w[0], last, xfb).is_ok());
+        if !started {
+            super::null::stop(driver, device);
             if let Some(f) = function(driver, cmd::vkDestroyDevice, device) {
                 // SAFETY: the driver's vkDestroyDevice for the device just
                 // made, which nothing else has.
@@ -570,9 +625,15 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
 
 #[cfg(test)]
 pub(super) fn add_for_test(handle: u64, fns: &[(usize, Function)]) {
+    add_for_test_under(handle, fns, 0);
+}
+
+/// An object of fwe's tests, with functions `fns`, of `parent`.
+#[cfg(test)]
+pub(super) fn add_for_test_under(handle: u64, fns: &[(usize, Function)], parent: u64) {
     let mut t = vec![0usize; COMMANDS];
     for &(i, f) in fns {
         t[i] = f as usize;
     }
-    add(handle, Arc::new(Table(t.into_boxed_slice())), 0, 0);
+    add(handle, Arc::new(Table(t.into_boxed_slice())), parent, 0);
 }

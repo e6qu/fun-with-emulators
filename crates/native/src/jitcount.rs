@@ -644,7 +644,7 @@ pub(crate) fn report(blocks: &[Counted], is_file: impl Fn(u64) -> bool) -> Strin
     let (mut clean, mut clean_runs, mut clean_flushed, mut all_runs) = (0u64, 0u64, 0u64, 0u64);
     for (&p, &k) in &page_runs {
         all_runs += k;
-        let words = (p..p + page).step_by(4).map(crate::trap::read_host::<u32>);
+        let words = (p..p + page).step_by(4).map(crate::jit::guest_word);
         if words.clone().all(|w| w.is_some_and(|w| !changed_by_translation(w))) {
             clean += 1;
             clean_runs += k;

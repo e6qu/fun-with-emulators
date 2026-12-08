@@ -1,0 +1,36 @@
+[package]
+name = "fwe-display"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "fwe's display: Linux programs' windows as macOS windows (fwe's display add-on)"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fwe-display"
+path = "src/main.rs"
+
+[dependencies]
+fwe-abi.workspace = true
+fwe-kernel.workspace = true
+libc.workspace = true
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32", features = ["server", "staging", "unstable"] }
+x11rb = { version = "0.13", features = ["composite", "xfixes"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-quartz-core = "0.3"
+
+[dev-dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }

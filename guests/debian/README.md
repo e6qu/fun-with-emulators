@@ -93,7 +93,7 @@ this repository.
 | `fetch/clang.txt` | clang 19 with LLVM 19 and its libraries, GNU binutils, and the glibc, GCC and libstdc++ files a program builds and links with | 103 MB |
 | `fetch/go.txt` | Go 1.24: the `go` command, its tools and the standard library's sources | 74 MB |
 | `fetch/podman.txt` | podman 5.4, conmon, crun, catatonit, netavark, the containers configuration, and the libraries they load (gpgme, libseccomp, libsubid, glib, libsystemd, yajl and theirs) | 63 MB |
-| `fetch/apps.txt` | what the application tests' programs load: GTK 3, NSS, ALSA's library, GBM, the Vulkan loader, WebKitGTK 4.1, libsecret, fonts and fontconfig, D-Bus, and their libraries ([`guests/apps`](../apps/README.md)) | 184 MB |
+| `fetch/apps.txt` | what the application tests' programs load: GTK 3, NSS, ALSA's library, GBM, the Vulkan loader, WebKitGTK 4.1, libsecret, fonts and fontconfig, D-Bus, and their libraries, and vulkaninfo ([`guests/apps`](../apps/README.md)) | 184 MB |
 
 ## License
 

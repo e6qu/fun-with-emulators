@@ -18,7 +18,10 @@
 //! have the socket (one that had it before its filter was attached, a
 //! `fork` sibling of the attacher, is not named): those that do hold it
 //! from then on, and with none the socket is gone, and its entry with it
-//! (or with the collector, [`collect`]). Each process notes the handle of
+//! (or with the collector, [`collect`]). The host hands a closed socket's
+//! handle to the next socket made at once, so a socket fwe makes drops any
+//! entry under its handle ([`made`]): that is a socket gone's, one whose
+//! last holder was killed, say. Each process notes the handle of
 //! each socket it holds an entry for in what it keeps of the socket
 //! ([`crate::sockstate::State::filter`]), which goes along through
 //! `execve` and, with the entry, to a process the socket is passed to.
@@ -503,6 +506,38 @@ pub fn bound(fd: i32) {
         e.at = at;
         Ok(((), changed))
     });
+}
+
+/// Socket `fd` was just made (`socket`, `socketpair`, `accept`, a netlink
+/// socket's stand-in): the host gave it its handle anew, so an entry under
+/// that handle is of a socket gone (the host hands a closed socket's
+/// handle to the next one made at once, and one whose holder was killed
+/// is never let go of), and goes.
+pub fn made(fd: i32) {
+    if !any() {
+        return;
+    }
+    let (Some(h), Some(r)) = (handle(fd), record()) else { return };
+    if !r.get().socks.contains_key(&h) {
+        return;
+    }
+    let _ = r.update_maybe(|f| Ok(((), f.socks.remove(&h).is_some())));
+}
+
+/// Socket `fd` was made anew in its own place (a TCP socket's `connect`
+/// to `AF_UNSPEC`, `net::disconnect`): it has the filter and lock it had
+/// (`old`: its handle then, and entry), as Linux's socket keeps them, and
+/// this process lets go of the socket it was.
+pub fn replaced(fd: i32, old: Option<(u64, Entry)>) {
+    made(fd);
+    let Some((h, e)) = old else { return };
+    let _ = change(fd, |n| {
+        n.prog = e.prog;
+        n.locked = e.locked;
+        n.uid = e.uid;
+        Ok(())
+    });
+    released(h);
 }
 
 /// Socket `new` was accepted from listener `listener`: it has the

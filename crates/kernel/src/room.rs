@@ -48,21 +48,40 @@ pub const TAG: u32 = 242;
 /// its own, so one still tagged so is a place held and never filled.
 pub const PLACE_TAG: u32 = 243;
 
-/// The lowest address the room can start at: macOS arm64 reserves the
-/// low 4 GiB of every process.
+/// The lowest address macOS maps for an arm64 process: it keeps the low
+/// 4 GiB of every one (its `__PAGEZERO`, which a program linked with less
+/// is killed at launch for).
 #[cfg(target_os = "macos")]
-const BOTTOM: u64 = 1 << 32;
+pub const LOWEST_MAPPABLE: u64 = 1 << 32;
 
-/// The lowest address the host maps anything at, where the room starts:
-/// macOS arm64 refuses every mapping below the main executable's image
-/// (its 4 GiB `__PAGEZERO`, and the slide below the image, which ASLR
-/// places some way above 4 GiB), so the image is the
-/// task's lowest region. What lies below is the host's, to the guest as
-/// to fwe.
+/// The lowest address the room can start at: [`LOWEST_MAPPABLE`].
+#[cfg(target_os = "macos")]
+const BOTTOM: u64 = LOWEST_MAPPABLE;
+
+/// The end of the band a fresh process's host mappings fall in before its
+/// own code runs: its image at 4 GiB and a slide, the dynamic loader,
+/// `malloc`'s first regions and the main thread's stack, which stay below
+/// `0x1_7000_0000` (seen over 400 starts on macOS 15 and 26). The room
+/// starts past it, so a process that moves into a fresh fwe
+/// (`fwe_native::moving`) finds the new image's start-up mappings clear of
+/// the guest's memory it carries, wherever ASLR puts them. Its free parts
+/// are held as the room is ([`hold`]), out of the host's reach.
+#[cfg(target_os = "macos")]
+pub const START_BAND_END: u64 = 6 << 30;
+
+/// Where the room starts: past the lowest address the host maps anything
+/// at (macOS arm64 refuses every mapping below the main executable's
+/// image: its 4 GiB `__PAGEZERO`, and the slide below the image, which
+/// ASLR places some way above 4 GiB, so the image is the task's lowest
+/// region) and past [`START_BAND_END`]. What lies below is the host's, to
+/// the guest as to fwe.
 #[cfg(target_os = "macos")]
 pub fn floor() -> u64 {
     static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *FLOOR.get_or_init(|| crate::mm::region::query(0).map_or(BOTTOM, |r| r.start.max(BOTTOM)))
+    *FLOOR.get_or_init(|| {
+        let lowest = crate::mm::region::query(0).map_or(BOTTOM, |r| r.start.max(BOTTOM));
+        lowest.max(START_BAND_END)
+    })
 }
 
 /// The start of the host's window: past the place a program linked below
@@ -309,6 +328,21 @@ pub fn allocator_band_taken() -> bool {
 #[cfg(target_os = "macos")]
 pub fn hold() {
     let top = crate::mm::task_size();
+    // The start-up band's free parts, below the room: held too, so the
+    // host's window stays the only free space it has; an image that
+    // replaces this one (a move, an exec) finds them free.
+    let mut at = BOTTOM;
+    while at < START_BAND_END {
+        let next = crate::mm::region::query(at);
+        let gap_end = next.map_or(START_BAND_END, |r| r.start.min(START_BAND_END));
+        if gap_end > at {
+            mach::reserve(at, gap_end - at, TAG, mach::VM_PROT_NONE, false);
+        }
+        match next {
+            Some(r) if r.start < START_BAND_END => at = (r.start + r.size).max(gap_end),
+            _ => break,
+        }
+    }
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
     let mut at = floor();
     let mut before = Vec::new();

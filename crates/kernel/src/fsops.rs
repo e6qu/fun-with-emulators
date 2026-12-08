@@ -876,7 +876,11 @@ impl<P: Platform> Kernel<P> {
                         // A `proc` mount's root lists what its options do
                         // not hide from the reader.
                         let (m, fs_path) = self.fs().mount_of_ns(&at);
-                        if m.fstype == crate::mounts::FsType::Proc && fs_path == b"/" {
+                        let kept = self.fs().in_kept_mount(dirfd as i32, &path);
+                        if kept.is_none()
+                            && m.fstype == crate::mounts::FsType::Proc
+                            && fs_path == b"/"
+                        {
                             entries.retain(|(n, _)| {
                                 n == b"."
                                     || n == b".."
@@ -884,7 +888,11 @@ impl<P: Platform> Kernel<P> {
                                         != Some(errno::ENOENT)
                             });
                         }
-                        let fs_path = self.fs().synthetic_fs_path(&m, &fs_path);
+                        // Through a descriptor whose mount left its place:
+                        // that mount's (the new one's path leads elsewhere
+                        // too, so paths relative to it stay in it).
+                        let fs_path =
+                            kept.unwrap_or_else(|| self.fs().synthetic_fs_path(&m, &fs_path));
                         let fd = crate::synthdir::open(at, fs_path, entries);
 
                         let fd = self.synthetic_fd(fd, dirfd as i32, &path);
@@ -1311,6 +1319,9 @@ impl<P: Platform> Kernel<P> {
                     }
                     if crate::vulkan::device::is_node(n) {
                         crate::vulkan::device::opened(device as i32);
+                    }
+                    if let Some(kind) = crate::vulkan::drm::kind_of(n) {
+                        crate::vulkan::drm::opened(device as i32, kind, &self.creds);
                     }
                     return device;
                 }
@@ -4744,6 +4755,11 @@ pub(crate) fn open_device(
             Ok(()) => fd as i64,
             Err(e) => err(e),
         };
+    }
+    // The GPU's DRM nodes are their nodes' descriptors too, marked by the
+    // caller ([`crate::vulkan::drm`]).
+    if crate::vulkan::drm::kind_of(node).is_some() {
+        return fd as i64;
     }
     // A loop device is its node's descriptor, marked as the device by the
     // caller ([`crate::loopdev`]).

@@ -511,18 +511,33 @@ fn sweep(p: &mut Vec<Pending>) {
     });
 }
 
+/// What reads a message's descriptors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Peer {
+    /// A process of fwe's, which reads the bundle.
+    Fwe,
+    /// A process of the host's (an X server, the Mac's sound server).
+    Host,
+    /// fwe's display ([`crate::display`]), a process of the host's that
+    /// maps a store file's data by name past its first extent.
+    Display,
+}
+
 /// Make the host control data for `fds` and the credentials `creds`
-/// (already checked): `fds` with each descriptor fwe stands in for
-/// described in a bundle, and the credentials in its manifest. To a
-/// process of the host's (`host_peer`), which reads no bundle, a file of
-/// fwe's store goes as the host object that holds its data
+/// (already checked) for a message to `peer`: `fds` with each descriptor
+/// fwe stands in for described in a bundle, and the credentials in its
+/// manifest. To a process of the host's ([`Peer::Host`],
+/// [`Peer::Display`]), which reads no bundle, a file of fwe's store goes
+/// as the host object that holds its data
 /// ([`crate::filestore::io::host_object`]).
-pub fn prepare(fds: &[i32], creds: Option<Creds>, host_peer: bool) -> Result<Prepared, i32> {
+pub fn prepare(fds: &[i32], creds: Option<Creds>, peer: Peer) -> Result<Prepared, i32> {
+    let host_peer = peer != Peer::Fwe;
     let mut host: Vec<i32> = fds.to_vec();
     let mut objects = Vec::new();
     if host_peer {
         for slot in host.iter_mut() {
-            if let Some(object) = crate::filestore::io::host_object(*slot) {
+            let by_name = peer == Peer::Display;
+            if let Some(object) = crate::filestore::io::host_object(*slot, by_name) {
                 let object = object?;
                 *slot = std::os::fd::AsRawFd::as_raw_fd(&object);
                 objects.push(object);

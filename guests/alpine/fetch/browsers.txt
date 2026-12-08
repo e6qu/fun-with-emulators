@@ -34,6 +34,8 @@ v3.24/community/aarch64/gcr-base-3.41.2-r2.apk 18094122b0dd6e3b711b570e9cd3b7118
 v3.24/community/aarch64/gcr4-base-4.4.0.1-r1.apk 24599ee7f7785af0e65ab5f1c74dc009005823be4c06c68a07060a2e7ab67c8b
 v3.24/community/aarch64/gdk-pixbuf-2.44.7-r1.apk 152fa4bb9045eb737c7cad912fb58dd9b91594e1f22f87fa79839d73d331e887
 v3.24/community/aarch64/glib-networking-2.80.1-r2.apk 3e07668de529cbb07cce4f05666a63bd2ba9e69c5ecf7e6357d91a25d3f88bf5
+v3.24/community/aarch64/glycin-2.1.5-r0.apk 94457e278f1266ccdcc696c8332f7dda75fd9039be92d92975a0d763dfa9e57a
+v3.24/community/aarch64/glycin-image-rs-2.1.5-r0.apk fde0fba5de115054135ee76cd8b3dc93ebb732894a3cb9dc940235fb5f3abb7d
 v3.24/community/aarch64/gnome-keyring-50.0-r0.apk f938c236ba1edc08d924851a76abbb9c232b6d0c0cbfe839576c89ffc3932c98
 v3.24/community/aarch64/gsettings-desktop-schemas-50.1-r0.apk 06cabf4e462abcf73ade595f0d226a3a7a1d591ec287aab15e37c62aac6b3f45
 v3.24/community/aarch64/gst-plugins-bad-1.28.3-r0.apk daf168f0ebb35328330268cdeec66d5328c5753499cad98fe33e11d1327723df
