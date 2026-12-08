@@ -485,9 +485,9 @@ SHARE_BUDGETS = {
 # browsers.txt), and Electron's own build of the release the application
 # tests run (guests/apps/fetch/upstream.txt).
 CHROME_MAC = (
-    "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.36/mac-arm64/"
+    "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/mac-arm64/"
     "chrome-mac-arm64.zip",
-    "b86d3b393def1f87d369b022abff0a51acb015d6fcb79ddfd1c379c9d72fbbe2",
+    "e4d6b2ed13ff288fc7500bb6e7398a20c173e74457f8514c0fb930811952f300",
 )
 ELECTRON_MAC = (
     "https://github.com/electron/electron/releases/download/v45.3.0/"
