@@ -136,6 +136,10 @@ pub fn load_opens(d: &mut crate::snapshot::Dec) {
 
 /// In a fork child: the opens it has are its parent's, and it has no
 /// device of its own until it is exec'd.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn forked_child() {
     // (A table never taken holds no open.)
     if FILES.taken() {
@@ -246,6 +250,10 @@ fn all_fds() -> Vec<i32> {
 /// The device's ioctl without the kernel lock ([`crate::blocking_syscall`]):
 /// its answer, or `None` for any other call and the commands that need the
 /// lock ([`LOCKED`], [`super::hostcopy::needs_lock`]).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     if nr != fwe_abi::nr::IOCTL || a[1] as u32 as u64 != generated::IOCTL_CALL {
         return None;

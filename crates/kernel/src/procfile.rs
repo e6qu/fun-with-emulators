@@ -190,6 +190,10 @@ pub fn lseek(fd: i32, whence: u64) -> Option<i64> {
 
 /// The reads, of such a file: `read`, `readv`, `pread64`, `preadv` and
 /// `preadv2`, from its contents.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     use fwe_abi::nr as n;
     if !ANY.load(Ordering::Relaxed)

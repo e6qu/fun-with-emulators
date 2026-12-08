@@ -297,6 +297,10 @@ pub fn host_buffer_arg(nr: u64, i: usize, a: &[u64; 6]) -> Option<(u64, bool)> {
 /// them ([`translate_args`]), else as they are. `EFAULT` for a buffer the
 /// host is given whole that is not guest memory it can access so (the
 /// host's own check sees fwe's view of it, which it can).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn args_for_host(nr: u64, args: [u64; 6]) -> Result<[u64; 6]> {
     if !ARGS_TRANSLATED.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(args);

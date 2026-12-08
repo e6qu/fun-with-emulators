@@ -285,6 +285,10 @@ impl<P: Platform> KernelLock<P> {
     /// As a call starts, run by the backend before any call, the ones it
     /// runs without the lock too: in a descriptor table shared with other
     /// processes, the descriptors it names fetched ([`crate::fdgroup`]).
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     pub fn before_call(&self, nr: u64, args: &[u64; 6]) {
         if crate::fdgroup::active() {
             self.lock().as_mut().expect("kernel initialized").fds_before(nr, args);

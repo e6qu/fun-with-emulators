@@ -281,6 +281,10 @@ impl<P: Platform> Kernel<P> {
         }
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     pub(crate) fn dispatch(&mut self, n: u64, a: [u64; 6]) -> i64 {
         // A change of an address space other processes share is made
         // under their lock, and passed on to them ([`crate::mmgroup`]).
@@ -978,6 +982,10 @@ impl<P: Platform> Kernel<P> {
     /// that Landlock checks, or that comes after another process changed
     /// the root, working directory or umask this one shares
     /// ([`crate::fsshare`]), is left to it.
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     pub(crate) fn dispatch_shared(&self, n: u64, a: [u64; 6]) -> Option<i64> {
         if !shares(n)
             || crate::reaper::watcher_wanted()

@@ -495,6 +495,10 @@ pub fn busy_between(before: u32, after: u32) -> bool {
 /// for its child to sleep in a wait it is on its way to would take that
 /// for it ([`not_yet_entered`]). The mark is the process's start, which no
 /// later process with the pid has.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn entered() {
     let pid = crate::host::pid();
     if let Some(w) = entered_word(pid)
@@ -533,6 +537,10 @@ pub fn set_task_user(pid: HostPid, uid: u32) {
 }
 
 /// This process has `n` threads.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn set_own_threads(n: u32) {
     set_threads_of(crate::host::pid(), n);
 }

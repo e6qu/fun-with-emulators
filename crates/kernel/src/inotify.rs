@@ -794,6 +794,10 @@ fn read_events(fd: i32, buf: u64, len: u64, wait: bool) -> Option<i64> {
 /// write refused (`EINVAL`), as Linux has none; a positioned one too
 /// (`ESPIPE`); `readv` filling each buffer with whole events in turn.
 /// `None` for another descriptor or call.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     use fwe_abi::nr as n;
     if !matches!(
@@ -1100,6 +1104,11 @@ impl<P: Platform> Kernel<P> {
     )]
     pub(crate) fn inotify_after(&self, n: u64, a: &[u64; 6], r: i64, plan: Option<Plan>) {
         if r < 0 || !watching() {
+            // (Nothing planned is not dropped: its drop's code, laid out
+            // apart, would be a page of its own to a fork child.)
+            if let Some(p) = plan {
+                drop(p);
+            }
             return;
         }
         let path = |at: u64| uaccess::read_cstr(at, uaccess::PATH_MAX).ok();

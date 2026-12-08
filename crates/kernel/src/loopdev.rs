@@ -654,6 +654,10 @@ fn transfer(fd: i32, n: u32, iov: &[libc::iovec], pos: Option<u64>, write: bool)
 
 /// The reads and writes (`read`, `pread64`, `readv`, `preadv`, `preadv2`
 /// and the writes alike) on a loop device: `None` for another descriptor.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     use fwe_abi::nr as n;
     let single = matches!(nr, n::READ | n::WRITE | n::PREAD64 | n::PWRITE64);

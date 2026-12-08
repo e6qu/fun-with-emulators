@@ -217,10 +217,16 @@ fn chunk_size() -> u64 {
     CHUNK_SIZE.load(Ordering::Relaxed)
 }
 
-/// Read `FWE_JIT_CHUNK`, before any code runs by translation.
+/// `FWE_JIT_MAP`, read as the process starts ([`write_map`]): a fork
+/// child that ends reads no environment.
+static MAP_DIR: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+
+/// Read `FWE_JIT_CHUNK` and `FWE_JIT_MAP`, before any code runs by
+/// translation.
 pub fn configure() {
     fwe_kernel::procmem::on_code_written(code_written);
     reserve_table();
+    MAP_DIR.get_or_init(|| std::env::var_os("FWE_JIT_MAP"));
     let Some(v) = std::env::var_os("FWE_JIT_CHUNK") else { return };
     let size: u64 = v
         .to_str()
@@ -1156,7 +1162,7 @@ static FLUSHES: AtomicU64 = AtomicU64::new(0);
 /// words the block was made from and the last of them, and for the cold
 /// ones `cold`.
 pub fn write_map() {
-    let Some(dir) = std::env::var_os("FWE_JIT_MAP") else { return };
+    let Some(Some(dir)) = MAP_DIR.get() else { return };
     let s = state();
     let mut text = String::new();
     for b in &s.blocks {
@@ -1931,6 +1937,10 @@ pub fn program_is(id: Option<fwe_kernel::prepcache::FileId>) {
 
 /// Add the blocks this process made from files' code to those kept
 /// ([`kept`]): as it ends, and before it replaces its program.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn keep_made() {
     kept::write();
 }
@@ -1977,6 +1987,10 @@ pub fn hold() -> std::sync::MutexGuard<'static, State> {
 /// In a fork child, with [`hold`]'s guard: the code cache's two views are
 /// copies of their own now, so the executable one is mapped anew from the
 /// writable one, which the child's translations are written to.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn forked(s: &mut State) {
     kept::forked();
     let Some(c) = s.cache.as_ref() else { return };

@@ -168,8 +168,9 @@ pub fn init_main_left(pid: i32, cleared: bool) {
         reused
     };
     // The parent's threads are none of the child's. (Only slots in use
-    // are written: a written page is a copy.)
-    for d in &DIRECTED {
+    // are written, and only those ever taken read: a written page is a
+    // copy, a read one a fault.)
+    for d in &DIRECTED[..DIRECTED_HIGH.load(Ordering::Acquire)] {
         if d.tid.load(Ordering::Acquire) != 0
             || d.readers.load(Ordering::Acquire) != 0
             || !d.pending.load(Ordering::Acquire).is_null()
@@ -1836,10 +1837,16 @@ static DIRECTED: [Directed; DIRECTED_SLOTS] = [const {
     }
 }; DIRECTED_SLOTS];
 
+/// How many of [`DIRECTED`]'s slots were ever taken: every slot from here
+/// on was never written, so a fork child's reset reads none of their pages
+/// (each would be a fault). Raised before a slot is taken.
+static DIRECTED_HIGH: AtomicUsize = AtomicUsize::new(0);
+
 fn directed_add(t: Tid, pending: *const Pending) {
     let tid = t.get();
-    for d in &DIRECTED {
+    for (i, d) in DIRECTED.iter().enumerate() {
         if d.tid.load(Ordering::Acquire) == 0 && d.readers.load(Ordering::Acquire) == 0 {
+            DIRECTED_HIGH.fetch_max(i + 1, Ordering::AcqRel);
             d.pending.store(pending as *mut Pending, Ordering::Release);
             d.host.store(0, Ordering::Release);
             if d.tid.compare_exchange(0, tid, Ordering::AcqRel, Ordering::Acquire).is_ok() {

@@ -165,6 +165,12 @@ pub fn set_current(chain: Chain) {
     // The initial namespace again (a fork child's of a process in it):
     // nothing changes, nothing is written.
     if chain.is_empty() && !nested() {
+        // An empty chain with no room holds nothing to free: its drop
+        // would only run code laid out apart, a page of its own to a fork
+        // child.
+        if chain.capacity() == 0 {
+            std::mem::forget(chain);
+        }
         return;
     }
     let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());

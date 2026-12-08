@@ -744,7 +744,17 @@ impl<P: Platform> Kernel<P> {
         // touch otherwise, each written page a copy. The child keeps it,
         // a few hundred bytes; what holds shared state goes as usual.
         let ForkNs {
-            saved, caps, dirs, nums, line, inherit, cgroup, child_writes, prepared, ..
+            saved,
+            caps,
+            dirs,
+            chain,
+            nums,
+            line,
+            inherit,
+            cgroup,
+            child_writes,
+            prepared,
+            ..
         } = t;
         drop((saved, caps));
         // Its line, which its end is recorded with, kept as made; and its
@@ -753,7 +763,7 @@ impl<P: Platform> Kernel<P> {
         if written && let Some(head) = crate::procstore::record_head::<8>(crate::host::pid()) {
             crate::procreg::own_start_is(u64::from_le_bytes(head));
         }
-        std::mem::forget((dirs, nums, inherit, cgroup, child_writes, prepared));
+        std::mem::forget((dirs, chain, nums, inherit, cgroup, child_writes, prepared));
         pid
     }
 

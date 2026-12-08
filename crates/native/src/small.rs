@@ -1655,6 +1655,10 @@ fn cache_maintenance(m: &Mem, insn: u32, regs: &mut fwe_kernel::Regs) -> Option<
 
 /// The host pages the guest's memory is in, as runs `(start, len)`: what
 /// a child sharing the address space for its `vfork` shares.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn host_ranges() -> Vec<(u64, u64)> {
     if !active() {
         return Vec::new();
@@ -1676,6 +1680,10 @@ pub fn host_ranges() -> Vec<(u64, u64)> {
 /// In a fork child: the second view, made again (the host gives a child
 /// none of it). The guest's memory was held across the fork with the
 /// kernel's locks ([`fwe_kernel::forklock::register`]).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn forked() {
     for (at, len) in host_ranges() {
         let _ = mirror(at, len);

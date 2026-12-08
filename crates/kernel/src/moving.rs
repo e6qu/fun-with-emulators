@@ -91,6 +91,10 @@ pub fn failed() {
 /// Called with no lock held, on the way back to the program: the thread
 /// whose call asked for the move makes it; another parks while one is
 /// under way.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub(crate) fn take_request(regs: &Regs) {
     let Some(h) = HOOKS.get() else { return };
     if ASKED.with(|a| a.replace(false)) {

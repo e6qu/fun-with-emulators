@@ -93,6 +93,10 @@ pub fn of(fd: i32) -> Option<NsRef> {
 
 /// A read, write or copy of a namespace descriptor: refused (`EINVAL`),
 /// as nsfs has neither. `None` for another descriptor.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     crate::anonfd::refuse_io(nr, a, |fd| of(fd).is_some())
 }

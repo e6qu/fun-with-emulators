@@ -963,6 +963,10 @@ pub fn fork_checks(cg: Option<&[u8]>) -> Result<bool, i32> {
 
 /// This process was just forked: it might be in another cgroup than its
 /// parent (`CLONE_INTO_CGROUP`), so it looks again.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn forked() {
     SEEN.store(u64::MAX, std::sync::atomic::Ordering::Release);
 }
@@ -1033,6 +1037,10 @@ fn thread_process(tid: i32) -> Result<crate::ids::HostPid, i32> {
 static NS_ROOT: crate::firstlock::Mutex<Vec<u8>> = crate::firstlock::Mutex::new(Vec::new());
 
 /// The process's cgroup namespace's root is cgroup `root`.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn set_ns_root(root: &[u8]) {
     // The initial namespace's root again, never left (empty, `/`):
     // nothing changes.

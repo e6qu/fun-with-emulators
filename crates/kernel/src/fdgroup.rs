@@ -328,6 +328,10 @@ pub(crate) fn for_fork() -> Result<(), i32> {
 /// In a fork child, as it starts: a member of its parent's table if it
 /// was made with `CLONE_FILES` (`shares`), else the owner of a table of
 /// its own (the copies its parent fetched for it).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub(crate) fn forked_child(shares: bool) {
     // The parent's server socket is the parent's, and so is what was
     // handed to it and not yet taken in.
@@ -1313,6 +1317,10 @@ fn let_go(r: &Record<Table>, n: i32, serial: u64) {
 /// holder: a call of its that finds itself listed and the descriptor not
 /// yet taken in waits for its own server to take it in
 /// ([`Kernel::fds_fetch`]), never for this process.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn leave() {
     let Some(r) = active().then(record).flatten() else { return };
     let me = me();

@@ -1342,6 +1342,10 @@ impl<P: Platform> Kernel<P> {
     /// `x0`–`x5`), store its result and advance past the trap; the caller
     /// delivers what is pending ([`klock::KernelLock::deliver_pending`]).
     /// `rt_sigreturn` restores `regs` from the signal frame instead.
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     pub fn run_syscall(&mut self, regs: &mut Regs) {
         if regs.x[8] == fwe_abi::nr::RT_SIGRETURN {
             if !self.sys_rt_sigreturn(regs) {

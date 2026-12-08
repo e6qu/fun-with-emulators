@@ -871,7 +871,14 @@ is a host `fork` with the kernel's locks held:
   - The code a child runs as it starts and ends (the fork itself, its
     records, `init_main`, the system calls it makes, its end) is laid out
     together, in a section of its own (`__TEXT,__fwe_fork`, by
-    `link_section` on each function).
+    `link_section` on each function), and it runs none of fwe's other
+    code. A closure's code is laid out apart from the function it is
+    written in, so the host `fork` is a function of its own
+    (`process::host_fork`). The standard library's generic code (a map's
+    or a list's drop, a hash) is laid out apart too, so the child runs it
+    only on what holds something.
+  - It reads only what was ever used: the tables of timers and of the
+    threads' signal slots up to the highest slot ever taken.
   - The child writes only what holds something. Its resets leave alone
     what its parent never set: a lock never taken
     (`crates/kernel/src/firstlock.rs`) still holds the value it was made

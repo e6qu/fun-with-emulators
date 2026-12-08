@@ -154,6 +154,10 @@ pub(crate) fn for_fork(view: View) -> Result<(), i32> {
 
 /// In a fork child, as it starts: a member of its parent's record if it
 /// was made with `CLONE_FS` (`shares`), else a view of its own.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub(crate) fn forked_child(shares: bool) {
     if !active() {
         return;
@@ -189,6 +193,10 @@ pub(crate) fn changed(view: View) {
 /// Whether another process changed the view since this one took it: the
 /// calls run on the kernel lock's shared side, which cannot take it, are
 /// then run holding it ([`crate::Kernel::dispatch_shared`]).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn pending() -> bool {
     active() && record().is_some_and(|r| r.generation() != SEEN.load(Ordering::Acquire))
 }

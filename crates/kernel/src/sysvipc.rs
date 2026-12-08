@@ -1422,10 +1422,12 @@ pub fn forked_child() {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn process_leaving(exec: bool) {
-    let attached: Vec<(u64, (i32, u64))> =
-        std::mem::take(&mut *ATTACHED.lock().unwrap_or_else(|e| e.into_inner()))
-            .into_iter()
-            .collect();
+    let attached: Vec<(u64, (i32, u64))> = {
+        let mut g = ATTACHED.lock().unwrap_or_else(|e| e.into_inner());
+        // (An empty map is not taken apart: its code would be pages of its
+        // own to a fork child that ends.)
+        if g.is_empty() { Vec::new() } else { std::mem::take(&mut *g).into_iter().collect() }
+    };
     if attached.is_empty() && !USED.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }

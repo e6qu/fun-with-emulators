@@ -99,6 +99,10 @@ impl Ranges {
 
     /// Whether any range is marked: a file view, or a range given a
     /// property by `madvise` or `MAP_GROWSDOWN`.
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     fn marks_any(&self) -> bool {
         [
             &self.file_views,
@@ -165,6 +169,10 @@ impl Space {
     }
 
     /// The ranges, the latest mapping still apart.
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     fn lock_as_they_are(&self) -> RangesHeld<'_> {
         RangesHeld { space: self, ranges: self.ranges.lock().unwrap_or_else(|e| e.into_inner()) }
     }
@@ -252,6 +260,7 @@ impl std::ops::DerefMut for RangesHeld<'_> {
 }
 
 impl Drop for RangesHeld<'_> {
+    #[inline]
     fn drop(&mut self) {
         self.space.marked.store(self.ranges.marks_any(), Ordering::Release);
     }
@@ -461,6 +470,10 @@ impl<P: Platform> Kernel<P> {
     /// child. (The host's own `VM_INHERIT_NONE` would do the same, but
     /// fwe reads a region's inheritance to tell private memory from
     /// shared.)
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     pub fn unmap_dont_fork(&mut self) {
         let ranges: Vec<(u64, u64)> =
             lock_ranges().dont_fork.iter().map(|(&a, &e)| (a, e - a)).collect();
@@ -1833,6 +1846,10 @@ fn parse_exec_ranges(fd: i32) -> Option<ExecFile> {
 
 /// Whether a write the host makes for the guest has anything to do first
 /// ([`host_writes`]).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn host_writes_watched() -> bool {
     any_views()
 }
@@ -1849,6 +1866,10 @@ pub fn host_writes(addr: u64, len: u64) {
 
 /// Whether any page of a private file view waits to be written (see
 /// [`Ranges::file_views`]).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn any_views() -> bool {
     ANY_VIEWS.load(std::sync::atomic::Ordering::SeqCst) && !lock_ranges().file_views.is_empty()
 }

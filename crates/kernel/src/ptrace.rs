@@ -1858,6 +1858,10 @@ impl<P: crate::Platform> crate::Kernel<P> {
 
     /// The exit event's stop (`PTRACE_O_TRACEEXIT`), as the process ends
     /// with wait status `status`.
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     pub fn ptrace_exit_stop(&mut self, status: i32) {
         if traced()
             && let Some(stop) = Stop::exit(status)

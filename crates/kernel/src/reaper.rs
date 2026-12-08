@@ -638,7 +638,10 @@ pub fn forked_child() {
     // The parent's inits are not this process's children, and its kqueue
     // is not inherited.
     if INITS.taken() {
-        *INITS.lock().unwrap_or_else(|e| e.into_inner()) = Inits::default();
+        let mut inits = INITS.lock().unwrap_or_else(|e| e.into_inner());
+        if inits.kq.is_some() || !inits.children.is_empty() {
+            *inits = Inits::default();
+        }
     }
 }
 

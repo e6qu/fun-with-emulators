@@ -387,11 +387,6 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             true if crate::small::active() => region::private_parts(&crate::small::host_ranges()),
             true => region::private_parts(&fwe_kernel::mm::tracked()),
         };
-        let set_shared = |on: bool| {
-            for &(start, len) in &share {
-                region::set_shared_on_fork(start, len, on);
-            }
-        };
         fwe_kernel::timing::mark("fork: prepared");
         // A fault signal sent to the child before it is set up is kept
         // for it (`trap::post_early`).
@@ -399,40 +394,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // The translations whole in the child.
         let mut jit = crate::jit::hold();
         let members = crate::mmgroup::hold();
-        let pid = fwe_kernel::fork_locked(|| {
-            fwe_kernel::timing::mark("fork: locked");
-            set_shared(true);
-            let pid = crate::quiesce::fork_stopped(|| {
-                let (pid, b) = fork_with_signals_held(
-                    // SAFETY: plain host call; the child continues with only
-                    // the calling thread, as on Linux.
-                    || unsafe { libc::fork() },
-                    // Before the parent takes signals again: a child that
-                    // ends at once is told of with its own signal.
-                    // A foster child's end is its parent's to hear of
-                    // (see `reaper`), not this process's.
-                    |child| {
-                        let sig =
-                            if flags & cl::CLONE_PARENT != 0 { 0 } else { flags & cl::CSIGNAL };
-                        reaper::set_exit_signal(child, sig);
-                        // Its tracer's from the clone on (`CLONE_PTRACE`,
-                        // `PTRACE_O_TRACEFORK`), before the call returns.
-                        if let Some(c) = fwe_kernel::ids::HostPid::new(child) {
-                            fwe_kernel::ptrace::link_child(c);
-                        }
-                        // Its record written here, where every page is
-                        // mapped already, before it goes on.
-                        if k.fork_write_child(&mut token, child) { WROTE } else { GO }
-                    },
-                );
-                if pid == 0 {
-                    token.set_written(b == WROTE);
-                }
-                pid
-            });
-            set_shared(false);
-            pid
-        });
+        let pid = fwe_kernel::fork_locked(|| host_fork(k, &mut token, flags, &share));
         // The child's code cache's views, its own.
         if pid == 0 {
             crate::jit::forked(&mut jit);
@@ -674,6 +636,61 @@ fn fork_with_signals_held(
         host::set_errno(saved);
         (pid, b)
     }
+}
+
+/// The host `fork` of [`do_fork`], under every lock
+/// [`fwe_kernel::fork_locked`] holds: the private parts of the guest's
+/// memory in `share` shared across it, the other threads in guest code
+/// stopped ([`crate::quiesce`]), and the child held until the parent wrote
+/// its record. In the child, `token` says whether the parent wrote it.
+/// (A function of its own, in the fork's section: a closure's code is laid
+/// out apart from the function it is written in, and one inlined into it
+/// would be too.)
+#[inline(never)]
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn host_fork(
+    k: &fwe_kernel::Kernel<NativePlatform>,
+    token: &mut fwe_kernel::nsops::ForkNs,
+    flags: u64,
+    share: &[(u64, u64)],
+) -> libc::pid_t {
+    fwe_kernel::timing::mark("fork: locked");
+    for &(start, len) in share {
+        region::set_shared_on_fork(start, len, true);
+    }
+    let pid = crate::quiesce::fork_stopped(|| {
+        let (pid, b) = fork_with_signals_held(
+            // SAFETY: plain host call; the child continues with only the
+            // calling thread, as on Linux.
+            || unsafe { libc::fork() },
+            // Before the parent takes signals again: a child that ends at
+            // once is told of with its own signal. A foster child's end is
+            // its parent's to hear of (see `reaper`), not this process's.
+            |child| {
+                let sig = if flags & cl::CLONE_PARENT != 0 { 0 } else { flags & cl::CSIGNAL };
+                reaper::set_exit_signal(child, sig);
+                // Its tracer's from the clone on (`CLONE_PTRACE`,
+                // `PTRACE_O_TRACEFORK`), before the call returns.
+                if let Some(c) = fwe_kernel::ids::HostPid::new(child) {
+                    fwe_kernel::ptrace::link_child(c);
+                }
+                // Its record written here, where every page is mapped
+                // already, before it goes on.
+                if k.fork_write_child(token, child) { WROTE } else { GO }
+            },
+        );
+        if pid == 0 {
+            token.set_written(b == WROTE);
+        }
+        pid
+    });
+    for &(start, len) in share {
+        region::set_shared_on_fork(start, len, false);
+    }
+    pid
 }
 
 /// The byte a forking parent lets its child go on with: [`WROTE`] when it

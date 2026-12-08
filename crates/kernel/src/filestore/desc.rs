@@ -377,6 +377,10 @@ pub fn forked(child: crate::ids::HostPid) {
 
 /// In a fork child, as it starts: the same, from its side, in case it goes on
 /// before its parent counted it.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn forked_child() {
     let held = held();
     if !held.is_empty() {
@@ -385,6 +389,10 @@ pub fn forked_child() {
 }
 
 /// The files this process holds, with how many times it holds each.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 fn held() -> Vec<(File, Counts)> {
     HELD.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(f, e)| (*f, e.0.clone())).collect()
 }

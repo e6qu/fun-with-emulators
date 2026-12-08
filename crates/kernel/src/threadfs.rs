@@ -69,24 +69,38 @@ pub(crate) fn publish_held() {
 }
 
 /// What [`publish_held`] shows.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 fn held() -> Vec<Vec<u8>> {
-    // (A registry never taken holds none.)
-    let mut held: Vec<Vec<u8>> = match OWNERS.taken() {
-        true => owners(|o| o.values().flat_map(|w| w.fs.ns_dirs()).collect()),
-        false => Vec::new(),
-    };
+    // (With no thread holding a view of its own, the registry holds none.)
+    let mut held: Vec<Vec<u8>> = Vec::new();
+    if any() {
+        owners(|o| {
+            for w in o.values() {
+                held.extend(w.fs.ns_dirs());
+            }
+        });
+    }
     held.extend(crate::nsfd::held_dirs());
     held.extend(crate::fdmarks::take_held_nets());
     held.extend(crate::fsshare::dir());
     held.extend(crate::fdgroup::dir());
     held.extend(crate::layercache::held_dirs());
-    held.sort();
-    held.dedup();
+    if held.len() > 1 {
+        held.sort();
+        held.dedup();
+    }
     held
 }
 
 /// A fork child, whose record holds nothing yet: it shows what it holds
 /// through the descriptors it inherited, if anything.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub(crate) fn forked_child() {
     let held = held();
     if !held.is_empty() {
@@ -260,9 +274,16 @@ pub fn thread_exit() {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn take_for_child() -> Option<Fs> {
+    // A thread with no view of its own has no namespaces of its own
+    // either; with no thread holding one, there is nothing to take.
+    if current().is_some() {
+        CURRENT.with(|c| c.set(std::ptr::null_mut()));
+        crate::ns::Namespaces::activate_thread(None);
+    }
+    if !any() {
+        return None;
+    }
     let me = crate::thread::tid();
-    CURRENT.with(|c| c.set(std::ptr::null_mut()));
-    crate::ns::Namespaces::activate_thread(None);
     let mut all = owners(std::mem::take);
     if !all.is_empty() {
         publish_held();

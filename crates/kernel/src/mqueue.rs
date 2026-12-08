@@ -319,6 +319,10 @@ pub fn forked(child: crate::ids::HostPid) {
 
 /// In a fork child, as it starts: the same, from its side, in case it goes on
 /// before its parent counted it.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn forked_child() {
     let held = held();
     if !held.is_empty() {
@@ -329,6 +333,10 @@ pub fn forked_child() {
 /// Process `p` holds each queue this process holds as many times as it
 /// does, unless it counted itself already.
 /// The queues this process holds, with how many times it holds each.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 fn held() -> Vec<(Vec<u8>, u32)> {
     match HELD.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         Some(h) => h.iter().filter(|e| *e.1 > 0).map(|(d, n)| (d.clone(), *n)).collect(),
@@ -717,6 +725,10 @@ pub fn status_of(name: &[u8]) -> Option<Vec<u8>> {
 /// and the like): reading gives its status line from the descriptor's
 /// position, as Linux reads one; writing is refused (`EINVAL`), as Linux
 /// has no write for it. `None` for another descriptor.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     use fwe_abi::nr as n;
     let read = matches!(nr, n::READ | n::PREAD64 | n::READV | n::PREADV | n::PREADV2);

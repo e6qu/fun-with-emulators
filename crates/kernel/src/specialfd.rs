@@ -604,11 +604,16 @@ mod imp {
     }
 
     pub(super) fn restore(d: &mut crate::snapshot::Dec, restoring: crate::snapshot::Restoring) {
+        let n = d.count(4);
+        // None saved: the registry is empty, a fork child's copy of its
+        // parent's as much as a new program's.
+        if n == 0 {
+            return;
+        }
         let mut reg = HashMap::new();
         // Each timer's descriptors, the first first, with their
         // close-on-exec flags.
         let mut timers: Vec<Vec<(i32, bool)>> = Vec::new();
-        let n = d.count(4);
         for _ in 0..n {
             let fd = d.i32();
             if d.u8() == 0 {

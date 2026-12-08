@@ -226,6 +226,10 @@ impl Tracer {
     /// status other than 0, where it was called from (`pc`, `lr`, and the
     /// return addresses of the frame records from `x29`), so a process
     /// that ends failing without a word names the code that ended it.
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     pub fn exit_group(&self, status: u64, regs: &crate::Regs) {
         if !self.enabled || status & 0xff == 0 {
             return;

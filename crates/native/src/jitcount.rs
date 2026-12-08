@@ -263,6 +263,10 @@ pub(crate) fn seen(
 
 /// Add the blocks this process made since it last did to the directory
 /// `FWE_JIT_SEEN` names: as it ends, and before it replaces its program.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub(crate) fn write_seen() {
     // (Counts never taken are none.)
     if !SEEN.taken() {

@@ -895,6 +895,10 @@ impl Hold {
 
 /// This process leaves its group (it execs or ends): every other member
 /// told, under the group's lock.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn leave() {
     if fwe_kernel::mmgroup::group() == 0 {
         return;
