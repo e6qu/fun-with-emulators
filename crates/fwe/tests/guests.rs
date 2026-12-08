@@ -13549,6 +13549,13 @@ fn fsrules_then(scenario: &str, args: &[&str], check: impl FnOnce(&Path)) -> Str
     stdout(&out)
 }
 
+/// A directory a user makes in one given to it is the user's, by path and
+/// through a descriptor, as podman's check of its `~/.config` needs.
+#[test]
+fn a_directory_a_user_makes_is_the_users() {
+    assert_eq!(fsrules("made-by-user"), "made: 1000:1000 700\nopened: 1000:1000\n");
+}
+
 /// `access` answers as `open` checks: a user that is not root is held to
 /// the file's guest owner and mode, and to the search bits on the way; the
 /// real ids are checked unless `AT_EACCESS` asks for the effective ones;

@@ -1292,10 +1292,40 @@ fn fifo_scenario() {
     println!("in an overlay: {}", meet_at_fifo(AT_FDCWD, "/tmp/m/f", "/tmp/m/f"));
 }
 
+/// A directory a user makes in one given to it is the user's, by path and
+/// through a descriptor of it, as podman checks its `~/.config`.
+fn made_by_user_scenario() {
+    // SAFETY: NUL-terminated paths.
+    unsafe {
+        mkdir(c("/tmp/home").as_ptr(), 0o755);
+        chown(c("/tmp/home").as_ptr(), 1000, 1000);
+    }
+    in_child(|| {
+        // SAFETY: plain calls; this child is the user's from here.
+        unsafe {
+            setgid(1000);
+            setuid(1000);
+        }
+        // SAFETY: a NUL-terminated path.
+        let r = unsafe { mkdir(c("/tmp/home/.config").as_ptr(), 0o700) };
+        assert_eq!(r, 0, "mkdir: {}", errno());
+        let (uid, gid, mode) = stat_of("/tmp/home/.config");
+        println!("made: {uid}:{gid} {:o}", mode & 0o7777);
+        // SAFETY: a NUL-terminated path.
+        let fd = unsafe { open(c("/tmp/home/.config").as_ptr(), O_RDONLY | O_DIRECTORY) };
+        assert!(fd >= 0, "open: {}", errno());
+        let mut st = [0u64; 16];
+        // SAFETY: the descriptor just opened; a buffer as big as a `stat`.
+        unsafe { fstat(fd, st.as_mut_ptr().cast()) };
+        println!("opened: {}:{}", st[3] as u32, (st[3] >> 32) as u32);
+    });
+}
+
 fn main() {
     let scenario = std::env::args().nth(1).unwrap_or_default();
     match scenario.as_str() {
         "fifo" => fifo_scenario(),
+        "made-by-user" => made_by_user_scenario(),
         "mountinfo" => mountinfo_scenario(),
         "tmpfs" => tmpfs_size_scenario(),
         "tmpfile" => tmpfile_scenario(),

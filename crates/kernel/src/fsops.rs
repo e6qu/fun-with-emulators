@@ -250,14 +250,17 @@ fn resolved_stat(r: &crate::fs::Resolved) -> Option<libc::stat> {
     if r.store.is_some() {
         return r.lstat();
     }
-    let mut out = r.lstat()?;
-    let name = r.name_c().ok()?;
-    let dir = r.dir.as_raw_fd();
-    let perm = crate::modes::guest_perm_at(dir, &name, &out);
-    let owner = crate::owners::of_at(dir, &name, &out);
+    Some(as_guest(r.dir.as_raw_fd(), &r.name_c().ok()?, r.lstat()?))
+}
+
+/// The host's status `out` of `name` in directory `dir`, with the guest's
+/// permission bits ([`crate::modes`]) and owner ([`crate::owners`]).
+fn as_guest(dir: i32, name: &CString, mut out: libc::stat) -> libc::stat {
+    let perm = crate::modes::guest_perm_at(dir, name, &out);
+    let owner = crate::owners::of_at(dir, name, &out);
     crate::modes::apply(&mut out, perm);
     crate::owners::apply(&mut out, owner);
-    Some(out)
+    out
 }
 
 /// The guest's status of what `r` resolved to, not following a link:
@@ -279,11 +282,7 @@ fn stat_at_with(dir: i32, name: &CString, flags: i32) -> Result<libc::stat, i32>
     if r < 0 {
         return Err(host::errno_to_linux(host::last_errno()));
     }
-    let perm = crate::modes::guest_perm_at(dir, name, &out);
-    let owner = crate::owners::of_at(dir, name, &out);
-    crate::modes::apply(&mut out, perm);
-    crate::owners::apply(&mut out, owner);
-    Ok(out)
+    Ok(as_guest(dir, name, out))
 }
 
 /// The Linux status of `name` in directory `dir`, whose host status is
@@ -1884,9 +1883,9 @@ impl<P: Platform> Kernel<P> {
         }
         let name = r.name_c()?;
         // What the lookup saw of it (not followed, as this looks), if it
-        // looked.
+        // looked: the host's, given the guest's mode and owner.
         let s = match r.seen {
-            Some(Ok(st)) => st,
+            Some(Ok(st)) => as_guest(r.dir.as_raw_fd(), &name, st),
             _ => stat_at(r.dir.as_raw_fd(), &name)?,
         };
         let fstype = if r.ns_path.is_some() { r.fstype } else { crate::mounts::FsType::Ext4 };
