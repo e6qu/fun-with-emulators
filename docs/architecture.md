@@ -1428,6 +1428,12 @@ the kernel crate (`crates/kernel/src/signal.rs`, `thread.rs`,
   - Signals the host lacks are queued in the target's mailbox (up to 64,
     with sender, code and value) and the target woken with `SIGEMT`; its
     wake handler moves them onto its pending sets.
+  - In the order sent (`signote::drain`): one drain at a time per process
+    (one asked for meanwhile is left to the one under way, which looks
+    again), and a drain takes only what was ticketed before it began
+    looking, none behind one still being written. A sender's next signal
+    can land in an entry the look has passed; its wake brings the next
+    drain.
   - One for a thread of another process (`tgkill`, ptrace's attach) is
     queued with the thread's `Tid` and posted to that thread through a
     table of the threads' pending sets, by `Tid`, which the handler reads

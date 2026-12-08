@@ -648,6 +648,7 @@ fn wait_timer() -> i32 {
 pub fn forked() {
     PROCESS.clear();
     crate::signote::job_reset();
+    crate::signote::forked();
     crate::procstore::not_busy();
     with_own(Pending::clear);
     // The parent's other threads' sets are not the child's. Only entries
