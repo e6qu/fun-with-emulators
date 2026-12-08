@@ -14,7 +14,11 @@
 //! registers and returns to the stub, which goes on past the site: no host
 //! exception, no signal, no change of the host's signal mask (the guest's
 //! is already in force); so do the calls that can block, which run outside
-//! the kernel lock. Every other outcome (a call that changes `pc`, `sp` or
+//! the kernel lock. A signal's handler's return (`rt_sigreturn`) with
+//! nothing to deliver goes on where its frame says through the exit gate's
+//! way out, which restores every register and enters a translation of
+//! that place ([`crate::jit::resume`]): a branch there would need a
+//! register the program might be using. Every other outcome (a call that changes `pc`, `sp` or
 //! the mask, a signal to deliver, a traced or filtered call) takes the
 //! trap: the gate
 //! executes `brk #GATE_IMM`, and the `SIGTRAP` handler takes the guest's
@@ -346,6 +350,12 @@ core::arch::global_asm!(
     "ldr x2, [x0, #832]",
     "mov sp, x2",
     "bl _fwe_gate_call",
+    // A signal's handler returned: on at a translation, as the exit gate
+    // enters one (the block holds the program's state either way).
+    "cmp x0, #2",
+    "b.ne 4f",
+    "b _fwe_exit_gate_out",
+    "4:",
     "cbnz x0, 1f",
     ".globl _fwe_gate_exit",
     "_fwe_gate_exit:",

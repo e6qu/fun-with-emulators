@@ -1192,17 +1192,27 @@ fn page_size() -> u64 {
 /// `movz x8, #139` (rt_sigreturn).
 const MOVZ_X8_139: u32 = 0xd280_1168;
 
-/// Map a one-page `rt_sigreturn` trampoline (`movz x8, #139; svc #0`), with
-/// the `svc` rewritten to a trap like any other guest code.
+/// Map a one-page `rt_sigreturn` trampoline, which a handler installed
+/// without a restorer of its own returns to (as Linux's vDSO has one):
+/// `movz x8, #139` and its `svc` as a system call's stub of its own calls
+/// the gate ([`rewrite::stub`]), so the return goes on where the frame
+/// says without a host signal ([`gate`]). The page is fwe's, outliving
+/// the program's memory across `execve`, and carries the memory tag of
+/// fwe's stubs, so a move into a fresh fwe takes it along and points its
+/// stub at the new gate ([`moving`]).
+///
+/// The layout: the `movz`, the site (a branch to the stub), fwe's trap
+/// where the stub's branch back leads (never taken: the call goes on
+/// where the frame says), and the stub, 8-byte aligned for its literal.
 fn make_sigreturn_trampoline(page: u64) -> Result<u64, Error> {
-    // SAFETY: a fresh writable mapping.
+    // SAFETY: a fresh writable mapping, tagged as fwe's stubs on macOS.
     let p = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
             page as usize,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_PRIVATE | libc::MAP_ANON,
-            -1,
+            prepare::STUB_TAG,
             0,
         )
     };
@@ -1210,20 +1220,38 @@ fn make_sigreturn_trampoline(page: u64) -> Result<u64, Error> {
         return Err(Error::Load(loader::LoadError::Map(std::io::Error::last_os_error())));
     }
     let addr = p as u64;
-    // The call is the trap itself, not a branch to a stub: the trampoline
-    // is fwe's and outlives the program's memory (stub regions included)
-    // across `execve`, and `rt_sigreturn` always takes the trap.
-    // SAFETY: writing two instruction words into the fresh page.
+    let words = sigreturn_trampoline(addr, syscall_gate(), slots());
+    // SAFETY: writing the trampoline's words into the fresh page, which
+    // holds them (a page holds far more than these few).
     unsafe {
-        (addr as *mut u32).write(MOVZ_X8_139);
-        ((addr + 4) as *mut u32).write(rewrite::TRAP);
+        for (i, w) in words.iter().enumerate() {
+            ((addr + 4 * i as u64) as *mut u32).write(*w);
+        }
     }
     // SAFETY: making the trampoline executable and visible to fetch.
     unsafe {
         libc::mprotect(p, page as usize, libc::PROT_READ | libc::PROT_EXEC);
-        prepare::flush_icache(addr, 8);
+        prepare::flush_icache(addr, 4 * words.len() as u64);
     }
     Ok(addr)
+}
+
+/// Where the trampoline's stub is, from its start.
+const SIGRETURN_STUB: u64 = 16;
+
+/// The words of an `rt_sigreturn` trampoline at `at` (see
+/// [`make_sigreturn_trampoline`]) calling the gate at `gate`.
+fn sigreturn_trampoline(at: u64, gate: u64, slots: rewrite::Slots) -> Vec<u32> {
+    let site = at + 4;
+    let stub = at + SIGRETURN_STUB;
+    let mut w = vec![
+        MOVZ_X8_139,
+        rewrite::branch(site, stub).expect("the stub is beside its site"),
+        rewrite::TRAP,
+        rewrite::NOP,
+    ];
+    w.extend(rewrite::stub(rewrite::Site::Syscall { gate }, slots, stub, site + 4));
+    w
 }
 
 fn random16() -> [u8; 16] {
@@ -1816,4 +1844,28 @@ fn enter(sp: u64, entry: u64) -> Result<std::convert::Infallible, Error> {
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 fn enter(_sp: u64, _entry: u64) -> Result<std::convert::Infallible, Error> {
     unreachable!("checked in start")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The trampoline's `svc` is a site whose stub calls the gate as any
+    /// system call's does: the gate finds the site from the stub's return
+    /// address, and the stub's literal is the gate's address (which a move
+    /// points at the new gate).
+    #[test]
+    fn the_sigreturn_trampoline_calls_the_gate_from_its_site() {
+        let (at, gate) = (0x7000_0000u64, 0x1_2345_6780u64);
+        let slots = rewrite::Slots { tp: 8, x18: 16, scratch: [24, 32, 40] };
+        let w = sigreturn_trampoline(at, gate, slots);
+        let word = |a: u64| w[((a - at) / 4) as usize];
+        assert_eq!(w[0], MOVZ_X8_139);
+        let ret = at + SIGRETURN_STUB + 4 * (rewrite::SYSCALL_STUB_CALL as u64 + 1);
+        assert_eq!(rewrite::syscall_site_of(word, ret), at + 4);
+        assert_eq!(rewrite::flush_reg(word, ret), None);
+        let n = w.len();
+        assert_eq!((w[n - 2], w[n - 1]), (gate as u32, (gate >> 32) as u32));
+        assert_eq!(w[(SIGRETURN_STUB / 4) as usize..].len(), rewrite::SYSCALL_STUB_WORDS);
+    }
 }

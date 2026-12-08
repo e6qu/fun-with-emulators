@@ -10,9 +10,9 @@ use fwe_kernel::host::reserve_fixed;
 /// map (`vmmap`'s "Memory Tag 241") tells them from the program's own code;
 /// the benchmarks count a program's time in them as fwe's.
 #[cfg(target_os = "macos")]
-const STUB_TAG: i32 = 241 << 24;
+pub(crate) const STUB_TAG: i32 = 241 << 24;
 #[cfg(not(target_os = "macos"))]
-const STUB_TAG: i32 = -1;
+pub(crate) const STUB_TAG: i32 = -1;
 
 /// Statistics of one preparation.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

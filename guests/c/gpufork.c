@@ -6,8 +6,10 @@
  * wait and an epoll wait, their thread-local values kept) go on as they
  * were, and its heap: chunks allocated before are kept and freed after, and
  * it goes on growing; code it made at run time, called before the move,
- * is called after it as well; memory it shares with its parent (anonymous, a
- * memfd's) stays shared. After an execve its own
+ * is called after it as well; a signal it handles before the move is
+ * handled after it too (with glibc, its handler returns through fwe's
+ * trampoline, which goes along); memory it shares with its parent
+ * (anonymous, a memfd's) stays shared. After an execve its own
  * open works too; the parent's open goes on working. The driver's one
  * ioctl is used directly, its interface from fwe's driver's generated
  * header.
@@ -27,6 +29,22 @@ int ftruncate(int fd, long len);
 #define SHARE_FILE 0x01 /* MAP_SHARED */
 void *malloc(unsigned long n);
 void free(void *p);
+
+/* Signals handled: SIGUSR1's handler counts them. Linux's `struct
+ * sigaction` as the C library takes it. */
+struct sig_action {
+    void (*handler)(int);
+    unsigned long mask[16];
+    int flags;
+    void (*restorer)(void);
+};
+int sigaction(int sig, const struct sig_action *act, struct sig_action *old);
+#define SIGUSR1 10
+static volatile int handled;
+static void count_signal(int sig) {
+    (void)sig;
+    handled++;
+}
 
 /* Code made at run time, called through a register from the program's own
  * code, before the move and after: fwe links the call site to the code's
@@ -206,9 +224,15 @@ int main(int argc, char **argv) {
         char c;
         for (int k = 0; k < 3; k++) read(ready[0], &c, 1);
         make_code();
+        struct sig_action sa;
+        memset(&sa, 0, sizeof sa);
+        sa.handler = count_signal;
+        sigaction(SIGUSR1, &sa, 0);
+        kill(getpid(), SIGUSR1);
         long before = calls_made();
         long own = version(open_device());
         long after = calls_made();
+        kill(getpid(), SIGUSR1);
         write(wake[1], "w", 1);
         write(wake_epoll[1], "w", 1);
         __atomic_store_n(&gate, 1, __ATOMIC_SEQ_CST);
@@ -227,6 +251,7 @@ int main(int argc, char **argv) {
         printf("child: its heap %s\n", heap_ok ? "kept and goes on" : "lost");
         printf("child: code made at run time %s\n",
                before == MADE_SUM && after == MADE_SUM ? "called before and after" : "lost");
+        printf("child: a signal %s\n", handled == 2 ? "handled before and after" : "lost");
         fflush(0);
         char *again[] = {argv[0], "exec", 0};
         execv("/proc/self/exe", again);

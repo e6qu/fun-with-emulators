@@ -436,7 +436,10 @@ fn guest_interrupted(ctx: *mut libc::c_void) -> bool {
 /// The Rust half of the system-call gate ([`crate::gate`]): run the call
 /// in `b`, if it is a plain one. 0: it ran and changed nothing but `x0`,
 /// and nothing is to be delivered (the gate returns to the guest); 1: the
-/// trap is to finish it (`b.ran` says whether it ran).
+/// trap is to finish it (`b.ran` says whether it ran); 2: it ran and left
+/// the program elsewhere (a signal's handler returned), nothing to
+/// deliver, and the gate goes on at the translation the block names, as
+/// the exit gate does ([`crate::jit::resume`]).
 #[unsafe(no_mangle)]
 #[cfg_attr(
     target_os = "macos",
@@ -561,8 +564,22 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
         };
     if plain_return {
         crate::quiesce::enter_at(b.slot);
+        return 0;
     }
-    u64::from(!plain_return)
+    // A signal's handler returned (`rt_sigreturn`): on where its frame
+    // says, every register as it left them, by translation, rather than
+    // through the trap's host signal.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if nr == RT_SIGRETURN
+        && thread::deliverable() == 0
+        && let Some((t, g)) = crate::jit::resume(b.regs.pc)
+    {
+        set_guest_x18(b.regs.x[18]);
+        (b.jit_t, b.jit_g) = (t, g);
+        crate::quiesce::enter_at(b.slot);
+        return 2;
+    }
+    1
 }
 
 /// The program's `ic ivau` of the line at `addr` (its stub ran it, but
