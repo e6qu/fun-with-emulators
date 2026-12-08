@@ -658,9 +658,14 @@ pub fn forked() {
             q.state.store(0, Ordering::Release);
         }
     }
-    POOL_USED.store(0, Ordering::Relaxed);
-    COUNT.store(0, Ordering::Relaxed);
-    HELD.store(false, Ordering::Relaxed);
+    for (word, none) in [(&POOL_USED, 0), (&COUNT, 0)] {
+        if word.load(Ordering::Relaxed) != none {
+            word.store(none, Ordering::Relaxed);
+        }
+    }
+    if HELD.load(Ordering::Relaxed) {
+        HELD.store(false, Ordering::Relaxed);
+    }
     crate::acct::forked_child();
     crate::aio::forget_all();
     // A restricted process's child is in its domain: it says so.
@@ -1354,10 +1359,16 @@ impl Pending {
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
     fn clear(&self) {
-        uncount(u64::from(self.bits.swap(0, Ordering::AcqRel).count_ones()));
+        // Only what holds something is written: in a fork child each page
+        // written is a copy of the parent's.
+        if self.bits.load(Ordering::Acquire) != 0 {
+            uncount(u64::from(self.bits.swap(0, Ordering::AcqRel).count_ones()));
+        }
         // (In a fork child, a slot another thread of the parent held.)
         for state in &self.state {
-            state.store(EMPTY, Ordering::SeqCst);
+            if state.load(Ordering::SeqCst) != EMPTY {
+                state.store(EMPTY, Ordering::SeqCst);
+            }
         }
         let me = self.id();
         for q in used_pool() {
