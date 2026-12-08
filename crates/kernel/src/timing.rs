@@ -147,6 +147,81 @@ pub fn call_done(nr: u64, began: Option<Instant>) {
     }
 }
 
+/// The host calls each guest system call made, by its number: Unix
+/// system calls and Mach traps, as the host counts the whole process's
+/// (so a call's count takes in what other threads made meanwhile).
+static HOST_UNIX: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+static HOST_MACH: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+
+/// A guest system call's start ([`guest_call_began`]): when, and the
+/// host's counts of the process's calls then.
+pub struct CallStart {
+    at: Instant,
+    host: (u64, u64),
+}
+
+/// The start of a guest system call's run, if [`on`].
+#[inline]
+pub fn guest_call_began() -> Option<CallStart> {
+    on().then(|| CallStart { host: host_calls(), at: Instant::now() })
+}
+
+/// Guest system call `nr`, begun at `began` ([`guest_call_began`]), done:
+/// its time, and the host calls it made.
+#[inline]
+pub fn guest_call_done(nr: u64, began: Option<CallStart>) {
+    if let Some(b) = began {
+        call_done(nr, Some(b.at));
+        let (unix, mach) = host_calls();
+        let i = (nr as usize).min(HOST_UNIX.len() - 1);
+        HOST_UNIX[i].fetch_add(unix.saturating_sub(b.host.0), Relaxed);
+        // (Less this count's own trap.)
+        HOST_MACH[i].fetch_add(mach.saturating_sub(b.host.1 + 1), Relaxed);
+    }
+}
+
+/// The host's counts of this process's Unix system calls and Mach traps
+/// so far (`TASK_EVENTS_INFO`); reading them is a Mach trap.
+fn host_calls() -> (u64, u64) {
+    #[cfg(target_os = "macos")]
+    {
+        /// `task_events_info` (`<mach/task_info.h>`).
+        #[repr(C)]
+        #[derive(Default)]
+        struct Events {
+            faults: i32,
+            pageins: i32,
+            cow_faults: i32,
+            messages_sent: i32,
+            messages_received: i32,
+            syscalls_mach: i32,
+            syscalls_unix: i32,
+            csw: i32,
+        }
+        unsafe extern "C" {
+            /// This task's port (`mach_task_self()` is a macro over it).
+            static mach_task_self_: libc::mach_port_t;
+        }
+        const TASK_EVENTS_INFO: libc::task_flavor_t = 2;
+        let mut e = Events::default();
+        let mut count = (std::mem::size_of::<Events>() / 4) as libc::mach_msg_type_number_t;
+        // SAFETY: the process's own task port, set before any Rust runs,
+        // and an out-parameter of `count` words.
+        let r = unsafe {
+            libc::task_info(
+                mach_task_self_,
+                TASK_EVENTS_INFO,
+                (&mut e as *mut Events).cast(),
+                &mut count,
+            )
+        };
+        // (The host's counts are 32 bits wide, and wrap.)
+        if r == 0 { (e.syscalls_unix as u32 as u64, e.syscalls_mach as u32 as u64) } else { (0, 0) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    (0, 0)
+}
+
 /// Waits for the kernel lock ([`crate::klock`]): for itself, and for its
 /// shared side where a writer was in: how many, their nanoseconds, the
 /// longest.
@@ -297,7 +372,15 @@ pub fn calls_and_signals() -> String {
     let calls: Vec<String> = calls
         .iter()
         .take(12)
-        .map(|(i, n, ns, _)| format!("{i}: {n} ({} ms)", ns / 1_000_000))
+        .map(|&(i, n, ns, _)| {
+            let (unix, mach) = (HOST_UNIX[i].load(Relaxed), HOST_MACH[i].load(Relaxed));
+            format!(
+                "{i}: {n} ({} ms, host calls each {:.2}, Mach traps {:.2})",
+                ns / 1_000_000,
+                unix as f64 / n as f64,
+                mach as f64 / n as f64
+            )
+        })
         .collect();
     let longest: Vec<String> =
         longest.iter().take(6).map(|(i, _, _, max)| format!("{i}: {} us", max / 1000)).collect();
@@ -333,11 +416,12 @@ pub fn calls_and_signals() -> String {
         .map(|(name, n, ms, max)| format!("{name} {n} ({ms} ms, the longest {max} us)"))
         .collect();
     let (woken, retried) = ipc_wakes();
-    let gpu: String = [crate::vulkan::device::counts(), crate::fdtable::plugs()]
-        .into_iter()
-        .flatten()
-        .map(|c| format!("; {c}"))
-        .collect();
+    let gpu: String =
+        [crate::vulkan::device::counts(), crate::fdtable::plugs(), crate::lookups::counts()]
+            .into_iter()
+            .flatten()
+            .map(|c| format!("; {c}"))
+            .collect();
     format!(
         "{total} system calls, by number, the longest: {}; the longest one call: {}; the kernel lock \
          waited for: {}; host signals by number: {}; traps: {}; faults: {}; \

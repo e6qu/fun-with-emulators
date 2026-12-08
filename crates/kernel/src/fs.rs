@@ -1328,6 +1328,19 @@ impl Fs {
     }
 
     pub fn synthetic(&self, dirfd: i32, path: &[u8]) -> Option<crate::procfs::Entry> {
+        use crate::lookups::{Kind, counted};
+        let entry = self.synthetic_uncounted(dirfd, path);
+        if let Some(e) = &entry {
+            counted(Kind::Synthetic);
+            if matches!(e, crate::procfs::Entry::Missing(errno::ENOENT)) {
+                counted(Kind::Absent);
+            }
+        }
+        entry
+    }
+
+    /// [`Self::synthetic`]'s lookup.
+    fn synthetic_uncounted(&self, dirfd: i32, path: &[u8]) -> Option<crate::procfs::Entry> {
         if path.is_empty() {
             // Names nothing (`AT_EMPTY_PATH` is the callers' to handle).
             return None;
@@ -1566,7 +1579,7 @@ impl Fs {
             if !base.starts_with(b"/") {
                 return None;
             }
-            return self.synthetic(fcntl::AT_FDCWD as i32, &mounts::join(&base, &rest));
+            return self.synthetic_uncounted(fcntl::AT_FDCWD as i32, &mounts::join(&base, &rest));
         }
         match &absolute[..] {
             b"/proc/self/cwd" => return Some(crate::procfs::Entry::Symlink(self.cwd.clone())),
@@ -3199,6 +3212,24 @@ fn access_checked(v: &View) -> bool {
 /// [`Fs::resolve`], also done for the socket calls that run without the
 /// kernel lock ([`resolve_host`]).
 fn resolve_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Resolved, i32> {
+    use crate::lookups::{Kind, counted};
+    let r = walk_in(v, dirfd, path, follow_final);
+    match &r {
+        Ok(r) if r.store.is_some() => counted(Kind::InStore),
+        Ok(r) if r.ovl.is_some() => counted(Kind::InOverlay),
+        Ok(_) => counted(Kind::Walked),
+        Err(e) => {
+            counted(Kind::Walked);
+            if *e == errno::ENOENT {
+                counted(Kind::Absent);
+            }
+        }
+    }
+    r
+}
+
+/// [`resolve_in`]'s walk, name by name.
+fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Resolved, i32> {
     let sealed = (v.root_host == b"/").then(|| through_sealed_link(path)).flatten();
     let path = sealed.as_deref().unwrap_or(path);
     let table = v.ns.table();
@@ -3664,7 +3695,7 @@ fn resolve_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<R
                     if symlinks > MAX_SYMLINKS {
                         return Err(errno::ELOOP);
                     }
-                    return resolve_in(v, fcntl::AT_FDCWD as i32, &guest, true);
+                    return walk_in(v, fcntl::AT_FDCWD as i32, &guest, true);
                 }
                 if follow_final && let Some(MagicLink::Other { host, cwd }) = link {
                     return resolve_other(v, host, cwd, b"", true);

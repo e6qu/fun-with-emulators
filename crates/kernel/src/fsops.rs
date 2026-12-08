@@ -920,6 +920,7 @@ impl<P: Platform> Kernel<P> {
     /// whole way ([`Self::sys_openat_bytes`]).
     #[cfg(target_os = "macos")]
     fn open_direct(&mut self, dirfd: i32, path: &[u8], flags: u64) -> Option<i64> {
+        use crate::lookups::{Kind, counted};
         use crate::procstore::{Count, count};
         // (A FIFO opened already, waiting for its other end, is its.)
         if !crate::fs::reads_only(flags)
@@ -946,7 +947,14 @@ impl<P: Platform> Kernel<P> {
                     // finds; a link, or a refusal root can pass, takes the
                     // whole way.
                     let e = host::last_errno();
-                    return matches!(e.raw(), libc::ENOENT | libc::ENOTDIR).then(last_error);
+                    let missing = matches!(e.raw(), libc::ENOENT | libc::ENOTDIR);
+                    if missing {
+                        counted(Kind::OneCall);
+                        if e.raw() == libc::ENOENT {
+                            counted(Kind::Absent);
+                        }
+                    }
+                    return missing.then(last_error);
                 }
                 // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
                 let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -960,6 +968,9 @@ impl<P: Platform> Kernel<P> {
             }
         };
         let plain = crate::fs::plain_file(&st);
+        if plain {
+            counted(Kind::OneCall);
+        }
         let mut guest = st;
         crate::owners::apply(&mut guest, crate::owners::host_owner(&st));
         if !plain || !self.permits(&guest, open_wants(flags)) {
@@ -1729,12 +1740,20 @@ impl<P: Platform> Kernel<P> {
         // link.
         #[cfg(target_os = "macos")]
         if let Some(d) = self.fs().direct(dirfd, path) {
+            use crate::lookups::{Kind, counted};
             match stat_at_with(d.dir, &d.name, crate::fs::AT_SYMLINK_NOFOLLOW_ANY) {
                 Ok(s) if !(follow && s.st_mode & libc::S_IFMT == libc::S_IFLNK) => {
+                    counted(Kind::OneCall);
                     return Ok(stat_result(d.dir, &d.name, &s, d.fstype, d.mount_id));
                 }
                 // A missing name on a way with no link, as the walk finds.
-                Err(e @ (errno::ENOENT | errno::ENOTDIR)) => return Err(e),
+                Err(e @ (errno::ENOENT | errno::ENOTDIR)) => {
+                    counted(Kind::OneCall);
+                    if e == errno::ENOENT {
+                        counted(Kind::Absent);
+                    }
+                    return Err(e);
+                }
                 // A link: followed by the walk.
                 _ => {}
             }

@@ -73,6 +73,7 @@ mod landlockops;
 pub mod lazycode;
 pub mod leases;
 pub mod lockrank;
+pub mod lookups;
 pub mod loopdev;
 pub mod maps;
 pub mod memfd;
