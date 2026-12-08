@@ -308,24 +308,36 @@ fn set_holder(q: &mut Queue, p: Proc, n: u32, own: bool) -> bool {
 /// itself already), so that this process closing its own or ending frees
 /// none the child has.
 pub fn forked(child: crate::ids::HostPid) {
-    if let Some(start) = crate::procreg::start_time(child) {
-        hand_on((child.get(), start));
+    // (Its start time asked of the host only if there is any to hand on.)
+    let held = held();
+    if !held.is_empty()
+        && let Some(start) = crate::procreg::start_time(child)
+    {
+        hand_on((child.get(), start), held);
     }
 }
 
 /// In a fork child, as it starts: the same, from its side, in case it goes on
 /// before its parent counted it.
 pub fn forked_child() {
-    hand_on(ipc::me());
+    let held = held();
+    if !held.is_empty() {
+        hand_on(ipc::me(), held);
+    }
 }
 
 /// Process `p` holds each queue this process holds as many times as it
 /// does, unless it counted itself already.
-fn hand_on(p: Proc) {
-    let held: Vec<(Vec<u8>, u32)> = match HELD.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+/// The queues this process holds, with how many times it holds each.
+fn held() -> Vec<(Vec<u8>, u32)> {
+    match HELD.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         Some(h) => h.iter().filter(|e| *e.1 > 0).map(|(d, n)| (d.clone(), *n)).collect(),
-        None => return,
-    };
+        None => Vec::new(),
+    }
+}
+
+/// Process `p` holds the queues `held` as this one does.
+fn hand_on(p: Proc, held: Vec<(Vec<u8>, u32)>) {
     for (dir, n) in held {
         if let Ok(r) = queue_at(&dir) {
             let _ = r.update_maybe(|q| Ok(((), set_holder(q, p, n, false))));

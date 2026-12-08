@@ -569,7 +569,10 @@ impl<P: Platform> Kernel<P> {
     /// pid, or negative if it failed): back to its own namespaces. Returns
     /// the child's pid as the parent sees it.
     pub fn fork_parent(&mut self, t: ForkNs, child: i32) -> i32 {
-        CLEAR_SIGHAND.store(false, std::sync::atomic::Ordering::SeqCst);
+        // (Written only if set: after a fork, a written page is copied.)
+        if CLEAR_SIGHAND.load(std::sync::atomic::Ordering::SeqCst) {
+            CLEAR_SIGHAND.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
         crate::fsshare::fork_shares(false);
         crate::fdgroup::fork_shares(false);
         if let Some(caps) = t.caps {
@@ -715,7 +718,10 @@ impl<P: Platform> Kernel<P> {
             // it shares an address space or descriptors with meanwhile).
             crate::signal::stop_process(crate::host::pid(), fwe_abi::signal::SIGSTOP);
         }
-        CLEAR_SIGHAND.store(false, std::sync::atomic::Ordering::SeqCst);
+        // (Written only if set: after a fork, a written page is copied.)
+        if CLEAR_SIGHAND.load(std::sync::atomic::Ordering::SeqCst) {
+            CLEAR_SIGHAND.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
         crate::fsshare::fork_shares(false);
         crate::fdgroup::fork_shares(false);
         crate::reaper::forked_child();

@@ -366,24 +366,31 @@ pub fn closing(fd: i32) -> Option<impl FnOnce()> {
 /// itself already), so that this process closing its own or ending frees
 /// none the child has.
 pub fn forked(child: crate::ids::HostPid) {
-    if let Some(start) = crate::procreg::start_time(child) {
-        hand_on((child.get(), start));
+    // (Its start time asked of the host only if there is any to hand on.)
+    let held = held();
+    if !held.is_empty()
+        && let Some(start) = crate::procreg::start_time(child)
+    {
+        hand_on((child.get(), start), held);
     }
 }
 
 /// In a fork child, as it starts: the same, from its side, in case it goes on
 /// before its parent counted it.
 pub fn forked_child() {
-    hand_on(crate::sysvipc::me());
+    let held = held();
+    if !held.is_empty() {
+        hand_on(crate::sysvipc::me(), held);
+    }
 }
 
-fn hand_on(p: (i32, u64)) {
-    let held: Vec<(File, Counts)> = HELD
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .map(|(f, e)| (*f, e.0.clone()))
-        .collect();
+/// The files this process holds, with how many times it holds each.
+fn held() -> Vec<(File, Counts)> {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(f, e)| (*f, e.0.clone())).collect()
+}
+
+/// Process `p` holds the files `held` as this one does.
+fn hand_on(p: (i32, u64), held: Vec<(File, Counts)>) {
     for (file, n) in held {
         if let Ok(fs) = file.fs()
             && let Ok(mut t) = fs.lock()

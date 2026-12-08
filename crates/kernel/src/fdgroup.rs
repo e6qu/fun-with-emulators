@@ -389,7 +389,10 @@ static FORK_SHARES: AtomicBool = AtomicBool::new(false);
 /// The fork under way shares the table with its child (`CLONE_FILES`), or
 /// no longer does (it is over).
 pub(crate) fn fork_shares(on: bool) {
-    FORK_SHARES.store(on, Ordering::SeqCst);
+    // (Written only if it changes: after a fork, a written page is copied.)
+    if FORK_SHARES.load(Ordering::SeqCst) != on {
+        FORK_SHARES.store(on, Ordering::SeqCst);
+    }
 }
 
 /// Write the record the child of the fork under way shares the table
