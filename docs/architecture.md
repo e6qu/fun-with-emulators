@@ -1490,6 +1490,7 @@ sequenceDiagram
     participant P as parent
     S->>O: wake
     O->>O: wait for the<br/>kernel lock S keeps
+    S->>S: wait until none runs<br/>the program's code
     S->>M: note the stop
     S->>P: SIGCHLD through<br/>the parent's mailbox
     S->>M: sleep on park_word
@@ -1515,6 +1516,11 @@ sequenceDiagram
   - The stopping thread wakes the others, which then wait for the kernel
     lock it keeps (a thread in the program's code takes its wake under
     that lock, one in a host call ends the call to).
+  - It waits until none of them runs the program's code (each thread's
+    flag of `crates/native/src/quiesce.rs`), waking again any still
+    there, since Linux tells of a group stop only once every thread has
+    stopped: a parent's `wait` that saw the stop before then could see a
+    thread of it still at work.
   - It notes the stop in its mailbox (its signal, and a count of stops and
     of continues, which a `wait` takes each once) and tells its parent
     with `SIGCHLD` through the parent's mailbox.

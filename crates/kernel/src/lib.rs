@@ -357,6 +357,12 @@ pub trait Platform {
         Ok(())
     }
 
+    /// Wait until no other thread of the process runs the program's code:
+    /// each was woken ([`thread::wake_others`]) and goes into fwe, where it
+    /// waits for the kernel lock the calling thread holds (a job-control
+    /// stop is told of only once every thread has stopped).
+    fn wait_others_out_of_guest(&mut self) {}
+
     /// Whether another process this one shares its address space with has
     /// memory in host range `[addr, addr + len)` outside `guest` (the
     /// guest's memory there, `(start, end)` pieces): fwe's own, which the
