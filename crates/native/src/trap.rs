@@ -417,6 +417,11 @@ impl Drop for HostCode {
 )]
 pub fn prepare_guest_entry() {
     crate::gate::ensure_block();
+    // No call of the gate's is under way on this thread from here: a fork's
+    // child made in the gate's Rust half goes into the program from there.
+    if let Some(b) = crate::gate::block() {
+        b.active.store(0, std::sync::atomic::Ordering::SeqCst);
+    }
     block_async_signals();
     IN_GUEST.with(|g| g.set(true));
     crate::quiesce::register();
@@ -477,22 +482,22 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
         return 0;
     }
     let nr = b.regs.x[8];
-    // A new thread of an untraced one is made here too: the trap would
-    // make it from the same registers.
-    // A thread's `clone`, or `clone3` (glibc's): its flags in its
-    // arguments' structure.
+    // A `clone`'s flags, or `clone3`'s (glibc's) in its arguments'
+    // structure.
     let clone_flags = match nr {
         CLONE => Some(b.regs.x[0]),
         CLONE3 => fwe_kernel::uaccess::read::<u64>(b.regs.x[0]).ok(),
         _ => None,
     };
-    let thread_clone = clone_flags.is_some_and(|f| f & fwe_abi::clone::CLONE_THREAD != 0)
-        && !fwe_kernel::ptrace::traced();
+    // A new thread or process (a fork) of a thread no tracer follows is
+    // made here, from the registers the trap would make it from (a
+    // tracer's fork events are the trap's to stop at).
+    let untraced_clone = clone_flags.is_some() && !fwe_kernel::ptrace::traced();
     // What the trap runs its own way, or stops at, it runs.
     let plain = fwe_kernel::seccomp::mode() == 0
         && !fwe_kernel::ptrace::stops_at_syscalls()
-        && !matches!(nr, EXIT | EXECVE | EXECVEAT | WAIT4 | WAITID | PIDFD_GETFD | RT_SIGTIMEDWAIT)
-        && (!matches!(nr, CLONE | CLONE3) || thread_clone);
+        && !matches!(nr, EXIT | EXECVE | EXECVEAT | PIDFD_GETFD | RT_SIGTIMEDWAIT)
+        && (!matches!(nr, CLONE | CLONE3) || untraced_clone);
     // A thread that is not the last ends here, as the trap would end it,
     // with every host signal blocked first: one for the process is then
     // taken by another thread, as when the trap's handler runs.
@@ -518,16 +523,25 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4], regs.x[5]];
     KERNEL.before_call(nr, &args);
     let began = fwe_kernel::timing::guest_call_began();
-    if thread_clone {
+    if untraced_clone {
         let a = if nr == CLONE {
             Ok(fwe_kernel::CloneArgs::from_clone(&regs.x))
         } else {
             fwe_kernel::CloneArgs::from_clone3(regs.x[0], regs.x[1])
         };
+        // A fork's child goes into the program from inside the call
+        // ([`crate::process::do_fork`]); only the parent returns here.
         let r = match a.and_then(|a| a.check().map(|()| a)) {
             Ok(a) => crate::threads::do_clone(regs, a),
             Err(e) => fwe_abi::err(e),
         };
+        KERNEL.finish(regs, nr, &args, r);
+    } else if nr == WAIT4 {
+        // It waits without the kernel lock, as the trap runs it.
+        let r = crate::process::do_wait4(regs);
+        KERNEL.finish(regs, nr, &args, r);
+    } else if nr == WAITID {
+        let r = crate::process::do_waitid(regs);
         KERNEL.finish(regs, nr, &args, r);
     } else if fwe_kernel::ipcops::waits(nr) {
         // A semaphore or message queue wait: what it needs of the kernel is

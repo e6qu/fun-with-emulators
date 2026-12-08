@@ -649,13 +649,16 @@ flowchart TD
   through `Kernel::run_syscall` or `fwe_kernel::blocking_syscall`, as the
   trap does.
   - It leaves to the trap: a call a tracer stops at (`PTRACE_SYSCALL`),
-    any call once a seccomp filter is set, and the calls the trap runs its
-    own way (`execve`, a `clone`/`clone3` of a process or of a traced
-    thread, `wait4`, `waitid`, `pidfd_getfd`, the IPC waits,
-    `rt_sigtimedwait`).
-  - An untraced thread's `clone`/`clone3` makes the thread from the
-    block's registers, and its `exit` ends it with every host signal
-    blocked.
+    any call once a seccomp filter is set, a traced thread's
+    `clone`/`clone3` (its tracer's fork events), and the calls the trap
+    runs its own way (`execve`, `pidfd_getfd`, `rt_sigtimedwait`).
+  - An untraced thread's `clone`/`clone3` makes the thread, or the
+    process, from the block's registers. A fork's child goes into the
+    program from inside the call, its block no longer active; only the
+    parent returns through the gate. A thread's `exit` ends it with every
+    host signal blocked.
+  - `wait4`, `waitid` and the IPC waits wait without the kernel lock, as
+    the trap runs them.
   - The gate returns straight to the guest only when the call changed
     nothing but `x0` and the mask and nothing is to be delivered;
     otherwise it takes the trap (`brk #0x4c5a`), whose handler installs

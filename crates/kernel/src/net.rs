@@ -3291,6 +3291,16 @@ pub fn forked() {
     }
 }
 
+/// In a process about to fork: what [`forked`] asks in the child (whether
+/// any socket is filtered, whether any asks for credentials) asked here,
+/// the records it reads opened and the answers kept, so that the child,
+/// whose every page written is a copy, opens and maps neither again.
+pub fn before_fork() {
+    crate::sockfilter::any();
+    #[cfg(not(target_os = "linux"))]
+    crate::scm::any_wanted();
+}
+
 /// Unix socket `fd` asks for credentials (`on`), or no longer does: a
 /// process sending to it that is not the maker of its end of the
 /// connection is told by its identity ([`crate::scm`], [`creds_for`]).

@@ -521,10 +521,11 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
     }
     if pid == 0 {
         // Child: a new process with only this thread, inside a copy of the
-        // parent's trap handler. Returning through that handler does not
-        // work: macOS does not restore the signal mask from a frame the child
-        // did not take itself, so SIGTRAP would stay blocked and the next
-        // trap be fatal. Instead enter the guest directly with the parent's
+        // parent's gate call, or of its trap handler (a traced parent's).
+        // Returning through that handler does not work: macOS does not
+        // restore the signal mask from a frame the child did not take
+        // itself, so SIGTRAP would stay blocked and the next trap be fatal.
+        // Either way the child enters the guest directly with the parent's
         // register state (x0 = 0), as a cloned thread does, with a signal
         // stack of its own (the host thread's is not inherited). The guest's
         // blocked mask and alternate stack carry over; pending signals do

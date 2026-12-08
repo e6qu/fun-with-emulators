@@ -528,6 +528,7 @@ impl<P: Platform> Kernel<P> {
     /// child shows, are made here, before the fork, for the child to write
     /// as they are ([`crate::procreg::Prepared`]).
     pub fn fork_child_writes(&self, t: &mut ForkNs) {
+        crate::net::before_fork();
         let from = crate::procreg::FromParent::of(t.cgroup.as_deref());
         // The forking thread's own view, which the child takes, is made
         // into the child's view and record only once it has it.
@@ -635,7 +636,7 @@ impl<P: Platform> Kernel<P> {
 
     /// In the child after the host `fork`: its pid namespaces are the ones
     /// made for it. Returns its pid, for `thread::init_main`.
-    pub fn fork_child(&mut self, t: ForkNs) -> i32 {
+    pub fn fork_child(&mut self, mut t: ForkNs) -> i32 {
         // Its view is the forking thread's, which other processes see.
         self.adopt_thread_view();
         let written = t.written.get();
@@ -653,7 +654,7 @@ impl<P: Platform> Kernel<P> {
         // Its numbers stand for it from now on, not only once the parent
         // gets to it: whether it is an init, for one, depends on it.
         pidns::set_host(&t.chain, &t.nums, crate::host::pid().get());
-        pidns::set_current(t.chain);
+        pidns::set_current(std::mem::take(&mut t.chain));
         // It holds its parent's sockets, those that ask for credentials too.
         crate::net::forked();
         if let Some(fs) = self.fs_opt() {
@@ -724,7 +725,17 @@ impl<P: Platform> Kernel<P> {
         if !prepared || t.nums.first() == Some(&1) {
             crate::reaper::start_if_reaper();
         }
-        t.nums.first().copied().unwrap_or_else(|| crate::host::pid().get())
+        let pid = t.nums.first().copied().unwrap_or_else(|| crate::host::pid().get());
+        // The token's plain data is the parent's memory: freeing it would
+        // write malloc's headers and lists on pages the child does not
+        // touch otherwise, each written page a copy. The child keeps it,
+        // a few hundred bytes; what holds shared state goes as usual.
+        let ForkNs {
+            saved, caps, dirs, nums, line, inherit, cgroup, child_writes, prepared, ..
+        } = t;
+        drop((saved, caps));
+        std::mem::forget((dirs, nums, line, inherit, cgroup, child_writes, prepared));
+        pid
     }
 
     /// `CLONE_CLEAR_SIGHAND`: every handler back to the default action (an
