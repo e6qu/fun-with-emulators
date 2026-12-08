@@ -140,7 +140,7 @@ fn known(id: u64) -> bool {
 /// The host's open flags of guest descriptor `fd`, or `EBADF`.
 fn open_flags(fd: i32) -> Result<i32, i32> {
     if !crate::fdtable::guest_visible(fd)
-        || crate::fdmarks::marked(fd) == Some(crate::fdmarks::Mark::Path)
+        || crate::fdmarks::marked_if(fd, |m| *m == crate::fdmarks::Mark::Path).is_some()
     {
         return Err(errno::EBADF);
     }

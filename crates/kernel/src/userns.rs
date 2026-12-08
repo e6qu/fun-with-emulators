@@ -409,7 +409,7 @@ pub fn show_map(map: &[Extent]) -> Vec<u8> {
 /// result; see [`crate::specialwrite`]).
 pub fn try_write(fd: i32, data: &[u8], len: u64) -> Option<i64> {
     let Some(crate::fdmarks::Mark::ProcMap { host, which, privileged, own }) =
-        crate::fdmarks::marked(fd)
+        crate::fdmarks::marked_if(fd, |m| matches!(m, crate::fdmarks::Mark::ProcMap { .. }))
     else {
         return None;
     };

@@ -60,7 +60,7 @@ pub fn of(fd: i32) -> Option<Target> {
     if !fdmarks::any_marks() {
         return None;
     }
-    match fdmarks::marked(fd)? {
+    match fdmarks::marked_if(fd, |m| matches!(m, Mark::Pid { .. }))? {
         Mark::Pid { host, tid, nonblock } => {
             Some(Target { host: HostPid::new(host)?, tid, nonblock })
         }

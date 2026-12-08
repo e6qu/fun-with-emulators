@@ -4505,10 +4505,9 @@ pub(crate) fn close_fd(fd: i32, creds: &crate::creds::Creds) -> i64 {
     crate::tmpfile::closed(fd);
     // A port bound in a network namespace is free once its
     // socket is.
-    let mark = crate::fdmarks::marked(fd);
-    if matches!(mark, Some(crate::fdmarks::Mark::NetBound { .. }))
-        && !crate::fdmarks::shared_elsewhere(fd)
-    {
+    let mark =
+        crate::fdmarks::marked_if(fd, |m| matches!(m, crate::fdmarks::Mark::NetBound { .. }));
+    if mark.is_some() && !crate::fdmarks::shared_elsewhere(fd) {
         crate::netns::as_socket(fd, || crate::netns::closed(mark));
     }
     crate::netlink::closed(fd);

@@ -70,6 +70,7 @@ pub mod klock;
 pub mod klog;
 pub mod landlock;
 mod landlockops;
+pub mod layercache;
 pub mod lazycode;
 pub mod leases;
 pub mod lockrank;

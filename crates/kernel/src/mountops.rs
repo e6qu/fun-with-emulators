@@ -259,7 +259,9 @@ impl<P: Platform> Kernel<P> {
             }
             crate::overlay::prepare_work(w)?;
         }
-        Ok(crate::overlay::Layers { upper, work, lowers, userxattr: o.userxattr })
+        // A filesystem of its own, as each mount of an overlay is on Linux.
+        let instance = crate::shared::unique();
+        Ok(crate::overlay::Layers { upper, work, lowers, userxattr: o.userxattr, instance })
     }
 
     /// The namespace `source` names, if it is a namespace's file: a

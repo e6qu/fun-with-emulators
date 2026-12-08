@@ -549,7 +549,7 @@ impl<P: Platform> Kernel<P> {
     pub(crate) fn sys_cachestat(&mut self, fd: u64, range: u64, out: u64, flags: u64) -> i64 {
         let fd = fd as i32;
         if !crate::fdtable::guest_visible(fd)
-            || crate::fdmarks::marked(fd) == Some(crate::fdmarks::Mark::Path)
+            || crate::fdmarks::marked_if(fd, |m| *m == crate::fdmarks::Mark::Path).is_some()
             // SAFETY: plain host call.
             || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0
         {

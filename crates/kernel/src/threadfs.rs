@@ -60,9 +60,10 @@ fn owners<R>(f: impl FnOnce(&mut HashMap<i32, Own>) -> R) -> R {
 
 /// Show in the process's record the shared state it holds besides its
 /// namespaces: those the threads' own views are in, those its namespace
-/// descriptors and sockets hold, and the records of the view and the
+/// descriptors and sockets hold, the records of the view and the
 /// descriptor table it shares with other processes ([`crate::fsshare`],
-/// [`crate::fdgroup`]).
+/// [`crate::fdgroup`]), and those of the overlays' layers it looked in
+/// ([`crate::layercache`]).
 pub(crate) fn publish_held() {
     crate::procreg::own_held(held());
 }
@@ -74,6 +75,7 @@ fn held() -> Vec<Vec<u8>> {
     held.extend(crate::fdmarks::take_held_nets());
     held.extend(crate::fsshare::dir());
     held.extend(crate::fdgroup::dir());
+    held.extend(crate::layercache::held_dirs());
     held.sort();
     held.dedup();
     held

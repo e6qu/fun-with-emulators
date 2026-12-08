@@ -4472,7 +4472,7 @@ pub unsafe fn getsockopt(fd: u64, level: u64, optname: u64, optval: u64, optlen:
     if r == 0
         && level == SOL_SOCKET
         && optname == SO_TYPE
-        && crate::fdmarks::marked(fd as i32) == Some(crate::fdmarks::Mark::SeqPacket)
+        && crate::fdmarks::marked_if(fd as i32, |m| *m == crate::fdmarks::Mark::SeqPacket).is_some()
     {
         let _ = uaccess::write(optval, SOCK_SEQPACKET as i32);
     }

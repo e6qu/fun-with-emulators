@@ -247,9 +247,9 @@ MICRO = [
     ("stat", ["file", "stat", "100000"], "ns"),
     # A name looked for and not there (a program's search along a path, as
     # Python's imports make), and a file looked at through an image's
-    # layers (an overlay of two, mounted in a user and mount namespace of
-    # the program's own; macOS, which has none, looks at the file in its
-    # layer).
+    # layers (an overlay of two, the root of a program a child process
+    # starts in a user and mount namespace of its own, as a container's
+    # command; macOS, which has none, looks at the file in its layer).
     ("stat of an absent name", ["file", "absent", "100000"], "ns"),
     ("stat through an image's layers", ["file", "layer", "20000"], "ns"),
     ("open+close", ["file", "open", "50000"], "ns"),
@@ -362,12 +362,9 @@ BUDGETS = {
     "pread 4 KiB (ns)": 1.5,
     "stat (ns)": 1.5,
     "stat of an absent name (ns)": 1.5,
-    # fwe opens a file non-blocking (a FIFO would wait for its other end),
-    # then looks at it (`fstat`) and makes it blocking again (`FIONBIO`):
-    # three host calls where macOS makes one, held at 1.75x (CI's medians
-    # measure 1.3-1.6x, over 1.5x where the runner's own open is slow)
-    # until fwe opens a file in one host call (ROADMAP.md M6 PR 4).
-    "open+close (ns)": 1.75,
+    # fwe opens a file non-blocking (a FIFO would wait for its other end)
+    # and looks at it (`fstat`): two host calls where macOS makes one.
+    "open+close (ns)": 1.5,
     # Each guest mapping is made over, and given back as, a place reserved
     # in the guest's room: two host mappings replaced in a round where
     # macOS makes one and removes one. A place's host tag, which tells
@@ -2787,6 +2784,28 @@ def workloads(a, fwe, guest_env, lua_src, results):
               "macOS": [brew["python"], "-c", "pass"]}
     paired(results, "Python start-up (ms)",
            {side: lambda cmd=cmd: startup_ms_once(cmd, n=10) for side, cmd in starts.items()})
+    # The same start in a container (`bench container`): under fwe, an
+    # overlay of the root (its image) with an empty upper layer as its
+    # root, in a user and mount namespace of its own; natively, no
+    # container (macOS has none). Each start after the first, timed by
+    # the bench program on each side.
+    shutil.copy(a.bench, os.path.join(tmp, "bench"))
+    ct = os.path.join(tmp, "ct")
+
+    def in_container():
+        shutil.rmtree(ct, ignore_errors=True)
+        os.makedirs(ct)
+        out = subprocess.run(under("/tmp/bench", "container", "/tmp/ct", "10",
+                                   "/usr/bin/python3", "-c", "pass"),
+                             capture_output=True, text=True, check=True).stdout
+        shutil.rmtree(ct, ignore_errors=True)
+        return float(out)
+
+    def natively():
+        return float(subprocess.run([a.native, "container", "-", "10", brew["python"], "-c", "pass"],
+                                    capture_output=True, text=True, check=True).stdout)
+
+    paired(results, "Python started in a container (ms)", {"fwe": in_container, "macOS": natively})
     workload(
         results,
         "SQLite (s)",

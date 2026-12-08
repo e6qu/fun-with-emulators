@@ -228,7 +228,7 @@ fn descriptors<R>(f: impl FnOnce(&mut HashMap<u32, Vec<u8>>) -> R) -> R {
 
 /// The number of the queue descriptor `fd` is, if it is one.
 fn key_of(fd: i32) -> Option<u32> {
-    match fdmarks::any_marks().then(|| fdmarks::marked(fd)).flatten() {
+    match fdmarks::marked_if(fd, |m| matches!(m, Mark::Mq(_))) {
         Some(Mark::Mq(k)) => Some(k),
         _ => None,
     }

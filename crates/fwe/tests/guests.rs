@@ -13064,6 +13064,20 @@ fn overlay_mounts() {
     }
 }
 
+/// What an overlay's lower layer was found to hold is every process's
+/// while the overlay is mounted, as on Linux: a program started after a
+/// lower file was removed behind the mount's back still finds it (fwe
+/// keeps it in memory every fwe process shares); a fresh mount of the same
+/// directories does not.
+#[test]
+fn overlay_lower_layers_are_kept_for_every_process() {
+    assert_eq!(
+        containers("overlay-kept"),
+        "mount: ok\nlooked at: found\nanother program: found\numount: ok\n\
+         mounted again: ok\na fresh mount: missing\n"
+    );
+}
+
 /// inotify through an overlay, as LTP's inotify07 and inotify08 watch: a
 /// directory's watch hears a lower file in it changed (copied up to be),
 /// and a lower file's watch hears it written, of host layers and of a
@@ -13575,7 +13589,8 @@ fn a_tmpfile_in_another_groups_set_group_id_directory_links_in() {
 }
 
 /// `open_by_handle_at` opens as `openat` does, in the guest's own view:
-/// read through a handle, `O_PATH` for naming only, `EROFS` to write
+/// read through a handle, `O_PATH` for naming only, `O_DIRECTORY` for a
+/// directory only (`ENOTDIR`), `EROFS` to write
 /// through a read-only mount, the file's mode for a caller without
 /// `CAP_DAC_OVERRIDE`, `EPERM` without `CAP_DAC_READ_SEARCH`; a handle
 /// forged for a host file outside the root is stale, as is one used with
@@ -13591,7 +13606,8 @@ fn file_handles_open_within_the_guests_view() {
     let _ = std::fs::remove_file(&outside);
     assert_eq!(
         out,
-        "read: hello\nO_PATH read: EBADF\nread-only mount: write EROFS read ok\n\
+        "read: hello\nO_PATH read: EBADF\na file's as a directory: ENOTDIR\n\
+         read-only mount: write EROFS read ok\n\
          outside the root: ESTALE\nlink: ELOOP other file system: ESTALE\n\
          without CAP_DAC_OVERRIDE: write EACCES read ok\n\
          without CAP_DAC_READ_SEARCH: EPERM\n"

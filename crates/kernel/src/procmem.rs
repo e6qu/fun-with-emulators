@@ -36,7 +36,8 @@ pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     if !matches!(nr, n::READ | n::WRITE | n::PREAD64 | n::PWRITE64) || !fdmarks::any_marks() {
         return None;
     }
-    let (pagemap, remote) = match fdmarks::marked(a[0] as i32)? {
+    let mem = |m: &Mark| matches!(m, Mark::Mem | Mark::Pagemap | Mark::RemoteMem { .. });
+    let (pagemap, remote) = match fdmarks::marked_if(a[0] as i32, mem)? {
         Mark::Mem => (false, None),
         Mark::Pagemap => (true, None),
         Mark::RemoteMem { id } => (false, Some(id)),

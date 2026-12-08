@@ -85,7 +85,7 @@ pub fn dir_among(name: &[u8], dirs: &[Vec<u8>]) -> Option<Vec<u8>> {
 
 /// The namespace descriptor `fd` is, if it is one.
 pub fn of(fd: i32) -> Option<NsRef> {
-    match fdmarks::any_marks().then(|| fdmarks::marked(fd)).flatten() {
+    match fdmarks::marked_if(fd, |m| matches!(m, Mark::Ns(_))) {
         Some(Mark::Ns(k)) => with(|m| m.get(&k).cloned()),
         _ => None,
     }
@@ -106,7 +106,7 @@ pub fn target(fd: i32) -> Option<Vec<u8>> {
 pub fn closed(fd: i32) {
     // The mark first: finding another descriptor of the same file lists
     // them all.
-    let Some(Mark::Ns(k)) = fdmarks::any_marks().then(|| fdmarks::marked(fd)).flatten() else {
+    let Some(Mark::Ns(k)) = fdmarks::marked_if(fd, |m| matches!(m, Mark::Ns(_))) else {
         return;
     };
     if !fdmarks::shared_elsewhere(fd) {

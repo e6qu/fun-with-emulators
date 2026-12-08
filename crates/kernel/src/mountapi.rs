@@ -77,7 +77,7 @@ fn with<K, R>(
 
 /// The context `fd` is a descriptor of.
 fn context_key(fd: i32) -> Option<u32> {
-    match fdmarks::any_marks().then(|| fdmarks::marked(fd)).flatten() {
+    match fdmarks::marked_if(fd, |m| matches!(m, Mark::FsContext(_))) {
         Some(Mark::FsContext(k)) => Some(k),
         _ => None,
     }
@@ -91,7 +91,7 @@ pub fn is_context(fd: i32) -> bool {
 
 /// The detached tree `fd` is a descriptor of.
 fn tree_key(fd: i32) -> Option<u32> {
-    match fdmarks::any_marks().then(|| fdmarks::marked(fd)).flatten() {
+    match fdmarks::marked_if(fd, |m| matches!(m, Mark::Detached(_))) {
         Some(Mark::Detached(k)) => Some(k),
         _ => None,
     }

@@ -155,7 +155,7 @@ fn key_of(fd: i32) -> Option<u32> {
     if !fdmarks::any_marks() {
         return None;
     }
-    match fdmarks::marked(fd)? {
+    match fdmarks::marked_if(fd, |m| matches!(m, Mark::Gpu(_)))? {
         Mark::Gpu(key) => Some(key),
         _ => None,
     }

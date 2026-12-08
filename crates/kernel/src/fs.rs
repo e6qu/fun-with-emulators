@@ -313,7 +313,9 @@ pub const AT_SYMLINK_NOFOLLOW_ANY: i32 = 0x0800;
 
 /// A resolved path: the directory holding the final component, and its name.
 pub struct Resolved {
-    pub dir: OwnedFd,
+    /// The directory, fwe's own (shared with a layer of an overlay kept
+    /// open, [`crate::layercache`]).
+    pub dir: Arc<OwnedFd>,
     /// Final component, or "." when the path names the directory itself.
     pub name: Vec<u8>,
     /// Where it is in the mount namespace's view, when known (not for a
@@ -568,7 +570,7 @@ impl Resolved {
 
     fn plain(dir: OwnedFd, name: Vec<u8>) -> Resolved {
         Resolved {
-            dir: out_of_reach(dir),
+            dir: out_of_reach(Arc::new(dir)),
             name,
             ns_path: None,
             mount_flags: 0,
@@ -641,10 +643,11 @@ impl StoreDir {
 /// Where the resolver stands in directory `d` of an overlay's layer: a
 /// host directory's descriptor (a duplicate), or [`empty_dir`] with the
 /// store's directory.
-pub(crate) fn stand_in(d: &overlay::LDir) -> Result<(OwnedFd, Option<StoreDir>), i32> {
+pub(crate) fn stand_in(d: &overlay::LDir) -> Result<(Arc<OwnedFd>, Option<StoreDir>), i32> {
     match d {
-        overlay::LDir::Host(fd) => Ok((dup_cloexec(fd.as_raw_fd())?, None)),
-        overlay::LDir::Store(s) => Ok((empty_dir()?, Some(s.clone()))),
+        // Shared, not copied: a layer's directory is fwe's own.
+        overlay::LDir::Host(fd) => Ok((fd.clone(), None)),
+        overlay::LDir::Store(s) => Ok((Arc::new(empty_dir()?), Some(s.clone()))),
     }
 }
 
@@ -1262,6 +1265,14 @@ impl Fs {
         self.mount_of_ns(&self.to_ns(path))
     }
 
+    /// `f` of the mount `path` is in and the rest of `path` inside it, as
+    /// [`mount_of`](Self::mount_of) finds them, the mount lent, not copied.
+    pub fn with_mount_of<R>(&self, path: &[u8], f: impl FnOnce(&Mount, &[u8]) -> R) -> R {
+        let table = self.mnt.table();
+        let (m, rest) = table.locate(&self.to_ns(path));
+        f(m, &rest)
+    }
+
     /// [`mount_of`](Self::mount_of) for a path in the namespace's view.
     pub fn mount_of_ns(&self, ns: &[u8]) -> (Mount, Vec<u8>) {
         let table = self.mnt.table();
@@ -1378,14 +1389,23 @@ impl Fs {
             }
             return self.synthetic_entry(absolute);
         }
-        let ns = self.absolute_ns(dirfd, path)?;
-        let (m, fs_path) = self.mount_of_ns(&ns);
+        // As `absolute_ns`, the mount located once where no link of fwe's
+        // store can lead elsewhere.
+        let named = self.absolute_ns_named(dirfd, path)?;
+        let table = self.mnt.table();
+        let (mut m, mut rest) = table.locate(&named);
+        if matches!(m.source, Source::Store(_))
+            && let Some(ns) = self.through_store_links(&named)
+        {
+            (m, rest) = table.locate(&ns);
+        }
+        let fs_path = m.fs_path(&rest);
         if m.fstype != FsType::Nsfs
             && let Some(n) = self.bound_ns_through_links(dirfd, path)
         {
             return Some(crate::procfs::Entry::Ns(n));
         }
-        self.synthetic_in(&m, fs_path)
+        self.synthetic_in(m, fs_path)
     }
 
     /// The path a walk of `ns` (a path in the namespace's view) reaches
@@ -1451,10 +1471,12 @@ impl Fs {
     /// `/proc/self/mountinfo` gives it, and [`synthetic_ino`].
     pub fn synthetic_identity(&self, dirfd: i32, path: &[u8]) -> Option<(u64, u64)> {
         let ns = self.absolute_ns(dirfd, path)?;
-        let (m, fs_path) = self.mount_of_ns(&ns);
+        let table = self.mnt.table();
+        let (m, rest) = table.locate(&ns);
+        let fs_path = m.fs_path(&rest);
         let (major, minor) = m.device_numbers();
         let dev = crate::devnodes::makedev(major, minor);
-        Some((dev, synthetic_ino(&self.synthetic_fs_path(&m, &fs_path))))
+        Some((dev, synthetic_ino(&self.synthetic_fs_path(m, &fs_path))))
     }
 
     /// For synthetic directory `fd` that its path in the namespace no
@@ -1465,15 +1487,19 @@ impl Fs {
     /// relative to it stays in that filesystem.
     fn synthetic_dir_off_path(&self, fd: i32) -> Option<Vec<u8>> {
         let (ns, fs) = crate::synthdir::paths_of(fd)?;
-        let (m, at) = self.mount_of_ns(&ns);
+        let table = self.mnt.table();
+        let (m, rest) = table.locate(&ns);
+        let at = m.fs_path(&rest);
         let synthetic = matches!(m.fstype, FsType::Proc | FsType::Sysfs);
-        (!synthetic || self.synthetic_fs_path(&m, &at) != fs).then_some(fs)
+        (!synthetic || self.synthetic_fs_path(m, &at) != fs).then_some(fs)
     }
 
     /// [`synthetic`](Self::synthetic) at a path in the namespace's view.
     fn synthetic_at_ns(&self, ns: &[u8]) -> Option<crate::procfs::Entry> {
-        let (m, fs_path) = self.mount_of_ns(ns);
-        self.synthetic_in(&m, fs_path)
+        let table = self.mnt.table();
+        let (m, rest) = table.locate(ns);
+        let fs_path = m.fs_path(&rest);
+        self.synthetic_in(m, fs_path)
     }
 
     /// What fwe has at `fs_path` in the filesystem of mount `m`.
@@ -2041,7 +2067,9 @@ impl Fs {
             return Some(kept);
         }
         let ns = self.absolute_ns(dirfd, path)?;
-        let (m, fs_path) = self.mount_of_ns(&ns);
+        let table = self.mnt.table();
+        let (m, rest) = table.locate(&ns);
+        let fs_path = m.fs_path(&rest);
         match m.fstype {
             FsType::Proc => Some(mounts::join(b"/proc", &fs_path)),
             FsType::Sysfs => Some(mounts::join(b"/sys", &fs_path)),
@@ -2055,7 +2083,9 @@ impl Fs {
         let Some(absolute) = self.synthetic_path(dirfd, path) else {
             // The directories of the filesystems fwe has nothing in yet.
             let ns = self.absolute_ns(dirfd, path)?;
-            let (m, fs_path) = self.mount_of_ns(&ns);
+            let table = self.mnt.table();
+            let (m, rest) = table.locate(&ns);
+            let fs_path = m.fs_path(&rest);
             return match m.fstype {
                 FsType::Devpts | FsType::Mqueue if fs_path == b"/" => {
                     let mut out = vec![
@@ -2937,7 +2967,7 @@ struct OvlHere {
 
 /// One step's state in [`resolve_in`].
 struct Here {
-    dir: OwnedFd,
+    dir: Arc<OwnedFd>,
     /// The mount `dir` is in, and the namespace path of `dir`, when known.
     at: Option<(u32, Vec<u8>)>,
     /// `dir` stands in for a directory that does not exist but has a mount
@@ -2981,7 +3011,7 @@ impl Here {
 
     /// Directory `d` of fwe's store.
     fn of_store(d: StoreDir, at: Option<(u32, Vec<u8>)>) -> Result<Here, i32> {
-        Ok(Here { dir: empty_dir()?, at, phantom: false, ovl: None, store: Some(d) })
+        Ok(Here { dir: Arc::new(empty_dir()?), at, phantom: false, ovl: None, store: Some(d) })
     }
 
     /// Its status, as the guest sees it.
@@ -3000,9 +3030,13 @@ fn open_here(v: &View, m: &Mount, rest: &[u8], ns: &[u8]) -> Result<Here, i32> {
     match &m.source {
         Source::Overlay(l) => Here::overlay(l, m.fs_path(rest), at),
         Source::Store(id) => Here::of_store(StoreDir::at(*id, &m.fs_path(rest))?, at),
-        _ => {
-            Ok(Here { dir: open_in_mount(v, m, rest)?, at, phantom: false, ovl: None, store: None })
-        }
+        _ => Ok(Here {
+            dir: Arc::new(open_in_mount(v, m, rest)?),
+            at,
+            phantom: false,
+            ovl: None,
+            store: None,
+        }),
     }
 }
 
@@ -3133,10 +3167,11 @@ pub(crate) fn guest_stat_at(dir: i32, name: &std::ffi::CStr) -> Option<libc::sta
 /// The directory reached from `here` by the plain names `comp` and those
 /// on top of `pending` (a stack: the next name last), in one host lookup:
 /// with its mount and namespace path, and how many names it took. The run
-/// stops before a `..` and before the last name, which the caller looks up
-/// itself; it takes in no mount, and the host follows no link in it
-/// (`O_NOFOLLOW_ANY`), so the lookup is the one the walk would make name by
-/// name. `None` when it cannot be taken (the caller then walks).
+/// stops before a `..`, before the last name, which the caller looks up
+/// itself, and before a mount (the caller crosses into it); the host
+/// follows no link in it (`O_NOFOLLOW_ANY`), so the lookup is the one the
+/// walk would make name by name. `None` when it cannot be taken (the
+/// caller then walks).
 fn plain_run(
     table: &mounts::Table,
     here: &Here,
@@ -3164,20 +3199,24 @@ fn plain_run_from(
             return None;
         }
         let (id, ns) = at;
-        // The names before the last one, up to a `..`.
-        let names: Vec<&[u8]> = std::iter::once(comp)
-            .chain(pending[1..].iter().rev().map(Vec::as_slice))
-            .take_while(|c| *c != b"..")
-            .collect();
+        // The names before the last one, up to a `..` and up to a mount
+        // (none on the way, nor at its end).
+        let mut names: Vec<&[u8]> = Vec::new();
         let mut end = ns.clone();
-        for c in &names {
-            end = mounts::join(&end, c);
+        for c in std::iter::once(comp).chain(pending[1..].iter().rev().map(Vec::as_slice)) {
+            let next = mounts::join(&end, c);
+            if c == b".."
+                || table.mounts.iter().any(|m| {
+                    mounts::under(&m.point, ns).is_some_and(|r| !r.is_empty())
+                        && mounts::under(&next, &m.point).is_some()
+                })
+            {
+                break;
+            }
+            names.push(c);
+            end = next;
         }
-        // No mount on the way, nor at its end.
-        if table.mounts.iter().any(|m| {
-            mounts::under(&m.point, ns).is_some_and(|r| !r.is_empty())
-                && mounts::under(&end, &m.point).is_some()
-        }) {
+        if names.is_empty() {
             return None;
         }
         let rel = cstr(&names.join(&b'/')).ok()?;
@@ -3363,7 +3402,7 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
     let mut here = match (path.first() == Some(&b'/'), dirfd as i64 == fcntl::AT_FDCWD) {
         (true, _) if let Some((dir, at, n)) = start => {
             pending.truncate(pending.len() - n);
-            Here { dir, at: Some(at), phantom: false, ovl: None, store: None }
+            Here { dir: Arc::new(dir), at: Some(at), phantom: false, ovl: None, store: None }
         }
         (true, _) => enter(&root_ns)?,
         (false, true) => enter(&to_ns(v.proc_root, v.cwd))?,
@@ -3391,24 +3430,30 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
                         .filter(|ns| mounts::under(ns, &root_ns).is_some());
                     let dir = dup_cloexec(dirfd)?;
                     let at = ns.map(|ns| (table.locate(&ns).0.id, ns));
-                    Here { dir, at, phantom: false, ovl: None, store: None }
+                    Here { dir: Arc::new(dir), at, phantom: false, ovl: None, store: None }
                 }
             }
         }
     };
     let mut ancestors: Vec<Here> = Vec::new();
     let mut symlinks = 0;
-    // The resolution of the name `name` in `here`.
-    let done = |here: Here, name: Vec<u8>, mount_root: bool| -> Result<Resolved, i32> {
+    // The resolution of the name `name` in `here`; in an overlay, what
+    // the name is there when the walk has looked already (`found`).
+    let finish = |here: Here,
+                  name: Vec<u8>,
+                  mount_root: bool,
+                  found: Option<overlay::Found>|
+     -> Result<Resolved, i32> {
         let (ns_path, mount) = match &here.at {
             Some((id, ns)) => {
                 let p = if name == b"." { ns.clone() } else { mounts::join(ns, &name) };
                 let m = if mount_root {
-                    table.locate(&p).0.clone()
+                    table.locate(&p).0
                 } else {
-                    table.get(*id).cloned().unwrap_or_else(|| table.root().clone())
+                    table.get(*id).unwrap_or_else(|| table.root())
                 };
-                (Some(p), Some(m))
+                let mount = (m.flags, m.fstype, m.id);
+                (Some(p), Some(mount))
             }
             None => (None, None),
         };
@@ -3416,6 +3461,7 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
             // Only the mounts below a missing directory are there.
             return Err(errno::ENOENT);
         }
+        let mut seen = None;
         let (dir, store, ovl) = match here.ovl {
             None => (here.dir, here.store, None),
             Some(o) if name == b"." => {
@@ -3423,10 +3469,16 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
                 (here.dir, here.store, Some(Ovl { layers: o.layers, parent: o.path, found }))
             }
             Some(o) => {
-                let found = overlay::lookup(&o.layers, &o.dir, &name)?;
+                let found = match found {
+                    Some(found) => found,
+                    None => overlay::lookup(&o.layers, &o.dir, &name)?,
+                };
                 let (dir, store) = match &found {
-                    overlay::Found::Missing => (empty_dir()?, None),
+                    overlay::Found::Missing => (Arc::new(empty_dir()?), None),
                     overlay::Found::Other { layer, .. } => {
+                        // What a lower layer's name is, as kept: the
+                        // caller looks no more.
+                        seen = overlay::kept_stat(&o.layers, &o.dir, *layer, &name).map(Ok);
                         stand_in(o.dir.dirs[*layer].as_ref().expect("its layer"))?
                     }
                     overlay::Found::Dir(d) => {
@@ -3440,16 +3492,17 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
             dir: out_of_reach(dir),
             name,
             ns_path,
-            mount_flags: mount.as_ref().map_or(0, |m| m.flags),
-            fstype: mount.as_ref().map_or(FsType::Ext4, |m| m.fstype),
-            mount_id: mount.as_ref().map_or(0, |m| m.id),
+            mount_flags: mount.map_or(0, |m| m.0),
+            fstype: mount.map_or(FsType::Ext4, |m| m.1),
+            mount_id: mount.map_or(0, |m| m.2),
             mount_root,
             ovl,
             store,
             created: None,
-            seen: None,
+            seen,
         })
     };
+    let done = |here: Here, name: Vec<u8>, mount_root: bool| finish(here, name, mount_root, None);
 
     // Each step needs search permission on the directory it looks in, for
     // a caller that does not pass permission bits, in a root filesystem
@@ -3461,6 +3514,8 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
     // `plain_run`); off once one failed, until a link is followed.
     let mut whole_runs = !check_search;
     let mut seen = None;
+    // What the last name is in an overlay, as its step found it.
+    let mut found_last = None;
     while let Some(comp) = pending.pop() {
         if whole_runs
             && here.store.is_none()
@@ -3470,7 +3525,8 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
             // `..` from here enters its parent by its path: no link led
             // here.
             ancestors.clear();
-            here = Here { dir, at: Some(at), phantom: false, ovl: None, store: None };
+            here =
+                Here { dir: Arc::new(dir), at: Some(at), phantom: false, ovl: None, store: None };
             continue;
         }
         whole_runs = false;
@@ -3539,7 +3595,7 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
                     if !tops.iter().any(|t| mounts::under(&host, t).is_some()) {
                         return Err(errno::EACCES);
                     }
-                    here.dir = open_dir(here.dir.as_raw_fd(), c"..")?;
+                    here.dir = Arc::new(open_dir(here.dir.as_raw_fd(), c"..")?);
                 }
             }
             continue;
@@ -3555,7 +3611,7 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
                     if is_last {
                         return Err(errno::ENOENT);
                     }
-                    let dir = dup_cloexec(here.dir.as_raw_fd())?;
+                    let dir = here.dir.clone();
                     let next = Here {
                         dir,
                         at: Some((m.id, child_ns)),
@@ -3647,7 +3703,13 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
                     }
                     let dir = parent;
                     let mut r = done(
-                        Here { dir, at: None, phantom: false, ovl: None, store: None },
+                        Here {
+                            dir: Arc::new(dir),
+                            at: None,
+                            phantom: false,
+                            ovl: None,
+                            store: None,
+                        },
                         name,
                         true,
                     )?;
@@ -3657,7 +3719,7 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
                     r.mount_id = m.id;
                     return Ok(r);
                 }
-                let dir = open_in_mount(v, &m, b"")?;
+                let dir = Arc::new(open_in_mount(v, &m, b"")?);
                 let next = Here {
                     dir,
                     at: Some((m.id, child_ns)),
@@ -3720,14 +3782,26 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
                             .and_then(|h| host_to_ns(&table, &h))
                             .filter(|ns| mounts::under(ns, &root_ns).is_some());
                         let at = ns.map(|ns| (table.locate(&ns).0.id, ns));
-                        Here { dir: dup_cloexec(fd)?, at, phantom: false, ovl: None, store: None }
+                        Here {
+                            dir: Arc::new(dup_cloexec(fd)?),
+                            at,
+                            phantom: false,
+                            ovl: None,
+                            store: None,
+                        }
                     }
                 },
                 Some(MagicLink::Cwd) => enter(&to_ns(v.proc_root, v.cwd))?,
                 Some(MagicLink::Root) => enter(&root_ns)?,
                 None => {
                     let dir = dup_cloexec(here.dir.as_raw_fd())?;
-                    Here { dir, at: Some((id, child_ns)), phantom: true, ovl: None, store: None }
+                    Here {
+                        dir: Arc::new(dir),
+                        at: Some((id, child_ns)),
+                        phantom: true,
+                        ovl: None,
+                        store: None,
+                    }
                 }
             };
             if link.is_some() {
@@ -3773,9 +3847,16 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
                 Err(e) => return Err(e),
             }
         } else if let Some(o) = &here.ovl {
+            // What the walk saw on the host before is not this name's.
+            seen = None;
             match overlay::lookup(&o.layers, &o.dir, &comp)? {
                 overlay::Found::Missing => Step::Missing,
-                overlay::Found::Dir(d) => Step::OvlDir(d),
+                overlay::Found::Dir(d) => {
+                    if is_last {
+                        found_last = Some(overlay::Found::Dir(d.clone()));
+                    }
+                    Step::OvlDir(d)
+                }
                 overlay::Found::Other { layer, link: true } => {
                     let in_layer = o.dir.dirs[layer].as_ref().expect("its layer");
                     // The link as its layer has it, in the directory as the
@@ -3794,7 +3875,12 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
                     }
                     Step::Link(in_layer.readlink(&comp)?)
                 }
-                overlay::Found::Other { .. } => Step::Other,
+                found @ overlay::Found::Other { .. } => {
+                    if is_last {
+                        found_last = Some(found);
+                    }
+                    Step::Other
+                }
             }
         } else if is_last {
             // The last name is looked at, not read as a link: what it is
@@ -3871,8 +3957,12 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
                 pending.extend(parts);
             }
             Step::Other | Step::OvlDir(_) if is_last => {
-                let mut r = done(here, comp, false)?;
-                r.seen = seen;
+                let mut r = finish(here, comp, false, found_last.take())?;
+                // What the walk saw of it on the host; in an overlay,
+                // `finish` gives what is kept.
+                if seen.is_some() {
+                    r.seen = seen;
+                }
                 return Ok(r);
             }
             // Not a directory, in fwe's store: nothing is below it.
@@ -3886,7 +3976,8 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
             Step::Other => {
                 let child = open_dir(here.dir.as_raw_fd(), &comp_c)?;
                 let at = here.at.as_ref().map(|(id, ns)| (*id, mounts::join(ns, &comp)));
-                let next = Here { dir: child, at, phantom: false, ovl: None, store: None };
+                let next =
+                    Here { dir: Arc::new(child), at, phantom: false, ovl: None, store: None };
                 ancestors.push(std::mem::replace(&mut here, next));
             }
             Step::OvlDir(d) => {
@@ -3906,7 +3997,8 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
                     // Missing, but a mount hangs below it.
                     let at = Some((here.at.as_ref().unwrap().0, p));
                     let dir = dup_cloexec(here.dir.as_raw_fd())?;
-                    let next = Here { dir, at, phantom: true, ovl: None, store: None };
+                    let next =
+                        Here { dir: Arc::new(dir), at, phantom: true, ovl: None, store: None };
                     ancestors.push(std::mem::replace(&mut here, next));
                     continue;
                 }
@@ -4436,13 +4528,22 @@ pub(crate) fn plain_file(st: &libc::stat) -> bool {
         && !crate::devnodes::marked(st)
 }
 
-/// Whether an open by `flags` only reads: no making, truncating or
-/// writing, nor `O_PATH` or `O_NOATIME` (the owner's to ask for), as
-/// [`Direct`]'s one-call open takes.
+/// Whether an open by `flags` only reads or names the file (`O_PATH`):
+/// no making, truncating or writing, nor `O_NOATIME` (the owner's to ask
+/// for), as [`Direct`]'s one-call open takes.
 #[cfg(target_os = "macos")]
 pub(crate) fn reads_only(flags: u64) -> bool {
+    // (With `O_PATH`, the access mode and the flags that make or change
+    // are ignored, as on Linux.)
+    let flags = if flags & fcntl::O_PATH != 0 {
+        flags & (fcntl::O_PATH | fcntl::O_CLOEXEC | fcntl::O_DIRECTORY | fcntl::O_NOFOLLOW)
+    } else {
+        flags
+    };
+    // (`O_TMPFILE` holds `O_DIRECTORY`'s bit: all of it, or not at all.)
     flags & fcntl::O_ACCMODE == fcntl::O_RDONLY
-        && flags & (fcntl::O_CREAT | fcntl::O_TRUNC | fcntl::O_PATH | fcntl::O_TMPFILE) == 0
+        && flags & (fcntl::O_CREAT | fcntl::O_TRUNC) == 0
+        && flags & fcntl::O_TMPFILE != fcntl::O_TMPFILE
         && flags & 0o1000000 == 0
 }
 
@@ -5324,15 +5425,15 @@ fn same_file(a: i32, b: i32) -> bool {
 /// number the guest's next descriptor would (a file that call opens, or
 /// creates, gets the lowest free one, as on Linux). Left where it is if
 /// the range is full.
-fn out_of_reach(dir: OwnedFd) -> OwnedFd {
+fn out_of_reach(dir: Arc<OwnedFd>) -> Arc<OwnedFd> {
     let fd = dir.as_raw_fd();
     if !crate::fdtable::guest_visible(fd) {
         return dir;
     }
     match crate::fdtable::dup_transient(fd) {
         // SAFETY: a fresh descriptor this takes ownership of; `dir` closes
-        // the old one.
-        Ok(high) => unsafe { OwnedFd::from_raw_fd(high) },
+        // the old one once no one else holds it.
+        Ok(high) => Arc::new(unsafe { OwnedFd::from_raw_fd(high) }),
         Err(_) => dir,
     }
 }

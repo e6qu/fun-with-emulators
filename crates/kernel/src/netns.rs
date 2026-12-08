@@ -274,17 +274,19 @@ pub(crate) fn destination(fd: i32, from: &[u8]) -> Option<(Vec<u8>, u32)> {
     let f = parse(from)?;
     let net = of(fd);
     let dir: &[u8] = net.as_ref().map_or(&[][..], |n| n.dir());
-    let bound = match crate::fdmarks::marked(fd) {
-        Some(crate::fdmarks::Mark::NetBound { port, any: false, key }) => {
-            let table = match (&net, key & LINKS != 0) {
-                (Some(n), _) => Some(&**n),
-                (None, true) => host_links(),
-                (None, false) => None,
-            };
-            table.and_then(|t| t.get().at.get(&(key & !LINKS, port)).cloned())
-        }
-        _ => None,
-    };
+    let bound =
+        match crate::fdmarks::marked_if(fd, |m| matches!(m, crate::fdmarks::Mark::NetBound { .. }))
+        {
+            Some(crate::fdmarks::Mark::NetBound { port, any: false, key }) => {
+                let table = match (&net, key & LINKS != 0) {
+                    (Some(n), _) => Some(&**n),
+                    (None, true) => host_links(),
+                    (None, false) => None,
+                };
+                table.and_then(|t| t.get().at.get(&(key & !LINKS, port)).cloned())
+            }
+            _ => None,
+        };
     // An IPv6 socket's IPv4-mapped sender is an IPv4 one, or an IPv6
     // client of its on the IPv4-mapped loopback ([`connect_prepare`]).
     let proto = proto(fd);
@@ -914,7 +916,8 @@ fn connect_link(
 ) -> Result<(), i32> {
     // (An IPv4-mapped address is IPv4 to the routes, its packets IPv4.)
     let dst = route_addr(hb, a);
-    let marked = crate::fdmarks::marked(fd);
+    let marked =
+        crate::fdmarks::marked_if(fd, |m| matches!(m, crate::fdmarks::Mark::NetBound { .. }));
     // An IPv6 socket of a namespace, or bound by fwe in the initial one, is
     // on the IPv4-mapped loopback; another of the initial namespace is the
     // host's own.
@@ -1190,7 +1193,9 @@ fn own_end(
     mapped: bool,
     src: Vec<u8>,
 ) -> Result<(Vec<u8>, u16, u16), i32> {
-    if let Some(crate::fdmarks::Mark::NetBound { port, key, .. }) = crate::fdmarks::marked(fd) {
+    if let Some(crate::fdmarks::Mark::NetBound { port, key, .. }) =
+        crate::fdmarks::marked_if(fd, |m| matches!(m, crate::fdmarks::Mark::NetBound { .. }))
+    {
         let host = host_port_of(fd, false).ok_or(errno::EINVAL)?;
         let at = own.get().at.get(&(key & !LINKS, port)).cloned();
         let src = at.filter(|a| !is_loopback(a)).unwrap_or(src);
@@ -1220,7 +1225,9 @@ fn own_end_beyond(
     v6: bool,
     src: Vec<u8>,
 ) -> Result<(), i32> {
-    if matches!(crate::fdmarks::marked(fd), Some(crate::fdmarks::Mark::NetBound { .. })) {
+    if crate::fdmarks::marked_if(fd, |m| matches!(m, crate::fdmarks::Mark::NetBound { .. }))
+        .is_some()
+    {
         // Bound in the namespace (to the host's loopback): the host
         // answers for where that reaches.
         return Ok(());
@@ -1291,7 +1298,8 @@ pub fn used(fd: i32) {
     let Some(net) = current() else { return };
     if proto(fd) != UDP
         || crate::fdmarks::is_ping(fd)
-        || matches!(crate::fdmarks::marked(fd), Some(crate::fdmarks::Mark::NetBound { .. }))
+        || crate::fdmarks::marked_if(fd, |m| matches!(m, crate::fdmarks::Mark::NetBound { .. }))
+            .is_some()
     {
         return;
     }
@@ -1318,7 +1326,8 @@ pub fn used(fd: i32) {
 pub fn to_guest(fd: i32, hb: &mut [u8], local: bool) {
     let Some(a) = parse(hb) else { return };
     let net = current();
-    let mark = crate::fdmarks::marked(fd);
+    let mark =
+        crate::fdmarks::marked_if(fd, |m| matches!(m, crate::fdmarks::Mark::NetBound { .. }));
     // A port fwe bound: of the namespace, of the initial namespace's links,
     // or a low loopback port of the host's that fwe mapped.
     if local && let Some(crate::fdmarks::Mark::NetBound { port, any, key }) = mark {

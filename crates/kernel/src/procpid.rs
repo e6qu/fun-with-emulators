@@ -948,7 +948,17 @@ pub fn try_write(fd: i32, data: &[u8], len: u64) -> Option<i64> {
     // The text ends at a NUL, as Linux reads it: runc writes its value with
     // the NUL that ends it.
     let data = c_text(data);
-    match crate::fdmarks::marked(fd)? {
+    use crate::fdmarks::Mark;
+    let written = |m: &Mark| {
+        matches!(
+            m,
+            Mark::OomScore { .. }
+                | Mark::Comm { .. }
+                | Mark::UtsName { .. }
+                | Mark::TimerSlack { .. }
+        )
+    };
+    match crate::fdmarks::marked_if(fd, written)? {
         mark @ crate::fdmarks::Mark::OomScore { .. } => {
             Some(oom_write(mark, &data[..data.len().min(64)], len))
         }

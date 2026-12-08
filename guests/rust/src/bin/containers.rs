@@ -1861,6 +1861,55 @@ fn main() {
                 println!("events: {}", events.join(", "));
                 println!("lower: {} upper: {}", text("/tmp/l/f"), text("/tmp/u/f"));
             }
+            // What a lower layer's name was found to be holds, for every
+            // process, while the overlay is mounted, as Linux's overlay
+            // keeps it: a lower file removed behind the mount's back is
+            // still there for a program started after; the same
+            // directories mounted afresh show it gone.
+            Some("overlay-kept") => {
+                for d in ["/tmp/kl/d", "/tmp/km"] {
+                    std::fs::create_dir_all(d).unwrap();
+                }
+                std::fs::write("/tmp/kl/d/f", "f").unwrap();
+                const MS_RDONLY: u64 = 1;
+                let mount_it = || {
+                    let opts = b"lowerdir=/tmp/kl\0";
+                    let r = mount(
+                        c("overlay").as_ptr(),
+                        c("/tmp/km").as_ptr(),
+                        c("overlay").as_ptr(),
+                        MS_RDONLY,
+                        opts.as_ptr(),
+                    );
+                    res(r as i64)
+                };
+                let look = || {
+                    if std::fs::symlink_metadata("/tmp/km/d/f").is_ok() {
+                        "found"
+                    } else {
+                        "missing"
+                    }
+                };
+                println!("mount: {}", mount_it());
+                println!("looked at: {}", look());
+                std::fs::remove_file("/tmp/kl/d/f").unwrap();
+                if fork() == 0 {
+                    let (p, l) = (c("/containers"), c("look"));
+                    let argv = [p.as_ptr(), l.as_ptr(), std::ptr::null()];
+                    execv(p.as_ptr(), argv.as_ptr());
+                    _exit(9);
+                }
+                waitpid(-1, std::ptr::null_mut(), 0);
+                println!("umount: {}", res(umount2(c("/tmp/km").as_ptr(), 0) as i64));
+                println!("mounted again: {}", mount_it());
+                println!("a fresh mount: {}", look());
+                umount2(c("/tmp/km").as_ptr(), 0);
+            }
+            // `overlay-kept`'s program started after the lower file went.
+            Some("look") => {
+                let found = std::fs::symlink_metadata("/tmp/km/d/f").is_ok();
+                println!("another program: {}", if found { "found" } else { "missing" });
+            }
             // An overlay of host directories, of a tmpfs's (fwe's store),
             // and of each over the other.
             Some(

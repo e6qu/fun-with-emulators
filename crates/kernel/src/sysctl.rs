@@ -945,7 +945,7 @@ pub fn open_for_write(path: &[u8], creds: &crate::creds::Creds) -> Option<Result
 /// sysctl opened for writing, what the write does (`Some` result; see
 /// [`crate::specialwrite`]).
 pub fn try_write(fd: i32, data: &[u8], len: u64) -> Option<i64> {
-    match fdmarks::marked(fd) {
+    match fdmarks::marked_if(fd, |m| matches!(m, Mark::Sysctl(_) | Mark::NetConf { .. })) {
         Some(Mark::Sysctl(_)) => write_value(fd, &data[..data.len().min(256)], len),
         Some(Mark::NetConf { index, key }) => {
             Some(write_conf(index, key, &data[..data.len().min(256)], len))
@@ -1040,7 +1040,9 @@ fn parse(s: &Sysctl, text: &str) -> Result<String, i32> {
 
 /// Keep `data`, written to sysctl descriptor `fd` (`len` bytes in all).
 fn write_value(fd: i32, data: &[u8], len: u64) -> Option<i64> {
-    let Some(Mark::Sysctl(i)) = fdmarks::marked(fd) else { return None };
+    let Some(Mark::Sysctl(i)) = fdmarks::marked_if(fd, |m| matches!(m, Mark::Sysctl(_))) else {
+        return None;
+    };
     let s = SYSCTLS.get(i as usize)?;
     let text = String::from_utf8_lossy(data);
     let kept = match parse(s, &text) {

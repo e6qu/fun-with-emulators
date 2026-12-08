@@ -236,7 +236,7 @@ fn instances<R>(f: impl FnOnce(&mut HashMap<u32, Vec<u8>>) -> R) -> R {
 
 /// The instance `fd` is a descriptor of: its socket's path.
 pub fn instance_of(fd: i32) -> Option<Vec<u8>> {
-    match fdmarks::any_marks().then(|| fdmarks::marked(fd)).flatten() {
+    match fdmarks::marked_if(fd, |m| matches!(m, Mark::Inotify(_))) {
         Some(Mark::Inotify(k)) => instances(|m| m.get(&k).cloned()),
         _ => None,
     }
@@ -943,7 +943,7 @@ fn drop_own(which: impl Fn(&[u8]) -> bool) {
 /// `fd` is closed: an instance it was the last descriptor of goes, with
 /// its watches, in the process that made it.
 pub fn closed(fd: i32) {
-    let Some(Mark::Inotify(k)) = fdmarks::any_marks().then(|| fdmarks::marked(fd)).flatten() else {
+    let Some(Mark::Inotify(k)) = fdmarks::marked_if(fd, |m| matches!(m, Mark::Inotify(_))) else {
         return;
     };
     if fdmarks::shared_elsewhere(fd) {

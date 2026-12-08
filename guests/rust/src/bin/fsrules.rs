@@ -386,7 +386,7 @@ fn read_all(fd: i64) -> String {
 
 /// `open_by_handle_at` opens as `openat` does, in the caller's view: a
 /// file read through its handle; `O_PATH` opens it for nothing but naming
-/// it; a read-only mount refuses writing; a caller without
+/// it; `O_DIRECTORY` opens only a directory; a read-only mount refuses writing; a caller without
 /// `CAP_DAC_OVERRIDE` is held to the file's mode; a handle forged for a
 /// host file outside the root (inode `outside`) is stale; and a caller
 /// without `CAP_DAC_READ_SEARCH` may open none.
@@ -420,6 +420,7 @@ fn handles_scenario(outside: u64) {
     let h = handle_of("/tmp/h");
     println!("read: {}", read_all(open_handle("/tmp", &h, O_RDONLY)));
     println!("O_PATH read: {}", read_all(open_handle("/tmp", &h, O_PATH)));
+    println!("a file's as a directory: {}", res(open_handle("/tmp", &h, O_RDONLY | O_DIRECTORY)));
     let f = handle_of("/tmp/ro/f");
     println!(
         "read-only mount: write {} read {}",

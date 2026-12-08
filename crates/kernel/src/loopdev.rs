@@ -281,7 +281,9 @@ fn alive(pid: i32) -> bool {
 /// ([`Device::rundown`]) can be attached again once none of its
 /// descriptors holds it.
 pub fn closed(fd: i32) {
-    let Some(Mark::Loop(n)) = fdmarks::marked(fd) else { return };
+    let Some(Mark::Loop(n)) = fdmarks::marked_if(fd, |m| matches!(m, Mark::Loop(_))) else {
+        return;
+    };
     if fdmarks::marks().iter().any(|&(o, m)| o != fd && m == Mark::Loop(n)) {
         return;
     }
@@ -352,7 +354,7 @@ fn opened_on(fd: i32) -> Option<Option<u32>> {
     if !fdmarks::any_marks() {
         return None;
     }
-    match fdmarks::marked(fd)? {
+    match fdmarks::marked_if(fd, |m| matches!(m, Mark::Loop(_) | Mark::LoopControl))? {
         Mark::Loop(n) => Some(Some(n)),
         Mark::LoopControl => Some(None),
         _ => None,
@@ -1152,7 +1154,7 @@ impl<P: Platform> Kernel<P> {
         // it (a backend translates the argument as a pointer); a pointer's
         // copies go back to the guest address themselves.
         let arg = uaccess::guest_of(arg);
-        let r = match fdmarks::marked(fd)? {
+        let r = match fdmarks::marked_if(fd, |m| matches!(m, Mark::Loop(_) | Mark::LoopControl))? {
             Mark::LoopControl => control(req, arg),
             Mark::Loop(n) => self.device_ioctl(fd, n, req, arg),
             _ => return None,

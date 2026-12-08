@@ -541,7 +541,7 @@ impl<P: Platform> Kernel<P> {
             && crate::fdmarks::proc_link(r as i32).is_none()
             && crate::filestore::desc::of(r as i32).is_none()
         {
-            crate::fdmarks::mark(r as i32, crate::fdmarks::Mark::Path);
+            crate::fdmarks::mark_opened(r as i32, crate::fdmarks::Mark::Path);
         }
         // What `F_GETFL` reports of it ([`crate::fdmarks::status_flags`]).
         if r >= 0 {
@@ -933,6 +933,30 @@ impl<P: Platform> Kernel<P> {
             return None;
         }
         let mut d = self.fs().direct(dirfd, path)?;
+        // `O_PATH` only names the file: the host, which has no such open,
+        // opens it to read, which waits for nothing and makes no terminal
+        // the controlling one; no permission to read it is asked for.
+        let path_only = flags & fcntl::O_PATH != 0;
+        // (Every other flag ignored, as on Linux.)
+        let flags = if path_only {
+            flags & (fcntl::O_PATH | fcntl::O_CLOEXEC | fcntl::O_DIRECTORY | fcntl::O_NOFOLLOW)
+        } else {
+            flags
+        };
+        if path_only && flags & fcntl::O_DIRECTORY == 0 {
+            // Only a file the walk would open (an open of a FIFO is a reader
+            // of it, which an `O_PATH` descriptor is not): looked at first.
+            // SAFETY: zeroed bytes are a valid `stat`; `fstatat` fills it.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: the root's descriptor, a NUL-terminated name and a
+            // valid out-parameter.
+            let r = unsafe {
+                libc::fstatat(d.dir, d.name.as_ptr(), &mut st, crate::fs::AT_SYMLINK_NOFOLLOW_ANY)
+            };
+            if r != 0 || !crate::fs::plain_file(&st) {
+                return None;
+            }
+        }
         // Opened already, without the lock ([`crate::fs::open_fifo_unlocked`])
         // and non-blocking, or here.
         let ahead = d.opened.is_some();
@@ -941,8 +965,10 @@ impl<P: Platform> Kernel<P> {
             None => {
                 // No link anywhere on the way (the host refuses
                 // `O_NOFOLLOW` beside it, which it covers).
-                let host_flags =
-                    host::open_flags_to_host(flags) & !libc::O_NOFOLLOW | libc::O_NOFOLLOW_ANY;
+                let named = if path_only { libc::O_NONBLOCK | libc::O_NOCTTY } else { 0 };
+                let host_flags = host::open_flags_to_host(flags) & !libc::O_NOFOLLOW
+                    | libc::O_NOFOLLOW_ANY
+                    | named;
                 // SAFETY: the root's descriptor and a NUL-terminated name.
                 let fd = unsafe { host::openat(d.dir, &d.name, host_flags, 0) };
                 if fd < 0 {
@@ -976,7 +1002,7 @@ impl<P: Platform> Kernel<P> {
         }
         let mut guest = st;
         crate::owners::apply(&mut guest, crate::owners::host_owner(&st));
-        if !plain || !self.permits(&guest, open_wants(flags)) {
+        if !plain || !path_only && !self.permits(&guest, open_wants(flags)) {
             // SAFETY: closing the descriptor just opened.
             unsafe { libc::close(fd) };
             return None;
@@ -1857,7 +1883,12 @@ impl<P: Platform> Kernel<P> {
             return Ok(store_stat_result(&s, flags & crate::filestore::io::FS_NODUMP_FL != 0));
         }
         let name = r.name_c()?;
-        let s = stat_at(r.dir.as_raw_fd(), &name)?;
+        // What the lookup saw of it (not followed, as this looks), if it
+        // looked.
+        let s = match r.seen {
+            Some(Ok(st)) => st,
+            _ => stat_at(r.dir.as_raw_fd(), &name)?,
+        };
         let fstype = if r.ns_path.is_some() { r.fstype } else { crate::mounts::FsType::Ext4 };
         Ok(stat_result(r.dir.as_raw_fd(), &name, &s, fstype, r.mount_id))
     }
@@ -2280,10 +2311,9 @@ impl<P: Platform> Kernel<P> {
         if let Some(entry) = self.fs().synthetic(dirfd as i32, &path) {
             // Nothing is made in fwe's own filesystems: what is there exists,
             // and proc has no room for more (sysfs refuses outright).
-            let sysfs = self
-                .fs()
-                .absolute_path(dirfd as i32, &path)
-                .is_some_and(|a| self.fs().mount_of(&a).0.fstype == crate::mounts::FsType::Sysfs);
+            let sysfs = self.fs().absolute_path(dirfd as i32, &path).is_some_and(|a| {
+                self.fs().with_mount_of(&a, |m, _| m.fstype == crate::mounts::FsType::Sysfs)
+            });
             return err(match entry {
                 crate::procfs::Entry::Missing(_) if sysfs => errno::EPERM,
                 crate::procfs::Entry::Missing(e) => e,
@@ -3409,9 +3439,9 @@ impl<P: Platform> Kernel<P> {
     /// Whether the file of fwe's `/proc` or `/sys` at `path` (from `dirfd`)
     /// is reached through a read-only mount.
     fn synthetic_read_only(&self, dirfd: i32, path: &[u8]) -> bool {
-        self.fs()
-            .absolute_path(dirfd, path)
-            .is_some_and(|a| self.fs().mount_of(&a).0.flags & crate::mounts::ms::RDONLY != 0)
+        self.fs().absolute_path(dirfd, path).is_some_and(|a| {
+            self.fs().with_mount_of(&a, |m, _| m.flags & crate::mounts::ms::RDONLY != 0)
+        })
     }
 
     /// `fd` (or an error), just opened on a file of fwe's `/proc` or `/sys`
@@ -3512,11 +3542,11 @@ impl<P: Platform> Kernel<P> {
             return None;
         }
         let a = self.fs().absolute_path(dirfd, path)?;
-        let (m, fs_path) = self.fs().mount_of(&a);
-        if m.fstype != crate::mounts::FsType::Proc {
-            return None;
-        }
-        if let Some(e) = self.hidden_in(&m.options, &fs_path) {
+        // Only a `proc` mount's: of another, nothing is copied.
+        let (options, fs_path) = self.fs().with_mount_of(&a, |m, rest| {
+            (m.fstype == crate::mounts::FsType::Proc).then(|| (m.options.clone(), m.fs_path(rest)))
+        })?;
+        if let Some(e) = self.hidden_in(&options, &fs_path) {
             return Some(e);
         }
         let in_proc = crate::mounts::join(b"/proc", &fs_path);

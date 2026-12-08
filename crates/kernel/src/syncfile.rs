@@ -69,7 +69,7 @@ pub fn create() -> Result<(i32, Signal), i32> {
 
 /// Whether `fd` is a sync file.
 pub fn is(fd: i32) -> bool {
-    crate::fdmarks::marked(fd) == Some(crate::fdmarks::Mark::SyncFile)
+    crate::fdmarks::marked_if(fd, |m| *m == crate::fdmarks::Mark::SyncFile).is_some()
 }
 
 /// A read, write or copy of a sync file: refused (`EINVAL`). `None` for
