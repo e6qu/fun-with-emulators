@@ -3507,6 +3507,23 @@ fn file_status_flags_are_linuxs_for_each_kind() {
     );
 }
 
+/// A link on the disk to a file fwe makes up (guests/c/hostlink.c), which
+/// the host cannot follow, is followed to that file by `stat` and `open`;
+/// a missing name (which fwe finds missing in one host call), a link to
+/// nothing and a name under a missing directory are `ENOENT`. Linux prints
+/// the same.
+#[test]
+fn a_link_to_a_file_fwe_makes_up_is_followed() {
+    c_guest_prints(
+        "hostlink",
+        &[],
+        "a link to /proc/self/mounts: stat a regular file, open read some\n\
+         a missing name: stat errno 2, open errno 2\n\
+         a link to nothing: stat errno 2, open errno 2\n\
+         under a missing directory: stat errno 2, open errno 2\n",
+    );
+}
+
 /// Descriptors without `O_CLOEXEC` keep working across `execve`
 /// (guests/c/execkeep.c): an epoll set and its duplicate, a timerfd that
 /// expired meanwhile, an eventfd's count, a signalfd with its blocked

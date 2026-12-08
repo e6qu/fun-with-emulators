@@ -632,6 +632,12 @@ impl<P: Platform> Kernel<P> {
     }
 
     fn open_path_inner(&mut self, dirfd: u64, path: Vec<u8>, flags: u64, mode: u64) -> i64 {
+        // In one host call, which follows no link: a name it finds missing
+        // has no link on its way, so none to a file of fwe's either.
+        #[cfg(target_os = "macos")]
+        if let Some(r) = self.open_direct(dirfd as i32, &path, flags) {
+            return r;
+        }
         let r = self.open_path_once(dirfd, path.clone(), flags, mode);
         if (r == err(errno::ENOENT) || r == err(errno::ELOOP))
             && flags & fcntl::O_NOFOLLOW == 0
@@ -649,10 +655,6 @@ impl<P: Platform> Kernel<P> {
         }
         if let Some(n) = pts_number(&path) {
             return crate::pty::open_slave(n, host::open_flags_to_host(flags));
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(r) = self.open_direct(dirfd as i32, &path, flags) {
-            return r;
         }
         let r = self.open_found(dirfd, path, flags, mode);
         // A file of the no-access-time flag (`FS_NOATIME_FL`) is read as
@@ -1677,13 +1679,19 @@ impl<P: Platform> Kernel<P> {
         follow: bool,
         depth: u32,
     ) -> Result<(Stat, Extra), i32> {
-        match self.stat_once(dirfd, path, follow, depth) {
+        // In one host call, which follows no link: a name it finds missing
+        // has no link on its way, so none to a file of fwe's either.
+        #[cfg(target_os = "macos")]
+        if let Some(r) = self.stat_direct(dirfd, path, follow) {
+            return r;
+        }
+        match self.stat_walked(dirfd, path, follow, depth) {
             // A link of the host's to a file of fwe's, which the host cannot
             // follow: that file.
-            Err(errno::ENOENT | errno::ELOOP) if follow && depth < 40 => {
+            Err(e @ (errno::ENOENT | errno::ELOOP)) if follow && depth < 40 => {
                 match self.fs().synthetic_target(dirfd, path) {
                     Some(to) => self.stat_once(fcntl::AT_FDCWD as i32, &to, true, depth + 1),
-                    None => self.stat_once(dirfd, path, follow, depth),
+                    None => Err(e),
                 }
             }
             r => r,
@@ -1744,29 +1752,51 @@ impl<P: Platform> Kernel<P> {
         follow: bool,
         depth: u32,
     ) -> Result<(Stat, Extra), i32> {
-        // In one host call where it finds what the walk would: on a way
-        // with no mount but the root's, none of fwe's own files, and no
-        // link.
         #[cfg(target_os = "macos")]
-        if let Some(d) = self.fs().direct(dirfd, path) {
-            use crate::lookups::{Kind, counted};
-            match stat_at_with(d.dir, &d.name, crate::fs::AT_SYMLINK_NOFOLLOW_ANY) {
-                Ok(s) if !(follow && s.st_mode & libc::S_IFMT == libc::S_IFLNK) => {
-                    counted(Kind::OneCall);
-                    return Ok(stat_result(d.dir, &d.name, &s, d.fstype, d.mount_id));
-                }
-                // A missing name on a way with no link, as the walk finds.
-                Err(e @ (errno::ENOENT | errno::ENOTDIR)) => {
-                    counted(Kind::OneCall);
-                    if e == errno::ENOENT {
-                        counted(Kind::Absent);
-                    }
-                    return Err(e);
-                }
-                // A link: followed by the walk.
-                _ => {}
-            }
+        if let Some(r) = self.stat_direct(dirfd, path, follow) {
+            return r;
         }
+        self.stat_walked(dirfd, path, follow, depth)
+    }
+
+    /// `stat` in one host call where it finds what the walk would: on a
+    /// way with no mount but the root's, none of fwe's own files, and no
+    /// link. `None` where the walk is needed (a link on the way).
+    #[cfg(target_os = "macos")]
+    fn stat_direct(
+        &self,
+        dirfd: i32,
+        path: &[u8],
+        follow: bool,
+    ) -> Option<Result<(Stat, Extra), i32>> {
+        use crate::lookups::{Kind, counted};
+        let d = self.fs().direct(dirfd, path)?;
+        match stat_at_with(d.dir, &d.name, crate::fs::AT_SYMLINK_NOFOLLOW_ANY) {
+            Ok(s) if !(follow && s.st_mode & libc::S_IFMT == libc::S_IFLNK) => {
+                counted(Kind::OneCall);
+                Some(Ok(stat_result(d.dir, &d.name, &s, d.fstype, d.mount_id)))
+            }
+            // A missing name on a way with no link, as the walk finds.
+            Err(e @ (errno::ENOENT | errno::ENOTDIR)) => {
+                counted(Kind::OneCall);
+                if e == errno::ENOENT {
+                    counted(Kind::Absent);
+                }
+                Some(Err(e))
+            }
+            // A link: followed by the walk.
+            _ => None,
+        }
+    }
+
+    /// [`Self::stat_once`] name by name.
+    fn stat_walked(
+        &self,
+        dirfd: i32,
+        path: &[u8],
+        follow: bool,
+        depth: u32,
+    ) -> Result<(Stat, Extra), i32> {
         use crate::procfs::Entry;
         use fwe_abi::stat as st;
         if let Some(entry) = self.fs().synthetic(dirfd, path) {

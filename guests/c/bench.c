@@ -13,7 +13,12 @@
  *                        call per thread (the same for any T when calls
  *                        run in parallel)
  *   bench file OP N      N calls of OP on a file of 64 KiB in /tmp: pread
- *                        (4 KiB at offset 0), stat (of its path), open
+ *                        (4 KiB at offset 0), stat (of its path), absent
+ *                        (stat of a name beside it that is not there),
+ *                        layer (stat of a file through an overlay of two
+ *                        layers, an image's, mounted in a user and mount
+ *                        namespace of the process's own; on macOS, which
+ *                        has no overlay, of the file in its layer), open
  *                        (open + close), mmap (64 KiB anonymous, mapped and
  *                        unmapped); nanoseconds per call; and on Linux
  *                        watched (open + close with an inotify watch on
@@ -103,6 +108,7 @@
 #ifdef __linux__
 #include <linux/futex.h>
 #include <sys/epoll.h>
+#include <sys/mount.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #endif
@@ -925,6 +931,65 @@ static double net(const char *what, long n) {
 }
 #endif
 
+/* Write `text` to the file at `path`. */
+static int put(const char *path, const char *text) {
+    int fd = open(path, O_WRONLY);
+    int ok = fd >= 0 && write(fd, text, strlen(text)) == (long)strlen(text);
+    if (fd >= 0) close(fd);
+    return ok ? 0 : -1;
+}
+
+/* `bench file layer`'s file: in BASE, a bottom layer holding it and a top
+   layer over it, the two mounted as an overlay at BASE/merged (on Linux,
+   in a user and mount namespace of the process's own); its path through
+   the overlay in OUT (on macOS, in the bottom layer). */
+static int layer_setup(const char *base, char *out, size_t size) {
+    char p[512];
+    if (mkdir(base, 0700) != 0) return -1;
+    const char *dirs[] = {"bottom", "bottom/lib", "top", "top/lib", "merged"};
+    for (size_t i = 0; i < sizeof dirs / sizeof *dirs; i++) {
+        snprintf(p, sizeof p, "%s/%s", base, dirs[i]);
+        if (mkdir(p, 0700) != 0) return -1;
+    }
+    snprintf(p, sizeof p, "%s/bottom/lib/file", base);
+    int fd = open(p, O_WRONLY | O_CREAT, 0600);
+    if (fd < 0) return -1;
+    close(fd);
+#ifdef __linux__
+    char map[64];
+    snprintf(map, sizeof map, "0 %d 1", (int)getuid());
+    char gmap[64];
+    snprintf(gmap, sizeof gmap, "0 %d 1", (int)getgid());
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0 || put("/proc/self/setgroups", "deny") != 0
+        || put("/proc/self/uid_map", map) != 0 || put("/proc/self/gid_map", gmap) != 0) {
+        return -1;
+    }
+    char opts[1100], merged[512];
+    snprintf(opts, sizeof opts, "lowerdir=%s/top:%s/bottom", base, base);
+    snprintf(merged, sizeof merged, "%s/merged", base);
+    if (mount("overlay", merged, "overlay", MS_RDONLY, opts) != 0) return -1;
+    snprintf(out, size, "%s/merged/lib/file", base);
+#else
+    snprintf(out, size, "%s/bottom/lib/file", base);
+#endif
+    return 0;
+}
+
+/* Remove what `layer_setup` made in BASE, the overlay unmounted first. */
+static void layer_remove(const char *base) {
+    char p[512];
+#ifdef __linux__
+    snprintf(p, sizeof p, "%s/merged", base);
+    umount2(p, MNT_DETACH);
+#endif
+    const char *gone[] = {"bottom/lib/file", "bottom/lib", "bottom", "top/lib", "top", "merged"};
+    for (size_t i = 0; i < sizeof gone / sizeof *gone; i++) {
+        snprintf(p, sizeof p, "%s/%s", base, gone[i]);
+        if (unlink(p) != 0) rmdir(p);
+    }
+    rmdir(base);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2 || strcmp(argv[1], "exit") == 0) {
         return 0;
@@ -1031,6 +1096,14 @@ int main(int argc, char **argv) {
         }
         struct stat st;
         volatile long sink = 0;
+        char absent[sizeof path + 8];
+        snprintf(absent, sizeof absent, "%s-absent", path);
+        char layers[sizeof path + 8], layered[600];
+        snprintf(layers, sizeof layers, "%s-layers", path);
+        if (strcmp(op, "layer") == 0 && layer_setup(layers, layered, sizeof layered) != 0) {
+            fprintf(stderr, "file layer: no overlay\n");
+            return 1;
+        }
 #ifdef __linux__
         /* `watched`: a watch on a directory elsewhere, for entries made and
            removed there, as a browser keeps some; `maps`: 2000 mappings,
@@ -1057,6 +1130,10 @@ int main(int argc, char **argv) {
                 sink += pread(fd, buf, 4096, 0);
             } else if (strcmp(op, "stat") == 0) {
                 sink += stat(path, &st);
+            } else if (strcmp(op, "absent") == 0) {
+                sink += stat(absent, &st);
+            } else if (strcmp(op, "layer") == 0) {
+                sink += stat(layered, &st);
             } else if (strcmp(op, "open") == 0) {
                 int f = open(path, O_RDONLY);
                 sink += close(f);
@@ -1095,6 +1172,9 @@ int main(int argc, char **argv) {
 #endif
         close(fd);
         unlink(path);
+        if (strcmp(op, "layer") == 0) {
+            layer_remove(layers);
+        }
     } else if (strcmp(argv[1], "mem") == 0) {
         double each = mem(argv[2], argc > 3 ? argv[3] : "/tmp", argc > 4 ? atol(argv[4]) : 1000);
         if (each < 0) {
