@@ -341,10 +341,10 @@ MICRO_NATIVE = [
 
 
 # How many times native macOS's figure fwe's is allowed to be, on the same
-# runner (PLAN.md, "Native speed"): system calls 1.5x, the process and
-# thread calls and start-up 3x, but fork + exec 4x (each execve in a fork
-# child starts a fresh fwe, as macOS's libraries work only in a process
-# exec'd since its fork).
+# runner (PLAN.md, "Native speed"): system calls 1.5x, thread calls and
+# start-up 3x, fork 2x, but fork + exec 3x (each execve in a fork child
+# starts a fresh fwe, as macOS's libraries work only in a process exec'd
+# since its fork).
 BUDGETS = {
     # A start on macOS 26 starts fwe twice: the host's allocator there
     # takes part of the guest's room before fwe runs, so fwe starts again
@@ -362,6 +362,10 @@ BUDGETS = {
     "pread 4 KiB (ns)": 1.5,
     "stat (ns)": 1.5,
     "stat of an absent name (ns)": 1.5,
+    # A lookup through an overlay's layers, each a look in a layer kept in
+    # shared memory where macOS's stat makes one host call (CI measures
+    # 1.8-1.9x).
+    "stat through an image's layers (ns)": 2.5,
     # fwe opens a file non-blocking (a FIFO would wait for its other end)
     # and looks at it (`fstat`): two host calls where macOS makes one.
     "open+close (ns)": 1.5,
@@ -372,15 +376,25 @@ BUDGETS = {
     # protection change can stand in for either.
     "mmap+munmap (ns)": 2.5,
     "thread create+join (us)": 3.0,
-    "fork+exit+wait (us)": 3.0,
-    "fork+exec+wait (us)": 4.0,
+    "fork+exit+wait (us)": 2.0,
+    "fork+exec+wait (us)": 3.0,
+    # A fault the program's own handler steps past, as a system call is
+    # one: a host signal each way.
+    "SIGSEGV handled (us)": 2.0,
     # Programs at work that are mostly system calls (a database on disk, a
     # repository), as a call is.
     "SQLite (s)": 1.5,
-    # git runs its commands by fork and exec, and a fork child's execve
-    # starts a fresh fwe: held at 2x (CI measures 1.5x) until that start is
-    # faster (ROADMAP.md M6 PR 5).
-    "git (s)": 2.0,
+    # git runs its commands by fork and exec, as a fork's and an exec's
+    # budgets hold them (CI measures 1.2-1.4x).
+    "git (s)": 1.5,
+    # Its status in a tree of many files: a stat of each, and git's
+    # threads looking side by side (CI measures 1.4-2.5x, with the runner).
+    "git status in a large tree (ms)": 3.0,
+    # A Python's start, its interpreter and modules looked up and mapped
+    # (CI measures 1.1-1.5x), and the same start in a container, its root
+    # an image's layers (0.9-1.1x).
+    "Python start-up (ms)": 2.0,
+    "Python started in a container (ms)": 1.5,
     # JIT runtimes at work (OpenJDK compiling, then running, a
     # multi-threaded application; Node.js and LuaJIT running a script),
     # against the same releases built for macOS. The JDK's javac makes
@@ -403,7 +417,10 @@ BUDGETS = {
     # in fwe's process, against the same program on MoltenVK natively
     # (ROADMAP.md M7 PR 2).
     "vkcube frame (ms)": 1.5,
-    "Vulkan submission round trip (us)": 1.5,
+    # A submission's round trip waits on the GPU through MoltenVK: the
+    # host's time for the same calls (4.7 host calls a submission on every
+    # runner) moves with the runner, 1.0-1.7x on CI's.
+    "Vulkan submission round trip (us)": 2.0,
     "Vulkan frame made and read (us)": 1.5,
     "X frame through shared memory (us)": 1.5,
     # A browser and an application framework at work (ROADMAP.md M7 PR 3):
@@ -440,9 +457,12 @@ BUDGETS = {
 
 # The most fwe's figure is allowed to be, in the row's own unit: making a
 # translation, which running code natively has no counterpart of (a
-# function made and run: the block made for it, placed and linked).
+# function made and run: the block made for it, placed and linked). Its
+# first run takes a fault, whose cost moves with the runner: the same
+# build's processes on one of CI's runners measure 1.5-7.6 us, a median
+# of 2.1-2.3 us, against 0.8 us on an M-series Mac outside a VM.
 LIMITS = {
-    "JIT code: a function made and run (us)": 2.0,
+    "JIT code: a function made and run (us)": 4.0,
 }
 
 # How many times another of fwe's own figures (the second) a figure of
