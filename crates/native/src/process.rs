@@ -341,7 +341,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         fwe_kernel::timing::mark("fork: namespaces and limits checked");
         // The child writes its whole record as it starts.
         k.fork_child_writes(&mut token);
-        let kqueues = fwe_kernel::kqueue_state();
+        let mut kqueues = fwe_kernel::kqueue_state();
         // A child of CLONE_VM shares the address space from now on: both
         // are members of a group whose changes each passes to the others
         // ([`crate::mmgroup`]). So is the vfork child of a member, which
@@ -448,6 +448,9 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             // The kqueues first, at their numbers, before anything the child
             // starts (a reaper's thread) makes descriptors of its own.
             fwe_kernel::restore_kqueues(&kqueues);
+            // Their state is the parent's memory: freeing it would write
+            // `malloc`'s lists, pages the child does not touch otherwise.
+            std::mem::forget(std::mem::take(&mut kqueues));
             fwe_kernel::timing::mark("fork: child's kqueues restored");
             cleared = token.written();
             let r = k.fork_child(token);

@@ -273,9 +273,14 @@ pub fn fork_stopped(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
     let pid = fork();
     STOPPED.store(false, SeqCst);
     if pid == 0 {
+        // (Only what is set is written: a written page is a copy.)
         for slot in slots.iter() {
-            slot.in_guest.store(false, SeqCst);
-            slot.port.store(0, SeqCst);
+            if slot.in_guest.load(SeqCst) {
+                slot.in_guest.store(false, SeqCst);
+            }
+            if slot.port.load(SeqCst) != 0 {
+                slot.port.store(0, SeqCst);
+            }
         }
         // SAFETY: plain Mach call; this thread's port in the new task.
         me.port.store(unsafe { mach_thread_self() }, SeqCst);
