@@ -7,7 +7,7 @@
 //! its own ([`crate::overlay::Layers::instance`], as Linux's superblock),
 //! which its binds, the namespaces copied from its own and the descriptors
 //! opened through it share; what is kept is kept under it, so a later
-//! mount of the same directories, which may hold other files by then,
+//! mount of the same directories, which might hold other files by then,
 //! starts afresh.
 //!
 //! What each name looked up in a lower layer on the host is ([`Seen`]),

@@ -1686,10 +1686,12 @@ guest's reach, and translates what comes back. The per-call mapping:
     `openat` (`O_NOFOLLOW_ANY`, opened to search, not to read).
   - A path under no mount but the root's, needing no search permission
     checked, is found in one host call from the root: a `stat`
-    (`AT_SYMLINK_NOFOLLOW_ANY`), or an open only to read
-    (`O_NOFOLLOW_ANY`) of a regular file or directory whose mode and owner
-    are the host's and that is not one of fwe's device nodes, while no
-    lease is held. A node's `stat` is its device's.
+    (`AT_SYMLINK_NOFOLLOW_ANY`), or an open only to read or name the file
+    (`O_PATH`; `O_NOFOLLOW_ANY`) of a regular file or directory whose mode
+    and owner are the host's and that is not one of fwe's device nodes,
+    while no lease is held. An `O_PATH` open without `O_DIRECTORY` looks
+    at the name first (`fstatat`), so a FIFO is never opened. A node's
+    `stat` is its device's.
   - That `stat` comes before the look for fwe's own files, which it never
     reaches (it crosses no mount or link).
   - With no root filesystem, the links at the top of macOS's sealed system
@@ -3031,6 +3033,17 @@ records they are kept in (`crates/kernel/src/shared.rs`, collected by
     it).
   - An opaque directory is marked `trusted.overlay.opaque`
     (`user.overlay.opaque` with `userxattr`).
+  - What a name in a lower layer on the host is (missing, a whiteout, an
+    opaque directory or not, another file and its status) is looked at
+    once while the overlay is mounted, Linux's overlay requiring its lower
+    layers unchanged (`crates/kernel/src/layercache.rs`). Each mount is an
+    instance of its own, as Linux's superblock; what is kept of an
+    instance is a record every fwe process maps (4096 names at most, then
+    all let go), held by each process that used it and removed with the
+    last mount and process. Each process keeps its own descriptors of the
+    layers' directories, 128 at most, in fwe's reserved range, and a
+    lookup shares them rather than copying them. A `stat` through an
+    image's layers makes no host call once its names are known.
   - The overlay's own attributes are hidden; `metacopy=on`,
     `redirect_dir=on` and `index=on` are refused.
 - **tmpfs** (`crates/kernel/src/tmpfs.rs`): a tmpfs mount is a new

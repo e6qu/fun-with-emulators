@@ -23,7 +23,7 @@ requests are merged. Elsewhere:
 | M3 Containers | Done |
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
-| M6 Native speed and coverage | Under way: PRs 1, 2 and 6 done |
+| M6 Native speed and coverage | Under way: PRs 1, 2, 4 and 6 done |
 | M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3, 5, 6 and 7 done |
 | M8 Virtual networking | Done |
 
@@ -57,6 +57,14 @@ requests are merged. Elsewhere:
   in memory every fwe process maps, or in macOS's own objects, none of it
   on disk; System V semaphores and messages within 3× macOS, segments
   3.5×.
+- **M6 PR 4 — File lookups without the host:** path lookups counted by
+  kind and host calls per guest call (`FWE_TIMING`); an overlay's lower
+  layers looked at once, what they hold kept in memory every fwe process
+  shares; a file opened in two host calls (`openat`, `fstat`; no
+  `FIONBIO`), directories and `O_PATH` in one lookup, an absent name
+  `ENOENT` in one; `open`+`close` within 1.5×; benchmarks of an absent
+  name, a `stat` through an image's layers, Python's start-up in and out
+  of a container and `git status` in a large tree.
 - **M6 PR 6 — 4 KiB pages natively:** a program linked for 4 KiB pages
   runs natively, seeing 4096 in `AT_PAGESZ`: `mmap`, `mprotect` and
   `munmap` at 4 KiB granularity on 16 KiB pages, a host page whose parts
@@ -141,8 +149,8 @@ Budgets, held in CI against native macOS on the same runner:
 
 | Benchmark | Budget |
 |---|---|
-| a system call (`getpid`, `fstat`, `stat`, `pread`; one thread and several) | 1.5× |
-| `open`+`close` (fwe opens a file non-blocking, looks at it and makes it blocking again) | 1.75× |
+| a system call (`getpid`, `fstat`, `stat`, `pread`, an absent name's `stat`; one thread and several) | 1.5× |
+| `open`+`close` (fwe opens a file non-blocking and looks at it: two host calls) | 1.5× |
 | `mmap`+`munmap` (each a host mapping replaced: the guest's over a place reserved in its room, and the place back over it) | 2.5× |
 | thread create and join; `fork` + exit + wait; start-up with the host's allocator chosen beforehand | 3× |
 | start-up (on macOS 26 fwe starts again, under the host allocator that leaves the guest's room alone) | 4× |
@@ -168,25 +176,6 @@ Budgets, held in CI against native macOS on the same runner:
 
 **Done when:** each is adopted with the JDK's, Node.js's and LuaJIT's
 benchmarks holding, or listed as not planned with the counts.
-
-#### PR 4 — File lookups without the host
-
-- [ ] **Counted:** path lookups by kind and host calls per guest call.
-- [ ] **Image layers cached** in memory every fwe process shares (an
-  overlay's lower layers, which Linux too requires unchanged).
-- [ ] **Directories cached,** checked before use against a kqueue watch.
-- [ ] **`O_PATH` descriptors** open the host file only when a call needs
-  it; per-descriptor bookkeeping made when asked for.
-- [ ] **A file opened in one host call,** not opened non-blocking, looked
-  at (`fstat`) and made blocking again (`FIONBIO`): `open`+`close` within
-  1.5×, its budget back from 1.75×.
-- [ ] **Benchmarks:** an absent name, a `stat` in an image layer,
-  `open`+`close`; Python's start-up, `git status` in a large tree, a
-  command started in a container.
-
-**Done when:** a `stat` in an image layer and an absent name's lookup
-hold 0.5× macOS (unless the directory cache is not planned), and
-`open`+`close` 1.1×.
 
 #### PR 5 — `fork` and signals
 
@@ -317,6 +306,13 @@ so programs that probe for them fall back.
 - **x86 binaries,** Linux or Windows.
 - **The GPU in the VM:** the VM runs only programs linked below 4 GiB.
 - **kselftests and gVisor's suite as gates:** LTP is the gate.
+- **A cache of the Mac's own directories:** Mac programs change them
+  behind fwe's back, and a kqueue watch tells of a change only after it,
+  so each lookup there asks the host; an image's layers, which do not
+  change, are kept.
+- **`O_PATH` descriptors that open nothing:** an `O_PATH` descriptor
+  names its file, which a host descriptor keeps through renames; a name
+  kept instead would lose it.
 - **Translator techniques measured and not adopted:** lookups without a
   load (4096 functions 19.5–20.3 ns against the table's 19.7), inline
   caches (a call through a register 1.01 ns against 1.02), traces (0.6% of
