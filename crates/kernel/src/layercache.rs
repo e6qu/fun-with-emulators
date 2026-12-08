@@ -217,14 +217,15 @@ fn get_stat(d: &mut Dec) -> libc::stat {
 }
 
 #[cfg(not(target_os = "macos"))]
+#[allow(clippy::unnecessary_cast)] // `st_nlink` and `st_blksize` are narrower on arm64
 fn put_stat(e: &mut Enc, s: &libc::stat) {
-    e.u64(s.st_dev as u64);
+    e.u64(s.st_dev);
     e.u32(s.st_mode);
     e.u64(s.st_nlink as u64);
     e.u64(s.st_ino);
     e.u32(s.st_uid);
     e.u32(s.st_gid);
-    e.u64(s.st_rdev as u64);
+    e.u64(s.st_rdev);
     for t in [s.st_atime, s.st_atime_nsec, s.st_mtime, s.st_mtime_nsec, s.st_ctime, s.st_ctime_nsec]
     {
         e.i64(t);
