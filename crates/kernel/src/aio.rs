@@ -14,7 +14,6 @@
 use crate::{Kernel, Platform, guest, uaccess};
 use fwe_abi::{err, errno};
 use std::collections::VecDeque;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const IOCB_CMD_PREAD: u16 = 0;
@@ -62,7 +61,8 @@ pub(crate) struct Ctx {
     polls: Vec<Poll>,
 }
 
-pub(crate) static CTXS: Mutex<Vec<Ctx>> = Mutex::new(Vec::new());
+pub(crate) static CTXS: crate::firstlock::Mutex<Vec<Ctx>> =
+    crate::firstlock::Mutex::new(Vec::new());
 
 /// Events reserved by this process's contexts.
 static RESERVED: AtomicU64 = AtomicU64::new(0);
@@ -77,8 +77,13 @@ fn ctxs<R>(f: impl FnOnce(&mut Vec<Ctx>) -> R) -> R {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn forget_all() {
-    ctxs(Vec::clear);
-    RESERVED.store(0, Ordering::Relaxed);
+    // (A list never taken is empty.)
+    if CTXS.taken() {
+        ctxs(Vec::clear);
+    }
+    if RESERVED.load(Ordering::Relaxed) != 0 {
+        RESERVED.store(0, Ordering::Relaxed);
+    }
 }
 
 /// Whether the process has AIO contexts.

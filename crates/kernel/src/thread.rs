@@ -130,13 +130,13 @@ pub fn init_main(pid: i32) {
     // number.
     crate::procreg::forget_end(crate::host::pid());
     forget_published();
-    // The calling thread's own set goes with the registry: handlers post
-    // to the process's from now on, and what landed in it before is moved
-    // there (none lands in it while it is emptied).
+    // The calling thread's own set is emptied: handlers post to the
+    // process's from now on, and what landed in it before is moved there
+    // (none lands in it while it is emptied).
     let own = HOT.with(|h| h.own.replace(std::ptr::null()));
     std::sync::atomic::compiler_fence(Ordering::SeqCst);
     if !own.is_null() {
-        // SAFETY: the registry, cleared below, still holds the set.
+        // SAFETY: the registry still holds the set.
         let own = unsafe { &*own };
         for s in 1..=signal::NSIG {
             while let Some(i) = own.take(s) {
@@ -144,7 +144,15 @@ pub fn init_main(pid: i32) {
             }
         }
     }
-    THREADS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    // The calling thread's set, emptied above, is its own again: one
+    // made anew would write `malloc`'s pages, and the old one's free too.
+    let reused = {
+        let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = threads.iter().position(|r| std::ptr::eq(Arc::as_ptr(&r.pending), own));
+        let reused = mine.map(|i| threads.swap_remove(i).pending);
+        threads.clear();
+        reused
+    };
     // The parent's threads are none of the child's.
     for d in &DIRECTED {
         d.tid.store(0, Ordering::Release);
@@ -167,7 +175,7 @@ pub fn init_main(pid: i32) {
     crate::scm::forked_child();
     #[cfg(not(target_os = "linux"))]
     crate::forward::forked_child();
-    register_current();
+    register_current_with(reused);
     if name.is_some() {
         set_name_of(pid, name);
     }
@@ -1577,7 +1585,16 @@ pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
 /// Register the calling host thread as guest thread [`tid`], so signals can
 /// be directed at it. Called when a guest thread starts.
 pub fn register_current() {
-    let pending = register(NewThread { tid: tid(), id: id() });
+    register_current_with(None);
+}
+
+/// [`register_current`], with the set `reused` if one is given.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn register_current_with(reused: Option<Arc<Pending>>) {
+    let pending = register_with(NewThread { tid: tid(), id: id() }, reused);
     adopt(&pending);
     // SAFETY: plain host call.
     set_host_thread(&pending, unsafe { libc::pthread_self() });
@@ -1592,6 +1609,15 @@ pub fn register_current() {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn register(new: NewThread) -> Arc<Pending> {
+    register_with(new, None)
+}
+
+/// [`register`], its pending set `reused` if one is given (empty).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn register_with(new: NewThread, reused: Option<Arc<Pending>>) -> Arc<Pending> {
     let tid = new.tid;
     if tid != tgid() {
         let s = slack();
@@ -1608,7 +1634,7 @@ pub fn register(new: NewThread) -> Arc<Pending> {
     } else {
         None
     };
-    let pending = Arc::new(Pending::new());
+    let pending = reused.unwrap_or_else(|| Arc::new(Pending::new()));
     let entry = Registered { tid, id: new.id, pending: pending.clone(), host: 0, robust: 0, name };
     let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
     threads.push(entry);

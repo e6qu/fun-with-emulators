@@ -131,8 +131,25 @@ pub(crate) static CURRENT: std::sync::Mutex<Option<std::sync::Arc<Chain>>> =
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
-pub fn current() -> std::sync::Arc<Chain> {
-    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+pub fn current() -> Current {
+    // (In the initial namespace, which most processes are in, without the
+    // lock or a chain of its own.)
+    if !nested() {
+        return Current(None);
+    }
+    Current(CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
+/// The chain the process is in ([`current`]), its namespaces in turn: none
+/// in the initial namespace.
+pub struct Current(Option<std::sync::Arc<Chain>>);
+
+impl std::ops::Deref for Current {
+    type Target = [std::sync::Arc<crate::shared::Record<PidNs>>];
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
 }
 
 /// Whether [`CURRENT`] is a chain of any namespace: what [`nested`] asks
@@ -145,6 +162,11 @@ static NESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn set_current(chain: Chain) {
+    // The initial namespace again (a fork child's of a process in it):
+    // nothing changes, nothing is written.
+    if chain.is_empty() && !nested() {
+        return;
+    }
     let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
     NESTED.store(!chain.is_empty(), std::sync::atomic::Ordering::Release);
     *current = Some(std::sync::Arc::new(chain));
@@ -167,7 +189,11 @@ pub fn chain_from(ns: Option<std::sync::Arc<crate::shared::Record<PidNs>>>) -> C
 /// Number a new process or thread in every namespace of `chain`, for the
 /// host pid `host` (0 until known, see [`set_host`]). Returns the numbers,
 /// the chain's first namespace's first.
-pub fn alloc(chain: &Chain, host: i32, thread: Option<Tid>) -> Result<Vec<i32>, i32> {
+pub fn alloc(
+    chain: &[std::sync::Arc<crate::shared::Record<PidNs>>],
+    host: i32,
+    thread: Option<Tid>,
+) -> Result<Vec<i32>, i32> {
     alloc_chosen(chain, host, thread, &[])
 }
 
@@ -175,7 +201,7 @@ pub fn alloc(chain: &Chain, host: i32, thread: Option<Tid>) -> Result<Vec<i32>, 
 /// first namespaces of the chain: `EINVAL` for one out of range (or other
 /// than 1 in a namespace with no init yet), `EEXIST` for one taken.
 pub fn alloc_chosen(
-    chain: &Chain,
+    chain: &[std::sync::Arc<crate::shared::Record<PidNs>>],
     host: i32,
     thread: Option<Tid>,
     chosen: &[i32],
@@ -219,7 +245,7 @@ pub fn alloc_chosen(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
-pub fn set_host(chain: &Chain, nums: &[i32], host: i32) {
+pub fn set_host(chain: &[std::sync::Arc<crate::shared::Record<PidNs>>], nums: &[i32], host: i32) {
     for (r, n) in chain.iter().zip(nums) {
         let _ = r.update(|ns| {
             if let Some(e) = ns.pids.get_mut(n) {

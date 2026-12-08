@@ -19,7 +19,6 @@
 use crate::fs::Fs;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 /// A thread's own view.
 struct Own {
@@ -45,7 +44,8 @@ pub fn has_own() -> bool {
 }
 
 /// Each thread's own view, by thread id.
-static OWNERS: Mutex<Option<HashMap<i32, Own>>> = Mutex::new(None);
+static OWNERS: crate::firstlock::Mutex<Option<HashMap<i32, Own>>> =
+    crate::firstlock::Mutex::new(None);
 
 /// How many threads have their own view (a cheap check for none).
 static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -70,7 +70,11 @@ pub(crate) fn publish_held() {
 
 /// What [`publish_held`] shows.
 fn held() -> Vec<Vec<u8>> {
-    let mut held: Vec<Vec<u8>> = owners(|o| o.values().flat_map(|w| w.fs.ns_dirs()).collect());
+    // (A registry never taken holds none.)
+    let mut held: Vec<Vec<u8>> = match OWNERS.taken() {
+        true => owners(|o| o.values().flat_map(|w| w.fs.ns_dirs()).collect()),
+        false => Vec::new(),
+    };
     held.extend(crate::nsfd::held_dirs());
     held.extend(crate::fdmarks::take_held_nets());
     held.extend(crate::fsshare::dir());

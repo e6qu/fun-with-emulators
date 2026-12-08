@@ -872,6 +872,12 @@ is a host `fork` with the kernel's locks held:
     records, `init_main`, the system calls it makes, its end) is laid out
     together, in a section of its own (`__TEXT,__fwe_fork`, by
     `link_section` on each function).
+  - The child writes only what holds something. Its resets leave alone
+    what its parent never set: a lock never taken
+    (`crates/kernel/src/firstlock.rs`) still holds the value it was made
+    with, and the first taking of a host mutex allocates it. It keeps the
+    forking thread's pending set, and reads only the head of its record as
+    it ends, so it makes next to nothing on the heap.
   - The host's fork costs more for every page of `malloc`'s regions
     written, and for a high descriptor ([Descriptors](#descriptors)). fwe
     maps its blocks of 32 KiB and more (a program's bytes, read into

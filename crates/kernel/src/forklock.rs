@@ -49,6 +49,16 @@ impl<T: Send + 'static> ForkLock for Mutex<T> {
     }
 }
 
+impl<T: Send + 'static> ForkLock for crate::firstlock::Mutex<T> {
+    fn try_take(&'static self) -> Option<Box<dyn Any>> {
+        match self.try_lock() {
+            Ok(g) => Some(Box::new(g)),
+            Err(std::sync::TryLockError::Poisoned(p)) => Some(Box::new(p.into_inner())),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+}
+
 /// A `RwLock` a fork's child can let go of: it gets a new lock with the
 /// same data, the copy of the parent's left as it was.
 pub(crate) struct ForkRwLock<T>(UnsafeCell<RwLock<T>>);

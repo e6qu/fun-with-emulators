@@ -58,7 +58,8 @@ use crate::shared::Record;
 use fwe_abi::errno;
 use std::sync::{Arc, Mutex};
 
-pub(crate) static CURRENT: Mutex<Option<Arc<Record<Net>>>> = Mutex::new(None);
+pub(crate) static CURRENT: crate::firstlock::Mutex<Option<Arc<Record<Net>>>> =
+    crate::firstlock::Mutex::new(None);
 
 thread_local! {
     /// This thread's own network namespace, when it has its own
@@ -154,6 +155,11 @@ pub fn set_thread(net: Option<Option<Arc<Record<Net>>>>) {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn set_current(net: Option<Arc<Record<Net>>>) {
+    // The initial namespace again, never left (a fork child's of a
+    // process in it): nothing changes.
+    if net.is_none() && !CURRENT.taken() {
+        return;
+    }
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = net;
 }
 

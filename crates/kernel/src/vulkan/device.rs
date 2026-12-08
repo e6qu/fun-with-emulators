@@ -25,7 +25,6 @@
 use crate::fdmarks::{self, Mark};
 use fwe_abi::errno;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 
 use super::generated::{self, COMMANDS, MOST_ARGS, cmd};
@@ -67,7 +66,8 @@ pub(crate) struct File {
 
 /// Every open of the device, by its mark's key. Held across a host fork
 /// ([`crate::forklock`]).
-pub(crate) static FILES: Mutex<BTreeMap<u32, File>> = Mutex::new(BTreeMap::new());
+pub(crate) static FILES: crate::firstlock::Mutex<BTreeMap<u32, File>> =
+    crate::firstlock::Mutex::new(BTreeMap::new());
 static NEXT_KEY: AtomicU32 = AtomicU32::new(1);
 
 fn files() -> std::sync::MutexGuard<'static, BTreeMap<u32, File>> {
@@ -137,8 +137,11 @@ pub fn load_opens(d: &mut crate::snapshot::Dec) {
 /// In a fork child: the opens it has are its parent's, and it has no
 /// device of its own until it is exec'd.
 pub fn forked_child() {
-    for f in files().values_mut() {
-        f.parents = true;
+    // (A table never taken holds no open.)
+    if FILES.taken() {
+        for f in files().values_mut() {
+            f.parents = true;
+        }
     }
     FORK_CHILD.store(true, Relaxed);
 }

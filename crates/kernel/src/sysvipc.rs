@@ -836,7 +836,8 @@ pub fn initial() -> Option<Arc<Record<Ipc>>> {
 }
 
 /// The process's IPC namespace (`None` until it is set: the initial one).
-pub(crate) static CURRENT: Mutex<Option<Arc<Record<Ipc>>>> = Mutex::new(None);
+pub(crate) static CURRENT: crate::firstlock::Mutex<Option<Arc<Record<Ipc>>>> =
+    crate::firstlock::Mutex::new(None);
 
 /// The process's namespaces are now these: its IPC namespace's record
 /// (the initial namespace's for `None`).
@@ -845,6 +846,11 @@ pub(crate) static CURRENT: Mutex<Option<Arc<Record<Ipc>>>> = Mutex::new(None);
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn activate(ipc: Option<Arc<Record<Ipc>>>) {
+    // The initial namespace again, never left (a fork child's of a
+    // process in it): nothing changes.
+    if ipc.is_none() && !CURRENT.taken() {
+        return;
+    }
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = ipc;
 }
 

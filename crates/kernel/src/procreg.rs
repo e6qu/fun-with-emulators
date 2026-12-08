@@ -331,6 +331,7 @@ fn encode(r: &ProcRecord) -> Vec<u8> {
     e.bytes(&r.exe);
     put_procs(&mut e, &r.lineage);
     put_opt(&mut e, r.bound);
+    e.bool(r.foster);
     e.bool(r.subreaper);
     put_procs(&mut e, &r.declined);
     put_procs(&mut e, &r.kept);
@@ -362,7 +363,6 @@ fn encode(r: &ProcRecord) -> Vec<u8> {
     for d in &r.held {
         e.bytes(d);
     }
-    e.bool(r.foster);
     e.u64(r.affinity.len() as u64);
     for &w in &r.affinity {
         e.u64(w);
@@ -473,14 +473,35 @@ fn read_any(pid: HostPid) -> Option<ProcRecord> {
 fn decode_head(bytes: &[u8]) -> Option<(u64, Vec<Vec<u8>>, Option<HostPid>)> {
     let mut d = Dec::new(bytes);
     let start = d.u64();
-    d.bytes();
+    d.skip_bytes();
     let n = d.count(8);
     let ns = (0..n).map(|_| d.bytes()).collect();
     for _ in 0..3 {
-        d.bytes();
+        d.skip_bytes();
     }
     let parent = get_procs(&mut d).first().map(|&(p, _)| p);
     d.whole().then_some((start, ns, parent))
+}
+
+/// What a process's end is recorded with, of the record [`encode`] wrote:
+/// when it started, its line, the process it is bound to and whether it is
+/// a foster child; read without the rest.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn decode_ending(bytes: &[u8]) -> Option<(u64, Vec<Proc>, Option<Proc>, bool)> {
+    let mut d = Dec::new(bytes);
+    let start = d.u64();
+    d.skip_bytes();
+    for _ in 0..d.count(8) {
+        d.skip_bytes();
+    }
+    for _ in 0..3 {
+        d.skip_bytes();
+    }
+    let (lineage, bound, foster) = (get_procs(&mut d), get_opt(&mut d), d.bool());
+    d.whole().then_some((start, lineage, bound, foster))
 }
 
 fn decode(bytes: &[u8]) -> Option<ProcRecord> {
@@ -489,7 +510,8 @@ fn decode(bytes: &[u8]) -> Option<ProcRecord> {
     let n = d.count(8);
     let ns = (0..n).map(|_| d.bytes()).collect();
     let (comm, cmdline, exe) = (d.bytes(), d.bytes(), d.bytes());
-    let (lineage, bound, subreaper) = (get_procs(&mut d), get_opt(&mut d), d.bool());
+    let (lineage, bound, foster) = (get_procs(&mut d), get_opt(&mut d), d.bool());
+    let subreaper = d.bool();
     let (declined, kept) = (get_procs(&mut d), get_procs(&mut d));
     let (pgid, autoreap, oom_score_adj, oom_score_adj_min) = (d.i32(), d.bool(), d.i32(), d.i32());
     let mut ids = [0u32; 8];
@@ -508,7 +530,6 @@ fn decode(bytes: &[u8]) -> Option<ProcRecord> {
     let auxv = d.bytes();
     let n = d.count(8);
     let held = (0..n).map(|_| d.bytes()).collect();
-    let foster = d.bool();
     let n = d.count(8);
     let affinity = (0..n).map(|_| d.u64()).collect();
     let n = d.count(20);
@@ -1918,9 +1939,16 @@ pub fn exiting(status: i32) {
     // checks its record and records how it ended under the same lock, so
     // it sees the record with this account written, or no record at all.
     let _lock = crate::procstore::lock(me);
-    if let Some((start, lineage, bound, foster)) =
-        with_own(|r| (r.start, r.lineage.clone(), r.bound, r.foster))
-    {
+    // Only what its end is recorded with, read from the record as it is
+    // now (a fork child's, just written, is none this process has read).
+    let ending = if BATCHING.load(std::sync::atomic::Ordering::SeqCst) {
+        read(me).map(|r| (r.start, r.lineage, r.bound, r.foster))
+    } else {
+        own_start().and_then(|start| {
+            crate::procstore::get(me).and_then(|b| decode_ending(&b)).filter(|&(s, ..)| s == start)
+        })
+    };
+    if let Some((start, lineage, bound, foster)) = ending {
         let ended = Ended {
             pid: me,
             start,

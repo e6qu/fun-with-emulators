@@ -223,7 +223,8 @@ static HELD: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
 /// descriptors that carry it)`, the latter out of the guest's range and
 /// not yet taken as what they stand for ([`crate::scm::receive`] does that
 /// under the kernel lock). Locked before [`HELD`].
-static ADOPTED: Mutex<Vec<(i32, u64, Vec<i32>)>> = Mutex::new(Vec::new());
+static ADOPTED: crate::firstlock::Mutex<Vec<(i32, u64, Vec<i32>)>> =
+    crate::firstlock::Mutex::new(Vec::new());
 
 /// Signalled as the server takes in what was handed over ([`ADOPTED`]).
 static ADOPTED_CAME: std::sync::Condvar = std::sync::Condvar::new();
@@ -335,8 +336,11 @@ pub(crate) fn forked_child(shares: bool) {
         // SAFETY: fwe's own descriptor, this process's copy.
         unsafe { libc::close(s) };
     }
-    for (_, _, fds) in std::mem::take(&mut *adopted()) {
-        close_all(&fds);
+    // (A list never taken is empty.)
+    if ADOPTED.taken() {
+        for (_, _, fds) in std::mem::take(&mut *adopted()) {
+            close_all(&fds);
+        }
     }
     if !active() {
         return;

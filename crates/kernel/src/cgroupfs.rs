@@ -1030,10 +1030,15 @@ fn thread_process(tid: i32) -> Result<crate::ids::HostPid, i32> {
 
 /// The root of the cgroup namespace of the process (or of the thread
 /// that runs a call), which a move needs to stay inside (`nsdelegate`).
-static NS_ROOT: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+static NS_ROOT: crate::firstlock::Mutex<Vec<u8>> = crate::firstlock::Mutex::new(Vec::new());
 
 /// The process's cgroup namespace's root is cgroup `root`.
 pub fn set_ns_root(root: &[u8]) {
+    // The initial namespace's root again, never left (empty, `/`):
+    // nothing changes.
+    if root == b"/" && !NS_ROOT.taken() {
+        return;
+    }
     *NS_ROOT.lock().unwrap_or_else(|e| e.into_inner()) = root.to_vec();
 }
 

@@ -31,7 +31,7 @@ use crate::shared::{Data, Record};
 use crate::snapshot::{Dec, Enc};
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// The descriptors a process keeps open, of every layer's: its top
 /// directory and the directories walked through. Past it, all are let go.
@@ -304,7 +304,7 @@ impl Kept {
     }
 }
 
-static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+static KEPT: crate::firstlock::Mutex<Option<Kept>> = crate::firstlock::Mutex::new(None);
 
 fn kept() -> std::sync::MutexGuard<'static, Option<Kept>> {
     KEPT.lock().unwrap_or_else(|e| e.into_inner())
@@ -313,6 +313,10 @@ fn kept() -> std::sync::MutexGuard<'static, Option<Kept>> {
 /// The directories of the records this process uses (it holds them, as
 /// the process's record shows: [`crate::threadfs`]).
 pub fn held_dirs() -> Vec<Vec<u8>> {
+    // (Records never taken are none.)
+    if !KEPT.taken() {
+        return Vec::new();
+    }
     kept()
         .as_ref()
         .map_or_else(Vec::new, |k| k.records.values().map(|r| r.dir().to_vec()).collect())

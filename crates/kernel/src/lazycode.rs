@@ -17,7 +17,6 @@
 //! as it prepares the code, and owes only the rest.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::*};
 
 /// A write owed: where, the word there now, and the word to put there.
@@ -51,7 +50,7 @@ struct Pages {
     origins: Vec<Origin>,
 }
 
-static PAGES: Mutex<Pages> = Mutex::new(Pages {
+static PAGES: crate::firstlock::Mutex<Pages> = crate::firstlock::Mutex::new(Pages {
     owed: BTreeMap::new(),
     done: std::collections::BTreeSet::new(),
     origins: Vec::new(),
@@ -104,6 +103,10 @@ fn note_written(pg: &mut Pages, p: u64, origin: usize) {
 /// from the range's first page (host pages). For [`crate::prepcache`], as
 /// the process ends; they count as kept from then on.
 pub fn new_written_pages() -> Vec<(Vec<u8>, Vec<u64>)> {
+    // (Pages never taken owe nothing.)
+    if !PAGES.taken() {
+        return Vec::new();
+    }
     let mut pg = pages();
     let mut out = Vec::new();
     for o in &mut pg.origins {
@@ -185,6 +188,10 @@ pub fn load(d: &mut crate::snapshot::Dec) {
 
 /// In a fork child: the pages written so far are its parent's to keep.
 pub fn forked() {
+    // (Pages never taken owe nothing.)
+    if !PAGES.taken() {
+        return;
+    }
     let mut pg = pages();
     for o in &mut pg.origins {
         let w = std::mem::take(&mut o.written);
