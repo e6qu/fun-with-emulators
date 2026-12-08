@@ -245,6 +245,13 @@ MICRO = [
     # repository's lookups, an allocator's mappings).
     ("pread 4 KiB", ["file", "pread", "100000"], "ns"),
     ("stat", ["file", "stat", "100000"], "ns"),
+    # A name looked for and not there (a program's search along a path, as
+    # Python's imports make), and a file looked at through an image's
+    # layers (an overlay of two, mounted in a user and mount namespace of
+    # the program's own; macOS, which has none, looks at the file in its
+    # layer).
+    ("stat of an absent name", ["file", "absent", "100000"], "ns"),
+    ("stat through an image's layers", ["file", "layer", "20000"], "ns"),
     ("open+close", ["file", "open", "50000"], "ns"),
     ("mmap+munmap", ["file", "mmap", "50000"], "ns"),
     # A fault the program's own handler steps past (a JIT's implicit null
@@ -354,6 +361,7 @@ BUDGETS = {
     "fstat, 3 threads (ns)": 1.5,
     "pread 4 KiB (ns)": 1.5,
     "stat (ns)": 1.5,
+    "stat of an absent name (ns)": 1.5,
     # fwe opens a file non-blocking (a FIFO would wait for its other end),
     # then looks at it (`fstat`) and makes it blocking again (`FIONBIO`):
     # three host calls where macOS makes one, held at 1.75x (CI's medians
@@ -972,11 +980,20 @@ def macos(a):
     small_ours, small_theirs = micro_4k(fwe, a.bench_4k, a.native)
     ours.update(small_ours)
     theirs.update(small_theirs)
-    # Where the file calls' time goes under fwe, for the log.
+    # Where the file calls' time goes under fwe, for the log: the host
+    # calls each guest call makes and the path lookups by kind
+    # (`FWE_TIMING`'s counts as the process ends), and samples.
     for name, args, _ in MICRO:
         if args[0] == "file":
-            sampled(f"{name} (micro)", fwe + [a.bench, "file", args[1], "3000000"])
-            pcs(f"{name} (micro)", fwe + [a.bench, "file", args[1], "300000"])
+            n = int(args[2])
+            env = dict(os.environ, FWE_TIMING="1")
+            r = subprocess.run(fwe + [a.bench, "file", args[1], str(n // 10)], env=env,
+                               capture_output=True, text=True, errors="replace")
+            counts = [l.split("exit: ", 1)[1] for l in r.stderr.splitlines()
+                      if "system calls, by number" in l]
+            print(f"{name} (micro): fwe's counts: " + "; ".join(counts), file=sys.stderr)
+            sampled(f"{name} (micro)", fwe + [a.bench, "file", args[1], str(30 * n)])
+            pcs(f"{name} (micro)", fwe + [a.bench, "file", args[1], str(3 * n)])
     # And calls made side by side by threads: where they wait, under fwe
     # and natively.
     par = ["par", "fstat", "3", "300000"]
@@ -1663,6 +1680,53 @@ def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False
         mine = profile(name, ours, theirs, fresh, share)
         if mine:
             results.setdefault(SHARE, {})[name] = mine[1] / max(mine[0], 1)
+
+
+def paired(results, name, runs, rounds=5):
+    """Row `name`: each side's run of `runs` (`"fwe"` and `"macOS"`, each a
+    function giving one figure) taken in turn, `rounds` times, the median
+    of each side's kept."""
+    took = {side: [] for side in runs}
+    for _ in range(rounds):
+        for side, run in runs.items():
+            took[side].append(run())
+    print(f"{name}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in took["fwe"])
+          + ", natively " + ", ".join(f"{t:.4g}" for t in took["macOS"]), file=sys.stderr)
+    for side, figures in took.items():
+        results[side][name] = statistics.median(figures)
+
+
+def large_tree_status(results, under, git, ours, theirs):
+    """`git status` in a large tree: 10,000 files in 100 directories, each
+    side's repository made by its own git (under fwe in `ours`, its guest
+    path /tmp/w, natively in `theirs`), then its status taken, ten times a
+    round: its look at every file (`lstat`)."""
+    for d in (ours, theirs):
+        shutil.rmtree(d, ignore_errors=True)
+        for i in range(100):
+            os.makedirs(os.path.join(d, f"d{i}"))
+            for j in range(100):
+                with open(os.path.join(d, f"d{i}", f"f{j}.txt"), "w") as f:
+                    f.write(f"{i} {j}\n")
+    made = "git init -q . && git add . && git -c user.name=b -c user.email=b@b commit -qm tree"
+    subprocess.run(under("/bin/sh", "-c", made.replace("git", "/usr/bin/git").replace(
+        "/usr/bin/git init", "cd /tmp/w && /usr/bin/git init")), capture_output=True, check=True)
+    subprocess.run(["/bin/sh", "-c", made.replace("git", git)], cwd=theirs,
+                   capture_output=True, check=True)
+    loop = "cd {} && i=0; while [ $i -lt 10 ]; do {} status --porcelain >/dev/null; i=$((i+1)); done"
+    runs = {"fwe": under("/bin/sh", "-c", loop.format("/tmp/w", "/usr/bin/git")),
+            "macOS": ["/bin/sh", "-c", loop.format(theirs, git)]}
+
+    def each(cmd):
+        start = time.perf_counter()
+        subprocess.run(cmd, capture_output=True, check=True)
+        return (time.perf_counter() - start) / 10 * 1e3
+
+    paired(results, "git status in a large tree (ms)",
+           {side: lambda cmd=cmd: each(cmd) for side, cmd in runs.items()})
+    for d in (ours, theirs):
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
 
 
 def git_commands(ours, theirs, fresh, root):
@@ -2717,6 +2781,12 @@ def workloads(a, fwe, guest_env, lua_src, results):
         profiled=True,
         share=True,
     )
+    # Python's start (`-c pass`): its imports' lookups, most of them of
+    # names that are not there. Runs of each side in turn, the median kept.
+    starts = {"fwe": under("/usr/bin/python3", "-c", "pass"),
+              "macOS": [brew["python"], "-c", "pass"]}
+    paired(results, "Python start-up (ms)",
+           {side: lambda cmd=cmd: startup_ms_once(cmd, n=10) for side, cmd in starts.items()})
     workload(
         results,
         "SQLite (s)",
@@ -2784,6 +2854,7 @@ def workloads(a, fwe, guest_env, lua_src, results):
         subprocess.run(cmd, capture_output=True)
         print(f"git --version from a shell, {side}: {(time.perf_counter() - t) / 50 * 1e3:.2f} ms each",
               file=sys.stderr)
+    large_tree_status(results, under, brew["git"], ours_w, theirs_w)
     workload(results, "xz (s)", *script("xz.sh", "/usr/bin/xz", brew["xz"]), fresh, at)
     for d in fresh:
         shutil.rmtree(d, ignore_errors=True)
