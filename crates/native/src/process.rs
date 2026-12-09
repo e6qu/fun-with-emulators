@@ -327,6 +327,8 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         }
         let k = kernel.as_mut().unwrap();
         fwe_kernel::timing::mark("fork: begins");
+        // What the fork allocates, packed together ([`fwe_kernel::forkheap`]).
+        let heap = fwe_kernel::forkheap::Scope::begin();
         // The child's namespaces, which it inherits from this view.
         let mut token = match k.fork_begin(&a) {
             Ok(t) => t,
@@ -473,6 +475,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             kernel.as_mut().unwrap().unmap_dont_fork();
         }
         fwe_kernel::timing::mark("fork: what is not inherited unmapped");
+        drop(heap);
         if pid == 0 {
             // SAFETY: this is the child, its only thread the caller, which
             // holds the lock.

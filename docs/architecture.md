@@ -891,7 +891,13 @@ is a host `fork` with the kernel's locks held:
     touched would be a fault. Its start time is the one its parent wrote
     at the head of its record.
   - The parent's every page written between one fork and the next is a
-    fault too (its pages are shared with the child until written). A
+    fault too (its pages are shared with the child until written). The
+    small blocks the forking thread allocates from the start of the fork
+    until it is done with it (the child's namespaces, record, limits and
+    view) come from a heap of their own (`crates/kernel/src/forkheap.rs`):
+    blocks of a power of two in bytes, packed in one region and taken
+    again by the next fork once let go, so that they lie on a few pages
+    on either side, where `malloc` gives each size pages of its own. A
     reaping parent reads the child's real user, which its `SIGCHLD`
     names, from the word the process store keeps beside each record
     (`procstore::task_user`), not from a copy of the record.

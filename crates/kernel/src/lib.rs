@@ -49,6 +49,7 @@ pub mod fdtable;
 pub mod fifo;
 pub mod filestore;
 pub mod firstlock;
+pub mod forkheap;
 pub mod forklock;
 #[cfg(not(target_os = "linux"))]
 pub mod forward;
