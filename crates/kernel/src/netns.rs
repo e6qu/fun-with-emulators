@@ -1471,9 +1471,17 @@ mod tests {
     /// The host's sockets behind fwe's ports are an IPv4 one at its
     /// loopback, or an IPv6 one at the IPv4-mapped loopback: the probe of
     /// a mapping's host port, a bind of IPv4's, meets either, and an IPv4
-    /// client reaches the IPv6 one.
+    /// client reaches the IPv6 one. In a process of its own: a process
+    /// another test starts holds a copy of the listener until it execs,
+    /// and the port is checked free once the test closes its own.
     #[test]
     fn an_ipv4_probe_meets_a_socket_at_the_mapped_loopback() {
+        if !crate::alone::in_own_process(
+            module_path!(),
+            "an_ipv4_probe_meets_a_socket_at_the_mapped_loopback",
+        ) {
+            return;
+        }
         let (mut hb, len) = host_address(true, false);
         set_mapped_loopback(&mut hb);
         // SAFETY: plain host calls on sockets of the test's own, closed
