@@ -192,12 +192,14 @@ const CELLS: usize = 1024;
 const CELLS_AT: usize = MAILBOXES_AT + MAILBOXES * MAILBOX_WORDS * 8;
 /// Pages of shared words, each named by a tag and kept for a process
 /// ([`page`]): the lock under which one is made, then each's tag and
-/// process, then the pages.
+/// process (its host pid and start time: a later process given the pid is
+/// another), then the pages.
 const PAGES: usize = 1024;
 pub const PAGE_WORDS: usize = 512;
 const PAGES_LOCK_AT: usize = CELLS_AT + CELLS * 32;
 const PAGE_TAGS_AT: usize = PAGES_LOCK_AT + 64;
-const PAGES_AT: usize = (PAGE_TAGS_AT + PAGES * 16).div_ceil(PAGE_WORDS * 8) * PAGE_WORDS * 8;
+const PAGE_TAG: usize = 32;
+const PAGES_AT: usize = (PAGE_TAGS_AT + PAGES * PAGE_TAG).div_ceil(PAGE_WORDS * 8) * PAGE_WORDS * 8;
 /// Named records ([`named`]): the lock under which one is made or
 /// removed, the count their identities are taken from, then their slots.
 const NAMED_LOCK_AT: usize = PAGES_AT + PAGES * PAGE_WORDS * 8;
@@ -932,40 +934,58 @@ pub fn free_cell(tag: u64) {
 }
 
 /// The page tagged `tag` (not 0), or with `make` (`Some(owner)`) a new
-/// one, zeroed, kept until [`free_page`], or until host process `owner`
-/// is gone and the pages run short (`None`: none so tagged).
+/// one, zeroed, kept for host process `owner` until [`free_page`] or until
+/// `owner` is gone (`None`: none so tagged, or the process it was kept for
+/// gone, whatever process has its pid now). One there already is kept for
+/// `owner` from then on.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn page(tag: u64, make: Option<i32>) -> Option<&'static [Word; PAGE_WORDS]> {
     let s = store();
-    let tags = |i: usize| -> &'static [Word; 2] { s.at(PAGE_TAGS_AT + i * 16) };
+    let tags = |i: usize| -> &'static [Word; 3] { s.at(PAGE_TAGS_AT + i * PAGE_TAG) };
     let words = |i: usize| -> &'static [Word; PAGE_WORDS] { s.at(PAGES_AT + i * PAGE_WORDS * 8) };
     let find = || (0..PAGES).find(|&i| tags(i)[0].load(SeqCst) == tag);
-    if let Some(i) = find() {
-        return Some(words(i));
-    }
-    let owner = make?;
+    // The process a page is kept for is there: its pid's process started
+    // when it did.
+    let kept = |i: usize| {
+        let [_, owner, start] = tags(i);
+        HostPid::new(owner.load(SeqCst) as i32)
+            .is_some_and(|o| crate::procreg::start_time(o) == Some(start.load(SeqCst)))
+    };
+    let Some(owner) = make else {
+        let i = find()?;
+        if kept(i) {
+            return Some(words(i));
+        }
+        // Left by a process that is gone: free (unless taken meanwhile).
+        let _ = tags(i)[0].compare_exchange(tag, 0, SeqCst, SeqCst);
+        return None;
+    };
+    let start = crate::procreg::start_time(HostPid::new(owner)?)?;
+    let keep_for = |i: usize| {
+        tags(i)[1].store(owner as u64, SeqCst);
+        tags(i)[2].store(start, SeqCst);
+    };
     let _held = hold(s.at(PAGES_LOCK_AT));
-    // Made meanwhile by another process.
     if let Some(i) = find() {
+        if !kept(i) {
+            for w in words(i) {
+                w.store(0, SeqCst);
+            }
+        }
+        keep_for(i);
         return Some(words(i));
     }
     // Free first, then those of processes gone.
     for gone in [false, true] {
-        let free = (0..PAGES).find(|&i| {
-            let [t, o] = tags(i);
-            t.load(SeqCst) == 0
-                || gone
-                    && !HostPid::new(o.load(SeqCst) as i32)
-                        .is_some_and(|o| crate::host::probe(o).exists())
-        });
+        let free = (0..PAGES).find(|&i| tags(i)[0].load(SeqCst) == 0 || gone && !kept(i));
         if let Some(i) = free {
             for w in words(i) {
                 w.store(0, SeqCst);
             }
-            tags(i)[1].store(owner as u64, SeqCst);
+            keep_for(i);
             tags(i)[0].store(tag, SeqCst);
             return Some(words(i));
         }
@@ -977,7 +997,7 @@ pub fn page(tag: u64, make: Option<i32>) -> Option<&'static [Word; PAGE_WORDS]> 
 pub fn free_page(tag: u64) {
     let s = store();
     for i in 0..PAGES {
-        let t: &Word = s.at(PAGE_TAGS_AT + i * 16);
+        let t: &Word = s.at(PAGE_TAGS_AT + i * PAGE_TAG);
         let _ = t.compare_exchange(tag, 0, SeqCst, SeqCst);
     }
 }

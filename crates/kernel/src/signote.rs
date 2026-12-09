@@ -801,6 +801,12 @@ fn drain_once(post: &mut impl FnMut(u64, Note)) {
     }
 }
 
+/// Whether a recent note for host signal `sig` waits for this process,
+/// left there. Async-signal-safe.
+pub fn noted(sig: libc::c_int) -> bool {
+    read_note(sig, None).is_some()
+}
+
 /// In the host handler, for host signal `sig` that came with no sender: the
 /// sender (host pid, guest uid) a recent note names, and what it carries,
 /// the note taken. Async-signal-safe.

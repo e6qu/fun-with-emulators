@@ -751,7 +751,13 @@ pub fn stop(
 ) -> Resume {
     let sig = ((status >> 8) & 0x7f) as u64;
     let passing = if status >> 16 == 0 && sig != libc::SIGTRAP as u64 { sig } else { 0 };
-    let Some(mb) = open(mailbox_tag(self_id()), None) else { return Resume::Cont(passing) };
+    let Some(mb) = open(mailbox_tag(self_id()), None) else {
+        // Its tracer gone, which kept the mailbox.
+        if traced() {
+            end();
+        }
+        return Resume::Cont(passing);
+    };
     let tracer = tracer();
     if !alive(tracer) {
         end();
@@ -827,24 +833,13 @@ enum Served {
     Listened,
 }
 
-/// Whether host signal `sig` is pending for this thread: a stop is served
-/// with the host's signals blocked (in fwe's trap handler), so what comes
-/// for it waits there.
-fn host_pending(sig: libc::c_int) -> bool {
-    // SAFETY: an empty set is a valid out-parameter; plain host calls.
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigpending(&mut set) == 0 && libc::sigismember(&set, sig) == 1
-    }
-}
-
 /// Whether a guest's `SIGKILL` waits for this process: its host form
-/// ([`crate::host::KILL_RELAY`]) pending, or (where a handler took it, in
-/// the VM backend) the guest signal. A stop ends for it, as Linux kills a
-/// stopped tracee.
+/// pending ([`crate::host::kill_relay_waits`]), or (where a handler took
+/// it, in the VM backend) the guest signal. A stop ends for it, as Linux
+/// kills a stopped tracee.
 fn killed() -> bool {
     crate::thread::pending() & 1 << (fwe_abi::signal::SIGKILL - 1) != 0
-        || host_pending(crate::host::KILL_RELAY)
+        || crate::host::kill_relay_waits()
 }
 
 /// Carry out the tracer's requests at a stop, until it says to go on.
@@ -969,7 +964,7 @@ fn serve(mb: &Page, tracer: i32, regs: &mut crate::Regs, tls: &mut u64, passing:
 /// Stay stopped, listened to (`PTRACE_LISTEN`), until `SIGCONT` (or
 /// `SIGKILL`) comes or the tracer interrupts: true then, false if the
 /// tracer is gone. A `SIGCONT` is looked for among the host's pending
-/// signals ([`host_pending`]), and delivered once the stop is over.
+/// signals ([`crate::host::pending_here`]), and delivered once the stop is over.
 fn listen(mb: &Page, tracer: i32) -> bool {
     let cont = 1u64 << (fwe_abi::signal::SIGCONT - 1);
     let me = crate::host::pid_now();
@@ -978,7 +973,7 @@ fn listen(mb: &Page, tracer: i32) -> bool {
         if mb.word(W_INTERRUPT).swap(0, Ordering::AcqRel) == 1
             || crate::thread::pending() & cont != 0
             || crate::signote::continued(me) != continues
-            || host_pending(libc::SIGCONT)
+            || crate::host::pending_here(libc::SIGCONT)
             || killed()
         {
             return true;

@@ -406,6 +406,7 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) -> bool {
             let attach = crate::ptrace::attach_waiting();
             if crate::signote::continued(host::pid_now()) != at
                 || pending & bit(signal::SIGKILL) != 0
+                || host::kill_relay_waits()
                 || pending & bit(signal::SIGSTOP) != 0 && attach == Some(false)
             {
                 break;
