@@ -2555,17 +2555,26 @@ impl Fs {
 
     /// What [`Fs::share`] lets other processes see.
     pub fn shared(&self) -> Vec<u8> {
-        let mut e = crate::snapshot::Enc::new();
+        // Made with room for the last view encoded, as a fork makes one
+        // each time: no block of each size it grew through.
+        static LAST_SIZE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let mut e = crate::snapshot::Enc::with_capacity(
+            LAST_SIZE.load(std::sync::atomic::Ordering::Relaxed),
+        );
         e.bytes(self.mnt.dir());
         e.bytes(&self.proc_root);
-        let cwd = self.cwd_outside.clone().unwrap_or_else(|| to_ns(&self.proc_root, &self.cwd));
-        e.bytes(&cwd);
+        match &self.cwd_outside {
+            Some(cwd) => e.bytes(cwd),
+            None => e.bytes(&to_ns(&self.proc_root, &self.cwd)),
+        }
         for res in 0..fwe_abi::resource::RLIM_NLIMITS {
             let (soft, hard) = crate::syscalls::own_limit(res).unwrap_or((u64::MAX, u64::MAX));
             e.u64(soft);
             e.u64(hard);
         }
-        e.into_bytes()
+        let bytes = e.into_bytes();
+        LAST_SIZE.store(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+        bytes
     }
 
     /// Translate a host path to the guest path it is reached by, through

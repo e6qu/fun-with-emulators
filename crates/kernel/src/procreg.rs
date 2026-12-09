@@ -397,22 +397,94 @@ fn kept_line() -> Option<(&'static [Proc], Option<Proc>, bool)> {
 }
 
 fn encode(r: &ProcRecord) -> Vec<u8> {
-    let mut e = Enc::new();
+    encode_fields(&Fields {
+        start: r.start,
+        cgroup: &r.cgroup,
+        ns: &r.ns,
+        comm: &r.comm,
+        cmdline: &r.cmdline,
+        exe: &r.exe,
+        lineage: &r.lineage,
+        bound: r.bound,
+        foster: r.foster,
+        subreaper: r.subreaper,
+        declined: &r.declined,
+        kept: &r.kept,
+        pgid: r.pgid,
+        autoreap: r.autoreap,
+        oom_score_adj: r.oom_score_adj,
+        oom_score_adj_min: r.oom_score_adj_min,
+        ids: r.ids,
+        groups: &r.groups,
+        limits: &r.limits,
+        nice: r.nice,
+        sched: r.sched,
+        maps: &r.maps,
+        slack: r.slack,
+        execed: r.execed,
+        auxv: &r.auxv,
+        held: &r.held,
+        affinity: &r.affinity,
+        rlimits: &r.rlimits,
+        sec: r.sec,
+    })
+}
+
+/// A record's fields as [`encode`] writes them, each where it is: a
+/// record is written from parts kept elsewhere with no copy of each made
+/// ([`Prepared::of`]).
+struct Fields<'a> {
+    start: u64,
+    cgroup: &'a [u8],
+    ns: &'a [Vec<u8>],
+    comm: &'a [u8],
+    cmdline: &'a [u8],
+    exe: &'a [u8],
+    lineage: &'a [Proc],
+    bound: Option<Proc>,
+    foster: bool,
+    subreaper: bool,
+    declined: &'a [Proc],
+    kept: &'a [Proc],
+    pgid: i32,
+    autoreap: bool,
+    oom_score_adj: i32,
+    oom_score_adj_min: i32,
+    ids: [u32; 8],
+    groups: &'a [u32],
+    limits: &'a [(u32, u64, u64)],
+    nice: i32,
+    sched: Sched,
+    maps: &'a [u8],
+    slack: (u64, u64),
+    execed: bool,
+    auxv: &'a [u8],
+    held: &'a [Vec<u8>],
+    affinity: &'a [u64],
+    rlimits: &'a [(u32, u64, u64)],
+    sec: Security,
+}
+
+fn encode_fields(r: &Fields) -> Vec<u8> {
+    // Made with room for the last record encoded, which most are near: an
+    // encoder that grew would leave a block of each size it had on the
+    // heap's lists (each a page written, after a fork a fault).
+    let mut e = Enc::with_capacity(LAST_SIZE.load(std::sync::atomic::Ordering::Relaxed));
     e.u64(r.start);
-    e.bytes(&r.cgroup);
+    e.bytes(r.cgroup);
     e.u64(r.ns.len() as u64);
-    for d in &r.ns {
+    for d in r.ns {
         e.bytes(d);
     }
-    e.bytes(&r.comm);
-    e.bytes(&r.cmdline);
-    e.bytes(&r.exe);
-    put_procs(&mut e, &r.lineage);
+    e.bytes(r.comm);
+    e.bytes(r.cmdline);
+    e.bytes(r.exe);
+    put_procs(&mut e, r.lineage);
     put_opt(&mut e, r.bound);
     e.bool(r.foster);
     e.bool(r.subreaper);
-    put_procs(&mut e, &r.declined);
-    put_procs(&mut e, &r.kept);
+    put_procs(&mut e, r.declined);
+    put_procs(&mut e, r.kept);
     e.i32(r.pgid);
     e.bool(r.autoreap);
     e.i32(r.oom_score_adj);
@@ -421,39 +493,44 @@ fn encode(r: &ProcRecord) -> Vec<u8> {
         e.u32(id);
     }
     e.u64(r.groups.len() as u64);
-    for &g in &r.groups {
+    for &g in r.groups {
         e.u32(g);
     }
     e.u64(r.limits.len() as u64);
-    for &(res, soft, hard) in &r.limits {
+    for &(res, soft, hard) in r.limits {
         e.u32(res);
         e.u64(soft);
         e.u64(hard);
     }
     e.i32(r.nice);
     r.sched.encode(&mut e);
-    e.bytes(&r.maps);
+    e.bytes(r.maps);
     e.u64(r.slack.0);
     e.u64(r.slack.1);
     e.bool(r.execed);
-    e.bytes(&r.auxv);
+    e.bytes(r.auxv);
     e.u64(r.held.len() as u64);
-    for d in &r.held {
+    for d in r.held {
         e.bytes(d);
     }
     e.u64(r.affinity.len() as u64);
-    for &w in &r.affinity {
+    for &w in r.affinity {
         e.u64(w);
     }
     e.u64(r.rlimits.len() as u64);
-    for &(res, soft, hard) in &r.rlimits {
+    for &(res, soft, hard) in r.rlimits {
         e.u32(res);
         e.u64(soft);
         e.u64(hard);
     }
     r.sec.encode(&mut e);
-    e.into_bytes()
+    let bytes = e.into_bytes();
+    LAST_SIZE.store(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+    bytes
 }
+
+/// The size of the record [`encode`] last made.
+static LAST_SIZE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The record of live host process `pid`.
 #[cfg_attr(
@@ -1589,21 +1666,63 @@ fn fill_child(
 pub struct Prepared(Vec<u8>, u32);
 
 impl Prepared {
+    /// The record [`fresh`] then [`fill_child`] would make, with the
+    /// limits `rlimits`, written from the parts where they are: nothing
+    /// is made on the heap but its bytes (every page written between
+    /// forks is a fault in a parent after its fork).
     pub fn of(
         line: &(Vec<Proc>, Option<Proc>),
         inherit: &Inherit,
-        ns: Vec<Vec<u8>>,
-        maps: Vec<u8>,
+        ns: &[Vec<u8>],
+        maps: &[u8],
         auxv: &[u8],
         from: &FromParent,
-        rlimits: Vec<(u32, u64, u64)>,
+        rlimits: &[(u32, u64, u64)],
     ) -> Prepared {
-        // Its process group and nice value are this process's, which it
-        // inherits.
-        let mut r = fresh(me(), 0);
-        fill_child(&mut r, line, inherit, ns, maps, auxv, from);
-        r.rlimits = rlimits;
-        Prepared(encode(&r), r.ids[0])
+        // As [`apply`] makes them of what it inherits: a child of a process
+        // that resets on fork starts as an ordinary one.
+        let (sched, nice) = match inherit.sched {
+            s if s.reset_on_fork => (Sched::default(), inherit.nice.max(0)),
+            s => (s, inherit.nice),
+        };
+        let slack = match inherit.slack {
+            0 => (crate::thread::DEFAULT_SLACK, crate::thread::DEFAULT_SLACK),
+            s => (s, s),
+        };
+        let fields = Fields {
+            start: 0,
+            cgroup: &from.cgroup,
+            ns,
+            comm: &from.comm,
+            cmdline: &from.cmdline,
+            exe: &from.exe,
+            lineage: &line.0,
+            bound: line.1,
+            foster: inherit.foster,
+            subreaper: false,
+            declined: &[],
+            kept: &[],
+            // Its process group is this process's, which it inherits.
+            // SAFETY: plain host call.
+            pgid: unsafe { libc::getpgid(me().get()) },
+            autoreap: from.autoreap,
+            oom_score_adj: inherit.oom.0,
+            oom_score_adj_min: inherit.oom.1,
+            ids: inherit.ids,
+            groups: &inherit.groups,
+            limits: &[],
+            nice,
+            sched,
+            maps,
+            slack,
+            execed: false,
+            auxv,
+            held: &[],
+            affinity: &inherit.affinity,
+            rlimits,
+            sec: inherit.sec,
+        };
+        Prepared(encode_fields(&fields), inherit.ids[0])
     }
 }
 
@@ -2109,6 +2228,45 @@ fn forget_children(parent: HostPid) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The record a parent prepares for its child is, byte for byte, the
+    /// one the child would make of the same parts ([`fresh`],
+    /// [`fill_child`] and its limits), whether or not it resets on fork.
+    #[test]
+    fn a_prepared_record_is_the_one_the_child_would_make() {
+        let me = me();
+        for (reset, nice, slack) in [(false, -3, 0), (true, -3, 50_000), (true, 4, 0)] {
+            let inherit = Inherit {
+                ids: [1, 2, 3, 4, 5, 6, 7, 8],
+                groups: vec![10, 20],
+                sec: Security { no_new_privs: true, ..Security::default() },
+                oom: (100, -5),
+                nice,
+                sched: Sched { policy: 2, priority: 9, reset_on_fork: reset, ..Sched::default() },
+                slack,
+                foster: true,
+                affinity: vec![0xf, 0x3],
+                rlimits: vec![(7, 1, 2)],
+            };
+            let from = FromParent {
+                comm: b"sh".to_vec(),
+                cmdline: b"sh\0-c\0x".to_vec(),
+                exe: b"/bin/sh".to_vec(),
+                cgroup: b"/a/b".to_vec(),
+                autoreap: true,
+            };
+            let line = (vec![(me, 11), (HostPid::new(1).unwrap(), 1)], Some((me, 11)));
+            let ns = vec![b"/s/v1-pid-2".to_vec(), b"/s/v1-mnt-3".to_vec()];
+            let (maps, auxv, rlimits) =
+                (b"maps".to_vec(), b"auxv".to_vec(), vec![(7, 3, 4), (9, 5, 6)]);
+            let prepared = Prepared::of(&line, &inherit, &ns, &maps, &auxv, &from, &rlimits);
+            let mut r = fresh(me, 0);
+            fill_child(&mut r, &line, &inherit, ns, maps, &auxv, &from);
+            r.rlimits = rlimits;
+            assert_eq!(prepared.0, encode(&r));
+            assert_eq!(prepared.1, r.ids[0]);
+        }
+    }
 
     /// A record carries what others check of the process's security.
     #[test]

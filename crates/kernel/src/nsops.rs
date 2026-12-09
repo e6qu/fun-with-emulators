@@ -539,15 +539,14 @@ impl<P: Platform> Kernel<P> {
         // The forking thread's own view, which the child takes, is made
         // into the child's view and record only once it has it.
         if !crate::threadfs::any() {
-            let auxv = self.fs_opt().map(|fs| fs.auxv().to_vec()).unwrap_or_default();
             let record = crate::procreg::Prepared::of(
                 &t.line,
                 &t.inherit,
-                t.dirs.clone(),
-                crate::maps::forked(),
-                &auxv,
+                &t.dirs,
+                &crate::maps::forked(),
+                self.fs_opt().map_or(&[], |fs| fs.auxv()),
                 &from,
-                crate::syscalls::own_limits(),
+                &crate::syscalls::own_limits(),
             );
             t.prepared = Some((record, self.fs_opt().map(|fs| fs.shared())));
         }
