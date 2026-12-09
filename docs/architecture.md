@@ -890,6 +890,11 @@ is a host `fork` with the kernel's locks held:
     reading its record: it makes nothing on the heap, whose every page it
     touched would be a fault. Its start time is the one its parent wrote
     at the head of its record.
+  - The parent's every page written between one fork and the next is a
+    fault too (its pages are shared with the child until written). A
+    reaping parent reads the child's real user, which its `SIGCHLD`
+    names, from the word the process store keeps beside each record
+    (`procstore::task_user`), not from a copy of the record.
   - The host's fork costs more for every page of `malloc`'s regions
     written, and for a high descriptor ([Descriptors](#descriptors)). fwe
     maps its blocks of 32 KiB and more (a program's bytes, read into
