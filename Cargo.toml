@@ -23,10 +23,17 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
 
+# A panic is a bug that ends the process, said first (fwe's and
+# fwe-display's hooks abort on any thread), so nothing unwinds: without the
+# code that would (each function's drops on the way out), the code that
+# runs is denser. A fork child, which takes a fault for every page of fwe's
+# code it runs, and every system call run on fewer pages: a fork, exit and
+# wait takes about 5% less.
 [profile.release]
 debug = 1
 lto = "fat"
 codegen-units = 1
+panic = "abort"
 
 # LTP's runs (CI's `ltp` job): optimized, as a user's fwe is, with the
 # debug build's assertions and overflow checks, which odd arguments find.

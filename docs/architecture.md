@@ -876,7 +876,9 @@ is a host `fork` with the kernel's locks held:
     written in, so the host `fork` is a function of its own
     (`process::host_fork`). The standard library's generic code (a map's
     or a list's drop, a hash) is laid out apart too, so the child runs it
-    only on what holds something.
+    only on what holds something. A release build has no unwinding code
+    (`panic = "abort"`: a panic ends the process anyway), so the code it
+    runs lies on fewer pages.
   - It reads only what was ever used: the tables of timers and of the
     threads' signal slots up to the highest slot ever taken.
   - The child writes only what holds something. Its resets leave alone
