@@ -1972,15 +1972,39 @@ def trace_file(name, kind):
     return out
 
 
+def run_output(name, kind):
+    """The file a probed run of the work `name` (`kind`: what probes it)
+    writes its output to, kept for CI's artifact if the run fails
+    ([`run_ended`])."""
+    return open(trace_file(name, f"{kind}-failed.txt"), "w+", errors="replace")
+
+
+def run_ended(name, kind, code, out):
+    """A probed run of `name` ([`run_output`]) ended with `code`: a failure
+    is said, with the head of its output (a JVM's crash report's summary)
+    and its end (what led to it), all of it kept in its file; a success's
+    output is let go."""
+    if code == 0:
+        out.close()
+        os.remove(out.name)
+        return
+    out.seek(0)
+    text = out.read()
+    out.close()
+    shown = text if len(text) <= 8000 else f"{text[:4000]}\n[...]\n{text[-4000:]}"
+    print(f"{name}: the {kind} run exited with {code}, all of its output in {out.name}: "
+          f"{shown}", file=sys.stderr)
+
+
 def callers(name, cmd, funcs):
     """The call stacks into the host library functions `funcs` (pairs of
     library and function, DTrace's pid-provider patterns) while `cmd` (one
     fwe process) runs, by the time spent in the calls (microseconds), most
     first, named by DTrace from the process it holds."""
     out = trace_file(name, "callers")
+    output = run_output(name, "callers")
     proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
-                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+                            stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
     # Probes are put in fwe once it is running (after `env`'s exec too).
     proc.stdin.write(b"\n")
     proc.stdin.flush()
@@ -1997,8 +2021,7 @@ def callers(name, cmd, funcs):
                              str(proc.pid), "-n", probes + ' END { printa("%s %@d%k\\n", @s); }',
                              "-o", out],
                             capture_output=True, text=True, errors="replace", timeout=600)
-    if proc.wait(timeout=600) != 0:
-        print(f"{name}: the probed run exited with {proc.returncode}", file=sys.stderr)
+    run_ended(name, "callers", proc.wait(timeout=600), output)
     if not os.path.exists(out):
         said = (tracer.stdout + tracer.stderr).strip()[-600:]
         print(f"{name}: no callers (DTrace {tracer.returncode}): {said}", file=sys.stderr)
@@ -2129,13 +2152,13 @@ def pcs(name, cmd, share=False, execname="fwe", jit_map=None):
     process ends (`FWE_JIT_MAP`, which `cmd` sets), the samples in
     translations are named too ([`translated`])."""
     out = trace_file(name, "pcs")
+    output = run_output(name, "profiled")
     # The process is made first, held until DTrace has started (DTrace
     # grabbing a running process by its pid fails while it starts), and
     # then runs `cmd` in its place. Once it exits, DTrace is interrupted
     # and writes what it gathered.
     proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
-                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+                            stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
     script = (f'profile-997 /execname == "{execname}"/ {{ @pc[tid, arg1] = count(); }} '
               f'profile-997 /execname == "{execname}" && arg0/ {{ @ks[tid, stack(6)] = count(); }} '
               # fwe's own stacks (frame records), for its time by function
@@ -2172,8 +2195,7 @@ def pcs(name, cmd, share=False, execname="fwe", jit_map=None):
                 looks.append(regions)
         time.sleep(0.01)
     # A run that failed is said: its profile is not the work's.
-    if proc.wait(timeout=300) != 0:
-        print(f"{name}: the profiled run exited with {proc.returncode}", file=sys.stderr)
+    run_ended(name, "profiled", proc.wait(timeout=300), output)
     # DTrace itself, sudo's child: sudo passes on no signal from a process
     # of its own process group, as this one is.
     dtrace = subprocess.run(["pgrep", "-P", str(tracer.pid)], capture_output=True,
@@ -2332,9 +2354,9 @@ def faulted(name, cmd):
     data, is a fault, and every page either process writes after the fork
     is a copy. For reading only: a failure is said and the run goes on."""
     out = trace_file(name, "faults")
+    output = run_output(name, "faulted")
     proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
-                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+                            stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
     first = proc.pid
     # By the faulting instruction's stack: a fault in a library (`malloc`'s,
     # mostly) is named by the function of fwe's that called it.
@@ -2355,7 +2377,7 @@ def faulted(name, cmd):
             if regions and proc.poll() is None and (not looks or looks[-1] != regions):
                 looks.append(regions)
         time.sleep(0.01)
-    proc.wait(timeout=300)
+    run_ended(name, "faulted", proc.wait(timeout=300), output)
     dtrace = subprocess.run(["pgrep", "-P", str(tracer.pid)], capture_output=True,
                             text=True).stdout.split()
     subprocess.run(["sudo", "-n", "kill", "-INT"] + dtrace, capture_output=True)
@@ -2475,7 +2497,8 @@ def sampled(name, cmd):
     symbols), or fwe's and the host libraries' functions. The sample is
     kept beside the results."""
     out = trace_file(name, "sample")
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    output = run_output(name, "sampled")
+    proc = subprocess.Popen(cmd, stdout=output, stderr=subprocess.STDOUT)
     # Once it has run its exec (`env -i`; Homebrew's python3 runs the
     # Python.app inside its framework): an exec ends the sampler's hold.
     time.sleep(0.05)
@@ -2488,7 +2511,7 @@ def sampled(name, cmd):
     with open(out[: -len(".sample")] + ".vmmap", "w") as f:
         subprocess.run(["vmmap", "-wide", str(proc.pid)], stdout=f, stderr=subprocess.DEVNULL)
     said = sampler.communicate()[0]
-    proc.wait()
+    run_ended(name, "sampled", proc.wait(), output)
     if not os.path.exists(out):
         print(f"{name}: not sampled: {said.strip()}", file=sys.stderr)
         return
