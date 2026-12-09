@@ -1379,9 +1379,11 @@ pub fn ids(pid: HostPid) -> [u32; 8] {
 /// The real user id of process `pid` as its record keeps it, which it
 /// does while the process lives, while it is a zombie and until whoever
 /// reaps it is done: what its `SIGCHLD` names as its sender's (`si_uid`).
-/// `None` for a process fwe has no record of.
+/// `None` for a process fwe has no record of. Read from the word the
+/// store keeps beside the record ([`crate::procstore::task_user`]), with
+/// no copy of the record: a reaping parent writes no page for it.
 pub fn kept_uid(pid: HostPid) -> Option<u32> {
-    read_any(pid).map(|r| r.ids[0])
+    crate::procstore::task_user(pid)
 }
 
 /// This process's ids are now `ids` ([`ProcRecord::ids`]), its

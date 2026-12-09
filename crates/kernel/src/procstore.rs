@@ -536,6 +536,14 @@ pub fn set_task_user(pid: HostPid, uid: u32) {
     }
 }
 
+/// The real user [`set_task_user`] last wrote for host pid `pid`, which
+/// every write of its record sets and [`remove`] clears with it: `None`
+/// for a pid with no record.
+pub fn task_user(pid: HostPid) -> Option<u32> {
+    let [user, _] = tasks_words(pid)?;
+    user.load(SeqCst).checked_sub(1)
+}
+
 /// This process has `n` threads.
 #[cfg_attr(
     target_os = "macos",
