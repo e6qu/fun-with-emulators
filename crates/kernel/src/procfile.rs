@@ -72,10 +72,6 @@ fn file_of<R>(fd: i32, f: impl FnOnce(&File) -> R) -> Option<R> {
 }
 
 /// Run `f` holding the registry lock (see [`crate::fork_locked`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
     let _g = REG.lock();
     f()
@@ -201,6 +197,13 @@ pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     {
         return None;
     }
+    io_of(nr, a)
+}
+
+/// [`io`], of a read with such files open.
+#[inline(never)]
+fn io_of(nr: u64, a: &[u64; 6]) -> Option<i64> {
+    use fwe_abi::nr as n;
     let fd = a[0] as i32;
     // The call's own offset, or the descriptor's position (`preadv2`'s
     // offset -1 too).

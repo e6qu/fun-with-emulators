@@ -900,9 +900,14 @@ impl Hold {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn leave() {
-    if fwe_kernel::mmgroup::group() == 0 {
-        return;
+    if fwe_kernel::mmgroup::group() != 0 {
+        leave_group();
     }
+}
+
+/// [`leave`], for a member of a group.
+#[inline(never)]
+fn leave_group() {
     let held = fwe_kernel::mmgroup::lock();
     let Some(Group { members, rx }) = group().take() else {
         fwe_kernel::mmgroup::set_group(0);

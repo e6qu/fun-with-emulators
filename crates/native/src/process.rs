@@ -263,6 +263,7 @@ static VFORK_DONE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::
 
 /// Both ends of a new pipe moved into fwe's reserved range, or both closed
 /// and the error (`EAGAIN`: the range is full).
+#[inline(never)]
 pub(crate) fn reserve_pair(fds: [i32; 2]) -> Result<[i32; 2], i32> {
     let r = fwe_kernel::fdtable::reserve(fds[0]);
     let w = fwe_kernel::fdtable::reserve(fds[1]);
@@ -300,6 +301,7 @@ pub(crate) fn reserve_pair(fds: [i32; 2]) -> Result<[i32; 2], i32> {
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
+#[inline(never)]
 pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool) -> i64 {
     let fwe_kernel::CloneArgs { flags, stack: child_stack, parent_tid, child_tid, .. } = a;
 

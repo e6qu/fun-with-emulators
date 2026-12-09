@@ -1782,6 +1782,14 @@ pub fn fork_locked(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
     if host::only_thread() {
         return fork();
     }
+    fork_holding(fork)
+}
+
+/// [`fork_locked`]'s `fork`, in a process with other threads: every lock
+/// taken, then released in both processes. Out of the fork section, as
+/// a child of a process with one thread runs none of it.
+#[inline(never)]
+fn fork_holding(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
     reaper::hold(|| {
         signalfd::hold(|| {
             specialfd::hold(|| {
@@ -2437,6 +2445,7 @@ fn append_vectored(fd: i32, iov: &[libc::iovec], offset: i64) -> isize {
 /// A write to a socket whose peer has gone raises `SIGPIPE`, unless the send
 /// said `MSG_NOSIGNAL`. fwe's sockets never let the host raise it (they are
 /// all `SO_NOSIGPIPE`, so that the flag can be honoured), so it does.
+#[inline(never)]
 fn sigpipe_for_socket(nr: u64, a: &[u64; 6]) {
     use fwe_abi::nr as n;
     const MSG_NOSIGNAL: u64 = 0x4000;
@@ -2457,6 +2466,29 @@ fn sigpipe_for_socket(nr: u64, a: &[u64; 6]) {
     }
 }
 
+/// [`blocking_call`]'s buffers the host writes for call `nr` with `a`,
+/// made writable where they are watched (`mm::host_writes`).
+#[inline(never)]
+fn host_writes_of(nr: u64, a: &[u64; 6]) {
+    use fwe_abi::nr as n;
+    match nr {
+        n::READ | n::PREAD64 | n::RECVFROM => mm::host_writes(a[1], a[2]),
+        n::READV | n::PREADV | n::PREADV2 => {
+            for v in uaccess::read_bytes(a[1], (a[2].min(uaccess::UIO_MAXIOV) * 16) as usize)
+                .unwrap_or_default()
+                .as_chunks::<16>()
+                .0
+                .iter()
+            {
+                let base = u64::from_ne_bytes(v[0..8].try_into().unwrap());
+                let len = u64::from_ne_bytes(v[8..16].try_into().unwrap());
+                mm::host_writes(base, len);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// [`blocking_syscall`]'s calls.
 ///
 /// # Safety
@@ -2473,22 +2505,7 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
     // The host writes these buffers itself: pages in them it could not
     // write become writable first (see `mm::host_writes`).
     if mm::host_writes_watched() {
-        match nr {
-            n::READ | n::PREAD64 | n::RECVFROM => mm::host_writes(a[1], a[2]),
-            n::READV | n::PREADV | n::PREADV2 => {
-                for v in uaccess::read_bytes(a[1], (a[2].min(uaccess::UIO_MAXIOV) * 16) as usize)
-                    .unwrap_or_default()
-                    .as_chunks::<16>()
-                    .0
-                    .iter()
-                {
-                    let base = u64::from_ne_bytes(v[0..8].try_into().unwrap());
-                    let len = u64::from_ne_bytes(v[8..16].try_into().unwrap());
-                    mm::host_writes(base, len);
-                }
-            }
-            _ => {}
-        }
+        host_writes_of(nr, &a);
     }
     if let Some(r) = loopdev::io(nr, &a) {
         return Some(r);

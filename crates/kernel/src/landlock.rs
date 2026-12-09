@@ -94,6 +94,7 @@ fn ruleset_key(fd: i32) -> Option<u32> {
 }
 
 /// Whether `fd` is a ruleset's descriptor.
+#[inline(never)]
 pub fn is_ruleset(fd: i32) -> bool {
     ruleset_key(fd).is_some()
 }

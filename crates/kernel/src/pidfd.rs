@@ -269,6 +269,14 @@ pub(crate) fn restore(d: &mut crate::snapshot::Dec, exec: bool) {
     let exits: HashMap<i32, i32> = (0..n).map(|_| (d.i32(), d.i32())).collect();
     *EXITS.lock().unwrap_or_else(|e| e.into_inner()) = Some(exits);
     let n = d.count(14);
+    if n != 0 {
+        restore_fds(d, exec, n);
+    }
+}
+
+/// [`restore`]'s `n` process descriptors.
+#[inline(never)]
+fn restore_fds(d: &mut crate::snapshot::Dec, exec: bool, n: usize) {
     let me = crate::host::pid();
     for _ in 0..n {
         let (fd, host, tid, nonblock, cloexec) = (d.i32(), d.i32(), d.i32(), d.bool(), d.bool());

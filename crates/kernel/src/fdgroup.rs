@@ -346,9 +346,14 @@ pub(crate) fn forked_child(shares: bool) {
             close_all(&fds);
         }
     }
-    if !active() {
-        return;
+    if active() {
+        forked_active(shares);
     }
+}
+
+/// [`forked_child`], of a parent whose table is shared.
+#[inline(never)]
+fn forked_active(shares: bool) {
     if !shares {
         held().clear();
         set(None);
@@ -886,6 +891,7 @@ impl<P: Platform> Kernel<P> {
     /// As a call starts, in a process that shares its descriptor table:
     /// the copies of what another process closed go, and the descriptors
     /// the call names that another process holds are fetched.
+    #[inline(never)]
     pub fn fds_before(&mut self, n: u64, a: &[u64; 6]) {
         if !active() {
             return;
@@ -1322,7 +1328,15 @@ fn let_go(r: &Record<Table>, n: i32, serial: u64) {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn leave() {
-    let Some(r) = active().then(record).flatten() else { return };
+    if active() {
+        leave_active();
+    }
+}
+
+/// [`leave`], for a process whose table is shared.
+#[inline(never)]
+fn leave_active() {
+    let Some(r) = record() else { return };
     let me = me();
     let mine = held().clone();
     let (heir, alone) = {

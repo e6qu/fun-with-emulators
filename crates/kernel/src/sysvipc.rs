@@ -1402,13 +1402,19 @@ pub fn attach_count(t: &mut Ipc, id: i32, p: Proc, n: i64) {
 pub fn forked_child() {
     let attached: Vec<i32> =
         ATTACHED.lock().unwrap_or_else(|e| e.into_inner()).values().map(|&(id, _)| id).collect();
-    if attached.is_empty() {
-        return;
+    if !attached.is_empty() {
+        count_attached(&attached);
     }
+}
+
+/// [`forked_child`]'s segments `attached`, each counted attached once
+/// more.
+#[inline(never)]
+fn count_attached(attached: &[i32]) {
     let Some(r) = current() else { return };
     let me = me();
     let _ = r.update(|t| {
-        for &id in &attached {
+        for &id in attached {
             attach_count(t, id, me, 1);
         }
         Ok(())
@@ -1428,9 +1434,15 @@ pub fn process_leaving(exec: bool) {
         // own to a fork child that ends.)
         if g.is_empty() { Vec::new() } else { std::mem::take(&mut *g).into_iter().collect() }
     };
-    if attached.is_empty() && !USED.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
+    if !attached.is_empty() || USED.load(std::sync::atomic::Ordering::Relaxed) {
+        leave_objects(exec, attached);
     }
+}
+
+/// [`process_leaving`], of a process that used System V IPC: its
+/// attachments `attached` let go.
+#[inline(never)]
+fn leave_objects(exec: bool, attached: Vec<(u64, (i32, u64))>) {
     let Some(r) = current() else { return };
     let me = me();
     let _ = r.update(|t| {

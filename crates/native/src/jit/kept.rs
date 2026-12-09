@@ -792,6 +792,12 @@ pub(super) fn write() {
     if new.is_empty() || k.owner != fwe_kernel::host::pid().get() {
         return;
     }
+    write_new(k, new);
+}
+
+/// [`write`]'s records `new`, of `k`.
+#[inline(never)]
+fn write_new(k: &mut Kept, new: HashMap<Part, New, Fast>) {
     let Some(build) = build_dir() else { return };
     // The directories, made as needed: the parent's first (private).
     let mkdir = |d: &[u8]| {

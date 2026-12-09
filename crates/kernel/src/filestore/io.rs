@@ -157,6 +157,13 @@ pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     if !single && !vectored {
         return None;
     }
+    io_of(nr, a, single)
+}
+
+/// [`io`], of a read or write (`single` for one buffer).
+#[inline(never)]
+fn io_of(nr: u64, a: &[u64; 6], single: bool) -> Option<i64> {
+    use fwe_abi::nr as n;
     let fd = a[0] as i32;
     let file = desc::of(fd)?;
     let write = matches!(nr, n::WRITE | n::WRITEV | n::PWRITE64 | n::PWRITEV | n::PWRITEV2);

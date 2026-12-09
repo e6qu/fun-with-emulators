@@ -159,9 +159,14 @@ pub(crate) fn for_fork(view: View) -> Result<(), i32> {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub(crate) fn forked_child(shares: bool) {
-    if !active() {
-        return;
+    if active() {
+        forked_active(shares);
     }
+}
+
+/// [`forked_child`], of a parent whose view is shared.
+#[inline(never)]
+fn forked_active(shares: bool) {
     if !shares {
         set(None);
         return;

@@ -628,7 +628,16 @@ fn kept(key: &[u8]) -> Option<Kept> {
 /// first ran, kept with the range's preparation for the next start (which
 /// writes them at once, sparing a fault each), with those kept before.
 pub fn keep_hot() {
-    for (key, pages) in fwe_kernel::lazycode::new_written_pages() {
+    let written = fwe_kernel::lazycode::new_written_pages();
+    if !written.is_empty() {
+        keep_written(written);
+    }
+}
+
+/// [`keep_hot`]'s pages `written`, by their preparations' keys.
+#[inline(never)]
+fn keep_written(written: Vec<(Vec<u8>, Vec<u64>)>) {
+    for (key, pages) in written {
         let Some(mut k) = kept(&key) else { continue };
         let before = k.hot.len();
         k.hot.extend(pages);

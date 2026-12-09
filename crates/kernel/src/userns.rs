@@ -86,10 +86,6 @@ pub(crate) static CURRENT: Mutex<Option<Arc<Chain>>> = Mutex::new(None);
 static NESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The chain from `ns` up.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub fn chain_from(ns: Option<Arc<Record<UserNs>>>) -> Chain {
     let mut out = Vec::new();
     let mut at = ns;

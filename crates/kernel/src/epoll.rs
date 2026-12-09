@@ -267,10 +267,7 @@ pub(crate) fn restore(d: &mut crate::snapshot::Dec) {
     {
         let n = d.count(1);
         let ce: Vec<bool> = (0..n).map(|_| d.bool()).collect();
-        let lists = crate::snapshot::read_fd_map(d, |d| {
-            let n = d.count(16);
-            (0..n).map(|_| (d.i32(), (d.u32(), d.u64()))).collect::<Interest>()
-        });
+        let lists = crate::snapshot::read_fd_map(d, read_interest);
         // `lists` iterates in no particular order; `ce` is in fd order. Only
         // a kqueue made here is filled: a descriptor already open at an
         // epoll number (a stale record) is left alone.
@@ -285,37 +282,57 @@ pub(crate) fn restore(d: &mut crate::snapshot::Dec) {
         // Each duplicate of a set made here, at its number.
         let n = d.count(9);
         let aliases: Vec<(i32, i32, bool)> = (0..n).map(|_| (d.i32(), d.i32(), d.bool())).collect();
-        let mut kept = Vec::new();
-        for &(fd, set, cloexec) in &aliases {
-            // SAFETY: plain host calls on descriptors this process owns; a
-            // number already open is not ours to replace.
-            let made = fresh.contains(&set)
-                && unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0
-                && unsafe { libc::dup2(set, fd) } == fd;
-            if made {
-                // SAFETY: as above.
-                unsafe {
-                    libc::fcntl(fd, libc::F_SETFD, if cloexec { libc::FD_CLOEXEC } else { 0 })
-                };
-                kept.push((fd, set));
-            }
-        }
+        let kept = if aliases.is_empty() { Vec::new() } else { duplicate(&aliases, &fresh) };
         *ALIASES.lock() = kept;
-        // Nested epoll descriptors exist by now, whatever the order.
-        for epfd in fresh {
-            for (&fd, &(events, data)) in &lists[&epfd] {
-                // SAFETY: plain host calls on the inherited descriptors.
-                let _ = unsafe {
-                    ctl_kqueue(
-                        epfd as u64,
-                        fwe_abi::epoll::EPOLL_CTL_ADD,
-                        fd as u64,
-                        (events, data),
-                    )
-                };
-            }
+        if !fresh.is_empty() {
+            register(&fresh, &lists);
         }
         interest(|m| *m = lists);
+    }
+}
+
+/// [`restore`]'s interest list of one set.
+#[cfg(not(target_os = "linux"))]
+#[inline(never)]
+fn read_interest(d: &mut crate::snapshot::Dec) -> Interest {
+    let n = d.count(16);
+    (0..n).map(|_| (d.i32(), (d.u32(), d.u64()))).collect()
+}
+
+/// [`restore`]'s duplicates `aliases` (number, set, close-on-exec) of the
+/// sets made anew, `fresh`: those made.
+#[cfg(not(target_os = "linux"))]
+#[inline(never)]
+fn duplicate(aliases: &[(i32, i32, bool)], fresh: &[i32]) -> Vec<(i32, i32)> {
+    let mut kept = Vec::new();
+    for &(fd, set, cloexec) in aliases {
+        // SAFETY: plain host calls on descriptors this process owns; a
+        // number already open is not ours to replace.
+        let made = fresh.contains(&set)
+            && unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0
+            && unsafe { libc::dup2(set, fd) } == fd;
+        if made {
+            // SAFETY: as above.
+            unsafe { libc::fcntl(fd, libc::F_SETFD, if cloexec { libc::FD_CLOEXEC } else { 0 }) };
+            kept.push((fd, set));
+        }
+    }
+    kept
+}
+
+/// [`restore`]'s sets made anew, `fresh`, each with its interest list of
+/// `lists` registered again (nested sets exist by now, whatever the
+/// order).
+#[cfg(not(target_os = "linux"))]
+#[inline(never)]
+fn register(fresh: &[i32], lists: &std::collections::HashMap<i32, Interest>) {
+    for epfd in fresh {
+        for (&fd, &(events, data)) in &lists[epfd] {
+            // SAFETY: plain host calls on the inherited descriptors.
+            let _ = unsafe {
+                ctl_kqueue(*epfd as u64, fwe_abi::epoll::EPOLL_CTL_ADD, fd as u64, (events, data))
+            };
+        }
     }
 }
 
@@ -1107,6 +1124,7 @@ pub(crate) struct Seen {
 /// edge-triggered set watches holds that much less than it last saw, and
 /// a write that refills it is an edge, though the pipe holds no more than
 /// then.
+#[inline(never)]
 pub fn read_from(fd: i32, n: u64) {
     #[cfg(target_os = "linux")]
     let _ = (fd, n);

@@ -303,10 +303,6 @@ pub(crate) fn import(
 }
 
 /// Run `f` holding the registry lock (see [`crate::fork_locked`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
     #[cfg(target_os = "linux")]
     {
@@ -607,9 +603,18 @@ mod imp {
         let n = d.count(4);
         // None saved: the registry is empty, a fork child's copy of its
         // parent's as much as a new program's.
-        if n == 0 {
-            return;
+        if n != 0 {
+            restore_saved(d, restoring, n);
         }
+    }
+
+    /// [`restore`]'s `n` descriptors saved.
+    #[inline(never)]
+    fn restore_saved(
+        d: &mut crate::snapshot::Dec,
+        restoring: crate::snapshot::Restoring,
+        n: usize,
+    ) {
         let mut reg = HashMap::new();
         // Each timer's descriptors, the first first, with their
         // close-on-exec flags.
@@ -855,10 +860,6 @@ mod imp {
         })
     }
 
-    #[cfg_attr(
-        target_os = "macos",
-        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-    )]
     pub(super) fn hold<R>(f: impl FnOnce() -> R) -> R {
         let _g = REG.lock();
         f()

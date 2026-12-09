@@ -753,10 +753,6 @@ impl Store {
     }
 
     /// [`Store::write_chain`], and the chain's last block.
-    #[cfg_attr(
-        target_os = "macos",
-        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-    )]
     fn write_chain_ends(&self, bytes: &[u8]) -> (u32, u32) {
         // Block by block, with nothing of the heap: a parent writes its
         // child's record just after the host `fork`, where every page of
@@ -946,32 +942,69 @@ pub fn free_cell(tag: u64) {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn page(tag: u64, make: Option<i32>) -> Option<&'static [Word; PAGE_WORDS]> {
-    let s = store();
-    let tags = |i: usize| -> &'static [Word; 3] { s.at(PAGE_TAGS_AT + i * PAGE_TAG) };
-    let words = |i: usize| -> &'static [Word; PAGE_WORDS] { s.at(PAGES_AT + i * PAGE_WORDS * 8) };
-    let find = || (0..PAGES).find(|&i| tags(i)[0].load(SeqCst) == tag);
-    // The process a page is kept for is there: its pid's process started
-    // when it did.
-    let kept = |i: usize| {
-        let [_, owner, start] = tags(i);
-        HostPid::new(owner.load(SeqCst) as i32)
-            .is_some_and(|o| crate::procreg::start_time(o) == Some(start.load(SeqCst)))
-    };
-    let Some(owner) = make else {
+    match make {
         // None in use: no table to look through.
-        if count(Count::Pages).load(SeqCst) == 0 {
-            return None;
-        }
-        let i = find()?;
-        if kept(i) {
-            return Some(words(i));
-        }
-        // Left by a process that is gone: free (unless taken meanwhile).
-        if tags(i)[0].compare_exchange(tag, 0, SeqCst, SeqCst).is_ok() {
-            count(Count::Pages).fetch_sub(1, SeqCst);
-        }
-        return None;
-    };
+        None if count(Count::Pages).load(SeqCst) == 0 => None,
+        None => tagged_page(tag),
+        Some(owner) => make_page(tag, owner),
+    }
+}
+
+/// Page `i` of the shared pages: its tag, the host pid it is kept for and
+/// that process's start time.
+fn page_tags(s: &'static Store, i: usize) -> &'static [Word; 3] {
+    s.at(PAGE_TAGS_AT + i * PAGE_TAG)
+}
+
+/// Page `i` of the shared pages: its words.
+fn page_words(s: &'static Store, i: usize) -> &'static [Word; PAGE_WORDS] {
+    s.at(PAGES_AT + i * PAGE_WORDS * 8)
+}
+
+/// The shared page tagged `tag`, if one is.
+fn find_page(s: &'static Store, tag: u64) -> Option<usize> {
+    (0..PAGES).find(|&i| page_tags(s, i)[0].load(SeqCst) == tag)
+}
+
+/// Whether the process shared page `i` is kept for is there: its pid's
+/// process started when it did.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn page_kept(s: &'static Store, i: usize) -> bool {
+    let [_, owner, start] = page_tags(s, i);
+    HostPid::new(owner.load(SeqCst) as i32)
+        .is_some_and(|o| crate::procreg::start_time(o) == Some(start.load(SeqCst)))
+}
+
+/// [`page`] `tag`, with some in use.
+#[inline(never)]
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn tagged_page(tag: u64) -> Option<&'static [Word; PAGE_WORDS]> {
+    let s = store();
+    let i = find_page(s, tag)?;
+    if page_kept(s, i) {
+        return Some(page_words(s, i));
+    }
+    // Left by a process that is gone: free (unless taken meanwhile).
+    if page_tags(s, i)[0].compare_exchange(tag, 0, SeqCst, SeqCst).is_ok() {
+        count(Count::Pages).fetch_sub(1, SeqCst);
+    }
+    None
+}
+
+/// [`page`] `tag`, made for host process `owner` if there is none.
+#[inline(never)]
+fn make_page(tag: u64, owner: i32) -> Option<&'static [Word; PAGE_WORDS]> {
+    let s = store();
+    let tags = |i: usize| page_tags(s, i);
+    let words = |i: usize| page_words(s, i);
+    let find = || find_page(s, tag);
+    let kept = |i: usize| page_kept(s, i);
     let start = crate::procreg::start_time(HostPid::new(owner)?)?;
     let keep_for = |i: usize| {
         tags(i)[1].store(owner as u64, SeqCst);
@@ -1075,10 +1108,6 @@ pub fn get(pid: HostPid) -> Option<Vec<u8>> {
 }
 
 /// What host pid `pid`'s entry of `kind` holds, if anything.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub fn get_of(kind: Kind, pid: HostPid) -> Option<Vec<u8>> {
     let s = store();
     let e = s.entry_of(kind, pid)?;

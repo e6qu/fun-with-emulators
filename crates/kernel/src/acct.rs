@@ -141,9 +141,14 @@ fn ticks(tv: libc::timeval) -> u64 {
 /// This process ends with Linux wait status `status`: its record, if
 /// accounting is on.
 pub fn process_ending(status: i32) {
-    if namespaces_on().load(Ordering::SeqCst) == 0 {
-        return;
+    if namespaces_on().load(Ordering::SeqCst) != 0 {
+        record_end(status);
     }
+}
+
+/// [`process_ending`], with accounting on in some namespace.
+#[inline(never)]
+fn record_end(status: i32) {
     let Some(file) = target() else { return };
     let Ok(target) = std::ffi::CString::new(file) else { return };
     let rec = record(status);

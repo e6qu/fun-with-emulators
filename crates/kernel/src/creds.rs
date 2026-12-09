@@ -213,7 +213,7 @@ pub fn publish(c: &Creds) {
     REAL_UID.store(c.uid, std::sync::atomic::Ordering::Relaxed);
     let id = Identity::of(c);
     if *IDENTITY.read().unwrap_or_else(|e| e.into_inner()) != Some(id) {
-        *IDENTITY.write().unwrap_or_else(|e| e.into_inner()) = Some(id);
+        set_identity(id);
     }
     // Compared where it is, as most calls change nothing: made anew only
     // when it changed.
@@ -226,7 +226,7 @@ pub fn publish(c: &Creds) {
             && a.scoped == crate::userns::nested()
     });
     if !same {
-        *ACCESS.write().unwrap_or_else(|e| e.into_inner()) = Some(Access::of(c));
+        set_access(c);
     }
     // Root, or `CAP_SYS_RESOURCE` or `CAP_SYS_ADMIN`, is not held to
     // `RLIMIT_NPROC`.
@@ -234,6 +234,18 @@ pub fn publish(c: &Creds) {
         c.uid == 0 || c.has(crate::caps::CAP_SYS_RESOURCE) || c.has(crate::caps::CAP_SYS_ADMIN);
     NPROC_USER
         .store(u64::from(c.uid) | u64::from(exempt) << 32, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// [`publish`]'s identity `id`, changed.
+#[inline(never)]
+fn set_identity(id: Identity) {
+    *IDENTITY.write().unwrap_or_else(|e| e.into_inner()) = Some(id);
+}
+
+/// [`publish`]'s access, that of `c`, changed.
+#[inline(never)]
+fn set_access(c: &Creds) {
+    *ACCESS.write().unwrap_or_else(|e| e.into_inner()) = Some(Access::of(c));
 }
 
 /// The real uid (low half) and whether `RLIMIT_NPROC` binds it (bit 32

@@ -3213,14 +3213,29 @@ pub fn only_thread() -> bool {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn pid() -> HostPid {
-    use std::sync::atomic::Ordering::Relaxed;
-    let p = PID.load(Relaxed);
+    let p = PID.load(std::sync::atomic::Ordering::Relaxed);
     if p != 0 {
         // SAFETY: only a pid from `getpid` (above 0) is stored.
         return unsafe { HostPid::new_unchecked(p) };
     }
+    pid_asked()
+}
+
+/// [`pid`], not kept yet: asked of the host, and kept. A fork child asks
+/// once, so it is in the fork section.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+#[inline(never)]
+fn pid_asked() -> HostPid {
+    use std::sync::atomic::Ordering::Relaxed;
     static FORGET: std::sync::Once = std::sync::Once::new();
     FORGET.call_once(|| {
+        #[cfg_attr(
+            target_os = "macos",
+            unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+        )]
         extern "C" fn forget() {
             PID.store(0, std::sync::atomic::Ordering::Relaxed);
         }

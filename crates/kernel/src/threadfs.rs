@@ -77,11 +77,7 @@ fn held() -> Vec<Vec<u8>> {
     // (With no thread holding a view of its own, the registry holds none.)
     let mut held: Vec<Vec<u8>> = Vec::new();
     if any() {
-        owners(|o| {
-            for w in o.values() {
-                held.extend(w.fs.ns_dirs());
-            }
-        });
+        held = views_held();
     }
     held.extend(crate::nsfd::held_dirs());
     held.extend(crate::fdmarks::take_held_nets());
@@ -92,6 +88,18 @@ fn held() -> Vec<Vec<u8>> {
         held.sort();
         held.dedup();
     }
+    held
+}
+
+/// [`held`]'s namespaces of the threads' own views.
+#[inline(never)]
+fn views_held() -> Vec<Vec<u8>> {
+    let mut held: Vec<Vec<u8>> = Vec::new();
+    owners(|o| {
+        for w in o.values() {
+            held.extend(w.fs.ns_dirs());
+        }
+    });
     held
 }
 
@@ -110,10 +118,6 @@ pub(crate) fn forked_child() {
 
 /// Run `f` (a host `fork`) with the registry's lock held, released in both
 /// processes (see [`crate::fork_locked`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub fn hold<R>(f: impl FnOnce() -> R) -> R {
     let _g = OWNERS.lock().unwrap_or_else(|e| e.into_inner());
     f()
@@ -283,6 +287,12 @@ pub fn take_for_child() -> Option<Fs> {
     if !any() {
         return None;
     }
+    take_own()
+}
+
+/// [`take_for_child`], with threads holding views of their own.
+#[inline(never)]
+fn take_own() -> Option<Fs> {
     let me = crate::thread::tid();
     let mut all = owners(std::mem::take);
     if !all.is_empty() {

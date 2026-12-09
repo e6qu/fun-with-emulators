@@ -1163,6 +1163,13 @@ static FLUSHES: AtomicU64 = AtomicU64::new(0);
 /// ones `cold`.
 pub fn write_map() {
     let Some(Some(dir)) = MAP_DIR.get() else { return };
+    write_map_to(dir);
+}
+
+/// [`write_map`]'s map, written in directory `dir`.
+#[cold]
+#[inline(never)]
+fn write_map_to(dir: &std::ffi::OsStr) {
     let s = state();
     let mut text = String::new();
     for b in &s.blocks {
@@ -1217,7 +1224,7 @@ pub fn write_map() {
             ));
         }
     }
-    let path = std::path::Path::new(&dir).join(format!("jit-{}.map", std::process::id()));
+    let path = std::path::Path::new(dir).join(format!("jit-{}.map", std::process::id()));
     if let Err(e) = std::fs::write(&path, text) {
         eprintln!("fwe: {}: {e}", path.display());
     }
@@ -2280,6 +2287,7 @@ fn link_call_site(s: &mut State, site: u64, call: CallSite) -> bool {
 /// no handler returned there before and it has no translation yet (a
 /// return to a place once, as a profiler's signal makes, costs the trap,
 /// not a translation).
+#[inline(never)]
 pub fn resume(pc: u64) -> Option<(u64, u64)> {
     let mut s = state_at(HOLD_GATE);
     if !s.by_g.contains_key(&pc) {

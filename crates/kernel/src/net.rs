@@ -724,6 +724,12 @@ pub fn linux_read_error(nr: u64, fd: i32, r: i64) -> i64 {
     if !reads || r != err(errno::ENOTCONN) {
         return r;
     }
+    unconnected_read_error(fd, r)
+}
+
+/// [`linux_read_error`], of a read that found `fd` not connected (`r`).
+#[inline(never)]
+fn unconnected_read_error(fd: i32, r: i64) -> i64 {
     let opt = |o: i32| {
         let mut v: libc::c_int = 0;
         let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
@@ -3280,13 +3286,19 @@ pub fn forked() {
     crate::sockfilter::forked();
     #[cfg(not(target_os = "linux"))]
     {
-        if !crate::scm::any_wanted() {
-            return;
+        if crate::scm::any_wanted() {
+            hold_askers();
         }
-        for fd in crate::sockstate::with_kept(SO_PASSCRED) {
-            for a in askers(fd) {
-                crate::scm::holds(a.asker());
-            }
+    }
+}
+
+/// [`forked`], with sockets that ask for credentials.
+#[cfg(not(target_os = "linux"))]
+#[inline(never)]
+fn hold_askers() {
+    for fd in crate::sockstate::with_kept(SO_PASSCRED) {
+        for a in askers(fd) {
+            crate::scm::holds(a.asker());
         }
     }
 }

@@ -137,6 +137,7 @@ pub fn watch(fd: i32) {
 
 /// The guest wrote to `fd`: one more write for whoever watches it
 /// exclusively, and those waiting for one are woken to try for it.
+#[inline(never)]
 pub fn wrote(fd: i32) {
     let Some(t) = table() else { return };
     if t.in_use().load(Ordering::Acquire) == 0 {

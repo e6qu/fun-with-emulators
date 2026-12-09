@@ -317,6 +317,12 @@ pub fn held_dirs() -> Vec<Vec<u8>> {
     if !KEPT.taken() {
         return Vec::new();
     }
+    kept_dirs()
+}
+
+/// [`held_dirs`], of records taken.
+#[inline(never)]
+fn kept_dirs() -> Vec<Vec<u8>> {
     kept()
         .as_ref()
         .map_or_else(Vec::new, |k| k.records.values().map(|r| r.dir().to_vec()).collect())

@@ -885,10 +885,6 @@ pub fn clear() {
 }
 
 /// Run `f` holding the record's lock (see [`crate::fork_locked`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
     let _g = record();
     f()

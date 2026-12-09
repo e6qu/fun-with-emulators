@@ -98,7 +98,13 @@ pub fn of(fd: i32) -> Option<NsRef> {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
-    crate::anonfd::refuse_io(nr, a, |fd| of(fd).is_some())
+    crate::anonfd::refuse_io(nr, a, is_ns)
+}
+
+/// Whether `fd` is a namespace's descriptor.
+#[inline(never)]
+fn is_ns(fd: i32) -> bool {
+    of(fd).is_some()
 }
 
 /// What `/proc/self/fd/<fd>` links to for a namespace descriptor.
@@ -131,6 +137,12 @@ pub(crate) fn held_dirs() -> Vec<Vec<u8>> {
     if !FDS.taken() {
         return Vec::new();
     }
+    table_dirs()
+}
+
+/// [`held_dirs`], of a table taken.
+#[inline(never)]
+fn table_dirs() -> Vec<Vec<u8>> {
     with(|m| {
         let mut v: Vec<Vec<u8>> = m.values().filter_map(|n| n.dir.clone()).collect();
         v.sort();

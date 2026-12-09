@@ -112,6 +112,7 @@ impl<T: Send + Sync + 'static> ForkLock for ForkRwLock<T> {
 }
 
 /// The locks, as [`hold`] takes them.
+#[inline(never)]
 fn locks() -> Vec<&'static dyn ForkLock> {
     use crate::*;
     let mut v: Vec<&'static dyn ForkLock> = Vec::with_capacity(59);
@@ -215,10 +216,6 @@ pub fn register<T: Send + 'static>(lock: &'static Mutex<T>) {
 }
 
 /// Run `fork` holding every lock of [`locks`], taken all at once.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub(crate) fn hold<R>(fork: impl FnOnce() -> R) -> R {
     let all = locks();
     loop {

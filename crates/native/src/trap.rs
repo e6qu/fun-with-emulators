@@ -617,6 +617,7 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
 /// The program's `ic ivau` of the line at `addr` (its stub ran it, but
 /// through `x18`, `native`): the translations made from it go
 /// ([`crate::jit::flushed`]).
+#[inline(never)]
 fn flush_line(addr: u64, native: bool) {
     let line = 4 << (crate::hwcap::CTR_EL0 & 15);
     if native {

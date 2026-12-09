@@ -321,9 +321,14 @@ pub(super) fn alive(p: (i32, u64)) -> bool {
 /// This process is ending: it holds none of its files any more, nor their
 /// locks (its descriptions' go too where no other process holds them).
 pub fn exiting() {
-    if !ANY.load(Ordering::Relaxed) {
-        return;
+    if ANY.load(Ordering::Relaxed) {
+        let_all_go();
     }
+}
+
+/// [`exiting`], of a process that held some.
+#[inline(never)]
+fn let_all_go() {
     let me = crate::sysvipc::me();
     let held = std::mem::take(&mut *HELD.lock().unwrap_or_else(|e| e.into_inner()));
     for (file, (_, kept)) in held {

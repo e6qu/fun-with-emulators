@@ -583,10 +583,6 @@ static BUSY: Mutex<()> = Mutex::new(());
 
 /// Run `f` (a host `fork`) with the reaper's locks held, released in both
 /// processes (see [`crate::fork_locked`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub fn hold<R>(f: impl FnOnce() -> R) -> R {
     let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let _notified = NOTIFIED.lock().unwrap_or_else(|e| e.into_inner());
@@ -640,9 +636,15 @@ pub fn forked_child() {
     if INITS.taken() {
         let mut inits = INITS.lock().unwrap_or_else(|e| e.into_inner());
         if inits.kq.is_some() || !inits.children.is_empty() {
-            *inits = Inits::default();
+            forget_inits(&mut inits);
         }
     }
+}
+
+/// [`forked_child`]'s `inits`, its parent's, forgotten.
+#[inline(never)]
+fn forget_inits(inits: &mut Inits) {
+    *inits = Inits::default();
 }
 
 /// This process's children that are the inits of their pid namespaces,
@@ -1293,6 +1295,7 @@ static EXIT_SIGNALS: [(std::sync::atomic::AtomicI32, std::sync::atomic::AtomicU6
 /// Child `child` (host pid) was made with exit signal `sig`: a number
 /// that is no signal (0, or past 64) tells its end with none, as Linux
 /// does.
+#[inline(never)]
 pub fn set_exit_signal(child: i32, sig: u64) {
     use std::sync::atomic::Ordering::SeqCst;
     let sig = LinuxSig::new(sig);

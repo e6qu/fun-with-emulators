@@ -736,6 +736,14 @@ pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     if !(read || write) || !fdmarks::any_marks() {
         return None;
     }
+    io_of(nr, a, write)
+}
+
+/// [`io`], of call `nr`, a read or a write (`write`), with descriptors
+/// marked.
+#[inline(never)]
+fn io_of(nr: u64, a: &[u64; 6], write: bool) -> Option<i64> {
+    use fwe_abi::nr as n;
     let fd = a[0] as i32;
     if !is_queue(fd) {
         return None;

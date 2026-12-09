@@ -67,13 +67,22 @@ fn mark_exit() {
         jit::keep_made();
     }
     if fwe_kernel::timing::on() {
-        let pages = fwe_kernel::lazycode::written();
-        fwe_kernel::timing::mark(&format!("exit: {pages} code pages written as first run"));
-        fwe_kernel::timing::mark(&format!("exit: {}", fwe_kernel::timing::calls_and_signals()));
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        if let Some(counts) = jit::counts() {
-            fwe_kernel::timing::mark(&format!("exit: {counts}"));
-        }
+        mark_exit_counts();
+    }
+}
+
+/// [`mark_exit`]'s counts, with `FWE_TIMING` on: out of the fork section
+/// (`__TEXT,__fwe_fork`), as a process that does not time them runs none
+/// of it.
+#[cold]
+#[inline(never)]
+fn mark_exit_counts() {
+    let pages = fwe_kernel::lazycode::written();
+    fwe_kernel::timing::mark(&format!("exit: {pages} code pages written as first run"));
+    fwe_kernel::timing::mark(&format!("exit: {}", fwe_kernel::timing::calls_and_signals()));
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let Some(counts) = jit::counts() {
+        fwe_kernel::timing::mark(&format!("exit: {counts}"));
     }
 }
 

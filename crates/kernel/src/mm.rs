@@ -865,10 +865,6 @@ pub(crate) fn resident(start: u64, end: u64) -> u64 {
 }
 
 /// Run `f` holding the tracking lock (see [`crate::fork_locked`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
     let _g = lock_ranges();
     f()

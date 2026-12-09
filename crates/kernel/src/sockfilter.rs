@@ -605,9 +605,14 @@ pub fn released(h: u64) {
 
 /// A `fork` child holds every socket its parent held an entry for.
 pub fn forked() {
-    if !any() {
-        return;
+    if any() {
+        hold_filtered();
     }
+}
+
+/// [`forked`], with filters attached.
+#[inline(never)]
+fn hold_filtered() {
     for h in crate::sockstate::filtered() {
         hold(h, None);
     }

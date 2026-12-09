@@ -252,6 +252,14 @@ pub fn alloc_chosen(
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn set_host(chain: &[std::sync::Arc<crate::shared::Record<PidNs>>], nums: &[i32], host: i32) {
+    if !chain.is_empty() {
+        set_host_in(chain, nums, host);
+    }
+}
+
+/// [`set_host`], in the namespaces of a `chain` that has some.
+#[inline(never)]
+fn set_host_in(chain: &[std::sync::Arc<crate::shared::Record<PidNs>>], nums: &[i32], host: i32) {
     for (r, n) in chain.iter().zip(nums) {
         let _ = r.update(|ns| {
             if let Some(e) = ns.pids.get_mut(n) {

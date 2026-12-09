@@ -201,6 +201,12 @@ impl Tracer {
         {
             return;
         }
+        self.write_call(nr, args, result);
+    }
+
+    /// [`Self::syscall`]'s line, for a call traced.
+    #[inline(never)]
+    fn write_call(&self, nr: u64, args: &[u64; 6], result: i64) {
         let mut line = call_line(nr, args);
         if (-4095..0).contains(&result) {
             let e = (-result) as i32;
@@ -234,6 +240,12 @@ impl Tracer {
         if !self.enabled || status & 0xff == 0 {
             return;
         }
+        self.write_exit_group(status, regs);
+    }
+
+    /// [`Self::exit_group`]'s line, for a status traced.
+    #[inline(never)]
+    fn write_exit_group(&self, status: u64, regs: &crate::Regs) {
         let place = |a: u64| crate::maps::place_of(a).unwrap_or_else(|| format!("{a:#x}"));
         let mut line = format!(
             "exit_group({}) = ? from {}, lr {}",
@@ -305,10 +317,6 @@ impl Tracer {
 }
 
 /// A call's name and arguments, up to its ` = `.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 fn call_line(nr: u64, args: &[u64; 6]) -> String {
     let mut line = String::with_capacity(128);
     match syscall_name(nr) {

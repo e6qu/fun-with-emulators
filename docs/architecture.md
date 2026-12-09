@@ -872,7 +872,13 @@ is a host `fork` with the kernel's locks held:
     records, `init_main`, the system calls it makes, its end) is laid out
     together, in a section of its own (`__TEXT,__fwe_fork`, by
     `link_section` on each function), and it runs none of fwe's other
-    code. A closure's code is laid out apart from the function it is
+    code. What a plain fork's child does not run (a traced child's
+    stops, a shared descriptor table's or address space's work, an init's
+    duties, a multithreaded parent's locks, `FWE_TIMING`'s counts) is in
+    functions of their own, kept out of line (`#[inline(never)]`) and out
+    of the section, each called past a cheap check that stays in it: what
+    a plain child runs lies on a few of the section's pages. A generic
+    function's copies for both backends lie in the section. A closure's code is laid out apart from the function it is
     written in, so the host `fork` is a function of its own
     (`process::host_fork`). The standard library's generic code (a map's
     or a list's drop, a hash) is laid out apart too, so the child runs it

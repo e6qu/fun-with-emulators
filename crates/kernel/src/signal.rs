@@ -848,12 +848,22 @@ impl<P: Platform> Kernel<P> {
     pub(crate) fn deliver_step(
         &mut self,
         regs: &mut Regs,
-        mut carried: Option<(u64, SigInfo)>,
+        carried: Option<(u64, SigInfo)>,
     ) -> Option<Met> {
         // Most often nothing is pending: the thread's state in one look.
         if carried.is_none() && self.settle_shared() {
             return None;
         }
+        self.deliver_found(regs, carried)
+    }
+
+    /// [`Self::deliver_step`], with a signal pending or `carried`.
+    #[inline(never)]
+    fn deliver_found(
+        &mut self,
+        regs: &mut Regs,
+        mut carried: Option<(u64, SigInfo)>,
+    ) -> Option<Met> {
         thread::wake_others_if_asked(host::WAKE_SIGNAL);
         drain_to_signalfd();
         loop {

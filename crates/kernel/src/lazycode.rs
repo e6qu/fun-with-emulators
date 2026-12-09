@@ -107,6 +107,12 @@ pub fn new_written_pages() -> Vec<(Vec<u8>, Vec<u64>)> {
     if !PAGES.taken() {
         return Vec::new();
     }
+    taken_written_pages()
+}
+
+/// [`new_written_pages`], of pages taken.
+#[inline(never)]
+fn taken_written_pages() -> Vec<(Vec<u8>, Vec<u64>)> {
     let mut pg = pages();
     let mut out = Vec::new();
     for o in &mut pg.origins {

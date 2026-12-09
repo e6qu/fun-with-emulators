@@ -154,10 +154,6 @@ impl Security {
         e.u32(self.filters);
     }
 
-    #[cfg_attr(
-        target_os = "macos",
-        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-    )]
     fn decode(d: &mut Dec) -> Security {
         let caps = [d.u64(), d.u64(), d.u64(), d.u64(), d.u64()];
         let (dumpable, ptracer, no_new_privs) = (d.u8(), d.i32(), d.bool());
@@ -217,10 +213,6 @@ impl Sched {
         }
     }
 
-    #[cfg_attr(
-        target_os = "macos",
-        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-    )]
     fn decode(d: &mut Dec) -> Sched {
         let (policy, priority, reset_on_fork) = (d.u32(), d.u32(), d.bool());
         let (runtime, deadline, period) = (d.u64(), d.u64(), d.u64());
@@ -241,10 +233,6 @@ fn put_procs(e: &mut Enc, ps: &[Proc]) {
     }
 }
 
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 fn get_procs(d: &mut Dec) -> Vec<Proc> {
     let n = d.count(12);
     // (A pid that is not one marks the record bad, and it is not taken.)
@@ -533,10 +521,6 @@ fn encode_fields(r: &Fields) -> Vec<u8> {
 static LAST_SIZE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The record of live host process `pid`.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub fn read(pid: HostPid) -> Option<ProcRecord> {
     if pid == crate::host::pid() {
         return with_held(pid, read_own(pid));
@@ -615,10 +599,6 @@ fn with_own<R>(f: impl FnOnce(&ProcRecord) -> R) -> Option<R> {
 }
 
 /// The record kept for host pid `pid`, whether or not its process lives.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 fn read_any(pid: HostPid) -> Option<ProcRecord> {
     decode(&crate::procstore::get(pid)?)
 }
@@ -1085,10 +1065,6 @@ fn change_own(f: impl Fn(&mut ProcRecord) + Send + 'static) {
 }
 
 /// This process's record with the changes [`batch`] holds back.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 fn with_held(pid: HostPid, r: Option<ProcRecord>) -> Option<ProcRecord> {
     if !BATCHING.load(std::sync::atomic::Ordering::SeqCst) {
         return r;
@@ -2170,46 +2146,74 @@ pub fn exiting(status: i32) {
     // from the record as it is now (a fork child's, just written, is none
     // this process has read).
     let ending: Option<Ending> = if BATCHING.load(std::sync::atomic::Ordering::SeqCst) {
-        read(me).map(|r| (r.start, r.lineage.into(), r.bound, r.foster))
+        ending_batched(me)
     } else if let Some((lineage, bound, foster)) = kept_line() {
         own_start()
             .filter(|s| crate::procstore::record_head::<8>(me) == Some(s.to_le_bytes()))
             .map(|start| (start, lineage.into(), bound, foster))
     } else {
-        own_start().and_then(|start| {
-            crate::procstore::get(me)
-                .and_then(|b| decode_ending(&b))
-                .filter(|&(s, ..)| s == start)
-                .map(|(s, lineage, bound, foster)| (s, lineage.into(), bound, foster))
-        })
+        ending_read(me)
     };
     if let Some((start, lineage, bound, foster)) = ending
         && crate::reaper::takes_end((me, start), &lineage, bound, foster)
         && !parent_autoreaps(&lineage)
     {
-        write_ended(&Ended {
-            pid: me,
-            start,
-            status,
-            // SAFETY: plain host call.
-            pgid: unsafe { libc::getpgrp() },
-            numbers: crate::pidns::current()
-                .iter()
-                .filter_map(|ns| Some((ns.dir().to_vec(), ns.get().number_of(me.get())?)))
-                .collect(),
-            lineage: lineage.into_owned(),
-            bound,
-            foster,
-        });
+        write_end(me, start, status, lineage, bound, foster);
     }
     // The record stays while the process is a zombie, for `/proc/<pid>`:
     // whoever reaps it, or finds it gone from the host, removes it
     // ([`reaped`], [`gone`]).
 }
 
+/// [`exiting`]'s [`Ending`] for `me`, its changes to its own record
+/// batched ([`BATCHING`]).
+#[inline(never)]
+fn ending_batched(me: HostPid) -> Option<Ending> {
+    read(me).map(|r| (r.start, r.lineage.into(), r.bound, r.foster))
+}
+
+/// [`exiting`]'s [`Ending`] for `me`, read from its record as it is now.
+#[inline(never)]
+fn ending_read(me: HostPid) -> Option<Ending> {
+    own_start().and_then(|start| {
+        crate::procstore::get(me)
+            .and_then(|b| decode_ending(&b))
+            .filter(|&(s, ..)| s == start)
+            .map(|(s, lineage, bound, foster)| (s, lineage.into(), bound, foster))
+    })
+}
+
+/// [`exiting`]: the record of how `me` ended, with status `status`, for
+/// the reaper that takes it.
+#[inline(never)]
+fn write_end(
+    me: HostPid,
+    start: u64,
+    status: i32,
+    lineage: std::borrow::Cow<'static, [Proc]>,
+    bound: Option<Proc>,
+    foster: bool,
+) {
+    write_ended(&Ended {
+        pid: me,
+        start,
+        status,
+        // SAFETY: plain host call.
+        pgid: unsafe { libc::getpgrp() },
+        numbers: crate::pidns::current()
+            .iter()
+            .filter_map(|ns| Some((ns.dir().to_vec(), ns.get().number_of(me.get())?)))
+            .collect(),
+        lineage: lineage.into_owned(),
+        bound,
+        foster,
+    });
+}
+
 /// The host reaped the children of `parent` as they ended (it ignores
 /// `SIGCHLD`, or set `SA_NOCLDWAIT`): forget those that ended, which no
 /// reaper is to take.
+#[inline(never)]
 fn forget_children(parent: HostPid) {
     for e in all_ended().into_iter().filter(|e| e.lineage.first().is_some_and(|p| p.0 == parent)) {
         take_ended(&e);

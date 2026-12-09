@@ -1663,6 +1663,12 @@ pub fn host_ranges() -> Vec<(u64, u64)> {
     if !active() {
         return Vec::new();
     }
+    ranges_of_mem()
+}
+
+/// [`host_ranges`], with 4 KiB pages in use.
+#[inline(never)]
+fn ranges_of_mem() -> Vec<(u64, u64)> {
     let m = mem();
     let mut pages = Vec::new();
     let mut last = 0;

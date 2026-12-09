@@ -77,10 +77,6 @@ pub fn set_name_of(tid: i32, name: Option<Name>) -> bool {
 
 /// Publish the names of this process's threads (`threads`, the registry
 /// held), for another process to read ([`published_name`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 fn publish_names(threads: &[Registered]) {
     let b: Vec<u8> = threads
         .iter()
@@ -837,12 +833,18 @@ fn publish_tids() {
     crate::procstore::set_own_threads(n as u32);
     let me = crate::host::pid().get();
     // Its threads take turns.
-    let mut published = PUBLISHED.lock().unwrap_or_else(|e| e.into_inner());
+    let published = PUBLISHED.lock().unwrap_or_else(|e| e.into_inner());
     // A process that never had another thread has no list; one that had
     // keeps it, with the main thread alone in it again.
     if n <= 1 && *published != me {
         return;
     }
+    publish_list(published, me);
+}
+
+/// [`publish_tids`]'s list, published by `me` with the turn `published`.
+#[inline(never)]
+fn publish_list(mut published: std::sync::MutexGuard<'_, i32>, me: i32) {
     *published = me;
     let b: Vec<u8> = ids().iter().flat_map(|t| t.get().to_ne_bytes()).collect();
     crate::procstore::put_own(crate::procstore::Kind::Threads, Some(&b));
@@ -853,10 +855,6 @@ fn publish_tids() {
 /// its number left: one thread, no list, no robust lists or names, no end.
 /// A parent does it for its child where every page it touches is mapped,
 /// of which each is a fault in the child.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub fn clear_left_for(pid: crate::ids::HostPid) {
     use crate::procstore::Kind;
     crate::procreg::forget_end(pid);
@@ -969,6 +967,10 @@ pub fn take_robust_list() -> u64 {
 
 /// The process's other threads' robust-list heads, with their tids, taken
 /// as the process ends or runs another program.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn take_others_robust() -> Vec<(i32, u64)> {
     let me = tid();
     let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1612,10 +1614,6 @@ fn own_bits(own: *const Pending) -> u64 {
 }
 
 /// Run `f` holding the thread registry lock (see [`crate::fork_locked`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
     let _g = THREADS.lock().unwrap_or_else(|e| e.into_inner());
     f()
@@ -1658,21 +1656,7 @@ pub fn register(new: NewThread) -> Arc<Pending> {
 )]
 fn register_with(new: NewThread, reused: Option<Arc<Pending>>) -> Arc<Pending> {
     let tid = new.tid;
-    if tid != tgid() {
-        let s = slack();
-        SLACK_HANDOFF.lock().unwrap_or_else(|e| e.into_inner()).push((tid, s));
-    }
-    if tid != tgid() {
-        // Its filesystem view and namespaces are its creator's.
-        crate::threadfs::started(tid);
-    }
-    // Its creator's nice value and name, as Linux's thread inherits them.
-    let name = if tid != tgid() {
-        set_thread_nice(new.id, nice_of(self::tid()));
-        name()
-    } else {
-        None
-    };
+    let name = if tid != tgid() { inherit(&new) } else { None };
     let pending = reused.unwrap_or_else(|| Arc::new(Pending::new()));
     let entry = Registered { tid, id: new.id, pending: pending.clone(), host: 0, robust: 0, name };
     let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1684,6 +1668,19 @@ fn register_with(new: NewThread, reused: Option<Arc<Pending>>) -> Arc<Pending> {
     directed_add(new.id, Arc::as_ptr(&pending));
     publish_tids();
     pending
+}
+
+/// [`register_with`], of thread `new` other than the main one: what it
+/// takes of its creator's, the calling thread's. Its name, returned.
+#[inline(never)]
+fn inherit(new: &NewThread) -> Option<Name> {
+    let s = slack();
+    SLACK_HANDOFF.lock().unwrap_or_else(|e| e.into_inner()).push((new.tid, s));
+    // Its filesystem view and namespaces are its creator's.
+    crate::threadfs::started(new.tid);
+    // Its creator's nice value and name, as Linux's thread inherits them.
+    set_thread_nice(new.id, nice_of(self::tid()));
+    name()
 }
 
 /// Thread `tid` of this process's nice value: the main thread's is the

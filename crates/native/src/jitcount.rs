@@ -274,9 +274,14 @@ pub(crate) fn write_seen() {
     }
     let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(s) = seen.as_mut() else { return };
-    if s.made.is_empty() {
-        return;
+    if !s.made.is_empty() {
+        write_made(s);
     }
+}
+
+/// [`write_seen`]'s blocks, those `s` made.
+#[inline(never)]
+fn write_made(s: &mut Seen) {
     let text: String = s.made.iter().map(|(g, h, v)| format!("{g:x} {h:x} {v:x}\n")).collect();
     let path = s.dir.join(format!("seen-{}-{}", std::process::id(), s.writes));
     if let Err(e) = std::fs::write(&path, text) {
