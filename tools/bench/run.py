@@ -48,7 +48,11 @@ The X benchmarks talk to an X server run here (XVFB, an Xvfb), the same
 one for fwe's side and the native one.
 
 Each figure is the median of several rounds: the machines are shared, and
-one round sped up or slowed down by them moves the median little.
+one round sped up or slowed down by them moves the median little. Where
+fwe's rounds and the native ones are taken in turn, the row's ratio, which
+its budget judges, is the median of each round's (fwe's round over the
+native one beside it): a runner whose speed drifts over the run slows
+both sides of a round alike.
 """
 
 import argparse
@@ -716,6 +720,7 @@ def vulkan(a, fwe, guest_env, results):
         # drifts over minutes (a native round trip of 29 us in one run, 45
         # in another), and each side's median is taken from the same span.
         results["fwe"][row], results["macOS"][row] = median_in_turn(
+            row,
             lambda: run_bench(guest[:-1], guest[-1], list(args)),
             lambda: float(subprocess.run(
                 [a.vkbench_native, *args, os.path.join(a.brew, "lib/libvulkan.1.dylib")],
@@ -754,14 +759,33 @@ def median(f, rounds=ROUNDS):
     return statistics.median(f() for _ in range(rounds))
 
 
-def median_in_turn(ours, theirs, rounds=ROUNDS):
-    """The median of `rounds` of each of two measurements, taken in turn,
-    so that both see the same span of a machine whose speed drifts."""
+# The ratio of each row whose rounds under fwe and natively were taken in
+# turn: the median of the rounds' own ratios ([`in_turn`]), which the table
+# shows and the budget judges (a runner whose speed drifts over the run
+# moves both sides of a round alike, the ratio of the two medians not).
+BY_ROUND = "fwe / macOS, round by round"
+ROUND_RATIOS = {}
+
+
+def in_turn(row, ours, theirs, fmt="{:.4g}"):
+    """Row `row`'s rounds under fwe (`ours`) and natively (`theirs`), taken
+    in turn: logged, the median of their ratios kept ([`BY_ROUND`]), and
+    each side's median returned."""
+    print(f"{row}: rounds under fwe " + ", ".join(fmt.format(t) for t in ours)
+          + ", natively " + ", ".join(fmt.format(t) for t in theirs), file=sys.stderr)
+    ROUND_RATIOS[row] = statistics.median(a / b for a, b in zip(ours, theirs))
+    return statistics.median(ours), statistics.median(theirs)
+
+
+def median_in_turn(row, ours, theirs, rounds=ROUNDS):
+    """Row `row`: the median of `rounds` of each of two measurements, taken
+    in turn ([`in_turn`]), so that both see the same span of a machine
+    whose speed drifts."""
     a, b = [], []
     for _ in range(rounds):
         a.append(ours())
         b.append(theirs())
-    return statistics.median(a), statistics.median(b)
+    return in_turn(row, a, b)
 
 
 def run_bench(prefix, bench, args):
@@ -804,9 +828,7 @@ def micro_4k(fwe, guest, native):
             a.append(run_bench(fwe, guest, args))
             b.append(run_bench([], native, args))
         row = f"{name}, 4 KiB pages ({unit})"
-        print(f"{row}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in a)
-              + ", natively " + ", ".join(f"{t:.4g}" for t in b), file=sys.stderr)
-        ours[row], theirs[row] = statistics.median(a), statistics.median(b)
+        ours[row], theirs[row] = in_turn(row, a, b)
     return ours, theirs
 
 
@@ -819,9 +841,7 @@ def micro_pair(fwe, guest, native):
         for _ in range(rounds):
             a.append(f())
             b.append(g())
-        print(f"{name}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in a)
-              + ", natively " + ", ".join(f"{t:.4g}" for t in b), file=sys.stderr)
-        return statistics.median(a), statistics.median(b)
+        return in_turn(name, a, b)
 
     runs = [("startup (ms)", lambda p, b: startup_ms_once(p + [b, "exit"]))]
     # The same with macOS's allocator chosen before fwe starts: where the
@@ -1055,6 +1075,7 @@ def macos(a):
     if a.fwe_vm:
         with open(a.fwe_vm) as f:
             results[FWE_VM] = json.load(f)["fwe"]
+    results[BY_ROUND] = ROUND_RATIOS
     write(a.out, results)
     table = render(results)
     over = over_budget(results)
@@ -1067,6 +1088,15 @@ def macos(a):
             f.write(table + "\n")
     if over:
         sys.exit("over budget: " + ", ".join(over))
+
+
+def fwe_ratio(results, row, against):
+    """Row `row`'s fwe / `against` ratio: against macOS, round by round
+    where the rounds were taken in turn ([`BY_ROUND`]); else of the two
+    figures."""
+    if against == "macOS" and row in results.get(BY_ROUND, {}):
+        return results[BY_ROUND][row]
+    return results["fwe"][row] / results[against][row]
 
 
 def over_budget(results):
@@ -1089,8 +1119,8 @@ def over_budget(results):
             continue
         if not mac:
             over.append(f"{row}: no macOS figure")
-        elif fwe / mac > budget:
-            over.append(f"{row} {fwe / mac:.1f}x > {budget}x")
+        elif fwe_ratio(results, row, "macOS") > budget:
+            over.append(f"{row} {fwe_ratio(results, row, 'macOS'):.1f}x > {budget}x")
     for row, limit in LIMITS.items():
         fwe = results["fwe"].get(row)
         if fwe is not None and fwe > limit:
@@ -1641,9 +1671,9 @@ def sound(a, fwe, results):
         print(f"sound {side}: {got}", flush=True)
 
 
-def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False):
+def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False, rounds=3):
     """Time workload `name`: command `ours` under fwe and `theirs` natively,
-    in turns, three rounds, the median of each kept. Each round starts with
+    in turns, `rounds` rounds ([`in_turn`]). Each round starts with
     the directories `fresh` empty. Both are checked to succeed and print
     the same. Then `ours` once more, traced (fwe's options go in at `at`,
     after fwe itself), its system calls counted in the log: where fwe's time
@@ -1651,7 +1681,7 @@ def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False
     share of fwe's kept with `share` ([`pcs`])."""
     times = {"fwe": [], "macOS": []}
     outs = {}
-    for _ in range(3):
+    for _ in range(rounds):
         for side, cmd in (("fwe", ours), ("macOS", theirs)):
             for d in fresh:
                 shutil.rmtree(d, ignore_errors=True)
@@ -1674,11 +1704,9 @@ def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False
             outs[side] = r.stdout
     if outs["fwe"] != outs["macOS"]:
         sys.exit(f"{name}: fwe printed {outs['fwe']!r}, macOS {outs['macOS']!r}")
-    for side in times:
-        results[side][name] = statistics.median(times[side])
-    # Each round, both sides: how far a runner's noise moves each.
-    print(f"{name}: rounds under fwe " + ", ".join(f"{t:.2f}" for t in times["fwe"])
-          + ", natively " + ", ".join(f"{t:.2f}" for t in times["macOS"]), file=sys.stderr)
+    # Each round, both sides, logged: how far a runner's noise moves each.
+    results["fwe"][name], results["macOS"][name] = in_turn(
+        name, times["fwe"], times["macOS"], "{:.2f}")
     for d in fresh:
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
@@ -1707,10 +1735,7 @@ def paired(results, name, runs, rounds=5):
     for _ in range(rounds):
         for side, run in runs.items():
             took[side].append(run())
-    print(f"{name}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in took["fwe"])
-          + ", natively " + ", ".join(f"{t:.4g}" for t in took["macOS"]), file=sys.stderr)
-    for side, figures in took.items():
-        results[side][name] = statistics.median(figures)
+    results["fwe"][name], results["macOS"][name] = in_turn(name, took["fwe"], took["macOS"])
 
 
 def large_tree_status(results, under, git, ours, theirs):
@@ -2858,7 +2883,9 @@ def workloads(a, fwe, guest_env, lua_src, results):
         at,
         profiled=True,
     )
-    workload(results, "git (s)", *script("git.sh", "/usr/bin/git", brew["git"]), fresh, at)
+    # Seven rounds: three spread its ratio over 1.2x-1.6x on CI's runners.
+    workload(results, "git (s)", *script("git.sh", "/usr/bin/git", brew["git"]), fresh, at,
+             rounds=7)
     git_commands(*script("git.sh", "/usr/bin/git", brew["git"]), fresh, root)
     # `git status` in the workload's repository, again and again: the
     # command whose share differs most.
@@ -2950,7 +2977,7 @@ def render(results):
     ]
     for row in rows:
         vals = [results[c].get(row) for c in cols]
-        ratios = [f"{results['fwe'][row] / results[c][row]:.1f}x"
+        ratios = [f"{fwe_ratio(results, row, c):.1f}x"
                   if results[c].get(row) and row in results["fwe"] else ""
                   for c in against]
         cells = ["" if v is None else f"{v:.1f}" if v >= 10 else f"{v:.2f}" for v in vals]

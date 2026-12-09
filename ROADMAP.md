@@ -235,7 +235,9 @@ for Testing on macOS, their budgets back from 4× and 3×.
   recorded beside it.
 - [x] **Each row judged on its median round:** under fwe and natively
   alike, so one round a shared runner sped up or slowed down moves a row
-  little.
+  little; a row whose rounds under fwe and natively alternate, on the
+  median of its rounds' own ratios, which a runner's drift in speed over
+  the run moves little.
 - [ ] **Judged on what fwe costs:** a multithreaded workload's CPU time
   beside its wall time.
 - [ ] **Budgets for every row with a native counterpart:** PostgreSQL,
