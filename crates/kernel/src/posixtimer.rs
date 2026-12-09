@@ -18,8 +18,7 @@
 
 use crate::uaccess;
 use fwe_abi::{err, errno};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 
 /// Timers a process can have.
 const MAX: usize = 1024;
@@ -103,6 +102,11 @@ impl Slot {
 
 static SLOTS: [Slot; MAX] = [const { Slot::new() }; MAX];
 
+/// How many of [`SLOTS`] were ever used: every slot from here on was never
+/// written, so a fork child's reset reads none of their pages (each would
+/// be a fault). Raised before a slot is used.
+static HIGH: AtomicUsize = AtomicUsize::new(0);
+
 /// How a timer tells of its expiry.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Notify {
@@ -115,7 +119,8 @@ pub(crate) struct Notify {
 }
 
 /// Each timer's notification, by id.
-pub(crate) static NOTIFY: Mutex<Vec<Option<Notify>>> = Mutex::new(Vec::new());
+pub(crate) static NOTIFY: crate::firstlock::Mutex<Vec<Option<Notify>>> =
+    crate::firstlock::Mutex::new(Vec::new());
 
 /// The timer thread's wake pipe (read, write; -1: no thread yet).
 static WAKE_R: AtomicI32 = AtomicI32::new(-1);
@@ -282,12 +287,22 @@ pub(crate) fn own_fds(out: &mut Vec<i32>) {
 
 /// In a fork child: none of the parent's timers, and no timer thread.
 pub fn forked_child() {
-    for s in &SLOTS {
-        s.used.store(false, Ordering::Release);
-        s.due.store(0, Ordering::Release);
-        s.pending.store(false, Ordering::Release);
+    // Only what is set is written (and a list never taken left alone), and
+    // only slots ever used read: a written page is a copy, a read one a
+    // fault.
+    for s in &SLOTS[..HIGH.load(Ordering::Acquire)] {
+        if s.used.load(Ordering::Acquire)
+            || s.due.load(Ordering::Acquire) != 0
+            || s.pending.load(Ordering::Acquire)
+        {
+            s.used.store(false, Ordering::Release);
+            s.due.store(0, Ordering::Release);
+            s.pending.store(false, Ordering::Release);
+        }
     }
-    notify().clear();
+    if NOTIFY.taken() {
+        notify().clear();
+    }
     for fd in [WAKE_R.swap(-1, Ordering::AcqRel), WAKE_W.swap(-1, Ordering::AcqRel)] {
         if fd >= 0 {
             // SAFETY: fwe's inherited pipe end, no longer used here.
@@ -300,12 +315,12 @@ pub fn forked_child() {
 /// `RLIMIT_SIGPENDING`'s ([`crate::thread::may_add_timer`]).
 /// Async-signal-safe.
 pub fn count() -> usize {
-    SLOTS.iter().filter(|s| s.used.load(Ordering::Acquire)).count()
+    SLOTS[..HIGH.load(Ordering::Acquire)].iter().filter(|s| s.used.load(Ordering::Acquire)).count()
 }
 
 /// At `execve`: the timers are deleted (the thread, idle, stays).
 pub fn exec() {
-    for s in &SLOTS {
+    for s in &SLOTS[..HIGH.load(Ordering::Acquire)] {
         s.used.store(false, Ordering::Release);
         s.due.store(0, Ordering::Release);
         s.pending.store(false, Ordering::Release);
@@ -442,6 +457,7 @@ impl<P: crate::Platform> crate::Kernel<P> {
             notes.resize(id + 1, None);
         }
         notes[id] = Some(n);
+        HIGH.fetch_max(id + 1, Ordering::AcqRel);
         let s = &SLOTS[id];
         s.clock.store(clk.encode(), Ordering::Release);
         s.due.store(0, Ordering::Release);

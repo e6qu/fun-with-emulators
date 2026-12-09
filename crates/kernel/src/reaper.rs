@@ -400,7 +400,7 @@ pub fn has_live_adopted(sel: Select) -> bool {
 /// The stops and continues of adopted processes not yet reported to
 /// `wait`: the latest of each, as an [`Ended`] whose status is the Linux
 /// wait status of the stop or continue.
-static CHANGES: Mutex<Vec<Ended>> = Mutex::new(Vec::new());
+static CHANGES: crate::firstlock::Mutex<Vec<Ended>> = crate::firstlock::Mutex::new(Vec::new());
 
 /// Whether Linux wait status `status` is a stop's.
 fn is_stop(status: i32) -> bool {
@@ -562,7 +562,8 @@ pub fn active() -> bool {
 }
 
 /// The adopted processes whose end the watcher has raised `SIGCHLD` for.
-static NOTIFIED: Mutex<Option<HashSet<Proc>>> = Mutex::new(None);
+static NOTIFIED: crate::firstlock::Mutex<Option<HashSet<Proc>>> =
+    crate::firstlock::Mutex::new(None);
 
 /// Host threads waiting in `wait` (0: a free slot), which the watcher and
 /// a child's stop or continue wake ([`wake_waiters`]): taken and let go
@@ -582,10 +583,6 @@ static BUSY: Mutex<()> = Mutex::new(());
 
 /// Run `f` (a host `fork`) with the reaper's locks held, released in both
 /// processes (see [`crate::fork_locked`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub fn hold<R>(f: impl FnOnce() -> R) -> R {
     let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let _notified = NOTIFIED.lock().unwrap_or_else(|e| e.into_inner());
@@ -605,22 +602,49 @@ pub fn busy<R>(f: impl FnOnce() -> R) -> R {
 /// In a process that just forked: the watcher is the parent's (its thread
 /// is not here), and so are its waiters.
 pub fn forked_child() {
-    RUNNING.store(false, SeqCst);
+    // Only what is set is written (and what was never taken left alone):
+    // a write to a page copies it into the child.
+    if RUNNING.load(SeqCst) {
+        RUNNING.store(false, SeqCst);
+    }
     // The parent's foster children are not this process's.
-    FOSTERING.store(false, SeqCst);
+    if FOSTERING.load(SeqCst) {
+        FOSTERING.store(false, SeqCst);
+    }
     // The parent's children are not this process's.
     for (pid, _) in &EXIT_SIGNALS {
-        pid.store(0, SeqCst);
+        if pid.load(SeqCst) != 0 {
+            pid.store(0, SeqCst);
+        }
     }
     for w in &WAITERS {
-        w.store(0, SeqCst);
+        if w.load(SeqCst) != 0 {
+            w.store(0, SeqCst);
+        }
     }
-    WAKING.store(0, SeqCst);
-    *NOTIFIED.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    CHANGES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    if WAKING.load(SeqCst) != 0 {
+        WAKING.store(0, SeqCst);
+    }
+    if NOTIFIED.taken() {
+        *NOTIFIED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    if CHANGES.taken() {
+        CHANGES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
     // The parent's inits are not this process's children, and its kqueue
     // is not inherited.
-    *INITS.lock().unwrap_or_else(|e| e.into_inner()) = Inits::default();
+    if INITS.taken() {
+        let mut inits = INITS.lock().unwrap_or_else(|e| e.into_inner());
+        if inits.kq.is_some() || !inits.children.is_empty() {
+            forget_inits(&mut inits);
+        }
+    }
+}
+
+/// [`forked_child`]'s `inits`, its parent's, forgotten.
+#[inline(never)]
+fn forget_inits(inits: &mut Inits) {
+    *inits = Inits::default();
 }
 
 /// This process's children that are the inits of their pid namespaces,
@@ -633,8 +657,8 @@ struct Inits {
     children: std::collections::BTreeMap<i32, Vec<u8>>,
 }
 
-static INITS: Mutex<Inits> =
-    Mutex::new(Inits { kq: None, children: std::collections::BTreeMap::new() });
+static INITS: crate::firstlock::Mutex<Inits> =
+    crate::firstlock::Mutex::new(Inits { kq: None, children: std::collections::BTreeMap::new() });
 
 /// Child `child` is the init of the pid namespace whose record is `ns`:
 /// when it ends, however it ends, the namespace ends with it at once, as
@@ -1271,6 +1295,7 @@ static EXIT_SIGNALS: [(std::sync::atomic::AtomicI32, std::sync::atomic::AtomicU6
 /// Child `child` (host pid) was made with exit signal `sig`: a number
 /// that is no signal (0, or past 64) tells its end with none, as Linux
 /// does.
+#[inline(never)]
 pub fn set_exit_signal(child: i32, sig: u64) {
     use std::sync::atomic::Ordering::SeqCst;
     let sig = LinuxSig::new(sig);

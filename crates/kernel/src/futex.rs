@@ -139,6 +139,10 @@ struct Table {
 
 impl Table {
     /// The queues, locked ([`crate::shortlock`]: held for moments).
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     fn lock(&self) -> std::sync::MutexGuard<'_, Queues> {
         crate::shortlock::lock(&self.queues)
     }
@@ -977,10 +981,6 @@ fn wait_deadline_abs(timeout: u64, realtime: bool) -> crate::uaccess::Result<Opt
 }
 
 /// Run `f` holding the wait-queue lock (see [`crate::fork_locked`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
     let _g = table().lock();
     f()
@@ -1116,6 +1116,10 @@ fn key(uaddr: u64) -> u64 {
 
 /// A fork child has none of its parent's other threads: their waits are
 /// not its own (no wake takes them).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn forked_child() {
     table().lock().clear();
 }

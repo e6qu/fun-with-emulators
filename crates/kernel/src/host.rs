@@ -361,6 +361,26 @@ pub const KILL_RELAY: libc::c_int = libc::SIGINFO;
 #[cfg(not(target_os = "macos"))]
 pub const KILL_RELAY: libc::c_int = libc::SIGKILL;
 
+/// Whether host signal `sig` is pending for this thread: blocked where it
+/// is, as in fwe's trap handler, where a stop of fwe's is served with the
+/// host's signals blocked, so what comes for it waits. Async-signal-safe.
+pub fn pending_here(sig: libc::c_int) -> bool {
+    // SAFETY: an empty set is a valid out-parameter; plain host calls.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigpending(&mut set) == 0 && libc::sigismember(&set, sig) == 1
+    }
+}
+
+/// Whether a guest's `SIGKILL` relayed by another of fwe's processes
+/// ([`KILL_RELAY`]) waits for this one, blocked ([`pending_here`]): the
+/// relay pending with its sender's note (the host's own `SIGINFO`, macOS's
+/// Ctrl-T, has none). A stop of fwe's ends for it, and the process dies
+/// once the handler it stopped in returns. Async-signal-safe.
+pub fn kill_relay_waits() -> bool {
+    pending_here(KILL_RELAY) && crate::signote::noted(KILL_RELAY)
+}
+
 /// In the handler of [`KILL_RELAY`]: whether it is a guest's `SIGKILL`
 /// relayed by an fwe process, which leaves a note first, rather than the
 /// host's own `SIGINFO` (macOS's Ctrl-T status key, a `kill -INFO`), which
@@ -467,7 +487,8 @@ pub fn unlinked(fd: i32) -> bool {
 /// [`kill_process`] and [`signal_named`]: one process, never a group or
 /// every process (no [`HostPid`] names one). A `SIGKILL` reaches an fwe
 /// process as [`KILL_RELAY`], with a note of its sender
-/// ([`kill_relayed`]). Returns 0 or a negated Linux errno.
+/// ([`kill_relayed`]), and ends a stop it is in. Returns 0 or a negated
+/// Linux errno.
 ///
 /// [`WAKE_SIGNAL`] goes only to a live fwe process (`ESRCH` otherwise):
 /// any other process takes the host's default action for it, which ends
@@ -483,7 +504,17 @@ fn kill(pid: HostPid, sig: libc::c_int) -> i64 {
             // The relay is taken only with a note of its sender: the
             // host's own SIGINFO (macOS's Ctrl-T) is no kill.
             crate::signote::note(pid, KILL_RELAY);
-            return ret(raw_kill(pid.get(), KILL_RELAY));
+            let r = ret(raw_kill(pid.get(), KILL_RELAY));
+            // One in a stop of fwe's, the relay blocked there, looks again;
+            // one stopped on the host, which leaves a caught signal pending
+            // until it is continued, is continued (a continue from one of
+            // fwe's is not the guest's: [`crate::signal::host_continued`]),
+            // as Linux's `SIGKILL` ends a stop.
+            crate::signote::nudge_stopped(pid);
+            if r == 0 && crate::procreg::host_stopped(pid) {
+                raw_kill(pid.get(), libc::SIGCONT);
+            }
+            return r;
         }
     }
     ret(raw_kill(pid.get(), sig))
@@ -907,6 +938,21 @@ pub fn host_sigset(mask: u64) -> libc::sigset_t {
 pub fn host_mask_for(mask: u64) -> libc::sigset_t {
     let taken = crate::signal::caught() | crate::signalfd::watched();
     host_sigset(mask & !(taken & !crate::signal::TTY_JOB))
+}
+
+/// Whether guest masks `a` and `b` call for the same host mask
+/// ([`host_mask_for`]): each signal they differ in is one it leaves out
+/// (one fwe's handlers take, or one not relayed, a fault's).
+pub fn same_host_mask(a: u64, b: u64) -> bool {
+    let taken = crate::signal::caught() | crate::signalfd::watched();
+    let mut differ = (a ^ b) & !(taken & !crate::signal::TTY_JOB);
+    while differ != 0 {
+        if crate::signal::relayed(u64::from(differ.trailing_zeros()) + 1) {
+            return false;
+        }
+        differ &= differ - 1;
+    }
+    true
 }
 
 /// Stop the process on the host with host stop signal `sig` (`SIGTSTP`,
@@ -3167,14 +3213,29 @@ pub fn only_thread() -> bool {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn pid() -> HostPid {
-    use std::sync::atomic::Ordering::Relaxed;
-    let p = PID.load(Relaxed);
+    let p = PID.load(std::sync::atomic::Ordering::Relaxed);
     if p != 0 {
         // SAFETY: only a pid from `getpid` (above 0) is stored.
         return unsafe { HostPid::new_unchecked(p) };
     }
+    pid_asked()
+}
+
+/// [`pid`], not kept yet: asked of the host, and kept. A fork child asks
+/// once, so it is in the fork section.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+#[inline(never)]
+fn pid_asked() -> HostPid {
+    use std::sync::atomic::Ordering::Relaxed;
     static FORGET: std::sync::Once = std::sync::Once::new();
     FORGET.call_once(|| {
+        #[cfg_attr(
+            target_os = "macos",
+            unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+        )]
         extern "C" fn forget() {
             PID.store(0, std::sync::atomic::Ordering::Relaxed);
         }

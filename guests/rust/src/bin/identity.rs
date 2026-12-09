@@ -352,6 +352,12 @@ fn sigpending_limit() {
             read(go[0], (&mut b as *mut u8).cast(), 1);
             let got = take_all(SIGRT1, 500);
             let in_order = got.iter().copied().eq(0..got.len() as i32);
+            if !in_order {
+                // What was taken, for the report: a value missing or out
+                // of its place.
+                let line = format!("child took {got:?}\n");
+                write(1, line.as_ptr().cast(), line.len());
+            }
             _exit(if in_order { got.len() as i32 } else { 255 });
         }
         close(go[0]);

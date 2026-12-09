@@ -296,7 +296,11 @@ jobs:
           export LIBX11 FWE_VULKAN_DRIVER
           # fwe's display and sound add-ons, beside fwe, which starts them.
           cargo build -p fwe-display -p fwe-sound
-          cargo test -p fwe --test guests -- display_ sound_ --skip sound_ --skip with_its_sound --nocapture
+          # One at a time: they share fwe's display, whose keyboard one
+          # window has, as the Mac's key window; a window another test
+          # opens takes it, and a key typed for a test's own window then
+          # goes with it.
+          cargo test -p fwe --test guests -- display_ sound_ --skip sound_ --skip with_its_sound --test-threads=1 --nocapture
         env:
           FWE_DISPLAY_TESTS: "1"
           FWE_SOUND_TESTS: "1"

@@ -219,7 +219,8 @@ pub fn atime_files() -> bool {
 /// The network namespaces this process's sockets are in (records'
 /// directories), with how many records name each: a namespace a socket is
 /// in lasts while it does, as Linux's sockets hold theirs.
-static NET_HELD: Mutex<BTreeMap<Vec<u8>, usize>> = Mutex::new(BTreeMap::new());
+static NET_HELD: crate::firstlock::Mutex<BTreeMap<Vec<u8>, usize>> =
+    crate::firstlock::Mutex::new(BTreeMap::new());
 
 /// A namespace came to be held by a socket, or stopped being: the
 /// process's record shows it at the call's end ([`published`]).
@@ -254,6 +255,16 @@ fn published() {
 /// The namespaces this process's sockets hold, as the process's record is
 /// about to show them: no change is left to show.
 pub(crate) fn take_held_nets() -> Vec<Vec<u8>> {
+    // (A table never taken holds none, and has not changed.)
+    if !NET_HELD.taken() {
+        return Vec::new();
+    }
+    take_nets()
+}
+
+/// [`take_held_nets`], of a table taken.
+#[inline(never)]
+fn take_nets() -> Vec<Vec<u8>> {
     let h = NET_HELD.lock().unwrap_or_else(|e| e.into_inner());
     NET_HELD_CHANGED.store(false, std::sync::atomic::Ordering::SeqCst);
     h.keys().cloned().collect()
@@ -1210,6 +1221,10 @@ pub fn load(d: &mut Dec) {
 /// The result of system call `nr` on descriptor `a[0]`, with what the
 /// host reports differently for a file that stands in for another kind
 /// made as Linux reports it: a write to `/dev/full` fails with `ENOSPC`.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn linux_result(nr: u64, a: &[u64; 6], r: i64) -> i64 {
     use fwe_abi::{err, errno, nr as n};
     let writes = matches!(nr, n::WRITE | n::WRITEV | n::PWRITE64 | n::PWRITEV | n::PWRITEV2);

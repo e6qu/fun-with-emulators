@@ -94,12 +94,17 @@ fn ruleset_key(fd: i32) -> Option<u32> {
 }
 
 /// Whether `fd` is a ruleset's descriptor.
+#[inline(never)]
 pub fn is_ruleset(fd: i32) -> bool {
     ruleset_key(fd).is_some()
 }
 
 /// A read, write or copy of a ruleset's descriptor: refused (`EINVAL`),
 /// as Linux's ruleset has neither. `None` for another descriptor.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     crate::anonfd::refuse_io(nr, a, is_ruleset)
 }

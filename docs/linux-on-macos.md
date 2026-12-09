@@ -466,9 +466,11 @@ replayed by a later mapping, and a mapped file's rewrites are written to
 each page only as it first runs
 ([architecture.md](architecture.md#kept-preparation-and-images)).
 
-fwe's own `rt_sigreturn` trampoline is `movz x8, #139; brk #0x4c58`: a
-trap, not a branch to a stub, since it outlives the program's memory (its
-stub regions included) across `execve`.
+fwe's own `rt_sigreturn` trampoline, for a handler installed without a
+restorer (glibc's), is `movz x8, #139` and a branch to a stub of its own
+that calls the gate, in a page of fwe's that outlives the program's
+memory across `execve`. The gate's return there goes on where the frame
+says by translation ([Signal return](#signal-return)).
 
 ### What is scanned
 
@@ -1643,6 +1645,17 @@ and `SIGINFO` its *kill relay*
 
 A signal ignored when fwe starts (`nohup`, a shell's background job)
 starts out ignored in the guest, as across a Linux `execve`.
+
+#### Signal return
+
+| | Linux | macOS | fwe |
+|---|---|---|---|
+| How a handler returns | `rt_sigreturn` from its restorer: every register, the mask and the alternate stack taken back from the frame | `sigreturn` of a frame the kernel itself built, checked against a token of the thread's and by signed pointers | `rt_sigreturn` through the gate, from the program's restorer or fwe's trampoline (glibc gives none) |
+| Where the program goes on | where the frame says | where the frame says | where the frame says, by translation: the place is any instruction, where a branch to it would take a register the program holds (`x16` and `x17` included), so the code there runs translated until its function returns to code that runs as it is ([jit.md](jit.md)) |
+| What goes through the host | nothing | the frame | nothing; a signal the frame's mask lets through, a place with no code to translate, and the first return to a place go back through fwe's trap, as a host signal's return |
+
+`FWE_TIMING` counts the returns gone on by translation and those through
+the trap.
 
 #### Sending a signal
 
@@ -3397,7 +3410,7 @@ the host:
 | `SIGEMT` (7), from fwe itself | the wake signal: interrupts a thread blocked in a host call so it notices a signal recorded for it | the signal it was woken for |
 | `SIGEMT` from any other process | the same: it only interrupts | nothing; an interrupted call runs again |
 | `SIGEMT` to a process that is not fwe's | never sent: its default action would end that process. fwe sends it only to a live process with an fwe record (`host::kill` refuses any other, `ESRCH`); what needs the target to answer refuses a process fwe did not start: `pidfd_getfd` and `process_vm_readv`/`writev` with `EPERM`, as for a process the caller is not allowed to trace; a signal the host lacks as under [Sending a signal](#sending-a-signal) | an error |
-| `SIGINFO` (29), from another fwe process | the kill relay, sent instead of an uncatchable `SIGKILL`: a native process kills itself with `SIGKILL`, a VM process tears its VM down first ([hypervisor.md](hypervisor.md#never-end-a-vm-process-abnormally)) | death by `SIGKILL` |
+| `SIGINFO` (29), from another fwe process | the kill relay, sent instead of an uncatchable `SIGKILL`: a native process kills itself with `SIGKILL`, a VM process tears its VM down first ([hypervisor.md](hypervisor.md#never-end-a-vm-process-abnormally)); the sender wakes a process in a stop of fwe's, which ends the stop for a relay waiting behind fwe's mask, and continues one stopped on the host, which would leave it pending | death by `SIGKILL`, stopped or not |
 | `SIGINFO` from anywhere else (`kill -INFO`, Ctrl-T) | no note came with it, so it is no relay: dropped | nothing |
 | a child killed by a host signal with no Linux number | `host::signal_to_linux` gives `SIGABRT` | a child killed by `SIGABRT` |
 | Linux's `SIGSTKFLT`, `SIGPWR` and real-time signals | never from the host; sent as under [Sending a signal](#sending-a-signal) | delivered with fwe's own `siginfo` |

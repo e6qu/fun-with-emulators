@@ -49,6 +49,16 @@ impl<T: Send + 'static> ForkLock for Mutex<T> {
     }
 }
 
+impl<T: Send + 'static> ForkLock for crate::firstlock::Mutex<T> {
+    fn try_take(&'static self) -> Option<Box<dyn Any>> {
+        match self.try_lock() {
+            Ok(g) => Some(Box::new(g)),
+            Err(std::sync::TryLockError::Poisoned(p)) => Some(Box::new(p.into_inner())),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+}
+
 /// A `RwLock` a fork's child can let go of: it gets a new lock with the
 /// same data, the copy of the parent's left as it was.
 pub(crate) struct ForkRwLock<T>(UnsafeCell<RwLock<T>>);
@@ -102,6 +112,7 @@ impl<T: Send + Sync + 'static> ForkLock for ForkRwLock<T> {
 }
 
 /// The locks, as [`hold`] takes them.
+#[inline(never)]
 fn locks() -> Vec<&'static dyn ForkLock> {
     use crate::*;
     let mut v: Vec<&'static dyn ForkLock> = Vec::with_capacity(59);
@@ -205,10 +216,6 @@ pub fn register<T: Send + 'static>(lock: &'static Mutex<T>) {
 }
 
 /// Run `fork` holding every lock of [`locks`], taken all at once.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub(crate) fn hold<R>(fork: impl FnOnce() -> R) -> R {
     let all = locks();
     loop {

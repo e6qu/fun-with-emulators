@@ -14136,6 +14136,45 @@ fn fault_frames_hold_the_syndrome() {
     assert_eq!(stdout(&out), FAULT_ESR, "{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// A handler's return to where its fault was, a thousand times
+/// (guests/c/sigresume.c), with glibc (through fwe's trampoline) and musl
+/// (through musl's restorer): every register as the frame says each time.
+/// The first return takes fwe's trap; every later one goes on by
+/// translation from the gate, without a host signal, as `FWE_TIMING`
+/// counts.
+#[test]
+fn a_handlers_return_goes_on_by_translation() {
+    for libc in [Libc::Glibc, Libc::Musl] {
+        let prog = build_c_dynamic("sigresume", libc, true);
+        let root = libc_rootfs(libc, &format!("sigresume-{libc:?}"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("--root").arg(&root).arg(&prog).env("FWE_TIMING", "1");
+        let out = run_bounded(cmd);
+        let _ = std::fs::remove_dir_all(&root);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stdout(&out),
+            "faults: 1000, rounds with every register kept: 1000\n",
+            "{libc:?}: {err}"
+        );
+        // "N returns from a signal's handler gone on by translation, M
+        // through fwe's trap".
+        let count = |after: &str| -> Option<u64> {
+            err.lines()
+                .find(|l| l.contains(after))?
+                .split(after)
+                .next()?
+                .rsplit([' ', '(', ','])
+                .next()?
+                .parse()
+                .ok()
+        };
+        let by_translation = count(" returns from a signal's handler gone on by translation");
+        let trapped = count(" through fwe's trap,");
+        assert_eq!((by_translation, trapped), (Some(999), Some(1)), "{libc:?}: {err}");
+    }
+}
+
 /// A fault's syndrome in its handler's frame, in the VM.
 #[test]
 fn hv_fault_frames_hold_the_syndrome() {
@@ -15420,7 +15459,9 @@ fn alpine_display_vulkan_through_a_loader_in_the_global_scope() {
 /// (glibc's and musl's malloc: chunks allocated before the move freed
 /// after it), code it made at run time and called through a register
 /// before the move called again after it (its call site linked to a stub
-/// that leaves for fwe's exit gate), and memory it shares with its parent
+/// that leaves for fwe's exit gate), a signal it handles before the move
+/// handled after it (glibc's handler returning through fwe's trampoline),
+/// and memory it shares with its parent
 /// stays shared; after an `execve` its own open works too, and the
 /// parent's open goes on working.
 #[test]
@@ -15447,6 +15488,7 @@ fn gpu_device_across_fork_and_exec() {
              child: pid kept, memory kept, its threads went on\n\
              child: its heap kept and goes on\n\
              child: code made at run time called before and after\n\
+             child: a signal handled before and after\n\
              exec'd child: its own open works\n\
              parent: shared memory written by the moved child\n\
              parent: child exit 0, its open works\n",
@@ -15460,6 +15502,7 @@ fn gpu_device_across_fork_and_exec() {
              child: pid kept, memory kept, its threads went on\n\
              child: its heap kept and goes on\n\
              child: code made at run time called before and after\n\
+             child: a signal handled before and after\n\
              exec'd child: its own open works\n\
              parent: shared memory written by the moved child\n\
              parent: child exit 0\n",

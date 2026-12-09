@@ -836,7 +836,8 @@ pub fn initial() -> Option<Arc<Record<Ipc>>> {
 }
 
 /// The process's IPC namespace (`None` until it is set: the initial one).
-pub(crate) static CURRENT: Mutex<Option<Arc<Record<Ipc>>>> = Mutex::new(None);
+pub(crate) static CURRENT: crate::firstlock::Mutex<Option<Arc<Record<Ipc>>>> =
+    crate::firstlock::Mutex::new(None);
 
 /// The process's namespaces are now these: its IPC namespace's record
 /// (the initial namespace's for `None`).
@@ -845,6 +846,11 @@ pub(crate) static CURRENT: Mutex<Option<Arc<Record<Ipc>>>> = Mutex::new(None);
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn activate(ipc: Option<Arc<Record<Ipc>>>) {
+    // The initial namespace again, never left (a fork child's of a
+    // process in it): nothing changes.
+    if ipc.is_none() && !CURRENT.taken() {
+        return;
+    }
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = ipc;
 }
 
@@ -1396,13 +1402,19 @@ pub fn attach_count(t: &mut Ipc, id: i32, p: Proc, n: i64) {
 pub fn forked_child() {
     let attached: Vec<i32> =
         ATTACHED.lock().unwrap_or_else(|e| e.into_inner()).values().map(|&(id, _)| id).collect();
-    if attached.is_empty() {
-        return;
+    if !attached.is_empty() {
+        count_attached(&attached);
     }
+}
+
+/// [`forked_child`]'s segments `attached`, each counted attached once
+/// more.
+#[inline(never)]
+fn count_attached(attached: &[i32]) {
     let Some(r) = current() else { return };
     let me = me();
     let _ = r.update(|t| {
-        for &id in &attached {
+        for &id in attached {
             attach_count(t, id, me, 1);
         }
         Ok(())
@@ -1416,13 +1428,21 @@ pub fn forked_child() {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn process_leaving(exec: bool) {
-    let attached: Vec<(u64, (i32, u64))> =
-        std::mem::take(&mut *ATTACHED.lock().unwrap_or_else(|e| e.into_inner()))
-            .into_iter()
-            .collect();
-    if attached.is_empty() && !USED.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
+    let attached: Vec<(u64, (i32, u64))> = {
+        let mut g = ATTACHED.lock().unwrap_or_else(|e| e.into_inner());
+        // (An empty map is not taken apart: its code would be pages of its
+        // own to a fork child that ends.)
+        if g.is_empty() { Vec::new() } else { std::mem::take(&mut *g).into_iter().collect() }
+    };
+    if !attached.is_empty() || USED.load(std::sync::atomic::Ordering::Relaxed) {
+        leave_objects(exec, attached);
     }
+}
+
+/// [`process_leaving`], of a process that used System V IPC: its
+/// attachments `attached` let go.
+#[inline(never)]
+fn leave_objects(exec: bool, attached: Vec<(u64, (i32, u64))>) {
     let Some(r) = current() else { return };
     let me = me();
     let _ = r.update(|t| {

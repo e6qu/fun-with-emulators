@@ -556,6 +556,12 @@ The mask in a handler:
   `mmap` and the like, outside `--strace`) runs with them blocked, two
   host calls fewer; a signal arriving meanwhile is delivered as the
   handler returns.
+- A fault's handler, outside a tracer, unblocks only `SIGSEGV` and
+  `SIGBUS` (a guest pointer it writes a frame through is recovered from),
+  one host call where the guest's mask would take two.
+- The gate's return from a signal's handler sets the host mask only when
+  the guest's restored mask calls for another one: the handler's own
+  signal, a fault's, is one the host mask leaves out.
 
 ### 4 KiB pages
 
@@ -649,16 +655,25 @@ flowchart TD
   through `Kernel::run_syscall` or `fwe_kernel::blocking_syscall`, as the
   trap does.
   - It leaves to the trap: a call a tracer stops at (`PTRACE_SYSCALL`),
-    any call once a seccomp filter is set, and the calls the trap runs its
-    own way (`execve`, a `clone`/`clone3` of a process or of a traced
-    thread, `wait4`, `waitid`, `pidfd_getfd`, the IPC waits,
-    `rt_sigtimedwait`).
-  - An untraced thread's `clone`/`clone3` makes the thread from the
-    block's registers, and its `exit` ends it with every host signal
-    blocked.
+    any call once a seccomp filter is set, a traced thread's
+    `clone`/`clone3` (its tracer's fork events), and the calls the trap
+    runs its own way (`execve`, `pidfd_getfd`, `rt_sigtimedwait`).
+  - An untraced thread's `clone`/`clone3` makes the thread, or the
+    process, from the block's registers. A fork's child goes into the
+    program from inside the call, its block no longer active; only the
+    parent returns through the gate. A thread's `exit` ends it with every
+    host signal blocked.
+  - `wait4`, `waitid` and the IPC waits wait without the kernel lock, as
+    the trap runs them.
   - The gate returns straight to the guest only when the call changed
-    nothing but `x0` and the mask and nothing is to be delivered;
-    otherwise it takes the trap (`brk #0x4c5a`), whose handler installs
+    nothing but `x0` and the mask and nothing is to be delivered.
+  - After an `rt_sigreturn` with nothing to deliver, the program goes on
+    where the frame says by translation (`jit::resume`): the gate leaves
+    through the exit gate's way out (`fwe_exit_gate_out`) into the
+    translation of that place, which runs until its function returns to
+    code that runs as it is. A place first returned to goes through the
+    trap once; one returned to again is translated.
+  - Otherwise it takes the trap (`brk #0x4c5a`), whose handler installs
     the block's state and delivers what is pending.
 - **Signals:** a host signal is taken at once only where the thread is in
   guest code: not in the gate's instructions, nor while the block is
@@ -856,7 +871,44 @@ is a host `fork` with the kernel's locks held:
   - The code a child runs as it starts and ends (the fork itself, its
     records, `init_main`, the system calls it makes, its end) is laid out
     together, in a section of its own (`__TEXT,__fwe_fork`, by
-    `link_section` on each function).
+    `link_section` on each function), and it runs none of fwe's other
+    code. What a plain fork's child does not run (a traced child's
+    stops, a shared descriptor table's or address space's work, an init's
+    duties, a multithreaded parent's locks, `FWE_TIMING`'s counts) is in
+    functions of their own, kept out of line (`#[inline(never)]`) and out
+    of the section, each called past a cheap check that stays in it: what
+    a plain child runs lies on a few of the section's pages. A generic
+    function's copies for both backends lie in the section. A closure's code is laid out apart from the function it is
+    written in, so the host `fork` is a function of its own
+    (`process::host_fork`). The standard library's generic code (a map's
+    or a list's drop, a hash) is laid out apart too, so the child runs it
+    only on what holds something. A release build has no unwinding code
+    (`panic = "abort"`: a panic ends the process anyway), so the code it
+    runs lies on fewer pages.
+  - It reads only what was ever used: the tables of timers and of the
+    threads' signal slots up to the highest slot ever taken.
+  - The child writes only what holds something. Its resets leave alone
+    what its parent never set: a lock never taken
+    (`crates/kernel/src/firstlock.rs`) still holds the value it was made
+    with, and the first taking of a host mutex allocates it. It keeps the
+    forking thread's pending set, counts its threads without listing them
+    (a list is made only to be published), and keeps its line of
+    ancestors, its bound and its foster flag as its parent made them
+    (they never change once the fork made them), so that it ends without
+    reading its record: it makes nothing on the heap, whose every page it
+    touched would be a fault. Its start time is the one its parent wrote
+    at the head of its record.
+  - The parent's every page written between one fork and the next is a
+    fault too (its pages are shared with the child until written). The
+    small blocks the forking thread allocates from the start of the fork
+    until it is done with it (the child's namespaces, record, limits and
+    view) come from a heap of their own (`crates/kernel/src/forkheap.rs`):
+    blocks of a power of two in bytes, packed in one region and taken
+    again by the next fork once let go, so that they lie on a few pages
+    on either side, where `malloc` gives each size pages of its own. A
+    reaping parent reads the child's real user, which its `SIGCHLD`
+    names, from the word the process store keeps beside each record
+    (`procstore::task_user`), not from a copy of the record.
   - The host's fork costs more for every page of `malloc`'s regions
     written, and for a high descriptor ([Descriptors](#descriptors)). fwe
     maps its blocks of 32 KiB and more (a program's bytes, read into
@@ -1413,6 +1465,12 @@ the kernel crate (`crates/kernel/src/signal.rs`, `thread.rs`,
   - Signals the host lacks are queued in the target's mailbox (up to 64,
     with sender, code and value) and the target woken with `SIGEMT`; its
     wake handler moves them onto its pending sets.
+  - In the order sent (`signote::drain`): one drain at a time per process
+    (one asked for meanwhile is left to the one under way, which looks
+    again), and a drain takes only what was ticketed before it began
+    looking, none behind one still being written. A sender's next signal
+    can land in an entry the look has passed; its wake brings the next
+    drain.
   - One for a thread of another process (`tgkill`, ptrace's attach) is
     queued with the thread's `Tid` and posted to that thread through a
     table of the threads' pending sets, by `Tid`, which the handler reads
@@ -1458,6 +1516,7 @@ sequenceDiagram
     participant P as parent
     S->>O: wake
     O->>O: wait for the<br/>kernel lock S keeps
+    S->>S: wait until none runs<br/>the program's code
     S->>M: note the stop
     S->>P: SIGCHLD through<br/>the parent's mailbox
     S->>M: sleep on park_word
@@ -1483,6 +1542,11 @@ sequenceDiagram
   - The stopping thread wakes the others, which then wait for the kernel
     lock it keeps (a thread in the program's code takes its wake under
     that lock, one in a host call ends the call to).
+  - It waits until none of them runs the program's code (each thread's
+    flag of `crates/native/src/quiesce.rs`), waking again any still
+    there, since Linux tells of a group stop only once every thread has
+    stopped: a parent's `wait` that saw the stop before then could see a
+    thread of it still at work.
   - It notes the stop in its mailbox (its signal, and a count of stops and
     of continues, which a `wait` takes each once) and tells its parent
     with `SIGCHLD` through the parent's mailbox.

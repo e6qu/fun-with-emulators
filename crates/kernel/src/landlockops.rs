@@ -215,6 +215,7 @@ impl<P: Platform> Kernel<P> {
 
     /// The checks of call `n` with `a`: what a descriptor it opens is
     /// withheld.
+    #[inline(never)]
     pub(crate) fn landlock_before(&self, n: u64, a: &[u64; 6]) -> Result<ll::Withheld, i32> {
         let none = ll::Withheld::default();
         match n {

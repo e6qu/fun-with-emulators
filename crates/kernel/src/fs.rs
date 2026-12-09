@@ -2555,17 +2555,26 @@ impl Fs {
 
     /// What [`Fs::share`] lets other processes see.
     pub fn shared(&self) -> Vec<u8> {
-        let mut e = crate::snapshot::Enc::new();
+        // Made with room for the last view encoded, as a fork makes one
+        // each time: no block of each size it grew through.
+        static LAST_SIZE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let mut e = crate::snapshot::Enc::with_capacity(
+            LAST_SIZE.load(std::sync::atomic::Ordering::Relaxed),
+        );
         e.bytes(self.mnt.dir());
         e.bytes(&self.proc_root);
-        let cwd = self.cwd_outside.clone().unwrap_or_else(|| to_ns(&self.proc_root, &self.cwd));
-        e.bytes(&cwd);
+        match &self.cwd_outside {
+            Some(cwd) => e.bytes(cwd),
+            None => e.bytes(&to_ns(&self.proc_root, &self.cwd)),
+        }
         for res in 0..fwe_abi::resource::RLIM_NLIMITS {
             let (soft, hard) = crate::syscalls::own_limit(res).unwrap_or((u64::MAX, u64::MAX));
             e.u64(soft);
             e.u64(hard);
         }
-        e.into_bytes()
+        let bytes = e.into_bytes();
+        LAST_SIZE.store(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+        bytes
     }
 
     /// Translate a host path to the guest path it is reached by, through
@@ -4286,10 +4295,6 @@ pub(crate) fn unpublish() {
 }
 
 /// Run `f` holding the published view's lock (see [`crate::fork_locked`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
     let _g = published();
     f()
@@ -4353,7 +4358,8 @@ pub(crate) fn thread_reused() {
 /// FIFOs [`open_fifo_unlocked`] holds open for a thread's `openat`, by
 /// fwe's descriptor: a fork child closes them, as no `openat` of its takes
 /// them.
-pub(crate) static PREOPENED: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+pub(crate) static PREOPENED: crate::firstlock::Mutex<Vec<i32>> =
+    crate::firstlock::Mutex::new(Vec::new());
 
 /// The FIFOs opened ahead, which a fork child does not keep
 /// ([`forked_child_fifos`] closes them).
@@ -4364,10 +4370,13 @@ pub(crate) fn own_fifo_fds(out: &mut Vec<i32>) {
 /// In a fork child: close the FIFOs other threads of the parent opened
 /// ahead of their `openat` ([`open_fifo_unlocked`]).
 pub(crate) fn forked_child_fifos() {
-    let fds = std::mem::take(&mut *PREOPENED.lock().unwrap_or_else(|e| e.into_inner()));
-    for fd in fds {
-        // SAFETY: fwe's own descriptors, inherited.
-        unsafe { libc::close(fd) };
+    // (A list never taken is empty.)
+    if PREOPENED.taken() {
+        let fds = std::mem::take(&mut *PREOPENED.lock().unwrap_or_else(|e| e.into_inner()));
+        for fd in fds {
+            // SAFETY: fwe's own descriptors, inherited.
+            unsafe { libc::close(fd) };
+        }
     }
     FIFO.with(|f| f.set(None));
 }

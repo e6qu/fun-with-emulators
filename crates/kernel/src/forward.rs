@@ -259,10 +259,15 @@ pub fn closed(fd: i32) {
 /// the parent ends or lets go, with a thread of its own.
 pub fn forked_child() {
     KQ.store(-1, SeqCst);
-    let mut l = LISTENERS.lock().unwrap_or_else(|e| e.into_inner());
-    if l.is_empty() {
-        return;
+    let l = LISTENERS.lock().unwrap_or_else(|e| e.into_inner());
+    if !l.is_empty() {
+        listen_again(l);
     }
+}
+
+/// [`forked_child`]'s listeners `l`, its parent's, none of them its own.
+#[inline(never)]
+fn listen_again(mut l: std::sync::MutexGuard<'_, Vec<Listener>>) {
     for x in l.iter_mut() {
         x.owned = false;
     }

@@ -44,9 +44,14 @@ pub fn hidden(id: (u64, u64)) -> bool {
 
 /// The process ends: its hidden names go.
 pub fn exiting() {
-    if !ANY.load(Ordering::Relaxed) {
-        return;
+    if ANY.load(Ordering::Relaxed) {
+        unlink_all();
     }
+}
+
+/// [`exiting`], of a process that made some.
+#[inline(never)]
+fn unlink_all() {
     for (_, path, _) in names().drain(..) {
         // SAFETY: a NUL-terminated host path of a file fwe made.
         unsafe { libc::unlink(path.as_ptr()) };

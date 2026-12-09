@@ -724,6 +724,12 @@ pub fn linux_read_error(nr: u64, fd: i32, r: i64) -> i64 {
     if !reads || r != err(errno::ENOTCONN) {
         return r;
     }
+    unconnected_read_error(fd, r)
+}
+
+/// [`linux_read_error`], of a read that found `fd` not connected (`r`).
+#[inline(never)]
+fn unconnected_read_error(fd: i32, r: i64) -> i64 {
     let opt = |o: i32| {
         let mut v: libc::c_int = 0;
         let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
@@ -3280,15 +3286,31 @@ pub fn forked() {
     crate::sockfilter::forked();
     #[cfg(not(target_os = "linux"))]
     {
-        if !crate::scm::any_wanted() {
-            return;
-        }
-        for fd in crate::sockstate::with_kept(SO_PASSCRED) {
-            for a in askers(fd) {
-                crate::scm::holds(a.asker());
-            }
+        if crate::scm::any_wanted() {
+            hold_askers();
         }
     }
+}
+
+/// [`forked`], with sockets that ask for credentials.
+#[cfg(not(target_os = "linux"))]
+#[inline(never)]
+fn hold_askers() {
+    for fd in crate::sockstate::with_kept(SO_PASSCRED) {
+        for a in askers(fd) {
+            crate::scm::holds(a.asker());
+        }
+    }
+}
+
+/// In a process about to fork: what [`forked`] asks in the child (whether
+/// any socket is filtered, whether any asks for credentials) asked here,
+/// the records it reads opened and the answers kept, so that the child,
+/// whose every page written is a copy, opens and maps neither again.
+pub fn before_fork() {
+    crate::sockfilter::any();
+    #[cfg(not(target_os = "linux"))]
+    crate::scm::any_wanted();
 }
 
 /// Unix socket `fd` asks for credentials (`on`), or no longer does: a

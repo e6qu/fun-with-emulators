@@ -58,7 +58,8 @@ use crate::shared::Record;
 use fwe_abi::errno;
 use std::sync::{Arc, Mutex};
 
-pub(crate) static CURRENT: Mutex<Option<Arc<Record<Net>>>> = Mutex::new(None);
+pub(crate) static CURRENT: crate::firstlock::Mutex<Option<Arc<Record<Net>>>> =
+    crate::firstlock::Mutex::new(None);
 
 thread_local! {
     /// This thread's own network namespace, when it has its own
@@ -154,6 +155,11 @@ pub fn set_thread(net: Option<Option<Arc<Record<Net>>>>) {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn set_current(net: Option<Arc<Record<Net>>>) {
+    // The initial namespace again, never left (a fork child's of a
+    // process in it): nothing changes.
+    if net.is_none() && !CURRENT.taken() {
+        return;
+    }
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = net;
 }
 
@@ -1465,9 +1471,17 @@ mod tests {
     /// The host's sockets behind fwe's ports are an IPv4 one at its
     /// loopback, or an IPv6 one at the IPv4-mapped loopback: the probe of
     /// a mapping's host port, a bind of IPv4's, meets either, and an IPv4
-    /// client reaches the IPv6 one.
+    /// client reaches the IPv6 one. In a process of its own: a process
+    /// another test starts holds a copy of the listener until it execs,
+    /// and the port is checked free once the test closes its own.
     #[test]
     fn an_ipv4_probe_meets_a_socket_at_the_mapped_loopback() {
+        if !crate::alone::in_own_process(
+            module_path!(),
+            "an_ipv4_probe_meets_a_socket_at_the_mapped_loopback",
+        ) {
+            return;
+        }
         let (mut hb, len) = host_address(true, false);
         set_mapped_loopback(&mut hb);
         // SAFETY: plain host calls on sockets of the test's own, closed

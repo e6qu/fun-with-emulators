@@ -7,8 +7,6 @@
 //! once the thread that gave it has gone, which its Mach thread port,
 //! dead then, tells.
 
-use std::sync::Mutex;
-
 /// A pair of stacks a thread gave as it ended: the gate's mapping (its
 /// block at the start), the signal stack, and the thread's port.
 struct Spare {
@@ -17,7 +15,8 @@ struct Spare {
     port: u32,
 }
 
-static SPARES: Mutex<Vec<Spare>> = Mutex::new(Vec::new());
+static SPARES: fwe_kernel::firstlock::Mutex<Vec<Spare>> =
+    fwe_kernel::firstlock::Mutex::new(Vec::new());
 
 unsafe extern "C" {
     static mach_task_self_: u32;
@@ -56,5 +55,8 @@ pub fn give(gate: u64, alt: u64) {
 /// In a fork child: the parent's threads' ports name nothing here, and
 /// their stacks are the parent's to give (the child's copies stay unused).
 pub fn forked() {
-    SPARES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    // (A list never taken is empty.)
+    if SPARES.taken() {
+        SPARES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }

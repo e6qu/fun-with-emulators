@@ -14,7 +14,6 @@ use crate::{Kernel, Platform, uaccess};
 use fwe_abi::clone::*;
 use fwe_abi::{err, errno};
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// A namespace a descriptor names.
@@ -38,7 +37,8 @@ const NS_GET_MNTNS_ID: u64 = 0x8008_b705;
 /// The device nsfs's files are on.
 pub const NSFS_DEV: (u32, u32) = (0, 4);
 
-pub(crate) static FDS: Mutex<Option<HashMap<u32, NsRef>>> = Mutex::new(None);
+pub(crate) static FDS: crate::firstlock::Mutex<Option<HashMap<u32, NsRef>>> =
+    crate::firstlock::Mutex::new(None);
 static NEXT: AtomicU32 = AtomicU32::new(1);
 
 fn with<R>(f: impl FnOnce(&mut HashMap<u32, NsRef>) -> R) -> R {
@@ -93,8 +93,18 @@ pub fn of(fd: i32) -> Option<NsRef> {
 
 /// A read, write or copy of a namespace descriptor: refused (`EINVAL`),
 /// as nsfs has neither. `None` for another descriptor.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
-    crate::anonfd::refuse_io(nr, a, |fd| of(fd).is_some())
+    crate::anonfd::refuse_io(nr, a, is_ns)
+}
+
+/// Whether `fd` is a namespace's descriptor.
+#[inline(never)]
+fn is_ns(fd: i32) -> bool {
+    of(fd).is_some()
 }
 
 /// What `/proc/self/fd/<fd>` links to for a namespace descriptor.
@@ -123,6 +133,16 @@ pub fn closed(fd: i32) {
 /// The namespaces this process's namespace descriptors hold (records'
 /// directories): a namespace lasts while a descriptor of it is open.
 pub(crate) fn held_dirs() -> Vec<Vec<u8>> {
+    // (A table never taken holds none.)
+    if !FDS.taken() {
+        return Vec::new();
+    }
+    table_dirs()
+}
+
+/// [`held_dirs`], of a table taken.
+#[inline(never)]
+fn table_dirs() -> Vec<Vec<u8>> {
     with(|m| {
         let mut v: Vec<Vec<u8>> = m.values().filter_map(|n| n.dir.clone()).collect();
         v.sort();

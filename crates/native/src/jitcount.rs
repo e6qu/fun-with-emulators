@@ -136,7 +136,7 @@ struct Seen {
 /// own `x16` and `x17` (a record is taken only where all three are its).
 type Block = (u64, u64, u64);
 
-static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+static SEEN: fwe_kernel::firstlock::Mutex<Option<Seen>> = fwe_kernel::firstlock::Mutex::new(None);
 static SEEN_READ: OnceLock<bool> = OnceLock::new();
 /// Of the blocks made, by origin: those an earlier process made at the
 /// same address, and those it made of the same words elsewhere.
@@ -263,12 +263,25 @@ pub(crate) fn seen(
 
 /// Add the blocks this process made since it last did to the directory
 /// `FWE_JIT_SEEN` names: as it ends, and before it replaces its program.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub(crate) fn write_seen() {
-    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(s) = seen.as_mut() else { return };
-    if s.made.is_empty() {
+    // (Counts never taken are none.)
+    if !SEEN.taken() {
         return;
     }
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(s) = seen.as_mut() else { return };
+    if !s.made.is_empty() {
+        write_made(s);
+    }
+}
+
+/// [`write_seen`]'s blocks, those `s` made.
+#[inline(never)]
+fn write_made(s: &mut Seen) {
     let text: String = s.made.iter().map(|(g, h, v)| format!("{g:x} {h:x} {v:x}\n")).collect();
     let path = s.dir.join(format!("seen-{}-{}", std::process::id(), s.writes));
     if let Err(e) = std::fs::write(&path, text) {

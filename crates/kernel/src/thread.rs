@@ -77,10 +77,6 @@ pub fn set_name_of(tid: i32, name: Option<Name>) -> bool {
 
 /// Publish the names of this process's threads (`threads`, the registry
 /// held), for another process to read ([`published_name`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 fn publish_names(threads: &[Registered]) {
     let b: Vec<u8> = threads
         .iter()
@@ -121,6 +117,16 @@ pub fn published_name(pid: HostPid, t: Tid) -> Option<Name> {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn init_main(pid: i32) {
+    init_main_left(pid, false);
+}
+
+/// [`init_main`] in a fork child whose parent cleared what an earlier
+/// process of its pid left ([`clear_left_for`]) if `cleared`.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub fn init_main_left(pid: i32, cleared: bool) {
     // The calling thread's name, which the child's one thread keeps.
     let name = name();
     TGID.store(pid, Ordering::SeqCst);
@@ -128,15 +134,19 @@ pub fn init_main(pid: i32) {
     ID.with(|t| t.set(0));
     // An end status and a thread list left by an earlier process of this
     // number.
-    crate::procreg::forget_end(crate::host::pid());
-    forget_published();
-    // The calling thread's own set goes with the registry: handlers post
-    // to the process's from now on, and what landed in it before is moved
-    // there (none lands in it while it is emptied).
+    if !cleared {
+        clear_left_for(crate::host::pid());
+    }
+    if ROBUST.taken() {
+        ROBUST.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    // The calling thread's own set is emptied: handlers post to the
+    // process's from now on, and what landed in it before is moved there
+    // (none lands in it while it is emptied).
     let own = HOT.with(|h| h.own.replace(std::ptr::null()));
     std::sync::atomic::compiler_fence(Ordering::SeqCst);
     if !own.is_null() {
-        // SAFETY: the registry, cleared below, still holds the set.
+        // SAFETY: the registry still holds the set.
         let own = unsafe { &*own };
         for s in 1..=signal::NSIG {
             while let Some(i) = own.take(s) {
@@ -144,12 +154,27 @@ pub fn init_main(pid: i32) {
             }
         }
     }
-    THREADS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    // The parent's threads are none of the child's.
-    for d in &DIRECTED {
-        d.tid.store(0, Ordering::Release);
-        d.readers.store(0, Ordering::Release);
-        d.pending.store(std::ptr::null_mut(), Ordering::Release);
+    // The calling thread's set, emptied above, is its own again: one
+    // made anew would write `malloc`'s pages, and the old one's free too.
+    let reused = {
+        let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = threads.iter().position(|r| std::ptr::eq(Arc::as_ptr(&r.pending), own));
+        let reused = mine.map(|i| threads.swap_remove(i).pending);
+        threads.clear();
+        reused
+    };
+    // The parent's threads are none of the child's. (Only slots in use
+    // are written, and only those ever taken read: a written page is a
+    // copy, a read one a fault.)
+    for d in &DIRECTED[..DIRECTED_HIGH.load(Ordering::Acquire)] {
+        if d.tid.load(Ordering::Acquire) != 0
+            || d.readers.load(Ordering::Acquire) != 0
+            || !d.pending.load(Ordering::Acquire).is_null()
+        {
+            d.tid.store(0, Ordering::Release);
+            d.readers.store(0, Ordering::Release);
+            d.pending.store(std::ptr::null_mut(), Ordering::Release);
+        }
     }
     forget_wait_pipes();
     crate::procstore::forked_child_holds();
@@ -167,7 +192,7 @@ pub fn init_main(pid: i32) {
     crate::scm::forked_child();
     #[cfg(not(target_os = "linux"))]
     crate::forward::forked_child();
-    register_current();
+    register_current_with(reused);
     if name.is_some() {
         set_name_of(pid, name);
     }
@@ -648,6 +673,7 @@ fn wait_timer() -> i32 {
 pub fn forked() {
     PROCESS.clear();
     crate::signote::job_reset();
+    crate::signote::forked();
     crate::procstore::not_busy();
     with_own(Pending::clear);
     // The parent's other threads' sets are not the child's. Only entries
@@ -658,9 +684,14 @@ pub fn forked() {
             q.state.store(0, Ordering::Release);
         }
     }
-    POOL_USED.store(0, Ordering::Relaxed);
-    COUNT.store(0, Ordering::Relaxed);
-    HELD.store(false, Ordering::Relaxed);
+    for (word, none) in [(&POOL_USED, 0), (&COUNT, 0)] {
+        if word.load(Ordering::Relaxed) != none {
+            word.store(none, Ordering::Relaxed);
+        }
+    }
+    if HELD.load(Ordering::Relaxed) {
+        HELD.store(false, Ordering::Relaxed);
+    }
     crate::acct::forked_child();
     crate::aio::forget_all();
     // A restricted process's child is in its domain: it says so.
@@ -785,33 +816,52 @@ static TIDS_ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
-fn publish_tids(tids: &[Tid]) {
+fn publish_tids() {
     if TIDS_ENDED.load(Ordering::SeqCst) {
         return;
     }
-    // How many, for `RLIMIT_NPROC`.
-    crate::procstore::set_own_threads(tids.len() as u32);
+    // How many, for `RLIMIT_NPROC`: counted, the list made only to be
+    // published (a fork child's first allocation would be its list of
+    // one, every page of the host allocator's it touches a fault).
+    let main = Tid::main_of(crate::host::pid());
+    let n = 1 + THREADS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|r| r.id != main)
+        .count();
+    crate::procstore::set_own_threads(n as u32);
     let me = crate::host::pid().get();
     // Its threads take turns.
-    let mut published = PUBLISHED.lock().unwrap_or_else(|e| e.into_inner());
+    let published = PUBLISHED.lock().unwrap_or_else(|e| e.into_inner());
     // A process that never had another thread has no list; one that had
     // keeps it, with the main thread alone in it again.
-    if tids.len() <= 1 && *published != me {
+    if n <= 1 && *published != me {
         return;
     }
+    publish_list(published, me);
+}
+
+/// [`publish_tids`]'s list, published by `me` with the turn `published`.
+#[inline(never)]
+fn publish_list(mut published: std::sync::MutexGuard<'_, i32>, me: i32) {
     *published = me;
-    let b: Vec<u8> = tids.iter().flat_map(|t| t.get().to_ne_bytes()).collect();
+    let b: Vec<u8> = ids().iter().flat_map(|t| t.get().to_ne_bytes()).collect();
     crate::procstore::put_own(crate::procstore::Kind::Threads, Some(&b));
 }
 
-/// This process starts (or is a fork's child): a list its pid's earlier
-/// process left is not its own.
-pub(crate) fn forget_published() {
-    crate::procstore::set_own_threads(1);
-    crate::procstore::put_own(crate::procstore::Kind::Threads, None);
-    crate::procstore::put_own(crate::procstore::Kind::Robust, None);
-    crate::procstore::put_own(crate::procstore::Kind::ThreadNames, None);
-    ROBUST.lock().unwrap_or_else(|e| e.into_inner()).clear();
+/// What host process `pid` (this one, or a parent's child, just forked and
+/// waiting to go on) shows of its threads is none an earlier process of
+/// its number left: one thread, no list, no robust lists or names, no end.
+/// A parent does it for its child where every page it touches is mapped,
+/// of which each is a fault in the child.
+pub fn clear_left_for(pid: crate::ids::HostPid) {
+    use crate::procstore::Kind;
+    crate::procreg::forget_end(pid);
+    crate::procstore::set_threads_of(pid, 1);
+    for kind in [Kind::Threads, Kind::Robust, Kind::ThreadNames] {
+        crate::procstore::clear_for(kind, pid);
+    }
 }
 
 /// A new thread's numbers ([`alloc_tid`]).
@@ -894,6 +944,10 @@ pub fn clear_child_tid() -> u64 {
 /// Record this thread's robust-futex list (`set_robust_list`): for its
 /// process's other threads in its registry entry, for other processes in
 /// the shared record ([`publish_robust`]).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn set_robust_list(head: u64, len: u64) {
     ROBUST_LIST.with(|c| c.set((head, len)));
     let me = tid();
@@ -917,6 +971,10 @@ pub fn take_robust_list() -> u64 {
 
 /// The process's other threads' robust-list heads, with their tids, taken
 /// as the process ends or runs another program.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn take_others_robust() -> Vec<(i32, u64)> {
     let me = tid();
     let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
@@ -938,9 +996,14 @@ pub fn robust_list_of(tid: i32) -> Option<u64> {
 // which only it writes, as ([`Tid`], head) pairs.
 
 /// The heads this process published, by id.
-pub(crate) static ROBUST: Mutex<Vec<(i32, u64)>> = Mutex::new(Vec::new());
+pub(crate) static ROBUST: crate::firstlock::Mutex<Vec<(i32, u64)>> =
+    crate::firstlock::Mutex::new(Vec::new());
 
 /// Record thread `t`'s robust-list head (0: none).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 fn publish_robust(t: Tid, head: u64) {
     let id = t.get();
     let mut heads = ROBUST.lock().unwrap_or_else(|e| e.into_inner());
@@ -1354,10 +1417,16 @@ impl Pending {
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
     fn clear(&self) {
-        uncount(u64::from(self.bits.swap(0, Ordering::AcqRel).count_ones()));
+        // Only what holds something is written: in a fork child each page
+        // written is a copy of the parent's.
+        if self.bits.load(Ordering::Acquire) != 0 {
+            uncount(u64::from(self.bits.swap(0, Ordering::AcqRel).count_ones()));
+        }
         // (In a fork child, a slot another thread of the parent held.)
         for state in &self.state {
-            state.store(EMPTY, Ordering::SeqCst);
+            if state.load(Ordering::SeqCst) != EMPTY {
+                state.store(EMPTY, Ordering::SeqCst);
+            }
         }
         let me = self.id();
         for q in used_pool() {
@@ -1553,10 +1622,6 @@ fn own_bits(own: *const Pending) -> u64 {
 }
 
 /// Run `f` holding the thread registry lock (see [`crate::fork_locked`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
     let _g = THREADS.lock().unwrap_or_else(|e| e.into_inner());
     f()
@@ -1565,7 +1630,16 @@ pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
 /// Register the calling host thread as guest thread [`tid`], so signals can
 /// be directed at it. Called when a guest thread starts.
 pub fn register_current() {
-    let pending = register(NewThread { tid: tid(), id: id() });
+    register_current_with(None);
+}
+
+/// [`register_current`], with the set `reused` if one is given.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn register_current_with(reused: Option<Arc<Pending>>) {
+    let pending = register_with(NewThread { tid: tid(), id: id() }, reused);
     adopt(&pending);
     // SAFETY: plain host call.
     set_host_thread(&pending, unsafe { libc::pthread_self() });
@@ -1580,23 +1654,18 @@ pub fn register_current() {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn register(new: NewThread) -> Arc<Pending> {
+    register_with(new, None)
+}
+
+/// [`register`], its pending set `reused` if one is given (empty).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn register_with(new: NewThread, reused: Option<Arc<Pending>>) -> Arc<Pending> {
     let tid = new.tid;
-    if tid != tgid() {
-        let s = slack();
-        SLACK_HANDOFF.lock().unwrap_or_else(|e| e.into_inner()).push((tid, s));
-    }
-    if tid != tgid() {
-        // Its filesystem view and namespaces are its creator's.
-        crate::threadfs::started(tid);
-    }
-    // Its creator's nice value and name, as Linux's thread inherits them.
-    let name = if tid != tgid() {
-        set_thread_nice(new.id, nice_of(self::tid()));
-        name()
-    } else {
-        None
-    };
-    let pending = Arc::new(Pending::new());
+    let name = if tid != tgid() { inherit(&new) } else { None };
+    let pending = reused.unwrap_or_else(|| Arc::new(Pending::new()));
     let entry = Registered { tid, id: new.id, pending: pending.clone(), host: 0, robust: 0, name };
     let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
     threads.push(entry);
@@ -1605,8 +1674,21 @@ pub fn register(new: NewThread) -> Arc<Pending> {
     }
     drop(threads);
     directed_add(new.id, Arc::as_ptr(&pending));
-    publish_tids(&ids());
+    publish_tids();
     pending
+}
+
+/// [`register_with`], of thread `new` other than the main one: what it
+/// takes of its creator's, the calling thread's. Its name, returned.
+#[inline(never)]
+fn inherit(new: &NewThread) -> Option<Name> {
+    let s = slack();
+    SLACK_HANDOFF.lock().unwrap_or_else(|e| e.into_inner()).push((new.tid, s));
+    // Its filesystem view and namespaces are its creator's.
+    crate::threadfs::started(new.tid);
+    // Its creator's nice value and name, as Linux's thread inherits them.
+    set_thread_nice(new.id, nice_of(self::tid()));
+    name()
 }
 
 /// Thread `tid` of this process's nice value: the main thread's is the
@@ -1699,7 +1781,7 @@ pub fn unregister(pending: &Arc<Pending>) {
         directed_remove(id);
         crate::threadfs::forget(tid);
     }
-    publish_tids(&ids());
+    publish_tids();
 }
 
 /// Forget the calling thread's registration as it exits.
@@ -1716,7 +1798,7 @@ pub fn unregister_current() {
         publish_names(&threads);
     }
     drop(threads);
-    publish_tids(&ids());
+    publish_tids();
     if tid() != tgid() {
         publish_robust(id(), 0);
     }
@@ -1760,10 +1842,16 @@ static DIRECTED: [Directed; DIRECTED_SLOTS] = [const {
     }
 }; DIRECTED_SLOTS];
 
+/// How many of [`DIRECTED`]'s slots were ever taken: every slot from here
+/// on was never written, so a fork child's reset reads none of their pages
+/// (each would be a fault). Raised before a slot is taken.
+static DIRECTED_HIGH: AtomicUsize = AtomicUsize::new(0);
+
 fn directed_add(t: Tid, pending: *const Pending) {
     let tid = t.get();
-    for d in &DIRECTED {
+    for (i, d) in DIRECTED.iter().enumerate() {
         if d.tid.load(Ordering::Acquire) == 0 && d.readers.load(Ordering::Acquire) == 0 {
+            DIRECTED_HIGH.fetch_max(i + 1, Ordering::AcqRel);
             d.pending.store(pending as *mut Pending, Ordering::Release);
             d.host.store(0, Ordering::Release);
             if d.tid.compare_exchange(0, tid, Ordering::AcqRel, Ordering::Acquire).is_ok() {

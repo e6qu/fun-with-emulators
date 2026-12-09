@@ -323,6 +323,10 @@ fn watcher(kq: i32) {
 /// A fork child: the bundles it inherited are its parent's to hold, and
 /// it has no watcher.
 #[cfg(not(target_os = "linux"))]
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn forked_child() {
     WATCHER.store(-1, std::sync::atomic::Ordering::SeqCst);
     let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -415,6 +419,10 @@ fn settled() -> Option<&'static crate::shared::Record<Settled>> {
 /// sent that their receivers have not read are kept for them
 /// ([`Settled`]), taken out of the bundles (first kept, then taken, so a
 /// receiver reading at once finds one or the other).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn settle_pending() {
     let p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     for e in p.iter() {

@@ -1,5 +1,7 @@
 //! fwe's memory allocator: the host's (`malloc`), but for blocks of
-//! [`MAPPED_FROM`] bytes or more, each mapped on its own.
+//! [`MAPPED_FROM`] bytes or more, each mapped on its own, and for the small
+//! blocks a guest's `fork` allocates as it is made, packed in a heap of
+//! their own ([`fwe_kernel::forkheap`]).
 //!
 //! A host `fork` makes the child's copy of the parent's memory, and every
 //! page the parent has written in the host allocator's regions makes the
@@ -14,6 +16,7 @@
 //! fwe's own code allocates or frees ([`fwe_kernel::host::NoAllocation`]):
 //! that code might have been inside the host allocator.
 
+use fwe_kernel::forkheap;
 use std::alloc::{GlobalAlloc, Layout, System};
 
 /// The size from which a block is mapped on its own: the host allocator's
@@ -56,6 +59,9 @@ fn mapped(l: Layout) -> bool {
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         not_in_a_handler();
+        if let Some(p) = forkheap::alloc(l.size(), l.align()) {
+            return p;
+        }
         if !mapped(l) {
             // SAFETY: the caller's layout, as `GlobalAlloc` asks.
             return unsafe { System.alloc(l) };
@@ -68,6 +74,12 @@ unsafe impl GlobalAlloc for Allocator {
 
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
         not_in_a_handler();
+        if let Some(p) = forkheap::alloc(l.size(), l.align()) {
+            // SAFETY: a block of at least the layout's size, the caller's
+            // now; one let go before holds what it held.
+            unsafe { p.write_bytes(0, l.size()) };
+            return p;
+        }
         if !mapped(l) {
             // SAFETY: the caller's layout.
             return unsafe { System.alloc_zeroed(l) };
@@ -78,6 +90,10 @@ unsafe impl GlobalAlloc for Allocator {
 
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         not_in_a_handler();
+        if forkheap::owns(p) {
+            // SAFETY: a block the fork's heap gave for this layout.
+            return unsafe { forkheap::dealloc(p, l.size(), l.align()) };
+        }
         if !mapped(l) {
             // SAFETY: a block `System` made for this layout.
             return unsafe { System.dealloc(p, l) };
@@ -90,7 +106,10 @@ unsafe impl GlobalAlloc for Allocator {
         not_in_a_handler();
         // SAFETY: the caller's layout and size, as `GlobalAlloc` asks.
         let new = unsafe { Layout::from_size_align_unchecked(size, l.align()) };
-        if !mapped(l) && !mapped(new) {
+        if forkheap::owns(p) && forkheap::holds(l.size(), l.align(), size) {
+            return p;
+        }
+        if !forkheap::owns(p) && !mapped(l) && !mapped(new) {
             // SAFETY: a block `System` made for `l`.
             return unsafe { System.realloc(p, l, size) };
         }

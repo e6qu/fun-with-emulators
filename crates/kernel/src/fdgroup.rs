@@ -223,7 +223,8 @@ static HELD: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
 /// descriptors that carry it)`, the latter out of the guest's range and
 /// not yet taken as what they stand for ([`crate::scm::receive`] does that
 /// under the kernel lock). Locked before [`HELD`].
-static ADOPTED: Mutex<Vec<(i32, u64, Vec<i32>)>> = Mutex::new(Vec::new());
+static ADOPTED: crate::firstlock::Mutex<Vec<(i32, u64, Vec<i32>)>> =
+    crate::firstlock::Mutex::new(Vec::new());
 
 /// Signalled as the server takes in what was handed over ([`ADOPTED`]).
 static ADOPTED_CAME: std::sync::Condvar = std::sync::Condvar::new();
@@ -327,6 +328,10 @@ pub(crate) fn for_fork() -> Result<(), i32> {
 /// In a fork child, as it starts: a member of its parent's table if it
 /// was made with `CLONE_FILES` (`shares`), else the owner of a table of
 /// its own (the copies its parent fetched for it).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub(crate) fn forked_child(shares: bool) {
     // The parent's server socket is the parent's, and so is what was
     // handed to it and not yet taken in.
@@ -335,12 +340,20 @@ pub(crate) fn forked_child(shares: bool) {
         // SAFETY: fwe's own descriptor, this process's copy.
         unsafe { libc::close(s) };
     }
-    for (_, _, fds) in std::mem::take(&mut *adopted()) {
-        close_all(&fds);
+    // (A list never taken is empty.)
+    if ADOPTED.taken() {
+        for (_, _, fds) in std::mem::take(&mut *adopted()) {
+            close_all(&fds);
+        }
     }
-    if !active() {
-        return;
+    if active() {
+        forked_active(shares);
     }
+}
+
+/// [`forked_child`], of a parent whose table is shared.
+#[inline(never)]
+fn forked_active(shares: bool) {
     if !shares {
         held().clear();
         set(None);
@@ -385,7 +398,10 @@ static FORK_SHARES: AtomicBool = AtomicBool::new(false);
 /// The fork under way shares the table with its child (`CLONE_FILES`), or
 /// no longer does (it is over).
 pub(crate) fn fork_shares(on: bool) {
-    FORK_SHARES.store(on, Ordering::SeqCst);
+    // (Written only if it changes: after a fork, a written page is copied.)
+    if FORK_SHARES.load(Ordering::SeqCst) != on {
+        FORK_SHARES.store(on, Ordering::SeqCst);
+    }
 }
 
 /// Write the record the child of the fork under way shares the table
@@ -875,6 +891,7 @@ impl<P: Platform> Kernel<P> {
     /// As a call starts, in a process that shares its descriptor table:
     /// the copies of what another process closed go, and the descriptors
     /// the call names that another process holds are fetched.
+    #[inline(never)]
     pub fn fds_before(&mut self, n: u64, a: &[u64; 6]) {
         if !active() {
             return;
@@ -1306,8 +1323,20 @@ fn let_go(r: &Record<Table>, n: i32, serial: u64) {
 /// holder: a call of its that finds itself listed and the descriptor not
 /// yet taken in waits for its own server to take it in
 /// ([`Kernel::fds_fetch`]), never for this process.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn leave() {
-    let Some(r) = active().then(record).flatten() else { return };
+    if active() {
+        leave_active();
+    }
+}
+
+/// [`leave`], for a process whose table is shared.
+#[inline(never)]
+fn leave_active() {
+    let Some(r) = record() else { return };
     let me = me();
     let mine = held().clone();
     let (heir, alone) = {

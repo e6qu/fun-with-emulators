@@ -48,6 +48,8 @@ pub mod fdstate;
 pub mod fdtable;
 pub mod fifo;
 pub mod filestore;
+pub mod firstlock;
+pub mod forkheap;
 pub mod forklock;
 #[cfg(not(target_os = "linux"))]
 pub mod forward;
@@ -355,6 +357,12 @@ pub trait Platform {
     fn share(&mut self, _changes: &[crate::mmgroup::Change]) -> Result<(), i32> {
         Ok(())
     }
+
+    /// Wait until no other thread of the process runs the program's code:
+    /// each was woken ([`thread::wake_others`]) and goes into fwe, where it
+    /// waits for the kernel lock the calling thread holds (a job-control
+    /// stop is told of only once every thread has stopped).
+    fn wait_others_out_of_guest(&mut self) {}
 
     /// Whether another process this one shares its address space with has
     /// memory in host range `[addr, addr + len)` outside `guest` (the
@@ -1335,6 +1343,10 @@ impl<P: Platform> Kernel<P> {
     /// `x0`–`x5`), store its result and advance past the trap; the caller
     /// delivers what is pending ([`klock::KernelLock::deliver_pending`]).
     /// `rt_sigreturn` restores `regs` from the signal frame instead.
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     pub fn run_syscall(&mut self, regs: &mut Regs) {
         if regs.x[8] == fwe_abi::nr::RT_SIGRETURN {
             if !self.sys_rt_sigreturn(regs) {
@@ -1770,6 +1782,14 @@ pub fn fork_locked(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
     if host::only_thread() {
         return fork();
     }
+    fork_holding(fork)
+}
+
+/// [`fork_locked`]'s `fork`, in a process with other threads: every lock
+/// taken, then released in both processes. Out of the fork section, as
+/// a child of a process with one thread runs none of it.
+#[inline(never)]
+fn fork_holding(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
     reaper::hold(|| {
         signalfd::hold(|| {
             specialfd::hold(|| {
@@ -2425,6 +2445,7 @@ fn append_vectored(fd: i32, iov: &[libc::iovec], offset: i64) -> isize {
 /// A write to a socket whose peer has gone raises `SIGPIPE`, unless the send
 /// said `MSG_NOSIGNAL`. fwe's sockets never let the host raise it (they are
 /// all `SO_NOSIGPIPE`, so that the flag can be honoured), so it does.
+#[inline(never)]
 fn sigpipe_for_socket(nr: u64, a: &[u64; 6]) {
     use fwe_abi::nr as n;
     const MSG_NOSIGNAL: u64 = 0x4000;
@@ -2445,6 +2466,29 @@ fn sigpipe_for_socket(nr: u64, a: &[u64; 6]) {
     }
 }
 
+/// [`blocking_call`]'s buffers the host writes for call `nr` with `a`,
+/// made writable where they are watched (`mm::host_writes`).
+#[inline(never)]
+fn host_writes_of(nr: u64, a: &[u64; 6]) {
+    use fwe_abi::nr as n;
+    match nr {
+        n::READ | n::PREAD64 | n::RECVFROM => mm::host_writes(a[1], a[2]),
+        n::READV | n::PREADV | n::PREADV2 => {
+            for v in uaccess::read_bytes(a[1], (a[2].min(uaccess::UIO_MAXIOV) * 16) as usize)
+                .unwrap_or_default()
+                .as_chunks::<16>()
+                .0
+                .iter()
+            {
+                let base = u64::from_ne_bytes(v[0..8].try_into().unwrap());
+                let len = u64::from_ne_bytes(v[8..16].try_into().unwrap());
+                mm::host_writes(base, len);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// [`blocking_syscall`]'s calls.
 ///
 /// # Safety
@@ -2461,22 +2505,7 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
     // The host writes these buffers itself: pages in them it could not
     // write become writable first (see `mm::host_writes`).
     if mm::host_writes_watched() {
-        match nr {
-            n::READ | n::PREAD64 | n::RECVFROM => mm::host_writes(a[1], a[2]),
-            n::READV | n::PREADV | n::PREADV2 => {
-                for v in uaccess::read_bytes(a[1], (a[2].min(uaccess::UIO_MAXIOV) * 16) as usize)
-                    .unwrap_or_default()
-                    .as_chunks::<16>()
-                    .0
-                    .iter()
-                {
-                    let base = u64::from_ne_bytes(v[0..8].try_into().unwrap());
-                    let len = u64::from_ne_bytes(v[8..16].try_into().unwrap());
-                    mm::host_writes(base, len);
-                }
-            }
-            _ => {}
-        }
+        host_writes_of(nr, &a);
     }
     if let Some(r) = loopdev::io(nr, &a) {
         return Some(r);

@@ -150,6 +150,31 @@ pub fn leave() {
     }
 }
 
+/// Wait until no other guest thread runs guest code: each was sent
+/// `wake` (a thread in guest code leaves it for its handler, and waits
+/// there for the kernel lock this one holds), and is sent it again while
+/// it is still there (one that started since had none).
+pub fn wait_others_out(wake: impl Fn()) {
+    let me = MINE.get().map(std::ptr::from_ref);
+    // fwe's work, which `/proc` shows running, once it waits.
+    let mut busy = None;
+    for round in 0u32.. {
+        let running = slots().iter().any(|s| {
+            Some(std::ptr::from_ref(*s)) != me
+                && s.port.load(SeqCst) != 0
+                && s.in_guest.load(SeqCst)
+        });
+        if !running {
+            return;
+        }
+        if round % 64 == 63 {
+            wake();
+        }
+        busy.get_or_insert_with(fwe_kernel::procstore::Busy::new)
+            .sleep(std::time::Duration::from_micros(20));
+    }
+}
+
 /// This thread is ending: free its slot.
 pub fn forget_current() {
     let Some(slot) = MINE.take() else { return };
@@ -248,9 +273,14 @@ pub fn fork_stopped(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
     let pid = fork();
     STOPPED.store(false, SeqCst);
     if pid == 0 {
+        // (Only what is set is written: a written page is a copy.)
         for slot in slots.iter() {
-            slot.in_guest.store(false, SeqCst);
-            slot.port.store(0, SeqCst);
+            if slot.in_guest.load(SeqCst) {
+                slot.in_guest.store(false, SeqCst);
+            }
+            if slot.port.load(SeqCst) != 0 {
+                slot.port.store(0, SeqCst);
+            }
         }
         // SAFETY: plain Mach call; this thread's port in the new task.
         me.port.store(unsafe { mach_thread_self() }, SeqCst);

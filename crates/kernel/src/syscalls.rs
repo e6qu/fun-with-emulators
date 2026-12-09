@@ -258,6 +258,7 @@ impl<P: Platform> Kernel<P> {
     /// `commit_creds` counts as none), makes the process dumpable only as
     /// `fs.suid_dumpable` says and drops its parent-death signal; then the
     /// state is published for other processes.
+    #[inline(never)]
     pub(crate) fn security_changed(&mut self, nr: u64, before: ([u32; 4], u64)) {
         let (ids, permitted) = self.cred_marks();
         let new_ns = matches!(nr, nr::UNSHARE | nr::SETNS);
@@ -281,6 +282,10 @@ impl<P: Platform> Kernel<P> {
         }
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     pub(crate) fn dispatch(&mut self, n: u64, a: [u64; 6]) -> i64 {
         // A change of an address space other processes share is made
         // under their lock, and passed on to them ([`crate::mmgroup`]).
@@ -380,6 +385,33 @@ impl<P: Platform> Kernel<P> {
         if shares(n) {
             return self.shared_call(n, a);
         }
+        // The calls a fork child that ends at once makes, here; the
+        // others in [`Self::dispatch_other`], out of the fork section.
+        match n {
+            nr::EXIT_GROUP => {
+                // A traced process tells its tracer it is ending first.
+                self.ptrace_exit_stop(((a[0] as i32) & 0xff) << 8);
+                self.platform.exit(a[0] as i32)
+            }
+            nr::SET_TID_ADDRESS => {
+                thread::set_clear_child_tid(a[0]);
+                thread::tid() as i64
+            }
+            // (glibc's fork child sets its list again.)
+            nr::SET_ROBUST_LIST => {
+                if a[1] != 24 {
+                    return err(errno::EINVAL);
+                }
+                thread::set_robust_list(a[0], a[1]);
+                0
+            }
+            _ => self.dispatch_other(n, a),
+        }
+    }
+
+    /// [`Self::dispatch_call`]'s calls but those it makes itself.
+    #[inline(never)]
+    fn dispatch_other(&mut self, n: u64, a: [u64; 6]) -> i64 {
         match n {
             // Files and I/O.
             // The backends run these without the lock
@@ -631,11 +663,6 @@ impl<P: Platform> Kernel<P> {
             nr::MREMAP => self.sys_mremap(a[0], a[1], a[2], a[3], a[4]),
 
             // Process and thread identity.
-            nr::EXIT_GROUP => {
-                // A traced process tells its tracer it is ending first.
-                self.ptrace_exit_stop(((a[0] as i32) & 0xff) << 8);
-                self.platform.exit(a[0] as i32)
-            }
             nr::EXIT => {
                 self.thread_cleanup();
                 self.platform.exit_thread(a[0] as i32)
@@ -751,17 +778,6 @@ impl<P: Platform> Kernel<P> {
                 Err(_) => uid_out(self.creds.fsgid, true),
             },
             nr::SETGROUPS => self.sys_setgroups(a[0], a[1]),
-            nr::SET_TID_ADDRESS => {
-                thread::set_clear_child_tid(a[0]);
-                thread::tid() as i64
-            }
-            nr::SET_ROBUST_LIST => {
-                if a[1] != 24 {
-                    return err(errno::EINVAL);
-                }
-                thread::set_robust_list(a[0], a[1]);
-                0
-            }
             // Any thread's list, another process's to a caller that can
             // trace it; the length is always the head's size, as Linux's.
             nr::GET_ROBUST_LIST => {
@@ -978,6 +994,10 @@ impl<P: Platform> Kernel<P> {
     /// that Landlock checks, or that comes after another process changed
     /// the root, working directory or umask this one shares
     /// ([`crate::fsshare`]), is left to it.
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     pub(crate) fn dispatch_shared(&self, n: u64, a: [u64; 6]) -> Option<i64> {
         if !shares(n)
             || crate::reaper::watcher_wanted()
@@ -1025,6 +1045,17 @@ impl<P: Platform> Kernel<P> {
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
     fn shared_call(&self, n: u64, a: [u64; 6]) -> i64 {
+        // The call a fork child that ends at once makes, here; the others
+        // in [`Self::shared_other`], out of the fork section.
+        match n {
+            nr::RT_SIGPROCMASK => self.sys_rt_sigprocmask(a[0], a[1], a[2], a[3]),
+            _ => self.shared_other(n, a),
+        }
+    }
+
+    /// [`Self::shared_call`]'s calls but the one it makes itself.
+    #[inline(never)]
+    fn shared_other(&self, n: u64, a: [u64; 6]) -> i64 {
         match n {
             nr::LSEEK => {
                 if let Some(r) = crate::procfile::lseek(a[0] as i32, a[2]) {
@@ -1188,7 +1219,6 @@ impl<P: Platform> Kernel<P> {
                 }
                 0
             }
-            nr::RT_SIGPROCMASK => self.sys_rt_sigprocmask(a[0], a[1], a[2], a[3]),
             nr::SIGALTSTACK => self.sys_sigaltstack(a[0], a[1]),
             nr::GETRANDOM => {
                 // GRND_NONBLOCK, GRND_RANDOM and GRND_INSECURE, but not the

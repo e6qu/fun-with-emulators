@@ -183,7 +183,7 @@ pub fn owner_of(dir: &[u8]) -> Option<(Vec<u8>, u64)> {
 
 /// The process's UTS namespace, for a write to `/proc/sys/kernel/hostname`
 /// ([`set_current_name`]).
-static UTS: std::sync::Mutex<Option<Arc<Record<Uts>>>> = std::sync::Mutex::new(None);
+static UTS: crate::firstlock::Mutex<Option<Arc<Record<Uts>>>> = crate::firstlock::Mutex::new(None);
 
 /// Set the host (`host`) or domain name of the process's UTS namespace,
 /// as `sethostname` does: `EPERM` in the initial one, the Mac's.
@@ -456,20 +456,20 @@ impl Namespaces {
         crate::netns::set_current(self.net.clone());
         crate::userns::set_current(self.user.clone());
         crate::sysvipc::activate(self.ipc.clone());
-        *UTS.lock().unwrap_or_else(|e| e.into_inner()) = self.uts.clone();
-        crate::cgroupfs::set_ns_root(
-            &self.cgroup.as_ref().map_or(b"/".to_vec(), |c| c.get().root.clone()),
-        );
+        // (The initial namespace again, never left, changes nothing.)
+        if self.uts.is_some() || UTS.taken() {
+            *UTS.lock().unwrap_or_else(|e| e.into_inner()) = self.uts.clone();
+        }
+        match &self.cgroup {
+            Some(c) => crate::cgroupfs::set_ns_root(&c.get().root.clone()),
+            None => crate::cgroupfs::set_ns_root(b"/"),
+        }
     }
 
     /// Make `own` the calling thread's own namespaces for its sockets and
     /// IPC ([`crate::threadfs`]), or the process's again (`None`). (A user
     /// namespace is never a thread's own: one with other threads cannot
     /// change it.)
-    #[cfg_attr(
-        target_os = "macos",
-        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-    )]
     pub fn activate_thread(own: Option<Namespaces>) {
         crate::netns::set_thread(own.as_ref().map(|n| n.net.clone()));
         crate::sysvipc::set_thread(own.map(|n| n.ipc));

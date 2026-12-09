@@ -67,13 +67,22 @@ fn mark_exit() {
         jit::keep_made();
     }
     if fwe_kernel::timing::on() {
-        let pages = fwe_kernel::lazycode::written();
-        fwe_kernel::timing::mark(&format!("exit: {pages} code pages written as first run"));
-        fwe_kernel::timing::mark(&format!("exit: {}", fwe_kernel::timing::calls_and_signals()));
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        if let Some(counts) = jit::counts() {
-            fwe_kernel::timing::mark(&format!("exit: {counts}"));
-        }
+        mark_exit_counts();
+    }
+}
+
+/// [`mark_exit`]'s counts, with `FWE_TIMING` on: out of the fork section
+/// (`__TEXT,__fwe_fork`), as a process that does not time them runs none
+/// of it.
+#[cold]
+#[inline(never)]
+fn mark_exit_counts() {
+    let pages = fwe_kernel::lazycode::written();
+    fwe_kernel::timing::mark(&format!("exit: {pages} code pages written as first run"));
+    fwe_kernel::timing::mark(&format!("exit: {}", fwe_kernel::timing::calls_and_signals()));
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let Some(counts) = jit::counts() {
+        fwe_kernel::timing::mark(&format!("exit: {counts}"));
     }
 }
 
@@ -274,6 +283,11 @@ impl Platform for NativePlatform {
             let _ = changes;
             Ok(())
         }
+    }
+
+    fn wait_others_out_of_guest(&mut self) {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        quiesce::wait_others_out(|| fwe_kernel::thread::wake_others(fwe_kernel::host::WAKE_SIGNAL));
     }
 
     fn others_hold(&self, addr: u64, len: u64, guest: &[(u64, u64)]) -> bool {
@@ -931,6 +945,19 @@ pub fn parked_slots() -> (u32, u32) {
     })
 }
 
+/// Whether `off` is the byte offset of one of the TSD slots of
+/// [`slots`] and [`parked_slots`], the only ones the groups of accesses
+/// through `x18` in fwe's code for the program reach ([`rewrite::TSD18`];
+/// the gate's own, by its block's key, is told by its place). A slot
+/// added for such a group MUST be added here: a fault of a group's access
+/// through a zeroed `x18` is told by its address, the slot's offset
+/// ([`trap`]'s `x18_restart`).
+pub fn is_tsd_slot(off: u64) -> bool {
+    let (s16, s17) = parked_slots();
+    let s = slots();
+    [s.tp, s.x18, s16, s17].iter().chain(&s.scratch).any(|&o| u64::from(o) == off)
+}
+
 /// The host TSD slots fwe's stubs keep the program's registers in while
 /// they use the registers themselves (memory below the program's `sp` is
 /// the program's: Go keeps a new thread's start there across its first
@@ -1192,17 +1219,27 @@ fn page_size() -> u64 {
 /// `movz x8, #139` (rt_sigreturn).
 const MOVZ_X8_139: u32 = 0xd280_1168;
 
-/// Map a one-page `rt_sigreturn` trampoline (`movz x8, #139; svc #0`), with
-/// the `svc` rewritten to a trap like any other guest code.
+/// Map a one-page `rt_sigreturn` trampoline, which a handler installed
+/// without a restorer of its own returns to (as Linux's vDSO has one):
+/// `movz x8, #139` and its `svc` as a system call's stub of its own calls
+/// the gate ([`rewrite::stub`]), so the return goes on where the frame
+/// says without a host signal ([`gate`]). The page is fwe's, outliving
+/// the program's memory across `execve`, and carries the memory tag of
+/// fwe's stubs, so a move into a fresh fwe takes it along and points its
+/// stub at the new gate ([`moving`]).
+///
+/// The layout: the `movz`, the site (a branch to the stub), fwe's trap
+/// where the stub's branch back leads (never taken: the call goes on
+/// where the frame says), and the stub, 8-byte aligned for its literal.
 fn make_sigreturn_trampoline(page: u64) -> Result<u64, Error> {
-    // SAFETY: a fresh writable mapping.
+    // SAFETY: a fresh writable mapping, tagged as fwe's stubs on macOS.
     let p = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
             page as usize,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_PRIVATE | libc::MAP_ANON,
-            -1,
+            prepare::STUB_TAG,
             0,
         )
     };
@@ -1210,20 +1247,38 @@ fn make_sigreturn_trampoline(page: u64) -> Result<u64, Error> {
         return Err(Error::Load(loader::LoadError::Map(std::io::Error::last_os_error())));
     }
     let addr = p as u64;
-    // The call is the trap itself, not a branch to a stub: the trampoline
-    // is fwe's and outlives the program's memory (stub regions included)
-    // across `execve`, and `rt_sigreturn` always takes the trap.
-    // SAFETY: writing two instruction words into the fresh page.
+    let words = sigreturn_trampoline(addr, syscall_gate(), slots());
+    // SAFETY: writing the trampoline's words into the fresh page, which
+    // holds them (a page holds far more than these few).
     unsafe {
-        (addr as *mut u32).write(MOVZ_X8_139);
-        ((addr + 4) as *mut u32).write(rewrite::TRAP);
+        for (i, w) in words.iter().enumerate() {
+            ((addr + 4 * i as u64) as *mut u32).write(*w);
+        }
     }
     // SAFETY: making the trampoline executable and visible to fetch.
     unsafe {
         libc::mprotect(p, page as usize, libc::PROT_READ | libc::PROT_EXEC);
-        prepare::flush_icache(addr, 8);
+        prepare::flush_icache(addr, 4 * words.len() as u64);
     }
     Ok(addr)
+}
+
+/// Where the trampoline's stub is, from its start.
+const SIGRETURN_STUB: u64 = 16;
+
+/// The words of an `rt_sigreturn` trampoline at `at` (see
+/// [`make_sigreturn_trampoline`]) calling the gate at `gate`.
+fn sigreturn_trampoline(at: u64, gate: u64, slots: rewrite::Slots) -> Vec<u32> {
+    let site = at + 4;
+    let stub = at + SIGRETURN_STUB;
+    let mut w = vec![
+        MOVZ_X8_139,
+        rewrite::branch(site, stub).expect("the stub is beside its site"),
+        rewrite::TRAP,
+        rewrite::NOP,
+    ];
+    w.extend(rewrite::stub(rewrite::Site::Syscall { gate }, slots, stub, site + 4));
+    w
 }
 
 fn random16() -> [u8; 16] {
@@ -1816,4 +1871,28 @@ fn enter(sp: u64, entry: u64) -> Result<std::convert::Infallible, Error> {
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 fn enter(_sp: u64, _entry: u64) -> Result<std::convert::Infallible, Error> {
     unreachable!("checked in start")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The trampoline's `svc` is a site whose stub calls the gate as any
+    /// system call's does: the gate finds the site from the stub's return
+    /// address, and the stub's literal is the gate's address (which a move
+    /// points at the new gate).
+    #[test]
+    fn the_sigreturn_trampoline_calls_the_gate_from_its_site() {
+        let (at, gate) = (0x7000_0000u64, 0x1_2345_6780u64);
+        let slots = rewrite::Slots { tp: 8, x18: 16, scratch: [24, 32, 40] };
+        let w = sigreturn_trampoline(at, gate, slots);
+        let word = |a: u64| w[((a - at) / 4) as usize];
+        assert_eq!(w[0], MOVZ_X8_139);
+        let ret = at + SIGRETURN_STUB + 4 * (rewrite::SYSCALL_STUB_CALL as u64 + 1);
+        assert_eq!(rewrite::syscall_site_of(word, ret), at + 4);
+        assert_eq!(rewrite::flush_reg(word, ret), None);
+        let n = w.len();
+        assert_eq!((w[n - 2], w[n - 1]), (gate as u32, (gate >> 32) as u32));
+        assert_eq!(w[(SIGRETURN_STUB / 4) as usize..].len(), rewrite::SYSCALL_STUB_WORDS);
+    }
 }

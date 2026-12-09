@@ -74,6 +74,10 @@ pub fn is(fd: i32) -> bool {
 
 /// A read, write or copy of a sync file: refused (`EINVAL`). `None` for
 /// another descriptor.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     crate::anonfd::refuse_io(nr, a, is)
 }

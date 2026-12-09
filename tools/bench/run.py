@@ -48,7 +48,11 @@ The X benchmarks talk to an X server run here (XVFB, an Xvfb), the same
 one for fwe's side and the native one.
 
 Each figure is the median of several rounds: the machines are shared, and
-one round sped up or slowed down by them moves the median little.
+one round sped up or slowed down by them moves the median little. Where
+fwe's rounds and the native ones are taken in turn, the row's ratio, which
+its budget judges, is the median of each round's (fwe's round over the
+native one beside it): a runner whose speed drifts over the run slows
+both sides of a round alike.
 """
 
 import argparse
@@ -341,10 +345,10 @@ MICRO_NATIVE = [
 
 
 # How many times native macOS's figure fwe's is allowed to be, on the same
-# runner (PLAN.md, "Native speed"): system calls 1.5x, the process and
-# thread calls and start-up 3x, but fork + exec 4x (each execve in a fork
-# child starts a fresh fwe, as macOS's libraries work only in a process
-# exec'd since its fork).
+# runner (PLAN.md, "Native speed"): system calls 1.5x, thread calls and
+# start-up 3x, fork 2x, but fork + exec 3x (each execve in a fork child
+# starts a fresh fwe, as macOS's libraries work only in a process exec'd
+# since its fork).
 BUDGETS = {
     # A start on macOS 26 starts fwe twice: the host's allocator there
     # takes part of the guest's room before fwe runs, so fwe starts again
@@ -362,6 +366,10 @@ BUDGETS = {
     "pread 4 KiB (ns)": 1.5,
     "stat (ns)": 1.5,
     "stat of an absent name (ns)": 1.5,
+    # A lookup through an overlay's layers, each a look in a layer kept in
+    # shared memory where macOS's stat makes one host call (CI measures
+    # 1.8-1.9x).
+    "stat through an image's layers (ns)": 2.5,
     # fwe opens a file non-blocking (a FIFO would wait for its other end)
     # and looks at it (`fstat`): two host calls where macOS makes one.
     "open+close (ns)": 1.5,
@@ -372,15 +380,25 @@ BUDGETS = {
     # protection change can stand in for either.
     "mmap+munmap (ns)": 2.5,
     "thread create+join (us)": 3.0,
-    "fork+exit+wait (us)": 3.0,
-    "fork+exec+wait (us)": 4.0,
+    "fork+exit+wait (us)": 2.0,
+    "fork+exec+wait (us)": 3.0,
+    # A fault the program's own handler steps past, as a system call is
+    # one: a host signal each way.
+    "SIGSEGV handled (us)": 2.0,
     # Programs at work that are mostly system calls (a database on disk, a
     # repository), as a call is.
     "SQLite (s)": 1.5,
-    # git runs its commands by fork and exec, and a fork child's execve
-    # starts a fresh fwe: held at 2x (CI measures 1.5x) until that start is
-    # faster (ROADMAP.md M6 PR 5).
-    "git (s)": 2.0,
+    # git runs its commands by fork and exec, as a fork's and an exec's
+    # budgets hold them (CI measures 1.2-1.4x).
+    "git (s)": 1.5,
+    # Its status in a tree of many files: a stat of each, and git's
+    # threads looking side by side (CI measures 1.4-2.5x, with the runner).
+    "git status in a large tree (ms)": 3.0,
+    # A Python's start, its interpreter and modules looked up and mapped
+    # (CI measures 1.1-1.5x), and the same start in a container, its root
+    # an image's layers (0.9-1.1x).
+    "Python start-up (ms)": 2.0,
+    "Python started in a container (ms)": 1.5,
     # JIT runtimes at work (OpenJDK compiling, then running, a
     # multi-threaded application; Node.js and LuaJIT running a script),
     # against the same releases built for macOS. The JDK's javac makes
@@ -403,7 +421,10 @@ BUDGETS = {
     # in fwe's process, against the same program on MoltenVK natively
     # (ROADMAP.md M7 PR 2).
     "vkcube frame (ms)": 1.5,
-    "Vulkan submission round trip (us)": 1.5,
+    # A submission's round trip waits on the GPU through MoltenVK: the
+    # host's time for the same calls (4.7 host calls a submission on every
+    # runner) moves with the runner, 1.0-1.7x on CI's.
+    "Vulkan submission round trip (us)": 2.0,
     "Vulkan frame made and read (us)": 1.5,
     "X frame through shared memory (us)": 1.5,
     # A browser and an application framework at work (ROADMAP.md M7 PR 3):
@@ -440,9 +461,12 @@ BUDGETS = {
 
 # The most fwe's figure is allowed to be, in the row's own unit: making a
 # translation, which running code natively has no counterpart of (a
-# function made and run: the block made for it, placed and linked).
+# function made and run: the block made for it, placed and linked). Its
+# first run takes a fault, whose cost moves with the runner: the same
+# build's processes on one of CI's runners measure 1.5-7.6 us, a median
+# of 2.1-2.3 us, against 0.8 us on an M-series Mac outside a VM.
 LIMITS = {
-    "JIT code: a function made and run (us)": 2.0,
+    "JIT code: a function made and run (us)": 4.0,
 }
 
 # How many times another of fwe's own figures (the second) a figure of
@@ -696,6 +720,7 @@ def vulkan(a, fwe, guest_env, results):
         # drifts over minutes (a native round trip of 29 us in one run, 45
         # in another), and each side's median is taken from the same span.
         results["fwe"][row], results["macOS"][row] = median_in_turn(
+            row,
             lambda: run_bench(guest[:-1], guest[-1], list(args)),
             lambda: float(subprocess.run(
                 [a.vkbench_native, *args, os.path.join(a.brew, "lib/libvulkan.1.dylib")],
@@ -734,14 +759,33 @@ def median(f, rounds=ROUNDS):
     return statistics.median(f() for _ in range(rounds))
 
 
-def median_in_turn(ours, theirs, rounds=ROUNDS):
-    """The median of `rounds` of each of two measurements, taken in turn,
-    so that both see the same span of a machine whose speed drifts."""
+# The ratio of each row whose rounds under fwe and natively were taken in
+# turn: the median of the rounds' own ratios ([`in_turn`]), which the table
+# shows and the budget judges (a runner whose speed drifts over the run
+# moves both sides of a round alike, the ratio of the two medians not).
+BY_ROUND = "fwe / macOS, round by round"
+ROUND_RATIOS = {}
+
+
+def in_turn(row, ours, theirs, fmt="{:.4g}"):
+    """Row `row`'s rounds under fwe (`ours`) and natively (`theirs`), taken
+    in turn: logged, the median of their ratios kept ([`BY_ROUND`]), and
+    each side's median returned."""
+    print(f"{row}: rounds under fwe " + ", ".join(fmt.format(t) for t in ours)
+          + ", natively " + ", ".join(fmt.format(t) for t in theirs), file=sys.stderr)
+    ROUND_RATIOS[row] = statistics.median(a / b for a, b in zip(ours, theirs))
+    return statistics.median(ours), statistics.median(theirs)
+
+
+def median_in_turn(row, ours, theirs, rounds=ROUNDS):
+    """Row `row`: the median of `rounds` of each of two measurements, taken
+    in turn ([`in_turn`]), so that both see the same span of a machine
+    whose speed drifts."""
     a, b = [], []
     for _ in range(rounds):
         a.append(ours())
         b.append(theirs())
-    return statistics.median(a), statistics.median(b)
+    return in_turn(row, a, b)
 
 
 def run_bench(prefix, bench, args):
@@ -784,9 +828,7 @@ def micro_4k(fwe, guest, native):
             a.append(run_bench(fwe, guest, args))
             b.append(run_bench([], native, args))
         row = f"{name}, 4 KiB pages ({unit})"
-        print(f"{row}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in a)
-              + ", natively " + ", ".join(f"{t:.4g}" for t in b), file=sys.stderr)
-        ours[row], theirs[row] = statistics.median(a), statistics.median(b)
+        ours[row], theirs[row] = in_turn(row, a, b)
     return ours, theirs
 
 
@@ -799,9 +841,7 @@ def micro_pair(fwe, guest, native):
         for _ in range(rounds):
             a.append(f())
             b.append(g())
-        print(f"{name}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in a)
-              + ", natively " + ", ".join(f"{t:.4g}" for t in b), file=sys.stderr)
-        return statistics.median(a), statistics.median(b)
+        return in_turn(name, a, b)
 
     runs = [("startup (ms)", lambda p, b: startup_ms_once(p + [b, "exit"]))]
     # The same with macOS's allocator chosen before fwe starts: where the
@@ -1035,6 +1075,7 @@ def macos(a):
     if a.fwe_vm:
         with open(a.fwe_vm) as f:
             results[FWE_VM] = json.load(f)["fwe"]
+    results[BY_ROUND] = ROUND_RATIOS
     write(a.out, results)
     table = render(results)
     over = over_budget(results)
@@ -1047,6 +1088,15 @@ def macos(a):
             f.write(table + "\n")
     if over:
         sys.exit("over budget: " + ", ".join(over))
+
+
+def fwe_ratio(results, row, against):
+    """Row `row`'s fwe / `against` ratio: against macOS, round by round
+    where the rounds were taken in turn ([`BY_ROUND`]); else of the two
+    figures."""
+    if against == "macOS" and row in results.get(BY_ROUND, {}):
+        return results[BY_ROUND][row]
+    return results["fwe"][row] / results[against][row]
 
 
 def over_budget(results):
@@ -1069,8 +1119,8 @@ def over_budget(results):
             continue
         if not mac:
             over.append(f"{row}: no macOS figure")
-        elif fwe / mac > budget:
-            over.append(f"{row} {fwe / mac:.1f}x > {budget}x")
+        elif fwe_ratio(results, row, "macOS") > budget:
+            over.append(f"{row} {fwe_ratio(results, row, 'macOS'):.1f}x > {budget}x")
     for row, limit in LIMITS.items():
         fwe = results["fwe"].get(row)
         if fwe is not None and fwe > limit:
@@ -1621,9 +1671,9 @@ def sound(a, fwe, results):
         print(f"sound {side}: {got}", flush=True)
 
 
-def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False):
+def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False, rounds=3):
     """Time workload `name`: command `ours` under fwe and `theirs` natively,
-    in turns, three rounds, the median of each kept. Each round starts with
+    in turns, `rounds` rounds ([`in_turn`]). Each round starts with
     the directories `fresh` empty. Both are checked to succeed and print
     the same. Then `ours` once more, traced (fwe's options go in at `at`,
     after fwe itself), its system calls counted in the log: where fwe's time
@@ -1631,7 +1681,7 @@ def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False
     share of fwe's kept with `share` ([`pcs`])."""
     times = {"fwe": [], "macOS": []}
     outs = {}
-    for _ in range(3):
+    for _ in range(rounds):
         for side, cmd in (("fwe", ours), ("macOS", theirs)):
             for d in fresh:
                 shutil.rmtree(d, ignore_errors=True)
@@ -1654,11 +1704,9 @@ def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False
             outs[side] = r.stdout
     if outs["fwe"] != outs["macOS"]:
         sys.exit(f"{name}: fwe printed {outs['fwe']!r}, macOS {outs['macOS']!r}")
-    for side in times:
-        results[side][name] = statistics.median(times[side])
-    # Each round, both sides: how far a runner's noise moves each.
-    print(f"{name}: rounds under fwe " + ", ".join(f"{t:.2f}" for t in times["fwe"])
-          + ", natively " + ", ".join(f"{t:.2f}" for t in times["macOS"]), file=sys.stderr)
+    # Each round, both sides, logged: how far a runner's noise moves each.
+    results["fwe"][name], results["macOS"][name] = in_turn(
+        name, times["fwe"], times["macOS"], "{:.2f}")
     for d in fresh:
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
@@ -1687,10 +1735,7 @@ def paired(results, name, runs, rounds=5):
     for _ in range(rounds):
         for side, run in runs.items():
             took[side].append(run())
-    print(f"{name}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in took["fwe"])
-          + ", natively " + ", ".join(f"{t:.4g}" for t in took["macOS"]), file=sys.stderr)
-    for side, figures in took.items():
-        results[side][name] = statistics.median(figures)
+    results["fwe"][name], results["macOS"][name] = in_turn(name, took["fwe"], took["macOS"])
 
 
 def large_tree_status(results, under, git, ours, theirs):
@@ -1952,15 +1997,39 @@ def trace_file(name, kind):
     return out
 
 
+def run_output(name, kind):
+    """The file a probed run of the work `name` (`kind`: what probes it)
+    writes its output to, kept for CI's artifact if the run fails
+    ([`run_ended`])."""
+    return open(trace_file(name, f"{kind}-failed.txt"), "w+", errors="replace")
+
+
+def run_ended(name, kind, code, out):
+    """A probed run of `name` ([`run_output`]) ended with `code`: a failure
+    is said, with the head of its output (a JVM's crash report's summary)
+    and its end (what led to it), all of it kept in its file; a success's
+    output is let go."""
+    if code == 0:
+        out.close()
+        os.remove(out.name)
+        return
+    out.seek(0)
+    text = out.read()
+    out.close()
+    shown = text if len(text) <= 8000 else f"{text[:4000]}\n[...]\n{text[-4000:]}"
+    print(f"{name}: the {kind} run exited with {code}, all of its output in {out.name}: "
+          f"{shown}", file=sys.stderr)
+
+
 def callers(name, cmd, funcs):
     """The call stacks into the host library functions `funcs` (pairs of
     library and function, DTrace's pid-provider patterns) while `cmd` (one
     fwe process) runs, by the time spent in the calls (microseconds), most
     first, named by DTrace from the process it holds."""
     out = trace_file(name, "callers")
+    output = run_output(name, "callers")
     proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
-                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+                            stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
     # Probes are put in fwe once it is running (after `env`'s exec too).
     proc.stdin.write(b"\n")
     proc.stdin.flush()
@@ -1977,8 +2046,7 @@ def callers(name, cmd, funcs):
                              str(proc.pid), "-n", probes + ' END { printa("%s %@d%k\\n", @s); }',
                              "-o", out],
                             capture_output=True, text=True, errors="replace", timeout=600)
-    if proc.wait(timeout=600) != 0:
-        print(f"{name}: the probed run exited with {proc.returncode}", file=sys.stderr)
+    run_ended(name, "callers", proc.wait(timeout=600), output)
     if not os.path.exists(out):
         said = (tracer.stdout + tracer.stderr).strip()[-600:]
         print(f"{name}: no callers (DTrace {tracer.returncode}): {said}", file=sys.stderr)
@@ -2109,13 +2177,13 @@ def pcs(name, cmd, share=False, execname="fwe", jit_map=None):
     process ends (`FWE_JIT_MAP`, which `cmd` sets), the samples in
     translations are named too ([`translated`])."""
     out = trace_file(name, "pcs")
+    output = run_output(name, "profiled")
     # The process is made first, held until DTrace has started (DTrace
     # grabbing a running process by its pid fails while it starts), and
     # then runs `cmd` in its place. Once it exits, DTrace is interrupted
     # and writes what it gathered.
     proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
-                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+                            stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
     script = (f'profile-997 /execname == "{execname}"/ {{ @pc[tid, arg1] = count(); }} '
               f'profile-997 /execname == "{execname}" && arg0/ {{ @ks[tid, stack(6)] = count(); }} '
               # fwe's own stacks (frame records), for its time by function
@@ -2152,8 +2220,7 @@ def pcs(name, cmd, share=False, execname="fwe", jit_map=None):
                 looks.append(regions)
         time.sleep(0.01)
     # A run that failed is said: its profile is not the work's.
-    if proc.wait(timeout=300) != 0:
-        print(f"{name}: the profiled run exited with {proc.returncode}", file=sys.stderr)
+    run_ended(name, "profiled", proc.wait(timeout=300), output)
     # DTrace itself, sudo's child: sudo passes on no signal from a process
     # of its own process group, as this one is.
     dtrace = subprocess.run(["pgrep", "-P", str(tracer.pid)], capture_output=True,
@@ -2312,9 +2379,9 @@ def faulted(name, cmd):
     data, is a fault, and every page either process writes after the fork
     is a copy. For reading only: a failure is said and the run goes on."""
     out = trace_file(name, "faults")
+    output = run_output(name, "faulted")
     proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
-                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+                            stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
     first = proc.pid
     # By the faulting instruction's stack: a fault in a library (`malloc`'s,
     # mostly) is named by the function of fwe's that called it.
@@ -2335,7 +2402,7 @@ def faulted(name, cmd):
             if regions and proc.poll() is None and (not looks or looks[-1] != regions):
                 looks.append(regions)
         time.sleep(0.01)
-    proc.wait(timeout=300)
+    run_ended(name, "faulted", proc.wait(timeout=300), output)
     dtrace = subprocess.run(["pgrep", "-P", str(tracer.pid)], capture_output=True,
                             text=True).stdout.split()
     subprocess.run(["sudo", "-n", "kill", "-INT"] + dtrace, capture_output=True)
@@ -2455,7 +2522,8 @@ def sampled(name, cmd):
     symbols), or fwe's and the host libraries' functions. The sample is
     kept beside the results."""
     out = trace_file(name, "sample")
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    output = run_output(name, "sampled")
+    proc = subprocess.Popen(cmd, stdout=output, stderr=subprocess.STDOUT)
     # Once it has run its exec (`env -i`; Homebrew's python3 runs the
     # Python.app inside its framework): an exec ends the sampler's hold.
     time.sleep(0.05)
@@ -2468,7 +2536,7 @@ def sampled(name, cmd):
     with open(out[: -len(".sample")] + ".vmmap", "w") as f:
         subprocess.run(["vmmap", "-wide", str(proc.pid)], stdout=f, stderr=subprocess.DEVNULL)
     said = sampler.communicate()[0]
-    proc.wait()
+    run_ended(name, "sampled", proc.wait(), output)
     if not os.path.exists(out):
         print(f"{name}: not sampled: {said.strip()}", file=sys.stderr)
         return
@@ -2815,7 +2883,9 @@ def workloads(a, fwe, guest_env, lua_src, results):
         at,
         profiled=True,
     )
-    workload(results, "git (s)", *script("git.sh", "/usr/bin/git", brew["git"]), fresh, at)
+    # Seven rounds: three spread its ratio over 1.2x-1.6x on CI's runners.
+    workload(results, "git (s)", *script("git.sh", "/usr/bin/git", brew["git"]), fresh, at,
+             rounds=7)
     git_commands(*script("git.sh", "/usr/bin/git", brew["git"]), fresh, root)
     # `git status` in the workload's repository, again and again: the
     # command whose share differs most.
@@ -2907,7 +2977,7 @@ def render(results):
     ]
     for row in rows:
         vals = [results[c].get(row) for c in cols]
-        ratios = [f"{results['fwe'][row] / results[c][row]:.1f}x"
+        ratios = [f"{fwe_ratio(results, row, c):.1f}x"
                   if results[c].get(row) and row in results["fwe"] else ""
                   for c in against]
         cells = ["" if v is None else f"{v:.1f}" if v >= 10 else f"{v:.2f}" for v in vals]

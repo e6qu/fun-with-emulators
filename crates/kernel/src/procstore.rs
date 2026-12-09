@@ -141,6 +141,9 @@ pub enum Count {
     BpfProgs = 5,
     /// eBPF map identities given ([`crate::bpfmap`]).
     BpfMaps = 6,
+    /// Pages in use ([`page`]), never fewer than are: a process that ends
+    /// looks for none of its own while none is (no tracing anywhere).
+    Pages = 7,
 }
 
 /// Room for the counts.
@@ -155,18 +158,23 @@ const HWCAP_AT: usize = COUNTS_AT + COUNTS * 8;
 /// its length, then its bytes.
 const USER_TEMP_AT: usize = HWCAP_AT + 32;
 const USER_TEMP_MAX: usize = 1024;
-const ENTRIES_AT: usize = USER_TEMP_AT + 8 + USER_TEMP_MAX;
-const USED_AT: usize = ENTRIES_AT + KINDS * PIDS * size_of::<Entry>();
+/// Each pid's line: its entries, one of each kind, then its busy mark
+/// ([`Busy`]), its entry mark ([`entered`]) and its tasks words
+/// ([`user_tasks`]). A process just forked, whose every page touched is
+/// a fault, and its parent, which writes for it, find them all on one
+/// page (a line never straddles two).
+const LINE: usize = 256;
+const LINE_BUSY: usize = KINDS * size_of::<Entry>();
+const LINE_ENTERED: usize = LINE_BUSY + 8;
+const LINE_TASKS: usize = LINE_ENTERED + 8;
+const _: () =
+    assert!(LINE_TASKS + 8 <= LINE && LINE.is_power_of_two() && LINE_BUSY.is_multiple_of(8));
+const ENTRIES_AT: usize = (USER_TEMP_AT + 8 + USER_TEMP_MAX).next_multiple_of(LINE);
+const USED_AT: usize = ENTRIES_AT + PIDS * LINE;
 /// The pids whose record their process writes itself as it starts, and
 /// has not yet ([`mark_unwritten`]).
 const UNWRITTEN_AT: usize = USED_AT + PIDS / 8;
-/// Each pid's busy mark ([`Busy`]).
-const BUSY_AT: usize = UNWRITTEN_AT + PIDS / 8;
-/// Each pid's entry mark ([`entered`]).
-const ENTERED_AT: usize = BUSY_AT + PIDS * 4;
-/// Each pid's tasks ([`user_tasks`]).
-const TASKS_AT: usize = ENTERED_AT + PIDS * 8;
-const ENDED_AT: usize = TASKS_AT + PIDS * 8;
+const ENDED_AT: usize = UNWRITTEN_AT + PIDS / 8;
 const FREE_HINT_AT: usize = ENDED_AT + ENDED * size_of::<Ended>();
 /// How many ended accounts are kept or being kept or taken
 /// ([`Store::ended_kept`]), in the free hint's line.
@@ -187,12 +195,14 @@ const CELLS: usize = 1024;
 const CELLS_AT: usize = MAILBOXES_AT + MAILBOXES * MAILBOX_WORDS * 8;
 /// Pages of shared words, each named by a tag and kept for a process
 /// ([`page`]): the lock under which one is made, then each's tag and
-/// process, then the pages.
+/// process (its host pid and start time: a later process given the pid is
+/// another), then the pages.
 const PAGES: usize = 1024;
 pub const PAGE_WORDS: usize = 512;
 const PAGES_LOCK_AT: usize = CELLS_AT + CELLS * 32;
 const PAGE_TAGS_AT: usize = PAGES_LOCK_AT + 64;
-const PAGES_AT: usize = (PAGE_TAGS_AT + PAGES * 16).div_ceil(PAGE_WORDS * 8) * PAGE_WORDS * 8;
+const PAGE_TAG: usize = 32;
+const PAGES_AT: usize = (PAGE_TAGS_AT + PAGES * PAGE_TAG).div_ceil(PAGE_WORDS * 8) * PAGE_WORDS * 8;
 /// Named records ([`named`]): the lock under which one is made or
 /// removed, the count their identities are taken from, then their slots.
 const NAMED_LOCK_AT: usize = PAGES_AT + PAGES * PAGE_WORDS * 8;
@@ -472,7 +482,7 @@ fn slot(pid: HostPid) -> Option<usize> {
 
 fn busy_word(pid: HostPid) -> Option<&'static AtomicU32> {
     let i = slot(pid)?;
-    Some(store().at(BUSY_AT + i * 4))
+    Some(store().at(ENTRIES_AT + i * LINE + LINE_BUSY))
 }
 
 /// Host pid `pid`'s busy mark as it is now ([`Busy`]), for
@@ -495,6 +505,10 @@ pub fn busy_between(before: u32, after: u32) -> bool {
 /// for its child to sleep in a wait it is on its way to would take that
 /// for it ([`not_yet_entered`]). The mark is the process's start, which no
 /// later process with the pid has.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn entered() {
     let pid = crate::host::pid();
     if let Some(w) = entered_word(pid)
@@ -514,14 +528,15 @@ pub fn not_yet_entered(pid: HostPid, start: u64) -> bool {
 
 fn entered_word(pid: HostPid) -> Option<&'static AtomicU64> {
     let i = slot(pid)?;
-    Some(store().at(ENTERED_AT + i * 8))
+    Some(store().at(ENTRIES_AT + i * LINE + LINE_ENTERED))
 }
 
 /// Host pid `pid`'s tasks words: its real user + 1 (0: not said), and
 /// its threads (0, before it says, counts as 1).
 fn tasks_words(pid: HostPid) -> Option<[&'static AtomicU32; 2]> {
     let i = slot(pid)?;
-    Some([store().at(TASKS_AT + i * 8), store().at(TASKS_AT + i * 8 + 4)])
+    let at = ENTRIES_AT + i * LINE + LINE_TASKS;
+    Some([store().at(at), store().at(at + 4)])
 }
 
 /// Host process `pid`'s record says its real user is `uid` (an initial
@@ -532,9 +547,29 @@ pub fn set_task_user(pid: HostPid, uid: u32) {
     }
 }
 
+/// The real user [`set_task_user`] last wrote for host pid `pid`, which
+/// every write of its record sets and [`remove`] clears with it: `None`
+/// for a pid with no record.
+pub fn task_user(pid: HostPid) -> Option<u32> {
+    let [user, _] = tasks_words(pid)?;
+    user.load(SeqCst).checked_sub(1)
+}
+
 /// This process has `n` threads.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn set_own_threads(n: u32) {
-    if let Some([_, threads]) = tasks_words(crate::host::pid()) {
+    set_threads_of(crate::host::pid(), n);
+}
+
+/// Host process `pid` has `n` threads ([`set_own_threads`]; a parent's
+/// for its child, just forked and waiting to go on).
+pub fn set_threads_of(pid: HostPid, n: u32) {
+    if let Some([_, threads]) = tasks_words(pid)
+        && threads.load(SeqCst) != n
+    {
         threads.store(n, SeqCst);
     }
 }
@@ -628,7 +663,7 @@ impl Store {
     /// forked, which writes several of its own, finds them on one page.
     fn entry_of(&self, kind: Kind, pid: HostPid) -> Option<&Entry> {
         let i = slot(pid)?;
-        Some(self.at(ENTRIES_AT + (i * KINDS + kind as usize) * size_of::<Entry>()))
+        Some(self.at(ENTRIES_AT + i * LINE + kind as usize * size_of::<Entry>()))
     }
 
     fn unwritten(&self, word: usize) -> &AtomicU64 {
@@ -718,29 +753,32 @@ impl Store {
     }
 
     /// [`Store::write_chain`], and the chain's last block.
-    #[cfg_attr(
-        target_os = "macos",
-        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-    )]
     fn write_chain_ends(&self, bytes: &[u8]) -> (u32, u32) {
-        let mut chunks: Vec<&[u8]> = bytes.chunks(ROOM).collect();
-        if chunks.is_empty() {
-            chunks.push(&[]);
-        }
-        let mut blocks = Vec::with_capacity(chunks.len());
-        for _ in &chunks {
-            match self.take_block() {
-                Some(b) => blocks.push(b),
-                None => fatal(format_args!("the process records' memory is full")),
-            }
-        }
-        for (i, chunk) in chunks.iter().enumerate() {
-            let (link, room) = self.block(blocks[i]);
-            link.store(blocks.get(i + 1).copied().unwrap_or(0), SeqCst);
+        // Block by block, with nothing of the heap: a parent writes its
+        // child's record just after the host `fork`, where every page of
+        // its own it writes is a copy.
+        let take = || {
+            self.take_block()
+                .unwrap_or_else(|| fatal(format_args!("the process records' memory is full")))
+        };
+        let mut chunks = bytes.chunks(ROOM);
+        let (first, mut b) = {
+            let b = take();
+            (b, b)
+        };
+        let mut chunk = chunks.next().unwrap_or(&[]);
+        loop {
+            let (link, room) = self.block(b);
             // SAFETY: a block this writer took, `ROOM` bytes from `room`.
             unsafe { std::ptr::copy_nonoverlapping(chunk.as_ptr(), room, chunk.len()) };
+            let Some(next) = chunks.next() else {
+                link.store(0, SeqCst);
+                return (first, b);
+            };
+            let n = take();
+            link.store(n, SeqCst);
+            (b, chunk) = (n, next);
         }
-        (blocks[0], blocks[blocks.len() - 1])
     }
 
     /// The `len` bytes of the chain from block `b`, as they read now (the
@@ -895,53 +933,131 @@ pub fn free_cell(tag: u64) {
 }
 
 /// The page tagged `tag` (not 0), or with `make` (`Some(owner)`) a new
-/// one, zeroed, kept until [`free_page`], or until host process `owner`
-/// is gone and the pages run short (`None`: none so tagged).
+/// one, zeroed, kept for host process `owner` until [`free_page`] or until
+/// `owner` is gone (`None`: none so tagged, or the process it was kept for
+/// gone, whatever process has its pid now). One there already is kept for
+/// `owner` from then on.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn page(tag: u64, make: Option<i32>) -> Option<&'static [Word; PAGE_WORDS]> {
+    match make {
+        // None in use: no table to look through.
+        None if count(Count::Pages).load(SeqCst) == 0 => None,
+        None => tagged_page(tag),
+        Some(owner) => make_page(tag, owner),
+    }
+}
+
+/// Page `i` of the shared pages: its tag, the host pid it is kept for and
+/// that process's start time.
+fn page_tags(s: &'static Store, i: usize) -> &'static [Word; 3] {
+    s.at(PAGE_TAGS_AT + i * PAGE_TAG)
+}
+
+/// Page `i` of the shared pages: its words.
+fn page_words(s: &'static Store, i: usize) -> &'static [Word; PAGE_WORDS] {
+    s.at(PAGES_AT + i * PAGE_WORDS * 8)
+}
+
+/// The shared page tagged `tag`, if one is.
+fn find_page(s: &'static Store, tag: u64) -> Option<usize> {
+    (0..PAGES).find(|&i| page_tags(s, i)[0].load(SeqCst) == tag)
+}
+
+/// Whether the process shared page `i` is kept for is there: its pid's
+/// process started when it did.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn page_kept(s: &'static Store, i: usize) -> bool {
+    let [_, owner, start] = page_tags(s, i);
+    HostPid::new(owner.load(SeqCst) as i32)
+        .is_some_and(|o| crate::procreg::start_time(o) == Some(start.load(SeqCst)))
+}
+
+/// [`page`] `tag`, with some in use.
+#[inline(never)]
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn tagged_page(tag: u64) -> Option<&'static [Word; PAGE_WORDS]> {
     let s = store();
-    let tags = |i: usize| -> &'static [Word; 2] { s.at(PAGE_TAGS_AT + i * 16) };
-    let words = |i: usize| -> &'static [Word; PAGE_WORDS] { s.at(PAGES_AT + i * PAGE_WORDS * 8) };
-    let find = || (0..PAGES).find(|&i| tags(i)[0].load(SeqCst) == tag);
-    if let Some(i) = find() {
-        return Some(words(i));
+    let i = find_page(s, tag)?;
+    if page_kept(s, i) {
+        return Some(page_words(s, i));
     }
-    let owner = make?;
+    // Left by a process that is gone: free (unless taken meanwhile).
+    if page_tags(s, i)[0].compare_exchange(tag, 0, SeqCst, SeqCst).is_ok() {
+        count(Count::Pages).fetch_sub(1, SeqCst);
+    }
+    None
+}
+
+/// [`page`] `tag`, made for host process `owner` if there is none.
+#[inline(never)]
+fn make_page(tag: u64, owner: i32) -> Option<&'static [Word; PAGE_WORDS]> {
+    let s = store();
+    let tags = |i: usize| page_tags(s, i);
+    let words = |i: usize| page_words(s, i);
+    let find = || find_page(s, tag);
+    let kept = |i: usize| page_kept(s, i);
+    let start = crate::procreg::start_time(HostPid::new(owner)?)?;
+    let keep_for = |i: usize| {
+        tags(i)[1].store(owner as u64, SeqCst);
+        tags(i)[2].store(start, SeqCst);
+    };
     let _held = hold(s.at(PAGES_LOCK_AT));
-    // Made meanwhile by another process.
     if let Some(i) = find() {
-        return Some(words(i));
-    }
-    // Free first, then those of processes gone.
-    for gone in [false, true] {
-        let free = (0..PAGES).find(|&i| {
-            let [t, o] = tags(i);
-            t.load(SeqCst) == 0
-                || gone
-                    && !HostPid::new(o.load(SeqCst) as i32)
-                        .is_some_and(|o| crate::host::probe(o).exists())
-        });
-        if let Some(i) = free {
+        if !kept(i) {
             for w in words(i) {
                 w.store(0, SeqCst);
             }
-            tags(i)[1].store(owner as u64, SeqCst);
-            tags(i)[0].store(tag, SeqCst);
-            return Some(words(i));
         }
+        keep_for(i);
+        return Some(words(i));
     }
-    fatal(format_args!("the shared pages are full ({PAGES} are kept)"))
+    // Free first, then those of processes gone; one whose tag changed as
+    // it was taken (freed by a process that does not hold the lock) is
+    // looked for again.
+    'look: loop {
+        for gone in [false, true] {
+            let free = (0..PAGES).find(|&i| tags(i)[0].load(SeqCst) == 0 || gone && !kept(i));
+            if let Some(i) = free {
+                let seen = tags(i)[0].load(SeqCst);
+                for w in words(i) {
+                    w.store(0, SeqCst);
+                }
+                keep_for(i);
+                // A free one counted before it is tagged: the count is
+                // never short of the pages in use.
+                if seen == 0 {
+                    count(Count::Pages).fetch_add(1, SeqCst);
+                }
+                if tags(i)[0].compare_exchange(seen, tag, SeqCst, SeqCst).is_err() {
+                    if seen == 0 {
+                        count(Count::Pages).fetch_sub(1, SeqCst);
+                    }
+                    continue 'look;
+                }
+                return Some(words(i));
+            }
+        }
+        fatal(format_args!("the shared pages are full ({PAGES} are kept)"))
+    }
 }
 
 /// The page tagged `tag` is free again.
 pub fn free_page(tag: u64) {
     let s = store();
     for i in 0..PAGES {
-        let t: &Word = s.at(PAGE_TAGS_AT + i * 16);
-        let _ = t.compare_exchange(tag, 0, SeqCst, SeqCst);
+        let t: &Word = s.at(PAGE_TAGS_AT + i * PAGE_TAG);
+        if t.compare_exchange(tag, 0, SeqCst, SeqCst).is_ok() {
+            count(Count::Pages).fetch_sub(1, SeqCst);
+        }
     }
 }
 
@@ -992,10 +1108,6 @@ pub fn get(pid: HostPid) -> Option<Vec<u8>> {
 }
 
 /// What host pid `pid`'s entry of `kind` holds, if anything.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub fn get_of(kind: Kind, pid: HostPid) -> Option<Vec<u8>> {
     let s = store();
     let e = s.entry_of(kind, pid)?;
@@ -1008,6 +1120,64 @@ pub fn get_of(kind: Kind, pid: HostPid) -> Option<Vec<u8>> {
                 && let Some(bytes) = bytes
             {
                 return bytes;
+            }
+        }
+        if round > 16 {
+            std::thread::yield_now();
+        }
+    }
+    None
+}
+
+/// The first `N` bytes of host pid `pid`'s record (`N` at most a block's
+/// room), read as [`get`] reads it but with nothing of the heap: `None`
+/// if it has no record or a shorter one.
+pub fn record_head<const N: usize>(pid: HostPid) -> Option<[u8; N]> {
+    const { assert!(N <= ROOM) };
+    let s = store();
+    let e = s.entry_of(Kind::Record, pid)?;
+    for round in 0..10_000 {
+        let seq = e.seq.load(SeqCst);
+        if seq % 2 == 0 {
+            let (head, len) = (e.head.load(SeqCst), e.len.load(SeqCst) as usize);
+            let mut out = [0u8; N];
+            let whole = head != 0 && head as usize <= BLOCKS && len >= N;
+            if whole {
+                let (_, room) = s.block(head);
+                // SAFETY: `N` bytes of a block's room, at most `ROOM`.
+                unsafe { std::ptr::copy_nonoverlapping(room, out.as_mut_ptr(), N) };
+            }
+            if e.seq.load(SeqCst) == seq {
+                return whole.then_some(out);
+            }
+        }
+        if round > 16 {
+            std::thread::yield_now();
+        }
+    }
+    None
+}
+
+/// The first bytes of host pid `pid`'s record, as many as `out` holds (at
+/// most a block's room) or the record has, read as [`get`] reads it but
+/// with nothing of the heap: how many, `None` if it has no record.
+pub fn record_start(pid: HostPid, out: &mut [u8]) -> Option<usize> {
+    let s = store();
+    let e = s.entry_of(Kind::Record, pid)?;
+    for round in 0..10_000 {
+        let seq = e.seq.load(SeqCst);
+        if seq % 2 == 0 {
+            let (head, len) = (e.head.load(SeqCst), e.len.load(SeqCst) as usize);
+            let n = len.min(out.len()).min(ROOM);
+            let there = head != 0 && head as usize <= BLOCKS;
+            if there {
+                let (_, room) = s.block(head);
+                // SAFETY: `n` bytes of a block's room, at most `ROOM`, into
+                // `out`, which holds at least `n`.
+                unsafe { std::ptr::copy_nonoverlapping(room, out.as_mut_ptr(), n) };
+            }
+            if e.seq.load(SeqCst) == seq {
+                return there.then_some(n);
             }
         }
         if round > 16 {
@@ -1278,6 +1448,12 @@ pub fn put_for(kind: Kind, pid: HostPid, bytes: &[u8]) {
     put_of(kind, pid, Some(bytes));
 }
 
+/// In a parent, its child `pid`, just forked and waiting to go on: its
+/// entry of `kind` holds nothing.
+pub fn clear_for(kind: Kind, pid: HostPid) {
+    put_of(kind, pid, None);
+}
+
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
@@ -1285,6 +1461,10 @@ pub fn put_for(kind: Kind, pid: HostPid, bytes: &[u8]) {
 fn put_of(kind: Kind, pid: HostPid, bytes: Option<&[u8]>) {
     let s = store();
     let Some(e) = s.entry_of(kind, pid) else { return };
+    // (None where there is none already writes nothing.)
+    if bytes.is_none() && e.head.load(SeqCst) == 0 {
+        return;
+    }
     let (head, len) = match bytes {
         Some(b) => (s.write_chain(b), b.len() as u32),
         None => (0, 0),
@@ -1570,13 +1750,16 @@ mod tests {
         }
     }
 
-    /// A page made is found by its tag, zeroed, until it is freed.
+    /// A page made is found by its tag, zeroed, and counted, until it is
+    /// freed. (The store is every process's: the count is looked at only
+    /// from below.)
     #[test]
     fn pages_are_found_by_tag_until_freed() {
         let tag = 7 << 32 | u64::from(std::process::id());
         let me = crate::host::pid().get();
         assert!(page(tag, None).is_none());
         let p = page(tag, Some(me)).unwrap();
+        assert!(count(Count::Pages).load(SeqCst) >= 1);
         assert!(p.iter().all(|w| w.load(SeqCst) == 0));
         p[3].store(42, SeqCst);
         assert_eq!(page(tag, None).unwrap()[3].load(SeqCst), 42);

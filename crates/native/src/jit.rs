@@ -217,10 +217,16 @@ fn chunk_size() -> u64 {
     CHUNK_SIZE.load(Ordering::Relaxed)
 }
 
-/// Read `FWE_JIT_CHUNK`, before any code runs by translation.
+/// `FWE_JIT_MAP`, read as the process starts ([`write_map`]): a fork
+/// child that ends reads no environment.
+static MAP_DIR: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+
+/// Read `FWE_JIT_CHUNK` and `FWE_JIT_MAP`, before any code runs by
+/// translation.
 pub fn configure() {
     fwe_kernel::procmem::on_code_written(code_written);
     reserve_table();
+    MAP_DIR.get_or_init(|| std::env::var_os("FWE_JIT_MAP"));
     let Some(v) = std::env::var_os("FWE_JIT_CHUNK") else { return };
     let size: u64 = v
         .to_str()
@@ -1033,6 +1039,10 @@ pub struct State {
     /// Where calls made from translations return: a return there from
     /// code followed into is followed back ([`exit`]).
     returns: std::collections::BTreeSet<u64>,
+    /// Program addresses a signal's handler returned to once, through
+    /// fwe's trap: a return there again goes on by translation
+    /// ([`resume`]).
+    resumed: std::collections::BTreeSet<u64>,
     /// Sites of code not translated that called or branched into
     /// translated code, and whether they were linked to it
     /// ([`link_call_site`]).
@@ -1069,6 +1079,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     veneers: BTreeMap::new(),
     calls_made: BTreeMap::new(),
     returns: std::collections::BTreeSet::new(),
+    resumed: std::collections::BTreeSet::new(),
     call_sites: BTreeMap::new(),
     call_stubs: BTreeMap::new(),
     waiting: AddrMap::with_hasher(BuildHasherDefault::new()),
@@ -1099,6 +1110,14 @@ static EXITS_KNOWN_UNLINKED: AtomicU64 = AtomicU64::new(0);
 static EXITS_KNOWN_INDIRECT: AtomicU64 = AtomicU64::new(0);
 static EXITS_KNOWN_TAKEN: AtomicU64 = AtomicU64::new(0);
 static ENTERED_RETURNS: AtomicU64 = AtomicU64::new(0);
+/// Returns from a signal's handler gone on by translation ([`resume`]),
+/// and those that took fwe's trap, their address's first.
+static RESUMED: AtomicU64 = AtomicU64::new(0);
+static RESUMED_TRAPPED: AtomicU64 = AtomicU64::new(0);
+/// How many addresses [`State::resumed`] holds before it is emptied: a
+/// handler that returns somewhere new each time (a profiler's) keeps
+/// taking the trap, which costs less than translating each place.
+const RESUMED_KEPT: usize = 4096;
 /// Of [`ENTERED`]: calls through a register (`blr`) from code not
 /// translated, those that came from code a direct call (`bl`) there led
 /// to, and the others (not linked to their site) whose return is followed.
@@ -1143,7 +1162,14 @@ static FLUSHES: AtomicU64 = AtomicU64::new(0);
 /// words the block was made from and the last of them, and for the cold
 /// ones `cold`.
 pub fn write_map() {
-    let Some(dir) = std::env::var_os("FWE_JIT_MAP") else { return };
+    let Some(Some(dir)) = MAP_DIR.get() else { return };
+    write_map_to(dir);
+}
+
+/// [`write_map`]'s map, written in directory `dir`.
+#[cold]
+#[inline(never)]
+fn write_map_to(dir: &std::ffi::OsStr) {
     let s = state();
     let mut text = String::new();
     for b in &s.blocks {
@@ -1198,7 +1224,7 @@ pub fn write_map() {
             ));
         }
     }
-    let path = std::path::Path::new(&dir).join(format!("jit-{}.map", std::process::id()));
+    let path = std::path::Path::new(dir).join(format!("jit-{}.map", std::process::id()));
     if let Err(e) = std::fs::write(&path, text) {
         eprintln!("fwe: {}: {e}", path.display());
     }
@@ -1231,6 +1257,7 @@ pub fn counts() -> Option<String> {
             "JIT code: {t} blocks translated, {} exits through fwe ({} from call stubs, {} from `br x18`'s stubs; {} direct and {} \
              indirect to code not translated; to blocks made already: {} direct, {} of them left unlinked, \
              {} indirect, {} of them with their entry another's), {} entries by fetch ({} returns, {} calls through a register from code not translated, {} from code a direct call there led to, {} of them through a site linked already whose lookup lost `x18`, {} sites linked, {} whose return is followed), \
+             {} returns from a signal's handler gone on by translation, {} through fwe's trap, \
              {} cache lines flushed ({} blocks kept unchanged, {} dropped, {} taken back), the code cache emptied {} times; \
              {} ms translating, {} ms in ways out, {} waits for the lock ({} ms), held {} ms in ways out, {} in flushes, {} in entries, {} in the gate, {} else",
             EXITS.load(Ordering::Relaxed),
@@ -1249,6 +1276,8 @@ pub fn counts() -> Option<String> {
             ENTERED_X18_LOST.load(Ordering::Relaxed),
             CALL_SITES_LINKED.load(Ordering::Relaxed),
             ENTERED_FOLLOWED.load(Ordering::Relaxed),
+            RESUMED.load(Ordering::Relaxed),
+            RESUMED_TRAPPED.load(Ordering::Relaxed),
             LINES_FLUSHED.load(Ordering::Relaxed),
             KEPT.load(Ordering::Relaxed),
             DROPPED.load(Ordering::Relaxed),
@@ -1915,6 +1944,10 @@ pub fn program_is(id: Option<fwe_kernel::prepcache::FileId>) {
 
 /// Add the blocks this process made from files' code to those kept
 /// ([`kept`]): as it ends, and before it replaces its program.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn keep_made() {
     kept::write();
 }
@@ -1945,6 +1978,7 @@ pub fn reset() {
     s.veneers.clear();
     s.calls_made.clear();
     s.returns.clear();
+    s.resumed.clear();
     s.call_sites.clear();
     s.call_stubs.clear();
     s.waiting.clear();
@@ -1960,6 +1994,10 @@ pub fn hold() -> std::sync::MutexGuard<'static, State> {
 /// In a fork child, with [`hold`]'s guard: the code cache's two views are
 /// copies of their own now, so the executable one is mapped anew from the
 /// writable one, which the child's translations are written to.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn forked(s: &mut State) {
     kept::forked();
     let Some(c) = s.cache.as_ref() else { return };
@@ -2235,6 +2273,49 @@ fn link_call_site(s: &mut State, site: u64, call: CallSite) -> bool {
     CALL_SITES_LINKED.fetch_add(1, Ordering::Relaxed);
     s.call_sites.insert(site, true);
     true
+}
+
+/// A return from a signal's handler to `pc` (the gate ran the program's
+/// `rt_sigreturn`, and nothing is to be delivered): the translation of
+/// `pc` and its program address, for the gate to go on there as the exit
+/// gate enters a translation, with every register as the handler's frame
+/// left it. A branch to `pc` would need a register the program might be
+/// using there (`x16` and `x17` are free only between functions, and the
+/// host zeroes `x18`), which a translation keeps in a slot instead; the
+/// translation runs until the function returns to code run as it is.
+/// `None` where the trap is to go on: `pc` is no code fwe translates, or
+/// no handler returned there before and it has no translation yet (a
+/// return to a place once, as a profiler's signal makes, costs the trap,
+/// not a translation).
+#[inline(never)]
+pub fn resume(pc: u64) -> Option<(u64, u64)> {
+    let mut s = state_at(HOLD_GATE);
+    if !s.by_g.contains_key(&pc) {
+        if !s.in_region(pc) && !followable(pc) {
+            return None;
+        }
+        // (Read as the host copies: code it cannot read is the fetch's
+        // fault, the program's, which the trap gives it.)
+        let runnable = if crate::small::active() {
+            crate::small::executable(pc)
+        } else {
+            crate::trap::read_host::<u32>(pc).is_some()
+        };
+        if !runnable {
+            return None;
+        }
+        if s.resumed.len() >= RESUMED_KEPT {
+            s.resumed.clear();
+        }
+        if s.resumed.insert(pc) {
+            RESUMED_TRAPPED.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+    }
+    let i = translation(&mut s, pc, false)?;
+    RESUMED.fetch_add(1, Ordering::Relaxed);
+    let b = &s.blocks[i];
+    Some((b.body, b.g))
 }
 
 /// The way out at `regs.pc`, taken by the exit gate (outside a signal's

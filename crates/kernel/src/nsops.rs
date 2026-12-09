@@ -93,6 +93,12 @@ impl ForkNs {
     pub fn set_written(&self, written: bool) {
         self.written.set(written);
     }
+
+    /// Whether its parent wrote its record and view for it (and cleared
+    /// what an earlier process of its pid left: [`crate::thread::clear_left_for`]).
+    pub fn written(&self) -> bool {
+        self.written.get()
+    }
 }
 
 impl<P: Platform> Kernel<P> {
@@ -292,6 +298,7 @@ impl<P: Platform> Kernel<P> {
     /// As a call starts: the root, working directory and umask another
     /// process that shares them changed them to, in the process's view
     /// and the views of its threads that share it.
+    #[inline(never)]
     pub(crate) fn take_shared_view(&mut self) {
         let Some(v) = crate::fsshare::take() else { return };
         let Some(fs) = self.fs.as_mut() else { return };
@@ -322,6 +329,7 @@ impl<P: Platform> Kernel<P> {
     /// and give the parent the child's view for the fork, so that the child
     /// inherits it. The caller holds the kernel lock until
     /// [`Kernel::fork_parent`] or [`Kernel::fork_child`].
+    #[inline(never)]
     pub fn fork_begin(&mut self, a: &crate::CloneArgs) -> Result<ForkNs, i32> {
         // The mappings the child inherits are the parent's, published.
         crate::maps::flush();
@@ -527,20 +535,21 @@ impl<P: Platform> Kernel<P> {
     /// for it, [`crate::procreg::read`]). The record, and the view the
     /// child shows, are made here, before the fork, for the child to write
     /// as they are ([`crate::procreg::Prepared`]).
+    #[inline(never)]
     pub fn fork_child_writes(&self, t: &mut ForkNs) {
+        crate::net::before_fork();
         let from = crate::procreg::FromParent::of(t.cgroup.as_deref());
         // The forking thread's own view, which the child takes, is made
         // into the child's view and record only once it has it.
         if !crate::threadfs::any() {
-            let auxv = self.fs_opt().map(|fs| fs.auxv().to_vec()).unwrap_or_default();
             let record = crate::procreg::Prepared::of(
                 &t.line,
                 &t.inherit,
-                t.dirs.clone(),
-                crate::maps::forked(),
-                &auxv,
+                &t.dirs,
+                &crate::maps::forked(),
+                self.fs_opt().map_or(&[], |fs| fs.auxv()),
                 &from,
-                crate::syscalls::own_limits(),
+                &crate::syscalls::own_limits(),
             );
             t.prepared = Some((record, self.fs_opt().map(|fs| fs.shared())));
         }
@@ -551,15 +560,17 @@ impl<P: Platform> Kernel<P> {
     /// go on: its record and view, prepared before the fork, written for
     /// it with its start time, so the child, whose every page touched is a
     /// fault, writes neither. Whether they were (the child is told).
-    pub fn fork_write_child(&self, t: &ForkNs, child: i32) -> bool {
+    #[inline(never)]
+    pub fn fork_write_child(&self, t: &mut ForkNs, child: i32) -> bool {
         let Some(child) = crate::ids::HostPid::new(child) else { return false };
-        let Some((record, view)) = t.prepared.as_ref() else { return false };
+        let Some((record, view)) = t.prepared.as_mut() else { return false };
         if !crate::procreg::prepared_for(child, record) {
             return false;
         }
         if let Some(view) = view {
             crate::procstore::put_for(crate::procstore::Kind::View, child, view);
         }
+        crate::thread::clear_left_for(child);
         t.written.set(true);
         true
     }
@@ -567,8 +578,12 @@ impl<P: Platform> Kernel<P> {
     /// In the parent after the host `fork` (`child` is the child's host
     /// pid, or negative if it failed): back to its own namespaces. Returns
     /// the child's pid as the parent sees it.
+    #[inline(never)]
     pub fn fork_parent(&mut self, t: ForkNs, child: i32) -> i32 {
-        CLEAR_SIGHAND.store(false, std::sync::atomic::Ordering::SeqCst);
+        // (Written only if set: after a fork, a written page is copied.)
+        if CLEAR_SIGHAND.load(std::sync::atomic::Ordering::SeqCst) {
+            CLEAR_SIGHAND.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
         crate::fsshare::fork_shares(false);
         crate::fdgroup::fork_shares(false);
         if let Some(caps) = t.caps {
@@ -633,9 +648,33 @@ impl<P: Platform> Kernel<P> {
         pidns::to_guest(child)
     }
 
+    /// [`Self::fork_child`]'s record, written by the child of token `t`
+    /// whose parent prepared none.
+    #[inline(never)]
+    fn own_record(&self, t: &ForkNs) {
+        let auxv = || self.fs_opt().map(|fs| fs.auxv().to_vec()).unwrap_or_default();
+        match &t.child_writes {
+            Some(from) => crate::procreg::own_whole(
+                &t.line,
+                &t.inherit,
+                t.dirs.clone(),
+                crate::maps::forked(),
+                &auxv(),
+                from,
+            ),
+            None => crate::procreg::own_line(
+                &t.line,
+                &t.inherit,
+                t.dirs.clone(),
+                crate::maps::forked(),
+                &auxv(),
+            ),
+        }
+    }
+
     /// In the child after the host `fork`: its pid namespaces are the ones
     /// made for it. Returns its pid, for `thread::init_main`.
-    pub fn fork_child(&mut self, t: ForkNs) -> i32 {
+    pub fn fork_child(&mut self, mut t: ForkNs) -> i32 {
         // Its view is the forking thread's, which other processes see.
         self.adopt_thread_view();
         let written = t.written.get();
@@ -653,7 +692,7 @@ impl<P: Platform> Kernel<P> {
         // Its numbers stand for it from now on, not only once the parent
         // gets to it: whether it is an init, for one, depends on it.
         pidns::set_host(&t.chain, &t.nums, crate::host::pid().get());
-        pidns::set_current(t.chain);
+        pidns::set_current(std::mem::take(&mut t.chain));
         // It holds its parent's sockets, those that ask for credentials too.
         crate::net::forked();
         if let Some(fs) = self.fs_opt() {
@@ -663,29 +702,11 @@ impl<P: Platform> Kernel<P> {
         // With the mappings it inherited, for other processes'
         // `/proc/<pid>/maps`.
         let prepared =
-            written || t.prepared.as_ref().is_some_and(|p| crate::procreg::own_prepared(&p.0));
-        let auxv = || self.fs_opt().map(|fs| fs.auxv().to_vec()).unwrap_or_default();
-        match &t.child_writes {
-            _ if prepared => {}
-            Some(from) => crate::procreg::own_whole(
-                &t.line,
-                &t.inherit,
-                t.dirs.clone(),
-                crate::maps::forked(),
-                &auxv(),
-                from,
-            ),
-            None => crate::procreg::own_line(
-                &t.line,
-                &t.inherit,
-                t.dirs.clone(),
-                crate::maps::forked(),
-                &auxv(),
-            ),
-        }
-        // Its limits, its parent's, for other processes to read (in the
-        // record prepared for it already).
+            written || t.prepared.as_mut().is_some_and(|p| crate::procreg::own_prepared(&mut p.0));
         if !prepared {
+            self.own_record(&t);
+            // Its limits, its parent's, for other processes to read (in
+            // the record prepared for it already).
             crate::syscalls::publish_limits();
         }
         if t.inherit.foster {
@@ -714,7 +735,10 @@ impl<P: Platform> Kernel<P> {
             // it shares an address space or descriptors with meanwhile).
             crate::signal::stop_process(crate::host::pid(), fwe_abi::signal::SIGSTOP);
         }
-        CLEAR_SIGHAND.store(false, std::sync::atomic::Ordering::SeqCst);
+        // (Written only if set: after a fork, a written page is copied.)
+        if CLEAR_SIGHAND.load(std::sync::atomic::Ordering::SeqCst) {
+            CLEAR_SIGHAND.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
         crate::fsshare::fork_shares(false);
         crate::fdgroup::fork_shares(false);
         crate::reaper::forked_child();
@@ -724,7 +748,33 @@ impl<P: Platform> Kernel<P> {
         if !prepared || t.nums.first() == Some(&1) {
             crate::reaper::start_if_reaper();
         }
-        t.nums.first().copied().unwrap_or_else(|| crate::host::pid().get())
+        let pid = t.nums.first().copied().unwrap_or_else(|| crate::host::pid().get());
+        // The token's plain data is the parent's memory: freeing it would
+        // write malloc's headers and lists on pages the child does not
+        // touch otherwise, each written page a copy. The child keeps it,
+        // a few hundred bytes; what holds shared state goes as usual.
+        let ForkNs {
+            saved,
+            caps,
+            dirs,
+            chain,
+            nums,
+            line,
+            inherit,
+            cgroup,
+            child_writes,
+            prepared,
+            ..
+        } = t;
+        drop((saved, caps));
+        // Its line, which its end is recorded with, kept as made; and its
+        // start time, which the parent wrote at the head of its record.
+        crate::procreg::keep_line(line, inherit.foster);
+        if written && let Some(head) = crate::procstore::record_head::<8>(crate::host::pid()) {
+            crate::procreg::own_start_is(u64::from_le_bytes(head));
+        }
+        std::mem::forget((dirs, chain, nums, inherit, cgroup, child_writes, prepared));
+        pid
     }
 
     /// `CLONE_CLEAR_SIGHAND`: every handler back to the default action (an

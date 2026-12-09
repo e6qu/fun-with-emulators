@@ -176,6 +176,12 @@ pub fn registry() -> Option<&'static Record<Registry>> {
     if made == 0 || MISSED_AT.load(Ordering::Relaxed) == made {
         return None;
     }
+    join_registry(made)
+}
+
+/// [`registry`], joined: some process made it, `made` times so far.
+#[inline(never)]
+fn join_registry(made: u64) -> Option<&'static Record<Registry>> {
     let Some(r) = registry_dir().and_then(|d| Record::join(&d, 0).ok()) else {
         MISSED_AT.store(made, Ordering::Relaxed);
         return None;
@@ -206,6 +212,10 @@ static SEEN_EVENTS: AtomicU32 = AtomicU32::new(0);
 /// is watched). Cheap: a shared word is read, the registry only when it
 /// changed. An event no watch asks for is raised to none, so the work of
 /// finding what a call acts on is left undone for it.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn watched_events() -> u32 {
     let Some(r) = registry() else { return 0 };
     let g = r.generation();
@@ -221,6 +231,10 @@ pub fn watched_events() -> u32 {
 }
 
 /// Whether any file is watched, by any process ([`watched_events`]).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn watching() -> bool {
     watched_events() != 0
 }
@@ -794,6 +808,10 @@ fn read_events(fd: i32, buf: u64, len: u64, wait: bool) -> Option<i64> {
 /// write refused (`EINVAL`), as Linux has none; a positioned one too
 /// (`ESPIPE`); `readv` filling each buffer with whole events in turn.
 /// `None` for another descriptor or call.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     use fwe_abi::nr as n;
     if !matches!(
@@ -869,11 +887,17 @@ pub fn refused(nr: u64, a: &[u64; 6]) -> Option<i64> {
 /// closed (its close raised), and its instances go.
 pub fn exiting() {
     if watching() {
-        for fd in crate::fdtable::open_fds() {
-            close_event(fd);
-        }
+        close_all();
     }
     drop_own(|_| true);
+}
+
+/// [`exiting`]: each open file's close raised.
+#[inline(never)]
+fn close_all() {
+    for fd in crate::fdtable::open_fds() {
+        close_event(fd);
+    }
 }
 
 /// The process is about to replace its program by a host `execve`, which
@@ -920,9 +944,14 @@ fn drop_own(which: impl Fn(&[u8]) -> bool) {
     let Some(r) = registry() else { return };
     let me = crate::sysvipc::me();
     // Most processes have none: no need to take the lock.
-    if !r.get().instances.iter().any(|i| i.owner == me && which(&i.path)) {
-        return;
+    if r.get().instances.iter().any(|i| i.owner == me && which(&i.path)) {
+        drop_found(r, me, which);
     }
+}
+
+/// [`drop_own`], with some of `me`'s instances in `r` that `which` picks.
+#[inline(never)]
+fn drop_found(r: &Record<Registry>, me: Proc, which: impl Fn(&[u8]) -> bool) {
     let gone = r.update_maybe(|t| {
         let gone: Vec<Vec<u8>> = t
             .instances
@@ -1031,6 +1060,12 @@ impl<P: Platform> Kernel<P> {
         if !watching() {
             return None;
         }
+        self.inotify_plan(n, a)
+    }
+
+    /// [`Self::inotify_before`], with watches somewhere.
+    #[inline(never)]
+    fn inotify_plan(&self, n: u64, a: &[u64; 6]) -> Option<Plan> {
         let path = |at: u64| uaccess::read_cstr(at, uaccess::PATH_MAX).ok();
         match n {
             nr::CLOSE => {
@@ -1100,8 +1135,20 @@ impl<P: Platform> Kernel<P> {
     )]
     pub(crate) fn inotify_after(&self, n: u64, a: &[u64; 6], r: i64, plan: Option<Plan>) {
         if r < 0 || !watching() {
+            // (Nothing planned is not dropped: its drop's code, laid out
+            // apart, would be a page of its own to a fork child.)
+            if let Some(p) = plan {
+                drop(p);
+            }
             return;
         }
+        self.inotify_raise(n, a, r, plan);
+    }
+
+    /// [`Self::inotify_after`], of a call that succeeded with watches
+    /// somewhere.
+    #[inline(never)]
+    fn inotify_raise(&self, n: u64, a: &[u64; 6], r: i64, plan: Option<Plan>) {
         let path = |at: u64| uaccess::read_cstr(at, uaccess::PATH_MAX).ok();
         match (n, plan) {
             (nr::CLOSE, Some(Plan::Close(s, wrote))) => {

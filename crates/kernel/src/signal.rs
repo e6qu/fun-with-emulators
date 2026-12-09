@@ -386,11 +386,14 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) -> bool {
         if !stop_stands() {
             return;
         }
-        crate::signote::job_stopped(sig);
         // Every other thread into fwe, where it waits for this one: one in
         // the program's code takes its signals under the kernel lock, one
-        // in a host call ends it to take them so.
+        // in a host call ends it to take them so. The stop is told of (its
+        // parent's `wait` reads it) once none runs the program's code, as
+        // Linux tells of a group stop once every thread has stopped.
         thread::wake_others(host::WAKE_SIGNAL);
+        platform.wait_others_out_of_guest();
+        crate::signote::job_stopped(sig);
         notify_parent(fwe_abi::wait::CLD_STOPPED, sig as i32);
         loop {
             // Read before what it guards: a continue or an attach after
@@ -403,6 +406,7 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) -> bool {
             let attach = crate::ptrace::attach_waiting();
             if crate::signote::continued(host::pid_now()) != at
                 || pending & bit(signal::SIGKILL) != 0
+                || host::kill_relay_waits()
                 || pending & bit(signal::SIGSTOP) != 0 && attach == Some(false)
             {
                 break;
@@ -844,12 +848,22 @@ impl<P: Platform> Kernel<P> {
     pub(crate) fn deliver_step(
         &mut self,
         regs: &mut Regs,
-        mut carried: Option<(u64, SigInfo)>,
+        carried: Option<(u64, SigInfo)>,
     ) -> Option<Met> {
         // Most often nothing is pending: the thread's state in one look.
         if carried.is_none() && self.settle_shared() {
             return None;
         }
+        self.deliver_found(regs, carried)
+    }
+
+    /// [`Self::deliver_step`], with a signal pending or `carried`.
+    #[inline(never)]
+    fn deliver_found(
+        &mut self,
+        regs: &mut Regs,
+        mut carried: Option<(u64, SigInfo)>,
+    ) -> Option<Met> {
         thread::wake_others_if_asked(host::WAKE_SIGNAL);
         drain_to_signalfd();
         loop {

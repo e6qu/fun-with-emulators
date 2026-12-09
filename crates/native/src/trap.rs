@@ -21,7 +21,9 @@
 //! [`IN_GUEST`], with the gate's own state ([`guest_interrupted`]), reliably
 //! tells whether an interrupted context is guest code;
 //! in between it unblocks the guest's mask, so a blocking host call made for
-//! the guest is interrupted (`EINTR`) by a signal the guest takes.
+//! the guest is interrupted (`EINTR`) by a signal the guest takes (a
+//! fault's handler, which waits for nothing but a tracer, unblocks only the
+//! access faults).
 
 use crate::rewrite::TRAP;
 use crate::{KERNEL, NativePlatform, X18Abi};
@@ -283,6 +285,20 @@ fn reblock() {
     }
 }
 
+/// Unblock `SIGSEGV` and `SIGBUS` on this thread, in a handler's host code
+/// that leaves the other signals blocked: a fault of a guest pointer fwe
+/// copies through is recovered from ([`fwe_kernel::uaccess::fixup`]),
+/// where macOS ends a process whose fault it holds blocked.
+fn unblock_access_faults() {
+    let mut set = host::empty_sigset();
+    // SAFETY: `set` is an initialized signal set.
+    unsafe {
+        libc::sigaddset(&mut set, libc::SIGSEGV);
+        libc::sigaddset(&mut set, libc::SIGBUS);
+    }
+    host::unblock_signals(&set);
+}
+
 /// Run under the host mask this thread's guest mask calls for.
 fn apply_guest_mask() {
     host::set_signal_mask(&host::host_mask_for(thread::mask()));
@@ -417,6 +433,11 @@ impl Drop for HostCode {
 )]
 pub fn prepare_guest_entry() {
     crate::gate::ensure_block();
+    // No call of the gate's is under way on this thread from here: a fork's
+    // child made in the gate's Rust half goes into the program from there.
+    if let Some(b) = crate::gate::block() {
+        b.active.store(0, std::sync::atomic::Ordering::SeqCst);
+    }
     block_async_signals();
     IN_GUEST.with(|g| g.set(true));
     crate::quiesce::register();
@@ -436,7 +457,10 @@ fn guest_interrupted(ctx: *mut libc::c_void) -> bool {
 /// The Rust half of the system-call gate ([`crate::gate`]): run the call
 /// in `b`, if it is a plain one. 0: it ran and changed nothing but `x0`,
 /// and nothing is to be delivered (the gate returns to the guest); 1: the
-/// trap is to finish it (`b.ran` says whether it ran).
+/// trap is to finish it (`b.ran` says whether it ran); 2: it ran and left
+/// the program elsewhere (a signal's handler returned), nothing to
+/// deliver, and the gate goes on at the translation the block names, as
+/// the exit gate does ([`crate::jit::resume`]).
 #[unsafe(no_mangle)]
 #[cfg_attr(
     target_os = "macos",
@@ -474,22 +498,22 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
         return 0;
     }
     let nr = b.regs.x[8];
-    // A new thread of an untraced one is made here too: the trap would
-    // make it from the same registers.
-    // A thread's `clone`, or `clone3` (glibc's): its flags in its
-    // arguments' structure.
+    // A `clone`'s flags, or `clone3`'s (glibc's) in its arguments'
+    // structure.
     let clone_flags = match nr {
         CLONE => Some(b.regs.x[0]),
         CLONE3 => fwe_kernel::uaccess::read::<u64>(b.regs.x[0]).ok(),
         _ => None,
     };
-    let thread_clone = clone_flags.is_some_and(|f| f & fwe_abi::clone::CLONE_THREAD != 0)
-        && !fwe_kernel::ptrace::traced();
+    // A new thread or process (a fork) of a thread no tracer follows is
+    // made here, from the registers the trap would make it from (a
+    // tracer's fork events are the trap's to stop at).
+    let untraced_clone = clone_flags.is_some() && !fwe_kernel::ptrace::traced();
     // What the trap runs its own way, or stops at, it runs.
     let plain = fwe_kernel::seccomp::mode() == 0
         && !fwe_kernel::ptrace::stops_at_syscalls()
-        && !matches!(nr, EXIT | EXECVE | EXECVEAT | WAIT4 | WAITID | PIDFD_GETFD | RT_SIGTIMEDWAIT)
-        && (!matches!(nr, CLONE | CLONE3) || thread_clone);
+        && !matches!(nr, EXIT | EXECVE | EXECVEAT | PIDFD_GETFD | RT_SIGTIMEDWAIT)
+        && (!matches!(nr, CLONE | CLONE3) || untraced_clone);
     // A thread that is not the last ends here, as the trap would end it,
     // with every host signal blocked first: one for the process is then
     // taken by another thread, as when the trap's handler runs.
@@ -515,16 +539,25 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4], regs.x[5]];
     KERNEL.before_call(nr, &args);
     let began = fwe_kernel::timing::guest_call_began();
-    if thread_clone {
+    if untraced_clone {
         let a = if nr == CLONE {
             Ok(fwe_kernel::CloneArgs::from_clone(&regs.x))
         } else {
             fwe_kernel::CloneArgs::from_clone3(regs.x[0], regs.x[1])
         };
+        // A fork's child goes into the program from inside the call
+        // ([`crate::process::do_fork`]); only the parent returns here.
         let r = match a.and_then(|a| a.check().map(|()| a)) {
             Ok(a) => crate::threads::do_clone(regs, a),
             Err(e) => fwe_abi::err(e),
         };
+        KERNEL.finish(regs, nr, &args, r);
+    } else if nr == WAIT4 {
+        // It waits without the kernel lock, as the trap runs it.
+        let r = crate::process::do_wait4(regs);
+        KERNEL.finish(regs, nr, &args, r);
+    } else if nr == WAITID {
+        let r = crate::process::do_waitid(regs);
         KERNEL.finish(regs, nr, &args, r);
     } else if fwe_kernel::ipcops::waits(nr) {
         // A semaphore or message queue wait: what it needs of the kernel is
@@ -542,9 +575,11 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     fwe_kernel::timing::guest_call_done(nr, began);
     b.ran = 1;
     // A changed mask is the host thread's now (the guest's is in force in
-    // its code): a signal it unblocks that is pending is seen below.
+    // its code): a signal it unblocks that is pending is seen below. (A
+    // handler's return changes the mask by its own signal, which the host
+    // mask often leaves out: a fault's, one fwe's handler takes.)
     let (_, now_mask) = thread::state();
-    if now_mask != mask {
+    if now_mask != mask && !host::same_host_mask(mask, now_mask) {
         apply_guest_mask();
         UNBLOCKED.with(|u| u.set(false));
     }
@@ -561,13 +596,28 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
         };
     if plain_return {
         crate::quiesce::enter_at(b.slot);
+        return 0;
     }
-    u64::from(!plain_return)
+    // A signal's handler returned (`rt_sigreturn`): on where its frame
+    // says, every register as it left them, by translation, rather than
+    // through the trap's host signal.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if nr == RT_SIGRETURN
+        && thread::deliverable() == 0
+        && let Some((t, g)) = crate::jit::resume(b.regs.pc)
+    {
+        set_guest_x18(b.regs.x[18]);
+        (b.jit_t, b.jit_g) = (t, g);
+        crate::quiesce::enter_at(b.slot);
+        return 2;
+    }
+    1
 }
 
 /// The program's `ic ivau` of the line at `addr` (its stub ran it, but
 /// through `x18`, `native`): the translations made from it go
 /// ([`crate::jit::flushed`]).
+#[inline(never)]
 fn flush_line(addr: u64, native: bool) {
     let line = 4 << (crate::hwcap::CTR_EL0 & 15);
     if native {
@@ -1232,6 +1282,12 @@ fn x18_restart(ss: &mut ThreadState, addr: u64) -> bool {
         ss.pc = to;
         return true;
     }
+    // Through a zeroed `x18`, a group's access lands at its slot's offset:
+    // any other address (a null pointer's, a JIT's null checks) is no
+    // such access, told without reading the code.
+    if !crate::is_tsd_slot(addr) {
+        return false;
+    }
     match crate::rewrite::restart_at(read_host::<u32>, ss.pc) {
         Some(to) => {
             ss.pc = to;
@@ -1487,7 +1543,19 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         end_by_fault(sig);
         return;
     }
-    let _host = HostCode::enter();
+    // What follows waits for nothing but a tracer: it runs with the other
+    // signals blocked, as the handler was entered, and one that arrives
+    // meanwhile is taken as the handler returns, before the guest's next
+    // instruction. Only the access faults are unblocked, so that a guest
+    // pointer fwe copies through is recovered from: one host call, where
+    // the guest's mask would take two (it, and the block again).
+    let _host = if fwe_kernel::ptrace::traced() {
+        HostCode::enter()
+    } else {
+        let host = HostCode::enter_blocked();
+        unblock_access_faults();
+        host
+    };
     // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
     let mc = unsafe { &mut *(*(ctx as *mut Ucontext)).uc_mcontext };
     // SAFETY: `info` is valid for SA_SIGINFO handlers.

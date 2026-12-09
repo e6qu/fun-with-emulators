@@ -263,6 +263,7 @@ static VFORK_DONE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::
 
 /// Both ends of a new pipe moved into fwe's reserved range, or both closed
 /// and the error (`EAGAIN`: the range is full).
+#[inline(never)]
 pub(crate) fn reserve_pair(fds: [i32; 2]) -> Result<[i32; 2], i32> {
     let r = fwe_kernel::fdtable::reserve(fds[0]);
     let w = fwe_kernel::fdtable::reserve(fds[1]);
@@ -300,10 +301,14 @@ pub(crate) fn reserve_pair(fds: [i32; 2]) -> Result<[i32; 2], i32> {
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
+#[inline(never)]
 pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool) -> i64 {
     let fwe_kernel::CloneArgs { flags, stack: child_stack, parent_tid, child_tid, .. } = a;
 
     let mut done = [-1i32; 2];
+    // In the child: whether its parent wrote its record and cleared what an
+    // earlier process of its pid left (`Kernel::fork_write_child`).
+    let mut cleared = false;
     let (pid, shown) = {
         let mut kernel = KERNEL.lock();
         // A pipe whose write end only the child holds: it closes when the
@@ -324,6 +329,8 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         }
         let k = kernel.as_mut().unwrap();
         fwe_kernel::timing::mark("fork: begins");
+        // What the fork allocates, packed together ([`fwe_kernel::forkheap`]).
+        let heap = fwe_kernel::forkheap::Scope::begin();
         // The child's namespaces, which it inherits from this view.
         let mut token = match k.fork_begin(&a) {
             Ok(t) => t,
@@ -338,7 +345,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         fwe_kernel::timing::mark("fork: namespaces and limits checked");
         // The child writes its whole record as it starts.
         k.fork_child_writes(&mut token);
-        let kqueues = fwe_kernel::kqueue_state();
+        let mut kqueues = fwe_kernel::kqueue_state();
         // A child of CLONE_VM shares the address space from now on: both
         // are members of a group whose changes each passes to the others
         // ([`crate::mmgroup`]). So is the vfork child of a member, which
@@ -384,11 +391,6 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             true if crate::small::active() => region::private_parts(&crate::small::host_ranges()),
             true => region::private_parts(&fwe_kernel::mm::tracked()),
         };
-        let set_shared = |on: bool| {
-            for &(start, len) in &share {
-                region::set_shared_on_fork(start, len, on);
-            }
-        };
         fwe_kernel::timing::mark("fork: prepared");
         // A fault signal sent to the child before it is set up is kept
         // for it (`trap::post_early`).
@@ -396,40 +398,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // The translations whole in the child.
         let mut jit = crate::jit::hold();
         let members = crate::mmgroup::hold();
-        let pid = fwe_kernel::fork_locked(|| {
-            fwe_kernel::timing::mark("fork: locked");
-            set_shared(true);
-            let pid = crate::quiesce::fork_stopped(|| {
-                let (pid, b) = fork_with_signals_held(
-                    // SAFETY: plain host call; the child continues with only
-                    // the calling thread, as on Linux.
-                    || unsafe { libc::fork() },
-                    // Before the parent takes signals again: a child that
-                    // ends at once is told of with its own signal.
-                    // A foster child's end is its parent's to hear of
-                    // (see `reaper`), not this process's.
-                    |child| {
-                        let sig =
-                            if flags & cl::CLONE_PARENT != 0 { 0 } else { flags & cl::CSIGNAL };
-                        reaper::set_exit_signal(child, sig);
-                        // Its tracer's from the clone on (`CLONE_PTRACE`,
-                        // `PTRACE_O_TRACEFORK`), before the call returns.
-                        if let Some(c) = fwe_kernel::ids::HostPid::new(child) {
-                            fwe_kernel::ptrace::link_child(c);
-                        }
-                        // Its record written here, where every page is
-                        // mapped already, before it goes on.
-                        if k.fork_write_child(&token, child) { WROTE } else { GO }
-                    },
-                );
-                if pid == 0 {
-                    token.set_written(b == WROTE);
-                }
-                pid
-            });
-            set_shared(false);
-            pid
-        });
+        let pid = fwe_kernel::fork_locked(|| host_fork(k, &mut token, flags, &share));
         // The child's code cache's views, its own.
         if pid == 0 {
             crate::jit::forked(&mut jit);
@@ -483,7 +452,11 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             // The kqueues first, at their numbers, before anything the child
             // starts (a reaper's thread) makes descriptors of its own.
             fwe_kernel::restore_kqueues(&kqueues);
+            // Their state is the parent's memory: freeing it would write
+            // `malloc`'s lists, pages the child does not touch otherwise.
+            std::mem::forget(std::mem::take(&mut kqueues));
             fwe_kernel::timing::mark("fork: child's kqueues restored");
+            cleared = token.written();
             let r = k.fork_child(token);
             fwe_kernel::timing::mark("fork: child's record written");
             r
@@ -504,6 +477,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             kernel.as_mut().unwrap().unmap_dont_fork();
         }
         fwe_kernel::timing::mark("fork: what is not inherited unmapped");
+        drop(heap);
         if pid == 0 {
             // SAFETY: this is the child, its only thread the caller, which
             // holds the lock.
@@ -521,10 +495,11 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
     }
     if pid == 0 {
         // Child: a new process with only this thread, inside a copy of the
-        // parent's trap handler. Returning through that handler does not
-        // work: macOS does not restore the signal mask from a frame the child
-        // did not take itself, so SIGTRAP would stay blocked and the next
-        // trap be fatal. Instead enter the guest directly with the parent's
+        // parent's gate call, or of its trap handler (a traced parent's).
+        // Returning through that handler does not work: macOS does not
+        // restore the signal mask from a frame the child did not take
+        // itself, so SIGTRAP would stay blocked and the next trap be fatal.
+        // Either way the child enters the guest directly with the parent's
         // register state (x0 = 0), as a cloned thread does, with a signal
         // stack of its own (the host thread's is not inherited). The guest's
         // blocked mask and alternate stack carry over; pending signals do
@@ -546,7 +521,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         } else {
             VFORK_DONE.store(-1, Ordering::SeqCst);
         }
-        thread::init_main(shown);
+        thread::init_main_left(shown, cleared);
         LIVE_THREADS.store(1, Ordering::SeqCst);
         FORK_CHILD.store(true, Ordering::SeqCst);
         // The GPU device's opens, and the Mac's driver, are the parent's.
@@ -669,6 +644,61 @@ fn fork_with_signals_held(
         host::set_errno(saved);
         (pid, b)
     }
+}
+
+/// The host `fork` of [`do_fork`], under every lock
+/// [`fwe_kernel::fork_locked`] holds: the private parts of the guest's
+/// memory in `share` shared across it, the other threads in guest code
+/// stopped ([`crate::quiesce`]), and the child held until the parent wrote
+/// its record. In the child, `token` says whether the parent wrote it.
+/// (A function of its own, in the fork's section: a closure's code is laid
+/// out apart from the function it is written in, and one inlined into it
+/// would be too.)
+#[inline(never)]
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn host_fork(
+    k: &fwe_kernel::Kernel<NativePlatform>,
+    token: &mut fwe_kernel::nsops::ForkNs,
+    flags: u64,
+    share: &[(u64, u64)],
+) -> libc::pid_t {
+    fwe_kernel::timing::mark("fork: locked");
+    for &(start, len) in share {
+        region::set_shared_on_fork(start, len, true);
+    }
+    let pid = crate::quiesce::fork_stopped(|| {
+        let (pid, b) = fork_with_signals_held(
+            // SAFETY: plain host call; the child continues with only the
+            // calling thread, as on Linux.
+            || unsafe { libc::fork() },
+            // Before the parent takes signals again: a child that ends at
+            // once is told of with its own signal. A foster child's end is
+            // its parent's to hear of (see `reaper`), not this process's.
+            |child| {
+                let sig = if flags & cl::CLONE_PARENT != 0 { 0 } else { flags & cl::CSIGNAL };
+                reaper::set_exit_signal(child, sig);
+                // Its tracer's from the clone on (`CLONE_PTRACE`,
+                // `PTRACE_O_TRACEFORK`), before the call returns.
+                if let Some(c) = fwe_kernel::ids::HostPid::new(child) {
+                    fwe_kernel::ptrace::link_child(c);
+                }
+                // Its record written here, where every page is mapped
+                // already, before it goes on.
+                if k.fork_write_child(token, child) { WROTE } else { GO }
+            },
+        );
+        if pid == 0 {
+            token.set_written(b == WROTE);
+        }
+        pid
+    });
+    for &(start, len) in share {
+        region::set_shared_on_fork(start, len, false);
+    }
+    pid
 }
 
 /// The byte a forking parent lets its child go on with: [`WROTE`] when it

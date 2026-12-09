@@ -28,8 +28,8 @@
 
 use crate::ids::{HostPid, Tid};
 use std::sync::OnceLock;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::{self, SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64};
 
 /// The directory of the process records, made once as the process starts
 /// (the handlers read it without allocating).
@@ -655,36 +655,91 @@ fn put_from(
     Err(fwe_abi::errno::EAGAIN)
 }
 
+/// A drain is under way in this process ([`drain`]).
+static DRAINING: AtomicBool = AtomicBool::new(false);
+/// A drain was asked for while one was under way: that one looks again.
+static AGAIN: AtomicBool = AtomicBool::new(false);
+
+/// In a fork child: no drain is under way (a thread of the parent's might
+/// have been in one). Only what is set is written: each page a fork child
+/// writes is a copy. Async-signal-safe.
+pub fn forked() {
+    for w in [&DRAINING, &AGAIN] {
+        if w.load(SeqCst) {
+            w.store(false, SeqCst);
+        }
+    }
+}
+
 /// In the wake signal's handler: take every queued signal for this
 /// process, each with its sender's note, in the order queued. One the
 /// process has no room for under `RLIMIT_SIGPENDING`
 /// ([`crate::thread::admits`]) stays queued, with those of its number
 /// after it, until it has. Async-signal-safe (it allocates nothing).
+///
+/// One drain at a time in the process: a drain that took a signal and has
+/// yet to post it, overtaken by another (a handler's that interrupted it,
+/// another thread's) taking and posting a later one, would post the two
+/// out of the order sent, where Linux keeps a sender's real-time signals
+/// in it. A drain asked for while one is under way is left to that one,
+/// which looks again before it ends; none waits.
 pub fn drain(mut post: impl FnMut(u64, Note)) {
+    AGAIN.store(true, SeqCst);
+    loop {
+        if DRAINING.compare_exchange(false, true, SeqCst, SeqCst).is_err() {
+            return;
+        }
+        while AGAIN.swap(false, SeqCst) {
+            drain_once(&mut post);
+        }
+        DRAINING.store(false, SeqCst);
+        // One asked for after the last look, and before the drain ended,
+        // left it to this one.
+        if !AGAIN.load(SeqCst) {
+            return;
+        }
+    }
+}
+
+/// One look at the mailbox for [`drain`].
+fn drain_once(post: &mut impl FnMut(u64, Note)) {
     let Some(mb) = crate::procstore::mailbox(crate::host::pid_now()) else { return };
     let Some(q) = mb.get(QUEUE_AT..QUEUE_AT + QUEUE_LEN * ENTRY) else { return };
-    // In ticket order.
-    let mut queued = [(0u64, 0usize); QUEUE_LEN];
-    let mut n = 0;
+    // The entries are looked at one by one, as senders fill them: a
+    // sender's next signal can land in one the look has yet to reach,
+    // after its earlier one went into one the look has passed. So only
+    // what was ticketed before the look began is taken, and nothing
+    // ticketed after a signal still being written: a sender takes its
+    // next ticket once its earlier signal has an entry, which the look
+    // then sees. What is left is taken by the drain its sender's wake
+    // brings. Each is reckoned by its age, the tickets issued since
+    // (tickets wrap at 32 bits).
+    let issued = mb[0].load(SeqCst);
+    let age = |state: u64| issued.wrapping_sub(state >> 32) & 0xffff_ffff;
+    let ticketed = |age: u64| (1..1 << 31).contains(&age);
+    let mut queued = [(0u64, 0usize, 0u64); QUEUE_LEN];
+    let (mut n, mut writing) = (0, 0);
     for (i, e) in q.chunks(ENTRY).enumerate() {
         let state = e[0].load(SeqCst);
         let sig = state & 0xffff_ffff;
-        if sig != 0 && sig != BUSY {
-            queued[n] = (state >> 32, i);
+        if sig == BUSY && ticketed(age(state)) {
+            writing = writing.max(age(state));
+        } else if sig != 0 && sig != BUSY && ticketed(age(state)) {
+            queued[n] = (age(state), i, state);
             n += 1;
         }
     }
+    // Oldest first, none younger than the oldest being written.
     let queued = &mut queued[..n];
-    queued.sort_unstable_by_key(|t| t.0);
+    queued.sort_unstable_by_key(|t| std::cmp::Reverse(t.0));
+    let queued = &queued[..queued.iter().take_while(|t| t.0 > writing).count()];
     let mut taken = [(0u64, 0u64, 0u64, 0u64, 0u64); QUEUE_LEN];
     let (mut n, mut admitted, mut held) = (0, 0u64, 0u64);
-    for &(_, i) in queued.iter() {
+    for &(_, i, state) in queued.iter() {
+        // (As the look saw it: only a drain empties an entry, and senders
+        // write only empty ones.)
         let e = &q[i * ENTRY..(i + 1) * ENTRY];
-        let state = e[0].load(SeqCst);
         let sig = state & 0xffff_ffff;
-        if sig == 0 || sig == BUSY {
-            continue;
-        }
         let (a, b, c) = (e[1].load(SeqCst), e[2].load(SeqCst), e[3].load(SeqCst));
         if sig <= fwe_abi::signal::NSIG {
             let bit = 1u64 << (sig - 1);
@@ -744,6 +799,12 @@ pub fn drain(mut post: impl FnMut(u64, Note)) {
             );
         }
     }
+}
+
+/// Whether a recent note for host signal `sig` waits for this process,
+/// left there. Async-signal-safe.
+pub fn noted(sig: libc::c_int) -> bool {
+    read_note(sig, None).is_some()
 }
 
 /// In the host handler, for host signal `sig` that came with no sender: the

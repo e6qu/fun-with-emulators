@@ -157,6 +157,20 @@ impl<'a> Dec<'a> {
         let n = self.count(1);
         self.take(n).to_vec()
     }
+    /// What [`Enc::bytes`] wrote, where it is: no copy of it.
+    pub fn bytes_ref(&mut self) -> &'a [u8] {
+        let n = self.count(1);
+        self.take(n)
+    }
+    /// Past what [`Enc::bytes`] wrote, without a copy of it.
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
+    pub fn skip_bytes(&mut self) {
+        let n = self.count(1);
+        self.take(n);
+    }
     pub fn map(&mut self) -> BTreeMap<u64, u64> {
         let n = self.count(16);
         (0..n).map(|_| (self.u64(), self.u64())).collect()

@@ -86,10 +86,6 @@ pub(crate) static CURRENT: Mutex<Option<Arc<Chain>>> = Mutex::new(None);
 static NESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The chain from `ns` up.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub fn chain_from(ns: Option<Arc<Record<UserNs>>>) -> Chain {
     let mut out = Vec::new();
     let mut at = ns;
@@ -107,6 +103,11 @@ pub fn chain_from(ns: Option<Arc<Record<UserNs>>>) -> Chain {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn set_current(ns: Option<Arc<Record<UserNs>>>) {
+    // The initial namespace again (a fork child's of a process in it):
+    // nothing changes, nothing is written.
+    if ns.is_none() && !NESTED.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let chain = Arc::new(chain_from(ns));
     let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
     NESTED.store(!chain.is_empty(), std::sync::atomic::Ordering::SeqCst);

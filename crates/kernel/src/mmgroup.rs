@@ -137,6 +137,10 @@ pub fn lock() -> Option<Held> {
 /// Whether call `n` with arguments `a` can change the address space: what
 /// a member makes under its group's lock and passes on
 /// ([`crate::Kernel`]'s dispatch).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn changes_memory(n: u64, a: &[u64; 6]) -> bool {
     if n == nr::PRCTL {
         return a[0] == fwe_abi::prctl::PR_SET_VMA || a[0] == crate::prmm::PR_SET_MM;

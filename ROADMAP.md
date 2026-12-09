@@ -23,7 +23,7 @@ requests are merged. Elsewhere:
 | M3 Containers | Done |
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
-| M6 Native speed and coverage | Under way: PRs 1, 2, 4 and 6 done |
+| M6 Native speed and coverage | Under way: PRs 1, 2, 4, 5 and 6 done |
 | M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3, 5, 6 and 7 done |
 | M8 Virtual networking | Done |
 
@@ -65,6 +65,14 @@ requests are merged. Elsewhere:
   `ENOENT` in one; `open`+`close` within 1.5×; benchmarks of an absent
   name, a `stat` through an image's layers, Python's start-up in and out
   of a container and `git status` in a large tree.
+- **M6 PR 5 — `fork` and signals:** `fork`, `wait4`, `waitid` and a
+  signal handler's return (`rt_sigreturn`) through the system-call gate,
+  without a host signal; a fork child's record written by its parent
+  before the child goes on, and the child writing only the state that
+  holds something (a lock never taken is not taken), so it touches few
+  pages, each a fault in a fresh child; a handled fault's handler in one
+  mask change; `fork` + exit + wait within 2×, `fork` + `exec` + wait
+  3×, git 1.5× and a handled `SIGSEGV` 2×.
 - **M6 PR 6 — 4 KiB pages natively:** a program linked for 4 KiB pages
   runs natively, seeing 4096 in `AT_PAGESZ`: `mmap`, `mprotect` and
   `munmap` at 4 KiB granularity on 16 KiB pages, a host page whose parts
@@ -81,8 +89,9 @@ requests are merged. Elsewhere:
   passed to the Mac's Vulkan driver (MoltenVK, or KosmicKrisp) in fwe's
   process through one device ioctl; X11 swapchains on the driver's own;
   null descriptors where the Mac's driver lacks them; OpenGL through
-  Zink; `vkcube` and `glxgears` drawn on it in CI; a Vulkan submission
-  and `vkcube`'s frames within 1.5× of the same driver natively.
+  Zink; `vkcube` and `glxgears` drawn on it in CI; `vkcube`'s frames
+  within 1.5× of the same driver natively, a Vulkan submission's round
+  trip (which waits on the GPU) 2×.
 - **M7 PR 3 — Browsers and application frameworks:** Chromium and
   Firefox, sandboxes on, showing a page and playing a video; Electron,
   Visual Studio Code and Zed (by lavapipe) on Debian 13, the editors
@@ -152,15 +161,20 @@ Budgets, held in CI against native macOS on the same runner:
 | a system call (`getpid`, `fstat`, `stat`, `pread`, an absent name's `stat`; one thread and several) | 1.5× |
 | `open`+`close` (fwe opens a file non-blocking and looks at it: two host calls) | 1.5× |
 | `mmap`+`munmap` (each a host mapping replaced: the guest's over a place reserved in its room, and the place back over it) | 2.5× |
-| thread create and join; `fork` + exit + wait; start-up with the host's allocator chosen beforehand | 3× |
+| a `stat` through an image's layers (a look in each layer) | 2.5× |
+| `fork` + exit + wait; a handled `SIGSEGV` (a host signal each way) | 2× |
+| thread create and join; start-up with the host's allocator chosen beforehand | 3× |
 | start-up (on macOS 26 fwe starts again, under the host allocator that leaves the guest's room alone) | 4× |
-| `fork` + `exec` + wait (each `execve` in a fork child starts a fresh fwe) | 4× |
-| git (its commands run by `fork` and `exec`) | 2× |
+| `fork` + `exec` + wait (each `execve` in a fork child starts a fresh fwe) | 3× |
+| git (its commands run by `fork` and `exec`) | 1.5× |
+| Python's start-up | 2× |
+| Python's start-up in a container (its root an image's layers) | 1.5× |
+| `git status` in a large tree | 3× |
 | SQLite, LuaJIT, an X frame and round trip | 1.5× |
 | a JDK at work, Node.js (their code made at run time translated block by block as it first runs) | 2× |
 | a C build (Lua), a Lua script, a Python script, xz | fwe's share of CPU samples 1.2× |
 | translated code (calls and returns, a switch, calls through a register, a loop) against the same code natively | 1.3× |
-| a function made at run time and run (no native counterpart) | 2 µs |
+| a function made at run time and run (no native counterpart; its first run a fault, whose cost moves with the runner) | 4 µs |
 
 #### PR 3 — Generated code run as it is, where it is sound
 
@@ -176,18 +190,6 @@ Budgets, held in CI against native macOS on the same runner:
 
 **Done when:** each is adopted with the JDK's, Node.js's and LuaJIT's
 benchmarks holding, or listed as not planned with the counts.
-
-#### PR 5 — `fork` and signals
-
-- [ ] **Fewer mappings to fork:** fwe's code cache, tables and descriptor
-  room made on first use, in as few host regions as they can be.
-- [ ] **`rt_sigreturn` through the gate,** without a host signal.
-- [ ] **A fork child's `execve` started faster:** the fresh fwe it starts
-  takes what it needs from its parent without looking it up again, and
-  the forked address space it leaves is small to tear down.
-
-**Done when:** `fork` + exit + wait holds 2× macOS, `fork` + `exec` + wait
-3×, git 1.5× (its budget back from 2×), and a handled `SIGSEGV` 2×.
 
 #### PR 7 — Wine natively
 
@@ -233,11 +235,13 @@ for Testing on macOS, their budgets back from 4× and 3×.
   recorded beside it.
 - [x] **Each row judged on its median round:** under fwe and natively
   alike, so one round a shared runner sped up or slowed down moves a row
-  little.
+  little; a row whose rounds under fwe and natively alternate, on the
+  median of its rounds' own ratios, which a runner's drift in speed over
+  the run moves little.
 - [ ] **Judged on what fwe costs:** a multithreaded workload's CPU time
   beside its wall time.
 - [ ] **Budgets for every row with a native counterpart:** PostgreSQL,
-  a handled `SIGSEGV` (M6 PR 5's), files' lives in `/tmp`.
+  files' lives in `/tmp`.
 
 **Done when:** ten consecutive benchmark runs on main pass, each row's
 spread across them in the summary.

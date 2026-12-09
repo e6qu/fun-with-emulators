@@ -31,11 +31,22 @@ pub fn opened(fd: i32, pagemap: bool) {
 
 /// A read or write of descriptor `a[0]` (call `nr`), if it is a memory
 /// file: `None` for another descriptor.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     use fwe_abi::nr as n;
     if !matches!(nr, n::READ | n::WRITE | n::PREAD64 | n::PWRITE64) || !fdmarks::any_marks() {
         return None;
     }
+    io_of(nr, a)
+}
+
+/// [`io`], of a read or write with descriptors marked.
+#[inline(never)]
+fn io_of(nr: u64, a: &[u64; 6]) -> Option<i64> {
+    use fwe_abi::nr as n;
     let mem = |m: &Mark| matches!(m, Mark::Mem | Mark::Pagemap | Mark::RemoteMem { .. });
     let (pagemap, remote) = match fdmarks::marked_if(a[0] as i32, mem)? {
         Mark::Mem => (false, None),

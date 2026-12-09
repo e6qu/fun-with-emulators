@@ -447,9 +447,16 @@ pub fn forked_child() {
     // traced from the start, and stopped first, as Linux starts it. A
     // native fork's parent linked it already ([`link_child`]), a VM
     // backend's child links itself before its parent's clone returns.
-    if follow <= 0 {
-        return;
+    if follow > 0 {
+        follow_parent(follow, opts, seized);
     }
+}
+
+/// [`forked_child`], of a parent whose tracer `follow` follows its
+/// children, with its options `opts`, attached by `PTRACE_SEIZE` if
+/// `seized`.
+#[inline(never)]
+fn follow_parent(follow: i32, opts: u64, seized: bool) {
     let linked = open(mailbox_tag(self_id()), None).is_some_and(|mb| {
         mb.word(W_TRACER).load(Ordering::Acquire) == follow as u64
             && mb.word(W_PROC).load(Ordering::Acquire) == me() as u64
@@ -467,6 +474,7 @@ pub fn forked_child() {
 /// tracer that follows it ([`fork_event`]) traces it from now on, as
 /// Linux's `ptrace_init_task` links it inside the call, so the tracer's
 /// `wait` for it finds it the moment the clone has returned.
+#[inline(never)]
 pub fn link_child(child: HostPid) {
     let (tracer, opts, seized) = FOLLOW.with(std::cell::Cell::get);
     if tracer <= 0 {
@@ -646,6 +654,23 @@ pub fn take_noted_fork() -> Option<(i32, u64, u64)> {
 pub fn exiting(status: i32) {
     // Its other traced threads end with it: their tracers are told.
     let others = std::mem::take(&mut *THREADS.lock().unwrap_or_else(|e| e.into_inner()));
+    if !others.is_empty() {
+        others_end(others, status);
+    }
+    if traced() {
+        traced_ends(status);
+    }
+    // A tracer that ends takes the tracees that asked it to with it
+    // (`PTRACE_O_EXITKILL`): those still there.
+    if let Some(inbox) = open(inbox_tag(me()), None) {
+        tracer_ends(inbox);
+    }
+}
+
+/// [`exiting`]: its traced threads `others` end with it, with status
+/// `status`.
+#[inline(never)]
+fn others_end(others: Vec<i32>, status: i32) {
     for id in others {
         if id == self_id() {
             continue;
@@ -655,39 +680,43 @@ pub fn exiting(status: i32) {
             report_end(id, t, status);
         }
     }
-    if traced() {
-        let tracer = tracer();
-        // SAFETY: getppid cannot fail.
-        let parent = unsafe { libc::getppid() };
-        // A tracer that is not the parent learns of the end from the
-        // mailbox (the parent from the host's `wait`).
-        if (tracer != parent || self_id() != me()) && alive(tracer) {
-            report_end(self_id(), tracer, status);
-            set_traced(false);
-        } else {
-            end();
+}
+
+/// [`exiting`], of a traced process, with status `status`.
+#[inline(never)]
+fn traced_ends(status: i32) {
+    let tracer = tracer();
+    // SAFETY: getppid cannot fail.
+    let parent = unsafe { libc::getppid() };
+    // A tracer that is not the parent learns of the end from the
+    // mailbox (the parent from the host's `wait`).
+    if (tracer != parent || self_id() != me()) && alive(tracer) {
+        report_end(self_id(), tracer, status);
+        set_traced(false);
+    } else {
+        end();
+    }
+}
+
+/// [`exiting`], of a tracer with tracees in `inbox`.
+#[inline(never)]
+fn tracer_ends(inbox: Page) {
+    for slot in &inbox.0[1..] {
+        let pid = slot.load(Ordering::Acquire) as i32;
+        if pid <= 0 {
+            continue;
+        }
+        if let Some(mb) = open(mailbox_tag(pid), None)
+            && mb.word(W_TRACER).load(Ordering::Acquire) == me() as u64
+            && mb.word(W_OPTIONS).load(Ordering::Acquire) & PTRACE_O_EXITKILL != 0
+            && !ended(&mb)
+            && let Some(pid) = HostPid::new(pid)
+            && crate::host::is_fwe(pid)
+        {
+            crate::host::kill_process(pid, libc::SIGKILL);
         }
     }
-    // A tracer that ends takes the tracees that asked it to with it
-    // (`PTRACE_O_EXITKILL`): those still there.
-    if let Some(inbox) = open(inbox_tag(me()), None) {
-        for slot in &inbox.0[1..] {
-            let pid = slot.load(Ordering::Acquire) as i32;
-            if pid <= 0 {
-                continue;
-            }
-            if let Some(mb) = open(mailbox_tag(pid), None)
-                && mb.word(W_TRACER).load(Ordering::Acquire) == me() as u64
-                && mb.word(W_OPTIONS).load(Ordering::Acquire) & PTRACE_O_EXITKILL != 0
-                && !ended(&mb)
-                && let Some(pid) = HostPid::new(pid)
-                && crate::host::is_fwe(pid)
-            {
-                crate::host::kill_process(pid, libc::SIGKILL);
-            }
-        }
-        crate::procstore::free_page(inbox_tag(me()));
-    }
+    crate::procstore::free_page(inbox_tag(me()));
 }
 
 /// What a re-executed fwe needs to know: the tracer (0: none), and whether
@@ -751,7 +780,13 @@ pub fn stop(
 ) -> Resume {
     let sig = ((status >> 8) & 0x7f) as u64;
     let passing = if status >> 16 == 0 && sig != libc::SIGTRAP as u64 { sig } else { 0 };
-    let Some(mb) = open(mailbox_tag(self_id()), None) else { return Resume::Cont(passing) };
+    let Some(mb) = open(mailbox_tag(self_id()), None) else {
+        // Its tracer gone, which kept the mailbox.
+        if traced() {
+            end();
+        }
+        return Resume::Cont(passing);
+    };
     let tracer = tracer();
     if !alive(tracer) {
         end();
@@ -827,24 +862,13 @@ enum Served {
     Listened,
 }
 
-/// Whether host signal `sig` is pending for this thread: a stop is served
-/// with the host's signals blocked (in fwe's trap handler), so what comes
-/// for it waits there.
-fn host_pending(sig: libc::c_int) -> bool {
-    // SAFETY: an empty set is a valid out-parameter; plain host calls.
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigpending(&mut set) == 0 && libc::sigismember(&set, sig) == 1
-    }
-}
-
 /// Whether a guest's `SIGKILL` waits for this process: its host form
-/// ([`crate::host::KILL_RELAY`]) pending, or (where a handler took it, in
-/// the VM backend) the guest signal. A stop ends for it, as Linux kills a
-/// stopped tracee.
+/// pending ([`crate::host::kill_relay_waits`]), or (where a handler took
+/// it, in the VM backend) the guest signal. A stop ends for it, as Linux
+/// kills a stopped tracee.
 fn killed() -> bool {
     crate::thread::pending() & 1 << (fwe_abi::signal::SIGKILL - 1) != 0
-        || host_pending(crate::host::KILL_RELAY)
+        || crate::host::kill_relay_waits()
 }
 
 /// Carry out the tracer's requests at a stop, until it says to go on.
@@ -969,7 +993,7 @@ fn serve(mb: &Page, tracer: i32, regs: &mut crate::Regs, tls: &mut u64, passing:
 /// Stay stopped, listened to (`PTRACE_LISTEN`), until `SIGCONT` (or
 /// `SIGKILL`) comes or the tracer interrupts: true then, false if the
 /// tracer is gone. A `SIGCONT` is looked for among the host's pending
-/// signals ([`host_pending`]), and delivered once the stop is over.
+/// signals ([`crate::host::pending_here`]), and delivered once the stop is over.
 fn listen(mb: &Page, tracer: i32) -> bool {
     let cont = 1u64 << (fwe_abi::signal::SIGCONT - 1);
     let me = crate::host::pid_now();
@@ -978,7 +1002,7 @@ fn listen(mb: &Page, tracer: i32) -> bool {
         if mb.word(W_INTERRUPT).swap(0, Ordering::AcqRel) == 1
             || crate::thread::pending() & cont != 0
             || crate::signote::continued(me) != continues
-            || host_pending(libc::SIGCONT)
+            || crate::host::pending_here(libc::SIGCONT)
             || killed()
         {
             return true;
@@ -1858,6 +1882,10 @@ impl<P: crate::Platform> crate::Kernel<P> {
 
     /// The exit event's stop (`PTRACE_O_TRACEEXIT`), as the process ends
     /// with wait status `status`.
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     pub fn ptrace_exit_stop(&mut self, status: i32) {
         if traced()
             && let Some(stop) = Stop::exit(status)

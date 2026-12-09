@@ -19,7 +19,6 @@
 use crate::fs::Fs;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 /// A thread's own view.
 struct Own {
@@ -45,7 +44,8 @@ pub fn has_own() -> bool {
 }
 
 /// Each thread's own view, by thread id.
-static OWNERS: Mutex<Option<HashMap<i32, Own>>> = Mutex::new(None);
+static OWNERS: crate::firstlock::Mutex<Option<HashMap<i32, Own>>> =
+    crate::firstlock::Mutex::new(None);
 
 /// How many threads have their own view (a cheap check for none).
 static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -69,20 +69,46 @@ pub(crate) fn publish_held() {
 }
 
 /// What [`publish_held`] shows.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 fn held() -> Vec<Vec<u8>> {
-    let mut held: Vec<Vec<u8>> = owners(|o| o.values().flat_map(|w| w.fs.ns_dirs()).collect());
+    // (With no thread holding a view of its own, the registry holds none.)
+    let mut held: Vec<Vec<u8>> = Vec::new();
+    if any() {
+        held = views_held();
+    }
     held.extend(crate::nsfd::held_dirs());
     held.extend(crate::fdmarks::take_held_nets());
     held.extend(crate::fsshare::dir());
     held.extend(crate::fdgroup::dir());
     held.extend(crate::layercache::held_dirs());
-    held.sort();
-    held.dedup();
+    if held.len() > 1 {
+        held.sort();
+        held.dedup();
+    }
+    held
+}
+
+/// [`held`]'s namespaces of the threads' own views.
+#[inline(never)]
+fn views_held() -> Vec<Vec<u8>> {
+    let mut held: Vec<Vec<u8>> = Vec::new();
+    owners(|o| {
+        for w in o.values() {
+            held.extend(w.fs.ns_dirs());
+        }
+    });
     held
 }
 
 /// A fork child, whose record holds nothing yet: it shows what it holds
 /// through the descriptors it inherited, if anything.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub(crate) fn forked_child() {
     let held = held();
     if !held.is_empty() {
@@ -92,10 +118,6 @@ pub(crate) fn forked_child() {
 
 /// Run `f` (a host `fork`) with the registry's lock held, released in both
 /// processes (see [`crate::fork_locked`]).
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub fn hold<R>(f: impl FnOnce() -> R) -> R {
     let _g = OWNERS.lock().unwrap_or_else(|e| e.into_inner());
     f()
@@ -256,9 +278,22 @@ pub fn thread_exit() {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn take_for_child() -> Option<Fs> {
+    // A thread with no view of its own has no namespaces of its own
+    // either; with no thread holding one, there is nothing to take.
+    if current().is_some() {
+        CURRENT.with(|c| c.set(std::ptr::null_mut()));
+        crate::ns::Namespaces::activate_thread(None);
+    }
+    if !any() {
+        return None;
+    }
+    take_own()
+}
+
+/// [`take_for_child`], with threads holding views of their own.
+#[inline(never)]
+fn take_own() -> Option<Fs> {
     let me = crate::thread::tid();
-    CURRENT.with(|c| c.set(std::ptr::null_mut()));
-    crate::ns::Namespaces::activate_thread(None);
     let mut all = owners(std::mem::take);
     if !all.is_empty() {
         publish_held();

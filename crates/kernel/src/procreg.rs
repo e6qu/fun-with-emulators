@@ -154,10 +154,6 @@ impl Security {
         e.u32(self.filters);
     }
 
-    #[cfg_attr(
-        target_os = "macos",
-        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-    )]
     fn decode(d: &mut Dec) -> Security {
         let caps = [d.u64(), d.u64(), d.u64(), d.u64(), d.u64()];
         let (dumpable, ptracer, no_new_privs) = (d.u8(), d.i32(), d.bool());
@@ -217,10 +213,6 @@ impl Sched {
         }
     }
 
-    #[cfg_attr(
-        target_os = "macos",
-        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-    )]
     fn decode(d: &mut Dec) -> Sched {
         let (policy, priority, reset_on_fork) = (d.u32(), d.u32(), d.bool());
         let (runtime, deadline, period) = (d.u64(), d.u64(), d.u64());
@@ -241,10 +233,6 @@ fn put_procs(e: &mut Enc, ps: &[Proc]) {
     }
 }
 
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 fn get_procs(d: &mut Dec) -> Vec<Proc> {
     let n = d.count(12);
     // (A pid that is not one marks the record bad, and it is not taken.)
@@ -304,36 +292,187 @@ pub fn start_time(pid: HostPid) -> Option<u64> {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn own_start() -> Option<u64> {
-    use std::sync::atomic::{AtomicI32, AtomicU64, Ordering::SeqCst};
-    static OF: AtomicI32 = AtomicI32::new(0);
-    static START: AtomicU64 = AtomicU64::new(0);
+    use std::sync::atomic::Ordering::SeqCst;
     let pid = crate::host::pid();
-    if OF.load(SeqCst) == pid.get() {
-        return Some(START.load(SeqCst));
+    if OWN_START_OF.load(SeqCst) == pid.get() {
+        return Some(OWN_START.load(SeqCst));
     }
     let (start, _, _) = host_info(pid)?;
-    // (Two threads asking at once store the same.)
-    START.store(start, SeqCst);
-    OF.store(pid.get(), SeqCst);
+    own_start_is(start);
     Some(start)
 }
 
+/// The process [`OWN_START`] is the start time of.
+static OWN_START_OF: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// This process's start time, once known ([`own_start`]).
+static OWN_START: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// This process's start time is `start`, as the host gave it to the
+/// process that wrote its record (a fork child's parent, which wrote it
+/// before the child went on): not asked of the host again.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub fn own_start_is(start: u64) {
+    use std::sync::atomic::Ordering::SeqCst;
+    // (Two threads storing at once store the same.)
+    OWN_START.store(start, SeqCst);
+    OWN_START_OF.store(crate::host::pid().get(), SeqCst);
+}
+
+/// The process whose line of ancestors, bound and foster flag are kept
+/// below ([`keep_line`]): a fork child of it inherits them, and keeps its
+/// own.
+static KEPT_FOR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static KEPT_LINEAGE: std::sync::atomic::AtomicPtr<Proc> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+static KEPT_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The bound's pid (0 for none) and start time.
+static KEPT_BOUND: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static KEPT_BOUND_START: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static KEPT_FOSTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// In a fork child, as it starts: its line of ancestors and its bound
+/// (`line`) and whether it is a foster child (`foster`), as its parent
+/// made them for its record. Nothing changes them in the record once the
+/// fork made them, so its end is recorded with these ([`exiting`]),
+/// without a read of its record, which would copy it to the heap: in a
+/// fork child, every page of the host allocator's it touches is a fault.
+/// (The line's memory is kept for the process's life: a fork child of
+/// this one keeps its own over it.) Called while the process has one
+/// thread.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub fn keep_line(line: (Vec<Proc>, Option<Proc>), foster: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (lineage, bound) = line;
+    let lineage = std::mem::ManuallyDrop::new(lineage);
+    KEPT_LINEAGE.store(lineage.as_ptr().cast_mut(), SeqCst);
+    KEPT_LEN.store(lineage.len(), SeqCst);
+    KEPT_BOUND.store(bound.map_or(0, |b| b.0.get()), SeqCst);
+    KEPT_BOUND_START.store(bound.map_or(0, |b| b.1), SeqCst);
+    KEPT_FOSTER.store(foster, SeqCst);
+    KEPT_FOR.store(crate::host::pid().get(), SeqCst);
+}
+
+/// What a process's end is recorded with: its start time, its line of
+/// ancestors, its bound and whether it is a foster child ([`exiting`]).
+type Ending = (u64, std::borrow::Cow<'static, [Proc]>, Option<Proc>, bool);
+
+/// What [`keep_line`] kept, if it kept it for this process.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn kept_line() -> Option<(&'static [Proc], Option<Proc>, bool)> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if KEPT_FOR.load(SeqCst) != crate::host::pid().get() {
+        return None;
+    }
+    let (at, len) = (KEPT_LINEAGE.load(SeqCst), KEPT_LEN.load(SeqCst));
+    let lineage: &'static [Proc] = if len == 0 {
+        &[]
+    } else {
+        // SAFETY: `keep_line` stored a vector's elements and length, and
+        // never lets that memory go.
+        unsafe { std::slice::from_raw_parts(at, len) }
+    };
+    let bound = HostPid::new(KEPT_BOUND.load(SeqCst)).map(|p| (p, KEPT_BOUND_START.load(SeqCst)));
+    Some((lineage, bound, KEPT_FOSTER.load(SeqCst)))
+}
+
 fn encode(r: &ProcRecord) -> Vec<u8> {
-    let mut e = Enc::new();
+    encode_fields(&Fields {
+        start: r.start,
+        cgroup: &r.cgroup,
+        ns: &r.ns,
+        comm: &r.comm,
+        cmdline: &r.cmdline,
+        exe: &r.exe,
+        lineage: &r.lineage,
+        bound: r.bound,
+        foster: r.foster,
+        subreaper: r.subreaper,
+        declined: &r.declined,
+        kept: &r.kept,
+        pgid: r.pgid,
+        autoreap: r.autoreap,
+        oom_score_adj: r.oom_score_adj,
+        oom_score_adj_min: r.oom_score_adj_min,
+        ids: r.ids,
+        groups: &r.groups,
+        limits: &r.limits,
+        nice: r.nice,
+        sched: r.sched,
+        maps: &r.maps,
+        slack: r.slack,
+        execed: r.execed,
+        auxv: &r.auxv,
+        held: &r.held,
+        affinity: &r.affinity,
+        rlimits: &r.rlimits,
+        sec: r.sec,
+    })
+}
+
+/// A record's fields as [`encode`] writes them, each where it is: a
+/// record is written from parts kept elsewhere with no copy of each made
+/// ([`Prepared::of`]).
+struct Fields<'a> {
+    start: u64,
+    cgroup: &'a [u8],
+    ns: &'a [Vec<u8>],
+    comm: &'a [u8],
+    cmdline: &'a [u8],
+    exe: &'a [u8],
+    lineage: &'a [Proc],
+    bound: Option<Proc>,
+    foster: bool,
+    subreaper: bool,
+    declined: &'a [Proc],
+    kept: &'a [Proc],
+    pgid: i32,
+    autoreap: bool,
+    oom_score_adj: i32,
+    oom_score_adj_min: i32,
+    ids: [u32; 8],
+    groups: &'a [u32],
+    limits: &'a [(u32, u64, u64)],
+    nice: i32,
+    sched: Sched,
+    maps: &'a [u8],
+    slack: (u64, u64),
+    execed: bool,
+    auxv: &'a [u8],
+    held: &'a [Vec<u8>],
+    affinity: &'a [u64],
+    rlimits: &'a [(u32, u64, u64)],
+    sec: Security,
+}
+
+fn encode_fields(r: &Fields) -> Vec<u8> {
+    // Made with room for the last record encoded, which most are near: an
+    // encoder that grew would leave a block of each size it had on the
+    // heap's lists (each a page written, after a fork a fault).
+    let mut e = Enc::with_capacity(LAST_SIZE.load(std::sync::atomic::Ordering::Relaxed));
     e.u64(r.start);
-    e.bytes(&r.cgroup);
+    e.bytes(r.cgroup);
     e.u64(r.ns.len() as u64);
-    for d in &r.ns {
+    for d in r.ns {
         e.bytes(d);
     }
-    e.bytes(&r.comm);
-    e.bytes(&r.cmdline);
-    e.bytes(&r.exe);
-    put_procs(&mut e, &r.lineage);
+    e.bytes(r.comm);
+    e.bytes(r.cmdline);
+    e.bytes(r.exe);
+    put_procs(&mut e, r.lineage);
     put_opt(&mut e, r.bound);
+    e.bool(r.foster);
     e.bool(r.subreaper);
-    put_procs(&mut e, &r.declined);
-    put_procs(&mut e, &r.kept);
+    put_procs(&mut e, r.declined);
+    put_procs(&mut e, r.kept);
     e.i32(r.pgid);
     e.bool(r.autoreap);
     e.i32(r.oom_score_adj);
@@ -342,46 +481,46 @@ fn encode(r: &ProcRecord) -> Vec<u8> {
         e.u32(id);
     }
     e.u64(r.groups.len() as u64);
-    for &g in &r.groups {
+    for &g in r.groups {
         e.u32(g);
     }
     e.u64(r.limits.len() as u64);
-    for &(res, soft, hard) in &r.limits {
+    for &(res, soft, hard) in r.limits {
         e.u32(res);
         e.u64(soft);
         e.u64(hard);
     }
     e.i32(r.nice);
     r.sched.encode(&mut e);
-    e.bytes(&r.maps);
+    e.bytes(r.maps);
     e.u64(r.slack.0);
     e.u64(r.slack.1);
     e.bool(r.execed);
-    e.bytes(&r.auxv);
+    e.bytes(r.auxv);
     e.u64(r.held.len() as u64);
-    for d in &r.held {
+    for d in r.held {
         e.bytes(d);
     }
-    e.bool(r.foster);
     e.u64(r.affinity.len() as u64);
-    for &w in &r.affinity {
+    for &w in r.affinity {
         e.u64(w);
     }
     e.u64(r.rlimits.len() as u64);
-    for &(res, soft, hard) in &r.rlimits {
+    for &(res, soft, hard) in r.rlimits {
         e.u32(res);
         e.u64(soft);
         e.u64(hard);
     }
     r.sec.encode(&mut e);
-    e.into_bytes()
+    let bytes = e.into_bytes();
+    LAST_SIZE.store(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+    bytes
 }
 
+/// The size of the record [`encode`] last made.
+static LAST_SIZE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// The record of live host process `pid`.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 pub fn read(pid: HostPid) -> Option<ProcRecord> {
     if pid == crate::host::pid() {
         return with_held(pid, read_own(pid));
@@ -460,27 +599,66 @@ fn with_own<R>(f: impl FnOnce(&ProcRecord) -> R) -> Option<R> {
 }
 
 /// The record kept for host pid `pid`, whether or not its process lives.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 fn read_any(pid: HostPid) -> Option<ProcRecord> {
     decode(&crate::procstore::get(pid)?)
 }
 
 /// The head of a record [`encode`] wrote: when its process started, its
-/// namespaces and its parent (the first of its line).
+/// pid namespaces (the records of, [`crate::pidns::is_pid_dir`]) and its
+/// parent (the first of its line).
 fn decode_head(bytes: &[u8]) -> Option<(u64, Vec<Vec<u8>>, Option<HostPid>)> {
     let mut d = Dec::new(bytes);
     let start = d.u64();
-    d.bytes();
+    d.skip_bytes();
     let n = d.count(8);
-    let ns = (0..n).map(|_| d.bytes()).collect();
-    for _ in 0..3 {
-        d.bytes();
+    let mut ns = Vec::new();
+    for _ in 0..n {
+        let dir = d.bytes_ref();
+        if crate::pidns::is_pid_dir(dir) {
+            ns.push(dir.to_vec());
+        }
     }
-    let parent = get_procs(&mut d).first().map(|&(p, _)| p);
+    for _ in 0..3 {
+        d.skip_bytes();
+    }
+    // The first of its line, the rest left unread.
+    let parent = if d.count(12) > 0 { d.host_pid() } else { None };
     d.whole().then_some((start, ns, parent))
+}
+
+/// The head of host pid `pid`'s record ([`decode_head`]), read from the
+/// record's first bytes, where it fits but for a long command line, with
+/// no copy of the rest: a reaping parent's every page written is a fault
+/// after a fork.
+fn head_of(pid: HostPid) -> Option<(u64, Vec<Vec<u8>>, Option<HostPid>)> {
+    let mut first = [0u8; 1024];
+    let n = crate::procstore::record_start(pid, &mut first)?;
+    match decode_head(&first[..n]) {
+        // The head runs past the bytes read: the whole record.
+        None if n == first.len() => crate::procstore::get(pid).and_then(|b| decode_head(&b)),
+        head => head,
+    }
+}
+
+/// What a process's end is recorded with, of the record [`encode`] wrote:
+/// when it started, its line, the process it is bound to and whether it is
+/// a foster child; read without the rest.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn decode_ending(bytes: &[u8]) -> Option<(u64, Vec<Proc>, Option<Proc>, bool)> {
+    let mut d = Dec::new(bytes);
+    let start = d.u64();
+    d.skip_bytes();
+    for _ in 0..d.count(8) {
+        d.skip_bytes();
+    }
+    for _ in 0..3 {
+        d.skip_bytes();
+    }
+    let (lineage, bound, foster) = (get_procs(&mut d), get_opt(&mut d), d.bool());
+    d.whole().then_some((start, lineage, bound, foster))
 }
 
 fn decode(bytes: &[u8]) -> Option<ProcRecord> {
@@ -489,7 +667,8 @@ fn decode(bytes: &[u8]) -> Option<ProcRecord> {
     let n = d.count(8);
     let ns = (0..n).map(|_| d.bytes()).collect();
     let (comm, cmdline, exe) = (d.bytes(), d.bytes(), d.bytes());
-    let (lineage, bound, subreaper) = (get_procs(&mut d), get_opt(&mut d), d.bool());
+    let (lineage, bound, foster) = (get_procs(&mut d), get_opt(&mut d), d.bool());
+    let subreaper = d.bool();
     let (declined, kept) = (get_procs(&mut d), get_procs(&mut d));
     let (pgid, autoreap, oom_score_adj, oom_score_adj_min) = (d.i32(), d.bool(), d.i32(), d.i32());
     let mut ids = [0u32; 8];
@@ -508,7 +687,6 @@ fn decode(bytes: &[u8]) -> Option<ProcRecord> {
     let auxv = d.bytes();
     let n = d.count(8);
     let held = (0..n).map(|_| d.bytes()).collect();
-    let foster = d.bool();
     let n = d.count(8);
     let affinity = (0..n).map(|_| d.u64()).collect();
     let n = d.count(20);
@@ -887,10 +1065,6 @@ fn change_own(f: impl Fn(&mut ProcRecord) + Send + 'static) {
 }
 
 /// This process's record with the changes [`batch`] holds back.
-#[cfg_attr(
-    target_os = "macos",
-    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
-)]
 fn with_held(pid: HostPid, r: Option<ProcRecord>) -> Option<ProcRecord> {
     if !BATCHING.load(std::sync::atomic::Ordering::SeqCst) {
         return r;
@@ -1256,7 +1430,9 @@ pub fn limit_of(pid: HostPid, res: u32) -> Option<Option<(u64, u64)>> {
 /// The limits another process left for this one, taken.
 pub fn take_limits() -> Vec<(u32, u64, u64)> {
     let me = me();
-    if read(me).is_none_or(|r| r.limits.is_empty()) {
+    // Looked at where it is, as at most forks there are none: no copy of
+    // the record is made for the look.
+    if with_own(|r| r.limits.is_empty()).unwrap_or(true) {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -1280,9 +1456,11 @@ pub fn ids(pid: HostPid) -> [u32; 8] {
 /// The real user id of process `pid` as its record keeps it, which it
 /// does while the process lives, while it is a zombie and until whoever
 /// reaps it is done: what its `SIGCHLD` names as its sender's (`si_uid`).
-/// `None` for a process fwe has no record of.
+/// `None` for a process fwe has no record of. Read from the word the
+/// store keeps beside the record ([`crate::procstore::task_user`]), with
+/// no copy of the record: a reaping parent writes no page for it.
 pub fn kept_uid(pid: HostPid) -> Option<u32> {
-    read_any(pid).map(|r| r.ids[0])
+    crate::procstore::task_user(pid)
 }
 
 /// This process's ids are now `ids` ([`ProcRecord::ids`]), its
@@ -1303,7 +1481,10 @@ pub fn groups(pid: HostPid) -> Option<Vec<u32>> {
 
 /// Host process `pid`'s main thread's timer slack and its default.
 pub fn slack(pid: HostPid) -> (u64, u64) {
-    read(pid).map_or((crate::thread::DEFAULT_SLACK, crate::thread::DEFAULT_SLACK), |r| r.slack)
+    // This process's is looked at where it is (each fork looks), with no
+    // copy of the record.
+    let slack = if pid == me() { with_own(|r| r.slack) } else { read(pid).map(|r| r.slack) };
+    slack.unwrap_or((crate::thread::DEFAULT_SLACK, crate::thread::DEFAULT_SLACK))
 }
 
 /// Set host process `pid`'s main thread's timer slack to `value` (0: its
@@ -1461,21 +1642,63 @@ fn fill_child(
 pub struct Prepared(Vec<u8>, u32);
 
 impl Prepared {
+    /// The record [`fresh`] then [`fill_child`] would make, with the
+    /// limits `rlimits`, written from the parts where they are: nothing
+    /// is made on the heap but its bytes (every page written between
+    /// forks is a fault in a parent after its fork).
     pub fn of(
         line: &(Vec<Proc>, Option<Proc>),
         inherit: &Inherit,
-        ns: Vec<Vec<u8>>,
-        maps: Vec<u8>,
+        ns: &[Vec<u8>],
+        maps: &[u8],
         auxv: &[u8],
         from: &FromParent,
-        rlimits: Vec<(u32, u64, u64)>,
+        rlimits: &[(u32, u64, u64)],
     ) -> Prepared {
-        // Its process group and nice value are this process's, which it
-        // inherits.
-        let mut r = fresh(me(), 0);
-        fill_child(&mut r, line, inherit, ns, maps, auxv, from);
-        r.rlimits = rlimits;
-        Prepared(encode(&r), r.ids[0])
+        // As [`apply`] makes them of what it inherits: a child of a process
+        // that resets on fork starts as an ordinary one.
+        let (sched, nice) = match inherit.sched {
+            s if s.reset_on_fork => (Sched::default(), inherit.nice.max(0)),
+            s => (s, inherit.nice),
+        };
+        let slack = match inherit.slack {
+            0 => (crate::thread::DEFAULT_SLACK, crate::thread::DEFAULT_SLACK),
+            s => (s, s),
+        };
+        let fields = Fields {
+            start: 0,
+            cgroup: &from.cgroup,
+            ns,
+            comm: &from.comm,
+            cmdline: &from.cmdline,
+            exe: &from.exe,
+            lineage: &line.0,
+            bound: line.1,
+            foster: inherit.foster,
+            subreaper: false,
+            declined: &[],
+            kept: &[],
+            // Its process group is this process's, which it inherits.
+            // SAFETY: plain host call.
+            pgid: unsafe { libc::getpgid(me().get()) },
+            autoreap: from.autoreap,
+            oom_score_adj: inherit.oom.0,
+            oom_score_adj_min: inherit.oom.1,
+            ids: inherit.ids,
+            groups: &inherit.groups,
+            limits: &[],
+            nice,
+            sched,
+            maps,
+            slack,
+            execed: false,
+            auxv,
+            held: &[],
+            affinity: &inherit.affinity,
+            rlimits,
+            sec: inherit.sec,
+        };
+        Prepared(encode_fields(&fields), inherit.ids[0])
     }
 }
 
@@ -1483,19 +1706,23 @@ impl Prepared {
 /// as its own, with its start time. False, writing nothing, when a record
 /// of it is there already (another process changed it since the fork):
 /// its record is then made into that one ([`own_whole`]).
-pub fn own_prepared(prepared: &Prepared) -> bool {
-    let me = me();
-    let Some(start) = start_time(me) else { return false };
-    let Some(held) = crate::procstore::lock(me) else { return false };
+pub fn own_prepared(prepared: &mut Prepared) -> bool {
+    write_prepared(me(), prepared)
+}
+
+/// Write `prepared` as host process `pid`'s record, with its start time
+/// (patched in: a record begins with it, [`encode`]), unless a record of
+/// it with that start time is there already.
+fn write_prepared(pid: HostPid, prepared: &mut Prepared) -> bool {
+    let Some(start) = start_time(pid) else { return false };
+    let Some(held) = crate::procstore::lock(pid) else { return false };
     let start = start.to_le_bytes();
-    // (A record begins with its start time, [`encode`].)
-    if crate::procstore::get(me).is_some_and(|b| b.get(..8) == Some(&start[..])) {
+    if crate::procstore::record_head::<8>(pid) == Some(start) {
         return false;
     }
-    let mut bytes = prepared.0.clone();
-    bytes[..8].copy_from_slice(&start);
-    crate::procstore::put(&held, me, &bytes);
-    crate::procstore::set_task_user(me, prepared.1);
+    prepared.0[..8].copy_from_slice(&start);
+    crate::procstore::put(&held, pid, &prepared.0);
+    crate::procstore::set_task_user(pid, prepared.1);
     true
 }
 
@@ -1503,18 +1730,8 @@ pub fn own_prepared(prepared: &Prepared) -> bool {
 /// record made for it ([`Prepared`]) written as the child's, with its start
 /// time. False, writing nothing, when the child is not there to tell its
 /// start time, or a record of it is there already.
-pub fn prepared_for(child: HostPid, prepared: &Prepared) -> bool {
-    let Some(start) = start_time(child) else { return false };
-    let Some(held) = crate::procstore::lock(child) else { return false };
-    let start = start.to_le_bytes();
-    if crate::procstore::get(child).is_some_and(|b| b.get(..8) == Some(&start[..])) {
-        return false;
-    }
-    let mut bytes = prepared.0.clone();
-    bytes[..8].copy_from_slice(&start);
-    crate::procstore::put(&held, child, &bytes);
-    crate::procstore::set_task_user(child, prepared.1);
-    true
+pub fn prepared_for(child: HostPid, prepared: &mut Prepared) -> bool {
+    write_prepared(child, prepared)
 }
 
 /// Make this process a child subreaper, or not, with the orphans below it
@@ -1850,7 +2067,7 @@ pub fn reaped(pid: HostPid) {
     // The record goes, unless a process that has the pid since wrote it:
     // one look at its head, under its lock.
     if let Some(held) = crate::procstore::lock(pid) {
-        match crate::procstore::get(pid).and_then(|b| decode_head(&b)) {
+        match head_of(pid) {
             Some((start, ns, parent)) if parent == Some(me()) => {
                 let now = start_time(pid);
                 if now != Some(start) {
@@ -1924,41 +2141,79 @@ pub fn exiting(status: i32) {
     // checks its record and records how it ended under the same lock, so
     // it sees the record with this account written, or no record at all.
     let _lock = crate::procstore::lock(me);
-    if let Some((start, lineage, bound, foster)) =
-        with_own(|r| (r.start, r.lineage.clone(), r.bound, r.foster))
+    // Only what its end is recorded with: a fork child's as it kept it
+    // ([`keep_line`]), once its record is seen to be its own; else read
+    // from the record as it is now (a fork child's, just written, is none
+    // this process has read).
+    let ending: Option<Ending> = if BATCHING.load(std::sync::atomic::Ordering::SeqCst) {
+        ending_batched(me)
+    } else if let Some((lineage, bound, foster)) = kept_line() {
+        own_start()
+            .filter(|s| crate::procstore::record_head::<8>(me) == Some(s.to_le_bytes()))
+            .map(|start| (start, lineage.into(), bound, foster))
+    } else {
+        ending_read(me)
+    };
+    if let Some((start, lineage, bound, foster)) = ending
+        && crate::reaper::takes_end((me, start), &lineage, bound, foster)
+        && !parent_autoreaps(&lineage)
     {
-        let ended = Ended {
-            pid: me,
-            start,
-            status,
-            // SAFETY: plain host call.
-            pgid: unsafe { libc::getpgrp() },
-            numbers: crate::pidns::current()
-                .iter()
-                .filter_map(|ns| Some((ns.dir().to_vec(), ns.get().number_of(me.get())?)))
-                .collect(),
-            lineage,
-            bound,
-            foster,
-        };
-        if crate::reaper::takes_end(
-            (ended.pid, ended.start),
-            &ended.lineage,
-            ended.bound,
-            ended.foster,
-        ) && !parent_autoreaps(&ended.lineage)
-        {
-            write_ended(&ended);
-        }
+        write_end(me, start, status, lineage, bound, foster);
     }
     // The record stays while the process is a zombie, for `/proc/<pid>`:
     // whoever reaps it, or finds it gone from the host, removes it
     // ([`reaped`], [`gone`]).
 }
 
+/// [`exiting`]'s [`Ending`] for `me`, its changes to its own record
+/// batched ([`BATCHING`]).
+#[inline(never)]
+fn ending_batched(me: HostPid) -> Option<Ending> {
+    read(me).map(|r| (r.start, r.lineage.into(), r.bound, r.foster))
+}
+
+/// [`exiting`]'s [`Ending`] for `me`, read from its record as it is now.
+#[inline(never)]
+fn ending_read(me: HostPid) -> Option<Ending> {
+    own_start().and_then(|start| {
+        crate::procstore::get(me)
+            .and_then(|b| decode_ending(&b))
+            .filter(|&(s, ..)| s == start)
+            .map(|(s, lineage, bound, foster)| (s, lineage.into(), bound, foster))
+    })
+}
+
+/// [`exiting`]: the record of how `me` ended, with status `status`, for
+/// the reaper that takes it.
+#[inline(never)]
+fn write_end(
+    me: HostPid,
+    start: u64,
+    status: i32,
+    lineage: std::borrow::Cow<'static, [Proc]>,
+    bound: Option<Proc>,
+    foster: bool,
+) {
+    write_ended(&Ended {
+        pid: me,
+        start,
+        status,
+        // SAFETY: plain host call.
+        pgid: unsafe { libc::getpgrp() },
+        numbers: crate::pidns::current()
+            .iter()
+            .filter_map(|ns| Some((ns.dir().to_vec(), ns.get().number_of(me.get())?)))
+            .collect(),
+        lineage: lineage.into_owned(),
+        bound,
+        foster,
+    });
+}
+
 /// The host reaped the children of `parent` as they ended (it ignores
 /// `SIGCHLD`, or set `SA_NOCLDWAIT`): forget those that ended, which no
 /// reaper is to take.
+#[inline(never)]
 fn forget_children(parent: HostPid) {
     for e in all_ended().into_iter().filter(|e| e.lineage.first().is_some_and(|p| p.0 == parent)) {
         take_ended(&e);
@@ -1977,6 +2232,45 @@ fn forget_children(parent: HostPid) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The record a parent prepares for its child is, byte for byte, the
+    /// one the child would make of the same parts ([`fresh`],
+    /// [`fill_child`] and its limits), whether or not it resets on fork.
+    #[test]
+    fn a_prepared_record_is_the_one_the_child_would_make() {
+        let me = me();
+        for (reset, nice, slack) in [(false, -3, 0), (true, -3, 50_000), (true, 4, 0)] {
+            let inherit = Inherit {
+                ids: [1, 2, 3, 4, 5, 6, 7, 8],
+                groups: vec![10, 20],
+                sec: Security { no_new_privs: true, ..Security::default() },
+                oom: (100, -5),
+                nice,
+                sched: Sched { policy: 2, priority: 9, reset_on_fork: reset, ..Sched::default() },
+                slack,
+                foster: true,
+                affinity: vec![0xf, 0x3],
+                rlimits: vec![(7, 1, 2)],
+            };
+            let from = FromParent {
+                comm: b"sh".to_vec(),
+                cmdline: b"sh\0-c\0x".to_vec(),
+                exe: b"/bin/sh".to_vec(),
+                cgroup: b"/a/b".to_vec(),
+                autoreap: true,
+            };
+            let line = (vec![(me, 11), (HostPid::new(1).unwrap(), 1)], Some((me, 11)));
+            let ns = vec![b"/s/v1-pid-2".to_vec(), b"/s/v1-mnt-3".to_vec()];
+            let (maps, auxv, rlimits) =
+                (b"maps".to_vec(), b"auxv".to_vec(), vec![(7, 3, 4), (9, 5, 6)]);
+            let prepared = Prepared::of(&line, &inherit, &ns, &maps, &auxv, &from, &rlimits);
+            let mut r = fresh(me, 0);
+            fill_child(&mut r, &line, &inherit, ns, maps, &auxv, &from);
+            r.rlimits = rlimits;
+            assert_eq!(prepared.0, encode(&r));
+            assert_eq!(prepared.1, r.ids[0]);
+        }
+    }
 
     /// A record carries what others check of the process's security.
     #[test]

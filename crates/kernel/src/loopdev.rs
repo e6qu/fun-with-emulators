@@ -654,6 +654,10 @@ fn transfer(fd: i32, n: u32, iov: &[libc::iovec], pos: Option<u64>, write: bool)
 
 /// The reads and writes (`read`, `pread64`, `readv`, `preadv`, `preadv2`
 /// and the writes alike) on a loop device: `None` for another descriptor.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     use fwe_abi::nr as n;
     let single = matches!(nr, n::READ | n::WRITE | n::PREAD64 | n::PWRITE64);
@@ -662,6 +666,13 @@ pub fn io(nr: u64, a: &[u64; 6]) -> Option<i64> {
     if !single && !vectored {
         return None;
     }
+    io_of(nr, a, single)
+}
+
+/// [`io`], of a read or write (`single` for one buffer).
+#[inline(never)]
+fn io_of(nr: u64, a: &[u64; 6], single: bool) -> Option<i64> {
+    use fwe_abi::nr as n;
     // `/dev/loop-control` is neither read nor written.
     let Some(dev) = opened_on(a[0] as i32)? else { return Some(err(errno::EINVAL)) };
     let write = matches!(nr, n::WRITE | n::WRITEV | n::PWRITE64 | n::PWRITEV | n::PWRITEV2);
