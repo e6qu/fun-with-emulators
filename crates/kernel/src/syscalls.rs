@@ -397,6 +397,14 @@ impl<P: Platform> Kernel<P> {
                 thread::set_clear_child_tid(a[0]);
                 thread::tid() as i64
             }
+            // (glibc's fork child sets its list again.)
+            nr::SET_ROBUST_LIST => {
+                if a[1] != 24 {
+                    return err(errno::EINVAL);
+                }
+                thread::set_robust_list(a[0], a[1]);
+                0
+            }
             _ => self.dispatch_other(n, a),
         }
     }
@@ -770,13 +778,6 @@ impl<P: Platform> Kernel<P> {
                 Err(_) => uid_out(self.creds.fsgid, true),
             },
             nr::SETGROUPS => self.sys_setgroups(a[0], a[1]),
-            nr::SET_ROBUST_LIST => {
-                if a[1] != 24 {
-                    return err(errno::EINVAL);
-                }
-                thread::set_robust_list(a[0], a[1]);
-                0
-            }
             // Any thread's list, another process's to a caller that can
             // trace it; the length is always the head's size, as Linux's.
             nr::GET_ROBUST_LIST => {

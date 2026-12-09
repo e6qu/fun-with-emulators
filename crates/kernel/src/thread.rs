@@ -944,6 +944,10 @@ pub fn clear_child_tid() -> u64 {
 /// Record this thread's robust-futex list (`set_robust_list`): for its
 /// process's other threads in its registry entry, for other processes in
 /// the shared record ([`publish_robust`]).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn set_robust_list(head: u64, len: u64) {
     ROBUST_LIST.with(|c| c.set((head, len)));
     let me = tid();
@@ -996,6 +1000,10 @@ pub(crate) static ROBUST: crate::firstlock::Mutex<Vec<(i32, u64)>> =
     crate::firstlock::Mutex::new(Vec::new());
 
 /// Record thread `t`'s robust-list head (0: none).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 fn publish_robust(t: Tid, head: u64) {
     let id = t.get();
     let mut heads = ROBUST.lock().unwrap_or_else(|e| e.into_inner());
