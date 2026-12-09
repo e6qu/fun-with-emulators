@@ -341,10 +341,9 @@ pub fn thread_number(t: Tid) -> i32 {
 /// the process's own. A process the reader cannot see (outside the
 /// reader's namespace) has the reader's alone, where its number is 0.
 pub fn levels_of(dirs: &[Vec<u8>]) -> Vec<Option<std::sync::Arc<crate::shared::Record<PidNs>>>> {
-    let prefix = format!("v{}-pid-", crate::shared::FORMAT);
     let own = dirs
         .iter()
-        .find(|d| d.rsplit(|&b| b == b'/').next().is_some_and(|n| n.starts_with(prefix.as_bytes())))
+        .find(|d| is_pid_dir(d))
         .and_then(|d| crate::shared::Record::join(d, crate::shared::id_of(d)?).ok())
         .map(std::sync::Arc::new);
     // Its own first, then each one up.
@@ -439,13 +438,19 @@ fn member(host: crate::ids::HostPid, dir: &[u8]) -> bool {
 
 /// The pid namespaces' records among a process's namespaces' records.
 fn pid_dirs(dirs: &[Vec<u8>]) -> Vec<Vec<u8>> {
-    let prefix = format!("v{}-pid-", crate::shared::FORMAT);
-    dirs.iter()
-        .filter(|d| {
-            d.rsplit(|&b| b == b'/').next().is_some_and(|n| n.starts_with(prefix.as_bytes()))
-        })
-        .cloned()
-        .collect()
+    dirs.iter().filter(|d| is_pid_dir(d)).cloned().collect()
+}
+
+/// Whether the namespace record `dir` is a pid namespace's (its name
+/// `v<FORMAT>-pid-...`), told without the heap.
+pub fn is_pid_dir(dir: &[u8]) -> bool {
+    let name = dir.rsplit(|&b| b == b'/').next().unwrap_or_default();
+    let Some(rest) = name.strip_prefix(b"v") else { return false };
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    let format = rest[..digits]
+        .iter()
+        .try_fold(0u32, |n, &b| n.checked_mul(10)?.checked_add(u32::from(b - b'0')));
+    digits > 0 && format == Some(crate::shared::FORMAT) && rest[digits..].starts_with(b"-pid-")
 }
 
 /// Host process `host`, in the namespaces whose records are `dirs`, has
@@ -565,6 +570,20 @@ pub fn release_thread(tid: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pid_namespace_record_is_told_by_its_name() {
+        let f = crate::shared::FORMAT;
+        assert!(is_pid_dir(format!("/s/v{f}-pid-12-3").as_bytes()));
+        assert!(is_pid_dir(format!("v{f}-pid-").as_bytes()));
+        assert!(!is_pid_dir(format!("/s/v{f}-net-12").as_bytes()));
+        assert!(!is_pid_dir(format!("/s/v{}-pid-12", f + 1).as_bytes()));
+        assert!(!is_pid_dir(format!("/s/v{f}0-pid-12").as_bytes()));
+        assert!(!is_pid_dir(b"/s/v-pid-12"));
+        assert!(!is_pid_dir(format!("/s/v{f}-pid-1/x").as_bytes()));
+        assert!(!is_pid_dir(b""));
+        assert!(!is_pid_dir(b"/s/v99999999999999999999-pid-"));
+    }
 
     #[test]
     fn numbers_from_one_and_maps_both_ways() {

@@ -1077,6 +1077,35 @@ pub fn record_head<const N: usize>(pid: HostPid) -> Option<[u8; N]> {
     None
 }
 
+/// The first bytes of host pid `pid`'s record, as many as `out` holds (at
+/// most a block's room) or the record has, read as [`get`] reads it but
+/// with nothing of the heap: how many, `None` if it has no record.
+pub fn record_start(pid: HostPid, out: &mut [u8]) -> Option<usize> {
+    let s = store();
+    let e = s.entry_of(Kind::Record, pid)?;
+    for round in 0..10_000 {
+        let seq = e.seq.load(SeqCst);
+        if seq % 2 == 0 {
+            let (head, len) = (e.head.load(SeqCst), e.len.load(SeqCst) as usize);
+            let n = len.min(out.len()).min(ROOM);
+            let there = head != 0 && head as usize <= BLOCKS;
+            if there {
+                let (_, room) = s.block(head);
+                // SAFETY: `n` bytes of a block's room, at most `ROOM`, into
+                // `out`, which holds at least `n`.
+                unsafe { std::ptr::copy_nonoverlapping(room, out.as_mut_ptr(), n) };
+            }
+            if e.seq.load(SeqCst) == seq {
+                return there.then_some(n);
+            }
+        }
+        if round > 16 {
+            std::thread::yield_now();
+        }
+    }
+    None
+}
+
 /// Whether host pid `pid` has a record (is one of fwe's processes).
 /// Async-signal-safe once the store is mapped (false before).
 pub fn recorded(pid: HostPid) -> bool {

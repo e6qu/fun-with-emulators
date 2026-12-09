@@ -157,6 +157,11 @@ impl<'a> Dec<'a> {
         let n = self.count(1);
         self.take(n).to_vec()
     }
+    /// What [`Enc::bytes`] wrote, where it is: no copy of it.
+    pub fn bytes_ref(&mut self) -> &'a [u8] {
+        let n = self.count(1);
+        self.take(n)
+    }
     /// Past what [`Enc::bytes`] wrote, without a copy of it.
     #[cfg_attr(
         target_os = "macos",

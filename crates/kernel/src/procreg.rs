@@ -547,18 +547,40 @@ fn read_any(pid: HostPid) -> Option<ProcRecord> {
 }
 
 /// The head of a record [`encode`] wrote: when its process started, its
-/// namespaces and its parent (the first of its line).
+/// pid namespaces (the records of, [`crate::pidns::is_pid_dir`]) and its
+/// parent (the first of its line).
 fn decode_head(bytes: &[u8]) -> Option<(u64, Vec<Vec<u8>>, Option<HostPid>)> {
     let mut d = Dec::new(bytes);
     let start = d.u64();
     d.skip_bytes();
     let n = d.count(8);
-    let ns = (0..n).map(|_| d.bytes()).collect();
+    let mut ns = Vec::new();
+    for _ in 0..n {
+        let dir = d.bytes_ref();
+        if crate::pidns::is_pid_dir(dir) {
+            ns.push(dir.to_vec());
+        }
+    }
     for _ in 0..3 {
         d.skip_bytes();
     }
-    let parent = get_procs(&mut d).first().map(|&(p, _)| p);
+    // The first of its line, the rest left unread.
+    let parent = if d.count(12) > 0 { d.host_pid() } else { None };
     d.whole().then_some((start, ns, parent))
+}
+
+/// The head of host pid `pid`'s record ([`decode_head`]), read from the
+/// record's first bytes, where it fits but for a long command line, with
+/// no copy of the rest: a reaping parent's every page written is a fault
+/// after a fork.
+fn head_of(pid: HostPid) -> Option<(u64, Vec<Vec<u8>>, Option<HostPid>)> {
+    let mut first = [0u8; 1024];
+    let n = crate::procstore::record_start(pid, &mut first)?;
+    match decode_head(&first[..n]) {
+        // The head runs past the bytes read: the whole record.
+        None if n == first.len() => crate::procstore::get(pid).and_then(|b| decode_head(&b)),
+        head => head,
+    }
 }
 
 /// What a process's end is recorded with, of the record [`encode`] wrote:
@@ -1355,7 +1377,9 @@ pub fn limit_of(pid: HostPid, res: u32) -> Option<Option<(u64, u64)>> {
 /// The limits another process left for this one, taken.
 pub fn take_limits() -> Vec<(u32, u64, u64)> {
     let me = me();
-    if read(me).is_none_or(|r| r.limits.is_empty()) {
+    // Looked at where it is, as at most forks there are none: no copy of
+    // the record is made for the look.
+    if with_own(|r| r.limits.is_empty()).unwrap_or(true) {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -1404,7 +1428,10 @@ pub fn groups(pid: HostPid) -> Option<Vec<u32>> {
 
 /// Host process `pid`'s main thread's timer slack and its default.
 pub fn slack(pid: HostPid) -> (u64, u64) {
-    read(pid).map_or((crate::thread::DEFAULT_SLACK, crate::thread::DEFAULT_SLACK), |r| r.slack)
+    // This process's is looked at where it is (each fork looks), with no
+    // copy of the record.
+    let slack = if pid == me() { with_own(|r| r.slack) } else { read(pid).map(|r| r.slack) };
+    slack.unwrap_or((crate::thread::DEFAULT_SLACK, crate::thread::DEFAULT_SLACK))
 }
 
 /// Set host process `pid`'s main thread's timer slack to `value` (0: its
@@ -1945,7 +1972,7 @@ pub fn reaped(pid: HostPid) {
     // The record goes, unless a process that has the pid since wrote it:
     // one look at its head, under its lock.
     if let Some(held) = crate::procstore::lock(pid) {
-        match crate::procstore::get(pid).and_then(|b| decode_head(&b)) {
+        match head_of(pid) {
             Some((start, ns, parent)) if parent == Some(me()) => {
                 let now = start_time(pid);
                 if now != Some(start) {
