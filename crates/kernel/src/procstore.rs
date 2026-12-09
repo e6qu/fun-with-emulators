@@ -141,6 +141,9 @@ pub enum Count {
     BpfProgs = 5,
     /// eBPF map identities given ([`crate::bpfmap`]).
     BpfMaps = 6,
+    /// Pages in use ([`page`]), never fewer than are: a process that ends
+    /// looks for none of its own while none is (no tracing anywhere).
+    Pages = 7,
 }
 
 /// Room for the counts.
@@ -955,12 +958,18 @@ pub fn page(tag: u64, make: Option<i32>) -> Option<&'static [Word; PAGE_WORDS]> 
             .is_some_and(|o| crate::procreg::start_time(o) == Some(start.load(SeqCst)))
     };
     let Some(owner) = make else {
+        // None in use: no table to look through.
+        if count(Count::Pages).load(SeqCst) == 0 {
+            return None;
+        }
         let i = find()?;
         if kept(i) {
             return Some(words(i));
         }
         // Left by a process that is gone: free (unless taken meanwhile).
-        let _ = tags(i)[0].compare_exchange(tag, 0, SeqCst, SeqCst);
+        if tags(i)[0].compare_exchange(tag, 0, SeqCst, SeqCst).is_ok() {
+            count(Count::Pages).fetch_sub(1, SeqCst);
+        }
         return None;
     };
     let start = crate::procreg::start_time(HostPid::new(owner)?)?;
@@ -978,19 +987,34 @@ pub fn page(tag: u64, make: Option<i32>) -> Option<&'static [Word; PAGE_WORDS]> 
         keep_for(i);
         return Some(words(i));
     }
-    // Free first, then those of processes gone.
-    for gone in [false, true] {
-        let free = (0..PAGES).find(|&i| tags(i)[0].load(SeqCst) == 0 || gone && !kept(i));
-        if let Some(i) = free {
-            for w in words(i) {
-                w.store(0, SeqCst);
+    // Free first, then those of processes gone; one whose tag changed as
+    // it was taken (freed by a process that does not hold the lock) is
+    // looked for again.
+    'look: loop {
+        for gone in [false, true] {
+            let free = (0..PAGES).find(|&i| tags(i)[0].load(SeqCst) == 0 || gone && !kept(i));
+            if let Some(i) = free {
+                let seen = tags(i)[0].load(SeqCst);
+                for w in words(i) {
+                    w.store(0, SeqCst);
+                }
+                keep_for(i);
+                // A free one counted before it is tagged: the count is
+                // never short of the pages in use.
+                if seen == 0 {
+                    count(Count::Pages).fetch_add(1, SeqCst);
+                }
+                if tags(i)[0].compare_exchange(seen, tag, SeqCst, SeqCst).is_err() {
+                    if seen == 0 {
+                        count(Count::Pages).fetch_sub(1, SeqCst);
+                    }
+                    continue 'look;
+                }
+                return Some(words(i));
             }
-            keep_for(i);
-            tags(i)[0].store(tag, SeqCst);
-            return Some(words(i));
         }
+        fatal(format_args!("the shared pages are full ({PAGES} are kept)"))
     }
-    fatal(format_args!("the shared pages are full ({PAGES} are kept)"))
 }
 
 /// The page tagged `tag` is free again.
@@ -998,7 +1022,9 @@ pub fn free_page(tag: u64) {
     let s = store();
     for i in 0..PAGES {
         let t: &Word = s.at(PAGE_TAGS_AT + i * PAGE_TAG);
-        let _ = t.compare_exchange(tag, 0, SeqCst, SeqCst);
+        if t.compare_exchange(tag, 0, SeqCst, SeqCst).is_ok() {
+            count(Count::Pages).fetch_sub(1, SeqCst);
+        }
     }
 }
 
@@ -1695,13 +1721,16 @@ mod tests {
         }
     }
 
-    /// A page made is found by its tag, zeroed, until it is freed.
+    /// A page made is found by its tag, zeroed, and counted, until it is
+    /// freed. (The store is every process's: the count is looked at only
+    /// from below.)
     #[test]
     fn pages_are_found_by_tag_until_freed() {
         let tag = 7 << 32 | u64::from(std::process::id());
         let me = crate::host::pid().get();
         assert!(page(tag, None).is_none());
         let p = page(tag, Some(me)).unwrap();
+        assert!(count(Count::Pages).load(SeqCst) >= 1);
         assert!(p.iter().all(|w| w.load(SeqCst) == 0));
         p[3].store(42, SeqCst);
         assert_eq!(page(tag, None).unwrap()[3].load(SeqCst), 42);
