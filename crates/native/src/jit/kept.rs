@@ -795,7 +795,7 @@ pub(super) fn write() {
     write_new(k, new);
 }
 
-/// [`write`]'s records `new`, of `k`.
+/// [`write()`]'s records `new`, of `k`.
 #[inline(never)]
 fn write_new(k: &mut Kept, new: HashMap<Part, New, Fast>) {
     let Some(build) = build_dir() else { return };
