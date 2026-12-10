@@ -1307,9 +1307,12 @@ pub fn set_host_signal(sig: u64, how: fwe_kernel::HostSignal) {
         match how {
             fwe_kernel::HostSignal::Default => sa.sa_sigaction = libc::SIG_DFL,
             fwe_kernel::HostSignal::Ignore => sa.sa_sigaction = libc::SIG_IGN,
-            fwe_kernel::HostSignal::Catch { flags } => {
+            fwe_kernel::HostSignal::Catch { flags, restart } => {
                 sa.sa_sigaction = on_async as *const () as usize;
                 sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+                if restart {
+                    sa.sa_flags |= libc::SA_RESTART;
+                }
                 if sig == fwe_abi::signal::SIGCHLD {
                     if flags & fwe_abi::signal::SA_NOCLDSTOP != 0 {
                         sa.sa_flags |= libc::SA_NOCLDSTOP;

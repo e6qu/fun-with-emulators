@@ -509,8 +509,11 @@ pub enum HostSignal {
     /// Catch it and record it pending for the guest (with
     /// [`thread::post_self`]): the guest has a handler, or a `signalfd`
     /// reads it. `flags` are the guest's `sa_flags`, for `SA_NOCLDSTOP` and
-    /// `SA_NOCLDWAIT`.
-    Catch { flags: u64 },
+    /// `SA_NOCLDWAIT`. With `restart`, a host call the signal interrupts
+    /// runs on: no guest code runs for it now (its default action ignores
+    /// it, which Linux interrupts no call for), so it is caught only to
+    /// be kept pending while the guest blocks it.
+    Catch { flags: u64, restart: bool },
 }
 
 /// Kernel state for one guest process.

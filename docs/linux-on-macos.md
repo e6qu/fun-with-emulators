@@ -3315,7 +3315,7 @@ actions the host takes as Linux would (`Kernel::sync_host_signal`):
 | a handler | caught by fwe | to build Linux's frame |
 | read by a `signalfd` or `rt_sigtimedwait` | caught by fwe, whatever the disposition, while it is read | to queue it there |
 | default, and the default ends or stops the process (`SIGINT`, `SIGTERM`, `SIGHUP`, `SIGTSTP`, `SIGTTIN`, …) | caught by fwe, which carries the default out | so a thread whose guest mask blocks it keeps it pending, the parent sees Linux's status, and a VM process tears its VM down first |
-| default, and the default ignores (`SIGCHLD`, `SIGURG`, `SIGWINCH`) | caught by fwe, which drops it unless the guest blocks it | macOS discards such a signal even while it is blocked; Linux keeps a blocked one pending |
+| default, and the default ignores (`SIGCHLD`, `SIGURG`, `SIGWINCH`) | caught by fwe, which drops it unless the guest blocks it; a host call it interrupts runs on (`SA_RESTART`) | macOS discards such a signal even while it is blocked; Linux keeps a blocked one pending, and interrupts no call for it |
 | `SIGCONT`, whatever its disposition | caught by fwe | one from a process that is not fwe's (a shell's `fg`, a host `kill -CONT`) is the guest's `SIGCONT`, and ends a stop of fwe's; one from fwe's processes only ends a stop on the host, which it does caught or not ([Sending a signal](#sending-a-signal)) |
 | ignored | host `SIG_IGN` | the host does the same, and keeps it ignored across `execve` |
 | `SIGKILL`, `SIGSTOP` | the host's | they cannot be caught; fwe's processes send `SIGSTOP` to each other as fwe's ([Sending a signal](#sending-a-signal)) |

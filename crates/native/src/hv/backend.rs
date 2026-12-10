@@ -691,12 +691,13 @@ fn set_host_signal(sig: u64, how: HostSignal) {
         HostSignal::Default
             if fwe_abi::signal::default_action(sig) == fwe_abi::signal::Default::Terminate =>
         {
-            HostSignal::Catch { flags: 0 }
+            HostSignal::Catch { flags: 0, restart: false }
         }
         other => other,
     };
     match how {
-        HostSignal::Catch { flags } => {
+        // (A VM's host calls are the VM's runs, which a signal ends.)
+        HostSignal::Catch { flags, .. } => {
             let mut f = 0;
             if sig == fwe_abi::signal::SIGCHLD && flags & fwe_abi::signal::SA_NOCLDSTOP != 0 {
                 f |= libc::SA_NOCLDSTOP;

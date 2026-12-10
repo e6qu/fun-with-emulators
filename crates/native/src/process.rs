@@ -722,11 +722,10 @@ fn reaped_signal(pid: i32, wstatus: i32) {
     };
     // The child's real user, as its record keeps it until the reap is
     // done; a child fwe did not start is the host user's.
-    // SAFETY: getuid cannot fail.
-    let host_user = host::uid_to_initial(unsafe { libc::getuid() });
     let uid = fwe_kernel::ids::HostPid::new(pid)
         .and_then(fwe_kernel::procreg::kept_uid)
-        .unwrap_or(host_user);
+        // SAFETY: getuid cannot fail.
+        .unwrap_or_else(|| host::uid_to_initial(unsafe { libc::getuid() }));
     let info = thread::SigInfo { code, pid, uid, status, value: 0, poll: None };
     reaper::reaped_child_signal(pid, info);
 }

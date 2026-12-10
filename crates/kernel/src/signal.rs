@@ -758,9 +758,11 @@ impl<P: Platform> Kernel<P> {
             // The host's SIGCONT is caught whatever the guest's
             // disposition: one from outside fwe is the guest's
             // ([`host_continued`]), and ends a stop of fwe's.
-            _ if sig == signal::SIGCONT => HostSignal::Catch { flags: action.flags },
+            _ if sig == signal::SIGCONT => {
+                HostSignal::Catch { flags: action.flags, restart: false }
+            }
             // A traced process stops for every signal, ignored ones too.
-            _ if watched || traced => HostSignal::Catch { flags: action.flags },
+            _ if watched || traced => HostSignal::Catch { flags: action.flags, restart: false },
             signal::SIG_DFL if !fwe_default => HostSignal::Default,
             // An ignored `SIGCHLD` has the host reap the children.
             signal::SIG_IGN if sig == signal::SIGCHLD => HostSignal::Ignore,
@@ -770,7 +772,14 @@ impl<P: Platform> Kernel<P> {
             // `tcsetpgrp`, its group orphaned as a login shell's is), and
             // reads from it fail with `EIO`.
             signal::SIG_IGN if TTY_JOB & bit(sig) != 0 => HostSignal::Ignore,
-            _ => HostSignal::Catch { flags: action.flags },
+            // A default action that ignores it: nothing of the guest's runs
+            // for it, so the host reruns what it interrupts (a `wait4` a
+            // child's end would otherwise end with `EINTR`).
+            signal::SIG_DFL => HostSignal::Catch {
+                flags: action.flags,
+                restart: signal::default_action(sig) == signal::Default::Ignore,
+            },
+            _ => HostSignal::Catch { flags: action.flags, restart: false },
         };
         // Recorded first: from the moment the host catches it, the host
         // mask a thread takes on next leaves it unblocked.
