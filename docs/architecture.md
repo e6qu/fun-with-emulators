@@ -1826,8 +1826,9 @@ keeping fwe's own descriptors apart and Linux's limits exact
 - **Limits:** at startup fwe raises its host soft limit as far as macOS
   allows and gives the guest a virtual `RLIMIT_NOFILE`: soft 1024, hard
   leaving fwe a quarter of the host's descriptors, at least 64 and at most
-  16384 (the host's table grows to the highest descriptor, and a host
-  `fork` copies it all). The soft limit holds as on Linux: a new
+  8448, as many as LTP's `pipe15` opens (the host's table grows to the
+  highest descriptor, a host `fork` copies it all and the child's end
+  walks it: each thousand slots cost a fork about 2.5 µs). The soft limit holds as on Linux: a new
   descriptor at or above it is closed again and the call fails with
   `EMFILE` (`dup3` onto one with `EBADF`, `F_DUPFD` from one with
   `EINVAL`).
@@ -3421,9 +3422,9 @@ mark what holds in one backend only.
 
 ### Limits and scheduling
 
-- A process can hold descriptors below 16384 only: root can raise
+- A process can hold descriptors below 8448 only: root can raise
   `RLIMIT_NOFILE` past it, as Linux allows, but an `open` past the
-  16384th descriptor fails with `EMFILE`.
+  8448th descriptor fails with `EMFILE`.
 - The limit the host keeps (`RLIMIT_FSIZE`), and the CPU and
   process-count limits fwe keeps on top of the host's, cannot be raised
   past the host's hard limit, even by root.

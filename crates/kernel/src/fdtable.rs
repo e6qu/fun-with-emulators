@@ -45,11 +45,12 @@ const DEFAULT_SOFT: u64 = 1024;
 
 /// The most descriptors the guest can have open at once: as many as
 /// programs a Linux distribution runs count on (LTP's `pipe15` opens
-/// 8195). A host `fork` copies the descriptor table as far as its highest
-/// descriptor, fwe's reserved range just above this: a fork, exit and
-/// wait takes about 6% longer than with the range from 4096 (from 69120,
-/// the host's, far more).
-pub const GUEST_CAP: i32 = 16384;
+/// 8195), and no more. A host `fork` copies the descriptor table as far
+/// as its highest descriptor, fwe's reserved range just above this, and
+/// the child's end walks it again: each thousand slots cost a fork, exit
+/// and wait about 2.5 us, where a Mac program's whole fork, exit and wait
+/// takes about 240.
+pub const GUEST_CAP: i32 = 8448;
 
 #[cfg(target_os = "macos")]
 fn max_files_per_proc() -> u64 {

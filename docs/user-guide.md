@@ -634,7 +634,7 @@ that lacks it, and `--strace` names it.
   needs root, and it is not a supported way to run it.
 - **Chosen process ids** outside a pid namespace of fwe's: there pids are
   the Mac's.
-- **More than 16384 open descriptors** in one process.
+- **More than 8448 open descriptors** in one process.
 
 The full list is in the [roadmap](../ROADMAP.md#not-planned-for-10);
 where `fwe` differs from Linux in detail is in the
