@@ -302,6 +302,9 @@ for each `PT_LOAD` segment, either copies it in writable, rewrites its
 code and sets the final protections, or maps its kept image
 ([Kept preparation and images](#kept-preparation-and-images)). A 16 KiB
 host page shared by several segments gets the union of their protections.
+The program's file is mapped, private and read-only, not read
+(`fs::ProgramBytes`): a start from a kept image touches its headers
+alone. A file fwe keeps in memory (a tmpfs's, a memfd's) is read.
 
 The layout:
 
@@ -925,9 +928,8 @@ is a host `fork` with the kernel's locks held:
     (`procstore::task_user`), not from a copy of the record.
   - The host's fork costs more for every page of `malloc`'s regions
     written, and for a high descriptor ([Descriptors](#descriptors)). fwe
-    maps its blocks of 32 KiB and more (a program's bytes, read into
-    memory sized for them) on their own (`crates/fwe/src/alloc.rs`), which
-    a fork leaves to copy as written.
+    maps its blocks of 32 KiB and more on their own
+    (`crates/fwe/src/alloc.rs`), which a fork leaves to copy as written.
 - **A process with a VM** refuses the native fork (`ENOSYS`). A VM fork
   carries its state in a snapshot (`Kernel::save_for_fork`,
   `crates/kernel/src/snapshot.rs`), whose format is private to one fwe
