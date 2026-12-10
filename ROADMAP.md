@@ -170,7 +170,10 @@ Budgets, held in CI against native macOS on the same runner:
 | Python's start-up | 2× |
 | Python's start-up in a container (its root an image's layers) | 1.5× |
 | `git status` in a large tree | 3× |
-| SQLite, LuaJIT, an X frame and round trip | 1.5× |
+| SQLite, LuaJIT, an X frame and round trip, a Vulkan pass of 100 draws | 1.5× |
+| a small file's life in `/tmp` | 1.5× |
+| a shared memory file's life in `/tmp` (a mapping made and let go in it) | 2× |
+| PostgreSQL (a server and its clients, processes that share memory and wake one another) | 2.5× |
 | a JDK at work, Node.js (their code made at run time translated block by block as it first runs) | 2× |
 | a C build (Lua), a Lua script, a Python script, xz | fwe's share of CPU samples 1.2× |
 | translated code (calls and returns, a switch, calls through a register, a loop) against the same code natively | 1.3× |
@@ -241,10 +244,27 @@ for Testing on macOS, their budgets back from 4× and 3×.
 - [ ] **Judged on what fwe costs:** a multithreaded workload's CPU time
   beside its wall time.
 - [ ] **Budgets for every row with a native counterpart:** PostgreSQL,
-  files' lives in `/tmp`.
+  files' lives in `/tmp`, a Vulkan pass of 100 draws; the rows of a
+  program with 4 KiB pages wait for PR 10.
+- [ ] **The rows at their budgets' edge made faster,** their budgets
+  kept, each row's range across runs under its budget: a System V
+  segment (2.75–3.71× of 3.5×), git (1.21–1.58× of 1.5×), `mmap` +
+  `munmap` (2.17–2.50× of 2.5×), `fork` + exit + wait (about 1.95× of
+  2×).
 
 **Done when:** ten consecutive benchmark runs on main pass, each row's
 spread across them in the summary.
+
+#### PR 10 — 4 KiB pages at the budgets
+
+- [ ] **A program with 4 KiB pages within the budgets of the same calls
+  at 16 KiB:** `mmap` + `munmap` (16–18× today), `fork` + exit + wait
+  (3.8–5.6×), a handled `SIGSEGV` (1.8–2.7×); fwe keeps the parts of each
+  16 KiB host page itself, and these rows have no budget until it does
+  so at their cost.
+
+**Done when:** the three rows hold the budgets of their 16 KiB
+counterparts in CI.
 
 ### M7 — Graphical programs and sandboxes
 
