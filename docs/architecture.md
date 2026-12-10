@@ -387,10 +387,10 @@ knows from the file's sections and unwind table. The pieces:
     instruction cache invalidated.
 - **Keeping stub regions reachable** (`crates/kernel/src/mm.rs`):
   - A mapping the guest leaves to fwe goes in the first free place of the
-    guest's room from 4 TiB up (`room::take`), above the program, its
-    break and the host's window. Mappings so fill upwards with free space
-    past the latest; in the gaps below, a library's code could find no
-    stub region in reach.
+    guest's room from just past 4 TiB up (`room::take`), above the
+    program, its break and the host's window. Mappings so fill upwards
+    with free space past the latest; in the gaps below, a library's code
+    could find no stub region in reach.
   - Code mapped without a fixed address that still finds none is mapped
     again where there is room.
   - A large mapping (64 MiB or more) that can hold code is placed with
@@ -758,13 +758,14 @@ libraries map more:
 %%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
 flowchart LR
     low["below the floor:<br/>the host's"] --- r1["room"]
-    r1 --- win["host's window:<br/>1 TiB + 4 GiB to 4 TiB"]
+    r1 --- win["host's window:<br/>1 TiB + 4 GiB to 4 TiB,<br/>then fwe's page"]
     win --- r2["room"]
     r2 --- top["TASK_SIZE:<br/>128 TiB"]
 ```
 
 The room holds every free range from the host's floor to the guest's top
-(`TASK_SIZE`, 128 TiB) but the host's window, 1 TiB + 4 GiB to 4 TiB.
+(`TASK_SIZE`, 128 TiB) but the host's window, 1 TiB + 4 GiB to 4 TiB and
+a page past it.
 
 - **Reservation:** inaccessible, tag 242. Nothing changes its protection;
   a guest's `mprotect` of unmapped space fails before the host is asked.
@@ -778,6 +779,19 @@ The room holds every free range from the host's floor to the guest's top
   places there what it maps anywhere (fwe's views of files, its code
   cache, thread stacks, `malloc`'s regions). fwe's translation tables
   take their fixed places first, so the room leaves them the host's.
+- **fwe's page at the window's end** (`room::ANCHOR`, 4 TiB): a page of
+  fwe's own, mapped as the room is held, beside which the guest's
+  mappings that fwe places start. The host maps memory through page
+  tables whose last level covers 32 MiB each, freed as the last page
+  mapped through one goes and made again (a page zeroed) as one is mapped
+  there next: a mapping alone in its 32 MiB, made and let go again and
+  again (a buffer, a System V segment attached and detached), would make
+  and free one each time, about as long as the rest of the mapping's
+  making and letting go. The page keeps the first mappings' table, as a
+  Linux program's vDSO, beside its first mappings, keeps theirs. Places
+  fwe takes read it first, as a fork child's page tables start empty.
+  The benchmarks measure the host's cost both ways ("64 KiB mapping made
+  and given back").
 - **What the host keeps** is fixed as the backend starts (`room::kept`):
   below the floor, the window, what it had mapped (fwe's image and
   tables, the shared cache, macOS's range from 63 GiB and its GPU

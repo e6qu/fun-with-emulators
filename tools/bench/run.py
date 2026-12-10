@@ -341,6 +341,15 @@ MICRO_NATIVE = [
     # A segment of its own (a POSIX shared memory object made, mapped and
     # removed): what each System V segment costs the host under fwe.
     ("POSIX shared memory object made and removed", ["ipc", "pshm", "3000"], "ns"),
+    # A guest's mapping as fwe makes it and gives it back (over a place of
+    # the guest's room, then the room again over it): alone in its
+    # last-level page table, which the host makes and frees with it, and
+    # beside a page mapped there, which keeps it (fwe's first mappings lie
+    # beside a page of its own, `fwe_kernel::room::ANCHOR`).
+    ("64 KiB mapping made and given back, alone in its page table", ["tables", "alone", "20000"],
+     "ns"),
+    ("64 KiB mapping made and given back, beside a mapped page", ["tables", "beside", "20000"],
+     "ns"),
 ]
 
 

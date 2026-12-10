@@ -1046,8 +1046,8 @@ flowchart TB
     pz["0 – 4 GiB: __PAGEZERO"]
     macos["fwe's binary, dyld, libSystem;<br/>shared cache 6 – 12 GiB;<br/>macOS's range 63 – 448 GiB"]
     room["the guest's room:<br/>4 GiB – 128 TiB,<br/>but the host's window"]
-    win["the host's window:<br/>1 TiB + 4 GiB – 4 TiB"]
-    mm["from 4 TiB up, in the room:<br/>dynamic linker, libraries,<br/>guest mmap regions"]
+    win["the host's window:<br/>1 TiB + 4 GiB – 4 TiB,<br/>then fwe's page"]
+    mm["past 4 TiB, in the room:<br/>dynamic linker, libraries,<br/>guest mmap regions"]
     img["guest image:<br/>ET_EXEC at its link address,<br/>PIE at 0x5555_5555_0000"]
     stubs["stub arena<br/>right after the image"]
     brk["break: up to 1 GiB"]
@@ -1057,7 +1057,10 @@ flowchart TB
 
 - **The host's window** holds fwe's own memory and the host libraries'
   (heaps, file store views, code cache, signal stacks, the
-  `rt_sigreturn` trampoline).
+  `rt_sigreturn` trampoline), and ends with a page of fwe's at 4 TiB that
+  keeps the page table of the guest's first mappings, beside it, as a
+  Linux program's vDSO does
+  ([architecture.md](architecture.md#the-guests-room)).
 - **The image:** a PIE has free room below it; the stub arena holds the
   code stubs within the 128 MiB branch range; the break reserves up to
   1 GiB after the image and stubs; the stack is `RLIMIT_STACK` (128 KiB
@@ -1076,8 +1079,8 @@ places all it maps afterwards
 ([architecture.md](architecture.md#the-guests-room)). To the guest:
 
 - a fixed mapping or a free hint takes part of the room; a mapping left
-  to fwe goes in its first free place from 4 TiB up; memory let go goes
-  back to the room;
+  to fwe goes in its first free place from just past 4 TiB up; memory let
+  go goes back to the room;
 - what the host keeps (below the room, the window, what macOS mapped
   before fwe started, fwe's translation tables, past the host's highest
   address) is listed in `/proc/<pid>/maps` as an inaccessible anonymous
