@@ -2425,10 +2425,7 @@ impl Fs {
 
     /// [`Fs::read`], with the identity of the file read, for what is kept
     /// of it ([`crate::prepcache`]): `None` for one of fwe's own.
-    pub fn read_identified(
-        &self,
-        path: &[u8],
-    ) -> Result<crate::ExecFile, i32> {
+    pub fn read_identified(&self, path: &[u8]) -> Result<crate::ExecFile, i32> {
         let file = self.program_file(path)?;
         Ok((file.read_all()?, file.id()))
     }
