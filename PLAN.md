@@ -110,7 +110,11 @@ Reached when, as [ROADMAP.md](ROADMAP.md)'s pull requests define them:
   work (a JDK, Node.js, LuaJIT, Python, SQLite, git, a C build); micro
   benchmarks isolate one cost (a system call, a fork, a translated call).
   A budget is a ratio to the same work done natively; a figure over its
-  budget fails CI.
+  budget fails CI. A row's ratio is the median of its rounds' own, each
+  round under fwe beside a native one, and a row takes rounds until that
+  median is known within 5% (at 95%); the summary gives each row's
+  rounds, the range of its ratio over the last ten runs on main, and a
+  multithreaded workload's CPU time beside its wall time.
 - **Instrumentation:** fwe counts its own work (`FWE_TIMING`, the
   translator's counts in [docs/jit.md](docs/jit.md#what-it-costs)), and
   the benchmarks profile each workload in CI.

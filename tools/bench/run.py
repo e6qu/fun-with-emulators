@@ -10,7 +10,7 @@ macOS and natively on Linux.
 
     run.py macos --fwe FWE --bench BENCH --bench-4k BENCH4K --native NATIVE
                  --brew PREFIX --cache DIR --roots DIR --xvfb XVFB
-                 [--linux linux.json] [--no-build] --out macos.json
+                 [--linux linux.json] [--history DIR] [--no-build] --out macos.json
         On macOS: BENCH (the Linux build) runs under FWE; NATIVE (the same
         source built for macOS) runs natively; BENCH4K (the Linux build
         linked for 4 KiB pages) runs under FWE with them, beside NATIVE
