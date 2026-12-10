@@ -1808,7 +1808,8 @@ def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False
     calls = collections.Counter()
     with open(trace, errors="replace") as f:
         for line in f:
-            m = re.search(r"\] ([a-z_0-9]+)\(", line)
+            # `[fwe PID] TIME tTID call(...`
+            m = re.match(r"\[fwe \d+\] \S+ t\d+ ([a-z_0-9]+)\(", line)
             if m:
                 calls[m.group(1)] += 1
     top = ", ".join(f"{c} {n}" for c, n in ((n, c) for c, n in calls.most_common(14)))
