@@ -1102,6 +1102,14 @@ def macos(a):
         execname=os.path.basename(a.native)[:16])
     pcs("fork+exit+wait (micro) natively", [a.native, "fork", "2000"],
         execname=os.path.basename(a.native)[:16])
+    # And a fork and exec's (a program that runs others, a shell, git):
+    # its steps in fwe (the host's exec of fwe and what runs before its
+    # `main` among them), and the host's work in both, under fwe and
+    # natively.
+    phases("fork+exec+wait (micro)", fwe + [a.bench, "forkexec", "100", a.bench])
+    pcs("fork+exec+wait (micro)", fwe + [a.bench, "forkexec", "300", a.bench])
+    pcs("fork+exec+wait (micro) natively", [a.native, "forkexec", "300", a.native],
+        execname=os.path.basename(a.native)[:16])
     # And a System V segment's cycle: the host's calls under fwe, and
     # natively for macOS's own segment and for a shared memory object.
     seg = ["ipc", "shm", "20000"]
