@@ -1578,7 +1578,7 @@ impl ExecPrivs {
 
 /// A program file read to be run, and its identity
 /// ([`prepcache::FileId`]).
-pub type ExecFile = (Vec<u8>, Option<prepcache::FileId>);
+pub type ExecFile = (fs::ProgramBytes, Option<prepcache::FileId>);
 
 thread_local! {
     /// The program file [`Kernel::exec_target`] read, by its path, for the

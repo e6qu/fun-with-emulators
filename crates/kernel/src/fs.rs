@@ -2391,7 +2391,7 @@ impl Fs {
     /// Resolve and read a whole file under the root (following symlinks),
     /// to run it: a program, or the dynamic linker it names (`EACCES` from
     /// a `noexec` mount).
-    pub fn read(&self, path: &[u8]) -> Result<Vec<u8>, i32> {
+    pub fn read(&self, path: &[u8]) -> Result<ProgramBytes, i32> {
         self.read_identified(path).map(|(data, _)| data)
     }
 
@@ -2428,7 +2428,7 @@ impl Fs {
     pub fn read_identified(
         &self,
         path: &[u8],
-    ) -> Result<(Vec<u8>, Option<crate::prepcache::FileId>), i32> {
+    ) -> Result<crate::ExecFile, i32> {
         let file = self.program_file(path)?;
         Ok((file.read_all()?, file.id()))
     }
@@ -5075,12 +5075,6 @@ pub fn device_of_fd(fd: i32) -> Option<Vec<u8>> {
     (devices == dir || mounts::join(&devices, b"dri") == dir).then_some(p)
 }
 
-/// The whole contents of the file `fd` is open on, from its start whatever
-/// its offset ([`read_all`]).
-pub fn read_all_fd(fd: i32) -> Result<Vec<u8>, i32> {
-    read_all(fd)
-}
-
 /// The whole contents of host file `path` ([`read_all`]).
 pub fn read_all_path(path: &[u8]) -> Result<Vec<u8>, i32> {
     let path = std::ffi::CString::new(path).map_err(|_| errno::EINVAL)?;
@@ -5165,11 +5159,13 @@ impl ProgramFile {
     }
 
     /// The whole file.
-    pub fn read_all(&self) -> Result<Vec<u8>, i32> {
+    pub fn read_all(&self) -> Result<ProgramBytes, i32> {
         match self {
-            ProgramFile::Made(data) => Ok(data.clone()),
-            ProgramFile::Store(file, flags) => crate::filestore::io::read_file(*file, *flags),
-            _ => read_all(self.fd().expect("a descriptor's file")),
+            ProgramFile::Made(data) => Ok(ProgramBytes::Read(data.clone())),
+            ProgramFile::Store(file, flags) => {
+                crate::filestore::io::read_file(*file, *flags).map(ProgramBytes::Read)
+            }
+            _ => ProgramBytes::of_fd(self.fd().expect("a descriptor's file")),
         }
     }
 
@@ -5240,6 +5236,55 @@ fn read_all(fd: i32) -> Result<Vec<u8>, i32> {
     // (A byte more: the read that finds the end needs room, and growing
     // the memory then would copy all of it.)
     pread_upto(fd, 0, u64::MAX, size + 1)
+}
+
+/// A program file's whole contents, to be parsed and loaded: a host file
+/// mapped, whose pages are read only where the parse and the load look (a
+/// program whose prepared image is kept, [`crate::prepcache`], needs only
+/// its headers), or a copy of the bytes of one of fwe's own files.
+///
+/// A host file mapped is as Linux's loader has a program: one truncated
+/// by another process as it is loaded ends the process that loads it (a
+/// `SIGBUS`), as it would on Linux.
+pub enum ProgramBytes {
+    /// A regular host file, mapped privately and read-only.
+    Mapped(crate::hostmap::HostMap),
+    /// A copy: a file of fwe's store or made by fwe, or an empty one.
+    Read(Vec<u8>),
+}
+
+impl ProgramBytes {
+    /// The whole contents of the file `fd` is open on, from its start
+    /// whatever its offset.
+    pub fn of_fd(fd: i32) -> Result<ProgramBytes, i32> {
+        if let Some(r) = crate::filestore::io::read_at(fd, 0, u64::MAX) {
+            return r.map(ProgramBytes::Read);
+        }
+        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: a valid out-parameter.
+        if unsafe { libc::fstat(fd, &mut st) } != 0 {
+            return Err(e());
+        }
+        if st.st_mode & libc::S_IFMT != libc::S_IFREG || st.st_size <= 0 {
+            return read_all(fd).map(ProgramBytes::Read);
+        }
+        crate::hostmap::HostMap::file(fd, 0, st.st_size as usize, libc::PROT_READ, false)
+            .map(ProgramBytes::Mapped)
+            .map_err(crate::host::errno_to_linux)
+    }
+}
+
+impl std::ops::Deref for ProgramBytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            // SAFETY: a private, read-only copy of the file's pages, which
+            // nothing here writes, mapped as long as `self` lives.
+            ProgramBytes::Mapped(m) => unsafe { m.bytes() },
+            ProgramBytes::Read(v) => v,
+        }
+    }
 }
 
 /// fwe's private directory on the host (`fwe-<uid>` in the user's
@@ -5701,13 +5746,13 @@ mod tests {
         assert_eq!(read, want);
         let head = fwe_elf::Head::parse(&read.0, read.1).unwrap();
         assert_eq!(head.interpreter(), Some(&interp[..interp.len() - 1]));
-        assert_eq!(fs.read(b"/bin/prog").unwrap(), file);
+        assert_eq!(*fs.read(b"/bin/prog").unwrap(), file[..]);
         assert_eq!(fs.read_head(b"/bin/prog", 16).unwrap(), &file[..16]);
         // Through a descriptor of the test's own.
         let prog = std::fs::File::open(root.join("bin/prog")).unwrap();
         let by_fd = format!("/dev/fd/{}", prog.as_raw_fd());
         assert_eq!(fs.read_program_head(by_fd.as_bytes()).unwrap(), want);
-        assert_eq!(fs.read(by_fd.as_bytes()).unwrap(), file);
+        assert_eq!(*fs.read(by_fd.as_bytes()).unwrap(), file[..]);
         drop(prog);
         let _ = std::fs::remove_dir_all(&root);
     }

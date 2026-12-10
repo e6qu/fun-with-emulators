@@ -534,7 +534,7 @@ fn read_program(
     } else {
         use std::os::fd::AsRawFd;
         let f = std::fs::File::open(path).map_err(Error::Read)?;
-        let data = fwe_kernel::fs::read_all_fd(f.as_raw_fd())
+        let data = fwe_kernel::fs::ProgramBytes::of_fd(f.as_raw_fd())
             .map_err(|e| Error::Read(std::io::Error::from_raw_os_error(e)))?;
         Ok((data, fwe_kernel::prepcache::FileId::of_fd(f.as_raw_fd())))
     }
