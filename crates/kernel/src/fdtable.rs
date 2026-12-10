@@ -353,9 +353,7 @@ pub fn limit_of(soft: u64, hard: u64) -> Result<(u64, u64), i32> {
     Ok((soft, hard))
 }
 
-/// Set the guest's `RLIMIT_NOFILE` ([`limit_of`]). Only through
-/// `Kernel::set_nofile`, which first moves the process's root directory
-/// descriptor at or above the new soft limit.
+/// Set the guest's `RLIMIT_NOFILE`, as [`limit_of`] takes the request.
 pub(crate) fn set_limit(soft: u64, hard: u64) -> Result<(), i32> {
     let (soft, hard) = limit_of(soft, hard)?;
     *LIMIT.lock().unwrap_or_else(|e| e.into_inner()) = (soft, hard);
