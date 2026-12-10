@@ -504,7 +504,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // stack of its own (the host thread's is not inherited). The guest's
         // blocked mask and alternate stack carry over; pending signals do
         // not.
-        trap::ensure_thread_altstack();
+        trap::forked_thread_altstack();
         // The write end of this process's own vfork parent's pipe, if it is
         // a vfork child, is not the new child's: its parent waits for this
         // process's exec or exit, not for the child's (busybox's `timeout`
