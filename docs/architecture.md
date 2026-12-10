@@ -1234,13 +1234,15 @@ flowchart LR
 
 **A start** writes its record once:
 
-- A native fork's parent makes the child's whole record before the fork
-  (`procreg::Prepared`, with the child's view of its filesystem and
-  limits). The child writes it with its start time
-  (`procreg::own_prepared`) rather than make it, which would fault in
-  every page of the code and memory the making needs.
-- Where another process changed the child's record meanwhile, the child
-  makes its own from that one.
+- A native fork's parent makes the child's whole record after the fork,
+  while the child, which waits for it, is still in the host's own fork
+  handlers (`procreg::Prepared`, with the child's view of its filesystem
+  and limits), and writes it with the child's start time
+  (`Kernel::fork_write_child`). The child does not make it, which would
+  fault in every page of the code and memory the making needs.
+- Where the parent wrote none (another process wrote the child's record
+  meanwhile, or a thread has a view of its own, which the child takes),
+  the child makes its own.
 - The parent marks the record still to write before its `fork` returns;
   until then every listing has it, and a look at it waits.
 - A reaper's watcher, which the host does not tell of the orphan of a
