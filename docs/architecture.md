@@ -926,6 +926,16 @@ is a host `fork` with the kernel's locks held:
     reaping parent reads the child's real user, which its `SIGCHLD`
     names, from the word the process store keeps beside each record
     (`procstore::task_user`), not from a copy of the record.
+  - The child is held until its parent has written its record. The
+    parent sets the child's go word, in the child's line of the process
+    store, to the fork's number and whether it wrote the record
+    (`procstore::let_child_go`); the child reads it
+    (`procstore::wait_to_go`). The host's fork handlers in the child take
+    longer than the parent's writing, so the child finds the word set,
+    and neither asks the host anything. Only a child that comes first
+    marks the word and waits on it (a shared address wait), and only then
+    does its parent wake it. A child whose parent ended first goes on and
+    writes its own record.
   - The host's fork costs more for every page of `malloc`'s regions
     written, and for a high descriptor ([Descriptors](#descriptors)). fwe
     maps its blocks of 32 KiB and more on their own

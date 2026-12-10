@@ -159,16 +159,16 @@ const HWCAP_AT: usize = COUNTS_AT + COUNTS * 8;
 const USER_TEMP_AT: usize = HWCAP_AT + 32;
 const USER_TEMP_MAX: usize = 1024;
 /// Each pid's line: its entries, one of each kind, then its busy mark
-/// ([`Busy`]), its entry mark ([`entered`]) and its tasks words
-/// ([`user_tasks`]). A process just forked, whose every page touched is
+/// ([`Busy`]), its entry mark ([`entered`]), its tasks words
+/// ([`user_tasks`]) and its go word ([`let_child_go`]). A process just forked, whose every page touched is
 /// a fault, and its parent, which writes for it, find them all on one
 /// page (a line never straddles two).
 const LINE: usize = 256;
 const LINE_BUSY: usize = KINDS * size_of::<Entry>();
 const LINE_ENTERED: usize = LINE_BUSY + 8;
 const LINE_TASKS: usize = LINE_ENTERED + 8;
-const _: () =
-    assert!(LINE_TASKS + 8 <= LINE && LINE.is_power_of_two() && LINE_BUSY.is_multiple_of(8));
+const LINE_GO: usize = LINE_TASKS + 8;
+const _: () = assert!(LINE_GO + 8 <= LINE && LINE.is_power_of_two() && LINE_BUSY.is_multiple_of(8));
 const ENTRIES_AT: usize = (USER_TEMP_AT + 8 + USER_TEMP_MAX).next_multiple_of(LINE);
 const USED_AT: usize = ENTRIES_AT + PIDS * LINE;
 /// The pids whose record their process writes itself as it starts, and
@@ -529,6 +529,68 @@ pub fn not_yet_entered(pid: HostPid, start: u64) -> bool {
 fn entered_word(pid: HostPid) -> Option<&'static AtomicU64> {
     let i = slot(pid)?;
     Some(store().at(ENTRIES_AT + i * LINE + LINE_ENTERED))
+}
+
+/// Host pid `pid`'s go word ([`let_child_go`]).
+fn go_word(pid: HostPid) -> Option<&'static AtomicU64> {
+    let i = slot(pid)?;
+    Some(store().at(ENTRIES_AT + i * LINE + LINE_GO))
+}
+
+/// A fork's go word: its token, then its state.
+const GO_WAITING: u64 = 1;
+const GO_GO: u64 = 2;
+const GO_WROTE: u64 = 3;
+
+/// Whether a fork's parent can hold its child `child` until it lets it go
+/// ([`let_child_go`]): the store has a go word for it.
+pub fn holds_child(child: HostPid) -> bool {
+    slot(child).is_some()
+}
+
+/// In a fork's parent: let its child `child`, which waits in
+/// [`wait_to_go`] for fork `token` (a number no other fork of this host's
+/// processes has had), go on, saying whether the parent wrote its record
+/// (`wrote`). The child is woken only if it waits already: one that comes
+/// to look later finds the word set, and asks the host nothing.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub fn let_child_go(child: HostPid, token: u64, wrote: bool) {
+    let Some(w) = go_word(child) else { return };
+    let state = if wrote { GO_WROTE } else { GO_GO };
+    if w.swap(token << 2 | state, SeqCst) == token << 2 | GO_WAITING {
+        wake_all64(w);
+    }
+}
+
+/// In a fork child, host process `me`: wait until its parent, host
+/// process `parent`, lets it go on from fork `token` ([`let_child_go`]),
+/// or ends first. Whether the parent wrote its record. A word an earlier
+/// process with this pid left is another fork's: its token is another.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub fn wait_to_go(me: HostPid, token: u64, parent: HostPid) -> bool {
+    let Some(w) = go_word(me) else { return false };
+    let waiting = token << 2 | GO_WAITING;
+    loop {
+        let v = w.load(SeqCst);
+        if v >> 2 == token && v & 3 != GO_WAITING {
+            return v & 3 == GO_WROTE;
+        }
+        if v != waiting && w.compare_exchange(v, waiting, SeqCst, SeqCst).is_err() {
+            continue;
+        }
+        // A parent that ended lets it go on, with nothing written for it.
+        // SAFETY: plain host call.
+        if unsafe { libc::getppid() } != parent.get() {
+            return false;
+        }
+        wait64(w, waiting, 10_000_000);
+    }
 }
 
 /// Host pid `pid`'s tasks words: its real user + 1 (0: not said), and
