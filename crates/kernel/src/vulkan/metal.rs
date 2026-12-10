@@ -19,11 +19,18 @@ type Sel = *const c_void;
 /// loads the runtime (its start in every process, its fork handler's writes
 /// in every fork child).
 struct Runtime {
-    get_class: unsafe extern "C" fn(*const std::ffi::c_char) -> Id,
-    register: unsafe extern "C" fn(*const std::ffi::c_char) -> Sel,
+    get_class: GetClass,
+    register: Register,
     /// `objc_msgSend`, called as each method's own signature.
-    msg_send: unsafe extern "C" fn(),
+    msg_send: MsgSend,
 }
+
+/// `objc_getClass`.
+type GetClass = unsafe extern "C" fn(*const std::ffi::c_char) -> Id;
+/// `sel_registerName`.
+type Register = unsafe extern "C" fn(*const std::ffi::c_char) -> Sel;
+/// `objc_msgSend`, before it is given a method's signature.
+type MsgSend = unsafe extern "C" fn();
 
 /// The runtime, looked up in what the process has loaded. Only called with
 /// an object of Metal's in hand: the runtime is loaded then.
@@ -40,9 +47,9 @@ fn runtime() -> &'static Runtime {
         // SAFETY: the runtime's functions, of these signatures.
         unsafe {
             Runtime {
-                get_class: std::mem::transmute::<*mut c_void, _>(find(c"objc_getClass")),
-                register: std::mem::transmute::<*mut c_void, _>(find(c"sel_registerName")),
-                msg_send: std::mem::transmute::<*mut c_void, _>(find(c"objc_msgSend")),
+                get_class: std::mem::transmute::<*mut c_void, GetClass>(find(c"objc_getClass")),
+                register: std::mem::transmute::<*mut c_void, Register>(find(c"sel_registerName")),
+                msg_send: std::mem::transmute::<*mut c_void, MsgSend>(find(c"objc_msgSend")),
             }
         }
     })
