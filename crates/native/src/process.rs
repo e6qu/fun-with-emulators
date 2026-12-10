@@ -398,7 +398,8 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // The translations whole in the child.
         let mut jit = crate::jit::hold();
         let members = crate::mmgroup::hold();
-        let pid = fwe_kernel::fork_locked(|| host_fork(k, &mut token, flags, &share));
+        let mut go = -1;
+        let pid = fwe_kernel::fork_locked(|| host_fork(&mut token, flags, &share, &mut go));
         // The child's code cache's views, its own.
         if pid == 0 {
             crate::jit::forked(&mut jit);
@@ -408,6 +409,14 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             drop(members);
         }
         drop(jit);
+        if pid > 0 {
+            // Its record made and written here, the locks the fork held
+            // given back (the record's making takes some), where every page
+            // is mapped already, as the child, which waits, is still in the
+            // host's fork handlers; then it goes on.
+            let b = if k.fork_write_child(&mut token, pid) { WROTE } else { GO };
+            let_go(go, b);
+        }
         match (joining, pid) {
             (Some(j), 0) => {
                 if !crate::mmgroup::joined(j) {
@@ -577,17 +586,20 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
 /// the parent's pid: the relayed form of a guest's `SIGKILL` arriving then
 /// would have the child kill its parent.
 ///
-/// The child goes on only once the parent has unblocked them: a signal the
-/// child sends its parent sooner would be left pending, and macOS empties
-/// the `siginfo` of a signal it holds blocked, so its sender would be lost.
+/// The child goes on only once the parent lets it ([`let_go`], with the
+/// writing end of the pipe the child waits on, returned to the parent),
+/// after the parent has unblocked them: a signal the child sends its
+/// parent sooner would be left pending, and macOS empties the `siginfo` of
+/// a signal it holds blocked, so its sender would be lost. The child
+/// returns the parent's byte.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 fn fork_with_signals_held(
     fork: impl FnOnce() -> libc::pid_t,
-    in_parent: impl FnOnce(libc::pid_t) -> u8,
-) -> (libc::pid_t, u8) {
+    in_parent: impl FnOnce(libc::pid_t),
+) -> (libc::pid_t, u8, i32) {
     let mut go = [-1i32; 2];
     // SAFETY: a valid out-array; on failure the fork goes on without it.
     if unsafe { libc::pipe(go.as_mut_ptr()) } != 0 {
@@ -615,13 +627,10 @@ fn fork_with_signals_held(
         let saved = host::last_errno();
         let mut b = GO;
         if pid > 0 {
-            b = in_parent(pid);
+            in_parent(pid);
         }
         if pid != 0 {
             drop(held);
-            if go[1] >= 0 {
-                libc::write(go[1], (&b as *const u8).cast(), 1);
-            }
         } else {
             // The child goes on with them held, until it takes its own mask.
             held.keep();
@@ -635,22 +644,48 @@ fn fork_with_signals_held(
                 fwe_kernel::timing::mark("fork: child let go");
             }
         }
+        // The writing end: the child's, closed above; the parent's, kept
+        // for it to let the child go.
+        let kept = if pid > 0 { go[1] } else { -1 };
         for fd in go.into_iter().filter(|&fd| fd >= 0) {
-            if pid == 0 && fd == go[1] {
+            if fd == go[1] && (pid == 0 || kept >= 0) {
                 continue;
             }
             libc::close(fd);
         }
         host::set_errno(saved);
-        (pid, b)
+        (pid, b, kept)
     }
+}
+
+/// In a forking parent, its child waiting on the pipe whose writing end
+/// is `go` ([`fork_with_signals_held`]): let the child go on, with byte
+/// `b` ([`WROTE`] or [`GO`]), and close the pipe's end. The host's errno is
+/// kept, for the caller.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn let_go(go: i32, b: u8) {
+    if go < 0 {
+        return;
+    }
+    let saved = host::last_errno();
+    // SAFETY: plain host calls on the pipe's end the parent kept, closed
+    // once.
+    unsafe {
+        libc::write(go, (&b as *const u8).cast(), 1);
+        libc::close(go);
+    }
+    host::set_errno(saved);
 }
 
 /// The host `fork` of [`do_fork`], under every lock
 /// [`fwe_kernel::fork_locked`] holds: the private parts of the guest's
 /// memory in `share` shared across it, the other threads in guest code
-/// stopped ([`crate::quiesce`]), and the child held until the parent wrote
-/// its record. In the child, `token` says whether the parent wrote it.
+/// stopped ([`crate::quiesce`]). The child waits for the parent's byte on
+/// the pipe whose writing end is left in `go` ([`let_go`]); in the child,
+/// `token` then says whether the parent wrote its record.
 /// (A function of its own, in the fork's section: a closure's code is laid
 /// out apart from the function it is written in, and one inlined into it
 /// would be too.)
@@ -660,17 +695,17 @@ fn fork_with_signals_held(
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 fn host_fork(
-    k: &fwe_kernel::Kernel<NativePlatform>,
     token: &mut fwe_kernel::nsops::ForkNs,
     flags: u64,
     share: &[(u64, u64)],
+    go: &mut i32,
 ) -> libc::pid_t {
     fwe_kernel::timing::mark("fork: locked");
     for &(start, len) in share {
         region::set_shared_on_fork(start, len, true);
     }
     let pid = crate::quiesce::fork_stopped(|| {
-        let (pid, b) = fork_with_signals_held(
+        let (pid, b, w) = fork_with_signals_held(
             // SAFETY: plain host call; the child continues with only the
             // calling thread, as on Linux.
             || unsafe { libc::fork() },
@@ -685,14 +720,12 @@ fn host_fork(
                 if let Some(c) = fwe_kernel::ids::HostPid::new(child) {
                     fwe_kernel::ptrace::link_child(c);
                 }
-                // Its record written here, where every page is mapped
-                // already, before it goes on.
-                if k.fork_write_child(token, child) { WROTE } else { GO }
             },
         );
         if pid == 0 {
             token.set_written(b == WROTE);
         }
+        *go = w;
         pid
     });
     for &(start, len) in share {
