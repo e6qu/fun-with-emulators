@@ -27,7 +27,7 @@ use std::cell::UnsafeCell;
 use std::sync::{Mutex, RwLock, RwLockWriteGuard};
 
 /// A lock [`hold`] can take without waiting.
-pub(crate) trait ForkLock: Sync {
+pub trait ForkLock: Sync {
     /// The lock, held until the box is dropped, or `None` while another
     /// thread holds it.
     fn try_take(&'static self) -> Option<Box<dyn Any>>;
@@ -205,12 +205,14 @@ fn locks() -> Vec<&'static dyn ForkLock> {
 static BACKEND: Mutex<Vec<&'static dyn ForkLock>> = Mutex::new(Vec::new());
 
 /// Add the backend's lock `lock` to those [`hold`] takes all at once: one
-/// that threads take while they hold one of [`locks`] (a guest memory
-/// copy's, under a futex table's lock), which a fork taking it on its own
-/// before them would wait for with them held.
-pub fn register<T: Send + 'static>(lock: &'static Mutex<T>) {
+/// its threads take outside the kernel lock, which a fork child that takes
+/// it would otherwise find held for good by a thread it lacks (a guest
+/// memory copy's, under a futex table's lock; the spare stacks of threads
+/// that end). It MUST be registered before a second thread can take it:
+/// a fork reads the list as it begins.
+pub fn register<L: ForkLock>(lock: &'static L) {
     let mut b = BACKEND.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !b.iter().any(|l| std::ptr::addr_eq(*l as *const dyn ForkLock, lock as *const Mutex<T>)) {
+    if !b.iter().any(|l| std::ptr::addr_eq(*l as *const dyn ForkLock, lock as *const L)) {
         b.push(lock);
     }
 }
