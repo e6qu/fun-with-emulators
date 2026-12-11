@@ -23,7 +23,7 @@ requests are merged. Elsewhere:
 | M3 Containers | Done |
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
-| M6 Native speed and coverage | Under way: PRs 1, 2, 4, 5 and 6 done |
+| M6 Native speed and coverage | Under way: PRs 1, 2, 4, 5, 6 and 9 done |
 | M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3, 5, 6 and 7 done |
 | M8 Virtual networking | Done |
 
@@ -79,6 +79,16 @@ requests are merged. Elsewhere:
   differ becoming fwe's, its contents copied in, with the strictest of
   its parts' protections and fwe completing an access a part allows; a
   non-PIE program linked for 4 KiB pages below 4 GiB runs in the VM.
+- **M6 PR 9 — Steady benchmarks:** rounds under fwe and natively in turn
+  until each row's ratio is steady, each row judged on the median of its
+  rounds' ratios, with its spread across the latest runs on main beside
+  it; a multithreaded workload's CPU time beside its wall time; budgets
+  for PostgreSQL, files' lives in `/tmp` and a Vulkan pass of 100 draws;
+  the rows that were at their budgets' edge made faster (the guest's
+  first mappings beside a page of fwe's, which keeps their page table; a
+  program's file mapped to be loaded; a fork child's record made after
+  the fork, its go-ahead a word of the process store; the guest's
+  descriptors up to 8448); ten consecutive benchmark runs passing.
 - **M7 PR 1 — A display:** X11 clients on an X server on the Mac
   (XQuartz, Xvfb), `MIT-SHM` where the server takes segments by
   descriptor; Weston and Xwayland in the guest; demo programs
@@ -229,31 +239,6 @@ hold 1.5×.
 
 **Done when:** Chromium's page load and video frame each hold 1.5× Chrome
 for Testing on macOS, their budgets back from 4× and 3×.
-
-#### PR 9 — Steady benchmarks
-
-- [ ] **Each row's spread measured:** rounds under fwe and natively
-  interleaved, more of them for rows whose rounds spread (the JDK's,
-  2.4-fold between rounds of one run), a figure's spread across runs
-  recorded beside it.
-- [x] **Each row judged on its median round:** under fwe and natively
-  alike, so one round a shared runner sped up or slowed down moves a row
-  little; a row whose rounds under fwe and natively alternate, on the
-  median of its rounds' own ratios, which a runner's drift in speed over
-  the run moves little.
-- [ ] **Judged on what fwe costs:** a multithreaded workload's CPU time
-  beside its wall time.
-- [ ] **Budgets for every row with a native counterpart:** PostgreSQL,
-  files' lives in `/tmp`, a Vulkan pass of 100 draws; the rows of a
-  program with 4 KiB pages wait for PR 10.
-- [ ] **The rows at their budgets' edge made faster,** their budgets
-  kept, each row's range across runs under its budget: a System V
-  segment (2.75–3.71× of 3.5×), git (1.21–1.58× of 1.5×), `mmap` +
-  `munmap` (2.17–2.50× of 2.5×), `fork` + exit + wait (about 1.95× of
-  2×).
-
-**Done when:** ten consecutive benchmark runs on main pass, each row's
-spread across them in the summary.
 
 #### PR 10 — 4 KiB pages at the budgets
 
