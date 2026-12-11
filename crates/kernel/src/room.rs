@@ -91,9 +91,26 @@ pub const TOP: u64 = (1 << 40) + (1 << 32);
 
 /// The end of the host's window, `[TOP, HOST_END)`: almost 3 TiB of address
 /// space for what the host maps anywhere (fwe's views of files, its code,
-/// its libraries' memory). The guest's mappings fwe places go above it
-/// ([`place`]).
-pub const HOST_END: u64 = 1 << 42;
+/// its libraries' memory), and last a page of fwe's own ([`ANCHOR`]). The
+/// guest's mappings fwe places go above it ([`place`]).
+pub const HOST_END: u64 = ANCHOR + ANCHOR_LEN;
+
+/// A page of fwe's, 4 TiB up, at the end of the host's window: the guest's
+/// mappings fwe places fill upwards from beside it ([`hold`] maps it,
+/// [`take`] and [`place`] touch it). The host maps a process's memory
+/// through page tables, each of the last level covering 32 MiB of
+/// addresses (2048 pages of 16 KiB); it frees one as the last page mapped
+/// through it goes, and makes one again, a page zeroed, as a page is
+/// mapped there next. A mapping alone in its 32 MiB, made and let go
+/// again and again (a program's buffer, a shared memory segment attached
+/// and detached), would make and free one each time, which costs more
+/// than the rest of the mapping's making and letting go. Mapped beside
+/// the first mappings, as Linux has a program's vDSO beside its first, the
+/// page keeps their table.
+pub const ANCHOR: u64 = 1 << 42;
+
+/// The anchor's length: a host page.
+const ANCHOR_LEN: u64 = 16 << 10;
 
 /// The parts of `[start, end)` outside the host's window.
 #[cfg(target_os = "macos")]
@@ -293,6 +310,32 @@ mod mach {
         };
         kr == 0 && addr == at
     }
+
+    /// Fresh readable and writable memory of fwe's at exactly
+    /// `[at, at + len)`, where nothing is, tagged fwe's own
+    /// ([`crate::hostmap::OWN_TAG`]). Whether it was made.
+    pub fn own_page(at: u64, len: u64) -> bool {
+        const RW: i32 = 3;
+        let flags = VM_FLAGS_FIXED | ((crate::hostmap::OWN_TAG as u32) << 24) as i32;
+        let mut addr = at;
+        // SAFETY: new anonymous memory in this task, where nothing is.
+        let kr = unsafe {
+            mach_vm_map(
+                mach_task_self_,
+                &mut addr,
+                len,
+                0,
+                flags,
+                0,
+                0,
+                0,
+                RW,
+                RW,
+                VM_INHERIT_DEFAULT,
+            )
+        };
+        kr == 0 && addr == at
+    }
 }
 
 /// The band macOS's allocator on Apple Silicon (libmalloc's xzone malloc)
@@ -375,7 +418,20 @@ pub fn hold() {
     }
     let _ = BEFORE.set(before);
     CEILING.store(ceiling, SeqCst);
+    // The window's last page, which the host, placing from its bottom up,
+    // has not reached.
+    assert!(mach::own_page(ANCHOR, ANCHOR_LEN), "the host has {ANCHOR:#x}, the room's anchor");
     HELD.store(true, SeqCst);
+}
+
+/// The anchor ([`ANCHOR`]) in this process's page tables, for a mapping
+/// about to be placed beside it: a fork child's tables start empty, and
+/// the host makes the anchor's entry only as the page is first touched.
+#[cfg(target_os = "macos")]
+fn touch_anchor() {
+    // SAFETY: the anchor is mapped readable while the room is held, which
+    // the callers checked.
+    unsafe { std::ptr::read_volatile(ANCHOR as *const u8) };
 }
 
 /// The highest end, a page boundary in `(start, end]`, the host takes a
@@ -407,6 +463,11 @@ fn highest_end(start: u64, end: u64) -> u64 {
 pub fn release() {
     HELD.store(false, SeqCst);
     CLAIMS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    // SAFETY: the anchor, which only the room's places used.
+    #[expect(clippy::disallowed_methods, reason = "the room's anchor, let go")]
+    unsafe {
+        libc::munmap(ANCHOR as *mut libc::c_void, ANCHOR_LEN as usize)
+    };
     let top = crate::mm::task_size();
     for (s, e) in room_in(floor(), top - floor()) {
         // SAFETY: the room's own reservations, which nothing uses.
@@ -490,6 +551,7 @@ pub fn place(hint: u64, len: u64, align: u64) -> Option<u64> {
     if !HELD.load(SeqCst) || len == 0 {
         return None;
     }
+    touch_anchor();
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
     let mut checks = 0;
     for from in [hint.max(floor()), floor()] {
@@ -563,6 +625,7 @@ pub fn take(
     if !HELD.load(SeqCst) || len == 0 {
         return None;
     }
+    touch_anchor();
     for _ in 0..1024 {
         let at = {
             let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
@@ -724,6 +787,14 @@ mod tests {
             let k = kept(crate::mm::mmap_min_addr());
             assert!(k.iter().any(|&(s, e)| s <= TOP && HOST_END <= e), "the window kept: {k:x?}");
             assert!(k.iter().all(|&(s, e)| s < e && e <= crate::mm::task_size()), "{k:x?}");
+            // The window's last page is fwe's own, and the first place
+            // taken for the guest lies beside it.
+            assert!(taken(ANCHOR, ANCHOR_LEN) && !all_room(ANCHOR, ANCHOR_LEN));
+            assert!(crate::mm::host_mapped(ANCHOR, ANCHOR_LEN), "the anchor mapped");
+            let page = crate::mm::host_page_size();
+            assert_eq!(take(HOST_END, page, page, |_, _| Vec::new()), Some(HOST_END));
+            // SAFETY: the place just taken, nothing else.
+            assert_eq!(unsafe { unmap(HOST_END, page) }, 0);
             // Far above the window, the room: a place fwe takes there for
             // the guest is the room again once let go.
             assert!(all_room(5 << 40, len));
@@ -743,7 +814,6 @@ mod tests {
             // free again.
             let t = take(HOST_END, len, 1 << 21, |_, _| Vec::new()).expect("a place to take");
             assert!(t >= HOST_END && t.is_multiple_of(1 << 21) && all_room(t, len), "{t:#x}");
-            let page = crate::mm::host_page_size();
             let guest = (t + len + 4 * page, t + len + 8 * page);
             let u = take(HOST_END, len, 1 << 21, |s, e| {
                 if s < guest.1 && guest.0 < e { vec![guest] } else { Vec::new() }

@@ -74,7 +74,10 @@
 //! A block is translated with the translator's lock let go, from one
 //! look at the program's words, and placed with it taken again if they
 //! are still as it saw them ([`translation`]): threads that make blocks
-//! at once wait on each other only to place them.
+//! at once wait on each other only to place them. A block found before
+//! the lock was let go is looked up again after it: another thread can
+//! have dropped it meanwhile, and nothing links to or enters a block
+//! dropped.
 //!
 //! The code cache is made of chunks, each one memory mapped twice: fwe
 //! writes translations through a writable view while threads run others
@@ -307,7 +310,10 @@ const RESTORE_WORDS: usize = 4;
 /// A save of the program's `x16` and `x17` into their slots of the
 /// thread's area ([`crate::parked_slots`]), with no register free: a group
 /// through `x18` ([`rewrite::TSD18`]), which leaves both registers as they
-/// were, so a thread stopped inside is as at the save's start.
+/// were, so a thread stopped inside is as at the save's start. Linking the
+/// way out replaces its first word while threads can be past it: one whose
+/// access through a zeroed `x18` faults starts again at the link
+/// ([`rewrite::restart_at`]).
 fn save_words() -> [u32; SAVE_WORDS] {
     let (s16, s17) = crate::parked_slots();
     [
@@ -2125,7 +2131,15 @@ pub fn enter(pc: u64, lr: u64, held: u32, x16_x17: (u64, u64)) -> Option<u64> {
             unpublish(lr, 0);
         }
     }
-    Some(into)
+    // The call's target made, and its site linked, let the lock go: the
+    // block can have been dropped meanwhile (another thread flushed its
+    // words), and the thread goes into its translation anew, not into
+    // words of the program's code as it was.
+    if s.by_g.get(&pc) == Some(&i) {
+        return Some(into);
+    }
+    let i = translation(&mut s, pc, false)?;
+    Some(s.blocks[i].body)
 }
 
 /// A call site's stub ([`link_call_site`]).
@@ -2455,8 +2469,11 @@ fn exit_now(regs: &mut Regs) -> bool {
         regs.pc = to;
         return true;
     };
-    // (The cache emptied as blocks were made ahead: its block anew.)
-    if ahead(&mut s, i) {
+    // Blocks made ahead let the lock go: the cache can have been emptied
+    // meanwhile, or the block dropped (another thread flushed its words),
+    // and then nothing that links to it now is ever unlinked, nor is a
+    // thread sent into it running the program's code. Its block anew.
+    if ahead(&mut s, i) || s.by_g.get(&to) != Some(&i) {
         let Some(j) = translation(&mut s, to, unsaved) else {
             regs.pc = to;
             return true;

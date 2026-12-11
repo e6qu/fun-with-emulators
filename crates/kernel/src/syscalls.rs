@@ -2764,9 +2764,8 @@ impl<P: Platform> Kernel<P> {
         0
     }
 
-    /// Set the guest's `RLIMIT_NOFILE` ([`crate::fdtable::limit_of`]).
+    /// Set the guest's `RLIMIT_NOFILE` ([`crate::fdtable::set_limit`]).
     pub(crate) fn set_nofile(&mut self, soft: u64, hard: u64) -> Result<(), i32> {
-        let (soft, hard) = crate::fdtable::limit_of(soft, hard)?;
         crate::fdtable::set_limit(soft, hard)
     }
 

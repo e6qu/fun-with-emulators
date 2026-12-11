@@ -23,7 +23,7 @@ requests are merged. Elsewhere:
 | M3 Containers | Done |
 | M4 Compatibility | Done |
 | M5 Release | Done but for the first release (the owner's) |
-| M6 Native speed and coverage | Under way: PRs 1, 2, 4, 5 and 6 done |
+| M6 Native speed and coverage | Under way: PRs 1, 2, 4, 5, 6 and 9 done |
 | M7 Graphical programs and sandboxes | Under way: PRs 1, 2, 3, 5, 6 and 7 done |
 | M8 Virtual networking | Done |
 
@@ -79,6 +79,16 @@ requests are merged. Elsewhere:
   differ becoming fwe's, its contents copied in, with the strictest of
   its parts' protections and fwe completing an access a part allows; a
   non-PIE program linked for 4 KiB pages below 4 GiB runs in the VM.
+- **M6 PR 9 — Steady benchmarks:** rounds under fwe and natively in turn
+  until each row's ratio is steady, each row judged on the median of its
+  rounds' ratios, with its spread across the latest runs on main beside
+  it; a multithreaded workload's CPU time beside its wall time; budgets
+  for PostgreSQL, files' lives in `/tmp` and a Vulkan pass of 100 draws;
+  the rows that were at their budgets' edge made faster (the guest's
+  first mappings beside a page of fwe's, which keeps their page table; a
+  program's file mapped to be loaded; a fork child's record made after
+  the fork, its go-ahead a word of the process store; the guest's
+  descriptors up to 8448); ten consecutive benchmark runs passing.
 - **M7 PR 1 — A display:** X11 clients on an X server on the Mac
   (XQuartz, Xvfb), `MIT-SHM` where the server takes segments by
   descriptor; Weston and Xwayland in the guest; demo programs
@@ -170,7 +180,10 @@ Budgets, held in CI against native macOS on the same runner:
 | Python's start-up | 2× |
 | Python's start-up in a container (its root an image's layers) | 1.5× |
 | `git status` in a large tree | 3× |
-| SQLite, LuaJIT, an X frame and round trip | 1.5× |
+| SQLite, LuaJIT, an X frame and round trip, a Vulkan pass of 100 draws | 1.5× |
+| a small file's life in `/tmp` | 1.5× |
+| a shared memory file's life in `/tmp` (a mapping made and let go in it) | 2× |
+| PostgreSQL (a server and its clients, processes that share memory and wake one another) | 2.5× |
 | a JDK at work, Node.js (their code made at run time translated block by block as it first runs) | 2× |
 | a C build (Lua), a Lua script, a Python script, xz | fwe's share of CPU samples 1.2× |
 | translated code (calls and returns, a switch, calls through a register, a loop) against the same code natively | 1.3× |
@@ -227,24 +240,16 @@ hold 1.5×.
 **Done when:** Chromium's page load and video frame each hold 1.5× Chrome
 for Testing on macOS, their budgets back from 4× and 3×.
 
-#### PR 9 — Steady benchmarks
+#### PR 10 — 4 KiB pages at the budgets
 
-- [ ] **Each row's spread measured:** rounds under fwe and natively
-  interleaved, more of them for rows whose rounds spread (the JDK's,
-  2.4-fold between rounds of one run), a figure's spread across runs
-  recorded beside it.
-- [x] **Each row judged on its median round:** under fwe and natively
-  alike, so one round a shared runner sped up or slowed down moves a row
-  little; a row whose rounds under fwe and natively alternate, on the
-  median of its rounds' own ratios, which a runner's drift in speed over
-  the run moves little.
-- [ ] **Judged on what fwe costs:** a multithreaded workload's CPU time
-  beside its wall time.
-- [ ] **Budgets for every row with a native counterpart:** PostgreSQL,
-  files' lives in `/tmp`.
+- [ ] **A program with 4 KiB pages within the budgets of the same calls
+  at 16 KiB:** `mmap` + `munmap` (16–18× today), `fork` + exit + wait
+  (3.8–5.6×), a handled `SIGSEGV` (1.8–2.7×); fwe keeps the parts of each
+  16 KiB host page itself, and these rows have no budget until it does
+  so at their cost.
 
-**Done when:** ten consecutive benchmark runs on main pass, each row's
-spread across them in the summary.
+**Done when:** the three rows hold the budgets of their 16 KiB
+counterparts in CI.
 
 ### M7 — Graphical programs and sandboxes
 

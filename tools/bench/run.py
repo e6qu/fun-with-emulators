@@ -10,7 +10,7 @@ macOS and natively on Linux.
 
     run.py macos --fwe FWE --bench BENCH --bench-4k BENCH4K --native NATIVE
                  --brew PREFIX --cache DIR --roots DIR --xvfb XVFB
-                 [--linux linux.json] [--no-build] --out macos.json
+                 [--linux linux.json] [--history DIR] [--no-build] --out macos.json
         On macOS: BENCH (the Linux build) runs under FWE; NATIVE (the same
         source built for macOS) runs natively; BENCH4K (the Linux build
         linked for 4 KiB pages) runs under FWE with them, beside NATIVE
@@ -26,7 +26,10 @@ macOS and natively on Linux.
         same Mac (tools/bench/vm.sh), with fwe's ratio to them; `--fwe-vm`
         those of a run under fwe's VM backend (`fwe --vm`).
         With the Linux results, a table of all three is printed (and
-        appended to $GITHUB_STEP_SUMMARY). `--no-build` leaves the build and
+        appended to $GITHUB_STEP_SUMMARY); with `--history DIR`
+        (tools/bench/history.py's), beside each row the range its ratio
+        to macOS took in earlier runs on main, and which of them held
+        their budgets. `--no-build` leaves the build and
         the workloads out (Alpine's programs run only in CI). It fails when
         a figure of fwe's exceeds its budget against macOS's (BUDGETS), its
         own limit (LIMITS) or its ratio to another of fwe's (RATIOS), or a
@@ -52,7 +55,10 @@ one round sped up or slowed down by them moves the median little. Where
 fwe's rounds and the native ones are taken in turn, the row's ratio, which
 its budget judges, is the median of each round's (fwe's round over the
 native one beside it): a runner whose speed drifts over the run slows
-both sides of a round alike.
+both sides of a round alike. Such a row takes its least rounds, then more
+until its ratio is known within 5% either way (at 95%, from the rounds'
+order), or its most: a row whose rounds spread takes more. The table
+gives each such row's rounds and how well its ratio is known.
 """
 
 import argparse
@@ -67,6 +73,7 @@ import json
 import math
 import os
 import re
+import resource
 import shlex
 import shutil
 import signal
@@ -85,6 +92,12 @@ ROUNDS = 9
 # The micro-benchmarks', each a fraction of a second: more rounds, so a
 # runner's passing load moves their median little.
 MICRO_ROUNDS = 21
+# The most rounds a row whose rounds under fwe and natively are taken in
+# turn takes ([`rounds_in_turn`]) until its median is steady: a
+# micro-benchmark's, a program's at work, a browser's.
+MICRO_MOST = 61
+WORKLOAD_MOST = 21
+BROWSER_MOST = 11
 
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."))
 
@@ -341,6 +354,15 @@ MICRO_NATIVE = [
     # A segment of its own (a POSIX shared memory object made, mapped and
     # removed): what each System V segment costs the host under fwe.
     ("POSIX shared memory object made and removed", ["ipc", "pshm", "3000"], "ns"),
+    # A guest's mapping as fwe makes it and gives it back (over a place of
+    # the guest's room, then the room again over it): alone in its
+    # last-level page table, which the host makes and frees with it, and
+    # beside a page mapped there, which keeps it (fwe's first mappings lie
+    # beside a page of its own, `fwe_kernel::room::ANCHOR`).
+    ("64 KiB mapping made and given back, alone in its page table", ["tables", "alone", "20000"],
+     "ns"),
+    ("64 KiB mapping made and given back, beside a mapped page", ["tables", "beside", "20000"],
+     "ns"),
 ]
 
 
@@ -385,9 +407,18 @@ BUDGETS = {
     # A fault the program's own handler steps past, as a system call is
     # one: a host signal each way.
     "SIGSEGV handled (us)": 2.0,
+    # A small file's life on the disk (made, written, read back, closed,
+    # removed), as a call is; and a file used as shared memory there,
+    # whose life holds a mapping made and let go ("mmap+munmap"'s budget
+    # is 2.5x; CI measures 1.2-1.4x).
+    "file's life in /tmp (us)": 1.5,
+    "shared memory file's life in /tmp (us)": 2.0,
     # Programs at work that are mostly system calls (a database on disk, a
     # repository), as a call is.
     "SQLite (s)": 1.5,
+    # A database server and its clients, processes that share memory and
+    # wake one another (CI measures 1.35-2.2x).
+    "PostgreSQL (s)": 2.5,
     # git runs its commands by fork and exec, as a fork's and an exec's
     # budgets hold them (CI measures 1.2-1.4x).
     "git (s)": 1.5,
@@ -426,6 +457,7 @@ BUDGETS = {
     # runner) moves with the runner, 1.0-1.7x on CI's.
     "Vulkan submission round trip (us)": 2.0,
     "Vulkan frame made and read (us)": 1.5,
+    "Vulkan pass of 100 draws recorded and drawn (us)": 1.5,
     "X frame through shared memory (us)": 1.5,
     # A browser and an application framework at work (ROADMAP.md M7 PR 3):
     # Alpine's Chromium against Chrome for Testing of the same release on
@@ -676,8 +708,8 @@ def gpu_env(brew):
 
 
 def vkcube_ms(cmd, env=None):
-    """vkcube's time per frame as `cmd` runs it: the time of its
-    VKCUBE_FRAMES' more frames, the median of three."""
+    """vkcube's time per frame as `cmd` runs it, a round: the time of its
+    VKCUBE_FRAMES' more frames."""
     def timed(n):
         start = time.monotonic()
         p = subprocess.run(cmd + ["--c", str(n)], env=env, capture_output=True, timeout=600)
@@ -686,7 +718,7 @@ def vkcube_ms(cmd, env=None):
             sys.exit(f"vkcube ended with {p.returncode}; it said:\n{said}")
         return time.monotonic() - start
     few, many = VKCUBE_FRAMES
-    return median(lambda: (timed(many) - timed(few)) * 1000 / (many - few), rounds=3)
+    return (timed(many) - timed(few)) * 1000 / (many - few)
 
 
 VK_SUBMIT = "Vulkan submission round trip (us)"
@@ -719,12 +751,13 @@ def vulkan(a, fwe, guest_env, results):
         # Rounds under fwe and natively in turn: the virtual GPU's speed
         # drifts over minutes (a native round trip of 29 us in one run, 45
         # in another), and each side's median is taken from the same span.
-        results["fwe"][row], results["macOS"][row] = median_in_turn(
+        results["fwe"][row], results["macOS"][row] = rounds_in_turn(
             row,
-            lambda: run_bench(guest[:-1], guest[-1], list(args)),
-            lambda: float(subprocess.run(
+            lambda args=args: run_bench(guest[:-1], guest[-1], list(args)),
+            lambda args=args: float(subprocess.run(
                 [a.vkbench_native, *args, os.path.join(a.brew, "lib/libvulkan.1.dylib")],
-                env=icd, check=True, capture_output=True, text=True).stdout.split()[-1]))
+                env=icd, check=True, capture_output=True, text=True).stdout.split()[-1]),
+            ROUNDS, WORKLOAD_MOST)
         # Where its time goes: the Vulkan commands and their time.
         r = subprocess.run(guest[:2] + ["FWE_TIMING=1"] + guest[2:] + list(args),
                            capture_output=True, text=True, errors="replace", timeout=600)
@@ -740,11 +773,11 @@ def vulkan(a, fwe, guest_env, results):
                 print(f"{row}: {line}", flush=True)
     ours = (guest_env + [f"DISPLAY={os.environ['DISPLAY']}"] + gpu_env(a.brew) + fwe
             + ["--root", root, os.path.join(root, "usr/bin/vkcube"), "--wsi", "xcb"] + VKCUBE_ARGS)
-    results["fwe"][VKCUBE] = vkcube_ms(ours)
     # The program itself: Homebrew's `vkcube` command opens its app with
     # `open`, which takes no arguments for it.
     theirs = [os.path.join(a.brew, "opt/vulkan-tools/cube/vkcube.app/Contents/MacOS/vkcube")] + VKCUBE_ARGS
-    results["macOS"][VKCUBE] = vkcube_ms(theirs, icd)
+    results["fwe"][VKCUBE], results["macOS"][VKCUBE] = rounds_in_turn(
+        VKCUBE, lambda: vkcube_ms(ours), lambda: vkcube_ms(theirs, icd), 3, BROWSER_MOST)
     # Where its time goes: the Vulkan commands, and fwe's other calls
     # (FWE_TIMING's last mark).
     timed = ours[:2] + ["FWE_TIMING=1"] + ours[2:] + ["--c", "300"]
@@ -765,27 +798,54 @@ def median(f, rounds=ROUNDS):
 # moves both sides of a round alike, the ratio of the two medians not).
 BY_ROUND = "fwe / macOS, round by round"
 ROUND_RATIOS = {}
+# How well each such row's ratio is known: its rounds, and how far either
+# way of it its true median lies at 95% ([`median_within`]), a fraction of
+# it.
+SPREAD = "rounds, and the ratio within"
+ROUND_SPREAD = {}
+# Rounds stop once the ratio is known within this ([`rounds_in_turn`]).
+STEADY = 0.05
+
+
+def median_within(ratios):
+    """How far either way of the median of `ratios` the true median lies,
+    at 95%, a fraction of it: from their order alone, whatever their
+    distribution (the `k`-th from each end, `k` as the binomial's normal
+    approximation gives it). Infinite for too few to tell."""
+    xs = sorted(ratios)
+    n = len(xs)
+    k = math.floor((n - 1.96 * math.sqrt(n)) / 2)
+    if k < 0:
+        return math.inf
+    return (xs[n - 1 - k] - xs[k]) / 2 / statistics.median(xs)
 
 
 def in_turn(row, ours, theirs, fmt="{:.4g}"):
     """Row `row`'s rounds under fwe (`ours`) and natively (`theirs`), taken
-    in turn: logged, the median of their ratios kept ([`BY_ROUND`]), and
-    each side's median returned."""
+    in turn: logged, the median of their ratios and how well it is known
+    kept ([`BY_ROUND`], [`SPREAD`]), and each side's median returned."""
     print(f"{row}: rounds under fwe " + ", ".join(fmt.format(t) for t in ours)
           + ", natively " + ", ".join(fmt.format(t) for t in theirs), file=sys.stderr)
-    ROUND_RATIOS[row] = statistics.median(a / b for a, b in zip(ours, theirs))
+    ratios = [a / b for a, b in zip(ours, theirs)]
+    ROUND_RATIOS[row] = statistics.median(ratios)
+    within = median_within(ratios)
+    ROUND_SPREAD[row] = (len(ratios), within if math.isfinite(within) else None)
     return statistics.median(ours), statistics.median(theirs)
 
 
-def median_in_turn(row, ours, theirs, rounds=ROUNDS):
-    """Row `row`: the median of `rounds` of each of two measurements, taken
-    in turn ([`in_turn`]), so that both see the same span of a machine
-    whose speed drifts."""
+def rounds_in_turn(row, ours, theirs, least, most, fmt="{:.4g}"):
+    """Row `row`'s rounds under fwe (`ours`, a function giving one round's
+    figure) and natively (`theirs`), taken in turn, so both sides see the
+    same span of a machine whose speed drifts: `least` of them, then more
+    until the median of their ratios is known within [`STEADY`], or there
+    are `most` ([`in_turn`]). A row whose rounds spread so takes more."""
     a, b = [], []
-    for _ in range(rounds):
+    while len(a) < most:
         a.append(ours())
         b.append(theirs())
-    return in_turn(row, a, b)
+        if len(a) >= least and median_within([x / y for x, y in zip(a, b)]) <= STEADY:
+            break
+    return in_turn(row, a, b, fmt)
 
 
 def run_bench(prefix, bench, args):
@@ -823,12 +883,10 @@ def micro_4k(fwe, guest, native):
     its command) and `native` natively, their rounds taken in turn."""
     ours, theirs = {}, {}
     for name, args, unit in MICRO_4K:
-        a, b = [], []
-        for _ in range(MICRO_ROUNDS):
-            a.append(run_bench(fwe, guest, args))
-            b.append(run_bench([], native, args))
         row = f"{name}, 4 KiB pages ({unit})"
-        ours[row], theirs[row] = in_turn(row, a, b)
+        ours[row], theirs[row] = rounds_in_turn(
+            row, lambda args=args: run_bench(fwe, guest, args),
+            lambda args=args: run_bench([], native, args), MICRO_ROUNDS, MICRO_MOST)
     return ours, theirs
 
 
@@ -836,13 +894,6 @@ def micro_pair(fwe, guest, native):
     """The micro-benchmarks under fwe (`fwe` its command, `guest` the Linux
     build) and natively (`native`), their rounds taken in turn: a runner's
     load comes and goes, and so it falls on both alike."""
-    def pair(name, f, g, rounds=MICRO_ROUNDS):
-        a, b = [], []
-        for _ in range(rounds):
-            a.append(f())
-            b.append(g())
-        return in_turn(name, a, b)
-
     runs = [("startup (ms)", lambda p, b: startup_ms_once(p + [b, "exit"]))]
     # The same with macOS's allocator chosen before fwe starts: where the
     # host's own allocator takes part of the guest's room as a process
@@ -860,7 +911,8 @@ def micro_pair(fwe, guest, native):
     )
     ours, theirs = {}, {}
     for name, f in runs:
-        ours[name], theirs[name] = pair(name, lambda: f(fwe, guest), lambda: f([], native))
+        ours[name], theirs[name] = rounds_in_turn(
+            name, lambda: f(fwe, guest), lambda: f([], native), MICRO_ROUNDS, MICRO_MOST)
     # What macOS has no counterpart of, under fwe alone.
     for name, args, unit in MICRO_LINUX:
         took = [run_bench(fwe, guest, args) for _ in range(MICRO_ROUNDS)]
@@ -1050,6 +1102,14 @@ def macos(a):
         execname=os.path.basename(a.native)[:16])
     pcs("fork+exit+wait (micro) natively", [a.native, "fork", "2000"],
         execname=os.path.basename(a.native)[:16])
+    # And a fork and exec's (a program that runs others, a shell, git):
+    # its steps in fwe (the host's exec of fwe and what runs before its
+    # `main` among them), and the host's work in both, under fwe and
+    # natively.
+    phases("fork+exec+wait (micro)", fwe + [a.bench, "forkexec", "100", a.bench])
+    pcs("fork+exec+wait (micro)", fwe + [a.bench, "forkexec", "300", a.bench])
+    pcs("fork+exec+wait (micro) natively", [a.native, "forkexec", "300", a.native],
+        execname=os.path.basename(a.native)[:16])
     # And a System V segment's cycle: the host's calls under fwe, and
     # natively for macOS's own segment and for a shared memory object.
     seg = ["ipc", "shm", "20000"]
@@ -1076,8 +1136,9 @@ def macos(a):
         with open(a.fwe_vm) as f:
             results[FWE_VM] = json.load(f)["fwe"]
     results[BY_ROUND] = ROUND_RATIOS
+    results[SPREAD] = ROUND_SPREAD
     write(a.out, results)
-    table = render(results)
+    table = render(results, read_history(a.history) if a.history else ())
     over = over_budget(results)
     if over:
         table += "\n\nOver budget: " + ", ".join(over)
@@ -1166,22 +1227,17 @@ def build(a, fwe, results):
     native = tempfile.mkdtemp()
     native_src = unpack_lua(lua, native)
     # Each round under fwe, then natively, three times: the runner's load
-    # falls on both alike.
-    ours, theirs = [], []
-    for _ in range(3):
+    # falls on both alike. (Its budget is fwe's share, [`SHARE_BUDGETS`].)
+    results["fwe"]["build Lua (s)"], results["macOS"]["build Lua (s)"] = rounds_in_turn(
+        "build Lua (s)",
         # Alpine's clang, in its root under fwe.
-        ours.append(lua_build_once(lambda args: make + args, "clang", traced))
-        theirs.append(
-            lua_build_once(
-                lambda args: ["make", "-C", native_src] + args,
-                os.path.join(a.brew, BREW["clang"]),
-            )
-        )
-    results["fwe"]["build Lua (s)"] = statistics.median(ours)
+        lambda: lua_build_once(lambda args: make + args, "clang", traced),
+        lambda: lua_build_once(lambda args: ["make", "-C", native_src] + args,
+                               os.path.join(a.brew, BREW["clang"])),
+        3, 3, "{:.2f}")
     checked(make + ["clean"])
     results.setdefault(BACKEND, {})["build Lua (s)"] = backends(
         make + ["-j4", "posix", "CC=clang"])
-    results["macOS"]["build Lua (s)"] = statistics.median(theirs)
     # Where one compile's time goes: fwe's marks (start-up, the code pages
     # written as they first ran), and what it and the native one cost the
     # host.
@@ -1252,9 +1308,12 @@ def build(a, fwe, results):
         vulkan(a, fwe, guest_env, results)
     jdk(a, fwe, guest_env, results)
     host_costs()
-    for name, manifest, program, script in [("Node.js", "nodejs", "/usr/bin/node", "bench.js"),
-                                            ("LuaJIT", "luajit", "/usr/bin/luajit", "bench.lua")]:
-        jit_runtime(a, fwe, guest_env, results, name, manifest, program, script)
+    # (Node.js's threads compile and collect beside its script; LuaJIT's
+    # one runs it.)
+    for name, manifest, program, script, cpu in [
+            ("Node.js", "nodejs", "/usr/bin/node", "bench.js", True),
+            ("LuaJIT", "luajit", "/usr/bin/luajit", "bench.lua", False)]:
+        jit_runtime(a, fwe, guest_env, results, name, manifest, program, script, cpu)
     shutil.rmtree(native, ignore_errors=True)
 
 
@@ -1283,7 +1342,7 @@ def host_costs():
     shutil.rmtree(d, ignore_errors=True)
 
 
-def jit_runtime(a, fwe, guest_env, results, name, manifest, program, script):
+def jit_runtime(a, fwe, guest_env, results, name, manifest, program, script, cpu=False):
     """A JIT runtime at work: `program` of Alpine's root `manifest` running
     `script` (tools/bench/workloads) under fwe, and Homebrew's build of the
     same release natively (BREW, by the program's name). Then where its
@@ -1301,7 +1360,7 @@ def jit_runtime(a, fwe, guest_env, results, name, manifest, program, script):
                               f"/tmp/wl/{script}"]
     theirs = [os.path.join(a.brew, BREW[os.path.basename(program)]),
               os.path.join(WORKLOADS, script)]
-    workload(results, f"{name} (s)", ours, theirs, (), len(guest_env) + 1)
+    workload(results, f"{name} (s)", ours, theirs, (), len(guest_env) + 1, cpu=cpu)
     jit_map = tempfile.mkdtemp()
     pcs(name, guest_env + [f"FWE_JIT_MAP={jit_map}"] + ours[len(guest_env):], jit_map=jit_map)
     shutil.rmtree(jit_map, ignore_errors=True)
@@ -1535,8 +1594,10 @@ def browsers(a, fwe, results):
                            ("Chromium video frame (ms)", "frames.html", "frame")):
         # A first run, which also prepares the browser's code: the backends.
         _, results[BACKEND][row] = chromium(page, key, row, linux_env(FWE_TIMING="1"))
-        ours[row] = median(lambda: chromium(page, key, row)[0], BROWSER_ROUNDS)
-        theirs[row] = median(lambda: chrome_mac(page, key, row), BROWSER_ROUNDS)
+        ours[row], theirs[row] = rounds_in_turn(
+            row, lambda page=page, key=key, row=row: chromium(page, key, row)[0],
+            lambda page=page, key=key, row=row: chrome_mac(page, key, row),
+            BROWSER_ROUNDS, BROWSER_MOST, "{:.1f}")
         print(f"{row}: fwe {ours[row]:.1f}, macOS {theirs[row]:.1f}", flush=True)
     # Electron: an app showing a page, quitting once it is loaded
     # (FWE_QUIT_LOADED), on the display of [`x_server`].
@@ -1570,10 +1631,11 @@ def browsers(a, fwe, results):
                       "/opt/fwe-hello"]
     results[BACKEND][row] = backends(
         ["env", "-i"] + [f"{k}={v}" for k, v in guest.items()] + ours_cmd)
-    ours[row] = median(lambda: started(ours_cmd, row, guest), BROWSER_ROUNDS)
-    theirs[row] = median(lambda: started(
-        [os.path.join(mac_electron, "Electron.app/Contents/MacOS/Electron"), "--no-sandbox",
-         ELECTRON_APP], row, host), BROWSER_ROUNDS)
+    ours[row], theirs[row] = rounds_in_turn(
+        row, lambda: started(ours_cmd, row, guest),
+        lambda: started([os.path.join(mac_electron, "Electron.app/Contents/MacOS/Electron"),
+                         "--no-sandbox", ELECTRON_APP], row, host),
+        BROWSER_ROUNDS, BROWSER_MOST, "{:.0f}")
     print(f"{row}: fwe {ours[row]:.0f}, macOS {theirs[row]:.0f}", flush=True)
 
 
@@ -1654,11 +1716,17 @@ def sound(a, fwe, results):
             "/tmp/fwe-tone.raw"]
         theirs = [os.path.join(a.brew, "opt/pulseaudio/bin/pacat")] + args + [native_tone]
         runs = {"fwe": [], "macOS": []}
+
+        def one(side, cmd, environ):
+            runs[side].append(played(cmd, environ, side))
+            return runs[side][-1][0]
+
         # Each round under fwe, then natively: the runner's load falls on
         # both alike.
-        for _ in range(3):
-            runs["fwe"].append(played(ours, linux_env(**env), "fwe"))
-            runs["macOS"].append(played(theirs, dict(os.environ, **env), "macOS"))
+        row = "sound stream latency (ms)"
+        results["fwe"][row], results["macOS"][row] = rounds_in_turn(
+            row, lambda: one("fwe", ours, linux_env(**env)),
+            lambda: one("macOS", theirs, dict(os.environ, **env)), 3, 7, "{:.1f}")
         results[BACKEND]["sound stream latency (ms)"] = backends(
             ["env", "-i"] + [f"{k}={v}" for k, v in linux_env(**env).items()] + ours[:-1]
             + ["/dev/null"])
@@ -1666,47 +1734,72 @@ def sound(a, fwe, results):
         server.kill()
         server.wait()
     for side, got in runs.items():
-        results[side]["sound stream latency (ms)"] = statistics.median(l for l, _ in got)
         results[side]["sound underruns"] = sum(u for _, u in got)
         print(f"sound {side}: {got}", flush=True)
 
 
-def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False, rounds=3):
+def cpu_row(name):
+    """The row of workload `name`'s CPU time ([`workload`]): `JDK (s)`'s is
+    `JDK, CPU time (s)`."""
+    return name.removesuffix(" (s)") + ", CPU time (s)"
+
+
+def children_cpu():
+    """The CPU time, user and system, of this process's children that have
+    ended and been waited for, and theirs: seconds."""
+    r = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return r.ru_utime + r.ru_stime
+
+
+def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False, rounds=5,
+             cpu=False):
     """Time workload `name`: command `ours` under fwe and `theirs` natively,
-    in turns, `rounds` rounds ([`in_turn`]). Each round starts with
-    the directories `fresh` empty. Both are checked to succeed and print
-    the same. Then `ours` once more, traced (fwe's options go in at `at`,
-    after fwe itself), its system calls counted in the log: where fwe's time
-    goes; and, `profiled` (a program in one process), once more sampled, its
-    share of fwe's kept with `share` ([`pcs`])."""
-    times = {"fwe": [], "macOS": []}
+    in turns, `rounds` rounds or more ([`rounds_in_turn`]). Each round
+    starts with the directories `fresh` empty. Both are checked to succeed
+    and print the same. With `cpu` (a program whose threads work side by
+    side), the CPU time each side's processes took is a row of its own
+    beside its wall time ([`cpu_row`]): what fwe costs, apart from how
+    much of the runner's cores each side had. Then `ours` once more,
+    traced (fwe's options go in at `at`, after fwe itself), its system
+    calls counted in the log: where fwe's time goes; and, `profiled` (a
+    program in one process), once more sampled, its share of fwe's kept
+    with `share` ([`pcs`])."""
     outs = {}
-    for _ in range(rounds):
-        for side, cmd in (("fwe", ours), ("macOS", theirs)):
-            for d in fresh:
-                shutil.rmtree(d, ignore_errors=True)
-                os.makedirs(d)
-            start = time.perf_counter()
-            r = run_limited(cmd, f"{name} {side}")
-            times[side].append(time.perf_counter() - start)
-            if r.returncode != 0:
-                # The whole output kept for CI's artifact (a JVM's crash
-                # report, its instructions and heap among it); the log has
-                # its head, which holds the report's summary, and its end,
-                # what led to the failure.
-                kept = os.path.abspath(f"bench-{name.split()[0].lower()}-{side}-failed.txt")
-                with open(kept, "w") as f:
-                    f.write(f"exit {r.returncode}\n--- stdout\n{r.stdout}\n--- stderr\n{r.stderr}")
-                out = r.stdout if len(r.stdout) <= 12000 else (
-                    f"{r.stdout[:6000]}\n[...]\n{r.stdout[-6000:]}")
-                sys.exit(f"{name} {side} failed ({r.returncode}), all of it in {kept}: "
-                         f"{r.stderr[-3000:]}\nits output: {out}")
-            outs[side] = r.stdout
+    cpus = {"fwe": [], "macOS": []}
+
+    def one(side, cmd):
+        for d in fresh:
+            shutil.rmtree(d, ignore_errors=True)
+            os.makedirs(d)
+        used = children_cpu()
+        start = time.perf_counter()
+        r = run_limited(cmd, f"{name} {side}")
+        took = time.perf_counter() - start
+        cpus[side].append(children_cpu() - used)
+        if r.returncode != 0:
+            # The whole output kept for CI's artifact (a JVM's crash
+            # report, its instructions and heap among it); the log has its
+            # head, which holds the report's summary, and its end, what led
+            # to the failure.
+            kept = os.path.abspath(f"bench-{name.split()[0].lower()}-{side}-failed.txt")
+            with open(kept, "w") as f:
+                f.write(f"exit {r.returncode}\n--- stdout\n{r.stdout}\n--- stderr\n{r.stderr}")
+            out = r.stdout if len(r.stdout) <= 12000 else (
+                f"{r.stdout[:6000]}\n[...]\n{r.stdout[-6000:]}")
+            sys.exit(f"{name} {side} failed ({r.returncode}), all of it in {kept}: "
+                     f"{r.stderr[-3000:]}\nits output: {out}")
+        outs[side] = r.stdout
+        return took
+
+    # Each round, both sides, logged: how far a runner's noise moves each.
+    results["fwe"][name], results["macOS"][name] = rounds_in_turn(
+        name, lambda: one("fwe", ours), lambda: one("macOS", theirs), rounds, WORKLOAD_MOST,
+        "{:.2f}")
     if outs["fwe"] != outs["macOS"]:
         sys.exit(f"{name}: fwe printed {outs['fwe']!r}, macOS {outs['macOS']!r}")
-    # Each round, both sides, logged: how far a runner's noise moves each.
-    results["fwe"][name], results["macOS"][name] = in_turn(
-        name, times["fwe"], times["macOS"], "{:.2f}")
+    if cpu:
+        results["fwe"][cpu_row(name)], results["macOS"][cpu_row(name)] = in_turn(
+            cpu_row(name), cpus["fwe"], cpus["macOS"], "{:.2f}")
     for d in fresh:
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
@@ -1715,7 +1808,8 @@ def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False
     calls = collections.Counter()
     with open(trace, errors="replace") as f:
         for line in f:
-            m = re.search(r"\] ([a-z_0-9]+)\(", line)
+            # `[fwe PID] TIME tTID call(...`
+            m = re.match(r"\[fwe \d+\] \S+ t\d+ ([a-z_0-9]+)\(", line)
             if m:
                 calls[m.group(1)] += 1
     top = ", ".join(f"{c} {n}" for c, n in ((n, c) for c, n in calls.most_common(14)))
@@ -1729,13 +1823,10 @@ def workload(results, name, ours, theirs, fresh, at, profiled=False, share=False
 
 def paired(results, name, runs, rounds=5):
     """Row `name`: each side's run of `runs` (`"fwe"` and `"macOS"`, each a
-    function giving one figure) taken in turn, `rounds` times, the median
-    of each side's kept."""
-    took = {side: [] for side in runs}
-    for _ in range(rounds):
-        for side, run in runs.items():
-            took[side].append(run())
-    results["fwe"][name], results["macOS"][name] = in_turn(name, took["fwe"], took["macOS"])
+    function giving one figure) taken in turn, `rounds` times or more
+    ([`rounds_in_turn`]), the median of each side's kept."""
+    results["fwe"][name], results["macOS"][name] = rounds_in_turn(
+        name, runs["fwe"], runs["macOS"], rounds, WORKLOAD_MOST)
 
 
 def large_tree_status(results, under, git, ours, theirs):
@@ -2658,7 +2749,8 @@ def jdk(a, fwe, guest_env, results):
     ours = guest_env + fwe + ["--root", root, os.path.join(root, "bin/sh"), "-c",
                               both(bin_ours, "/tmp/jdksrc", "/tmp/jdkout")]
     theirs = ["/bin/sh", "-c", both(bin_theirs, JDK_SRC, theirs_out)]
-    workload(results, "JDK (s)", ours, theirs, (ours_out, theirs_out), len(guest_env) + 1)
+    workload(results, "JDK (s)", ours, theirs, (ours_out, theirs_out), len(guest_env) + 1,
+             cpu=True)
     # Where its time goes: fwe's marks for each process (JIT code made
     # writable and prepared again, and how long that took; its system
     # calls and the host's signals).
@@ -2962,7 +3054,12 @@ def workloads(a, fwe, guest_env, lua_src, results):
     shutil.rmtree(native, ignore_errors=True)
 
 
-def render(results):
+def render(results, history=()):
+    """The results as a Markdown table: each row's figures, its ratios, how
+    well its ratio to macOS is known ([`SPREAD`]: its rounds, and how far
+    either way of the figure its true median lies), and with `history`
+    (earlier runs' results, [`read_history`]) the range its ratio took in
+    them; then which of those runs held their budgets."""
     cols = [c for c in ("fwe", FWE_VM, "macOS", "Linux", VM) if c in results]
     against = [c for c in ("macOS", VM) if c in results]
     # (And what only macOS is measured at, MICRO_NATIVE.)
@@ -2970,10 +3067,13 @@ def render(results):
     rows += [r for r in results.get("macOS", {}) if r not in results["fwe"]]
     shares = results.get(SHARE, {})
     ran = results.get(BACKEND, {})
+    spread = results.get(SPREAD, {})
+    past = [h for h in history if h.get("results")]
     lines = [
         "| benchmark | fwe's backend | " + " | ".join(cols) + "".join(f" | fwe / {c}" for c in against)
-        + " | fwe's share | budget |",
-        "|---" * (len(cols) + len(against) + 4) + "|",
+        + " | rounds, within | " + (f"fwe / macOS, last {len(past)} on main | " if past else "")
+        + "fwe's share | budget |",
+        "|---" * (len(cols) + len(against) + 5 + bool(past)) + "|",
     ]
     for row in rows:
         vals = [results[c].get(row) for c in cols]
@@ -2986,8 +3086,56 @@ def render(results):
                   else f"{SHARE_BUDGETS[row]}x of share" if row in SHARE_BUDGETS
                   else f"at most {LIMITS[row]}" if row in LIMITS
                   else f"{RATIOS[row][1]}x of {RATIOS[row][0]}" if row in RATIOS else "")
-        lines.append(f"| {row} | {ran.get(row, '')} | " + " | ".join(cells + ratios) + f" | {share} | {budget} |")
+        known = ""
+        if row in spread:
+            n, within = spread[row]
+            known = f"{n}, ±{within:.0%}" if within is not None else f"{n}"
+        cells += ratios + [known]
+        if past:
+            seen = [r for h in past if (r := past_ratio(h["results"], row)) is not None]
+            cells.append(f"{min(seen):.2f}–{max(seen):.2f}" if seen else "")
+        lines.append(f"| {row} | {ran.get(row, '')} | " + " | ".join(cells) + f" | {share} | {budget} |")
+    if history:
+        lines.append("")
+        lines.append(f"The last {len(history)} benchmark runs on main, the latest first: "
+                     + ", ".join(f"{h['sha'][:8]} {h['conclusion']}" for h in history) + "; "
+                     + f"the latest {held_in_a_row(history)} held their budgets.")
     return "\n".join(lines)
+
+
+def past_ratio(results, row):
+    """Row `row`'s fwe / macOS ratio in an earlier run's `results`, if it
+    has one."""
+    fwe, mac = results.get("fwe", {}).get(row), results.get("macOS", {}).get(row)
+    if row in results.get(BY_ROUND, {}):
+        return results[BY_ROUND][row]
+    if isinstance(fwe, (int, float)) and isinstance(mac, (int, float)) and mac:
+        return fwe / mac
+    return None
+
+
+def held_in_a_row(history):
+    """How many of the runs in `history`, the latest first, held their
+    budgets before the first that did not."""
+    n = 0
+    for h in history:
+        if h["conclusion"] != "success":
+            break
+        n += 1
+    return n
+
+
+def read_history(path):
+    """The earlier runs' results [`tools/bench/history.py`] put in
+    directory `path`: its index's entries, the latest first, each with its
+    run's results (`results`)."""
+    with open(os.path.join(path, "index.json")) as f:
+        index = json.load(f)
+    for h in index:
+        if h["file"]:
+            with open(os.path.join(path, h["file"])) as f:
+                h["results"] = json.load(f)
+    return index
 
 
 # The row of the JDK workload in gVisor, and the longest one run of it is given.
@@ -3129,6 +3277,7 @@ def main():
     mc.add_argument("--linux-vm", help="results of `linux` in a Linux VM on this Mac (vm.sh)")
     mc.add_argument("--fwe-vm", help="results of `macos` with fwe's VM backend (vm.sh)")
     mc.add_argument("--no-build", action="store_true")
+    mc.add_argument("--history", help="earlier runs' results (tools/bench/history.py's)")
     mc.add_argument("--brew", required=True, help="Homebrew's prefix: the native programs")
     mc.add_argument("--out", required=True)
     mc.add_argument("--xvfb", required=True, help="an Xvfb, for the X benchmarks")

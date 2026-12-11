@@ -534,7 +534,7 @@ fn read_program(
     } else {
         use std::os::fd::AsRawFd;
         let f = std::fs::File::open(path).map_err(Error::Read)?;
-        let data = fwe_kernel::fs::read_all_fd(f.as_raw_fd())
+        let data = fwe_kernel::fs::ProgramBytes::of_fd(f.as_raw_fd())
             .map_err(|e| Error::Read(std::io::Error::from_raw_os_error(e)))?;
         Ok((data, fwe_kernel::prepcache::FileId::of_fd(f.as_raw_fd())))
     }
@@ -1706,6 +1706,9 @@ fn start(
     crate::jit::reserve_table();
     #[cfg(target_os = "macos")]
     fwe_kernel::room::hold();
+    // Before any second thread: the spare stacks' list is held across a fork.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    stacks::register();
     // fwe's own descriptors go above the guest's range from here on.
     fwe_kernel::fdtable::init();
     fwe_kernel::timing::mark("main");

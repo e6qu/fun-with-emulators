@@ -76,12 +76,7 @@ pub struct ForkNs {
     /// What the parent alone would know of the child's record, for a child
     /// that writes its whole record itself ([`Kernel::fork_child_writes`]).
     child_writes: Option<crate::procreg::FromParent>,
-    /// For such a child: its record and its view as other processes see
-    /// it ([`crate::fs::Fs::shared`]), made before the fork (see
-    /// [`crate::procreg::Prepared`]); none while a thread has a view of its
-    /// own, which the child can take.
-    prepared: Option<(crate::procreg::Prepared, Option<Vec<u8>>)>,
-    /// The parent wrote that record and view for the child, with the
+    /// The parent wrote such a child's record and view for it, with the
     /// child's start time, before letting it go on
     /// ([`Kernel::fork_write_child`]): the child writes neither.
     written: std::cell::Cell<bool>,
@@ -524,51 +519,50 @@ impl<P: Platform> Kernel<P> {
             exit_signal,
             pidfd: None,
             child_writes: None,
-            prepared: None,
             written: std::cell::Cell::new(false),
         })
     }
 
-    /// For a fork whose child runs [`Kernel::fork_child`]: the child writes
-    /// its whole record as it starts, with what this process knows of it,
-    /// and this process writes none (a look at the child's record waits
-    /// for it, [`crate::procreg::read`]). The record, and the view the
-    /// child shows, are made here, before the fork, for the child to write
-    /// as they are ([`crate::procreg::Prepared`]).
+    /// For a fork whose child runs [`Kernel::fork_child`]: the child's
+    /// whole record is written as it starts, with what this process knows
+    /// of it, and this process writes none of the old kind (a look at the
+    /// child's record waits for it, [`crate::procreg::read`]).
     #[inline(never)]
     pub fn fork_child_writes(&self, t: &mut ForkNs) {
         crate::net::before_fork();
-        let from = crate::procreg::FromParent::of(t.cgroup.as_deref());
-        // The forking thread's own view, which the child takes, is made
-        // into the child's view and record only once it has it.
-        if !crate::threadfs::any() {
-            let record = crate::procreg::Prepared::of(
-                &t.line,
-                &t.inherit,
-                &t.dirs,
-                &crate::maps::forked(),
-                self.fs_opt().map_or(&[], |fs| fs.auxv()),
-                &from,
-                &crate::syscalls::own_limits(),
-            );
-            t.prepared = Some((record, self.fs_opt().map(|fs| fs.shared())));
-        }
-        t.child_writes = Some(from);
+        t.child_writes = Some(crate::procreg::FromParent::of(t.cgroup.as_deref()));
     }
 
     /// In the parent, the host `fork` made `child`, which waits to be let
-    /// go on: its record and view, prepared before the fork, written for
-    /// it with its start time, so the child, whose every page touched is a
-    /// fault, writes neither. Whether they were (the child is told).
+    /// go on: its record and the view it shows, made and written for it
+    /// with its start time, so the child, whose every page touched is a
+    /// fault, makes and writes neither. They are made here rather than
+    /// before the fork: the child spends longer in the host's own fork
+    /// handlers than this takes, so its start waits for none of it. None
+    /// while a thread has a view of its own, which the child takes (the
+    /// child then writes both). Whether they were written (the child is
+    /// told).
     #[inline(never)]
     pub fn fork_write_child(&self, t: &mut ForkNs, child: i32) -> bool {
         let Some(child) = crate::ids::HostPid::new(child) else { return false };
-        let Some((record, view)) = t.prepared.as_mut() else { return false };
-        if !crate::procreg::prepared_for(child, record) {
+        let Some(from) = t.child_writes.as_ref() else { return false };
+        if crate::threadfs::any() {
             return false;
         }
-        if let Some(view) = view {
-            crate::procstore::put_for(crate::procstore::Kind::View, child, view);
+        let mut record = crate::procreg::Prepared::of(
+            &t.line,
+            &t.inherit,
+            &t.dirs,
+            &crate::maps::snapshot(),
+            self.fs_opt().map_or(&[], |fs| fs.auxv()),
+            from,
+            &crate::syscalls::own_limits(),
+        );
+        if !crate::procreg::prepared_for(child, &mut record) {
+            return false;
+        }
+        if let Some(fs) = self.fs_opt() {
+            crate::procstore::put_for(crate::procstore::Kind::View, child, &fs.shared());
         }
         crate::thread::clear_left_for(child);
         t.written.set(true);
@@ -678,16 +672,8 @@ impl<P: Platform> Kernel<P> {
         // Its view is the forking thread's, which other processes see.
         self.adopt_thread_view();
         let written = t.written.get();
-        match t.prepared.as_ref().map(|p| &p.1) {
-            Some(Some(_)) if written => {}
-            Some(Some(view)) => {
-                crate::procstore::put_own(crate::procstore::Kind::View, Some(view));
-            }
-            _ => {
-                if let Some(fs) = self.fs_opt() {
-                    fs.share();
-                }
-            }
+        if !written && let Some(fs) = self.fs_opt() {
+            fs.share();
         }
         // Its numbers stand for it from now on, not only once the parent
         // gets to it: whether it is an init, for one, depends on it.
@@ -701,12 +687,10 @@ impl<P: Platform> Kernel<P> {
         // Its own record too: it might end before the parent writes it.
         // With the mappings it inherited, for other processes'
         // `/proc/<pid>/maps`.
-        let prepared =
-            written || t.prepared.as_mut().is_some_and(|p| crate::procreg::own_prepared(&mut p.0));
-        if !prepared {
+        if !written {
             self.own_record(&t);
             // Its limits, its parent's, for other processes to read (in
-            // the record prepared for it already).
+            // the record its parent writes for it).
             crate::syscalls::publish_limits();
         }
         if t.inherit.foster {
@@ -744,8 +728,8 @@ impl<P: Platform> Kernel<P> {
         crate::reaper::forked_child();
         crate::fs::forked_child_fifos();
         // A reaper: a pid namespace's init, or one its record makes one (the
-        // record prepared for it never does).
-        if !prepared || t.nums.first() == Some(&1) {
+        // record its parent wrote for it never does).
+        if !written || t.nums.first() == Some(&1) {
             crate::reaper::start_if_reaper();
         }
         let pid = t.nums.first().copied().unwrap_or_else(|| crate::host::pid().get());
@@ -753,19 +737,7 @@ impl<P: Platform> Kernel<P> {
         // write malloc's headers and lists on pages the child does not
         // touch otherwise, each written page a copy. The child keeps it,
         // a few hundred bytes; what holds shared state goes as usual.
-        let ForkNs {
-            saved,
-            caps,
-            dirs,
-            chain,
-            nums,
-            line,
-            inherit,
-            cgroup,
-            child_writes,
-            prepared,
-            ..
-        } = t;
+        let ForkNs { saved, caps, dirs, chain, nums, line, inherit, cgroup, child_writes, .. } = t;
         drop((saved, caps));
         // Its line, which its end is recorded with, kept as made; and its
         // start time, which the parent wrote at the head of its record.
@@ -773,7 +745,7 @@ impl<P: Platform> Kernel<P> {
         if written && let Some(head) = crate::procstore::record_head::<8>(crate::host::pid()) {
             crate::procreg::own_start_is(u64::from_le_bytes(head));
         }
-        std::mem::forget((dirs, chain, nums, inherit, cgroup, child_writes, prepared));
+        std::mem::forget((dirs, chain, nums, inherit, cgroup, child_writes));
         pid
     }
 

@@ -1631,13 +1631,13 @@ fn fill_child(
     r.auxv = auxv.to_vec();
 }
 
-/// A fork child's whole record, made by its parent before the fork, as
-/// the child would make it ([`own_whole`] on a record of its own, with the
-/// limits [`crate::syscalls::publish_limits`] adds): the child, which
-/// starts with the parent's memory, writes it whole ([`own_prepared`])
-/// instead of making it, which would take it through the code and memory
-/// the making needs, every page of them a fault in a process just forked.
-/// Its start time, which only the child knows, is left 0.
+/// A fork child's whole record, made by its parent as the child would
+/// make it ([`own_whole`] on a record of its own, with the limits
+/// [`crate::syscalls::publish_limits`] adds), and written by the parent
+/// ([`prepared_for`]) while the child waits: the child would take it
+/// through the code and memory the making needs, every page of them a
+/// fault in a process just forked. Its start time is patched in as it is
+/// written.
 #[derive(Clone, Debug)]
 pub struct Prepared(Vec<u8>, u32);
 
@@ -1700,14 +1700,6 @@ impl Prepared {
         };
         Prepared(encode_fields(&fields), inherit.ids[0])
     }
-}
-
-/// In a fork child: write the record its parent made for it ([`Prepared`])
-/// as its own, with its start time. False, writing nothing, when a record
-/// of it is there already (another process changed it since the fork):
-/// its record is then made into that one ([`own_whole`]).
-pub fn own_prepared(prepared: &mut Prepared) -> bool {
-    write_prepared(me(), prepared)
 }
 
 /// Write `prepared` as host process `pid`'s record, with its start time

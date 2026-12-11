@@ -3,10 +3,11 @@
 
 use crate::{KERNEL, LIVE_THREADS, NativePlatform, load_image, page_size, trap};
 use fwe_abi::{clone as cl, err, errno};
+use fwe_kernel::ids::HostPid;
 use fwe_kernel::mm::region;
 use fwe_kernel::reaper;
 use fwe_kernel::{Platform, Regs, host, thread};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// `execve(path, argv, envp)`: replace the current program image with a new
 /// one and start it. Returns a negative errno on failure; on success it does
@@ -398,7 +399,10 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // The translations whole in the child.
         let mut jit = crate::jit::hold();
         let members = crate::mmgroup::hold();
-        let pid = fwe_kernel::fork_locked(|| host_fork(k, &mut token, flags, &share));
+        // The fork's number, which its child waits to be let go with.
+        let parent = host::pid();
+        let ticket = next_ticket(parent);
+        let pid = fwe_kernel::fork_locked(|| host_fork(&mut token, flags, &share, ticket, parent));
         // The child's code cache's views, its own.
         if pid == 0 {
             crate::jit::forked(&mut jit);
@@ -408,6 +412,15 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             drop(members);
         }
         drop(jit);
+        if let Some(child) = fwe_kernel::ids::HostPid::new(pid) {
+            // Its record made and written here, the locks the fork held
+            // given back (the record's making takes some), where every page
+            // is mapped already, as the child, which waits, is still in the
+            // host's fork handlers; then it goes on.
+            let wrote =
+                fwe_kernel::procstore::holds_child(child) && k.fork_write_child(&mut token, pid);
+            fwe_kernel::procstore::let_child_go(child, ticket, wrote);
+        }
         match (joining, pid) {
             (Some(j), 0) => {
                 if !crate::mmgroup::joined(j) {
@@ -504,7 +517,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // stack of its own (the host thread's is not inherited). The guest's
         // blocked mask and alternate stack carry over; pending signals do
         // not.
-        trap::ensure_thread_altstack();
+        trap::forked_thread_altstack();
         // The write end of this process's own vfork parent's pipe, if it is
         // a vfork child, is not the new child's: its parent waits for this
         // process's exec or exit, not for the child's (busybox's `timeout`
@@ -577,24 +590,23 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
 /// the parent's pid: the relayed form of a guest's `SIGKILL` arriving then
 /// would have the child kill its parent.
 ///
-/// The child goes on only once the parent has unblocked them: a signal the
-/// child sends its parent sooner would be left pending, and macOS empties
-/// the `siginfo` of a signal it holds blocked, so its sender would be lost.
+/// The child goes on only once its parent, host process `parent`, lets it
+/// go from fork `ticket` ([`fwe_kernel::procstore::let_child_go`]), after
+/// the parent has unblocked them: a signal the child sends its parent
+/// sooner would be left pending, and macOS empties the `siginfo` of a
+/// signal it holds blocked, so its sender would be lost. The child returns
+/// whether the parent wrote its record.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 fn fork_with_signals_held(
     fork: impl FnOnce() -> libc::pid_t,
-    in_parent: impl FnOnce(libc::pid_t) -> u8,
-) -> (libc::pid_t, u8) {
-    let mut go = [-1i32; 2];
-    // SAFETY: a valid out-array; on failure the fork goes on without it.
-    if unsafe { libc::pipe(go.as_mut_ptr()) } != 0 {
-        go = [-1, -1];
-    }
-    // SAFETY: plain host calls on initialized signal sets and the pipe
-    // opened above, each end closed once in each process.
+    in_parent: impl FnOnce(libc::pid_t),
+    ticket: u64,
+    parent: HostPid,
+) -> (libc::pid_t, bool) {
+    // SAFETY: plain host calls on initialized signal sets.
     unsafe {
         let mut all = host::full_sigset();
         // Memory faults stay deliverable: the child's checked copies of
@@ -613,44 +625,39 @@ fn fork_with_signals_held(
         fwe_kernel::timing::mark("fork: host fork returned");
         // What a failed fork left, kept for the caller across the calls below.
         let saved = host::last_errno();
-        let mut b = GO;
+        let mut wrote = false;
         if pid > 0 {
-            b = in_parent(pid);
+            in_parent(pid);
         }
         if pid != 0 {
             drop(held);
-            if go[1] >= 0 {
-                libc::write(go[1], (&b as *const u8).cast(), 1);
-            }
         } else {
             // The child goes on with them held, until it takes its own mask.
             held.keep();
-            if go[0] >= 0 {
-                libc::close(go[1]);
-                // Until the parent's byte, or its end (if it is gone:
-                // then [`GO`], nothing written for it).
-                while libc::read(go[0], (&mut b as *mut u8).cast(), 1) < 0
-                    && host::last_errno().is(libc::EINTR)
-                {}
-                fwe_kernel::timing::mark("fork: child let go");
-            }
-        }
-        for fd in go.into_iter().filter(|&fd| fd >= 0) {
-            if pid == 0 && fd == go[1] {
-                continue;
-            }
-            libc::close(fd);
+            wrote = fwe_kernel::procstore::wait_to_go(host::pid(), ticket, parent);
+            fwe_kernel::timing::mark("fork: child let go");
         }
         host::set_errno(saved);
-        (pid, b)
+        (pid, wrote)
     }
+}
+
+/// A number for this process's next fork, which no fork of another
+/// process (host process `me`) or an earlier one of its own has: its
+/// child waits to be let go with it
+/// ([`fwe_kernel::procstore::wait_to_go`]). Taken under the kernel lock.
+fn next_ticket(me: HostPid) -> u64 {
+    static FORKS: AtomicU32 = AtomicU32::new(0);
+    let n = FORKS.fetch_add(1, Ordering::Relaxed);
+    (me.get() as u64 & 0xff_ffff) << 24 | u64::from(n & 0xff_ffff)
 }
 
 /// The host `fork` of [`do_fork`], under every lock
 /// [`fwe_kernel::fork_locked`] holds: the private parts of the guest's
 /// memory in `share` shared across it, the other threads in guest code
-/// stopped ([`crate::quiesce`]), and the child held until the parent wrote
-/// its record. In the child, `token` says whether the parent wrote it.
+/// stopped ([`crate::quiesce`]). The child waits until its parent,
+/// `parent`, lets it go from fork `ticket`; in the child, `token` then says
+/// whether the parent wrote its record.
 /// (A function of its own, in the fork's section: a closure's code is laid
 /// out apart from the function it is written in, and one inlined into it
 /// would be too.)
@@ -660,17 +667,18 @@ fn fork_with_signals_held(
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 fn host_fork(
-    k: &fwe_kernel::Kernel<NativePlatform>,
     token: &mut fwe_kernel::nsops::ForkNs,
     flags: u64,
     share: &[(u64, u64)],
+    ticket: u64,
+    parent: HostPid,
 ) -> libc::pid_t {
     fwe_kernel::timing::mark("fork: locked");
     for &(start, len) in share {
         region::set_shared_on_fork(start, len, true);
     }
     let pid = crate::quiesce::fork_stopped(|| {
-        let (pid, b) = fork_with_signals_held(
+        let (pid, wrote) = fork_with_signals_held(
             // SAFETY: plain host call; the child continues with only the
             // calling thread, as on Linux.
             || unsafe { libc::fork() },
@@ -685,13 +693,12 @@ fn host_fork(
                 if let Some(c) = fwe_kernel::ids::HostPid::new(child) {
                     fwe_kernel::ptrace::link_child(c);
                 }
-                // Its record written here, where every page is mapped
-                // already, before it goes on.
-                if k.fork_write_child(token, child) { WROTE } else { GO }
             },
+            ticket,
+            parent,
         );
         if pid == 0 {
-            token.set_written(b == WROTE);
+            token.set_written(wrote);
         }
         pid
     });
@@ -700,11 +707,6 @@ fn host_fork(
     }
     pid
 }
-
-/// The byte a forking parent lets its child go on with: [`WROTE`] when it
-/// wrote the child's record for it, [`GO`] otherwise.
-const GO: u8 = b'g';
-const WROTE: u8 = b'w';
 
 /// A `wait` reaped host process `pid`, which ended with Linux wait status
 /// `wstatus`: its `SIGCHLD` given now if the host's has not landed, as
@@ -720,11 +722,10 @@ fn reaped_signal(pid: i32, wstatus: i32) {
     };
     // The child's real user, as its record keeps it until the reap is
     // done; a child fwe did not start is the host user's.
-    // SAFETY: getuid cannot fail.
-    let host_user = host::uid_to_initial(unsafe { libc::getuid() });
     let uid = fwe_kernel::ids::HostPid::new(pid)
         .and_then(fwe_kernel::procreg::kept_uid)
-        .unwrap_or(host_user);
+        // SAFETY: getuid cannot fail.
+        .unwrap_or_else(|| host::uid_to_initial(unsafe { libc::getuid() }));
     let info = thread::SigInfo { code, pid, uid, status, value: 0, poll: None };
     reaper::reaped_child_signal(pid, info);
 }

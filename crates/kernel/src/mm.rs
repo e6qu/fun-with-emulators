@@ -3088,9 +3088,10 @@ fn populate(start: u64, len: u64, page: u64) {
 }
 
 /// Where a mapping the guest left to fwe goes, the first place free from
-/// here up (4 TiB, [`crate::room::HOST_END`]): above the program, its
-/// break and the host's window, below the top of the address space a
-/// guest can use.
+/// here up (just past 4 TiB, [`crate::room::HOST_END`]): above the
+/// program, its break and the host's window, below the top of the address
+/// space a guest can use, beside the page the window ends with
+/// ([`crate::room::ANCHOR`]).
 const MMAP_HINT: u64 = crate::room::HOST_END;
 
 /// The descriptor argument of an anonymous `mmap` of a place fwe holds

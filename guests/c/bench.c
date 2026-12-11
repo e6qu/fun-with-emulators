@@ -89,6 +89,17 @@
  *                        namespace's loopback; `veth-` between two
  *                        namespaces, each joined to a third by a veth
  *                        pair whose ends there are ports of one bridge
+ *   bench tables WHERE N on macOS, the host's own cost of a mapping fwe
+ *                        makes for a guest: N rounds of 64 KiB of anonymous
+ *                        memory mapped over an inaccessible reservation
+ *                        (`MAP_FIXED`), its first page written, and the
+ *                        reservation made again over it (`mach_vm_map`
+ *                        overwriting, as fwe gives memory back to the
+ *                        guest's room); `alone` in its last-level page
+ *                        table (32 MiB of addresses), which the host so
+ *                        makes and frees each round, or `beside` a page
+ *                        mapped and written in the same 32 MiB, which
+ *                        keeps it; nanoseconds each
  *   bench exit           returns at once (for startup time)
  */
 #ifdef __linux__
@@ -117,6 +128,10 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 #ifdef __linux__
 #include <linux/futex.h>
 #include <sys/epoll.h>
@@ -657,6 +672,43 @@ static double mem(const char *what, const char *dir, long n) {
     }
     return (now_ns() - start) / n / 1e3;
 }
+
+#ifdef __APPLE__
+/* `bench tables WHERE N`: nanoseconds a round, or -1. */
+static double tables(const char *where, long n) {
+    const mach_vm_size_t len = 65536, span = 32ull << 20;
+    int beside = strcmp(where, "beside") == 0;
+    if (!beside && strcmp(where, "alone") != 0) return -1;
+    /* A reservation of its own, as the guest's room is: inaccessible, at
+       most accessible as anything. Two spans, the place on a span's
+       boundary. */
+    mach_vm_address_t base = 0;
+    if (mach_vm_map(mach_task_self(), &base, 3 * span, span - 1, VM_FLAGS_ANYWHERE, 0, 0, 0,
+                    VM_PROT_NONE, VM_PROT_ALL, VM_INHERIT_DEFAULT) != KERN_SUCCESS)
+        return -1;
+    mach_vm_address_t at = (base + span - 1) & ~(span - 1);
+    if (beside) {
+        volatile char *q = mmap((void *)(at + len), 16384, PROT_READ | PROT_WRITE,
+                                MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+        if (q == MAP_FAILED) return -1;
+        q[0] = 1;
+    }
+    double start = now_ns();
+    for (long i = 0; i < n; i++) {
+        volatile char *p = mmap((void *)at, len, PROT_READ | PROT_WRITE,
+                                MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+        if (p == MAP_FAILED) return -1;
+        p[0] = (char)i;
+        mach_vm_address_t back = at;
+        if (mach_vm_map(mach_task_self(), &back, len, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, 0,
+                        0, 0, VM_PROT_NONE, VM_PROT_ALL, VM_INHERIT_DEFAULT) != KERN_SUCCESS)
+            return -1;
+    }
+    double each = (now_ns() - start) / n;
+    mach_vm_deallocate(mach_task_self(), base, 3 * span);
+    return each;
+}
+#endif
 
 /* A fault's handler: on past the faulting load. */
 static void step_past(int sig, siginfo_t *si, void *ctx) {
@@ -1279,6 +1331,15 @@ int main(int argc, char **argv) {
             return 1;
         }
         printf("%.2f\n", each);
+#ifdef __APPLE__
+    } else if (strcmp(argv[1], "tables") == 0 && argc > 2) {
+        double each = tables(argv[2], argc > 3 ? atol(argv[3]) : 1000);
+        if (each < 0) {
+            fprintf(stderr, "tables %s: failed\n", argv[2]);
+            return 1;
+        }
+        printf("%.1f\n", each);
+#endif
     } else if (strcmp(argv[1], "ipc") == 0) {
         double each = ipc(argv[2], argc > 3 ? atol(argv[3]) : 1000);
         if (each < 0) {

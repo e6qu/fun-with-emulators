@@ -36,6 +36,14 @@ fn held(path: &Path) -> bool {
     !taken
 }
 
+/// Which file is at `path`, if one is: its inode and when it was made.
+/// The inode alone does not tell: a file system can give a removed file's
+/// number to the next it makes (Linux's ext4 does), as the server's
+/// sockets made anew are.
+fn identity(path: &Path) -> Option<(u64, i64, i64)> {
+    std::fs::metadata(path).ok().map(|m| (m.ino(), m.ctime(), m.ctime_nsec()))
+}
+
 /// `program` copied to `to` as a new file (another inode), put in place
 /// by a rename, as an upgrade replaces it.
 fn install(program: &Path, to: &Path) {
@@ -90,7 +98,7 @@ fn an_upgraded_server_runs_the_new_program_holding_its_lock() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(command(&control, "status").starts_with("output clock "));
-    let first = std::fs::metadata(&control).unwrap().ino();
+    let first = identity(&control).unwrap();
 
     // Upgraded: the same process serves again, from sockets bound anew,
     // and the lock is never free meanwhile.
@@ -99,7 +107,7 @@ fn an_upgraded_server_runs_the_new_program_holding_its_lock() {
     loop {
         assert!(held(&lock_path), "the lock was free while the server renewed itself");
         assert!(child.try_wait().unwrap().is_none(), "the server ended");
-        if std::fs::metadata(&control).is_ok_and(|m| m.ino() != first) {
+        if identity(&control).is_some_and(|now| now != first) {
             break;
         }
         assert!(began.elapsed() < Duration::from_secs(20), "the server did not renew itself");

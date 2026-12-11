@@ -401,7 +401,14 @@ fn through_x18(w: u32) -> bool {
 /// ([`TSD18`]): its group's `mrs x18`, before the accesses through `x18`
 /// that lead to `pc`. `None` if `pc` holds no such access, or is in no
 /// group (`word` reads the code, `None` where nothing is mapped).
-pub fn restart_at(word: impl Fn(u64) -> Option<u32>, pc: u64) -> Option<u64> {
+///
+/// In fwe's code cache (`linked`), the group can be a way out's save of
+/// the program's `x16` and `x17`, whose `mrs x18` another thread replaces
+/// with the branch that links the way out (`b`) while this one is past it
+/// ([`crate::jit`]). The save changes no register of the program's, so a
+/// thread in it is as at the way out's start, and starts again there, on
+/// the branch.
+pub fn restart_at(word: impl Fn(u64) -> Option<u32>, pc: u64, linked: bool) -> Option<u64> {
     if !through_x18(word(pc)?) {
         return None;
     }
@@ -411,7 +418,8 @@ pub fn restart_at(word: impl Fn(u64) -> Option<u32>, pc: u64) -> Option<u64> {
         let w = word(at)?;
         if w == TSD18[1] {
             let mrs = at.checked_sub(4)?;
-            return (word(mrs)? == TSD18[0]).then_some(mrs);
+            let first = word(mrs)?;
+            return (first == TSD18[0] || linked && first & 0xfc00_0000 == B).then_some(mrs);
         }
         if !through_x18(w) {
             return None;
@@ -1505,7 +1513,8 @@ mod tests {
                 let a = x[n] + u64::from(off);
                 if n == 18 && a < 1 << 32 {
                     let word = |a: u64| words.get(((a - 0x2000) / 4) as usize).copied();
-                    let to = restart_at(word, 0x2000 + 4 * k as u64).expect("a group's access");
+                    let to =
+                        restart_at(word, 0x2000 + 4 * k as u64, false).expect("a group's access");
                     k = ((to - 0x2000) / 4) as usize;
                     continue;
                 }
@@ -1600,12 +1609,37 @@ mod tests {
     fn faults_restart_at_their_group() {
         let words = stub_of(Site::Syscall { gate: 0x1_2345_6780 });
         let word = |a: u64| words.get(((a - 0x2000) / 4) as usize).copied();
-        assert_eq!(restart_at(word, 0x2008), Some(0x2000));
-        assert_eq!(restart_at(word, 0x200c), Some(0x2000));
-        assert_eq!(restart_at(word, 0x2020), Some(0x2018));
-        assert_eq!(restart_at(word, 0x2010), None); // the literal load
+        assert_eq!(restart_at(word, 0x2008, false), Some(0x2000));
+        assert_eq!(restart_at(word, 0x200c, false), Some(0x2000));
+        assert_eq!(restart_at(word, 0x2020, false), Some(0x2018));
+        assert_eq!(restart_at(word, 0x2010, false), None); // the literal load
         let tp = stub_of(Site::ReadThreadPointer { rt: 5 });
-        assert_eq!(restart_at(|a| tp.get(((a - 0x2000) / 4) as usize).copied(), 0x2008), None);
+        assert_eq!(
+            restart_at(|a| tp.get(((a - 0x2000) / 4) as usize).copied(), 0x2008, false),
+            None
+        );
+    }
+
+    /// A way out's save in fwe's code cache whose `mrs x18` was replaced by
+    /// the branch that links it: a fault in the save starts again at the
+    /// branch. Outside the cache no group opens with a branch.
+    #[test]
+    fn a_save_linked_meanwhile_restarts_at_its_link() {
+        let save = [
+            B | 0x40,
+            TSD18[1],
+            STR_UIMM | imm(0x848) | 18 << 5 | 16,
+            STR_UIMM | imm(0x850) | 18 << 5 | 17,
+        ];
+        let word = |a: u64| save.get(((a - 0x2000) / 4) as usize).copied();
+        assert_eq!(restart_at(word, 0x2008, true), Some(0x2000));
+        assert_eq!(restart_at(word, 0x200c, true), Some(0x2000));
+        assert_eq!(restart_at(word, 0x200c, false), None);
+        let bl = [0x9400_0000 | 0x40, TSD18[1], STR_UIMM | imm(0x848) | 18 << 5 | 16];
+        assert_eq!(
+            restart_at(|a| bl.get(((a - 0x2000) / 4) as usize).copied(), 0x2008, true),
+            None
+        );
     }
 
     /// Outside the known code (what the unwind table covers), a word that

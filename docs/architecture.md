@@ -302,6 +302,9 @@ for each `PT_LOAD` segment, either copies it in writable, rewrites its
 code and sets the final protections, or maps its kept image
 ([Kept preparation and images](#kept-preparation-and-images)). A 16 KiB
 host page shared by several segments gets the union of their protections.
+The program's file is mapped, private and read-only, not read
+(`fs::ProgramBytes`): a start from a kept image touches its headers
+alone. A file fwe keeps in memory (a tmpfs's, a memfd's) is read.
 
 The layout:
 
@@ -387,10 +390,10 @@ knows from the file's sections and unwind table. The pieces:
     instruction cache invalidated.
 - **Keeping stub regions reachable** (`crates/kernel/src/mm.rs`):
   - A mapping the guest leaves to fwe goes in the first free place of the
-    guest's room from 4 TiB up (`room::take`), above the program, its
-    break and the host's window. Mappings so fill upwards with free space
-    past the latest; in the gaps below, a library's code could find no
-    stub region in reach.
+    guest's room from just past 4 TiB up (`room::take`), above the
+    program, its break and the host's window. Mappings so fill upwards
+    with free space past the latest; in the gaps below, a library's code
+    could find no stub region in reach.
   - Code mapped without a fixed address that still finds none is mapped
     again where there is room.
   - A large mapping (64 MiB or more) that can hold code is placed with
@@ -758,13 +761,14 @@ libraries map more:
 %%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
 flowchart LR
     low["below the floor:<br/>the host's"] --- r1["room"]
-    r1 --- win["host's window:<br/>1 TiB + 4 GiB to 4 TiB"]
+    r1 --- win["host's window:<br/>1 TiB + 4 GiB to 4 TiB,<br/>then fwe's page"]
     win --- r2["room"]
     r2 --- top["TASK_SIZE:<br/>128 TiB"]
 ```
 
 The room holds every free range from the host's floor to the guest's top
-(`TASK_SIZE`, 128 TiB) but the host's window, 1 TiB + 4 GiB to 4 TiB.
+(`TASK_SIZE`, 128 TiB) but the host's window, 1 TiB + 4 GiB to 4 TiB and
+a page past it.
 
 - **Reservation:** inaccessible, tag 242. Nothing changes its protection;
   a guest's `mprotect` of unmapped space fails before the host is asked.
@@ -778,6 +782,19 @@ The room holds every free range from the host's floor to the guest's top
   places there what it maps anywhere (fwe's views of files, its code
   cache, thread stacks, `malloc`'s regions). fwe's translation tables
   take their fixed places first, so the room leaves them the host's.
+- **fwe's page at the window's end** (`room::ANCHOR`, 4 TiB): a page of
+  fwe's own, mapped as the room is held, beside which the guest's
+  mappings that fwe places start. The host maps memory through page
+  tables whose last level covers 32 MiB each, freed as the last page
+  mapped through one goes and made again (a page zeroed) as one is mapped
+  there next: a mapping alone in its 32 MiB, made and let go again and
+  again (a buffer, a System V segment attached and detached), would make
+  and free one each time, about as long as the rest of the mapping's
+  making and letting go. The page keeps the first mappings' table, as a
+  Linux program's vDSO, beside its first mappings, keeps theirs. Places
+  fwe takes read it first, as a fork child's page tables start empty.
+  The benchmarks measure the host's cost both ways ("64 KiB mapping made
+  and given back").
 - **What the host keeps** is fixed as the backend starts (`room::kept`):
   below the floor, the window, what it had mapped (fwe's image and
   tables, the shared cache, macOS's range from 63 GiB and its GPU
@@ -909,11 +926,20 @@ is a host `fork` with the kernel's locks held:
     reaping parent reads the child's real user, which its `SIGCHLD`
     names, from the word the process store keeps beside each record
     (`procstore::task_user`), not from a copy of the record.
+  - The child is held until its parent has written its record. The
+    parent sets the child's go word, in the child's line of the process
+    store, to the fork's number and whether it wrote the record
+    (`procstore::let_child_go`); the child reads it
+    (`procstore::wait_to_go`). The host's fork handlers in the child take
+    longer than the parent's writing, so the child finds the word set,
+    and neither asks the host anything. Only a child that comes first
+    marks the word and waits on it (a shared address wait), and only then
+    does its parent wake it. A child whose parent ended first goes on and
+    writes its own record.
   - The host's fork costs more for every page of `malloc`'s regions
     written, and for a high descriptor ([Descriptors](#descriptors)). fwe
-    maps its blocks of 32 KiB and more (a program's bytes, read into
-    memory sized for them) on their own (`crates/fwe/src/alloc.rs`), which
-    a fork leaves to copy as written.
+    maps its blocks of 32 KiB and more on their own
+    (`crates/fwe/src/alloc.rs`), which a fork leaves to copy as written.
 - **A process with a VM** refuses the native fork (`ENOSYS`). A VM fork
   carries its state in a snapshot (`Kernel::save_for_fork`,
   `crates/kernel/src/snapshot.rs`), whose format is private to one fwe
@@ -1218,13 +1244,15 @@ flowchart LR
 
 **A start** writes its record once:
 
-- A native fork's parent makes the child's whole record before the fork
-  (`procreg::Prepared`, with the child's view of its filesystem and
-  limits). The child writes it with its start time
-  (`procreg::own_prepared`) rather than make it, which would fault in
-  every page of the code and memory the making needs.
-- Where another process changed the child's record meanwhile, the child
-  makes its own from that one.
+- A native fork's parent makes the child's whole record after the fork,
+  while the child, which waits for it, is still in the host's own fork
+  handlers (`procreg::Prepared`, with the child's view of its filesystem
+  and limits), and writes it with the child's start time
+  (`Kernel::fork_write_child`). The child does not make it, which would
+  fault in every page of the code and memory the making needs.
+- Where the parent wrote none (another process wrote the child's record
+  meanwhile, or a thread has a view of its own, which the child takes),
+  the child makes its own.
 - The parent marks the record still to write before its `fork` returns;
   until then every listing has it, and a look at it waits.
 - A reaper's watcher, which the host does not tell of the orphan of a
@@ -1812,8 +1840,9 @@ keeping fwe's own descriptors apart and Linux's limits exact
 - **Limits:** at startup fwe raises its host soft limit as far as macOS
   allows and gives the guest a virtual `RLIMIT_NOFILE`: soft 1024, hard
   leaving fwe a quarter of the host's descriptors, at least 64 and at most
-  16384 (the host's table grows to the highest descriptor, and a host
-  `fork` copies it all). The soft limit holds as on Linux: a new
+  8448, as many as LTP's `pipe15` opens (the host's table grows to the
+  highest descriptor, a host `fork` copies it all and the child's end
+  walks it: each thousand slots cost a fork about 2.5 µs). The soft limit holds as on Linux: a new
   descriptor at or above it is closed again and the call fails with
   `EMFILE` (`dup3` onto one with `EBADF`, `F_DUPFD` from one with
   `EINVAL`).
@@ -3407,9 +3436,9 @@ mark what holds in one backend only.
 
 ### Limits and scheduling
 
-- A process can hold descriptors below 16384 only: root can raise
+- A process can hold descriptors below 8448 only: root can raise
   `RLIMIT_NOFILE` past it, as Linux allows, but an `open` past the
-  16384th descriptor fails with `EMFILE`.
+  8448th descriptor fails with `EMFILE`.
 - The limit the host keeps (`RLIMIT_FSIZE`), and the CPU and
   process-count limits fwe keeps on top of the host's, cannot be raised
   past the host's hard limit, even by root.

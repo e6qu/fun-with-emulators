@@ -1272,8 +1272,10 @@ fn prepared_to_guest(regs: &mut Regs) -> bool {
 
 /// A fault on an access through `x18` (fwe's TSD base, which the host
 /// zeroed when it last entered the kernel): its group starts again from
-/// its `mrs x18` ([`crate::rewrite::TSD18`]), or the gate from its start
-/// ([`crate::gate::restart`]). True if so. Async-signal-safe.
+/// its `mrs x18` ([`crate::rewrite::TSD18`]), or from the branch that
+/// replaced it in a way out linked meanwhile ([`crate::rewrite::restart_at`]),
+/// or the gate from its start ([`crate::gate::restart`]). True if so.
+/// Async-signal-safe.
 fn x18_restart(ss: &mut ThreadState, addr: u64) -> bool {
     if addr >= 1 << 32 {
         return false;
@@ -1288,7 +1290,7 @@ fn x18_restart(ss: &mut ThreadState, addr: u64) -> bool {
     if !crate::is_tsd_slot(addr) {
         return false;
     }
-    match crate::rewrite::restart_at(read_host::<u32>, ss.pc) {
+    match crate::rewrite::restart_at(read_host::<u32>, ss.pc, crate::jit::in_cache(ss.pc)) {
         Some(to) => {
             ss.pc = to;
             true
@@ -1307,9 +1309,12 @@ pub fn set_host_signal(sig: u64, how: fwe_kernel::HostSignal) {
         match how {
             fwe_kernel::HostSignal::Default => sa.sa_sigaction = libc::SIG_DFL,
             fwe_kernel::HostSignal::Ignore => sa.sa_sigaction = libc::SIG_IGN,
-            fwe_kernel::HostSignal::Catch { flags } => {
+            fwe_kernel::HostSignal::Catch { flags, restart } => {
                 sa.sa_sigaction = on_async as *const () as usize;
                 sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+                if restart {
+                    sa.sa_flags |= libc::SA_RESTART;
+                }
                 if sig == fwe_abi::signal::SIGCHLD {
                     if flags & fwe_abi::signal::SA_NOCLDSTOP != 0 {
                         sa.sa_flags |= libc::SA_NOCLDSTOP;
@@ -1911,29 +1916,43 @@ fn install(
     }
 }
 
-/// Give this host thread its own signal stack. Signal dispositions are
-/// process-wide, but the alternate stack is per thread, so every thread that
-/// runs guest code needs one before it can trap.
-/// Give the calling thread a signal stack if it has none. A forked child's
-/// thread does not inherit the parent thread's: without one, its handlers
-/// would run on the guest stack, which `execve` unmaps.
+thread_local! {
+    /// The calling thread's signal stack ([`use_altstack`]), 0 for none:
+    /// in a fork child, the one its parent's thread had, which the host
+    /// does not register for the child's.
+    static ALTSTACK: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Give a fork child's thread a signal stack, which the host does not
+/// carry over from the parent's (without one, its handlers would run on
+/// the guest stack, which `execve` unmaps): its copy of the one the
+/// parent's thread had, at the same address, which costs no mapping; or,
+/// when the child runs on that copy (it forked inside a handler, as a
+/// traced parent does), a fresh one, so a signal it takes does not write
+/// over the frames it runs in.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
-pub fn ensure_thread_altstack() {
-    // SAFETY: querying this thread's signal stack into a zeroed stack_t.
-    let disabled = unsafe {
-        let mut old: libc::stack_t = std::mem::zeroed();
-        libc::sigaltstack(std::ptr::null(), &mut old) == 0 && old.ss_flags & libc::SS_DISABLE != 0
-    };
-    if disabled {
+pub fn forked_thread_altstack() {
+    let kept = ALTSTACK.with(Cell::get);
+    let sp: u64;
+    // SAFETY: reads the stack pointer, nothing else.
+    unsafe { std::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
+    if kept != 0 && !(kept..kept + SIGNAL_STACK_SIZE as u64).contains(&sp) {
+        use_altstack(kept);
+    } else {
         install_thread_altstack();
     }
 }
 
-/// Make the mapping at `stack` (an ended thread's, [`crate::stacks`]) this
+/// Make the mapping at `stack` (a fresh one, an ended thread's
+/// ([`crate::stacks`]), or a fork child's copy of its parent's) this
 /// thread's signal stack.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn use_altstack(stack: u64) {
     let ss = libc::stack_t {
         ss_sp: stack as *mut libc::c_void,
@@ -1942,6 +1961,7 @@ pub fn use_altstack(stack: u64) {
     };
     // SAFETY: a mapping of the signal stack's size, this thread's alone.
     assert_eq!(unsafe { libc::sigaltstack(&ss, std::ptr::null_mut()) }, 0, "sigaltstack failed");
+    ALTSTACK.with(|a| a.set(stack));
 }
 
 /// This thread's signal stack, if it has one.

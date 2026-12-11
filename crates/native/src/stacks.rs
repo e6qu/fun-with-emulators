@@ -52,6 +52,13 @@ pub fn give(gate: u64, alt: u64) {
     SPARES.lock().unwrap_or_else(|e| e.into_inner()).push(Spare { gate, alt, port });
 }
 
+/// The list held across a host fork with the kernel's locks: a thread that
+/// starts or ends takes it outside them, and a fork child takes it
+/// ([`forked`]). Called at start-up, before any second thread.
+pub fn register() {
+    fwe_kernel::forklock::register(&SPARES);
+}
+
 /// In a fork child: the parent's threads' ports name nothing here, and
 /// their stacks are the parent's to give (the child's copies stay unused).
 pub fn forked() {

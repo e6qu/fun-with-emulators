@@ -156,17 +156,43 @@ impl State {
         }
     }
 
+    /// Key `code` pressed or released with the keyboard where it is: held
+    /// while an X window's input focus is still to come, else sent to the
+    /// surface that has the keyboard. The log says which, and why a key
+    /// goes nowhere.
     pub(super) fn key(&mut self, _window: WindowId, code: u32, pressed: bool) {
         if let Some(window) = self.x_focus_pending() {
+            eprintln!(
+                "fwe-display: key {code} {} held for window {window}'s X focus",
+                u8::from(pressed)
+            );
             self.held_keys.push((window, HeldKey::Key { code, pressed }));
             return;
         }
-        let Some((_, id)) = self.keyboard_in.clone() else { return };
-        let Some(surface) = self.resource(&id) else { return };
+        let Some((window, id)) = self.keyboard_in.clone() else {
+            eprintln!(
+                "fwe-display: key {code} {} dropped: no window has the keyboard",
+                u8::from(pressed)
+            );
+            return;
+        };
+        let Some(surface) = self.resource(&id) else {
+            eprintln!(
+                "fwe-display: key {code} {} dropped: window {window}'s surface for keys is gone",
+                u8::from(pressed)
+            );
+            return;
+        };
         let (serial, now) = (self.next_serial(), self.now_ms());
         let state =
             if pressed { wl_keyboard::KeyState::Pressed } else { wl_keyboard::KeyState::Released };
-        for k in self.keyboards_of(&surface) {
+        let keyboards = self.keyboards_of(&surface);
+        eprintln!(
+            "fwe-display: key {code} {} to window {window}, {} keyboard(s) of its program",
+            u8::from(pressed),
+            keyboards.len()
+        );
+        for k in keyboards {
             k.key(serial, now, code, state);
         }
     }
@@ -199,7 +225,12 @@ impl State {
         self.x_focus = xid;
         let window = self.keyboard_in.as_ref().map(|(w, _)| *w);
         for (held_for, held) in std::mem::take(&mut self.held_keys) {
-            let Some(window) = window.filter(|&w| w == held_for) else { continue };
+            let Some(window) = window.filter(|&w| w == held_for) else {
+                eprintln!(
+                    "fwe-display: a key held for window {held_for} dropped: the keyboard left it"
+                );
+                continue;
+            };
             match held {
                 HeldKey::Key { code, pressed } => self.key(window, code, pressed),
                 HeldKey::Modifiers { depressed, locked } => {

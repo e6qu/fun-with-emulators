@@ -1046,8 +1046,8 @@ flowchart TB
     pz["0 – 4 GiB: __PAGEZERO"]
     macos["fwe's binary, dyld, libSystem;<br/>shared cache 6 – 12 GiB;<br/>macOS's range 63 – 448 GiB"]
     room["the guest's room:<br/>4 GiB – 128 TiB,<br/>but the host's window"]
-    win["the host's window:<br/>1 TiB + 4 GiB – 4 TiB"]
-    mm["from 4 TiB up, in the room:<br/>dynamic linker, libraries,<br/>guest mmap regions"]
+    win["the host's window:<br/>1 TiB + 4 GiB – 4 TiB,<br/>then fwe's page"]
+    mm["past 4 TiB, in the room:<br/>dynamic linker, libraries,<br/>guest mmap regions"]
     img["guest image:<br/>ET_EXEC at its link address,<br/>PIE at 0x5555_5555_0000"]
     stubs["stub arena<br/>right after the image"]
     brk["break: up to 1 GiB"]
@@ -1057,7 +1057,10 @@ flowchart TB
 
 - **The host's window** holds fwe's own memory and the host libraries'
   (heaps, file store views, code cache, signal stacks, the
-  `rt_sigreturn` trampoline).
+  `rt_sigreturn` trampoline), and ends with a page of fwe's at 4 TiB that
+  keeps the page table of the guest's first mappings, beside it, as a
+  Linux program's vDSO does
+  ([architecture.md](architecture.md#the-guests-room)).
 - **The image:** a PIE has free room below it; the stub arena holds the
   code stubs within the 128 MiB branch range; the break reserves up to
   1 GiB after the image and stubs; the stack is `RLIMIT_STACK` (128 KiB
@@ -1076,8 +1079,8 @@ places all it maps afterwards
 ([architecture.md](architecture.md#the-guests-room)). To the guest:
 
 - a fixed mapping or a free hint takes part of the room; a mapping left
-  to fwe goes in its first free place from 4 TiB up; memory let go goes
-  back to the room;
+  to fwe goes in its first free place from just past 4 TiB up; memory let
+  go goes back to the room;
 - what the host keeps (below the room, the window, what macOS mapped
   before fwe started, fwe's translation tables, past the host's highest
   address) is listed in `/proc/<pid>/maps` as an inaccessible anonymous
@@ -1714,7 +1717,7 @@ namespace; a macOS process sees the one host filesystem. Each file call:
 | Linux | macOS | fwe |
 |---|---|---|
 | a process's root (`chroot`) and mount table | one host filesystem | guest paths resolved component by component (`crates/kernel/src/fs.rs`): symlinks followed by fwe (40, then `ELOOP`), mounts entered, `..` clamped at the process's root, as `openat2(RESOLVE_IN_ROOT)` would; the final host `openat` has `O_NOFOLLOW` added |
-| descriptor numbers | the same kind of table | guest descriptors are host descriptors; fwe's own live in a reserved range above the guest's (which ends at 16384 at most), out of the guest's reach (`EBADF`) ([architecture.md](architecture.md#descriptors)) |
+| descriptor numbers | the same kind of table | guest descriptors are host descriptors; fwe's own live in a reserved range above the guest's (which ends at 8448 at most), out of the guest's reach (`EBADF`) ([architecture.md](architecture.md#descriptors)) |
 | record locks (`F_SETLK`) | POSIX locks, different `struct flock`; any close of a file by the process drops its locks on it | translated; the host's, so they hold against host processes too; fwe reaches a guest's file by path for its own ends, but for the few it reads through a descriptor of its own, whose close drops them ([known limitations](architecture.md#known-limitations)) |
 | OFD locks (`F_OFD_*`) | private `F_OFD_*` commands | translated to them; owned by the open file, shared by its duplicates |
 | leases (`F_SETLEASE`) | none | a record every fwe process shares (`crates/kernel/src/leases.rs`): a conflicting open signals the holder and waits, up to `fs.lease-break-time` |
@@ -3312,7 +3315,7 @@ actions the host takes as Linux would (`Kernel::sync_host_signal`):
 | a handler | caught by fwe | to build Linux's frame |
 | read by a `signalfd` or `rt_sigtimedwait` | caught by fwe, whatever the disposition, while it is read | to queue it there |
 | default, and the default ends or stops the process (`SIGINT`, `SIGTERM`, `SIGHUP`, `SIGTSTP`, `SIGTTIN`, …) | caught by fwe, which carries the default out | so a thread whose guest mask blocks it keeps it pending, the parent sees Linux's status, and a VM process tears its VM down first |
-| default, and the default ignores (`SIGCHLD`, `SIGURG`, `SIGWINCH`) | caught by fwe, which drops it unless the guest blocks it | macOS discards such a signal even while it is blocked; Linux keeps a blocked one pending |
+| default, and the default ignores (`SIGCHLD`, `SIGURG`, `SIGWINCH`) | caught by fwe, which drops it unless the guest blocks it; a host call it interrupts runs on (`SA_RESTART`) | macOS discards such a signal even while it is blocked; Linux keeps a blocked one pending, and interrupts no call for it |
 | `SIGCONT`, whatever its disposition | caught by fwe | one from a process that is not fwe's (a shell's `fg`, a host `kill -CONT`) is the guest's `SIGCONT`, and ends a stop of fwe's; one from fwe's processes only ends a stop on the host, which it does caught or not ([Sending a signal](#sending-a-signal)) |
 | ignored | host `SIG_IGN` | the host does the same, and keeps it ignored across `execve` |
 | `SIGKILL`, `SIGSTOP` | the host's | they cannot be caught; fwe's processes send `SIGSTOP` to each other as fwe's ([Sending a signal](#sending-a-signal)) |
