@@ -31,7 +31,10 @@
 //!   blocks.
 //!
 //! A reader takes no lock: it reads the sequence number, the bytes and the
-//! number again, and reads again if a change came between. A writer holds
+//! number again, and reads again if a change came between. While a write
+//! is under way (the number odd) it waits for the writer, which a busy
+//! host can keep from running a long while, and puts the number right
+//! after one that died in its write ([`get_of`]). A writer holds
 //! the entry's lock ([`lock`]), writes the new bytes into blocks of its
 //! own, makes them the record's, and only then frees the old ones. The
 //! lock names its holder's pid: one left by a process that died holding
@@ -47,7 +50,7 @@ pub mod named;
 const PIDS: usize = 1 << 17;
 /// What an entry holds: a process record, or a process's thread list
 /// ([`crate::thread`]).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Record = 0,
     Threads = 1,
@@ -1173,22 +1176,63 @@ pub fn get(pid: HostPid) -> Option<Vec<u8>> {
 pub fn get_of(kind: Kind, pid: HostPid) -> Option<Vec<u8>> {
     let s = store();
     let e = s.entry_of(kind, pid)?;
-    for round in 0..10_000 {
+    read_entry(kind, pid, e, |head, len| if head == 0 { None } else { s.read_chain(head, len) })
+}
+
+/// What `read` makes of entry `e` (host pid `pid`'s of `kind`) from its
+/// first block and length, read at a moment no writer changed them: a
+/// read that began and ended on one even sequence number. A writer in
+/// [`replace`] (an odd one) is waited for, not taken for no record: on a
+/// busy host it can be kept from running there a long while. One that
+/// died there has the sequence put right ([`writer_awaited`]).
+fn read_entry<T>(
+    kind: Kind,
+    pid: HostPid,
+    e: &'static Entry,
+    mut read: impl FnMut(u32, usize) -> T,
+) -> T {
+    let mut round = 0u32;
+    loop {
         let seq = e.seq.load(SeqCst);
-        if seq % 2 == 0 {
-            let (head, len) = (e.head.load(SeqCst), e.len.load(SeqCst) as usize);
-            let bytes = if head == 0 { Some(None) } else { s.read_chain(head, len).map(Some) };
-            if e.seq.load(SeqCst) == seq
-                && let Some(bytes) = bytes
-            {
-                return bytes;
+        if seq.is_multiple_of(2) {
+            let got = read(e.head.load(SeqCst), e.len.load(SeqCst) as usize);
+            if e.seq.load(SeqCst) == seq {
+                return got;
             }
+        } else if round >= 16 {
+            writer_awaited(kind, pid, e, seq);
         }
+        round = round.saturating_add(1);
         if round > 16 {
             std::thread::yield_now();
         }
     }
-    None
+}
+
+/// Entry `e` (host pid `pid`'s of `kind`) was seen in a write, its
+/// sequence `seq` odd: wait for the writer, a while at most, to look
+/// again. A record is written under its lock, whose holder is waited for;
+/// another entry by its process (or its parent, for a child that waits
+/// to go on). A writer that died in its write left the sequence odd: put
+/// right under the lock, taken over, or once the process is gone.
+fn writer_awaited(kind: Kind, pid: HostPid, e: &'static Entry, seq: u32) {
+    let live = |p: u32| {
+        HostPid::new(p as i32).and_then(crate::procreg::host_info).is_some_and(|(_, _, z)| !z)
+    };
+    let _busy = Busy::new();
+    if kind == Kind::Record {
+        let holder = e.lock.load(SeqCst);
+        if holder != 0 && live(holder) {
+            wait(&e.lock, holder, 10_000_000);
+        } else {
+            let (_held, _) = hold_word(&e.lock);
+            let _ = e.seq.compare_exchange(seq, seq.wrapping_add(1), SeqCst, SeqCst);
+        }
+    } else if live(pid.get() as u32) {
+        wait(&e.seq, seq, 10_000_000);
+    } else {
+        let _ = e.seq.compare_exchange(seq, seq.wrapping_add(1), SeqCst, SeqCst);
+    }
 }
 
 /// The first `N` bytes of host pid `pid`'s record (`N` at most a block's
@@ -1198,26 +1242,16 @@ pub fn record_head<const N: usize>(pid: HostPid) -> Option<[u8; N]> {
     const { assert!(N <= ROOM) };
     let s = store();
     let e = s.entry_of(Kind::Record, pid)?;
-    for round in 0..10_000 {
-        let seq = e.seq.load(SeqCst);
-        if seq % 2 == 0 {
-            let (head, len) = (e.head.load(SeqCst), e.len.load(SeqCst) as usize);
+    read_entry(Kind::Record, pid, e, |head, len| {
+        let whole = head != 0 && head as usize <= BLOCKS && len >= N;
+        whole.then(|| {
             let mut out = [0u8; N];
-            let whole = head != 0 && head as usize <= BLOCKS && len >= N;
-            if whole {
-                let (_, room) = s.block(head);
-                // SAFETY: `N` bytes of a block's room, at most `ROOM`.
-                unsafe { std::ptr::copy_nonoverlapping(room, out.as_mut_ptr(), N) };
-            }
-            if e.seq.load(SeqCst) == seq {
-                return whole.then_some(out);
-            }
-        }
-        if round > 16 {
-            std::thread::yield_now();
-        }
-    }
-    None
+            let (_, room) = s.block(head);
+            // SAFETY: `N` bytes of a block's room, at most `ROOM`.
+            unsafe { std::ptr::copy_nonoverlapping(room, out.as_mut_ptr(), N) };
+            out
+        })
+    })
 }
 
 /// The first bytes of host pid `pid`'s record, as many as `out` holds (at
@@ -1226,27 +1260,17 @@ pub fn record_head<const N: usize>(pid: HostPid) -> Option<[u8; N]> {
 pub fn record_start(pid: HostPid, out: &mut [u8]) -> Option<usize> {
     let s = store();
     let e = s.entry_of(Kind::Record, pid)?;
-    for round in 0..10_000 {
-        let seq = e.seq.load(SeqCst);
-        if seq % 2 == 0 {
-            let (head, len) = (e.head.load(SeqCst), e.len.load(SeqCst) as usize);
-            let n = len.min(out.len()).min(ROOM);
-            let there = head != 0 && head as usize <= BLOCKS;
-            if there {
-                let (_, room) = s.block(head);
-                // SAFETY: `n` bytes of a block's room, at most `ROOM`, into
-                // `out`, which holds at least `n`.
-                unsafe { std::ptr::copy_nonoverlapping(room, out.as_mut_ptr(), n) };
-            }
-            if e.seq.load(SeqCst) == seq {
-                return there.then_some(n);
-            }
+    read_entry(Kind::Record, pid, e, |head, len| {
+        let n = len.min(out.len()).min(ROOM);
+        let there = head != 0 && head as usize <= BLOCKS;
+        if there {
+            let (_, room) = s.block(head);
+            // SAFETY: `n` bytes of a block's room, at most `ROOM`, into
+            // `out`, which holds at least `n`.
+            unsafe { std::ptr::copy_nonoverlapping(room, out.as_mut_ptr(), n) };
         }
-        if round > 16 {
-            std::thread::yield_now();
-        }
-    }
-    None
+        there.then_some(n)
+    })
 }
 
 /// Whether host pid `pid` has a record (is one of fwe's processes).
@@ -1830,6 +1854,34 @@ mod tests {
         assert!(page(tag, None).is_none());
         assert_eq!(page(tag, Some(me)).unwrap()[3].load(SeqCst), 0);
         free_page(tag);
+    }
+
+    /// A record whose writer is in its write is waited for, not read as
+    /// none, however long the writer takes; one a writer that died left in
+    /// its write is read once its sequence number is put right.
+    #[test]
+    fn a_record_in_a_write_is_waited_for() {
+        // A pid no process here has.
+        let pid = HostPid::new((std::process::id() as i32 % 1000) + 98_000).unwrap();
+        let held = lock(pid).unwrap();
+        put(&held, pid, b"there");
+        let e = store().entry(pid).unwrap();
+        let seq = e.seq.load(SeqCst);
+        e.seq.store(seq | 1, SeqCst);
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            e.seq.store((seq | 1).wrapping_add(1), SeqCst);
+        });
+        assert_eq!(get(pid).as_deref(), Some(&b"there"[..]));
+        writer.join().unwrap();
+        drop(held);
+        // Its lock held by a process that is gone, the number left odd.
+        e.lock.store(pid.get() as u32, SeqCst);
+        e.seq.store(e.seq.load(SeqCst) | 1, SeqCst);
+        assert_eq!(get(pid).as_deref(), Some(&b"there"[..]));
+        assert!(e.seq.load(SeqCst).is_multiple_of(2));
+        let held = lock(pid).unwrap();
+        remove(&held, pid);
     }
 
     /// A record written is read back whole, across blocks, replaced and
