@@ -307,7 +307,10 @@ const RESTORE_WORDS: usize = 4;
 /// A save of the program's `x16` and `x17` into their slots of the
 /// thread's area ([`crate::parked_slots`]), with no register free: a group
 /// through `x18` ([`rewrite::TSD18`]), which leaves both registers as they
-/// were, so a thread stopped inside is as at the save's start.
+/// were, so a thread stopped inside is as at the save's start. Linking the
+/// way out replaces its first word while threads can be past it: one whose
+/// access through a zeroed `x18` faults starts again at the link
+/// ([`rewrite::restart_at`]).
 fn save_words() -> [u32; SAVE_WORDS] {
     let (s16, s17) = crate::parked_slots();
     [

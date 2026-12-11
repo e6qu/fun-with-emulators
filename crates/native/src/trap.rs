@@ -1272,8 +1272,10 @@ fn prepared_to_guest(regs: &mut Regs) -> bool {
 
 /// A fault on an access through `x18` (fwe's TSD base, which the host
 /// zeroed when it last entered the kernel): its group starts again from
-/// its `mrs x18` ([`crate::rewrite::TSD18`]), or the gate from its start
-/// ([`crate::gate::restart`]). True if so. Async-signal-safe.
+/// its `mrs x18` ([`crate::rewrite::TSD18`]), or from the branch that
+/// replaced it in a way out linked meanwhile ([`crate::rewrite::restart_at`]),
+/// or the gate from its start ([`crate::gate::restart`]). True if so.
+/// Async-signal-safe.
 fn x18_restart(ss: &mut ThreadState, addr: u64) -> bool {
     if addr >= 1 << 32 {
         return false;
@@ -1288,7 +1290,7 @@ fn x18_restart(ss: &mut ThreadState, addr: u64) -> bool {
     if !crate::is_tsd_slot(addr) {
         return false;
     }
-    match crate::rewrite::restart_at(read_host::<u32>, ss.pc) {
+    match crate::rewrite::restart_at(read_host::<u32>, ss.pc, crate::jit::in_cache(ss.pc)) {
         Some(to) => {
             ss.pc = to;
             true
