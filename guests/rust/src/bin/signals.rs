@@ -922,6 +922,11 @@ fn main() {
             unsafe extern "C" {
                 fn vfork() -> i32;
             }
+            // The grandchild outlives its parent: this process takes it in
+            // (a subreaper's), and waits for it before it ends, as its test
+            // finds no process of it left.
+            // SAFETY: plain call (PR_SET_CHILD_SUBREAPER).
+            assert_eq!(unsafe { syscall(167, 36i64, 1i64) }, 0, "PR_SET_CHILD_SUBREAPER");
             let start = std::time::Instant::now();
             // SAFETY: the child only forks and exits.
             let pid = unsafe { vfork() };
@@ -938,6 +943,9 @@ fn main() {
             let took = start.elapsed();
             println!("vfork child exited: {}", describe(wait_status(pid)));
             println!("the vfork returned at its child's exit: {}", took.as_millis() < 1500);
+            let mut status = 0;
+            // SAFETY: plain call; the grandchild, taken in.
+            assert!(unsafe { waitpid(-1, &mut status, 0) } > 0, "the grandchild waited for");
         }
         "linger" => std::thread::sleep(std::time::Duration::from_millis(2000)),
         "spawned" => println!("hello from the spawned child"),
