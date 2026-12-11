@@ -2128,7 +2128,15 @@ pub fn enter(pc: u64, lr: u64, held: u32, x16_x17: (u64, u64)) -> Option<u64> {
             unpublish(lr, 0);
         }
     }
-    Some(into)
+    // The call's target made, and its site linked, let the lock go: the
+    // block can have been dropped meanwhile (another thread flushed its
+    // words), and the thread goes into its translation anew, not into
+    // words of the program's code as it was.
+    if s.by_g.get(&pc) == Some(&i) {
+        return Some(into);
+    }
+    let i = translation(&mut s, pc, false)?;
+    Some(s.blocks[i].body)
 }
 
 /// A call site's stub ([`link_call_site`]).
@@ -2458,8 +2466,11 @@ fn exit_now(regs: &mut Regs) -> bool {
         regs.pc = to;
         return true;
     };
-    // (The cache emptied as blocks were made ahead: its block anew.)
-    if ahead(&mut s, i) {
+    // Blocks made ahead let the lock go: the cache can have been emptied
+    // meanwhile, or the block dropped (another thread flushed its words),
+    // and then nothing that links to it now is ever unlinked, nor is a
+    // thread sent into it running the program's code. Its block anew.
+    if ahead(&mut s, i) || s.by_g.get(&to) != Some(&i) {
         let Some(j) = translation(&mut s, to, unsaved) else {
             regs.pc = to;
             return true;
