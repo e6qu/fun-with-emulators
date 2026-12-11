@@ -74,7 +74,10 @@
 //! A block is translated with the translator's lock let go, from one
 //! look at the program's words, and placed with it taken again if they
 //! are still as it saw them ([`translation`]): threads that make blocks
-//! at once wait on each other only to place them.
+//! at once wait on each other only to place them. A block found before
+//! the lock was let go is looked up again after it: another thread can
+//! have dropped it meanwhile, and nothing links to or enters a block
+//! dropped.
 //!
 //! The code cache is made of chunks, each one memory mapped twice: fwe
 //! writes translations through a writable view while threads run others
