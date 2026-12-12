@@ -80,7 +80,8 @@ pub(crate) fn wait<W: Word + ?Sized>(
 /// The go word checked by `loom` against every order of its threads'
 /// steps, the host's sleep and wake as a condition variable whose sleeper
 /// looks at the word under its lock, as the host's wait compares it: a
-/// wake lost leaves the child asleep for good, which the checker reports.
+/// wake lost leaves the child asleep for good, which the checker reports
+/// (as the control without a wake shows).
 #[cfg(all(test, loom))]
 mod models {
     use super::*;
@@ -147,6 +148,22 @@ mod models {
                 assert_eq!(child.join().unwrap(), wrote);
             });
         }
+    }
+
+    #[test]
+    #[should_panic]
+    fn a_wake_lost_leaves_the_child_asleep() {
+        checked(|| {
+            let go = Arc::new(Go::new(7 << 2 | GO));
+            let child = {
+                let go = go.clone();
+                loom::thread::spawn(move || wait(&go.word, 8, || false, |v| go.sleep(v)))
+            };
+            // The parent lets it go but wakes nobody: a child already
+            // asleep stays so, which the checker finds.
+            let_go(&go.word, 8, true, || {});
+            child.join().unwrap();
+        });
     }
 
     #[test]

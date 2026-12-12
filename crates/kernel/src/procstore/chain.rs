@@ -221,13 +221,20 @@ pub(crate) fn replace<C: Cell>(
 /// steps (up to a few preemptions), on blocks of its own whose bytes are
 /// atomic words read and written relaxed, as weak as plain loads and
 /// stores: run by CI's model checks job
-/// (`RUSTFLAGS="--cfg loom" cargo test -p fwe-kernel --lib --release models`).
+/// (`RUSTFLAGS="--cfg loom" cargo test -p fwe-kernel --lib models`). The
+/// same code on cells whose fences do nothing fails the check: the checker
+/// finds the torn read the fences rule out.
 #[cfg(all(test, loom))]
 mod models {
     use super::*;
     use loom::sync::atomic::AtomicU32;
     use loom::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
     use loom::sync::{Arc, Mutex};
+
+    /// A cell of the model, made with its first value.
+    trait Fresh: Cell + Send + 'static {
+        fn fresh(v: u32) -> Self;
+    }
 
     impl Cell for AtomicU32 {
         fn get(&self) -> u32 {
@@ -247,6 +254,35 @@ mod models {
         }
     }
 
+    impl Fresh for AtomicU32 {
+        fn fresh(v: u32) -> Self {
+            AtomicU32::new(v)
+        }
+    }
+
+    /// A cell whose fences do nothing: the protocol without them.
+    struct Unfenced(AtomicU32);
+
+    impl Cell for Unfenced {
+        fn get(&self) -> u32 {
+            self.0.load(SeqCst)
+        }
+        fn set(&self, v: u32) {
+            self.0.store(v, SeqCst)
+        }
+        fn exchange(&self, v: u32) -> u32 {
+            self.0.swap(v, SeqCst)
+        }
+        fn acquire_fence() {}
+        fn release_fence() {}
+    }
+
+    impl Fresh for Unfenced {
+        fn fresh(v: u32) -> Self {
+            Unfenced(AtomicU32::new(v))
+        }
+    }
+
     /// Bytes a block holds: one, so a record of two takes two blocks.
     const ROOM: usize = 1;
     /// Blocks: few, so that a write takes those an earlier one gave back.
@@ -254,31 +290,31 @@ mod models {
 
     /// The model's blocks: a word for each byte, and a word of bits for
     /// those taken.
-    struct Model {
-        links: Vec<AtomicU32>,
+    struct Model<C> {
+        links: Vec<C>,
         bytes: Vec<AtomicU32>,
         taken: AtomicU32,
     }
 
-    impl Model {
-        fn new() -> Model {
+    impl<C: Fresh> Model<C> {
+        fn new() -> Model<C> {
             Model {
-                links: (0..COUNT).map(|_| AtomicU32::new(0)).collect(),
+                links: (0..COUNT).map(|_| C::fresh(0)).collect(),
                 bytes: (0..COUNT * ROOM).map(|_| AtomicU32::new(0)).collect(),
                 taken: AtomicU32::new(0),
             }
         }
     }
 
-    impl Blocks for Model {
-        type Cell = AtomicU32;
+    impl<C: Fresh> Blocks for Model<C> {
+        type Cell = C;
         fn count(&self) -> usize {
             COUNT
         }
         fn room(&self) -> usize {
             ROOM
         }
-        fn link(&self, b: u32) -> &AtomicU32 {
+        fn link(&self, b: u32) -> &C {
             &self.links[b as usize - 1]
         }
         fn put(&self, b: u32, at: usize, bytes: &[u8]) {
@@ -310,24 +346,24 @@ mod models {
     }
 
     /// An entry of the model.
-    struct Words {
-        seq: AtomicU32,
-        head: AtomicU32,
-        len: AtomicU32,
+    struct Words<C> {
+        seq: C,
+        head: C,
+        len: C,
     }
 
-    impl Words {
-        fn new() -> Words {
-            Words { seq: AtomicU32::new(0), head: AtomicU32::new(0), len: AtomicU32::new(0) }
+    impl<C: Fresh> Words<C> {
+        fn new() -> Words<C> {
+            Words { seq: C::fresh(0), head: C::fresh(0), len: C::fresh(0) }
         }
-        fn entry(&self) -> Entry<'_, AtomicU32> {
+        fn entry(&self) -> Entry<'_, C> {
             Entry { seq: &self.seq, head: &self.head, len: &self.len }
         }
     }
 
     /// Write `bytes` as the entry's record as the store's writers do: into
     /// a chain of their own, made the record's, the old chain given back.
-    fn put(m: &Model, w: &Words, bytes: &[u8]) {
+    fn put<C: Fresh>(m: &Model<C>, w: &Words<C>, bytes: &[u8]) {
         let (head, _) = write(m, bytes).unwrap();
         let (old, old_len) = replace(&w.entry(), head, bytes.len() as u32, || {});
         free(m, old, old_len as usize);
@@ -335,7 +371,7 @@ mod models {
 
     /// The record as a reader takes it, looking again (and letting the
     /// others run) after each read a write came between.
-    fn get(m: &Model, w: &Words) -> Option<Vec<u8>> {
+    fn get<C: Fresh>(m: &Model<C>, w: &Words<C>) -> Option<Vec<u8>> {
         read_entry(
             &w.entry(),
             |head, len| if head == 0 { None } else { read(m, head, 0, len) },
@@ -352,15 +388,14 @@ mod models {
         b.check(f);
     }
 
-    #[test]
-    fn a_reader_takes_one_write_whole_as_a_writer_reuses_its_blocks() {
+    /// A reader against a writer whose second write takes the blocks the
+    /// first gave back, which hold the record the reader might be reading.
+    fn reader_against_reuse<C: Fresh + Sync>() {
         checked(|| {
-            let (m, w) = (Arc::new(Model::new()), Arc::new(Words::new()));
+            let (m, w) = (Arc::new(Model::<C>::new()), Arc::new(Words::<C>::new()));
             put(&m, &w, &[1, 1]);
             let writer = {
                 let (m, w) = (m.clone(), w.clone());
-                // The second write takes the blocks the first gave back,
-                // which hold the record a reader might be reading.
                 loom::thread::spawn(move || {
                     put(&m, &w, &[2, 2]);
                     put(&m, &w, &[3, 3]);
@@ -374,9 +409,20 @@ mod models {
     }
 
     #[test]
+    fn a_reader_takes_one_write_whole_as_a_writer_reuses_its_blocks() {
+        reader_against_reuse::<AtomicU32>();
+    }
+
+    #[test]
+    #[should_panic]
+    fn without_the_fences_a_reader_can_take_a_torn_record() {
+        reader_against_reuse::<Unfenced>();
+    }
+
+    #[test]
     fn writers_taking_turns_leave_a_reader_one_write_whole() {
         checked(|| {
-            let (m, w) = (Arc::new(Model::new()), Arc::new(Words::new()));
+            let (m, w) = (Arc::new(Model::<AtomicU32>::new()), Arc::new(Words::new()));
             put(&m, &w, &[1, 1]);
             // The entry's lock, which writers take in turn.
             let lock = Arc::new(Mutex::new(()));
