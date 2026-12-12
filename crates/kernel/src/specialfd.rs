@@ -1178,10 +1178,12 @@ mod imp {
                     if let Some(r) = got {
                         break r;
                     }
-                    // Wait for a writer to make the read end readable, lock-free.
-                    let mut pfd = libc::pollfd { fd: rfd, events: libc::POLLIN, revents: 0 };
-                    // SAFETY: a valid single-element pollfd; -1 waits indefinitely.
-                    unsafe { libc::poll(&mut pfd, 1, -1) };
+                    // Wait for a writer to make the read end readable, lock-free,
+                    // or for a signal the guest handles.
+                    let mut pfd = [libc::pollfd { fd: rfd, events: libc::POLLIN, revents: 0 }];
+                    if let Err(e) = crate::thread::wait_ready(&mut pfd, -1) {
+                        break err(e);
+                    }
                 }
             }
             Kind::Timer { kq, nonblock } => {
@@ -1189,16 +1191,26 @@ mod imp {
                     return Some(err(errno::EINVAL));
                 }
                 let count = loop {
+                    // The host timer's kqueue readable, or a signal the guest
+                    // handles first.
+                    if !nonblock {
+                        let mut pfd = [libc::pollfd { fd: kq, events: libc::POLLIN, revents: 0 }];
+                        if let Err(e) = crate::thread::wait_ready(&mut pfd, -1) {
+                            return Some(err(e));
+                        }
+                    }
                     let mut ev = empty_kevent();
                     let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-                    let ts: *const libc::timespec = if nonblock { &zero } else { std::ptr::null() };
-                    // SAFETY: event list holds one entry; ts is null or valid.
-                    let n = unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut ev, 1, ts) };
+                    // SAFETY: event list holds one entry; `zero` is valid.
+                    let n = unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut ev, 1, &zero) };
                     if n < 0 {
                         return Some(last_error());
                     }
-                    if n == 0 {
+                    if n == 0 && nonblock {
                         return Some(err(errno::EAGAIN));
+                    }
+                    if n == 0 {
+                        continue;
                     }
                     // The expiries due since the last read, and the host
                     // timer armed for the next.

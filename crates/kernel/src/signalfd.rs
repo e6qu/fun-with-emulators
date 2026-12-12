@@ -353,14 +353,12 @@ pub unsafe fn try_read(fd: i32, buf: u64, len: u64) -> Option<i64> {
                 if unsafe { libc::fcntl(rfd, libc::F_GETFL) } & libc::O_NONBLOCK != 0 {
                     return Some(err(errno::EAGAIN));
                 }
-                let mut pfd = libc::pollfd { fd: rfd, events: libc::POLLIN, revents: 0 };
-                // SAFETY: a valid single-element pollfd; wait indefinitely.
-                if unsafe { libc::poll(&mut pfd, 1, -1) } < 0
-                    && crate::host::last_errno().is(libc::EINTR)
-                    && crate::thread::wait_ends()
-                {
+                // The wait sees a signal that lands before it starts too, and
+                // moves one this thread blocks onto its signalfds.
+                let mut pfd = [libc::pollfd { fd: rfd, events: libc::POLLIN, revents: 0 }];
+                if let Err(e) = crate::thread::wait_ready(&mut pfd, -1) {
                     // A signal the guest handles: let it run.
-                    return Some(err(errno::EINTR));
+                    return Some(err(e));
                 }
             }
         }
