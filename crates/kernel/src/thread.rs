@@ -253,7 +253,13 @@ fn wait_pipe() -> Option<(i32, i32)> {
             libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
         }
     }
-    let (Ok(r), Ok(w)) = (crate::fdtable::reserve(p[0]), crate::fdtable::reserve(p[1])) else {
+    let (r, w) = (crate::fdtable::reserve(p[0]), crate::fdtable::reserve(p[1]));
+    let (Ok(r), Ok(w)) = (r, w) else {
+        // The one moved is closed here (`reserve` closed the other).
+        for end in [r, w].into_iter().flatten() {
+            // SAFETY: a pipe end made above, not kept.
+            unsafe { libc::close(end) };
+        }
         return None;
     };
     let timer = wait_timer();
