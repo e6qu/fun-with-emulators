@@ -17,6 +17,10 @@ struct sockaddr_un {
     unsigned short sun_family;
     char sun_path[108];
 };
+struct pollfd {
+    int fd;
+    short events, revents;
+};
 
 int socket(int domain, int type, int protocol);
 int bind(int fd, const void *addr, socklen_t len);
@@ -30,7 +34,7 @@ long recv(int fd, void *buf, size_t n, int flags);
 int unshare(int flags);
 int ioctl(int fd, unsigned long req, ...);
 int getpid(void);
-int usleep(unsigned usec);
+int poll(struct pollfd *fds, unsigned long n, int timeout);
 int *__errno_location(void);
 int strcmp(const char *a, const char *b);
 int printf(const char *format, ...);
@@ -43,6 +47,7 @@ void *memset(void *s, int c, size_t n);
 #define SOCK_DGRAM 2
 #define CLONE_NEWNET 0x40000000
 #define MSG_DONTWAIT 0x40
+#define POLLIN 1
 #define SIOCSIFFLAGS 0x8914
 #define IFF_UP 1
 #define errno (*__errno_location())
@@ -126,7 +131,10 @@ static int unbound(void) {
     getpeername(c, &peer, &plen);
     int named = peer.sin_port == a.sin_port;
     long first = send(c, "leak", 4, 0);
-    usleep(50000);
+    /* The port unreachable comes back as an error on the socket, which a
+     * wait for input ends on. */
+    struct pollfd p = {c, POLLIN, 0};
+    poll(&p, 1, 5000);
     char b[8];
     long refused = recv(c, b, sizeof b, MSG_DONTWAIT);
     int refused_errno = errno;

@@ -221,23 +221,43 @@ fn describe(status: i32) -> String {
     }
 }
 
-/// Wait (up to 10 s) until this process's main thread sleeps in a
-/// blocking call, as `/proc/self/stat` shows it (state `S`); else say what
-/// it showed and end the process.
-fn main_thread_asleep() {
+/// Wait (up to 10 s) until the `stat` file at `at` shows state `want`
+/// (`S`: asleep in a blocking call; `Z`: ended, not yet waited for); else
+/// say what it showed and end the process.
+fn await_state(at: &str, want: &str) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_else(|e| e.to_string());
+        let stat = std::fs::read_to_string(at).unwrap_or_else(|e| e.to_string());
         // The state follows the name, in parentheses.
-        if stat.rsplit_once(") ").and_then(|(_, rest)| rest.get(..1)) == Some("S") {
+        if stat.rsplit_once(") ").and_then(|(_, rest)| rest.get(..1)) == Some(want) {
             return;
         }
         if std::time::Instant::now() > deadline {
-            eprintln!("the main thread never waits: {stat:?}");
+            eprintln!("{at} never shows state {want}: {stat:?}");
             std::process::exit(1);
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Wait (up to 10 s) until this process's main thread sleeps in a
+/// blocking call, as `/proc/self/stat` shows it (state `S`); else say what
+/// it showed and end the process.
+fn main_thread_asleep() {
+    await_state("/proc/self/stat", "S");
+}
+
+/// As [`main_thread_asleep`], for this process's thread `tid`.
+fn thread_asleep(tid: i32) {
+    await_state(&format!("/proc/self/task/{tid}/stat"), "S");
+}
+
+/// As [`main_thread_asleep`], for the main thread of this process's
+/// parent.
+fn parent_asleep() {
+    // SAFETY: a plain call.
+    let parent = unsafe { getppid() };
+    await_state(&format!("/proc/{parent}/stat"), "S");
 }
 
 fn gettid() -> i32 {
@@ -489,7 +509,7 @@ fn main() {
             block(&[SIGCHLD]);
             let pid = child(|| 3);
             if scenario == "sigchld-late" {
-                std::thread::sleep(Duration::from_millis(300));
+                await_state(&format!("/proc/{pid}/stat"), "Z");
             }
             suspend_until_hit();
             println!(
@@ -1172,7 +1192,10 @@ fn main() {
                     s.store(n, Ordering::SeqCst);
                 }
             });
-            std::thread::sleep(Duration::from_millis(10));
+            // Forks once it counts.
+            while FIRST.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
             let mut consistent = 0;
             for _ in 0..8 {
                 let second = second.clone();
@@ -1232,7 +1255,12 @@ fn main() {
             let read_ = unsafe { timerfd_create(1, 2048) };
             assert_eq!(unsafe { timerfd_settime(unread, 0, &spec, std::ptr::null_mut()) }, 0);
             assert_eq!(unsafe { timerfd_settime(read_, 0, &spec, std::ptr::null_mut()) }, 0);
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            // Both expired: readable, which looking does not take.
+            let mut fds = [unread, read_].map(|fd| libc_pollfd { fd, events: 1, revents: 0 });
+            for f in &mut fds {
+                // SAFETY: one pollfd.
+                assert_eq!(unsafe { poll(f, 1, 5000) }, 1, "a timer never expired");
+            }
             let mut count = 0u64;
             // SAFETY: an 8-byte read into a local.
             let r = unsafe { read(read_, (&mut count as *mut u64).cast(), 8) };
@@ -1436,11 +1464,13 @@ fn main() {
         // it in sigtimedwait.
         "rt-to-waiter" => {
             block(&[SIGRT]);
-            let t = std::thread::spawn(|| {
+            let (tid_tx, tid_rx) = std::sync::mpsc::channel();
+            let t = std::thread::spawn(move || {
+                tid_tx.send(gettid()).unwrap();
                 // SAFETY: a valid set; no info, no timeout.
                 unsafe { sigtimedwait(&set(&[SIGRT]), std::ptr::null_mut(), std::ptr::null()) }
             });
-            std::thread::sleep(Duration::from_millis(100));
+            thread_asleep(tid_rx.recv().unwrap());
             // SAFETY: plain calls.
             unsafe { kill(getpid(), SIGRT) };
             println!("waiter took {}", t.join().unwrap());
@@ -1452,14 +1482,18 @@ fn main() {
             block(&[SIGUSR1]);
             // SAFETY: a valid set.
             let fd = unsafe { signalfd(-1, &set(&[SIGUSR1]), 0) };
+            let (tid_tx, tid_rx) = std::sync::mpsc::channel();
             let reader = std::thread::spawn(move || {
+                tid_tx.send(gettid()).unwrap();
                 let mut b = [0u8; 128];
                 // SAFETY: a 128-byte buffer.
                 let r = unsafe { read(fd, b.as_mut_ptr().cast(), 128) };
                 (r, b[0])
             });
+            // Sent once the reader waits, and the main thread too.
+            thread_asleep(tid_rx.recv().unwrap());
             let pid = child(|| {
-                std::thread::sleep(Duration::from_millis(100));
+                parent_asleep();
                 // SAFETY: plain calls.
                 unsafe { kill(getppid(), SIGUSR1) };
                 0
@@ -1473,7 +1507,7 @@ fn main() {
             catch(SIGUSR1, 0);
             block(&[SIGUSR1]);
             let pid = child(|| {
-                std::thread::sleep(Duration::from_millis(100));
+                parent_asleep();
                 // SAFETY: plain calls.
                 unsafe { kill(getppid(), SIGUSR1) };
                 0

@@ -279,6 +279,23 @@ fn text(p: &str) -> String {
         .unwrap_or_else(|e| format!("<{}>", name(e.raw_os_error().unwrap_or(0))))
 }
 
+/// Wait until thread `tid` of this process sleeps in a blocking call, as
+/// its `/proc/self/task/<tid>/stat` shows (state `S`), for up to 10 s;
+/// then fail with what it showed.
+fn thread_asleep(tid: i32) {
+    let at = format!("/proc/self/task/{tid}/stat");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let stat = text(&at);
+        // The state follows the name, in parentheses.
+        if stat.rsplit_once(") ").and_then(|(_, rest)| rest.get(..1)) == Some("S") {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "thread {tid} never waits: {stat:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// The names `getdents64` gives for `fd`, `size` bytes at a time, until
 /// there are `max` or more.
 fn dents(fd: i32, size: usize, max: usize) -> Vec<String> {
@@ -814,20 +831,23 @@ fn main() {
                 if fork() == 0 {
                     syscall(154, 0, 0);
                     signal(10, on_alarm as extern "C" fn(i32) as usize);
-                    let mut ready = [0i32; 2];
+                    let (mut ready, mut sent) = ([0i32; 2], [0i32; 2]);
                     pipe2(ready.as_mut_ptr(), 0);
+                    pipe2(sent.as_mut_ptr(), 0);
                     let outside = fork();
                     if outside == 0 {
-                        // Ended by the signal's default action if it comes.
+                        // Ended by the signal's default action if it comes,
+                        // before the word that the signals were sent.
                         signal(10, 0);
                         write(ready[1], b"r".as_ptr().cast(), 1);
-                        usleep(500_000);
+                        read(sent[0], (&raw mut b).cast(), 1);
                         _exit(0);
                     }
                     read(ready[0], (&raw mut b).cast(), 1);
                     restrict(0, 2, &[]);
                     let group = syscall(129, 0, 10);
                     let every = syscall(129, -1, 10);
+                    write(sent[1], b"s".as_ptr().cast(), 1);
                     let mut status = 0;
                     waitpid(outside, &mut status, 0);
                     println!(
@@ -1984,11 +2004,13 @@ fn main() {
                 let mut sv = [0i32; 2];
                 socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv.as_mut_ptr());
                 let r = sv[1];
+                let (tid_tx, tid_rx) = std::sync::mpsc::channel();
                 let waiting = std::thread::spawn(move || {
+                    tid_tx.send(syscall(178) as i32).unwrap();
                     let mut b = [0u8; 16];
                     read(r, b.as_mut_ptr().cast(), 16)
                 });
-                std::thread::sleep(std::time::Duration::from_millis(200));
+                thread_asleep(tid_rx.recv().unwrap());
                 let child = fork();
                 if child == 0 {
                     alarm(10);

@@ -68,6 +68,9 @@ int munmap(void *addr, size_t len);
 int pthread_kill(unsigned long t, int sig);
 unsigned long pthread_self(void);
 int usleep(unsigned us);
+int snprintf(char *s, size_t n, const char *fmt, ...);
+int open(const char *path, int flags, ...);
+int close(int fd);
 long ptrace(int req, int pid, void *addr, void *data);
 int kill(int pid, int sig);
 struct iovec {
@@ -321,29 +324,69 @@ static unsigned long restart_reader;
 static atomic_int spin_flag;
 static atomic_uint_least64_t usr2_pc;
 
+/* A signal that lands in the spin ends it, and its pc is kept; one that
+ * comes before the spin began is let go. */
 static void on_usr2(int sig, void *si, void *ctx) {
     (void)sig;
     (void)si;
-    atomic_store(&usr2_pc, UC_PC(ctx));
-    atomic_store(&spin_flag, 1);
+    uint64_t pc = UC_PC(ctx), spin = (uint64_t)at(code, jl_spin);
+    if (pc >= spin && pc < spin + 12) {
+        atomic_store(&usr2_pc, pc);
+        atomic_store(&spin_flag, 1);
+    }
 }
 
-/* Lands a signal on the spinning thread. */
+/* Lands a signal on the spinning thread: sent again until one lands in
+ * the spin, for up to ten seconds, then the spin is ended without. */
 static void *nudger(void *arg) {
     (void)arg;
-    usleep(50000);
-    pthread_kill(restart_reader, SIGUSR2);
+    for (int i = 0; i < 10000 && !atomic_load(&spin_flag); i++) {
+        pthread_kill(restart_reader, SIGUSR2);
+        usleep(1000);
+    }
+    atomic_store(&spin_flag, 1);
     return 0;
 }
 
 static int restart_pipe[2];
 
-/* Interrupts the reader's call, then gives it something to read. */
+/* Whether thread `tid` of this process sleeps, as its stat shows (state
+ * 'S'), within ten seconds. */
+static int asleep(int tid) {
+    char path[64], buf[512];
+    snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
+    for (int i = 0; i < 10000; i++) {
+        int fd = open(path, 0);
+        long n = fd < 0 ? -1 : read(fd, buf, sizeof buf - 1);
+        if (fd >= 0) {
+            close(fd);
+        }
+        if (n > 0) {
+            buf[n] = 0;
+            char *paren = 0;
+            for (char *c = buf; *c; c++) {
+                if (*c == ')') {
+                    paren = c;
+                }
+            }
+            if (paren && paren[1] == ' ' && paren[2] == 'S') {
+                return 1;
+            }
+        }
+        usleep(1000);
+    }
+    return 0;
+}
+
+/* Interrupts the reader's call once it waits in it (the main thread
+ * asleep), then, once the handler has run, gives it something to read. */
 static void *interrupter(void *arg) {
     (void)arg;
-    usleep(100000);
+    asleep(getpid());
     pthread_kill(restart_reader, SIGUSR1);
-    usleep(100000);
+    for (int i = 0; i < 10000 && !atomic_load(&usr1_pc); i++) {
+        usleep(1000);
+    }
     write(restart_pipe[1], "j", 1);
     return 0;
 }

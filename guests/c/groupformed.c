@@ -29,9 +29,13 @@ int pthread_create(unsigned long *t, const void *attr, void *(*fn)(void *), void
 int pthread_join(unsigned long t, void **ret);
 int memcmp(const void *a, const void *b, unsigned long n);
 int usleep(unsigned us);
+int snprintf(char *s, unsigned long n, const char *fmt, ...);
+int open(const char *path, int flags, ...);
+int close(int fd);
 void _exit(int c) __attribute__((noreturn));
 
 #define SYS_futex 98
+#define SYS_gettid 178
 #define FUTEX_WAIT 0
 #define FUTEX_WAKE 1
 #define CLONE_VM 0x100
@@ -44,6 +48,7 @@ void _exit(int c) __attribute__((noreturn));
 static char stack1[1 << 16] __attribute__((aligned(16)));
 static char stack2[1 << 16] __attribute__((aligned(16)));
 static volatile unsigned word;
+/* The waiter's thread id, set as it goes to wait. */
 static volatile int waiting;
 static int pipe_fds[2];
 static char *volatile into;
@@ -52,10 +57,34 @@ static char *volatile into;
  * seconds of tries). */
 static void *waiter(void *arg) {
     (void)arg;
-    waiting = 1;
+    waiting = (int)syscall(SYS_gettid);
     long ts[2] = {15, 0};
     long r = syscall(SYS_futex, &word, FUTEX_WAIT, 0, ts, 0, 0);
     return (void *)(long)(r == 0);
+}
+
+/* Whether thread `tid` of this process sleeps, as its stat shows (state
+ * 'S'), within ten seconds. */
+static int asleep(int tid) {
+    char path[64], buf[512];
+    snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
+    for (int i = 0; i < 10000; i++) {
+        int fd = open(path, 0);
+        long n = fd < 0 ? -1 : read(fd, buf, sizeof buf - 1);
+        if (fd >= 0)
+            close(fd);
+        if (n > 0) {
+            buf[n] = 0;
+            char *paren = 0;
+            for (char *c = buf; *c; c++)
+                if (*c == ')')
+                    paren = c;
+            if (paren && paren[1] == ' ' && paren[2] == 'S')
+                return 1;
+        }
+        usleep(1000);
+    }
+    return 0;
 }
 
 /* Whether a wake of the word wakes one within ten seconds, tried until
@@ -122,11 +151,11 @@ int main(void) {
         return 3;
     while (!waiting)
         ;
-    /* Time for it to fall asleep in its wait before the clone, as it
-     * does on a host not overloaded. Nothing here can see it asleep; the
-     * partner's wake is tried until it wakes one, so a wait that began
-     * later still ends. */
-    usleep(200000);
+    /* The clone comes once the waiter sleeps in its wait, as its stat
+     * shows it. Were it not seen asleep, the partner's wake is still
+     * tried until it wakes one, so a wait that begins later ends too. */
+    if (!asleep(waiting))
+        printf("the waiter not seen asleep in 10 s\n");
     into = before;
     int st = run_partner(stack1, (void *)1);
     void *woken = 0;

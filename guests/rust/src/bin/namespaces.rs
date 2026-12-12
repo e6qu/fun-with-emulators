@@ -297,6 +297,38 @@ fn proc_ppid(pid: i32) -> i32 {
         .unwrap_or(-1)
 }
 
+/// The state letter the `stat` file at `at` shows (`?` for none).
+fn state_at(at: &str) -> u8 {
+    let stat = std::fs::read_to_string(at).unwrap_or_default();
+    // The state follows the name, in parentheses.
+    stat.rsplit_once(") ").and_then(|(_, rest)| rest.bytes().next()).unwrap_or(b'?')
+}
+
+/// Wait until `done` holds, for up to 10 s; past that, say what was waited
+/// for and go on.
+fn await_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        if std::time::Instant::now() > deadline {
+            eprintln!("not seen in 10 s: {what}");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Whether every thread of this process but the main one sleeps in a
+/// blocking call, as `/proc/self/task` shows them (state `S`).
+fn other_threads_asleep() -> bool {
+    // SAFETY: a plain call.
+    let main = unsafe { getpid() }.to_string();
+    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else { return false };
+    tasks.filter_map(Result::ok).all(|t| {
+        let tid = t.file_name().to_string_lossy().into_owned();
+        tid == main || state_at(&format!("/proc/self/task/{tid}/stat")) == b'S'
+    })
+}
+
 fn errno() -> i32 {
     // SAFETY: musl's errno location for this thread.
     unsafe { *__errno_location() }
@@ -1412,7 +1444,7 @@ fn main() {
                 let parent = read_i32(report[0]);
                 // The orphan ends once the threads wait; this one too, with
                 // SIGCHLD blocked.
-                usleep(200_000);
+                await_until("the other threads asleep", other_threads_asleep);
                 write_i32(go[1], 0);
                 let mut p = [res[0], 1];
                 let polled = poll(&mut p, 1, 5000);
@@ -1451,10 +1483,13 @@ fn main() {
                 let mut go = [0i32; 2];
                 pipe(go.as_mut_ptr());
                 GO.store(go[0], std::sync::atomic::Ordering::SeqCst);
-                // It ends a while after told, once the wait has begun.
+                // It ends once told and the wait has begun: its parent (the
+                // subreaper, which tells it just before) asleep.
                 let (_, g) = orphan(report, || {
                     read_i32(GO.load(std::sync::atomic::Ordering::SeqCst));
-                    usleep(100_000);
+                    await_until("the subreaper asleep", || {
+                        state_at(&format!("/proc/{}/stat", getppid())) == b'S'
+                    });
                     7
                 });
                 let parent = read_i32(report[0]);
@@ -1638,8 +1673,10 @@ fn main() {
                 }
                 let x = read_i32(report[0]);
                 kill(x, SIGKILL);
-                // Its parent lives on a moment, then ends without waiting.
-                usleep(100_000);
+                // Its parent lives on until it is a zombie, then ends
+                // without waiting.
+                let at = format!("/proc/{x}/stat");
+                await_until("the killed child a zombie", || state_at(&at) == b'Z');
                 write_i32(go[1], 1);
                 let mut status = 0;
                 waitpid(p, &mut status, 0);
