@@ -590,7 +590,11 @@ flowchart TD
     returns through the gate. A thread's `exit` ends it with every host
     signal blocked.
   - `wait4`, `waitid` and the IPC waits wait without the kernel lock, as
-    the trap runs them.
+    the trap runs them. A wait for a host child looks with `WNOHANG`, then
+    waits on the thread's kqueue of `SIGCHLD`s (`EVFILT_SIGNAL`) and its
+    wake pipe, so a signal for the guest ends it however soon it lands;
+    where the host sends no `SIGCHLD` for what is waited for (ignored, or
+    a stop under `SA_NOCLDSTOP`) it looks again each 20 ms.
   - The gate returns straight to the guest only when the call changed
     nothing but `x0` and the mask and nothing is to be delivered.
   - After an `rt_sigreturn` with nothing to deliver, the gate leaves
@@ -3097,8 +3101,9 @@ mark what holds in one backend only.
   completing) might or might not reach the child.
 - In a fork child: a timerfd descriptor duplicated with `dup` is gone
   (only the original number is rebuilt); a timerfd's expiries are counted
-  for parent and child apart; the signals moved onto signalfds are the
-  child's own copy while the signalfds' readiness pipes are shared.
+  for parent and child apart; a signalfd gets a readiness pipe of its own,
+  so its status flags (`O_NONBLOCK`) are no longer shared with the
+  parent's.
 - VM: a fork that fails after spawning its child can have that child
   reaped by another thread's `wait4(-1)`.
 - `clone3` chooses no pid in the initial pid namespace (`EPERM`) nor a
