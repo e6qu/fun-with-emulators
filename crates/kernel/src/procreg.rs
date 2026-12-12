@@ -1917,7 +1917,12 @@ pub fn zombie_info(pid: HostPid) -> Option<Kinfo> {
 /// Whether host process `p` is alive (not ended, nor a zombie) and the one
 /// that started then.
 pub fn alive(p: Proc) -> bool {
-    host_info(p.0).is_some_and(|(start, _, zombie)| start == p.1 && !zombie)
+    match host_info(p.0) {
+        Some((start, _, zombie)) => start == p.1 && !zombie,
+        // There, but its start time not to be read: taken for the one
+        // named, not for gone.
+        None => crate::host::probe(p.0).exists(),
+    }
 }
 
 /// [`alive`] of a process kept as bare numbers (a pid and a start time)
@@ -1959,8 +1964,20 @@ pub fn host_info(pid: HostPid) -> Option<(u64, i32, bool)> {
         }
         // The host tells nothing that way of a zombie, nor of a process
         // still ending (its descriptors not yet closed, so not gone): its
-        // `kinfo_proc`.
-        kinfo(pid).map(|k| (k.start, k.ppid, k.state == 5))
+        // `kinfo_proc`. Asked again while the host says the process is
+        // there: on a loaded host both looks can fail for a live one,
+        // which would be taken for gone.
+        for _ in 0..8 {
+            if let Some(k) = kinfo(pid) {
+                return Some((k.start, k.ppid, k.state == 5));
+            }
+            if crate::host::probe(pid) == crate::host::Probe::Gone {
+                return None;
+            }
+            // SAFETY: a plain host call.
+            unsafe { libc::sched_yield() };
+        }
+        None
     }
     #[cfg(not(target_os = "macos"))]
     {
