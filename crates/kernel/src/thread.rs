@@ -348,6 +348,46 @@ fn forget_wait_pipes() {
     }
 }
 
+/// `poll` of `fds` for up to `ms` milliseconds (-1: without bound), ended
+/// as well by any wake of this thread (its wake pipe written: a signal of
+/// the guest's or of fwe's own, as a tracee's stop is told): `Ok(0)` then,
+/// the wake spent; `Err(EINTR)` for a signal for the guest. For a wait whose
+/// caller looks again on every wake ([`wait_ready`] waits on through those
+/// that are not the guest's). A wake that came before the call ends it at
+/// once: it is spent only after the poll that saw it.
+pub fn wait_ready_or_woken(fds: &mut [libc::pollfd], ms: i32) -> Result<i32, i32> {
+    if wait_ends() {
+        return Err(fwe_abi::errno::EINTR);
+    }
+    let Some((wake, _)) = wait_pipe() else {
+        // No wake pipe: looked at again each 20 ms.
+        return wait_ready(fds, if (0..20).contains(&ms) { ms } else { 20 });
+    };
+    let mut all: Vec<libc::pollfd> = fds.to_vec();
+    all.push(libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 });
+    // SAFETY: a valid array of `all.len()` entries.
+    let n = unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, ms) };
+    if n < 0 && !crate::host::last_errno().is(libc::EINTR) {
+        return Err(crate::host::errno_to_linux(crate::host::last_errno()));
+    }
+    if all.last().is_some_and(|p| p.revents != 0) {
+        let mut b = [0u8; 64];
+        // SAFETY: the thread's own non-blocking pipe and a buffer of its length.
+        while unsafe { libc::read(wake, b.as_mut_ptr().cast(), b.len()) } > 0 {}
+        wake_others_if_asked(crate::host::WAKE_SIGNAL);
+        crate::signal::drain_to_signalfd();
+    }
+    if wait_ends() {
+        return Err(fwe_abi::errno::EINTR);
+    }
+    let mut ready = 0;
+    for (f, a) in fds.iter_mut().zip(all.iter()) {
+        f.revents = a.revents;
+        ready += i32::from(a.revents != 0);
+    }
+    Ok(ready)
+}
+
 /// `poll` of `fds` for up to `ms` milliseconds (-1: without bound); see
 /// [`wait_ready_ns`].
 pub fn wait_ready(fds: &mut [libc::pollfd], ms: i32) -> Result<i32, i32> {

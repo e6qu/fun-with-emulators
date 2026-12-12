@@ -1194,6 +1194,9 @@ fn sigchld_queue() -> Result<i32, i32> {
 /// records no `SIGCHLD` for what is waited for (one ignored; stops or
 /// continues waited for under `SA_NOCLDSTOP`), it looks again each 20 ms.
 fn wait_for_child<T>(host_options: i32, mut look: impl FnMut() -> Option<T>) -> Result<T, i32> {
+    // A process that began to trace while it waited (a child's
+    // `PTRACE_TRACEME`, its stop told by a wake) ends the wait (`EINTR`),
+    // for its caller to wait as a tracer.
     let kq = sigchld_queue()?;
     let signalless = host::sigchld_ignored()
         || host_options & (libc::WUNTRACED | libc::WCONTINUED) != 0 && host::sigchld_nocldstop();
@@ -1201,8 +1204,11 @@ fn wait_for_child<T>(host_options: i32, mut look: impl FnMut() -> Option<T>) -> 
         if let Some(r) = look() {
             return Ok(r);
         }
+        if fwe_kernel::ptrace::tracing() {
+            return Err(errno::EINTR);
+        }
         let mut pfd = [libc::pollfd { fd: kq, events: libc::POLLIN, revents: 0 }];
-        thread::wait_ready(&mut pfd, if signalless { 20 } else { -1 })?;
+        thread::wait_ready_or_woken(&mut pfd, if signalless { 20 } else { -1 })?;
         // SAFETY: an all-zero kevent is a valid out-parameter.
         let mut out: libc::kevent = unsafe { std::mem::zeroed() };
         let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
@@ -1350,6 +1356,15 @@ pub fn do_waitid(regs: &Regs) -> i64 {
     // Ends alone are the host's to report (see `do_wait4`).
     if !reaper::active() && options & (w::WSTOPPED | w::WCONTINUED) == 0 {
         let r = waitid_host(idtype, id, host_options, infop, options);
+        // A child that began to be traced while this waited (see
+        // `do_wait4`).
+        if r == err(errno::EINTR) && fwe_kernel::ptrace::tracing() {
+            let r = waitid_tracer(idtype, id, tracee, host_options, infop, options);
+            if nonblock && r == 0 {
+                return err(errno::EAGAIN);
+            }
+            return if r < 0 { r } else { zero_rusage() };
+        }
         if nonblock && r == 0 {
             return err(errno::EAGAIN);
         }
