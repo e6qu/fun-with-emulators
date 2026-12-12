@@ -101,7 +101,46 @@ fn mark_copied_pages() {
         use std::fmt::Write;
         unsafe extern "C" {
             static mach_task_self_: libc::mach_port_t;
+            fn _dyld_get_image_header(index: u32) -> *const MachHeader64;
+            fn _dyld_get_image_vmaddr_slide(index: u32) -> isize;
         }
+        /// `struct mach_header_64` (`<mach-o/loader.h>`).
+        #[repr(C)]
+        #[expect(dead_code, reason = "laid out as the host's, read in part")]
+        struct MachHeader64 {
+            magic: u32,
+            cputype: i32,
+            cpusubtype: i32,
+            filetype: u32,
+            ncmds: u32,
+            sizeofcmds: u32,
+            flags: u32,
+            reserved: u32,
+        }
+        /// `struct load_command`.
+        #[repr(C)]
+        struct LoadCommand {
+            cmd: u32,
+            cmdsize: u32,
+        }
+        /// `struct segment_command_64`.
+        #[repr(C)]
+        #[expect(dead_code, reason = "laid out as the host's, read in part")]
+        struct SegmentCommand64 {
+            cmd: u32,
+            cmdsize: u32,
+            segname: [u8; 16],
+            vmaddr: u64,
+            vmsize: u64,
+            fileoff: u64,
+            filesize: u64,
+            maxprot: i32,
+            initprot: i32,
+            nsects: u32,
+            flags: u32,
+        }
+        const LC_SEGMENT_64: u32 = 0x19;
+        const VM_PROT_WRITE: i32 = 0x2;
         const MINCORE_COPIED: libc::c_char = 0x40;
         // SAFETY: a plain host call.
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
@@ -125,15 +164,15 @@ fn mark_copied_pages() {
         // SAFETY: the main image's header, mapped for the process's life;
         // its load commands follow it, `sizeofcmds` bytes.
         let (base, ours) = unsafe {
-            let h = libc::_dyld_get_image_header(0) as *const libc::mach_header_64;
-            let slide = libc::_dyld_get_image_vmaddr_slide(0) as u64;
-            let mut at = (h as *const u8).add(size_of::<libc::mach_header_64>());
+            let h = _dyld_get_image_header(0);
+            let slide = _dyld_get_image_vmaddr_slide(0) as u64;
+            let mut at = (h as *const u8).add(size_of::<MachHeader64>());
             let mut segs = Vec::new();
             for _ in 0..(*h).ncmds {
-                let lc = &*(at as *const libc::load_command);
-                if lc.cmd == libc::LC_SEGMENT_64 {
-                    let seg = &*(at as *const libc::segment_command_64);
-                    if seg.initprot & libc::VM_PROT_WRITE != 0 {
+                let lc = &*(at as *const LoadCommand);
+                if lc.cmd == LC_SEGMENT_64 {
+                    let seg = &*(at as *const SegmentCommand64);
+                    if seg.initprot & VM_PROT_WRITE != 0 {
                         let start = seg.vmaddr.wrapping_add(slide);
                         segs.push((start, start + seg.vmsize));
                     }
