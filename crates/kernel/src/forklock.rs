@@ -289,16 +289,28 @@ mod tests {
             }
             let rel = at.strip_prefix(&src).unwrap().with_extension("");
             let module = rel.to_string_lossy().trim_end_matches("/mod").replace('/', "::");
+            if at.file_name().is_some_and(|n| n == "tests.rs") {
+                continue;
+            }
             let text = std::fs::read_to_string(&at).unwrap();
-            // The module's own code, not its tests.
-            let end = ["\n#[cfg(test)]\nmod ", "\n#[cfg(all(test"]
-                .iter()
-                .filter_map(|m| text.find(m))
-                .min()
-                .unwrap_or(text.len());
             let own = text[text.find("fn fork_locks").unwrap_or(text.len())..].to_string();
-            let lines: Vec<&str> = text[..end].lines().collect();
+            let lines: Vec<&str> = text.lines().collect();
+            // The module's own code, not its tests: a top-level item under
+            // a `cfg` naming `test` is skipped to its closing brace.
+            let mut in_test = false;
             for (i, line) in lines.iter().enumerate() {
+                if line.starts_with("#[cfg(") && line.contains("test") && !line.contains("not(test")
+                {
+                    in_test = true;
+                }
+                if in_test {
+                    // Its end: a closing brace, or a one-line item.
+                    let top = !line.starts_with([' ', '#', '/']);
+                    if *line == "}" || top && line.ends_with(';') {
+                        in_test = false;
+                    }
+                    continue;
+                }
                 let l = line.trim_start();
                 let l =
                     l.strip_prefix("pub(crate) ").or_else(|| l.strip_prefix("pub ")).unwrap_or(l);
