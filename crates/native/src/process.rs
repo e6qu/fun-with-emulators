@@ -1191,12 +1191,11 @@ fn sigchld_queue() -> Result<i32, i32> {
 /// is followed by a wait for the next `SIGCHLD` ([`sigchld_queue`]) or a
 /// signal for the guest, which ends the wait with `Err` (a Linux errno)
 /// however soon it lands, as Linux's `wait` is interrupted. Where the host
-/// might record no `SIGCHLD` for what is waited for (one not caught; stops
-/// or continues waited for under `SA_NOCLDSTOP`), it looks again each
-/// 20 ms.
+/// records no `SIGCHLD` for what is waited for (one ignored; stops or
+/// continues waited for under `SA_NOCLDSTOP`), it looks again each 20 ms.
 fn wait_for_child<T>(host_options: i32, mut look: impl FnMut() -> Option<T>) -> Result<T, i32> {
     let kq = sigchld_queue()?;
-    let signalless = !host::sigchld_caught()
+    let signalless = host::sigchld_ignored()
         || host_options & (libc::WUNTRACED | libc::WCONTINUED) != 0 && host::sigchld_nocldstop();
     loop {
         if let Some(r) = look() {
