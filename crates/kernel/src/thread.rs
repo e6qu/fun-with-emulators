@@ -208,10 +208,23 @@ pub fn init_main_left(pid: i32, cleared: bool) {
 /// watch the pipe beside the guest's descriptors ([`wait_ready`]): a
 /// signal that lands after such a wait looked for pending signals, and
 /// before the host wait began, still ends it. Kept without a lock: the
-/// handler reads it.
-static WAIT_PIPES: [(AtomicU64, AtomicI32, AtomicI32, AtomicI32); 256] =
+/// handler reads it. Only the slots ever taken are looked at
+/// ([`WAIT_HIGH`]).
+static WAIT_PIPES: [(AtomicU64, AtomicI32, AtomicI32, AtomicI32); WAIT_SLOTS] =
     [const { (AtomicU64::new(0), AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1)) };
-        256];
+        WAIT_SLOTS];
+
+const WAIT_SLOTS: usize = 4096;
+
+/// How many of [`WAIT_PIPES`]'s slots were ever taken: those above were
+/// never written, and are never read (a fork child's every page read is a
+/// fault). Raised before a slot is taken.
+static WAIT_HIGH: AtomicUsize = AtomicUsize::new(0);
+
+/// The slots of [`WAIT_PIPES`] ever taken.
+fn wait_pipes() -> &'static [(AtomicU64, AtomicI32, AtomicI32, AtomicI32)] {
+    &WAIT_PIPES[..WAIT_HIGH.load(Ordering::SeqCst)]
+}
 
 fn self_id() -> u64 {
     // SAFETY: pthread_self cannot fail; async-signal-safe.
@@ -223,7 +236,8 @@ fn self_id() -> u64 {
 /// no pipe can be made).
 fn wait_pipe() -> Option<(i32, i32)> {
     let me = self_id();
-    if let Some((_, r, _, tq)) = WAIT_PIPES.iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me) {
+    if let Some((_, r, _, tq)) = wait_pipes().iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me)
+    {
         let r = r.load(Ordering::SeqCst);
         return (r >= 0).then(|| (r, tq.load(Ordering::SeqCst)));
     }
@@ -242,7 +256,11 @@ fn wait_pipe() -> Option<(i32, i32)> {
         return None;
     };
     let timer = wait_timer();
-    for (t, rs, ws, tq) in &WAIT_PIPES {
+    for (i, (t, rs, ws, tq)) in WAIT_PIPES.iter().enumerate() {
+        if t.load(Ordering::SeqCst) != 0 {
+            continue;
+        }
+        WAIT_HIGH.fetch_max(i + 1, Ordering::SeqCst);
         if t.compare_exchange(0, me, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
             rs.store(r, Ordering::SeqCst);
             ws.store(w, Ordering::SeqCst);
@@ -265,7 +283,7 @@ fn wait_pipe() -> Option<(i32, i32)> {
 /// wake pipe. Async-signal-safe.
 pub fn poke_wait() {
     let me = self_id();
-    if let Some((_, _, w, _)) = WAIT_PIPES.iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me) {
+    if let Some((_, _, w, _)) = wait_pipes().iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me) {
         let saved = crate::host::last_errno();
         // SAFETY: one byte to the thread's own pipe; a full pipe is woken
         // already.
@@ -277,7 +295,8 @@ pub fn poke_wait() {
 /// The calling thread's wake pipe goes, as it exits.
 fn drop_wait_pipe() {
     let me = self_id();
-    if let Some((t, r, w, tq)) = WAIT_PIPES.iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me) {
+    if let Some((t, r, w, tq)) = wait_pipes().iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me)
+    {
         // SAFETY: the thread's own pipe and kqueue, no longer used.
         unsafe {
             libc::close(r.swap(-1, Ordering::SeqCst));
@@ -294,7 +313,7 @@ fn drop_wait_pipe() {
 /// The threads' wake pipes, which a fork child does not keep
 /// ([`forget_wait_pipes`] closes them).
 pub(crate) fn own_fds(out: &mut Vec<i32>) {
-    for (t, r, w, _) in &WAIT_PIPES {
+    for (t, r, w, _) in wait_pipes() {
         if t.load(Ordering::SeqCst) != 0 {
             out.extend(
                 [r.load(Ordering::SeqCst), w.load(Ordering::SeqCst)]
@@ -310,7 +329,7 @@ pub(crate) fn own_fds(out: &mut Vec<i32>) {
 /// own when it next waits. (Their timer kqueues the host did not pass on;
 /// their numbers are only forgotten.)
 fn forget_wait_pipes() {
-    for (t, r, w, tq) in &WAIT_PIPES {
+    for (t, r, w, tq) in wait_pipes() {
         if t.swap(0, Ordering::SeqCst) != 0 {
             // SAFETY: inherited descriptors of fwe's, no longer used here.
             unsafe {
@@ -367,15 +386,23 @@ pub fn wait_ready_urgent_ns(
     use std::time::{Duration, Instant};
     let deadline = (ns >= 0).then(|| Instant::now() + Duration::from_nanos(ns as u64));
     let Some((wake, timer)) = wait_pipe() else {
-        let ms =
-            if ns < 0 { -1 } else { (ns as u64).div_ceil(1_000_000).min(i32::MAX as u64) as i32 };
-        // SAFETY: a valid array of `fds.len()` entries.
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
-        return if n < 0 {
-            Err(crate::host::errno_to_linux(crate::host::last_errno()))
-        } else {
-            Ok((n, Vec::new()))
-        };
+        // A thread with no wake pipe (every slot taken, or no pipe to be
+        // had) looks for a signal for the guest each 20 ms of its wait.
+        loop {
+            if wait_ends() {
+                return Err(fwe_abi::errno::EINTR);
+            }
+            let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            let ms = left.map_or(20, |l| l.as_millis().min(20) as i32);
+            // SAFETY: a valid array of `fds.len()` entries.
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+            if n < 0 && !crate::host::last_errno().is(libc::EINTR) {
+                return Err(crate::host::errno_to_linux(crate::host::last_errno()));
+            }
+            if n > 0 || left.is_some_and(|l| l.is_zero()) {
+                return Ok((n.max(0), Vec::new()));
+            }
+        }
     };
     // Nothing is ready until the host says so (whatever the caller's
     // `revents` held).
@@ -498,7 +525,7 @@ pub fn poke_fd() -> i32 {
         return -1;
     }
     let me = self_id();
-    WAIT_PIPES
+    wait_pipes()
         .iter()
         .find(|(t, ..)| t.load(Ordering::SeqCst) == me)
         .map_or(-1, |(_, _, w, _)| w.load(Ordering::SeqCst))
