@@ -12,9 +12,9 @@
 //! would on Linux. The guest making the page writable has the writes made
 //! first ([`protected`]), so that none lands on what the guest wrote.
 //!
-//! Which pages a run wrote is kept with the code's preparation
-//! (the backend's `prepare::keep_hot`): the next start of the same file writes those at once,
-//! as it prepares the code, and owes only the rest.
+//! Which pages a run wrote is kept with the code's preparation (the
+//! backend's `prepare::keep_hot`): the next start of the same file writes
+//! those at once, as it prepares the code, and owes only the rest.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering::*};
@@ -70,8 +70,8 @@ fn page() -> u64 {
 /// Owe `writes` to the pages they fall in, which the caller has prepared
 /// otherwise; their protections are set once the mapping's are
 /// ([`protected`]). They are of the code from `start` whose preparation
-/// is kept under `key`.
-/// `kept` are the pages its kept preparation lists already.
+/// is kept under `key`; `kept` are the pages that preparation lists
+/// already.
 pub fn owe(writes: Vec<Write>, key: &[u8], start: u64, kept: &[u64]) {
     let page = page();
     let mut pg = pages();

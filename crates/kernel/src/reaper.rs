@@ -920,9 +920,10 @@ pub fn superseded(pid: i32) -> bool {
 
 /// Raise the `SIGCHLD` for adopted process `e`'s end: pending for the
 /// guest with the `siginfo` Linux gives a child's end, and the guest's
-/// threads woken, so the one that takes it does. It is not sent through the host: a `SIGCHLD` the host
-/// holds or is delivering would absorb it (standard signals are not queued
-/// twice), and the guest would hear of the orphan from neither.
+/// threads woken, so the one that takes it does. It is not sent through
+/// the host: a `SIGCHLD` the host holds or is delivering would absorb it
+/// (standard signals are not queued twice), and the guest would hear of
+/// the orphan from neither.
 fn raise(e: &Ended) {
     crate::trace::note_to_file(&format!("reaper: SIGCHLD for {} ({:#x})", e.pid, e.status));
     // An end is what Linux reports before the former parent's own.
@@ -1096,9 +1097,8 @@ mod watch {
     }
 
     /// The thread that waits for this process's children that are pid
-    /// namespaces' inits to end ([`init_child`]).
-    /// Its signals are blocked from its start
-    /// ([`crate::host::with_signals_blocked`]).
+    /// namespaces' inits to end ([`init_child`]). Its signals are blocked
+    /// from its start ([`crate::host::with_signals_blocked`]).
     pub(super) fn inits(kq: i32) {
         // SAFETY: a zeroed kevent is a valid out-parameter.
         let mut evs: [libc::kevent; 8] = unsafe { std::mem::zeroed() };
@@ -1140,10 +1140,9 @@ mod watch {
         // with them all blocked ([`crate::host::with_signals_blocked`]).
         let me = me();
         let mut w = Watcher { kq, watched: HashSet::new(), stopped: Default::default() };
-        // This process's forks, and the host's SIGCHLD (a child of its own
-        // that ended, stopped or continued).
-        // And the signals it sends that can stop or continue a process
-        // ([`stop_signal_sent`]).
+        // This process's forks, the host's SIGCHLD (a child of its own that
+        // ended, stopped or continued), and the signals it sends that can
+        // stop or continue a process ([`stop_signal_sent`]).
         let own = [
             change(me.get(), libc::EVFILT_PROC, libc::EV_ADD | libc::EV_CLEAR, libc::NOTE_FORK),
             change(libc::SIGCHLD, libc::EVFILT_SIGNAL, libc::EV_ADD | libc::EV_CLEAR, 0),

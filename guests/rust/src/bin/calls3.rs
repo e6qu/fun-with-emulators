@@ -3,12 +3,12 @@
 //! (a child's record); dnotify (two watches signalling one real-time
 //! signal, each carrying its descriptor); real-time signals queued, each
 //! with its value; `file_setattr` and `file_getattr`; the security modules
-//! listed; `sync` and `syncfs`; a trailing slash on a file; and a message
-//! queue's id chosen by `kernel.msg_next_id`; and a child's memory read
-//! and written by its parent (`process_vm_readv`, `process_vm_writev`);
-//! and a Landlock domain that lets a child read under one directory only;
-//! and a port below 1024 on loopback addresses, bound as root. It prints
-//! what it observed.
+//! listed; `sync` and `syncfs`; a trailing slash on a file; a message
+//! queue's id chosen by `kernel.msg_next_id`; a child's memory read and
+//! written by its parent (`process_vm_readv`, `process_vm_writev`); a
+//! Landlock domain that lets a child read under one directory only; and a
+//! port below 1024 on loopback addresses, bound as root. It prints what it
+//! observed.
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.
@@ -154,6 +154,7 @@ extern "C" fn on_dnotify(_: i32, info: *mut SigInfo, _: *mut c_void) {
 }
 
 fn main() {
+    // SAFETY: getpid takes nothing and cannot fail.
     let dir = format!("/tmp/fwe-calls3-{}", unsafe { getpid() });
     std::fs::create_dir_all(&dir).unwrap();
     // SAFETY: plain calls into the C library and the kernel throughout,

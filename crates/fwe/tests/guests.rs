@@ -273,8 +273,8 @@ fn sample_process(pid: i32, command: &str, frames: &str) {
 const MEMORY_FLOOR: i64 = 20;
 
 /// Above this share of the host's memory wired (percent), likewise: wired
-/// memory is never compressed or paged out, and it grew so before each of
-/// the host panics fwe's data objects once caused.
+/// memory is never compressed or paged out, and a host with this much
+/// wired can panic.
 const WIRED_CEILING: i64 = 50;
 
 /// Why the host is too short of memory to run a guest, if it is.
@@ -1029,8 +1029,7 @@ fn reads_synthetic_proc() {
 
 /// epoll: a guest registers a pipe's read end for EPOLLIN, writes a byte, and
 /// `epoll_pwait` returns exactly one event carrying EPOLLIN and the registered
-/// data word. Exercises the kqueue translation on macOS and passthrough on
-/// Linux end to end.
+/// data word (the kqueue translation).
 #[test]
 fn epoll_round_trip() {
     for name in ["epolltest", "epolltest-pie"] {
@@ -1040,8 +1039,8 @@ fn epoll_round_trip() {
 
 /// eventfd: a guest registers a non-blocking eventfd in epoll, confirms it is
 /// not ready at count 0, writes 5, sees epoll report it readable with the
-/// registered data, and reads the counter back as 5. Covers the pipe-backed
-/// counter emulation on macOS and passthrough on Linux.
+/// registered data, and reads the counter back as 5 (the pipe-backed
+/// counter).
 #[test]
 fn eventfd_through_epoll() {
     for name in ["eventfdtest", "eventfdtest-pie"] {
@@ -1050,8 +1049,7 @@ fn eventfd_through_epoll() {
 }
 
 /// timerfd: a guest arms a one-shot timer, blocks in `read`, and gets at least
-/// one expiration. Covers the kqueue-timer emulation on macOS and passthrough
-/// on Linux.
+/// one expiration (the kqueue timer).
 #[test]
 fn timerfd_fires() {
     for name in ["timerfdtest", "timerfdtest-pie"] {
@@ -1060,8 +1058,8 @@ fn timerfd_fires() {
 }
 
 /// sockets: a guest creates a connected AF_UNIX stream pair with `socketpair`
-/// and passes a message through it, exercising the socket syscall path end to
-/// end (socketpair on macOS applies the type flags and translates the family).
+/// and passes a message through it (fwe applies the type flags and
+/// translates the family).
 #[test]
 fn socketpair_message() {
     for name in ["socketpairtest", "socketpairtest-pie"] {
@@ -1070,7 +1068,7 @@ fn socketpair_message() {
 }
 
 /// synthetic directory listing: a guest opens `/proc` and finds the `cpuinfo`
-/// entry via `getdents64`, exercising the synthetic directory fd.
+/// entry via `getdents64`.
 #[test]
 fn lists_proc_directory() {
     for name in ["procdir", "procdir-pie"] {
@@ -1088,8 +1086,7 @@ fn virtual_credentials() {
 }
 
 /// signalfd: a guest blocks SIGUSR1, creates a signalfd for it, raises it, and
-/// reads the queued `signalfd_siginfo` back, exercising the virtual-signal to
-/// signalfd path end to end.
+/// reads the queued `signalfd_siginfo` back.
 #[test]
 fn signalfd_delivers() {
     for name in ["signalfdtest", "signalfdtest-pie"] {
@@ -1098,8 +1095,7 @@ fn signalfd_delivers() {
 }
 
 /// job control: a forked child starts a new session with `setsid` and confirms
-/// `getsid(0)` and `getpgid(0)` agree, exercising the session/process-group
-/// syscalls end to end.
+/// `getsid(0)` and `getpgid(0)` agree.
 #[test]
 fn session_and_process_groups() {
     for name in ["jobctl", "jobctl-pie"] {
@@ -1140,8 +1136,8 @@ fn pty_master_reads_what_a_hung_up_slave_left() {
 }
 
 /// fork and wait: a guest forks, the child exits 7, and the parent reaps it
-/// and exits with the child's decoded `WEXITSTATUS` — so a passing run (7)
-/// confirms the whole fork/exit/wait path and the Linux status encoding.
+/// and exits with the child's decoded `WEXITSTATUS` (7), which takes the
+/// Linux status encoding.
 #[test]
 fn fork_and_wait() {
     for name in ["forktest", "forktest-pie"] {
@@ -1198,7 +1194,7 @@ fn signal_handler_runs() {
 }
 
 /// The dynamic loader: a PIE executable names an interpreter via PT_INTERP;
-/// fwe loads the interpreter (from the rootfs) and hand control to it
+/// fwe loads the interpreter (from the rootfs) and hands control to it
 /// with AT_ENTRY pointing at the executable, which the interpreter jumps to.
 #[test]
 fn dynamic_loader_hands_off_to_interpreter() {
@@ -1225,10 +1221,11 @@ fn dynamic_loader_hands_off_to_interpreter() {
 /// call, a blocking call interrupted by a handler with `SA_RESTART`, a signal
 /// landing in the code, a tracer's view of a call made from it, a null
 /// check's fault seen at its instruction and resumed at a continuation, a
-/// `brk` seen at its instruction and stepped past, code patched and run, code copied and run, return
-/// addresses that are the code's own, threads running code another thread
-/// patches, threads writing data in a page of code they run, W^X toggling, a fork child running and changing code; and the
-/// program's memory reads back as it wrote it.
+/// `brk` seen at its instruction and stepped past, code patched and run,
+/// code copied and run, return addresses that are the code's own, threads
+/// running code another thread patches, threads writing data in a page of
+/// code they run, W^X toggling, a fork child running and changing code;
+/// and the program's memory reads back as it wrote it.
 #[test]
 fn jit_code_runs_as_the_program_wrote_it() {
     let prog = build_c("jitlab", Libc::Musl, true, true);
@@ -1984,10 +1981,10 @@ fn jit_code_survives_signals_faults_and_writes() {
 }
 
 /// Real dynamic linking, minimal case: a PIE with its own `_start` that calls
-/// `write` and `_exit` resolved from a genuine musl shared libc. This drives
-/// the real musl dynamic linker end to end — it maps and self-relocates,
-/// applies this program's jump-slot relocations against libc, sets up the
-/// thread pointer, and transfers control — with no C runtime in the way.
+/// `write` and `_exit` resolved from a genuine musl shared libc: musl's
+/// dynamic linker maps and relocates itself, applies this program's
+/// jump-slot relocations against libc, sets up the thread pointer and
+/// transfers control, with no C runtime in the way.
 #[test]
 fn dynamic_min_resolves_libc_symbols() {
     let prog = build_c_dynamic("dynmin", Libc::Musl, false);
@@ -2248,9 +2245,6 @@ fn a_stop_halts_every_thread_and_is_told_to_the_parent() {
     }
 }
 
-/// A program run on a pty of the test's, as a terminal runs it: in a
-/// session of its own with the pty as its controlling terminal. What it
-/// writes is read as it comes, and keys are typed into it.
 /// The threads of host process `pid`, each with its stack, as lldb reads
 /// them (as root, where `sudo` asks no password: CI's runners), for a
 /// failure's report.
@@ -2291,6 +2285,9 @@ fn waits_in_a_call(root: &Path, pid: u32) {
     }
 }
 
+/// A program run on a pty of the test's, as a terminal runs it: in a
+/// session of its own with the pty as its controlling terminal. What it
+/// writes is read as it comes, and keys are typed into it.
 struct OnAPty {
     master: std::fs::File,
     child: std::process::Child,
@@ -3010,8 +3007,8 @@ fn proc_pid_files_are_timed_at_the_process_start() {
 /// `vm.mmap_min_addr` is the lowest address a mapping can be at: natively
 /// 4 GiB, which macOS reserves on arm64. A fixed mapping below it is
 /// refused to a process without `CAP_SYS_RAWIO` and a hint below it not
-/// taken (`guests/c/mmapmin.c`), so gVisor's
-/// Sentry places its programs' memory where fwe can map it. To root, a
+/// taken (`guests/c/mmapmin.c`), so gVisor's Sentry places its programs'
+/// memory where fwe can map it. To root, a
 /// place there asked for with `MAP_FIXED_NOREPLACE` is mapped (Linux) or
 /// taken (`EEXIST`, natively), as LTP's `munmap04` expects as it looks for
 /// room.
@@ -3528,8 +3525,7 @@ fn a_link_to_a_file_fwe_makes_up_is_followed() {
 /// (guests/c/execkeep.c): an epoll set and its duplicate, a timerfd that
 /// expired meanwhile, an eventfd's count, a signalfd with its blocked
 /// signal pending, a file of `/proc` as it read when opened; loaded in
-/// place, and with a
-/// second thread alive, so fwe re-executes itself. The environment is the
+/// place, and with a second thread alive, so fwe re-executes itself. The environment is the
 /// one `execve` gave, without the entry the new fwe starts under. Linux
 /// prints the same.
 #[test]
@@ -4003,10 +3999,9 @@ fn timerfd_keeps_its_clock_and_schedule() {
 }
 
 /// Real dynamic linking, full startup: a normal `main` linked through musl's
-/// crt objects, using the heap and buffered stdio from the shared libc. Covers
-/// the complete path — `ld-musl` self-relocation, `crt` `_start`,
-/// `__libc_start_main`, `main`, then `malloc`/`printf` — against a genuine
-/// musl build, the way a real dynamically linked program starts.
+/// crt objects, using the heap and buffered stdio from the shared libc:
+/// `ld-musl` relocating itself, `crt` `_start`, `__libc_start_main`, `main`,
+/// then `malloc`/`printf`, as a dynamically linked program starts.
 #[test]
 fn dynamic_hello_runs_through_musl_startup() {
     let prog = build_c_dynamic("dynhello", Libc::Musl, true);
@@ -4023,7 +4018,7 @@ fn dynamic_hello_runs_through_musl_startup() {
 /// Real glibc dynamic linking, minimal case: a PIE with its own `_start`
 /// calling only `_exit` (a plain syscall wrapper, so no thread-control-block
 /// setup is needed). glibc's dynamic linker is a separate object from the
-/// shared libc, so this drives the path musl never did: load `ld-linux`, have
+/// shared libc, so this takes a path musl does not: load `ld-linux`, have
 /// it map `libc.so.6` itself at run time (translated through the section-aware
 /// `mmap` path, since libc.so.6's code segment also holds its symbol and
 /// string tables), resolve `_exit`, and hand off. The trace names where it
@@ -4044,10 +4039,6 @@ fn dynamic_glibc_exit_maps_shared_libc() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Real glibc dynamic linking, full startup: a normal `main` linked through
-/// glibc's crt objects, using the heap and buffered stdio from the shared
-/// libc. Covers the complete path — `ld-linux` maps and relocates `libc.so.6`,
-/// crt `_start`, `__libc_start_main` (thread-control-block and TLS setup),
 /// Code prepared once is mapped from its prepared image the next time, in
 /// the same root (the files unchanged): the program and its dynamic linker,
 /// which fwe loads, and glibc, which the dynamic linker maps; and the
@@ -4091,8 +4082,11 @@ fn code_runs_from_its_prepared_image_the_next_time() {
     );
 }
 
-/// `main`, then `malloc`/`printf` — against a genuine glibc, the way a Debian
-/// program starts.
+/// Real glibc dynamic linking, full startup: a normal `main` linked through
+/// glibc's crt objects, using the heap and buffered stdio from the shared
+/// libc: `ld-linux` maps and relocates `libc.so.6`, crt `_start`,
+/// `__libc_start_main` (thread-control-block and TLS setup), `main`, then
+/// `malloc`/`printf`, as a Debian program starts.
 #[test]
 fn dynamic_glibc_hello_runs_through_libc_startup() {
     let prog = build_c_dynamic("dynhello", Libc::Glibc, true);
@@ -4337,9 +4331,8 @@ fn hv_mmap_takes_a_free_hint() {
 }
 
 /// Real Debian coreutils: unmodified glibc programs from a Debian rootfs run
-/// and produce correct output. These are genuine distribution binaries, not
-/// built here — the whole chain (glibc dynamic linking, process startup, file
-/// and terminal syscalls, exit status) has to work for them to behave.
+/// and produce correct output, which takes glibc dynamic linking, process
+/// startup, file and terminal calls and the exit status.
 #[test]
 fn debian_coreutils_true_and_false_exit_status() {
     assert_eq!(run_debian("true", &[], &[]).status.code(), Some(0));
@@ -4400,10 +4393,9 @@ fn debian_coreutils_ls_lists_directory() {
     assert_eq!(out.status.code(), Some(0));
 }
 
-/// Real Debian bash (run with `-c`, non-interactively): the shell itself, a
-/// large glibc program linked against libtinfo. It has to start up, parse, and
-/// run builtins, arithmetic and loops in the shell process — covering far more
-/// of libc than the coreutils programs do.
+/// Real Debian bash (run with `-c`, non-interactively), a large glibc
+/// program linked against libtinfo: it starts up, parses, and runs
+/// builtins, arithmetic and loops in the shell process.
 #[test]
 fn debian_bash_runs_a_command() {
     let out = run_debian("bash", &["-c", "echo hello world"], &[]);
@@ -4411,11 +4403,11 @@ fn debian_bash_runs_a_command() {
     assert_eq!(out.status.code(), Some(0));
 }
 
-/// Debian's git, the first of M2's target programs, driven by Debian's bash
-/// inside the guest: a repository is created, committed to on two branches,
-/// merged, stashed, rebased, searched (`git grep` compiles its pattern with
-/// PCRE2's JIT, so code written to writable and executable memory runs),
-/// blamed, packed with `gc` and cloned over `file://` (through `/bin/sh` and
+/// Debian's git, driven by Debian's bash inside the guest: a repository is
+/// created, committed to on two branches, merged, stashed, rebased,
+/// searched (`git grep` compiles its pattern with PCRE2's JIT, so code
+/// written to writable and executable memory runs), blamed, packed with
+/// `gc` and cloned over `file://` (through `/bin/sh` and
 /// `git-upload-pack`). Every object name is fixed by the dates, and each
 /// matches what git on the host makes of the same steps.
 #[test]
@@ -4662,7 +4654,7 @@ $[0]|10
 $[1][0]|20
 "#;
 
-/// Debian's SQLite, the first of M2's databases: a write-ahead-logged
+/// Debian's SQLite: a write-ahead-logged
 /// database (its index shared between processes through a `MAP_SHARED`
 /// mapping) with three processes inserting at once under `fcntl` locks,
 /// then full-text search, a recursive query, JSON, an integrity check and
@@ -4947,8 +4939,6 @@ fn mark_completed(root: &Path, list: &str) {
     assert_eq!(rc, 0, "marking {} whole: {}", root.display(), std::io::Error::last_os_error());
 }
 
-/// The minirootfs of an Alpine manifest: the standard `alpine` image's
-/// root filesystem, for a container to run.
 /// The Alpine release of manifest `manifest_name`'s minirootfs: in full
 /// (`3.24.4`), and the image's tag (`alpine:3.24`).
 fn alpine_release(manifest_name: &str) -> (String, String) {
@@ -4959,6 +4949,8 @@ fn alpine_release(manifest_name: &str) -> (String, String) {
     (full.to_string(), format!("alpine:{}", minor.join(".")))
 }
 
+/// The minirootfs of an Alpine manifest: the standard `alpine` image's
+/// root filesystem, for a container to run.
 fn alpine_image(manifest_name: &str) -> PathBuf {
     fetched_alpine(manifest_name)
         .into_iter()
@@ -5042,9 +5034,9 @@ fn pulled_and_run(image: &str, sh: &str, script: &str) -> Output {
 
 /// Alpine's and Debian's images, pulled from Docker Hub (`fwe --pull`) and
 /// run with `--root`: their shells and package tools (`apk add` fetching
-/// and installing a package), the owners and
-/// set-ID modes an unprivileged unpacking loses kept, and `su` (set-ID)
-/// running a command as another user. Only where `FWE_PULL_TESTS` is set
+/// and installing a package), the owners and set-ID modes an unprivileged
+/// unpacking loses kept, and `su` (set-ID) running a command as another
+/// user. Only where `FWE_PULL_TESTS` is set
 /// (CI): the images' programs are downloaded.
 #[test]
 fn pulled_images_run() {
@@ -5135,9 +5127,9 @@ fn pulling_again_updates_the_root() {
 
 /// The user guide's tested recipes (`docs/user-guide.md`), run as written:
 /// each block marked `<!-- tested: NAME -->` runs in `bash` on the host,
-/// in order, sharing a home directory, with `fwe` on the `PATH`, and passes if it prints what the
-/// `text` block after it shows. Only where `FWE_PULL_TESTS` is set (CI): they
-/// pull images and run their programs.
+/// in order, sharing a home directory, with `fwe` on the `PATH`, and passes
+/// if it prints what the `text` block after it shows. Only where
+/// `FWE_PULL_TESTS` is set (CI): they pull images and run their programs.
 #[test]
 fn user_guide_recipes() {
     if !fetched_program_tests("FWE_PULL_TESTS") {
@@ -5476,10 +5468,9 @@ fn memory_below_4_gib_names_the_vm_to_a_program_that_fails() {
 /// played some once its window has drawn, and one marked `NAME, sound`
 /// alone, while it runs to its end, which it reaches with status 0. A
 /// window marked `text` shows text on a plain background (a terminal's
-/// prompt): a thousand pixels of it drawn, not ten thousand. A
-/// block marked `vm` runs only where `FWE_README_VM` is set (CI), its `fwe`
-/// on the hypervisor stand-in: VM programs are not run on a development
-/// Mac.
+/// prompt): a thousand pixels of it drawn, not ten thousand. A block
+/// marked `vm` runs only where `FWE_README_VM` is set (CI), its `fwe` on the
+/// hypervisor stand-in: VM programs are not run on a development Mac.
 #[test]
 fn readme_examples() {
     if std::env::var_os("FWE_README_TESTS").is_none() {
@@ -6181,8 +6172,9 @@ fn runsc_dir() -> Option<PathBuf> {
 }
 
 /// A root of Alpine's podman, with `newuidmap` for its rootless runs
-/// (fetched: `guests/alpine/fetch/podman-further.txt`), with gVisor's runsc at `runsc` installed as its runtime `runsc`, and an
-/// ordinary user with subordinate ids, its home and runtime directory
+/// (fetched: `guests/alpine/fetch/podman-further.txt`), with gVisor's runsc
+/// at `runsc` installed as its runtime `runsc`, and an ordinary user with
+/// subordinate ids, its home and runtime directory
 /// (made its own by [`runsc_step`]'s first step, as root), the script
 /// that runs a command as the user in a cgroup of its own ([`DELEGATED`],
 /// with util-linux's `unshare`), and the standard `alpine` image's
@@ -6216,9 +6208,9 @@ fn runsc_podman_root(runsc: &Path, tag: &str) -> PathBuf {
     root
 }
 
-/// A root of Alpine's podman (fetched: `guests/alpine/fetch/podman-further.txt`)
-/// with an ordinary user, `user` (1000), and the script that runs a
-/// command as it in a cgroup delegated to it ([`DELEGATED`]).
+/// A root of Alpine's podman (fetched:
+/// `guests/alpine/fetch/podman-further.txt`) with an ordinary user, `user`
+/// (1000), and the script that runs a command as it in a cgroup delegated to it ([`DELEGATED`]).
 fn delegating_root(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("fwe-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -6614,10 +6606,10 @@ fn alpine_docker_dnat_replies_come_from_where_they_were_sent() {
 const ROOTLESS_ENV: &str = "export XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/user;";
 
 /// A shell command in `root`, a [`runsc_podman_root`], as root or
-/// (`user`) as its user in a cgroup delegated to it ([`DELEGATED`]), with `step` naming it. Its failed calls are
-/// traced: printed for a step that fails (a run's own exit status aside),
-/// and kept in `test-traces` for CI, a run's whole (its gofer's and
-/// Sentry's among them).
+/// (`user`) as its user in a cgroup delegated to it ([`DELEGATED`]), with
+/// `step` naming it. Its failed calls are traced: printed for a step that
+/// fails (a run's own exit status aside), and kept in `test-traces` for
+/// CI, a run's whole (its gofer's and Sentry's among them).
 fn runsc_step(root: &Path, step: &str, script: &str, user: bool) -> std::process::Output {
     let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
@@ -6926,9 +6918,9 @@ fn alpine_containerd_runs_an_image() {
     .unwrap();
     alpine_oci_archive("containerd", &root.join("tmp/alpine.tar"), false);
     let _workload = workload();
-    // runc's stage-0 has found a synchronising socket of its (descriptor 9
-    // or 11) gone between a write and a read, as a child made with
-    // `CLONE_PARENT` closed its own copy: whatever closes it is named.
+    // A synchronising socket of runc's stage-0 (descriptor 9 or 11) found
+    // gone between a write and a read (as when a child made with
+    // `CLONE_PARENT` closes its own copy): whatever closes it is named.
     let closes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces/containerd-closes.txt");
     let _ = std::fs::create_dir_all(closes.parent().unwrap());
     let watch = CloseWatch::start(&[9, 11], &closes);
@@ -7146,8 +7138,7 @@ fn free_port() -> u16 {
 /// its iptables rules; the `docker` CLI loads the standard `alpine` image
 /// from an archive, runs containers of it through containerd's runc shim
 /// and runc, with no network, the host's and the default bridge's, and
-/// builds an image from a
-/// Dockerfile with BuildKit (through the buildx plugin), whose `RUN` step
+/// builds an image from a Dockerfile with BuildKit (through the buildx plugin), whose `RUN` step
 /// runs in a container and whose `COPY` takes a file of the build context;
 /// a container of the built image runs. Docker Compose (the CLI's plugin)
 /// brings up a project of two services sharing a named volume, one built,
@@ -7182,9 +7173,9 @@ fn alpine_docker_runs_and_builds_images() {
     .unwrap();
     std::fs::create_dir_all(root.join("root")).unwrap();
     let _workload = workload();
-    // runc's stage-0 has found a synchronising socket of its (descriptor 9
-    // or 11) gone between a write and a read, as a child made with
-    // `CLONE_PARENT` closed its own copy: whatever closes it is named.
+    // A synchronising socket of runc's stage-0 (descriptor 9 or 11) found
+    // gone between a write and a read (as when a child made with
+    // `CLONE_PARENT` closes its own copy): whatever closes it is named.
     let closes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("docker-closes.txt");
     let watch = CloseWatch::start(&[9, 11], &closes);
     // Each process's calls, for a step that fails: the daemon's (containerd's,
@@ -8551,7 +8542,7 @@ fn http(port: u16, method: &str, path: &str, body: &str) -> (String, Vec<u8>) {
     (status, reply[split + 4..].to_vec())
 }
 
-/// Debian's lighttpd, M2's web server: it serves a page, a large file
+/// Debian's lighttpd: it serves a page, a large file
 /// (through `sendfile`), a directory listing from a loaded module and a
 /// 404, to clients at once from one `epoll` loop; and through `mod_cgi`
 /// runs a bash script per request (fork, exec and pipes) that keeps its
@@ -8788,23 +8779,23 @@ fn asm_registers_preserved() {
     }
 }
 
-/// x18 across trapped system calls. Guest uses of x18 are rewritten to a
-/// per-thread slot, so this holds regardless of whether the host preserves x18.
+/// x18 across trapped system calls: guest uses of x18 are rewritten to a
+/// per-thread slot, whatever the host does to x18.
 #[test]
 fn asm_x18_survives_syscalls() {
     assert_eq!(fwe(&asm_guest("x18-pie"), &[]).status.code(), Some(0));
 }
 
-/// x18 across preemption alone — the case the custom x18 ABI could not cover on
-/// the CI VMs. The rewrite keeps x18 in a slot, so it survives preemption.
+/// x18 across preemption alone: the rewrite keeps x18 in a slot, which
+/// preemption leaves alone.
 #[test]
 fn asm_x18_survives_preemption() {
     assert_eq!(fwe(&asm_guest("x18spin-pie"), &[]).status.code(), Some(0));
 }
 
 /// x18 spilled to memory (a register-based buffer and a stack slot) and
-/// reloaded, across preemption. Exercises the x18 load/store rewrite including
-/// the sp-offset adjustment.
+/// reloaded, across preemption: the x18 load/store rewrite, with its
+/// sp-offset adjustment.
 #[test]
 fn asm_x18_survives_memory_spill() {
     assert_eq!(fwe(&asm_guest("x18mem-pie"), &[]).status.code(), Some(0));
@@ -8860,7 +8851,7 @@ fn asm_x18_survives_compare_branches() {
 }
 
 /// x18 moved to/from floating-point registers (fmov, scvtf, fcvtzs), across
-/// preemption — the form a compiled SIMD scan loop uses.
+/// preemption: the form a compiled SIMD scan loop uses.
 #[test]
 fn asm_x18_survives_fp_moves() {
     assert_eq!(fwe(&asm_guest("x18fp-pie"), &[]).status.code(), Some(0));
@@ -9048,11 +9039,9 @@ fn a_program_starts_in_the_directory_fwe_was_started_in() {
     assert!(run(Some(root)).contains(&format!("cwd={}\n./args found: true\n", inside.display())));
 }
 
-/// A compiled Rust/musl binary exercising heap, sleep, clock and a large
-/// allocation. Compiled code uses x18 as a scratch register throughout; the
-/// x18 rewrite (every x18-naming instruction in this binary is covered) keeps
-/// it correct across preemption and faults with no reliance on the host, so
-/// this runs unconditionally.
+/// A compiled Rust/musl binary using the heap, sleep, the clock and a large
+/// allocation. Its code uses x18 as a scratch register throughout, which
+/// the x18 rewrite keeps across preemption and faults.
 #[test]
 fn rust_runtime_services() {
     let out = fwe(&rust_guest("sysinfo"), &[]);
@@ -9108,8 +9097,7 @@ fn kill_reaches_another_process() {
 /// A flood of signals, from other processes and between the guest's own
 /// threads (as Go's runtime preempts them), while those threads make
 /// system calls: fwe's handlers do not nest without bound on the signal
-/// stack (one that interrupts fwe's own code only records the signal);
-/// before, the process hung in nested handlers or its signal stack ran out.
+/// stack (one that interrupts fwe's own code only records the signal).
 #[test]
 fn signal_flood_during_system_calls() {
     // What it checks is that the storm is survived, not how fast: on a
@@ -10339,9 +10327,8 @@ fn sysvipc(scenario: &str) -> String {
 /// System V IPC between processes, as on Linux: a segment a child writes
 /// is what its parent reads (and counts the parent's attachment), a
 /// semaphore a child posts ends its parent's wait (whose operation is the
-/// last on it),
-/// a child's `SEM_UNDO` post is undone as it ends, and messages go both
-/// ways by type.
+/// last on it), a child's `SEM_UNDO` post is undone as it ends, and
+/// messages go both ways by type.
 #[test]
 fn sysv_ipc_between_processes() {
     assert_eq!(
@@ -10667,8 +10654,8 @@ const PTRACE: &str = "stop: signal 19\n\
 /// ptrace: a traced child stops for a signal, has its memory read and
 /// written and its registers read, stops at a system call's entry and
 /// exit, has a fork and a thread it makes followed, is reported by
-/// `waitid`, runs one
-/// instruction at a time to its end and stops at a breakpoint.
+/// `waitid`, runs one instruction at a time to its end and stops at a
+/// breakpoint.
 #[test]
 fn ptrace_traces_a_child() {
     let out = fwe(&rust_guest("ptrace"), &[]);
@@ -10765,9 +10752,9 @@ const MOUNTAPI: &str = "fsopen: config 0, bogus -1, logged \"e tmpfs: Unknown pa
 /// The new mount API: a tmpfs made through a filesystem context and
 /// attached from a detached mount, a detached copy attached beneath
 /// another mount, `fspick` (a flag, and a tmpfs's size, which it holds
-/// to), `mount_setattr`, `statx`, `statmount` and
-/// `listmount` agreeing on the mount, a mount under a shared one
-/// propagating into a copied namespace, the `nodev`, `noexec` and
+/// to), `mount_setattr`, `statx`, `statmount` and `listmount` agreeing on
+/// the mount, a mount under a shared one propagating into a copied
+/// namespace, the `nodev`, `noexec` and
 /// `nosymfollow` flags acted on, and a busy mount refused.
 #[test]
 fn the_new_mount_api_makes_and_attaches_mounts() {
@@ -10903,8 +10890,8 @@ const PROCSIG: &str = "queued to -1: true\n\
 /// Signals between processes and how processes end: a queued real-time
 /// signal, `rt_sigqueueinfo` to -1 refused, signals the moment a child is
 /// forked, core dumps, a clone's own exit signal, a blocked `SIGCHLD` kept
-/// pending at its default action, a child sharing the
-/// memory, the hard CPU limit and an inherited timer slack. (The CPU limit
+/// pending at its default action, a child sharing the memory, the hard
+/// CPU limit and an inherited timer slack. (The CPU limit
 /// waits for its child to have run 2 s, which a machine busy with other
 /// tests gives it slowly.)
 #[test]
@@ -10933,8 +10920,7 @@ const CALLS2: &str = "openat2: plain true, beneath ../ true, no symlinks true, i
     remap_file_pages: 0, first page showed 0, now 3\n";
 
 /// Newer calls: `openat2`'s resolve rules (from a directory of `/proc`
-/// too), `epoll_pwait2`, `mseal`,
-/// `futex_waitv` and `remap_file_pages`.
+/// too), `epoll_pwait2`, `mseal`, `futex_waitv` and `remap_file_pages`.
 #[test]
 fn newer_calls() {
     let out = fwe(&rust_guest("calls2"), &[]);
@@ -11600,8 +11586,8 @@ fn rust_low_guest(name: &str) -> PathBuf {
 
 /// Held while one of the big workloads runs (a Debian program suite, natively
 /// or in the VM), so they run one at a time: each is bounded by a time limit
-/// that is meant to catch a hang, and run beside the others on a busy runner
-/// they took several times as long. Taken once a test's files are fetched,
+/// that is meant to catch a hang, and beside the others on a busy runner
+/// each takes several times as long. Taken once a test's files are fetched,
 /// and before [`ONE_VM`].
 static WORKLOAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -11623,7 +11609,7 @@ fn fwe_hv(program: &Path, args: &[&str]) -> Option<Output> {
 }
 
 /// Assembly guests linked below 4 GiB run in the VM: system calls, the
-/// thread pointer, x18 (simply the guest's own register there), signal
+/// thread pointer, x18 (the guest's own register there), signal
 /// handlers with their frames and FP state, the event descriptors, sockets,
 /// /proc, credentials and bad pointers.
 #[test]
@@ -11913,8 +11899,8 @@ fn hv_descriptors_and_translated_pointers() {
     assert_eq!(stdout(&out), FDS_LIMITS);
 }
 
-/// A dynamically linked, non-PIE glibc program at a low address — the shape
-/// of Debian's `python3.13` — runs in the VM: the image at its link address
+/// A dynamically linked, non-PIE glibc program at a low address (the shape
+/// of Debian's `python3.13`) runs in the VM: the image at its link address
 /// (translated), glibc's dynamic linker and `libc.so.6` mapped by the guest
 /// at the same addresses as in the host, relocations and RELRO applied by
 /// the guest's own `ld.so`.
@@ -13239,8 +13225,7 @@ fn unix_socket_nodes() {
 
 /// `--strace-file` traces every process of a run to one file, each line
 /// naming its process, the time and the thread: here a parent and the
-/// child it forks;
-/// and `--strace=failures,NAME` traces the calls that fail and every call
+/// child it forks; and `--strace=failures,NAME` traces the calls that fail and every call
 /// NAME names, in the child as in its parent.
 #[test]
 fn strace_file_follows_children() {
@@ -13582,8 +13567,8 @@ fn a_tmpfile_in_another_groups_set_group_id_directory_links_in() {
 
 /// `open_by_handle_at` opens as `openat` does, in the guest's own view:
 /// read through a handle, `O_PATH` for naming only, `O_DIRECTORY` for a
-/// directory only (`ENOTDIR`), `EROFS` to write
-/// through a read-only mount, the file's mode for a caller without
+/// directory only (`ENOTDIR`), `EROFS` to write through a read-only mount,
+/// the file's mode for a caller without
 /// `CAP_DAC_OVERRIDE`, `EPERM` without `CAP_DAC_READ_SEARCH`; a handle
 /// forged for a host file outside the root is stale, as is one used with
 /// a descriptor of another file system; a link's own handle opens as
@@ -15446,9 +15431,8 @@ fn alpine_display_vulkan_through_a_loader_in_the_global_scope() {
 /// before the move called again after it (its call site linked to a stub
 /// that leaves for fwe's exit gate), a signal it handles before the move
 /// handled after it (glibc's handler returning through fwe's trampoline),
-/// and memory it shares with its parent
-/// stays shared; after an `execve` its own open works too, and the
-/// parent's open goes on working.
+/// and memory it shares with its parent stays shared; after an `execve`
+/// its own open works too, and the parent's open goes on working.
 #[test]
 fn gpu_device_across_fork_and_exec() {
     let Some(driver) = mock_vulkan_driver() else { return };
@@ -15500,8 +15484,8 @@ fn gpu_device_across_fork_and_exec() {
 
 /// The GPU's DRM device as libdrm finds it: `/dev/dri/card0` (226:0) and
 /// `/dev/dri/renderD128` (226:128), one platform device of the driver
-/// `fwe` through `/sys/dev/char`, listed in `/sys/class/drm`; the render node's ioctls
-/// name the driver `fwe`, give a render node's capabilities, and refuse
+/// `fwe` through `/sys/dev/char`, listed in `/sys/class/drm`; the render
+/// node's ioctls name the driver `fwe`, give a render node's capabilities, and refuse
 /// buffers and the primary node's calls; the primary node's give the
 /// device's unique name and a magic number, and refuse the master (the
 /// display's) and modesetting (guests/c/drmnode.c).
@@ -16393,9 +16377,9 @@ const APP_BUILD_LIMIT: Duration = Duration::from_secs(40 * 60);
 /// `guests/alpine/fetch/apps.txt` lists: `build`, a shell command run in a
 /// copy of its sources at `/src/<app>`, fetches what its lock file pins
 /// (the root given the Mac's name servers, as `fwe --pull` gives an
-/// image's) and makes `output` there. Built once and kept in `target/built-apps`
-/// by the hash of its sources and that manifest (CI caches it); the path
-/// of the program made.
+/// image's) and makes `output` there. Built once and kept in
+/// `target/built-apps` by the hash of its sources and that manifest (CI
+/// caches it); the path of the program made.
 fn built_app(app: &str, build: &str, output: &str) -> PathBuf {
     static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -16823,7 +16807,7 @@ fn appending_writes_and_rwf_noappend() {
 /// A socket passed with `SCM_RIGHTS` and closed by its sender keeps the
 /// data written into it until its receiver takes it, whatever happens
 /// meanwhile: macOS empties such a socket when any Unix socket goes away
-/// (as Firefox's fork server's exec socket was), Linux never does.
+/// (Firefox's fork server's exec socket is one), Linux never does.
 #[test]
 fn a_socket_in_flight_keeps_its_data() {
     c_guest_prints(

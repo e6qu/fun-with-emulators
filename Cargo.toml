@@ -23,11 +23,9 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
 
-# A panic is a bug that ends the process, said first (fwe's and
-# fwe-display's hooks abort on any thread), so nothing unwinds: without the
-# code that would (each function's drops on the way out), the code that
-# runs is denser. A fork child, which takes a fault for every page of fwe's
-# code it runs, and every system call run on fewer pages: a fork, exit and
+# A panic is a bug that ends the process (fwe's and fwe-display's hooks
+# abort on any thread), so nothing unwinds. Without unwinding code, fwe's
+# code is denser: a fork child faults in fewer pages, and a fork, exit and
 # wait takes about 5% less.
 [profile.release]
 debug = 1
@@ -37,10 +35,9 @@ panic = "abort"
 
 # LTP's runs (CI's `ltp` job): optimized, as a user's fwe is, with the
 # debug build's assertions and overflow checks, which odd arguments find.
-# Some tests take as long as the host's own calls make them: fork14 forks
-# 16384 times with up to 16 TiB reserved, which costs macOS's fork about
-# as long under an optimized fwe as natively (50-60 ms a fork near the
-# end), and a third longer under the debug build.
+# The debug build is too slow for some tests: fork14 forks 16384 times with
+# up to 16 TiB reserved (50-60 ms a fork near the end optimized, a third
+# more in the debug build).
 [profile.checked]
 inherits = "release"
 debug-assertions = true
@@ -48,24 +45,21 @@ overflow-checks = true
 lto = "off"
 codegen-units = 16
 
-# Preparing guest code scans every word of a program's executable sections,
-# 100 MB and more for rustc's libraries, once per process: optimized even in
-# debug builds, so the end-to-end tests are not dominated by it. The kernel,
-# every system call's work, likewise: a browser's start is mostly calls
-# (paths looked up, files opened, messages passed), and Chromium gives a
-# child process 15 s to hear from the browser.
-# Debug assertions and overflow checks stay on.
+# Optimized even in debug builds, with debug assertions and overflow checks
+# on. Preparing guest code scans every word of a program's executable
+# sections (100 MB and more for rustc's libraries) once per process; the
+# kernel does every system call's work, and Chromium gives a child process
+# 15 s to hear from the browser.
 [profile.dev.package.fwe-native]
 opt-level = 2
 
 [profile.dev.package.fwe-kernel]
 opt-level = 2
 
-# fwe's display and sound server, as their users run them: the display's
-# loop serves every window, and a test's capture composites a window
-# pixel by pixel in it (unoptimized, a pass serving the test interface
-# took 7.6 s, every window's frames and keys held meanwhile); the sound
-# server keeps time.
+# fwe's display and sound server, optimized as their users run them: the
+# display's loop serves every window and a test's capture composites pixel
+# by pixel in it (7.6 s a pass unoptimized, every window held meanwhile);
+# the sound server keeps time.
 [profile.dev.package.fwe-display]
 opt-level = 2
 

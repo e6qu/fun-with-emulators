@@ -1546,8 +1546,8 @@ mod tests {
 
     /// A map emptied after many changes keeps its many changed keys, and
     /// each change still costs a bounded share of a sort: the list is cut
-    /// back against its own length, not the map's count (a set of 32000
-    /// semaphore sets removed one by one sorted them all each time).
+    /// back against its own length, not the map's count (against the count,
+    /// removing 32000 semaphore sets one by one sorts them all each time).
     #[test]
     fn changed_keys_are_cut_back_against_their_own_count() {
         let mut t: Tracked<(u8, i32), ()> = Tracked::default();

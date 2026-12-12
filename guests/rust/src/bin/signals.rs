@@ -266,7 +266,6 @@ fn main() {
             assert_eq!(unsafe { kill(pid, SIGTERM) }, 0);
             println!("{}", describe(wait_status(pid)));
         }
-        // A child signals its parent, which learns the sender.
         // A flood of signals while the process's threads make system calls,
         // which fwe runs inside a host signal handler: from other processes,
         // and between the threads, as Go's runtime preempts its threads.
@@ -334,8 +333,9 @@ fn main() {
             }
             println!("survived: {} calls: {}", HITS.load(Ordering::SeqCst) > 0, calls > 0);
         }
+        // A child signals its parent, which learns the sender.
         "notify-parent" => {
-            // The child may signal before the parent's `fork` returns, while
+            // The child can signal before the parent's `fork` returns, while
             // musl's `fork` blocks every signal, or after it, to a handler
             // it reaches unblocked: the sender is kept either way. Then the
             // parent blocks it, so one not yet come waits for `sigsuspend`,
@@ -404,7 +404,7 @@ fn main() {
             });
             let worker = tid_rx.recv().unwrap();
             assert_eq!(tgkill(worker, SIGUSR1), 0);
-            // The main thread accepts it, and must not take it meanwhile.
+            // The main thread accepts it, and does not take it meanwhile.
             std::thread::sleep(Duration::from_millis(200));
             let early = HITS.load(Ordering::SeqCst);
             go_tx.send(()).unwrap();

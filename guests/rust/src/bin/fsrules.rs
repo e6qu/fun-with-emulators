@@ -386,10 +386,11 @@ fn read_all(fd: i64) -> String {
 
 /// `open_by_handle_at` opens as `openat` does, in the caller's view: a
 /// file read through its handle; `O_PATH` opens it for nothing but naming
-/// it; `O_DIRECTORY` opens only a directory; a read-only mount refuses writing; a caller without
-/// `CAP_DAC_OVERRIDE` is held to the file's mode; a handle forged for a
-/// host file outside the root (inode `outside`) is stale; and a caller
-/// without `CAP_DAC_READ_SEARCH` may open none.
+/// it; `O_DIRECTORY` opens only a directory; a read-only mount refuses
+/// writing; a caller without `CAP_DAC_OVERRIDE` is held to the file's
+/// mode; a handle forged for a host file outside the root (inode
+/// `outside`) is stale; and a caller without `CAP_DAC_READ_SEARCH` can open
+/// none.
 fn handles_scenario(outside: u64) {
     const MS_RDONLY: u64 = 1;
     const MS_REMOUNT: u64 = 32;
@@ -862,7 +863,7 @@ fn unix_permissions_scenario() {
     let _ = (s, d);
 }
 
-/// A socket is its maker's, every bit allowed: its maker may `fchmod` it,
+/// A socket is its maker's, every bit allowed: its maker can `fchmod` it,
 /// as conmon does before binding its attach socket, and the node bound
 /// for it takes that mode, less the umask.
 fn socket_mode_scenario() {
@@ -906,7 +907,7 @@ fn socket_mode_scenario() {
     });
 }
 
-/// In an overlay's sticky directory, as in any, a user may remove or
+/// In an overlay's sticky directory, as in any, a user can remove or
 /// rename only its own files (or the directory's owner, or root).
 fn overlay_sticky_scenario() {
     const CLONE_NEWNS: i32 = 0x20000;
@@ -1251,7 +1252,7 @@ fn meet_at_fifo(dir: i32, name: &'static str, path: &str) -> String {
     });
     // The reader waiting, a call of this thread's that takes fwe's lock
     // goes on (were the lock held, it would wait for a writer that never
-    // came).
+    // comes).
     // SAFETY: plain calls; a NUL-terminated path.
     unsafe {
         usleep(200_000);
@@ -1427,7 +1428,7 @@ fn mount_new(kind: &str, at: &str, flags: u64, data: &str) -> String {
 }
 
 /// `fs.protected_symlinks` refuses a trailing link in a sticky directory
-/// anyone may write to, to one who neither owns it nor the directory, and
+/// anyone can write to, to one who neither owns it nor the directory, and
 /// passes a link the path goes through, to `open` and `openat2` alike; a
 /// `nosymfollow` mount's links are followed by neither; `linkat` of a
 /// descriptor's file (`AT_EMPTY_PATH`) stays within its mount and is held
@@ -1495,8 +1496,8 @@ fn link_rules_scenario() {
     // SAFETY: a NUL-terminated path.
     unsafe { chown(c("/tmp/theirs").as_ptr(), 1000, 1000) };
     in_child(|| {
-        // Only `CAP_DAC_READ_SEARCH` (2) left: it may read the file, and
-        // name it by its descriptor, but neither owns it nor may write it.
+        // Only `CAP_DAC_READ_SEARCH` (2) left: it can read the file, and
+        // name it by its descriptor, but neither owns it nor can write it.
         let head = [0x2008_0522u32, 0];
         let data = [4u32, 4, 0, 0, 0, 0];
         // SAFETY: a capability header and two data words.
@@ -1947,7 +1948,7 @@ fn names_in(p: &str) -> Vec<String> {
 }
 
 /// A `proc` mount's `hidepid=invisible` hides another user's process from
-/// one who may not trace it (root sees it); `noaccess`, after a remount,
+/// one who cannot trace it (root sees it); `noaccess`, after a remount,
 /// lists it and keeps the reader out of it (`EPERM`); `subset=pid` shows
 /// only the processes; a value Linux refuses is `EINVAL`.
 fn proc_options_scenario() {

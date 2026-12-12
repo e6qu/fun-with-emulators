@@ -2,11 +2,11 @@
  * word with no owner (its thread id the word), marks one another owns
  * with FUTEX_WAITERS and waits; FUTEX_UNLOCK_PI hands the lock to the
  * oldest waiter (its thread id, with FUTEX_WAITERS, the word), whatever
- * the arguments it does not use hold; a lock
- * interrupted by a signal goes on after the handler, SA_RESTART or not.
- * Then the C library's PTHREAD_PRIO_INHERIT mutexes (musl's
+ * the arguments it does not use hold; a lock interrupted by a signal goes
+ * on after the handler, SA_RESTART or not. Then the C library's
+ * PTHREAD_PRIO_INHERIT mutexes, robust ones too (musl's
  * pthread_mutexattr_setprotocol tries FUTEX_LOCK_PI first, as PulseAudio
- * finds out), robust ones too.
+ * uses it).
  *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */

@@ -31,15 +31,15 @@ fn caps_in_new_userns() -> crate::caps::Caps {
     }
 }
 
-/// What a `clone` that makes a process arranges for the child's
-/// namespaces, from before the host `fork` until it is known how it went
-/// ([`Kernel::fork_parent`], [`Kernel::fork_child`]).
 /// A fork under way resets the child's handlers (`CLONE_CLEAR_SIGHAND`):
 /// for the state a VM child is handed ([`crate::Kernel::save_for_fork`]).
 /// Set and cleared under the kernel lock.
 pub(crate) static CLEAR_SIGHAND: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// What a `clone` that makes a process arranges for the child's
+/// namespaces, from before the host `fork` until it is known how it went
+/// ([`Kernel::fork_parent`], [`Kernel::fork_child`]).
 pub struct ForkNs {
     /// The parent's own, while it has the child's for the fork.
     saved: Option<(Arc<crate::mounts::store::Ns>, Namespaces)>,
@@ -90,7 +90,8 @@ impl ForkNs {
     }
 
     /// Whether its parent wrote its record and view for it (and cleared
-    /// what an earlier process of its pid left: [`crate::thread::clear_left_for`]).
+    /// what an earlier process of its pid left:
+    /// [`crate::thread::clear_left_for`]).
     pub fn written(&self) -> bool {
         self.written.get()
     }

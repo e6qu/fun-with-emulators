@@ -587,12 +587,12 @@ fn relocate(words: &mut [u32], info: &[Packed], was: u64, now: u64) {
     }
 }
 
-/// A record's bytes, read in turn.
 /// The little-endian words of `b`.
 fn words_of(b: &[u8]) -> impl Iterator<Item = u32> + '_ {
     b.as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w))
 }
 
+/// A record's bytes, read in turn.
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {

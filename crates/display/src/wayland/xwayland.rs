@@ -26,10 +26,10 @@
 //! connection starts it again.
 //!
 //! Its userland is made the first time a client connects, if Xwayland is
-//! not in it (or not all it runs with, [`NEEDED`]): Alpine's image pulled by fwe ([`IMAGE`]), then Xwayland and
-//! the X server's fonts and keymaps installed into it by Alpine's `apk`
-//! run under fwe ([`PACKAGES`]); one an earlier display left half made is
-//! made again. The clients wait meanwhile (their connections in the
+//! not in it (or not all it runs with, [`NEEDED`]): Alpine's image pulled
+//! by fwe ([`IMAGE`]), then Xwayland and the X server's fonts and keymaps
+//! installed into it by Alpine's `apk` run under fwe ([`PACKAGES`]); one
+//! an earlier display left half made is made again. The clients wait meanwhile (their connections in the
 //! socket's backlog); what the steps print goes to the display's log.
 //!
 //! With `FWE_DISPLAY_TRACE` in the display's environment (the fwe that

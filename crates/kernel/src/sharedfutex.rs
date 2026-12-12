@@ -5,14 +5,14 @@
 //! and semaphores, and test harnesses that count whom they woke.
 //!
 //! Every fwe process maps one table ([`table`]), in memory they all map
-//! ([`crate::procstore::area`]). A waiter takes a slot in it, writes its futex's key there
-//! (what memory the word is in, as Linux keys the page: a shared mapping
-//! of a file by the file and the offset in it, from the process's record
-//! of its mappings; other shared memory by the memory object and offset
-//! [`crate::mm::region::sharing`] tells; private memory by the process and
-//! address), and sleeps on the
-//! slot's own state word, a shared host address wait (`__ulock_wait2`
-//! with `UL_COMPARE_AND_WAIT_SHARED`). A wake claims the waiting slots of
+//! ([`crate::procstore::area`]). A waiter takes a slot in it, writes its
+//! futex's key there (what memory the word is in, as Linux keys the page:
+//! a shared mapping of a file by the file and the offset in it, from the
+//! process's record of its mappings; other shared memory by the memory
+//! object and offset [`crate::mm::region::sharing`] tells; private memory
+//! by the process and address), and sleeps on the slot's own state word, a
+//! shared host address wait (`__ulock_wait2` with
+//! `UL_COMPARE_AND_WAIT_SHARED`). A wake claims the waiting slots of
 //! the key, oldest first, marking each woken and waking its word: so it
 //! knows exactly whom it woke, as Linux reports it, which the host's own
 //! address waits cannot say. A requeue moves a slot to another key.
@@ -478,14 +478,12 @@ pub fn leave(i: usize) -> bool {
 /// Wake up to `count` waiters of the futex at guest `uaddr` waiting for
 /// any of `bits`, oldest first: the number woken.
 pub fn wake(uaddr: u64, count: u32, bits: u32) -> i64 {
-    // The futex's word, which the waker changed with a plain store (the
-    // guest's, or fwe's for it), seen changed before the slots are looked
-    // at: a store can otherwise be seen after a later load, even an
-    // acquiring one, and a waiter that took its slot in between would
-    // read the old word and sleep, with this wake finding no slot (two
-    // processes in one address space lost a wake so). [`take_slot`]'s
-    // fence is the other half: of the waiter's slot and the waker's word,
-    // each sees the other's.
+    // The waker's plain store to the word (the guest's, or fwe's for it) is
+    // seen before the slots are looked at: a store can otherwise be seen
+    // after a later load, even an acquiring one, and a waiter that took its
+    // slot in between would read the old word and sleep while this wake
+    // finds no slot. [`take_slot`]'s fence is the other half: of the
+    // waiter's slot and the waker's word, each sees the other's.
     std::sync::atomic::fence(SeqCst);
     // No slot waiting: nothing to wake, and no key to work out (two looks
     // at the host's regions). A waiter takes its slot before it looks at

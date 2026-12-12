@@ -1,14 +1,13 @@
 //! Pseudo-terminal allocation.
 //!
-//! Linux allocates a pty by opening `/dev/ptmx` (yielding a master), reading
-//! the slave number with the `TIOCGPTN` ioctl, unlocking it with `TIOCSPTLCK`,
-//! and opening `/dev/pts/<n>`. macOS's `/dev/ptmx` takes none of those
-//! ioctls; it uses `posix_openpt`/`grantpt`/`unlockpt`/`ptsname`. Those four are also
-//! available on Linux, so this module uses them uniformly and presents the
-//! Linux interface to the guest:
+//! Linux allocates a pty by opening `/dev/ptmx` (a master), reading the
+//! slave number with `TIOCGPTN`, unlocking it with `TIOCSPTLCK`, and
+//! opening `/dev/pts/<n>`. macOS's `/dev/ptmx` takes none of those ioctls,
+//! so fwe allocates with `posix_openpt`/`grantpt`/`unlockpt`/`ptsname`
+//! (which Linux has too) and presents the Linux interface:
 //!
 //! - opening `/dev/ptmx` calls [`open_master`], which allocates the pty and
-//!   remembers a guest-facing slave number;
+//!   keeps a guest-facing slave number;
 //! - `TIOCGPTN` returns that number, `TIOCSPTLCK` is accepted (the slave is
 //!   already unlocked);
 //! - opening `/dev/pts/<n>` calls [`open_slave`], mapping the number to the
@@ -19,14 +18,12 @@
 //! master reads it, then `EIO` (a hang-up), and `poll` reports `POLLHUP`.
 //! macOS throws it away and reads 0. So the process that opens a master
 //! holds the slave too, out of the guest's reach ([`Master::keep`]), and
-//! the host never hangs it up: fwe tells the hang-up itself. (A Linux
-//! host keeps the output and tells the hang-up as the guest expects: there
-//! fwe holds nothing.) A slave a
-//! guest has opened ([`opened`], kept where every fwe process sees it)
-//! that no guest process holds any more is hung up ([`hung_up`]). A master's
-//! `read` with nothing to read looks between short slices of its wait
-//! ([`before_read`]), and so do `poll`, `select` and `epoll` waits that
-//! watch one.
+//! the host never hangs it up: fwe tells the hang-up itself (on a Linux
+//! host fwe holds nothing). A slave a guest has opened ([`opened`], kept
+//! where every fwe process sees it) that no guest process holds any more is
+//! hung up ([`hung_up`]). A master's `read` with nothing to read looks
+//! between short slices of its wait ([`before_read`]), and so do `poll`,
+//! `select` and `epoll` waits that watch one.
 
 use crate::host::last_error;
 use fwe_abi::{err, errno};
@@ -140,8 +137,8 @@ fn apply_open_flags(fd: i32, linux_flags: u64) {
     }
 }
 
-/// Open `/dev/ptmx`: allocate a pty master. `linux_flags` are the guest's open
-/// flags (only `O_CLOEXEC`/`O_NONBLOCK` are meaningful for the master).
+/// Open `/dev/ptmx`: allocate a pty master. Of the guest's open flags
+/// `linux_flags`, only `O_CLOEXEC` and `O_NONBLOCK` act on the master.
 pub fn open_master(linux_flags: u64) -> i64 {
     // SAFETY: plain host calls to allocate and unlock a pty.
     unsafe {
@@ -319,8 +316,8 @@ pub fn before_read(fd: i32) -> Option<i64> {
     }
 }
 
-/// Open `/dev/pts/<n>`: the slave for a previously allocated master.
-/// `host_flags` are already translated to host open flags.
+/// Open `/dev/pts/<n>`: the slave of an allocated master. `host_flags` are
+/// host open flags.
 pub fn open_slave(n: u32, host_flags: i32) -> i64 {
     let path = match with(|p| p.slaves.get(&n).cloned()) {
         Some(p) => p,
@@ -351,7 +348,7 @@ pub fn ptsnum(master_fd: i32) -> Option<u32> {
     with(|p| p.masters.get(&master_fd).map(|m| m.n))
 }
 
-/// Release a master fd if it is one of ours (`close`). Returns `Some(0)` then,
+/// Release a master fd if it is one of ours (`close`): `Some(0)` then,
 /// `None` for any other descriptor.
 ///
 /// The slave's number stays mapped: another process might still hold the

@@ -45,14 +45,13 @@
 //! A translation entered with `x16` and `x17` saved keeps them in two
 //! slots of the thread's (reached through `tpidrro_el0`, as `x18`'s is)
 //! until an instruction names them or fwe's code for it needs them in
-//! their registers ([`keeps_saved`]),
-//! and a way out or lookup saves them again only if they were restored:
-//! code that never names them (an interpreter's dispatch, a recursion
-//! moving `sp` at each call) runs its lookups and calls with no save or
-//! restore between them. A block is entered with the program's own
-//! registers past its restore, or at a copy of its words up to there
-//! ([`translate`]).
-
+//! their registers ([`keeps_saved`]), and a way out or lookup saves them
+//! again only if they were restored: code that never names them (an
+//! interpreter's dispatch, a recursion moving `sp` at each call) runs its
+//! lookups and calls with no save or restore between them. A block is
+//! entered with the program's own registers past its restore, or at a
+//! copy of its words up to there ([`translate`]).
+//!
 //! What the program can observe stays its own: a fault or signal in a
 //! translation is delivered at the program's instruction, with its
 //! registers ([`to_guest`]).
@@ -466,9 +465,9 @@ const fn key_against(n: u32) -> u32 {
 /// slot holds while the lookup has the registers: the target loaded into
 /// `x16`, the entry read whole (`x16` its address, `x17` its translation),
 /// the translation kept in `x18` ([`STASH`]) while `x17` reads the target
-/// again, against the address. Then `x17` is
-/// 0 where the entry is the target's, and a [`MISS`] follows; found, the
-/// lookup takes the translation back ([`UNSTASH`]), `x16` the target.
+/// again, against the address. Then `x17` is 0 where the entry is the
+/// target's, and a [`MISS`] follows; found, the lookup takes the
+/// translation back ([`UNSTASH`]), `x16` the target.
 fn slot_look(n: u32, other: bool, near: bool) -> impl Iterator<Item = u32> {
     let (s16, s17) = crate::parked_slots();
     let slot = match n {
@@ -556,9 +555,9 @@ enum Word {
     /// program's `x30` in `x16`.
     Called(u64),
     /// A way out, as at the branch at `g`; `saved`, with the program's
-    /// `x16` and `x17` in their slots, and `x18`, with its `x18` (back in its slot) in
-    /// `x17` too, the thread's area in `x16`; the taken way of the
-    /// conditional branch `cond` words before it (0: none).
+    /// `x16` and `x17` in their slots, and `x18`, with its `x18` (back in
+    /// its slot) in `x17` too, the thread's area in `x16`; the taken way of
+    /// the conditional branch `cond` words before it (0: none).
     Out { g: u64, exit: Exit, saved: bool, x18: bool, cond: u16 },
 }
 
@@ -1019,8 +1018,7 @@ pub struct State {
     blocks: Vec<Block>,
     /// Program pages -> the blocks made from them.
     pages: BTreeMap<u64, Vec<usize>>,
-    /// Program addresses the table says are code not
-    /// translated.
+    /// Program addresses the table says are code not translated.
     outside: std::collections::BTreeSet<u64>,
     /// Pages translated from that map a file shared (a memfd a JIT maps
     /// twice, writable and executable): the file's page (device, inode,
@@ -2613,10 +2611,6 @@ fn as_guest(w: Word, regs: &mut Regs, parked: (u64, u64), word_at: impl Fn(u64) 
 /// its slot holds, rather than in a register of the lookup's.
 const IN_SLOT: u8 = 32;
 
-/// `regs` stopped in a call stub ([`link_call_site`]): as at its site,
-/// which calls or branches again (`x30` as a call sets it), the program's `x16`
-/// and `x17` in their registers in its save and at its last word, and in
-/// their slots between. `false` if `regs.pc` is in none.
 /// The call site whose call stub ([`link_call_site`]) holds `pc`, if
 /// one does.
 pub fn call_stub_site(pc: u64) -> Option<u64> {
@@ -2682,6 +2676,10 @@ fn x18_branch_to_guest(regs: &mut Regs) -> bool {
     true
 }
 
+/// `regs` stopped in a call stub ([`link_call_site`]): as at its site,
+/// which calls or branches again (`x30` as a call sets it), the program's
+/// `x16` and `x17` in their registers in its save and at its last word,
+/// and in their slots between. `false` if `regs.pc` is in none.
 fn call_stub_to_guest(s: &State, regs: &mut Regs) -> bool {
     let Some((&stub, CallStub { site, words, .. })) = s.call_stubs.range(..=regs.pc).next_back()
     else {
@@ -3363,11 +3361,10 @@ fn new_cache() -> Cache {
 /// The block that branches from the cache to `to`, code not translated,
 /// for a way out (with the program's `x16` and `x17` saved, `saved`: they
 /// are taken back first): a branch to `to`, or where that does not reach,
-/// `to` loaded
-/// into `x16` and `br x16`, as a linker's veneer does (AAPCS64 lets one
-/// clobber `x16` and `x17` on a direct branch to other code). A block, so
-/// emptying the cache keeps it while a thread is in it, and unlinks the
-/// branches to it when it goes.
+/// `to` loaded into `x16` and `br x16`, as a linker's veneer does (AAPCS64
+/// lets one clobber `x16` and `x17` on a direct branch to other code). A
+/// block, so emptying the cache keeps it while a thread is in it, and
+/// unlinks the branches to it when it goes.
 fn veneer(s: &mut State, to: u64, saved: bool) -> usize {
     if let Some(&i) = s.veneers.get(&(to, saved)) {
         return i;
@@ -3619,9 +3616,6 @@ fn emit(s: &mut State, hot: &[u32], cold: &[u32]) -> (u64, u64) {
     (t, cold_t)
 }
 
-/// The program's instruction at `g`, from the words [`with_snapshot`]
-/// holds there while it translates, or read from its memory: 0 (`udf
-/// #0`) where nothing is there to read ([`words_at`]).
 /// The program's word at `at` as it is now, or none where nothing is
 /// there to read. Read as the host copies, which reports a hole rather
 /// than fault (with a lock held), or with 4 KiB pages through fwe's view
@@ -3635,6 +3629,9 @@ pub(crate) fn guest_word(at: u64) -> Option<u32> {
     }
 }
 
+/// The program's instruction at `g`, from the words [`with_snapshot`]
+/// holds there while it translates, or read from its memory: 0 (`udf #0`)
+/// where nothing is there to read ([`words_at`]).
 fn read(g: u64) -> u32 {
     let (base, words, n) = SNAPSHOT.with(std::cell::Cell::get);
     if g >= base && g < base + 4 * n as u64 {
@@ -3717,8 +3714,8 @@ struct Room {
 
 thread_local! {
     /// The room a thread makes blocks in ([`translate`], [`place`]), kept
-    /// for the next: made afresh, its words and the rest grew a push at a
-    /// time, copied at each doubling, and were let go each block.
+    /// for the next: made afresh for each block, its vectors would grow a
+    /// push at a time, copied at each doubling.
     static ROOM: std::cell::Cell<Option<Room>> = const { std::cell::Cell::new(None) };
 }
 
@@ -4154,8 +4151,8 @@ fn keeps_saved(w: u32, x18: bool) -> bool {
 
 /// Whether the program's instruction `w` names none of the general
 /// registers in `regs` (a bit each), nor `sp` where `sp` counts, as
-/// [`keeps_saved`] tells. Where a field can be a register,
-/// it is taken for one.
+/// [`keeps_saved`] tells. Where a field can be a register, it is taken for
+/// one.
 fn names_none(w: u32, regs: u32, sp: bool) -> bool {
     let reg = |shift: u32| (w >> shift) & 31;
     let named = |fields: &[u32]| fields.iter().any(|&f| reg(f) != 31 && regs & 1 << reg(f) != 0);
@@ -4354,11 +4351,11 @@ fn put_x18(x18: &mut Option<bool>, pc: u64, a: &mut Asm<Word>) {
 }
 
 /// A way out into fwe through the exit gate, in section `s` (first a save
-/// of the program's `x16` and `x17` in their slots unless `saved`): `x16` the
-/// way out's address, and a branch to its chunk's exit stub ([`exit_stub`],
-/// [`STUB`]). A direct one is
-/// linked by making its first word a branch to the target's translation,
-/// entered as the way out has them ([`entered`]). Its first word's place.
+/// of the program's `x16` and `x17` in their slots unless `saved`): `x16`
+/// the way out's address, and a branch to its chunk's exit stub
+/// ([`exit_stub`], [`STUB`]). A direct one is linked by making its first
+/// word a branch to the target's translation, entered as the way out has
+/// them ([`entered`]). Its first word's place.
 fn gate_out(g: u64, exit: Exit, saved: bool, x18: bool, s: Sec, a: &mut Asm<Word>) -> Pos {
     let out = Word::Out { g, exit, saved, x18: saved && x18, cond: 0 };
     let at = if saved {

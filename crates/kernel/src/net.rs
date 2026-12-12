@@ -397,9 +397,6 @@ fn bind_or_connect(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr, bind: bool) -
     in_dir(a.dir.as_ref(), call)
 }
 
-/// Run `call` (a host call taking a relative path) from directory `dir`
-/// as this thread's working directory, if one is given; its result and
-/// `errno` are the call's.
 /// A socket node `name` in directory `dir`, as `mknod` makes one: a Unix
 /// socket bound there, from the directory, and closed, leaving the node.
 pub fn make_socket_node(dir: i32, name: &std::ffi::CStr, perm: u32) -> Result<(), i32> {
@@ -443,6 +440,9 @@ pub fn make_socket_node(dir: i32, name: &std::ffi::CStr, perm: u32) -> Result<()
     Ok(())
 }
 
+/// Run `call` (a host call taking a relative path) from directory `dir`
+/// as this thread's working directory, if one is given; its result and
+/// `errno` are the call's.
 fn in_dir(dir: Option<&std::os::fd::OwnedFd>, call: impl FnOnce() -> i32) -> i32 {
     let Some(dir) = dir else { return call() };
     #[cfg(target_os = "macos")]
@@ -1045,12 +1045,11 @@ pub unsafe fn socketpair(domain: u64, type_: u64, protocol: u64, sv: u64) -> i64
     0
 }
 
-/// `bind(fd, addr, addrlen)`.
+/// `bind(fd, addr, addrlen)`. `may_low`: the caller can bind a port below
+/// 1024 (`CAP_NET_BIND_SERVICE`), as a network namespace of fwe's asks.
 ///
 /// # Safety
 /// `addr` MUST point to `addrlen` readable bytes.
-/// `may_low`: the caller can bind a port below 1024
-/// (`CAP_NET_BIND_SERVICE`), as a network namespace of fwe's asks.
 pub unsafe fn bind(fd: u64, addr: u64, addrlen: u64, may_low: bool, umask: u32) -> i64 {
     let src = match guest_sockaddr(fd as i32, addr, addrlen, true) {
         Ok(s) => s,
@@ -1581,7 +1580,8 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
 }
 
 /// The connection of socket `fd` (its host address) had its SYN let in:
-/// the listener's `accept` takes it as it is ([`crate::sockfilter::syn_passed`]).
+/// the listener's `accept` takes it as it is
+/// ([`crate::sockfilter::syn_passed`]).
 #[cfg(not(target_os = "linux"))]
 fn note_syn_passed(fd: i32) {
     let mut hb = empty_sockaddr();
@@ -2632,7 +2632,6 @@ fn udp_option(fd: i32, optname: u64) -> i32 {
     kept_value(fd, SOL_UDP << 32 | optname)
 }
 
-/// The value fwe keeps for `fd` under `key` ([`kept_key`]), 0 if none.
 /// `IPV6_V6ONLY`'s key among the kept options ([`kept_key`]'s form).
 const V6ONLY_KEY: u64 = 41 << 32 | 26;
 
@@ -2721,6 +2720,7 @@ pub(crate) fn listens(fd: i32) -> bool {
     }
 }
 
+/// The value fwe keeps for `fd` under `key` ([`kept_key`]), 0 if none.
 fn kept_value(fd: i32, key: u64) -> i32 {
     crate::sockstate::with(fd, |s| s.kept.iter().find(|v| v.0 == key).map_or(0, |v| v.1))
         .unwrap_or(0)
@@ -2969,8 +2969,9 @@ pub(crate) fn screened_datagram(fd: i32, dontwait: bool) -> Result<Option<usize>
 /// Before a receive on TCP socket `fd`, which waits unless `dontwait`: the
 /// bytes that arrived and are not yet read go through its filter as one
 /// segment. What it drops is held back, as Linux's peer sends it again and
-/// the stream waits: the host's low-water mark ([`crate::sockstate::State::lowat`])
-/// then waits for more to arrive, and the filter sees all of it; once the
+/// the stream waits: the host's low-water mark
+/// ([`crate::sockstate::State::lowat`]) then waits for more to arrive, and
+/// the filter sees all of it; once the
 /// stream has ended no more can, and the receive waits for a signal or its
 /// timeout. `None`: no filter (or the stream's end); else how many bytes
 /// the receive can take. `Err`: the wait's end (`-EAGAIN`, `-EINTR`...).
@@ -4192,8 +4193,7 @@ pub unsafe fn setsockopt(
         };
         // A UDP socket of the initial namespace, which the Mac's own sockets
         // reach, is told by the host where each datagram went: its
-        // filter's packet has that destination
-        // ([`screened_datagram`]).
+        // filter's packet has that destination ([`screened_datagram`]).
         #[cfg(not(target_os = "linux"))]
         if r.is_ok()
             && optname != SO_LOCK_FILTER

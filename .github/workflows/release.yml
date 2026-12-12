@@ -1,17 +1,16 @@
 name: Release
 
-# A release: fwe built for Apple Silicon, signed with the entitlements in
-# hypervisor.entitlements under the hardened runtime, and its sound server
-# (fwe-sound) with those in sound.entitlements, checked by running an
-# Alpine image, and its display (fwe-display) under the hardened runtime,
-# and published with its SHA-256 on the tag's release page;
-# beside it, the two builds of gVisor's runsc --gvisor runs (upstream and
-# the 16 KiB port, by tools/gvisor/build.py with this fwe), as archives
-# named for fwe's version with a file of their SHA-256s, which fwe checks
-# them against as it fetches them.
+# A release: fwe, fwe-sound and fwe-display built for Apple Silicon and
+# signed under the hardened runtime (fwe with hypervisor.entitlements,
+# fwe-sound with sound.entitlements), checked by running an Alpine image,
+# and published with its SHA-256 on the tag's release page. Beside it, the
+# two builds of gVisor's runsc that --gvisor runs (upstream and the 16 KiB
+# port, built by tools/gvisor/build.py with this fwe), as archives named for
+# fwe's version with a file of their SHA-256s, which fwe checks as it
+# fetches them.
 #
 # Signed with a Developer ID and notarized when the repository has these
-# secrets (the owner's Apple Developer account), and ad hoc otherwise:
+# secrets, ad hoc otherwise:
 #   MACOS_CERTIFICATE           the Developer ID Application certificate
 #                               and key, a .p12 file in base64
 #   MACOS_CERTIFICATE_PASSWORD  its password
@@ -20,9 +19,9 @@ name: Release
 #                               the account notarytool submits with (an
 #                               app-specific password)
 #
-# Run by hand (workflow_dispatch), or for a pull request that changes how
-# a release is made, it builds, signs and checks, and keeps the archive as
-# the run's artifact without publishing.
+# Run by hand (workflow_dispatch) or for a pull request that changes how a
+# release is made, it builds, signs and checks, and keeps the archive as an
+# artifact without publishing.
 
 on:
   push:
@@ -104,7 +103,7 @@ jobs:
           fi
           mkdir -p "gvisor-dist/v$version"
           for b in asahi-16k upstream; do
-            # The build whole: runsc, gvisor-bin, the licenses and NOTICE
+            # The whole build: runsc, gvisor-bin, the licenses and NOTICE
             # (and the port's patch).
             tar -czf "gvisor-dist/v$version/fwe-$version-gvisor-$b.tar.gz" \
               -C "$RUNNER_TEMP/gvisor/$b" .
@@ -128,7 +127,7 @@ jobs:
           mkdir -p "dist/$name"
           cp target/release/fwe target/release/fwe-sound target/release/fwe-display tools/fwe-fetch \
             LICENSE README.md "dist/$name/"
-          # ditto keeps the signature; zip, as notarytool takes.
+          # ditto keeps the signature; a zip, as notarytool takes.
           (cd dist && ditto -c -k --keepParent "$name" "$name.zip")
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - name: Notarize

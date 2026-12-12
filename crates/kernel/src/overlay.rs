@@ -10,9 +10,10 @@
 //! shown; directories of one name merge, their entries the union of the
 //! layers'. A whiteout (a character device numbered 0:0, which fwe keeps
 //! as one of its device nodes in a host layer, [`crate::devnodes`], and
-//! as itself in the store) hides the name in the layers below it, and an opaque directory (attribute
-//! `trusted.overlay.opaque`, or `user.overlay.opaque` with the `userxattr`
-//! option, set to `y`) hides what the layers below hold of it. The lower
+//! as itself in the store) hides the name in the layers below it, and an
+//! opaque directory (attribute `trusted.overlay.opaque`, or
+//! `user.overlay.opaque` with the `userxattr` option, set to `y`) hides
+//! what the layers below hold of it. The lower
 //! layers are never changed: what is changed is first copied up into the
 //! upper layer, its parent directories with it, and what is removed is
 //! covered by a whiteout where a lower layer still has it. A directory a

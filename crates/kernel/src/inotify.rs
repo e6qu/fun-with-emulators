@@ -13,12 +13,11 @@
 //! socket bound to a path in fwe's private directory, so a process that
 //! raises an event sends it there, one datagram an event, and reading,
 //! `poll` and `epoll` are the host's own. Beside it, three shared words (a
-//! cell of the process store, [`crate::procstore::cell`])
-//! count the events queued (up to `fs.inotify.max_queued_events`, past
-//! which events are dropped and the reader is given `IN_Q_OVERFLOW` once
-//! it has read the rest), note an overflow, and keep the last event sent,
-//! so an event identical to the one before it is merged with it, as Linux
-//! merges them.
+//! cell of the process store, [`crate::procstore::cell`]) count the events
+//! queued (up to `fs.inotify.max_queued_events`, past which events are
+//! dropped and the reader is given `IN_Q_OVERFLOW` once it has read the
+//! rest), note an overflow, and keep the last event sent, so an event
+//! identical to the one before it is merged with it, as Linux merges them.
 
 use crate::fdmarks::{self, Mark};
 use crate::shared::{Data, Record};

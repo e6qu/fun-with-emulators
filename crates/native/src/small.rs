@@ -486,7 +486,8 @@ fn runs(pages: &[u64]) -> Vec<(u64, u64)> {
 }
 
 impl Mem {
-    /// Whether host page `page` is free for the guest: not the host's.
+    /// Whether `[start, end)` is the guest's to have: within its address
+    /// space and in no range the host keeps.
     fn guests(&self, start: u64, end: u64) -> bool {
         start >= self.floor
             && end <= GUEST_TOP
@@ -762,8 +763,8 @@ impl Mem {
 
 impl Mem {
     /// A place for `len` bytes the guest left to fwe (`hint` if it is
-    /// free), on an `align` boundary: from the top of the mappings' area (`mmap_top`, below the
-    /// stack) down, the first gap that fits. A shared mapping (`skew` its
+    /// free), on an `align` boundary: from `mmap_top` (below the stack)
+    /// down, the first gap that fits. A shared mapping (`skew` its
     /// offset within the host's page) goes where its offset falls on the
     /// host's page as the host maps it, its host pages its own; private
     /// memory goes against its neighbours, in no shared mapping's host

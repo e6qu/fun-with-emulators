@@ -2,11 +2,11 @@
 //! through [`Memory`] rather than at the address the program named.
 //!
 //! A host page of the guest's whose 4 KiB parts differ in what they allow
-//! has the strictest of their protections on the host (`small_pages` in the
-//! kernel crate), so an access one part allows can fault. fwe then finds
-//! the instruction that faulted, works out what it reads or writes, checks
-//! that each byte it touches allows it, and does it here through a second
-//! mapping of the page that is fwe's to read and write. The program's
+//! has the strictest of their protections on the host (`crate::small`),
+//! so an access one part allows can fault. fwe then finds the instruction
+//! that faulted, works out what it reads or writes, checks that each byte
+//! it touches allows it, and does it here through a second mapping of the
+//! page that is fwe's to read and write. The program's
 //! registers are changed as the instruction would have changed them and
 //! its `pc` moved past it.
 //!

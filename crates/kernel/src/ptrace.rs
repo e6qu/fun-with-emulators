@@ -10,8 +10,8 @@
 //! exit, an `execve`) the tracee writes its registers, the stop's wait
 //! status and the signal's `siginfo` there, tells its tracer (an entry in
 //! the tracer's inbox, its generation moved, `SIGCHLD` and fwe's wake
-//! signal, which ends a host wait the tracer is in), and waits
-//! for requests: the tracer reads and writes the registers and `siginfo`
+//! signal, which ends a host wait the tracer is in), and waits for
+//! requests: the tracer reads and writes the registers and `siginfo`
 //! in the mailbox itself, and asks the tracee to read or write memory
 //! (`PEEK`/`POKE`) and to go on (`CONT`, `SYSCALL`, `DETACH`, with the
 //! signal to deliver, if any). The tracee is never stopped on the host,
@@ -297,7 +297,7 @@ pub fn tracer_capable() -> bool {
 /// ended being traced ([`crate::Kernel::resync_if_asked`]).
 static RESYNC: AtomicBool = AtomicBool::new(false);
 
-/// This thread traced (or not any more).
+/// This thread is traced, or not.
 fn set_traced(on: bool) {
     if TRACED.with(|t| t.replace(on)) != on {
         RESYNC.store(true, Ordering::Release);
@@ -993,7 +993,8 @@ fn serve(mb: &Page, tracer: i32, regs: &mut crate::Regs, tls: &mut u64, passing:
 /// Stay stopped, listened to (`PTRACE_LISTEN`), until `SIGCONT` (or
 /// `SIGKILL`) comes or the tracer interrupts: true then, false if the
 /// tracer is gone. A `SIGCONT` is looked for among the host's pending
-/// signals ([`crate::host::pending_here`]), and delivered once the stop is over.
+/// signals ([`crate::host::pending_here`]), and delivered once the stop is
+/// over.
 fn listen(mb: &Page, tracer: i32) -> bool {
     let cont = 1u64 << (fwe_abi::signal::SIGCONT - 1);
     let me = crate::host::pid_now();
@@ -1400,9 +1401,6 @@ pub fn wait_for_stop(seen: u64, slice: Duration) {
     }
 }
 
-/// A stop of a tracee `wanted` accepts (by host pid, or a thread's tid)
-/// not yet reported: its id, wait status and whether it is a thread,
-/// reported now unless `peek`.
 /// A tracee as a tracer's `wait` finds it: its mailbox's id (a thread's
 /// [`crate::ids::Tid`], a process's host pid) and the host process it is
 /// in.
@@ -1427,6 +1425,8 @@ impl Tracee {
     }
 }
 
+/// A stop not yet reported of a tracee `wanted` accepts: the tracee and
+/// the stop's wait status, reported now unless `peek`.
 pub fn take_stop(wanted: impl Fn(Tracee) -> bool, peek: bool) -> Option<(Tracee, i32)> {
     let inbox = open(inbox_tag(me()), None)?;
     for slot in &inbox.0[1..] {
@@ -1855,8 +1855,9 @@ pub(crate) fn chosen(sig: u64, r: Resume) -> Option<(u64, crate::thread::SigInfo
 }
 
 impl<P: crate::Platform> crate::Kernel<P> {
-    /// Every signal caught on the host while traced, and as before after,
-    /// if a thread began or ended being traced since this was last done.
+    /// Set the host's signal dispositions again if a thread began or ended
+    /// being traced since the last call: every signal is caught on the host
+    /// while any thread is traced.
     pub(crate) fn resync_if_asked(&mut self) {
         if RESYNC.swap(false, Ordering::AcqRel) {
             for sig in 1..=fwe_abi::signal::NSIG {

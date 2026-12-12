@@ -885,9 +885,9 @@ pub fn hold() -> Hold {
 }
 
 impl Hold {
-    /// In the fork child: no members, the rights it inherited names of
-    /// being its parent's. (A child that shares the address space learns
-    /// them from its maker: [`joined`].)
+    /// In the fork child: no members (the rights are its parent's). A child
+    /// that shares the address space learns them from its maker
+    /// ([`joined`]).
     pub fn forked(mut self) {
         *self.0 = None;
     }

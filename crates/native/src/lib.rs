@@ -88,9 +88,9 @@ fn mark_exit_counts() {
 
 /// End the calling guest thread: the last thread ends the process, any other
 /// ends just its host thread, or, from the system-call gate (`from_gate`),
-/// leaves it to run the next thread ([`threads::wait_for_next`]). Must be
-/// called without the kernel lock held, since neither returns and the lock
-/// would never be released.
+/// leaves it to run the next thread ([`threads::wait_for_next`]). MUST be
+/// called without the kernel lock held: neither returns, so the lock would
+/// never be released.
 pub(crate) fn exit_current_thread(code: i32, from_gate: bool) -> ! {
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     let _ = from_gate;
@@ -1808,9 +1808,6 @@ fn start(
     enter(out.sp, out.entry)
 }
 
-/// The guest's absolute path of the program fwe was asked to run, for
-/// `/proc/self/exe`: the host path, made relative to the root filesystem when
-/// the program lies inside it, its symbolic links followed there.
 /// The program's file, open as fwe's own descriptor, for `/proc/self/exe`
 /// to reach whatever becomes of its path (a file outside the root, too),
 /// as Linux holds a process's `exe_file`; `None` when fwe holds it already
@@ -1830,6 +1827,9 @@ fn open_program(path: &Path, options: &Options, fs: &fwe_kernel::Fs) -> Option<i
     fwe_kernel::fdtable::reserve(fd).ok()
 }
 
+/// The guest's absolute path of the program fwe was asked to run, for
+/// `/proc/self/exe`: the host path, made relative to the root filesystem when
+/// the program lies inside it, its symbolic links followed there.
 fn guest_exe_path(path: &Path, options: &Options, fs: &fwe_kernel::Fs) -> Vec<u8> {
     if options.guest_path {
         return path.as_os_str().as_bytes().to_vec();
@@ -1859,9 +1859,8 @@ fn enter(sp: u64, entry: u64) -> Result<std::convert::Infallible, Error> {
         KERNEL.exec_stops(&mut regs);
         regs
     });
-    // From here on this thread runs guest code, which can use x18 freely;
-    // the trap handlers leave the mode while they run host code. Its waits
-    // from here on are the program's.
+    // From here on this thread runs guest code, and its waits are the
+    // program's.
     fwe_kernel::procstore::entered();
     trap::prepare_guest_entry();
     match traced {

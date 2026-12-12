@@ -423,8 +423,6 @@ impl Record {
         self.areas.clear(start, start + len);
     }
 
-    /// The guest changed the protections of `[start, start + len)` to
-    /// `prot`.
     /// The mapping `[start, start + len)` is of a file of a `noexec` mount.
     pub fn no_exec(&mut self, start: u64, len: u64) {
         self.areas.update(start, start + len, |a| Area { noexec: true, ..a.clone() });
@@ -463,6 +461,8 @@ impl Record {
         at >= start + len
     }
 
+    /// The guest changed the protections of `[start, start + len)` to
+    /// `prot`.
     pub fn protected(&mut self, start: u64, len: u64, prot: u64) {
         self.areas.update(start, start + len, |a| Area { prot, ..a.clone() });
     }
@@ -1039,9 +1039,9 @@ pub fn flush() {
 
 /// Publish this process's mappings for other processes to read now.
 pub fn publish_now() {
-    // After when the process started: a reader tells them from an earlier
-    // process's of the same pid that was killed before it could take its
-    // own away.
+    // Prefixed with the process's start time: a reader tells them from an
+    // earlier process's of the same pid that was killed before it could
+    // take its own away.
     let me = crate::host::pid();
     let mut e = crate::snapshot::Enc::with_capacity(8 + LAST_SIZE.load(Relaxed));
     e.u64(crate::procreg::start_time(me).unwrap_or(0));

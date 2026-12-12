@@ -8,11 +8,10 @@
 //! macOS has no `SOCK_SEQPACKET` Unix sockets either, and fwe makes one of
 //! a stream socket ([`crate::seqpacket`]); and a socket belongs to the
 //! network namespace it was made in ([`Net`]), which the host knows
-//! nothing of. So fwe records these against the
-//! descriptor, follows it through `dup` and
-//! `close`, `fork` and `exec`, sends a file's to a process it is passed to
-//! ([`export`]), and drops a record whose descriptor no longer names the
-//! same file.
+//! nothing of. So fwe records these against the descriptor, follows it
+//! through `dup` and `close`, `fork` and `exec`, sends a file's to a
+//! process it is passed to ([`export`]), and drops a record whose
+//! descriptor no longer names the same file.
 
 use crate::mounts::FsType;
 use crate::snapshot::{Dec, Enc};
@@ -512,8 +511,8 @@ pub fn any_marks() -> bool {
 /// Whether system call `nr` (arguments `a`) names an `O_PATH` descriptor
 /// where Linux needs one open for I/O (it then fails with `EBADF`): reads
 /// and writes, requests, mappings, changes through the descriptor, syncs,
-/// locks, seeks, listings, extended attributes, socket calls, and every `fcntl` but
-/// those that duplicate it or read or set its descriptor flags.
+/// locks, seeks, listings, extended attributes, socket calls, and every
+/// `fcntl` but those that duplicate it or read or set its descriptor flags.
 pub fn refuses_path(nr: u64, a: &[u64; 6]) -> bool {
     use fwe_abi::{fcntl, mman, nr as n};
     if !any_marks() {

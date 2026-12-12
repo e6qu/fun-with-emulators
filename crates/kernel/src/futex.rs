@@ -359,8 +359,8 @@ fn pi_others(uaddr: u64, private: bool, queues: &Queues, mine: Option<&PiPlace>)
 /// priority-inheritance lock: a word with no owner becomes the caller's
 /// (its thread id, `FUTEX_OWNER_DIED` kept, `FUTEX_WAITERS` while others
 /// wait); one another thread owns gets `FUTEX_WAITERS` (a try then fails
-/// with `EAGAIN`), and the caller waits until an unlock hands it the lock ([`unlock_pi`]), the
-/// `deadline` passes, or a signal comes (`EINTR`, which the call restarts
+/// with `EAGAIN`), and the caller waits until an unlock hands it the lock
+/// ([`unlock_pi`]), the `deadline` passes, or a signal comes (`EINTR`, which the call restarts
 /// from: [`crate::signal::restarts_always`]). `EDEADLK` for the caller's
 /// own lock; `ESRCH` for an owner that has gone, unless others wait for
 /// it, when the lock is the caller's with them, as Linux gives the lock
@@ -950,7 +950,6 @@ mod shared {
 }
 
 /// Parse a relative `FUTEX_WAIT` timeout into an absolute deadline.
-///
 fn wait_deadline(timeout: u64) -> crate::uaccess::Result<Option<Instant>> {
     if timeout == 0 {
         return Ok(None);
@@ -962,10 +961,10 @@ fn wait_deadline(timeout: u64) -> crate::uaccess::Result<Option<Instant>> {
     ))
 }
 
-/// A `FUTEX_WAIT_BITSET` absolute timeout as a deadline. The value is on the
-/// guest's CLOCK_MONOTONIC, or CLOCK_REALTIME when `realtime` is set; it is
-/// read against the same host clock the guest's `clock_gettime` reports, and
-/// the remaining time is carried over to an `Instant`.
+/// A `FUTEX_WAIT_BITSET` absolute timeout as a deadline: on the guest's
+/// CLOCK_MONOTONIC (CLOCK_REALTIME when `realtime` is set), read against
+/// the host clock the guest's `clock_gettime` reports, the time left
+/// carried over to an `Instant`.
 fn wait_deadline_abs(timeout: u64, realtime: bool) -> crate::uaccess::Result<Option<Instant>> {
     if timeout == 0 {
         return Ok(None);
@@ -1146,14 +1145,14 @@ pub(crate) fn wake_private(uaddr: u64, count: u32) -> i64 {
     wake_private_bits(uaddr, count, u32::MAX)
 }
 
-/// [`wake_private`] of the waiters for any of `bits`
-/// (`FUTEX_WAKE_BITSET`).
 /// Whether any of this process's private queues has a waiter.
 #[cfg(target_os = "macos")]
 pub(crate) fn any_private_waiting() -> bool {
     table().lock().values().any(|q| !q.is_empty())
 }
 
+/// [`wake_private`] of the waiters for any of `bits`
+/// (`FUTEX_WAKE_BITSET`).
 pub(crate) fn wake_private_bits(uaddr: u64, count: u32, bits: u32) -> i64 {
     let table = table();
     let mut queues = table.lock();
@@ -1277,7 +1276,7 @@ mod tests {
 
     /// An absolute `FUTEX_WAIT_BITSET` deadline is on CLOCK_MONOTONIC (the
     /// guest's clock for it), not the realtime clock: a deadline a little in
-    /// the future is actually waited for, not reported expired at once.
+    /// the future is waited for, not reported expired at once.
     #[test]
     fn bitset_wait_honours_monotonic_deadline() {
         use fwe_abi::futex::{FUTEX_CLOCK_REALTIME, FUTEX_WAIT_BITSET};

@@ -6,11 +6,10 @@
 //! process it is passed to, or a program loaded with it, reaches the same
 //! elements. Its shape (type, key and value sizes, entries, identity,
 //! flags, name) is in the object's first bytes, its elements after. An
-//! array holds
-//! `max_entries` values, all there from the start, zero-filled; a hash
-//! table holds as many slots, each a used byte, the key and the value. A
-//! program's lookup returns a place in the elements ([`Map::find`]), which
-//! it then reads and writes.
+//! array holds `max_entries` values, all there from the start,
+//! zero-filled; a hash table holds as many slots, each a used byte, the key
+//! and the value. A program's lookup returns a place in the elements
+//! ([`Map::find`]), which it then reads and writes.
 
 use fwe_abi::errno;
 

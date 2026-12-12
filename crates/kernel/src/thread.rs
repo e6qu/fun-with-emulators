@@ -1113,8 +1113,8 @@ static ORDER: AtomicU64 = AtomicU64::new(2);
 /// How many entries of [`POOL`] are in use.
 static POOL_USED: AtomicU64 = AtomicU64::new(0);
 
-/// How many entries of [`POOL`] from its start were ever taken: none past
-/// it was.
+/// How many entries of [`POOL`] from its start were ever taken; none past
+/// them was.
 static POOL_HIGH: AtomicU64 = AtomicU64::new(0);
 
 /// The entries of [`POOL`] ever taken: those past them hold nothing, and
@@ -1928,14 +1928,13 @@ pub fn post_self(sig: u64, info: SigInfo) {
 
 /// Record a signal the host delivered to the calling thread, with its
 /// sender. A signal this thread accepts is its own. One it blocks is the
-/// process's, as Linux keeps a process signal for a thread that accepts it,
-/// and the other threads are to be woken to take it, which
-/// [`wake_others_if_asked`] does at a point where no lock is held. The
-/// exception is `SIGPIPE` and `SIGXFSZ`, which the host directs at the
-/// thread whose write caused them, as Linux does. (A signal another thread
-/// directs at this one with `tgkill` never comes this way: it is posted to
-/// this thread directly.) Async-signal-safe: the backend calls it from its
-/// host signal handler.
+/// process's, as Linux keeps a process signal for a thread that accepts it:
+/// the other threads are woken to take it by [`wake_others_if_asked`],
+/// where no lock is held. `SIGPIPE` and `SIGXFSZ` are the exception: the
+/// host directs them at the thread whose write caused them, as Linux does.
+/// (A `tgkill` from another thread is posted to this one directly, not
+/// through here.) Async-signal-safe: the backend's host signal handler
+/// calls it.
 pub fn post_landed(sig: u64, info: SigInfo) {
     use fwe_abi::wait::{CLD_DUMPED, CLD_EXITED, CLD_KILLED};
     // A child's end that Linux tells with its own exit signal (or none).

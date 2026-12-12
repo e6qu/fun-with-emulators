@@ -269,9 +269,8 @@ impl Namespaces {
 
     /// Make the new namespaces `flags` asks for (other than the mount and
     /// pid ones, which the caller makes), copying what a new one starts
-    /// with from this process's.
-    /// `euid` is the maker's effective uid (the initial namespace's), which
-    /// owns a new user namespace.
+    /// with from this process's. `euid` is the maker's effective uid (the
+    /// initial namespace's), which owns a new user namespace.
     pub fn unshare(&mut self, flags: u64, euid: u32) -> Result<(), i32> {
         self.may_make(flags)?;
         // The user namespace first: the others are made in it.

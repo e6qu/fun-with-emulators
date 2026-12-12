@@ -11,9 +11,9 @@
 //! action where that is ignoring it or continuing. A default action that
 //! ends or stops the process is fwe's to take: a stop is fwe's, its parent
 //! told through its mailbox ([`job_stop`]), unless the parent is a process
-//! that is not fwe's and needs to see it stop on the host. The host never blocks a
-//! caught signal ([`caught`]): fwe keeps it pending while the guest blocks
-//! it. Signals with no host equivalent (`SIGSTKFLT`, `SIGPWR`, the
+//! that is not fwe's and needs to see it stop on the host. The host never
+//! blocks a caught signal ([`caught`]): fwe keeps it pending while the
+//! guest blocks it. Signals with no host equivalent (`SIGSTKFLT`, `SIGPWR`, the
 //! real-time signals), and caught ones sent with `tgkill`, are recorded
 //! here directly within the process; to another fwe process they travel
 //! through its mailbox ([`crate::signote::queue`]), with the sender, code
@@ -368,9 +368,9 @@ pub fn host_continued(sender: i32) -> bool {
 /// sleeps until it is continued, killed or attached to by a tracer (whose
 /// SIGSTOP it then stops for, traced: [`crate::ptrace::attach_waiting`]),
 /// and its parent learns of it through fwe (an adopter, through its
-/// watcher). One whose parent is a
-/// living process that is not fwe's (the first process of a run, under a
-/// shell that needs to see it stop) stops on the host. Whether a tracer
+/// watcher). One whose parent is a living process that is not fwe's (the
+/// first process of a run, under a shell that needs to see it stop) stops
+/// on the host. Whether a tracer
 /// seized it meanwhile: its stop is then a group-stop of the tracer's.
 fn job_stop(platform: &mut impl crate::Platform, sig: u64) -> bool {
     if !crate::procreg::stops_in_fwe() {
@@ -684,10 +684,9 @@ pub(crate) fn raise_self(sig: u64) {
 /// `SIGSEGV`, an address the guest has no mapping at or one mapped without
 /// the access (as Linux tells them, by the guest's mappings
 /// ([`crate::maps`]), not by page tables, which keep nothing for a page
-/// with no access); for `SIGBUS`,
-/// poisoned memory (`MADV_HWPOISON`), a misaligned pc, stack or access
-/// (the syndrome `esr`'s exception class or abort status), or else an
-/// address past what is mapped there; a breakpoint's `SIGTRAP`; an unknown
+/// with no access); for `SIGBUS`, poisoned memory (`MADV_HWPOISON`), a
+/// misaligned pc, stack or access (the syndrome `esr`'s exception class or
+/// abort status), or else an address past what is mapped there; a breakpoint's `SIGTRAP`; an unknown
 /// instruction's `SIGILL`.
 fn fault_code(sig: u64, addr: u64, esr: Option<u64>) -> i32 {
     const EC_PC_ALIGN: u64 = 0x22;
@@ -1006,20 +1005,18 @@ impl<P: Platform> Kernel<P> {
             ));
         }
 
-        // Choose the stack: the alternate stack if requested and available.
-        // A handler already running on the alternate stack keeps using it
-        // from its current sp, as Linux does; starting over from the top would
-        // overwrite the live frame beneath it.
+        // The alternate stack if requested and available. A handler already
+        // running on it keeps using it from its current sp, as Linux does:
+        // starting over from the top would overwrite the live frame.
         let altstack = thread::altstack();
         let alt_enabled = altstack.ss_flags & signal::SS_DISABLE == 0;
         let on_altstack = action.flags & signal::SA_ONSTACK != 0 && alt_enabled;
         let alt_top = altstack.ss_sp.wrapping_add(altstack.ss_size);
         let already_on_alt = alt_enabled && regs.sp >= altstack.ss_sp && regs.sp < alt_top;
         let base_sp = if on_altstack && !already_on_alt { alt_top } else { regs.sp };
-        // If there is no room for a frame (e.g. a stack-overflow fault leaves sp
-        // below FRAME_SIZE, or the chosen stack base is tiny), we cannot deliver
-        // on this stack. Report it as undelivered rather than crashing `fwe`;
-        // the caller then takes the default action and prints diagnostics.
+        // No room for a frame (a stack overflow left sp below FRAME_SIZE, or
+        // the stack is tiny): undelivered, and the caller takes the default
+        // action and prints diagnostics.
         let frame = match base_sp.checked_sub(FRAME_SIZE) {
             Some(v) => align_down(v, 16),
             None => return false,
@@ -1383,10 +1380,6 @@ impl<P: Platform> Kernel<P> {
         sig == signal::SIGCONT && unsafe { libc::getsid(target.get()) == libc::getsid(0) }
     }
 
-    /// `tgkill(tgid, tid, sig)`, and `tkill(tid, sig)` as `tgid == -1`: send
-    /// `sig` to one thread of this process. A relayed signal is sent to that
-    /// host thread; any other is recorded pending against the thread, which
-    /// is woken to take it.
     /// `sig` for thread `tid` of host process `owner` (not this one): in the
     /// process's queue, the process woken to give it to the thread
     /// ([`crate::signote::queue_thread`]); SIGKILL ends the process.
@@ -1423,6 +1416,10 @@ impl<P: Platform> Kernel<P> {
         }
     }
 
+    /// `tgkill(tgid, tid, sig)`, and `tkill(tid, sig)` as `tgid == -1`: send
+    /// `sig` to one thread. To a thread of this process, a host signal the
+    /// host does not catch is sent to that host thread; any other is
+    /// recorded pending against the thread, which is woken to take it.
     pub(crate) fn sys_tgkill(&mut self, tgid: i64, tid: i64, sig: u64) -> i64 {
         if sig > signal::NSIG || tid <= 0 || tgid == 0 || tgid < -1 {
             return err(errno::EINVAL);
@@ -1757,8 +1754,8 @@ mod tests {
     const TRAMP: u64 = 0x5555_0000;
 
     fn kernel() -> Kernel<NoPlatform> {
-        // Pending signals are per thread; without a registration they would
-        // land in the process-wide set the concurrently running tests share.
+        // Pending signals are per thread; unregistered, they land in the
+        // process-wide set the concurrently running tests share.
         thread::register_current();
         let mut k = Kernel::new(
             NoPlatform,
@@ -1802,7 +1799,7 @@ mod tests {
         // Pending bit cleared.
         assert_eq!(thread::pending(), 0);
 
-        // Now return from the handler.
+        // Return from the handler.
         regs.x[8] = fwe_abi::nr::RT_SIGRETURN;
         k.enter_syscall(&mut regs);
         assert_eq!(regs.pc, 0x1000);

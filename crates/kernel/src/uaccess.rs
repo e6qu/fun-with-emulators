@@ -13,10 +13,9 @@
 //! Pointers the kernel passes straight to a host system call need none of
 //! this: the host checks them and fails with its own `EFAULT`.
 //!
-//! Guest addresses are host addresses, with exceptions in a backend that
-//! runs the guest in a VM: it can back guest ranges with host memory
-//! elsewhere — a program image where the host process cannot map anything
-//! (the low 4 GiB on macOS), a shared mapping. It registers each such range
+//! A backend that runs the guest in a VM can back guest ranges with host
+//! memory elsewhere: a program image where the host process cannot map
+//! anything (the low 4 GiB on macOS), a shared mapping. It registers each such range
 //! with [`add_translation`], and every guest address is passed through
 //! [`g2h`] before the kernel or the host touches it; copies that cross from
 //! one translation into another are split where they do. Pointer arguments
@@ -51,8 +50,8 @@ fn table_mut() -> TableMut {
     TableMut(TABLE.write().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// How many translated ranges there are: none, mostly (the native backend
-/// translates nothing), and a translation ([`run`]) or a copy then takes
+/// How many translated ranges there are. Mostly none (the native backend
+/// translates nothing), and then a translation ([`run`]) or a copy takes
 /// no lock.
 static TRANSLATED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -694,11 +693,6 @@ pub fn read_cstr_array(addr: u64, max_each: usize) -> Result<Vec<Vec<u8>>> {
     }
 }
 
-/// A guest `iovec` array of `count` entries at `addr`, with each buffer's
-/// address translated, ready to hand to the host, which writes into the
-/// buffers with `write`. Each buffer needs to be guest memory (`EFAULT`), in
-/// one translated range or none (`EINVAL`: the host is given one address
-/// for it).
 /// The guest buffer of `len` bytes at `base` (written to if `write`) as
 /// a host `iovec`, checked as [`host_iovecs`] checks each of its own.
 /// `base` can be a pointer argument the backend translated already
@@ -745,6 +739,11 @@ fn readable(host: u64, len: u64) -> bool {
 /// The most buffers one vectored call takes (Linux's `UIO_MAXIOV`).
 pub const UIO_MAXIOV: u64 = 1024;
 
+/// A guest `iovec` array of `count` entries at `addr`, with each buffer's
+/// address translated, ready to hand to the host, which writes into the
+/// buffers with `write`. Each buffer needs to be guest memory (`EFAULT`), in
+/// one translated range or none (`EINVAL`: the host is given one address
+/// for it).
 pub fn host_iovecs(addr: u64, count: u64, write: bool) -> Result<Vec<libc::iovec>> {
     if count > UIO_MAXIOV {
         return Err(errno::EINVAL);

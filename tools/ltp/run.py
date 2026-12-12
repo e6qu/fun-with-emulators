@@ -6,30 +6,36 @@ Usage: tools/ltp/run.py --fwe target/checked/fwe --root OUT/root
                         [--jobs N] [--only REGEX] [--results FILE]
 
 The root is a root filesystem with LTP in /opt/ltp (tools/ltp/build.sh
-makes it, of Alpine's minirootfs). Each entry of LTP's runtest/syscalls runs as `fwe --root ROOT <test>
-<args>`, in a directory of its own under `/tmp` (its TMPDIR), with LTP's
-own per-test timeout and a hard limit above that (four times it for the slow
-ones, which start first; a minute for one not in the baseline); `--jobs`
-run at once, but those that change a machine-wide setting or measure time
-(see SERIAL) run one at a time, after the rest. A test passes when it exits 0; LTP's exit status
-otherwise says why (TCONF, 32: not applicable here). The baseline lists the
-tests that pass; a run fails if any of them does not (a regression), and
-`--update` rewrites it from the run. On a virtual machine (a CI runner:
-the host's `kern.hv_vmm_present`) the tests are told so, as
-`systemd-detect-virt`, which the root lacks, would tell them on a Linux
-one (`LTP_VIRT_OVERRIDE`): LTP's timer tests then check no upper bound,
-which a virtual machine cannot keep (there the host's own timers end up to
-half the wait late, 10 ms at most), clock_gettime04 allows ten times the
-gap, and a test that does not run on one skips (named, not failed). A
-regression is run again alone; a
-timer test that then fails only by sleeping too long is measured against
-the host's own timers (hosttimer.c), and named, not failed, if they, with
-fwe's least cost per sleep, miss the same threshold; once the host has so
-missed in a run, its other timer tests that only slept too long are named
-with it. The pass rate is printed either way.
-The tests in exceptions.txt, which fail or skip on Linux too or test what is
-not planned, are not run, and do not count as applicable; a test that skips
-and is not among them is named (what fwe still lacks).
+makes it from Alpine's minirootfs). Each entry of LTP's runtest/syscalls
+runs as `fwe --root ROOT <test> <args>`, in a directory of its own under
+`/tmp` (its TMPDIR), with LTP's own per-test timeout and a hard limit above
+it (four times it for the slow ones, which start first; a minute for one
+not in the baseline). `--jobs` tests run at once, but those that change a
+machine-wide setting or measure time (SERIAL) run one at a time, after the
+rest.
+
+A test passes when it exits 0; LTP's exit status otherwise says why
+(TCONF, 32: not applicable here). The baseline lists the tests that pass;
+a run fails if any of them does not (a regression), and `--update`
+rewrites it from the run. The pass rate is printed either way.
+
+On a virtual machine (a CI runner: the host's `kern.hv_vmm_present`) the
+tests are told so through `LTP_VIRT_OVERRIDE`, as `systemd-detect-virt`,
+which the root lacks, would tell them on Linux: LTP's timer tests then
+check no upper bound, which a virtual machine cannot keep (there the host's
+own timers end up to half the wait late, 10 ms at most), clock_gettime04
+allows ten times the gap, and a test that does not run on one skips (named,
+not failed).
+
+A regression is run again alone. A timer test that then fails only by
+sleeping too long is measured against the host's own timers
+(hosttimer.c), and named, not failed, if they, with fwe's least cost per
+sleep added, miss the same threshold; once the host has so missed in a
+run, its other timer tests that only slept too long are named with it.
+
+The tests in exceptions.txt, which fail or skip on Linux too or test what
+is not planned, are not run and do not count as applicable; a test that
+skips and is not among them is named (what fwe lacks).
 """
 
 import argparse
@@ -245,9 +251,9 @@ def others(sid, work):
 
 
 # Tests run with fwe's notes kept ([`run_one`]): open12, whose O_NOATIME
-# read now and then finds the file's access time changed in CI, and never
-# here; the notes give the file's times before and after the read, as
-# fwe sets it back, and at the close.
+# read in some CI runs finds the file's access time changed (never on a
+# development Mac); the notes give the file's times before and after the
+# read, as fwe sets it back, and at the close.
 TRACED = re.compile(r"^open12$")
 
 
@@ -286,11 +292,11 @@ def run_one(fwe, root, work, name, argv, hard_limit=HARD_LIMIT, failures=False):
         "LTP_DEV_FS_TYPE": "tmpfs",
         # A fork under fwe takes milliseconds, not Linux's tenth of one: a
         # test is given eight times LTP's time, a slow one thirty-two, as
-        # its hard limit is four times the rest's (fork14's 16,394 forks of
-        # a process with as many mappings take macOS minutes natively, a
-        # CI runner several times this). One
-        # that runs for a set time instead (fork13's ten minutes) runs a
-        # tenth of it: the same checks, fewer rounds.
+        # its hard limit is four times the rest's (fork14's thousands of
+        # forks of a process with as many mappings take minutes natively on
+        # macOS, several times that on a CI runner). A test that runs for a
+        # set time instead (fork13's ten minutes) runs a tenth of it: the
+        # same checks, fewer rounds.
         "LTP_TIMEOUT_MUL": "32" if SLOW.match(name) else "8",
         "LTP_RUNTIME_MUL": "0.1",
         "HOME": guest_tmp,
@@ -504,17 +510,18 @@ def run_guarded_inner(fwe, root, work, name, argv, hard_limit, failures):
             time.sleep(1)
 
 
-# Tests run one at a time, after the rest: those that change a
-# machine-wide setting (a sysctl: fork13 lowers kernel.pid_max, which
-# getpid01 checks pids against) and put it back as they end, so that none
-# takes another's change for the setting to restore, nor runs while
-# another's is in force; and those that measure time (how late a sleep or a
-# timeout ends, timer slack) or need the host's processors (fork14's 16384
-# forks of a process with as many mappings, quadratic on the host), which a
-# loaded machine makes miss; and those that need many of the user's
-# processes at once (futex_cmp_requeue01's thousand waiters), of the
-# host's limit a user's processes share, which the tests beside them
-# would take.
+# Tests run one at a time, after the rest:
+# - those that change a machine-wide setting and put it back as they end (a
+#   sysctl: fork13 lowers kernel.pid_max, which getpid01 checks pids
+#   against), so that none takes another's change for the setting to
+#   restore, nor runs while another's is in force;
+# - those that measure time (how late a sleep or a timeout ends, timer
+#   slack) or need the host's processors (fork14's thousands of forks of a
+#   process with as many mappings, quadratic on the host), which a loaded
+#   machine makes miss;
+# - those that need many of the user's processes at once
+#   (futex_cmp_requeue01's thousand waiters), out of the host's per-user
+#   limit, which the tests beside them would take.
 SERIAL = re.compile(
     r"^(fcntl30|fcntl35|fcntl37|splice06|vmsplice04|fork13"
     r"|fork14|prctl09|select02|poll02|pselect01|epoll_pwait03|epoll_wait02"

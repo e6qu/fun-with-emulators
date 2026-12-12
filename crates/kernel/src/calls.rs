@@ -1,9 +1,9 @@
 //! Small system calls with little state of their own: `getcpu`,
-//! `vhangup`, `readahead`, `sync_file_range`, `syslog`,
-//! `membarrier`, `rt_sigqueueinfo` and `rt_tgsigqueueinfo`, `kcmp`,
-//! `process_madvise`, and the LSM calls (`lsm_list_modules`,
-//! `lsm_get_self_attr`, `lsm_set_self_attr`), each checked as Linux checks
-//! its arguments.
+//! `vhangup`, `readahead`, `sync_file_range`, `syslog`, `membarrier`,
+//! `rt_sigqueueinfo` and `rt_tgsigqueueinfo`, `kcmp`, `process_madvise`,
+//! `ioprio_get` and `ioprio_set`, `cachestat`, and the LSM calls
+//! (`lsm_list_modules`, `lsm_get_self_attr`, `lsm_set_self_attr`), each
+//! checked as Linux checks its arguments.
 
 use crate::{Kernel, Platform, guest, thread, uaccess};
 use fwe_abi::{err, errno, signal as sig};
@@ -355,8 +355,8 @@ impl<P: Platform> Kernel<P> {
     }
 
     /// `syslog(type, buf, len)` (`klogctl`): the kernel log
-    /// ([`crate::klog`]). Reading it, clearing it and setting the console level need
-    /// `CAP_SYSLOG` (or `CAP_SYS_ADMIN`); the sizes need nothing.
+    /// ([`crate::klog`]). Reading it, clearing it and setting the console
+    /// level need `CAP_SYSLOG` (or `CAP_SYS_ADMIN`); the sizes need nothing.
     pub(crate) fn sys_syslog(&mut self, ty: u64, buf: u64, len: u64) -> i64 {
         let len = len as i32;
         let privileged =
@@ -427,9 +427,6 @@ impl<P: Platform> Kernel<P> {
         }
     }
 
-    /// `membarrier(cmd, flags, cpu_id)`: a barrier across the process's
-    /// threads (or every process: no other runs code of this process's,
-    /// so the same), the private ones only once registered for.
     /// `lsm_list_modules(ids, size, flags)`: the security modules' ids.
     pub(crate) fn sys_lsm_list_modules(&mut self, ids: u64, size: u64, flags: u64) -> i64 {
         if flags != 0 {
@@ -597,6 +594,9 @@ impl<P: Platform> Kernel<P> {
         0
     }
 
+    /// `membarrier(cmd, flags, cpu_id)`: a barrier across the process's
+    /// threads (or every process: no other runs code of this process's,
+    /// so the same), the private ones only once registered for.
     pub(crate) fn sys_membarrier(&mut self, cmd: u64, flags: u64) -> i64 {
         if flags != 0 {
             return err(errno::EINVAL);

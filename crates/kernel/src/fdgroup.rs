@@ -17,14 +17,13 @@
 //!   opened it first. Each process keeps the serial of each number it
 //!   holds ([`HELD`]).
 //! - **Before a call** ([`crate::Kernel::fds_before`], which the backend
-//!   runs through [`crate::klock::KernelLock::before_call`] before any
-//!   call, the ones it runs without the kernel lock too): if the
-//!   record changed, a copy whose number another process closed or reused
-//!   is closed here; then each argument that names a descriptor
-//!   ([`fwe_abi::fdargs`]) open in the table and not held here, and each
-//!   descriptor in a `poll`, `ppoll`,
-//!   `pselect6` set and a `sendmsg`'s `SCM_RIGHTS`, is fetched from a
-//!   process that holds it: its [server](serve) sends it as a Unix socket
+//!   runs through [`crate::klock::KernelLock::before_call`] before every
+//!   call, with or without the kernel lock): if the record changed, a copy
+//!   whose number another process closed or reused is closed here; then
+//!   each argument that names a descriptor ([`fwe_abi::fdargs`]) open in
+//!   the table and not held here, and each descriptor in a `poll`,
+//!   `ppoll`, `pselect6` set and a `sendmsg`'s `SCM_RIGHTS`, is fetched
+//!   from a process that holds it: its [server](serve) sends it as a Unix socket
 //!   passes one ([`crate::scm`], with what fwe keeps for it), and it is put
 //!   at its number.
 //! - **After a call** ([`crate::Kernel::fds_after`]): each descriptor it
@@ -742,8 +741,8 @@ fn host_stopped(from: Member) -> bool {
 }
 
 /// Hand this process's copy of number `n` (serial `serial`) to process
-/// `to`, as this one leaves the table: queued at its server, which takes it in when it
-/// next reads (never waited for: `to` can be stopped).
+/// `to`, as this one leaves the table: queued at its server, which takes
+/// it in when it next reads (never waited for: `to` can be stopped).
 fn hand_over(to: Member, n: i32, serial: u64) -> Result<(), i32> {
     let path = crate::signote::service_path(to.0).ok_or(errno::ESRCH)?;
     let p = scm::prepare(&[n], None, scm::Peer::Fwe)?;
@@ -1134,7 +1133,7 @@ impl<P: Platform> Kernel<P> {
         let me = me();
         // The processes that held it and are gone (ended by `SIGKILL`) hold
         // it no more; held by none (none left, or this one listed though it
-        // does not hold it), what was open there is.
+        // does not hold it), the number leaves the table.
         let _ = r.update(|t| {
             if let Some(e) = t.open.get_mut(&n)
                 && e.serial == serial
@@ -1299,8 +1298,8 @@ impl<P: Platform> Kernel<P> {
     }
 }
 
-/// This process holds number `n` (serial `serial`) no more: what was open
-/// there is, if no other process holds it.
+/// This process holds number `n` (serial `serial`) no more: the number
+/// leaves the table if no other process holds it.
 fn let_go(r: &Record<Table>, n: i32, serial: u64) {
     let me = me();
     let _ = r.update(|t| {
@@ -1318,9 +1317,8 @@ fn let_go(r: &Record<Table>, n: i32, serial: u64) {
 
 /// This process leaves the table it shares (it ends, execs, or unshares
 /// it): each descriptor no other process holds goes to one that stays, as
-/// Linux's others keep every descriptor of the table. Each is
-/// queued at that process's server before the table lists it as the
-/// holder: a call of its that finds itself listed and the descriptor not
+/// Linux's others keep every descriptor of the table. Each is queued at
+/// that process's server before the table lists it as the holder: a call of its that finds itself listed and the descriptor not
 /// yet taken in waits for its own server to take it in
 /// ([`Kernel::fds_fetch`]), never for this process.
 #[cfg_attr(

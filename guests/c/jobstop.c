@@ -1,7 +1,7 @@
 /* Job-control stops of a child with threads, as Linux makes them: a stop
  * stops every thread (counters they bump stand still; one that moved is
- * told, by how much), /proc shows it
- * stopped, the parent's wait reports each stop and continue once, its
+ * told, by how much), /proc shows it stopped, the parent's wait reports
+ * each stop and continue once, its
  * SIGCHLD tells of them (CLD_STOPPED, CLD_CONTINUED, with the child's pid
  * and the signal) unless SA_NOCLDSTOP asks for none, a stop of SIGTSTP is
  * reported as SIGTSTP's, stops and continues in a storm are all reported,

@@ -1,7 +1,7 @@
 //! Namespaces and mounts as container runtimes use them, one scenario per
-//! argument (a thread's own included), each printing what it observed. Runs as (virtual) root, in a
-//! root filesystem that has `/mnt`, `/newroot` (with `etc/marker` and
-//! `proc`) and `/tmp`.
+//! argument (a thread's own included), each printing what it observed.
+//! Runs as (virtual) root, in a root filesystem that has `/mnt`, `/newroot`
+//! (with `etc/marker` and `proc`) and `/tmp`.
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.
@@ -107,9 +107,9 @@ const PR_GET_CHILD_SUBREAPER: i32 = 37;
 const SA_SIGINFO: i32 = 4;
 const ECHILD: i32 = 10;
 
-/// The `si_pid` and `si_code` of the last `SIGCHLD`.
 /// The pipe an orphan waits on before it ends (`subreaper-thread`).
 static GO: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+/// The `si_pid` and `si_code` of the last `SIGCHLD`.
 static CHLD_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static CHLD_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
@@ -586,9 +586,8 @@ fn main() {
         }
         // bubblewrap's start: `/proc` opened (`O_PATH`) before the clone
         // that makes every namespace (cgroup's `0x0200_0000`), as `nobody`;
-        // in the child, its
-        // own directory through it (`openat(proc, "self")`), whose
-        // `uid_map` it writes.
+        // in the child, its own directory through it (`openat(proc,
+        // "self")`), whose `uid_map` it writes.
         Some("procself-pidns") => {
             const O_PATH: i32 = 0o10000000;
             const O_WRONLY: i32 = 1;
@@ -1453,8 +1452,8 @@ fn main() {
                 });
                 let parent = read_i32(report[0]);
                 write_i32(go[1], 0);
-                // Each wake told of a child; the orphan's must wake one
-                // (the first child's may come first).
+                // Each wake told of a child; the orphan's wakes one (the
+                // first child's can come first).
                 let (mut woke, mut told) = (true, false);
                 let mut info = [0u8; 128];
                 for _ in 0..5 {

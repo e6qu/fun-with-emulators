@@ -70,7 +70,6 @@ impl<V: Mapping> Vmas<V> {
         (addr < *end).then_some(Piece { start, end: *end, value })
     }
 
-    /// The parts of `[start, end)` that are mapped, cut to it, in order.
     /// The mappings that overlap `[start, end)`, whole and unclipped.
     pub fn overlapping(&self, start: u64, end: u64) -> impl Iterator<Item = Piece<&V>> {
         let before = self.map.range(..start).next_back().filter(|(_, (e, _))| *e > start);
@@ -81,6 +80,7 @@ impl<V: Mapping> Vmas<V> {
         })
     }
 
+    /// The parts of `[start, end)` that are mapped, cut to it, in order.
     pub fn pieces(&self, start: u64, end: u64) -> Vec<Piece<V>> {
         let mut out = Vec::new();
         // The mapping that might begin before `start`.

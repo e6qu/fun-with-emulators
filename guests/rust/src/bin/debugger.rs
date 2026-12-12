@@ -109,7 +109,7 @@ fn syscall_info(pid: c_int) -> (i64, SyscallInfo) {
     (n as i64, i)
 }
 
-/// A seized child's `execve`, stopped at at system calls: the call's
+/// A seized child's `execve`, stopped at system calls: the call's
 /// entry, the exec event, then its exit (0), as Linux stops at them.
 fn exec_stops() {
     // SAFETY: plain calls; the child execs itself, which exits at once.

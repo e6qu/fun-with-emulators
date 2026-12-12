@@ -8,21 +8,21 @@
 //! this thread's [`Block`] through `x18` (a group the fault handler starts
 //! again where the host zeroed `x18` meanwhile: [`restart`]). The gate
 //! saves the guest's registers into the block, switches to the thread's
-//! gate stack and calls the Rust half
-//! (`trap::fwe_gate_call`), which runs the call. When the call changed
-//! nothing but `x0` and no signal is to be delivered, the gate restores the
-//! registers and returns to the stub, which goes on past the site: no host
-//! exception, no signal, no change of the host's signal mask (the guest's
-//! is already in force); so do the calls that can block, which run outside
-//! the kernel lock. A signal's handler's return (`rt_sigreturn`) with
-//! nothing to deliver goes on where its frame says through the exit gate's
-//! way out, which restores every register and enters a translation of
-//! that place ([`crate::jit::resume`]): a branch there would need a
-//! register the program might be using. Every other outcome (a call that changes `pc`, `sp` or
-//! the mask, a signal to deliver, a traced or filtered call) takes the
-//! trap: the gate
-//! executes `brk #GATE_IMM`, and the `SIGTRAP` handler takes the guest's
-//! state from the block and goes on as for a trapped `svc`.
+//! gate stack and calls the Rust half (`trap::fwe_gate_call`), which runs
+//! the call. When the call changed nothing but `x0` and no signal is to be
+//! delivered, the gate restores the registers and returns to the stub,
+//! which goes on past the site: no host exception, no signal, no change of
+//! the host's signal mask (the guest's is already in force); so do the
+//! calls that can block, which run outside the kernel lock. A signal's
+//! handler's return (`rt_sigreturn`) with nothing to deliver goes on where
+//! its frame says through the exit gate's way out, which restores every
+//! register and enters a translation of that place
+//! ([`crate::jit::resume`]): a branch there would need a register the
+//! program might be using. Every other outcome (a call that changes `pc`,
+//! `sp` or the mask, a signal to deliver, a traced or filtered call) takes
+//! the trap: the gate executes `brk #GATE_IMM`, and the `SIGTRAP` handler
+//! takes the guest's state from the block and goes on as for a trapped
+//! `svc`.
 //!
 //! A host signal that lands in the gate's own instructions, or while the
 //! Rust half runs (the block's `active` flag), lands in fwe's code: it is
@@ -265,12 +265,13 @@ unsafe extern "C" {
     fn fwe_gate_end();
     /// The exit gate: a translation's way out branches to it with the way
     /// out's address in `x16` and the program's `x16` and `x17` saved in
-    /// their slots ([`crate::parked_slots`]). It saves the program's registers in the
-    /// block, as the gate does, and calls `fwe_exit_call`, which takes the
-    /// way out as fwe's trap would (`jit::gate_exit`). Into a translation,
-    /// its way out restores the registers and enters the translation as a
-    /// lookup does: the program's `x16` and `x17` saved in their slots again,
-    /// `x16` the program address, `x17` the translation's saved entry. Any
+    /// their slots ([`crate::parked_slots`]). It saves the program's
+    /// registers in the block, as the gate does, and calls `fwe_exit_call`,
+    /// which takes the way out as fwe's trap would (`jit::gate_exit`). Into
+    /// a translation, its way out restores the registers and enters the
+    /// translation as a lookup does: the program's `x16` and `x17` saved in
+    /// their slots again, `x16` the program address, `x17` the
+    /// translation's saved entry. Any
     /// other way on (code not translated, a signal to deliver) takes the
     /// trap, which finds the program's state in the block.
     fn fwe_exit_gate();

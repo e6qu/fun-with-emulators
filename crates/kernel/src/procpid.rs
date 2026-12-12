@@ -903,13 +903,13 @@ fn legacy_adj(adj: i32) -> i32 {
     if adj == 1000 { 15 } else { adj * 17 / 1000 }
 }
 
-/// What a write of `data` to `/proc/<pid>/oom_score_adj` (or `oom_adj`)
-/// opened as `mark` does.
 /// `data` up to its first NUL, if it has one.
 fn c_text(data: &[u8]) -> &[u8] {
     data.split(|&b| b == 0).next().unwrap_or_default()
 }
 
+/// What a write of `data` to `/proc/<pid>/oom_score_adj` (or `oom_adj`)
+/// opened as `mark` does.
 pub fn oom_write(mark: crate::fdmarks::Mark, data: &[u8], len: u64) -> i64 {
     use fwe_abi::{err, errno};
     let crate::fdmarks::Mark::OomScore { host, legacy, privileged } = mark else {

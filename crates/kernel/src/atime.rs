@@ -4,8 +4,8 @@
 //! of a file opened through such a mount has its access time noted before
 //! and, where the host left another, set after as Linux would have left
 //! it, by the host's `setattrlist` of the access time alone, which leaves
-//! the change time as a read leaves it. A mount with none of them is `relatime`, Linux's
-//! default, which is left to the host.
+//! the change time as a read leaves it. A mount with none of them is
+//! `relatime`, Linux's default, which is left to the host.
 
 use crate::mounts::ms;
 use fwe_abi::nr;

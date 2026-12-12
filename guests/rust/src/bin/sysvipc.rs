@@ -151,7 +151,7 @@ fn processes() {
 
 fn threads() {
     // A semaphore another thread posts while the main thread waits: the
-    // wait must not hold anything the post needs.
+    // wait holds nothing the post needs.
     // SAFETY: plain calls with valid arguments.
     let sem = unsafe { semget(IPC_PRIVATE, 1, IPC_CREAT | 0o600) };
     let poster = std::thread::spawn(move || {

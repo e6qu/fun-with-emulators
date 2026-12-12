@@ -2,9 +2,9 @@
  * parent, pid in its namespace and signal masks, its descriptors (the
  * first 200, by number) with what each names, and each thread's state;
  * then the Unix sockets. (fwe has no /proc/<pid>/syscall: the host's
- * samples of a timed-out run tell where each thread waits.) The test harness prints it for
- * a run that timed out, run in the run's own root, whatever that root
- * holds besides its libc (a shell or none).
+ * samples of a timed-out run tell where each thread waits.) The test
+ * harness prints it for a run that timed out, run in the run's own root,
+ * whatever that root holds besides its libc (a shell or none).
  *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */

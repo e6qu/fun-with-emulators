@@ -173,8 +173,9 @@ pub fn load(insns: &[Insn]) -> Result<Classic, i32> {
 
 /// `size` bytes of packet `p` at `off` (an `int`, as Linux takes it: from
 /// the data, or the network or link header for the negative offsets), in
-/// network byte order, if all are there (Linux's `bpf_internal_load_pointer_neg_helper`
-/// reads to the packet's end from either header).
+/// network byte order, if all are there (Linux's
+/// `bpf_internal_load_pointer_neg_helper` reads to the packet's end from
+/// either header).
 pub(crate) fn load_at(p: &Packet, off: u32, size: u16) -> Option<u32> {
     let n = match size {
         W => 4,

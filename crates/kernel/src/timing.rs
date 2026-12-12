@@ -1,13 +1,12 @@
 //! Phase timings of a start, an `execve` and a `fork`, for finding where
 //! their time goes: with `FWE_TIMING` set, each mark writes to standard
-//! error how long since the previous one and since the process began,
-//! how many page faults the process took since the previous one, and the
-//! host's monotonic clock (`@` microseconds), by which marks of different
-//! processes, and of one pid across a host `execve`, are placed against
-//! each other. A
-//! `backend:` mark names the backend each program starts in, native or the
-//! VM (the benchmarks count them).
-//! Off (the default), a mark costs one relaxed load.
+//! error the time since the previous mark and since the process began, the
+//! page faults since the previous mark, and the host's monotonic clock
+//! (`@` microseconds), which places marks of different processes, and of
+//! one pid across a host `execve`, against each other. A `backend:` mark
+//! names the backend each program starts in, native or the VM (the
+//! benchmarks count them). Off (the default), a mark costs one relaxed
+//! load.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -354,9 +353,9 @@ pub fn ipc_wakes() -> (u64, u64) {
 }
 
 /// The calls that took longest (number, count, milliseconds), the signals
-/// taken (number, count), what the traps and faults among them were for, the IPC
-/// waiters woken, and the Vulkan commands run ([`crate::vulkan::device::counts`]),
-/// as text.
+/// taken (number, count), what the traps and faults among them were for,
+/// the IPC waiters woken, and the Vulkan commands run
+/// ([`crate::vulkan::device::counts`]), as text.
 pub fn calls_and_signals() -> String {
     let mut calls: Vec<(usize, u64, u64, u64)> = (0..CALLS.len())
         .map(|i| {

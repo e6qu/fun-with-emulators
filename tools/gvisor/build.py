@@ -9,13 +9,13 @@ natively); nothing of gVisor is kept in fwe's repository.
 `FWE` is the fwe binary that runs the steps that need Linux (Alpine's clang
 for the C sidecars, gVisor's generator of systrap's stub filters); on arm64
 Linux, `--chroot` runs them natively in their Alpine roots (`sudo chroot`),
-for the benchmarks' baseline of upstream runsc; `CACHE`
-and `ROOTS` are where fetched files and unpacked Alpine roots go, as for
-tools/bench/run.py; `WORK` is where gVisor's sources are fetched; `OUT`
+for the benchmarks' baseline of upstream runsc. `CACHE` and `ROOTS` are
+where fetched files and unpacked Alpine roots go, as for
+tools/bench/run.py; `WORK` is where gVisor's sources are fetched. `OUT`
 receives `runsc` and `gvisor-bin/` (the Sentry and the sidecars), laid out
-as runsc looks for them beside itself, and the licenses of what is built
-into them (`licenses/`: gVisor's, each Go module's and Go's own) with a
-`NOTICE` of what was built from what, the port's patch beside it.
+as runsc looks for them beside itself, the licenses of what is built into
+them (`licenses/`: gVisor's, each Go module's and Go's own), a `NOTICE` of
+what was built from what, and the port's patch.
 
 What is built:
 
@@ -33,7 +33,7 @@ What is built:
   what the host keeps), built by `go test -c` and run in an Alpine root
   before runsc is built: a failure ends the build. `--patch-tests` runs
   them alone, under the fwe given, which they test as much as the patch
-  (CI runs them each time, a cached build or not).
+  (CI runs them on every run, cached build or not).
 
 Each step is given at most `STEP_LIMIT` seconds: one that hangs ends the
 build, with what it printed.
@@ -64,8 +64,8 @@ SIDECARS = (
 )
 
 
-# The longest one step is given: a Go build of runsc from nothing takes a
-# few minutes on CI's runners.
+# The most seconds one step is given: a Go build of runsc from nothing takes
+# a few minutes on CI's runners.
 STEP_LIMIT = 3600
 
 
@@ -88,8 +88,8 @@ def step(cmd, what, **kw):
 
 
 def fetched(commit, into):
-    """gVisor at `commit`, fetched alone into `into` (once: again where
-    what is there is another commit's)."""
+    """gVisor at `commit`, fetched alone into `into`, unless it is there
+    already."""
     marker = os.path.join(into, ".fwe-fetched")
     if os.path.exists(marker) and open(marker).read().strip() == commit:
         return into

@@ -1,8 +1,7 @@
 //! Where the process records ([`crate::procreg`]) are kept: memory every
-//! fwe process of the user maps, a POSIX shared memory object ([`name`]). A
-//! record read or written is memory read or written, where a file of its
-//! own each cost the host a file's making, opening and removal (tens of
-//! microseconds each, more than the rest of a `fork`).
+//! fwe process of the user maps, a POSIX shared memory object ([`name`]).
+//! A record is memory, not a file: a file's making, opening and removal
+//! cost tens of microseconds each, more than the rest of a `fork`.
 //!
 //! - **Entries**, one for each host pid: a lock, a sequence number (odd
 //!   while the record changes), where the record's bytes are and how many,
@@ -163,9 +162,9 @@ const USER_TEMP_AT: usize = HWCAP_AT + 32;
 const USER_TEMP_MAX: usize = 1024;
 /// Each pid's line: its entries, one of each kind, then its busy mark
 /// ([`Busy`]), its entry mark ([`entered`]), its tasks words
-/// ([`user_tasks`]) and its go word ([`let_child_go`]). A process just forked, whose every page touched is
-/// a fault, and its parent, which writes for it, find them all on one
-/// page (a line never straddles two).
+/// ([`user_tasks`]) and its go word ([`let_child_go`]). A process just
+/// forked, whose every page touched is a fault, and its parent, which
+/// writes for it, find them all on one page (a line never straddles two).
 const LINE: usize = 256;
 const LINE_BUSY: usize = KINDS * size_of::<Entry>();
 const LINE_ENTERED: usize = LINE_BUSY + 8;
@@ -405,11 +404,10 @@ pub fn init() {
 
 /// While one lives, the calling thread, if it is its process's main
 /// thread, is in fwe's own work (a shared record read, or written under
-/// its lock), which the host can make it wait for, as a Linux thread
-/// doing its kernel's work is not asleep in a wait of the guest's:
-/// `/proc` shows it running ([`Busy`]), where a program waiting for it
-/// to sleep (in a semaphore wait it is on its way to, say) would take a
-/// host wait of fwe's for that.
+/// its lock), where the host can make it wait. `/proc` shows it running,
+/// as Linux shows a thread doing kernel work: a program waiting for it to
+/// sleep (in a semaphore wait, say) would otherwise take a host wait of
+/// fwe's for the guest's.
 ///
 /// fwe's own sleeps and waits take one ([`Busy::sleep`],
 /// [`crate::shared::busy_wait_word`]); the guest's own are

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Earlier benchmark runs, for the benchmarks' summary (tools/bench/run.py,
+"""Earlier benchmark runs for the benchmarks' summary (tools/bench/run.py
 `--history`): the latest RUNS runs of the CI workflow on main whose macOS
-benchmark job ran to its end, passed or failed, newest first, each with
-the results it uploaded (`macos.json` of its `bench-results` artifact)
-where it has them, fetched with `gh` (as `GH_TOKEN` lets it) into OUT,
-and an index of them (`index.json`): each run's id, its commit, the job's
-conclusion and its results' file (none if it has none, a run that ended
-before writing them).
+benchmark job ran to its end (passed or failed), newest first. Each run's
+results (`macos.json` of its `bench-results` artifact), where it has them,
+are fetched with `gh` (authorized by `GH_TOKEN`) into OUT, with an index
+(`index.json`): each run's id, commit, job conclusion and results file
+(none for a run that ended before writing them).
 
     history.py --repo OWNER/NAME --runs RUNS --out OUT
 """
@@ -23,7 +22,7 @@ ARTIFACT = "bench-results"
 
 
 def api(path):
-    """`gh api`'s answer for `path`, its bytes."""
+    """The bytes of `gh api`'s answer for `path`."""
     return subprocess.run(["gh", "api", path], check=True, capture_output=True).stdout
 
 
@@ -46,8 +45,8 @@ def main():
                 break
             jobs = json.loads(api(f"repos/{a.repo}/actions/runs/{run['id']}/jobs?per_page=100"))
             job = next((j for j in jobs["jobs"] if j["name"] == JOB), None)
-            # A run whose benchmarks did not run to their end (cancelled,
-            # skipped) neither held nor broke their budgets.
+            # A run whose benchmarks did not finish (cancelled, skipped)
+            # neither held nor broke their budgets.
             if job is None or job["conclusion"] not in ("success", "failure"):
                 continue
             entry = {"run": run["id"], "sha": run["head_sha"], "conclusion": job["conclusion"],

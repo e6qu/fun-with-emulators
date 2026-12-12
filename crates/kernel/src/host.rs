@@ -48,7 +48,6 @@ impl std::fmt::Display for HostErrno {
     }
 }
 
-/// The calling thread's host `errno`.
 /// The user's home on the Mac, the password database's (fwe's `HOME` can
 /// be the guest's): looked up once, as it is first needed (a request to
 /// the directory service, which takes milliseconds).
@@ -67,6 +66,7 @@ pub fn user_home() -> Option<&'static [u8]> {
     .as_deref()
 }
 
+/// The calling thread's host `errno`.
 pub fn last_errno() -> HostErrno {
     HostErrno(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO))
 }
@@ -355,7 +355,7 @@ pub const WAKE_SIGNAL: libc::c_int = libc::SIGPWR;
 /// its VM alive, so fwe processes are sent this instead (a host signal with
 /// no Linux counterpart): a VM process takes it as the guest's `SIGKILL`,
 /// tearing its VM down before it dies of `SIGKILL`, and a native one
-/// simply dies of `SIGKILL`. Other processes get the real `SIGKILL`.
+/// dies of `SIGKILL`. Other processes get the real `SIGKILL`.
 #[cfg(target_os = "macos")]
 pub const KILL_RELAY: libc::c_int = libc::SIGINFO;
 #[cfg(not(target_os = "macos"))]
@@ -1059,8 +1059,6 @@ pub fn signal_is_ignored(sig: u64) -> bool {
     }
 }
 
-/// Whether the host's `SIGCHLD` action has `SA_NOCLDSTOP` (the guest's
-/// does): no `SIGCHLD` for a child that stops or continues.
 /// This process's parent on the host (none once it is reparented to no
 /// process, which the host never does: launchd's is 1). Async-signal-safe.
 pub fn parent_pid() -> Option<HostPid> {
@@ -1078,6 +1076,8 @@ pub fn sigchld_ignored() -> bool {
     old.sa_sigaction == libc::SIG_IGN
 }
 
+/// Whether the host's `SIGCHLD` action has `SA_NOCLDSTOP` (the guest's
+/// does): no `SIGCHLD` for a child that stops or continues.
 pub fn sigchld_nocldstop() -> bool {
     // SAFETY: zeroed bytes are a valid `sigaction`; the call only reads.
     let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -1467,9 +1467,8 @@ pub fn tty_error() -> i64 {
     }
 }
 
-/// A host `struct statfs` in Linux layout. The filesystem type is reported
-/// as ext4, which is what a Linux rootfs would most likely be; the sizes
-/// and counts are the host's.
+/// A host `struct statfs` in Linux layout: the type ext4, a Linux root's
+/// usual one; the sizes and counts the host's.
 #[cfg(target_os = "macos")]
 pub fn statfs_to_linux(s: &libc::statfs) -> fwe_abi::Statfs {
     use fwe_abi::statfs::*;
@@ -1543,8 +1542,6 @@ pub fn msync_flags_to_host(flags: u64) -> Option<libc::c_int> {
     Some(h)
 }
 
-/// Seconds since the host booted (macOS's `CLOCK_MONOTONIC` counts sleep,
-/// as Linux's boot-time clock does).
 /// When the host started, in seconds since the epoch (0 if unknown).
 pub fn boot_time() -> u64 {
     #[cfg(target_os = "macos")]
@@ -2040,6 +2037,8 @@ pub fn disk_io(pid: i32) -> (u64, u64) {
     }
 }
 
+/// Seconds since the host booted (macOS's `CLOCK_MONOTONIC` counts sleep,
+/// as Linux's boot-time clock does).
 pub fn uptime() -> f64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: `ts` is a valid out parameter.
@@ -2140,8 +2139,8 @@ pub fn settable_flags_to_host(linux: u64) -> libc::c_int {
 
 /// Translate Linux `open` flags to host flags.
 ///
-/// Symlinks are resolved by the filesystem layer, so the final open always
-/// uses the host `O_NOFOLLOW`. Flags with no host equivalent (`O_PATH`,
+/// The filesystem layer resolves symlinks, so the open always takes the
+/// host's `O_NOFOLLOW`. Flags with no host equivalent (`O_PATH`,
 /// `O_TMPFILE`, `O_DIRECT`, `O_NOATIME`, `O_LARGEFILE`) are dropped.
 pub fn open_flags_to_host(linux: u64) -> libc::c_int {
     let mut f = match linux & fcntl::O_ACCMODE {
@@ -3155,9 +3154,9 @@ pub fn map_shared_guarded(fd: i32, size: usize) -> Result<Guarded, HostErrno> {
 /// back after. A thread `f` creates starts with them all blocked: one of
 /// fwe's own keeps them so (a guest's signal is a guest thread's to take),
 /// and a guest thread takes the guest's mask once its thread-local storage
-/// is made. A signal handled before then would have the host make that
-/// storage in the handler, in `malloc`, which the thread might be in
-/// already, making it for the thread's own first access.
+/// is made: a signal handled before then would have the host make that
+/// storage in the handler, in `malloc`, which the thread might already be
+/// in making it for the thread's own first access.
 pub fn with_signals_blocked<R>(f: impl FnOnce() -> R) -> R {
     let _blocked = MaskGuard::set(&full_sigset());
     f()

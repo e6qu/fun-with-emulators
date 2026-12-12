@@ -58,7 +58,7 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-/// The thread [`lock_and_exit`] holds its mutex.
+/// Whether the thread [`lock_and_exit`] holds its mutex.
 static LOCKED: AtomicBool = AtomicBool::new(false);
 
 /// A thread that locks the mutex at `m`, says so, and ends with the raw

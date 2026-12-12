@@ -40,7 +40,8 @@ pub const MOVE: i32 = 4096 + 77;
 /// A move is under way: threads park as they reach the kernel.
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// A move failed: the GPU's opens fail as before, with `ENODEV`.
+/// A move failed: the GPU's opens fail with `ENODEV`, as in any fork
+/// child.
 static FAILED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {

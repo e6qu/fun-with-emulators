@@ -471,7 +471,7 @@ fn main() {
                 waitpid(-1, std::ptr::null_mut(), 0);
             }
             // Joining a user namespace a user made, as rootless podman joins
-            // its pause process's: the user may, another user may not.
+            // its pause process's: the user can, another user cannot.
             Some("userns-join") => {
                 let (mut ready, mut go) = ([0i32; 2], [0i32; 2]);
                 pipe2(ready.as_mut_ptr(), 0);
@@ -609,7 +609,7 @@ fn main() {
                     waitpid(-1, std::ptr::null_mut(), 0);
                 }
             }
-            // Who a user without capabilities may trace (Linux's
+            // Who a user without capabilities can trace (Linux's
             // `ptrace_may_access` with Yama's scope 1 and Landlock): its
             // child, shown as its tracer; not one that made itself
             // undumpable; not a sibling, unless that names it with
@@ -924,7 +924,7 @@ fn main() {
             // seccomp beyond allowing and refusing: the number of filters
             // shown, a logged action in the kernel log, a traced action
             // stopping a tracer that asked for it (and `ENOSYS` without
-            // one); another process's capabilities; who may make ping and
+            // one); another process's capabilities; who can make ping and
             // raw sockets; the security sysctls.
             Some("seccomp-more") => {
                 let prog = |insns: &[(u16, u8, u8, u32)]| {
@@ -1399,7 +1399,6 @@ fn main() {
                 println!("cgroup removed: {}", res(i64::from(rmdir(c(&dir).as_ptr()))));
             }
             // A program only the VM runs, on a host without one: the exec
-
             // fails and the caller goes on, as podman's pause process does
             // when its catatonit cannot run.
             Some("exec-low") => {
@@ -1500,7 +1499,7 @@ fn main() {
                     // `/proc` files root's) until it says otherwise.
                     println!("dumpable after setuid: {}", prctl(3, 0, 0, 0, 0));
                     prctl(4, 1, 0, 0, 0);
-                    // A user may make a whiteout (as rootless overlay
+                    // A user can make a whiteout (as rootless overlay
                     // storage does), not a device.
                     let wh = mknod(c("/tmp/wh").as_ptr(), 0o20000 | 0o644, 0);
                     let dev = mknod(c("/tmp/null").as_ptr(), 0o20000 | 0o644, (1 << 8) | 3);
@@ -2004,7 +2003,7 @@ fn main() {
                 println!("thread got: {}", waiting.join().unwrap());
                 println!("child got one: {}", status == 0);
             }
-            // What an overlay must not do: write a layer through a layer's
+            // What an overlay does not do: write a layer through a layer's
             // own directory, a descriptor that outlived its mount, or a
             // name it does not show; lose track of a moved directory or a
             // listing's place; show what a whiteout hid. With `-tmpfs`, every
@@ -2510,8 +2509,8 @@ fn main() {
                 let mut got = EpollEvent { events: 0, data: 0 };
                 println!("epoll_wait: {}", r(epoll_wait(ep, &mut got, 1, -1) as i64));
                 // oom_adj scales by 17/1000; a privileged write sets the
-                // floor an unprivileged one may not go below; another
-                // user's file is not to be written.
+                // floor an unprivileged one cannot go below; another
+                // user's file cannot be written.
                 let set = |file: &str, v: &str| -> &'static str {
                     io(std::fs::write(format!("/proc/self/{file}"), v))
                 };

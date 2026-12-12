@@ -115,7 +115,6 @@ fn dup_cloexec(fd: i32) -> Result<OwnedFd, i32> {
     Ok(unsafe { OwnedFd::from_raw_fd(new) })
 }
 
-/// Split a path into components, dropping empty ones and ".".
 /// The links at the top of macOS's sealed system volume, each to the
 /// directory of its name in `/private`.
 const SEALED_LINKS: [&[u8]; 3] = [b"tmp", b"var", b"etc"];
@@ -240,12 +239,11 @@ pub fn trailing_slash(path: &[u8]) -> bool {
     path.ends_with(b"/") && path.iter().any(|&b| b != b'/')
 }
 
+/// Split a path into components, dropping empty ones and ".".
 fn components(path: &[u8]) -> Vec<Vec<u8>> {
     path.split(|&b| b == b'/').filter(|c| !c.is_empty() && c != b".").map(<[u8]>::to_vec).collect()
 }
 
-/// Lexically normalize `path` against the absolute `base`, clamping `..` at
-/// the root. Used for the stored working directory, not for access.
 /// The name `execve` gives the thread of a program run by the path
 /// `run_by`, as Linux's does: the path's last component (`exe` for
 /// `/proc/self/exe`; a script's own, for a script), or, for a program
@@ -270,6 +268,8 @@ fn within_synthetic(dir: &[u8], path: &[u8]) -> Vec<u8> {
     mounts::join(base, &normalize(inside, path))
 }
 
+/// Lexically normalize `path` against the absolute `base`, clamping `..` at
+/// the root. Used for the stored working directory, not for access.
 pub fn normalize(base: &[u8], path: &[u8]) -> Vec<u8> {
     let mut stack: Vec<Vec<u8>> =
         if path.first() == Some(&b'/') { Vec::new() } else { components(base) };
@@ -418,8 +418,6 @@ impl Resolved {
         Ok(Some(crate::filestore::desc::File { fs: d.fs.id, ino }))
     }
 
-    /// The host's `lstat` of the name: as the lookup saw it, or looked at
-    /// now.
     /// Something is there under the name (a mount's root too).
     pub fn exists(&self) -> bool {
         self.mount_root
@@ -429,6 +427,8 @@ impl Resolved {
             }
     }
 
+    /// The host's `lstat` of the name: as the lookup saw it, or looked at
+    /// now.
     pub(crate) fn lstat(&self) -> Option<libc::stat> {
         if let Some(seen) = self.seen {
             return seen.ok();
@@ -951,10 +951,10 @@ impl Fs {
         Ok(())
     }
 
-    /// Set the per-process information the synthetic `/proc` files draw on.
-    /// Record what `/proc/self` reports: the program `exe` (a relative one
-    /// is taken against the guest's working directory: `/proc/self/exe` is
-    /// always absolute), its thread's name `named` ([`exec_name`]).
+    /// Set what the synthetic `/proc` files report of the process: the
+    /// program `exe` (a relative one is taken against the working
+    /// directory: `/proc/self/exe` is always absolute), its thread's name
+    /// `named` ([`exec_name`]).
     pub fn set_proc_info(
         &mut self,
         exe: Vec<u8>,
@@ -1198,14 +1198,14 @@ impl Fs {
         &self.proc_root
     }
 
-    /// Make the namespace path `root` the process's root (`chroot`), or
-    /// keep it while the namespace's root moved (`pivot_root`), with the
-    /// working directory `cwd` from it.
     /// The process whose directory in fwe's `/proc` the root is in, if it is.
     pub fn root_pin(&self) -> Option<&ProcPin> {
         self.root_pin.as_ref()
     }
 
+    /// Make the namespace path `root` the process's root (`chroot`), or
+    /// keep it while the namespace's root moved (`pivot_root`), with the
+    /// working directory `cwd` from it.
     pub fn set_root(&mut self, root: Vec<u8>, cwd: Vec<u8>, pin: Option<ProcPin>) {
         self.proc_root = root;
         self.cwd = cwd;
@@ -1281,8 +1281,6 @@ impl Fs {
         (m.clone(), fs_path)
     }
 
-    /// A synthetic `/proc` or `/sys` entry for `path`, if it names one. Only
-    /// absolute paths and `AT_FDCWD`-relative paths are considered.
     /// As [`synthetic`](Self::synthetic), following a symbolic link of the
     /// host's that `path` ends in (`/etc/mtab` to `/proc/self/mounts`, say):
     /// what the link leads to, if that is fwe's.
@@ -1338,6 +1336,8 @@ impl Fs {
         }
     }
 
+    /// A synthetic `/proc` or `/sys` entry for `path` (from `dirfd`), if it
+    /// names one.
     pub fn synthetic(&self, dirfd: i32, path: &[u8]) -> Option<crate::procfs::Entry> {
         use crate::lookups::{Kind, counted};
         let entry = self.synthetic_uncounted(dirfd, path);
@@ -1412,9 +1412,9 @@ impl Fs {
     /// through the links of fwe's store among its directories
     /// (its last name is left as it is, for the caller to follow or not),
     /// if one changed it: looked for only in a store mount (a tmpfs) that
-    /// one of fwe's own filesystems is mounted inside. gVisor's sandbox makes its
-    /// `/proc` a tmpfs whose `self` links to a `proc` mounted in it, and
-    /// runs a program by its descriptor's link there
+    /// one of fwe's own filesystems is mounted inside. gVisor's sandbox
+    /// makes its `/proc` a tmpfs whose `self` links to a `proc` mounted in
+    /// it, and runs a program by its descriptor's link there
     /// (`/proc/self/fd/N`).
     fn through_store_links(&self, ns: &[u8]) -> Option<Vec<u8>> {
         let table = self.mnt.table();
@@ -2352,15 +2352,6 @@ impl Fs {
         Ok(r)
     }
 
-    /// `path` (absolute) as the host can look it up in one call from the
-    /// rootfs's descriptor, finding what a walk name by name would: the
-    /// descriptor, the path below it, and the mount it is in (its id and
-    /// type). Only for a path of plain names under none of the process's
-    /// mounts but the root one, with no `..` and no trailing `/`, outside
-    /// `/dev` (whose standard nodes are the host's), in a rootfs whose
-    /// directories need no search permission checked. The caller asks the
-    /// host not to follow any link on the way (`AT_SYMLINK_NOFOLLOW_ANY`),
-    /// and walks after all when the host meets one.
     /// Whether `path` (from `dirfd`) was found ahead in one host call
     /// ([`direct_in`]): under no mount but the root's, so on no special
     /// file system.
@@ -2368,6 +2359,11 @@ impl Fs {
         ahead::has_direct(&self.view(), dirfd, path)
     }
 
+    /// `path` (from `dirfd`) as the host can look it up in one call from
+    /// the rootfs's descriptor, where that finds what a walk name by name
+    /// would ([`direct_in`] says when), with the mount it is in. The
+    /// caller asks the host to follow no link on the way
+    /// (`AT_SYMLINK_NOFOLLOW_ANY`), and walks after all when it meets one.
     pub fn direct(&self, dirfd: i32, path: &[u8]) -> Option<Direct> {
         let v = self.view();
         ahead::take_direct(&v, dirfd, path).or_else(|| direct_in(&v, dirfd, path))
@@ -3510,10 +3506,8 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
     };
     let done = |here: Here, name: Vec<u8>, mount_root: bool| finish(here, name, mount_root, None);
 
-    // Each step needs search permission on the directory it looks in, for
-    // a caller that does not pass permission bits, in a root filesystem
-    // (the host's own directories, without one, are searched as the host
-    // user searches them: they are all its own).
+    // Whether each step needs search permission on its directory
+    // (`access_checked`).
     let access = crate::creds::access();
     let check_search = access_checked(v);
     // Whether to try a run of plain names in one host lookup (see
@@ -3954,10 +3948,8 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
                     ancestors.clear();
                 }
                 whole_runs = !check_search;
-                // Push the target's components so they are resolved next,
-                // ahead of the remaining path. `pending` is a stack popped
-                // from the end, so pushing them reversed yields the first
-                // target component on top.
+                // The target's names, resolved next: `pending` is a stack
+                // popped from the end, so they go on it reversed.
                 let mut parts = components(&target);
                 parts.reverse();
                 pending.extend(parts);
@@ -4841,9 +4833,6 @@ impl OtherView {
     }
 }
 
-/// The path in `/proc/self` that `/proc/thread-self` path `p` names: the
-/// calling thread's own namespaces and status files in its task directory,
-/// its process's for the rest, which its threads share.
 /// The link `/proc/self` or `/proc/thread-self` is, where `absolute` (a
 /// path in fwe's `/proc`) is one of them and `named` (the path it was
 /// asked by) names it itself, not a directory it leads to: `self` to the
@@ -4869,6 +4858,9 @@ fn own_link(absolute: &[u8], named: &[u8]) -> Option<crate::procfs::Entry> {
     }
 }
 
+/// The path in `/proc/self` that `/proc/thread-self` path `p` names: the
+/// calling thread's own namespaces and status files in its task directory,
+/// its process's for the rest, which its threads share.
 fn thread_self(p: &[u8]) -> Option<Vec<u8>> {
     let rest = p.strip_prefix(b"/proc/thread-self")?;
     if !(rest.is_empty() || rest.starts_with(b"/")) {
@@ -5048,8 +5040,6 @@ fn regular_fd(fd: i32) -> bool {
         .is_ok_and(|st| st.st_mode & fwe_abi::stat::S_IFMT == fwe_abi::stat::S_IFREG)
 }
 
-/// The host file of the standard device node `fd` is open on, if it is
-/// one of them ([`DEVICES`]): what a bind mount or a clone of it shows.
 /// Whether descriptor `fd` is one of fwe's objects that a host file stands
 /// in for (`/dev/null`, a pipe's end): a directory or file of its `/proc`
 /// or `/sys`, an anonymous inode, a message queue.
@@ -5060,6 +5050,8 @@ pub fn stands_in(fd: i32) -> bool {
         || crate::mqueue::is_queue(fd)
 }
 
+/// The host file of the standard device node `fd` is open on, if it is
+/// one of them ([`DEVICES`]): what a bind mount or a clone of it shows.
 pub fn device_of_fd(fd: i32) -> Option<Vec<u8>> {
     let p = fd_path(fd)?;
     if let Some(name) = p.strip_prefix(b"/dev/") {
@@ -5455,7 +5447,6 @@ fn readlink_at(dir: i32, name: &CString) -> Result<Vec<u8>, i32> {
     }
 }
 
-/// Open `name` in `dir` as a directory, not following a final symlink.
 /// Whether two descriptors name the same file (same device and inode).
 #[cfg(test)]
 fn same_file(a: i32, b: i32) -> bool {
@@ -5496,6 +5487,7 @@ const DIR_OPEN: i32 = libc::O_SEARCH;
 #[cfg(not(target_os = "macos"))]
 const DIR_OPEN: i32 = libc::O_RDONLY | libc::O_DIRECTORY;
 
+/// Open `name` in `dir` as a directory, not following a final symlink.
 fn open_dir(dir: i32, name: &std::ffi::CStr) -> Result<OwnedFd, i32> {
     // SAFETY: opening a directory relative to `dir`.
     let fd =
@@ -5709,8 +5701,8 @@ mod tests {
     }
 
     /// A program's first bytes are read as far as the checks of its
-    /// `execve` read, from a host file and through a descriptor; its whole
-    /// is read as before.
+    /// `execve` read, from a host file and through a descriptor; a read of
+    /// the whole file gives all of it.
     #[test]
     fn a_program_is_read_as_far_as_its_checks_need() {
         let root = std::env::temp_dir().join(format!("fwe-fs-head-{}", std::process::id()));

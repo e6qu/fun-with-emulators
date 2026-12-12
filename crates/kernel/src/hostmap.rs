@@ -8,10 +8,10 @@
 //! where the guest then finds its own place taken. fwe's own memory is a
 //! [`HostMap`], which takes no address. The host places it in its window
 //! of the space, the only part below the guest's top the room leaves free
-//! ([`crate::room`]), and the map is unmapped once, by its owner. `libc::munmap`
-//! is not called elsewhere (`clippy.toml`). Its anonymous memory carries
-//! fwe's own tag ([`OWN_TAG`]), so a host map (`vmmap`) or fwe's own notes
-//! tell it from the guest's, which is untagged.
+//! ([`crate::room`]), and the map is unmapped once, by its owner;
+//! `libc::munmap` is not called elsewhere (`clippy.toml`). Its anonymous
+//! memory carries fwe's own tag ([`OWN_TAG`]), so a host map (`vmmap`) or
+//! fwe's own notes tell it from the guest's, which is untagged.
 
 use crate::host::{HostErrno, last_errno};
 

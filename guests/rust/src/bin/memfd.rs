@@ -255,7 +255,6 @@ fn locks() {
     }
 }
 
-/// A sealable memfd holding this program, sealed as crun seals its copy.
 /// A `struct msghdr` as the kernel takes it.
 #[repr(C)]
 struct Msghdr {
@@ -332,6 +331,7 @@ fn read_only_report(what: &str, fd: i32) {
     }
 }
 
+/// A sealable memfd holding this program, sealed as crun seals its copy.
 fn sealed_copy_of_self() -> i32 {
     let me = std::fs::read("/proc/self/exe").unwrap();
     // SAFETY: a NUL-terminated name.

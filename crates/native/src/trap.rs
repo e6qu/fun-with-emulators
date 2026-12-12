@@ -386,11 +386,10 @@ unsafe fn resume_guest(ctx: *mut libc::c_void) {
     uc.uc_sigmask = host::host_mask_for(thread::mask());
 }
 
-/// Fwe's own code is running on this thread for the life of the value: it
-/// leaves the custom x18 ABI, so host code can call macOS libraries, and
-/// unblocks the guest's signals so a blocking host call is interruptible. On
-/// drop it blocks signals again and restores both. The guest's x18 is part
-/// of the saved signal context and is restored when the handler returns.
+/// Fwe's own code is running on this thread for the life of the value: out
+/// of guest code ([`IN_GUEST`]), with the guest's signals unblocked so a
+/// blocking host call is interruptible. On drop it blocks signals again and
+/// goes back to guest code if it came from there.
 struct HostCode {
     was_in_guest: bool,
 }
@@ -634,8 +633,6 @@ fn flush_line(addr: u64, native: bool) {
     crate::jit::flushed(addr);
 }
 
-/// A system call's site: the program's `svc` where the call was made from a
-/// translation of code made executable at run time.
 /// The Rust half of the exit gate ([`crate::gate`]): take the way out of
 /// a translation whose state is in `b` (its `pc` the way out), as fwe's
 /// trap would. 0: it leads into a translation, which the gate enters (the

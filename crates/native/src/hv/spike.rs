@@ -51,9 +51,9 @@ mod imp {
     const MSG_OFF: usize = 0x100;
     const MSG: &[u8] = b"hv: hello from the guest\n";
 
-    /// The guest program (assembled from `guest.S`). Its "syscall" ABI matches
-    /// Linux arm64 — `x8` number, `x0..` arguments — but it uses `HVC #0` to
-    /// trap to the VMM. It does `write(1, MSG, 25)` then `exit_group(42)`.
+    /// The guest program. Its "syscall" ABI is Linux arm64's (`x8` number,
+    /// `x0..` arguments) but it traps with `HVC #0`. It does
+    /// `write(1, MSG, 25)` then `exit_group(42)`.
     const GUEST: [u32; 10] = [
         0xd280_0020, // mov x0, #1
         0xd2a0_0801, // movz x1, #0x40, lsl #16

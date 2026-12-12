@@ -288,8 +288,8 @@ fn restore_fds(d: &mut crate::snapshot::Dec, exec: bool, n: usize) {
             fdmarks::closed(fd);
             continue;
         }
-        // Another process's thread now (a fork child's view of its
-        // parent's): watched as its process.
+        // Another process's thread (a fork child's view of its parent's):
+        // watched as its process.
         let watched = Target { host, tid: if host == me { tid } else { 0 }, nonblock };
         let Ok(kq) = watch(watched) else { continue };
         // SAFETY: the kqueue made above, moved to the descriptor's number.
@@ -322,8 +322,8 @@ pub fn wait_target(fd: i32) -> Result<(i32, bool), i32> {
 /// killed, as Linux's: no flags (`EINVAL`); a process descriptor
 /// (`EBADF`), of a process, not another thread (`ESRCH`), not yet reaped
 /// (`ESRCH`); one that has ended already has no memory left (0); else it
-/// needs to be on its way out, killed (a `SIGKILL` an fwe process sent it) or
-/// exiting (`EINVAL`). The host frees an ending process's memory itself,
+/// needs to be on its way out, killed (a `SIGKILL` an fwe process sent it)
+/// or exiting (`EINVAL`). The host frees an ending process's memory itself,
 /// as it ends: nothing is left for fwe to free first.
 pub fn process_mrelease(fd: u64, flags: u64) -> i64 {
     if flags != 0 {

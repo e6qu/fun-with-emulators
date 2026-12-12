@@ -3,14 +3,12 @@
 //! blocks a guest's `fork` allocates as it is made, packed in a heap of
 //! their own ([`fwe_kernel::forkheap`]).
 //!
-//! A host `fork` makes the child's copy of the parent's memory, and every
-//! page the parent has written in the host allocator's regions makes the
-//! fork dearer, freed or not: about 120 instructions a KiB, 200,000 more
-//! for the 1.5 MB of a program read into memory (mapped on its own, the
-//! same memory adds nothing). A guest's `fork` is a host `fork` of fwe, so
-//! fwe's own large blocks (a program's bytes, a cache entry read whole)
-//! are kept out of those regions; there are few of them, so a mapping each
-//! costs little.
+//! A guest's `fork` is a host `fork` of fwe, and every page fwe has written
+//! in the host allocator's regions makes it dearer, freed or not: about 120
+//! instructions a KiB (200,000 for a 1.5 MB program read into memory; mapped
+//! on its own, the same memory adds nothing). fwe's few large blocks (a
+//! program's bytes, a cache entry read whole) are therefore mapped each on
+//! its own.
 //!
 //! A debug build ends the process if a host signal handler that interrupted
 //! fwe's own code allocates or frees ([`fwe_kernel::host::NoAllocation`]):

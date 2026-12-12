@@ -97,16 +97,13 @@ pub const HOST_END: u64 = ANCHOR + ANCHOR_LEN;
 
 /// A page of fwe's, 4 TiB up, at the end of the host's window: the guest's
 /// mappings fwe places fill upwards from beside it ([`hold`] maps it,
-/// [`take`] and [`place`] touch it). The host maps a process's memory
-/// through page tables, each of the last level covering 32 MiB of
-/// addresses (2048 pages of 16 KiB); it frees one as the last page mapped
-/// through it goes, and makes one again, a page zeroed, as a page is
-/// mapped there next. A mapping alone in its 32 MiB, made and let go
-/// again and again (a program's buffer, a shared memory segment attached
-/// and detached), would make and free one each time, which costs more
-/// than the rest of the mapping's making and letting go. Mapped beside
-/// the first mappings, as Linux has a program's vDSO beside its first, the
-/// page keeps their table.
+/// [`take`] and [`place`] touch it). The host frees a last-level page
+/// table (one per 32 MiB) as the last page mapped through it goes, and
+/// makes it again, zeroed, as a page is mapped there next: a mapping alone
+/// in its 32 MiB, made and let go repeatedly (a buffer, a shared memory
+/// segment attached and detached), would pay for that each time, more than
+/// the rest of the mapping costs. The page, beside the first mappings (as
+/// Linux's vDSO is beside a program's first), keeps their table.
 pub const ANCHOR: u64 = 1 << 42;
 
 /// The anchor's length: a host page.

@@ -747,9 +747,9 @@ pub fn forget_end(pid: HostPid) {
 }
 
 /// Forget host process `pid` (it ended), whose record's lock is `held`.
-/// Where a new process has the pid already, only the old one's record
-/// goes: the files beside it (its mailbox and mappings) are the new one's
-/// now, which might have opened them before it wrote its own record.
+/// Where a new process has the pid already, the signal mailbox stays: it
+/// is the new one's, which might have been given it before it wrote its
+/// own record.
 pub fn remove(held: &crate::procstore::Held, pid: HostPid) {
     crate::procstore::remove(held, pid);
     if start_time(pid).is_some() {
@@ -823,8 +823,8 @@ fn listed(wait: bool) -> (Vec<(HostPid, ProcRecord)>, bool) {
         }
         // A zombie has ended (Linux lists it in no cgroup either): its
         // record goes, and how it ended is kept for whoever reaps it.
-        // Read again once before it is taken for gone: another process might
-        // have been replacing the record, or the host not yet answered.
+        // Read again once before it is taken for gone: another process
+        // might have been replacing the record, or the host not answered.
         let live = || read(pid).filter(|r| alive((pid, r.start)));
         match live().or_else(live) {
             Some(r) => out.push((pid, r)),
@@ -1259,11 +1259,11 @@ fn apply(r: &mut ProcRecord, i: &Inherit) {
 }
 
 /// A child `child` of this process starts in this process's cgroup (or in
-/// `cgroup`, from `CLONE_INTO_CGROUP`), in the
-/// namespaces `ns`, with the line of ancestors and bound of `line`
-/// ([`child_line`]), what it inherits (`inherit`, unless the child has
-/// written it already, see [`own_line`]) and this process's mappings `maps`
-/// (see [`crate::maps::forked`]).
+/// `cgroup`, from `CLONE_INTO_CGROUP`), in the namespaces `ns`, with the
+/// line of ancestors and bound of `line` ([`child_line`]), what it
+/// inherits (`inherit`, unless the child has written it already, see
+/// [`own_line`]) and this process's mappings `maps` (see
+/// [`crate::maps::forked`]).
 pub fn forked(
     child: HostPid,
     ns: Vec<Vec<u8>>,
@@ -1275,8 +1275,8 @@ pub fn forked(
     let (comm, cmdline, exe) =
         with_own(|r| (r.comm.clone(), r.cmdline.clone(), r.exe.clone())).unwrap_or_default();
     let cgroup = cgroup.map_or_else(own_cgroup, <[u8]>::to_vec);
-    // Kept what the child has already written of itself (its program,
-    // and its namespaces and cgroup, which it might have changed since).
+    // What the child has written of itself (its program, namespaces and
+    // cgroup) stands: it might have changed it since.
     let _ = change(child, |r| {
         let child_wrote = !r.lineage.is_empty();
         if !child_wrote || r.cgroup.is_empty() {
@@ -1288,8 +1288,6 @@ pub fn forked(
         if r.exe.is_empty() {
             (r.comm, r.cmdline, r.exe) = (comm, cmdline, exe);
         }
-        // What the child wrote of itself already stands: it might have
-        // changed it since.
         if r.lineage.is_empty() {
             apply(r, inherit);
         }
@@ -2098,14 +2096,14 @@ pub fn reaped(pid: HostPid) {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn exiting(status: i32) {
-    // Memory below 4 GiB it was refused, said if it failed.
+    // A failed process that asked for memory below 4 GiB says so.
     crate::mm::low_memory_at_end(status);
     // The robust futexes its threads hold.
     crate::release_robust_lists();
     // Its files closed, as it ends (inotify's close events), and its
     // instances gone.
     crate::inotify::exiting();
-    // The program it runs no longer; no tracer waits on it.
+    // Its program file is busy no more; no tracer waits on it.
     crate::textbusy::exiting();
     // Its `O_TMPFILE` files' hidden names, as their descriptors close.
     crate::tmpfile::exiting();

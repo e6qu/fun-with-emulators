@@ -12,21 +12,21 @@
 //! follows as the client writes them ([`Stream`]): the connection's setup
 //! (its authorization), then each request's header and length. A setup
 //! with no authorization is sent with the host user's for the display (the
-//! entry for this host and the display's number in the Xauthority file X's
-//! library would read: fwe's `XAUTHORITY`, else `.Xauthority` in the
-//! user's home, [`authority_file`]), as `ssh -X` authorizes a
-//! forwarded client: a guest runs as the host user, who has the display,
-//! and a server that checks cookies (XQuartz) takes it with no cookie in
-//! the guest's root. A setup with an authorization of its own is sent as it
-//! is. MIT-SHM's
-//! `ShmAttach` names a System V segment by id, which the host server would
-//! look up among the host's segments; fwe's segments are files of its own
-//! ([`crate::sysvipc`]). So a `ShmAttach` is sent as `ShmAttachFd` (MIT-SHM
-//! 1.2), passing the segment's file, which the server maps as the guest
-//! has: the images the guest draws in it are the server's too, uncopied.
-//! The extension's request number, and whether the server takes
-//! descriptors, fwe asks the server once, on a connection of its own with
-//! the guest's authorization ([`query_shm`]).
+//! entry for this host and display in the Xauthority file X's library
+//! reads: fwe's `XAUTHORITY`, else `~/.Xauthority`, [`authority_file`]),
+//! as `ssh -X` authorizes a forwarded client: the guest runs as the host
+//! user, who has the display, and a server that checks cookies (XQuartz)
+//! takes it with no cookie in the guest's root. A setup with its own
+//! authorization is sent as it is.
+//!
+//! MIT-SHM's `ShmAttach` names a System V segment by id, which the host
+//! server would look up among the host's segments; fwe's segments are
+//! files of its own ([`crate::sysvipc`]). So a `ShmAttach` is sent as
+//! `ShmAttachFd` (MIT-SHM 1.2), passing the segment's file, which the
+//! server maps as the guest has: what the guest draws in it reaches the
+//! server uncopied. fwe asks the server once for the extension's request
+//! number and whether it takes descriptors, on a connection of its own
+//! with the guest's authorization ([`query_shm`]).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};

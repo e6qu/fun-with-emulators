@@ -20,18 +20,19 @@
 //!
 //! fwe does not count a device's openers across processes, so
 //! `LOOP_CLR_FD` detaches at once (Linux waits for the last close when
-//! another opener remains); the device is then run down, as Linux's is
+//! another opener remains). The device is then run down, as Linux's is
 //! when the caller is its only opener, until the caller's descriptors of
 //! it close or the caller ends: another `LOOP_CLR_FD` finds nothing
 //! attached (`ENXIO`), and no one attaches it (`EBUSY`) or is given it as
 //! free, so a detach retried until `ENXIO` never detaches what another
-//! process attached after it, `LO_FLAGS_AUTOCLEAR` is kept and shown but
+//! process attached after it. `LO_FLAGS_AUTOCLEAR` is kept and shown but
 //! detaches nothing on the last close, and `LOOP_CTL_REMOVE` removes an
-//! unattached device even while open. A device `LOOP_CTL_GET_FREE` named is
-//! not named to another process for a few seconds, until it is attached,
-//! or until the process that asked ends: tests that each look for a free
-//! device and attach it, run side by side, then get different ones (on
-//! Linux they race).
+//! unattached device even while open.
+//!
+//! A device `LOOP_CTL_GET_FREE` named is not named to another process for
+//! a few seconds, until it is attached, or until the process that asked
+//! ends: tests that each look for a free device and attach it, run side
+//! by side, get different ones (on Linux they race).
 
 use crate::fdmarks::{self, Mark};
 use crate::procfs::{DT_DIR, DT_LNK, DT_REG, Entry};
@@ -830,8 +831,8 @@ pub fn map_source(fd: i32, page_size: u64) -> Option<Result<(OwnedFd, u64), i32>
     })())
 }
 
-/// For `sendfile` and `splice`: read up to `len` bytes of the loop device `fd` is open
-/// on into `buf`, at `pos` or at the descriptor's position (`None` for
+/// For `sendfile` and `splice`: read up to `len` bytes of the loop device
+/// `fd` is open on into `buf`, at `pos` or at the descriptor's position (`None` for
 /// another descriptor).
 pub fn read_into(fd: i32, buf: &mut [u8], pos: Option<u64>) -> Option<i64> {
     let n = device_of(fd)?;
