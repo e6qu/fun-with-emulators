@@ -781,6 +781,15 @@ fn note_wait(name: &str, regs: &Regs) {
 /// without the kernel lock.
 pub fn do_wait4(regs: &Regs) -> i64 {
     note_wait("wait4", regs);
+    let r = wait4_of(regs);
+    if fwe_kernel::trace::noting() {
+        fwe_kernel::trace::note(&format!("wait4({:#x}) returns {r:#x}", regs.x[0]));
+    }
+    r
+}
+
+/// [`do_wait4`]'s work.
+fn wait4_of(regs: &Regs) -> i64 {
     // Options Linux does not know are refused first: besides those that
     // pick what to report, the ones that pick which children (all are
     // fwe's processes, so they change nothing).
@@ -948,6 +957,12 @@ fn reaper_wait(
             // Linux's `wait` does: the reaper raises an adopted one's
             // SIGCHLD as it records its end, which can be after the look.
             return look().unwrap_or(err(errno::EINTR));
+        }
+        if fwe_kernel::trace::noting() {
+            fwe_kernel::trace::note(&format!(
+                "wait for {sel:?} sleeps: adopted ones alive {}",
+                reaper::has_live_adopted(sel)
+            ));
         }
         waiter.sleep();
     }
