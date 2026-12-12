@@ -1476,10 +1476,11 @@ pub static FORKING: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32:
 /// A signal another process sent a fork child before it was set up (one
 /// of those not held across the host `fork`, [`FORKING`]): the Linux
 /// signal (0: none), then what it carries.
-static EARLY_SIG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static EARLY_FROM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static EARLY_CODE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static EARLY_VALUE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The signals a fork child was sent before it was set up
+/// ([`keep_early`]): each slot's signal (0: free), then its sender, code
+/// and status, and value.
+static EARLY: [[std::sync::atomic::AtomicU64; 4]; 4] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 4] }; 4];
 
 /// Whether this is a fork child not yet set up, whose pending signals are
 /// still to be forgotten as its parent's. Async-signal-safe.
@@ -1488,35 +1489,44 @@ fn in_fork_child() -> bool {
     forking != 0 && forking != host::pid_now().get()
 }
 
-/// Keep Linux signal `sig`, carrying `info`, for [`post_early`].
+/// Keep Linux signal `sig`, carrying `info`, for [`post_early`], in a free
+/// slot (a fifth one is not kept: the child is not yet set up for long).
 /// Async-signal-safe.
 fn keep_early(sig: u64, info: thread::SigInfo) {
     use std::sync::atomic::Ordering::SeqCst;
-    EARLY_FROM.store(u64::from(info.pid as u32) | u64::from(info.uid) << 32, SeqCst);
-    EARLY_CODE.store(u64::from(info.code as u32) | u64::from(info.status as u32) << 32, SeqCst);
-    EARLY_VALUE.store(info.value, SeqCst);
-    EARLY_SIG.store(sig, SeqCst);
+    for [s, from, code, value] in &EARLY {
+        if s.compare_exchange(0, u64::MAX, SeqCst, SeqCst).is_ok() {
+            from.store(u64::from(info.pid as u32) | u64::from(info.uid) << 32, SeqCst);
+            code.store(u64::from(info.code as u32) | u64::from(info.status as u32) << 32, SeqCst);
+            value.store(info.value, SeqCst);
+            s.store(sig, SeqCst);
+            return;
+        }
+    }
 }
 
-/// In a fork child, set up: post the signal it was sent before it was
+/// In a fork child, set up: post the signals it was sent before it was
 /// ([`keep_early`]), as the process's.
 pub fn post_early() {
     use std::sync::atomic::Ordering::SeqCst;
     FORKING.store(0, SeqCst);
-    let sig = EARLY_SIG.swap(0, SeqCst);
-    if sig == 0 {
-        return;
+    for [s, from, code, value] in &EARLY {
+        let sig = s.load(SeqCst);
+        if sig == 0 || sig == u64::MAX {
+            continue;
+        }
+        s.store(0, SeqCst);
+        let (from, code) = (from.load(SeqCst), code.load(SeqCst));
+        let info = thread::SigInfo {
+            code: code as u32 as i32,
+            pid: from as u32 as i32,
+            uid: (from >> 32) as u32,
+            status: (code >> 32) as u32 as i32,
+            value: value.load(SeqCst),
+            poll: None,
+        };
+        thread::post_process(sig, info);
     }
-    let (from, code) = (EARLY_FROM.load(SeqCst), EARLY_CODE.load(SeqCst));
-    let info = thread::SigInfo {
-        code: code as u32 as i32,
-        pid: from as u32 as i32,
-        uid: (from >> 32) as u32,
-        status: (code >> 32) as u32 as i32,
-        value: EARLY_VALUE.load(SeqCst),
-        poll: None,
-    };
-    thread::post_process(sig, info);
 }
 
 /// The bytes `DC ZVA` zeroes (`DCZID_EL0`'s block size on Apple's
