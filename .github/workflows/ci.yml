@@ -150,6 +150,47 @@ jobs:
             target/tmp/samples
           if-no-files-found: ignore
 
+  # The end-to-end tests under stress: fwe built with failures provoked
+  # (the `inject` feature, crates/kernel/src/inject.rs), twice as many
+  # tests at once as the runner has CPUs, beside a CPU hog on each, three
+  # rounds over. A test that fails only here has a race the stress widened.
+  stress:
+    name: Stress (macos-26)
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      # vulkan-tools: Vulkan's mock driver for the GPU device's tests.
+      # glslang, spirv-tools: the SPIR-V rewrites' tests.
+      - run: brew install vulkan-tools glslang spirv-tools
+      - run: cargo build --features fwe/inject
+      - name: Three rounds beside CPU hogs
+        run: |
+          n=$(sysctl -n hw.ncpu)
+          hogs=()
+          for _ in $(seq "$n"); do yes > /dev/null & hogs+=($!); done
+          trap 'kill "${hogs[@]}" 2>/dev/null || true' EXIT
+          status=0
+          for round in 1 2 3; do
+            echo "::group::round $round"
+            cargo test -p fwe --features inject --test guests -- \
+              --skip hv_ --skip debian_ --skip alpine_ --test-threads $((n * 2)) || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
+      - if: failure()
+        run: |
+          python3 tools/crash-reports.py ~/Library/Logs/DiagnosticReports/fwe*.ips || true
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-traces
+          path: |
+            target/tmp/test-traces
+            target/tmp/samples
+          if-no-files-found: ignore
+
   # Alpine's strace and gdb (fetched: guests/alpine/fetch/ptrace.txt)
   # tracing and debugging guest programs. CI only (FWE_DEBUGGER_TESTS).
   debuggers:
