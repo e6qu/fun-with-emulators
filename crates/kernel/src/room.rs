@@ -368,6 +368,11 @@ pub fn allocator_band_taken() -> bool {
 #[cfg(target_os = "macos")]
 pub fn hold() {
     let top = crate::mm::task_size();
+    // What the walk below keeps, made before it: an allocation of the
+    // host's during it would map at the lowest free address, in a gap
+    // about to be held, and that gap's reservation would fail.
+    let mut before = Vec::with_capacity(8192);
+    let mut gaps: Vec<(u64, u64)> = Vec::with_capacity(4096);
     // The start-up band's free parts, below the room: held too, so the
     // host's window stays the only free space it has; an image that
     // replaces this one (a move, an exec) finds them free.
@@ -383,26 +388,32 @@ pub fn hold() {
             _ => break,
         }
     }
-    let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
     let mut at = floor();
-    let mut before = Vec::new();
     let mut ceiling = top;
-    while at < top {
+    let mut retried = None;
+    'walk: while at < top {
         let next = crate::mm::region::query(at);
         let gap_end = next.map_or(top, |r| r.start.min(top));
         for (s, e) in outside_window(at, gap_end).into_iter().filter(|&(s, e)| s < e) {
-            // (A range something took meanwhile stays its.)
             if mach::reserve(s, e - s, TAG, mach::VM_PROT_NONE, false) {
-                note_free(&mut free, s, e);
+                gaps.push((s, e));
             } else if next.is_none() {
                 // The last gap, past every mapping: the host maps nothing
                 // above some address below the top. As much of it as the
                 // host takes is the room; the rest is no one's.
                 let end = highest_end(s, e);
                 if end > s && mach::reserve(s, end - s, TAG, mach::VM_PROT_NONE, false) {
-                    note_free(&mut free, s, end);
+                    gaps.push((s, end));
                 }
                 ceiling = end;
+            } else if retried != Some(s) {
+                // Something the host mapped meanwhile (another thread's):
+                // looked at again from here, it is the host's, and the free
+                // parts around it the room's. (Once: a place refused again
+                // with nothing new there stays out of the room.)
+                retried = Some(s);
+                at = s;
+                continue 'walk;
             }
         }
         match next {
@@ -414,6 +425,11 @@ pub fn hold() {
         }
     }
     let _ = BEFORE.set(before);
+    let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+    for (s, e) in gaps {
+        note_free(&mut free, s, e);
+    }
+    drop(free);
     CEILING.store(ceiling, SeqCst);
     // The window's last page, which the host, placing from its bottom up,
     // has not reached.
