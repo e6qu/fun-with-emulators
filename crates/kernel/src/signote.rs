@@ -59,11 +59,9 @@ fn is_busy(low: u64) -> bool {
 /// killed as it wrote, it never ends the write, and the slot is free to
 /// take back. Async-signal-safe (errno kept).
 fn busy_sender_gone(low: u64) -> bool {
-    let pid = (low & !BUSY) as i32;
+    let Some(pid) = HostPid::new((low & !BUSY) as i32) else { return false };
     let saved = crate::host::last_errno();
-    // SAFETY: signal 0 only asks whether the process is there.
-    let gone =
-        pid > 0 && unsafe { libc::kill(pid, 0) } != 0 && crate::host::last_errno().is(libc::ESRCH);
+    let gone = !crate::host::probe(pid).exists();
     crate::host::set_errno(saved);
     gone
 }
