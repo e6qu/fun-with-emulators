@@ -373,21 +373,6 @@ pub fn hold() {
     // about to be held, and that gap's reservation would fail.
     let mut before = Vec::with_capacity(8192);
     let mut gaps: Vec<(u64, u64)> = Vec::with_capacity(4096);
-    // The start-up band's free parts, below the room: held too, so the
-    // host's window stays the only free space it has; an image that
-    // replaces this one (a move, an exec) finds them free.
-    let mut at = BOTTOM;
-    while at < START_BAND_END {
-        let next = crate::mm::region::query(at);
-        let gap_end = next.map_or(START_BAND_END, |r| r.start.min(START_BAND_END));
-        if gap_end > at {
-            mach::reserve(at, gap_end - at, TAG, mach::VM_PROT_NONE, false);
-        }
-        match next {
-            Some(r) if r.start < START_BAND_END => at = (r.start + r.size).max(gap_end),
-            _ => break,
-        }
-    }
     let mut at = floor();
     let mut ceiling = top;
     let mut retried = None;
@@ -430,6 +415,24 @@ pub fn hold() {
         note_free(&mut free, s, e);
     }
     drop(free);
+    // The start-up band's free parts, below the room: held too, so the
+    // host's window stays the only free space it has; an image that
+    // replaces this one (a move, an exec) finds them free. Held last, once
+    // the lists above are made and let go: what they took in the band
+    // left no hole there for a later mapping of fwe's (the signal return's
+    // trampoline) to land in, where a move would not take it along.
+    let mut at = BOTTOM;
+    while at < START_BAND_END {
+        let next = crate::mm::region::query(at);
+        let gap_end = next.map_or(START_BAND_END, |r| r.start.min(START_BAND_END));
+        if gap_end > at {
+            mach::reserve(at, gap_end - at, TAG, mach::VM_PROT_NONE, false);
+        }
+        match next {
+            Some(r) if r.start < START_BAND_END => at = (r.start + r.size).max(gap_end),
+            _ => break,
+        }
+    }
     CEILING.store(ceiling, SeqCst);
     // The window's last page, which the host, placing from its bottom up,
     // has not reached.
