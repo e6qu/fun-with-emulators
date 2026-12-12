@@ -2297,16 +2297,21 @@ fn a_process_that_stops_itself_is_always_continued() {
 /// thread stands still, `/proc` shows `T`, each stop and continue is
 /// reported once to `wait` and told with `SIGCHLD` (none with
 /// `SA_NOCLDSTOP`), a storm of them is all reported, and `SIGKILL` ends a
-/// stopped child at once.
+/// stopped child at once. fwe's notes (its failed calls, each wait and its
+/// wakes, each signal posted and delivered) are shown should it fail.
 #[test]
 fn a_stop_halts_every_thread_and_is_told_to_the_parent() {
     for libc in [Libc::Musl, Libc::Glibc] {
         let prog = build_c_dynamic("jobstop", libc, true);
         let root = libc_rootfs(libc, "jobstop");
+        let trace = root.with_extension("trace");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
         cmd.arg("--root").arg(&root).arg(&prog);
         let out = run_bounded(cmd);
-        let err = String::from_utf8_lossy(&out.stderr);
+        let notes = std::fs::read_to_string(&trace).unwrap_or_default();
+        let _ = std::fs::remove_file(&trace);
+        let err = format!("{}\n--- fwe's notes:\n{notes}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(
             stdout(&out),
             "stop: reported 1, threads still 1, state T; continue: reported 1, threads on 1\n\
