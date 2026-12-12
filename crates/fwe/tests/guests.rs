@@ -15551,10 +15551,26 @@ fn gpu_device_across_fork_and_exec() {
         // Inside the root, where `/proc/self/exe` leads back to it.
         let inside = root.join("gpufork");
         std::fs::copy(&prog, &inside).unwrap();
+        // Every process's trace and fwe's notes (a move that failed says
+        // why there), shown if the test fails.
+        let trace = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("gpufork-{libc:?}-{}.trace", std::process::id()));
+        let _ = std::fs::remove_file(&trace);
         let run = |args: &[&str]| {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+            cmd.arg(format!("--strace-file={}", trace.display()));
             cmd.arg("--root").arg(&root).arg(&inside).args(args).env("FWE_VULKAN_DRIVER", &driver);
             run_bounded(cmd)
+        };
+        let traced = || {
+            let t = std::fs::read_to_string(&trace).unwrap_or_default();
+            let notes: Vec<&str> = t.lines().filter(|l| !l.contains("= ")).collect();
+            let calls: Vec<&str> = t.lines().rev().take(60).collect();
+            format!(
+                "\n--- fwe's notes:\n{}\n--- the last calls:\n{}",
+                notes.join("\n"),
+                calls.join("\n")
+            )
         };
         let used = run(&[]);
         let fresh = run(&["fresh"]);
@@ -15570,8 +15586,9 @@ fn gpu_device_across_fork_and_exec() {
              exec'd child: its own open works\n\
              parent: shared memory written by the moved child\n\
              parent: child exit 0, its open works\n",
-            "{libc:?}: {}",
-            String::from_utf8_lossy(&used.stderr)
+            "{libc:?}: {}{}",
+            String::from_utf8_lossy(&used.stderr),
+            traced()
         );
         assert_eq!(used.status.code(), Some(0), "{libc:?}");
         assert_eq!(
