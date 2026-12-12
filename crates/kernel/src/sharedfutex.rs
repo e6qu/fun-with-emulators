@@ -407,7 +407,9 @@ pub fn nap(i: usize, most: std::time::Duration) {
 fn pi_waiters(t: &[Slot], key: [u64; 3]) -> Vec<(usize, u32)> {
     let mut waiting: Vec<(u32, usize, u32)> = Vec::new();
     for (i, s) in in_use(t).iter().enumerate() {
-        let state = s.state.load(SeqCst);
+        // One a requeue is moving is waited for: moved onto this key, it is
+        // a waiter this claim is to find.
+        let state = settled(s);
         if st(state) != WAITING
             || s.tid.load(SeqCst) == 0
             || s.key[0].load(SeqCst) != key[0]
@@ -525,9 +527,12 @@ fn rekey(s: &Slot, state: u32, to: [u64; 3]) -> bool {
 
 /// This process's private memory is group `g`'s from now on
 /// ([`crate::mmgroup`]): its waiters on futexes there, keyed by the
-/// process ([`key_of`]), are keyed by the group, as later ones are, so a
-/// wake from any member finds them.
-pub fn group_formed(g: u64) {
+/// process ([`key_of`]), are woken, and wait again keyed by the group, as
+/// later ones are, so a wake from any member finds them. Moving them to
+/// the group's key instead would leave a window where a wake keyed by
+/// either misses them; a wake no change of the word caused is one Linux
+/// allows (`FUTEX_WAIT` returns 0), and its callers look at the word again.
+pub fn group_formed(_g: u64) {
     let Some(t) = table() else { return };
     let (pid, start) = me_proc();
     for s in in_use(t) {
@@ -537,9 +542,12 @@ pub fn group_formed(g: u64) {
             && s.owner_start.load(SeqCst) == start
             && s.key[0].load(SeqCst) == u64::from(pid)
             && s.key[2].load(SeqCst) == 0
+            && s.state.compare_exchange(state, with_state(state, WOKEN), SeqCst, SeqCst).is_ok()
         {
-            let host = s.key[1].load(SeqCst);
-            rekey(s, state, [g, host, 0]);
+            // SAFETY: wakes whoever sleeps on the slot's word; reads nothing.
+            unsafe {
+                __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0)
+            };
         }
     }
 }
@@ -560,6 +568,24 @@ pub fn requeue(uaddr: u64, wake_n: u32, requeue_n: u32, uaddr2: u64) -> i64 {
     woken + moved
 }
 
+/// Slot `s`'s state once no requeue is moving it ([`MOVING`]), which is
+/// over at once unless its mover was stopped there.
+fn settled(s: &Slot) -> u32 {
+    let mut spins = 0u32;
+    loop {
+        let state = s.state.load(SeqCst);
+        if st(state) != MOVING {
+            return state;
+        }
+        spins += 1;
+        if spins < 128 {
+            std::hint::spin_loop();
+        } else {
+            std::thread::yield_now();
+        }
+    }
+}
+
 /// Act on up to `count` slots of `key` waiting for any of `bits`, oldest
 /// first, with `act`, which reports whether it took the slot: the number
 /// taken. A slot left by a process that has gone is freed on the way.
@@ -575,7 +601,9 @@ fn claim(
     }
     let mut waiting: Vec<(u32, usize, u32)> = Vec::new();
     for (i, s) in in_use(t).iter().enumerate() {
-        let state = s.state.load(SeqCst);
+        // One a requeue is moving is waited for: moved onto this key, it is
+        // a waiter this claim is to find.
+        let state = settled(s);
         if st(state) != WAITING
             || s.key[0].load(SeqCst) != key[0]
             || s.key[1].load(SeqCst) != key[1]
