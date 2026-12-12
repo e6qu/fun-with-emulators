@@ -78,6 +78,9 @@ pub fn set_name_of(tid: i32, name: Option<Name>) -> bool {
 /// Publish the names of this process's threads (`threads`, the registry
 /// held), for another process to read ([`published_name`]).
 fn publish_names(threads: &[Registered]) {
+    if TIDS_ENDED.load(Ordering::SeqCst) {
+        return;
+    }
     let b: Vec<u8> = threads
         .iter()
         .filter_map(|r| Some((r.id, r.name?)))
@@ -835,8 +838,9 @@ fn publish_tids() {
     // Its threads take turns.
     let published = PUBLISHED.lock().unwrap_or_else(|e| e.into_inner());
     // A process that never had another thread has no list; one that had
-    // keeps it, with the main thread alone in it again.
-    if n <= 1 && *published != me {
+    // keeps it, with the main thread alone in it again. One ending has
+    // none ([`process_ending`], in this turn).
+    if n <= 1 && *published != me || TIDS_ENDED.load(Ordering::SeqCst) {
         return;
     }
     publish_list(published, me);
@@ -1007,6 +1011,10 @@ pub(crate) static ROBUST: crate::firstlock::Mutex<Vec<(i32, u64)>> =
 fn publish_robust(t: Tid, head: u64) {
     let id = t.get();
     let mut heads = ROBUST.lock().unwrap_or_else(|e| e.into_inner());
+    // An ending process has none ([`process_ending`], in this turn).
+    if TIDS_ENDED.load(Ordering::SeqCst) {
+        return;
+    }
     let had = heads.iter().position(|&(i, _)| i == id);
     match (had, head) {
         (Some(i), 0) => {
@@ -1807,12 +1815,24 @@ pub fn unregister_current() {
 /// As the process ends: its published threads go, and are written no
 /// more.
 pub fn process_ending() {
+    use crate::procstore::{Kind, put_own};
     TIDS_ENDED.store(true, Ordering::SeqCst);
     // An ended process counts as one task until it is reaped.
     crate::procstore::set_own_threads(1);
-    crate::procstore::put_own(crate::procstore::Kind::Threads, None);
-    crate::procstore::put_own(crate::procstore::Kind::Robust, None);
-    crate::procstore::put_own(crate::procstore::Kind::ThreadNames, None);
+    // Each cleared in the turn its publishers take, which look again
+    // under it whether the process ends: two writers of one entry at once
+    // could leave a reader a torn one, and a list published after this
+    // would outlive the process.
+    {
+        let _turn = PUBLISHED.lock().unwrap_or_else(|e| e.into_inner());
+        put_own(Kind::Threads, None);
+    }
+    {
+        let _turn = ROBUST.lock().unwrap_or_else(|e| e.into_inner());
+        put_own(Kind::Robust, None);
+    }
+    let _turn = THREADS.lock().unwrap_or_else(|e| e.into_inner());
+    put_own(Kind::ThreadNames, None);
 }
 
 // --- signals for a named thread, from a handler ------------------------------------
