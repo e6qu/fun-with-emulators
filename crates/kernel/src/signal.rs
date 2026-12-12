@@ -458,11 +458,14 @@ fn notify_parent(code: i32, status: i32) {
 pub fn take_notes() {
     crate::signote::drain(|lsig, note| {
         let info = host::sent_info(lsig, note);
-        if lsig == signal::SIGCHLD
-            && matches!(info.code, fwe_abi::wait::CLD_STOPPED | fwe_abi::wait::CLD_CONTINUED)
-        {
+        if lsig == signal::SIGCHLD {
+            // Any `SIGCHLD` wakes the waits, which look again: a child's
+            // stop queued as one was there already (a guest's `sigqueue`,
+            // with another code) is kept as that one, as Linux keeps one.
             crate::reaper::wake_waiters();
-            if host::sigchld_nocldstop() || host::sigchld_ignored() {
+            if matches!(info.code, fwe_abi::wait::CLD_STOPPED | fwe_abi::wait::CLD_CONTINUED)
+                && (host::sigchld_nocldstop() || host::sigchld_ignored())
+            {
                 return;
             }
         }
