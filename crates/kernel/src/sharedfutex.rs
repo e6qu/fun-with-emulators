@@ -529,12 +529,10 @@ fn rekey(s: &Slot, state: u32, to: [u64; 3]) -> bool {
 
 /// This process's private memory is group `g`'s from now on
 /// ([`crate::mmgroup`]): its waiters on futexes there, keyed by the
-/// process ([`key_of`]), are woken, and wait again keyed by the group, as
-/// later ones are, so a wake from any member finds them. Moving them to
-/// the group's key instead would leave a window where a wake keyed by
-/// either misses them; a wake no change of the word caused is one Linux
-/// allows (`FUTEX_WAIT` returns 0), and its callers look at the word again.
-pub fn group_formed(_g: u64) {
+/// process ([`key_of`]), are keyed by the group, as later ones are, so a
+/// wake from any member finds them. A wake that meets one as it is moved
+/// waits for it ([`settled`]).
+pub fn group_formed(g: u64) {
     let Some(t) = table() else { return };
     let (pid, start) = me_proc();
     for s in in_use(t) {
@@ -544,12 +542,9 @@ pub fn group_formed(_g: u64) {
             && s.owner_start.load(SeqCst) == start
             && s.key[0].load(SeqCst) == u64::from(pid)
             && s.key[2].load(SeqCst) == 0
-            && s.state.compare_exchange(state, with_state(state, WOKEN), SeqCst, SeqCst).is_ok()
         {
-            // SAFETY: wakes whoever sleeps on the slot's word; reads nothing.
-            unsafe {
-                __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0)
-            };
+            let host = s.key[1].load(SeqCst);
+            rekey(s, state, [g, host, 0]);
         }
     }
 }
