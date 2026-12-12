@@ -246,6 +246,10 @@ records:
   what fwe made of each (an `x18` group run again, a first run of code, a
   fetch of translated code, a page copied, a stack grown, the guest's
   own) with their total and longest time.
+- **`FWE_FORK_COPIES=1`**, with `FWE_TIMING=1`: as a fork child exits,
+  the pages it copied or made since the fork (each a fault its fork costs
+  beyond the host's): those of fwe's own data by offset in fwe's image,
+  and the others counted by memory tag (`malloc`'s zones, stacks).
 - All are passed on across `execve` and `fork`. A failed code preparation
   is noted with its reason (no room for stubs, say), and the guest gets
   `ENOMEM`.

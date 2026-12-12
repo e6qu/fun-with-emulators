@@ -1083,6 +1083,7 @@ def macos(a):
     # And a fork's: its steps in fwe, the host's calls and the kernel's
     # work in both processes, under fwe and natively.
     phases("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
+    fork_copies("fork+exit+wait (micro)", fwe + [a.bench, "fork", "50"])
     faulted("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
     pcs("fork+exit+wait (micro)", fwe + [a.bench, "fork", "2000"])
     # And an X frame drawn through shared memory: where the program spends
@@ -2593,30 +2594,31 @@ def phases(name, cmd):
                       f"faults x{len(v)}"
                       for k, v in took if len(v) > 1),
           file=sys.stderr)
+
+
+def fork_copies(name, cmd):
+    """Run `cmd` (fwe and a program that forks) with `FWE_FORK_COPIES`, and
+    log the pages its fork children copied or made (each a page written
+    after the fork, and a fault), from fwe's `exit: fork copies:` marks:
+    per child, those of fwe's own data by the statics on each (from `nm`),
+    and the others by memory tag. What a fork child writes is what makes
+    its fork cost more than a native one."""
     exe = next((c for c in cmd if os.path.basename(c) == "fwe" and os.path.isfile(c)), None)
-    if exe:
-        copied_pages(name, exe, r.stderr, first)
-
-
-def copied_pages(name, exe, stderr, first):
-    """Log the pages the processes after the first copied (each a page
-    written after their fork), from fwe's `exit: copied pages:` marks: per
-    process, those of fwe's own data by the statics on each (from `nm`),
-    and the others by memory tag. What a fork child writes that its parent
-    wrote before it is what makes its fork cost more than a native one."""
+    r = subprocess.run(cmd, env=dict(os.environ, FWE_TIMING="1", FWE_FORK_COPIES="1"),
+                       capture_output=True, text=True, errors="replace")
     ours, tags, n = collections.Counter(), collections.Counter(), 0
-    for line in stderr.splitlines():
-        m = re.match(r"\[fwe (\d+)\] timing: exit: copied pages: fwe([^;]*)(?:; by tag(.*?))? \+\d+us",
+    for line in r.stderr.splitlines():
+        m = re.match(r"\[fwe (\d+)\] timing: exit: fork copies: fwe([^;]*)(?:; by tag(.*?))? \+\d+us",
                      line)
-        if not m or m.group(1) == first:
+        if not m:
             continue
         n += 1
         ours.update(int(o, 16) for o in m.group(2).split())
         for t in (m.group(3) or "").split():
             tag, k = t.split(":")
             tags[int(tag)] += int(k)
-    if not n:
-        print(f"{name}: no copied pages reported", file=sys.stderr)
+    if not n or not exe:
+        print(f"{name}: no fork copies reported", file=sys.stderr)
         return
     # fwe's symbols, by address, as offsets from its image (its first
     # segment's address: the header's).
@@ -2631,9 +2633,9 @@ def copied_pages(name, exe, stderr, first):
     for off, k in sorted(ours.items(), key=lambda kv: -kv[1]):
         on = [s for a, s in syms if off <= a < off + page]
         parts.append(f"+{off:#x} {k / n:.1f} ({', '.join(on[:6])}{', ...' if len(on) > 6 else ''})")
-    print(f"{name}: pages copied per process after the first ({n} processes): "
+    print(f"{name}: pages each fork child copied or made ({n} children): "
           f"fwe's data {sum(ours.values()) / n:.1f}: " + "; ".join(parts), file=sys.stderr)
-    print(f"{name}: and by memory tag, per process: "
+    print(f"{name}: and by memory tag, per child: "
           + ", ".join(f"{t}: {k / n:.1f}" for t, k in tags.most_common()), file=sys.stderr)
 
 

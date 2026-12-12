@@ -622,6 +622,9 @@ fn fork_with_signals_held(
         libc::sigdelset(&mut all, libc::SIGSYS);
         let held = host::MaskGuard::block(&all);
         let pid = fork();
+        if pid == 0 {
+            crate::forkcopies::child_begins();
+        }
         fwe_kernel::timing::mark("fork: host fork returned");
         // What a failed fork left, kept for the caller across the calls below.
         let saved = host::last_errno();
