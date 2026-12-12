@@ -1917,11 +1917,16 @@ pub fn zombie_info(pid: HostPid) -> Option<Kinfo> {
 /// Whether host process `p` is alive (not ended, nor a zombie) and the one
 /// that started then.
 pub fn alive(p: Proc) -> bool {
-    match host_info(p.0) {
-        Some((start, _, zombie)) => start == p.1 && !zombie,
-        // There, but its start time not to be read: taken for the one
-        // named, not for gone.
-        None => crate::host::probe(p.0).exists(),
+    loop {
+        match host_info(p.0) {
+            Some((start, _, zombie)) => return start == p.1 && !zombie,
+            None if !crate::host::probe(p.0).exists() => return false,
+            // There, its start time not to be read for now (a process
+            // being made or ending, on a loaded host): asked again, as
+            // only its start time tells the one named from another given
+            // its pid since.
+            None => crate::thread::nap_ns(1_000_000),
+        }
     }
 }
 
