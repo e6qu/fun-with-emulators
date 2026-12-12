@@ -1847,7 +1847,8 @@ pub fn process_ending() {
 const DIRECTED_SLOTS: usize = 512;
 
 struct Directed {
-    /// The thread's [`Tid`] (0: a free slot).
+    /// The thread's [`Tid`] (0: a free slot; [`TAKING`]: being filled in or
+    /// let go, named by no reader).
     tid: AtomicI32,
     readers: AtomicU32,
     pending: std::sync::atomic::AtomicPtr<Pending>,
@@ -1868,17 +1869,27 @@ static DIRECTED: [Directed; DIRECTED_SLOTS] = [const {
 /// (each would be a fault). Raised before a slot is taken.
 static DIRECTED_HIGH: AtomicUsize = AtomicUsize::new(0);
 
+/// A [`Directed`] slot's thread while it is filled in or let go.
+const TAKING: i32 = -1;
+
+/// Fill in a free slot for thread `t`: taken first ([`TAKING`]), so no
+/// other thread fills in the same one, and named last, so no reader finds
+/// it half filled in.
 fn directed_add(t: Tid, pending: *const Pending) {
     let tid = t.get();
     for (i, d) in DIRECTED.iter().enumerate() {
-        if d.tid.load(Ordering::Acquire) == 0 && d.readers.load(Ordering::Acquire) == 0 {
-            DIRECTED_HIGH.fetch_max(i + 1, Ordering::AcqRel);
-            d.pending.store(pending as *mut Pending, Ordering::Release);
-            d.host.store(0, Ordering::Release);
-            if d.tid.compare_exchange(0, tid, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                return;
-            }
+        if d.tid.load(Ordering::Acquire) != 0 {
+            continue;
         }
+        // Raised before it is taken: a fork child resets every slot below.
+        DIRECTED_HIGH.fetch_max(i + 1, Ordering::AcqRel);
+        if d.tid.compare_exchange(0, TAKING, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            continue;
+        }
+        d.pending.store(pending as *mut Pending, Ordering::Release);
+        d.host.store(0, Ordering::Release);
+        d.tid.store(tid, Ordering::Release);
+        return;
     }
 }
 
@@ -1890,15 +1901,19 @@ fn directed_host(t: Tid, host: libc::pthread_t) {
     }
 }
 
+/// Let thread `t`'s slot go: named by no reader first ([`TAKING`]), then
+/// emptied once no handler reads it, then free for another thread.
 fn directed_remove(t: Tid) {
     let tid = t.get();
     if let Some(d) = DIRECTED.iter().find(|d| d.tid.load(Ordering::Acquire) == tid) {
-        d.tid.store(0, Ordering::Release);
+        d.tid.store(TAKING, Ordering::Release);
         // Until no handler reads it.
         while d.readers.load(Ordering::Acquire) != 0 {
             std::hint::spin_loop();
         }
         d.pending.store(std::ptr::null_mut(), Ordering::Release);
+        d.host.store(0, Ordering::Release);
+        d.tid.store(0, Ordering::Release);
     }
 }
 
