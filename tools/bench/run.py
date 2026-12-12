@@ -1568,6 +1568,122 @@ def cpu_by_process(name, side, ms, pids):
           f"{len(procs)} processes: {each}", file=sys.stderr, flush=True)
 
 
+def round_tracer(name):
+    """DTrace started on every fwe process for [`round_profile`]: each
+    sample's program counter (0 in the kernel), and the CPU time each spends
+    in each host system call and Mach trap. Returns (the process, its
+    output file), once it has had the time it takes to start."""
+    out = trace_file(name, "round")
+    script = ('profile-997 /execname == "fwe"/ { @s[pid, arg1] = count(); } '
+              'syscall:::entry /execname == "fwe"/ { self->v = vtimestamp; } '
+              'syscall:::return /self->v/ { @c[pid, probefunc] = sum(vtimestamp - self->v); '
+              'self->v = 0; } '
+              'mach_trap:::entry /execname == "fwe"/ { self->m = vtimestamp; } '
+              'mach_trap:::return /self->m/ { @c[pid, strjoin("mach:", probefunc)] = '
+              'sum(vtimestamp - self->m); self->m = 0; } '
+              'END { printa("s %d %d %@d\\n", @s); printa("c %d %s %@d\\n", @c); }')
+    tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsize=16m", "-n", script,
+                               "-o", out],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              errors="replace")
+    time.sleep(2)
+    return tracer, out
+
+
+def round_profile(name, tracer, pids):
+    """Log where a browser round's processes (`pids`, still running) spent
+    their time up to its figure, from [`round_tracer`]'s DTrace, by what
+    each is ([`browser_processes`]): its samples in the kernel, in fwe's
+    functions, in the guest's files (its prepared images among them), in
+    fwe's stubs, in anonymous memory by tag (fwe's translations of code made
+    at run time among it) and in the host's libraries; and
+    the CPU time of the host calls it made. For reading only: a failure is
+    said and the run goes on."""
+    procs = {pid: what for pid, what, _ in browser_processes(pids)}
+    regions = {pid: host_regions(pid) for pid in procs}
+    proc, out = tracer
+    dtrace = subprocess.run(["pgrep", "-P", str(proc.pid)], capture_output=True,
+                            text=True).stdout.split()
+    subprocess.run(["sudo", "-n", "kill", "-INT"] + dtrace, capture_output=True)
+    try:
+        said = proc.communicate(timeout=60)[0]
+    except subprocess.TimeoutExpired:
+        subprocess.run(["sudo", "-n", "kill", "-KILL"] + dtrace, capture_output=True)
+        print(f"{name}: DTrace did not end in 60 s", file=sys.stderr)
+        return
+    samples, calls = collections.Counter(), collections.Counter()
+    if os.path.exists(out):
+        for line in open(out, errors="replace"):
+            p = line.split()
+            if len(p) == 4 and p[0] == "s" and int(p[1]) in procs:
+                samples[(int(p[1]), int(p[2]))] += int(p[3])
+            elif len(p) == 4 and p[0] == "c" and int(p[1]) in procs:
+                calls[(procs[int(p[1])], p[2])] += int(p[3])
+    if not samples:
+        print(f"{name}: no samples traced: {said.strip()[-500:]}", file=sys.stderr)
+        return
+    # Each process's fwe: its own slide (every exec starts a fresh one).
+    fwes = {}
+    for pid, rs in regions.items():
+        r = next((r for r in rs if os.path.basename(r[2]) == "fwe"), None)
+        if r:
+            fwes[pid] = (r[0], r[2])
+    names = {}
+    for pid, (lo, exe) in fwes.items():
+        mine = sorted({pc for (q, pc) in samples if q == pid and pc
+                       and in_region(regions[pid], pc, lambda r: r[2] == exe)})
+        if mine:
+            syms = subprocess.run(["atos", "-o", exe, "-l", f"{lo:#x}"]
+                                  + [f"{pc:#x}" for pc in mine], capture_output=True,
+                                  text=True, errors="replace").stdout.splitlines()
+            for pc, sym in zip(mine, syms):
+                names[(pid, pc)] = rust_name(re.sub(r" \(in .*", "", sym).strip())
+
+    def where(pid, pc):
+        if pc == 0:
+            return "kernel", None
+        r = in_region(regions[pid], pc, lambda r: True)
+        if r is None:
+            return "unmapped", None
+        if pid in fwes and r[2] == fwes[pid][1]:
+            return "fwe", names.get((pid, pc))
+        if r[3] == STUB_TAG:
+            return "fwe's stubs", None
+        if r[3] == SHARED_CACHE_TAG:
+            return "host libraries", shared_cache_name(pc).split("+")[0]
+        if r[2]:
+            return ("host libraries" if r[2].startswith(("/usr/lib", "/System")) else "guest",
+                    os.path.basename(r[2]))
+        return f"anonymous (tag {r[3]})", None
+
+    kinds = collections.defaultdict(lambda: (collections.Counter(), collections.Counter()))
+    for (pid, pc), n in samples.items():
+        place, detail = where(pid, pc)
+        by_place, by_name = kinds[procs[pid]]
+        by_place[place] += n
+        if detail:
+            by_name[f"{detail} ({place})" if place != "fwe" else detail] += n
+    print(f"{name}: where each kind of process's samples were, up to the figure:",
+          file=sys.stderr)
+    for what, (by_place, by_name) in sorted(kinds.items(), key=lambda kv: -sum(kv[1][0].values())):
+        total = sum(by_place.values())
+        places = ", ".join(f"{k} {100 * v / total:.0f}%" for k, v in by_place.most_common())
+        top = "; ".join(f"{k} {100 * v / total:.1f}%" for k, v in by_name.most_common(25))
+        host = sorted(((c, ns) for (w, c), ns in calls.items() if w == what), key=lambda x: -x[1])
+        hosts = ", ".join(f"{c} {ns / 1e6:.0f} ms" for c, ns in host[:12])
+        print(f"  {what}: {total} samples: {places}\n    named: {top}\n"
+              f"    host calls' CPU: {hosts}", file=sys.stderr, flush=True)
+
+
+def in_region(regions, pc, test):
+    """The region of `regions` (in address order, as [`host_regions`]
+    gives them) holding `pc`, if it passes `test`, else None."""
+    i = bisect.bisect_right([r[0] for r in regions], pc) - 1
+    if i >= 0 and pc < regions[i][1] and test(regions[i]):
+        return regions[i]
+    return None
+
+
 def stalled(name, pids, waited):
     """Where each of a browser round's processes (`pids`) is, once the
     round has taken `waited` seconds, past what its rounds take: each
@@ -1608,7 +1724,7 @@ def stalled(name, pids, waited):
               file=sys.stderr, flush=True)
 
 
-def logged(cmd, key, name, env=None, root=None, side=None, watch=None):
+def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=False):
     """The figure `cmd` (a browser loading one of PAGES) logs on its
     standard error as "fwe-bench KEY <number>" (Chromium writes a page's
     console there with `--enable-logging=stderr`), then the browser's
@@ -1616,8 +1732,11 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None):
     programs until then, by `FWE_TIMING`'s marks where `env` sets it
     ([`backends`]). With `side` ("fwe" or "macOS"), the CPU time its
     processes took is logged ([`cpu_by_process`]); with `watch`, where they
-    are once it has run `watch` seconds without its figure ([`stalled`]).
-    Fails past LIMIT seconds, or on the page's "fwe-bench error"."""
+    are once it has run `watch` seconds without its figure ([`stalled`]);
+    with `profile`, where its processes' time went up to its figure
+    ([`round_profile`]). Fails past LIMIT seconds, or on the page's
+    "fwe-bench error"."""
+    tracer = round_tracer(name) if profile else None
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                          errors="replace", start_new_session=True, env=env)
     found, tail, ran = [], collections.deque(maxlen=40), collections.Counter()
@@ -1642,6 +1761,8 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None):
     pids = processes_of(p, root)
     if side and found and found[0][0] == key:
         cpu_by_process(name, side, float(found[0][1]), pids)
+    if tracer:
+        round_profile(name, tracer, pids)
     for pid in pids:
         try:
             os.kill(pid, signal.SIGKILL)
@@ -1678,13 +1799,13 @@ def browsers(a, fwe, results):
     # Each fwe round's time from its start to its figure, by row.
     walls = collections.defaultdict(list)
 
-    def chromium(page, key, name, env=None, watch=None):
+    def chromium(page, key, name, env=None, watch=None, profile=False):
         n = next(runs)
         cmd = fwe + ["--root", root, os.path.join(root, "usr/bin/chromium")] + switches + [
             f"--user-data-dir=/tmp/fwe-bench-{n}", f"file:///tmp/fwe-pages/{page}"]
         start = time.monotonic()
         figure = logged(cmd, key, name, env=env or linux_env(), root=root, side="fwe",
-                        watch=watch)
+                        watch=watch, profile=profile)
         walls[name].append(time.monotonic() - start)
         return figure
 
@@ -1703,13 +1824,14 @@ def browsers(a, fwe, results):
             lambda page=page, key=key, row=row: chrome_mac(page, key, row),
             BROWSER_ROUNDS, BROWSER_MOST, "{:.1f}")
         print(f"{row}: fwe {ours[row]:.1f}, macOS {theirs[row]:.1f}", flush=True)
-    # The page load's rounds again, unmeasured, each watched: where a slow
-    # one's processes are once it has run half as long again as the measured
-    # rounds' median, start to figure.
+    # The page load's rounds again, unmeasured, each watched and profiled:
+    # where a slow one's processes are once it has run half as long again as
+    # the measured rounds' median, start to figure, and where each round's
+    # time went.
     row = "Chromium page load (ms)"
     watch = statistics.median(walls[row]) * 1.5
     for _ in range(STALL_ROUNDS):
-        chromium("load.html", "load", f"{row} watched", watch=watch)
+        chromium("load.html", "load", f"{row} watched", watch=watch, profile=True)
     # Electron: an app showing a page, quitting once it is loaded
     # (FWE_QUIT_LOADED), on the display of [`x_server`].
     deb = debian_system("apps", a.cache, a.roots)
