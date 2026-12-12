@@ -530,10 +530,10 @@ pub fn read(pid: HostPid) -> Option<ProcRecord> {
     if r.is_none() && crate::procstore::unwritten(pid) {
         // A process just forked writes its own record as it starts
         // ([`own_whole`]): wait for it, as it is there on Linux, however
-        // long a busy host keeps it from writing; not for one gone, or
-        // stopped by the host before it wrote (a stop of the terminal's
-        // process group), which a continue it might be waiting for here
-        // would end.
+        // long a busy host keeps it from writing; not for one gone, gone
+        // into the program without one, or stopped by the host before it
+        // wrote (a stop of the terminal's process group), which a continue
+        // it might be waiting for here would end.
         let live = || host_info(pid).is_some_and(|(_, _, zombie)| !zombie);
         let busy = crate::procstore::Busy::new();
         loop {
@@ -546,6 +546,12 @@ pub fn read(pid: HostPid) -> Option<ProcRecord> {
                 break;
             }
             if host_stopped(pid) {
+                break;
+            }
+            // One that went into the program without a record writes none
+            // (it writes it before): ended in the guest's terms, say, as a
+            // VM process tearing its VM down is.
+            if start_time(pid).is_some_and(|s| !crate::procstore::not_yet_entered(pid, s)) {
                 break;
             }
             busy.sleep(std::time::Duration::from_micros(50));
