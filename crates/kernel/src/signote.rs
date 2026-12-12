@@ -480,11 +480,12 @@ pub fn request_fd(target: HostPid, fd: i32, token: u64) -> Result<(), i32> {
 const MEM_REQUEST: u64 = 0x1_0001;
 
 /// What a queue entry holds for the note that the receiver has a foster
-/// child ([`foster`]).
+/// child, or that one it takes ended ([`foster`]).
 const FOSTER_NOTE: u64 = 0x1_0002;
 
 /// Tell host process `target` (woken by the caller) that it has a child
-/// made with `CLONE_PARENT` ([`crate::reaper::foster_started`]).
+/// made with `CLONE_PARENT` ([`crate::reaper::foster_started`]), or that
+/// one it takes ended ([`crate::reaper::ended_for`]).
 pub fn foster(target: HostPid) -> Result<(), i32> {
     put(target, 0, FOSTER_NOTE, 0, 0)
 }

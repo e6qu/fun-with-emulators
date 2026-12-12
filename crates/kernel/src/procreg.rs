@@ -2232,7 +2232,7 @@ fn write_end(
     bound: Option<Proc>,
     foster: bool,
 ) {
-    write_ended(&Ended {
+    let e = Ended {
         pid: me,
         start,
         status,
@@ -2245,7 +2245,9 @@ fn write_end(
         lineage: lineage.into_owned(),
         bound,
         foster,
-    });
+    };
+    write_ended(&e);
+    crate::reaper::ended_for((me, start), &e.lineage, bound, foster);
 }
 
 /// The host reaped the children of `parent` as they ended (it ignores
