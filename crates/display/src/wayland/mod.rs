@@ -36,7 +36,8 @@
 //!   window's, or the topmost popup that grabbed it. One window has the
 //!   keyboard: the one it leaves is no longer active. Keys for an X window
 //!   wait for X's input focus on it, and are dropped if the keyboard
-//!   leaves it first.
+//!   leaves it first; those the test interface types into a window take
+//!   the keyboard back to it, whatever the Mac made key meanwhile.
 //! - **The cursor** ([`cursor`]) is the program's, over its surfaces.
 //! - **The clipboard** ([`data`]) is the Mac's pasteboard, both ways.
 //! - **X programs** reach the display's Xwayland ([`xwayland`]), whose
@@ -421,9 +422,9 @@ impl State {
             }
             FromUi::Button { window, button, pressed } => self.button(window, button, pressed),
             FromUi::Scroll { window, dx, dy } => self.scroll(window, dx, dy),
-            FromUi::Key { window, code, pressed } => self.key(window, code, pressed),
+            FromUi::Key { window, code, pressed } => self.key(window, false, code, pressed),
             FromUi::Modifiers { window, depressed, locked } => {
-                self.modifiers(window, depressed, locked)
+                self.modifiers(window, false, depressed, locked)
             }
             FromUi::Focused { window, focused } => {
                 // Logged, as the test interface's moves of the keyboard are:
@@ -524,8 +525,8 @@ impl State {
                         eprintln!("fwe-display: the test interface gives window {id} the keyboard");
                         self.focus(id, true);
                     }
-                    self.key(id, code, true);
-                    self.key(id, code, false);
+                    self.key(id, true, code, true);
+                    self.key(id, true, code, false);
                     Ok("ok\n".into())
                 }
                 Some("type") => {
@@ -602,19 +603,19 @@ impl State {
         }
         let mut held = 0;
         for &code in codes {
-            self.key(id, code, true);
+            self.key(id, true, code, true);
             let m = crate::keys::modifier(code);
             if m != 0 {
                 held |= m;
-                self.modifiers(id, held, 0);
+                self.modifiers(id, true, held, 0);
             }
         }
         for &code in codes.iter().rev() {
-            self.key(id, code, false);
+            self.key(id, true, code, false);
             let m = crate::keys::modifier(code);
             if m != 0 {
                 held &= !m;
-                self.modifiers(id, held, 0);
+                self.modifiers(id, true, held, 0);
             }
         }
     }

@@ -159,14 +159,16 @@ impl State {
     /// Key `code` pressed or released with the keyboard where it is: held
     /// while an X window's input focus is still to come, else sent to the
     /// surface that has the keyboard. The log says which, and why a key
-    /// goes nowhere.
-    pub(super) fn key(&mut self, _window: WindowId, code: u32, pressed: bool) {
+    /// goes nowhere. `aimed`: typed into the window with the keyboard by
+    /// the test interface, which takes the keyboard back should the Mac
+    /// move it before X's focus comes ([`Self::x_focused`]).
+    pub(super) fn key(&mut self, _window: WindowId, aimed: bool, code: u32, pressed: bool) {
         if let Some(window) = self.x_focus_pending() {
             eprintln!(
                 "fwe-display: key {code} {} held for window {window}'s X focus",
                 u8::from(pressed)
             );
-            self.held_keys.push((window, HeldKey::Key { code, pressed }));
+            self.held_keys.push((window, HeldKey::Key { code, pressed, aimed }));
             return;
         }
         let Some((window, id)) = self.keyboard_in.clone() else {
@@ -197,9 +199,16 @@ impl State {
         }
     }
 
-    pub(super) fn modifiers(&mut self, _window: WindowId, depressed: u32, locked: u32) {
+    /// The modifiers held and locked, as [`Self::key`] sends a key.
+    pub(super) fn modifiers(
+        &mut self,
+        _window: WindowId,
+        aimed: bool,
+        depressed: u32,
+        locked: u32,
+    ) {
         if let Some(window) = self.x_focus_pending() {
-            self.held_keys.push((window, HeldKey::Modifiers { depressed, locked }));
+            self.held_keys.push((window, HeldKey::Modifiers { depressed, locked, aimed }));
             return;
         }
         let Some((_, id)) = self.keyboard_in.clone() else { return };
@@ -221,10 +230,26 @@ impl State {
     /// X's input focus is on X window `xid` now: the keys held for the
     /// window with the keyboard go (those for a window that no longer has
     /// it are dropped, as the keyboard's leaving drops a key in flight).
+    /// Keys the test interface typed into a window are typed into that
+    /// window, whatever the Mac made key meanwhile (a window of another
+    /// program it brought forward): the window takes the keyboard back,
+    /// and they wait for its X focus again.
     pub(super) fn x_focused(&mut self, xid: Option<u32>) {
         self.x_focus = xid;
+        let held = std::mem::take(&mut self.held_keys);
+        let had = self.keyboard_in.as_ref().map(|(w, _)| *w);
+        if let Some(back) = held
+            .iter()
+            .find(|(w, k)| k.aimed() && Some(*w) != had && self.windows.contains_key(w))
+            .map(|(w, _)| *w)
+        {
+            eprintln!(
+                "fwe-display: window {back} takes the keyboard back for the keys typed into it"
+            );
+            self.focus(back, true);
+        }
         let window = self.keyboard_in.as_ref().map(|(w, _)| *w);
-        for (held_for, held) in std::mem::take(&mut self.held_keys) {
+        for (held_for, held) in held {
             let Some(window) = window.filter(|&w| w == held_for) else {
                 eprintln!(
                     "fwe-display: a key held for window {held_for} dropped: the keyboard left it"
@@ -232,9 +257,9 @@ impl State {
                 continue;
             };
             match held {
-                HeldKey::Key { code, pressed } => self.key(window, code, pressed),
-                HeldKey::Modifiers { depressed, locked } => {
-                    self.modifiers(window, depressed, locked)
+                HeldKey::Key { code, pressed, aimed } => self.key(window, aimed, code, pressed),
+                HeldKey::Modifiers { depressed, locked, aimed } => {
+                    self.modifiers(window, aimed, depressed, locked)
                 }
             }
         }
@@ -377,8 +402,16 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
 }
 
 /// A key, or the modifiers, held for an X window until X's input focus is
-/// on it.
+/// on it; `aimed` at it by the test interface (as `State::key` takes one).
 pub(super) enum HeldKey {
-    Key { code: u32, pressed: bool },
-    Modifiers { depressed: u32, locked: u32 },
+    Key { code: u32, pressed: bool, aimed: bool },
+    Modifiers { depressed: u32, locked: u32, aimed: bool },
+}
+
+impl HeldKey {
+    fn aimed(&self) -> bool {
+        match *self {
+            HeldKey::Key { aimed, .. } | HeldKey::Modifiers { aimed, .. } => aimed,
+        }
+    }
 }
