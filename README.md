@@ -208,6 +208,15 @@ cargo test
   `FWE_HV_TESTS=1`, on a machine meant for it
   ([docs/hypervisor.md](docs/hypervisor.md#tests-and-ci)).
 - **On other hosts** only the unit tests run.
+- **Under stress,** CI runs the end-to-end tests again with fwe built
+  to provoke failures (`cargo build --features fwe/inject`: its points of
+  contention yield now and then, its host waits end as a signal would),
+  twice as many at once as the runner has CPUs, beside CPU hogs; and the
+  kernel crate's unit tests under ThreadSanitizer.
+- **Failure rates:** `python3 tools/ci-rates.py` gives each test's rate
+  of failure over CI's recent runs (an LTP test that passed only when run
+  again counts as failed). A test that times out prints its processes'
+  stacks and fwe's process store (`fwe --probe records`).
 - **Host memory:** the tests, LTP's runner and the benchmarks
   (`tools/hostmem.py`) start no guest with less than 20% of memory
   available or more than 50% wired; a run that crosses either ends its
