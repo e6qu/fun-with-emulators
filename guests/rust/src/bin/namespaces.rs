@@ -968,7 +968,12 @@ fn main() {
             println!("shared: umask {was:o} cwd {}", cwd.display());
             // SAFETY: a NUL-terminated path.
             unsafe { chdir(c"/".as_ptr()) };
-            // A thread's own network namespace, then back in the process's.
+            // A thread's own network namespace, then back in the process's:
+            // the port the process holds (one free on the host, the host's
+            // choice) is the thread's to bind in its own, and taken back in
+            // the process's.
+            let outside = std::net::TcpListener::bind("127.0.0.1:0");
+            let port = outside.as_ref().map_or(0, |l| l.local_addr().unwrap().port());
             let (to_main, from_thread) = std::sync::mpsc::channel();
             let (to_thread, from_main) = std::sync::mpsc::channel::<()>();
             let net = std::thread::spawn(move || {
@@ -976,16 +981,16 @@ fn main() {
                 // SAFETY: plain calls.
                 unsafe { unshare(CLONE_NEWNET) };
                 set_lo_up();
-                let inside = std::net::TcpListener::bind("127.0.0.1:18090");
+                let inside = std::net::TcpListener::bind(("127.0.0.1", port));
                 to_main.send(inside.is_ok()).unwrap();
                 from_main.recv().unwrap();
                 // SAFETY: a namespace descriptor.
                 let back = unsafe { setns(orig.as_raw_fd(), CLONE_NEWNET) };
-                let again = std::net::TcpListener::bind("127.0.0.1:18090").map(|_| ()).unwrap_err();
+                let again =
+                    std::net::TcpListener::bind(("127.0.0.1", port)).map(|_| ()).unwrap_err();
                 format!("back: {back}, port taken {}", again.raw_os_error() == Some(98))
             });
             let inside = from_thread.recv().unwrap();
-            let outside = std::net::TcpListener::bind("127.0.0.1:18090");
             println!("net: thread bound {inside}, process too {}", outside.is_ok());
             to_thread.send(()).unwrap();
             println!("{}", net.join().unwrap());
@@ -1181,8 +1186,11 @@ fn main() {
             println!("killed at once: {killed} of 20");
         }
         Some("net-outside") => {
-            // The port a namespace holds is not the host's: the parent binds
-            // it while a child in its own namespace has it.
+            // The port the host holds is not a namespace's: a child in its
+            // own namespace binds the one the parent holds (free on the
+            // host, the host's choice).
+            let outside = std::net::TcpListener::bind("127.0.0.1:0");
+            let port = outside.as_ref().map_or(0, |l| l.local_addr().unwrap().port());
             // SAFETY: plain calls; the child waits until killed.
             unsafe {
                 let mut ready = [0i32; 2];
@@ -1191,8 +1199,8 @@ fn main() {
                 if pid == 0 {
                     unshare(CLONE_NEWNET);
                     set_lo_up();
-                    let l = std::net::TcpListener::bind("127.0.0.1:18082").unwrap();
-                    println!("inside: {}", l.local_addr().unwrap());
+                    let l = std::net::TcpListener::bind(("127.0.0.1", port));
+                    println!("inside: bound {}", l.is_ok());
                     std::io::Write::flush(&mut std::io::stdout()).unwrap();
                     write(ready[1], b"x".as_ptr().cast(), 1);
                     pause();
@@ -1201,7 +1209,6 @@ fn main() {
                 // Once the child holds its port.
                 let mut b = 0u8;
                 read(ready[0], (&raw mut b).cast(), 1);
-                let outside = std::net::TcpListener::bind("127.0.0.1:18082");
                 println!("outside too: {}", outside.is_ok());
                 kill(pid, SIGKILL);
                 let mut status = 0;

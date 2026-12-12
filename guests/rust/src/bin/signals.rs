@@ -105,6 +105,8 @@ unsafe extern "C" {
     fn waitid(idtype: i32, id: u32, info: *mut SigInfo, options: i32) -> i32;
     fn getrusage(who: i32, usage: *mut Rusage) -> i32;
     fn pipe(fds: *mut i32) -> i32;
+    fn pipe2(fds: *mut i32, flags: i32) -> i32;
+    fn dup2(old: i32, new: i32) -> i32;
     fn poll(fds: *mut libc_pollfd, n: u64, timeout: i32) -> i32;
     fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
     fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
@@ -216,6 +218,25 @@ fn describe(status: i32) -> String {
         format!("exited {}", (status >> 8) & 0xff)
     } else {
         format!("killed by {}", status & 0x7f)
+    }
+}
+
+/// Wait (up to 10 s) until this process's main thread sleeps in a
+/// blocking call, as `/proc/self/stat` shows it (state `S`); else say what
+/// it showed and end the process.
+fn main_thread_asleep() {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_else(|e| e.to_string());
+        // The state follows the name, in parentheses.
+        if stat.rsplit_once(") ").and_then(|(_, rest)| rest.get(..1)) == Some("S") {
+            return;
+        }
+        if std::time::Instant::now() > deadline {
+            eprintln!("the main thread never waits: {stat:?}");
+            std::process::exit(1);
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -479,7 +500,9 @@ fn main() {
             println!("{}", describe(wait_status(pid)));
         }
         // A timer interrupts a blocking read; SA_RESTART decides whether the
-        // read resumes or fails with EINTR.
+        // read resumes or fails with EINTR. Another thread, with SIGALRM
+        // blocked (so the signal is the reader's), sets the timer once the
+        // read waits, and writes the byte once the handler has run.
         "restart" | "no-restart" => {
             catch(SIGALRM, if scenario == "restart" { SA_RESTART } else { 0 });
             let mut fds = [0; 2];
@@ -487,16 +510,25 @@ fn main() {
             unsafe { pipe(fds.as_mut_ptr()) };
             let writer = fds[1];
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(300));
+                block(&[SIGALRM]);
+                main_thread_asleep();
+                let timer = Itimerval {
+                    interval: Timeval { sec: 0, usec: 0 },
+                    value: Timeval { sec: 0, usec: 50_000 },
+                };
+                // SAFETY: a valid itimerval.
+                unsafe { setitimer(0, &timer, std::ptr::null_mut()) };
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while HITS.load(Ordering::SeqCst) == 0 {
+                    if std::time::Instant::now() > deadline {
+                        eprintln!("SIGALRM never handled");
+                        std::process::exit(1);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 // SAFETY: a 1-byte buffer.
                 unsafe { write(writer, b"x".as_ptr().cast(), 1) };
             });
-            let timer = Itimerval {
-                interval: Timeval { sec: 0, usec: 0 },
-                value: Timeval { sec: 0, usec: 50_000 },
-            };
-            // SAFETY: a valid itimerval.
-            unsafe { setitimer(0, &timer, std::ptr::null_mut()) };
             let mut b = 0u8;
             // SAFETY: a 1-byte buffer.
             let r = unsafe { read(fds[0], (&raw mut b).cast(), 1) };
@@ -872,9 +904,13 @@ fn main() {
             }
             println!("{}", describe(wait_status(pid)));
         }
-        // Threads that vfork and exec at once, each child staying a while:
-        // a vfork returns once its own child has exec'd, not when another
-        // thread's child ends (Go's runtime starts processes so).
+        // Threads that vfork and exec at once, each child staying until
+        // every vfork has returned (its standard input, a pipe this process
+        // closes then, at its end), 10 s at most: a vfork returns once its
+        // own child has exec'd, not when another thread's child ends (Go's
+        // runtime starts processes so). One that waited for a child's end
+        // would take the 10 s, which the 5 s bound tells from an exec's
+        // return on a loaded machine.
         "vfork-concurrent" => {
             unsafe extern "C" {
                 fn vfork() -> i32;
@@ -884,6 +920,10 @@ fn main() {
             let mut path = exe.into_os_string().into_encoded_bytes();
             path.push(0);
             let path: &'static [u8] = Box::leak(path.into_boxed_slice());
+            let mut held = [0; 2];
+            // SAFETY: a 2-element array (O_CLOEXEC: only a child's standard
+            // input, a copy, stays open in it).
+            assert_eq!(unsafe { pipe2(held.as_mut_ptr(), 0o2000000) }, 0);
             let threads: Vec<_> = (0..8)
                 .map(|_| {
                     std::thread::spawn(move || {
@@ -896,8 +936,10 @@ fn main() {
                             // SAFETY: the child only execs or exits.
                             let pid = unsafe { vfork() };
                             if pid == 0 {
-                                // SAFETY: valid NUL-terminated arrays.
+                                // SAFETY: valid NUL-terminated arrays; the
+                                // child's own descriptors.
                                 unsafe {
+                                    dup2(held[0], 0);
                                     execve(path.as_ptr(), argv.as_ptr(), envp.as_ptr());
                                     _exit(127)
                                 }
@@ -905,19 +947,28 @@ fn main() {
                             slowest = slowest.max(start.elapsed());
                             pids.push(pid);
                         }
-                        for pid in pids {
-                            wait_status(pid);
-                        }
-                        slowest
+                        (slowest, pids)
                     })
                 })
                 .collect();
-            let slowest = threads.into_iter().map(|t| t.join().unwrap()).max().unwrap();
-            println!("each vfork returned once its child exec'd: {}", slowest.as_millis() < 1500);
+            let ended: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+            // SAFETY: the pipe's ends, made here.
+            unsafe {
+                close(held[1]);
+                close(held[0]);
+            }
+            let slowest = ended.iter().map(|(s, _)| *s).max().unwrap();
+            for pid in ended.into_iter().flat_map(|(_, pids)| pids) {
+                wait_status(pid);
+            }
+            println!("each vfork returned once its child exec'd: {}", slowest.as_millis() < 5000);
         }
         // A vfork child that forks a child of its own and exits, as
         // busybox's `timeout` starts its watcher: the vfork returns at the
-        // vfork child's exit, while the grandchild goes on.
+        // vfork child's exit, while the grandchild goes on until this
+        // process has looked (10 s at most). A vfork that waited for the
+        // grandchild would take the 10 s, which the 5 s bound tells from a
+        // child's exit on a loaded machine.
         "vfork-fork-exit" => {
             unsafe extern "C" {
                 fn vfork() -> i32;
@@ -927,14 +978,18 @@ fn main() {
             // finds no process of it left.
             // SAFETY: plain call (PR_SET_CHILD_SUBREAPER).
             assert_eq!(unsafe { syscall(167, 36i64, 1i64) }, 0, "PR_SET_CHILD_SUBREAPER");
+            let mut looked = [0; 2];
+            // SAFETY: a 2-element array.
+            assert_eq!(unsafe { pipe(looked.as_mut_ptr()) }, 0);
             let start = std::time::Instant::now();
             // SAFETY: the child only forks and exits.
             let pid = unsafe { vfork() };
             if pid == 0 {
-                // SAFETY: the grandchild only sleeps and exits.
+                // SAFETY: the grandchild only waits and exits.
                 unsafe {
                     if fork() == 0 {
-                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        let mut p = [libc_pollfd { fd: looked[0], events: 1, revents: 0 }];
+                        poll(p.as_mut_ptr(), 1, 10_000);
                         _exit(0)
                     }
                     _exit(0)
@@ -942,12 +997,19 @@ fn main() {
             }
             let took = start.elapsed();
             println!("vfork child exited: {}", describe(wait_status(pid)));
-            println!("the vfork returned at its child's exit: {}", took.as_millis() < 1500);
+            println!("the vfork returned at its child's exit: {}", took.as_millis() < 5000);
+            // SAFETY: a 1-byte buffer.
+            unsafe { write(looked[1], b"x".as_ptr().cast(), 1) };
             let mut status = 0;
             // SAFETY: plain call; the grandchild, taken in.
             assert!(unsafe { waitpid(-1, &mut status, 0) } > 0, "the grandchild waited for");
         }
-        "linger" => std::thread::sleep(std::time::Duration::from_millis(2000)),
+        // Until standard input ends ("vfork-concurrent"), 10 s at most.
+        "linger" => {
+            let mut p = [libc_pollfd { fd: 0, events: 1, revents: 0 }];
+            // SAFETY: one pollfd, as the count says.
+            unsafe { poll(p.as_mut_ptr(), 1, 10_000) };
+        }
         "spawned" => println!("hello from the spawned child"),
         // Code written into writable and executable memory, as a JIT
         // compiler does: run, rewritten in place and run again, one piece

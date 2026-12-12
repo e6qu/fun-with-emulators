@@ -1438,8 +1438,12 @@ fn link_rules_scenario() {
     const MS_NOSYMFOLLOW: u64 = 256;
     // SAFETY: a plain call.
     unsafe { unshare(CLONE_NEWNS_FLAG) };
-    sysctl("/proc/sys/fs/protected_symlinks", "1");
-    sysctl("/proc/sys/fs/protected_hardlinks", "1");
+    // The settings are every process's: set back as they were at the end.
+    let settings = ["/proc/sys/fs/protected_symlinks", "/proc/sys/fs/protected_hardlinks"];
+    let were = settings.map(|p| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}")));
+    for p in settings {
+        sysctl(p, "1");
+    }
     // SAFETY: NUL-terminated paths.
     unsafe {
         mkdir(c("/tmp/s").as_ptr(), 0o777);
@@ -1514,6 +1518,9 @@ fn link_rules_scenario() {
             res(by_path.into())
         );
     });
+    for (p, was) in settings.iter().zip(&were) {
+        sysctl(p, was.trim());
+    }
 }
 
 /// A sticky directory's `user.` attributes are its owner's to change

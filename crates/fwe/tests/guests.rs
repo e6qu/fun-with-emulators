@@ -2275,20 +2275,23 @@ fn host_stacks(pid: u32) -> String {
     format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr))
 }
 
-/// Wait (up to 30 s) until process `pid` of fwe's, run in `root`, sleeps
-/// in a blocking call, as its `/proc/<pid>/stat` says (state `S`), read by
-/// the root's `cat`.
-fn waits_in_a_call(root: &Path, pid: u32) {
+/// Wait (up to 30 s) until process `pid` of fwe's, running program
+/// `name`, sleeps in a blocking call, as its `/proc/<pid>/stat` says (state
+/// `S`), read by the vendored Debian `cat`.
+fn waits_in_a_call(pid: u32, name: &str) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-        cmd.arg("--root").arg(root).arg(root.join("bin/cat")).arg(format!("/proc/{pid}/stat"));
-        cmd.env_clear().env("LD_LIBRARY_PATH", "/lib");
+        cmd.arg("--root").arg(debian_root()).arg(debian_bin("cat"));
+        cmd.arg(format!("/proc/{pid}/stat")).env_clear().env("LD_LIBRARY_PATH", "/lib");
         let out = run_bounded(cmd);
         let stat = stdout(&out);
         // The state follows the name, in parentheses.
-        let state = stat.rsplit_once(") ").and_then(|(_, rest)| rest.get(..1));
-        if state == Some("S") {
+        let (named, state) = match stat.rsplit_once(") ") {
+            Some((before, rest)) => (before.ends_with(&format!("({name}")), rest.get(..1)),
+            None => (false, None),
+        };
+        if named && state == Some("S") {
             return;
         }
         assert!(
@@ -2390,6 +2393,28 @@ impl OnAPty {
         self.master.write_all(keys).unwrap();
     }
 
+    /// Wait (up to 30 s) until a process group other than the program's
+    /// own is the terminal's foreground, as the master tells it: that
+    /// group's id, its leader's pid (a job's, given the terminal).
+    fn job_in_front(&self) -> u32 {
+        use std::os::fd::AsRawFd;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            // SAFETY: plain host call on the master, which this owns.
+            let pg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+            assert!(pg >= 0, "the pty's foreground: {}", std::io::Error::last_os_error());
+            if pg > 0 && pg as u32 != self.child.id() {
+                return pg as u32;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no job in front of the program; the pty showed:\n{}",
+                self.seen
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// How the program ended, within 30 s; what it writes meanwhile is
     /// read, as a terminal does (macOS's last close of a pty's slave waits
     /// until its output has been read, so a process that leaves output
@@ -2444,18 +2469,20 @@ fn ctrl_c_ends_the_foreground_job() {
             let mut pty = OnAPty::start(cmd);
             for job in ["fork", "exec"] {
                 pty.expect(&format!("ready {job}"));
-                std::thread::sleep(Duration::from_millis(200));
+                // The job sleeps in its pause, SIGINT at its default.
+                waits_in_a_call(pty.job_in_front(), "ctrlc");
                 pty.type_keys(b"\x03");
                 pty.expect(&format!("{job}: "));
                 pty.expect("\n");
             }
             pty.expect("prompt\r\n");
-            std::thread::sleep(Duration::from_millis(200));
+            // The shell sleeps in its read at the prompt.
+            waits_in_a_call(pty.child.id(), "ctrlc");
             pty.type_keys(b"\x03");
             pty.expect("prompt: ");
             let st = pty.ended();
             pty.expect("ours ");
-            std::thread::sleep(Duration::from_millis(100));
+            pty.expect("\n");
             // The terminal echoes each Ctrl-C as `^C`.
             let seen = pty.seen.replace("\r\n", "\n").replace("^C", "");
             let lines: Vec<&str> = seen.lines().filter(|l| l.contains(": ")).collect();
@@ -2475,7 +2502,8 @@ fn ctrl_c_ends_the_foreground_job() {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
         cmd.arg("--root").arg(&root).arg(&prog).arg("wait");
         let mut pty = OnAPty::start(cmd);
-        std::thread::sleep(Duration::from_millis(500));
+        // It sleeps in its pause.
+        waits_in_a_call(pty.child.id(), "ctrlc");
         pty.type_keys(b"\x03");
         let st = pty.ended();
         assert_eq!(
@@ -6077,7 +6105,6 @@ fn alpine_podman_runs_a_pod_on_a_network() {
         .unwrap();
     alpine_oci_archive("podman", &root.join("tmp/alpine.tar"), false);
     let (_, image) = alpine_release("podman");
-    let port = free_port();
     let _workload = workload();
     let step = std::cell::Cell::new(0);
     let podman = |args: &[&str]| {
@@ -6111,9 +6138,23 @@ fn alpine_podman_runs_a_pod_on_a_network() {
     };
     let loaded = podman(&["load", "-i", "/tmp/alpine.tar"]);
     let network = podman(&["network", "create", "fwenet"]);
-    let published = format!("127.0.0.1:{port}:8080");
-    let pod = podman(&["pod", "create", "--name", "web", "--network", "fwenet", "-p", &published]);
-    let started = podman(&["pod", "start", "web"]);
+    // A port free a moment ago, which another test can take before the pod
+    // publishes it: then its start fails, and the pod is made again on
+    // another.
+    let mut tries = 0;
+    let (port, pod, started) = loop {
+        tries += 1;
+        let port = free_port();
+        let published = format!("127.0.0.1:{port}:8080");
+        let pod =
+            podman(&["pod", "create", "--name", "web", "--network", "fwenet", "-p", &published]);
+        let started = podman(&["pod", "start", "web"]);
+        let taken = String::from_utf8_lossy(&started.stderr).contains("address already in use");
+        if !taken || tries == 5 {
+            break (port, pod, started);
+        }
+        podman(&["pod", "rm", "-f", "-t", "0", "web"]);
+    };
     let before = mac_connection_ends(port);
     let server =
         podman(&["run", "-d", "--pod", "web", "--name", "server", &image, "sh", "-c", POD_SERVER]);
@@ -7179,13 +7220,7 @@ fn alpine_docker_runs_and_builds_images() {
     std::fs::create_dir_all(root.join("tmp/compose")).unwrap();
     std::fs::write(root.join("tmp/compose/compose.yaml"), COMPOSE.replace("@IMAGE@", &image))
         .unwrap();
-    let port = free_port();
     std::fs::create_dir_all(root.join("tmp/net")).unwrap();
-    std::fs::write(
-        root.join("tmp/net/compose.yaml"),
-        COMPOSE_NET.replace("@IMAGE@", &image).replace("@PORT@", &port.to_string()),
-    )
-    .unwrap();
     std::fs::create_dir_all(root.join("root")).unwrap();
     let _workload = workload();
     // A synchronising socket of runc's stage-0 (descriptor 9 or 11) found
@@ -7259,7 +7294,25 @@ fn alpine_docker_runs_and_builds_images() {
     );
     let down = docker(&[&compose[..], &["down", "--volumes"]].concat(), 0);
     let net = ["compose", "-p", "fwenet", "-f", "/tmp/net/compose.yaml"];
-    let web = docker(&[&net[..], &["up", "-d", "web"]].concat(), 0);
+    // A port free a moment ago, which another test can take before the
+    // service publishes it: then its start fails, and the project is
+    // brought up again on another.
+    let mut tries = 0;
+    let (port, web) = loop {
+        tries += 1;
+        let port = free_port();
+        std::fs::write(
+            root.join("tmp/net/compose.yaml"),
+            COMPOSE_NET.replace("@IMAGE@", &image).replace("@PORT@", &port.to_string()),
+        )
+        .unwrap();
+        let web = docker(&[&net[..], &["up", "-d", "web"]].concat(), 0);
+        let taken = String::from_utf8_lossy(&web.stderr).contains("address already in use");
+        if !taken || tries == 5 {
+            break (port, web);
+        }
+        docker(&[&net[..], &["down"]].concat(), 0);
+    };
     let by_name = docker(&[&net[..], &["run", "--rm", "client"]].concat(), 0);
     let from_mac = http_get_from_the_mac(port);
     let net_down = docker(&[&net[..], &["down"]].concat(), 0);
@@ -9605,7 +9658,8 @@ fn debian_bash_ctrl_c_ends_the_foreground_program() {
     let mut pty = OnAPty::start(cmd);
     pty.expect("prompt> ");
     pty.type_keys(b"cat\n");
-    std::thread::sleep(Duration::from_millis(500));
+    // `cat`, bash's job in front, sleeps in its read.
+    waits_in_a_call(pty.job_in_front(), "cat");
     pty.type_keys(b"\x03");
     pty.expect("prompt> ");
     pty.type_keys(b"echo status=$?\n");
@@ -9619,7 +9673,7 @@ fn debian_bash_ctrl_c_ends_the_foreground_program() {
     // the interrupt ends the wait.
     pty.type_keys(b"half a line");
     pty.expect("half a line");
-    waits_in_a_call(&root, pty.child.id());
+    waits_in_a_call(pty.child.id(), "bash");
     pty.type_keys(b"\x03");
     pty.expect("prompt> ");
     pty.type_keys(b"echo still here\n");
@@ -9858,9 +9912,9 @@ fn display_x_window_is_the_macs() {
         std::thread::sleep(Duration::from_millis(200));
     }
 
-    // A key, once the window has the keyboard, and the close.
+    // A key, once the window has the keyboard, and the close: the display
+    // holds a key for an X window until X's input focus is on it.
     assert_eq!(display_command(&format!("focus {id}")), "ok\n");
-    std::thread::sleep(Duration::from_secs(1));
     assert_eq!(display_command(&format!("key {id} 30")), "ok\n");
     assert_eq!((next(30), next(30)), ("key 30 1".to_string(), "key 30 0".to_string()));
 
@@ -10204,7 +10258,8 @@ fn pivot_root_keeps_the_old_roots_devices() {
 
 /// A network namespace has a loopback interface, down until brought up,
 /// and ports of its own: a stream within it works, a port is taken once,
-/// other addresses are unreachable, and a port it holds is free outside.
+/// other addresses are unreachable, and a port the host holds is free in
+/// it.
 #[test]
 fn network_namespace_has_its_own_loopback() {
     assert_eq!(
@@ -10212,7 +10267,7 @@ fn network_namespace_has_its_own_loopback() {
         "lo down: true\nlo up: true\nbound: 127.0.0.1:18080\nclient's peer: 127.0.0.1:18080\n\
          served: ping\ntaken: true\nelsewhere: true\nnobody there: true\nchild exited 0\n"
     );
-    assert_eq!(namespaces("net-outside"), "inside: 127.0.0.1:18082\noutside too: true\n");
+    assert_eq!(namespaces("net-outside"), "inside: bound true\noutside too: true\n");
 }
 
 /// Network namespaces joined by veth pairs and a bridge (guests/c/veth.c):
@@ -14190,9 +14245,10 @@ enum Run {
     /// look at and type into its windows through its test interface
     /// ([`display_command`]).
     Fwe,
-    /// A root's own Xvfb run by fwe, in a process group of its own: the
-    /// host's tools reach it over TCP ([`XServer::in_root`]).
-    InRoot(std::process::Child),
+    /// A root's own Xvfb run by fwe, in a process group of its own, and
+    /// the name of its logs: the host's tools reach it over TCP
+    /// ([`XServer::in_root`]).
+    InRoot(std::process::Child, String),
 }
 
 impl XServer {
@@ -14213,20 +14269,33 @@ impl XServer {
     /// not), run by fwe in `root`, in a process group of its own: the
     /// root's programs reach it as `:N` (its socket in the root's
     /// `/tmp/.X11-unix`), the host's tools over TCP ([`XServer::display`]).
+    /// Xvfb takes the first display number whose names are free (its TCP
+    /// port on the host, its abstract socket's name: another test's Xvfb
+    /// holds those of its own), and says which on descriptor 3
+    /// (`-displayfd`) once it takes connections.
     fn in_root(root: &ScratchRoot) -> XServer {
+        use std::io::BufRead;
+        use std::os::fd::AsRawFd;
         use std::os::unix::process::CommandExt;
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let number = 170 + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = display_dir();
-        let name = format!("xvfb-{number}");
-        let child = Command::new(env!("CARGO_BIN_EXE_fwe"))
-            .arg("--strace=failures")
+        let name = format!(
+            "xvfb-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        // Both ends close on exec: the child's descriptor 3 is a copy.
+        let (said, says) = std::io::pipe().unwrap();
+        let says_fd = says.as_raw_fd();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("--strace=failures")
             .arg(format!("--strace-file={}", dir.join(format!("{name}.trace")).display()))
             .arg("--root")
             .arg(&root.0)
             .arg(root.0.join("usr/bin/Xvfb"))
             .args([
-                &format!(":{number}"),
+                "-displayfd",
+                "3",
                 "-screen",
                 "0",
                 "1024x768x24",
@@ -14242,26 +14311,47 @@ impl XServer {
             .stdin(Stdio::null())
             .stdout(std::fs::File::create(dir.join(format!("{name}.out"))).unwrap())
             .stderr(std::fs::File::create(dir.join(format!("{name}.err"))).unwrap())
-            .process_group(0)
-            .spawn_alone()
-            .unwrap();
-        let x = XServer { number, run: Run::InRoot(child) };
-        let began = Instant::now();
-        while std::net::TcpStream::connect(("127.0.0.1", 6000 + number as u16)).is_err() {
-            let err = std::fs::read_to_string(dir.join(format!("{name}.err"))).unwrap_or_default();
-            assert!(
-                began.elapsed() < Duration::from_secs(120),
-                "Xvfb :{number} did not start: {err}"
-            );
-            std::thread::sleep(Duration::from_millis(200));
+            .process_group(0);
+        // SAFETY: only async-signal-safe calls between fork and exec;
+        // `says_fd` stays open in the parent until the child is made.
+        unsafe {
+            cmd.pre_exec(move || {
+                // Descriptor 3 kept across the exec: a copy, or the pipe's
+                // end itself, close-on-exec no more.
+                let r = if says_fd == 3 {
+                    libc::fcntl(3, libc::F_SETFD, 0)
+                } else {
+                    libc::dup2(says_fd, 3)
+                };
+                if r < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
         }
+        let child = cmd.spawn_alone().unwrap();
+        drop(says);
+        // Its line, read on a thread of its own: up to 120 s for it. The
+        // server is ended as the test fails (its `Drop`).
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(said).read_line(&mut line);
+            let _ = tx.send(line);
+        });
+        let mut x = XServer { number: 0, run: Run::InRoot(child, name.clone()) };
+        let line = rx.recv_timeout(Duration::from_secs(120)).unwrap_or_default();
+        x.number = line.trim().parse().unwrap_or_else(|_| {
+            let err = std::fs::read_to_string(dir.join(format!("{name}.err"))).unwrap_or_default();
+            panic!("Xvfb ({name}) said no display number ({line:?}): {err}")
+        });
         x
     }
 
     /// The display as the host's tools (and fwe's `DISPLAY`) name it.
     fn display(&self) -> String {
         match self.run {
-            Run::InRoot(_) => format!("127.0.0.1:{}", self.number),
+            Run::InRoot(..) => format!("127.0.0.1:{}", self.number),
             Run::Fwe => format!(":{}", self.number),
         }
     }
@@ -14270,7 +14360,7 @@ impl XServer {
 impl Drop for XServer {
     fn drop(&mut self) {
         match &mut self.run {
-            Run::InRoot(child) => {
+            Run::InRoot(child, _) => {
                 let pgid = child.id() as i32;
                 assert!(pgid > 1);
                 // SAFETY: signals to the process group this test made (its
@@ -14684,9 +14774,9 @@ impl XServer {
             return out;
         }
         match &self.run {
-            Run::InRoot(child) => {
+            Run::InRoot(child, name) => {
                 sample_process(child.id() as i32, "fwe: Xvfb", "fwe_");
-                print_last_calls(&display_dir().join(format!("xvfb-{}.trace", self.number)));
+                print_last_calls(&display_dir().join(format!("{name}.trace")));
             }
             Run::Fwe => {}
         }
@@ -14934,15 +15024,26 @@ impl XServer {
     /// Window `w` asked to close, as a window manager's close button asks
     /// (`tools/display/close.py`: there is no window manager to).
     fn close(&self, w: &Window) {
+        if let Err(e) = self.try_close(w) {
+            panic!("closing window {}: {e}", w.id);
+        }
+    }
+
+    /// [`XServer::close`] of a window that can be gone already: why the
+    /// request was not sent, if it was not.
+    fn try_close(&self, w: &Window) -> Result<(), String> {
         if let Run::Fwe = self.run {
-            assert_eq!(display_command(&format!("close {}", w.id)), "ok\n");
-            return;
+            let answer = display_command(&format!("close {}", w.id));
+            return if answer == "ok\n" { Ok(()) } else { Err(answer) };
         }
         let lib = std::env::var("LIBX11").expect("LIBX11: Homebrew's libX11");
         let mut cmd = Command::new("python3");
         cmd.arg(repo().join("tools/display/close.py")).arg(lib).arg(self.display()).arg(&w.id);
         let out = self.tool(cmd);
-        assert!(out.status.success(), "close.py: {}", String::from_utf8_lossy(&out.stderr));
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(format!("close.py: {}", String::from_utf8_lossy(&out.stderr)))
     }
 
     /// Keys (xdotool's names, `ctrl+q`) pressed and released with window
@@ -15793,8 +15894,20 @@ fn alpine_display_weston_runs_wayland_and_xwayland_clients() {
     // Found by its class: Weston names its window only in `_NET_WM_NAME`,
     // which xdotool's `--name` does not read.
     let w = x.window(&mut weston, &["--class", "Weston Compositor"], 180);
-    std::thread::sleep(Duration::from_secs(3));
-    let empty = x.shot(&w, "weston-empty");
+    // Empty: its background drawn over most of it.
+    let began = Instant::now();
+    let empty = loop {
+        let now = x.shot(&w, "weston-empty");
+        if now.count(0x204060) > now.pixels / 2 {
+            break now;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "no background drawn: {now:?}: {}",
+            weston.report()
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    };
     let wl = [("WAYLAND_DISPLAY", "wayland-1")];
     let mut foot = Gui::start(&x, "foot", &root, "/usr/bin/foot", &[], &wl);
     let with_foot = x.changes(&w, &empty, "weston-foot", 120);
@@ -15804,7 +15917,9 @@ fn alpine_display_weston_runs_wayland_and_xwayland_clients() {
         foot.report(),
         weston.report()
     );
-    std::thread::sleep(Duration::from_secs(2));
+    // Foot done drawing (its shell's prompt shown), its window Weston's
+    // focus since it was mapped.
+    x.settled(&w, "weston-foot-settled", 60);
     x.type_into(&w, "echo typed in foot > /tmp/typed\n");
     let typed = root.0.join("tmp/typed");
     let began = Instant::now();
@@ -15837,9 +15952,19 @@ fn toolkit_draws_and_takes_a_key(x: &XServer, name: &str, root: &ScratchRoot, gu
     let mut gui = gui;
     // Its own title: the toolkits' tests run at once on one display.
     let w = x.window(&mut gui, &["--name", &format!("^fwe-toolkit-{name}$")], 180);
-    std::thread::sleep(Duration::from_secs(1));
-    let shot = x.shot(&w, name);
-    assert!(shot.count(0x3366cc) >= 18000, "{name} drew {shot:?}: {}", gui.report());
+    let began = Instant::now();
+    loop {
+        let shot = x.shot(&w, name);
+        if shot.count(0x3366cc) >= 18000 {
+            break;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "{name} drew {shot:?}: {}",
+            gui.report()
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
     x.key_into(&w, "q");
     let status = gui.exits(60);
     assert!(status.success(), "{name}: {status}: {}", gui.report());
@@ -15908,9 +16033,10 @@ fn gtk_demo(x: &XServer, name: &str, env: &[(&str, &str)]) {
     let root = toolkits_root(name);
     let mut gui = Gui::start(x, name, &root, &format!("/usr/bin/{name}"), &[], env);
     let w = x.window(&mut gui, &["--class", name], 180);
-    std::thread::sleep(Duration::from_secs(2));
-    let before = x.shot(&w, &format!("{name}-before"));
-    assert!(before.drawn > 20_000, "{name} drew {before:?}: {}", gui.report());
+    let drawn = x.drawn(&w, &format!("{name}-before"), 20_000, 60);
+    assert!(drawn.drawn > 20_000, "{name} drew {drawn:?}: {}", gui.report());
+    // Its focus where it ends up before keys are typed.
+    let before = x.settled(&w, &format!("{name}-before"), 30);
     x.type_into(&w, "button");
     let after = x.changes(&w, &before, &format!("{name}-searched"), 30);
     assert_ne!(after.digest, before.digest, "typing changed nothing: {}", gui.report());
@@ -15919,8 +16045,24 @@ fn gtk_demo(x: &XServer, name: &str, env: &[(&str, &str)]) {
     // manager's close button closes it: on a bare Xvfb, gtk3-demo does not
     // quit on ctrl+q, under Linux itself either.
     x.key_into(&w, "Escape");
-    std::thread::sleep(Duration::from_secs(1));
-    x.close(&w);
+    // The close asked again every 5 s until the program ends: while the
+    // search's grab holds (its Escape not yet taken), the request goes
+    // nowhere. One that finds the window gone (a close under way) is no
+    // error.
+    let began = Instant::now();
+    let mut said = Ok(());
+    while !gui.ended() {
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "{name} did not close ({said:?}): {}",
+            gui.report()
+        );
+        said = x.try_close(&w);
+        let asked = Instant::now();
+        while !gui.ended() && asked.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
     let status = gui.exits(60);
     assert!(status.success(), "{name}: {status}: {}", gui.report());
 }

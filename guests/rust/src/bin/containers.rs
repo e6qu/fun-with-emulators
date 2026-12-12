@@ -2173,15 +2173,23 @@ fn main() {
                 let n = readlink(c(&format!("/proc/self/fd/{p}")).as_ptr(), buf.as_mut_ptr(), 64);
                 println!("its link: {}", String::from_utf8_lossy(&buf[..n.max(0) as usize]));
                 // A FIFO's open waits for the other end without stopping the
-                // process; its reader sees the writer go, in epoll and poll.
-                let other = std::thread::spawn(|| {
-                    usleep(100_000);
+                // process (the writer comes only once another thread has
+                // run, which tells it so); its reader sees the writer go, in
+                // epoll and poll.
+                let mut ran = [0i32; 2];
+                pipe2(ran.as_mut_ptr(), 0);
+                let told = ran[1];
+                let other = std::thread::spawn(move || {
                     println!("another thread ran");
+                    write(told, b"r".as_ptr().cast(), 1);
                 });
                 if fork() == 0 {
-                    usleep(400_000);
+                    let mut x = [0u8; 1];
+                    read(ran[0], x.as_mut_ptr().cast(), 1);
                     let w = open(c("/tmp/ff").as_ptr(), O_WRONLY);
                     write(w, b"x".as_ptr().cast(), 1);
+                    // A while for the reader to wait in its epoll_wait: it
+                    // sees the writer go whether it waits by then or not.
                     usleep(200_000);
                     _exit(0);
                 }
@@ -2265,10 +2273,11 @@ fn main() {
                         println!("CLONE_PARENT's parent is the grandparent: {}", getppid() == me);
                         _exit(0);
                     }
-                    usleep(300_000);
                     _exit(0);
                 }
-                usleep(500_000);
+                // Both are this process's children: its line is out once
+                // both have ended.
+                waitpid(-1, std::ptr::null_mut(), 0);
                 waitpid(-1, std::ptr::null_mut(), 0);
                 // AT_EMPTY_PATH.
                 let f = open(c("/tmp/linked").as_ptr(), O_WRONLY | O_CREAT, 0o644);
