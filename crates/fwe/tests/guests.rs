@@ -335,6 +335,41 @@ fn sample_process(pid: i32, command: &str, frames: &str) {
         }
     }
     flush(&mut seen);
+    signal_state(pid);
+}
+
+/// Each host thread of process `pid` with its blocked and pending host
+/// signals (macOS's `sigset_t`, bit `n - 1` for signal `n`), which neither
+/// `sample` nor `ps` shows: a wake that never lands shows pending. Read by
+/// attaching `lldb` and calling `pthread_sigmask` and `sigpending` on each
+/// thread, each call bounded at 2 s and run on its thread alone; after the
+/// sample, as a call interrupts the thread's wait. Only on CI (`CI` set),
+/// where `sudo` asks for no password and an attach for no permission, and
+/// never where VMs run on the real framework (`FWE_HV_TESTS`): a debugger
+/// stopping a process with a VM alive is not done.
+fn signal_state(pid: i32) {
+    if std::env::var_os("CI").is_none() || std::env::var_os("FWE_HV_TESTS").is_some() {
+        return;
+    }
+    let each = "script [print('      thread %d %s: blocked %#x, pending %#x' % (t.GetIndexID(), \
+        t.GetName() or '', t.GetFrameAtIndex(0).EvaluateExpression('unsigned int m = 0; \
+        (void)pthread_sigmask(1, (void *)0, &m); m', o).GetValueAsUnsigned(), \
+        t.GetFrameAtIndex(0).EvaluateExpression('unsigned int s = 0; (void)sigpending(&s); s', \
+        o).GetValueAsUnsigned())) for t in lldb.process]";
+    let attach = format!("process attach -p {pid}");
+    let mut lldb = Command::new("sudo");
+    lldb.args(["-n", "lldb", "--batch", "-o", attach.as_str()]);
+    lldb.args(["-o", "script o = lldb.SBExpressionOptions()"]);
+    lldb.args(["-o", "script o.SetTimeoutInMicroSeconds(2000000)"]);
+    lldb.args(["-o", "script o.SetTryAllThreads(False)"]);
+    lldb.args(["-o", each, "-o", "process detach"]);
+    let Ok(out) = lldb.output_alone() else { return };
+    eprintln!("    host signals, blocked and pending, by thread:");
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if line.starts_with("      thread ") {
+            eprintln!("{line}");
+        }
+    }
 }
 
 /// Below this share of the host's memory available (macOS's
