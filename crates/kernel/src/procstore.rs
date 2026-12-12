@@ -101,26 +101,38 @@ const END_SET: u32 = 1 << 31;
 
 #[repr(C)]
 struct Ended {
-    /// [`FREE`], [`FILLING`], [`FULL`] or [`TAKING`], and a generation
-    /// above, bumped by every change.
-    state: AtomicU32,
+    /// [`FREE`], [`FILLING`], [`FULL`] or [`TAKING`] in the low byte, a
+    /// generation above it bumped by every change, and in the high half
+    /// the host pid of the process filling or taking it: one killed
+    /// meanwhile never ends that, and its slot is taken back
+    /// ([`put_ended`]).
+    state: AtomicU64,
     pid: AtomicU32,
     start: AtomicU64,
     head: AtomicU32,
     len: AtomicU32,
 }
 
-const FREE: u32 = 0;
-const FILLING: u32 = 1;
-const FULL: u32 = 2;
-const TAKING: u32 = 3;
+const FREE: u64 = 0;
+const FILLING: u64 = 1;
+const FULL: u64 = 2;
+const TAKING: u64 = 3;
 
-fn st(state: u32) -> u32 {
+fn st(state: u64) -> u64 {
     state & 0xff
 }
 
-fn next(state: u32, st: u32) -> u32 {
-    (state.wrapping_add(0x100) & !0xff) | st
+/// `state` moved on to `st`, with this process as its writer.
+fn next(state: u64, st: u64) -> u64 {
+    (state.wrapping_add(0x100) & 0xffff_ff00)
+        | st
+        | u64::from(crate::host::pid().get() as u32) << 32
+}
+
+/// Whether the process that left an ended-account slot in `state` filling
+/// or taking it is gone: killed meanwhile, it never ends that.
+fn writer_gone(state: u64) -> bool {
+    HostPid::new((state >> 32) as i32).is_some_and(|p| !crate::host::probe(p).exists())
 }
 
 /// Counts every fwe process shares ([`count`]), first in the store.
@@ -1617,7 +1629,16 @@ pub fn put_ended(pid: HostPid, start: u64, bytes: &[u8]) {
     let head = s.write_chain(bytes);
     for i in 0..ENDED {
         let slot = s.ended(i);
-        let cur = slot.state.load(SeqCst);
+        let mut cur = slot.state.load(SeqCst);
+        // One a process killed as it filled or took it left: free again
+        // (its account's blocks, which it might not have named, are lost).
+        if matches!(st(cur), FILLING | TAKING)
+            && writer_gone(cur)
+            && slot.state.compare_exchange(cur, next(cur, FREE), SeqCst, SeqCst).is_ok()
+        {
+            s.ended_kept().fetch_sub(1, SeqCst);
+            cur = next(cur, FREE);
+        }
         if st(cur) != FREE {
             continue;
         }
