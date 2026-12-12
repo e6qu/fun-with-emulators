@@ -797,6 +797,8 @@ pub(crate) fn reexec(
     // that live across the call.
     unsafe { libc::execve(pargs[0], pargs.as_ptr(), penv.as_ptr()) };
     let e = fwe_kernel::host::last_error();
+    // Still this image, its handler in place.
+    fwe_kernel::host::hold_wake(false);
     release();
     e
 }

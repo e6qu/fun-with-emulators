@@ -2087,6 +2087,9 @@ pub fn install_handlers() {
         install(sig, on_fault);
     }
     install(host::WAKE_SIGNAL, on_async);
+    // Held since fwe's start or its exec ([`host::hold_wake`]): one sent
+    // meanwhile is taken now.
+    host::hold_wake(false);
 }
 
 /// Enter the guest with a full register state (used for a cloned thread).

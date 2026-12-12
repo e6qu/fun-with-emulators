@@ -913,6 +913,8 @@ pub(super) fn become_vm_process() -> Result<(), String> {
     // driver works in.
     fwe_kernel::vulkan::device::absent();
     install(host::WAKE_SIGNAL, 0);
+    // Held since fwe's start or its exec ([`host::hold_wake`]).
+    host::hold_wake(false);
     install(host::KILL_RELAY, 0);
     for sig in FAULT_SIGNALS {
         // SAFETY: installing a fully initialized sigaction.

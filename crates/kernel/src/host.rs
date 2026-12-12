@@ -998,6 +998,9 @@ fn raise_stop(sig: libc::c_int) {
 pub fn hand_over_for_exec() {
     let mask = crate::thread::mask();
     set_signal_mask(&host_sigset(mask));
+    // Held across the exec, whose image has no handler for it until it
+    // installs one ([`hold_wake`]).
+    hold_wake(true);
     let pending = crate::thread::pending() & mask;
     for sig in 1..=signal::NSIG {
         if pending & (1 << (sig - 1)) == 0 || !crate::signal::relayed(sig) {
@@ -1008,6 +1011,24 @@ pub fn hand_over_for_exec() {
             // SAFETY: raising a signal this thread blocks, on itself.
             unsafe { libc::pthread_kill(libc::pthread_self(), h) };
         }
+    }
+}
+
+/// fwe's wake signal ([`WAKE_SIGNAL`]) held on the calling thread, or let
+/// through. Its default action ends the process, and another fwe process
+/// sends it to any process with a record (to ask for its memory or signal
+/// sets, or to tell it of a signal): it is held from fwe's start, and from
+/// before a host `execve` ([`hand_over_for_exec`]), until the image's
+/// handler for it is in place, a wake sent meanwhile kept pending. (A
+/// Chromium process exec'd anew died of one its browser sent as it read
+/// the new process's `status`.)
+pub fn hold_wake(held: bool) {
+    let mut set = empty_sigset();
+    let how = if held { libc::SIG_BLOCK } else { libc::SIG_UNBLOCK };
+    // SAFETY: an initialized signal set; plain host calls.
+    unsafe {
+        libc::sigaddset(&mut set, WAKE_SIGNAL);
+        libc::pthread_sigmask(how, &set, std::ptr::null_mut());
     }
 }
 

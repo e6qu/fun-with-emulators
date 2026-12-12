@@ -108,6 +108,10 @@ fn main() -> ExitCode {
     #[cfg(not(target_os = "macos"))]
     let hosts_first = false;
     fwe_native::end_on_panic();
+    // Until its handler is in place, a wake another process sends would
+    // end this one ([`fwe_kernel::host::hold_wake`]).
+    #[cfg(target_os = "macos")]
+    fwe_kernel::host::hold_wake(true);
     fwe_native::install_kill_relay();
     fwe_native::remember_exe();
     // These come first, as fwe passes them on to every process it starts
