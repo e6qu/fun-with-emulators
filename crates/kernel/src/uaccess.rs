@@ -385,7 +385,10 @@ mod imp {
     // routine is a leaf, so `lr` still holds the return address).
     // fwe_uaccess_cas32(ptr, expected, new, old) -> 0, or 1 if the access
     // faulted: an atomic compare-and-swap of a 32-bit word, the value it
-    // held stored at `old`. A leaf in the same range.
+    // held stored at `old`. A leaf in the same range. So is
+    // fwe_uaccess_load32(ptr, out) -> 0, or 1 if the access faulted: one
+    // atomic load of a 32-bit word (the copy's single bytes could be torn
+    // by another thread's change of it, as a futex's word is changed).
     core::arch::global_asm!(
         ".p2align 2",
         ".globl _fwe_uaccess_copy",
@@ -414,6 +417,12 @@ mod imp {
         "    str w1, [x3]",
         "    mov x0, #0",
         "    ret",
+        ".globl _fwe_uaccess_load32",
+        "_fwe_uaccess_load32:",
+        "    ldar w2, [x0]",
+        "    str w2, [x1]",
+        "    mov x0, #0",
+        "    ret",
         ".globl _fwe_uaccess_fault",
         "_fwe_uaccess_fault:",
         "    mov x0, #1",
@@ -423,6 +432,7 @@ mod imp {
     unsafe extern "C" {
         fn fwe_uaccess_copy(dst: *mut u8, src: *const u8, len: usize) -> u64;
         fn fwe_uaccess_cas32(ptr: *mut u32, expected: u32, new: u32, old: *mut u32) -> u64;
+        fn fwe_uaccess_load32(ptr: *const u32, out: *mut u32) -> u64;
         static fwe_uaccess_start: u8;
         static fwe_uaccess_fault: u8;
     }
@@ -448,6 +458,18 @@ mod imp {
         // `ptr` is recovered by the backend (see `fixup`).
         let r = unsafe { fwe_uaccess_cas32(ptr, expected, new, &mut old) };
         (r == 0).then_some(old)
+    }
+
+    /// One atomic load of the word at `ptr`, or `None` if it faulted.
+    ///
+    /// # Safety
+    /// `ptr` MUST be 4-byte aligned; a fault there is recovered.
+    pub unsafe fn load32(ptr: *const u32) -> Option<u32> {
+        let mut v = 0u32;
+        // SAFETY: the routine touches only `ptr` and `v`; a fault at `ptr`
+        // is recovered by the backend (see `fixup`).
+        let r = unsafe { fwe_uaccess_load32(ptr, &mut v) };
+        (r == 0).then_some(v)
     }
 
     pub fn fixup(pc: u64) -> Option<u64> {
@@ -478,6 +500,16 @@ mod imp {
         // SAFETY: guaranteed by the caller.
         let word = unsafe { AtomicU32::from_ptr(ptr) };
         Some(word.compare_exchange(expected, new, SeqCst, SeqCst).unwrap_or_else(|v| v))
+    }
+
+    /// One atomic load of the word at `ptr` (unchecked on this host).
+    ///
+    /// # Safety
+    /// `ptr` MUST be valid and 4-byte aligned.
+    pub unsafe fn load32(ptr: *const u32) -> Option<u32> {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        // SAFETY: guaranteed by the caller.
+        Some(unsafe { AtomicU32::from_ptr(ptr.cast_mut()) }.load(SeqCst))
     }
 
     pub fn fixup(_pc: u64) -> Option<u64> {
@@ -545,6 +577,20 @@ static ALONE: std::sync::OnceLock<Alone> = std::sync::OnceLock::new();
 /// through `f`, which runs what it is given while no guest code runs.
 pub fn set_alone(f: Alone) {
     let _ = ALONE.set(f);
+}
+
+/// The guest's 32-bit word at `addr`, read in one atomic load (a futex's
+/// word, which other threads change at once): `EFAULT` where it is not
+/// there or not aligned.
+pub fn load_u32(addr: u64) -> Result<u32> {
+    let addr = guest_of(addr);
+    if !addr.is_multiple_of(4) || addr >= 1 << 48 {
+        return Err(errno::EFAULT);
+    }
+    check(valid(addr, 4, false))?;
+    let host = run(addr).0;
+    // SAFETY: an aligned guest word, validated; a fault is recovered.
+    unsafe { imp::load32(host as *const u32) }.ok_or(errno::EFAULT)
 }
 
 /// Atomically set the guest's 32-bit word at `addr` to `new` if it holds

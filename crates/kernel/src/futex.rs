@@ -153,9 +153,9 @@ fn table() -> &'static Table {
     TABLE.get_or_init(|| Table { queues: Mutex::new(HashMap::new()) })
 }
 
-/// Read the futex word from guest memory (an aligned single load).
+/// Read the futex word from guest memory: one atomic load, as Linux's.
 pub(crate) fn load(uaddr: u64) -> crate::uaccess::Result<u32> {
-    crate::uaccess::read(uaddr)
+    crate::uaccess::load_u32(uaddr)
 }
 
 /// Run a `futex` operation. Returns the raw Linux result. MUST be called
@@ -892,8 +892,8 @@ pub fn release_robust(head: u64, tid: i32) {
 
 /// Linux's `handle_futex_death` for the word at `uaddr`.
 fn owner_died(uaddr: u64, tid: i32, pi: bool, pending: bool) {
-    use crate::uaccess::{cmpxchg_u32, read};
-    let Ok(mut word) = read::<u32>(uaddr) else { return };
+    use crate::uaccess::{cmpxchg_u32, load_u32};
+    let Ok(mut word) = load_u32(uaddr) else { return };
     loop {
         // A lock being taken when the thread ended, its word still 0: a
         // waiter might have been about to be woken for it.
