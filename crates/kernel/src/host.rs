@@ -1525,7 +1525,7 @@ fn fsid(id: &libc::fsid_t) -> [i32; 2] {
 /// `msync` flags from Linux to host, or `None` for an unknown bit or for
 /// both `MS_ASYNC` and `MS_SYNC`.
 pub fn msync_flags_to_host(flags: u64) -> Option<libc::c_int> {
-    use fwe_abi::statfs::*;
+    use fwe_abi::msync::*;
     if flags & !(MS_ASYNC | MS_INVALIDATE | MS_SYNC) != 0
         || flags & MS_ASYNC != 0 && flags & MS_SYNC != 0
     {

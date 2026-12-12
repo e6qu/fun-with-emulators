@@ -5275,7 +5275,7 @@ mod tests {
     #[test]
     fn msync_syncs_a_mapping() {
         let _mapping = mapping_lock();
-        use fwe_abi::statfs::{MS_ASYNC, MS_SYNC};
+        use fwe_abi::msync::{MS_ASYNC, MS_SYNC};
         let mut k = kernel();
         let len = k.page_size;
         // A shared anonymous mapping the guest made (PROT_READ | WRITE,
