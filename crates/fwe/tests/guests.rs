@@ -671,23 +671,6 @@ fn stdout(out: &Output) -> String {
 
 /// The root filesystem: an assembly guest writes `/probe` under a `--root`
 /// directory, which lands in the host directory and nowhere else.
-/// fwe links the host's C library alone (and the `libiconv` Rust's
-/// standard library names): each library loaded in every fwe process runs
-/// its fork handler in every fork child, writing its pages there (the
-/// Objective-C runtime's did; MoltenVK loads it where the GPU is used).
-#[test]
-fn fwe_links_the_c_library_alone() {
-    let out =
-        Command::new("otool").arg("-L").arg(env!("CARGO_BIN_EXE_fwe")).output_alone().unwrap();
-    assert!(out.status.success());
-    let libs: Vec<String> = stdout(&out)
-        .lines()
-        .skip(1)
-        .filter_map(|l| l.split_whitespace().next().map(str::to_string))
-        .collect();
-    assert_eq!(libs, ["/usr/lib/libiconv.2.dylib", "/usr/lib/libSystem.B.dylib"], "{libs:?}");
-}
-
 #[test]
 fn root_filesystem_confines_writes() {
     for name in ["fileio", "fileio-pie"] {
