@@ -9,6 +9,11 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Failures provoked at fwe's points of contention, for CI's stress runs
+# (src/inject.rs).
+inject = []
+
 [dependencies]
 fwe-abi.workspace = true
 fwe-elf.workspace = true

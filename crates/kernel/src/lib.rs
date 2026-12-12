@@ -61,6 +61,7 @@ mod handles;
 pub mod host;
 pub mod hostmap;
 pub mod ids;
+pub mod inject;
 pub mod inotify;
 pub mod ipcops;
 mod kept;

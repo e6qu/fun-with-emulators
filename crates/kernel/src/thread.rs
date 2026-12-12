@@ -494,8 +494,14 @@ fn wait_on(
         for p in all.iter_mut() {
             p.revents = 0;
         }
-        // SAFETY: a valid array of `all.len()` entries.
-        let n = unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, poll_ms) };
+        let n = if crate::inject::interrupted() {
+            // As a signal that landed would end it.
+            crate::host::set_errno(crate::host::HostErrno::new(libc::EINTR));
+            -1
+        } else {
+            // SAFETY: a valid array of `all.len()` entries.
+            unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, poll_ms) }
+        };
         if n < 0 && !crate::host::last_errno().is(libc::EINTR) {
             return Err(crate::host::errno_to_linux(crate::host::last_errno()));
         }
@@ -1881,7 +1887,7 @@ pub fn process_ending() {
 const DIRECTED_SLOTS: usize = 512;
 
 struct Directed {
-    /// The thread's [`Tid`] (0: a free slot; [`TAKING`]: being filled in or
+    /// The thread's [`Tid`] (0: a free slot; [`SLOT_TAKING`]: being filled in or
     /// let go, named by no reader).
     tid: AtomicI32,
     readers: AtomicU32,
@@ -1904,9 +1910,9 @@ static DIRECTED: [Directed; DIRECTED_SLOTS] = [const {
 static DIRECTED_HIGH: AtomicUsize = AtomicUsize::new(0);
 
 /// A [`Directed`] slot's thread while it is filled in or let go.
-const TAKING: i32 = -1;
+const SLOT_TAKING: i32 = -1;
 
-/// Fill in a free slot for thread `t`: taken first ([`TAKING`]), so no
+/// Fill in a free slot for thread `t`: taken first ([`SLOT_TAKING`]), so no
 /// other thread fills in the same one, and named last, so no reader finds
 /// it half filled in.
 fn directed_add(t: Tid, pending: *const Pending) {
@@ -1917,7 +1923,7 @@ fn directed_add(t: Tid, pending: *const Pending) {
         }
         // Raised before it is taken: a fork child resets every slot below.
         DIRECTED_HIGH.fetch_max(i + 1, Ordering::AcqRel);
-        if d.tid.compare_exchange(0, TAKING, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        if d.tid.compare_exchange(0, SLOT_TAKING, Ordering::AcqRel, Ordering::Acquire).is_err() {
             continue;
         }
         d.pending.store(pending as *mut Pending, Ordering::Release);
@@ -1935,12 +1941,12 @@ fn directed_host(t: Tid, host: libc::pthread_t) {
     }
 }
 
-/// Let thread `t`'s slot go: named by no reader first ([`TAKING`]), then
+/// Let thread `t`'s slot go: named by no reader first ([`SLOT_TAKING`]), then
 /// emptied once no handler reads it, then free for another thread.
 fn directed_remove(t: Tid) {
     let tid = t.get();
     if let Some(d) = DIRECTED.iter().find(|d| d.tid.load(Ordering::Acquire) == tid) {
-        d.tid.store(TAKING, Ordering::Release);
+        d.tid.store(SLOT_TAKING, Ordering::Release);
         // Until no handler reads it.
         while d.readers.load(Ordering::Acquire) != 0 {
             std::hint::spin_loop();
@@ -1961,6 +1967,7 @@ pub fn post_directed(t: Tid, sig: u64, info: SigInfo) -> bool {
             continue;
         }
         d.readers.fetch_add(1, Ordering::AcqRel);
+        crate::inject::point();
         let p = d.pending.load(Ordering::Acquire);
         let ok = d.tid.load(Ordering::Acquire) == tid && !p.is_null();
         if ok {

@@ -1370,6 +1370,7 @@ impl Held {
     fn unlocked<R>(&mut self, work: impl FnOnce() -> R) -> R {
         self.since.add_to(&HOLD_NS[self.site]);
         self.s = None;
+        fwe_kernel::inject::point();
         let r = work();
         self.s = Some(lock_state());
         self.since = Clock::now();

@@ -672,6 +672,7 @@ fn put_from(
             if e[0].compare_exchange(seen, ticket << 32 | busy_by(me), SeqCst, SeqCst).is_err() {
                 continue;
             }
+            crate::inject::point();
             e[1].store(u64::from(me) | u64::from(uid) << 32, SeqCst);
             e[2].store(code as u32 as u64 | (tid as u32 as u64) << 32, SeqCst);
             e[3].store(value, SeqCst);

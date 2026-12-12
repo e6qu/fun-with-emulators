@@ -572,6 +572,7 @@ pub fn holds_child(child: HostPid) -> bool {
 )]
 pub fn let_child_go(child: HostPid, token: u64, wrote: bool) {
     let Some(w) = go_word(child) else { return };
+    crate::inject::point();
     let state = if wrote { GO_WROTE } else { GO_GO };
     if w.swap(token << 2 | state, SeqCst) == token << 2 | GO_WAITING {
         wake_all64(w);
@@ -1442,6 +1443,7 @@ pub(crate) fn hold_word(word: &'static AtomicU32) -> (Held, bool) {
     let me = crate::host::pid().get() as u32;
     loop {
         let holding = Holding::enter();
+        crate::inject::point();
         match word.compare_exchange(0, me, SeqCst, SeqCst) {
             Ok(_) => return (Held { word, _holding: holding }, false),
             Err(holder) => {
@@ -1585,6 +1587,7 @@ fn replace(e: &Entry, head: u32, len: u32) -> (u32, u32) {
     let _holding = Holding::enter();
     let odd = e.seq.load(SeqCst) | 1;
     e.seq.store(odd, SeqCst);
+    crate::inject::point();
     let old = (e.head.swap(head, SeqCst), e.len.swap(len, SeqCst));
     e.seq.store(odd.wrapping_add(1), SeqCst);
     old

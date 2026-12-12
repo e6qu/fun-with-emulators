@@ -297,6 +297,7 @@ pub fn wait(uaddr: u64, val: u32, deadline: Option<Instant>, bits: u32) -> i64 {
     let Some((i, waiting)) = take_slot(t, key, bits, 0) else {
         return err(errno::ENOMEM);
     };
+    crate::inject::point();
     let slot = &t[i];
     // Keyed by this process before a group formed for its address space,
     // and taken after the group's waiters were moved to its key
@@ -483,6 +484,7 @@ pub fn wake(uaddr: u64, count: u32, bits: u32) -> i64 {
     // finds no slot. [`take_slot`]'s fence is the other half: of the
     // waiter's slot and the waker's word, each sees the other's.
     std::sync::atomic::fence(SeqCst);
+    crate::inject::point();
     // No slot waiting: nothing to wake, and no key to work out (two looks
     // at the host's regions). A waiter takes its slot before it looks at
     // the word again, so one that comes after this look sees the word the
