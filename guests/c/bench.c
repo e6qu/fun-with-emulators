@@ -20,13 +20,14 @@
  *                        runs with the overlay its root, in a user and
  *                        mount namespace of its own, as a container's
  *                        command; on macOS, which has no overlay, of the
- *                        file in its layer), open
- *                        (open + close), mmap (64 KiB anonymous, mapped and
- *                        unmapped); nanoseconds per call; and on Linux
- *                        watched (open + close with an inotify watch on
- *                        another directory), nanoseconds per call, and
- *                        maps (/proc/self/maps read whole, with 2000
- *                        mappings), microseconds per read
+ *                        file in its layer), open (open + close), proc
+ *                        (/proc/self/stat opened, read whole, closed), mmap
+ *                        (64 KiB anonymous, mapped and unmapped);
+ *                        nanoseconds per call; and on Linux watched (open +
+ *                        close with an inotify watch on another directory),
+ *                        nanoseconds per call, and maps (/proc/self/maps
+ *                        read whole, with 2000 mappings), microseconds per
+ *                        read
  *   bench container DIR N PROG [ARG...]
  *                        PROG started N times (fork, execv, wait) in a
  *                        container: on Linux, in a user and mount namespace
@@ -65,8 +66,11 @@
  *                        V semaphore raised and lowered), `msg` (a message
  *                        of 64 bytes sent and received), `shm` (a segment of
  *                        64 KiB made, attached, written, detached and
- *                        removed), and on Linux `eventfd` (written and
- *                        read), `futex` (a process-shared wake, none
+ *                        removed), `pshm` (a POSIX shared memory object of
+ *                        64 KiB made, sized, mapped, touched, unmapped and
+ *                        removed: the host's least cost of a System V
+ *                        segment under fwe), and on Linux `eventfd` (written
+ *                        and read), `futex` (a process-shared wake, none
  *                        waiting, on memory mapped shared) and `epollet` (a
  *                        byte through a pipe in an edge-triggered epoll set:
  *                        written, reported by the wait, read)
@@ -1289,15 +1293,15 @@ int main(int argc, char **argv) {
             } else if (strcmp(op, "open") == 0) {
                 int f = open(path, O_RDONLY);
                 sink += close(f);
+            } else if (strcmp(op, "mmap") == 0) {
+                void *m = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+                sink += munmap(m, 65536);
+#ifdef __linux__
             } else if (strcmp(op, "proc") == 0) {
                 /* A synthetic file: opened, read whole, closed. */
                 int f = open("/proc/self/stat", O_RDONLY);
                 sink += read(f, buf, 4096);
                 sink += close(f);
-            } else if (strcmp(op, "mmap") == 0) {
-                void *m = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-                sink += munmap(m, 65536);
-#ifdef __linux__
             } else if (strcmp(op, "watched") == 0) {
                 int f = open(path, O_RDONLY);
                 sink += close(f);

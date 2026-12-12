@@ -887,8 +887,8 @@ pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result
                 let peer = xwayland::peer_pid(stream.as_raw_fd());
                 let xwayland = state.xwayland.is_some() && peer == state.xwayland;
                 if state.xwayland.is_some() {
-                    // Which client is Xwayland is told by its process: the
-                    // log says how each was told while it runs.
+                    // Xwayland's connection is told by its peer's process;
+                    // the log says how each connection was told.
                     eprintln!(
                         "fwe-display: a client of process {} connects (Xwayland's is {}): {}",
                         peer.map_or("unknown".into(), |p| p.to_string()),

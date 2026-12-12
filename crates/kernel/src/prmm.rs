@@ -120,8 +120,10 @@ impl Layout {
 
 /// The layout as changed since the program started (`None`: as it was
 /// loaded, worked out when asked).
+// fork: taken only under the kernel lock.
 static LAYOUT: Mutex<Option<Layout>> = Mutex::new(None);
 /// The environment's range, once `PR_SET_MM` has moved it.
+// fork: taken only under the kernel lock.
 static ENV_MOVED: Mutex<Option<(u64, u64)>> = Mutex::new(None);
 
 /// A new program runs: its layout is the one it was loaded with.

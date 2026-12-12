@@ -58,6 +58,7 @@ use std::fmt::Write as _;
 
 /// Modules' code as the driver got it, by handle, while the run traces to
 /// a file.
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 static KEPT: ForkRwLock<Option<HashMap<u64, Vec<u32>>>> = ForkRwLock::new(None);
 
 /// `VkShaderModuleCreateInfo`'s structure type and size: its code's size

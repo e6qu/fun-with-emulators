@@ -313,8 +313,11 @@ impl<P: Platform> Kernel<P> {
     )]
     fn dispatch_counted(&mut self, n: u64, a: [u64; 6]) -> i64 {
         let _call = crate::fdmarks::Call::begin();
-        // Limits another process set for this one take effect now.
-        if crate::procreg::take_limits_left() {
+        // Limits another process set for this one take effect now: once
+        // its wake told of them, and for a call that reads them, whether or
+        // not the wake came yet (Linux's `prlimit` sets them as it returns,
+        // and the setter can tell this process so sooner than its wake).
+        if crate::procreg::take_limits_left() || matches!(n, nr::GETRLIMIT | nr::PRLIMIT64) {
             self.take_pending_limits();
         }
         // So does a root, working directory or umask another process that
@@ -413,8 +416,7 @@ impl<P: Platform> Kernel<P> {
     #[inline(never)]
     fn dispatch_other(&mut self, n: u64, a: [u64; 6]) -> i64 {
         match n {
-            // Files and I/O.
-            // The backends run these without the lock
+            // Files and I/O. The backends run these without the lock
             // ([`crate::blocking_syscall`]); the same, reached here (the
             // plain `syscall` helper).
             nr::READ
@@ -970,11 +972,10 @@ impl<P: Platform> Kernel<P> {
                 Err(e) => err(e),
             },
 
-            // futex and the sleeps can block, so the backend runs them
-            // outside the kernel lock via `blocking_syscall`; reaching them
-            // here (e.g. through the plain `syscall` helper) is unsupported.
+            // The futex calls block: the backends run them without the lock
+            // ([`crate::blocking_syscall`]); reached here, they are `ENOSYS`.
 
-            // Randomness.
+            // File handles.
             nr::NAME_TO_HANDLE_AT => self.sys_name_to_handle_at(a[0], a[1], a[2], a[3], a[4]),
             nr::OPEN_BY_HANDLE_AT => self.sys_open_by_handle_at(a[0], a[1], a[2]),
 
@@ -1214,7 +1215,7 @@ impl<P: Platform> Kernel<P> {
                     guest!(uaccess::write(a[0], [tv.tv_sec, host::usec(tv)]));
                 }
                 if a[1] != 0 {
-                    // struct timezone: always zero, as on Linux today.
+                    // struct timezone: always zero, as on Linux.
                     guest!(uaccess::write(a[1], [0i32; 2]));
                 }
                 0
@@ -2400,8 +2401,6 @@ impl<P: Platform> Kernel<P> {
         }
     }
 
-    /// A call that might have changed the caller's ids returned `r`: other
-    /// processes see the ids it now has ([`crate::procreg::ProcRecord::ids`]).
     /// [`Kernel::ids_changed`] after a `set*uid` (result `r`) of a process
     /// whose real user was `old`: a new real user past `RLIMIT_NPROC`
     /// fails the next `execve` ([`crate::rlimits::real_user_changed`]),
@@ -2413,6 +2412,8 @@ impl<P: Platform> Kernel<P> {
         self.ids_changed(r)
     }
 
+    /// A call that might have changed the caller's ids returned `r`: other
+    /// processes see the ids it now has ([`crate::procreg::ProcRecord::ids`]).
     pub(crate) fn ids_changed(&self, r: i64) -> i64 {
         if r >= 0 {
             let c = &self.creds;
@@ -2424,8 +2425,6 @@ impl<P: Platform> Kernel<P> {
         r
     }
 
-    /// `/proc/self/status`: the host's view of the process with the
-    /// kernel's own of its credentials, capabilities and restrictions.
     /// `/proc/self/task/<tid>/status`: the process's, as thread `tid` of
     /// it shows it (its own id as `Pid`).
     pub(crate) fn task_status(&self, tid: i32) -> Vec<u8> {
@@ -2451,7 +2450,9 @@ impl<P: Platform> Kernel<P> {
         self.status_of(thread::tgid())
     }
 
-    /// The process's status, with thread `tid`'s signal sets.
+    /// The process's status: the host's view of it with the kernel's own of
+    /// its credentials, capabilities and restrictions, and thread `tid`'s
+    /// signal sets.
     fn status_of(&self, tid: i32) -> Vec<u8> {
         let host = crate::host::pid();
         let comm = thread::name()
@@ -3007,6 +3008,11 @@ fn poll_linux(set: &mut [libc::pollfd], ns: i64, hangups: bool) -> Result<i32, i
                 p.events &= !libc::POLLOUT;
                 full = true;
             }
+            // An eventfd at its most: writable once a read makes room,
+            // looked at again in slices.
+            if p.events & libc::POLLOUT != 0 && crate::specialfd::eventfd_full(p.fd) {
+                full = true;
+            }
             // A mounts file's change is fwe's to tell, in slices: the host
             // would report its urgent data at once.
             if crate::mountwatch::is(p.fd) {
@@ -3524,8 +3530,8 @@ fn poll_now(p: &libc::pollfd) -> libc::c_short {
 /// `POLLRDBAND`) of a file Linux reports none for (all but a device's
 /// other than a terminal), which macOS would report at once for a pipe or
 /// a terminal holding data ([`linux_revents`]), so that a wait for it
-/// waits. A TCP socket's urgent
-/// data the host's `poll` does not report: [`poll_linux`] watches for it.
+/// waits. A TCP socket's urgent data the host's `poll` does not report:
+/// [`poll_linux`] watches for it.
 fn host_events(p: &mut libc::pollfd) {
     if p.events & (libc::POLLPRI | libc::POLLRDBAND) == 0 {
         return;
@@ -3557,9 +3563,8 @@ fn is_terminal(st: &libc::stat, fd: i32) -> bool {
 /// socket's urgent data is `POLLPRI` there (which the caller adds), and
 /// nothing of these files is `POLLRDBAND`: macOS gives both to a regular
 /// file, to a pipe or a terminal holding data, and to a pipe or socket
-/// that has hung up
-/// (NSPR takes `POLLPRI` on its pipe for an error, and Firefox's socket
-/// thread then remakes the pipe for ever). A pipe or FIFO whose writers
+/// that has hung up (NSPR takes `POLLPRI` on its pipe for an error, and
+/// Firefox's socket thread then remakes the pipe for ever). A pipe or FIFO whose writers
 /// have gone with nothing left to read has hung up (`POLLHUP`) but is not
 /// readable; a socket has hung up only once shut both ways
 /// ([`crate::net::hung_up`]), and one with room to write, or whose
@@ -3951,9 +3956,6 @@ fn ifconf(arg: u64, addrs: &[(Vec<u8>, [u8; 4], [u8; 4])]) -> i64 {
     0
 }
 
-/// The calling process's own limit of Linux resource `res` (soft, hard):
-/// the descriptor limit fwe keeps, the host's, or for a limit the host does
-/// not have, Linux's default.
 impl<P: Platform> Kernel<P> {
     /// What `getpriority`/`setpriority`'s `which` and `who` name, among
     /// the processes the caller sees: a process or a thread of this one
@@ -4205,6 +4207,7 @@ mod itimer {
     const HOST_MAX: i64 = 100_000_000;
 
     /// For each timer given less than asked: (asked, given).
+    // fork: taken only under the kernel lock.
     static CLAMPED: Mutex<[Option<(Itimerval, Itimerval)>; 3]> = Mutex::new([None; 3]);
 
     fn valid(t: &Timeval) -> bool {
@@ -4340,6 +4343,9 @@ pub(crate) fn own_limit_of(res: u64) -> u64 {
     own_limit(res).map_or(resource::RLIM_INFINITY, |(soft, _)| soft)
 }
 
+/// The calling process's own limit of Linux resource `res` (soft, hard):
+/// the descriptor limit fwe keeps, the host's, or for a limit the host does
+/// not have, Linux's default.
 pub(crate) fn own_limit(res: u64) -> Result<(u64, u64), i32> {
     if res == resource::RLIMIT_NOFILE {
         // Virtual: the host's limit also covers fwe's own descriptors.
@@ -4365,7 +4371,7 @@ fn bytemuck_u32(words: &[u32]) -> Vec<u8> {
 }
 
 /// `PR_SET_NO_NEW_PRIVS`: fwe grants no privileges an exec could raise, so
-/// it only has to be remembered (and shown), as it is kept across `execve`.
+/// it is only remembered (and shown), kept across `execve`.
 pub(crate) static NO_NEW_PRIVS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -4645,9 +4651,6 @@ mod tests {
         )
     }
 
-    /// A fixed mapping below `vm.mmap_min_addr` is refused (`EPERM`) to a
-    /// caller without `CAP_SYS_RAWIO`, as is a move there; a hint there is
-    /// only a hint.
     /// `mprotect` takes the protection bits Linux's arm64 takes: read,
     /// write, execute and `PROT_SEM`, and those the CPU offers (none here:
     /// `PROT_BTI` and `PROT_MTE` are `EINVAL`), `PROT_GROWSDOWN` only on a
@@ -4768,6 +4771,9 @@ mod tests {
         assert_eq!(k.syscall(nr::MUNMAP, [p as u64, page, 0, 0, 0, 0]), 0);
     }
 
+    /// A fixed mapping below `vm.mmap_min_addr` is refused (`EPERM`) to a
+    /// caller without `CAP_SYS_RAWIO`, as is a move there; a hint there is
+    /// only a hint.
     #[test]
     fn fixed_mappings_below_mmap_min_addr_need_rawio() {
         use fwe_abi::mman::{MAP_ANONYMOUS, MAP_FIXED, MAP_FIXED_NOREPLACE, MAP_PRIVATE};
@@ -5278,7 +5284,7 @@ mod tests {
     #[test]
     fn msync_syncs_a_mapping() {
         let _mapping = mapping_lock();
-        use fwe_abi::statfs::{MS_ASYNC, MS_SYNC};
+        use fwe_abi::msync::{MS_ASYNC, MS_SYNC};
         let mut k = kernel();
         let len = k.page_size;
         // A shared anonymous mapping the guest made (PROT_READ | WRITE,

@@ -5,7 +5,7 @@
 //!
 //! The guest runs at EL0 under a minimal EL1 (see [`vm`]): its own `svc #0`
 //! traps to the backend unchanged, so no code is rewritten, and `x18` and
-//! `TPIDR_EL0` are simply the guest's. System calls go to the same kernel
+//! `TPIDR_EL0` are the guest's. System calls go to the same kernel
 //! layer as the native backend's.
 //!
 //! The VM's stage 2 is set up once (the slab and fwe's region, see [`vm`])
@@ -136,8 +136,6 @@ pub fn vm_always() -> bool {
     ALWAYS_VM.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The leading options every fwe that fwe starts for the guest is given:
-/// `--vm`, the stand-in and the flight recorder, when in use.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 /// The host descriptors a fresh fwe continuing this process takes over,
 /// with their close-on-exec flags, but `skip` (see `fork`).
@@ -151,6 +149,8 @@ pub(crate) fn fork_build_id() -> u64 {
     fork::build_id()
 }
 
+/// The leading options every fwe that fwe starts for the guest is given:
+/// `--vm`, the stand-in and the flight recorder, when in use.
 pub fn passed_on() -> Vec<Vec<u8>> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {

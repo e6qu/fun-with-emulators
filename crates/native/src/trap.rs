@@ -149,6 +149,11 @@ thread_local! {
     /// Whether this thread is executing guest code (as opposed to fwe's own
     /// code, including the handlers here).
     static IN_GUEST: Cell<bool> = const { Cell::new(false) };
+    /// The registers this thread is entering guest code with
+    /// ([`prepare_guest_entry`]), until its first call of fwe's: a signal
+    /// that lands between the unblocking of its signals and its jump into
+    /// guest code finishes the entry ([`finish_entry`]).
+    static ENTRY: Cell<*const Regs> = const { Cell::new(std::ptr::null()) };
     /// [`reroute_parked`] is taking a signal parked on this thread: record
     /// it against the process rather than the thread.
     static REROUTING: Cell<bool> = const { Cell::new(false) };
@@ -386,11 +391,10 @@ unsafe fn resume_guest(ctx: *mut libc::c_void) {
     uc.uc_sigmask = host::host_mask_for(thread::mask());
 }
 
-/// Fwe's own code is running on this thread for the life of the value: it
-/// leaves the custom x18 ABI, so host code can call macOS libraries, and
-/// unblocks the guest's signals so a blocking host call is interruptible. On
-/// drop it blocks signals again and restores both. The guest's x18 is part
-/// of the saved signal context and is restored when the handler returns.
+/// Fwe's own code is running on this thread for the life of the value: out
+/// of guest code ([`IN_GUEST`]), with the guest's signals unblocked so a
+/// blocking host call is interruptible. On drop it blocks signals again and
+/// goes back to guest code if it came from there.
 struct HostCode {
     was_in_guest: bool,
 }
@@ -431,7 +435,7 @@ impl Drop for HostCode {
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
-pub fn prepare_guest_entry() {
+pub fn prepare_guest_entry(entry: &Regs) {
     crate::gate::ensure_block();
     // No call of the gate's is under way on this thread from here: a fork's
     // child made in the gate's Rust half goes into the program from there.
@@ -440,9 +444,79 @@ pub fn prepare_guest_entry() {
     }
     block_async_signals();
     IN_GUEST.with(|g| g.set(true));
+    ENTRY.with(|e| e.set(entry));
     crate::quiesce::register();
     crate::quiesce::enter();
     apply_guest_mask();
+}
+
+/// The registers of a guest entry under way on this thread, if a signal
+/// whose context is `mc` landed in it: signals unblocked
+/// ([`prepare_guest_entry`]), the jump into guest code not yet made (the
+/// pc in fwe's code or the host's libraries, never guest code). The entry
+/// is then finished by the handler's return: its context is the guest's
+/// registers, under the guest's mask, which the host sets together, as the
+/// jump would have but for the signal, which is delivered into them.
+fn finish_entry(mc: &Mcontext) -> Option<Regs> {
+    let p = ENTRY.with(Cell::get);
+    // SAFETY: the entry's registers live on the entering thread's stack
+    // until its first call of fwe's, which forgets them ([`left_guest`]);
+    // its jump zeroes their pc as it reads it.
+    if p.is_null() || unsafe { (*p).pc } == 0 || !host_code(mc.ss.pc) {
+        return None;
+    }
+    ENTRY.with(|e| e.set(std::ptr::null()));
+    // SAFETY: as above.
+    let mut regs = unsafe { *p };
+    // As the thread's state stands, for what the entry does not set.
+    regs.pstate = mc.ss.cpsr as u64;
+    Some(regs)
+}
+
+/// This thread is in a call of fwe's, made from guest code: an entry it
+/// made is over ([`finish_entry`]).
+fn left_guest() {
+    ENTRY.with(|e| {
+        if !e.get().is_null() {
+            e.set(std::ptr::null());
+        }
+    });
+}
+
+/// Whether `pc` is in fwe's own code or the host's libraries (the shared
+/// cache), never guest code. Async-signal-safe: the ranges are read once,
+/// at start-up ([`install_handlers`]).
+fn host_code(pc: u64) -> bool {
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering::Relaxed;
+    let within =
+        |(s, e): (&AtomicU64, &AtomicU64)| (s.load(Relaxed)..e.load(Relaxed)).contains(&pc);
+    within((&FWE_TEXT.0, &FWE_TEXT.1)) || within((&SHARED_CACHE.0, &SHARED_CACHE.1))
+}
+
+/// fwe's code and the host's shared cache of libraries ([`host_code`]).
+static FWE_TEXT: (std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64) =
+    (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0));
+static SHARED_CACHE: (std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64) =
+    (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0));
+
+/// Note where fwe's code and the host's shared cache lie ([`host_code`]).
+fn note_host_code() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if let Some(r) = fwe_kernel::mm::region::query(note_host_code as *const () as u64) {
+        FWE_TEXT.0.store(r.start, Relaxed);
+        FWE_TEXT.1.store(r.start + r.size, Relaxed);
+    }
+    unsafe extern "C" {
+        fn _dyld_get_shared_cache_range(length: *mut usize) -> *const libc::c_void;
+    }
+    let mut len = 0usize;
+    // SAFETY: a valid out-parameter; dyld answers from its own state.
+    let base = unsafe { _dyld_get_shared_cache_range(&mut len) } as u64;
+    if base != 0 {
+        SHARED_CACHE.0.store(base, Relaxed);
+        SHARED_CACHE.1.store(base + len as u64, Relaxed);
+    }
 }
 
 /// Whether the signal whose context is `ctx` interrupted guest code: not
@@ -471,6 +545,7 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     use std::sync::atomic::Ordering::SeqCst;
     // SAFETY: the gate passes this thread's block, which only it uses now.
     let b = unsafe { &mut *b };
+    left_guest();
     // `IN_GUEST` stays as it is: while the block is active, a signal's
     // handler takes the thread for out of guest code ([`guest_interrupted`]).
     if b.slot == 0 {
@@ -634,8 +709,6 @@ fn flush_line(addr: u64, native: bool) {
     crate::jit::flushed(addr);
 }
 
-/// A system call's site: the program's `svc` where the call was made from a
-/// translation of code made executable at run time.
 /// The Rust half of the exit gate ([`crate::gate`]): take the way out of
 /// a translation whose state is in `b` (its `pc` the way out), as fwe's
 /// trap would. 0: it leads into a translation, which the gate enters (the
@@ -836,6 +909,7 @@ fn to_program(regs: &mut Regs) {
 
 extern "C" fn on_sigtrap(sig: libc::c_int, _info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     fwe_kernel::timing::signal(sig);
+    left_guest();
     let in_guest = IN_GUEST.with(Cell::get);
     // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
     let pc = unsafe { (*(*(ctx as *mut Ucontext)).uc_mcontext).ss.pc };
@@ -1212,7 +1286,9 @@ fn take_async(
     }
     // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
     let mc = unsafe { &mut *(*(ctx as *mut Ucontext)).uc_mcontext };
-    let mut regs = regs_from(mc);
+    // An entry into guest code under way finishes here, the signal
+    // delivered into the guest's registers, not fwe's.
+    let mut regs = finish_entry(mc).unwrap_or_else(|| regs_from(mc));
     // In a stub, or a translation: the guest's state as at the instruction
     // it stands for, which is what a tracer, a handler's frame or a core
     // sees.
@@ -1400,10 +1476,11 @@ pub static FORKING: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32:
 /// A signal another process sent a fork child before it was set up (one
 /// of those not held across the host `fork`, [`FORKING`]): the Linux
 /// signal (0: none), then what it carries.
-static EARLY_SIG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static EARLY_FROM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static EARLY_CODE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static EARLY_VALUE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The signals a fork child was sent before it was set up
+/// ([`keep_early`]): each slot's signal (0: free), then its sender, code
+/// and status, and value.
+static EARLY: [[std::sync::atomic::AtomicU64; 4]; 4] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 4] }; 4];
 
 /// Whether this is a fork child not yet set up, whose pending signals are
 /// still to be forgotten as its parent's. Async-signal-safe.
@@ -1412,35 +1489,44 @@ fn in_fork_child() -> bool {
     forking != 0 && forking != host::pid_now().get()
 }
 
-/// Keep Linux signal `sig`, carrying `info`, for [`post_early`].
+/// Keep Linux signal `sig`, carrying `info`, for [`post_early`], in a free
+/// slot (a fifth one is not kept: the child is not yet set up for long).
 /// Async-signal-safe.
 fn keep_early(sig: u64, info: thread::SigInfo) {
     use std::sync::atomic::Ordering::SeqCst;
-    EARLY_FROM.store(u64::from(info.pid as u32) | u64::from(info.uid) << 32, SeqCst);
-    EARLY_CODE.store(u64::from(info.code as u32) | u64::from(info.status as u32) << 32, SeqCst);
-    EARLY_VALUE.store(info.value, SeqCst);
-    EARLY_SIG.store(sig, SeqCst);
+    for [s, from, code, value] in &EARLY {
+        if s.compare_exchange(0, u64::MAX, SeqCst, SeqCst).is_ok() {
+            from.store(u64::from(info.pid as u32) | u64::from(info.uid) << 32, SeqCst);
+            code.store(u64::from(info.code as u32) | u64::from(info.status as u32) << 32, SeqCst);
+            value.store(info.value, SeqCst);
+            s.store(sig, SeqCst);
+            return;
+        }
+    }
 }
 
-/// In a fork child, set up: post the signal it was sent before it was
+/// In a fork child, set up: post the signals it was sent before it was
 /// ([`keep_early`]), as the process's.
 pub fn post_early() {
     use std::sync::atomic::Ordering::SeqCst;
     FORKING.store(0, SeqCst);
-    let sig = EARLY_SIG.swap(0, SeqCst);
-    if sig == 0 {
-        return;
+    for [s, from, code, value] in &EARLY {
+        let sig = s.load(SeqCst);
+        if sig == 0 || sig == u64::MAX {
+            continue;
+        }
+        s.store(0, SeqCst);
+        let (from, code) = (from.load(SeqCst), code.load(SeqCst));
+        let info = thread::SigInfo {
+            code: code as u32 as i32,
+            pid: from as u32 as i32,
+            uid: (from >> 32) as u32,
+            status: (code >> 32) as u32 as i32,
+            value: value.load(SeqCst),
+            poll: None,
+        };
+        thread::post_process(sig, info);
     }
-    let (from, code) = (EARLY_FROM.load(SeqCst), EARLY_CODE.load(SeqCst));
-    let info = thread::SigInfo {
-        code: code as u32 as i32,
-        pid: from as u32 as i32,
-        uid: (from >> 32) as u32,
-        status: (code >> 32) as u32 as i32,
-        value: EARLY_VALUE.load(SeqCst),
-        poll: None,
-    };
-    thread::post_process(sig, info);
 }
 
 /// The bytes `DC ZVA` zeroes (`DCZID_EL0`'s block size on Apple's
@@ -1511,10 +1597,16 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
         let ss = unsafe { &mut (*(*(ctx as *mut Ucontext)).uc_mcontext).ss };
         // The first run of a page of code whose preparation was left until
-        // it runs: finished, and the guest runs on.
+        // it runs: finished, and the guest runs on. Out of guest code while
+        // it is (it allocates and takes a lock): a fork waits for it, never
+        // suspends it holding them.
         // SAFETY: `info` is valid for SA_SIGINFO handlers.
         let addr = unsafe { (*info).si_addr() } as u64;
-        if fwe_kernel::lazycode::fault(ss.pc, addr) {
+        let finished = {
+            let _host = HostCode::enter_blocked();
+            fwe_kernel::lazycode::fault(ss.pc, addr)
+        };
+        if finished {
             fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::FirstRun, began);
             return;
         }
@@ -1989,6 +2081,7 @@ pub fn install_handlers() {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     crate::jit::configure();
     install_thread_altstack();
+    note_host_code();
     install(libc::SIGTRAP, on_sigtrap);
     for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE] {
         install(sig, on_fault);
@@ -2037,6 +2130,7 @@ pub unsafe extern "C" fn enter_guest_full(regs: *const Regs) -> ! {
         "ldr x29, [x0, #232]",
         "ldr x30, [x0, #240]",
         "ldr x16, [x0, #256]", // pc -> branch scratch
+        "str xzr, [x0, #256]", // the entry made ([`finish_entry`])
         "ldr x1,  [x0, #8]",
         "ldr x0,  [x0, #0]",
         "br x16",

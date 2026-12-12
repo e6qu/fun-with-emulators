@@ -1478,15 +1478,15 @@ impl Tx<'_> {
         self.set_holder_list(ino, &list)
     }
 
-    /// Forget the holders `alive` says have ended, of `ino`, and the record
-    /// locks they owned; the descriptions only they held let go of theirs:
-    /// whether the file has gone.
     /// Whether a description open for writing ([`WRITER`]) holds `ino`,
     /// in a process `alive` says lives: running it is `ETXTBSY`.
     pub fn written(&self, ino: Ino, alive: impl Fn((i32, u64)) -> bool) -> Result<bool, i32> {
         Ok(self.holder_list(ino)?.iter().any(|h| h.desc & WRITER != 0 && alive((h.pid, h.start))))
     }
 
+    /// Forget the holders `alive` says have ended, of `ino`, and the record
+    /// locks they owned; the descriptions only they held let go of theirs:
+    /// whether the file has gone.
     pub fn reap(&mut self, ino: Ino, alive: impl Fn((i32, u64)) -> bool) -> Result<Gone, i32> {
         let before = self.holder_list(ino)?;
         let list: Vec<Holder> =

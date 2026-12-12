@@ -177,8 +177,11 @@ fn slots(record: &Writes) -> &[Slot; SLOTS] {
 
 /// Such images and memory, by handle; each device's Metal device. Held
 /// across a host fork ([`crate::forklock`]).
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 pub(crate) static IMAGES: ForkRwLock<BTreeMap<u64, Image>> = ForkRwLock::new(BTreeMap::new());
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 pub(crate) static MEMORIES: ForkRwLock<BTreeMap<u64, Memory>> = ForkRwLock::new(BTreeMap::new());
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 static METAL_DEVICES: ForkRwLock<BTreeMap<u64, usize>> = ForkRwLock::new(BTreeMap::new());
 
 /// Whether the driver can give dma-bufs: it sets an image's texture, and
@@ -922,6 +925,7 @@ pub(crate) fn export_sync(fd: i32) -> Result<i32, i32> {
 /// done (by [`crate::syncfile::id`]): work its device's queue does in the
 /// order submitted, so that a later submission on it needs no wait for
 /// them ([`own_work`]).
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 static OWN_WORK: std::sync::Mutex<std::collections::BTreeSet<(u64, u64)>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
@@ -1027,9 +1031,11 @@ type Counted = Vec<(Arc<Writes>, u64)>;
 /// ([`submit_empty`]) are made on threads of the program's (Zink submits
 /// on one thread and imports sync files on another), and a queue is to be
 /// used by one thread at a time.
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 static SUBMITTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The queue of each device its work was last submitted to.
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 static QUEUES: std::sync::Mutex<BTreeMap<u64, u64>> = std::sync::Mutex::new(BTreeMap::new());
 
 /// A queue of `device`'s for fwe's own submissions: the one its work was
@@ -1126,6 +1132,7 @@ struct Completer {
     thread: std::thread::JoinHandle<()>,
 }
 
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 static COMPLETERS: std::sync::Mutex<BTreeMap<u64, Completer>> =
     std::sync::Mutex::new(BTreeMap::new());
 

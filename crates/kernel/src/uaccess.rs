@@ -13,10 +13,9 @@
 //! Pointers the kernel passes straight to a host system call need none of
 //! this: the host checks them and fails with its own `EFAULT`.
 //!
-//! Guest addresses are host addresses, with exceptions in a backend that
-//! runs the guest in a VM: it can back guest ranges with host memory
-//! elsewhere — a program image where the host process cannot map anything
-//! (the low 4 GiB on macOS), a shared mapping. It registers each such range
+//! A backend that runs the guest in a VM can back guest ranges with host
+//! memory elsewhere: a program image where the host process cannot map
+//! anything (the low 4 GiB on macOS), a shared mapping. It registers each such range
 //! with [`add_translation`], and every guest address is passed through
 //! [`g2h`] before the kernel or the host touches it; copies that cross from
 //! one translation into another are split where they do. Pointer arguments
@@ -51,8 +50,8 @@ fn table_mut() -> TableMut {
     TableMut(TABLE.write().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// How many translated ranges there are: none, mostly (the native backend
-/// translates nothing), and a translation ([`run`]) or a copy then takes
+/// How many translated ranges there are. Mostly none (the native backend
+/// translates nothing), and then a translation ([`run`]) or a copy takes
 /// no lock.
 static TRANSLATED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -386,7 +385,10 @@ mod imp {
     // routine is a leaf, so `lr` still holds the return address).
     // fwe_uaccess_cas32(ptr, expected, new, old) -> 0, or 1 if the access
     // faulted: an atomic compare-and-swap of a 32-bit word, the value it
-    // held stored at `old`. A leaf in the same range.
+    // held stored at `old`. A leaf in the same range. So is
+    // fwe_uaccess_load32(ptr, out) -> 0, or 1 if the access faulted: one
+    // atomic load of a 32-bit word (the copy's single bytes could be torn
+    // by another thread's change of it, as a futex's word is changed).
     core::arch::global_asm!(
         ".p2align 2",
         ".globl _fwe_uaccess_copy",
@@ -415,6 +417,12 @@ mod imp {
         "    str w1, [x3]",
         "    mov x0, #0",
         "    ret",
+        ".globl _fwe_uaccess_load32",
+        "_fwe_uaccess_load32:",
+        "    ldar w2, [x0]",
+        "    str w2, [x1]",
+        "    mov x0, #0",
+        "    ret",
         ".globl _fwe_uaccess_fault",
         "_fwe_uaccess_fault:",
         "    mov x0, #1",
@@ -424,6 +432,7 @@ mod imp {
     unsafe extern "C" {
         fn fwe_uaccess_copy(dst: *mut u8, src: *const u8, len: usize) -> u64;
         fn fwe_uaccess_cas32(ptr: *mut u32, expected: u32, new: u32, old: *mut u32) -> u64;
+        fn fwe_uaccess_load32(ptr: *const u32, out: *mut u32) -> u64;
         static fwe_uaccess_start: u8;
         static fwe_uaccess_fault: u8;
     }
@@ -449,6 +458,18 @@ mod imp {
         // `ptr` is recovered by the backend (see `fixup`).
         let r = unsafe { fwe_uaccess_cas32(ptr, expected, new, &mut old) };
         (r == 0).then_some(old)
+    }
+
+    /// One atomic load of the word at `ptr`, or `None` if it faulted.
+    ///
+    /// # Safety
+    /// `ptr` MUST be 4-byte aligned; a fault there is recovered.
+    pub unsafe fn load32(ptr: *const u32) -> Option<u32> {
+        let mut v = 0u32;
+        // SAFETY: the routine touches only `ptr` and `v`; a fault at `ptr`
+        // is recovered by the backend (see `fixup`).
+        let r = unsafe { fwe_uaccess_load32(ptr, &mut v) };
+        (r == 0).then_some(v)
     }
 
     pub fn fixup(pc: u64) -> Option<u64> {
@@ -479,6 +500,16 @@ mod imp {
         // SAFETY: guaranteed by the caller.
         let word = unsafe { AtomicU32::from_ptr(ptr) };
         Some(word.compare_exchange(expected, new, SeqCst, SeqCst).unwrap_or_else(|v| v))
+    }
+
+    /// One atomic load of the word at `ptr` (unchecked on this host).
+    ///
+    /// # Safety
+    /// `ptr` MUST be valid and 4-byte aligned.
+    pub unsafe fn load32(ptr: *const u32) -> Option<u32> {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        // SAFETY: guaranteed by the caller.
+        Some(unsafe { AtomicU32::from_ptr(ptr.cast_mut()) }.load(SeqCst))
     }
 
     pub fn fixup(_pc: u64) -> Option<u64> {
@@ -546,6 +577,20 @@ static ALONE: std::sync::OnceLock<Alone> = std::sync::OnceLock::new();
 /// through `f`, which runs what it is given while no guest code runs.
 pub fn set_alone(f: Alone) {
     let _ = ALONE.set(f);
+}
+
+/// The guest's 32-bit word at `addr`, read in one atomic load (a futex's
+/// word, which other threads change at once): `EFAULT` where it is not
+/// there or not aligned.
+pub fn load_u32(addr: u64) -> Result<u32> {
+    let addr = guest_of(addr);
+    if !addr.is_multiple_of(4) || addr >= 1 << 48 {
+        return Err(errno::EFAULT);
+    }
+    check(valid(addr, 4, false))?;
+    let host = run(addr).0;
+    // SAFETY: an aligned guest word, validated; a fault is recovered.
+    unsafe { imp::load32(host as *const u32) }.ok_or(errno::EFAULT)
 }
 
 /// Atomically set the guest's 32-bit word at `addr` to `new` if it holds
@@ -653,8 +698,13 @@ pub fn zero(addr: u64, len: usize) -> Result<()> {
 pub fn read_cstr(addr: u64, max: usize) -> Result<Vec<u8>> {
     const PAGE: u64 = 4096;
     // Copied a piece at a time, most strings (a path, an argument) in one:
-    // as far as the NUL, not the rest of the page.
+    // as far as the NUL, not the rest of the page. (In unit tests a byte
+    // at a time: their guest strings are the tests' own allocations, and a
+    // piece past one's end would read the heap beside it, freed or not.)
+    #[cfg(not(test))]
     const PIECE: u64 = 256;
+    #[cfg(test)]
+    const PIECE: u64 = 1;
     let mut piece = [0u8; PIECE as usize];
     let mut out = Vec::new();
     let mut at = addr;
@@ -694,11 +744,6 @@ pub fn read_cstr_array(addr: u64, max_each: usize) -> Result<Vec<Vec<u8>>> {
     }
 }
 
-/// A guest `iovec` array of `count` entries at `addr`, with each buffer's
-/// address translated, ready to hand to the host, which writes into the
-/// buffers with `write`. Each buffer needs to be guest memory (`EFAULT`), in
-/// one translated range or none (`EINVAL`: the host is given one address
-/// for it).
 /// The guest buffer of `len` bytes at `base` (written to if `write`) as
 /// a host `iovec`, checked as [`host_iovecs`] checks each of its own.
 /// `base` can be a pointer argument the backend translated already
@@ -745,6 +790,11 @@ fn readable(host: u64, len: u64) -> bool {
 /// The most buffers one vectored call takes (Linux's `UIO_MAXIOV`).
 pub const UIO_MAXIOV: u64 = 1024;
 
+/// A guest `iovec` array of `count` entries at `addr`, with each buffer's
+/// address translated, ready to hand to the host, which writes into the
+/// buffers with `write`. Each buffer needs to be guest memory (`EFAULT`), in
+/// one translated range or none (`EINVAL`: the host is given one address
+/// for it).
 pub fn host_iovecs(addr: u64, count: u64, write: bool) -> Result<Vec<libc::iovec>> {
     if count > UIO_MAXIOV {
         return Err(errno::EINVAL);

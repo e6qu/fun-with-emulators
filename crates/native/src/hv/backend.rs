@@ -124,10 +124,10 @@ impl Platform for HvPlatform {
 //
 // A process MUST NOT end, or exec, with its VM alive: misusing the
 // framework can bring the machine down (see the safety rules in
-// docs/hypervisor.md). So every way out — exit_group, the
-// last thread's exit, a fatal signal's default action, fwe's own fatal errors
-// and panics, execve — first stops and destroys every vCPU and then the VM,
-// and a host fork, which would copy a VM the child cannot own, is refused.
+// docs/hypervisor.md). So every way out (exit_group, the last thread's
+// exit, a fatal signal's default action, fwe's own fatal errors and panics,
+// execve) first stops and destroys every vCPU and then the VM, and a host
+// fork, which would copy a VM the child cannot own, is refused.
 
 /// Live vCPUs, readable from signal handlers. A slot holds `vcpu + 1`,
 /// [`CREATING`] while its thread makes its vCPU, or 0: a thread takes its
@@ -322,7 +322,7 @@ fn hvf<T>(f: impl FnOnce() -> T) -> T {
     r
 }
 
-// --- Stopping the other vCPUs for a fork ----------------------------------
+// --- Stopping the other vCPUs -----------------------------------------------
 
 /// How many pauses are under way ([`pause_others`]): a fork taking its
 /// snapshot, a copy of memory, an address space shared with other
@@ -333,8 +333,8 @@ static PAUSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::
 static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static PAUSE: (Mutex<()>, std::sync::Condvar) = (Mutex::new(()), std::sync::Condvar::new());
 
-/// Count this thread as running guest code, first waiting out a fork's
-/// snapshot.
+/// Count this thread as running guest code, first waiting out any pause
+/// ([`pause_others`]).
 fn enter_run() {
     use std::sync::atomic::Ordering::SeqCst;
     loop {
@@ -960,10 +960,8 @@ fn start(
     // The guest's pages are Linux's 4 KiB ones: its own page tables say so.
     let page = PAGE;
     let tracer = options.strace;
-    // Hypervisor.framework runs threads of its own, which inherit the mask
-    // of the thread that creates them. With every guest signal blocked
-    // there, the host delivers signals only to the vCPU threads, whose masks
-    // follow the guest's. The mask fwe started with is the guest's own.
+    // The mask fwe started with is the guest's own; [`become_vm_process`]
+    // then blocks every guest signal on this thread.
     let inherited_mask = host::blocked_signals();
     let why = crate::vm_reason(data).unwrap_or_default();
     let unsupported = |e: String| {
@@ -1555,8 +1553,6 @@ fn stale_permissions(esr: u64, far: u64) -> bool {
     true
 }
 
-/// Deliver synchronous fault `sig` at `addr` (an abort's syndrome `esr`,
-/// which its handler's frame holds), or die of it.
 /// The `mrs` instruction a trapped system register access stands for, by
 /// its syndrome's ISS (EC 0x18: Op0, Op2, Op1, CRn, Rt, CRm, and the
 /// direction, 1 a read); 0, no `mrs`, for a write.
@@ -1569,6 +1565,8 @@ fn mrs_of(iss: u64) -> u32 {
     (0xd520_0000 | op0 << 19 | op1 << 16 | crn << 12 | crm << 8 | op2 << 5 | rt) as u32
 }
 
+/// Deliver synchronous fault `sig` at `addr` (an abort's syndrome `esr`,
+/// which its handler's frame holds), or die of it.
 fn fault(regs: &mut Regs, sig: u64, addr: u64, esr: Option<u64>) {
     if kernel().is_none() {
         fatal("fault before the kernel exists");
@@ -1982,9 +1980,8 @@ fn syscall(vcpu: &Vcpu, regs: &mut Regs) {
     // The kernel and the host see host addresses for guest pointers.
     let mask = uaccess::call_pointer_args(n, &args);
     // Guest pointers the host is given are guest memory, or the call fails
-    // with `EFAULT`: the host's
-    // memory behind them is accessible either way (see `mem`). A vfork
-    // child fetches what they reach first.
+    // with `EFAULT`: the host's memory behind them is accessible either way
+    // (see `mem`). A vfork child fetches what they reach first.
     uaccess::clear_host_args();
     for (i, &a) in args.iter().enumerate() {
         if mask & (1 << i) != 0 && a != 0 && !pointer_ok(n, i, &args) {

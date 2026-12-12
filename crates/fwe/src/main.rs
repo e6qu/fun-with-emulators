@@ -66,8 +66,8 @@ options:
                in a VM (see docs/hypervisor.md; Apple Silicon, needs the
                entitlement)
   --vm         run every program in the VM (the hypervisor backend), not
-               only those linked below 4 GiB: for programs that need 4 KiB
-               pages, such as Wine (goes first)
+               only those linked below 4 GiB: for programs that map memory
+               below 4 GiB themselves, such as Wine (goes first)
   --hv-standin run the hypervisor backend on a software stand-in for
                Hypervisor.framework instead of a real VM (for development
                and tests; needs Unicorn; goes first)
@@ -134,7 +134,7 @@ fn main() -> ExitCode {
             _ => break,
         }
     }
-    // Once the stand-in, which can follow it, is known.
+    // Checked after the loop: `--hv-standin` can follow `--vm`.
     if vm {
         if !fwe_native::hv::usable() {
             eprintln!(
@@ -366,9 +366,8 @@ fn main() -> ExitCode {
                     Ok(out) => {
                         use std::io::Write;
                         let _ = std::io::stdout().write_all(&out.stdout);
-                        // The spike itself succeeded; the guest's own status is
-                        // reported in text (it is 42 when the guest ran fully),
-                        // so the process exits 0 for a clean CI assertion.
+                        // The spike succeeded, so fwe exits 0; the guest's
+                        // status (42 when it ran fully) is printed.
                         println!("fwe: hv spike guest exited with status {}", out.exit_code);
                         ExitCode::SUCCESS
                     }
@@ -462,9 +461,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         options.bind_read_only = Some((dir, gvisor::POINT.to_vec()));
-        // A userland's program, found as its session finds it, is given to
-        // runsc by its path in the root, which is runsc's view; runsc runs
-        // as itself, with the session's environment, which it passes on.
+        // A userland's program is given to runsc by its path in the root
+        // (runsc's view); runsc runs as itself, with the session's
+        // environment, which it passes on.
         if session.is_some() {
             options.argv0 = None;
             if let (Some(first), Some(root)) = (guest_args.first_mut(), &options.root)
@@ -480,11 +479,10 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let path = PathBuf::from(&guest_args[0]);
-    // The host display and its authorizations' file: fwe's `DISPLAY` and
-    // `XAUTHORITY`; the Mac's sound server and its cookie's file: fwe's
-    // `PULSE_SERVER` (a Unix socket's) and `PULSE_COOKIE`. For an fwe
-    // re-executed on a guest's program (whose environment is the
-    // guest's), those given.
+    // The host display and sound server and their cookie files: fwe's
+    // `DISPLAY`, `XAUTHORITY`, `PULSE_SERVER` (a Unix socket's) and
+    // `PULSE_COOKIE`, or, for an fwe re-executed on a guest's program (whose
+    // environment is the guest's), those given as options.
     let bytes = |v: Option<OsString>| v.map(|v| v.as_bytes().to_vec());
     let named_pulse = if options.guest_path {
         bytes(host_pulse)
@@ -510,16 +508,13 @@ fn main() -> ExitCode {
     // The guest's environment is fwe's, but for the host display, which
     // the guest knows by its number ([`fwe_kernel::x11`]), and the Mac's
     // sound server, which it knows by the system server's socket
-    // ([`fwe_kernel::pulse`]). The files of the Mac's cookies for them
-    // (`XAUTHORITY`, `PULSE_COOKIE`) are fwe's, which sends their cookies
-    // itself: their paths are the Mac's, which the guest's root does not
-    // have.
-    // With fwe's display, a guest is given it as a Linux session gives its
-    // own: `DISPLAY` `:0`, `WAYLAND_DISPLAY` `wayland-0` and the runtime
-    // directory of its user (root: [`fwe_kernel::host::uid_to_initial`]),
-    // each unless its environment (fwe's, or its userland's) names one;
-    // the runtime directory is made in a root that has none, as
-    // `systemd-logind` makes it.
+    // ([`fwe_kernel::pulse`]). `XAUTHORITY` and `PULSE_COOKIE` are dropped:
+    // fwe sends those cookies itself, and their paths are the Mac's.
+    // With fwe's display, a guest gets what a Linux session gives: `DISPLAY`
+    // `:0`, `WAYLAND_DISPLAY` `wayland-0` and its user's runtime directory
+    // (root: [`fwe_kernel::host::uid_to_initial`]), each unless its
+    // environment names one; the runtime directory is made where missing,
+    // as `systemd-logind` makes it.
     let given = |k: &str| match &session {
         Some(s) => s.env.iter().any(|(n, _)| n == k),
         None => std::env::var_os(k).is_some(),
@@ -527,8 +522,8 @@ fn main() -> ExitCode {
     let display_env: Vec<OsString> = if own_display && !options.guest_path {
         let runtime = fwe_kernel::display::guest_runtime(0);
         if let Some(root) = &options.root {
-            // (`/run/user` searchable by every user, as `systemd-logind`
-            // has it, and the user's own directory theirs alone.)
+            // `/run/user` searchable by every user, the user's own
+            // directory theirs alone, as `systemd-logind` has them.
             use std::os::unix::fs::DirBuilderExt;
             let dir = root.join(std::ffi::OsStr::from_bytes(&runtime[1..]));
             if let Some(users) = dir.parent() {
@@ -600,8 +595,8 @@ fn main() -> ExitCode {
     }
     let env = session_env.unwrap_or(env);
 
-    // runsc's path is the guest's, in its build's mount (after the choices
-    // above, which take a re-executed fwe's program path as theirs).
+    // runsc's path is the guest's, in its build's mount (set after the
+    // choices above, which read `guest_path` as a re-executed fwe's).
     if in_gvisor.is_some() {
         options.guest_path = true;
     }
@@ -637,13 +632,12 @@ fn open_userland(dir: &std::path::Path) -> Result<userland::Userland, String> {
 #[cfg(target_os = "macos")]
 const HOST_ALLOCATOR: &str = "--host-allocator";
 
-/// fwe's process with macOS's allocator kept out of the guest's room
+/// Keeps macOS's allocator out of the guest's room
 /// ([`fwe_kernel::room::ALLOCATOR_BAND`]): when the host's allocator has
-/// reserved part of it as the process started, fwe starts again in its
-/// place under [`fwe_kernel::room::HOST_ALLOCATOR_ENV`], put first in the
-/// environment and taken out of the guest's. Whether the environment's
-/// first entry is fwe's ([`HOST_ALLOCATOR`] given, and taken out of
-/// `args`).
+/// reserved part of it at start, fwe re-executes itself under
+/// [`fwe_kernel::room::HOST_ALLOCATOR_ENV`], put first in the environment
+/// and taken out of the guest's. Returns whether the environment's first
+/// entry is fwe's ([`HOST_ALLOCATOR`] given, and taken out of `args`).
 #[cfg(target_os = "macos")]
 fn host_allocator(args: &mut Vec<OsString>) -> Result<bool, ExitCode> {
     use fwe_kernel::room::{HOST_ALLOCATOR_ENV, allocator_band_taken};

@@ -4,26 +4,30 @@ The container, debugger, Wine, JDK, display and benchmark tests, and
 those of language runtimes that make code as they run, use Alpine Linux.
 Its `aarch64` programs are built position-independent (GCC's own
 compilers and SBCL aside), so they run in fwe's native backend; Debian's
-podman, containerd and runc are not, and need the VM. Nothing is
-vendored here.
+podman, containerd and runc are not, and need the VM.
 
 ## Fetched, not vendored
 
-Each file in `fetch/` lists what one test downloads from
-`https://dl-cdn.alpinelinux.org/alpine/`: a path under that URL and the
-file's SHA-256. The test checks each checksum, unpacks the files in order
-into its root filesystem and caches them under `target/fetched-packages`
-(`FWE_FETCH_CACHE` overrides it; CI caches it). Alpine 3.20 is past its
-end of life, so its files do not change; 3.24 and 3.25 are supported, and
-a package rebuilt there fails its checksum.
+Each file in `fetch/` lists what one test (or `tools/gvisor/build.py`)
+downloads from `https://dl-cdn.alpinelinux.org/alpine/`: a path under
+that URL and the file's SHA-256. The test checks each checksum, unpacks
+the files in order into its root filesystem and caches them under
+`target/fetched-packages` (`FWE_FETCH_CACHE` overrides it; CI caches
+it, carrying earlier caches' files forward). Alpine 3.20 is past its end
+of life, so its files do not change; 3.24 and 3.25 are supported, and
+their mirror keeps only each package's latest build:
+`python3 tools/alpine-pins.py` lists the pins it has replaced, and
+`--update` repins them, reporting a dependency a new build has that the
+manifest lacks.
 
 | Manifest | Contents | Size |
 | --- | --- | --- |
 | `fetch/crun.txt` | The 3.20.10 minirootfs (the root filesystem of the standard `alpine` image, used both as the test's root and as the container's image), crun 1.17, libcap, libseccomp and yajl | 4 MB |
-| `fetch/podman.txt` | The minirootfs (the test's root, and the one layer of the `alpine` image the test builds an OCI archive of), podman 5.2.5, conmon, crun, netavark, containers-common, catatonit and their libraries (gpgme, libassuan, libgpg-error, sqlite, glib, pcre2, libintl, libgcc, libcap, libseccomp, yajl) | 22 MB |
+| `fetch/podman.txt` | The 3.24.4 minirootfs (the test's root, and the one layer of the `alpine` image the test builds an OCI archive of), podman 5.8, conmon, crun, netavark with aardvark-dns and nftables, iproute2, passt, containers-common, catatonit, shadow-subids (`newuidmap`, `newgidmap`), and their libraries (gpgme with GnuPG, glib, sqlite, libseccomp, libcap, GnuTLS, libldap and others) | 36 MB |
 | `fetch/containerd.txt` | The minirootfs (the test's root, and the `alpine` image's layer), containerd 1.7.17 with its runc shim, ctr, runc 1.1.14 and libseccomp | 33 MB |
-| `fetch/docker.txt` | The minirootfs (the test's root, and the `alpine` image's layer), Docker Engine 26.1.5 (`dockerd`), the docker CLI with its buildx 0.14 and Compose 2.27 plugins, containerd 1.7.17, runc 1.1.14, tini, iptables and their libraries (libmnl, libnftnl, libxtables, libseccomp) | 88 MB |
-| `fetch/podman-further.txt` | What `podman.txt` lists, distribution's registry 2.8.3 (`docker-registry`), shadow's `newuidmap`/`newgidmap` with their libraries (shadow-libs, libbsd, libmd, linux-pam, skalibs, utmps), and util-linux 2.40.1's `unshare` with its libraries (util-linux, util-linux-misc, setarch, libblkid, libeconf, libfdisk, libmount, libsmartcols, libuuid, ncurses) | 32 MB |
+| `fetch/docker.txt` | The 3.24.4 minirootfs (the test's root, and the `alpine` image's layer), Docker Engine 29.9 (`dockerd`), the docker CLI with its buildx 0.38 and Compose 5.7 plugins, containerd 2.3, runc 1.4, tini, iptables, iproute2, CA certificates and their libraries (libmnl, libnftnl, libxtables, libseccomp, libcap, libelf, zstd) | 98 MB |
+| `fetch/podman-further.txt` | The 3.20.10 minirootfs, podman 5.2.5, conmon, crun, netavark, containers-common, catatonit and their libraries (gpgme, libassuan, libgpg-error, sqlite, glib, pcre2, libintl, libgcc, libcap, libseccomp, yajl), distribution's registry 2.8.3 (`docker-registry`), shadow's `newuidmap`/`newgidmap` with their libraries (shadow-libs, libbsd, libmd, linux-pam, skalibs, utmps), and util-linux 2.40.1's `unshare` with its libraries (util-linux, util-linux-misc, setarch, libblkid, libeconf, libfdisk, libmount, libsmartcols, libuuid, ncurses) | 36 MB |
+| `fetch/gvisor-cc.txt` | The 3.24.4 minirootfs, clang 22 with LLVM's libraries and linker tools, binutils, musl's and Linux's headers, make and GCC 15 (for its start files and libgcc), with which `tools/gvisor/build.py` builds gVisor's C sidecars under fwe | 175 MB |
 | `fetch/wine.txt` | The 3.24.4 minirootfs (the test's root) and Wine 11.0, its Windows modules ARM64 PE (and its x86 and ARM64EC parts, unused) | 76 MB |
 | `fetch/clang.txt` | The 3.24.4 minirootfs and clang 22 with LLVM's libraries, binutils 2.45, musl's headers, make 4.4 and GCC 15.2 (whose start files and libgcc clang links with; GCC's own compilers are not position-independent and are not run), and their libraries (gmp, mpfr, mpc, isl, jansson, libstdc++, libgcc, libatomic, libgomp, libffi, libxml2, xz, zlib, zstd), for the benchmarks' C build (`tools/bench/run.py`, which also fetches Lua 5.4.7's source from lua.org, MIT) | 170 MB |
 | `fetch/jdk.txt` | The 3.24.4 minirootfs and OpenJDK 25.0.5: the headless runtime (HotSpot, and the module image, the compiler's module among them) and the JDK's tools (`javac`), for the JDK test and the benchmarks' JDK workload (`tools/bench/workloads/jdk`) | 88 MB |
@@ -67,8 +71,7 @@ MIT; simdutf and simdjson Apache-2.0 or MIT; ada (Apache-2.0 or MIT) and
 MPL-2.0; ICU ICU; SBCL its own (public domain and BSD-style); Racket
 Apache-2.0 or MIT; Guile LGPL-3.0-or-later and GPL-3.0-or-later; the
 Boehm GC its own (Boehm-GC); lz4 BSD-2-Clause and GPL-2.0-or-later;
-catatonit
-GPL-2.0-or-later; gpgme LGPL-2.1-or-later and GPL-3.0-or-later; libassuan,
+catatonit GPL-2.0-or-later; gpgme LGPL-2.1-or-later and GPL-3.0-or-later; libassuan,
 glib and libintl LGPL-2.1-or-later; libgpg-error and libgcc
 GPL-2.0-or-later and LGPL-2.1-or-later; sqlite the SQLite blessing; pcre2
 BSD-3-Clause;
@@ -86,6 +89,6 @@ PostgreSQL and libpq the PostgreSQL License; postgresql-common MIT; tzdata
 public domain; libldap OLDAP-2.8; Cyrus SASL BSD-3-Clause-Attribution and
 BSD-4-Clause; liburing LGPL-2.1-or-later or MIT;
 the display and toolkit packages (X11's and Wayland's, Weston, foot, Mesa,
-Vulkan's loader and tools, Tcl/Tk, GTK, Qt, PyQt6 and their libraries) and
-the minirootfs's (BusyBox GPL-2.0-only, musl MIT, and others) their own,
-as each package's metadata records them.
+Vulkan's loader and tools, Tcl/Tk, GTK, Qt, PyQt6 and their libraries),
+the minirootfs's (BusyBox GPL-2.0-only, musl MIT, and others) and every
+other package's their own, as each package's metadata records them.

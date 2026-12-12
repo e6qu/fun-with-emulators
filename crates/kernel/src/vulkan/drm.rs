@@ -194,6 +194,7 @@ mod handles {
         held: i32,
     }
 
+    // fork: taken only under the kernel lock.
     static OPENS: Mutex<BTreeMap<u32, BTreeMap<u32, Buffer>>> = Mutex::new(BTreeMap::new());
 
     pub(super) fn opens() -> std::sync::MutexGuard<'static, BTreeMap<u32, BTreeMap<u32, Buffer>>> {
@@ -349,7 +350,7 @@ fn core(nr: u64) -> Option<(u8, Call)> {
     })
 }
 
-/// Whether `open` may make a call of `flags`, as Linux's
+/// Whether `open` can make a call of `flags`, as Linux's
 /// `drm_ioctl_permit` decides; `admin` is the caller's `CAP_SYS_ADMIN`.
 fn permit(flags: u8, open: Open, admin: bool) -> Result<(), i32> {
     let render = open.kind == Kind::Render;

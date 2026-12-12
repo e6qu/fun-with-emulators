@@ -75,10 +75,22 @@ static void xattrs(void) {
 
 static unsigned word, other;
 
+/* Wakes the main thread's futex_wait: tried until it wakes one (the main
+ * thread is asleep in it), for up to ten seconds; then the word changes.
+ * If none woke, that is said, and a last wake after the change keeps the
+ * main thread from waiting for good. */
 static void *waker(void *arg) {
-    usleep(20000);
+    long woke = 0;
+    for (int i = 0; i < 10000 && woke != 1; i++) {
+        woke = syscall(454, &word, 0xff, 1, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE);
+        if (woke != 1)
+            usleep(1000);
+    }
+    if (woke != 1)
+        printf("futex_wake woke none in 10 s: %ld\n", rc(woke));
     __atomic_store_n(&word, 1, __ATOMIC_SEQ_CST);
-    syscall(454, &word, 0xff, 1, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE);
+    if (woke != 1)
+        syscall(454, &word, 0xff, 1, FUTEX2_SIZE_U32 | FUTEX2_PRIVATE);
     return arg;
 }
 

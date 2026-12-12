@@ -76,9 +76,8 @@ impl Copies {
     }
 
     /// A copy of the chain from `first` on (the guest's, or of these
-    /// copies), keeping the
-    /// structures `keep` allows of the types fwe knows; the copy's first
-    /// structure's address (0 for none).
+    /// copies), keeping the structures `keep` allows of the types fwe knows;
+    /// the copy's first structure's address (0 for none).
     pub fn chain(&mut self, first: u64, keep: impl Fn(u32) -> bool) -> Result<u64, i32> {
         let mut kept = Vec::new();
         let mut at = first;

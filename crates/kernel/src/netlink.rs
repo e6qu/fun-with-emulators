@@ -14,17 +14,15 @@
 //! lists; `RTM_GETROUTE` dumps the namespace's routes or finds the one to
 //! an address ([`crate::routes`]); `RTM_GETNEIGH` the host's neighbours
 //! in the initial namespace, none in one of fwe's; any other request, or
-//! address, is
-//! answered with `EOPNOTSUPP`, as the kernel answers one it has no handler
-//! for.
+//! address, is answered with `EOPNOTSUPP`, as the kernel answers one it has
+//! no handler for.
 //!
 //! In the initial network namespace, whose interfaces are the host's, fwe
 //! describes each of them ([`crate::host::interfaces`], the host's `lo0`
 //! as `lo`) with its addresses, as the interface requests (`SIOCGIFCONF`)
 //! do: bringing `lo` up changes nothing, and any other change is refused
-//! (`EPERM`). Such a socket also
-//! carries what the kernel itself sends it: a message queue's
-//! notification ([`crate::mqueue`]), for which [`bind_for_notify`] gives
+//! (`EPERM`). Such a socket also carries what the kernel itself sends it:
+//! a message queue's notification ([`crate::mqueue`]), for which [`bind_for_notify`] gives
 //! the socket a host address another process can send to.
 //!
 //! A socket's own options (`SOL_NETLINK`) are Linux's, checked as Linux
@@ -318,8 +316,8 @@ fn room(fd: i32, peer: i32) {
 
 /// Give netlink socket `fd` a host address another process can send to,
 /// `path` (a path no other socket is given), unless it has one: the
-/// address it has. A message queue's
-/// notification for the socket is sent there ([`notify`]).
+/// address it has. A message queue's notification for the socket is sent
+/// there ([`notify`]).
 ///
 /// The guest's end of a host socket pair can have no address, so it is
 /// replaced: a new datagram socket bound to `path` takes the descriptor

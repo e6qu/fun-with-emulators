@@ -359,8 +359,8 @@ fn any_poisoned(start: u64, end: u64) -> bool {
     !r.poisoned.is_empty() && r.poisoned.range(..end).next_back().is_some_and(|(_, &e)| e > start)
 }
 
-/// The pieces of the ranges of `set` within `[start, end)`.
-/// The ranges of a set do not overlap ([`add_range`]), so those within it
+/// The pieces of the ranges of `set` within `[start, end)`. The ranges of
+/// a set do not overlap ([`add_range`]), so those within it
 /// are found from its end down, as far as the first that ends at or below
 /// its start: as many looks as there are pieces, whatever the set holds
 /// below. Most often there are none or one, held with no allocation.
@@ -946,8 +946,7 @@ fn foreign(host: u64, len: u64) -> bool {
 }
 
 /// What the host has in `[host, host + len)` (guest `[addr, addr + len)`)
-/// besides the guest's mappings,
-/// for a trace: each piece, its memory tag, and each memory object behind
+/// besides the guest's mappings, for a trace: each piece, its memory tag, and each memory object behind
 /// it (Mach's id, share mode, whether a file backs it); then what the
 /// guest's record holds there, and the address space's group: memory a
 /// member adopted from another without its record would show so.
@@ -1798,7 +1797,8 @@ mod tests {
 /// ranges (its executable segments' without section headers), or `None` if
 /// it is not a readable regular ELF (then the caller translates the whole
 /// mapped region instead), with the file-offset ranges its unwind table says
-/// are code, if it has a usable one. Maps the file to read it, so the guest's file position is untouched.
+/// are code, if it has a usable one. Maps the file to read it, so the
+/// guest's file position is untouched.
 type ExecFile = (Vec<(u64, u64)>, Option<Vec<(u64, u64)>>);
 fn exec_file_ranges(fd: i32, file: Option<crate::prepcache::FileId>) -> Option<ExecFile> {
     if fd < 0 {
@@ -1872,8 +1872,8 @@ pub fn any_views() -> bool {
 
 /// fwe is about to write guest range `[addr, addr + len)` for the guest:
 /// pages of a file view in it become copies of themselves first (see
-/// [`Ranges::file_views`]), as the guest's own write would make them. Cheap where
-/// there are none.
+/// [`Ranges::file_views`]), as the guest's own write would make them. Cheap
+/// where there are none.
 pub fn views_written(addr: u64, len: u64) {
     if len == 0 || !any_views() {
         return;
@@ -2521,9 +2521,9 @@ impl<P: Platform> Kernel<P> {
         }
     }
 
-    /// `remap_file_pages(start, size, prot, pgoff, flags)`, as Linux does it
-    /// since it stopped keeping non-linear mappings: the range of a shared
-    /// file mapping mapped afresh at page `pgoff` of its file.
+    /// `remap_file_pages(start, size, prot, pgoff, flags)`, as Linux
+    /// emulates it without non-linear mappings: the range of a shared file
+    /// mapping mapped afresh at page `pgoff` of its file.
     pub(crate) fn sys_remap_file_pages(
         &mut self,
         start: u64,
@@ -3001,10 +3001,6 @@ fn wire(start: u64, len: u64, on: bool) -> bool {
     all
 }
 
-/// Whether `log` (the bits of a `MAP_HUGE_*` or `SHM_HUGE_*` size, the
-/// size's log2; 0 for the default) names a huge page size arm64 with 4K
-/// pages has: 64K, 2M (the default), 32M or 1G (Linux's
-/// `hstate_sizelog`).
 /// Whether a process with `all` bytes mapped, `data` of them data, can map
 /// `more`, data if `is_data`, within `limits`, counted in pages of
 /// `page` bytes, as Linux's `may_expand_vm`: a soft `RLIMIT_DATA` of 0
@@ -3495,8 +3491,8 @@ impl<P: Platform> Kernel<P> {
                 // rewrite to the file's executable sections, so data mapped into
                 // the same region — the symbol, string and hash tables that a
                 // shared library's code segment can hold, as glibc's `libc.so.6`
-                // does — is left untouched. Without section headers, or for an
-                // anonymous mapping, the whole region is translated as before.
+                // does — is left untouched. An anonymous mapping, or a file
+                // that is not a readable ELF, is translated whole.
                 // File ranges in the mapping, as host addresses.
                 let in_mapping = |ranges: Vec<(u64, u64)>| -> Vec<(u64, u64)> {
                     ranges
@@ -3699,8 +3695,8 @@ impl<P: Platform> Kernel<P> {
         }
         let a = crate::uaccess::g2h(addr) as *mut libc::c_void;
         // Not yet written pages of a file view stay unwritable on the host
-        // (see [`Ranges::file_views`]); made executable, a copy (code is prepared in
-        // place).
+        // (see [`Ranges::file_views`]); made executable, a copy (code is
+        // prepared in place).
         let views: Vec<(u64, u64)> = {
             let len = self.page_up(len);
             lock_ranges()
@@ -3828,8 +3824,8 @@ impl<P: Platform> Kernel<P> {
 
     /// A write the guest made at host address `addr` faulted: if it is a
     /// page of a file view not yet written that the guest can write, the
-    /// page becomes a copy of itself (see [`Ranges::file_views`]), and the write is
-    /// tried again.
+    /// page becomes a copy of itself (see [`Ranges::file_views`]), and the
+    /// write is tried again.
     pub fn view_fault(&mut self, addr: u64) -> bool {
         let held = crate::mmgroup::lock();
         let copied = self.copy_view(addr);
@@ -3992,9 +3988,8 @@ impl<P: Platform> Kernel<P> {
     /// knows (no `MADV_MERGEABLE` without KSM), an aligned start, a range
     /// that does not wrap (`EINVAL`); then each mapping in the range for the
     /// advice: discarding, deactivating or paging out locked memory,
-    /// freeing or wiping on fork memory
-    /// that is not private and anonymous, removing pages of what is not a
-    /// shared file (`EINVAL`). `None` for an empty range (nothing to do),
+    /// freeing or wiping on fork memory that is not private and anonymous,
+    /// removing pages of what is not a shared file (`EINVAL`). `None` for an empty range (nothing to do),
     /// else whether the range has a hole, which fails the call (`ENOMEM`)
     /// once the advice is given to the rest, and the mappings in it.
     fn madvise_check(&self, addr: u64, len: u64, advice: u64) -> Result<Option<Checked>, i32> {

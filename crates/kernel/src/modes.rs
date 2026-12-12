@@ -16,7 +16,6 @@
 //! The no-access-time flag (`FS_NOATIME_FL`) is recorded so too, in
 //! `org.fwe.noatime`, the host's flag marking the file: an open of such a
 //! file reads it as `O_NOATIME` would ([`noatime_fd`]).
-
 //!
 //! A regular file `open` makes is made with its mode itself where the host
 //! enforces it on the owner as Linux does on anyone without root's

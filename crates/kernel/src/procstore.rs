@@ -1,8 +1,7 @@
 //! Where the process records ([`crate::procreg`]) are kept: memory every
-//! fwe process of the user maps, a POSIX shared memory object ([`name`]). A
-//! record read or written is memory read or written, where a file of its
-//! own each cost the host a file's making, opening and removal (tens of
-//! microseconds each, more than the rest of a `fork`).
+//! fwe process of the user maps, a POSIX shared memory object ([`name`]).
+//! A record is memory, not a file: a file's making, opening and removal
+//! cost tens of microseconds each, more than the rest of a `fork`.
 //!
 //! - **Entries**, one for each host pid: a lock, a sequence number (odd
 //!   while the record changes), where the record's bytes are and how many,
@@ -50,7 +49,7 @@ pub mod named;
 const PIDS: usize = 1 << 17;
 /// What an entry holds: a process record, or a process's thread list
 /// ([`crate::thread`]).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Record = 0,
     Threads = 1,
@@ -102,26 +101,38 @@ const END_SET: u32 = 1 << 31;
 
 #[repr(C)]
 struct Ended {
-    /// [`FREE`], [`FILLING`], [`FULL`] or [`TAKING`], and a generation
-    /// above, bumped by every change.
-    state: AtomicU32,
+    /// [`FREE`], [`FILLING`], [`FULL`] or [`TAKING`] in the low byte, a
+    /// generation above it bumped by every change, and in the high half
+    /// the host pid of the process filling or taking it: one killed
+    /// meanwhile never ends that, and its slot is taken back
+    /// ([`put_ended`]).
+    state: AtomicU64,
     pid: AtomicU32,
     start: AtomicU64,
     head: AtomicU32,
     len: AtomicU32,
 }
 
-const FREE: u32 = 0;
-const FILLING: u32 = 1;
-const FULL: u32 = 2;
-const TAKING: u32 = 3;
+const FREE: u64 = 0;
+const FILLING: u64 = 1;
+const FULL: u64 = 2;
+const TAKING: u64 = 3;
 
-fn st(state: u32) -> u32 {
+fn st(state: u64) -> u64 {
     state & 0xff
 }
 
-fn next(state: u32, st: u32) -> u32 {
-    (state.wrapping_add(0x100) & !0xff) | st
+/// `state` moved on to `st`, with this process as its writer.
+fn next(state: u64, st: u64) -> u64 {
+    (state.wrapping_add(0x100) & 0xffff_ff00)
+        | st
+        | u64::from(crate::host::pid().get() as u32) << 32
+}
+
+/// Whether the process that left an ended-account slot in `state` filling
+/// or taking it is gone: killed meanwhile, it never ends that.
+fn writer_gone(state: u64) -> bool {
+    HostPid::new((state >> 32) as i32).is_some_and(|p| !crate::host::probe(p).exists())
 }
 
 /// Counts every fwe process shares ([`count`]), first in the store.
@@ -163,9 +174,9 @@ const USER_TEMP_AT: usize = HWCAP_AT + 32;
 const USER_TEMP_MAX: usize = 1024;
 /// Each pid's line: its entries, one of each kind, then its busy mark
 /// ([`Busy`]), its entry mark ([`entered`]), its tasks words
-/// ([`user_tasks`]) and its go word ([`let_child_go`]). A process just forked, whose every page touched is
-/// a fault, and its parent, which writes for it, find them all on one
-/// page (a line never straddles two).
+/// ([`user_tasks`]) and its go word ([`let_child_go`]). A process just
+/// forked, whose every page touched is a fault, and its parent, which
+/// writes for it, find them all on one page (a line never straddles two).
 const LINE: usize = 256;
 const LINE_BUSY: usize = KINDS * size_of::<Entry>();
 const LINE_ENTERED: usize = LINE_BUSY + 8;
@@ -240,8 +251,10 @@ pub enum Area {
     ThreadNice = 6,
     /// Locks of address spaces processes share ([`crate::mmgroup`]).
     MmGroups = 7,
+    /// Locks of pty masters' reads ([`crate::pty::read`]).
+    PtyReads = 8,
 }
-const AREAS: usize = 8;
+const AREAS: usize = 9;
 
 /// Each area's size in bytes.
 const AREA_BYTES: [usize; AREAS] = [
@@ -253,6 +266,7 @@ const AREA_BYTES: [usize; AREAS] = [
     0,
     crate::thread::NICE_BYTES,
     crate::mmgroup::LOCK_BYTES,
+    crate::pty::LOCK_BYTES,
 ];
 
 /// Shared futexes' table: the host's futexes on Linux need none.
@@ -405,11 +419,10 @@ pub fn init() {
 
 /// While one lives, the calling thread, if it is its process's main
 /// thread, is in fwe's own work (a shared record read, or written under
-/// its lock), which the host can make it wait for, as a Linux thread
-/// doing its kernel's work is not asleep in a wait of the guest's:
-/// `/proc` shows it running ([`Busy`]), where a program waiting for it
-/// to sleep (in a semaphore wait it is on its way to, say) would take a
-/// host wait of fwe's for that.
+/// its lock), where the host can make it wait. `/proc` shows it running,
+/// as Linux shows a thread doing kernel work: a program waiting for it to
+/// sleep (in a semaphore wait, say) would otherwise take a host wait of
+/// fwe's for the guest's.
 ///
 /// fwe's own sleeps and waits take one ([`Busy::sleep`],
 /// [`crate::shared::busy_wait_word`]); the guest's own are
@@ -562,6 +575,7 @@ pub fn holds_child(child: HostPid) -> bool {
 )]
 pub fn let_child_go(child: HostPid, token: u64, wrote: bool) {
     let Some(w) = go_word(child) else { return };
+    crate::inject::point();
     let state = if wrote { GO_WROTE } else { GO_GO };
     if w.swap(token << 2 | state, SeqCst) == token << 2 | GO_WAITING {
         wake_all64(w);
@@ -1432,13 +1446,21 @@ pub(crate) fn hold_word(word: &'static AtomicU32) -> (Held, bool) {
     let me = crate::host::pid().get() as u32;
     loop {
         let holding = Holding::enter();
+        crate::inject::point();
         match word.compare_exchange(0, me, SeqCst, SeqCst) {
             Ok(_) => return (Held { word, _holding: holding }, false),
             Err(holder) => {
                 // Gone, or a zombie (it died holding the lock): taken over.
-                let live = HostPid::new(holder as i32)
-                    .and_then(crate::procreg::host_info)
-                    .is_some_and(|(_, _, z)| !z);
+                // So is one this process's pid names while none of its
+                // threads holds or takes a lock but this one: an earlier
+                // process of its pid died holding it.
+                let live = if holder == me {
+                    HOLDING.load(SeqCst) > 1
+                } else {
+                    HostPid::new(holder as i32)
+                        .and_then(crate::procreg::host_info)
+                        .is_some_and(|(_, _, z)| !z)
+                };
                 if !live && word.compare_exchange(holder, me, SeqCst, SeqCst).is_ok() {
                     return (Held { word, _holding: holding }, true);
                 }
@@ -1568,9 +1590,67 @@ fn replace(e: &Entry, head: u32, len: u32) -> (u32, u32) {
     let _holding = Holding::enter();
     let odd = e.seq.load(SeqCst) | 1;
     e.seq.store(odd, SeqCst);
+    crate::inject::point();
     let old = (e.head.swap(head, SeqCst), e.len.swap(len, SeqCst));
     e.seq.store(odd.wrapping_add(1), SeqCst);
     old
+}
+
+/// The store as it stands, for a test's report of a hang or failure
+/// (`fwe --probe records`): each pid's record and entries (a write under
+/// way shows its odd sequence), the lock holders, its busy mark, go word
+/// and whether it is to write its own record, and the ended accounts and
+/// area locks held. Read without taking any lock.
+pub fn describe() -> String {
+    use std::fmt::Write;
+    let s = store();
+    let mut out = String::new();
+    for pid in pids() {
+        let Some(e) = s.entry(pid) else { continue };
+        let _ = write!(
+            out,
+            "pid {}: record seq {} len {} lock {} end {:#x} mailbox {}",
+            pid.get(),
+            e.seq.load(SeqCst),
+            e.len.load(SeqCst),
+            e.lock.load(SeqCst),
+            e.end.load(SeqCst),
+            e.mailbox.load(SeqCst)
+        );
+        for kind in Kind::OWN {
+            if let Some(k) = s.entry_of(kind, pid) {
+                let seq = k.seq.load(SeqCst);
+                if seq != 0 || k.len.load(SeqCst) != 0 {
+                    let _ = write!(out, "; {kind:?} seq {seq} len {}", k.len.load(SeqCst));
+                }
+            }
+        }
+        if let Some(b) = busy_word(pid) {
+            let _ = write!(out, "; busy {:#x}", b.load(SeqCst));
+        }
+        if let Some(g) = go_word(pid) {
+            let _ = write!(out, "; go {:#x}", g.load(SeqCst));
+        }
+        if unwritten(pid) {
+            out.push_str("; unwritten");
+        }
+        out.push('\n');
+    }
+    for i in 0..AREAS {
+        let holder = s.at::<AtomicU32>(AREA_LOCKS_AT + i * 64).load(SeqCst);
+        if holder != 0 {
+            let _ = writeln!(out, "area lock {i} held by {holder}");
+        }
+    }
+    let kept = s.ended_kept().load(SeqCst);
+    let mut busy = 0;
+    for i in 0..ENDED {
+        if matches!(st(s.ended(i).state.load(SeqCst)), FILLING | TAKING) {
+            busy += 1;
+        }
+    }
+    let _ = writeln!(out, "ended accounts kept {kept}, being filled or taken {busy}");
+    out
 }
 
 /// Every host pid with a record, or to write one ([`mark_unwritten`]).
@@ -1619,7 +1699,16 @@ pub fn put_ended(pid: HostPid, start: u64, bytes: &[u8]) {
     let head = s.write_chain(bytes);
     for i in 0..ENDED {
         let slot = s.ended(i);
-        let cur = slot.state.load(SeqCst);
+        let mut cur = slot.state.load(SeqCst);
+        // One a process killed as it filled or took it left: free again
+        // (its account's blocks, which it might not have named, are lost).
+        if matches!(st(cur), FILLING | TAKING)
+            && writer_gone(cur)
+            && slot.state.compare_exchange(cur, next(cur, FREE), SeqCst, SeqCst).is_ok()
+        {
+            s.ended_kept().fetch_sub(1, SeqCst);
+            cur = next(cur, FREE);
+        }
         if st(cur) != FREE {
             continue;
         }

@@ -17,14 +17,13 @@
 //!   opened it first. Each process keeps the serial of each number it
 //!   holds ([`HELD`]).
 //! - **Before a call** ([`crate::Kernel::fds_before`], which the backend
-//!   runs through [`crate::klock::KernelLock::before_call`] before any
-//!   call, the ones it runs without the kernel lock too): if the
-//!   record changed, a copy whose number another process closed or reused
-//!   is closed here; then each argument that names a descriptor
-//!   ([`fwe_abi::fdargs`]) open in the table and not held here, and each
-//!   descriptor in a `poll`, `ppoll`,
-//!   `pselect6` set and a `sendmsg`'s `SCM_RIGHTS`, is fetched from a
-//!   process that holds it: its [server](serve) sends it as a Unix socket
+//!   runs through [`crate::klock::KernelLock::before_call`] before every
+//!   call, with or without the kernel lock): if the record changed, a copy
+//!   whose number another process closed or reused is closed here; then
+//!   each argument that names a descriptor ([`fwe_abi::fdargs`]) open in
+//!   the table and not held here, and each descriptor in a `poll`,
+//!   `ppoll`, `pselect6` set and a `sendmsg`'s `SCM_RIGHTS`, is fetched
+//!   from a process that holds it: its [server](serve) sends it as a Unix socket
 //!   passes one ([`crate::scm`], with what fwe keeps for it), and it is put
 //!   at its number.
 //! - **After a call** ([`crate::Kernel::fds_after`]): each descriptor it
@@ -217,6 +216,7 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The record's generation this process last brought its copies to.
 static SEEN: AtomicU64 = AtomicU64::new(0);
 /// The numbers whose descriptors this process holds, with their serials.
+// fork: taken outside the kernel lock only under `fdtable::NUMBERS`, which a fork holds.
 static HELD: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
 /// Descriptors another process handed this one as it ended, to take in
 /// and put at their numbers at the next call: `(number, serial, the host
@@ -264,6 +264,7 @@ pub(crate) fn closing(fd: i32) {
 /// The close-on-exec flag this process's copy of each number it holds was
 /// last given from the table, with the serial it was for: only a flag the
 /// table changed since costs a host call ([`Kernel::fds_sync`]).
+// fork: taken only under the kernel lock.
 static CLOEXEC_SET: Mutex<BTreeMap<i32, (u64, bool)>> = Mutex::new(BTreeMap::new());
 
 fn set(r: Option<Arc<Record<Table>>>) {
@@ -489,6 +490,23 @@ fn sending_socket() -> Result<i32, i32> {
 /// Send datagram `data`, with host control data `ctl`, on socket `s` to
 /// the socket at `path`.
 fn send_on(s: i32, path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), i32> {
+    // A receiver whose queue is full (`ENOBUFS` on the host) is behind,
+    // not gone: sent again once it has taken some (its server thread reads
+    // on). Any other failure is a member gone (`ESRCH`).
+    loop {
+        match send_once(s, path, data, ctl) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.is(libc::ENOBUFS) || e.is(libc::EAGAIN) || e.is(libc::EINTR) => {
+                // SAFETY: a plain host call.
+                unsafe { libc::sched_yield() };
+            }
+            Err(_) => return Err(errno::ESRCH),
+        }
+    }
+}
+
+/// [`send_on`]'s one try: the host's errno if it failed.
+fn send_once(s: i32, path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), crate::host::HostErrno> {
     let r = crate::net::at_unix_path(path, |a, l| {
         let mut iov =
             libc::iovec { iov_base: data.as_ptr() as *mut libc::c_void, iov_len: data.len() };
@@ -507,7 +525,8 @@ fn send_on(s: i32, path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), i32> {
     });
     match r {
         Ok(n) if n >= 0 => Ok(()),
-        _ => Err(errno::ESRCH),
+        Ok(_) => Err(crate::host::last_errno()),
+        Err(_) => Err(crate::host::HostErrno::new(libc::ENAMETOOLONG)),
     }
 }
 
@@ -742,8 +761,8 @@ fn host_stopped(from: Member) -> bool {
 }
 
 /// Hand this process's copy of number `n` (serial `serial`) to process
-/// `to`, as this one leaves the table: queued at its server, which takes it in when it
-/// next reads (never waited for: `to` can be stopped).
+/// `to`, as this one leaves the table: queued at its server, which takes
+/// it in when it next reads (never waited for: `to` can be stopped).
 fn hand_over(to: Member, n: i32, serial: u64) -> Result<(), i32> {
     let path = crate::signote::service_path(to.0).ok_or(errno::ESRCH)?;
     let p = scm::prepare(&[n], None, scm::Peer::Fwe)?;
@@ -1037,14 +1056,13 @@ impl<P: Platform> Kernel<P> {
     /// number: whether it is held now. Bounded: the server reads what is
     /// queued at once, unless what was sent never came.
     fn fds_await_adopted(&mut self, r: &Record<Table>, n: i32, serial: u64) -> bool {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        // However long a busy host keeps this process's server from it: the
+        // record names this process its holder only once the hand-over was
+        // sent, so it is in the server's queue, and the server, which lives
+        // as long as the process, takes it in.
         let mut a = adopted();
         while !a.iter().any(|(an, s, _)| *an == n && *s == serial) {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
-                return false;
-            }
-            a = ADOPTED_CAME.wait_timeout(a, left).unwrap_or_else(|e| e.into_inner()).0;
+            a = ADOPTED_CAME.wait(a).unwrap_or_else(|e| e.into_inner());
         }
         drop(a);
         self.fds_sync(r);
@@ -1091,6 +1109,11 @@ impl<P: Platform> Kernel<P> {
             }
             crate::procstore::Busy::new().sleep(std::time::Duration::from_millis(20));
         }
+        if !gone.is_empty() {
+            crate::trace::note(&format!(
+                "descriptor table: {n}'s holders {gone:?} gone, the descriptor forgotten"
+            ));
+        }
         self.fds_forget(r, n, x.serial, &gone);
     }
 
@@ -1134,7 +1157,7 @@ impl<P: Platform> Kernel<P> {
         let me = me();
         // The processes that held it and are gone (ended by `SIGKILL`) hold
         // it no more; held by none (none left, or this one listed though it
-        // does not hold it), what was open there is.
+        // does not hold it), the number leaves the table.
         let _ = r.update(|t| {
             if let Some(e) = t.open.get_mut(&n)
                 && e.serial == serial
@@ -1299,8 +1322,8 @@ impl<P: Platform> Kernel<P> {
     }
 }
 
-/// This process holds number `n` (serial `serial`) no more: what was open
-/// there is, if no other process holds it.
+/// This process holds number `n` (serial `serial`) no more: the number
+/// leaves the table if no other process holds it.
 fn let_go(r: &Record<Table>, n: i32, serial: u64) {
     let me = me();
     let _ = r.update(|t| {
@@ -1318,9 +1341,8 @@ fn let_go(r: &Record<Table>, n: i32, serial: u64) {
 
 /// This process leaves the table it shares (it ends, execs, or unshares
 /// it): each descriptor no other process holds goes to one that stays, as
-/// Linux's others keep every descriptor of the table. Each is
-/// queued at that process's server before the table lists it as the
-/// holder: a call of its that finds itself listed and the descriptor not
+/// Linux's others keep every descriptor of the table. Each is queued at
+/// that process's server before the table lists it as the holder: a call of its that finds itself listed and the descriptor not
 /// yet taken in waits for its own server to take it in
 /// ([`Kernel::fds_fetch`]), never for this process.
 #[cfg_attr(
@@ -1352,8 +1374,28 @@ fn leave_active() {
         (heir, alone)
     };
     let handed: Vec<(i32, u64)> = match heir {
-        Some(h) => alone.into_iter().filter(|&(n, s)| hand_over(h, n, s).is_ok()).collect(),
-        None => Vec::new(),
+        Some(h) => alone
+            .into_iter()
+            .filter(|&(n, s)| {
+                let r = hand_over(h, n, s);
+                if let Err(e) = r {
+                    crate::trace::note(&format!(
+                        "descriptor table: handing {n} to {} failed ({e})",
+                        h.0
+                    ));
+                }
+                r.is_ok()
+            })
+            .collect(),
+        None => {
+            if !alone.is_empty() {
+                crate::trace::note(&format!(
+                    "descriptor table: no member to hand {} descriptors to",
+                    alone.len()
+                ));
+            }
+            Vec::new()
+        }
     };
     let _ = r.update(|t| {
         t.members.retain(|m| *m != me && alive_kept(*m));
@@ -1387,6 +1429,11 @@ fn leave_active() {
     set(None);
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&RECORD, &ADOPTED]
+}
 #[cfg(test)]
 mod tests {
     use super::*;

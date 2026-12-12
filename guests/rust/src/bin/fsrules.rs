@@ -27,6 +27,7 @@ const SYS_OPEN_BY_HANDLE_AT: i64 = 265;
 const SYS_CAPSET: i64 = 91;
 const SYS_FILE_GETATTR: i64 = 468;
 const SYS_FILE_SETATTR: i64 = 469;
+const SYS_GETTID: i64 = 178;
 
 unsafe extern "C" {
     fn open(p: *const c_char, f: i32, ...) -> i32;
@@ -60,7 +61,6 @@ unsafe extern "C" {
     fn syscall(n: i64, ...) -> i64;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     fn getpid() -> i32;
-    fn usleep(us: u32) -> i32;
     fn pipe(fds: *mut i32) -> i32;
     fn dup(fd: i32) -> i32;
     fn ftruncate(fd: i32, len: i64) -> i32;
@@ -386,10 +386,11 @@ fn read_all(fd: i64) -> String {
 
 /// `open_by_handle_at` opens as `openat` does, in the caller's view: a
 /// file read through its handle; `O_PATH` opens it for nothing but naming
-/// it; `O_DIRECTORY` opens only a directory; a read-only mount refuses writing; a caller without
-/// `CAP_DAC_OVERRIDE` is held to the file's mode; a handle forged for a
-/// host file outside the root (inode `outside`) is stale; and a caller
-/// without `CAP_DAC_READ_SEARCH` may open none.
+/// it; `O_DIRECTORY` opens only a directory; a read-only mount refuses
+/// writing; a caller without `CAP_DAC_OVERRIDE` is held to the file's
+/// mode; a handle forged for a host file outside the root (inode
+/// `outside`) is stale; and a caller without `CAP_DAC_READ_SEARCH` can open
+/// none.
 fn handles_scenario(outside: u64) {
     const MS_RDONLY: u64 = 1;
     const MS_REMOUNT: u64 = 32;
@@ -862,7 +863,7 @@ fn unix_permissions_scenario() {
     let _ = (s, d);
 }
 
-/// A socket is its maker's, every bit allowed: its maker may `fchmod` it,
+/// A socket is its maker's, every bit allowed: its maker can `fchmod` it,
 /// as conmon does before binding its attach socket, and the node bound
 /// for it takes that mode, less the umask.
 fn socket_mode_scenario() {
@@ -906,7 +907,7 @@ fn socket_mode_scenario() {
     });
 }
 
-/// In an overlay's sticky directory, as in any, a user may remove or
+/// In an overlay's sticky directory, as in any, a user can remove or
 /// rename only its own files (or the directory's owner, or root).
 fn overlay_sticky_scenario() {
     const CLONE_NEWNS: i32 = 0x20000;
@@ -1237,11 +1238,31 @@ fn mountinfo_scenario() {
     println!("root's numbers match stat: {}", numbers == format!("{major}:{minor}"));
 }
 
+/// Wait until thread `tid` of this process sleeps in a blocking call, as
+/// its `/proc/self/task/<tid>/stat` shows (state `S`), for up to 10 s;
+/// then fail with what it showed.
+fn thread_asleep(tid: i64) {
+    let at = format!("/proc/self/task/{tid}/stat");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let stat = std::fs::read_to_string(&at).unwrap_or_else(|e| e.to_string());
+        // The state follows the name, in parentheses.
+        if stat.rsplit_once(") ").and_then(|(_, rest)| rest.get(..1)) == Some("S") {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "thread {tid} never waits: {stat:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// Open FIFO `name` from `dir` (`AT_FDCWD` for a path) to read on a thread
 /// of its own, while this thread opens `path` to write: neither open holds
 /// the other up.
 fn meet_at_fifo(dir: i32, name: &'static str, path: &str) -> String {
+    let (tid_tx, tid_rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
+        // SAFETY: a plain call.
+        tid_tx.send(unsafe { syscall(SYS_GETTID) }).unwrap();
         // SAFETY: a NUL-terminated path; waits for a writer.
         let fd = unsafe { openat(dir, c(name).as_ptr(), O_RDONLY) };
         let mut b = [0u8; 2];
@@ -1251,12 +1272,10 @@ fn meet_at_fifo(dir: i32, name: &'static str, path: &str) -> String {
     });
     // The reader waiting, a call of this thread's that takes fwe's lock
     // goes on (were the lock held, it would wait for a writer that never
-    // came).
-    // SAFETY: plain calls; a NUL-terminated path.
-    unsafe {
-        usleep(200_000);
-        mkdir(c(&format!("{path}.made")).as_ptr(), 0o755);
-    }
+    // comes).
+    thread_asleep(tid_rx.recv().unwrap());
+    // SAFETY: a NUL-terminated path.
+    unsafe { mkdir(c(&format!("{path}.made")).as_ptr(), 0o755) };
     // SAFETY: a NUL-terminated path; waits for the reader.
     let w = unsafe { open(c(path).as_ptr(), O_WRONLY) };
     // SAFETY: two bytes.
@@ -1427,7 +1446,7 @@ fn mount_new(kind: &str, at: &str, flags: u64, data: &str) -> String {
 }
 
 /// `fs.protected_symlinks` refuses a trailing link in a sticky directory
-/// anyone may write to, to one who neither owns it nor the directory, and
+/// anyone can write to, to one who neither owns it nor the directory, and
 /// passes a link the path goes through, to `open` and `openat2` alike; a
 /// `nosymfollow` mount's links are followed by neither; `linkat` of a
 /// descriptor's file (`AT_EMPTY_PATH`) stays within its mount and is held
@@ -1437,8 +1456,12 @@ fn link_rules_scenario() {
     const MS_NOSYMFOLLOW: u64 = 256;
     // SAFETY: a plain call.
     unsafe { unshare(CLONE_NEWNS_FLAG) };
-    sysctl("/proc/sys/fs/protected_symlinks", "1");
-    sysctl("/proc/sys/fs/protected_hardlinks", "1");
+    // The settings are every process's: set back as they were at the end.
+    let settings = ["/proc/sys/fs/protected_symlinks", "/proc/sys/fs/protected_hardlinks"];
+    let were = settings.map(|p| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}")));
+    for p in settings {
+        sysctl(p, "1");
+    }
     // SAFETY: NUL-terminated paths.
     unsafe {
         mkdir(c("/tmp/s").as_ptr(), 0o777);
@@ -1495,8 +1518,8 @@ fn link_rules_scenario() {
     // SAFETY: a NUL-terminated path.
     unsafe { chown(c("/tmp/theirs").as_ptr(), 1000, 1000) };
     in_child(|| {
-        // Only `CAP_DAC_READ_SEARCH` (2) left: it may read the file, and
-        // name it by its descriptor, but neither owns it nor may write it.
+        // Only `CAP_DAC_READ_SEARCH` (2) left: it can read the file, and
+        // name it by its descriptor, but neither owns it nor can write it.
         let head = [0x2008_0522u32, 0];
         let data = [4u32, 4, 0, 0, 0, 0];
         // SAFETY: a capability header and two data words.
@@ -1513,6 +1536,9 @@ fn link_rules_scenario() {
             res(by_path.into())
         );
     });
+    for (p, was) in settings.iter().zip(&were) {
+        sysctl(p, was.trim());
+    }
 }
 
 /// A sticky directory's `user.` attributes are its owner's to change
@@ -1947,7 +1973,7 @@ fn names_in(p: &str) -> Vec<String> {
 }
 
 /// A `proc` mount's `hidepid=invisible` hides another user's process from
-/// one who may not trace it (root sees it); `noaccess`, after a remount,
+/// one who cannot trace it (root sees it); `noaccess`, after a remount,
 /// lists it and keeps the reader out of it (`EPERM`); `subset=pid` shows
 /// only the processes; a value Linux refuses is `EINVAL`.
 fn proc_options_scenario() {

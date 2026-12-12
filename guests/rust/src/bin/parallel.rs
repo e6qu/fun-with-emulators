@@ -3,8 +3,9 @@
 //! a pipe's status and block and unblock a signal, over and over, while
 //! one thread changes directory back and forth, another forks children
 //! that ask for their parent and exit, and the main thread signals the
-//! process. Every answer must be one the process could give at that
-//! moment, and every thread must finish. It prints what it observed.
+//! process. It checks that every answer is one the process could give at
+//! that moment and that every thread finishes, and prints what it
+//! observed.
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.
@@ -66,7 +67,7 @@ fn cwd() -> Vec<u8> {
 fn main() {
     let base = std::env::args().nth(1).expect("a directory to work in");
     let (a, b) = (format!("{base}/a\0"), format!("{base}/b\0"));
-    // Each directory as `getcwd` names it (the path given may run through
+    // Each directory as `getcwd` names it (the path given can run through
     // a symbolic link).
     let mut dirs = [Vec::new(), Vec::new()];
     for (d, path) in dirs.iter_mut().zip([&b, &a]) {

@@ -287,12 +287,13 @@ pub(super) struct Cb {
     pub(super) slabs: Vec<Slab>,
     /// Bytes used of the last of `slabs`.
     pub(super) used: u64,
-    /// Whether a render pass instance is being recorded, and each of its
-    /// chains: its first chunk, its last and the records in it.
+    /// Whether a render pass instance is being recorded.
     pub(super) in_pass: bool,
     /// Whether commands are being recorded inside a render pass instance
     /// now (a secondary's, continuing its primary's, are).
     pub(super) inside: bool,
+    /// The instance's chains: each one's first chunk, its last and the
+    /// records in it.
     pub(super) pass: [Option<(usize, usize, usize)>; 3],
     /// A secondary's records, for its primary's pass.
     pub(super) pending: [Vec<Vec<u8>>; 3],
@@ -304,8 +305,10 @@ pub(super) struct Cb {
 pub(super) static DEVICES: ForkRwLock<BTreeMap<u64, Device>> = ForkRwLock::new(BTreeMap::new());
 /// The shader modules of such devices: their fragment entry points with
 /// flat inputs.
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 static MODULES: ForkRwLock<BTreeMap<u64, Vec<String>>> = ForkRwLock::new(BTreeMap::new());
 /// The pipelines fwe rotates the draws of.
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 static PIPELINES: ForkRwLock<BTreeMap<u64, Pipeline>> = ForkRwLock::new(BTreeMap::new());
 /// The guest's buffers of such devices: their device and size.
 pub(super) static BUFFERS: ForkRwLock<BTreeMap<u64, (u64, u64)>> = ForkRwLock::new(BTreeMap::new());
@@ -1556,7 +1559,6 @@ pub(super) fn push(driver: &Driver, cb: u64, chain: Chain, record: &[u8]) -> Res
     Ok(true)
 }
 
-/// Said once on fwe's error output: a draw drawn with the first vertex.
 /// fwe's work before a render pass instance could not be recorded (`e`):
 /// said once, the trace file told each time; the instance's draws in the
 /// last-vertex mode or capturing are drawn as the driver draws them.
@@ -1572,6 +1574,7 @@ fn prologue_failed(e: i32) {
     }
 }
 
+/// Said once on fwe's error output: a draw drawn with the first vertex.
 pub(super) fn say() {
     if !SAID.swap(true, Ordering::Relaxed) {
         eprintln!(

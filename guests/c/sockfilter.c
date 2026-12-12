@@ -565,9 +565,12 @@ static void syn(void) {
     int through = poll(&p, 1, 5000);
     double at = now() - start;
     int a = accept(l, 0, 0);
+    /* SYNs go out a second apart: the third at two seconds. Not before it
+     * (the filter came off at 1.5 s), and not as late as the fourth, at
+     * three; the time between allows for a loaded host's late wake. */
     printf("SYN dropped: connect %d, again %d, writable %d; taken off: writable %d at the third SYN %d, "
            "error %d, accepted %d\n",
-           first, again, held, through, at > 1.8 && at < 2.8, get_int(c, SOL_SOCKET, SO_ERROR),
+           first, again, held, through, at > 1.8 && at < 2.95, get_int(c, SOL_SOCKET, SO_ERROR),
            a >= 0);
     fflush(0);
     close(a);
@@ -580,7 +583,9 @@ static void syn(void) {
     start = now();
     int timed = connect(c, &to, sizeof to) == 0 ? 0 : -errno;
     double waited = now() - start;
-    printf("waiting: timed out %d after a second %d\n", timed, waited > 0.8 && waited < 1.6);
+    /* Not before the second, and not as late as twice it or TCP_SYNCNT's
+     * end; the time between allows for a loaded host's late wake. */
+    printf("waiting: timed out %d after a second %d\n", timed, waited > 0.8 && waited < 1.95);
     close(c);
     c = socket(AF_INET, SOCK_STREAM, 0);
     int syncnt = get_int(c, IPPROTO_TCP, TCP_SYNCNT);

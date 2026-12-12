@@ -10,8 +10,8 @@
 //! exit, an `execve`) the tracee writes its registers, the stop's wait
 //! status and the signal's `siginfo` there, tells its tracer (an entry in
 //! the tracer's inbox, its generation moved, `SIGCHLD` and fwe's wake
-//! signal, which ends a host wait the tracer is in), and waits
-//! for requests: the tracer reads and writes the registers and `siginfo`
+//! signal, which ends a host wait the tracer is in), and waits for
+//! requests: the tracer reads and writes the registers and `siginfo`
 //! in the mailbox itself, and asks the tracee to read or write memory
 //! (`PEEK`/`POKE`) and to go on (`CONT`, `SYSCALL`, `DETACH`, with the
 //! signal to deliver, if any). The tracee is never stopped on the host,
@@ -141,6 +141,9 @@ const W_SIGMASK_SET: usize = 16;
 /// The stop's system call, for `PTRACE_GET_SYSCALL_INFO`: 1 at its entry,
 /// 2 at its exit, 0 for a stop of another kind.
 const W_SYSCALL: usize = 17;
+/// The tracer's start time: with [`W_TRACER`], the process that traces,
+/// not another given its pid since.
+const W_TRACER_START: usize = 18;
 /// Where the `siginfo`, the general registers and the FP registers are
 /// kept, in bytes.
 const SIGINFO_AT: usize = 256;
@@ -235,6 +238,20 @@ fn alive(pid: i32) -> bool {
     HostPid::new(pid).is_some_and(|p| crate::host::probe(p).exists())
 }
 
+/// Whether the tracer mailbox `mb` names lives: the process that began to
+/// trace, not ended (a zombie's tracees are detached, as Linux's tracer
+/// lets them go as it exits) nor another given its pid since.
+fn tracer_alive(mb: &Page) -> bool {
+    let tracer = mb.word(W_TRACER).load(Ordering::Acquire) as i32;
+    tracer > 0
+        && crate::procreg::alive_kept((tracer, mb.word(W_TRACER_START).load(Ordering::Acquire)))
+}
+
+/// This thread's tracer lives ([`tracer_alive`]), as its mailbox names it.
+fn my_tracer_alive() -> bool {
+    open(mailbox_tag(self_id()), None).is_some_and(|mb| tracer_alive(&mb))
+}
+
 /// Host signal `sig` to tracer `tracer` (a pid its tracee keeps).
 fn signal_tracer(tracer: i32, sig: libc::c_int) {
     if let Some(t) = HostPid::new(tracer) {
@@ -297,7 +314,7 @@ pub fn tracer_capable() -> bool {
 /// ended being traced ([`crate::Kernel::resync_if_asked`]).
 static RESYNC: AtomicBool = AtomicBool::new(false);
 
-/// This thread traced (or not any more).
+/// This thread is traced, or not.
 fn set_traced(on: bool) {
     if TRACED.with(|t| t.replace(on)) != on {
         RESYNC.store(true, Ordering::Release);
@@ -367,6 +384,12 @@ fn link(id: i32, proc: i32, tracer: i32) -> Result<Page, i32> {
     for w in FRESH {
         mb.word(w).store(0, Ordering::Release);
     }
+    let start = if tracer == me() {
+        crate::procreg::own_start()
+    } else {
+        HostPid::new(tracer).and_then(crate::procreg::host_info_now).map(|i| i.0)
+    };
+    mb.word(W_TRACER_START).store(start.unwrap_or(0), Ordering::Release);
     mb.word(W_TRACER).store(tracer as u64, Ordering::Release);
     mb.word(W_PROC).store(proc as u64, Ordering::Release);
     let inbox = open(inbox_tag(tracer), Some(tracer)).ok_or(errno::ENOMEM)?;
@@ -400,9 +423,16 @@ pub fn ptracer() -> i32 {
 /// thread's tid), 0 for none: `TracerPid` in `/proc/<pid>/status`.
 pub fn tracer_of(id: i32) -> i32 {
     open(mailbox_tag(id), None)
-        .map(|mb| mb.word(W_TRACER).load(Ordering::Acquire) as i32)
-        .filter(|&t| t > 0 && alive(t))
-        .unwrap_or(0)
+        .filter(tracer_alive)
+        .map_or(0, |mb| mb.word(W_TRACER).load(Ordering::Acquire) as i32)
+}
+
+/// Whether tracee `id` (as [`tracer_of`] names one) is in a ptrace stop,
+/// where it serves its tracer's requests alone.
+pub fn in_stop(id: i32) -> bool {
+    open(mailbox_tag(id), None)
+        .filter(tracer_alive)
+        .is_some_and(|mb| !matches!(mb.word(W_STATE).load(Ordering::Acquire), RUNNING | LISTENING))
 }
 
 /// `PTRACE_TRACEME`: traced by the parent, host process `parent`.
@@ -420,7 +450,7 @@ fn end() {
     SYSCALLS.with(|t| t.set(false));
     let tag = mailbox_tag(self_id());
     match open(tag, None) {
-        Some(mb) if alive(mb.word(W_TRACER).load(Ordering::Acquire) as i32) => {
+        Some(mb) if tracer_alive(&mb) => {
             mb.word(W_STATE).store(GONE, Ordering::Release);
             // A tracer waits for it in its detach ([`detached`]).
             wake_word(mb.word(W_STATE));
@@ -690,7 +720,7 @@ fn traced_ends(status: i32) {
     let parent = unsafe { libc::getppid() };
     // A tracer that is not the parent learns of the end from the
     // mailbox (the parent from the host's `wait`).
-    if (tracer != parent || self_id() != me()) && alive(tracer) {
+    if (tracer != parent || self_id() != me()) && my_tracer_alive() {
         report_end(self_id(), tracer, status);
         set_traced(false);
     } else {
@@ -729,14 +759,20 @@ pub fn exec_state() -> (i32, bool) {
 /// with its mailbox as it was (its options, whether it was seized), and
 /// stopping at system calls if it did (`syscalls`).
 pub fn restore(tracer: i32, syscalls: bool) {
-    if tracer <= 0 || !alive(tracer) {
+    if tracer <= 0 {
         return;
     }
-    if open(mailbox_tag(self_id()), None).is_none() {
-        let _ = begin(tracer);
-    } else {
-        TRACER.with(|t| t.set(tracer));
-        set_traced(true);
+    match open(mailbox_tag(self_id()), None) {
+        // The mailbox as it was names the tracer that began.
+        Some(mb) if tracer_alive(&mb) => {
+            TRACER.with(|t| t.set(tracer));
+            set_traced(true);
+        }
+        Some(_) => return,
+        None if alive(tracer) => {
+            let _ = begin(tracer);
+        }
+        None => return,
     }
     SYSCALLS.with(|t| t.set(syscalls));
 }
@@ -788,7 +824,7 @@ pub fn stop(
         return Resume::Cont(passing);
     };
     let tracer = tracer();
-    if !alive(tracer) {
+    if !tracer_alive(&mb) {
         end();
         return Resume::Cont(passing);
     }
@@ -881,7 +917,7 @@ fn serve(mb: &Page, tracer: i32, regs: &mut crate::Regs, tls: &mut u64, passing:
             // unless its `wait` took the stop, which takes the signal with
             // it (Linux's `wait_task_stopped` clears the code the tracee
             // resumes with).
-            if !alive(tracer) {
+            if !tracer_alive(mb) {
                 let reported = mb.word(W_STATE).load(Ordering::Acquire) == REPORTED;
                 end();
                 break Served::Resume(Resume::Cont(if reported { 0 } else { passing }));
@@ -951,7 +987,7 @@ fn serve(mb: &Page, tracer: i32, regs: &mut crate::Regs, tls: &mut u64, passing:
                 mb.word(W_RESULT).store(0, Ordering::Release);
                 mb.word(W_DONE).store(req, Ordering::Release);
                 wake_word(mb.word(W_DONE));
-                if listen(mb, tracer) {
+                if listen(mb) {
                     if killed() {
                         mb.word(W_STATE).store(RUNNING, Ordering::Release);
                         return Served::Resume(Resume::Cont(0));
@@ -993,8 +1029,9 @@ fn serve(mb: &Page, tracer: i32, regs: &mut crate::Regs, tls: &mut u64, passing:
 /// Stay stopped, listened to (`PTRACE_LISTEN`), until `SIGCONT` (or
 /// `SIGKILL`) comes or the tracer interrupts: true then, false if the
 /// tracer is gone. A `SIGCONT` is looked for among the host's pending
-/// signals ([`crate::host::pending_here`]), and delivered once the stop is over.
-fn listen(mb: &Page, tracer: i32) -> bool {
+/// signals ([`crate::host::pending_here`]), and delivered once the stop is
+/// over.
+fn listen(mb: &Page) -> bool {
     let cont = 1u64 << (fwe_abi::signal::SIGCONT - 1);
     let me = crate::host::pid_now();
     let continues = crate::signote::continued(me);
@@ -1007,7 +1044,7 @@ fn listen(mb: &Page, tracer: i32) -> bool {
         {
             return true;
         }
-        if !alive(tracer) {
+        if !tracer_alive(mb) {
             return false;
         }
         guest_wait_word(mb.word(W_INTERRUPT), 0, Duration::from_millis(20));
@@ -1400,9 +1437,6 @@ pub fn wait_for_stop(seen: u64, slice: Duration) {
     }
 }
 
-/// A stop of a tracee `wanted` accepts (by host pid, or a thread's tid)
-/// not yet reported: its id, wait status and whether it is a thread,
-/// reported now unless `peek`.
 /// A tracee as a tracer's `wait` finds it: its mailbox's id (a thread's
 /// [`crate::ids::Tid`], a process's host pid) and the host process it is
 /// in.
@@ -1427,6 +1461,8 @@ impl Tracee {
     }
 }
 
+/// A stop not yet reported of a tracee `wanted` accepts: the tracee and
+/// the stop's wait status, reported now unless `peek`.
 pub fn take_stop(wanted: impl Fn(Tracee) -> bool, peek: bool) -> Option<(Tracee, i32)> {
     let inbox = open(inbox_tag(me()), None)?;
     for slot in &inbox.0[1..] {
@@ -1593,8 +1629,7 @@ pub fn event_msg(pid: i32) -> Result<u64, i32> {
 /// Whether host process `pid` is traced by any process.
 pub fn is_traced(pid: i32) -> bool {
     // (The process's main thread's mailbox.)
-    open(mailbox_tag(pid), None)
-        .is_some_and(|mb| !ended(&mb) && alive(mb.word(W_TRACER).load(Ordering::Acquire) as i32))
+    open(mailbox_tag(pid), None).is_some_and(|mb| !ended(&mb) && tracer_alive(&mb))
 }
 
 /// Whether this process traces host process `pid`.
@@ -1639,9 +1674,7 @@ pub fn attach_waiting() -> Option<bool> {
         return None;
     }
     let mb = open(mailbox_tag(self_id()), None)?;
-    let tracer = mb.word(W_TRACER).load(Ordering::Acquire) as i32;
-    (tracer > 0 && alive(tracer) && !ended(&mb))
-        .then(|| mb.word(W_SEIZED).load(Ordering::Acquire) == 1)
+    (tracer_alive(&mb) && !ended(&mb)).then(|| mb.word(W_SEIZED).load(Ordering::Acquire) == 1)
 }
 
 /// Whether taking `sig` begins this thread's tracing: a SIGSTOP a tracer
@@ -1655,14 +1688,14 @@ pub fn attached(sig: u64) -> bool {
         return begin_seized();
     }
     let Some(mb) = open(mailbox_tag(self_id()), None) else { return false };
-    let tracer = mb.word(W_TRACER).load(Ordering::Acquire) as i32;
-    if tracer <= 0 || !alive(tracer) {
+    if !tracer_alive(&mb) {
         return false;
     }
     if ended(&mb) {
         return false;
     }
     mb.word(W_PROC).store(me() as u64, Ordering::Release);
+    let tracer = mb.word(W_TRACER).load(Ordering::Acquire) as i32;
     TRACER.with(|t| t.set(tracer));
     SYSCALLS.with(|t| t.set(false));
     set_traced(true);
@@ -1673,12 +1706,11 @@ pub fn attached(sig: u64) -> bool {
 /// on: whether it was.
 fn begin_seized() -> bool {
     let Some(mb) = open(mailbox_tag(self_id()), None) else { return false };
-    let tracer = mb.word(W_TRACER).load(Ordering::Acquire) as i32;
-    if mb.word(W_SEIZED).load(Ordering::Acquire) != 1 || tracer <= 0 || !alive(tracer) || ended(&mb)
-    {
+    if mb.word(W_SEIZED).load(Ordering::Acquire) != 1 || !tracer_alive(&mb) || ended(&mb) {
         return false;
     }
     mb.word(W_PROC).store(me() as u64, Ordering::Release);
+    let tracer = mb.word(W_TRACER).load(Ordering::Acquire) as i32;
     TRACER.with(|t| t.set(tracer));
     SYSCALLS.with(|t| t.set(false));
     set_traced(true);
@@ -1855,8 +1887,9 @@ pub(crate) fn chosen(sig: u64, r: Resume) -> Option<(u64, crate::thread::SigInfo
 }
 
 impl<P: crate::Platform> crate::Kernel<P> {
-    /// Every signal caught on the host while traced, and as before after,
-    /// if a thread began or ended being traced since this was last done.
+    /// Set the host's signal dispositions again if a thread began or ended
+    /// being traced since the last call: every signal is caught on the host
+    /// while any thread is traced.
     pub(crate) fn resync_if_asked(&mut self) {
         if RESYNC.swap(false, Ordering::AcqRel) {
             for sig in 1..=fwe_abi::signal::NSIG {

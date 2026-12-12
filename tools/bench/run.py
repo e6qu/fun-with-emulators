@@ -13,52 +13,50 @@ macOS and natively on Linux.
                  [--linux linux.json] [--history DIR] [--no-build] --out macos.json
         On macOS: BENCH (the Linux build) runs under FWE; NATIVE (the same
         source built for macOS) runs natively; BENCH4K (the Linux build
-        linked for 4 KiB pages) runs under FWE with them, beside NATIVE
-        (MICRO_4K). Lua is built with clang under
-        FWE in an Alpine root (guests/alpine/fetch/clang.txt, fetched into
-        the --cache DIR and unpacked in the --roots DIR, which no cache
-        keeps), and natively with Homebrew's clang of the same release
-        (under PREFIX); the workloads (tools/bench/workloads: Lua,
-        Python, SQLite, git and xz) run under FWE in an Alpine root of those programs
-        (guests/alpine/fetch/workloads.txt) and natively with Homebrew's
-        builds of them, each side's output checked against the other's.
-        `--linux-vm` adds the same benchmarks run in a Linux VM on the
-        same Mac (tools/bench/vm.sh), with fwe's ratio to them; `--fwe-vm`
-        those of a run under fwe's VM backend (`fwe --vm`).
+        linked for 4 KiB pages) runs under FWE beside NATIVE (MICRO_4K).
+        Lua is built with clang under FWE in an Alpine root
+        (guests/alpine/fetch/clang.txt, fetched into the --cache DIR and
+        unpacked in the --roots DIR, which no cache keeps), and natively
+        with Homebrew's clang of the same release (under PREFIX). The
+        workloads (tools/bench/workloads: Lua, Python, SQLite, git and xz)
+        run under FWE in an Alpine root (guests/alpine/fetch/workloads.txt)
+        and natively with Homebrew's builds, each side's output checked
+        against the other's. `--linux-vm` adds the same benchmarks run in a
+        Linux VM on the same Mac (tools/bench/vm.sh), with fwe's ratio to
+        them; `--fwe-vm` those of a run under fwe's VM backend (`fwe --vm`).
         With the Linux results, a table of all three is printed (and
-        appended to $GITHUB_STEP_SUMMARY); with `--history DIR`
-        (tools/bench/history.py's), beside each row the range its ratio
-        to macOS took in earlier runs on main, and which of them held
-        their budgets. `--no-build` leaves the build and
-        the workloads out (Alpine's programs run only in CI). It fails when
-        a figure of fwe's exceeds its budget against macOS's (BUDGETS), its
-        own limit (LIMITS) or its ratio to another of fwe's (RATIOS), or a
-        computing program's share of fwe's its own (SHARE_BUDGETS).
+        appended to $GITHUB_STEP_SUMMARY); `--history DIR`
+        (tools/bench/history.py's) adds beside each row the range of its
+        ratio to macOS in earlier runs on main, and which of them held
+        their budgets. `--no-build` leaves the build and the workloads out
+        (Alpine's programs run only in CI). It fails when a figure of fwe's
+        exceeds its budget against macOS's (BUDGETS), its own limit
+        (LIMITS) or its ratio to another of fwe's (RATIOS), or a computing
+        program's share exceeds its budget (SHARE_BUDGETS).
 
     run.py runsc --runsc DIR --cache DIR --roots DIR [--fwe FWE] [--linux runsc.json]
                  --out runsc.json
         gVisor's runsc (DIR: tools/gvisor/build.py's output) running the
-        JDK workload: Podman runs, with runsc as its runtime, a container
-        whose root is the JDK's Alpine root (`--rootfs`), and in it `javac`
+        JDK workload: Podman, with runsc as its runtime, runs a container
+        whose root is the JDK's Alpine root (`--rootfs`), in which `javac`
         compiles the application and `java` runs it. On arm64 Linux
-        natively (as root: `sudo podman`), with upstream runsc; with FWE,
-        under fwe in an Alpine root of Podman's, with runsc's port to 16
-        KiB pages, and with the Linux results, a table of the two. A run
-        that fails keeps its output and runsc's logs in
-        bench-runsc-<side>-failed.
+        natively (`sudo podman`) with upstream runsc; with FWE, under fwe
+        in an Alpine root of Podman's with runsc's 16 KiB port, and, given
+        the Linux results, a table of the two. A failed run keeps its
+        output and runsc's logs in bench-runsc-<side>-failed.
 
-The X benchmarks talk to an X server run here (XVFB, an Xvfb), the same
-one for fwe's side and the native one.
+The X benchmarks talk to one X server run here (XVFB, an Xvfb), for
+both fwe's side and the native one.
 
 Each figure is the median of several rounds: the machines are shared, and
-one round sped up or slowed down by them moves the median little. Where
-fwe's rounds and the native ones are taken in turn, the row's ratio, which
-its budget judges, is the median of each round's (fwe's round over the
-native one beside it): a runner whose speed drifts over the run slows
-both sides of a round alike. Such a row takes its least rounds, then more
-until its ratio is known within 5% either way (at 95%, from the rounds'
-order), or its most: a row whose rounds spread takes more. The table
-gives each such row's rounds and how well its ratio is known.
+one round sped up or slowed down moves the median little. Where fwe's
+rounds and the native ones are taken in turn, the row's ratio, which its
+budget judges, is the median of each round's ratio (fwe's round over the
+native one beside it): a runner whose speed drifts slows both sides of a
+round alike. Such a row takes its least rounds, then more until its ratio
+is known within 5% either way (at 95%, from the rounds' order), or its
+most. The table gives each such row's rounds and how well its ratio is
+known.
 """
 
 import argparse
@@ -330,11 +328,6 @@ MICRO_LINUX = [
     ("/proc/self/maps read, 2000 mappings", ["file", "maps", "2000"], "us"),
     # A synthetic file (/proc/self/stat) opened, read whole and closed.
     ("/proc file open+read+close", ["file", "proc", "20000"], "ns"),
-    # Files in memory (fwe's store; Linux's tmpfs), beside the same on the
-    # disk above: a small file's life in /dev/shm, a POSIX shared memory
-    # object's (made, sized to 64 KiB, mapped, written, removed: as
-    # `shm_open` makes one there), and a memfd's (made, 4 KiB written and
-    # read back, closed).
     # TCP between two processes in network namespaces of their own: over
     # a namespace's loopback, and between two namespaces joined through
     # veth pairs and a bridge (ROADMAP.md M8), a byte's round trip and a
@@ -343,6 +336,11 @@ MICRO_LINUX = [
     ("TCP round trip over veth and a bridge", ["net", "veth-rtt", "20000"], "us"),
     ("TCP stream over loopback in a namespace", ["net", "lo-stream", "256"], "us/MiB"),
     ("TCP stream over veth and a bridge", ["net", "veth-stream", "256"], "us/MiB"),
+    # Files in memory (fwe's store; Linux's tmpfs), beside the same on the
+    # disk above: a small file's life in /dev/shm, a POSIX shared memory
+    # object's (made, sized to 64 KiB, mapped, written, removed: as
+    # `shm_open` makes one there), and a memfd's (made, 4 KiB written and
+    # read back, closed).
     ("file's life in /dev/shm", ["mem", "life", "/dev/shm", "3000"], "us"),
     ("shared memory object's life in /dev/shm", ["mem", "segment", "/dev/shm", "3000"], "us"),
     ("memfd's life", ["mem", "memfd", "-", "3000"], "us"),
@@ -372,11 +370,11 @@ MICRO_NATIVE = [
 # starts a fresh fwe, as macOS's libraries work only in a process exec'd
 # since its fork).
 BUDGETS = {
-    # A start on macOS 26 starts fwe twice: the host's allocator there
-    # takes part of the guest's room before fwe runs, so fwe starts again
-    # under the one that does not (`fwe_kernel::room::HOST_ALLOCATOR_ENV`),
-    # about 5 ms. fwe's own start is held at 3x by the row with that
-    # allocator chosen beforehand.
+    # On macOS 26 fwe starts twice: the host's allocator there takes part
+    # of the guest's room before fwe runs, so fwe starts again under the
+    # one that does not (`fwe_kernel::room::HOST_ALLOCATOR_ENV`), about
+    # 5 ms. fwe's own start is held at 3x by the row with that allocator
+    # chosen beforehand.
     "startup (ms)": 4.0,
     "startup, the host's allocator chosen beforehand (ms)": 3.0,
     "getpid (ns)": 1.5,
@@ -388,29 +386,28 @@ BUDGETS = {
     "pread 4 KiB (ns)": 1.5,
     "stat (ns)": 1.5,
     "stat of an absent name (ns)": 1.5,
-    # A lookup through an overlay's layers, each a look in a layer kept in
-    # shared memory where macOS's stat makes one host call (CI measures
+    # A lookup through an overlay's layers looks in each layer, kept in
+    # shared memory, where macOS's stat makes one host call (CI measures
     # 1.8-1.9x).
     "stat through an image's layers (ns)": 2.5,
     # fwe opens a file non-blocking (a FIFO would wait for its other end)
     # and looks at it (`fstat`): two host calls where macOS makes one.
     "open+close (ns)": 1.5,
     # Each guest mapping is made over, and given back as, a place reserved
-    # in the guest's room: two host mappings replaced in a round where
-    # macOS makes one and removes one. A place's host tag, which tells
-    # the room from guest memory, changes only with a new mapping, so no
-    # protection change can stand in for either.
+    # in the guest's room: two host mappings replaced where macOS makes
+    # one and removes one. A place's host tag, which tells the room from
+    # guest memory, changes only with a new mapping, so a protection
+    # change cannot stand in for either.
     "mmap+munmap (ns)": 2.5,
     "thread create+join (us)": 3.0,
     "fork+exit+wait (us)": 2.0,
     "fork+exec+wait (us)": 3.0,
-    # A fault the program's own handler steps past, as a system call is
-    # one: a host signal each way.
+    # A fault the program's own handler steps past, held as a system call
+    # is: a host signal each way.
     "SIGSEGV handled (us)": 2.0,
-    # A small file's life on the disk (made, written, read back, closed,
-    # removed), as a call is; and a file used as shared memory there,
-    # whose life holds a mapping made and let go ("mmap+munmap"'s budget
-    # is 2.5x; CI measures 1.2-1.4x).
+    # A small file's life on the disk, held as a call is; and a file used
+    # as shared memory there, whose life holds a mapping made and let go
+    # ("mmap+munmap"'s budget is 2.5x; CI measures 1.2-1.4x).
     "file's life in /tmp (us)": 1.5,
     "shared memory file's life in /tmp (us)": 2.0,
     # Programs at work that are mostly system calls (a database on disk, a
@@ -422,8 +419,8 @@ BUDGETS = {
     # git runs its commands by fork and exec, as a fork's and an exec's
     # budgets hold them (CI measures 1.2-1.4x).
     "git (s)": 1.5,
-    # Its status in a tree of many files: a stat of each, and git's
-    # threads looking side by side (CI measures 1.4-2.5x, with the runner).
+    # Its status in a tree of many files: a stat of each, from git's
+    # threads side by side (CI measures 1.4-2.5x, by runner).
     "git status in a large tree (ms)": 3.0,
     # A Python's start, its interpreter and modules looked up and mapped
     # (CI measures 1.1-1.5x), and the same start in a container, its root
@@ -432,11 +429,11 @@ BUDGETS = {
     "Python started in a container (ms)": 1.5,
     # JIT runtimes at work (OpenJDK compiling, then running, a
     # multi-threaded application; Node.js and LuaJIT running a script),
-    # against the same releases built for macOS. The JDK's javac makes
-    # about 50,000 blocks of translations, each made on a way out of
-    # translated code into fwe, and Node.js's run is translated as it
-    # goes too: both held at 2x (CI's medians measure 1.1-1.8x and
-    # 1.0-1.7x) until generated code runs as it is (ROADMAP.md M6 PR 3).
+    # against the same releases built for macOS. javac makes about 50,000
+    # translated blocks, each on an exit from translated code into fwe,
+    # and Node.js's run is translated too: both held at 2x (CI's medians:
+    # 1.1-1.8x, 1.0-1.7x) until generated code runs natively (ROADMAP.md
+    # M6 PR 3).
     "JDK (s)": 2.0,
     "Node.js (s)": 2.0,
     "LuaJIT (s)": 1.5,
@@ -452,9 +449,9 @@ BUDGETS = {
     # in fwe's process, against the same program on MoltenVK natively
     # (ROADMAP.md M7 PR 2).
     "vkcube frame (ms)": 1.5,
-    # A submission's round trip waits on the GPU through MoltenVK: the
-    # host's time for the same calls (4.7 host calls a submission on every
-    # runner) moves with the runner, 1.0-1.7x on CI's.
+    # A submission's round trip waits on the GPU through MoltenVK, whose
+    # time for the same host calls (4.7 a submission) moves with the
+    # runner: 1.0-1.7x on CI's.
     "Vulkan submission round trip (us)": 2.0,
     "Vulkan frame made and read (us)": 1.5,
     "Vulkan pass of 100 draws recorded and drawn (us)": 1.5,
@@ -464,15 +461,13 @@ BUDGETS = {
     # macOS, loading a page and decoding and drawing video frames, as a
     # computing workload is; Electron's start-up, as a program's start is.
     # The page load is held at 4x until Chromium's code beyond its stubs'
-    # reach runs natively (ROADMAP.md M6 PR 8): that code, and what it
-    # calls, runs by translation, each process taking the translations
-    # kept by earlier runs as it first reaches them. CI measures 1.2x to
-    # 4.0x on the same code (fwe 1085-2625 ms, macOS 551-1143 ms, each
-    # the best of its rounds, over 13 runs).
+    # reach runs natively (ROADMAP.md M6 PR 8): that code runs by
+    # translation, each process taking the translations earlier runs kept
+    # as it first reaches them. CI measures 1.2-4.0x.
     "Chromium page load (ms)": 4.0,
-    # A video frame is held at 3x as well: fwe takes 1.4-1.8 ms a frame on
-    # every runner, macOS 0.56-1.27 ms by the runner (1.3-2.6x), until
-    # where fwe's time goes is found and cut (ROADMAP.md M6 PR 8).
+    # A video frame is held at 3x until where fwe's time goes is found and
+    # cut (ROADMAP.md M6 PR 8): fwe takes 1.4-1.8 ms a frame on every
+    # runner, macOS 0.56-1.27 ms by runner (1.3-2.6x).
     "Chromium video frame (ms)": 3.0,
     "Electron start-up (ms)": 3.0,
     # Kernel state every process shares, kept in memory as a kernel keeps
@@ -482,21 +477,19 @@ BUDGETS = {
     # Each segment is a host shared memory object of its own (one MIT-SHM
     # shares without a copy, freed when removed): the host's own cycle of
     # one ("POSIX shared memory object made and removed", natively) is
-    # 1.2-1.5x macOS's System V segment, and fwe's four calls' work comes
-    # on top of it (docs/linux-on-macos.md). The ratio moves with the
-    # runner's speed, 2.5-3.1x on CI's runners.
+    # 1.2-1.5x macOS's System V segment, and fwe's four calls come on top
+    # (docs/linux-on-macos.md). CI measures 2.5-3.1x, by runner.
     "System V segment made and removed (ns)": 3.5,
     # A sound stream's latency on the Mac's PulseAudio server ([`sound`]),
     # as a program's system calls are.
     "sound stream latency (ms)": 1.5,
 }
 
-# The most fwe's figure is allowed to be, in the row's own unit: making a
-# translation, which running code natively has no counterpart of (a
-# function made and run: the block made for it, placed and linked). Its
-# first run takes a fault, whose cost moves with the runner: the same
-# build's processes on one of CI's runners measure 1.5-7.6 us, a median
-# of 2.1-2.3 us, against 0.8 us on an M-series Mac outside a VM.
+# The most fwe's figure is allowed to be, in the row's own unit, for what
+# native code has no counterpart of: making a translation (a function made
+# and run: its block made, placed and linked). Its first run takes a
+# fault, whose cost moves with the runner: 1.5-7.6 us on CI's runners
+# (median 2.1-2.3 us), 0.8 us on an M-series Mac outside a VM.
 LIMITS = {
     "JIT code: a function made and run (us)": 4.0,
 }
@@ -512,9 +505,9 @@ RATIOS = {
         ("TCP stream over loopback in a namespace (us/MiB)", 1.5),
 }
 
-# How much longer than its own code fwe is allowed to make a program that
-# computes take: its share ([`pcs`]), all of a run's samples over those in the
-# program's own code. Its time against macOS's stays in the table, but
+# How much longer than its own code fwe is allowed to make a computing
+# program take: its share ([`pcs`]), all of a run's samples over those in
+# the program's own code. Its time against macOS's stays in the table, but
 # that also measures the builds' differences (Alpine's compiler and C
 # library against Homebrew's), not only fwe.
 SHARE = "fwe's share"
@@ -628,9 +621,8 @@ GEARS_CMD = f"DISPLAY=:{GEARS_DISPLAY} exec /usr/bin/glxgears -geometry 300x300+
 
 
 def gears_ms(cmd, env=None):
-    """glxgears' time per frame as `cmd` runs it: it reports its frames
-    every 5 seconds; the second report, the first's taking its start
-    too."""
+    """glxgears' time per frame as `cmd` runs it, from its second
+    5-second report (the first includes its start)."""
     err = tempfile.TemporaryFile()
     p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=err, text=True)
     timer = threading.Timer(120, p.kill)
@@ -655,9 +647,9 @@ def gears_ms(cmd, env=None):
 
 
 def gears_fwe(a, fwe, guest_env):
-    """glxgears under fwe, on Alpine's Xvfb run by fwe in the same root (a
-    display of the root's own); against the same two programs in a Linux
-    container, there being no macOS build of them."""
+    """glxgears under fwe, on Alpine's Xvfb run by fwe in the same root;
+    compared with the same two programs in a Linux container, as macOS has
+    no build of them."""
     root = alpine_root("display", a.cache, a.roots)
     in_root = guest_env + fwe + ["--root", root]
     x11 = os.path.join(root, "tmp/.X11-unix")
@@ -691,17 +683,16 @@ def gears_fwe(a, fwe, guest_env):
 
 
 VKCUBE = "vkcube frame (ms)"
-# Frames as fast as they are made, not at a display's refresh, of the same
-# size on both sides. (A runner's display paces MoltenVK's frames all the
-# same: natively a frame there is its refresh, 16.7 ms; under fwe the
-# frames are copied to Xvfb, which paces nothing. The same frame's work
-# unpaced on both sides, VK_FRAME, and a submission's round trip,
-# VK_SUBMIT, are what compare the GPU's work.)
+# Frames as fast as they are made, the same size on both sides. A runner's
+# display still paces MoltenVK's frames natively (16.7 ms, its refresh),
+# while under fwe they are copied to Xvfb, which paces nothing: the GPU's
+# work is compared by VK_FRAME (the same frame unpaced on both sides) and
+# VK_SUBMIT (a submission's round trip).
 VKCUBE_ARGS = ["--present_mode", "0", "--width", "300", "--height", "300"]
 # Two runs' frames: their times' difference is the frames' alone.
 VKCUBE_FRAMES = (200, 1200)
 # fwe's Vulkan driver, the guest's only one, on MoltenVK (the native side's
-# driver): fwe's environment and the guest's alike.
+# driver), for fwe's environment and the guest's.
 def gpu_env(brew):
     return ["VK_DRIVER_FILES=/etc/vulkan/icd.d/fwe_icd.aarch64.json",
             "FWE_VULKAN_DRIVER=" + os.path.join(brew, "etc/vulkan/icd.d/MoltenVK_icd.json")]
@@ -838,7 +829,7 @@ def rounds_in_turn(row, ours, theirs, least, most, fmt="{:.4g}"):
     figure) and natively (`theirs`), taken in turn, so both sides see the
     same span of a machine whose speed drifts: `least` of them, then more
     until the median of their ratios is known within [`STEADY`], or there
-    are `most` ([`in_turn`]). A row whose rounds spread so takes more."""
+    are `most` ([`in_turn`])."""
     a, b = [], []
     while len(a) < most:
         a.append(ours())
@@ -1092,7 +1083,11 @@ def macos(a):
     # And a fork's: its steps in fwe, the host's calls and the kernel's
     # work in both processes, under fwe and natively.
     phases("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
+    fork_copies("fork+exit+wait (micro)", fwe + [a.bench, "fork", "50"])
     faulted("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
+    fault_pages("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
+    fault_pages("fork+exit+wait (micro) natively", [a.native, "fork", "300"],
+                execname=os.path.basename(a.native)[:16])
     pcs("fork+exit+wait (micro)", fwe + [a.bench, "fork", "2000"])
     # And an X frame drawn through shared memory: where the program spends
     # its time, under fwe and natively.
@@ -1346,14 +1341,14 @@ def jit_runtime(a, fwe, guest_env, results, name, manifest, program, script, cpu
     """A JIT runtime at work: `program` of Alpine's root `manifest` running
     `script` (tools/bench/workloads) under fwe, and Homebrew's build of the
     same release natively (BREW, by the program's name). Then where its
-    time goes under fwe, by program counter, translated code named by the
-    code cache's map; and the translator's counts, the script run three
-    times into one directory of the blocks made (`FWE_JIT_SEEN`): how many
-    each run made that an earlier one had, of a file's code and generated,
-    the third making none that two earlier made at the same address from
-    the same words, with the same calls into other blocks' words and the
-    same entry (it takes them, kept); then once with its blocks
-    counting their runs (`FWE_JIT_COUNT`)."""
+    time goes under fwe by program counter, translated code named by the
+    code cache's map; and the translator's counts. The script runs three
+    times sharing one directory of blocks made (`FWE_JIT_SEEN`), each run
+    counting the blocks an earlier one made, of a file's code and of
+    generated code: the third makes none that two earlier runs made at the
+    same address from the same words, calls and entry (it takes them from
+    the directory). Then it runs once with its blocks counting their runs
+    (`FWE_JIT_COUNT`)."""
     root = alpine_root(manifest, a.cache, a.roots)
     shutil.copytree(WORKLOADS, os.path.join(root, "tmp/wl"), dirs_exist_ok=True)
     ours = guest_env + fwe + ["--root", root, os.path.join(root, program.lstrip("/")),
@@ -1390,23 +1385,22 @@ def jit_runtime(a, fwe, guest_env, results, name, manifest, program, script, cpu
     shutil.rmtree(seen, ignore_errors=True)
 
 
-# The most seconds one run of a workload is allowed to take: a run that hangs fails
-# the benchmarks with where it is, rather than the job's time limit with
-# nothing.
+# The most seconds one run of a workload is allowed to take: a run that
+# hangs fails the benchmarks saying where it is, rather than the job's time
+# limit saying nothing.
 LIMIT = 300
 
 
 def run_limited(cmd, name, env=None, limit=LIMIT, keep=None):
     """`cmd` run as `subprocess.run` with its output captured as text (in
     environment `env`, or this one's), for at most `limit` seconds. Past
-    them, each of its processes is sampled
-    (`bench-<name>-hung-<pid>.sample`, uploaded with the results; what is
-    on top of its threads' stacks printed), the host's Unix sockets are
-    listed ([`hung_sockets`]), they are ended, `keep` (if given) is handed
-    what they wrote, and the benchmarks fail. Its processes are its
-    descendants and, for a run under
-    fwe, every process of fwe's on its root: a daemon a guest started (a
-    database's server) has left the session and its parent."""
+    them, each of its processes is sampled (`bench-<name>-hung-<pid>.sample`,
+    uploaded with the results; the top of its threads' stacks printed), the
+    host's Unix sockets are listed ([`hung_sockets`]), the processes are
+    ended, `keep` (if given) is handed what they wrote, and the benchmarks
+    fail. Its processes are its descendants and, for a run under fwe, every
+    process of fwe's on its root: a daemon a guest started (a database's
+    server) has left the session and its parent."""
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          errors="replace", start_new_session=True, env=env)
     try:
@@ -1525,9 +1519,9 @@ def logged(cmd, key, name, env=None, root=None):
     """The figure `cmd` (a browser loading one of PAGES) logs on its
     standard error as "fwe-bench KEY <number>" (Chromium writes a page's
     console there with `--enable-logging=stderr`), then the browser's
-    processes ended ([`processes_of`]); and the
-    backends that ran its programs until then, by `FWE_TIMING`'s marks
-    where `env` sets it ([`backends`]). Fails past LIMIT seconds, or on the
+    processes ended ([`processes_of`]); and the backends that ran its
+    programs until then, by `FWE_TIMING`'s marks where `env` sets it
+    ([`backends`]). Fails past LIMIT seconds, or on the
     page's "fwe-bench error"."""
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                          errors="replace", start_new_session=True, env=env)
@@ -1697,8 +1691,8 @@ def sound(a, fwe, results):
     server at the same latency: the latency each reports (its buffer and
     the sink's), and how often it ran dry. The underruns have no budget:
     the server's sink thread, scheduled late, runs a stream dry under fwe
-    and natively alike (on a development Mac, 2 runs of 27 under fwe and 1
-    of 27 natively ran dry once)."""
+    and natively alike (on a development Mac, 2 of 27 runs under fwe and 1
+    of 27 natively)."""
     root = debian_system("sound", a.cache, a.roots)
     frames = 44100 * SOUND_SECS
     tone = b"".join(struct.pack("<hh", v, v) for v in (
@@ -2156,15 +2150,14 @@ def callers(name, cmd, funcs):
 
 def translated(name, jit_map, counts, where):
     """The samples in fwe's translations (`counts`, by program counter),
-    named by the maps of the code cache fwe wrote to directory `jit_map`:
-    by what each word stands for (the program's instruction with its `x16`
-    and `x17` in place or saved, or its `x18` held in `x17`, their save or
-    restore, inside an expansion and of what, a lookup, a way out) and
-    whether it is among a block's hot words or its cold ones, the hottest
-    blocks word by word, by the program's code each block was made from
-    (`where` names its address), and the hottest blocks; and the blocks
-    made, by the program's code, by what ended each, and by how many
-    instructions."""
+    named by the maps of the code cache fwe wrote to directory `jit_map`.
+    Logged by what each word stands for (the program's instruction with its
+    `x16` and `x17` in place or saved, or its `x18` held in `x17`, their
+    save or restore, inside an expansion and of what, a lookup, an exit)
+    and whether it is among a block's hot or cold words; by the program's
+    code each block was made from (`where` names its address); the hottest
+    blocks, word by word; and the blocks made, by the program's code, by
+    what ended each, and by length."""
     # Each block's parts: its hot words (with how many of the program's
     # words it was made from, and the last), and its cold ones.
     parts = []
@@ -2248,11 +2241,10 @@ def pcs(name, cmd, share=False, execname="fwe", jit_map=None):
     fwe's, or a native program's to compare with.
 
     What is mapped where is the first process's ([`host_regions`]), looked
-    at again and again from when it runs `execname` to its end; a sample is
-    named by the latest look that saw its address mapped. One look at one
-    moment would miss what is mapped after it, and a look slower than the
-    program (`vmmap`'s, half a second, against a compile's third) would
-    see nothing.
+    at repeatedly from when it runs `execname` to its end; a sample is
+    named by the latest look that saw its address mapped. One look would
+    miss what is mapped after it, and a look slower than the program
+    (`vmmap`'s half second, against a compile's third) would see nothing.
 
     With `share`, it returns the samples in the program's own code and all
     of them (none when no look saw the process). A sample is fwe's in fwe
@@ -2607,6 +2599,167 @@ def phases(name, cmd):
           file=sys.stderr)
 
 
+def fork_copies(name, cmd):
+    """Run `cmd` (fwe and a program that forks) with `FWE_FORK_COPIES`, and
+    log the pages its fork children copied or made (each a page written
+    after the fork, and a fault), from fwe's `exit: fork copies:` marks:
+    per child, those of fwe's own data by the statics on each (from `nm`),
+    and the others by memory tag. What a fork child writes is what makes
+    its fork cost more than a native one."""
+    exe = next((c for c in cmd if os.path.basename(c) == "fwe" and os.path.isfile(c)), None)
+    r = subprocess.run(cmd, env=dict(os.environ, FWE_TIMING="1", FWE_FORK_COPIES="1"),
+                       capture_output=True, text=True, errors="replace")
+    ours, tags, n = collections.Counter(), collections.Counter(), 0
+    for line in r.stderr.splitlines():
+        m = re.match(r"\[fwe (\d+)\] timing: exit: fork copies: fwe([^;]*)(?:; by tag(.*?))? \+\d+us",
+                     line)
+        if not m:
+            continue
+        n += 1
+        ours.update(int(o, 16) for o in m.group(2).split())
+        for t in (m.group(3) or "").split():
+            tag, k = t.split(":")
+            tags[int(tag)] += int(k)
+    if not n or not exe:
+        print(f"{name}: no fork copies reported", file=sys.stderr)
+        return
+    # fwe's symbols, by address, as offsets from its image (its first
+    # segment's address: the header's).
+    syms = []
+    listed = subprocess.run(["nm", "-n", exe], capture_output=True, text=True, errors="replace")
+    for line in listed.stdout.splitlines():
+        p = line.split(None, 2)
+        if len(p) == 3 and p[1] in "dDbBsS":
+            syms.append((int(p[0], 16) - 0x100000000, rust_name(p[2])))
+    page = 16384
+    parts = []
+    for off, k in sorted(ours.items(), key=lambda kv: -kv[1]):
+        on = [s for a, s in syms if off <= a < off + page]
+        parts.append(f"+{off:#x} {k / n:.1f} ({', '.join(on[:6])}{', ...' if len(on) > 6 else ''})")
+    print(f"{name}: pages each fork child copied or made ({n} children): "
+          f"fwe's data {sum(ours.values()) / n:.1f}: " + "; ".join(parts), file=sys.stderr)
+    print(f"{name}: and by memory tag, per child: "
+          + ", ".join(f"{t}: {k / n:.1f}" for t, k in tags.most_common()), file=sys.stderr)
+
+
+def fault_pages(name, cmd, execname="fwe"):
+    """Run `cmd` (a program that forks, under fwe or natively, its processes
+    named `execname`) with DTrace on the kernel's `vm_fault`, and log the
+    pages its fork children fault on, per child: each a page of the
+    parent's the child touched (a fork child starts with no page mapped),
+    by where it is (the program's own code, by the functions on it, and
+    data, by the statics on it; its stack, `malloc`'s memory, the host
+    libraries, other files and memory) and by how (an instruction fetched,
+    a read, a write). What a fork child touches is what its faults cost.
+    For reading only: a failure is said and the run goes on."""
+    out = trace_file(name, "fault-pages")
+    output = run_output(name, "fault-pages")
+    proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
+                            stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
+    first = proc.pid
+    # A user fault reaches `vm_fault` (or, on some kernels, only its inner
+    # function): both are traced, the function kept apart, and one taken.
+    script = (f'fbt::vm_fault:entry, fbt::vm_fault_internal:entry '
+              f'/execname == "{execname}" && pid != {first}/ '
+              '{ @p[probefunc, arg1 >> 14, arg2 & 7] = count(); } '
+              f'proc:::exit /execname == "{execname}" && pid != {first}/ {{ @kids = count(); }} '
+              'END { printa("p %s %d %d %@d\\n", @p); printa("kids %@d\\n", @kids); }')
+    tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-Z", "-q", "-n", script, "-o", out],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              errors="replace")
+    time.sleep(2)
+    proc.stdin.close()
+    looks = []
+    while proc.poll() is None:
+        if proc_name(proc.pid) == execname:
+            regions = host_regions(proc.pid)
+            if regions and proc.poll() is None and (not looks or looks[-1] != regions):
+                looks.append(regions)
+        time.sleep(0.01)
+    run_ended(name, "fault-pages", proc.wait(timeout=300), output)
+    dtrace = subprocess.run(["pgrep", "-P", str(tracer.pid)], capture_output=True,
+                            text=True).stdout.split()
+    subprocess.run(["sudo", "-n", "kill", "-INT"] + dtrace, capture_output=True)
+    said = tracer.communicate(timeout=60)[0]
+    # (function, page, access) -> faults.
+    pages, kids = collections.Counter(), 0
+    if os.path.exists(out):
+        for line in open(out, errors="replace"):
+            p = line.split()
+            if len(p) == 5 and p[0] == "p":
+                pages[(p[1], int(p[2]), int(p[3]))] += int(p[4])
+            elif len(p) == 2 and p[0] == "kids":
+                kids = int(p[1])
+    funcs = collections.Counter()
+    for (f, _, _), n in pages.items():
+        funcs[f] += n
+    if not funcs or not kids or not looks:
+        print(f"{name}: no faults of fork children traced ({kids} children): "
+              f"{said.strip()[-500:]}", file=sys.stderr)
+        return
+    func = "vm_fault" if funcs["vm_fault"] else "vm_fault_internal"
+    regions = looks[-1]
+    lows = [r[0] for r in regions]
+    exe = next((c for c in cmd if os.path.basename(c)[:16] == execname and os.path.isfile(c)),
+               None)
+    base = next((r[0] for r in regions if os.path.basename(r[2])[:16] == execname), None)
+    page = 16384
+
+    def where(addr):
+        i = bisect.bisect_right(lows, addr) - 1
+        if i < 0 or addr >= regions[i][1]:
+            return "unmapped"
+        start, _, path, tag, prot = regions[i]
+        if os.path.basename(path)[:16] == execname:
+            return "own code" if prot & 4 else "own data"
+        if tag == SHARED_CACHE_TAG:
+            return shared_cache_name(addr).split("+")[0]
+        if path:
+            return os.path.basename(path)
+        if tag == 30:
+            return "stack"
+        if 1 <= tag <= 9:
+            return "malloc"
+        return f"anonymous (tag {tag})"
+
+    how = {4: "fetch", 2: "write"}
+    by, ways, own = collections.Counter(), collections.defaultdict(collections.Counter), {}
+    for (f, pg, access), n in pages.items():
+        if f != func:
+            continue
+        w = where(pg * page)
+        by[w] += n
+        ways[w][next((v for k, v in how.items() if access & k), "read")] += n
+        if w.startswith("own ") and base is not None:
+            own[(w, pg * page - base)] = own.get((w, pg * page - base), 0) + n
+    total = sum(by.values())
+    parts = "; ".join(f"{w} {n / kids:.1f} (" + ", ".join(f"{k} {m / kids:.1f}"
+                                                         for k, m in ways[w].most_common()) + ")"
+                      for w, n in by.most_common(16))
+    print(f"{name}: pages each fork child faulted on ({kids} children, {func}): "
+          f"{total / kids:.1f}: {parts}", file=sys.stderr)
+    if not own or not exe:
+        return
+    # The program's symbols, as offsets from its image (its header's address).
+    syms = {"own code": [], "own data": []}
+    listed = subprocess.run(["nm", "-n", exe], capture_output=True, text=True, errors="replace")
+    for line in listed.stdout.splitlines():
+        p = line.split(None, 2)
+        if len(p) == 3 and p[1] in "tT":
+            syms["own code"].append((int(p[0], 16) - 0x100000000, rust_name(p[2])))
+        elif len(p) == 3 and p[1] in "dDbBsS":
+            syms["own data"].append((int(p[0], 16) - 0x100000000, rust_name(p[2])))
+    for w in ("own code", "own data"):
+        mine = sorted(((off, n) for (k, off), n in own.items() if k == w), key=lambda x: -x[1])
+        listed = []
+        for off, n in mine[:40]:
+            on = [s for a, s in syms[w] if off <= a < off + page]
+            listed.append(f"+{off:#x} {n / kids:.1f} ({', '.join(on[:5])}"
+                          f"{', ...' if len(on) > 5 else ''})")
+        print(f"{name}: its {w} pages, per child ({len(mine)} pages): " + "; ".join(listed),
+              file=sys.stderr)
+
+
 def sampled(name, cmd):
     """Run `cmd` (one fwe process) under macOS's `sample`, and log where
     its time went by the top of the stack: the guest's own code (no
@@ -2687,9 +2840,9 @@ def profile(name, cmd, theirs, fresh, share=False):
         os.makedirs(d)
     mine = pcs(name, cmd, share)
     if share and mine:
-        # A share is a ratio of samples, a second's run some hundreds of
-        # them: more runs, their samples summed, so that it is known to a
-        # hundredth, not to the few hundredths one run's count leaves.
+        # A share is a ratio of samples, and a second's run gives some
+        # hundreds: several runs' samples summed know it to a hundredth, not
+        # to the few hundredths one run leaves.
         own, all_ = mine
         for _ in range(SHARE_RUNS - 1):
             for d in fresh:
@@ -2979,8 +3132,8 @@ def workloads(a, fwe, guest_env, lua_src, results):
     workload(results, "git (s)", *script("git.sh", "/usr/bin/git", brew["git"]), fresh, at,
              rounds=7)
     git_commands(*script("git.sh", "/usr/bin/git", brew["git"]), fresh, root)
-    # `git status` in the workload's repository, again and again: the
-    # command whose share differs most.
+    # `git status` in the workload's repository, repeatedly: one of the two
+    # commands whose share differs most.
     for d in fresh:
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
@@ -2994,7 +3147,7 @@ def workloads(a, fwe, guest_env, lua_src, results):
         subprocess.run(cmd, capture_output=True, check=True)
         print(f"git status {side}: {(time.perf_counter() - t) * 10:.2f} ms each", file=sys.stderr)
     pcs("git status", statuses["fwe"])
-    # Commits, one after another: the command whose share differs most.
+    # Commits, one after another: the other.
     loop = ("cd /tmp/w && i=0; while [ $i -lt 20 ]; do echo $i >> src/lua.c; "
             "/usr/bin/git commit -q -am $i; i=$((i+1)); done")
     pcs("git commit", under("/bin/sh", "-c", loop))
@@ -3138,7 +3291,8 @@ def read_history(path):
     return index
 
 
-# The row of the JDK workload in gVisor, and the longest one run of it is given.
+# The row of the JDK workload in gVisor, and the most seconds one run of it
+# is given.
 RUNSC_ROW = "JDK in gVisor (s)"
 RUNSC_LIMIT = 1800
 

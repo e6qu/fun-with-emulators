@@ -3,12 +3,12 @@
 //! (a child's record); dnotify (two watches signalling one real-time
 //! signal, each carrying its descriptor); real-time signals queued, each
 //! with its value; `file_setattr` and `file_getattr`; the security modules
-//! listed; `sync` and `syncfs`; a trailing slash on a file; and a message
-//! queue's id chosen by `kernel.msg_next_id`; and a child's memory read
-//! and written by its parent (`process_vm_readv`, `process_vm_writev`);
-//! and a Landlock domain that lets a child read under one directory only;
-//! and a port below 1024 on loopback addresses, bound as root. It prints
-//! what it observed.
+//! listed; `sync` and `syncfs`; a trailing slash on a file; a message
+//! queue's id chosen by `kernel.msg_next_id`, in an IPC namespace of its
+//! own; a child's memory read and written by its parent
+//! (`process_vm_readv`, `process_vm_writev`); a Landlock domain that lets a
+//! child read under one directory only; and a port below 1024 on loopback
+//! addresses, bound as root. It prints what it observed.
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.
@@ -23,6 +23,7 @@ const SYS_SYNC: i64 = 81;
 const SYS_ACCT: i64 = 89;
 const SYS_UNSHARE: i64 = 97;
 const CLONE_NEWPID: i64 = 0x2000_0000;
+const CLONE_NEWIPC: i64 = 0x0800_0000;
 const SYS_SYNCFS: i64 = 267;
 const SYS_LSM_LIST_MODULES: i64 = 461;
 const SYS_FILE_GETATTR: i64 = 468;
@@ -154,6 +155,7 @@ extern "C" fn on_dnotify(_: i32, info: *mut SigInfo, _: *mut c_void) {
 }
 
 fn main() {
+    // SAFETY: getpid takes nothing and cannot fail.
     let dir = format!("/tmp/fwe-calls3-{}", unsafe { getpid() });
     std::fs::create_dir_all(&dir).unwrap();
     // SAFETY: plain calls into the C library and the kernel throughout,
@@ -328,7 +330,10 @@ fn main() {
         );
         close(d);
 
-        // A message queue's id, as kernel.msg_next_id asks.
+        // A message queue's id, as kernel.msg_next_id asks, in an IPC
+        // namespace of this process's: the initial one's queues and
+        // setting are every other process's too.
+        assert_eq!(syscall(SYS_UNSHARE, CLONE_NEWIPC), 0, "unshare(CLONE_NEWIPC)");
         std::fs::write("/proc/sys/kernel/msg_next_id", "4242").ok();
         let q = msgget(0x5eed, IPC_CREAT | 0o600);
         let next = std::fs::read_to_string("/proc/sys/kernel/msg_next_id").unwrap_or_default();
@@ -446,15 +451,23 @@ fn main() {
 /// from a child, over IPv4 and IPv6 at once; bound again once closed.
 fn low_port() {
     use std::net::{TcpListener, TcpStream};
-    // One of its own, beside other runs of this guest.
+    // One of its own, beside other runs of this guest: from the one its
+    // pid picks, the first free over both addresses.
     // SAFETY: getpid cannot fail.
-    let port = 200 + (unsafe { getpid() } % 700) as u16;
-    let (v4, v6) = match (TcpListener::bind(("127.0.0.1", port)), TcpListener::bind(("::1", port)))
-    {
-        (Ok(a), Ok(b)) => (a, b),
-        (a, b) => {
-            println!("low port: bind {:?} {:?}", a.err(), b.err());
-            return;
+    let first = (unsafe { getpid() } % 700) as u16;
+    let in_use = |r: &std::io::Result<TcpListener>| {
+        r.as_ref().err().is_none_or(|e| e.kind() == std::io::ErrorKind::AddrInUse)
+    };
+    let mut tried = 0;
+    let (port, v4, v6) = loop {
+        let port = 200 + (first + tried) % 700;
+        match (TcpListener::bind(("127.0.0.1", port)), TcpListener::bind(("::1", port))) {
+            (Ok(a), Ok(b)) => break (port, a, b),
+            (a, b) if tried < 699 && in_use(&a) && in_use(&b) => tried += 1,
+            (a, b) => {
+                println!("low port: bind {:?} {:?}", a.err(), b.err());
+                return;
+            }
         }
     };
     let named = v4.local_addr().map(|a| a.port()).ok() == Some(port)

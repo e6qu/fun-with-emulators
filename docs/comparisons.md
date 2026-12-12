@@ -86,9 +86,8 @@ memory every fwe process maps, with no server process.
 per guest process, and contend with macOS for low addresses: Wine
 reserves them with a preloader before macOS takes them; fwe moves a
 static program linked below 4 GiB whose link kept its relocations, and
-runs any other in its VM backend. fwe also runs Linux's Wine itself, in
-the VM backend (CI's `wine` job), so Windows programs run on fwe through
-Wine as on Linux.
+runs any other in its VM backend. fwe runs Linux's Wine itself in the VM
+backend (CI's `wine` job), so Windows programs run on fwe as on Linux.
 
 ## Linux in a virtual machine
 
@@ -123,12 +122,12 @@ because of file-system performance (Linux programs' many small file
 operations on NTFS through the personality) and the long tail of kernel
 behaviour that is hard to match.
 
-**For fwe.** WSL1's mechanism is fwe's model, and its weakness is the
-risk this design carries: fidelity in the long tail. fwe measures it
-with LTP and with real programs in CI ([README.md](../README.md#status)).
-Its file operations are the host's own calls on APFS, with no
-translation layer of the kind WSL1 had over NTFS, though fwe still
-resolves each path (mounts, overlays, the root).
+**For fwe.** WSL1's mechanism is fwe's model, and its weakness is this
+design's risk: fidelity in the long tail, which fwe measures with LTP
+and real programs in CI ([README.md](../README.md#status)). Its file
+operations are the host's own calls on APFS, with no translation layer
+like WSL1's over NTFS, though fwe still resolves each path (mounts,
+overlays, the root).
 
 ### QEMU and KVM
 
@@ -274,11 +273,9 @@ Valgrind work alike.
 **For fwe.** Running everything from a cache would find every system
 call with certainty, at the cost of a large engine and typically tens of
 percent of speed. fwe does it only for code a program makes at run time
-(a JIT compiler's): when the program jumps there, the block is
-translated into fwe's code cache and run from there, and the program's
-memory stays as it wrote it. Code loaded from files it rewrites in
-place instead, guided by the program's unwind tables and symbols, and
-traps where it cannot rewrite
+(a JIT compiler's), leaving the program's memory as it wrote it. Code
+loaded from files it rewrites in place instead, guided by the program's
+unwind tables and symbols, and traps where it cannot rewrite
 ([linux-on-macos.md](linux-on-macos.md#which-instructions-get-translated-and-how)).
 How its translation and DynamoRIO's, QEMU's, FEX's and Box64's learn
 that code changed and share their code caches is in
@@ -370,10 +367,10 @@ space, and runs no Linux init ([init and services](#init-and-services)).
 
 ## Rebuilding for macOS: Homebrew and Nix
 
-Homebrew and Nix build programs for macOS from source (or install builds
-made so), so they run as macOS programs with no translation at all: the
-fastest way to run what has been ported. Two things cannot be had this
-way: what has not been ported (anything that needs namespaces, cgroups,
+Homebrew and Nix build programs for macOS from source (or install such
+builds), so they run as macOS programs with no translation: the fastest
+way to run what has been ported. Two things cannot be had this way:
+what has not been ported (anything that needs namespaces, cgroups,
 `/proc`, Linux's system calls: container runtimes, much server software,
 Linux-only tools), and a given binary, such as a vendor's build or a
 container image. Nix builds Linux packages on a Mac with a Linux VM (its

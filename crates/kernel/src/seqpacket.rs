@@ -78,6 +78,7 @@ pub fn adopt(fd: i32) {
 
 /// Each socket's lock (by inode), which a thread holds while it takes a
 /// whole message, or sends one.
+// fork: held across a fork by `seqpacket::hold`.
 static LOCKS: Mutex<BTreeMap<u64, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
 
 /// Run a host `fork` (see [`crate::fork_locked`]) with the table of locks
@@ -157,11 +158,11 @@ fn nonblocking(fd: i32, host_flags: i32) -> bool {
 /// whole frame, while there is room for some of it.
 const ROOM_NAP_NS: i64 = 200_000;
 
-/// Wait until `fd` is ready for `events`; `Err` when a signal came first.
+/// Wait until `fd` is ready for `events`; `Err` when a signal for the
+/// guest came first, however soon ([`crate::thread::wait_ready`]).
 fn wait(fd: i32, events: i16) -> Result<(), ()> {
-    let mut p = libc::pollfd { fd, events, revents: 0 };
-    // SAFETY: one valid pollfd.
-    if unsafe { libc::poll(&mut p, 1, -1) } < 0 { Err(()) } else { Ok(()) }
+    let mut p = [libc::pollfd { fd, events, revents: 0 }];
+    crate::thread::wait_ready(&mut p, -1).map(|_| ()).map_err(|_| ())
 }
 
 /// Whether the peer of `fd` has room for `need` more bytes now: what

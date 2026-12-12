@@ -14,16 +14,17 @@
 //! readers count themselves in one of [`SHARDS`] counters, each on a line
 //! of its own and each thread keeping to one, and look at a flag only a
 //! writer sets. A writer takes the writers' mutex, sets the flag and waits
-//! for every counter given to a thread to drain; a reader that finds the flag set steps back
-//! and comes in holding the mutex, and a writer lets the readers waiting
-//! so come in first, and the writers waiting for the mutex, so that no
-//! thread is kept out by others making one exclusive call after another
-//! (the host's mutex goes to whichever thread asks first, often the one
-//! that just let it go). Shared sections are short (no call on this side
-//! waits), so a writer spins. A host `fork` is made holding the lock for
-//! writing; the child clears the counters and the count of waiting
-//! readers, which might hold readers of other threads stepping back
-//! ([`KernelLock::forked_child`]), and lets the mutex go as any other.
+//! for every counter given to a thread to drain; a reader that finds the
+//! flag set steps back and comes in holding the mutex. A writer lets the
+//! readers waiting so, and the writers waiting for the mutex, come in
+//! first, so that no thread is kept out by others making one exclusive
+//! call after another (the host's mutex goes to whichever thread asks
+//! first, often the one that just let it go). Shared sections are short
+//! (no call on this side waits), so a writer spins. A host `fork` is made
+//! holding the lock for writing; the child clears the counters and the
+//! count of waiting readers, which might hold readers of other threads
+//! stepping back ([`KernelLock::forked_child`]), and lets the mutex go as
+//! any other.
 
 use crate::{Kernel, Platform, Regs, thread};
 use std::cell::{Cell, UnsafeCell};

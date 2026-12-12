@@ -1,9 +1,9 @@
 # Vendored musl runtime (test fixture)
 
 An unmodified prebuilt [musl libc](https://musl.libc.org/) for `aarch64`,
-vendored so the end-to-end tests exercise real dynamic linking: a genuine
-dynamic linker loaded, symbols resolved against a shared libc, relocations
-applied. macOS has no musl to build it with.
+vendored so the end-to-end tests exercise real dynamic linking: a real
+dynamic linker loaded, symbols resolved against a shared libc,
+relocations applied. macOS has no musl to build it with.
 
 | File | Purpose |
 | --- | --- |
@@ -18,8 +18,9 @@ Extracted from Alpine Linux 3.21 `aarch64` packages, musl `1.2.5-r12`:
 - `ld-musl-aarch64.so.1` from `musl-1.2.5-r12.apk`
 - `Scrt1.o`, `crti.o`, `crtn.o` from `musl-dev-1.2.5-r12.apk`
 
-from `https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/`. The linker and
-the crt objects come from the same package version so their ABI matches.
+from `https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/`. The
+linker and the crt objects come from the same package version, so their
+ABI matches.
 
 To refresh, download those two `.apk` files (they are `.tar.gz`), extract
 `lib/ld-musl-aarch64.so.1` and `usr/lib/{Scrt1,crti,crtn}.o`, and replace the

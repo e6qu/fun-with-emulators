@@ -1,8 +1,8 @@
 //! Synthetic `/proc` and `/sys` entries.
 //!
-//! The guest's root filesystem has no real `/proc` or `/sys`, so a small set
-//! of the files programs read at startup are generated here. The filesystem
-//! layer consults [`lookup`] before touching the host rootfs.
+//! The guest's root filesystem has no real `/proc` or `/sys`: their files
+//! are generated here. The filesystem layer consults [`lookup`] before
+//! touching the host rootfs.
 
 use crate::syscalls::RELEASE;
 
@@ -515,8 +515,8 @@ pub fn children(path: &[u8]) -> Option<Vec<(Vec<u8>, u8)>> {
 /// `path` (under `/sys`) with the links of fwe's `/sys` on the way to its
 /// last name followed, as Linux's walk follows each (the last is the
 /// caller's to follow or not): `/sys/dev/char/226:128/device` is
-/// `/sys/devices/platform/fwe-gpu`'s path, whose own `drm` directory is then
-/// found.
+/// `/sys/devices/platform/fwe-gpu`'s path, whose own `drm` directory is
+/// then found.
 pub fn through_sys_links(path: &[u8]) -> Vec<u8> {
     let mut p = path.to_vec();
     // Linux's limit of links one walk follows.

@@ -283,6 +283,7 @@ impl Change {
 
 /// The break another member left, for this process's next call to take
 /// ([`take_brk`]).
+// fork: taken by the group's helper only while a member holds the group's lock, which the forker holds.
 static BRK: Mutex<Option<Brk>> = Mutex::new(None);
 
 /// Another member left the break so.

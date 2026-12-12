@@ -48,7 +48,6 @@ impl std::fmt::Display for HostErrno {
     }
 }
 
-/// The calling thread's host `errno`.
 /// The user's home on the Mac, the password database's (fwe's `HOME` can
 /// be the guest's): looked up once, as it is first needed (a request to
 /// the directory service, which takes milliseconds).
@@ -67,6 +66,7 @@ pub fn user_home() -> Option<&'static [u8]> {
     .as_deref()
 }
 
+/// The calling thread's host `errno`.
 pub fn last_errno() -> HostErrno {
     HostErrno(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO))
 }
@@ -355,7 +355,7 @@ pub const WAKE_SIGNAL: libc::c_int = libc::SIGPWR;
 /// its VM alive, so fwe processes are sent this instead (a host signal with
 /// no Linux counterpart): a VM process takes it as the guest's `SIGKILL`,
 /// tearing its VM down before it dies of `SIGKILL`, and a native one
-/// simply dies of `SIGKILL`. Other processes get the real `SIGKILL`.
+/// dies of `SIGKILL`. Other processes get the real `SIGKILL`.
 #[cfg(target_os = "macos")]
 pub const KILL_RELAY: libc::c_int = libc::SIGINFO;
 #[cfg(not(target_os = "macos"))]
@@ -1059,8 +1059,6 @@ pub fn signal_is_ignored(sig: u64) -> bool {
     }
 }
 
-/// Whether the host's `SIGCHLD` action has `SA_NOCLDSTOP` (the guest's
-/// does): no `SIGCHLD` for a child that stops or continues.
 /// This process's parent on the host (none once it is reparented to no
 /// process, which the host never does: launchd's is 1). Async-signal-safe.
 pub fn parent_pid() -> Option<HostPid> {
@@ -1078,6 +1076,8 @@ pub fn sigchld_ignored() -> bool {
     old.sa_sigaction == libc::SIG_IGN
 }
 
+/// Whether the host's `SIGCHLD` action has `SA_NOCLDSTOP` (the guest's
+/// does): no `SIGCHLD` for a child that stops or continues.
 pub fn sigchld_nocldstop() -> bool {
     // SAFETY: zeroed bytes are a valid `sigaction`; the call only reads.
     let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -1426,9 +1426,12 @@ pub fn flock_op_to_host(op: u64) -> Option<libc::c_int> {
 ///
 /// On macOS an `O_CREAT` open fails with `ENOENT` when another process is
 /// unlinking the same name at that moment (SQLite's processes do this to
-/// a `-wal` file as each closes). Linux creates the file instead, and fails
-/// an `O_CREAT` open with `ENOENT` only when the directory itself has been
-/// removed, so the open is retried while the directory still exists.
+/// a `-wal` file as each closes), for as long as the unlinking process
+/// takes, which on a loaded machine is longer than any fixed number of
+/// tries. Linux creates the file instead, and fails an `O_CREAT` open with
+/// `ENOENT` only when the directory itself has been removed or the name is
+/// a symbolic link into a directory that does not exist, so the open is
+/// retried until it succeeds or fails otherwise, or one of those holds.
 ///
 /// # Safety
 /// `dir` is an open directory descriptor.
@@ -1438,11 +1441,16 @@ pub unsafe fn openat(
     flags: libc::c_int,
     mode: libc::c_uint,
 ) -> libc::c_int {
-    let mut tries = 0;
+    let mut tries = 0u32;
     loop {
         // SAFETY: `name` is NUL-terminated; the caller vouches for `dir`.
         let fd = unsafe { libc::openat(dir, name.as_ptr(), flags, mode) };
-        if fd >= 0 || flags & libc::O_CREAT == 0 || !last_errno().is(libc::ENOENT) || tries == 100 {
+        if fd >= 0 || flags & libc::O_CREAT == 0 || !last_errno().is(libc::ENOENT) {
+            if tries > 100 {
+                crate::trace::note(&format!(
+                    "openat({name:?}): O_CREAT's spurious ENOENT for {tries} tries"
+                ));
+            }
             return fd;
         }
         // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
@@ -1452,8 +1460,21 @@ pub unsafe fn openat(
             set_errno(HostErrno::new(libc::ENOENT));
             return -1;
         }
+        // SAFETY: as above, with a NUL-terminated name.
+        let named =
+            unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+        if named == 0 && st.st_mode & libc::S_IFMT == libc::S_IFLNK {
+            // A link whose target's directory is missing: Linux's answer too.
+            set_errno(HostErrno::new(libc::ENOENT));
+            return -1;
+        }
         tries += 1;
-        std::thread::yield_now();
+        if tries < 100 {
+            std::thread::yield_now();
+        } else {
+            // The unlinking process is off the processor: wait for it.
+            crate::procstore::Busy::new().sleep(std::time::Duration::from_millis(1));
+        }
     }
 }
 
@@ -1467,9 +1488,8 @@ pub fn tty_error() -> i64 {
     }
 }
 
-/// A host `struct statfs` in Linux layout. The filesystem type is reported
-/// as ext4, which is what a Linux rootfs would most likely be; the sizes
-/// and counts are the host's.
+/// A host `struct statfs` in Linux layout: the type ext4, a Linux root's
+/// usual one; the sizes and counts the host's.
 #[cfg(target_os = "macos")]
 pub fn statfs_to_linux(s: &libc::statfs) -> fwe_abi::Statfs {
     use fwe_abi::statfs::*;
@@ -1526,7 +1546,7 @@ fn fsid(id: &libc::fsid_t) -> [i32; 2] {
 /// `msync` flags from Linux to host, or `None` for an unknown bit or for
 /// both `MS_ASYNC` and `MS_SYNC`.
 pub fn msync_flags_to_host(flags: u64) -> Option<libc::c_int> {
-    use fwe_abi::statfs::*;
+    use fwe_abi::msync::*;
     if flags & !(MS_ASYNC | MS_INVALIDATE | MS_SYNC) != 0
         || flags & MS_ASYNC != 0 && flags & MS_SYNC != 0
     {
@@ -1543,8 +1563,6 @@ pub fn msync_flags_to_host(flags: u64) -> Option<libc::c_int> {
     Some(h)
 }
 
-/// Seconds since the host booted (macOS's `CLOCK_MONOTONIC` counts sleep,
-/// as Linux's boot-time clock does).
 /// When the host started, in seconds since the epoch (0 if unknown).
 pub fn boot_time() -> u64 {
     #[cfg(target_os = "macos")]
@@ -2040,6 +2058,8 @@ pub fn disk_io(pid: i32) -> (u64, u64) {
     }
 }
 
+/// Seconds since the host booted (macOS's `CLOCK_MONOTONIC` counts sleep,
+/// as Linux's boot-time clock does).
 pub fn uptime() -> f64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: `ts` is a valid out parameter.
@@ -2140,8 +2160,8 @@ pub fn settable_flags_to_host(linux: u64) -> libc::c_int {
 
 /// Translate Linux `open` flags to host flags.
 ///
-/// Symlinks are resolved by the filesystem layer, so the final open always
-/// uses the host `O_NOFOLLOW`. Flags with no host equivalent (`O_PATH`,
+/// The filesystem layer resolves symlinks, so the open always takes the
+/// host's `O_NOFOLLOW`. Flags with no host equivalent (`O_PATH`,
 /// `O_TMPFILE`, `O_DIRECT`, `O_NOATIME`, `O_LARGEFILE`) are dropped.
 pub fn open_flags_to_host(linux: u64) -> libc::c_int {
     let mut f = match linux & fcntl::O_ACCMODE {
@@ -2994,6 +3014,45 @@ mod tests {
         }
         let _ = std::fs::remove_file(&path);
     }
+
+    /// An `O_CREAT` open fails with `ENOENT` only as Linux's does: of a
+    /// symbolic link into a directory that does not exist, or in a removed
+    /// directory. Elsewhere it makes the file, also while other threads
+    /// unlink the name over and over.
+    #[test]
+    fn an_o_creat_open_fails_with_enoent_only_as_linux_does() {
+        use std::os::fd::AsRawFd;
+        let base = std::env::temp_dir().join(format!("fwe-creat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::os::unix::fs::symlink("missing/file", base.join("link")).unwrap();
+        let dir = std::fs::File::open(&base).unwrap();
+        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC;
+        // SAFETY: a live directory and NUL-terminated names.
+        let open = |name: &std::ffi::CStr| unsafe { openat(dir.as_raw_fd(), name, flags, 0o600) };
+        assert_eq!(open(c"link"), -1);
+        assert!(last_errno().is(libc::ENOENT));
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = std::fs::remove_file(base.join("file"));
+                    }
+                });
+            }
+            for _ in 0..2000 {
+                let fd = open(c"file");
+                assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+                // SAFETY: the descriptor just opened.
+                unsafe { libc::close(fd) };
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(open(c"file"), -1);
+        assert!(last_errno().is(libc::ENOENT));
+    }
 }
 
 /// What [`rename_at`] does about a file already at the new name.
@@ -3155,9 +3214,9 @@ pub fn map_shared_guarded(fd: i32, size: usize) -> Result<Guarded, HostErrno> {
 /// back after. A thread `f` creates starts with them all blocked: one of
 /// fwe's own keeps them so (a guest's signal is a guest thread's to take),
 /// and a guest thread takes the guest's mask once its thread-local storage
-/// is made. A signal handled before then would have the host make that
-/// storage in the handler, in `malloc`, which the thread might be in
-/// already, making it for the thread's own first access.
+/// is made: a signal handled before then would have the host make that
+/// storage in the handler, in `malloc`, which the thread might already be
+/// in making it for the thread's own first access.
 pub fn with_signals_blocked<R>(f: impl FnOnce() -> R) -> R {
     let _blocked = MaskGuard::set(&full_sigset());
     f()

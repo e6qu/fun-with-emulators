@@ -2,10 +2,10 @@
 //! cgroup's interface files ([`crate::cgroupfs`]), the user-namespace maps
 //! of `/proc/<pid>` ([`crate::userns`]), a namespace's sysctls
 //! ([`crate::sysctl`]), `/proc/<pid>/oom_score_adj` and `comm`, and the
-//! host and domain names of `/proc/sys/kernel` ([`crate::procpid`]). On Linux each takes one write's bytes, whichever
-//! call makes it (`write`, `writev`, `pwrite64`, `pwritev`, `pwritev2`; C
-//! libraries' buffered output uses `writev`), so every one of those comes
-//! here first.
+//! host and domain names of `/proc/sys/kernel` ([`crate::procpid`]). On
+//! Linux each takes one write's bytes, whichever call makes it (`write`,
+//! `writev`, `pwrite64`, `pwritev`, `pwritev2`; C libraries' buffered
+//! output uses `writev`), so every one of those comes here first.
 
 use crate::fdmarks::{self, Mark};
 use crate::uaccess;

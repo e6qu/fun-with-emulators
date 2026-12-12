@@ -9,8 +9,8 @@
 //! returns; a set whose wait such a write ended takes one ([`take`]), and
 //! one that finds none left (taken by another set, or not counted yet: the
 //! host wakes every set as the write is made) tries again for each write
-//! counted from then on ([`wait_for_write`]). A set that finds the
-//! pipe ready when it asks, without waiting, takes every write there is
+//! counted from then on ([`wait_for_write`]). A set that finds the pipe
+//! ready when it asks, without waiting, takes every write there is
 //! ([`take_all`]): the readiness was there before it, for whoever asks. An
 //! edge-triggered set sees a counted pipe readable anew when it was
 //! written to, not when it holds more ([`crate::epoll`]).

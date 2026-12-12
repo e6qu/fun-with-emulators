@@ -29,6 +29,13 @@ int epoll_ctl(int ep, int op, int fd, void *ev);
 int epoll_wait(int ep, void *evs, int n, int timeout);
 void _exit(int status);
 
+/* Wait (up to five seconds) for TCP socket `fd`'s peer's end of the
+ * stream to come: input, which urgent data alone is not. */
+static void peer_end(int fd) {
+    struct pollfd p = {fd, 0x1 /* POLLIN */, 0};
+    poll(&p, 1, 5000);
+}
+
 static void show(const char *what, int rd, int wr) {
     /* POLLIN | POLLPRI | POLLRDNORM | POLLRDBAND */
     struct pollfd p = {rd, 0x1 | 0x2 | 0x40 | 0x80, 0};
@@ -99,7 +106,7 @@ int main(void) {
     printf("tcp select: %d, read %d, except %d\n", sel, (int)(tr[s / 64] >> (s % 64) & 1),
            (int)(te[s / 64] >> (s % 64) & 1));
     close(c);
-    usleep(50000);
+    peer_end(s);
     t.revents = 0;
     poll(&t, 1, 0);
     printf("tcp with urgent data, peer gone: %#x\n", t.revents);
@@ -109,7 +116,7 @@ int main(void) {
     connect(c, &a, sizeof a);
     s = accept(l, 0, 0);
     close(c);
-    usleep(50000);
+    peer_end(s);
     struct ts { long s, ns; } t0, t1;
     clock_gettime(1, &t0);
     urg.fd = s;

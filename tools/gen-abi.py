@@ -17,10 +17,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "crates" / "abi" / "src" / "generated.rs"
 
-# arch/arm64/include/uapi/asm/unistd.h configuration.
 # Table bookkeeping macros, not system calls.
 NOT_SYSCALLS = {"__NR_syscalls", "__NR_arch_specific_syscall"}
 
+# arch/arm64/include/uapi/asm/unistd.h configuration.
 ARM64_DEFINES = [
     "__ARCH_WANT_RENAMEAT",
     "__ARCH_WANT_NEW_STAT",

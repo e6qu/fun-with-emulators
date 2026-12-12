@@ -3443,9 +3443,6 @@ impl<P: Platform> Kernel<P> {
         })
     }
 
-    /// `fd` (or an error), just opened on a file of fwe's `/proc` or `/sys`
-    /// at `path`: recorded as of that mount, so `fstatfs` reports `proc`
-    /// or `sysfs` as runtimes check, not what stands in for it on the host.
     /// A descriptor of the synthetic file at `path` (from `dirfd`) holding
     /// `contents`, as the guest's open `flags` ask ([`crate::procfile`]).
     fn proc_file(&self, dirfd: i32, path: &[u8], contents: Vec<u8>, flags: u64) -> i64 {
@@ -3453,6 +3450,9 @@ impl<P: Platform> Kernel<P> {
         crate::procfile::open(&named_by_pid(&at), contents, flags)
     }
 
+    /// `fd` (or an error), just opened on a file of fwe's `/proc` or `/sys`
+    /// at `path`: recorded as of that mount, so `fstatfs` reports `proc`
+    /// or `sysfs` as runtimes check, not what stands in for it on the host.
     fn synthetic_fd(&self, fd: i64, dirfd: i32, path: &[u8]) -> i64 {
         if fd >= 0
             && let Some(absolute) = self.fs().absolute_path(dirfd, path)
@@ -4059,7 +4059,7 @@ impl<P: Platform> Kernel<P> {
     /// caller's file-system ids and groups.
     pub(crate) fn permits(&self, st: &libc::stat, want: u32) -> bool {
         // Without a root filesystem, the host's own files (root's, with no
-        // owner kept) are the host user's to allow, as they always were.
+        // owner kept) are the host user's to allow.
         if st.st_uid == 0 && st.st_gid == 0 && self.fs_opt().is_some_and(|f| f.root_is_host()) {
             return true;
         }
@@ -4259,12 +4259,6 @@ impl<P: Platform> Kernel<P> {
         }
     }
 
-    /// Change the entries of directory `dir` with `op` (a host call, as a
-    /// raw Linux result). A caller that does not pass permission bits
-    /// needs the write and search bits of the directory's kept mode; one
-    /// that does is not refused by the host's: refused with `EACCES`, the
-    /// directory's mode is kept apart and `op` tried again
-    /// ([`crate::modes`]).
     /// [`Self::change_in`] the overlay layer's directory `d` (of what `r`
     /// resolved): a host directory, or one of fwe's store, which the caller
     /// needs to be able to write and search.
@@ -4278,6 +4272,12 @@ impl<P: Platform> Kernel<P> {
         }
     }
 
+    /// Change the entries of directory `dir` with `op` (a host call, as a
+    /// raw Linux result). A caller that does not pass permission bits
+    /// needs the write and search bits of the directory's kept mode; one
+    /// that does is not refused by the host's: refused with `EACCES`, the
+    /// directory's mode is kept apart and `op` tried again
+    /// ([`crate::modes`]).
     fn change_in(&self, dir: i32, op: impl Fn() -> i64) -> i64 {
         let st = match stat_fd(dir) {
             Ok(st) => st,
@@ -4873,8 +4873,6 @@ pub(crate) fn open_device(
     dev as i64
 }
 
-/// Open the file `fd` is open on afresh, with Linux open `flags`: a new
-/// open file description of it, as opening `/proc/self/fd/N` makes.
 /// A FIFO opened ahead ([`crate::fs::take_fifo`]), close-on-exec as the
 /// guest's Linux `flags` ask.
 pub(crate) fn fifo_flags(fd: i32, flags: u64) -> i32 {
@@ -4885,6 +4883,8 @@ pub(crate) fn fifo_flags(fd: i32, flags: u64) -> i32 {
     fd
 }
 
+/// Open the file `fd` is open on afresh, with Linux open `flags`: a new
+/// open file description of it, as opening `/proc/self/fd/N` makes.
 fn reopen(fd: i32, flags: u64) -> i64 {
     let origin = crate::fdmarks::origin(fd);
     let writes = flags & fcntl::O_ACCMODE != fcntl::O_RDONLY || flags & fcntl::O_TRUNC != 0;
@@ -4958,11 +4958,9 @@ fn statfs_flags(flags: u64) -> i64 {
     f
 }
 
-/// `statfs` of the filesystem of fwe's store `file` is in, through a mount
-/// with `flags`, into guest `buf`.
 /// `statfs` of `file` of fwe's store, through a mount with `flags` of a
-/// filesystem of type `fstype`: the store's, or an overlay's whose layer
-/// holds it (the type the overlay's).
+/// filesystem of type `fstype` (the store's, or an overlay's whose layer
+/// holds it), into guest `buf`.
 fn store_statfs(
     file: crate::filestore::desc::File,
     flags: u64,

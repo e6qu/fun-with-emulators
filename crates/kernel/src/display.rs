@@ -5,11 +5,11 @@
 //! `XDG_RUNTIME_DIR`, which fwe gives as `/run/user/UID` with the add-on
 //! installed ([`GUEST_RUNTIME`], [`guest_runtime`]; with `DISPLAY` and
 //! `WAYLAND_DISPLAY`, each unless fwe's environment names one): a Unix
-//! socket the guest
-//! connects by the name `/run/user/N/wayland-0` reaches the display's
-//! socket, `display/wayland-0` in fwe's directory for the user
-//! ([`host_socket`]), unless the guest has a socket of its own there (a
-//! compositor it runs itself). A guest that binds the name binds its own.
+//! socket the guest connects by the name `/run/user/N/wayland-0` reaches
+//! the display's socket, `display/wayland-0` in fwe's directory for the
+//! user ([`host_socket`]), unless the guest has a socket of its own there
+//! (a compositor it runs itself). A guest that binds the name binds its
+//! own.
 //! The display's X server (Xwayland, which the display starts as an X
 //! client first connects) is the guest's display `:0` the same way: a
 //! connection to `/tmp/.X11-unix/X0` reaches `display/X0`, unless the

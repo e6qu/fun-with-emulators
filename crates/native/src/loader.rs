@@ -139,8 +139,6 @@ fn linked_low(pie: bool, lowest: u64) -> bool {
     !pie && lowest < host_min_address()
 }
 
-/// Map `elf` for host pages of `page_size` bytes. `prepare_exec` is called
-/// on every executable range while it is still writable.
 /// [`load`]'s preparation of code: `(address, length, known code, stub
 /// arena, cache key)`.
 pub trait PrepareFn:
@@ -178,10 +176,11 @@ pub const PIE_BASE: u64 = 0x5555_5555_0000;
 /// address space.
 pub const STACK_TOP: u64 = 0x7fff_0000_0000;
 
-/// Load `elf`, read from file `file` (its identity, under which what is
-/// learned of its code is kept: [`fwe_kernel::prepcache`]); if it is
-/// position-independent, at `at` where that is free, else where the host
-/// finds room.
+/// Load `elf` for host pages of `page_size` bytes, read from file `file`
+/// (its identity, under which what is learned of its code is kept:
+/// [`fwe_kernel::prepcache`]); if it is position-independent, at `at` where
+/// that is free, else where the host finds room. `prepare_exec` is called
+/// on every executable range while it is still writable.
 pub fn load(
     elf: &Elf<'_>,
     page_size: u64,
@@ -357,12 +356,12 @@ pub fn load(
         }
     }
 
-    // Translate only the executable code, not every byte of an executable
-    // segment: a segment can hold data (symbol/string/hash tables, read-only
-    // constants), which a rewrite would corrupt. `exec_ranges` reports the real
-    // code extents from the section headers when present.
-    // The unwind table tells code from data placed among it (see
-    // `fwe_elf::Elf::unwind_code_ranges`).
+    // Only code is prepared, not every byte of an executable segment: a
+    // segment can hold data (symbol, string and hash tables, read-only
+    // constants), which a rewrite would corrupt. `exec_ranges` gives the
+    // code's extents from the section headers when present, and the unwind
+    // table tells code from data placed among it
+    // (`fwe_elf::Elf::unwind_code_ranges`).
     let unwind = match file {
         Some(id) => {
             let key = cache::about(id, b"unwind");

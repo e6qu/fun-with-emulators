@@ -119,7 +119,8 @@ impl Arena {
         Ok(a)
     }
 
-    /// Arena `id` goes once no process maps it (its name now).
+    /// Arena `id` goes: its name at once, its memory once no process maps
+    /// it.
     pub fn remove(id: u64) {
         // SAFETY: a NUL-terminated name of fwe's own object.
         unsafe { libc::shm_unlink(name(id).as_ptr()) };

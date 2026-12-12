@@ -109,16 +109,21 @@ fn syscall_info(pid: c_int) -> (i64, SyscallInfo) {
     (n as i64, i)
 }
 
-/// A seized child's `execve`, stopped at at system calls: the call's
+/// A seized child's `execve`, stopped at system calls: the call's
 /// entry, the exec event, then its exit (0), as Linux stops at them.
 fn exec_stops() {
+    // The tracer's byte through it: the child is seized and stopped.
+    let mut go = [0 as c_int; 2];
+    // SAFETY: a valid array for the two descriptors.
+    unsafe { pipe(go.as_mut_ptr()) };
     // SAFETY: plain calls; the child execs itself, which exits at once.
     let child = unsafe { fork() };
     if child == 0 {
         // Waits for its tracer, then runs this program again.
-        // SAFETY: plain calls.
+        let mut b = 0u8;
+        // SAFETY: plain calls; a byte's buffer and NUL-terminated strings.
         unsafe {
-            usleep(100_000);
+            read(go[0], (&raw mut b).cast(), 1);
             let argv = [c"debugger".as_ptr(), c"exec-child".as_ptr(), std::ptr::null()];
             execv(c"/proc/self/exe".as_ptr(), argv.as_ptr());
             syscall(93, 1 as c_long);
@@ -127,6 +132,12 @@ fn exec_stops() {
     ptrace(PTRACE_SEIZE, child, 0, PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEEXEC);
     ptrace(PTRACE_INTERRUPT, child, 0, 0);
     wait(child, 0);
+    // SAFETY: a byte of this program's own; then its own descriptors.
+    unsafe {
+        write(go[1], b"g".as_ptr().cast(), 1);
+        close(go[0]);
+        close(go[1]);
+    }
     // Its stops until it ends: entry and exit of each call (by the
     // info's op), and the exec event.
     let mut seen = Vec::new();

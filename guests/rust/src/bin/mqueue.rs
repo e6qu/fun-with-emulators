@@ -1,11 +1,11 @@
 //! POSIX message queues: messages taken by priority, the status line a
 //! queue's descriptor reads as (and its file in the mqueue filesystem,
-//! which lists it), a queue that outlives its name while it is
-//! open (or a fork child holds it), its descriptor's position shared by
-//! a duplicate and `epoll` finding it ready, and notifications another
-//! process's message sets off (a signal,
-//! standard or real-time, carrying the registered value and the sender, and a notification thread
-//! the C library runs). It prints what it observed.
+//! which lists it), a queue that outlives its name while it is open (or a
+//! fork child holds it), its descriptor's position shared by a duplicate
+//! and `epoll` finding it ready, and notifications another process's
+//! message sets off (a signal, standard or real-time, carrying the
+//! registered value and the sender, and a notification thread the C
+//! library runs). It prints what it observed.
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.

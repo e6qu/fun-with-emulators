@@ -13,12 +13,11 @@
 //! socket bound to a path in fwe's private directory, so a process that
 //! raises an event sends it there, one datagram an event, and reading,
 //! `poll` and `epoll` are the host's own. Beside it, three shared words (a
-//! cell of the process store, [`crate::procstore::cell`])
-//! count the events queued (up to `fs.inotify.max_queued_events`, past
-//! which events are dropped and the reader is given `IN_Q_OVERFLOW` once
-//! it has read the rest), note an overflow, and keep the last event sent,
-//! so an event identical to the one before it is merged with it, as Linux
-//! merges them.
+//! cell of the process store, [`crate::procstore::cell`]) count the events
+//! queued (up to `fs.inotify.max_queued_events`, past which events are
+//! dropped and the reader is given `IN_Q_OVERFLOW` once it has read the
+//! rest), note an overflow, and keep the last event sent, so an event
+//! identical to the one before it is merged with it, as Linux merges them.
 
 use crate::fdmarks::{self, Mark};
 use crate::shared::{Data, Record};
@@ -368,9 +367,11 @@ fn forget(inst: &[u8]) {
     remove_files(inst);
 }
 
+/// [`sender`]'s, held across a fork ([`fork_locks`]).
+static S: Mutex<(i32, i32)> = Mutex::new((-1, 0));
+
 /// Run `f` with this process's socket for sending events.
 fn sender(f: impl FnOnce(i32) -> Result<i32, i32>) -> Result<i32, i32> {
-    static S: Mutex<(i32, i32)> = Mutex::new((-1, 0));
     let mut g = S.lock().unwrap_or_else(|e| e.into_inner());
     let me = crate::host::pid().get();
     if g.0 < 0 || g.1 != me {
@@ -1544,6 +1545,11 @@ fn raise_fd(fd: i32, mask: u32) {
     }
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&S]
+}
 #[cfg(test)]
 mod tests {
     use super::*;

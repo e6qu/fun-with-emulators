@@ -32,7 +32,7 @@ vm=fwe-bench
 cd "$repo"
 command -v limactl >/dev/null || { echo "vm.sh: needs Lima (brew install lima)" >&2; exit 1; }
 sudo -v
-# sudo's ticket kept fresh through the run, which outlasts it.
+# Keeps sudo's ticket fresh: the run outlasts it.
 (while sudo -n -v; do sleep 60; done) &
 keep=$!
 trap 'kill "$keep"' EXIT

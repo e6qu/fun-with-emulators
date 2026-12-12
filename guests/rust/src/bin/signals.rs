@@ -105,6 +105,8 @@ unsafe extern "C" {
     fn waitid(idtype: i32, id: u32, info: *mut SigInfo, options: i32) -> i32;
     fn getrusage(who: i32, usage: *mut Rusage) -> i32;
     fn pipe(fds: *mut i32) -> i32;
+    fn pipe2(fds: *mut i32, flags: i32) -> i32;
+    fn dup2(old: i32, new: i32) -> i32;
     fn poll(fds: *mut libc_pollfd, n: u64, timeout: i32) -> i32;
     fn read(fd: i32, buf: *mut std::ffi::c_void, len: usize) -> isize;
     fn write(fd: i32, buf: *const std::ffi::c_void, len: usize) -> isize;
@@ -219,6 +221,45 @@ fn describe(status: i32) -> String {
     }
 }
 
+/// Wait (up to 10 s) until the `stat` file at `at` shows state `want`
+/// (`S`: asleep in a blocking call; `Z`: ended, not yet waited for); else
+/// say what it showed and end the process.
+fn await_state(at: &str, want: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let stat = std::fs::read_to_string(at).unwrap_or_else(|e| e.to_string());
+        // The state follows the name, in parentheses.
+        if stat.rsplit_once(") ").and_then(|(_, rest)| rest.get(..1)) == Some(want) {
+            return;
+        }
+        if std::time::Instant::now() > deadline {
+            eprintln!("{at} never shows state {want}: {stat:?}");
+            std::process::exit(1);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Wait (up to 10 s) until this process's main thread sleeps in a
+/// blocking call, as `/proc/self/stat` shows it (state `S`); else say what
+/// it showed and end the process.
+fn main_thread_asleep() {
+    await_state("/proc/self/stat", "S");
+}
+
+/// As [`main_thread_asleep`], for this process's thread `tid`.
+fn thread_asleep(tid: i32) {
+    await_state(&format!("/proc/self/task/{tid}/stat"), "S");
+}
+
+/// As [`main_thread_asleep`], for the main thread of this process's
+/// parent.
+fn parent_asleep() {
+    // SAFETY: a plain call.
+    let parent = unsafe { getppid() };
+    await_state(&format!("/proc/{parent}/stat"), "S");
+}
+
 fn gettid() -> i32 {
     // SAFETY: plain system call.
     unsafe { syscall(SYS_GETTID) as i32 }
@@ -266,7 +307,6 @@ fn main() {
             assert_eq!(unsafe { kill(pid, SIGTERM) }, 0);
             println!("{}", describe(wait_status(pid)));
         }
-        // A child signals its parent, which learns the sender.
         // A flood of signals while the process's threads make system calls,
         // which fwe runs inside a host signal handler: from other processes,
         // and between the threads, as Go's runtime preempts its threads.
@@ -334,8 +374,9 @@ fn main() {
             }
             println!("survived: {} calls: {}", HITS.load(Ordering::SeqCst) > 0, calls > 0);
         }
+        // A child signals its parent, which learns the sender.
         "notify-parent" => {
-            // The child may signal before the parent's `fork` returns, while
+            // The child can signal before the parent's `fork` returns, while
             // musl's `fork` blocks every signal, or after it, to a handler
             // it reaches unblocked: the sender is kept either way. Then the
             // parent blocks it, so one not yet come waits for `sigsuspend`,
@@ -404,7 +445,7 @@ fn main() {
             });
             let worker = tid_rx.recv().unwrap();
             assert_eq!(tgkill(worker, SIGUSR1), 0);
-            // The main thread accepts it, and must not take it meanwhile.
+            // The main thread accepts it, and does not take it meanwhile.
             std::thread::sleep(Duration::from_millis(200));
             let early = HITS.load(Ordering::SeqCst);
             go_tx.send(()).unwrap();
@@ -468,7 +509,7 @@ fn main() {
             block(&[SIGCHLD]);
             let pid = child(|| 3);
             if scenario == "sigchld-late" {
-                std::thread::sleep(Duration::from_millis(300));
+                await_state(&format!("/proc/{pid}/stat"), "Z");
             }
             suspend_until_hit();
             println!(
@@ -479,7 +520,9 @@ fn main() {
             println!("{}", describe(wait_status(pid)));
         }
         // A timer interrupts a blocking read; SA_RESTART decides whether the
-        // read resumes or fails with EINTR.
+        // read resumes or fails with EINTR. Another thread, with SIGALRM
+        // blocked (so the signal is the reader's), sets the timer once the
+        // read waits, and writes the byte once the handler has run.
         "restart" | "no-restart" => {
             catch(SIGALRM, if scenario == "restart" { SA_RESTART } else { 0 });
             let mut fds = [0; 2];
@@ -487,16 +530,25 @@ fn main() {
             unsafe { pipe(fds.as_mut_ptr()) };
             let writer = fds[1];
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(300));
+                block(&[SIGALRM]);
+                main_thread_asleep();
+                let timer = Itimerval {
+                    interval: Timeval { sec: 0, usec: 0 },
+                    value: Timeval { sec: 0, usec: 50_000 },
+                };
+                // SAFETY: a valid itimerval.
+                unsafe { setitimer(0, &timer, std::ptr::null_mut()) };
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while HITS.load(Ordering::SeqCst) == 0 {
+                    if std::time::Instant::now() > deadline {
+                        eprintln!("SIGALRM never handled");
+                        std::process::exit(1);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 // SAFETY: a 1-byte buffer.
                 unsafe { write(writer, b"x".as_ptr().cast(), 1) };
             });
-            let timer = Itimerval {
-                interval: Timeval { sec: 0, usec: 0 },
-                value: Timeval { sec: 0, usec: 50_000 },
-            };
-            // SAFETY: a valid itimerval.
-            unsafe { setitimer(0, &timer, std::ptr::null_mut()) };
             let mut b = 0u8;
             // SAFETY: a 1-byte buffer.
             let r = unsafe { read(fds[0], (&raw mut b).cast(), 1) };
@@ -872,9 +924,13 @@ fn main() {
             }
             println!("{}", describe(wait_status(pid)));
         }
-        // Threads that vfork and exec at once, each child staying a while:
-        // a vfork returns once its own child has exec'd, not when another
-        // thread's child ends (Go's runtime starts processes so).
+        // Threads that vfork and exec at once, each child staying until
+        // every vfork has returned (its standard input, a pipe this process
+        // closes then, at its end), 10 s at most: a vfork returns once its
+        // own child has exec'd, not when another thread's child ends (Go's
+        // runtime starts processes so). One that waited for a child's end
+        // would take the 10 s, which the 5 s bound tells from an exec's
+        // return on a loaded machine.
         "vfork-concurrent" => {
             unsafe extern "C" {
                 fn vfork() -> i32;
@@ -884,6 +940,10 @@ fn main() {
             let mut path = exe.into_os_string().into_encoded_bytes();
             path.push(0);
             let path: &'static [u8] = Box::leak(path.into_boxed_slice());
+            let mut held = [0; 2];
+            // SAFETY: a 2-element array (O_CLOEXEC: only a child's standard
+            // input, a copy, stays open in it).
+            assert_eq!(unsafe { pipe2(held.as_mut_ptr(), 0o2000000) }, 0);
             let threads: Vec<_> = (0..8)
                 .map(|_| {
                     std::thread::spawn(move || {
@@ -896,8 +956,10 @@ fn main() {
                             // SAFETY: the child only execs or exits.
                             let pid = unsafe { vfork() };
                             if pid == 0 {
-                                // SAFETY: valid NUL-terminated arrays.
+                                // SAFETY: valid NUL-terminated arrays; the
+                                // child's own descriptors.
                                 unsafe {
+                                    dup2(held[0], 0);
                                     execve(path.as_ptr(), argv.as_ptr(), envp.as_ptr());
                                     _exit(127)
                                 }
@@ -905,19 +967,28 @@ fn main() {
                             slowest = slowest.max(start.elapsed());
                             pids.push(pid);
                         }
-                        for pid in pids {
-                            wait_status(pid);
-                        }
-                        slowest
+                        (slowest, pids)
                     })
                 })
                 .collect();
-            let slowest = threads.into_iter().map(|t| t.join().unwrap()).max().unwrap();
-            println!("each vfork returned once its child exec'd: {}", slowest.as_millis() < 1500);
+            let ended: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+            // SAFETY: the pipe's ends, made here.
+            unsafe {
+                close(held[1]);
+                close(held[0]);
+            }
+            let slowest = ended.iter().map(|(s, _)| *s).max().unwrap();
+            for pid in ended.into_iter().flat_map(|(_, pids)| pids) {
+                wait_status(pid);
+            }
+            println!("each vfork returned once its child exec'd: {}", slowest.as_millis() < 5000);
         }
         // A vfork child that forks a child of its own and exits, as
         // busybox's `timeout` starts its watcher: the vfork returns at the
-        // vfork child's exit, while the grandchild goes on.
+        // vfork child's exit, while the grandchild goes on until this
+        // process has looked (10 s at most). A vfork that waited for the
+        // grandchild would take the 10 s, which the 5 s bound tells from a
+        // child's exit on a loaded machine.
         "vfork-fork-exit" => {
             unsafe extern "C" {
                 fn vfork() -> i32;
@@ -927,14 +998,18 @@ fn main() {
             // finds no process of it left.
             // SAFETY: plain call (PR_SET_CHILD_SUBREAPER).
             assert_eq!(unsafe { syscall(167, 36i64, 1i64) }, 0, "PR_SET_CHILD_SUBREAPER");
+            let mut looked = [0; 2];
+            // SAFETY: a 2-element array.
+            assert_eq!(unsafe { pipe(looked.as_mut_ptr()) }, 0);
             let start = std::time::Instant::now();
             // SAFETY: the child only forks and exits.
             let pid = unsafe { vfork() };
             if pid == 0 {
-                // SAFETY: the grandchild only sleeps and exits.
+                // SAFETY: the grandchild only waits and exits.
                 unsafe {
                     if fork() == 0 {
-                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        let mut p = [libc_pollfd { fd: looked[0], events: 1, revents: 0 }];
+                        poll(p.as_mut_ptr(), 1, 10_000);
                         _exit(0)
                     }
                     _exit(0)
@@ -942,12 +1017,19 @@ fn main() {
             }
             let took = start.elapsed();
             println!("vfork child exited: {}", describe(wait_status(pid)));
-            println!("the vfork returned at its child's exit: {}", took.as_millis() < 1500);
+            println!("the vfork returned at its child's exit: {}", took.as_millis() < 5000);
+            // SAFETY: a 1-byte buffer.
+            unsafe { write(looked[1], b"x".as_ptr().cast(), 1) };
             let mut status = 0;
             // SAFETY: plain call; the grandchild, taken in.
             assert!(unsafe { waitpid(-1, &mut status, 0) } > 0, "the grandchild waited for");
         }
-        "linger" => std::thread::sleep(std::time::Duration::from_millis(2000)),
+        // Until standard input ends ("vfork-concurrent"), 10 s at most.
+        "linger" => {
+            let mut p = [libc_pollfd { fd: 0, events: 1, revents: 0 }];
+            // SAFETY: one pollfd, as the count says.
+            unsafe { poll(p.as_mut_ptr(), 1, 10_000) };
+        }
         "spawned" => println!("hello from the spawned child"),
         // Code written into writable and executable memory, as a JIT
         // compiler does: run, rewritten in place and run again, one piece
@@ -1110,7 +1192,10 @@ fn main() {
                     s.store(n, Ordering::SeqCst);
                 }
             });
-            std::thread::sleep(Duration::from_millis(10));
+            // Forks once it counts.
+            while FIRST.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
             let mut consistent = 0;
             for _ in 0..8 {
                 let second = second.clone();
@@ -1170,7 +1255,12 @@ fn main() {
             let read_ = unsafe { timerfd_create(1, 2048) };
             assert_eq!(unsafe { timerfd_settime(unread, 0, &spec, std::ptr::null_mut()) }, 0);
             assert_eq!(unsafe { timerfd_settime(read_, 0, &spec, std::ptr::null_mut()) }, 0);
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            // Both expired: readable, which looking does not take.
+            let mut fds = [unread, read_].map(|fd| libc_pollfd { fd, events: 1, revents: 0 });
+            for f in &mut fds {
+                // SAFETY: one pollfd.
+                assert_eq!(unsafe { poll(f, 1, 5000) }, 1, "a timer never expired");
+            }
             let mut count = 0u64;
             // SAFETY: an 8-byte read into a local.
             let r = unsafe { read(read_, (&mut count as *mut u64).cast(), 8) };
@@ -1374,11 +1464,13 @@ fn main() {
         // it in sigtimedwait.
         "rt-to-waiter" => {
             block(&[SIGRT]);
-            let t = std::thread::spawn(|| {
+            let (tid_tx, tid_rx) = std::sync::mpsc::channel();
+            let t = std::thread::spawn(move || {
+                tid_tx.send(gettid()).unwrap();
                 // SAFETY: a valid set; no info, no timeout.
                 unsafe { sigtimedwait(&set(&[SIGRT]), std::ptr::null_mut(), std::ptr::null()) }
             });
-            std::thread::sleep(Duration::from_millis(100));
+            thread_asleep(tid_rx.recv().unwrap());
             // SAFETY: plain calls.
             unsafe { kill(getpid(), SIGRT) };
             println!("waiter took {}", t.join().unwrap());
@@ -1390,14 +1482,18 @@ fn main() {
             block(&[SIGUSR1]);
             // SAFETY: a valid set.
             let fd = unsafe { signalfd(-1, &set(&[SIGUSR1]), 0) };
+            let (tid_tx, tid_rx) = std::sync::mpsc::channel();
             let reader = std::thread::spawn(move || {
+                tid_tx.send(gettid()).unwrap();
                 let mut b = [0u8; 128];
                 // SAFETY: a 128-byte buffer.
                 let r = unsafe { read(fd, b.as_mut_ptr().cast(), 128) };
                 (r, b[0])
             });
+            // Sent once the reader waits, and the main thread too.
+            thread_asleep(tid_rx.recv().unwrap());
             let pid = child(|| {
-                std::thread::sleep(Duration::from_millis(100));
+                parent_asleep();
                 // SAFETY: plain calls.
                 unsafe { kill(getppid(), SIGUSR1) };
                 0
@@ -1411,7 +1507,7 @@ fn main() {
             catch(SIGUSR1, 0);
             block(&[SIGUSR1]);
             let pid = child(|| {
-                std::thread::sleep(Duration::from_millis(100));
+                parent_asleep();
                 // SAFETY: plain calls.
                 unsafe { kill(getppid(), SIGUSR1) };
                 0

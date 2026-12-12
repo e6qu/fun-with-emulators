@@ -89,6 +89,41 @@ pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// In a fork child: its signalfds read its own signals from here, as
+/// Linux's read those of the process reading them. Its queue starts empty
+/// (a child has no pending signal), and each signalfd gets a readiness
+/// pipe of its own in place of the one it shares with the parent, where a
+/// byte either process wrote or took would be the other's. Its status
+/// flags are those it had at the fork.
+pub(crate) fn forked_child() {
+    let Some(mut g) = REG.if_used() else { return };
+    let Some(reg) = g.as_mut() else { return };
+    reg.queue.clear();
+    for (&fd, s) in reg.fds.iter_mut() {
+        let mut p = [-1i32; 2];
+        // SAFETY: plain host calls: a new pipe, its read end put in the
+        // place of the guest's descriptor with that one's flags, the
+        // parent's write end's copy closed.
+        unsafe {
+            if libc::pipe(p.as_mut_ptr()) != 0 {
+                continue;
+            }
+            let (fl, fd_fl) = (libc::fcntl(fd, libc::F_GETFL), libc::fcntl(fd, libc::F_GETFD));
+            let Ok(w) = crate::fdtable::reserve(p[1]) else {
+                libc::close(p[0]);
+                continue;
+            };
+            libc::dup2(p[0], fd);
+            libc::close(p[0]);
+            libc::fcntl(fd, libc::F_SETFL, fl & libc::O_NONBLOCK);
+            libc::fcntl(fd, libc::F_SETFD, fd_fl);
+            libc::close(s.wfd);
+            s.wfd = w;
+        }
+        s.ready = false;
+    }
+}
+
 /// Write the registry into a fork snapshot.
 pub(crate) fn save(e: &mut crate::snapshot::Enc) {
     write(e, false);
@@ -353,14 +388,12 @@ pub unsafe fn try_read(fd: i32, buf: u64, len: u64) -> Option<i64> {
                 if unsafe { libc::fcntl(rfd, libc::F_GETFL) } & libc::O_NONBLOCK != 0 {
                     return Some(err(errno::EAGAIN));
                 }
-                let mut pfd = libc::pollfd { fd: rfd, events: libc::POLLIN, revents: 0 };
-                // SAFETY: a valid single-element pollfd; wait indefinitely.
-                if unsafe { libc::poll(&mut pfd, 1, -1) } < 0
-                    && crate::host::last_errno().is(libc::EINTR)
-                    && crate::thread::wait_ends()
-                {
+                // The wait sees a signal that lands before it starts too, and
+                // moves one this thread blocks onto its signalfds.
+                let mut pfd = [libc::pollfd { fd: rfd, events: libc::POLLIN, revents: 0 }];
+                if let Err(e) = crate::thread::wait_ready(&mut pfd, -1) {
                     // A signal the guest handles: let it run.
-                    return Some(err(errno::EINTR));
+                    return Some(err(e));
                 }
             }
         }

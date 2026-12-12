@@ -826,6 +826,7 @@ impl<K: Ord + Clone, V> std::ops::Index<&K> for Tracked<K, V> {
 /// The initial IPC namespace's objects. Like Linux's, they last until the
 /// machine restarts: the record is the host boot's.
 pub fn initial() -> Option<Arc<Record<Ipc>>> {
+    // fork: taken only under the kernel lock.
     static INITIAL: Mutex<Option<Arc<Record<Ipc>>>> = Mutex::new(None);
     let mut g = INITIAL.lock().unwrap_or_else(|e| e.into_inner());
     if g.is_none() {
@@ -1546,8 +1547,8 @@ mod tests {
 
     /// A map emptied after many changes keeps its many changed keys, and
     /// each change still costs a bounded share of a sort: the list is cut
-    /// back against its own length, not the map's count (a set of 32000
-    /// semaphore sets removed one by one sorted them all each time).
+    /// back against its own length, not the map's count (against the count,
+    /// removing 32000 semaphore sets one by one sorts them all each time).
     #[test]
     fn changed_keys_are_cut_back_against_their_own_count() {
         let mut t: Tracked<(u8, i32), ()> = Tracked::default();

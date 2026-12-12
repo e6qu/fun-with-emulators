@@ -1,11 +1,10 @@
-// What the host's work behind a translator costs, natively: a fault (a
-// fetch from a writable page that is not executable, how native code's
-// jump into a JIT's code reaches fwe, and a read of a page with no
-// access, each caught by a handler that goes on past it), in
-// microseconds; and making code ready to run after writing it, in
-// nanoseconds a cache line: `dc cvau` alone, `ic ivau` alone (each line
-// of a block of seven, with the barriers a block takes), and the system's
-// `sys_icache_invalidate` of such a block.
+// What the host work behind a translator costs, natively. A fault, in
+// microseconds: a fetch from a writable, non-executable page (how native
+// code's jump into a JIT's code reaches fwe) and a read of a page with no
+// access, each caught by a handler that continues past it. Making written
+// code ready to run, in nanoseconds a cache line: `dc cvau` alone, `ic
+// ivau` alone (on each line of a seven-line block, with the block's
+// barriers), and `sys_icache_invalidate` of such a block.
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
 #include <signal.h>
@@ -33,9 +32,9 @@ static double now(void) {
 
 enum { LINES = 7, BLOCK = 512, BLOCKS = 1 << 14 };
 
-// Each of BLOCKS blocks written (LINES lines of `nop`), then made ready
-// by `how`: 0 written alone, 1 `dc cvau`, 2 `ic ivau`, 3 the system's
-// call. Nanoseconds a block.
+// Writes each of BLOCKS blocks (LINES lines of `nop`), then makes it ready
+// by `how`: 0 not at all, 1 `dc cvau`, 2 `ic ivau`, 3 the system's call.
+// Returns nanoseconds a block.
 static double ready(char *c, int how) {
     double t = now();
     for (int k = 0; k < BLOCKS; k++) {

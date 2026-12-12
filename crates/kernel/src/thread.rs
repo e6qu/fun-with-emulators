@@ -78,6 +78,9 @@ pub fn set_name_of(tid: i32, name: Option<Name>) -> bool {
 /// Publish the names of this process's threads (`threads`, the registry
 /// held), for another process to read ([`published_name`]).
 fn publish_names(threads: &[Registered]) {
+    if TIDS_ENDED.load(Ordering::SeqCst) {
+        return;
+    }
     let b: Vec<u8> = threads
         .iter()
         .filter_map(|r| Some((r.id, r.name?)))
@@ -181,6 +184,7 @@ pub fn init_main_left(pid: i32, cleared: bool) {
     crate::pdeath::forked();
     crate::futex::forked_child();
     crate::sysvipc::forked_child();
+    crate::signalfd::forked_child();
     crate::mqueue::forked_child();
     crate::filestore::desc::forked_child();
     crate::textbusy::forked_child();
@@ -205,10 +209,23 @@ pub fn init_main_left(pid: i32, cleared: bool) {
 /// watch the pipe beside the guest's descriptors ([`wait_ready`]): a
 /// signal that lands after such a wait looked for pending signals, and
 /// before the host wait began, still ends it. Kept without a lock: the
-/// handler reads it.
-static WAIT_PIPES: [(AtomicU64, AtomicI32, AtomicI32, AtomicI32); 256] =
+/// handler reads it. Only the slots ever taken are looked at
+/// ([`WAIT_HIGH`]).
+static WAIT_PIPES: [(AtomicU64, AtomicI32, AtomicI32, AtomicI32); WAIT_SLOTS] =
     [const { (AtomicU64::new(0), AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1)) };
-        256];
+        WAIT_SLOTS];
+
+const WAIT_SLOTS: usize = 4096;
+
+/// How many of [`WAIT_PIPES`]'s slots were ever taken: those above were
+/// never written, and are never read (a fork child's every page read is a
+/// fault). Raised before a slot is taken.
+static WAIT_HIGH: AtomicUsize = AtomicUsize::new(0);
+
+/// The slots of [`WAIT_PIPES`] ever taken.
+fn wait_pipes() -> &'static [(AtomicU64, AtomicI32, AtomicI32, AtomicI32)] {
+    &WAIT_PIPES[..WAIT_HIGH.load(Ordering::SeqCst)]
+}
 
 fn self_id() -> u64 {
     // SAFETY: pthread_self cannot fail; async-signal-safe.
@@ -220,7 +237,8 @@ fn self_id() -> u64 {
 /// no pipe can be made).
 fn wait_pipe() -> Option<(i32, i32)> {
     let me = self_id();
-    if let Some((_, r, _, tq)) = WAIT_PIPES.iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me) {
+    if let Some((_, r, _, tq)) = wait_pipes().iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me)
+    {
         let r = r.load(Ordering::SeqCst);
         return (r >= 0).then(|| (r, tq.load(Ordering::SeqCst)));
     }
@@ -235,11 +253,21 @@ fn wait_pipe() -> Option<(i32, i32)> {
             libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
         }
     }
-    let (Ok(r), Ok(w)) = (crate::fdtable::reserve(p[0]), crate::fdtable::reserve(p[1])) else {
+    let (r, w) = (crate::fdtable::reserve(p[0]), crate::fdtable::reserve(p[1]));
+    let (Ok(r), Ok(w)) = (r, w) else {
+        // The one moved is closed here (`reserve` closed the other).
+        for end in [r, w].into_iter().flatten() {
+            // SAFETY: a pipe end made above, not kept.
+            unsafe { libc::close(end) };
+        }
         return None;
     };
     let timer = wait_timer();
-    for (t, rs, ws, tq) in &WAIT_PIPES {
+    for (i, (t, rs, ws, tq)) in WAIT_PIPES.iter().enumerate() {
+        if t.load(Ordering::SeqCst) != 0 {
+            continue;
+        }
+        WAIT_HIGH.fetch_max(i + 1, Ordering::SeqCst);
         if t.compare_exchange(0, me, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
             rs.store(r, Ordering::SeqCst);
             ws.store(w, Ordering::SeqCst);
@@ -262,7 +290,7 @@ fn wait_pipe() -> Option<(i32, i32)> {
 /// wake pipe. Async-signal-safe.
 pub fn poke_wait() {
     let me = self_id();
-    if let Some((_, _, w, _)) = WAIT_PIPES.iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me) {
+    if let Some((_, _, w, _)) = wait_pipes().iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me) {
         let saved = crate::host::last_errno();
         // SAFETY: one byte to the thread's own pipe; a full pipe is woken
         // already.
@@ -274,7 +302,8 @@ pub fn poke_wait() {
 /// The calling thread's wake pipe goes, as it exits.
 fn drop_wait_pipe() {
     let me = self_id();
-    if let Some((t, r, w, tq)) = WAIT_PIPES.iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me) {
+    if let Some((t, r, w, tq)) = wait_pipes().iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me)
+    {
         // SAFETY: the thread's own pipe and kqueue, no longer used.
         unsafe {
             libc::close(r.swap(-1, Ordering::SeqCst));
@@ -291,7 +320,7 @@ fn drop_wait_pipe() {
 /// The threads' wake pipes, which a fork child does not keep
 /// ([`forget_wait_pipes`] closes them).
 pub(crate) fn own_fds(out: &mut Vec<i32>) {
-    for (t, r, w, _) in &WAIT_PIPES {
+    for (t, r, w, _) in wait_pipes() {
         if t.load(Ordering::SeqCst) != 0 {
             out.extend(
                 [r.load(Ordering::SeqCst), w.load(Ordering::SeqCst)]
@@ -307,7 +336,7 @@ pub(crate) fn own_fds(out: &mut Vec<i32>) {
 /// own when it next waits. (Their timer kqueues the host did not pass on;
 /// their numbers are only forgotten.)
 fn forget_wait_pipes() {
-    for (t, r, w, tq) in &WAIT_PIPES {
+    for (t, r, w, tq) in wait_pipes() {
         if t.swap(0, Ordering::SeqCst) != 0 {
             // SAFETY: inherited descriptors of fwe's, no longer used here.
             unsafe {
@@ -317,6 +346,46 @@ fn forget_wait_pipes() {
             tq.store(-1, Ordering::SeqCst);
         }
     }
+}
+
+/// `poll` of `fds` for up to `ms` milliseconds (-1: without bound), ended
+/// as well by any wake of this thread (its wake pipe written: a signal of
+/// the guest's or of fwe's own, as a tracee's stop is told): `Ok(0)` then,
+/// the wake spent; `Err(EINTR)` for a signal for the guest. For a wait whose
+/// caller looks again on every wake ([`wait_ready`] waits on through those
+/// that are not the guest's). A wake that came before the call ends it at
+/// once: it is spent only after the poll that saw it.
+pub fn wait_ready_or_woken(fds: &mut [libc::pollfd], ms: i32) -> Result<i32, i32> {
+    if wait_ends() {
+        return Err(fwe_abi::errno::EINTR);
+    }
+    let Some((wake, _)) = wait_pipe() else {
+        // No wake pipe: looked at again each 20 ms.
+        return wait_ready(fds, if (0..20).contains(&ms) { ms } else { 20 });
+    };
+    let mut all: Vec<libc::pollfd> = fds.to_vec();
+    all.push(libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 });
+    // SAFETY: a valid array of `all.len()` entries.
+    let n = unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, ms) };
+    if n < 0 && !crate::host::last_errno().is(libc::EINTR) {
+        return Err(crate::host::errno_to_linux(crate::host::last_errno()));
+    }
+    if all.last().is_some_and(|p| p.revents != 0) {
+        let mut b = [0u8; 64];
+        // SAFETY: the thread's own non-blocking pipe and a buffer of its length.
+        while unsafe { libc::read(wake, b.as_mut_ptr().cast(), b.len()) } > 0 {}
+        wake_others_if_asked(crate::host::WAKE_SIGNAL);
+        crate::signal::drain_to_signalfd();
+    }
+    if wait_ends() {
+        return Err(fwe_abi::errno::EINTR);
+    }
+    let mut ready = 0;
+    for (f, a) in fds.iter_mut().zip(all.iter()) {
+        f.revents = a.revents;
+        ready += i32::from(a.revents != 0);
+    }
+    Ok(ready)
 }
 
 /// `poll` of `fds` for up to `ms` milliseconds (-1: without bound); see
@@ -364,15 +433,23 @@ pub fn wait_ready_urgent_ns(
     use std::time::{Duration, Instant};
     let deadline = (ns >= 0).then(|| Instant::now() + Duration::from_nanos(ns as u64));
     let Some((wake, timer)) = wait_pipe() else {
-        let ms =
-            if ns < 0 { -1 } else { (ns as u64).div_ceil(1_000_000).min(i32::MAX as u64) as i32 };
-        // SAFETY: a valid array of `fds.len()` entries.
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
-        return if n < 0 {
-            Err(crate::host::errno_to_linux(crate::host::last_errno()))
-        } else {
-            Ok((n, Vec::new()))
-        };
+        // A thread with no wake pipe (every slot taken, or no pipe to be
+        // had) looks for a signal for the guest each 20 ms of its wait.
+        loop {
+            if wait_ends() {
+                return Err(fwe_abi::errno::EINTR);
+            }
+            let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            let ms = left.map_or(20, |l| l.as_millis().min(20) as i32);
+            // SAFETY: a valid array of `fds.len()` entries.
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+            if n < 0 && !crate::host::last_errno().is(libc::EINTR) {
+                return Err(crate::host::errno_to_linux(crate::host::last_errno()));
+            }
+            if n > 0 || left.is_some_and(|l| l.is_zero()) {
+                return Ok((n.max(0), Vec::new()));
+            }
+        }
     };
     // Nothing is ready until the host says so (whatever the caller's
     // `revents` held).
@@ -457,10 +534,22 @@ fn wait_on(
         for p in all.iter_mut() {
             p.revents = 0;
         }
-        // SAFETY: a valid array of `all.len()` entries.
-        let n = unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, poll_ms) };
+        let n = if crate::inject::interrupted() {
+            // As a signal that landed would end it.
+            crate::host::set_errno(crate::host::HostErrno::new(libc::EINTR));
+            -1
+        } else {
+            // SAFETY: a valid array of `all.len()` entries.
+            unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, poll_ms) }
+        };
         if n < 0 && !crate::host::last_errno().is(libc::EINTR) {
             return Err(crate::host::errno_to_linux(crate::host::last_errno()));
+        }
+        if n < 0 {
+            // Interrupted (a signal of fwe's own, or one for the guest,
+            // which the loop's top looks for): looked at again, even past
+            // the deadline, as a wait that did not look tells nothing.
+            continue;
         }
         let ready = all[..fds.len()].iter().filter(|p| p.revents != 0).count() as i32;
         if ready > 0 {
@@ -495,7 +584,7 @@ pub fn poke_fd() -> i32 {
         return -1;
     }
     let me = self_id();
-    WAIT_PIPES
+    wait_pipes()
         .iter()
         .find(|(t, ..)| t.load(Ordering::SeqCst) == me)
         .map_or(-1, |(_, _, w, _)| w.load(Ordering::SeqCst))
@@ -835,8 +924,9 @@ fn publish_tids() {
     // Its threads take turns.
     let published = PUBLISHED.lock().unwrap_or_else(|e| e.into_inner());
     // A process that never had another thread has no list; one that had
-    // keeps it, with the main thread alone in it again.
-    if n <= 1 && *published != me {
+    // keeps it, with the main thread alone in it again. One ending has
+    // none ([`process_ending`], in this turn).
+    if n <= 1 && *published != me || TIDS_ENDED.load(Ordering::SeqCst) {
         return;
     }
     publish_list(published, me);
@@ -1007,6 +1097,10 @@ pub(crate) static ROBUST: crate::firstlock::Mutex<Vec<(i32, u64)>> =
 fn publish_robust(t: Tid, head: u64) {
     let id = t.get();
     let mut heads = ROBUST.lock().unwrap_or_else(|e| e.into_inner());
+    // An ending process has none ([`process_ending`], in this turn).
+    if TIDS_ENDED.load(Ordering::SeqCst) {
+        return;
+    }
     let had = heads.iter().position(|&(i, _)| i == id);
     match (had, head) {
         (Some(i), 0) => {
@@ -1113,8 +1207,8 @@ static ORDER: AtomicU64 = AtomicU64::new(2);
 /// How many entries of [`POOL`] are in use.
 static POOL_USED: AtomicU64 = AtomicU64::new(0);
 
-/// How many entries of [`POOL`] from its start were ever taken: none past
-/// it was.
+/// How many entries of [`POOL`] from its start were ever taken; none past
+/// them was.
 static POOL_HIGH: AtomicU64 = AtomicU64::new(0);
 
 /// The entries of [`POOL`] ever taken: those past them hold nothing, and
@@ -1513,6 +1607,7 @@ struct Registered {
 }
 
 /// Every live guest thread's pending set, by tid.
+// fork: held across a fork by `thread::hold`.
 static THREADS: Mutex<Vec<Registered>> = Mutex::new(Vec::new());
 
 /// The guest's threads, by tid, the main thread's (the process's) first.
@@ -1807,12 +1902,24 @@ pub fn unregister_current() {
 /// As the process ends: its published threads go, and are written no
 /// more.
 pub fn process_ending() {
+    use crate::procstore::{Kind, put_own};
     TIDS_ENDED.store(true, Ordering::SeqCst);
     // An ended process counts as one task until it is reaped.
     crate::procstore::set_own_threads(1);
-    crate::procstore::put_own(crate::procstore::Kind::Threads, None);
-    crate::procstore::put_own(crate::procstore::Kind::Robust, None);
-    crate::procstore::put_own(crate::procstore::Kind::ThreadNames, None);
+    // Each cleared in the turn its publishers take, which look again
+    // under it whether the process ends: two writers of one entry at once
+    // could leave a reader a torn one, and a list published after this
+    // would outlive the process.
+    {
+        let _turn = PUBLISHED.lock().unwrap_or_else(|e| e.into_inner());
+        put_own(Kind::Threads, None);
+    }
+    {
+        let _turn = ROBUST.lock().unwrap_or_else(|e| e.into_inner());
+        put_own(Kind::Robust, None);
+    }
+    let _turn = THREADS.lock().unwrap_or_else(|e| e.into_inner());
+    put_own(Kind::ThreadNames, None);
 }
 
 // --- signals for a named thread, from a handler ------------------------------------
@@ -1823,10 +1930,11 @@ pub fn process_ending() {
 // in a table it reads without one, an entry counting its readers so it is
 // not taken away while one reads it.
 
-const DIRECTED_SLOTS: usize = 512;
+const DIRECTED_SLOTS: usize = 4096;
 
 struct Directed {
-    /// The thread's [`Tid`] (0: a free slot).
+    /// The thread's [`Tid`] (0: a free slot; [`SLOT_TAKING`]: being filled in or
+    /// let go, named by no reader).
     tid: AtomicI32,
     readers: AtomicU32,
     pending: std::sync::atomic::AtomicPtr<Pending>,
@@ -1847,37 +1955,78 @@ static DIRECTED: [Directed; DIRECTED_SLOTS] = [const {
 /// (each would be a fault). Raised before a slot is taken.
 static DIRECTED_HIGH: AtomicUsize = AtomicUsize::new(0);
 
+/// A [`Directed`] slot's thread while it is filled in or let go.
+const SLOT_TAKING: i32 = -1;
+
+/// The slots of [`DIRECTED`] ever taken. Async-signal-safe.
+fn directed() -> &'static [Directed] {
+    &DIRECTED[..DIRECTED_HIGH.load(Ordering::Acquire)]
+}
+
+/// Fill in a free slot for thread `t`: taken first ([`SLOT_TAKING`]), so no
+/// other thread fills in the same one, and named last, so no reader finds
+/// it half filled in.
 fn directed_add(t: Tid, pending: *const Pending) {
     let tid = t.get();
     for (i, d) in DIRECTED.iter().enumerate() {
-        if d.tid.load(Ordering::Acquire) == 0 && d.readers.load(Ordering::Acquire) == 0 {
-            DIRECTED_HIGH.fetch_max(i + 1, Ordering::AcqRel);
-            d.pending.store(pending as *mut Pending, Ordering::Release);
-            d.host.store(0, Ordering::Release);
-            if d.tid.compare_exchange(0, tid, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                return;
-            }
+        if d.tid.load(Ordering::Acquire) != 0 {
+            continue;
         }
+        // Raised before it is taken: a fork child resets every slot below.
+        DIRECTED_HIGH.fetch_max(i + 1, Ordering::AcqRel);
+        if d.tid.compare_exchange(0, SLOT_TAKING, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            continue;
+        }
+        d.pending.store(pending as *mut Pending, Ordering::Release);
+        d.host.store(0, Ordering::Release);
+        d.tid.store(tid, Ordering::Release);
+        return;
     }
 }
 
 #[allow(clippy::unnecessary_cast)] // `pthread_t` is a pointer on macOS
 fn directed_host(t: Tid, host: libc::pthread_t) {
     let tid = t.get();
-    if let Some(d) = DIRECTED.iter().find(|d| d.tid.load(Ordering::Acquire) == tid) {
+    if let Some(d) = directed().iter().find(|d| d.tid.load(Ordering::Acquire) == tid) {
         d.host.store(host as usize, Ordering::Release);
     }
 }
 
+/// Let thread `t`'s slot go: named by no reader first ([`SLOT_TAKING`]), then
+/// emptied once no handler reads it, then free for another thread.
 fn directed_remove(t: Tid) {
     let tid = t.get();
-    if let Some(d) = DIRECTED.iter().find(|d| d.tid.load(Ordering::Acquire) == tid) {
-        d.tid.store(0, Ordering::Release);
+    if let Some(d) = directed().iter().find(|d| d.tid.load(Ordering::Acquire) == tid) {
+        d.tid.store(SLOT_TAKING, Ordering::Release);
         // Until no handler reads it.
         while d.readers.load(Ordering::Acquire) != 0 {
             std::hint::spin_loop();
         }
         d.pending.store(std::ptr::null_mut(), Ordering::Release);
+        d.host.store(0, Ordering::Release);
+        d.tid.store(0, Ordering::Release);
+    }
+}
+
+/// This process's threads' signal sets, as another process's `status` of
+/// them shows them: `each` given each thread's [`Tid`] number, its
+/// pending set and its mask as it last set it. Async-signal-safe (as
+/// `each` is): it reads the table [`post_directed`] does, as it does.
+pub fn signal_sets(mut each: impl FnMut(i32, u64, u64)) {
+    for d in directed() {
+        let tid = d.tid.load(Ordering::Acquire);
+        if tid == 0 || tid == SLOT_TAKING {
+            continue;
+        }
+        d.readers.fetch_add(1, Ordering::AcqRel);
+        let p = d.pending.load(Ordering::Acquire);
+        if d.tid.load(Ordering::Acquire) == tid && !p.is_null() {
+            // SAFETY: the set lives while its entry names it, and the entry
+            // is not taken away while a reader is counted.
+            let p = unsafe { &*p };
+            each(tid, p.bits(), p.blocked.load(Ordering::Relaxed));
+        }
+        d.readers.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -1886,11 +2035,12 @@ fn directed_remove(t: Tid) {
 #[allow(clippy::unnecessary_cast)] // `pthread_t` is a pointer on macOS
 pub fn post_directed(t: Tid, sig: u64, info: SigInfo) -> bool {
     let tid = t.get();
-    for d in &DIRECTED {
+    for d in directed() {
         if d.tid.load(Ordering::Acquire) != tid {
             continue;
         }
         d.readers.fetch_add(1, Ordering::AcqRel);
+        crate::inject::point();
         let p = d.pending.load(Ordering::Acquire);
         let ok = d.tid.load(Ordering::Acquire) == tid && !p.is_null();
         if ok {
@@ -1928,14 +2078,13 @@ pub fn post_self(sig: u64, info: SigInfo) {
 
 /// Record a signal the host delivered to the calling thread, with its
 /// sender. A signal this thread accepts is its own. One it blocks is the
-/// process's, as Linux keeps a process signal for a thread that accepts it,
-/// and the other threads are to be woken to take it, which
-/// [`wake_others_if_asked`] does at a point where no lock is held. The
-/// exception is `SIGPIPE` and `SIGXFSZ`, which the host directs at the
-/// thread whose write caused them, as Linux does. (A signal another thread
-/// directs at this one with `tgkill` never comes this way: it is posted to
-/// this thread directly.) Async-signal-safe: the backend calls it from its
-/// host signal handler.
+/// process's, as Linux keeps a process signal for a thread that accepts it:
+/// the other threads are woken to take it by [`wake_others_if_asked`],
+/// where no lock is held. `SIGPIPE` and `SIGXFSZ` are the exception: the
+/// host directs them at the thread whose write caused them, as Linux does.
+/// (A `tgkill` from another thread is posted to this one directly, not
+/// through here.) Async-signal-safe: the backend's host signal handler
+/// calls it.
 pub fn post_landed(sig: u64, info: SigInfo) {
     use fwe_abi::wait::{CLD_DUMPED, CLD_EXITED, CLD_KILLED};
     // A child's end that Linux tells with its own exit signal (or none).
@@ -2293,6 +2442,11 @@ pub(crate) fn signals_held() -> std::sync::MutexGuard<'static, ()> {
     HELD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&SLACK_HANDOFF]
+}
 #[cfg(test)]
 mod tests {
     use super::*;

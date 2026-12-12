@@ -1,12 +1,11 @@
 //! Open synthetic `/proc` and `/sys` directories.
 //!
-//! The synthetic `/proc` and `/sys` trees have no backing directory on the
-//! host, so an opened directory fd is tracked here and `getdents64`, `lseek`,
-//! `fstat` and `close` on it are served from an in-memory entry list rather
-//! than the host. A real `/dev/null` descriptor is opened to reserve a unique
-//! fd number (so the guest sees an ordinary descriptor and `close` works),
-//! whose position macOS keeps (`lseek`): the next entry to list, shared
-//! by every duplicate and fork child of it, as a directory's is.
+//! The synthetic `/proc` and `/sys` trees have no host directory, so an
+//! opened one is tracked here and `getdents64`, `lseek`, `fstat` and `close`
+//! on it are served from an in-memory entry list. A `/dev/null` descriptor
+//! holds its number (an ordinary descriptor to the guest), and its position,
+//! which macOS keeps, is the next entry to list, shared by every duplicate
+//! and fork child as a directory's is.
 
 use crate::host::last_error;
 use fwe_abi::{err, errno};
@@ -156,7 +155,8 @@ pub fn is_synth(fd: i32) -> bool {
     true
 }
 
-/// Serve `getdents64` for a synthetic directory. `Some` if `fd` is one of ours.
+/// Serve `getdents64` for a synthetic directory. `Some` if `fd` is one of
+/// ours.
 ///
 /// # Safety
 /// `buf` MUST point to `count` writable bytes.
@@ -211,8 +211,8 @@ pub unsafe fn getdents64(fd: i32, buf: u64, count: u64) -> Option<i64> {
     })
 }
 
-/// Serve `lseek` for a synthetic directory (only rewind to 0 is meaningful).
-/// `Some` if `fd` is one of ours.
+/// Serve `lseek` for a synthetic directory: a rewind to 0 or a query of the
+/// position, `EINVAL` for any other. `Some` if `fd` is one of ours.
 pub fn lseek(fd: i32, offset: i64, whence: i32) -> Option<i64> {
     if !is_synth(fd) {
         return None;

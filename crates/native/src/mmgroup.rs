@@ -823,17 +823,26 @@ fn join(maker: Port, take_bootstrap: bool) -> bool {
         return false;
     }
     let mut r = Received::<Message>::new();
-    // SAFETY: receiving into a buffer of the size given.
-    let kr = unsafe {
-        mach_msg(
-            &mut r.message.header,
-            MACH_RCV_MSG | MACH_RCV_TIMEOUT,
-            0,
-            size_of::<Received<Message>>() as u32,
-            reply,
-            HANDOFF_MS,
-            0,
-        )
+    // The maker's answer, however long a busy host keeps it: waited for
+    // while the maker lives. One that gives up drops the reply's right,
+    // and the host's notice of that ends the wait as well.
+    let maker_pid = fwe_kernel::host::parent_pid().map_or(0, |p| p.get());
+    let kr = loop {
+        // SAFETY: receiving into a buffer of the size given.
+        let kr = unsafe {
+            mach_msg(
+                &mut r.message.header,
+                MACH_RCV_MSG | MACH_RCV_TIMEOUT,
+                0,
+                size_of::<Received<Message>>() as u32,
+                reply,
+                LOOK_MS,
+                0,
+            )
+        };
+        if kr != MACH_RCV_TIMED_OUT || maker_pid <= 1 || ended(maker_pid) {
+            break kr;
+        }
     };
     drop_port(reply);
     let m = r.message;
@@ -885,9 +894,9 @@ pub fn hold() -> Hold {
 }
 
 impl Hold {
-    /// In the fork child: no members, the rights it inherited names of
-    /// being its parent's. (A child that shares the address space learns
-    /// them from its maker: [`joined`].)
+    /// In the fork child: no members (the rights are its parent's). A child
+    /// that shares the address space learns them from its maker
+    /// ([`joined`]).
     pub fn forked(mut self) {
         *self.0 = None;
     }

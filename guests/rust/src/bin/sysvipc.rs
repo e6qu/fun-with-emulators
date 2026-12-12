@@ -44,7 +44,6 @@ unsafe extern "C" {
     fn fork() -> i32;
     fn getpid() -> i32;
     fn waitpid(pid: i32, status: *mut i32, flags: i32) -> i32;
-    fn usleep(us: u32) -> i32;
     fn _exit(code: i32) -> !;
 }
 
@@ -59,6 +58,24 @@ fn wait(pid: i32) -> i32 {
     // SAFETY: a valid out-parameter.
     unsafe { waitpid(pid, &mut status, 0) };
     status
+}
+
+/// Whether the thread or process whose `stat` is at `at` comes to sleep
+/// in a blocking call (state `S`) within 10 s.
+fn asleep(at: &str) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let stat = std::fs::read_to_string(at).unwrap_or_else(|e| e.to_string());
+        // The state follows the name, in parentheses.
+        if stat.rsplit_once(") ").and_then(|(_, rest)| rest.get(..1)) == Some("S") {
+            return true;
+        }
+        if std::time::Instant::now() > deadline {
+            eprintln!("{at} never shows a wait: {stat:?}");
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 fn processes() {
@@ -88,14 +105,17 @@ fn processes() {
     // SAFETY: plain calls with valid arguments.
     unsafe {
         let sem = semget(IPC_PRIVATE, 1, IPC_CREAT | 0o600);
+        let parent = getpid();
         let child = fork();
         if child == 0 {
-            usleep(100_000);
+            // Once the parent waits; posted all the same if it never does
+            // (ending 1), so that its wait ends.
+            let waited = asleep(&format!("/proc/{parent}/stat"));
             op(sem, 1, 0);
-            _exit(0);
+            _exit(if waited { 0 } else { 1 });
         }
         let r = op(sem, -1, 0);
-        wait(child);
+        let r = if wait(child) == 0 { r } else { -1 };
         // The last to complete an operation on it is this process, whose
         // wait completed after the post.
         println!(
@@ -151,12 +171,17 @@ fn processes() {
 
 fn threads() {
     // A semaphore another thread posts while the main thread waits: the
-    // wait must not hold anything the post needs.
+    // wait holds nothing the post needs.
     // SAFETY: plain calls with valid arguments.
     let sem = unsafe { semget(IPC_PRIVATE, 1, IPC_CREAT | 0o600) };
+    // SAFETY: a plain call.
+    let main = unsafe { getpid() };
     let poster = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        op(sem, 1, 0)
+        // Once the main thread waits; posted all the same if it never
+        // does, so that its wait ends.
+        let waited = asleep(&format!("/proc/self/task/{main}/stat"));
+        let r = op(sem, 1, 0);
+        if waited { r } else { -1 }
     });
     let r = op(sem, -1, 0);
     println!(

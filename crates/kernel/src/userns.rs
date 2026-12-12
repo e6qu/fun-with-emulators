@@ -204,10 +204,12 @@ pub fn own_dir() -> Vec<u8> {
     current().first().map_or_else(Vec::new, |r| r.dir().to_vec())
 }
 
+/// [`joined`]'s, held across a fork ([`fork_locks`]).
+static JOINED: Mutex<Vec<Arc<Record<UserNs>>>> = Mutex::new(Vec::new());
+
 /// The user namespace whose record is `dir`, joined once per process (a
 /// joined record stays mapped for as long as the process lives).
 fn joined(dir: &[u8]) -> Option<Arc<Record<UserNs>>> {
-    static JOINED: Mutex<Vec<Arc<Record<UserNs>>>> = Mutex::new(Vec::new());
     if let Some(r) = current().iter().find(|r| r.dir() == dir) {
         return Some(r.clone());
     }
@@ -455,6 +457,11 @@ pub fn standing(target: &Record<UserNs>, kid: u32, gid: bool, has_cap: bool) -> 
     (has_cap && !inside, v)
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&JOINED]
+}
 #[cfg(test)]
 mod tests {
     use super::*;

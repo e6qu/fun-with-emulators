@@ -162,6 +162,7 @@ impl Security {
 }
 
 /// The security state this process last published ([`publish_security`]).
+// fork: taken only under the kernel lock.
 static PUBLISHED: std::sync::Mutex<Option<Security>> = std::sync::Mutex::new(None);
 
 /// This process's security state is `s`: written to its record when it
@@ -528,21 +529,32 @@ pub fn read(pid: HostPid) -> Option<ProcRecord> {
     let r = read_any(pid).filter(|r| start_time(pid) == Some(r.start));
     if r.is_none() && crate::procstore::unwritten(pid) {
         // A process just forked writes its own record as it starts
-        // ([`own_whole`]): wait for it, as it is there on Linux.
+        // ([`own_whole`]): wait for it, as it is there on Linux, however
+        // long a busy host keeps it from writing; not for one gone, gone
+        // into the program without one, or stopped by the host before it
+        // wrote (a stop of the terminal's process group), which a continue
+        // it might be waiting for here would end.
         let live = || host_info(pid).is_some_and(|(_, _, zombie)| !zombie);
         let busy = crate::procstore::Busy::new();
-        for _ in 0..2000 {
+        loop {
             if let Some(r) = read_any(pid).filter(|r| start_time(pid) == Some(r.start)) {
                 return with_held(pid, Some(r));
             }
             if !live() {
+                // Gone before it wrote one.
+                crate::procstore::forget_unwritten(pid);
+                break;
+            }
+            if host_stopped(pid) {
+                break;
+            }
+            // One that went into the program without a record writes none
+            // (it writes it before): ended in the guest's terms, say, as a
+            // VM process tearing its VM down is.
+            if start_time(pid).is_some_and(|s| !crate::procstore::not_yet_entered(pid, s)) {
                 break;
             }
             busy.sleep(std::time::Duration::from_micros(50));
-        }
-        // Gone before it wrote one.
-        if !live() {
-            crate::procstore::forget_unwritten(pid);
         }
     }
     with_held(pid, r)
@@ -553,6 +565,12 @@ pub fn read(pid: HostPid) -> Option<ProcRecord> {
 /// fork returns ([`crate::procstore::mark_unwritten`]).
 pub fn child_writes_own(child: HostPid) {
     crate::procstore::mark_unwritten(child);
+    // A child let go before this might have written it already, its write
+    // clearing the mark first: the mark goes again, or it would outlive
+    // the child (and a process that has the pid next would be waited for).
+    if read_any(child).is_some_and(|r| start_time(child) == Some(r.start)) {
+        crate::procstore::forget_unwritten(child);
+    }
 }
 
 /// This process's record as last read, by its version then
@@ -747,9 +765,9 @@ pub fn forget_end(pid: HostPid) {
 }
 
 /// Forget host process `pid` (it ended), whose record's lock is `held`.
-/// Where a new process has the pid already, only the old one's record
-/// goes: the files beside it (its mailbox and mappings) are the new one's
-/// now, which might have opened them before it wrote its own record.
+/// Where a new process has the pid already, the signal mailbox stays: it
+/// is the new one's, which might have been given it before it wrote its
+/// own record.
 pub fn remove(held: &crate::procstore::Held, pid: HostPid) {
     crate::procstore::remove(held, pid);
     if start_time(pid).is_some() {
@@ -823,8 +841,8 @@ fn listed(wait: bool) -> (Vec<(HostPid, ProcRecord)>, bool) {
         }
         // A zombie has ended (Linux lists it in no cgroup either): its
         // record goes, and how it ended is kept for whoever reaps it.
-        // Read again once before it is taken for gone: another process might
-        // have been replacing the record, or the host not yet answered.
+        // Read again once before it is taken for gone: another process
+        // might have been replacing the record, or the host not answered.
         let live = || read(pid).filter(|r| alive((pid, r.start)));
         match live().or_else(live) {
             Some(r) => out.push((pid, r)),
@@ -1024,6 +1042,7 @@ pub fn set_namespaces(pid: HostPid, ns: Vec<Vec<u8>>) {
 type Pending = Box<dyn Fn(&mut ProcRecord) + Send>;
 
 /// The changes [`batch`] holds back, with the process they are for.
+// fork: taken only in a single-threaded start or execve, which no fork overlaps.
 static BATCH: std::sync::Mutex<Option<(HostPid, Vec<Pending>)>> = std::sync::Mutex::new(None);
 
 /// Whether a [`batch`] runs: only then is [`BATCH`] looked at, so a
@@ -1259,11 +1278,11 @@ fn apply(r: &mut ProcRecord, i: &Inherit) {
 }
 
 /// A child `child` of this process starts in this process's cgroup (or in
-/// `cgroup`, from `CLONE_INTO_CGROUP`), in the
-/// namespaces `ns`, with the line of ancestors and bound of `line`
-/// ([`child_line`]), what it inherits (`inherit`, unless the child has
-/// written it already, see [`own_line`]) and this process's mappings `maps`
-/// (see [`crate::maps::forked`]).
+/// `cgroup`, from `CLONE_INTO_CGROUP`), in the namespaces `ns`, with the
+/// line of ancestors and bound of `line` ([`child_line`]), what it
+/// inherits (`inherit`, unless the child has written it already, see
+/// [`own_line`]) and this process's mappings `maps` (see
+/// [`crate::maps::forked`]).
 pub fn forked(
     child: HostPid,
     ns: Vec<Vec<u8>>,
@@ -1275,8 +1294,8 @@ pub fn forked(
     let (comm, cmdline, exe) =
         with_own(|r| (r.comm.clone(), r.cmdline.clone(), r.exe.clone())).unwrap_or_default();
     let cgroup = cgroup.map_or_else(own_cgroup, <[u8]>::to_vec);
-    // Kept what the child has already written of itself (its program,
-    // and its namespaces and cgroup, which it might have changed since).
+    // What the child has written of itself (its program, namespaces and
+    // cgroup) stands: it might have changed it since.
     let _ = change(child, |r| {
         let child_wrote = !r.lineage.is_empty();
         if !child_wrote || r.cgroup.is_empty() {
@@ -1288,8 +1307,6 @@ pub fn forked(
         if r.exe.is_empty() {
             (r.comm, r.cmdline, r.exe) = (comm, cmdline, exe);
         }
-        // What the child wrote of itself already stands: it might have
-        // changed it since.
         if r.lineage.is_empty() {
             apply(r, inherit);
         }
@@ -1900,7 +1917,24 @@ pub fn zombie_info(pid: HostPid) -> Option<Kinfo> {
 /// Whether host process `p` is alive (not ended, nor a zombie) and the one
 /// that started then.
 pub fn alive(p: Proc) -> bool {
-    host_info(p.0).is_some_and(|(start, _, zombie)| start == p.1 && !zombie)
+    host_info_now(p.0).is_some_and(|(start, _, zombie)| start == p.1 && !zombie)
+}
+
+/// [`host_info`] of a process that is there, asked again until the host
+/// tells it (a process being made or ending, on a loaded host, can be
+/// there with its start time not to be read for now, and only its start
+/// time tells it from another given its pid since); `None` once it is
+/// gone.
+pub fn host_info_now(pid: HostPid) -> Option<(u64, i32, bool)> {
+    loop {
+        if let Some(i) = host_info(pid) {
+            return Some(i);
+        }
+        if !crate::host::probe(pid).exists() {
+            return None;
+        }
+        crate::thread::nap_ns(1_000_000);
+    }
 }
 
 /// [`alive`] of a process kept as bare numbers (a pid and a start time)
@@ -1942,8 +1976,20 @@ pub fn host_info(pid: HostPid) -> Option<(u64, i32, bool)> {
         }
         // The host tells nothing that way of a zombie, nor of a process
         // still ending (its descriptors not yet closed, so not gone): its
-        // `kinfo_proc`.
-        kinfo(pid).map(|k| (k.start, k.ppid, k.state == 5))
+        // `kinfo_proc`. Asked again while the host says the process is
+        // there: on a loaded host both looks can fail for a live one,
+        // which would be taken for gone.
+        for _ in 0..8 {
+            if let Some(k) = kinfo(pid) {
+                return Some((k.start, k.ppid, k.state == 5));
+            }
+            if crate::host::probe(pid) == crate::host::Probe::Gone {
+                return None;
+            }
+            // SAFETY: a plain host call.
+            unsafe { libc::sched_yield() };
+        }
+        None
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -2098,14 +2144,14 @@ pub fn reaped(pid: HostPid) {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn exiting(status: i32) {
-    // Memory below 4 GiB it was refused, said if it failed.
+    // A failed process that asked for memory below 4 GiB says so.
     crate::mm::low_memory_at_end(status);
     // The robust futexes its threads hold.
     crate::release_robust_lists();
     // Its files closed, as it ends (inotify's close events), and its
     // instances gone.
     crate::inotify::exiting();
-    // The program it runs no longer; no tracer waits on it.
+    // Its program file is busy no more; no tracer waits on it.
     crate::textbusy::exiting();
     // Its `O_TMPFILE` files' hidden names, as their descriptors close.
     crate::tmpfile::exiting();
@@ -2186,7 +2232,7 @@ fn write_end(
     bound: Option<Proc>,
     foster: bool,
 ) {
-    write_ended(&Ended {
+    let e = Ended {
         pid: me,
         start,
         status,
@@ -2199,7 +2245,9 @@ fn write_end(
         lineage: lineage.into_owned(),
         bound,
         foster,
-    });
+    };
+    write_ended(&e);
+    crate::reaper::ended_for((me, start), &e.lineage, bound, foster);
 }
 
 /// The host reaped the children of `parent` as they ended (it ignores

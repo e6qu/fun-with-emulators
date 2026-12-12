@@ -6,30 +6,39 @@ Usage: tools/ltp/run.py --fwe target/checked/fwe --root OUT/root
                         [--jobs N] [--only REGEX] [--results FILE]
 
 The root is a root filesystem with LTP in /opt/ltp (tools/ltp/build.sh
-makes it, of Alpine's minirootfs). Each entry of LTP's runtest/syscalls runs as `fwe --root ROOT <test>
-<args>`, in a directory of its own under `/tmp` (its TMPDIR), with LTP's
-own per-test timeout and a hard limit above that (four times it for the slow
-ones, which start first; a minute for one not in the baseline); `--jobs`
+makes it from Alpine's minirootfs). Each entry of LTP's runtest/syscalls
+runs as `fwe --root ROOT <test> <args>`, in a directory of its own under
+`/tmp` (its TMPDIR), with LTP's own per-test timeout and a hard limit above
+it (four times it for the slow ones, which start first; a minute for one
+not in the baseline). A run still going as LTP's timeout of it nears,
+or at the hard limit, has its processes looked at (their host state, the
+stacks of fwe's frames, the guest's view of their signals and threads,
+fwe's process store), shown if the test does not pass. `--jobs` tests
 run at once, but those that change a machine-wide setting or measure time
-(see SERIAL) run one at a time, after the rest. A test passes when it exits 0; LTP's exit status
-otherwise says why (TCONF, 32: not applicable here). The baseline lists the
-tests that pass; a run fails if any of them does not (a regression), and
-`--update` rewrites it from the run. On a virtual machine (a CI runner:
-the host's `kern.hv_vmm_present`) the tests are told so, as
-`systemd-detect-virt`, which the root lacks, would tell them on a Linux
-one (`LTP_VIRT_OVERRIDE`): LTP's timer tests then check no upper bound,
-which a virtual machine cannot keep (there the host's own timers end up to
-half the wait late, 10 ms at most), clock_gettime04 allows ten times the
-gap, and a test that does not run on one skips (named, not failed). A
-regression is run again alone; a
-timer test that then fails only by sleeping too long is measured against
-the host's own timers (hosttimer.c), and named, not failed, if they, with
-fwe's least cost per sleep, miss the same threshold; once the host has so
-missed in a run, its other timer tests that only slept too long are named
-with it. The pass rate is printed either way.
-The tests in exceptions.txt, which fail or skip on Linux too or test what is
-not planned, are not run, and do not count as applicable; a test that skips
-and is not among them is named (what fwe still lacks).
+(SERIAL) run one at a time, after the rest.
+
+A test passes when it exits 0; LTP's exit status otherwise says why
+(TCONF, 32: not applicable here). The baseline lists the tests that pass;
+a run fails if any of them does not (a regression), and `--update`
+rewrites it from the run. The pass rate is printed either way.
+
+On a virtual machine (a CI runner: the host's `kern.hv_vmm_present`) the
+tests are told so through `LTP_VIRT_OVERRIDE`, as `systemd-detect-virt`,
+which the root lacks, would tell them on Linux: LTP's timer tests then
+check no upper bound, which a virtual machine cannot keep (there the host's
+own timers end up to half the wait late, 10 ms at most), clock_gettime04
+allows ten times the gap, and a test that does not run on one skips (named,
+not failed).
+
+A regression is run again alone. A timer test that then fails only by
+sleeping too long is measured against the host's own timers
+(hosttimer.c), and named, not failed, if they, with fwe's least cost per
+sleep added, miss the same threshold; once the host has so missed in a
+run, its other timer tests that only slept too long are named with it.
+
+The tests in exceptions.txt, which fail or skip on Linux too or test what
+is not planned, are not run and do not count as applicable; a test that
+skips and is not among them is named (what fwe lacks).
 """
 
 import argparse
@@ -244,10 +253,105 @@ def others(sid, work):
     return text
 
 
+# The line LTP's library prints as each run of a test starts (each variant,
+# each file system): the time it gives the run before it kills the test's
+# processes with SIGKILL (lib/tst_test.c). Its alarm starts no earlier than
+# the line is printed.
+LTP_TIMEOUT = re.compile(rb"Overall timeout per run is (\d+)h (\d+)m (\d+)s")
+
+
+def ltp_timeouts(log, seen):
+    """The timeouts of the runs LTP started in log `log` since byte `seen`
+    of it, in seconds, and how far it was read. Read with `pread`, which
+    leaves the offset the test writes at (its descriptor's) alone; a line
+    not yet written whole is read again next time."""
+    data = b""
+    while True:
+        chunk = os.pread(log.fileno(), 1 << 16, seen + len(data))
+        if not chunk:
+            break
+        data += chunk
+    whole = data[: data.rfind(b"\n") + 1]
+    found = [int(h) * 3600 + int(m) * 60 + int(s) for h, m, s in LTP_TIMEOUT.findall(whole)]
+    return found, seen + len(whole)
+
+
+def evidence_margin(timeout):
+    """How long before LTP's timeout of `timeout` seconds a run still going
+    is taken for hung, and looked at: time enough to sample its processes
+    before LTP's SIGKILL moves them."""
+    return min(30, timeout / 4)
+
+
+def guest_view(fwe, root, pids, work):
+    """Processes `pids` as the guest sees them, read from fwe's `/proc`
+    by the root's busybox: each one's name, state, parent and signals
+    (pending, blocked, ignored, caught), and each of its threads' state.
+    Bounded at 60 s (a hung process store can hold the viewer too), the
+    viewer's session ended past it."""
+    busybox = os.path.join(root, "bin", "busybox")
+    if not pids or not os.path.isfile(busybox):
+        return ""
+    script = (
+        "for p in " + " ".join(map(str, pids)) + "; do echo \"== $p\"; "
+        "grep -E '^(Name|State|Tgid|PPid|Threads|SigQ|SigPnd|ShdPnd|SigBlk|SigIgn|SigCgt):' /proc/$p/status; "
+        "for t in /proc/$p/task/*; do echo \"  task ${t##*/}: $(grep -E '^State:' $t/status)\"; done; done"
+    )
+    with tempfile.TemporaryFile(dir=work) as out:
+        viewer = subprocess.Popen(
+            [fwe, "--root", root, "/bin/busybox", "sh", "-c", script],
+            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C"},
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            viewer.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            end_session(viewer.pid)
+            viewer.wait()
+            out.write(b"(the view took over 60 s: ended)\n")
+        out.seek(0)
+        view = out.read().decode(errors="replace")
+    return "--- the test's processes as the guest sees them:\n" + view
+
+
+def records(fwe):
+    """fwe's process store as it stands (`fwe --probe records`): each
+    process's record and entries, a write under way, the locks held and
+    who holds them. Bounded at 60 s."""
+    try:
+        r = subprocess.run([fwe, "--probe", "records"], capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return "--- fwe's process store: the dump took over 60 s\n"
+    return "--- fwe's process store:\n" + (r.stdout + r.stderr).decode(errors="replace")
+
+
+def hang_evidence(fwe, root, sid, work, why):
+    """Where each process of the test's session `sid` is, said `why`: its
+    host state (ps), the stacks of fwe's frames (sample), what the guest
+    sees of it (signals pending and blocked, each thread's state), and fwe's
+    process store (the locks of shared memory and their holders)."""
+    pids = session(sid)
+    text = f"\n--- {why}: the test's processes (pid, ppid, pgid, state, wchan, time, command):\n"
+    if pids:
+        ps = subprocess.run(
+            ["ps", "-o", "pid=,ppid=,pgid=,stat=,wchan=,etime=,command=", "-p", ",".join(map(str, pids))],
+            capture_output=True,
+            text=True,
+        )
+        text += ps.stdout
+    text += stacks(sid, work)
+    text += guest_view(fwe, root, pids, work)
+    text += records(fwe)
+    return text
+
+
 # Tests run with fwe's notes kept ([`run_one`]): open12, whose O_NOATIME
-# read now and then finds the file's access time changed in CI, and never
-# here; the notes give the file's times before and after the read, as
-# fwe sets it back, and at the close.
+# read in some CI runs finds the file's access time changed (never on a
+# development Mac); the notes give the file's times before and after the
+# read, as fwe sets it back, and at the close.
 TRACED = re.compile(r"^open12$")
 
 
@@ -286,11 +390,11 @@ def run_one(fwe, root, work, name, argv, hard_limit=HARD_LIMIT, failures=False):
         "LTP_DEV_FS_TYPE": "tmpfs",
         # A fork under fwe takes milliseconds, not Linux's tenth of one: a
         # test is given eight times LTP's time, a slow one thirty-two, as
-        # its hard limit is four times the rest's (fork14's 16,394 forks of
-        # a process with as many mappings take macOS minutes natively, a
-        # CI runner several times this). One
-        # that runs for a set time instead (fork13's ten minutes) runs a
-        # tenth of it: the same checks, fewer rounds.
+        # its hard limit is four times the rest's (fork14's thousands of
+        # forks of a process with as many mappings take minutes natively on
+        # macOS, several times that on a CI runner). A test that runs for a
+        # set time instead (fork13's ten minutes) runs a tenth of it: the
+        # same checks, fewer rounds.
         "LTP_TIMEOUT_MUL": "32" if SLOW.match(name) else "8",
         "LTP_RUNTIME_MUL": "0.1",
         "HOME": guest_tmp,
@@ -327,15 +431,34 @@ def run_one(fwe, root, work, name, argv, hard_limit=HARD_LIMIT, failures=False):
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        try:
-            proc.wait(timeout=hard_limit)
-            outcome = classify(proc.returncode)
-        except subprocess.TimeoutExpired:
-            outcome = "timeout"
-            # Where each of its processes is stuck, for the record (a test
-            # that hangs is a bug of fwe's to find).
-            log.write(stacks(proc.pid, work).encode())
-            log.write(others(proc.pid, work).encode())
+        # A run that LTP's own timeout is about to end is looked at first
+        # (a test that hangs is a bug of fwe's to find): LTP's SIGKILL moves
+        # its processes, or, where they do not take it, LTP gives up and
+        # exits before the hard limit, leaving no trace of where they were.
+        # What is seen is shown if the test does not pass.
+        evidence, scanned, ltp_deadline = "", 0, None
+        while True:
+            try:
+                proc.wait(timeout=0.5)
+                outcome = classify(proc.returncode)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            now = time.monotonic()
+            if now - start >= hard_limit:
+                outcome = "timeout"
+                # Where each of its processes is stuck, for the record.
+                why = f"the hard limit of {hard_limit} s is up"
+                evidence += hang_evidence(fwe, root, proc.pid, work, why) + others(proc.pid, work)
+                break
+            if evidence:
+                continue
+            timeouts, scanned = ltp_timeouts(log, scanned)
+            if timeouts:
+                ltp_deadline = now + timeouts[-1] - evidence_margin(timeouts[-1])
+            if ltp_deadline is not None and now >= ltp_deadline:
+                why = "LTP's timeout of the run is near"
+                evidence = hang_evidence(fwe, root, proc.pid, work, why) + others(proc.pid, work)
         # It, and whatever it left running in its session (in process
         # groups of its own, some of it).
         end_session(proc.pid)
@@ -355,6 +478,9 @@ def run_one(fwe, root, work, name, argv, hard_limit=HARD_LIMIT, failures=False):
     # What failed, and on which file system, kept however long the output.
     marks = [l for l in lines[:-keep] if re.search(r"T(FAIL|BROK|WARN)|=== Testing on", l)]
     tail = "\n".join((marks + ["..."] if marks else []) + lines[-keep:])
+    # Where its processes were as it hung, whole, after its output.
+    if evidence and outcome != "pass":
+        tail += "\n" + evidence
     if outcome == "conf" and VIRT and SKIPS_ON_VM in out:
         outcome = "conf-vm"
     return name, outcome, time.monotonic() - start, tail
@@ -504,17 +630,18 @@ def run_guarded_inner(fwe, root, work, name, argv, hard_limit, failures):
             time.sleep(1)
 
 
-# Tests run one at a time, after the rest: those that change a
-# machine-wide setting (a sysctl: fork13 lowers kernel.pid_max, which
-# getpid01 checks pids against) and put it back as they end, so that none
-# takes another's change for the setting to restore, nor runs while
-# another's is in force; and those that measure time (how late a sleep or a
-# timeout ends, timer slack) or need the host's processors (fork14's 16384
-# forks of a process with as many mappings, quadratic on the host), which a
-# loaded machine makes miss; and those that need many of the user's
-# processes at once (futex_cmp_requeue01's thousand waiters), of the
-# host's limit a user's processes share, which the tests beside them
-# would take.
+# Tests run one at a time, after the rest:
+# - those that change a machine-wide setting and put it back as they end (a
+#   sysctl: fork13 lowers kernel.pid_max, which getpid01 checks pids
+#   against), so that none takes another's change for the setting to
+#   restore, nor runs while another's is in force;
+# - those that measure time (how late a sleep or a timeout ends, timer
+#   slack) or need the host's processors (fork14's thousands of forks of a
+#   process with as many mappings, quadratic on the host), which a loaded
+#   machine makes miss;
+# - those that need many of the user's processes at once
+#   (futex_cmp_requeue01's thousand waiters), out of the host's per-user
+#   limit, which the tests beside them would take.
 SERIAL = re.compile(
     r"^(fcntl30|fcntl35|fcntl37|splice06|vmsplice04|fork13"
     r"|fork14|prctl09|select02|poll02|pselect01|epoll_pwait03|epoll_wait02"

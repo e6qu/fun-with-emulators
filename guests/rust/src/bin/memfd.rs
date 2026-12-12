@@ -147,8 +147,21 @@ fn hear(s: i32) -> u8 {
     b
 }
 
-fn pause_a_little() {
-    std::thread::sleep(std::time::Duration::from_millis(150));
+/// Wait until process `pid` sleeps in a blocking call, as its
+/// `/proc/<pid>/stat` shows (state `S`), for up to 20 s; then fail with
+/// what it showed.
+fn asleep(pid: i32) {
+    let at = format!("/proc/{pid}/stat");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let stat = std::fs::read_to_string(&at).unwrap_or_else(|e| e.to_string());
+        // The state follows the name, in parentheses.
+        if stat.rsplit_once(") ").and_then(|(_, rest)| rest.get(..1)) == Some("S") {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "process {pid} never waits: {stat:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 fn wait_child(pid: i32) -> i32 {
@@ -181,7 +194,7 @@ fn locks() {
             tell(s[1], if r == 0 { b'g' } else { b'x' });
             _exit(0);
         }
-        pause_a_little();
+        asleep(child);
         println!("unlocked: {}", said(flock(fd, LOCK_UN)));
         println!("the child took it: {}", hear(s[0]) == b'g');
         wait_child(child);
@@ -212,7 +225,7 @@ fn locks() {
             _exit(0);
         }
         hear(s[0]);
-        pause_a_little();
+        asleep(child);
         // Any descriptor of the file closed lets go of the process's locks.
         close(dup(fd));
         println!("closing a duplicate let the child in: {}", hear(s[0]) == b'b');
@@ -231,7 +244,7 @@ fn locks() {
             _exit(0);
         }
         hear(s[0]);
-        pause_a_little();
+        asleep(child);
         println!("deadlock: {}", said(record(fd, F_SETLKW, F_WRLCK, 1, 1).0));
         println!("unlocked: {}", said(record(fd, F_SETLK, F_UNLCK, 0, 0).0));
         println!("the child took it: {}", hear(s[0]) == b'd');
@@ -255,7 +268,6 @@ fn locks() {
     }
 }
 
-/// A sealable memfd holding this program, sealed as crun seals its copy.
 /// A `struct msghdr` as the kernel takes it.
 #[repr(C)]
 struct Msghdr {
@@ -332,6 +344,7 @@ fn read_only_report(what: &str, fd: i32) {
     }
 }
 
+/// A sealable memfd holding this program, sealed as crun seals its copy.
 fn sealed_copy_of_self() -> i32 {
     let me = std::fs::read("/proc/self/exe").unwrap();
     // SAFETY: a NUL-terminated name.

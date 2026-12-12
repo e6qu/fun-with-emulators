@@ -4,11 +4,10 @@
  * over and the handler calls code made at run time too, which sets x16
  * and x17 to values of its own. A signal that lands in the middle of a
  * call does not let the handler's values into the call it interrupted:
- * every call sees the x16 and x17 its caller set. (Once a signal
- * lands in the code made at run time, the caller goes on by translation
- * and its calls no longer go through the stub: each round is a program
- * of its own, started afresh by execve.) Every line printed is what Linux
- * prints. */
+ * every call sees the x16 and x17 its caller set. (A signal landing in
+ * the code made at run time sends the caller on by translation, past the
+ * stub: so each round is a program of its own, started afresh by execve.)
+ * Every line printed is what Linux prints. */
 #include <stdint.h>
 int printf(const char *fmt, ...);
 void *mmap(void *addr, unsigned long len, int prot, int flags, int fd, long off);

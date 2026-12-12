@@ -544,6 +544,11 @@ pub(super) unsafe fn give_back(at: *mut libc::c_void, len: usize) {
     }
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&VIEWS]
+}
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;

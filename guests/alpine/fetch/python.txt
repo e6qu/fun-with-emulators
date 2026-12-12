@@ -3,8 +3,8 @@
 # with what it needs. Each line is a path under that URL and the file's
 # SHA-256.
 v3.24/releases/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz 4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de
-v3.24/main/aarch64/python3-3.14.10-r2.apk 5b3b31cb75a51d0b4956d128f3d737be654740590c0262c4fbd6aae2dfb2afb4
-v3.24/main/aarch64/sqlite-libs-3.53.4-r0.apk b39d8d73c1208838a436f2d481ba605b52a095f8d6ff781556eafc81cd1a13e9
+v3.24/main/aarch64/python3-3.14.11-r0.apk 430933ea0553f69f602f227f6784f80c3656277372b09db084c6a905dd403872
+v3.24/main/aarch64/sqlite-libs-3.54.1-r0.apk eca7a0df6fcb81a895c2700bc862ee24ba96610f894eee9ba1ca2601473e07e9
 v3.24/main/aarch64/readline-8.3.3-r1.apk 9f0ae0923c02b0d6aba62e9173542b65396ba3f0efefcbf087ea32f1120e7b34
 v3.24/main/aarch64/libncursesw-6.6_p20260516-r0.apk 51a7aa4b3ec40b144d0801c0544e0a9f62e2a41d04b6067bb5e95786040741c6
 v3.24/main/aarch64/ncurses-terminfo-base-6.6_p20260516-r0.apk e0c546b9461bdce206a90bc720cb69aa4628b5a5b8d908c3e5084e00f28f6a9d
@@ -13,6 +13,6 @@ v3.24/main/aarch64/mpdecimal-4.0.1-r0.apk 358959600f99f58deee30ca9089c7f6f0f1bd7
 v3.24/main/aarch64/libstdc++-15.2.0-r5.apk 2302e766d4e4926038ec166ecb85837ee884576115236ddb565e3a5fca4a11d7
 v3.24/main/aarch64/libgcc-15.2.0-r5.apk 369aaa6e9d099a737bad6dd3e6c2fe7bb1547ca26d22b94ee0411228f709b403
 v3.24/main/aarch64/xz-libs-5.8.5-r0.apk 1aeb4822fb375c07d32d35170993a31a1c533b270ee6f408eb0c117b65782476
-v3.24/main/aarch64/libffi-3.8.2-r0.apk 231d78957b26072bee17deab6cfc26c6ad3336ab52435f479ad63a2af1e6d1d4
+v3.24/main/aarch64/libffi-3.8.3-r0.apk 14553e261afcc113fef929b8bc18daa00b6e3291feec774e8503843068ebe3fd
 v3.24/main/aarch64/libexpat-2.11.0-r0.apk cf19455af9c5c9dcd3915294d299f743553855519431bba38577b8c4a23c4373
 v3.24/main/aarch64/libbz2-1.0.8-r6.apk 28cb76bb6d11d2a55c3061b5fcb2ab84996412a248b2c9fe52bb710d0a2a84e7

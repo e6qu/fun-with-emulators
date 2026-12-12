@@ -16,11 +16,12 @@
 //! The output opens as something starts playing and closes once nothing
 //! has played for [`IDLE`]; one that fails to open is tried again after
 //! [`RETRY`], and one that stopped taking frames only once the Mac's
-//! default output device is another. The input opens on the Mac's default input device while a
-//! stream records from it, opening again on the new default as it
-//! changes; its frames are the input source's, at the device's own pace,
-//! converted to the source's rate ([`crate::resample`]). Without an input
-//! device, the input source is silence at the sink's pace.
+//! default output device is another. The input opens on the Mac's default
+//! input device while a stream records from it, and again on the new
+//! default as it changes; its frames are the input source's, at the
+//! device's own pace, converted to the source's rate
+//! ([`crate::resample`]). Without an input device, the input source is
+//! silence at the sink's pace.
 
 use crate::device::{Input, Output};
 use crate::resample::Resampler;

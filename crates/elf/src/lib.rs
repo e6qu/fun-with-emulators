@@ -430,14 +430,11 @@ impl<'a> Elf<'a> {
 
     /// Virtual-address ranges `(vaddr, size)` of executable code to translate.
     ///
-    /// When section headers are present, only the `SHF_EXECINSTR` sections are
-    /// returned, so data that shares an executable segment with the code is
-    /// left untouched. This matters for a dynamic linker such as musl's
-    /// `ld-musl`, whose single R-X segment holds its symbol, string and hash
-    /// tables and read-only constants right alongside `.text`: translating the
-    /// whole segment would corrupt those tables. With no section headers
-    /// (fully stripped), the whole executable load segments are returned, as
-    /// before.
+    /// With section headers, only the `SHF_EXECINSTR` sections: musl's
+    /// `ld-musl` keeps its symbol, string and hash tables and read-only
+    /// constants in its one R-X segment beside `.text`, and translating
+    /// them would corrupt them. With no section headers (fully stripped),
+    /// the executable load segments whole.
     pub fn exec_ranges(&self) -> Vec<(u64, u64)> {
         if let Some(sections) = self.exec_sections()
             && !sections.is_empty()
@@ -448,12 +445,10 @@ impl<'a> Elf<'a> {
     }
 
     /// File-offset ranges `(offset, size)` of the executable sections, for a
-    /// mapping made straight from the file (`mmap` with `PROT_EXEC`), where
-    /// positions are file offsets rather than virtual addresses. The dynamic
-    /// linker maps a shared library's code segment this way, and for a
-    /// library whose code segment also holds its symbol and string tables (as
-    /// glibc's `libc.so.6` does) this keeps the rewrite off those tables.
-    /// With no section headers, the executable load segments.
+    /// mapping made straight from the file (`mmap` with `PROT_EXEC`), as the
+    /// dynamic linker maps a shared library's code. This keeps the rewrite
+    /// off tables in a code segment (glibc's `libc.so.6` has them). With no
+    /// section headers, the executable load segments.
     pub fn exec_file_ranges(&self) -> Vec<(u64, u64)> {
         if let Some(sections) = self.exec_sections()
             && !sections.is_empty()
@@ -616,8 +611,8 @@ pub struct LoadPlan {
 impl LoadPlan {
     /// Plan the load of `elf` for host pages of `page_size` bytes.
     ///
-    /// Segments need not be aligned to `page_size`: a page shared
-    /// by several segments receives the union of their protections.
+    /// Segments can be unaligned to `page_size`: a page shared by several
+    /// segments receives the union of their protections.
     pub fn new(elf: &Elf<'_>, page_size: u64) -> LoadPlan {
         assert!(page_size.is_power_of_two());
         let down = |a: u64| a & !(page_size - 1);

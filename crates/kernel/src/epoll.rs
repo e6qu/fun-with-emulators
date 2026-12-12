@@ -9,9 +9,8 @@
 //! The host's edge-triggered read filter on a pipe fires after a read too,
 //! which Linux's does not: the read end is reported only once it holds more
 //! than when last seen, less what this process read through that
-//! descriptor since ([`read_from`]); an eventfd's (whose pipe holds one byte while its
-//! count is not 0) once written to, every write being an edge to Linux,
-//! whatever the count was. A pipe with a capacity smaller than the host's
+//! descriptor since ([`read_from`]); an eventfd's (a pipe holding one byte
+//! while its count is not 0) on every write, each an edge to Linux. A pipe with a capacity smaller than the host's
 //! ([`crate::fdstate::pipe_full`]) is not writable while full, which the
 //! host does not know: its `EVFILT_WRITE` events are dropped then.
 //!
@@ -700,10 +699,10 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
         return unsafe { ctl_always(epfd as i32, fd as i32, on, extra, data) };
     }
 
-    // Build one change per filter. For ADD/MOD a wanted filter is (re)added and
-    // enabled; an unwanted one is deleted so a MOD that drops a direction takes
-    // effect. For DEL both filters are removed. EV_RECEIPT makes `kevent` report
-    // per-change status in the event list without reporting readiness.
+    // One change per filter: a wanted one (re)added and enabled, an
+    // unwanted one deleted, so a MOD that drops a direction takes effect;
+    // DEL deletes both. EV_RECEIPT makes `kevent` report each change's
+    // status, not readiness.
     let mut changes: Vec<libc::kevent> = Vec::with_capacity(4);
     // A change drops the filters first: the host keeps a filter's edge
     // (`EV_CLEAR`) through a later add of it, so a level-triggered entry
@@ -779,8 +778,8 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
     if n < 0 {
         return crate::host::last_error();
     }
-    // Surface a real registration error (e.g. EBADF). A delete of a filter that
-    // was never registered reports ENOENT, which epoll_ctl does not; ignore it.
+    // A registration error (`EBADF`) is the call's; a delete's `ENOENT`
+    // (a filter never registered) is not.
     for r in &out[..n as usize] {
         if r.flags & libc::EV_ERROR != 0 {
             let e = r.data as i32;
@@ -1200,7 +1199,7 @@ fn pipe_grew(epfd: i32, fd: i32, bytes: i64, before: &[(i32, u64)]) -> bool {
 /// depends on it.
 #[cfg(not(target_os = "linux"))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
+pub(crate) enum Kind {
     Socket,
     /// An anonymous pipe (the host gives it no device).
     Pipe,
@@ -1213,12 +1212,13 @@ enum Kind {
 /// when its filters were registered ([`ctl_kqueue`], which every
 /// registration goes through): a set reports a descriptor only through
 /// filters registered on it, and the host's `close` drops those, so the
-/// kind recorded then is the kind of the descriptor a report names. Kept
-/// so a wait's reports do not each look at their descriptor again (an
-/// `fstat` a report, which a browser's edge-triggered loops made the
-/// bulk of its page load's host calls).
+/// kind recorded then is the kind of the descriptor a report names. It
+/// spares an `fstat` per report, which were most of a browser's host calls
+/// on a page load.
+/// Taken outside the kernel lock (a wait's reports), so held across a fork
+/// ([`crate::forklock`]).
 #[cfg(not(target_os = "linux"))]
-static KINDS: std::sync::Mutex<Option<std::collections::HashMap<i32, Kind>>> =
+pub(crate) static KINDS: std::sync::Mutex<Option<std::collections::HashMap<i32, Kind>>> =
     std::sync::Mutex::new(None);
 
 /// What `fd` is, looked at now.
@@ -1251,8 +1251,7 @@ fn note_kind(fd: i32) -> Kind {
 }
 
 /// What the watched `fd` a report names is ([`KINDS`]; looked at once if
-/// this process has not registered it, as a new program's sets were
-/// registered before it).
+/// this process has not registered it: a set registered before an exec).
 #[cfg(not(target_os = "linux"))]
 fn watched_kind(fd: i32) -> Kind {
     let known =

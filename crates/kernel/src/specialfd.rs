@@ -49,6 +49,21 @@ pub fn eventfd_writable(fd: i32) -> bool {
     }
 }
 
+/// Whether `fd` is an emulated eventfd whose counter is full (no write
+/// fits): a read makes room, which nothing the host watches reports, so a
+/// wait for it to be writable looks again in slices.
+pub fn eventfd_full(fd: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = fd;
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        imp::full(fd)
+    }
+}
+
 /// How many writes emulated eventfd `fd` has had, if it is one: each is a
 /// new edge to an edge-triggered `epoll` watcher ([`crate::epoll`]).
 pub fn eventfd_writes(fd: i32) -> Option<u64> {
@@ -431,8 +446,27 @@ mod imp {
         // SAFETY: the eventfd's own mapped `Shared`, mapped for as long as
         // the descriptor is registered.
         let sh = unsafe { &*(shared as *const Shared) };
-        while sh.lock.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
-            std::thread::yield_now();
+        // The holder's host pid: one that died holding it (killed) leaves
+        // the count as it was, whole (it is stored once, at the end), and
+        // the lock is taken over.
+        let me = crate::host::pid().get() as u32;
+        loop {
+            match sh.lock.compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(holder)
+                    if holder != me
+                        && !crate::ids::HostPid::new(holder as i32)
+                            .and_then(crate::procreg::host_info)
+                            .is_some_and(|(_, _, zombie)| !zombie)
+                        && sh
+                            .lock
+                            .compare_exchange(holder, me, Ordering::Acquire, Ordering::Relaxed)
+                            .is_ok() =>
+                {
+                    break;
+                }
+                Err(_) => std::thread::yield_now(),
+            }
         }
         let mut c = sh.count.load(Ordering::SeqCst);
         let r = f(&mut c);
@@ -824,6 +858,14 @@ mod imp {
         shared.is_some_and(|sh| locked(sh, |c| *c < u64::MAX - 1))
     }
 
+    pub(super) fn full(fd: i32) -> bool {
+        let shared = with_reg(|m| match m.get(&fd) {
+            Some(Special::Event(e)) => Some(e.shared),
+            _ => None,
+        });
+        shared.is_some_and(|sh| locked(sh, |c| *c >= u64::MAX - 1))
+    }
+
     pub(super) fn duplicated(old: i32, new: i32) {
         with_reg(|m| {
             let dup = match m.get(&old) {
@@ -1178,10 +1220,12 @@ mod imp {
                     if let Some(r) = got {
                         break r;
                     }
-                    // Wait for a writer to make the read end readable, lock-free.
-                    let mut pfd = libc::pollfd { fd: rfd, events: libc::POLLIN, revents: 0 };
-                    // SAFETY: a valid single-element pollfd; -1 waits indefinitely.
-                    unsafe { libc::poll(&mut pfd, 1, -1) };
+                    // Wait for a writer to make the read end readable, lock-free,
+                    // or for a signal the guest handles.
+                    let mut pfd = [libc::pollfd { fd: rfd, events: libc::POLLIN, revents: 0 }];
+                    if let Err(e) = crate::thread::wait_ready(&mut pfd, -1) {
+                        break err(e);
+                    }
                 }
             }
             Kind::Timer { kq, nonblock } => {
@@ -1189,16 +1233,26 @@ mod imp {
                     return Some(err(errno::EINVAL));
                 }
                 let count = loop {
+                    // The host timer's kqueue readable, or a signal the guest
+                    // handles first.
+                    if !nonblock {
+                        let mut pfd = [libc::pollfd { fd: kq, events: libc::POLLIN, revents: 0 }];
+                        if let Err(e) = crate::thread::wait_ready(&mut pfd, -1) {
+                            return Some(err(e));
+                        }
+                    }
                     let mut ev = empty_kevent();
                     let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-                    let ts: *const libc::timespec = if nonblock { &zero } else { std::ptr::null() };
-                    // SAFETY: event list holds one entry; ts is null or valid.
-                    let n = unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut ev, 1, ts) };
+                    // SAFETY: event list holds one entry; `zero` is valid.
+                    let n = unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut ev, 1, &zero) };
                     if n < 0 {
                         return Some(last_error());
                     }
-                    if n == 0 {
+                    if n == 0 && nonblock {
                         return Some(err(errno::EAGAIN));
+                    }
+                    if n == 0 {
+                        continue;
                     }
                     // The expiries due since the last read, and the host
                     // timer armed for the next.

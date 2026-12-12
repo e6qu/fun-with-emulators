@@ -18,6 +18,7 @@ int pipe(int fds[2]);
 ssize_t read(int fd, void *buf, size_t n);
 ssize_t write(int fd, const void *buf, size_t n);
 int usleep(unsigned us);
+void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off);
 unsigned alarm(unsigned s);
 int waitpid(int pid, int *status, int options);
 int printf(const char *format, ...);
@@ -31,16 +32,25 @@ void _exit(int status);
 #define WNOHANG 1
 #define WUNTRACED 2
 #define WALL 0x40000000
+#define PROT_RW 3
+#define MAP_SHARED_ANON 0x21
+
+/* Steps the target has counted, in memory its parent shares. */
+static volatile long *steps;
 
 /* A target that counts, a tracer that attaches to it and ends (having
  * continued it first if `cont`), and how the target stands after. */
 static void run(const char *name, int cont) {
     int ready[2];
     pipe(ready);
+    *steps = 0;
     int target = fork();
     if (target == 0) {
         write(ready[1], "r", 1);
-        for (;;) usleep(1000);
+        for (;;) {
+            (*steps)++;
+            usleep(1000);
+        }
     }
     char c;
     read(ready[0], &c, 1);
@@ -54,9 +64,20 @@ static void run(const char *name, int cont) {
     }
     int status = 0;
     waitpid(tracer, &status, 0);
+    /* The target runs once it counts on after its tracer ended: looked
+     * for for up to ten seconds. */
+    long then = *steps;
+    int moved = 0;
+    for (int i = 0; i < 10000 && !moved; i++) {
+        usleep(1000);
+        moved = *steps != then;
+    }
+    /* Then time for a stop that comes late to show: one that does not
+     * come is nothing to wait for. */
     usleep(200000);
     int r = waitpid(target, &status, WNOHANG | WUNTRACED);
-    if (r == 0) printf("%s: running\n", name);
+    if (r == 0 && !moved) printf("%s: neither counting nor stopped in 10 s\n", name);
+    else if (r == 0) printf("%s: running\n", name);
     else if (r == target && (status & 0xff) == 0x7f)
         printf("%s: stopped by %d\n", name, (status >> 8) & 0xff);
     else printf("%s: status %#x\n", name, status);
@@ -83,6 +104,7 @@ static void outlived(void) {
 }
 
 int main(void) {
+    steps = mmap(0, sizeof *steps, PROT_RW, MAP_SHARED_ANON, -1, 0);
     alarm(20);
     run("left at the attach's stop", 0);
     run("continued, then left", 1);

@@ -143,7 +143,7 @@ pub fn hash(bytes: &[u8]) -> u64 {
 /// name, so a record written by another fwe build is never read as this
 /// one's. Raised whenever a record's encoding, a namespace's initial
 /// contents or the stubs a kept image of prepared code holds change.
-pub const FORMAT: u32 = 75;
+pub const FORMAT: u32 = 77;
 
 /// A number no other call of any process gives: for the names of host
 /// objects of fwe's (a System V segment's memory, an eventfd's counter).
@@ -304,6 +304,18 @@ impl<T: Data> Record<T> {
 
     fn open_or_make(dir: Vec<u8>, id: u64, initial: impl FnOnce() -> T) -> Result<Record<T>, i32> {
         let r = Record::with(dir.clone(), id, named::find_or_make(&dir));
+        // One made already is read as every reader reads it, without its
+        // lock: a process's first look at a record (the socket filters' on
+        // its first `epoll_wait`, which a zero timeout makes a poll) never
+        // waits for another process's change, or for its holder to get a
+        // CPU back. Only a read that changes tore each time is made under
+        // the lock, where none is made.
+        if r.slot.has_data()
+            && let Ok(copy) = r.read_current(None)
+        {
+            *r.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(copy);
+            return Ok(r);
+        }
         r.with_lock(|held| {
             if r.slot.has_data() {
                 let copy = r.read_current(None)?;

@@ -1,7 +1,7 @@
 //! Namespaces and mounts as container runtimes use them, one scenario per
-//! argument (a thread's own included), each printing what it observed. Runs as (virtual) root, in a
-//! root filesystem that has `/mnt`, `/newroot` (with `etc/marker` and
-//! `proc`) and `/tmp`.
+//! argument (a thread's own included), each printing what it observed.
+//! Runs as (virtual) root, in a root filesystem that has `/mnt`, `/newroot`
+//! (with `etc/marker` and `proc`) and `/tmp`.
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.
@@ -107,9 +107,9 @@ const PR_GET_CHILD_SUBREAPER: i32 = 37;
 const SA_SIGINFO: i32 = 4;
 const ECHILD: i32 = 10;
 
-/// The `si_pid` and `si_code` of the last `SIGCHLD`.
 /// The pipe an orphan waits on before it ends (`subreaper-thread`).
 static GO: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+/// The `si_pid` and `si_code` of the last `SIGCHLD`.
 static CHLD_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static CHLD_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
@@ -295,6 +295,38 @@ fn proc_ppid(pid: i32) -> i32 {
         .lines()
         .find_map(|l| l.strip_prefix("PPid:\t").and_then(|v| v.trim().parse().ok()))
         .unwrap_or(-1)
+}
+
+/// The state letter the `stat` file at `at` shows (`?` for none).
+fn state_at(at: &str) -> u8 {
+    let stat = std::fs::read_to_string(at).unwrap_or_default();
+    // The state follows the name, in parentheses.
+    stat.rsplit_once(") ").and_then(|(_, rest)| rest.bytes().next()).unwrap_or(b'?')
+}
+
+/// Wait until `done` holds, for up to 10 s; past that, say what was waited
+/// for and go on.
+fn await_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        if std::time::Instant::now() > deadline {
+            eprintln!("not seen in 10 s: {what}");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Whether every thread of this process but the main one sleeps in a
+/// blocking call, as `/proc/self/task` shows them (state `S`).
+fn other_threads_asleep() -> bool {
+    // SAFETY: a plain call.
+    let main = unsafe { getpid() }.to_string();
+    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else { return false };
+    tasks.filter_map(Result::ok).all(|t| {
+        let tid = t.file_name().to_string_lossy().into_owned();
+        tid == main || state_at(&format!("/proc/self/task/{tid}/stat")) == b'S'
+    })
 }
 
 fn errno() -> i32 {
@@ -586,9 +618,8 @@ fn main() {
         }
         // bubblewrap's start: `/proc` opened (`O_PATH`) before the clone
         // that makes every namespace (cgroup's `0x0200_0000`), as `nobody`;
-        // in the child, its
-        // own directory through it (`openat(proc, "self")`), whose
-        // `uid_map` it writes.
+        // in the child, its own directory through it (`openat(proc,
+        // "self")`), whose `uid_map` it writes.
         Some("procself-pidns") => {
             const O_PATH: i32 = 0o10000000;
             const O_WRONLY: i32 = 1;
@@ -969,7 +1000,12 @@ fn main() {
             println!("shared: umask {was:o} cwd {}", cwd.display());
             // SAFETY: a NUL-terminated path.
             unsafe { chdir(c"/".as_ptr()) };
-            // A thread's own network namespace, then back in the process's.
+            // A thread's own network namespace, then back in the process's:
+            // the port the process holds (one free on the host, the host's
+            // choice) is the thread's to bind in its own, and taken back in
+            // the process's.
+            let outside = std::net::TcpListener::bind("127.0.0.1:0");
+            let port = outside.as_ref().map_or(0, |l| l.local_addr().unwrap().port());
             let (to_main, from_thread) = std::sync::mpsc::channel();
             let (to_thread, from_main) = std::sync::mpsc::channel::<()>();
             let net = std::thread::spawn(move || {
@@ -977,16 +1013,16 @@ fn main() {
                 // SAFETY: plain calls.
                 unsafe { unshare(CLONE_NEWNET) };
                 set_lo_up();
-                let inside = std::net::TcpListener::bind("127.0.0.1:18090");
+                let inside = std::net::TcpListener::bind(("127.0.0.1", port));
                 to_main.send(inside.is_ok()).unwrap();
                 from_main.recv().unwrap();
                 // SAFETY: a namespace descriptor.
                 let back = unsafe { setns(orig.as_raw_fd(), CLONE_NEWNET) };
-                let again = std::net::TcpListener::bind("127.0.0.1:18090").map(|_| ()).unwrap_err();
+                let again =
+                    std::net::TcpListener::bind(("127.0.0.1", port)).map(|_| ()).unwrap_err();
                 format!("back: {back}, port taken {}", again.raw_os_error() == Some(98))
             });
             let inside = from_thread.recv().unwrap();
-            let outside = std::net::TcpListener::bind("127.0.0.1:18090");
             println!("net: thread bound {inside}, process too {}", outside.is_ok());
             to_thread.send(()).unwrap();
             println!("{}", net.join().unwrap());
@@ -1182,8 +1218,11 @@ fn main() {
             println!("killed at once: {killed} of 20");
         }
         Some("net-outside") => {
-            // The port a namespace holds is not the host's: the parent binds
-            // it while a child in its own namespace has it.
+            // The port the host holds is not a namespace's: a child in its
+            // own namespace binds the one the parent holds (free on the
+            // host, the host's choice).
+            let outside = std::net::TcpListener::bind("127.0.0.1:0");
+            let port = outside.as_ref().map_or(0, |l| l.local_addr().unwrap().port());
             // SAFETY: plain calls; the child waits until killed.
             unsafe {
                 let mut ready = [0i32; 2];
@@ -1192,8 +1231,8 @@ fn main() {
                 if pid == 0 {
                     unshare(CLONE_NEWNET);
                     set_lo_up();
-                    let l = std::net::TcpListener::bind("127.0.0.1:18082").unwrap();
-                    println!("inside: {}", l.local_addr().unwrap());
+                    let l = std::net::TcpListener::bind(("127.0.0.1", port));
+                    println!("inside: bound {}", l.is_ok());
                     std::io::Write::flush(&mut std::io::stdout()).unwrap();
                     write(ready[1], b"x".as_ptr().cast(), 1);
                     pause();
@@ -1202,7 +1241,6 @@ fn main() {
                 // Once the child holds its port.
                 let mut b = 0u8;
                 read(ready[0], (&raw mut b).cast(), 1);
-                let outside = std::net::TcpListener::bind("127.0.0.1:18082");
                 println!("outside too: {}", outside.is_ok());
                 kill(pid, SIGKILL);
                 let mut status = 0;
@@ -1406,7 +1444,7 @@ fn main() {
                 let parent = read_i32(report[0]);
                 // The orphan ends once the threads wait; this one too, with
                 // SIGCHLD blocked.
-                usleep(200_000);
+                await_until("the other threads asleep", other_threads_asleep);
                 write_i32(go[1], 0);
                 let mut p = [res[0], 1];
                 let polled = poll(&mut p, 1, 5000);
@@ -1445,16 +1483,19 @@ fn main() {
                 let mut go = [0i32; 2];
                 pipe(go.as_mut_ptr());
                 GO.store(go[0], std::sync::atomic::Ordering::SeqCst);
-                // It ends a while after told, once the wait has begun.
+                // It ends once told and the wait has begun: its parent (the
+                // subreaper, which tells it just before) asleep.
                 let (_, g) = orphan(report, || {
                     read_i32(GO.load(std::sync::atomic::Ordering::SeqCst));
-                    usleep(100_000);
+                    await_until("the subreaper asleep", || {
+                        state_at(&format!("/proc/{}/stat", getppid())) == b'S'
+                    });
                     7
                 });
                 let parent = read_i32(report[0]);
                 write_i32(go[1], 0);
-                // Each wake told of a child; the orphan's must wake one
-                // (the first child's may come first).
+                // Each wake told of a child; the orphan's wakes one (the
+                // first child's can come first).
                 let (mut woke, mut told) = (true, false);
                 let mut info = [0u8; 128];
                 for _ in 0..5 {
@@ -1632,8 +1673,10 @@ fn main() {
                 }
                 let x = read_i32(report[0]);
                 kill(x, SIGKILL);
-                // Its parent lives on a moment, then ends without waiting.
-                usleep(100_000);
+                // Its parent lives on until it is a zombie, then ends
+                // without waiting.
+                let at = format!("/proc/{x}/stat");
+                await_until("the killed child a zombie", || state_at(&at) == b'Z');
                 write_i32(go[1], 1);
                 let mut status = 0;
                 waitpid(p, &mut status, 0);

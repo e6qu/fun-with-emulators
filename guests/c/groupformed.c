@@ -29,9 +29,13 @@ int pthread_create(unsigned long *t, const void *attr, void *(*fn)(void *), void
 int pthread_join(unsigned long t, void **ret);
 int memcmp(const void *a, const void *b, unsigned long n);
 int usleep(unsigned us);
+int snprintf(char *s, unsigned long n, const char *fmt, ...);
+int open(const char *path, int flags, ...);
+int close(int fd);
 void _exit(int c) __attribute__((noreturn));
 
 #define SYS_futex 98
+#define SYS_gettid 178
 #define FUTEX_WAIT 0
 #define FUTEX_WAKE 1
 #define CLONE_VM 0x100
@@ -44,24 +48,61 @@ void _exit(int c) __attribute__((noreturn));
 static char stack1[1 << 16] __attribute__((aligned(16)));
 static char stack2[1 << 16] __attribute__((aligned(16)));
 static volatile unsigned word;
+/* The waiter's thread id, set as it goes to wait. */
 static volatile int waiting;
 static int pipe_fds[2];
 static char *volatile into;
 
-/* Woken (1) or not (0) within five seconds. */
+/* Woken (1) or not (0) within fifteen seconds (past the partner's ten
+ * seconds of tries). */
 static void *waiter(void *arg) {
     (void)arg;
-    waiting = 1;
-    long ts[2] = {5, 0};
+    waiting = (int)syscall(SYS_gettid);
+    long ts[2] = {15, 0};
     long r = syscall(SYS_futex, &word, FUTEX_WAIT, 0, ts, 0, 0);
     return (void *)(long)(r == 0);
+}
+
+/* Whether thread `tid` of this process sleeps, as its stat shows (state
+ * 'S'), within ten seconds. */
+static int asleep(int tid) {
+    char path[64], buf[512];
+    snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
+    for (int i = 0; i < 10000; i++) {
+        int fd = open(path, 0);
+        long n = fd < 0 ? -1 : read(fd, buf, sizeof buf - 1);
+        if (fd >= 0)
+            close(fd);
+        if (n > 0) {
+            buf[n] = 0;
+            char *paren = 0;
+            for (char *c = buf; *c; c++)
+                if (*c == ')')
+                    paren = c;
+            if (paren && paren[1] == ' ' && paren[2] == 'S')
+                return 1;
+        }
+        usleep(1000);
+    }
+    return 0;
+}
+
+/* Whether a wake of the word wakes one within ten seconds, tried until
+ * it does (the waiter might not be asleep yet). */
+static int woke_one(void) {
+    for (int i = 0; i < 10000; i++) {
+        if (syscall(SYS_futex, &word, FUTEX_WAKE, 1, 0, 0, 0) == 1)
+            return 1;
+        usleep(1000);
+    }
+    return 0;
 }
 
 /* The partner: wakes the waiter (with `wake`), then reads the pipe into
  * `into`; ends with 0 if both did what they should. */
 static int partner(void *wake) {
     int ok = 1;
-    if (wake && syscall(SYS_futex, &word, FUTEX_WAKE, 1, 0, 0, 0) != 1)
+    if (wake && !woke_one())
         ok = 0;
     if (read(pipe_fds[0], into, 9) != 9)
         ok = 0;
@@ -110,8 +151,11 @@ int main(void) {
         return 3;
     while (!waiting)
         ;
-    /* Asleep in its wait by now. */
-    usleep(200000);
+    /* The clone comes once the waiter sleeps in its wait, as its stat
+     * shows it. Were it not seen asleep, the partner's wake is still
+     * tried until it wakes one, so a wait that begins later ends too. */
+    if (!asleep(waiting))
+        printf("the waiter not seen asleep in 10 s\n");
     into = before;
     int st = run_partner(stack1, (void *)1);
     void *woken = 0;

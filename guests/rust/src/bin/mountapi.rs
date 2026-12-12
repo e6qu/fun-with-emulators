@@ -2,10 +2,10 @@
 //! made with `fsopen`, `fsconfig` and `fsmount` and attached with
 //! `move_mount`; a detached copy of it (`open_tree`) attached beneath
 //! another mount; a reconfiguration through `fspick`, of its flags and
-//! of its size; `mount_setattr`;
-//! the mounts as `statx`, `statmount` and `listmount` report them; a mount
-//! under a shared one reaching a child's copy of the namespace; and the
-//! mount flags and a busy mount enforced. It prints what it observed.
+//! of its size; `mount_setattr`; the mounts as `statx`, `statmount` and
+//! `listmount` report them; a mount under a shared one reaching a child's
+//! copy of the namespace; and the mount flags and a busy mount enforced.
+//! It prints what it observed.
 //!
 //! `mountapi procfd` reads `/proc` through a descriptor of a procfs
 //! instance, made with `fsmount` and cloned with `open_tree`.
@@ -401,7 +401,7 @@ fn main() {
         for d in [&base, &a, &b] {
             mkdir(c(d).as_ptr(), 0o755);
         }
-        // Mount points are shown with their links resolved (`/tmp` may be
+        // Mount points are shown with their links resolved (`/tmp` can be
         // one).
         let real = |p: &str| std::fs::canonicalize(p).unwrap().to_string_lossy().into_owned();
         let (a, b) = (real(&a), real(&b));
@@ -573,7 +573,7 @@ fn main() {
         let noexec = execv(argv[0], argv.as_ptr()) == -1 && errno() == 13;
         symlink(c(&node).as_ptr(), c(&format!("{b}/link")).as_ptr());
         let nofollow = open(c(&format!("{b}/link")).as_ptr(), 0) == -1 && errno() == 40;
-        // A mapping of a file there may not be made executable later either.
+        // A mapping of a file there cannot be made executable later either.
         let pfd = open(prog_c.as_ptr(), 0);
         let map = syscall(222, 0i64, 4096i64, 1i64, 2i64, pfd as i64, 0i64);
         let no_mprotect = syscall(226, map, 4096i64, 5i64) == -1 && errno() == 13;

@@ -10,6 +10,11 @@ description = "Run Linux arm64 binaries natively on macOS"
 [lints]
 workspace = true
 
+[features]
+# fwe built with failures provoked (fwe-kernel's `inject`), for CI's
+# stress runs.
+inject = ["fwe-kernel/inject"]
+
 [dependencies]
 fwe-elf.workspace = true
 fwe-kernel.workspace = true

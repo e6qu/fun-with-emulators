@@ -4,8 +4,8 @@
  * for its gofer socket to be shut down as its sandbox ends. Linux shuts a
  * Unix socket down whatever its peer, so the same holds once the peer has
  * closed its end, and once data has come meanwhile, and a wait that
- * begins after the shutdown returns at once. The blocked case runs many times, a lost wake-up ending the run
- * (alarm()) rather than hanging it.
+ * begins after the shutdown returns at once. The blocked case runs many
+ * times, a lost wake-up ending the run (alarm()) rather than hanging it.
  *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */

@@ -159,6 +159,10 @@ fn run(spawn: Box<Spawn>) -> ! {
     // runs under too (the system-call gate leaves them as they are).
     unsafe { core::arch::asm!("msr fpcr, {}", "msr fpsr, {}", in(reg) fpcr, in(reg) fpsr) };
     thread::adopt(&spawn.pending);
+    // Its host thread named at once, by itself: a signal for the process
+    // posted from here wakes it too, not only once its maker names it.
+    // SAFETY: pthread_self cannot fail.
+    thread::set_host_thread(&spawn.pending, unsafe { libc::pthread_self() });
     thread::set_mask(spawn.sigmask);
     thread::set_clear_child_tid(spawn.clear_child_tid);
     set_thread_pointer(spawn.tls);
@@ -174,7 +178,7 @@ fn run(spawn: Box<Spawn>) -> ! {
     crate::KERNEL.deliver_pending(&mut regs);
     // The thread started with every signal blocked (`spawn_host_thread`):
     // switch to the guest mask (and the x18 ABI) for guest code.
-    trap::prepare_guest_entry();
+    trap::prepare_guest_entry(&regs);
     // SAFETY: `regs` describes a runnable guest context on the child stack.
     unsafe { trap::enter_guest_full(&regs) }
 }
@@ -251,7 +255,7 @@ pub(crate) fn become_moved(record: &[u8]) -> ! {
     // What is pending acted on before it goes on; the call it parked on
     // runs again.
     crate::KERNEL.deliver_pending(&mut regs);
-    trap::prepare_guest_entry();
+    trap::prepare_guest_entry(&regs);
     // SAFETY: `regs` are the thread's as it parked, in the same memory.
     unsafe { trap::enter_guest_full(&regs) }
 }

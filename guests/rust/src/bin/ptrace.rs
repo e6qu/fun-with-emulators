@@ -1,23 +1,22 @@
 //! ptrace: a child traced (`PTRACE_TRACEME`) stops for a signal; its
 //! memory is read and written (`PEEKDATA`, `POKEDATA`, the write seen in
 //! its exit status) and its registers and thread pointer read
-//! (`GETREGSET`); its system calls
-//! stop at entry and exit (`PTRACE_SYSCALL`, `PTRACE_O_TRACESYSGOOD`), the
-//! number and result in its registers; a fork it makes is followed
-//! (`PTRACE_O_TRACEFORK`, the new child stopping first, exit events for
-//! both); a thread it starts is followed (`PTRACE_O_TRACECLONE`, the
-//! thread stopping first under its own id, its end reported); `waitid`
-//! reports a stop (`CLD_TRAPPED`); it runs to its end one
-//! instruction at a time (`PTRACE_SINGLESTEP`); and a breakpoint planted
-//! in its code stops it there; and a thread of a running process that is
-//! not traced is listed in `/proc/<pid>/task`, reached by `tgkill`, and
-//! attached to on its own (`PTRACE_ATTACH` of its tid), stopping while its
-//! process goes on, and its process's and its own robust futex lists read
-//! (`get_robust_list`); a clone a tracee makes with `CLONE_PTRACE` is
-//! traced from its start, stopped first, with no event; one with
-//! `CLONE_UNTRACED` is not followed though its tracer asks; and a process
-//! that stopped itself (SIGSTOP) is attached to, stopping again for its
-//! tracer. It prints what it observed.
+//! (`GETREGSET`); its system calls stop at entry and exit
+//! (`PTRACE_SYSCALL`, `PTRACE_O_TRACESYSGOOD`), the number and result in
+//! its registers; a fork it makes is followed (`PTRACE_O_TRACEFORK`, the
+//! new child stopping first, exit events for both); a thread it starts is
+//! followed (`PTRACE_O_TRACECLONE`, the thread stopping first under its
+//! own id, its end reported); `waitid` reports a stop (`CLD_TRAPPED`); it
+//! runs to its end one instruction at a time (`PTRACE_SINGLESTEP`); a
+//! breakpoint planted in its code stops it there; a thread of a running
+//! process that is not traced is listed in `/proc/<pid>/task`, reached by
+//! `tgkill`, and attached to on its own (`PTRACE_ATTACH` of its tid),
+//! stopping while its process goes on, and its process's and its own
+//! robust futex lists read (`get_robust_list`); a clone a tracee makes with
+//! `CLONE_PTRACE` is traced from its start, stopped first, with no event;
+//! one with `CLONE_UNTRACED` is not followed though its tracer asks; and a
+//! process that stopped itself (SIGSTOP) is attached to, stopping again for
+//! its tracer. It prints what it observed.
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.
@@ -185,7 +184,7 @@ fn main() {
     wait(c);
     ptrace(PTRACE_SETOPTIONS, c, 0, (PTRACE_O_TRACEFORK | PTRACE_O_TRACEEXIT) as u64);
     ptrace(PTRACE_CONT, c, 0, 0);
-    // (The new child's first stop may come before its parent's event, as
+    // (The new child's first stop can come before its parent's event, as
     // on Linux; the child ends last, having waited for it.)
     let (mut forks, mut new_stopped, mut exit_events, mut exits) = (0, 0, 0, 0);
     loop {
@@ -223,7 +222,7 @@ fn main() {
     wait(c);
     ptrace(PTRACE_SETOPTIONS, c, 0, PTRACE_O_TRACECLONE as u64);
     ptrace(PTRACE_CONT, c, 0, 0);
-    // (The new thread's first stop may come before its creator's event,
+    // (The new thread's first stop can come before its creator's event,
     // as on Linux: any stop or end but the process's is the thread's.)
     let (mut clones, mut thread_stopped, mut thread_ends, mut code) = (0, 0, 0, -1);
     loop {

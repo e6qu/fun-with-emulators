@@ -1,14 +1,13 @@
 //! Pseudo-terminal allocation.
 //!
-//! Linux allocates a pty by opening `/dev/ptmx` (yielding a master), reading
-//! the slave number with the `TIOCGPTN` ioctl, unlocking it with `TIOCSPTLCK`,
-//! and opening `/dev/pts/<n>`. macOS's `/dev/ptmx` takes none of those
-//! ioctls; it uses `posix_openpt`/`grantpt`/`unlockpt`/`ptsname`. Those four are also
-//! available on Linux, so this module uses them uniformly and presents the
-//! Linux interface to the guest:
+//! Linux allocates a pty by opening `/dev/ptmx` (a master), reading the
+//! slave number with `TIOCGPTN`, unlocking it with `TIOCSPTLCK`, and
+//! opening `/dev/pts/<n>`. macOS's `/dev/ptmx` takes none of those ioctls,
+//! so fwe allocates with `posix_openpt`/`grantpt`/`unlockpt`/`ptsname`
+//! (which Linux has too) and presents the Linux interface:
 //!
 //! - opening `/dev/ptmx` calls [`open_master`], which allocates the pty and
-//!   remembers a guest-facing slave number;
+//!   keeps a guest-facing slave number;
 //! - `TIOCGPTN` returns that number, `TIOCSPTLCK` is accepted (the slave is
 //!   already unlocked);
 //! - opening `/dev/pts/<n>` calls [`open_slave`], mapping the number to the
@@ -19,14 +18,12 @@
 //! master reads it, then `EIO` (a hang-up), and `poll` reports `POLLHUP`.
 //! macOS throws it away and reads 0. So the process that opens a master
 //! holds the slave too, out of the guest's reach ([`Master::keep`]), and
-//! the host never hangs it up: fwe tells the hang-up itself. (A Linux
-//! host keeps the output and tells the hang-up as the guest expects: there
-//! fwe holds nothing.) A slave a
-//! guest has opened ([`opened`], kept where every fwe process sees it)
-//! that no guest process holds any more is hung up ([`hung_up`]). A master's
-//! `read` with nothing to read looks between short slices of its wait
-//! ([`before_read`]), and so do `poll`, `select` and `epoll` waits that
-//! watch one.
+//! the host never hangs it up: fwe tells the hang-up itself (on a Linux
+//! host fwe holds nothing). A slave a guest has opened ([`opened`], kept
+//! where every fwe process sees it) that no guest process holds any more is
+//! hung up ([`hung_up`]). A master's `read` with nothing to read looks
+//! between short slices of its wait ([`read`]), and so do `poll`,
+//! `select` and `epoll` waits that watch one.
 
 use crate::host::last_error;
 use fwe_abi::{err, errno};
@@ -140,8 +137,8 @@ fn apply_open_flags(fd: i32, linux_flags: u64) {
     }
 }
 
-/// Open `/dev/ptmx`: allocate a pty master. `linux_flags` are the guest's open
-/// flags (only `O_CLOEXEC`/`O_NONBLOCK` are meaningful for the master).
+/// Open `/dev/ptmx`: allocate a pty master. Of the guest's open flags
+/// `linux_flags`, only `O_CLOEXEC` and `O_NONBLOCK` act on the master.
 pub fn open_master(linux_flags: u64) -> i64 {
     // SAFETY: plain host calls to allocate and unlock a pty.
     unsafe {
@@ -292,24 +289,43 @@ fn readable(fd: i32) -> bool {
     unsafe { libc::poll(&mut p, 1, 0) > 0 && p.revents & libc::POLLIN != 0 }
 }
 
-/// Before the host reads master `fd`: `EIO` once it is hung up with
-/// nothing left to read, as Linux's; a read that would wait waits here, in
-/// slices it looks between, until there is something to read or the
-/// slave hangs up (a signal ends the wait, `EINTR`, as it would the host's
-/// read). `None` for any other descriptor, and once the host's read can
-/// go on.
-pub fn before_read(fd: i32) -> Option<i64> {
+/// The lock table of masters' reads ([`crate::procstore::Area::PtyReads`]):
+/// a slot for each master read at once.
+const LOCK_SLOTS: usize = 64;
+/// The table's size.
+pub(crate) const LOCK_BYTES: usize = crate::keylock::bytes(LOCK_SLOTS);
+
+/// Read master `fd` by `read` (the host's read or readv): `EIO` once it is
+/// hung up with nothing left to read, as Linux's; a read that would wait
+/// waits here, in slices it looks between, until there is something to
+/// read or the slave hangs up (a signal ends the wait, `EINTR`, as it
+/// would the host's read). `None` for any other descriptor.
+///
+/// The look and the host's read are one step under the master's lock,
+/// which every fwe process's readers of it take: two readers of one
+/// master (a fork's parent and child) never both see bytes only one gets,
+/// the other left in a host read that waits past the hang-up (the host
+/// never hangs up a slave fwe holds).
+pub fn read(fd: i32, read: impl FnOnce() -> i64) -> Option<i64> {
     let m = master(fd)?;
+    let key = (m.rdev, 0);
     loop {
-        if readable(fd) {
-            return None;
-        }
-        if gone(&m) {
-            return Some(err(errno::EIO));
-        }
-        // SAFETY: plain host call.
-        if unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0 {
-            return None;
+        {
+            let _held = match crate::keylock::lock(crate::procstore::Area::PtyReads, key, true) {
+                Ok(h) => h,
+                Err(e) => return Some(err(e)),
+            };
+            if readable(fd) {
+                return Some(read());
+            }
+            if gone(&m) {
+                return Some(err(errno::EIO));
+            }
+            // Not waiting: the host's read says `EAGAIN` itself.
+            // SAFETY: plain host call.
+            if unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0 {
+                return Some(read());
+            }
         }
         let mut set = [libc::pollfd { fd, events: libc::POLLIN, revents: 0 }];
         let slice = i64::from(crate::fifo::SLICE_MS) * 1_000_000;
@@ -319,8 +335,8 @@ pub fn before_read(fd: i32) -> Option<i64> {
     }
 }
 
-/// Open `/dev/pts/<n>`: the slave for a previously allocated master.
-/// `host_flags` are already translated to host open flags.
+/// Open `/dev/pts/<n>`: the slave of an allocated master. `host_flags` are
+/// host open flags.
 pub fn open_slave(n: u32, host_flags: i32) -> i64 {
     let path = match with(|p| p.slaves.get(&n).cloned()) {
         Some(p) => p,
@@ -351,7 +367,7 @@ pub fn ptsnum(master_fd: i32) -> Option<u32> {
     with(|p| p.masters.get(&master_fd).map(|m| m.n))
 }
 
-/// Release a master fd if it is one of ours (`close`). Returns `Some(0)` then,
+/// Release a master fd if it is one of ours (`close`): `Some(0)` then,
 /// `None` for any other descriptor.
 ///
 /// The slave's number stays mapped: another process might still hold the
@@ -430,13 +446,57 @@ mod tests {
         }
     }
 
-    /// A master's read as the guest's goes: [`before_read`], then the
-    /// host's.
+    /// A master's read as the guest's goes ([`read`]; the host's alone on
+    /// a Linux host).
     fn read_master(m: i32, buf: &mut [u8]) -> i64 {
-        before_read(m).unwrap_or_else(|| {
+        let (p, n) = (buf.as_mut_ptr(), buf.len());
+        let host = || {
             // SAFETY: a valid descriptor and buffer.
-            crate::host::ret(unsafe { libc::read(m, buf.as_mut_ptr().cast(), buf.len()) } as i64)
-        })
+            let r = unsafe { libc::read(m, p.cast(), n) };
+            crate::host::ret(r as i64)
+        };
+        read(m, host).unwrap_or_else(host)
+    }
+
+    /// Two readers of one master, one byte left by a slave that closed:
+    /// one reads the byte, the other `EIO`, neither left in a host read.
+    #[test]
+    fn two_readers_of_a_master_get_the_byte_and_eio() {
+        let m = open_master(0);
+        if m < 0 {
+            eprintln!("skipping: pty unavailable ({m})");
+            return;
+        }
+        let m = m as i32;
+        let n = ptsnum(m).unwrap();
+        let s = open_slave(n, libc::O_RDWR | libc::O_NOCTTY) as i32;
+        assert!(s >= 0);
+        // SAFETY: zeroed bytes are a valid termios, filled and set raw (the
+        // byte reaches the master as it is); one byte from a valid buffer;
+        // then the slave closed.
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            libc::tcgetattr(s, &mut t);
+            libc::cfmakeraw(&mut t);
+            libc::tcsetattr(s, libc::TCSANOW, &t);
+            assert_eq!(libc::write(s, b"x".as_ptr().cast(), 1), 1);
+            libc::close(s);
+        }
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let readers: Vec<_> = (0..2)
+            .map(|_| {
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    let mut b = [0u8; 8];
+                    start.wait();
+                    read_master(m, &mut b)
+                })
+            })
+            .collect();
+        let mut got: Vec<i64> = readers.into_iter().map(|r| r.join().unwrap()).collect();
+        got.sort();
+        assert_eq!(got, vec![err(errno::EIO), 1]);
+        assert_eq!(try_close(m), Some(0));
     }
 
     /// What a slave wrote outlives it: the master reads it, then `EIO`;

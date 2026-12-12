@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Where fwe itself crashed: the macOS crash reports given (fwe*.ips), the
-newest first, each with its faulting thread's registers and frames, but
-those of a process that ended itself with the guest's fatal signal (one
-line each: the guest's, not fwe's). At most ten are shown whole.
+"""Where fwe itself crashed: the macOS crash reports given (fwe*.ips),
+newest first, each with its faulting thread's registers and frames. A
+process that ended itself with the guest's fatal signal gets one line (the
+crash is the guest's, not fwe's). At most ten are shown whole.
 
     python3 tools/crash-reports.py ~/Library/Logs/DiagnosticReports/fwe*.ips
 """

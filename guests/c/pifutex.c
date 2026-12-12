@@ -2,11 +2,11 @@
  * word with no owner (its thread id the word), marks one another owns
  * with FUTEX_WAITERS and waits; FUTEX_UNLOCK_PI hands the lock to the
  * oldest waiter (its thread id, with FUTEX_WAITERS, the word), whatever
- * the arguments it does not use hold; a lock
- * interrupted by a signal goes on after the handler, SA_RESTART or not.
- * Then the C library's PTHREAD_PRIO_INHERIT mutexes (musl's
+ * the arguments it does not use hold; a lock interrupted by a signal goes
+ * on after the handler, SA_RESTART or not. Then the C library's
+ * PTHREAD_PRIO_INHERIT mutexes, robust ones too (musl's
  * pthread_mutexattr_setprotocol tries FUTEX_LOCK_PI first, as PulseAudio
- * finds out), robust ones too.
+ * uses it).
  *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */
@@ -67,6 +67,18 @@ static long futex_junk(volatile unsigned *w, int op) {
 }
 
 static unsigned gettid(void) { return (unsigned)syscall(SYS_gettid); }
+
+/* Whether a waiter has marked the word (FUTEX_WAITERS) within ten
+ * seconds: it is then asleep in its FUTEX_LOCK_PI. */
+static int marked(void) {
+    for (int i = 0; i < 10000; i++) {
+        if (word & WAITERS)
+            return 1;
+        usleep(1000);
+    }
+    printf("no waiter marked the word in 10 s: %#x\n", word);
+    return 0;
+}
 
 /* A waiter: its lock's result, and whether the word was its own, with
  * FUTEX_WAITERS, as it took it; then it gives it back. */
@@ -139,7 +151,7 @@ int main(void) {
     printf("again: %ld\n", futex(&word, FUTEX_LOCK_PI, 0));
 
     pthread_create(&t, 0, waiter, 0);
-    usleep(100000);
+    marked();
     printf("a waiter marks it: %d\n", word == (me | WAITERS));
     printf("unlock: %ld\n", futex(&word, FUTEX_UNLOCK_PI, 0));
     pthread_join(t, 0);
@@ -163,8 +175,11 @@ int main(void) {
     sigaction(10, &sa, 0);
     futex(&word, FUTEX_LOCK_PI, 0);
     pthread_create(&t, 0, interruptee, 0);
-    while (!(word & WAITERS)) usleep(1000);
+    marked();
     syscall(SYS_tgkill, syscall(SYS_getpid), interrupted_tid, 10);
+    /* Time for the signal to land in the wait; the handler runs whether
+     * it does or the lock is handed over first, so nothing is seen to
+     * wait for. */
     usleep(100000);
     futex(&word, FUTEX_UNLOCK_PI, 0);
     pthread_join(t, 0);

@@ -4,9 +4,9 @@
 //!
 //! It exists so the VM backend can be developed and tested without a real
 //! VM: misusing the framework can bring the machine down (see the safety
-//! rules in `docs/hypervisor.md`). It can never prove the real backend
-//! works — only the real framework on real hardware can — so VM changes
-//! still run there now and then.
+//! rules in `docs/hypervisor.md`). It never proves the real backend works:
+//! only the real framework on real hardware can, so VM changes are run
+//! there too.
 //!
 //! What it models, as the backend sees it:
 //!
@@ -17,10 +17,9 @@
 //!   `hv_vm_map` mapped, with its flags; an access to anything else stops
 //!   the vCPU with a stage-2 abort, as the framework reports it. Mapping
 //!   asks the host memory behind it to be mapped, page-aligned (16 KiB),
-//!   and able to become readable and writable: the real framework mapped
-//!   memory whose most was RWX or RW, whatever the flags, but refused a
-//!   vfork child's code, which could only ever be read (an inferred rule,
-//!   to be confirmed on real hardware).
+//!   and able to become readable and writable, whatever the flags: a rule
+//!   inferred from the real framework, which `fwe --probe hv-map-rules`
+//!   compares with it ([`super::probe`]).
 //! - **Stage 1 is fwe's own tables**, walked as the hardware walks them
 //!   and cached until fwe's TLB stub runs; only what they let EL0 touch is
 //!   mapped for the emulated CPU.
@@ -60,13 +59,12 @@
 //! (`save_jit_state`/`restore_jit_state`: `nested`, `current_executable`),
 //! which the emulating thread updates too on each register access from a
 //! hook, and from which it re-applies the JIT region's write protection
-//! after each hook. Stops and mapping changes from other threads corrupted
-//! guest state (a register update lost about once in ten runs of a
-//! threaded test); confined to their own threads, none in 300. The block
-//! hook costs about half the emulation speed in tight loops.
+//! after each hook. Stops and mapping changes from other threads corrupt
+//! guest state (a register update lost in about one run in ten of a
+//! threaded test; none in 300 with each engine confined to its thread).
+//! The block hook costs about half the emulation speed in tight loops.
 //!
-//! Not modelled: the virtual
-//! timer, stack-pointer alignment checks, and
+//! Not modelled: the virtual timer, stack-pointer alignment checks, and
 //! code another vCPU writes without a mapping change (each emulated CPU
 //! sees its own writes to code, and every mapping change discards
 //! translated code).
@@ -172,9 +170,9 @@ const EXCP_DATA_ABORT: u32 = 4;
 const EXCP_BKPT: u32 = 7;
 
 /// Where emulation stops by itself: Unicorn's usual 0 (it translates code
-/// at this address when the CPU halts, so it needs to be one it can fetch from
-/// or fault on cleanly). A guest that jumps there gets the instruction abort
-/// the VM gives it, as page 0 is never mapped.
+/// at this address when the CPU halts, so it needs to be one it can fetch
+/// from or fault on cleanly). A guest that jumps there gets the instruction
+/// abort the VM gives it, as page 0 is never mapped.
 const UNTIL: u64 = 0;
 
 #[repr(C)]
@@ -373,7 +371,8 @@ const PAGE: u64 = 16 << 10;
 const MAX_VCPUS: usize = 256;
 
 struct Vcpu {
-    /// The Unicorn instance; used under `engine`, or by its `emu_stop`.
+    /// The Unicorn instance, driven only by the owner thread (its hooks
+    /// included).
     uc: Uc,
     engine: Mutex<Engine>,
     exit: *mut hv_vcpu_exit_t,
@@ -430,9 +429,8 @@ enum Event {
     Direct { syndrome: u64, va: u64, pc: u64 },
 }
 
-// SAFETY: a Vcpu's raw pointers are owned by it and used by its owner
-// thread, or under its `engine` lock, or (`uc_emu_stop`) from anywhere, which
-// Unicorn allows.
+// SAFETY: a Vcpu's raw pointers are owned by it and used only by its owner
+// thread; other threads touch only its atomics and its `engine` lock.
 unsafe impl Send for Vcpu {}
 // SAFETY: as for Send; shared use goes through atomics and the lock.
 unsafe impl Sync for Vcpu {}
@@ -621,7 +619,7 @@ pub fn vm_map(addr: *mut c_void, ipa: u64, size: usize, flags: u64) -> hv_return
     if flags & !(HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) != 0 {
         return HV_BAD_ARGUMENT;
     }
-    if let Err(e) = host_allows(host, len, flags) {
+    if let Err(e) = host_allows(host, len) {
         note(&format!("hv_vm_map refused at {ipa:#x}+{len:#x}: {e}"));
         return HV_BAD_ARGUMENT;
     }
@@ -704,7 +702,7 @@ pub fn vm_unmap(ipa: u64, size: usize) -> hv_return_t {
 
 /// A change to the emulated memory map, which each vCPU's CPU applies on
 /// its own thread before it next emulates: a Unicorn engine is driven only
-/// by its own thread (QEMU keeps per-thread state), except `uc_emu_stop`.
+/// by its own thread (QEMU keeps per-thread state).
 #[derive(Clone, Copy)]
 enum Op {
     /// `(lo, hi, host, perms)`.
@@ -843,11 +841,9 @@ fn flush(uc: Uc) {
     }
 }
 
-/// The host memory `[host, host + len)` is mapped and allows `flags`.
-fn host_allows(host: u64, len: u64, flags: u64) -> Result<(), String> {
-    let want = (if flags & HV_MEMORY_READ != 0 { libc::PROT_READ } else { 0 })
-        | (if flags & HV_MEMORY_WRITE != 0 { libc::PROT_WRITE } else { 0 })
-        | (if flags & HV_MEMORY_EXEC != 0 { libc::PROT_EXEC } else { 0 });
+/// The host memory `[host, host + len)` is mapped, and can be mapped into
+/// the VM with any flags.
+fn host_allows(host: u64, len: u64) -> Result<(), String> {
     let end = host + len;
     let mut at = host;
     while at < end {
@@ -857,12 +853,11 @@ fn host_allows(host: u64, len: u64, flags: u64) -> Result<(), String> {
         if r.start > at {
             return Err(format!("host memory at {at:#x} is not mapped"));
         }
-        // Inferred from what the real framework did, not documented: it
-        // mapped memory whose most was RWX (with any flags) and RW (as R+X,
-        // a fork child's code), but refused memory that could only ever be
-        // read (a vfork child's shared code, as R+X). So the host memory needs
-        // to allow reading and writing at most, whatever the VM asks for.
-        let _ = want;
+        // Inferred from the real framework, not documented (`fwe --probe
+        // hv-map-rules` compares the two): it maps memory whose most is RWX
+        // (with any flags) or RW (as R+X), but refuses memory that can only
+        // ever be read (as R+X). So the host memory needs to allow reading
+        // and writing at most, whatever the VM asks for.
         let rw = libc::PROT_READ | libc::PROT_WRITE;
         if r.max_protection & rw != rw {
             return Err(format!(
@@ -1106,7 +1101,7 @@ pub fn vcpu_create(
     HV_SUCCESS
 }
 
-/// Async-signal-safe: the vCPU leaves the table and is freed later.
+/// Async-signal-safe: the vCPU only leaves the table.
 pub fn vcpu_destroy(id: hv_vcpu_t) -> hv_return_t {
     let Some(v) = own(id, "hv_vcpu_destroy") else { return HV_BAD_ARGUMENT };
     if v.running.load(SeqCst) {
@@ -2373,8 +2368,8 @@ mod tests {
         assert!(broken() > before, "host memory behind stage 2 replaced");
         end(id);
 
-        // Anonymous memory behind stage 2 also mapped elsewhere (as a
-        // vfork child's VM once shared its parent's): reported at the run.
+        // Anonymous memory behind stage 2 also mapped elsewhere (private
+        // memory in two processes' VMs): reported at the run.
         let shared = map(
             LEN as usize,
             libc::PROT_READ | libc::PROT_WRITE,
