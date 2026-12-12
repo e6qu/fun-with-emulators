@@ -13,36 +13,82 @@ use std::ffi::{CStr, c_void};
 pub type Id = *mut c_void;
 type Sel = *const c_void;
 
+/// The Objective-C runtime's functions, found in the process when first
+/// asked for: MoltenVK, which links Metal, has loaded the runtime by the
+/// time a device of the driver's is used. Not linked: loaded in every fwe
+/// process, its fork handler would write its pages in each fork child.
 #[cfg(target_os = "macos")]
-#[link(name = "objc")]
-unsafe extern "C" {
-    fn objc_getClass(name: *const std::ffi::c_char) -> Id;
-    fn sel_registerName(name: *const std::ffi::c_char) -> Sel;
-    fn objc_msgSend();
+mod runtime {
+    use super::{Id, Sel};
+    use std::ffi::{CStr, c_char};
+    use std::sync::OnceLock;
+
+    /// The address of the runtime's function `name`.
+    fn find(cell: &OnceLock<usize>, name: &CStr) -> usize {
+        *cell.get_or_init(|| {
+            // SAFETY: a NUL-terminated symbol name, looked up in every
+            // image loaded.
+            let f = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+            assert!(!f.is_null(), "the Objective-C runtime is loaded before Metal is called");
+            f as usize
+        })
+    }
+
+    pub unsafe fn objc_get_class(name: *const c_char) -> Id {
+        static F: OnceLock<usize> = OnceLock::new();
+        let f = find(&F, c"objc_getClass");
+        // SAFETY: `objc_getClass`'s address, called with its signature;
+        // `name` is the caller's to keep valid.
+        unsafe {
+            let f: unsafe extern "C" fn(*const c_char) -> Id = std::mem::transmute(f);
+            f(name)
+        }
+    }
+
+    pub unsafe fn sel_register_name(name: *const c_char) -> Sel {
+        static F: OnceLock<usize> = OnceLock::new();
+        let f = find(&F, c"sel_registerName");
+        // SAFETY: `sel_registerName`'s address, called with its signature;
+        // `name` is the caller's to keep valid.
+        unsafe {
+            let f: unsafe extern "C" fn(*const c_char) -> Sel = std::mem::transmute(f);
+            f(name)
+        }
+    }
+
+    /// `objc_msgSend`, which each caller calls with its method's own
+    /// signature.
+    pub fn msg_send() -> unsafe extern "C" fn() {
+        static F: OnceLock<usize> = OnceLock::new();
+        let f = find(&F, c"objc_msgSend");
+        // SAFETY: a function's address, as the runtime exports it.
+        unsafe { std::mem::transmute::<usize, unsafe extern "C" fn()>(f) }
+    }
 }
 
 // A Linux host has no Objective-C runtime and no Metal: no device of it
 // is ever asked for, so nothing reaches these.
 #[cfg(not(target_os = "macos"))]
-#[expect(non_snake_case, reason = "the Objective-C runtime's names")]
 mod runtime {
     use super::{Id, Sel};
-    pub unsafe extern "C" fn objc_getClass(_: *const std::ffi::c_char) -> Id {
+    pub unsafe fn objc_get_class(_: *const std::ffi::c_char) -> Id {
         std::ptr::null_mut()
     }
-    pub unsafe extern "C" fn sel_registerName(_: *const std::ffi::c_char) -> Sel {
+    pub unsafe fn sel_register_name(_: *const std::ffi::c_char) -> Sel {
         std::ptr::null()
     }
-    pub unsafe extern "C" fn objc_msgSend() {
+    unsafe extern "C" fn unreachable_send() {
         unreachable!("no Objective-C runtime on this host")
     }
+    pub fn msg_send() -> unsafe extern "C" fn() {
+        unreachable_send
+    }
 }
-#[cfg(not(target_os = "macos"))]
-use runtime::{objc_getClass, objc_msgSend, sel_registerName};
+use runtime::{msg_send, objc_get_class, sel_register_name};
 
 fn sel(name: &CStr) -> Sel {
     // SAFETY: a NUL-terminated selector name.
-    unsafe { sel_registerName(name.as_ptr()) }
+    unsafe { sel_register_name(name.as_ptr()) }
 }
 
 /// `MTLResourceStorageModeShared`, `MTLResourceCPUCacheModeDefaultCache`:
@@ -90,8 +136,7 @@ pub unsafe fn row_alignment(device: Id, pixel_format: u64) -> u64 {
     // SAFETY: `minimumLinearTextureAlignmentForPixelFormat:` of an
     // `MTLDevice`, called with its own signature.
     unsafe {
-        let f: unsafe extern "C" fn(Id, Sel, u64) -> u64 =
-            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let f: unsafe extern "C" fn(Id, Sel, u64) -> u64 = std::mem::transmute(msg_send());
         f(device, sel(c"minimumLinearTextureAlignmentForPixelFormat:"), pixel_format)
     }
 }
@@ -113,7 +158,7 @@ pub unsafe fn buffer_on(device: Id, at: *mut c_void, len: u64) -> Id {
     // memory is fwe's to unmap).
     unsafe {
         let f: unsafe extern "C" fn(Id, Sel, *mut c_void, u64, u64, Id) -> Id =
-            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            std::mem::transmute(msg_send());
         f(
             device,
             sel(c"newBufferWithBytesNoCopy:length:options:deallocator:"),
@@ -146,12 +191,12 @@ pub unsafe fn texture_on(
     // SAFETY: the class's and objects' methods, each called with its own
     // signature; the descriptor is autoreleased, kept only for the call.
     unsafe {
-        let class = objc_getClass(c"MTLTextureDescriptor".as_ptr());
+        let class = objc_get_class(c"MTLTextureDescriptor".as_ptr());
         if class.is_null() {
             return std::ptr::null_mut();
         }
         let make: unsafe extern "C" fn(Id, Sel, u64, u64, u64, bool) -> Id =
-            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            std::mem::transmute(msg_send());
         let desc = make(
             class,
             sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"),
@@ -163,12 +208,11 @@ pub unsafe fn texture_on(
         if desc.is_null() {
             return std::ptr::null_mut();
         }
-        let set: unsafe extern "C" fn(Id, Sel, u64) =
-            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let set: unsafe extern "C" fn(Id, Sel, u64) = std::mem::transmute(msg_send());
         set(desc, sel(c"setUsage:"), USAGE);
         set(desc, sel(c"setStorageMode:"), STORAGE_SHARED);
         let new: unsafe extern "C" fn(Id, Sel, Id, u64, u64) -> Id =
-            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            std::mem::transmute(msg_send());
         new(buffer, sel(c"newTextureWithDescriptor:offset:bytesPerRow:"), desc, offset, row_pitch)
     }
 }
@@ -184,8 +228,7 @@ pub unsafe fn release(object: Id) {
     }
     // SAFETY: `release` of an object fwe owns, with its own signature.
     unsafe {
-        let f: unsafe extern "C" fn(Id, Sel) =
-            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let f: unsafe extern "C" fn(Id, Sel) = std::mem::transmute(msg_send());
         f(object, sel(c"release"));
     }
 }
