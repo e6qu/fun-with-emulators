@@ -74,18 +74,29 @@ fn with<R>(f: impl FnOnce(&mut Ptys) -> R) -> R {
     f(p)
 }
 
-/// Write the registry into a fork snapshot or an exec state (`exec`:
-/// fwe's holds of the slaves survive the host `execve` that re-executes
-/// fwe).
+/// Write the registry into a fork snapshot or an exec state (`exec`: only
+/// the masters the host `execve` that re-executes fwe keeps, those not
+/// close-on-exec, whose slaves fwe's holds survive it; a master it closes,
+/// and fwe's hold of its slave with it, goes, so no later descriptor of
+/// the new program at its number is taken for it).
 pub(crate) fn save(e: &mut crate::snapshot::Enc, exec: bool) {
     with(|p| {
+        // SAFETY: F_GETFD only queries the descriptor.
+        let survives = |fd: i32| unsafe { libc::fcntl(fd, libc::F_GETFD) } == 0;
+        let masters: HashMap<i32, Master> = p
+            .masters
+            .iter()
+            .filter(|&(&fd, _)| !exec || survives(fd))
+            .map(|(&fd, m)| (fd, m.clone()))
+            .collect();
         if exec {
-            for m in p.masters.values().filter(|m| m.keep >= 0) {
+            for (fd, m) in p.masters.iter().filter(|(_, m)| m.keep >= 0) {
+                let flag = if masters.contains_key(fd) { 0 } else { libc::FD_CLOEXEC };
                 // SAFETY: plain host call on fwe's own descriptor.
-                unsafe { libc::fcntl(m.keep, libc::F_SETFD, 0) };
+                unsafe { libc::fcntl(m.keep, libc::F_SETFD, flag) };
             }
         }
-        crate::snapshot::fd_map(e, &p.masters, |e, m| {
+        crate::snapshot::fd_map(e, &masters, |e, m| {
             e.u32(m.n);
             e.bytes(&m.path);
             e.u32(m.keep as u32);
