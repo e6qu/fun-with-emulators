@@ -15022,15 +15022,8 @@ impl XServer {
     }
 
     /// Window `w` asked to close, as a window manager's close button asks
-    /// (`tools/display/close.py`: there is no window manager to).
-    fn close(&self, w: &Window) {
-        if let Err(e) = self.try_close(w) {
-            panic!("closing window {}: {e}", w.id);
-        }
-    }
-
-    /// [`XServer::close`] of a window that can be gone already: why the
-    /// request was not sent, if it was not.
+    /// (`tools/display/close.py`: there is no window manager to), where it
+    /// can be gone already: why the request was not sent, if it was not.
     fn try_close(&self, w: &Window) -> Result<(), String> {
         if let Run::Fwe = self.run {
             let answer = display_command(&format!("close {}", w.id));
