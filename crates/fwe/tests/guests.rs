@@ -3447,9 +3447,9 @@ fn a_listening_socket_handed_to_a_program_takes_connections() {
     drop(listener);
     // SAFETY: the copy made above, closed once.
     unsafe { libc::close(fd) };
-    // A client, as an X client is: connected, its request written in two
+    // A client, as an X client is: connected (into the listener's queue,
+    // which the program holds from its start), its request written in two
     // parts, the answer awaited.
-    std::thread::sleep(Duration::from_millis(500));
     let mut client = match std::os::unix::net::UnixStream::connect(&path) {
         Ok(c) => c,
         Err(e) => {
@@ -6920,7 +6920,8 @@ impl CloseWatch {
              syscall::read:return, syscall::read_nocancel:return /self->reading && errno == 9/ \
                {{ printf(\"%d/%d read(%d) EBADF at %d\\n\", pid, tid, self->reading - 1, \
                   timestamp); ustack(48); }} \
-             syscall::read:return, syscall::read_nocancel:return {{ self->reading = 0; }}"
+             syscall::read:return, syscall::read_nocancel:return {{ self->reading = 0; }} \
+             dtrace:::BEGIN {{ printf(\"probes in place\\n\"); }}"
         );
         // In a process group of its own: sudo relays no signal sent from
         // its command's group, which a child left in the test's would be.
@@ -6935,8 +6936,15 @@ impl CloseWatch {
             .process_group(0)
             .spawn()
             .ok();
-        // Its probes in place before the work starts.
-        std::thread::sleep(Duration::from_secs(3));
+        // Its probes in place before the work starts: `BEGIN` fires once
+        // they all are, and says so in its output.
+        let began = Instant::now();
+        while dtrace.is_some() && began.elapsed() < Duration::from_secs(60) {
+            if std::fs::read_to_string(out).is_ok_and(|t| t.contains("probes in place")) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         CloseWatch { dtrace }
     }
 }
@@ -14740,7 +14748,13 @@ impl Drop for Gui {
             // SAFETY: signals to the process group this test made (its
             // leader is the child), never pid 0, 1 or -1.
             unsafe { libc::kill(-pgid, libc::SIGTERM) };
-            std::thread::sleep(Duration::from_secs(1));
+            // Its end, or a second past the signal.
+            let began = Instant::now();
+            while matches!(self.child.try_wait(), Ok(None))
+                && began.elapsed() < Duration::from_secs(1)
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         // SAFETY: as above; the group's other processes might outlive it.
         unsafe { libc::kill(-pgid, libc::SIGKILL) };
@@ -15199,8 +15213,8 @@ fn alpine_display_xterm_runs_what_is_typed() {
     let args = ["-fa", "monospace", "-fs", "11", "-geometry", "80x24+0+0", "-e", "/bin/sh"];
     let mut gui = Gui::start(&x, "xterm", &root, "/usr/bin/xterm", &args, &[]);
     let w = x.window(&mut gui, &["--class", "xterm"], 120);
-    std::thread::sleep(Duration::from_secs(1));
-    let before = x.shot(&w, "xterm-before");
+    // Its shell's prompt drawn, and its focus where it stays.
+    let before = x.settled(&w, "xterm-before", 30);
     x.type_into(&w, "echo typed in > /tmp/typed; printf '\\033[41m%40s\\033[0m\\n' ''\n");
     let after = x.changes(&w, &before, "xterm-after", 30);
     let typed = root.0.join("tmp/typed");
