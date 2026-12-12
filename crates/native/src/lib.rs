@@ -9,6 +9,8 @@
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod asm;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod crashinfo;
 pub mod decode;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod forkcopies;

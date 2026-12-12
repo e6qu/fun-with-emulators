@@ -3019,7 +3019,11 @@ need more than a translation:
   socket. In the VM it translates guest addresses without waiting on the
   translation table (a request made while the table changes is retried).
 - **`syslog`** (`crates/kernel/src/klog.rs`): the kernel log, which holds
-  the audit records of logged seccomp actions.
+  the audit records of logged seccomp actions and, as Linux on arm64
+  prints them, the faults a process dies of with no handler of its own
+  (the file and offset of its `pc`, its registers); a native process's
+  crash report on the Mac carries the same lines and where its frames
+  are.
 - **`clock_settime`** and the rest (`crates/kernel/src/clockset.rs`), and
   the argument and permission checks of `getcpu`, `vhangup`, `readahead`,
   `sync_file_range` and `membarrier` (`crates/kernel/src/calls.rs`), are

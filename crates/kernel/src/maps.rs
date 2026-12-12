@@ -1249,6 +1249,26 @@ pub fn place_of(addr: u64) -> Option<String> {
     Some(format!("{}+{off:#x}", String::from_utf8_lossy(name)))
 }
 
+/// The file mapping holding `addr`, as Linux's `print_vma_addr` names it
+/// in a fault's report: the file's last component, `addr`'s offset in the
+/// file, and the mapping's start and length. `None` where nothing or no
+/// file is mapped there, or where the record is held.
+pub fn vma_of(addr: u64) -> Option<(String, u64, u64, u64)> {
+    let mut held = Held(RECORD.try_lock().ok()?);
+    if let Some(p) = PENDING.take() {
+        held.mapped(p.start, p.len, p.prot, p.shared, None);
+    }
+    let exe = held.exe();
+    let a = held.areas.overlapping(addr, addr.saturating_add(1)).find(|a| a.start <= addr)?;
+    if !matches!(a.value.object.name, Name::Exe | Name::Path(_)) {
+        return None;
+    }
+    let (name, _) = name_of(a.value, &exe);
+    let base = name.rsplit(|&b| b == b'/').next().unwrap_or(name);
+    let off = a.value.file_offset() + (addr - a.start);
+    Some((String::from_utf8_lossy(base).into_owned(), off, a.start, a.end - a.start))
+}
+
 /// What the listing names mapping `a` (empty for plain anonymous memory),
 /// and its file's device and inode.
 pub fn name_of<'a>(a: &'a Area, exe: &Exe<'a>) -> (&'a [u8], (u64, u64)) {

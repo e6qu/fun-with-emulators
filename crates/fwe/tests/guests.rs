@@ -5521,7 +5521,9 @@ fn sound_clients_play_on_fwes_sound_server() {
     // WirePlumber links a stream to its own item for a node, made after
     // PipeWire lists the node, and a stream that comes first is refused
     // ("no target node available"): pw-play starts once WirePlumber's
-    // default sink, chosen among its items, is the tunnel's.
+    // default sink, chosen among its items, is the tunnel's. Each quits
+    // of the SIGTERM that ends it, with status 0; anything else (a fault,
+    // which the kernel's log names) fails the run.
     let pipewire = "export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p -m 700 $XDG_RUNTIME_DIR
         pipewire 2>/tmp/pipewire.err & p=$!
         until [ -S $XDG_RUNTIME_DIR/pipewire-0 ]; do sleep 0.1; done
@@ -5529,8 +5531,11 @@ fn sound_clients_play_on_fwes_sound_server() {
         until wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node.name = \"mac\"'
         do sleep 0.1; done
         pw-play --target mac /tmp/tone-long.wav; r=$?
-        [ $r = 0 ] || cat /tmp/pipewire.err /tmp/wireplumber.err >&2
-        kill $w $p; wait; exit $r";
+        kill $w $p; wait $w; we=$?; wait $p; pe=$?
+        if [ $r != 0 ] || [ $we != 0 ] || [ $pe != 0 ]; then
+            echo \"pw-play $r, wireplumber $we, pipewire $pe\" >&2
+            cat /tmp/pipewire.err /tmp/wireplumber.err >&2; dmesg | tail -20 >&2; exit 1
+        fi";
     for player in [
         &["/usr/bin/paplay", "/tmp/tone.wav"][..],
         &["/usr/bin/aplay", "-q", "-D", "pulse", "/tmp/tone.wav"],

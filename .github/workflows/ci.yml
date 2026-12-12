@@ -158,9 +158,10 @@ jobs:
             '(eventMessage CONTAINS[c] "unrecoverable" AND NOT eventMessage CONTAINS "CT signature") OR eventMessage CONTAINS[c] "EXC_GUARD" OR (eventMessage CONTAINS "fwe" AND eventMessage CONTAINS[c] "kill")' \
             | tail -200 || true
       # fwe's crash reports, with the faulting thread's registers and
-      # frames (one line each for a process that died of the guest's own
-      # fatal signal).
-      - if: failure()
+      # frames (a few lines each for a process that died of the guest's own
+      # fatal signal or fault), from a run that passed as well: a guest's
+      # crash a test does not look for is seen.
+      - if: always()
         run: |
           python3 tools/crash-reports.py ~/Library/Logs/DiagnosticReports/fwe*.ips || true
       # The whole trace of a container engine's step that failed.
@@ -205,7 +206,7 @@ jobs:
             echo "::endgroup::"
           done
           exit "$status"
-      - if: failure()
+      - if: always()
         run: |
           python3 tools/crash-reports.py ~/Library/Logs/DiagnosticReports/fwe*.ips || true
       - if: failure()
@@ -396,9 +397,9 @@ jobs:
           FWE_DISPLAY_TESTS: "1"
           FWE_SOUND_TESTS: "1"
           FWE_DISPLAY_TRACE: "1"
-      # fwe's crash reports (tools/crash-reports.py), also kept with the
-      # programs' records.
-      - if: failure()
+      # fwe's crash reports (tools/crash-reports.py), from a run that
+      # passed as well, also kept with the programs' records.
+      - if: always()
         run: |
           python3 tools/crash-reports.py ~/Library/Logs/DiagnosticReports/fwe*.ips || true
           mkdir -p target/tmp/display/crash-reports

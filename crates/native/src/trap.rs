@@ -1784,6 +1784,18 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     if let Some(k) = kernel().as_mut() {
         k.dump_core(lsig, Some(&regs));
     }
+    // Logged as Linux logs it, where the signal's action is the default or
+    // to ignore it and no tracer traces the thread (Linux's
+    // `unhandled_signal`), and said in the host's crash report with where
+    // the program's frames are.
+    let places = guest_places(regs.pc, regs.x[30], regs.x[29]);
+    let handler = kernel().as_ref().map_or(0, |k| k.action_of(lsig).handler);
+    if handler <= 1 && !fwe_kernel::ptrace::traced() {
+        let logged = fwe_kernel::klog::unhandled_exception(esr.unwrap_or(0), &regs);
+        crate::crashinfo::note(&format!("{logged}\n{places}"));
+    } else {
+        crate::crashinfo::note(&format!("signal {lsig} at pc {:#x}\n{places}", regs.pc));
+    }
     fwe_kernel::procreg::ending(lsig as i32 | fwe_kernel::coredump::status_bit());
     let tracing = kernel().as_ref().is_some_and(|k| k.tracer.enabled);
     if tracing {
@@ -1820,31 +1832,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
             alt.ss_size,
             alt.ss_flags
         ));
-        // Where the program was: pc, lr, and the frames' return addresses.
-        let mut places = format!(
-            "[fwe] pc in {}, lr in {}",
-            fwe_kernel::maps::place_of(mc.ss.pc).as_deref().unwrap_or("?"),
-            fwe_kernel::maps::place_of(mc.ss.lr).as_deref().unwrap_or("?")
-        );
-        let mut fp = mc.ss.fp;
-        for _ in 0..16 {
-            // A frame record: the caller's fp, then its return address.
-            let (Some(next), Some(ret)) = (read_host::<u64>(fp), read_host::<u64>(fp + 8)) else {
-                break;
-            };
-            if ret == 0 {
-                break;
-            }
-            let ret = ret & 0x0000_ffff_ffff_ffff;
-            let at = fwe_kernel::maps::place_of(ret);
-            places.push_str(&format!(", {ret:#x} in {}", at.as_deref().unwrap_or("?")));
-            if next <= fp {
-                break;
-            }
-            fp = next;
-        }
-        places.push('\n');
-        report(&places);
+        report(&format!("[fwe] {places}\n"));
         let mut code = String::from("[fwe] code near pc (pc marked *):");
         for off in (-24i64..=8).map(|k| k * 4) {
             let at = mc.ss.pc.wrapping_add(off as u64);
@@ -1861,6 +1849,35 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     // It dies of the signal Linux would send.
     restore_default(sig);
     end_by_fault(if lsig != fault_signal(sig) { libc::SIGSEGV } else { sig });
+}
+
+/// Where a guest thread is, for a fault's report: the mappings `pc` and
+/// `lr` are in, and the return addresses of the frame-record chain from
+/// `fp`, each named by its mapping ([`fwe_kernel::maps::place_of`]).
+fn guest_places(pc: u64, lr: u64, fp: u64) -> String {
+    let mut places = format!(
+        "pc in {}, lr in {}",
+        fwe_kernel::maps::place_of(pc).as_deref().unwrap_or("?"),
+        fwe_kernel::maps::place_of(lr).as_deref().unwrap_or("?")
+    );
+    let mut fp = fp;
+    for _ in 0..16 {
+        // A frame record: the caller's fp, then its return address.
+        let (Some(next), Some(ret)) = (read_host::<u64>(fp), read_host::<u64>(fp + 8)) else {
+            break;
+        };
+        if ret == 0 {
+            break;
+        }
+        let ret = ret & 0x0000_ffff_ffff_ffff;
+        let at = fwe_kernel::maps::place_of(ret);
+        places.push_str(&format!(", {ret:#x} in {}", at.as_deref().unwrap_or("?")));
+        if next <= fp {
+            break;
+        }
+        fp = next;
+    }
+    places
 }
 
 extern "C" fn on_probe_signal(
