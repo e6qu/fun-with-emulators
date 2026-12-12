@@ -968,6 +968,9 @@ fn reaper_wait(
             ));
         }
         waiter.sleep();
+        if fwe_kernel::trace::noting() {
+            fwe_kernel::trace::note(&format!("wait for {sel:?} woken"));
+        }
     }
 }
 

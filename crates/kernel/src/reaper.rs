@@ -194,10 +194,14 @@ pub fn ended_for(who: Proc, lineage: &[Proc], bound: Option<Proc>, foster: bool)
     } else {
         adopter(who, lineage, bound)
     };
-    if let Some(t) = taker
-        && crate::signote::foster(t).is_ok()
-    {
-        let _ = crate::host::kill_process(t, crate::host::WAKE_SIGNAL);
+    let Some(t) = taker else { return };
+    let noted = crate::signote::foster(t);
+    let woken = noted.is_ok().then(|| crate::host::kill_process(t, crate::host::WAKE_SIGNAL));
+    if crate::trace::noting() {
+        crate::trace::note(&format!(
+            "reaper: {} tells {t} of its end: note {noted:?}, wake {woken:?}",
+            who.0
+        ));
     }
 }
 
