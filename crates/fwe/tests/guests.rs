@@ -5497,7 +5497,19 @@ fn sound_clients_play_on_fwes_sound_server() {
         cmd.arg("--root").arg(&root.0).arg(root.0.join(&args[0][1..])).args(&args[1..]);
         cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/bin:/bin");
         let out = run_bounded_for(cmd, &[], Duration::from_secs(120));
-        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        if !out.status.success() {
+            // PipeWire's and WirePlumber's own accounts, which the script
+            // shows only when pw-play fails (a run that times out ends
+            // before).
+            let logs: String = ["tmp/pipewire.err", "tmp/wireplumber.err"]
+                .iter()
+                .filter_map(|f| {
+                    let text = std::fs::read_to_string(root.0.join(f)).ok()?;
+                    Some(format!("\n--- /{f}:\n{text}"))
+                })
+                .collect();
+            panic!("{args:?}: {}{logs}", String::from_utf8_lossy(&out.stderr));
+        }
         stdout(&out)
     };
     let info = run(&["/usr/bin/pactl", "info"]);
