@@ -48,7 +48,10 @@
 //!   server to take it in.
 //!
 //! A server never takes the kernel lock, so no process waits for another
-//! that waits for it.
+//! that waits for it. Each request names its table, and a server takes
+//! only those about the table its process is in now ([`table_key`]): one
+//! about a table the process has left never reaches a descriptor of
+//! another.
 
 use crate::procreg::alive_kept;
 use crate::shared::{Data, Record};
@@ -455,17 +458,41 @@ const FETCH: u8 = 1;
 const DROP: u8 = 2;
 const ADOPT: u8 = 3;
 /// A request: its kind, the number, the serial, the asker's pid and reply
-/// token.
-const REQUEST: usize = 1 + 4 + 8 + 4 + 8;
+/// token, and the table it is about ([`table_key`]).
+const REQUEST: usize = 1 + 4 + 8 + 4 + 8 + 8;
 
-fn request(kind: u8, n: i32, serial: u64, token: u64) -> [u8; REQUEST] {
+fn request(kind: u8, n: i32, serial: u64, token: u64, table: u64) -> [u8; REQUEST] {
     let mut b = [0u8; REQUEST];
     b[0] = kind;
     b[1..5].copy_from_slice(&n.to_ne_bytes());
     b[5..13].copy_from_slice(&serial.to_ne_bytes());
     b[13..17].copy_from_slice(&crate::host::pid().get().to_ne_bytes());
     b[17..25].copy_from_slice(&token.to_ne_bytes());
+    b[25..33].copy_from_slice(&table.to_ne_bytes());
     b
+}
+
+/// What names the table of record `r` in a request: a hash of the record's
+/// name, which each table has of its own ([`Record::fresh`]). A server
+/// takes only requests about the table its process is in now: serials are
+/// a count of each table's own, from 1, and a server is found by its
+/// process's pid alone, so a request about another table (one the process
+/// left, by `execve` or `unshare`, after the asker read the table, or one
+/// an ended process of the same pid was in) can name a descriptor the
+/// process holds in this one by the same number and serial.
+fn table_key(r: &Record<Table>) -> u64 {
+    // FNV-1a.
+    r.dir().iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Tell process `caller`'s reply socket `token` that this process holds
+/// no such descriptor (`EBADF`): its request was about a table this
+/// process is not in.
+fn refuse(caller: i32, token: u64) {
+    let Some(path) = crate::signote::reply_socket_path(caller, token) else { return };
+    let _ = send_to(&path, &errno::EBADF.to_ne_bytes(), &[]);
 }
 
 /// Send datagram `data`, with host control data `ctl`, to the socket at
@@ -612,6 +639,17 @@ fn serve(sock: i32) {
         let serial = u64::from_ne_bytes(b[5..13].try_into().expect("8 bytes"));
         let caller = i32::from_ne_bytes(b[13..17].try_into().expect("4 bytes"));
         let token = u64::from_ne_bytes(b[17..25].try_into().expect("8 bytes"));
+        let table = u64::from_ne_bytes(b[25..33].try_into().expect("8 bytes"));
+        // About a table this process is not in now ([`table_key`]): no copy
+        // here is what it names, whatever this process holds at the number.
+        if !record().is_some_and(|r| table_key(&r) == table) {
+            match b[0] {
+                FETCH => refuse(caller, token),
+                ADOPT => close_all(&fds),
+                _ => {}
+            }
+            continue;
+        }
         match b[0] {
             FETCH => answer(n, serial, caller, token),
             DROP => drop_copy(n, serial),
@@ -735,14 +773,15 @@ fn drop_copy(n: i32, serial: u64) {
     }
 }
 
-/// Ask process `from` for its copy of number `n` (serial `serial`): the
-/// descriptor received, at a number of the host's choosing that
-/// [`Kernel::fds_fetch`] then moves to `n`, or an errno (`EAGAIN`: `from`
-/// stopped on the host before it answered).
-fn fetch_from(from: Member, n: i32, serial: u64) -> Result<i32, i32> {
+/// Ask process `from` for its copy of number `n` (serial `serial`) of the
+/// table `table` names ([`table_key`]): the descriptor received, at a
+/// number of the host's choosing that [`Kernel::fds_fetch`] then moves to
+/// `n`, or an errno (`EAGAIN`: `from` stopped on the host before it
+/// answered).
+fn fetch_from(from: Member, n: i32, serial: u64, table: u64) -> Result<i32, i32> {
     let reply = crate::signote::fd_reply_socket().ok_or(errno::EMFILE)?;
     let path = crate::signote::service_path(from.0).ok_or(errno::ESRCH)?;
-    send_to(&path, &request(FETCH, n, serial, reply.token), &[])?;
+    send_to(&path, &request(FETCH, n, serial, reply.token, table), &[])?;
     let mut b = [0u8; 4];
     let (len, ctl) = await_reply(reply.sock, from, &mut b)?;
     let status = if len == 4 { i32::from_ne_bytes(b) } else { errno::EIO };
@@ -760,13 +799,14 @@ fn host_stopped(from: Member) -> bool {
     crate::ids::HostPid::new(from.0).is_some_and(crate::procreg::host_stopped)
 }
 
-/// Hand this process's copy of number `n` (serial `serial`) to process
-/// `to`, as this one leaves the table: queued at its server, which takes
-/// it in when it next reads (never waited for: `to` can be stopped).
-fn hand_over(to: Member, n: i32, serial: u64) -> Result<(), i32> {
+/// Hand this process's copy of number `n` (serial `serial`) of the table
+/// `table` names ([`table_key`]) to process `to`, as this one leaves the
+/// table: queued at its server, which takes it in when it next reads
+/// (never waited for: `to` can be stopped).
+fn hand_over(to: Member, n: i32, serial: u64, table: u64) -> Result<(), i32> {
     let path = crate::signote::service_path(to.0).ok_or(errno::ESRCH)?;
     let p = scm::prepare(&[n], None, scm::Peer::Fwe)?;
-    if let Err(e) = send_to(&path, &request(ADOPT, n, serial, 0), &p.buf) {
+    if let Err(e) = send_to(&path, &request(ADOPT, n, serial, 0, table), &p.buf) {
         p.unsent();
         return Err(e);
     }
@@ -1125,7 +1165,7 @@ impl<P: Platform> Kernel<P> {
         x: &Entry,
         from: Member,
     ) -> Result<(), i32> {
-        let got = fetch_from(from, n, x.serial);
+        let got = fetch_from(from, n, x.serial, table_key(r));
         crate::trace::note_to_file(&format!(
             "fdgroup: number {n} (serial {}) fetched from {}: {got:?}",
             x.serial, from.0
@@ -1260,10 +1300,11 @@ impl<P: Platform> Kernel<P> {
             }
             Ok(())
         });
+        let table = table_key(&rec);
         for (k, serial, others) in drops {
             for h in others {
                 if let Some(path) = crate::signote::service_path(h.0) {
-                    let _ = send_to(&path, &request(DROP, k, serial, 0), &[]);
+                    let _ = send_to(&path, &request(DROP, k, serial, 0, table), &[]);
                 }
             }
         }
@@ -1373,18 +1414,19 @@ fn leave_active() {
             .collect();
         (heir, alone)
     };
+    let table = table_key(&r);
     let handed: Vec<(i32, u64)> = match heir {
         Some(h) => alone
             .into_iter()
             .filter(|&(n, s)| {
-                let r = hand_over(h, n, s);
-                if let Err(e) = r {
+                let sent = hand_over(h, n, s, table);
+                if let Err(e) = sent {
                     crate::trace::note(&format!(
                         "descriptor table: handing {n} to {} failed ({e})",
                         h.0
                     ));
                 }
-                r.is_ok()
+                sent.is_ok()
             })
             .collect(),
         None => {
@@ -1466,13 +1508,14 @@ mod tests {
         assert_eq!(copy.next, 10);
     }
 
-    /// A request carries its kind, number, serial and token.
+    /// A request carries its kind, number, serial, token and table.
     #[test]
     fn a_request_is_read_as_written() {
-        let b = request(FETCH, 42, 7, 99);
+        let b = request(FETCH, 42, 7, 99, 0x1234_5678_9abc_def0);
         assert_eq!(b[0], FETCH);
         assert_eq!(i32::from_ne_bytes(b[1..5].try_into().unwrap()), 42);
         assert_eq!(u64::from_ne_bytes(b[5..13].try_into().unwrap()), 7);
         assert_eq!(u64::from_ne_bytes(b[17..25].try_into().unwrap()), 99);
+        assert_eq!(u64::from_ne_bytes(b[25..33].try_into().unwrap()), 0x1234_5678_9abc_def0);
     }
 }
