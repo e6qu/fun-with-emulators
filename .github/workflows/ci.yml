@@ -59,7 +59,9 @@ jobs:
           -p fwe-kernel --lib
         env:
           RUSTFLAGS: -Zsanitizer=thread
-          TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1
+          # The tests' own faults (a stack's guard) and allocations too big
+          # to make are theirs to see, as without the sanitizer.
+          TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1 handle_segv=0 allocator_may_return_null=1
 
   # The documents: Mermaid labels have room for a wider font
   # (tools/check-mermaid.mjs), links name files and headings that exist
