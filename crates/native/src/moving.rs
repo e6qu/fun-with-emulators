@@ -1000,7 +1000,12 @@ fn map_back(regions: &[Region], entries: &[Port]) -> Result<(), String> {
         let in_room =
             !(r.start < fwe_kernel::room::HOST_END && r.start + r.len > fwe_kernel::room::TOP);
         if in_room && !fwe_kernel::room::claim(r.start, r.len) {
-            return Err(format!("{:#x}+{:#x} is not the room's here", r.start, r.len));
+            return Err(format!(
+                "{:#x}+{:#x} is not the room's here ({})",
+                r.start,
+                r.len,
+                fwe_kernel::room::why_not(r.start, r.len)
+            ));
         }
         let object =
             if r.empty { 0 } else { *entries.next().ok_or("fewer memory entries than regions")? };

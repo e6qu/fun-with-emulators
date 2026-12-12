@@ -538,6 +538,31 @@ pub fn claim(host: u64, len: u64) -> bool {
     taken
 }
 
+/// Why [`claim`] would not take `[host, host + len)`: whether the room is
+/// held, its bounds, and what the host has at `host` (the region there,
+/// or the next above it), for an error to show.
+#[cfg(target_os = "macos")]
+pub fn why_not(host: u64, len: u64) -> String {
+    let region = crate::mm::region::query(host).map_or("nothing".to_string(), |r| {
+        format!(
+            "{:#x}+{:#x} tag {} protection {}/{}{}",
+            r.start,
+            r.size,
+            r.tag,
+            r.protection,
+            r.max_protection,
+            if r.file_backed { " file" } else { "" }
+        )
+    });
+    format!(
+        "room held {}, floor {:#x}, ceiling {:#x}, all room {}; the host has {region}",
+        HELD.load(SeqCst),
+        floor(),
+        CEILING.load(SeqCst),
+        all_room(host, len)
+    )
+}
+
 /// A place of `len` bytes on an `align` boundary (a power of two, at
 /// least the host's page) taken from the room, the first free at or above
 /// `hint`, else the first above [`floor`]: an inaccessible reservation of
