@@ -528,21 +528,26 @@ pub fn read(pid: HostPid) -> Option<ProcRecord> {
     let r = read_any(pid).filter(|r| start_time(pid) == Some(r.start));
     if r.is_none() && crate::procstore::unwritten(pid) {
         // A process just forked writes its own record as it starts
-        // ([`own_whole`]): wait for it, as it is there on Linux.
+        // ([`own_whole`]): wait for it, as it is there on Linux, however
+        // long a busy host keeps it from writing; not for one gone, or
+        // stopped by the host before it wrote (a stop of the terminal's
+        // process group), which a continue it might be waiting for here
+        // would end.
         let live = || host_info(pid).is_some_and(|(_, _, zombie)| !zombie);
         let busy = crate::procstore::Busy::new();
-        for _ in 0..2000 {
+        loop {
             if let Some(r) = read_any(pid).filter(|r| start_time(pid) == Some(r.start)) {
                 return with_held(pid, Some(r));
             }
             if !live() {
+                // Gone before it wrote one.
+                crate::procstore::forget_unwritten(pid);
+                break;
+            }
+            if host_stopped(pid) {
                 break;
             }
             busy.sleep(std::time::Duration::from_micros(50));
-        }
-        // Gone before it wrote one.
-        if !live() {
-            crate::procstore::forget_unwritten(pid);
         }
     }
     with_held(pid, r)
@@ -553,6 +558,12 @@ pub fn read(pid: HostPid) -> Option<ProcRecord> {
 /// fork returns ([`crate::procstore::mark_unwritten`]).
 pub fn child_writes_own(child: HostPid) {
     crate::procstore::mark_unwritten(child);
+    // A child let go before this might have written it already, its write
+    // clearing the mark first: the mark goes again, or it would outlive
+    // the child (and a process that has the pid next would be waited for).
+    if read_any(child).is_some_and(|r| start_time(child) == Some(r.start)) {
+        crate::procstore::forget_unwritten(child);
+    }
 }
 
 /// This process's record as last read, by its version then
