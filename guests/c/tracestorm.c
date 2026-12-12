@@ -20,6 +20,9 @@ int pipe(int fds[2]);
 ssize_t read(int fd, void *buf, size_t n);
 ssize_t write(int fd, const void *buf, size_t n);
 int printf(const char *format, ...);
+typedef struct FILE FILE;
+extern FILE *stderr;
+int fprintf(FILE *stream, const char *format, ...);
 
 #define PTRACE_TRACEME 0
 #define PTRACE_CONT 7
@@ -46,12 +49,16 @@ static int worker(void) {
                 _exit(0);
             }
             int status;
-            waitpid(pid, &status, 0);
+            int got = waitpid(pid, &status, 0);
             if ((status & 0xff) != 0x7f) {
+                /* What went wrong, on standard error: the report on
+                 * standard output stays the count. */
+                fprintf(stderr, "signal %d: waitpid %d, status %#x, not a stop\n", sig, got, status);
                 failed++;
                 continue;
             }
             if (ptrace(PTRACE_CONT, pid, 0, 0) != 0) {
+                fprintf(stderr, "signal %d: stopped (status %#x), PTRACE_CONT failed\n", sig, status);
                 failed++;
                 ptrace(PTRACE_KILL, pid, 0, 0);
             }
