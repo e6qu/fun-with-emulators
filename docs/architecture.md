@@ -1100,6 +1100,14 @@ flowchart LR
   status; a pid's entries of each kind sit side by side. The lock names
   its holder's pid and is taken over from one that died holding it; the
   sequence number is odd while the record changes.
+- **A read** takes no lock and can follow a chain whose blocks a writer
+  is giving back and another taking: the reader completes its reads of
+  the bytes before it looks at the sequence number again, and a writer
+  completes its taking of a block before it writes into it (an acquire
+  and a release fence; the bytes are plain loads and stores), so bytes of
+  a later write always come with a changed number. The protocol, apart
+  from the store's memory (`procstore/chain.rs`), and a fork child's go
+  word (`procstore/go.rs`) are model-checked with loom.
 - **The table of how processes ended** counts those kept, so most looks (a
   parent reaping its child) read no table.
 - **The CPU's features** are asked of the host by the first process after

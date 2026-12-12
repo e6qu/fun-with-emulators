@@ -46,6 +46,7 @@ cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
 (cd guests/rust && cargo fmt --check && cargo clippy --release -- -D warnings)
 RUSTDOCFLAGS="-D warnings -A rustdoc::private-intra-doc-links" cargo doc --workspace --no-deps --document-private-items --target aarch64-apple-darwin
 cargo test                      # end-to-end tests run on macOS arm64 only
+RUSTFLAGS="--cfg loom" cargo test -p fwe-kernel --lib models  # model checks (loom)
 node tools/check-mermaid.mjs README.md PLAN.md ROADMAP.md docs/*.md  # needs @mermaid-js/mermaid-cli
 python3 tools/check-links.py    # links and #anchors between the documents
 python3 tools/doc-blocks.py check  # each shell block of the README and guide says how CI runs it

@@ -213,6 +213,11 @@ cargo test
   contention yield now and then, its host waits end as a signal would),
   twice as many at once as the runner has CPUs, beside CPU hogs; and the
   kernel crate's unit tests under ThreadSanitizer.
+- **Model checks:** the process store's lock-free protocols (a record
+  read as writers reuse its blocks, a fork child's go word) are checked
+  by [loom](https://github.com/tokio-rs/loom) against every order their
+  threads' steps can take: `RUSTFLAGS="--cfg loom" cargo test -p
+  fwe-kernel --lib models`.
 - **Failure rates:** `python3 tools/ci-rates.py` gives each test's rate
   of failure over CI's recent runs (an LTP test that passed only when run
   again counts as failed). A test that times out prints its processes'

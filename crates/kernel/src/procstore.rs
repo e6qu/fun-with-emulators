@@ -29,8 +29,9 @@
 //!   System V IPC...), each in a slot found by its name, its bytes in
 //!   blocks.
 //!
-//! A reader takes no lock: it reads the sequence number, the bytes and the
-//! number again, and reads again if a change came between. While a write
+//! A reader takes no lock: it reads the sequence number, the bytes and,
+//! once they are read, the number again, and reads again if a change came
+//! between ([`chain`], the protocol model-checked apart from this memory). While a write
 //! is under way (the number odd) it waits for the writer, which a busy
 //! host can keep from running a long while, and puts the number right
 //! after one that died in its write ([`get_of`]). A writer holds
@@ -43,6 +44,8 @@ use crate::ids::HostPid;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
+mod chain;
+mod go;
 pub mod named;
 
 /// Host pids with an entry: those below this (macOS's end at 99999).
@@ -95,6 +98,13 @@ struct Entry {
     end: AtomicU32,
     /// Its signal mailbox ([`mailbox`]), from 1 (0: none).
     mailbox: AtomicU32,
+}
+
+impl Entry {
+    /// Its words the protocol reads and writes ([`chain`]).
+    fn words(&self) -> chain::Entry<'_, AtomicU32> {
+        chain::Entry { seq: &self.seq, head: &self.head, len: &self.len }
+    }
 }
 
 const END_SET: u32 = 1 << 31;
@@ -553,11 +563,6 @@ fn go_word(pid: HostPid) -> Option<&'static AtomicU64> {
     Some(store().at(ENTRIES_AT + i * LINE + LINE_GO))
 }
 
-/// A fork's go word: its token, then its state.
-const GO_WAITING: u64 = 1;
-const GO_GO: u64 = 2;
-const GO_WROTE: u64 = 3;
-
 /// Whether a fork's parent can hold its child `child` until it lets it go
 /// ([`let_child_go`]): the store has a go word for it.
 pub fn holds_child(child: HostPid) -> bool {
@@ -576,10 +581,7 @@ pub fn holds_child(child: HostPid) -> bool {
 pub fn let_child_go(child: HostPid, token: u64, wrote: bool) {
     let Some(w) = go_word(child) else { return };
     crate::inject::point();
-    let state = if wrote { GO_WROTE } else { GO_GO };
-    if w.swap(token << 2 | state, SeqCst) == token << 2 | GO_WAITING {
-        wake_all64(w);
-    }
+    go::let_go(w, token, wrote, || wake_all64(w));
 }
 
 /// In a fork child, host process `me`: wait until its parent, host
@@ -592,22 +594,14 @@ pub fn let_child_go(child: HostPid, token: u64, wrote: bool) {
 )]
 pub fn wait_to_go(me: HostPid, token: u64, parent: HostPid) -> bool {
     let Some(w) = go_word(me) else { return false };
-    let waiting = token << 2 | GO_WAITING;
-    loop {
-        let v = w.load(SeqCst);
-        if v >> 2 == token && v & 3 != GO_WAITING {
-            return v & 3 == GO_WROTE;
-        }
-        if v != waiting && w.compare_exchange(v, waiting, SeqCst, SeqCst).is_err() {
-            continue;
-        }
+    go::wait(
+        w,
+        token,
         // A parent that ended lets it go on, with nothing written for it.
         // SAFETY: plain host call.
-        if unsafe { libc::getppid() } != parent.get() {
-            return false;
-        }
-        wait64(w, waiting, 10_000_000);
-    }
+        || unsafe { libc::getppid() } != parent.get(),
+        |waiting| wait64(w, waiting, 10_000_000),
+    )
 }
 
 /// Host pid `pid`'s tasks words: its real user + 1 (0: not said), and
@@ -801,24 +795,8 @@ impl Store {
         None
     }
 
-    fn free_chain(&self, mut b: u32, mut len: usize) {
-        // As many blocks as the bytes took, at most (a chain is never
-        // followed further than its length says).
-        loop {
-            if b == 0 || b as usize > BLOCKS {
-                return;
-            }
-            let (link, _) = self.block(b);
-            let nxt = link.load(SeqCst);
-            let w = (b as usize - 1) / 64;
-            self.taken(w).fetch_and(!(1 << ((b - 1) % 64)), SeqCst);
-            self.free_hint().fetch_min(w as u32, SeqCst);
-            if len <= ROOM {
-                return;
-            }
-            len -= ROOM;
-            b = nxt;
-        }
+    fn free_chain(&self, b: u32, len: usize) {
+        chain::free(self, b, len)
     }
 
     /// Write `bytes` into new blocks: the first. With no room (256 MiB of
@@ -833,57 +811,63 @@ impl Store {
 
     /// [`Store::write_chain`], and the chain's last block.
     fn write_chain_ends(&self, bytes: &[u8]) -> (u32, u32) {
-        // Block by block, with nothing of the heap: a parent writes its
-        // child's record just after the host `fork`, where every page of
-        // its own it writes is a copy.
-        let take = || {
-            self.take_block()
-                .unwrap_or_else(|| fatal(format_args!("the process records' memory is full")))
-        };
-        let mut chunks = bytes.chunks(ROOM);
-        let (first, mut b) = {
-            let b = take();
-            (b, b)
-        };
-        let mut chunk = chunks.next().unwrap_or(&[]);
-        loop {
-            let (link, room) = self.block(b);
-            // SAFETY: a block this writer took, `ROOM` bytes from `room`.
-            unsafe { std::ptr::copy_nonoverlapping(chunk.as_ptr(), room, chunk.len()) };
-            let Some(next) = chunks.next() else {
-                link.store(0, SeqCst);
-                return (first, b);
-            };
-            let n = take();
-            link.store(n, SeqCst);
-            (b, chunk) = (n, next);
-        }
+        chain::write(self, bytes)
+            .unwrap_or_else(|| fatal(format_args!("the process records' memory is full")))
     }
 
     /// The `len` bytes of the chain from block `b`, as they read now (the
     /// caller checks they were not changed meanwhile); `None` if the chain
     /// is not whole.
-    fn read_chain(&self, mut b: u32, len: usize) -> Option<Vec<u8>> {
-        if len > BLOCKS * ROOM {
-            return None;
+    fn read_chain(&self, b: u32, len: usize) -> Option<Vec<u8>> {
+        chain::read(self, b, 0, len)
+    }
+}
+
+/// The store's blocks, their bytes copied plainly ([`chain`] says how
+/// that is ordered).
+impl chain::Blocks for Store {
+    type Cell = AtomicU32;
+
+    fn count(&self) -> usize {
+        BLOCKS
+    }
+
+    fn room(&self) -> usize {
+        ROOM
+    }
+
+    fn link(&self, b: u32) -> &AtomicU32 {
+        self.block(b).0
+    }
+
+    fn put(&self, b: u32, at: usize, bytes: &[u8]) {
+        assert!(at + bytes.len() <= ROOM);
+        let (_, room) = self.block(b);
+        // SAFETY: within block `b`'s room, as checked above.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room.add(at), bytes.len()) };
+    }
+
+    fn get(&self, b: u32, at: usize, n: usize, out: &mut Vec<u8>) {
+        assert!(at + n <= ROOM);
+        let (_, room) = self.block(b);
+        out.reserve(n);
+        let len = out.len();
+        // SAFETY: `n` bytes of block `b`'s room, as checked above, into
+        // spare capacity of `out` reserved above, then counted.
+        unsafe {
+            std::ptr::copy_nonoverlapping(room.add(at), out.as_mut_ptr().add(len), n);
+            out.set_len(len + n);
         }
-        let mut out: Vec<u8> = Vec::with_capacity(len);
-        while out.len() < len {
-            if b == 0 || b as usize > BLOCKS {
-                return None;
-            }
-            let (link, room) = self.block(b);
-            let n = (len - out.len()).min(ROOM);
-            let at = out.len();
-            // SAFETY: `n` bytes of a block's room into spare capacity of
-            // `out`, then counted.
-            unsafe {
-                std::ptr::copy_nonoverlapping(room, out.as_mut_ptr().add(at), n);
-                out.set_len(at + n);
-            }
-            b = link.load(SeqCst);
-        }
-        Some(out)
+    }
+
+    fn take(&self) -> Option<u32> {
+        self.take_block()
+    }
+
+    fn give(&self, b: u32) {
+        let w = (b as usize - 1) / 64;
+        self.taken(w).fetch_and(!(1 << ((b - 1) % 64)), SeqCst);
+        self.free_hint().fetch_min(w as u32, SeqCst);
     }
 }
 
@@ -1203,24 +1187,16 @@ fn read_entry<T>(
     kind: Kind,
     pid: HostPid,
     e: &'static Entry,
-    mut read: impl FnMut(u32, usize) -> T,
+    read: impl FnMut(u32, usize) -> T,
 ) -> T {
-    let mut round = 0u32;
-    loop {
-        let seq = e.seq.load(SeqCst);
-        if seq.is_multiple_of(2) {
-            let got = read(e.head.load(SeqCst), e.len.load(SeqCst) as usize);
-            if e.seq.load(SeqCst) == seq {
-                return got;
+    chain::read_entry(&e.words(), read, |round, seq| {
+        if round >= 16 {
+            if !seq.is_multiple_of(2) {
+                writer_awaited(kind, pid, e, seq);
             }
-        } else if round >= 16 {
-            writer_awaited(kind, pid, e, seq);
-        }
-        round = round.saturating_add(1);
-        if round > 16 {
             std::thread::yield_now();
         }
-    }
+    })
 }
 
 /// Entry `e` (host pid `pid`'s of `kind`) was seen in a write, its
@@ -1588,12 +1564,7 @@ fn put_of(kind: Kind, pid: HostPid, bytes: Option<&[u8]>) {
 /// wait while it is odd.
 fn replace(e: &Entry, head: u32, len: u32) -> (u32, u32) {
     let _holding = Holding::enter();
-    let odd = e.seq.load(SeqCst) | 1;
-    e.seq.store(odd, SeqCst);
-    crate::inject::point();
-    let old = (e.head.swap(head, SeqCst), e.len.swap(len, SeqCst));
-    e.seq.store(odd.wrapping_add(1), SeqCst);
-    old
+    chain::replace(&e.words(), head, len, crate::inject::point)
 }
 
 /// The store as it stands, for a test's report of a hang or failure

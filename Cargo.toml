@@ -19,6 +19,8 @@ libc = "0.2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+# `loom`: the kernel crate's model checks (CI's model checks job).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"

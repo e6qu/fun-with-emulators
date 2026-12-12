@@ -63,6 +63,25 @@ jobs:
           # to make are theirs to see, as without the sanitizer.
           TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1 handle_segv=0 allocator_may_return_null=1
 
+  # The lock-free protocols checked by loom against every order their
+  # threads' steps can take (the code fwe runs, on the checker's atomics:
+  # crates/kernel/src/procstore/chain.rs and go.rs).
+  models:
+    name: Model checks (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: loom
+      - run: sudo apt-get update -q && sudo apt-get install -qy glslang-tools spirv-tools
+      - run: cargo test -p fwe-kernel --lib models
+        env:
+          RUSTFLAGS: --cfg loom
+          # The checks' own code optimized: they run each order of steps.
+          CARGO_PROFILE_DEV_OPT_LEVEL: 2
+
   # The documents: Mermaid labels have room for a wider font
   # (tools/check-mermaid.mjs), links name files and headings that exist
   # (tools/check-links.py), and fwe-fetch passes shellcheck.

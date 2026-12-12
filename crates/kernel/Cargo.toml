@@ -18,3 +18,8 @@ inject = []
 fwe-abi.workspace = true
 fwe-elf.workspace = true
 libc.workspace = true
+
+# The model checks of the lock-free protocols (`cfg(loom)`, CI's model
+# checks job).
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"
