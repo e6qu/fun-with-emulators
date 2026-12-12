@@ -1141,6 +1141,76 @@ fn waitid_tracer(
     }
 }
 
+/// This thread's kqueue counting the host's `SIGCHLD`s (`EVFILT_SIGNAL`,
+/// which records a signal a handler takes as well), made as it first
+/// waits for a child, in each process (a fork child has none of its
+/// parent's kqueues): a child that changes between a look and the wait
+/// after it is never missed. `Err` (a Linux errno) if it cannot be made.
+fn sigchld_queue() -> Result<i32, i32> {
+    struct Queue(u32, i32);
+    impl Drop for Queue {
+        fn drop(&mut self) {
+            if self.0 == host::pid().get() as u32 {
+                // SAFETY: this thread's own kqueue, closed as it ends.
+                unsafe { libc::close(self.1) };
+            }
+        }
+    }
+    thread_local! {
+        static QUEUE: std::cell::RefCell<Queue> = const { std::cell::RefCell::new(Queue(0, -1)) };
+    }
+    let me = host::pid().get() as u32;
+    QUEUE.with_borrow_mut(|q| {
+        if q.0 == me {
+            return Ok(q.1);
+        }
+        // SAFETY: a new kqueue, moved into fwe's reserved range.
+        let kq = fwe_kernel::fdtable::reserve(unsafe { libc::kqueue() })?;
+        let ev = libc::kevent {
+            ident: libc::SIGCHLD as libc::uintptr_t,
+            filter: libc::EVFILT_SIGNAL,
+            flags: libc::EV_ADD | libc::EV_CLEAR,
+            fflags: 0,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        // SAFETY: one valid change on the kqueue just made.
+        if unsafe { libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) } != 0 {
+            let e = fwe_kernel::host::last_error();
+            // SAFETY: the kqueue just made, of no one else's.
+            unsafe { libc::close(kq) };
+            return Err(-e as i32);
+        }
+        *q = Queue(me, kq);
+        Ok(kq)
+    })
+}
+
+/// A blocking wait for a host child, as `wait4` and `waitid` make it: each
+/// look (`look`, made with `WNOHANG`, its result `Some` once it has one)
+/// is followed by a wait for the next `SIGCHLD` ([`sigchld_queue`]) or a
+/// signal for the guest, which ends the wait with `Err` (a Linux errno)
+/// however soon it lands, as Linux's `wait` is interrupted. Where the host
+/// sends no `SIGCHLD` for what is waited for (one ignored; stops or
+/// continues waited for under `SA_NOCLDSTOP`), it looks again each 20 ms.
+fn wait_for_child<T>(host_options: i32, mut look: impl FnMut() -> Option<T>) -> Result<T, i32> {
+    let kq = sigchld_queue()?;
+    let signalless = host::sigchld_ignored()
+        || host_options & (libc::WUNTRACED | libc::WCONTINUED) != 0 && host::sigchld_nocldstop();
+    loop {
+        if let Some(r) = look() {
+            return Ok(r);
+        }
+        let mut pfd = [libc::pollfd { fd: kq, events: libc::POLLIN, revents: 0 }];
+        thread::wait_ready(&mut pfd, if signalless { 20 } else { -1 })?;
+        // SAFETY: an all-zero kevent is a valid out-parameter.
+        let mut out: libc::kevent = unsafe { std::mem::zeroed() };
+        let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: one event out, no wait: the counted signals taken.
+        unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut out, 1, &zero) };
+    }
+}
+
 /// `wait4` of the host's children (`pid` is the host's), the result
 /// written in Linux's layout.
 fn wait4_host(pid: i32, host_options: i32, wstatus: u64, rusage: u64) -> i64 {
@@ -1151,25 +1221,24 @@ fn wait4_host(pid: i32, host_options: i32, wstatus: u64, rusage: u64) -> i64 {
     // SAFETY: an all-zero rusage is a valid out-parameter.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     fwe_kernel::timing::mark("wait: begins");
-    // SAFETY: `status` and `usage` are valid out-parameters.
-    let mut r = unsafe { libc::wait4(pid, &mut status, host_options, &mut usage) };
-    fwe_kernel::timing::mark("wait: host wait returned");
-    if r < 0 && host::last_errno().is(libc::EINTR) && host_options & libc::WNOHANG == 0 {
-        // The child's own SIGCHLD can interrupt the wait before the host
-        // reports the child: Linux reports a child that is ready over the
-        // signal, so it is looked for once more.
-        // SAFETY: as above.
-        let again =
-            unsafe { libc::wait4(pid, &mut status, host_options | libc::WNOHANG, &mut usage) };
-        if again > 0 {
-            r = again;
-        } else {
-            host::set_errno(host::HostErrno::new(libc::EINTR));
+    let mut look = || {
+        // SAFETY: `status` and `usage` are valid out-parameters.
+        let r = unsafe { libc::wait4(pid, &mut status, host_options | libc::WNOHANG, &mut usage) };
+        (r != 0).then(|| if r < 0 { fwe_kernel::host::last_error() } else { r as i64 })
+    };
+    let r = if host_options & libc::WNOHANG != 0 {
+        look().unwrap_or(0)
+    } else {
+        match wait_for_child(host_options, look) {
+            Ok(r) => r,
+            Err(e) => return err(e),
         }
-    }
+    };
+    fwe_kernel::timing::mark("wait: host wait returned");
     if r < 0 {
-        return fwe_kernel::host::last_error();
+        return r;
     }
+    let r = r as i32;
     if r > 0
         && wstatus != 0
         && fwe_kernel::uaccess::write(wstatus, linux_wstatus(r, status)).is_err()
@@ -1354,20 +1423,26 @@ fn waitid_host(
     }
     // SAFETY: an all-zero siginfo is a valid out-parameter.
     let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    // SAFETY: `si` is a valid out-parameter.
-    let mut r = unsafe { libc::waitid(idtype, id, &mut si, host_options) };
-    if r != 0 && host::last_errno().is(libc::EINTR) && host_options & libc::WNOHANG == 0 {
-        // As for `wait4`: a child ready is reported over its own signal.
-        // SAFETY: as above.
-        r = unsafe { libc::waitid(idtype, id, &mut si, host_options | libc::WNOHANG) };
-        // SAFETY: `si` was filled by the host.
-        if r != 0 || unsafe { si.si_pid() } == 0 {
-            host::set_errno(host::HostErrno::new(libc::EINTR));
-            r = -1;
+    // A look: an error, or a child's report (`si_pid` set), or none.
+    let mut look = || {
+        // SAFETY: `si` is a valid out-parameter.
+        let r = unsafe { libc::waitid(idtype, id, &mut si, host_options | libc::WNOHANG) };
+        if r != 0 {
+            return Some(fwe_kernel::host::last_error());
         }
-    }
+        // SAFETY: `si` was filled by the host, or left zero.
+        (unsafe { si.si_pid() } != 0).then_some(0)
+    };
+    let r = if host_options & libc::WNOHANG != 0 {
+        look().unwrap_or(0)
+    } else {
+        match wait_for_child(host_options, look) {
+            Ok(r) => r,
+            Err(e) => return err(e),
+        }
+    };
     if r != 0 {
-        return fwe_kernel::host::last_error();
+        return r;
     }
     let mut words = [0i32; 32]; // a 128-byte siginfo_t
     // SAFETY: `si` was filled by the host.
