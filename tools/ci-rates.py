@@ -11,7 +11,9 @@ LTP test it reports `REGRESSED`, or the job itself when its log names no
 test (a build, a fetch, a time limit). An LTP test that failed and
 passed when run again alone (`tools/ltp/run.py` lets the job pass then)
 counts as a failure too, marked "(passed again)": every LTP job's log is
-read for them. A test's rate is its failures over its job's runs. Logs
+read for them. A test's rate is its failures over its job's runs; beside
+it, the commit, the date and the job of its last failure, to tell one
+fixed since from one still open, and read its log. Logs
 are kept in `target/ci-logs`, so a second look downloads only what is
 new. Needs `gh`, signed in.
 """
@@ -86,6 +88,8 @@ def main():
     runs = runs[: args.runs]
     ran = Counter()
     failed = defaultdict(Counter)
+    # Each failure's latest (date, commit): runs come newest first.
+    last = {}
     for run in runs:
         for attempt in range(1, run["run_attempt"] + 1):
             jobs = json.loads(
@@ -99,10 +103,14 @@ def main():
                 if failure or job["name"].startswith("LTP"):
                     for test in failed_in(job["id"], failure):
                         failed[job["name"]][test] += 1
+                        last.setdefault((job["name"], test),
+                                        (run["created_at"][:16], run["head_sha"][:8], job["id"]))
     print(f"{len(runs)} runs, {sum(ran.values())} jobs that ran to an end")
     rows = [(n, test, job) for job, tests in failed.items() for test, n in tests.items()]
     for n, test, job in sorted(rows, key=lambda r: (-r[0] / ran[r[2]], r[2], r[1])):
-        print(f"{n:3} in {ran[job]:3} ({100 * n / ran[job]:4.1f}%)  {job}: {test}")
+        when, sha, id = last[(job, test)]
+        print(f"{n:3} in {ran[job]:3} ({100 * n / ran[job]:4.1f}%)  {job}: {test}  "
+              f"(last {sha} {when}, job {id})")
     return 0
 
 
