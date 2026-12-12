@@ -2593,6 +2593,48 @@ def phases(name, cmd):
                       f"faults x{len(v)}"
                       for k, v in took if len(v) > 1),
           file=sys.stderr)
+    exe = next((c for c in cmd if os.path.basename(c) == "fwe" and os.path.isfile(c)), None)
+    if exe:
+        copied_pages(name, exe, r.stderr, first)
+
+
+def copied_pages(name, exe, stderr, first):
+    """Log the pages the processes after the first copied (each a page
+    written after their fork), from fwe's `exit: copied pages:` marks: per
+    process, those of fwe's own data by the statics on each (from `nm`),
+    and the others by memory tag. What a fork child writes that its parent
+    wrote before it is what makes its fork cost more than a native one."""
+    ours, tags, n = collections.Counter(), collections.Counter(), 0
+    for line in stderr.splitlines():
+        m = re.match(r"\[fwe (\d+)\] timing: exit: copied pages: fwe([^;]*)(?:; by tag(.*?))? \+\d+us",
+                     line)
+        if not m or m.group(1) == first:
+            continue
+        n += 1
+        ours.update(int(o, 16) for o in m.group(2).split())
+        for t in (m.group(3) or "").split():
+            tag, k = t.split(":")
+            tags[int(tag)] += int(k)
+    if not n:
+        print(f"{name}: no copied pages reported", file=sys.stderr)
+        return
+    # fwe's symbols, by address, as offsets from its image (its first
+    # segment's address: the header's).
+    syms = []
+    listed = subprocess.run(["nm", "-n", exe], capture_output=True, text=True, errors="replace")
+    for line in listed.stdout.splitlines():
+        p = line.split(None, 2)
+        if len(p) == 3 and p[1] in "dDbBsS":
+            syms.append((int(p[0], 16) - 0x100000000, rust_name(p[2])))
+    page = 16384
+    parts = []
+    for off, k in sorted(ours.items(), key=lambda kv: -kv[1]):
+        on = [s for a, s in syms if off <= a < off + page]
+        parts.append(f"+{off:#x} {k / n:.1f} ({', '.join(on[:6])}{', ...' if len(on) > 6 else ''})")
+    print(f"{name}: pages copied per process after the first ({n} processes): "
+          f"fwe's data {sum(ours.values()) / n:.1f}: " + "; ".join(parts), file=sys.stderr)
+    print(f"{name}: and by memory tag, per process: "
+          + ", ".join(f"{t}: {k / n:.1f}" for t, k in tags.most_common()), file=sys.stderr)
 
 
 def sampled(name, cmd):

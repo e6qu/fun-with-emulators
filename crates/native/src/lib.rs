@@ -86,6 +86,95 @@ fn mark_exit_counts() {
     }
 }
 
+/// With `FWE_TIMING` on, as the process ends: the pages it copied since a
+/// fork (each written page a copy, its cost the fork's), told by the host
+/// (`mincore`'s `MINCORE_COPIED`): those of fwe's own writable segments,
+/// by offset from fwe's image (the benchmark names the statics on each),
+/// and the others by memory tag (`malloc`'s zones, stacks, fwe's own),
+/// regions of the guest's size left out. Nothing in a process that never
+/// forked from another.
+#[cold]
+#[inline(never)]
+fn mark_copied_pages() {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        use std::fmt::Write;
+        unsafe extern "C" {
+            static mach_task_self_: libc::mach_port_t;
+        }
+        const MINCORE_COPIED: libc::c_char = 0x40;
+        // SAFETY: a plain host call.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+        let copied = |start: u64, end: u64| -> Vec<u64> {
+            let n = (end - start).div_ceil(page) as usize;
+            let mut vec: Vec<libc::c_char> = vec![0; n];
+            // SAFETY: `vec` holds a byte for each page of the range.
+            let r = unsafe {
+                libc::mincore(start as *const _, (end - start) as usize, vec.as_mut_ptr())
+            };
+            if r != 0 {
+                return Vec::new();
+            }
+            (0..n)
+                .filter(|&i| vec[i] & MINCORE_COPIED != 0)
+                .map(|i| start + i as u64 * page)
+                .collect()
+        };
+        let mut line = String::from("exit: copied pages: fwe");
+        // fwe's image (the first dyld lists), its writable segments.
+        // SAFETY: the main image's header, mapped for the process's life;
+        // its load commands follow it, `sizeofcmds` bytes.
+        let (base, ours) = unsafe {
+            let h = libc::_dyld_get_image_header(0) as *const libc::mach_header_64;
+            let slide = libc::_dyld_get_image_vmaddr_slide(0) as u64;
+            let mut at = (h as *const u8).add(size_of::<libc::mach_header_64>());
+            let mut segs = Vec::new();
+            for _ in 0..(*h).ncmds {
+                let lc = &*(at as *const libc::load_command);
+                if lc.cmd == libc::LC_SEGMENT_64 {
+                    let seg = &*(at as *const libc::segment_command_64);
+                    if seg.initprot & libc::VM_PROT_WRITE != 0 {
+                        let start = seg.vmaddr.wrapping_add(slide);
+                        segs.push((start, start + seg.vmsize));
+                    }
+                }
+                at = at.add(lc.cmdsize as usize);
+            }
+            (h as u64, segs)
+        };
+        let mut any = false;
+        for &(start, end) in &ours {
+            for p in copied(start, end) {
+                let _ = write!(line, " +{:#x}", p - base);
+                any = true;
+            }
+        }
+        // The rest by tag: each region no larger than 64 MiB (a guest's
+        // reservations are larger, and none of fwe's own).
+        let mut by_tag = std::collections::BTreeMap::<u32, usize>::new();
+        // SAFETY: this task's own port.
+        let task = unsafe { mach_task_self_ };
+        for (start, end, tag) in fwe_kernel::mm::region::tags_of(task, 0, u64::MAX) {
+            if end - start > 64 << 20 || ours.iter().any(|&(s, e)| start < e && s < end) {
+                continue;
+            }
+            let n = copied(start, end).len();
+            if n > 0 {
+                *by_tag.entry(tag).or_default() += n;
+                any = true;
+            }
+        }
+        if !any {
+            return;
+        }
+        line.push_str("; by tag");
+        for (tag, n) in by_tag {
+            let _ = write!(line, " {tag}:{n}");
+        }
+        fwe_kernel::timing::mark(&line);
+    }
+}
+
 /// End the calling guest thread: the last thread ends the process, any other
 /// ends just its host thread, or, from the system-call gate (`from_gate`),
 /// leaves it to run the next thread ([`threads::wait_for_next`]). MUST be
@@ -107,6 +196,9 @@ pub(crate) fn exit_current_thread(code: i32, from_gate: bool) -> ! {
         mark_exit();
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         fwe_kernel::timing::mark("exit: recorded");
+        if fwe_kernel::timing::on() {
+            mark_copied_pages();
+        }
         // SAFETY: terminating the process.
         unsafe { libc::_exit(code) }
     }
@@ -336,6 +428,9 @@ impl Platform for NativePlatform {
         mark_exit();
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         fwe_kernel::timing::mark("exit: recorded");
+        if fwe_kernel::timing::on() {
+            mark_copied_pages();
+        }
         // SAFETY: terminating the process; the guest owns all its state.
         unsafe { libc::_exit(code) }
     }
