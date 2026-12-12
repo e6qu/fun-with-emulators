@@ -1088,6 +1088,8 @@ def macos(a):
     phases("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
     fork_copies("fork+exit+wait (micro)", fwe + [a.bench, "fork", "50"])
     faulted("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
+    footprint("fork+exit+wait (micro)", fwe + [a.bench, "fork", "100000"],
+              [a.native, "fork", "100000"])
     pcs("fork+exit+wait (micro)", fwe + [a.bench, "fork", "2000"])
     # And an X frame drawn through shared memory: where the program spends
     # its time, under fwe and natively.
@@ -2710,6 +2712,38 @@ def phases(name, cmd):
                       f"faults x{len(v)}"
                       for k, v in took if len(v) > 1),
           file=sys.stderr)
+
+
+def footprint(name, cmd, native):
+    """The memory of a process that forks over and over (`cmd` under fwe,
+    `native` natively), as macOS counts it while it forks: its regions by
+    type, each type's count and virtual, resident and dirty sizes, and its
+    writable regions' totals (`vmmap -summary`). A fork's cost grows with
+    the regions it copies and the resident memory it marks copy-on-write."""
+    for side, c in (("fwe", cmd), ("natively", native)):
+        p = subprocess.Popen(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        r = subprocess.run(["vmmap", "-summary", str(p.pid)], capture_output=True, text=True,
+                           errors="replace")
+        p.terminate()
+        try:
+            p.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+        lines = r.stdout.splitlines()
+        start = next((i for i, l in enumerate(lines) if l.startswith("REGION TYPE")), None)
+        if start is None:
+            print(f"{name}: no vmmap summary {side}: {r.stderr.strip()[-300:]}", file=sys.stderr)
+            continue
+        end = next((i for i in range(start, len(lines)) if lines[i].startswith("TOTAL")),
+                   len(lines) - 1)
+        writable = [l.strip() for l in lines if l.startswith("Writable regions")]
+        print(f"{name}: the forking process's regions {side} (vmmap -summary); "
+              + "; ".join(writable), file=sys.stderr)
+        for line in lines[start:end + 1]:
+            if line.strip() and not set(line.strip()) <= set("=- "):
+                print("  " + line.rstrip(), file=sys.stderr)
 
 
 def fork_copies(name, cmd):
