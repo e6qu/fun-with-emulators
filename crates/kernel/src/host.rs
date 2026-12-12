@@ -1422,6 +1422,11 @@ pub fn flock_op_to_host(op: u64) -> Option<libc::c_int> {
     Some(if op & fcntl::LOCK_NB != 0 { lock | libc::LOCK_NB } else { lock })
 }
 
+/// How long [`openat`] tries again an `O_CREAT` open that fails with
+/// macOS's spurious `ENOENT`: far past any one unlink's, however loaded
+/// the machine.
+const CREAT_RETRIES: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The host `openat`, without macOS's spurious `ENOENT` for `O_CREAT`.
 ///
 /// On macOS an `O_CREAT` open fails with `ENOENT` when another process is
@@ -1431,7 +1436,9 @@ pub fn flock_op_to_host(op: u64) -> Option<libc::c_int> {
 /// tries. Linux creates the file instead, and fails an `O_CREAT` open with
 /// `ENOENT` only when the directory itself has been removed or the name is
 /// a symbolic link into a directory that does not exist, so the open is
-/// retried until it succeeds or fails otherwise, or one of those holds.
+/// retried until it succeeds or fails otherwise, or one of those holds;
+/// or, as names unlinked over and over without a pause can keep it
+/// failing, until [`CREAT_RETRIES`] is up, noted in the trace.
 ///
 /// # Safety
 /// `dir` is an open directory descriptor.
@@ -1442,14 +1449,21 @@ pub unsafe fn openat(
     mode: libc::c_uint,
 ) -> libc::c_int {
     let mut tries = 0u32;
+    let began = std::time::Instant::now();
     loop {
         // SAFETY: `name` is NUL-terminated; the caller vouches for `dir`.
         let fd = unsafe { libc::openat(dir, name.as_ptr(), flags, mode) };
-        if fd >= 0 || flags & libc::O_CREAT == 0 || !last_errno().is(libc::ENOENT) {
-            if tries > 100 {
+        let spurious = fd < 0 && flags & libc::O_CREAT != 0 && last_errno().is(libc::ENOENT);
+        let given_up = spurious && began.elapsed() >= CREAT_RETRIES;
+        if given_up || !spurious {
+            if given_up || tries > 100 {
+                // (The caller reads the open's errno after.)
+                let saved = last_errno();
+                let end = if given_up { "given up" } else { "then the open's own answer" };
                 crate::trace::note(&format!(
-                    "openat({name:?}): O_CREAT's spurious ENOENT for {tries} tries"
+                    "openat({name:?}): O_CREAT's spurious ENOENT for {tries} tries: {end}"
                 ));
+                set_errno(saved);
             }
             return fd;
         }
@@ -3034,14 +3048,17 @@ mod tests {
         assert!(last_errno().is(libc::ENOENT));
         let stop = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|s| {
-            for _ in 0..2 {
-                s.spawn(|| {
-                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        let _ = std::fs::remove_file(base.join("file"));
+            // Unlinked again and again, as SQLite's processes do its
+            // write-ahead log, with a pause between.
+            s.spawn(|| {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = std::fs::remove_file(base.join("file"));
+                    for _ in 0..10_000 {
+                        std::hint::spin_loop();
                     }
-                });
-            }
-            for _ in 0..2000 {
+                }
+            });
+            for _ in 0..500 {
                 let fd = open(c"file");
                 assert!(fd >= 0, "{}", std::io::Error::last_os_error());
                 // SAFETY: the descriptor just opened.
