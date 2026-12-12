@@ -110,7 +110,7 @@ fn run_vm_bounded_for(mut cmd: Command, limit: Duration) -> Output {
             String::from_utf8_lossy(&out.0.stdout),
             String::from_utf8_lossy(&out.0.stderr)
         );
-        panic!("a process of a VM test outlived it (process group {pgid})");
+        panic!("a process of the guest outlived it (process group {pgid})");
     }
     out.0
 }
@@ -259,7 +259,9 @@ fn print_guest_view(root: &str) {
 /// Process `pid` (`command`) sampled: its host threads' stacks, kept in
 /// `target/tmp/samples` for CI to keep, and printed: each thread, with the
 /// innermost frame of its heaviest stack whose line holds `frames` (fwe's
-/// `fwe_`, or a library's prefix for a host program).
+/// `fwe_`, or a library's prefix for a host program), and that stack's
+/// innermost frame of all where it is another (the lock or host call the
+/// thread waits in, called from code inlined into that frame).
 fn sample_process(pid: i32, command: &str, frames: &str) {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("samples");
     let _ = std::fs::create_dir_all(&dir);
@@ -274,30 +276,65 @@ fn sample_process(pid: i32, command: &str, frames: &str) {
         .status_alone();
     eprintln!("--- {pid} {command}");
     let text = std::fs::read_to_string(&file).unwrap_or_default();
-    let mut inner: Option<&str> = None;
-    let flush = |inner: &mut Option<&str>| {
-        if let Some(l) = inner.take() {
-            eprintln!("      {}", l.trim_start_matches([' ', '+', '!', ':', '|']).trim());
-        }
-    };
     let short = |l: &str| l.trim_start_matches([' ', '+', '!', ':', '|']).trim().to_string();
+    // A frame's depth: the tree's marks before its count. `sample` lists a
+    // thread's heaviest stack first, a frame below its caller; the first
+    // frame no deeper than the one before begins another stack.
+    let depth = |l: &str| l.len() - l.trim_start_matches([' ', '+', '!', ':', '|']).len();
+    // The thread's innermost `frames` frame not printed yet, the last one
+    // printed, and the innermost frame of all.
+    #[derive(Default)]
+    struct Seen<'a> {
+        inner: Option<&'a str>,
+        shown: Option<&'a str>,
+        leaf: Option<&'a str>,
+    }
+    let flush = |seen: &mut Seen| {
+        if let Some(l) = seen.inner.take() {
+            eprintln!("      {}", short(l));
+            seen.shown = Some(l);
+        }
+        if let Some(l) = seen.leaf.take()
+            && seen.shown != Some(l)
+        {
+            eprintln!("      in {}", short(l));
+        }
+        *seen = Seen::default();
+    };
     // The main thread's whole chain of such frames (the call it is in,
     // through which path), each other thread's innermost.
     let mut threads = 0;
+    let mut seen = Seen::default();
+    let mut deepest = 0;
+    let mut heaviest_done = false;
     for l in text.lines().take_while(|l| !l.starts_with("Total number in stack")) {
         if l.contains("Thread_") {
-            flush(&mut inner);
+            flush(&mut seen);
             threads += 1;
+            deepest = depth(l);
+            heaviest_done = false;
             eprintln!("    {}", l.trim());
-        } else if l.contains(frames) {
+            continue;
+        }
+        if threads == 0 || heaviest_done || l.trim().is_empty() {
+            continue;
+        }
+        if depth(l) <= deepest {
+            heaviest_done = true;
+            continue;
+        }
+        deepest = depth(l);
+        seen.leaf = Some(l);
+        if l.contains(frames) {
             if threads == 1 {
                 eprintln!("      {}", short(l));
+                seen.shown = Some(l);
             } else {
-                inner = Some(l);
+                seen.inner = Some(l);
             }
         }
     }
-    flush(&mut inner);
+    flush(&mut seen);
 }
 
 /// Below this share of the host's memory available (macOS's
