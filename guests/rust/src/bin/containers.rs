@@ -2193,8 +2193,13 @@ fn main() {
                     usleep(200_000);
                     _exit(0);
                 }
+                // Each end closed once the parent is done with it, so the
+                // descriptors after them have the numbers they had (a child
+                // below dups onto 9 by number).
+                close(ran[0]);
                 let fd = open(c("/tmp/ff").as_ptr(), O_RDONLY);
                 other.join().unwrap();
+                close(ran[1]);
                 println!("opened the FIFO: {}", fd >= 0);
                 let ep = epoll_create1(0);
                 let mut ev = EpollEvent { events: EPOLLIN, data: 7 };
