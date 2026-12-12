@@ -304,9 +304,10 @@ impl Xwm {
     /// error is the connection's: Xwayland ended.
     ///
     /// A reply waited for reads the events that came before it into the
-    /// connection's queue, where its descriptor no longer tells of them:
-    /// the turn ends only once the queue is found empty after the last
-    /// reply.
+    /// connection's queue, where its descriptor no longer tells of them, and
+    /// so does a flush the socket cannot take whole at once (x11rb reads
+    /// while it waits to write): the turn ends only once the queue is found
+    /// empty after the last flush.
     pub fn serve(&mut self, state: &mut State) -> Result<(), String> {
         let mut next = self.conn.poll_for_event().map_err(x_error)?;
         loop {
@@ -319,12 +320,12 @@ impl Xwm {
             }
             self.converted()?;
             self.associate(state);
+            self.conn.flush().map_err(x_error)?;
             next = self.conn.poll_for_event().map_err(x_error)?;
             if next.is_none() {
-                break;
+                return Ok(());
             }
         }
-        self.conn.flush().map_err(x_error)
     }
 
     fn event(&mut self, state: &mut State, event: Event) -> Result<(), String> {
