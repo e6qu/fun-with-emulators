@@ -1024,11 +1024,12 @@ pub fn hand_over_for_exec() {
 /// the new process's `status`.)
 pub fn hold_wake(held: bool) {
     let mut set = empty_sigset();
-    let how = if held { libc::SIG_BLOCK } else { libc::SIG_UNBLOCK };
-    // SAFETY: an initialized signal set; plain host calls.
-    unsafe {
-        libc::sigaddset(&mut set, WAKE_SIGNAL);
-        libc::pthread_sigmask(how, &set, std::ptr::null_mut());
+    // SAFETY: an initialized signal set.
+    unsafe { libc::sigaddset(&mut set, WAKE_SIGNAL) };
+    if held {
+        block_signals(&set);
+    } else {
+        unblock_signals(&set);
     }
 }
 
