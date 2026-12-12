@@ -186,8 +186,18 @@ fn sample_strays(cmd: &Command, pgid: u32) {
             eprintln!("    host Unix sockets:\n{}", String::from_utf8_lossy(&out.stdout));
         }
     }
-    if let Some(root) = root {
-        print_guest_view(root);
+    // Each process's signal masks and pending signals, threads and
+    // descriptors: the viewer runs in the guest's root, or in one holding
+    // the libc it needs alone.
+    match root {
+        Some(root) => print_guest_view(root),
+        None => {
+            static VIEWS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let libc_root = libc_rootfs(Libc::Musl, &format!("view{n}"));
+            print_guest_view(&libc_root.to_string_lossy());
+            let _ = std::fs::remove_dir_all(&libc_root);
+        }
     }
     print_records();
 }
