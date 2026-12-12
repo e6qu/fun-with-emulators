@@ -378,17 +378,34 @@ impl RemoteSignals {
 #[cfg(target_os = "macos")]
 const SIGNAL_THREADS: usize = 1024;
 
+/// How long a process is given to tell its signal sets
+/// ([`remote_signals`]): one that has not by then is not answering (hung,
+/// or its handlers held up), and a reader of its `status` does not wait on
+/// it, as Linux's never waits.
+#[cfg(target_os = "macos")]
+const SIGNALS_ANSWER: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Process `host`'s signal sets, as it tells them from its wake handler
 /// ([`crate::signote::request_signals`]). `None` for one that cannot
 /// tell them: ended or a zombie, or stopped (by the host, by a job-control
-/// stop, or in a ptrace stop), its handlers waiting for it to go on.
+/// stop, or in a ptrace stop), its handlers waiting for it to go on; and
+/// for one that has not told them within [`SIGNALS_ANSWER`], noted in the
+/// trace.
 #[cfg(target_os = "macos")]
 pub fn remote_signals(host: crate::ids::HostPid) -> Option<RemoteSignals> {
     use crate::signote::{SIGNALS_HEADER, SIGNALS_PROCESS, SIGNALS_THREAD};
+    let asked = std::time::Instant::now();
     let can_answer = || {
-        crate::procpid::host_info(host).is_some_and(|h| !matches!(h.state, b'T' | b'Z'))
+        let able = crate::procpid::host_info(host).is_some_and(|h| !matches!(h.state, b'T' | b'Z'))
             && crate::signote::job_stop_of(host).is_none()
-            && !crate::ptrace::in_stop(host.get())
+            && !crate::ptrace::in_stop(host.get());
+        if able && asked.elapsed() >= SIGNALS_ANSWER {
+            crate::trace::note(&format!(
+                "process {host} has not told its signal sets in {SIGNALS_ANSWER:?}: its status lists none"
+            ));
+            return false;
+        }
+        able
     };
     let size = SIGNALS_HEADER + SIGNALS_PROCESS + SIGNAL_THREADS * SIGNALS_THREAD;
     let fill = |m: &mut [u8]| {
