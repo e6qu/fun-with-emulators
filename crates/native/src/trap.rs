@@ -1790,11 +1790,9 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     // the program's frames are.
     let places = guest_places(regs.pc, regs.x[30], regs.x[29]);
     let handler = kernel().as_ref().map_or(0, |k| k.action_of(lsig).handler);
-    if handler <= 1 && !fwe_kernel::ptrace::traced() {
-        let logged = fwe_kernel::klog::unhandled_exception(u64::from(mc.es.esr), &regs);
-        crate::crashinfo::note(&format!("{logged}\n{places}"));
-    } else {
-        crate::crashinfo::note(&format!("signal {lsig} at pc {:#x}\n{places}", regs.pc));
+    match fwe_kernel::klog::unhandled_fault(handler, u64::from(mc.es.esr), &regs) {
+        Some(logged) => crate::crashinfo::note(&format!("{logged}\n{places}")),
+        None => crate::crashinfo::note(&format!("signal {lsig} at pc {:#x}\n{places}", regs.pc)),
     }
     fwe_kernel::procreg::ending(lsig as i32 | fwe_kernel::coredump::status_bit());
     let tracing = kernel().as_ref().is_some_and(|k| k.tracer.enabled);

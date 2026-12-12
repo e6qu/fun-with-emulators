@@ -9446,7 +9446,8 @@ fn a_signal_at_an_emulated_read_of_x18_keeps_the_registers() {
 
 /// A fault that ends its process is reported in the trace file
 /// (`--strace=failures`), with why no handler took it, whatever the
-/// process's standard error leads to (guests/c/faultdies.c).
+/// process's standard error leads to, and in the kernel log as Linux's
+/// arm64 kernel logs it, which the program reads (guests/c/faultdies.c).
 #[test]
 fn a_fatal_fault_is_reported_in_the_trace_file() {
     use std::os::unix::process::ExitStatusExt;
@@ -9461,6 +9462,7 @@ fn a_fatal_fault_is_reported_in_the_trace_file() {
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_file(&trace);
     assert_eq!(out.status.signal(), Some(libc::SIGSEGV), "{report}");
+    assert_eq!(stdout(&out), "child's fault logged: yes\n", "{report}");
     let fault = report.lines().find(|l| l.contains("] [fwe] guest fault: signal 11 at pc"));
     assert!(fault.is_some_and(|l| l.contains("address 0x8")), "{report}");
     assert!(report.contains("[fwe] not delivered: signal 11, handler 0x0 flags 0x0"), "{report}");

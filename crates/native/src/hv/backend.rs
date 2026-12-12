@@ -1582,6 +1582,8 @@ fn fault(regs: &mut Regs, sig: u64, addr: u64, esr: Option<u64>) {
                 regs.pc
             ));
         }
+        // Logged as Linux logs it ([`fwe_kernel::klog::unhandled_fault`]).
+        let _ = fwe_kernel::klog::unhandled_fault(k.action_of(sig).handler, esr.unwrap_or(0), regs);
         // Its core first, as Linux dumps it; the VM goes as it ends.
         k.terminate_with(sig, Some(regs));
     }

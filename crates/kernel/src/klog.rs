@@ -153,6 +153,13 @@ fn fault_of(esr: u64) -> String {
     named.to_string()
 }
 
+/// [`unhandled_exception`], where Linux's `unhandled_signal` shows the
+/// fault: the signal's action (`handler`) is the default or to ignore it,
+/// and no tracer traces the thread. The lines logged, if any.
+pub fn unhandled_fault(handler: u64, esr: u64, regs: &crate::Regs) -> Option<String> {
+    (handler <= 1 && !crate::ptrace::traced()).then(|| unhandled_exception(esr, regs))
+}
+
 /// Log the fault of syndrome `esr` a thread of registers `regs` dies of,
 /// as Linux's arm64 `arm64_show_signal` and `__show_regs` print it: the
 /// command and pid, the exception class and syndrome, the fault's kind,
