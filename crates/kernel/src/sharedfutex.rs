@@ -183,15 +183,11 @@ fn me() -> u32 {
     crate::host::pid().get() as u32
 }
 
-/// This process, as slots name their owner: (pid, start time).
+/// This process, as slots name their owner: (pid, start time). Without a
+/// lock, which a fork could copy held: the start time is kept lock-free
+/// ([`crate::procreg::own_start`]).
 fn me_proc() -> (u32, u64) {
-    static ME: std::sync::Mutex<(u32, u64)> = std::sync::Mutex::new((0, 0));
-    let pid = me();
-    let mut m = ME.lock().unwrap_or_else(|e| e.into_inner());
-    if m.0 != pid {
-        *m = (pid, crate::procreg::own_start().unwrap_or(0));
-    }
-    *m
+    (me(), crate::procreg::own_start().unwrap_or(0))
 }
 
 /// Whether slot `s`'s owner still runs.

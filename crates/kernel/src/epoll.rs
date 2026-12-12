@@ -1199,7 +1199,7 @@ fn pipe_grew(epfd: i32, fd: i32, bytes: i64, before: &[(i32, u64)]) -> bool {
 /// depends on it.
 #[cfg(not(target_os = "linux"))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
+pub(crate) enum Kind {
     Socket,
     /// An anonymous pipe (the host gives it no device).
     Pipe,
@@ -1215,8 +1215,10 @@ enum Kind {
 /// kind recorded then is the kind of the descriptor a report names. It
 /// spares an `fstat` per report, which were most of a browser's host calls
 /// on a page load.
+/// Taken outside the kernel lock (a wait's reports), so held across a fork
+/// ([`crate::forklock`]).
 #[cfg(not(target_os = "linux"))]
-static KINDS: std::sync::Mutex<Option<std::collections::HashMap<i32, Kind>>> =
+pub(crate) static KINDS: std::sync::Mutex<Option<std::collections::HashMap<i32, Kind>>> =
     std::sync::Mutex::new(None);
 
 /// What `fd` is, looked at now.
