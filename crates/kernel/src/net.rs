@@ -6570,6 +6570,14 @@ mod protocol_tests {
     }
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    let mut v: Vec<&'static dyn crate::forklock::ForkLock> = vec![&CONNECTING];
+    #[cfg(not(target_os = "linux"))]
+    v.extend([&HELD_SYNS as &'static dyn crate::forklock::ForkLock, &HELD_ACCEPTS, &STAND_INS]);
+    v
+}
 #[cfg(all(test, not(target_os = "linux")))]
 mod creds_tests {
     use super::scm_tests::{close_all, pair, recv_control, send_control};

@@ -1230,6 +1230,11 @@ pub fn try_write(fd: i32, data: &[u8], len: u64) -> Option<i64> {
     })
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&NS_ROOT]
+}
 #[cfg(test)]
 mod tests {
     use super::*;

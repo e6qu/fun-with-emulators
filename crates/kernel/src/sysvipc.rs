@@ -826,6 +826,7 @@ impl<K: Ord + Clone, V> std::ops::Index<&K> for Tracked<K, V> {
 /// The initial IPC namespace's objects. Like Linux's, they last until the
 /// machine restarts: the record is the host boot's.
 pub fn initial() -> Option<Arc<Record<Ipc>>> {
+    // fork: taken only under the kernel lock.
     static INITIAL: Mutex<Option<Arc<Record<Ipc>>>> = Mutex::new(None);
     let mut g = INITIAL.lock().unwrap_or_else(|e| e.into_inner());
     if g.is_none() {

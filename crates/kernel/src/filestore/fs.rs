@@ -350,6 +350,11 @@ impl Tx<'_> {
     }
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&MAPPED]
+}
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;

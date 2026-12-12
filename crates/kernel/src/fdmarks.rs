@@ -1236,3 +1236,9 @@ pub fn linux_result(nr: u64, a: &[u64; 6], r: i64) -> i64 {
     }
     r
 }
+
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&NET_HELD]
+}

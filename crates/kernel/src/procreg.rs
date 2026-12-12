@@ -162,6 +162,7 @@ impl Security {
 }
 
 /// The security state this process last published ([`publish_security`]).
+// fork: taken only under the kernel lock.
 static PUBLISHED: std::sync::Mutex<Option<Security>> = std::sync::Mutex::new(None);
 
 /// This process's security state is `s`: written to its record when it
@@ -1035,6 +1036,7 @@ pub fn set_namespaces(pid: HostPid, ns: Vec<Vec<u8>>) {
 type Pending = Box<dyn Fn(&mut ProcRecord) + Send>;
 
 /// The changes [`batch`] holds back, with the process they are for.
+// fork: taken only in a single-threaded start or execve, which no fork overlaps.
 static BATCH: std::sync::Mutex<Option<(HostPid, Vec<Pending>)>> = std::sync::Mutex::new(None);
 
 /// Whether a [`batch`] runs: only then is [`BATCH`] looked at, so a

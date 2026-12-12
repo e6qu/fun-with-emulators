@@ -652,6 +652,11 @@ fn query_shm(socket: &[u8], auth: &(Vec<u8>, Vec<u8>)) -> Option<u8> {
     (maj > 1 || (maj == 1 && min >= 2)).then_some(major)
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&SHM]
+}
 #[cfg(test)]
 mod tests {
     use super::*;

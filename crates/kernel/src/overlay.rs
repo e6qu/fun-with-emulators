@@ -351,6 +351,7 @@ fn open_to_read(dir: i32, name: &CStr) -> Result<OwnedFd, i32> {
 fn done_with(fd: OwnedFd) {
     if crate::reclocks::held() {
         // Kept, never closed: the guest's locks on the file stay.
+        // fork: taken under the kernel lock or `fs::PUBLISHED`, which a fork holds.
         static KEPT: std::sync::Mutex<Vec<OwnedFd>> = std::sync::Mutex::new(Vec::new());
         KEPT.lock().unwrap_or_else(|e| e.into_inner()).push(fd);
     }

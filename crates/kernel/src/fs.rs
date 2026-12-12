@@ -4248,6 +4248,7 @@ impl Published {
     }
 }
 
+// fork: held across a fork by `fs::hold`.
 static PUBLISHED: std::sync::Mutex<Option<Published>> = std::sync::Mutex::new(None);
 
 /// Moved on whenever the published view changes, under its lock: a lookup

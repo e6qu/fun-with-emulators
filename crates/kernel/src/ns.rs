@@ -208,12 +208,14 @@ pub fn host_name() -> Vec<u8> {
     host[..end].to_vec()
 }
 
+/// [`owner_dir`]'s, held across a fork ([`fork_locks`]).
+static OWNERS: std::sync::Mutex<Vec<(Vec<u8>, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+
 /// The user namespace that owns the namespace whose record is `dir`, as
 /// the directory of its record (empty: the initial one, which owns every
 /// initial namespace, and a record that names none). Read once per
 /// process: it never changes.
 pub fn owner_dir(dir: &[u8]) -> Vec<u8> {
-    static OWNERS: std::sync::Mutex<Vec<(Vec<u8>, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
     let mut known = OWNERS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, o)) = known.iter().find(|(d, _)| d == dir) {
         return o.clone();
@@ -497,4 +499,10 @@ impl Namespaces {
             user: shared::load_opt(d)?,
         })
     }
+}
+
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&UTS, &OWNERS]
 }

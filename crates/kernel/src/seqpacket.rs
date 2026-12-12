@@ -78,6 +78,7 @@ pub fn adopt(fd: i32) {
 
 /// Each socket's lock (by inode), which a thread holds while it takes a
 /// whole message, or sends one.
+// fork: held across a fork by `seqpacket::hold`.
 static LOCKS: Mutex<BTreeMap<u64, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
 
 /// Run a host `fork` (see [`crate::fork_locked`]) with the table of locks

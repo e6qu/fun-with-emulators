@@ -305,8 +305,10 @@ pub(super) struct Cb {
 pub(super) static DEVICES: ForkRwLock<BTreeMap<u64, Device>> = ForkRwLock::new(BTreeMap::new());
 /// The shader modules of such devices: their fragment entry points with
 /// flat inputs.
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 static MODULES: ForkRwLock<BTreeMap<u64, Vec<String>>> = ForkRwLock::new(BTreeMap::new());
 /// The pipelines fwe rotates the draws of.
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 static PIPELINES: ForkRwLock<BTreeMap<u64, Pipeline>> = ForkRwLock::new(BTreeMap::new());
 /// The guest's buffers of such devices: their device and size.
 pub(super) static BUFFERS: ForkRwLock<BTreeMap<u64, (u64, u64)>> = ForkRwLock::new(BTreeMap::new());

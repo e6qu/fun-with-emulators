@@ -400,6 +400,7 @@ pub fn has_live_adopted(sel: Select) -> bool {
 /// The stops and continues of adopted processes not yet reported to
 /// `wait`: the latest of each, as an [`Ended`] whose status is the Linux
 /// wait status of the stop or continue.
+// fork: held across a fork by `reaper::hold`.
 static CHANGES: crate::firstlock::Mutex<Vec<Ended>> = crate::firstlock::Mutex::new(Vec::new());
 
 /// Whether Linux wait status `status` is a stop's.
@@ -562,6 +563,7 @@ pub fn active() -> bool {
 }
 
 /// The adopted processes whose end the watcher has raised `SIGCHLD` for.
+// fork: held across a fork by `reaper::hold`.
 static NOTIFIED: crate::firstlock::Mutex<Option<HashSet<Proc>>> =
     crate::firstlock::Mutex::new(None);
 
@@ -579,6 +581,7 @@ static WAKING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 /// it looks at the records: a host `fork` takes it ([`hold`]), so neither
 /// holds any of the locks it uses then (a shared record's, say), which a
 /// child would inherit held by a thread it does not have.
+// fork: held across a fork by `reaper::hold`.
 static BUSY: Mutex<()> = Mutex::new(());
 
 /// Run `f` (a host `fork`) with the reaper's locks held, released in both
@@ -657,6 +660,7 @@ struct Inits {
     children: std::collections::BTreeMap<i32, Vec<u8>>,
 }
 
+// fork: held across a fork by `reaper::hold`.
 static INITS: crate::firstlock::Mutex<Inits> =
     crate::firstlock::Mutex::new(Inits { kq: None, children: std::collections::BTreeMap::new() });
 
@@ -963,6 +967,7 @@ pub fn children(pid: HostPid) -> Vec<HostPid> {
 
 /// Processes this one sent a signal that can stop or continue them, for the
 /// watcher to look at ([`stop_signal_sent`]).
+// fork: held across a fork by `reaper::hold`.
 static SENT: Mutex<Vec<HostPid>> = Mutex::new(Vec::new());
 
 /// The watcher's kqueue, where a user event wakes it (-1: none).

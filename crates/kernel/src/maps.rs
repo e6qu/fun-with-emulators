@@ -736,6 +736,7 @@ pub fn page_size() -> u64 {
 }
 
 /// This process's record.
+// fork: held across a fork by `maps::hold`.
 static RECORD: Mutex<Record> = Mutex::new(Record::new());
 
 /// The latest plain mapping (anonymous, unlocked), not yet in [`RECORD`]:

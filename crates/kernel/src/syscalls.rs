@@ -4199,6 +4199,7 @@ mod itimer {
     const HOST_MAX: i64 = 100_000_000;
 
     /// For each timer given less than asked: (asked, given).
+    // fork: taken only under the kernel lock.
     static CLAMPED: Mutex<[Option<(Itimerval, Itimerval)>; 3]> = Mutex::new([None; 3]);
 
     fn valid(t: &Timeval) -> bool {

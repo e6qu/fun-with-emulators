@@ -1521,6 +1521,7 @@ struct Registered {
 }
 
 /// Every live guest thread's pending set, by tid.
+// fork: held across a fork by `thread::hold`.
 static THREADS: Mutex<Vec<Registered>> = Mutex::new(Vec::new());
 
 /// The guest's threads, by tid, the main thread's (the process's) first.
@@ -2312,6 +2313,11 @@ pub(crate) fn signals_held() -> std::sync::MutexGuard<'static, ()> {
     HELD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&SLACK_HANDOFF]
+}
 #[cfg(test)]
 mod tests {
     use super::*;

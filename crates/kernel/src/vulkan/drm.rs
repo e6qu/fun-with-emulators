@@ -194,6 +194,7 @@ mod handles {
         held: i32,
     }
 
+    // fork: taken only under the kernel lock.
     static OPENS: Mutex<BTreeMap<u32, BTreeMap<u32, Buffer>>> = Mutex::new(BTreeMap::new());
 
     pub(super) fn opens() -> std::sync::MutexGuard<'static, BTreeMap<u32, BTreeMap<u32, Buffer>>> {

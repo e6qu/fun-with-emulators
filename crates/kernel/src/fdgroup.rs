@@ -216,6 +216,7 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The record's generation this process last brought its copies to.
 static SEEN: AtomicU64 = AtomicU64::new(0);
 /// The numbers whose descriptors this process holds, with their serials.
+// fork: taken outside the kernel lock only under `fdtable::NUMBERS`, which a fork holds.
 static HELD: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
 /// Descriptors another process handed this one as it ended, to take in
 /// and put at their numbers at the next call: `(number, serial, the host
@@ -263,6 +264,7 @@ pub(crate) fn closing(fd: i32) {
 /// The close-on-exec flag this process's copy of each number it holds was
 /// last given from the table, with the serial it was for: only a flag the
 /// table changed since costs a host call ([`Kernel::fds_sync`]).
+// fork: taken only under the kernel lock.
 static CLOEXEC_SET: Mutex<BTreeMap<i32, (u64, bool)>> = Mutex::new(BTreeMap::new());
 
 fn set(r: Option<Arc<Record<Table>>>) {
@@ -1385,6 +1387,11 @@ fn leave_active() {
     set(None);
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&RECORD, &ADOPTED]
+}
 #[cfg(test)]
 mod tests {
     use super::*;
