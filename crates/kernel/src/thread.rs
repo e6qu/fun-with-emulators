@@ -184,6 +184,7 @@ pub fn init_main_left(pid: i32, cleared: bool) {
     crate::pdeath::forked();
     crate::futex::forked_child();
     crate::sysvipc::forked_child();
+    crate::signalfd::forked_child();
     crate::mqueue::forked_child();
     crate::filestore::desc::forked_child();
     crate::textbusy::forked_child();
