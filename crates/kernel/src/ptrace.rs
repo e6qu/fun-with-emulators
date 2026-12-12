@@ -230,9 +230,13 @@ fn me() -> i32 {
     crate::host::pid().get()
 }
 
-/// Whether host process `pid` (a pid a mailbox keeps) is there.
+/// Whether host process `pid` (a pid a mailbox keeps) is there and runs:
+/// a zombie has ended (Linux lets a tracer's tracees go as it exits, not
+/// as it is reaped).
 fn alive(pid: i32) -> bool {
-    HostPid::new(pid).is_some_and(|p| crate::host::probe(p).exists())
+    HostPid::new(pid)
+        .and_then(crate::procreg::host_info)
+        .is_some_and(|(_, _, zombie)| !zombie)
 }
 
 /// Host signal `sig` to tracer `tracer` (a pid its tracee keeps).
