@@ -177,6 +177,8 @@ jobs:
   # (the `inject` feature, crates/kernel/src/inject.rs), twice as many
   # tests at once as the runner has CPUs, beside a CPU hog on each, three
   # rounds over. A test that fails only here has a race the stress widened.
+  # (asm_registers_preserved yields 20,000 times, each a CPU hog's time
+  # slice here: minutes, not a race.)
   stress:
     name: Stress (macos-26)
     runs-on: macos-26
@@ -198,7 +200,8 @@ jobs:
           for round in 1 2 3; do
             echo "::group::round $round"
             FWE_TIMEOUT_SCALE=4 cargo test -p fwe --features inject --test guests -- \
-              --skip hv_ --skip debian_ --skip alpine_ --test-threads $((n * 2)) || status=1
+              --skip hv_ --skip debian_ --skip alpine_ --skip asm_registers_preserved \
+              --test-threads $((n * 2)) || status=1
             echo "::endgroup::"
           done
           exit "$status"
