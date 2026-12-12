@@ -360,7 +360,13 @@ impl Slot {
             // might have died.
             drop(holding);
             wait(word, cur | WAITED, 10_000_000);
-            if word.load(SeqCst) == cur | WAITED && !holder_live(cur & !WAITED) {
+            // Held by this process's pid while none of its threads holds or
+            // takes a lock of shared memory: an earlier process of its pid
+            // died holding it, as one gone or a zombie did.
+            let holder = cur & !WAITED;
+            let live =
+                if holder == me { super::HOLDING.load(SeqCst) > 0 } else { holder_live(holder) };
+            if word.load(SeqCst) == cur | WAITED && !live {
                 self.take_over(cur | WAITED, me);
             }
         }
