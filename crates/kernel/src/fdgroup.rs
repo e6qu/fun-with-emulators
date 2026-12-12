@@ -1056,14 +1056,13 @@ impl<P: Platform> Kernel<P> {
     /// number: whether it is held now. Bounded: the server reads what is
     /// queued at once, unless what was sent never came.
     fn fds_await_adopted(&mut self, r: &Record<Table>, n: i32, serial: u64) -> bool {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        // However long a busy host keeps this process's server from it: the
+        // record names this process its holder only once the hand-over was
+        // sent, so it is in the server's queue, and the server, which lives
+        // as long as the process, takes it in.
         let mut a = adopted();
         while !a.iter().any(|(an, s, _)| *an == n && *s == serial) {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
-                return false;
-            }
-            a = ADOPTED_CAME.wait_timeout(a, left).unwrap_or_else(|e| e.into_inner()).0;
+            a = ADOPTED_CAME.wait(a).unwrap_or_else(|e| e.into_inner());
         }
         drop(a);
         self.fds_sync(r);
