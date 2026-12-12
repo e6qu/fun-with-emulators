@@ -2525,7 +2525,7 @@ record. `clone`, `clone3`, `execve`, `execveat`, `exit`, `wait4` and
 |---|---|---|
 | `clone`, `clone3` (and so `fork`, `vfork`, `pthread_create`, `posix_spawn`) | A thread is a new host thread ([Threads, clone and futexes](#threads-clone-and-futexes)); a process is a host `fork` natively, a new fwe process in the VM ([fork](#fork)). `clone3`'s structure is read into the same arguments; `set_tid` chooses the child's pids in fwe's pid namespaces (with `CAP_CHECKPOINT_RESTORE` or `CAP_SYS_ADMIN`; `EEXIST` for one taken; `EPERM` for one in the initial namespace, whose numbers are the host's; `EINVAL` for a thread's). | native: `pthread_create`, `fork`; VM: `pthread_create`, `posix_spawn` |
 | `execve`, `execveat` | Natively in place when it can; otherwise fwe re-executes itself on the new program. | `execve` of fwe |
-| `exit` | Robust list released, `clear_child_tid` cleared and woken, the host thread ended or (natively) kept for the next thread; the last thread ends the process. | `pthread_exit` / `_exit` |
+| `exit` | Robust list released, `clear_child_tid` cleared and woken, the host thread ended or (natively) kept for the next thread; the last thread ends the process, with the leader's code. | `pthread_exit` / `_exit` |
 | `exit_group` | A traced process's exit stop, then the process ends (in the VM after every vCPU and the VM are destroyed). | `_exit` |
 | `wait4`, `waitid` | Run without the lock; as [wait](#wait) lists. | `wait4`, `waitid` |
 | `getpid`, `gettid` | The process's and thread's ids as fwe numbers them (pid namespace; thread ids from a counter fwe's processes share, from 100000, never a host pid). | none |
