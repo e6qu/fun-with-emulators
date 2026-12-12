@@ -49,6 +49,21 @@ pub fn eventfd_writable(fd: i32) -> bool {
     }
 }
 
+/// Whether `fd` is an emulated eventfd whose counter is full (no write
+/// fits): a read makes room, which nothing the host watches reports, so a
+/// wait for it to be writable looks again in slices.
+pub fn eventfd_full(fd: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = fd;
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        imp::full(fd)
+    }
+}
+
 /// How many writes emulated eventfd `fd` has had, if it is one: each is a
 /// new edge to an edge-triggered `epoll` watcher ([`crate::epoll`]).
 pub fn eventfd_writes(fd: i32) -> Option<u64> {
@@ -841,6 +856,14 @@ mod imp {
             _ => None,
         });
         shared.is_some_and(|sh| locked(sh, |c| *c < u64::MAX - 1))
+    }
+
+    pub(super) fn full(fd: i32) -> bool {
+        let shared = with_reg(|m| match m.get(&fd) {
+            Some(Special::Event(e)) => Some(e.shared),
+            _ => None,
+        });
+        shared.is_some_and(|sh| locked(sh, |c| *c >= u64::MAX - 1))
     }
 
     pub(super) fn duplicated(old: i32, new: i32) {

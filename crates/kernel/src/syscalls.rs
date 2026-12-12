@@ -3005,6 +3005,11 @@ fn poll_linux(set: &mut [libc::pollfd], ns: i64, hangups: bool) -> Result<i32, i
                 p.events &= !libc::POLLOUT;
                 full = true;
             }
+            // An eventfd at its most: writable once a read makes room,
+            // looked at again in slices.
+            if p.events & libc::POLLOUT != 0 && crate::specialfd::eventfd_full(p.fd) {
+                full = true;
+            }
             // A mounts file's change is fwe's to tell, in slices: the host
             // would report its urgent data at once.
             if crate::mountwatch::is(p.fd) {
