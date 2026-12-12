@@ -23,6 +23,7 @@ int printf(const char *format, ...);
 typedef struct FILE FILE;
 extern FILE *stderr;
 int fprintf(FILE *stream, const char *format, ...);
+int *__errno_location(void);
 
 #define PTRACE_TRACEME 0
 #define PTRACE_CONT 7
@@ -58,9 +59,14 @@ static int worker(void) {
                 continue;
             }
             if (ptrace(PTRACE_CONT, pid, 0, 0) != 0) {
-                fprintf(stderr, "signal %d: stopped (status %#x), PTRACE_CONT failed\n", sig, status);
+                int e = *__errno_location();
                 failed++;
                 ptrace(PTRACE_KILL, pid, 0, 0);
+                int end = 0;
+                waitpid(pid, &end, 0);
+                fprintf(stderr, "signal %d: stopped (status %#x), PTRACE_CONT failed (errno %d), then status %#x\n",
+                        sig, status, e, end);
+                continue;
             }
             waitpid(pid, &status, 0);
         }
