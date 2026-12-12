@@ -1508,10 +1508,16 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
         // SAFETY: the kernel passes a valid ucontext for SA_SIGINFO handlers.
         let ss = unsafe { &mut (*(*(ctx as *mut Ucontext)).uc_mcontext).ss };
         // The first run of a page of code whose preparation was left until
-        // it runs: finished, and the guest runs on.
+        // it runs: finished, and the guest runs on. Out of guest code while
+        // it is (it allocates and takes a lock): a fork waits for it, never
+        // suspends it holding them.
         // SAFETY: `info` is valid for SA_SIGINFO handlers.
         let addr = unsafe { (*info).si_addr() } as u64;
-        if fwe_kernel::lazycode::fault(ss.pc, addr) {
+        let finished = {
+            let _host = HostCode::enter_blocked();
+            fwe_kernel::lazycode::fault(ss.pc, addr)
+        };
+        if finished {
             fwe_kernel::timing::faulted(fwe_kernel::timing::Fault::FirstRun, began);
             return;
         }
