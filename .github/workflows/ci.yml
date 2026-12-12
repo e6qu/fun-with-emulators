@@ -77,10 +77,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The Debian and Alpine packages the target-program tests fetch
       # (guests/*/fetch), so each runner downloads them once.
+      # Restored from the newest earlier cache when the manifests change:
+      # a package Alpine's mirror has replaced since stays there to test
+      # with (tools/alpine-pins.py repins them); what no manifest names
+      # is pruned.
       - uses: actions/cache@v4
         with:
           path: target/fetched-packages
           key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
+          restore-keys: fetched-files-
+      - run: python3 tools/fetch-prune.py target/fetched-packages
       - run: sw_vers && uname -m && clang --version
       # Unicorn: the Hypervisor.framework stand-in the VM tests run on.
       # vulkan-tools: Vulkan's mock driver for the GPU device's tests.
@@ -157,6 +163,8 @@ jobs:
         with:
           path: target/fetched-packages
           key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
+          restore-keys: fetched-files-
+      - run: python3 tools/fetch-prune.py target/fetched-packages
       - run: cargo test -p fwe --test guests -- alpine_strace alpine_gdb --nocapture
         env:
           FWE_DEBUGGER_TESTS: "1"
@@ -175,6 +183,8 @@ jobs:
         with:
           path: target/fetched-packages
           key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
+          restore-keys: fetched-files-
+      - run: python3 tools/fetch-prune.py target/fetched-packages
       - run: cargo test -p fwe --test guests -- alpine_docker --nocapture
         env:
           FWE_DOCKER_TESTS: "1"
@@ -201,6 +211,8 @@ jobs:
         with:
           path: target/fetched-packages
           key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
+          restore-keys: fetched-files-
+      - run: python3 tools/fetch-prune.py target/fetched-packages
       - run: brew list unicorn >/dev/null 2>&1 || brew install unicorn
       - run: cargo test -p fwe --test guests -- alpine_podman_builds alpine_podman_runs_a_pod_on_a_network debian_podman_runs_in_the_vm --nocapture
         env:
@@ -228,6 +240,8 @@ jobs:
         with:
           path: target/fetched-packages
           key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
+          restore-keys: fetched-files-
+      - run: python3 tools/fetch-prune.py target/fetched-packages
       - run: brew list unicorn >/dev/null 2>&1 || brew install unicorn
       - run: brew list zig >/dev/null 2>&1 || brew install zig
       - run: cargo test -p fwe --test guests -- alpine_wine --nocapture
@@ -263,6 +277,8 @@ jobs:
         with:
           path: target/fetched-packages
           key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
+          restore-keys: fetched-files-
+      - run: python3 tools/fetch-prune.py target/fetched-packages
       # fwe's own apps (guests/apps), which the application tests build
       # under fwe.
       - uses: actions/cache@v4
@@ -386,6 +402,8 @@ jobs:
         with:
           path: target/fetched-packages
           key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
+          restore-keys: fetched-files-
+      - run: python3 tools/fetch-prune.py target/fetched-packages
       - name: The JDK
         env:
           FWE_JDK_TESTS: "1"
@@ -439,6 +457,8 @@ jobs:
         with:
           path: target/fetched-packages
           key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
+          restore-keys: fetched-files-
+      - run: python3 tools/fetch-prune.py target/fetched-packages
       # A release build, for the build steps that run under fwe (the tests
       # build their own).
       - run: cargo build --release -p fwe
@@ -522,6 +542,8 @@ jobs:
         with:
           path: target/fetched-packages
           key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
+          restore-keys: fetched-files-
+      - run: python3 tools/fetch-prune.py target/fetched-packages
       - run: cargo build --release -p fwe
       - uses: actions/cache/restore@v4
         with:
@@ -774,6 +796,8 @@ jobs:
         with:
           path: target/fetched-packages
           key: fetched-files-${{ hashFiles('guests/*/fetch/*.txt') }}
+          restore-keys: fetched-files-
+      - run: python3 tools/fetch-prune.py target/fetched-packages
       - uses: actions/cache@v4
         id: runsc-upstream
         with:

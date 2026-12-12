@@ -13,9 +13,12 @@ downloads from `https://dl-cdn.alpinelinux.org/alpine/`: a path under
 that URL and the file's SHA-256. The test checks each checksum, unpacks
 the files in order into its root filesystem and caches them under
 `target/fetched-packages` (`FWE_FETCH_CACHE` overrides it; CI caches
-it). Alpine 3.20 is past its end of life, so its files do not change;
-3.24 and 3.25 are supported, and a package rebuilt there fails its
-checksum.
+it, carrying earlier caches' files forward). Alpine 3.20 is past its end
+of life, so its files do not change; 3.24 and 3.25 are supported, and
+their mirror keeps only each package's latest build:
+`python3 tools/alpine-pins.py` lists the pins it has replaced, and
+`--update` repins them, reporting a dependency a new build has that the
+manifest lacks.
 
 | Manifest | Contents | Size |
 | --- | --- | --- |
