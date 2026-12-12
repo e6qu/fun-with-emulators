@@ -1446,9 +1446,16 @@ pub(crate) fn hold_word(word: &'static AtomicU32) -> (Held, bool) {
             Ok(_) => return (Held { word, _holding: holding }, false),
             Err(holder) => {
                 // Gone, or a zombie (it died holding the lock): taken over.
-                let live = HostPid::new(holder as i32)
-                    .and_then(crate::procreg::host_info)
-                    .is_some_and(|(_, _, z)| !z);
+                // So is one this process's pid names while none of its
+                // threads holds or takes a lock but this one: an earlier
+                // process of its pid died holding it.
+                let live = if holder == me {
+                    HOLDING.load(SeqCst) > 1
+                } else {
+                    HostPid::new(holder as i32)
+                        .and_then(crate::procreg::host_info)
+                        .is_some_and(|(_, _, z)| !z)
+                };
                 if !live && word.compare_exchange(holder, me, SeqCst, SeqCst).is_ok() {
                     return (Held { word, _holding: holding }, true);
                 }
