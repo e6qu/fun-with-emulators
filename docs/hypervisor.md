@@ -67,9 +67,11 @@ backend MUST keep these rules as it changes:
   process), a start that fails once the VM exists (a program it cannot
   place), and `execve`. Teardown stops every vCPU, has each thread
   destroy its own (the framework requires that), and destroys the VM
-  only once every other vCPU is gone, however long that takes. A thread takes its vCPU's slot before `hv_vcpu_create`, so
-  teardown waits for a vCPU being made too; the stop and the wake are
-  sent again until none is left.
+  only once every other vCPU is gone, however long that takes. A thread
+  takes its vCPU's slot before `hv_vcpu_create`, so teardown waits for a
+  vCPU being made too, and takes the wake from before then, so one that
+  waits for the kernel lock teardown holds gives its vCPU up all the same;
+  the stop and the wake are sent again until none is left.
 - **Signals whose default action terminates are caught**, so the process
   dies through teardown. `SIGKILL` cannot be caught, so a guest's
   `SIGKILL` to an fwe process (by `kill` or `tgkill`, to a process, a

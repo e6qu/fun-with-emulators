@@ -1852,7 +1852,8 @@ fn clone_checked(vcpu: &Vcpu, parent: &Regs, a: fwe_kernel::CloneArgs) -> i64 {
         libc::pthread_attr_init(&mut attr);
         libc::pthread_attr_setdetachstate(&mut attr, libc::PTHREAD_CREATE_DETACHED);
         // Every signal blocked until the vCPU loop sets the guest's mask
-        // (see `host::with_signals_blocked`).
+        // (see `host::with_signals_blocked`), but the wake signal from
+        // when the thread's own state is in place (`thread_main`).
         let r = fwe_kernel::host::with_signals_blocked(|| {
             libc::pthread_create(&mut handle, &attr, thread_main, arg)
         });
@@ -1878,6 +1879,11 @@ extern "C" fn thread_main(arg: *mut libc::c_void) -> *mut libc::c_void {
     thread::set_mask(spawn.sigmask);
     thread::set_clear_child_tid(spawn.clear_child_tid);
     set_thread_keys(spawn.keys);
+    // The wake taken from before the vCPU is made: a teardown, holding the
+    // kernel lock, waits for the vCPU to go, and the thread, about to take
+    // that lock first thing in `run` (to deliver what is pending), gives
+    // it up only from the wake's handler.
+    host::hold_wake(false);
     let vcpu = match Vcpu::create() {
         Ok(v) => v,
         Err(e) => fatal(&e),

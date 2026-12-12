@@ -111,7 +111,6 @@ pub fn clear() {
     }
 }
 
-
 /// The exception class of syndrome `esr`, as Linux's
 /// `esr_get_class_string` names it: those of the faults a guest dies of.
 fn class_of(esr: u64) -> &'static str {
