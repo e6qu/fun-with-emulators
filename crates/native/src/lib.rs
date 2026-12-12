@@ -1184,6 +1184,8 @@ pub fn probe(name: &str) -> Result<String, String> {
     };
     let yn = |b: bool| if b { "preserved" } else { "lost" }.to_string();
     match name {
+        // The process store as it stands (a test's report of a hang).
+        "records" => Ok(fwe_kernel::procstore::describe()),
         "x18-mode" => with_mode(&|| true).map(|_| "mode toggled".into()),
         "x18-spin" => Ok(yn(x18_survives(false))),
         "x18-syscall" => Ok(yn(x18_survives(true))),

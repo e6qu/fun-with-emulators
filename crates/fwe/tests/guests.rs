@@ -189,6 +189,21 @@ fn sample_strays(cmd: &Command, pgid: u32) {
     if let Some(root) = root {
         print_guest_view(root);
     }
+    print_records();
+}
+
+/// fwe's process store as it stands (`fwe --probe records`): each
+/// process's record and entries, a write under way, the locks held.
+fn print_records() {
+    if let Ok(out) =
+        Command::new(env!("CARGO_BIN_EXE_fwe")).args(["--probe", "records"]).output_alone()
+    {
+        eprintln!(
+            "--- fwe's process store:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 /// What the guest's processes are as the guest sees them, read from fwe's

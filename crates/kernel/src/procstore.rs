@@ -49,7 +49,7 @@ pub mod named;
 const PIDS: usize = 1 << 17;
 /// What an entry holds: a process record, or a process's thread list
 /// ([`crate::thread`]).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Record = 0,
     Threads = 1,
@@ -1588,6 +1588,63 @@ fn replace(e: &Entry, head: u32, len: u32) -> (u32, u32) {
     let old = (e.head.swap(head, SeqCst), e.len.swap(len, SeqCst));
     e.seq.store(odd.wrapping_add(1), SeqCst);
     old
+}
+
+/// The store as it stands, for a test's report of a hang or failure
+/// (`fwe --probe records`): each pid's record and entries (a write under
+/// way shows its odd sequence), the lock holders, its busy mark, go word
+/// and whether it is to write its own record, and the ended accounts and
+/// area locks held. Read without taking any lock.
+pub fn describe() -> String {
+    use std::fmt::Write;
+    let s = store();
+    let mut out = String::new();
+    for pid in pids() {
+        let Some(e) = s.entry(pid) else { continue };
+        let _ = write!(
+            out,
+            "pid {}: record seq {} len {} lock {} end {:#x} mailbox {}",
+            pid.get(),
+            e.seq.load(SeqCst),
+            e.len.load(SeqCst),
+            e.lock.load(SeqCst),
+            e.end.load(SeqCst),
+            e.mailbox.load(SeqCst)
+        );
+        for kind in Kind::OWN {
+            if let Some(k) = s.entry_of(kind, pid) {
+                let seq = k.seq.load(SeqCst);
+                if seq != 0 || k.len.load(SeqCst) != 0 {
+                    let _ = write!(out, "; {kind:?} seq {seq} len {}", k.len.load(SeqCst));
+                }
+            }
+        }
+        if let Some(b) = busy_word(pid) {
+            let _ = write!(out, "; busy {:#x}", b.load(SeqCst));
+        }
+        if let Some(g) = go_word(pid) {
+            let _ = write!(out, "; go {:#x}", g.load(SeqCst));
+        }
+        if unwritten(pid) {
+            out.push_str("; unwritten");
+        }
+        out.push('\n');
+    }
+    for i in 0..AREAS {
+        let holder = s.at::<AtomicU32>(AREA_LOCKS_AT + i * 64).load(SeqCst);
+        if holder != 0 {
+            let _ = writeln!(out, "area lock {i} held by {holder}");
+        }
+    }
+    let kept = s.ended_kept().load(SeqCst);
+    let mut busy = 0;
+    for i in 0..ENDED {
+        if matches!(st(s.ended(i).state.load(SeqCst)), FILLING | TAKING) {
+            busy += 1;
+        }
+    }
+    let _ = writeln!(out, "ended accounts kept {kept}, being filled or taken {busy}");
+    out
 }
 
 /// Every host pid with a record, or to write one ([`mark_unwritten`]).
