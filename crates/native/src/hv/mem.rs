@@ -298,7 +298,7 @@ fn flushed(generation: u64) {
 }
 
 impl Mem {
-    /// The IPA guest page `start` of `area` maps to.
+    /// The IPA the first page of `area` maps to.
     fn ipa(&self, area: &Area) -> Option<vm::Ipa> {
         match area.back {
             Back::Slab { host } => Some(vm::slab_ipa(host)),
@@ -943,7 +943,7 @@ impl Mem {
 
     pub fn msync(&mut self, addr: u64, len: u64, flags: u64) -> i64 {
         if addr & (PAGE - 1) != 0
-            || (flags & fwe_abi::statfs::MS_SYNC != 0 && flags & fwe_abi::statfs::MS_ASYNC != 0)
+            || (flags & fwe_abi::msync::MS_SYNC != 0 && flags & fwe_abi::msync::MS_ASYNC != 0)
         {
             return err(errno::EINVAL);
         }
@@ -957,7 +957,7 @@ impl Mem {
             {
                 let h = s.host + off;
                 let lo = h & !((16 << 10) - 1);
-                let how = if flags & fwe_abi::statfs::MS_ASYNC != 0 {
+                let how = if flags & fwe_abi::msync::MS_ASYNC != 0 {
                     libc::MS_ASYNC
                 } else {
                     libc::MS_SYNC
