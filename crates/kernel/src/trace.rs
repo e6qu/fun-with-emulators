@@ -64,6 +64,11 @@ pub fn note(message: &str) {
     }
 }
 
+/// Whether [`note`] writes anywhere: a note's text need be made only then.
+pub fn noting() -> bool {
+    FILE.get().is_some() || ALL_CALLS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether the run traces to a file.
 pub fn to_a_file() -> bool {
     FILE.get().is_some()

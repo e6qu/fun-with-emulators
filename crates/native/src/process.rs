@@ -765,9 +765,22 @@ fn select_of(pid: i32) -> reaper::Select {
     }
 }
 
+/// A wait as it begins, in the trace: a call's line is written as it
+/// returns, and a wait that never does shows here, with where the
+/// program made it.
+fn note_wait(name: &str, regs: &Regs) {
+    if fwe_kernel::trace::noting() {
+        fwe_kernel::trace::note(&format!(
+            "{name}({:#x}, {:#x}, {:#x}) begins at pc {:#x}, lr {:#x}",
+            regs.x[0], regs.x[1], regs.x[2], regs.pc, regs.x[30]
+        ));
+    }
+}
+
 /// `wait4(pid, wstatus, options, rusage)`: reap a child. Blocks, so it runs
 /// without the kernel lock.
 pub fn do_wait4(regs: &Regs) -> i64 {
+    note_wait("wait4", regs);
     // Options Linux does not know are refused first: besides those that
     // pick what to report, the ones that pick which children (all are
     // fwe's processes, so they change nothing).
@@ -1282,6 +1295,7 @@ fn wait4_host(pid: i32, host_options: i32, wstatus: u64, rusage: u64) -> i64 {
 /// is zero-filled.
 pub fn do_waitid(regs: &Regs) -> i64 {
     use fwe_abi::wait as w;
+    note_wait("waitid", regs);
     let (idtype, id, infop, options, rusage) =
         (regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4]);
     // In Linux's order: the options, then what they name.
