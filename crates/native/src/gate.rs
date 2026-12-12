@@ -140,6 +140,14 @@ pub fn block() -> Option<&'static Block> {
 /// emptied (a call made from a translation returns into it).
 static BLOCKS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
 
+/// [`BLOCKS`] held across a host fork with the kernel's locks: a thread
+/// that starts takes it outside them, and a fork child takes it (its next
+/// thread, an emptying of the code cache). Called at start-up, before any
+/// second thread.
+pub fn register() {
+    fwe_kernel::forklock::register(&BLOCKS);
+}
+
 /// The addresses of every block made in this process.
 pub fn blocks() -> Vec<u64> {
     BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).clone()

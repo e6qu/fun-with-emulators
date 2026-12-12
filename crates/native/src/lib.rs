@@ -1706,9 +1706,13 @@ fn start(
     crate::jit::reserve_table();
     #[cfg(target_os = "macos")]
     fwe_kernel::room::hold();
-    // Before any second thread: the spare stacks' list is held across a fork.
+    // Before any second thread: the spare stacks' and gate blocks' lists
+    // are held across a fork.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    stacks::register();
+    {
+        stacks::register();
+        gate::register();
+    }
     // fwe's own descriptors go above the guest's range from here on.
     fwe_kernel::fdtable::init();
     fwe_kernel::timing::mark("main");
