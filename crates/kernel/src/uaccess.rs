@@ -652,8 +652,13 @@ pub fn zero(addr: u64, len: usize) -> Result<()> {
 pub fn read_cstr(addr: u64, max: usize) -> Result<Vec<u8>> {
     const PAGE: u64 = 4096;
     // Copied a piece at a time, most strings (a path, an argument) in one:
-    // as far as the NUL, not the rest of the page.
+    // as far as the NUL, not the rest of the page. (In unit tests a byte
+    // at a time: their guest strings are the tests' own allocations, and a
+    // piece past one's end would read the heap beside it, freed or not.)
+    #[cfg(not(test))]
     const PIECE: u64 = 256;
+    #[cfg(test)]
+    const PIECE: u64 = 1;
     let mut piece = [0u8; PIECE as usize];
     let mut out = Vec::new();
     let mut at = addr;
