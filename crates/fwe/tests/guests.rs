@@ -15924,7 +15924,8 @@ fn alpine_display_weston_runs_wayland_and_xwayland_clients() {
     };
     let wl = [("WAYLAND_DISPLAY", "wayland-1")];
     let mut foot = Gui::start(&x, "foot", &root, "/usr/bin/foot", &[], &wl);
-    let with_foot = x.changes(&w, &empty, "weston-foot", 120);
+    // Its window drawn whole, not a first change (the pointer's, say).
+    let with_foot = x.drawn(&w, "weston-foot", empty.drawn + 10_000, 120);
     assert!(
         with_foot.drawn > empty.drawn + 10_000,
         "foot drew {with_foot:?} on {empty:?}: {}\n{}",
