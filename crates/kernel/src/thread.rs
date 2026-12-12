@@ -1884,7 +1884,7 @@ pub fn process_ending() {
 // in a table it reads without one, an entry counting its readers so it is
 // not taken away while one reads it.
 
-const DIRECTED_SLOTS: usize = 512;
+const DIRECTED_SLOTS: usize = 4096;
 
 struct Directed {
     /// The thread's [`Tid`] (0: a free slot; [`SLOT_TAKING`]: being filled in or
@@ -1912,6 +1912,11 @@ static DIRECTED_HIGH: AtomicUsize = AtomicUsize::new(0);
 /// A [`Directed`] slot's thread while it is filled in or let go.
 const SLOT_TAKING: i32 = -1;
 
+/// The slots of [`DIRECTED`] ever taken. Async-signal-safe.
+fn directed() -> &'static [Directed] {
+    &DIRECTED[..DIRECTED_HIGH.load(Ordering::Acquire)]
+}
+
 /// Fill in a free slot for thread `t`: taken first ([`SLOT_TAKING`]), so no
 /// other thread fills in the same one, and named last, so no reader finds
 /// it half filled in.
@@ -1936,7 +1941,7 @@ fn directed_add(t: Tid, pending: *const Pending) {
 #[allow(clippy::unnecessary_cast)] // `pthread_t` is a pointer on macOS
 fn directed_host(t: Tid, host: libc::pthread_t) {
     let tid = t.get();
-    if let Some(d) = DIRECTED.iter().find(|d| d.tid.load(Ordering::Acquire) == tid) {
+    if let Some(d) = directed().iter().find(|d| d.tid.load(Ordering::Acquire) == tid) {
         d.host.store(host as usize, Ordering::Release);
     }
 }
@@ -1945,7 +1950,7 @@ fn directed_host(t: Tid, host: libc::pthread_t) {
 /// emptied once no handler reads it, then free for another thread.
 fn directed_remove(t: Tid) {
     let tid = t.get();
-    if let Some(d) = DIRECTED.iter().find(|d| d.tid.load(Ordering::Acquire) == tid) {
+    if let Some(d) = directed().iter().find(|d| d.tid.load(Ordering::Acquire) == tid) {
         d.tid.store(SLOT_TAKING, Ordering::Release);
         // Until no handler reads it.
         while d.readers.load(Ordering::Acquire) != 0 {
@@ -1962,7 +1967,7 @@ fn directed_remove(t: Tid) {
 #[allow(clippy::unnecessary_cast)] // `pthread_t` is a pointer on macOS
 pub fn post_directed(t: Tid, sig: u64, info: SigInfo) -> bool {
     let tid = t.get();
-    for d in &DIRECTED {
+    for d in directed() {
         if d.tid.load(Ordering::Acquire) != tid {
             continue;
         }
