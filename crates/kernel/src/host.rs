@@ -1426,9 +1426,12 @@ pub fn flock_op_to_host(op: u64) -> Option<libc::c_int> {
 ///
 /// On macOS an `O_CREAT` open fails with `ENOENT` when another process is
 /// unlinking the same name at that moment (SQLite's processes do this to
-/// a `-wal` file as each closes). Linux creates the file instead, and fails
-/// an `O_CREAT` open with `ENOENT` only when the directory itself has been
-/// removed, so the open is retried while the directory still exists.
+/// a `-wal` file as each closes), for as long as the unlinking process
+/// takes, which on a loaded machine is longer than any fixed number of
+/// tries. Linux creates the file instead, and fails an `O_CREAT` open with
+/// `ENOENT` only when the directory itself has been removed or the name is
+/// a symbolic link into a directory that does not exist, so the open is
+/// retried until it succeeds or fails otherwise, or one of those holds.
 ///
 /// # Safety
 /// `dir` is an open directory descriptor.
@@ -1438,11 +1441,16 @@ pub unsafe fn openat(
     flags: libc::c_int,
     mode: libc::c_uint,
 ) -> libc::c_int {
-    let mut tries = 0;
+    let mut tries = 0u32;
     loop {
         // SAFETY: `name` is NUL-terminated; the caller vouches for `dir`.
         let fd = unsafe { libc::openat(dir, name.as_ptr(), flags, mode) };
-        if fd >= 0 || flags & libc::O_CREAT == 0 || !last_errno().is(libc::ENOENT) || tries == 100 {
+        if fd >= 0 || flags & libc::O_CREAT == 0 || !last_errno().is(libc::ENOENT) {
+            if tries > 100 {
+                crate::trace::note(&format!(
+                    "openat({name:?}): O_CREAT's spurious ENOENT for {tries} tries"
+                ));
+            }
             return fd;
         }
         // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
@@ -1452,8 +1460,21 @@ pub unsafe fn openat(
             set_errno(HostErrno::new(libc::ENOENT));
             return -1;
         }
+        // SAFETY: as above, with a NUL-terminated name.
+        let named =
+            unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+        if named == 0 && st.st_mode & libc::S_IFMT == libc::S_IFLNK {
+            // A link whose target's directory is missing: Linux's answer too.
+            set_errno(HostErrno::new(libc::ENOENT));
+            return -1;
+        }
         tries += 1;
-        std::thread::yield_now();
+        if tries < 100 {
+            std::thread::yield_now();
+        } else {
+            // The unlinking process is off the processor: wait for it.
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 }
 
@@ -2992,6 +3013,45 @@ mod tests {
             libc::close(fds[1]);
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// An `O_CREAT` open fails with `ENOENT` only as Linux's does: of a
+    /// symbolic link into a directory that does not exist, or in a removed
+    /// directory. Elsewhere it makes the file, also while other threads
+    /// unlink the name over and over.
+    #[test]
+    fn an_o_creat_open_fails_with_enoent_only_as_linux_does() {
+        use std::os::fd::AsRawFd;
+        let base = std::env::temp_dir().join(format!("fwe-creat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::os::unix::fs::symlink("missing/file", base.join("link")).unwrap();
+        let dir = std::fs::File::open(&base).unwrap();
+        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC;
+        // SAFETY: a live directory and NUL-terminated names.
+        let open = |name: &std::ffi::CStr| unsafe { openat(dir.as_raw_fd(), name, flags, 0o600) };
+        assert_eq!(open(c"link"), -1);
+        assert!(last_errno().is(libc::ENOENT));
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = std::fs::remove_file(base.join("file"));
+                    }
+                });
+            }
+            for _ in 0..2000 {
+                let fd = open(c"file");
+                assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+                // SAFETY: the descriptor just opened.
+                unsafe { libc::close(fd) };
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(open(c"file"), -1);
+        assert!(last_errno().is(libc::ENOENT));
     }
 }
 

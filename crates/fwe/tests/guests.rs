@@ -4724,7 +4724,8 @@ $[1][0]|20
 /// database (its index shared between processes through a `MAP_SHARED`
 /// mapping) with three processes inserting at once under `fcntl` locks,
 /// then full-text search, a recursive query, JSON, an integrity check and
-/// the schema.
+/// the schema. The writers log SQLite's own account of an error (its
+/// extended code, the host call that failed) to standard error.
 #[test]
 fn debian_sqlite_runs_a_database() {
     let _workload = workload();
@@ -4742,7 +4743,7 @@ insert into docs values ('the quick brown fox'), ('lazy dogs sleep'), ('quick th
 SQL
         for w in 1 2 3; do
             (for i in $(seq 1 8); do
-                sqlite3 -cmd '.timeout 10000' db "insert into kv(v) values ('w$w-$i')"
+                sqlite3 -cmd '.timeout 10000' -cmd '.log stderr' db "insert into kv(v) values ('w$w-$i')"
             done) &
         done
         wait
