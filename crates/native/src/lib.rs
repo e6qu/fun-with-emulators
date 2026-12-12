@@ -106,7 +106,6 @@ fn mark_copied_pages() {
         }
         /// `struct mach_header_64` (`<mach-o/loader.h>`).
         #[repr(C)]
-        #[expect(dead_code, reason = "laid out as the host's, read in part")]
         struct MachHeader64 {
             magic: u32,
             cputype: i32,
@@ -125,7 +124,6 @@ fn mark_copied_pages() {
         }
         /// `struct segment_command_64`.
         #[repr(C)]
-        #[expect(dead_code, reason = "laid out as the host's, read in part")]
         struct SegmentCommand64 {
             cmd: u32,
             cmdsize: u32,
