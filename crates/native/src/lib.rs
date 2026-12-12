@@ -92,9 +92,18 @@ fn mark_exit_counts() {
 /// called without the kernel lock held: neither returns, so the lock would
 /// never be released.
 pub(crate) fn exit_current_thread(code: i32, from_gate: bool) -> ! {
+    use std::sync::atomic::Ordering::SeqCst;
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     let _ = from_gate;
-    if LIVE_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+    let me = fwe_kernel::host::pid().get() as u32 as u64;
+    if fwe_kernel::thread::tid() == fwe_kernel::thread::tgid() {
+        LEADER_EXIT.store(me << 32 | u64::from(code as u32), SeqCst);
+    }
+    if LIVE_THREADS.fetch_sub(1, SeqCst) == 1 {
+        // The process's status is its leader's, as Linux's `wait` reports
+        // the thread group's when no thread ended it as a whole.
+        let leader = LEADER_EXIT.load(SeqCst);
+        let code = if leader >> 32 == me { leader as u32 as i32 } else { code };
         mark_exit();
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         fwe_kernel::timing::mark("exit: recorded");
@@ -115,6 +124,11 @@ pub(crate) fn exit_current_thread(code: i32, from_gate: bool) -> ! {
     // SAFETY: ends the calling host thread; the process keeps running.
     unsafe { libc::pthread_exit(std::ptr::null_mut()) }
 }
+
+/// The exit code the process's leader (its main thread) left with, with
+/// this process's pid above: the code of the process when its last thread
+/// ends ([`exit_current_thread`]).
+static LEADER_EXIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 use fwe_abi::auxv;
 use fwe_elf::Elf;
