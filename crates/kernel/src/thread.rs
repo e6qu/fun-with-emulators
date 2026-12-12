@@ -505,6 +505,12 @@ fn wait_on(
         if n < 0 && !crate::host::last_errno().is(libc::EINTR) {
             return Err(crate::host::errno_to_linux(crate::host::last_errno()));
         }
+        if n < 0 {
+            // Interrupted (a signal of fwe's own, or one for the guest,
+            // which the loop's top looks for): looked at again, even past
+            // the deadline, as a wait that did not look tells nothing.
+            continue;
+        }
         let ready = all[..fds.len()].iter().filter(|p| p.revents != 0).count() as i32;
         if ready > 0 {
             for (f, a) in fds.iter_mut().zip(all.iter()) {
