@@ -54,6 +54,16 @@ pub fn note_to_file(message: &str) {
     }
 }
 
+/// Note `message` where the run's trace goes: its file, or standard
+/// error when calls are traced there (`--strace`). Nothing otherwise.
+pub fn note(message: &str) {
+    if FILE.get().is_some() {
+        Tracer::default().write_line(message);
+    } else if ALL_CALLS.load(std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("[fwe] {message}");
+    }
+}
+
 /// Whether the run traces to a file.
 pub fn to_a_file() -> bool {
     FILE.get().is_some()

@@ -1109,6 +1109,11 @@ impl<P: Platform> Kernel<P> {
             }
             crate::procstore::Busy::new().sleep(std::time::Duration::from_millis(20));
         }
+        if !gone.is_empty() {
+            crate::trace::note(&format!(
+                "descriptor table: {n}'s holders {gone:?} gone, the descriptor forgotten"
+            ));
+        }
         self.fds_forget(r, n, x.serial, &gone);
     }
 
@@ -1369,8 +1374,28 @@ fn leave_active() {
         (heir, alone)
     };
     let handed: Vec<(i32, u64)> = match heir {
-        Some(h) => alone.into_iter().filter(|&(n, s)| hand_over(h, n, s).is_ok()).collect(),
-        None => Vec::new(),
+        Some(h) => alone
+            .into_iter()
+            .filter(|&(n, s)| {
+                let r = hand_over(h, n, s);
+                if let Err(e) = r {
+                    crate::trace::note(&format!(
+                        "descriptor table: handing {n} to {} failed ({e})",
+                        h.0
+                    ));
+                }
+                r.is_ok()
+            })
+            .collect(),
+        None => {
+            if !alone.is_empty() {
+                crate::trace::note(&format!(
+                    "descriptor table: no member to hand {} descriptors to",
+                    alone.len()
+                ));
+            }
+            Vec::new()
+        }
     };
     let _ = r.update(|t| {
         t.members.retain(|m| *m != me && alive_kept(*m));
