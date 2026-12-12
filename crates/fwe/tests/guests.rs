@@ -349,6 +349,10 @@ fn host_short_of_memory() -> Option<String> {
 fn run_bounded_inner(mut cmd: Command, input: &[u8], limit: Duration, vm: bool) -> (Output, i32) {
     use std::io::{Read, Write};
     use std::os::unix::process::CommandExt;
+    // Longer where CI's stress job runs the tests on loaded CPUs
+    // (`FWE_TIMEOUT_SCALE`): it looks for races, not for speed.
+    let scale = std::env::var("FWE_TIMEOUT_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let limit = limit * scale;
     if let Some(why) = host_short_of_memory() {
         panic!("{why}: not starting {cmd:?}");
     }

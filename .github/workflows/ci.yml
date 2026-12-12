@@ -197,7 +197,7 @@ jobs:
           status=0
           for round in 1 2 3; do
             echo "::group::round $round"
-            cargo test -p fwe --features inject --test guests -- \
+            FWE_TIMEOUT_SCALE=4 cargo test -p fwe --features inject --test guests -- \
               --skip hv_ --skip debian_ --skip alpine_ --test-threads $((n * 2)) || status=1
             echo "::endgroup::"
           done
