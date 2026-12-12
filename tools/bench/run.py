@@ -548,6 +548,9 @@ PAGES = os.path.join(REPO, "guests/apps/pages")
 ELECTRON_APP = os.path.join(REPO, "guests/apps/electron")
 # Each browser figure's median of so many runs: a run starts a browser.
 BROWSER_ROUNDS = 5
+# Unmeasured browser rounds after a row's, each watched for a stall
+# ([`stalled`]).
+STALL_ROUNDS = 6
 
 # The workloads (tools/bench/workloads).
 WORKLOADS = os.path.join(REPO, "tools/bench/workloads")
@@ -1512,14 +1515,105 @@ def linux_env(**extra):
     return dict({"PATH": "/usr/bin:/bin", "HOME": "/root", "LANG": "C.UTF-8"}, **extra)
 
 
-def logged(cmd, key, name, env=None, root=None):
+def cpu_seconds(text):
+    """`ps`'s CPU time ("M:SS.ss", or "H:MM:SS.ss") in seconds."""
+    total = 0.0
+    for part in text.split(":"):
+        total = total * 60 + float(part)
+    return total
+
+
+def browser_processes(pids):
+    """Each of `pids` still running, as (pid, what it is, CPU seconds so
+    far): what it is is Chromium's or Electron's process type
+    (`--type=`, a utility's sub-type), "browser" without one, and a
+    zygote's fork child (a renderer, whose host command line is the
+    zygote's) as "zygote child"."""
+    if not pids:
+        return []
+    ps = subprocess.run(["ps", "-o", "pid=,ppid=,time=,command=", "-p",
+                         ",".join(map(str, pids))], capture_output=True, text=True,
+                        errors="replace").stdout
+    rows = {}
+    for line in ps.splitlines():
+        p = line.split(None, 3)
+        if len(p) < 4:
+            continue
+        kind = re.search(r"--type=(\S+)", p[3])
+        sub = re.search(r"--utility-sub-type=(?:\w+\.)*?(\w+)\.mojom", p[3])
+        what = (kind.group(1) if kind else "browser") + (f" {sub.group(1)}" if sub else "")
+        rows[int(p[0])] = (int(p[1]), what, p[3], cpu_seconds(p[2]))
+    out = []
+    for pid, (ppid, what, command, cpu) in rows.items():
+        if ppid in rows and rows[ppid][2] == command:
+            what = f"{what} child"
+        out.append((pid, what, cpu))
+    return out
+
+
+def cpu_by_process(name, side, ms, pids):
+    """Log a browser round's figure `ms` beside the CPU time its processes
+    (`pids`) took, in all and by what each is ([`browser_processes`]): a
+    slow round that took more CPU worked more, one that did not waited."""
+    procs = browser_processes(pids)
+    kinds = collections.defaultdict(float)
+    for _, what, cpu in procs:
+        kinds[what] += cpu
+    each = ", ".join(f"{k} {v:.2f}" for k, v in sorted(kinds.items(), key=lambda kv: -kv[1]))
+    print(f"{name}: {side} round {ms:.1f} ms, CPU {sum(kinds.values()):.2f} s in "
+          f"{len(procs)} processes: {each}", file=sys.stderr, flush=True)
+
+
+def stalled(name, pids, waited):
+    """Where each of a browser round's processes (`pids`) is, once the
+    round has taken `waited` seconds, past what its rounds take: each
+    sampled for a second at once (macOS's `sample`), its CPU time over that
+    second and its threads' most frequent tops of stack."""
+    before = {pid: cpu for pid, _, cpu in browser_processes(pids)}
+    files = {pid: trace_file(f"{name} stalled {pid}", "sample") for pid in before}
+    samplers = [subprocess.Popen(["sample", str(pid), "1", "1", "-file", f],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for pid, f in files.items()]
+    for s in samplers:
+        try:
+            s.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            s.kill()
+    print(f"{name}: a round past {waited:.1f} s, its processes over one second:",
+          file=sys.stderr)
+    for pid, what, cpu in browser_processes(list(before)):
+        tops = collections.Counter()
+        if os.path.exists(files[pid]):
+            with open(files[pid], errors="replace") as f:
+                lines = iter(f)
+                for line in lines:
+                    if line.startswith("Sort by top of stack"):
+                        break
+                for line in lines:
+                    m = re.match(r"\s+(.+?)\s+\(in ([^)]*)\)\s+(?:\[[^]]*\]\s+)?(\d+)\s*$", line)
+                    if not m:
+                        if line.strip() == "" and tops:
+                            break
+                        continue
+                    sym, where = m.group(1), m.group(2)
+                    if where.startswith("<unknown") or sym.startswith("???"):
+                        sym, where = "guest code", "guest"
+                    tops[f"{sym[:50]} ({where})"] += int(m.group(3))
+        top = "; ".join(f"{s} {n}" for s, n in tops.most_common(8))
+        print(f"  {pid} {what}: CPU {cpu - before.get(pid, cpu):.2f} s; {top}",
+              file=sys.stderr, flush=True)
+
+
+def logged(cmd, key, name, env=None, root=None, side=None, watch=None):
     """The figure `cmd` (a browser loading one of PAGES) logs on its
     standard error as "fwe-bench KEY <number>" (Chromium writes a page's
     console there with `--enable-logging=stderr`), then the browser's
     processes ended ([`processes_of`]); and the backends that ran its
     programs until then, by `FWE_TIMING`'s marks where `env` sets it
-    ([`backends`]). Fails past LIMIT seconds, or on the
-    page's "fwe-bench error"."""
+    ([`backends`]). With `side` ("fwe" or "macOS"), the CPU time its
+    processes took is logged ([`cpu_by_process`]); with `watch`, where they
+    are once it has run `watch` seconds without its figure ([`stalled`]).
+    Fails past LIMIT seconds, or on the page's "fwe-bench error"."""
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                          errors="replace", start_new_session=True, env=env)
     found, tail, ran = [], collections.deque(maxlen=40), collections.Counter()
@@ -1535,8 +1629,16 @@ def logged(cmd, key, name, env=None, root=None):
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
-    reader.join(LIMIT)
-    for pid in processes_of(p, root):
+    started = time.monotonic()
+    if watch:
+        reader.join(watch)
+        if reader.is_alive():
+            stalled(name, processes_of(p, root), watch)
+    reader.join(max(LIMIT - (time.monotonic() - started), 0))
+    pids = processes_of(p, root)
+    if side and found and found[0][0] == key:
+        cpu_by_process(name, side, float(found[0][1]), pids)
+    for pid in pids:
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
@@ -1569,17 +1671,24 @@ def browsers(a, fwe, results):
                 "--enable-logging=stderr", "--v=0"]
     runs = iter(range(1 << 30))
 
-    def chromium(page, key, name, env=None):
+    # Each fwe round's time from its start to its figure, by row.
+    walls = collections.defaultdict(list)
+
+    def chromium(page, key, name, env=None, watch=None):
         n = next(runs)
         cmd = fwe + ["--root", root, os.path.join(root, "usr/bin/chromium")] + switches + [
             f"--user-data-dir=/tmp/fwe-bench-{n}", f"file:///tmp/fwe-pages/{page}"]
-        return logged(cmd, key, name, env=env or linux_env(), root=root)
+        start = time.monotonic()
+        figure = logged(cmd, key, name, env=env or linux_env(), root=root, side="fwe",
+                        watch=watch)
+        walls[name].append(time.monotonic() - start)
+        return figure
 
     def chrome_mac(page, key, name):
         with tempfile.TemporaryDirectory() as profile:
             cmd = [chrome] + switches + [f"--user-data-dir={profile}",
                                          "file://" + os.path.join(PAGES, page)]
-            return logged(cmd, key, name)[0]
+            return logged(cmd, key, name, side="macOS")[0]
 
     for row, page, key in (("Chromium page load (ms)", "load.html", "load"),
                            ("Chromium video frame (ms)", "frames.html", "frame")):
@@ -1590,6 +1699,13 @@ def browsers(a, fwe, results):
             lambda page=page, key=key, row=row: chrome_mac(page, key, row),
             BROWSER_ROUNDS, BROWSER_MOST, "{:.1f}")
         print(f"{row}: fwe {ours[row]:.1f}, macOS {theirs[row]:.1f}", flush=True)
+    # The page load's rounds again, unmeasured, each watched: where a slow
+    # one's processes are once it has run half as long again as the measured
+    # rounds' median, start to figure.
+    row = "Chromium page load (ms)"
+    watch = statistics.median(walls[row]) * 1.5
+    for _ in range(STALL_ROUNDS):
+        chromium("load.html", "load", f"{row} watched", watch=watch)
     # Electron: an app showing a page, quitting once it is loaded
     # (FWE_QUIT_LOADED), on the display of [`x_server`].
     deb = debian_system("apps", a.cache, a.roots)
