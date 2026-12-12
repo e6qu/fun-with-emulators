@@ -270,12 +270,21 @@ fn sample_process(pid: i32, command: &str, frames: &str) {
             eprintln!("      {}", l.trim_start_matches([' ', '+', '!', ':', '|']).trim());
         }
     };
+    let short = |l: &str| l.trim_start_matches([' ', '+', '!', ':', '|']).trim().to_string();
+    // The main thread's whole chain of such frames (the call it is in,
+    // through which path), each other thread's innermost.
+    let mut threads = 0;
     for l in text.lines().take_while(|l| !l.starts_with("Total number in stack")) {
         if l.contains("Thread_") {
             flush(&mut inner);
+            threads += 1;
             eprintln!("    {}", l.trim());
         } else if l.contains(frames) {
-            inner = Some(l);
+            if threads == 1 {
+                eprintln!("      {}", short(l));
+            } else {
+                inner = Some(l);
+            }
         }
     }
     flush(&mut inner);
