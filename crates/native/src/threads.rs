@@ -159,6 +159,10 @@ fn run(spawn: Box<Spawn>) -> ! {
     // runs under too (the system-call gate leaves them as they are).
     unsafe { core::arch::asm!("msr fpcr, {}", "msr fpsr, {}", in(reg) fpcr, in(reg) fpsr) };
     thread::adopt(&spawn.pending);
+    // Its host thread named at once, by itself: a signal for the process
+    // posted from here wakes it too, not only once its maker names it.
+    // SAFETY: pthread_self cannot fail.
+    thread::set_host_thread(&spawn.pending, unsafe { libc::pthread_self() });
     thread::set_mask(spawn.sigmask);
     thread::set_clear_child_tid(spawn.clear_child_tid);
     set_thread_pointer(spawn.tls);
