@@ -1791,7 +1791,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut l
     let places = guest_places(regs.pc, regs.x[30], regs.x[29]);
     let handler = kernel().as_ref().map_or(0, |k| k.action_of(lsig).handler);
     if handler <= 1 && !fwe_kernel::ptrace::traced() {
-        let logged = fwe_kernel::klog::unhandled_exception(esr.unwrap_or(0), &regs);
+        let logged = fwe_kernel::klog::unhandled_exception(u64::from(mc.es.esr), &regs);
         crate::crashinfo::note(&format!("{logged}\n{places}"));
     } else {
         crate::crashinfo::note(&format!("signal {lsig} at pc {:#x}\n{places}", regs.pc));
