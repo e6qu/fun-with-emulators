@@ -1076,6 +1076,17 @@ pub fn sigchld_ignored() -> bool {
     old.sa_sigaction == libc::SIG_IGN
 }
 
+/// Whether the host's `SIGCHLD` is caught (a handler of fwe's): one left
+/// to its default action is discarded as it is posted, as one ignored is,
+/// and a kqueue's `EVFILT_SIGNAL` might not record it.
+pub fn sigchld_caught() -> bool {
+    // SAFETY: zeroed bytes are a valid `sigaction`; the call only reads.
+    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid out-parameter; no new action.
+    unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut old) };
+    old.sa_sigaction != libc::SIG_IGN && old.sa_sigaction != libc::SIG_DFL
+}
+
 /// Whether the host's `SIGCHLD` action has `SA_NOCLDSTOP` (the guest's
 /// does): no `SIGCHLD` for a child that stops or continues.
 pub fn sigchld_nocldstop() -> bool {
