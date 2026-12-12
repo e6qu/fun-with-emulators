@@ -98,8 +98,11 @@ pub fn failed() {
 )]
 pub(crate) fn take_request(regs: &Regs) {
     let Some(h) = HOOKS.get() else { return };
-    if ASKED.with(|a| a.replace(false)) {
-        REQUESTED.store(true, SeqCst);
+    // One thread makes the move: another whose call asked too parks, as
+    // the others do, and its call runs again in the new image.
+    if ASKED.with(|a| a.replace(false))
+        && REQUESTED.compare_exchange(false, true, SeqCst, SeqCst).is_ok()
+    {
         let why = (h.mover)(regs);
         crate::trace::note_to_file(&format!("the GPU in a fork child: not moved: {why}"));
         failed();
