@@ -1866,11 +1866,14 @@ fn enter(sp: u64, entry: u64) -> Result<std::convert::Infallible, Error> {
     // From here on this thread runs guest code, and its waits are the
     // program's.
     fwe_kernel::procstore::entered();
-    trap::prepare_guest_entry();
-    match traced {
+    let traced_entry = traced.is_some();
+    let regs = traced.unwrap_or(fwe_kernel::Regs { sp, pc: entry, ..fwe_kernel::Regs::default() });
+    trap::prepare_guest_entry(&regs);
+    if traced_entry {
         // SAFETY: the registers of the program's entry, as the tracer left them.
-        Some(regs) => unsafe { trap::enter_guest_full(&regs) },
-        None => trap::enter_guest(sp, entry),
+        unsafe { trap::enter_guest_full(&regs) }
+    } else {
+        trap::enter_guest(sp, entry)
     }
 }
 

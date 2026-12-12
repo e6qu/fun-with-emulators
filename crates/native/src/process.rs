@@ -560,7 +560,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // was being made. (A stop waits on its mailbox, not for a host
         // signal, which stays held until the guest's mask is taken.)
         KERNEL.deliver_pending(&mut regs);
-        trap::prepare_guest_entry();
+        trap::prepare_guest_entry(&regs);
         fwe_kernel::timing::mark("fork: child enters the guest");
         // SAFETY: `regs` is the parent's runnable context with x0 cleared.
         unsafe { trap::enter_guest_full(&regs) }
