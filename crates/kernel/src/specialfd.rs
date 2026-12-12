@@ -431,8 +431,27 @@ mod imp {
         // SAFETY: the eventfd's own mapped `Shared`, mapped for as long as
         // the descriptor is registered.
         let sh = unsafe { &*(shared as *const Shared) };
-        while sh.lock.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
-            std::thread::yield_now();
+        // The holder's host pid: one that died holding it (killed) leaves
+        // the count as it was, whole (it is stored once, at the end), and
+        // the lock is taken over.
+        let me = crate::host::pid().get() as u32;
+        loop {
+            match sh.lock.compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(holder)
+                    if holder != me
+                        && !crate::ids::HostPid::new(holder as i32)
+                            .and_then(crate::procreg::host_info)
+                            .is_some_and(|(_, _, zombie)| !zombie)
+                        && sh
+                            .lock
+                            .compare_exchange(holder, me, Ordering::Acquire, Ordering::Relaxed)
+                            .is_ok() =>
+                {
+                    break;
+                }
+                Err(_) => std::thread::yield_now(),
+            }
         }
         let mut c = sh.count.load(Ordering::SeqCst);
         let r = f(&mut c);
