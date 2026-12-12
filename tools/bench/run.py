@@ -1085,6 +1085,9 @@ def macos(a):
     phases("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
     fork_copies("fork+exit+wait (micro)", fwe + [a.bench, "fork", "50"])
     faulted("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
+    fault_pages("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
+    fault_pages("fork+exit+wait (micro) natively", [a.native, "fork", "300"],
+                execname=os.path.basename(a.native)[:16])
     pcs("fork+exit+wait (micro)", fwe + [a.bench, "fork", "2000"])
     # And an X frame drawn through shared memory: where the program spends
     # its time, under fwe and natively.
@@ -2637,6 +2640,124 @@ def fork_copies(name, cmd):
           f"fwe's data {sum(ours.values()) / n:.1f}: " + "; ".join(parts), file=sys.stderr)
     print(f"{name}: and by memory tag, per child: "
           + ", ".join(f"{t}: {k / n:.1f}" for t, k in tags.most_common()), file=sys.stderr)
+
+
+def fault_pages(name, cmd, execname="fwe"):
+    """Run `cmd` (a program that forks, under fwe or natively, its processes
+    named `execname`) with DTrace on the kernel's `vm_fault`, and log the
+    pages its fork children fault on, per child: each a page of the
+    parent's the child touched (a fork child starts with no page mapped),
+    by where it is (the program's own code, by the functions on it, and
+    data, by the statics on it; its stack, `malloc`'s memory, the host
+    libraries, other files and memory) and by how (an instruction fetched,
+    a read, a write). What a fork child touches is what its faults cost.
+    For reading only: a failure is said and the run goes on."""
+    out = trace_file(name, "fault-pages")
+    output = run_output(name, "fault-pages")
+    proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
+                            stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
+    first = proc.pid
+    # A user fault reaches `vm_fault` (or, on some kernels, only its inner
+    # function): both are traced, the function kept apart, and one taken.
+    script = (f'fbt::vm_fault:entry, fbt::vm_fault_internal:entry '
+              f'/execname == "{execname}" && pid != {first}/ '
+              '{ @p[probefunc, arg1 >> 14, arg2 & 7] = count(); } '
+              f'proc:::exit /execname == "{execname}" && pid != {first}/ {{ @kids = count(); }} '
+              'END { printa("p %s %d %d %@d\\n", @p); printa("kids %@d\\n", @kids); }')
+    tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-Z", "-q", "-n", script, "-o", out],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              errors="replace")
+    time.sleep(2)
+    proc.stdin.close()
+    looks = []
+    while proc.poll() is None:
+        if proc_name(proc.pid) == execname:
+            regions = host_regions(proc.pid)
+            if regions and proc.poll() is None and (not looks or looks[-1] != regions):
+                looks.append(regions)
+        time.sleep(0.01)
+    run_ended(name, "fault-pages", proc.wait(timeout=300), output)
+    dtrace = subprocess.run(["pgrep", "-P", str(tracer.pid)], capture_output=True,
+                            text=True).stdout.split()
+    subprocess.run(["sudo", "-n", "kill", "-INT"] + dtrace, capture_output=True)
+    said = tracer.communicate(timeout=60)[0]
+    # (function, page, access) -> faults.
+    pages, kids = collections.Counter(), 0
+    if os.path.exists(out):
+        for line in open(out, errors="replace"):
+            p = line.split()
+            if len(p) == 5 and p[0] == "p":
+                pages[(p[1], int(p[2]), int(p[3]))] += int(p[4])
+            elif len(p) == 2 and p[0] == "kids":
+                kids = int(p[1])
+    funcs = collections.Counter()
+    for (f, _, _), n in pages.items():
+        funcs[f] += n
+    if not funcs or not kids or not looks:
+        print(f"{name}: no faults of fork children traced ({kids} children): "
+              f"{said.strip()[-500:]}", file=sys.stderr)
+        return
+    func = "vm_fault" if funcs["vm_fault"] else "vm_fault_internal"
+    regions = looks[-1]
+    lows = [r[0] for r in regions]
+    exe = next((c for c in cmd if os.path.basename(c)[:16] == execname and os.path.isfile(c)),
+               None)
+    base = next((r[0] for r in regions if os.path.basename(r[2])[:16] == execname), None)
+    page = 16384
+
+    def where(addr):
+        i = bisect.bisect_right(lows, addr) - 1
+        if i < 0 or addr >= regions[i][1]:
+            return "unmapped"
+        start, _, path, tag, prot = regions[i]
+        if os.path.basename(path)[:16] == execname:
+            return "own code" if prot & 4 else "own data"
+        if tag == SHARED_CACHE_TAG:
+            return shared_cache_name(addr).split("+")[0]
+        if path:
+            return os.path.basename(path)
+        if tag == 30:
+            return "stack"
+        if 1 <= tag <= 9:
+            return "malloc"
+        return f"anonymous (tag {tag})"
+
+    how = {4: "fetch", 2: "write"}
+    by, ways, own = collections.Counter(), collections.defaultdict(collections.Counter), {}
+    for (f, pg, access), n in pages.items():
+        if f != func:
+            continue
+        w = where(pg * page)
+        by[w] += n
+        ways[w][next((v for k, v in how.items() if access & k), "read")] += n
+        if w.startswith("own ") and base is not None:
+            own[(w, pg * page - base)] = own.get((w, pg * page - base), 0) + n
+    total = sum(by.values())
+    parts = "; ".join(f"{w} {n / kids:.1f} (" + ", ".join(f"{k} {m / kids:.1f}"
+                                                         for k, m in ways[w].most_common()) + ")"
+                      for w, n in by.most_common(16))
+    print(f"{name}: pages each fork child faulted on ({kids} children, {func}): "
+          f"{total / kids:.1f}: {parts}", file=sys.stderr)
+    if not own or not exe:
+        return
+    # The program's symbols, as offsets from its image (its header's address).
+    syms = {"own code": [], "own data": []}
+    listed = subprocess.run(["nm", "-n", exe], capture_output=True, text=True, errors="replace")
+    for line in listed.stdout.splitlines():
+        p = line.split(None, 2)
+        if len(p) == 3 and p[1] in "tT":
+            syms["own code"].append((int(p[0], 16) - 0x100000000, rust_name(p[2])))
+        elif len(p) == 3 and p[1] in "dDbBsS":
+            syms["own data"].append((int(p[0], 16) - 0x100000000, rust_name(p[2])))
+    for w in ("own code", "own data"):
+        mine = sorted(((off, n) for (k, off), n in own.items() if k == w), key=lambda x: -x[1])
+        listed = []
+        for off, n in mine[:40]:
+            on = [s for a, s in syms[w] if off <= a < off + page]
+            listed.append(f"+{off:#x} {n / kids:.1f} ({', '.join(on[:5])}"
+                          f"{', ...' if len(on) > 5 else ''})")
+        print(f"{name}: its {w} pages, per child ({len(mine)} pages): " + "; ".join(listed),
+              file=sys.stderr)
 
 
 def sampled(name, cmd):
