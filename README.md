@@ -214,7 +214,8 @@ cargo test
   twice as many at once as the runner has CPUs, beside CPU hogs; and the
   kernel crate's unit tests under ThreadSanitizer.
 - **Model checks:** the process store's lock-free protocols (a record
-  read as writers reuse its blocks, a fork child's go word) are checked
+  read as writers reuse its blocks, a fork child's go word) and the
+  private futexes' wait, wake and requeue are checked
   by [loom](https://github.com/tokio-rs/loom) against every order their
   threads' steps can take: `RUSTFLAGS="--cfg loom" cargo test -p
   fwe-kernel --lib models`.

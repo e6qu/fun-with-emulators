@@ -20,9 +20,19 @@
 //! never blocks the threads that would wake it.
 
 use fwe_abi::{Timespec, err, errno, futex};
+#[cfg(all(loom, test))]
+use loom::sync::{
+    Arc, Condvar, Mutex,
+    atomic::{AtomicBool, AtomicU32},
+};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::OnceLock;
+use std::sync::atomic::Ordering;
+#[cfg(not(all(loom, test)))]
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU32},
+};
 use std::time::{Duration, Instant};
 
 /// One waiter on a private futex: what it waits for, whether a wake has
@@ -47,18 +57,45 @@ struct Park {
     /// -1 for none.
     poke: i32,
     napping: AtomicBool,
+    /// In the model checks, the host's sleep on the word: its wakes, under
+    /// a lock its sleeper compares the word under, as the host's wait does.
+    #[cfg(all(loom, test))]
+    host: (Mutex<u32>, Condvar),
 }
 
 impl Park {
     fn new() -> Arc<Park> {
         Arc::new(Park {
             word: AtomicU32::new(0),
+            #[cfg(not(all(loom, test)))]
             poke: crate::thread::poke_fd(),
+            #[cfg(all(loom, test))]
+            poke: -1,
             napping: AtomicBool::new(false),
+            #[cfg(all(loom, test))]
+            host: (Mutex::new(0), Condvar::new()),
         })
     }
 
+    /// In the model checks: sleep while the word is unmarked, until a wake.
+    #[cfg(all(loom, test))]
+    fn sleep(&self, _most: Duration) {
+        let mut wakes = self.host.0.lock().unwrap();
+        let seen = *wakes;
+        while self.word.load(Ordering::SeqCst) == 0 && *wakes == seen {
+            wakes = self.host.1.wait(wakes).unwrap();
+        }
+    }
+
+    /// In the model checks: wake its sleeper.
+    #[cfg(all(loom, test))]
+    fn rouse(&self) {
+        *self.host.0.lock().unwrap() += 1;
+        self.host.1.notify_all();
+    }
+
     /// Sleep until woken, `most` at most (or a host signal).
+    #[cfg(not(all(loom, test)))]
     fn sleep(&self, most: Duration) {
         let ns = most.as_nanos().min(u64::MAX as u128) as u64;
         #[cfg(target_os = "macos")]
@@ -106,6 +143,7 @@ impl Park {
     /// can switch to the thread woken, and every futex call waits for the
     /// queues. (A thread that left its wait meanwhile is woken by none:
     /// the word is the park's, alive while it is held.)
+    #[cfg(not(all(loom, test)))]
     fn rouse(&self) {
         #[cfg(target_os = "macos")]
         {
@@ -143,8 +181,15 @@ impl Table {
         target_os = "macos",
         unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
     )]
+    #[cfg(not(all(loom, test)))]
     fn lock(&self) -> std::sync::MutexGuard<'_, Queues> {
         crate::shortlock::lock(&self.queues)
+    }
+
+    /// In the model checks: the checker's lock.
+    #[cfg(all(loom, test))]
+    fn lock(&self) -> loom::sync::MutexGuard<'_, Queues> {
+        self.queues.lock().unwrap()
     }
 }
 
@@ -996,18 +1041,105 @@ pub(crate) fn wait_private(uaddr: u64, val: u32, deadline: Option<Instant>) -> i
 
 /// [`wait_private`] for a wake for any of `bits` (`FUTEX_WAIT_BITSET`).
 pub(crate) fn wait_private_bits(uaddr: u64, val: u32, deadline: Option<Instant>, bits: u32) -> i64 {
-    let table = table();
+    let mut thread = Thread { deadline, then: Away::Sleep(SIGNAL_CHECK) };
+    wait_in(table(), key(uaddr), || load(uaddr), val, bits, &mut thread)
+}
+
+/// What a wait needs of its thread and the host, apart from the queues
+/// ([`wait_in`]).
+trait Waits {
+    /// Under the queues' lock, the wait still on: whether it ends now,
+    /// and with what error.
+    fn step(&mut self, park: &Park) -> Option<i32>;
+    /// With the queues let go: what [`Waits::step`] chose to do away from
+    /// them (sleep on `park` until woken, at most a while).
+    fn away(&mut self, park: &Park);
+}
+
+/// A private wait's thread: a signal for the guest ends its wait, and its
+/// deadline.
+struct Thread {
+    deadline: Option<Instant>,
+    then: Away,
+}
+
+/// What a waiting thread does with the queues let go.
+enum Away {
+    /// Queue a signal that landed for its signalfd.
+    Drain,
+    /// Sleep on time, close to its deadline, so many nanoseconds.
+    Nap(i64),
+    /// Sleep until woken, so long at most.
+    Sleep(Duration),
+}
+
+impl Waits for Thread {
+    fn step(&mut self, park: &Park) -> Option<i32> {
+        // A condition variable is not interrupted by host signals, so wait
+        // in slices and check for a signal for the guest to take, which ends
+        // the wait with EINTR as on Linux.
+        if crate::thread::wait_ends() {
+            return Some(errno::EINTR);
+        }
+        if crate::thread::pending() & crate::signalfd::watched() != 0 {
+            // A signal for a signalfd landed on this thread; queue it there
+            // (outside the wait-queue lock, which ranks below the signalfd
+            // registry's) so the reader wakes.
+            self.then = Away::Drain;
+            return None;
+        }
+        let now = Instant::now();
+        let slice = match self.deadline {
+            Some(d) if now >= d => return Some(errno::ETIMEDOUT),
+            Some(d) => (d - now).min(SIGNAL_CHECK),
+            None => SIGNAL_CHECK,
+        };
+        self.then = match self.deadline.filter(|&d| near(d, now).is_some() && park.poke >= 0) {
+            Some(d) => {
+                // Close to the deadline: on time, a wake ending it at once
+                // (marked napping under the lock a wake marks it under).
+                park.napping.store(true, Ordering::SeqCst);
+                Away::Nap(d.saturating_duration_since(now).as_nanos() as i64)
+            }
+            None => Away::Sleep(slice),
+        };
+        None
+    }
+
+    fn away(&mut self, park: &Park) {
+        match self.then {
+            Away::Drain => crate::signal::drain_to_signalfd(),
+            Away::Nap(ns) => {
+                crate::thread::nap_ns(ns);
+                park.napping.store(false, Ordering::SeqCst);
+            }
+            Away::Sleep(slice) => park.sleep(slice),
+        }
+    }
+}
+
+/// Block on `table`'s queue `key` while the futex word (`word` reads it)
+/// still equals `val`, until a wake for any of `bits` claims this waiter,
+/// or `thread` ends the wait.
+fn wait_in(
+    table: &Table,
+    key: u64,
+    word: impl Fn() -> crate::uaccess::Result<u32>,
+    val: u32,
+    bits: u32,
+    thread: &mut impl Waits,
+) -> i64 {
     let mut queues = table.lock();
     // Compared under the lock a waker takes: a wake that follows a change
     // of the word either finds this waiter queued or the word changed.
-    match load(uaddr) {
+    match word() {
         Ok(v) if v == val => {}
         Ok(_) => return err(errno::EAGAIN),
         Err(e) => return err(e),
     }
     let park = Park::new();
     let me = Arc::new(Waiter { bits, tid: 0, woken: AtomicBool::new(false), park: park.clone() });
-    queues.entry(key(uaddr)).or_default().push_back(me.clone());
+    queues.entry(key).or_default().push_back(me.clone());
     loop {
         if me.woken.load(Ordering::SeqCst) {
             return 0;
@@ -1016,42 +1148,15 @@ pub(crate) fn wait_private_bits(uaddr: u64, val: u32, deadline: Option<Instant>,
         // on its way (a waiter can always wake spuriously, and its caller
         // looks at the word again), so it leaves rather than risk missing
         // one sent under another name for the word.
-        if load(uaddr) != Ok(val) {
+        if word() != Ok(val) {
             leave(&mut queues, &me, 0);
             return 0;
         }
-        // A condition variable is not interrupted by host signals, so wait in
-        // slices and check for a signal for the guest to take, which ends the
-        // wait with EINTR as on Linux.
-        if crate::thread::wait_ends() {
-            return leave(&mut queues, &me, errno::EINTR);
-        }
-        if crate::thread::pending() & crate::signalfd::watched() != 0 {
-            // A signal for a signalfd landed on this thread; queue it there
-            // (outside the wait-queue lock, which ranks below the signalfd
-            // registry's) so the reader wakes.
-            drop(queues);
-            crate::signal::drain_to_signalfd();
-            queues = table.lock();
-            continue;
-        }
-        let now = Instant::now();
-        let slice = match deadline {
-            Some(d) if now >= d => return leave(&mut queues, &me, errno::ETIMEDOUT),
-            Some(d) => (d - now).min(SIGNAL_CHECK),
-            None => SIGNAL_CHECK,
-        };
-        if let Some(d) = deadline.filter(|&d| near(d, now).is_some() && park.poke >= 0) {
-            // Close to the deadline: on time, a wake ending it at once.
-            park.napping.store(true, Ordering::SeqCst);
-            drop(queues);
-            crate::thread::nap_ns(d.saturating_duration_since(now).as_nanos() as i64);
-            park.napping.store(false, Ordering::SeqCst);
-            queues = table.lock();
-            continue;
+        if let Some(e) = thread.step(&park) {
+            return leave(&mut queues, &me, e);
         }
         drop(queues);
-        park.sleep(slice);
+        thread.away(&park);
         queues = table.lock();
     }
 }
@@ -1154,9 +1259,14 @@ pub(crate) fn any_private_waiting() -> bool {
 /// [`wake_private`] of the waiters for any of `bits`
 /// (`FUTEX_WAKE_BITSET`).
 pub(crate) fn wake_private_bits(uaddr: u64, count: u32, bits: u32) -> i64 {
-    let table = table();
+    wake_in(table(), key(uaddr), count, bits)
+}
+
+/// Wake up to `count` waiters for any of `bits` on `table`'s queue `key`:
+/// the number woken.
+fn wake_in(table: &Table, key: u64, count: u32, bits: u32) -> i64 {
     let mut queues = table.lock();
-    let woken = take(&mut queues, key(uaddr), count, bits);
+    let woken = take(&mut queues, key, count, bits);
     mark_all_of(&woken);
     drop(queues);
     rouse_all_of(&woken);
@@ -1173,23 +1283,38 @@ pub(crate) fn requeue_private(
     uaddr2: u64,
     expect: Option<u32>,
 ) -> i64 {
-    let table = table();
-    let mut queues = table.lock();
     // `FUTEX_CMP_REQUEUE`'s comparison, under the lock a waiter queues
     // under, as Linux makes it: no waiter comes or goes in between.
-    if let Some(v3) = expect {
-        match load(uaddr) {
-            Ok(v) if v == v3 => {}
-            Ok(_) => return err(errno::EAGAIN),
-            Err(e) => return err(e),
-        }
+    let check = || match expect {
+        None => Ok(()),
+        Some(v3) => match load(uaddr) {
+            Ok(v) if v == v3 => Ok(()),
+            Ok(_) => Err(errno::EAGAIN),
+            Err(e) => Err(e),
+        },
+    };
+    requeue_in(table(), key(uaddr), wake, requeue, key(uaddr2), check)
+}
+
+/// [`requeue_private`] on `table`'s queues `key` and `key2`, once `check`
+/// passed under their lock.
+fn requeue_in(
+    table: &Table,
+    key: u64,
+    wake: u32,
+    requeue: u32,
+    key2: u64,
+    check: impl FnOnce() -> Result<(), i32>,
+) -> i64 {
+    let mut queues = table.lock();
+    if let Err(e) = check() {
+        return err(e);
     }
-    let (uaddr, uaddr2) = (key(uaddr), key(uaddr2));
-    let woken = take(&mut queues, uaddr, wake, u32::MAX);
+    let woken = take(&mut queues, key, wake, u32::MAX);
     mark_all_of(&woken);
-    let moved = take(&mut queues, uaddr, requeue, u32::MAX);
+    let moved = take(&mut queues, key, requeue, u32::MAX);
     let n = moved.len();
-    queues.entry(uaddr2).or_default().extend(moved);
+    queues.entry(key2).or_default().extend(moved);
     drop(queues);
     rouse_all_of(&woken);
     (woken.len() + n) as i64
@@ -1405,5 +1530,123 @@ mod tests {
         assert_eq!(a.word, FUTEX_WAITERS | FUTEX_OWNER_DIED);
         assert_eq!(b.word, 77);
         assert_eq!(pending.word, FUTEX_OWNER_DIED);
+    }
+}
+
+/// The private futexes' queues checked by `loom` against every order of
+/// their threads' steps: the code fwe runs ([`wait_in`], [`wake_in`],
+/// [`requeue_in`]), on the checker's lock and atomics, a thread's sleep on
+/// its park as the host's wait (compared under a lock its wakes take), so
+/// a wake lost leaves its waiter asleep for good, which the checker
+/// reports. Run by CI's model checks job.
+#[cfg(all(test, loom))]
+mod models {
+    use super::*;
+
+    /// A thread whose wait ends only by a wake (or the word's change).
+    struct Woken;
+
+    impl Waits for Woken {
+        fn step(&mut self, _park: &Park) -> Option<i32> {
+            None
+        }
+        fn away(&mut self, park: &Park) {
+            park.sleep(Duration::MAX);
+        }
+    }
+
+    /// A thread whose wait times out after one look (its sleep ending as
+    /// the host's does, at its slice's end).
+    struct TimesOut(bool);
+
+    impl Waits for TimesOut {
+        fn step(&mut self, _park: &Park) -> Option<i32> {
+            self.0.then_some(errno::ETIMEDOUT)
+        }
+        fn away(&mut self, _park: &Park) {
+            self.0 = true;
+            loom::thread::yield_now();
+        }
+    }
+
+    fn table() -> Arc<Table> {
+        Arc::new(Table { queues: Mutex::new(HashMap::new()) })
+    }
+
+    fn checked(f: impl Fn() + Sync + Send + 'static) {
+        let mut b = loom::model::Builder::new();
+        b.preemption_bound = Some(3);
+        b.check(f);
+    }
+
+    /// How many wait on `table`'s queue `key`.
+    fn waiting(table: &Table, key: u64) -> usize {
+        table.lock().get(&key).map_or(0, VecDeque::len)
+    }
+
+    #[test]
+    fn a_wake_after_the_word_changes_ends_the_wait() {
+        checked(|| {
+            let (t, word) = (table(), Arc::new(AtomicU32::new(0)));
+            let waiter = {
+                let (t, word) = (t.clone(), word.clone());
+                loom::thread::spawn(move || {
+                    wait_in(&t, 1, || Ok(word.load(Ordering::SeqCst)), 0, u32::MAX, &mut Woken)
+                })
+            };
+            word.store(1, Ordering::SeqCst);
+            wake_in(&t, 1, 1, u32::MAX);
+            let r = waiter.join().unwrap();
+            assert!(r == 0 || r == err(errno::EAGAIN), "{r}");
+        });
+    }
+
+    #[test]
+    fn a_requeued_waiter_is_woken_on_its_new_queue() {
+        checked(|| {
+            let (t, word) = (table(), Arc::new(AtomicU32::new(0)));
+            let waiters: Vec<_> = (0..2)
+                .map(|_| {
+                    let (t, word) = (t.clone(), word.clone());
+                    loom::thread::spawn(move || {
+                        wait_in(&t, 1, || Ok(word.load(Ordering::SeqCst)), 0, u32::MAX, &mut Woken)
+                    })
+                })
+                .collect();
+            // Both queued, as a requeue's caller knows (it moves those there).
+            while waiting(&t, 1) < 2 {
+                loom::thread::yield_now();
+            }
+            assert_eq!(requeue_in(&t, 1, 1, 1, 2, || Ok(())), 2);
+            assert_eq!(wake_in(&t, 2, 1, u32::MAX), 1);
+            for w in waiters {
+                assert_eq!(w.join().unwrap(), 0);
+            }
+        });
+    }
+
+    #[test]
+    fn a_waiter_leaving_and_a_wake_agree_on_whether_it_was_woken() {
+        checked(|| {
+            let (t, word) = (table(), Arc::new(AtomicU32::new(0)));
+            let waiter = {
+                let (t, word) = (t.clone(), word.clone());
+                loom::thread::spawn(move || {
+                    wait_in(
+                        &t,
+                        1,
+                        || Ok(word.load(Ordering::SeqCst)),
+                        0,
+                        u32::MAX,
+                        &mut TimesOut(false),
+                    )
+                })
+            };
+            let woken = wake_in(&t, 1, 1, u32::MAX);
+            let r = waiter.join().unwrap();
+            // Counted by the wake exactly when it says it was woken.
+            assert_eq!(woken == 1, r == 0, "woken {woken}, wait {r}");
+            assert!(r == 0 || r == err(errno::ETIMEDOUT), "{r}");
+        });
     }
 }
