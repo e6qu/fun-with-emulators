@@ -16015,7 +16015,15 @@ fn alpine_display_weston_runs_wayland_and_xwayland_clients() {
     let typed = root.0.join("tmp/typed");
     let began = Instant::now();
     while std::fs::read_to_string(&typed).unwrap_or_default() != "typed in foot\n" {
-        assert!(began.elapsed() < Duration::from_secs(60), "foot ran nothing: {}", foot.report());
+        if began.elapsed() > Duration::from_secs(60) {
+            // Where fwe's display sent the keys, and what moved its
+            // keyboard.
+            let display = match x.run {
+                Run::Fwe => format!("\n--- fwe's display's log:\n{}", display_log()),
+                _ => String::new(),
+            };
+            panic!("foot ran nothing: {}\n{}{display}", foot.report(), weston.report());
+        }
         std::thread::sleep(Duration::from_millis(500));
     }
     // Xwayland's display is the guest's own, the number Weston says.

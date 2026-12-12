@@ -425,7 +425,16 @@ impl State {
             FromUi::Modifiers { window, depressed, locked } => {
                 self.modifiers(window, depressed, locked)
             }
-            FromUi::Focused { window, focused } => self.focus(window, focused),
+            FromUi::Focused { window, focused } => {
+                // Logged, as the test interface's moves of the keyboard are:
+                // the log shows what took it from a window typed into.
+                if focused {
+                    eprintln!("fwe-display: the Mac makes window {window} key");
+                } else {
+                    eprintln!("fwe-display: the Mac's key leaves window {window}");
+                }
+                self.focus(window, focused)
+            }
             FromUi::Resized { window, width, height } => {
                 self.resized(window, width, height);
             }
@@ -498,7 +507,9 @@ impl State {
                     Ok("ok\n".into())
                 }
                 Some("focus") => {
-                    self.focus(window(1)?, true);
+                    let id = window(1)?;
+                    eprintln!("fwe-display: the test interface gives window {id} the keyboard");
+                    self.focus(id, true);
                     Ok("ok\n".into())
                 }
                 Some("frames") => Ok(self.pacing.said()),
@@ -510,6 +521,7 @@ impl State {
                     let id = window(1)?;
                     let code = number(2)? as u32;
                     if self.keyboard_in.as_ref().is_none_or(|(w, _)| *w != id) {
+                        eprintln!("fwe-display: the test interface gives window {id} the keyboard");
                         self.focus(id, true);
                     }
                     self.key(id, code, true);
@@ -585,6 +597,7 @@ impl State {
     /// released in the opposite order, the modifiers among them held.
     fn press(&mut self, id: WindowId, codes: &[u32]) {
         if self.keyboard_in.as_ref().is_none_or(|(w, _)| *w != id) {
+            eprintln!("fwe-display: the test interface gives window {id} the keyboard");
             self.focus(id, true);
         }
         let mut held = 0;
