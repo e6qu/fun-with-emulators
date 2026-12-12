@@ -1,9 +1,8 @@
 # Code made at run time
 
-Why fwe runs code a program makes as it runs by translation, how it runs
-it, how it finds changes, what it costs, what is tested, and how other
-translators compare. The code is `crates/native/src/jit.rs` and
-`jit/kept.rs`. How fwe prepares the code of a program's files is in
+Why fwe runs code a program makes as it runs by translation, how, how it
+finds changes, what it costs, what is tested, and how other translators
+compare. The code is `crates/native/src/jit.rs` and `jit/kept.rs`. How fwe prepares the code of a program's files is in
 [linux-on-macos.md](linux-on-macos.md#which-instructions-get-translated-and-how);
 the current limitations are in
 [architecture.md](architecture.md#known-limitations).
@@ -13,8 +12,8 @@ the current limitations are in
 JIT compilers (HotSpot's, V8's, LuaJIT's, Racket's, Guile's) write
 machine code into memory as the program runs and then run it; so do
 self-modifying programs, code built on the stack, and Wine loading
-Windows code. fwe cannot prepare such code as it prepares a file's: the
-code does not exist when the program is loaded, and the program keeps
+Windows code. fwe cannot prepare such code as it prepares a file's: it
+does not exist when the program is loaded, and the program keeps
 writing, patching and copying it.
 
 - **Natively**, fwe runs it by **translation**: when the program jumps to
@@ -66,8 +65,8 @@ So fwe changes nothing in that memory and never lets the host run it:
   writable, made executable again (glibc's dynamic linker adds
   `PROT_BTI` so to every object built for BTI).
 - **Only code that runs is decoded**, following the program's control
-  flow, so nothing needs to tell code from data. Rosetta 2 and DynamoRIO
-  run code generated at run time the same way.
+  flow, so nothing needs to tell code from data, as in Rosetta 2 and
+  DynamoRIO.
 
 Code fwe prepared can come to run by translation too:
 
@@ -113,27 +112,25 @@ Code fwe prepared can come to run by translation too:
   - branches out of the block, which go to translations.
 - **Making one.** A block is translated with the translator's lock
   released (`jit::translation`), from one look at the program's words
-  (`jit::with_snapshot`), at no address in particular: its expansions'
-  starts are set and its branches resolved where it is placed
-  (`jit::place`).
+  (`jit::with_snapshot`), at no fixed address: its expansions' starts are
+  set and its branches resolved where it is placed (`jit::place`).
   - With the lock taken again it is placed only if the program's words
     are as it saw them and no other thread placed that block meanwhile;
     otherwise it is made again. A flush landing meanwhile finds nothing
     to drop, and that check sees the change.
-  - The words are read as a copy from the guest is (`jit::words_at`), its
-    fault recovered: code can go while it is read (another thread, or
-    another process sharing the address space, unmaps it). Words not
-    there to read make no translation; the thread goes there itself, its
-    fetch faulting as the program's.
+  - The words are read as a copy from the guest is (`jit::words_at`), a
+    fault recovered: another thread, or another process sharing the
+    address space, can unmap the code meanwhile. Words not there make no
+    translation; the thread goes there itself, its fetch faulting as the
+    program's.
   - A new block's direct ways out are linked to targets already
     translated, and ways out waiting for it to it (`jit::link_waiting`).
 - **One lock.** The translator's state is behind one lock, taken to
   translate, to link a way out, to drop a flushed line and to enter by a
   fetch; lookups and linked branches take none. It is held for
-  microseconds at a time, so a thread that finds it held tries again for
-  a few of them (`fwe_kernel::shortlock`) before it sleeps on it:
-  sleeping and being woken cost the host's scheduler far more than a
-  hold.
+  microseconds, so a thread that finds it held spins for a few
+  (`fwe_kernel::shortlock`) before it sleeps: sleeping and waking cost
+  the host's scheduler far more than a hold.
 
 ### Branches, calls and returns
 
@@ -289,7 +286,8 @@ flowchart TD
     branches from code that never names them, and by fwe, which puts them
     in their slots as it resumes a block), so a block that does not start
     with the restore is made without an unsaved entry, and dropped and
-    made again with one when such a branch first comes to it (`jit::translation`'s `unsaved`; a way out that only
+    made again with one when such a branch first comes to it
+    (`jit::translation`'s `unsaved`; a way out that only
     `jit::link_waiting` would link is left to its first run).
 - **`x18` in `x17`.** macOS keeps `x18` for itself, and Linux code uses it
   like any other register (HotSpot's C2 allocates it), so outside
@@ -307,7 +305,7 @@ flowchart TD
     delivered with the program's `x18` taken from `x17`.
   - Where `x16` and `x17` are the program's (HotSpot allocates them too),
     an instruction naming `x18` gets a scratch register kept in a TSD
-    slot through `x18`, as a stub's, preferring one the code after it
+    slot through `x18`, as a stub's, preferably one the code after it
     writes before reading, so nothing waits for it to be loaded back. A
     fault or signal inside it is delivered as at the instruction, its
     scratch register read back.
@@ -403,9 +401,9 @@ flowchart TD
   needs again.
 - **Generated code** seldom comes again at the same address with the
   same words, and keeping a block costs about as much as making it, so
-  each generated block is only noted (its address and its words' key).
-  It is kept, by the program's file and its address, once a process makes
-  it again where a past one noted it, and later processes take it.
+  each generated block is only noted (its address and its words' key),
+  and kept, by the program's file and its address, once a process makes
+  it again where a past one noted it.
 - **What is kept** (`jit::kept`, `kept::keep`): a block as
   `jit::translate` made it, before it is placed: the program's words it
   was made from and those past them it looked at (`jit::with_snapshot`
@@ -550,15 +548,15 @@ fwe takes that flush as the program's word that the code changed:
   costs anything: a JIT's data beside its code, a constant patched, a
   trampoline's target changed.
 - **Through any mapping.** A JIT that maps its code twice (a memfd,
-  writable and executable) can flush either view, since both are the
-  same memory. The other mappings of each file page code was translated
-  from are noted as that code is first translated (`jit::note_aliases`)
-  and as new mappings appear (`jit::mapped`), so a line flushed through
-  one drops those of the page translated from.
+  writable and executable) can flush either view. The other mappings of
+  each file page code was translated from are noted as that code is
+  first translated (`jit::note_aliases`) and as new mappings appear
+  (`jit::mapped`), so a line flushed through one drops the translations
+  made through any.
 - **Taken back if the same again.** A block a flush dropped is kept with
   the words it was made from (`State::dormant`); when its address runs
-  again with the words as they were (a method installed again where it
-  was), `jit::revive` takes it back instead of translating anew.
+  again with those words (a method installed again where it was),
+  `jit::revive` takes it back rather than translating anew.
 - **Other changes** drop translations too, as the kernel tells the
   backend (`Platform::jit_changed`, `jit_discarded`): mapping memory anew,
   unmapping it, changing its protections, giving it back
@@ -634,10 +632,10 @@ What fwe counts, for the benchmarks to report
 
 The benchmarks ([ROADMAP.md](../ROADMAP.md) has their budgets) run a JDK
 workload, a Node.js script and a Lua script under LuaJIT against the same
-releases built for macOS, and the same machine code made at run time
-under fwe and natively (`guests/c/bench.c`'s `jit`: calls and returns, a
-switch through `br`, calls through a register, a loop, 4096 functions in
-turn, and a function made and run once).
+releases built for macOS, and the same run-time machine code under fwe
+and natively (`guests/c/bench.c`'s `jit`: calls and returns, a switch
+through `br`, calls through a register, a loop, 4096 functions in turn,
+and a function made and run once).
 
 ## Tested runtimes
 
@@ -678,8 +676,8 @@ the code cache.
 | DynamoRIO (AArch64) | protects pages: it runs programs on the host's own `CTR_EL0`, and on processors that report `DIC` set, programs (HotSpot among them) skip `ic ivau` |
 | fwe | the program's `ic ivau`, which the `CTR_EL0` it gives makes every program run |
 
-Protecting pages costs a fault for each write beside code, which a JIT
-makes all the time.
+Protecting pages costs a fault for each write beside code, which JITs
+make all the time.
 
 **Sharing the cache.** QEMU, FEX, Box64 and DynamoRIO all build
 translations one at a time, or under a lock per page, and take lookups,

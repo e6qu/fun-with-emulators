@@ -43,48 +43,28 @@ where and how each Linux feature maps onto macOS.
 
 ## Status
 
-What runs unmodified, its output checked in CI:
+What runs unmodified, its output checked in CI; [ROADMAP.md](ROADMAP.md)
+has each milestone's state and what is left to 1.0.
 
 - **Natively:** Debian's coreutils, bash, git, SQLite, lighttpd, rustc
-  with Cargo, apt and Node.js; Alpine's Node.js, OpenJDK, LuaJIT, Racket
-  and Guile, whose JIT compilers' code runs translated.
-- **In the VM:** Debian's Python, GCC, clang and Go, and Alpine's SBCL,
-  on a software stand-in for Hypervisor.framework; not yet on real
-  hardware.
-- **Containers, natively:** crun, Podman and containerd run the `alpine`
-  image; Podman builds, pushes, pulls and runs images, rootless too;
-  Docker Engine runs and builds images (BuildKit) and brings up Docker
-  Compose projects. Containers on Docker's and Podman's networks reach
-  each other by name, and the Mac reaches their published ports. The
-  [user guide](docs/user-guide.md#containers) shows how to run them and
-  where they keep their images and containers.
-- **Windows:** Wine runs ARM64 Windows console programs in the VM
-  (`fwe --vm`, on the stand-in), and Notepad, PuTTY, OpenTTD with its
-  sounds, Microsoft's File Manager and Wine's Minesweeper on fwe's
-  display.
-- **Graphical, natively:** on fwe's own display, each window a Mac
-  window: Wayland clients, and X11 clients through Xwayland (GTK, Qt,
-  Tk); Weston with its own clients; Vulkan (`vkcube`) and OpenGL 3 and
-  OpenGL ES 3 (through Zink) on the Mac's GPU, through fwe's own Vulkan
-  driver; Extreme Tux Racer and Xonotic. An X server on the Mac (XQuartz,
-  Xvfb) serves them too.
-- **Sound, natively:** PulseAudio's, ALSA's and PipeWire's programs play
-  on the Mac's output and record from its input through fwe's own
-  PulseAudio server; games play their music, browsers their videos'
-  sound.
-- **Browsers and applications, natively:** Chromium and Firefox with
-  their sandboxes, showing pages, playing video and drawing WebGL on the
-  GPU; Electron, Visual
-  Studio Code and Zed editing files; Tauri and Wails apps, built under fwe,
-  drawing through WebKitGTK.
-- **gVisor:** Podman runs containers in gVisor's `runsc`, rootless too,
-  the JDK at work in one, natively in runsc's port to 16 KiB pages;
-  upstream `runsc` runs a program in its sandbox in the VM (`runsc do`,
-  on the stand-in).
+  with Cargo, and apt; JIT runtimes, their generated code translated:
+  Node.js, and Alpine's OpenJDK, LuaJIT, Racket and Guile.
+- **Containers:** crun, Podman (rootless too) and containerd; Docker
+  Engine with BuildKit and Compose; container networks, reached from the
+  Mac on published ports ([user guide](docs/user-guide.md#containers)).
+- **Graphical, with sound:** Wayland and X11 clients (GTK, Qt, Tk) as
+  Mac windows on fwe's display; Vulkan and OpenGL on the Mac's GPU
+  through fwe's own Vulkan driver; games; Chromium and Firefox with
+  their sandboxes, Electron, Visual Studio Code, Zed, Tauri and Wails
+  apps; PulseAudio, ALSA and PipeWire programs through fwe's own sound
+  server.
+- **gVisor:** Podman runs containers in `runsc` ported to 16 KiB pages,
+  rootless too.
+- **In the VM**, on a software stand-in for Hypervisor.framework and not
+  yet on real hardware: Debian's Python, GCC, clang and Go, Alpine's
+  SBCL, Wine's Windows programs (console and graphical), and upstream
+  `runsc`.
 - **Conformance:** every LTP system-call test that applies passes.
-
-Native speed and Wine natively, graphical Wine with it, are left to 1.0
-([ROADMAP.md](ROADMAP.md)).
 
 ## Usage
 
@@ -104,12 +84,11 @@ programs, containers and what does not work.
 
 ## Examples
 
-Programs with windows draw on fwe's display: each window is a Mac
-window, X programs' through its X server, and OpenGL and Vulkan draw on
-the Mac's GPU. Their sound plays on the Mac's output through fwe's sound
-server. Both come with `fwe`, and nothing is set for them. Each example
-runs programs in a userland (`fwe -r ~/debian`, `fwe -r ~/alpine`, made
-the first time), as the
+Programs with windows draw on fwe's display, each window a Mac window
+(X programs' through its X server), OpenGL and Vulkan on the Mac's GPU;
+their sound plays through fwe's sound server. Both come with `fwe` and
+need no setup. Each example runs in a userland (`fwe -r ~/debian`,
+`fwe -r ~/alpine`, made the first time), as the
 [user guide](docs/user-guide.md#a-linux-userland) explains. CI runs every
 example as written here, with nothing installed but fwe and what Homebrew
 installs with it (the VM's on its software stand-in), and checks that its
@@ -129,10 +108,9 @@ fwe -r ~/debian /usr/games/etr
 
 ### Xonotic
 
-An arena shooter from Alpine (its data is 1.2 GB), drawn with OpenGL on
-the Mac's GPU as Tux Racer is, its music played through SDL's PulseAudio
-client (`mesa-gl` brings the OpenGL and X libraries SDL loads as it
-starts):
+An arena shooter from Alpine (its data is 1.2 GB), drawn as Tux Racer
+is, its music played through SDL's PulseAudio client (`mesa-gl` brings
+the OpenGL and X libraries SDL loads as it starts):
 
 <!-- example: xonotic, window "Xonotic", sound -->
 ```sh
@@ -158,9 +136,8 @@ below 4 GiB, which macOS keeps from every arm64 program, so it runs in
 fwe's VM (`--vm`), which needs `fwe` signed with
 the hypervisor entitlement (Homebrew's is) on a Mac that offers the
 hypervisor ([user guide](docs/user-guide.md#programs-linked-below-4-gib)).
-The VM has been tested only on CI's software stand-in for
-Hypervisor.framework. Once Wine runs natively
-([M6 PR 7](ROADMAP.md)), the example runs without `--vm`.
+The VM is tested only on CI's software stand-in for
+Hypervisor.framework.
 
 <!-- example: putty, window "PuTTY Configuration", vm -->
 ```sh
@@ -170,10 +147,9 @@ fwe --vm -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine putty/putty.exe
 ```
 
 `fwe-fetch`, installed with `fwe`, fetches a Windows program from its
-publisher into the userland's `/root` (where its commands start) and
-checks it against the SHA-256 it pins before keeping it
-(`fwe-fetch --list` names the programs it knows); nothing of these
-programs is kept in this repository.
+publisher into the userland's `/root` (where its commands start),
+checked against a pinned SHA-256 (`fwe-fetch --list` names the programs
+it knows); none of them is kept in this repository.
 
 ### OpenTTD, a Windows game with sound
 
@@ -202,8 +178,8 @@ fwe-fetch winfile ~/alpine
 fwe --vm -r ~/alpine -e WINEDLLOVERRIDES=mscoree,mshtml= wine winfile/Winfile.exe
 ```
 
-Microsoft's own Minesweeper, Solitaire and WordPad have no legal source
-outside Windows. Wine brings its own, built for ARM64 with it:
+Microsoft's Minesweeper, Solitaire and WordPad have no legal source
+outside Windows. Wine brings its own, built for ARM64:
 Minesweeper (`winemine`), WordPad (`wordpad`), Notepad (`notepad`) and a
 file manager (`winefile`):
 
@@ -234,9 +210,9 @@ cargo test
 - **On other hosts** only the unit tests run.
 - **Host memory:** the tests, LTP's runner and the benchmarks
   (`tools/hostmem.py`) start no guest with less than 20% of memory
-  available or more than 50% wired, and a run that crosses either ends
-  its processes and fails, naming what holds the memory, before the Mac
-  runs short and panics.
+  available or more than 50% wired; a run that crosses either ends its
+  processes and fails, naming what holds the memory, before the Mac runs
+  short and panics.
 
 [AGENTS.md](AGENTS.md) lists every check CI runs.
 

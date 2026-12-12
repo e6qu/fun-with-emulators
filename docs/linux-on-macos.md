@@ -8,10 +8,10 @@ when, and only when, they appear in all capitals, as shown here.
 
 fwe runs arm64 Linux programs on Apple Silicon Macs. The processor is the
 same, so a Linux program's instructions run on the Mac's CPU as they are;
-only the kernel differs. fwe stands in for Linux's: it catches each
-system call, carries it out with what macOS offers, and turns what macOS
-reports (key strokes, children ending, data arriving, errors) into what
-Linux would have said. This document covers:
+only the kernel differs. fwe stands in for Linux's: it carries out each
+system call with what macOS offers, and turns what macOS reports (key
+strokes, children ending, data arriving, errors) into what Linux would
+have said. This document covers:
 
 - which programs run on which of fwe's two backends, and why;
 - which instructions the native backend rewrites, and how the VM backend
@@ -168,9 +168,9 @@ twice: at 1 TiB to run natively, and at the toolchain's default address
   hardware virtualization, `kern.hv_support`, and no stand-in), a
   low-linked program given to fwe fails with a message saying so and
   status 126 ([hypervisor.md](hypervisor.md#running-it-apple-silicon-no-root)),
-  and a guest's `execve` of one fails with `ENOEXEC`, so the caller goes
-  on: podman's pause process, whose `catatonit` is one, then waits in a
-  loop of its own.
+  and a guest's `execve` of one fails with `ENOEXEC`, so the caller can
+  go on (podman's pause process then waits in a loop of its own instead
+  of running `catatonit`).
 
 ### How distributions build their programs
 
@@ -198,30 +198,25 @@ Every non-PIE executable among them is linked below 4 GiB (C at
 `0x400000`, Go at `0x10000`) and none kept its relocations, so each
 runs in the VM. Why each kind is built so:
 
-- **Go.** Go's linker builds non-PIE executables on Linux unless given
-  `-buildmode=pie`, and Go builds bypass the C compiler's hardening
-  flags. Alpine passes the flag for everything; Fedora and CentOS for the
-  programs they package but not the toolchain; Arch for most (not
-  containerd); Debian and Ubuntu not at all.
-- **GCC.** GCC builds its own programs position-dependent unless
-  configured with `--enable-host-pie` (or `--enable-host-shared`), even
-  where it builds PIEs by default; CentOS Stream 10 builds it as PIE.
-- **Python.** Debian and Ubuntu build the interpreter without PIE and
-  with `libpython` linked into it, for speed in the interpreter's loop: a
-  gain on x86, where position-independent code costs an indirection, and
-  next to none on arm64, which addresses its own data PC-relatively
-  either way.
-- **Static programs.** GCC's `-static` builds a non-PIE executable
-  unless given `-static-pie`; Alpine and CentOS build static programs as
-  static PIEs. Rust's `+crt-static` musl builds (rustc 1.100, linking its
-  own start-up files) come out non-PIE at `0x200000`.
+- **Go:** Go's linker builds non-PIE executables on Linux unless given
+  `-buildmode=pie`, bypassing the C compiler's hardening flags. Alpine
+  passes the flag for everything; Fedora and CentOS for their programs
+  but not the toolchain; Arch for most (not containerd); Debian and
+  Ubuntu not at all.
+- **GCC** builds its own programs position-dependent unless configured
+  with `--enable-host-pie` (or `--enable-host-shared`), as CentOS Stream
+  10 does.
+- **Python:** Debian and Ubuntu build the interpreter without PIE and
+  with `libpython` linked in, for speed on x86, where position-independent
+  code costs an indirection (on arm64 next to nothing).
+- **Static programs:** GCC's `-static` builds a non-PIE executable
+  unless given `-static-pie`, as Alpine and CentOS give it. Rust's
+  `+crt-static` musl builds (rustc 1.100) come out non-PIE at `0x200000`.
 
 The distributions built for Apple Silicon (Fedora Asahi Remix, Asahi's
-Arch Linux ARM, Ubuntu Asahi, and Omarchy, which builds on Arch Linux ARM
-and Asahi's repositories) take their programs from the arm64 packages
-above, adding their own kernel, firmware and graphics stack. Their
-kernels use 16 KiB pages, as the Mac's do, so what they ship already runs
-with the page size fwe's native backend gives.
+Arch Linux ARM, Ubuntu Asahi, Omarchy) take their programs from the arm64
+packages above; their kernels use 16 KiB pages, as the Mac's do, so what
+they ship runs with the page size of fwe's native backend.
 
 ### The dynamic linker
 
@@ -297,8 +292,10 @@ arguments from `x0`–`x5`. Like Linux's `svc`, the stub touches no memory
 below the program's `sp` and needs no stack (musl's thread exit unmaps
 its own stack before its `exit`); how it keeps registers through `x18` is
 under [x18](#x18-a-stub-per-use). An `svc #0` with no stub in branch
-range becomes a breakpoint carrying fwe's mark (`0x4c58`, "LX") and takes
-a host signal:
+range becomes `brk #0x4c58` (`0xd4298b00`; `0x4c58` is "LX", fwe's mark)
+and takes a host signal; a `brk` with any other immediate is the guest's
+own breakpoint and becomes a `SIGTRAP` for the guest. How the gate and
+its trap work: [architecture.md](architecture.md#the-system-call-gate).
 
 ```mermaid
 %%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
@@ -312,18 +309,6 @@ flowchart TD
     plain -- yes --> back["straight back after the svc:<br/>no exception, no host signal"]
     plain -- no --> exit["through a trap:<br/>registers installed,<br/>signals delivered"]
 ```
-
-How the gate and its trap work:
-[architecture.md](architecture.md#the-system-call-gate). The breakpoint
-fwe writes where no stub fits:
-
-| | Assembly | Word | Bytes in memory |
-|---|---|---|---|
-| In the Linux binary | `svc #0` | `0xd4000001` | `01 00 00 d4` |
-| In memory under fwe | `brk #0x4c58` | `0xd4298b00` | `00 8b 29 d4` |
-
-A `brk` with any other immediate is the guest's own breakpoint and
-becomes a `SIGTRAP` for the guest.
 
 ### The thread pointer: a stub per access
 
@@ -392,12 +377,9 @@ register survives preemption. The rewrite covers:
 
 **Registers a stub borrows** go in TSD slots, never below `sp`: memory
 below `sp` is the program's (Go's `clone` keeps a new thread's start
-function there across the thread's first system call; with no red zone
-on Linux, only a signal frame goes there). The first is kept through
-`x18` in a group of `mrs x18, tpidrro_el0; and x18, x18, #~7` and
-accesses through it; macOS can zero `x18` between any two of them, and
-the next access then faults in the unmapped low 4 GiB, where fwe's fault
-handler restarts the group
+function there across the thread's first system call). macOS can zero
+`x18` between the stub's `mrs` and its use; the access then faults in the
+unmapped low 4 GiB, and fwe restarts the stub's group of instructions
 ([architecture.md](architecture.md#rewriting-guest-code)).
 
 **A branch through `x18`** needs another register to branch through:
@@ -421,9 +403,8 @@ through such an `sp` faults as on Linux: `SIGBUS`, `BUS_ADRALN`, at `sp`.
 
 **What the guest sees:** a system call or signal frame has the guest's
 real `x18`, `rt_sigreturn` restores it, and a new thread starts with its
-creator's. A fault or signal in a stub is delivered as at its site: the
-frame has the program's own instruction for its pc, and its registers and
-`sp` as the site had them, so a handler that looks up the faulting
+creator's. A fault or signal in a stub is delivered as at its site, with
+the site's registers and `sp`, so a handler that looks up the faulting
 instruction, or skips it (as a JIT's implicit null checks do), finds it
 where the program wrote it.
 
@@ -437,9 +418,8 @@ Natively it runs by translation into fwe's code cache, the program's
 memory never changed and never executable on the host; the instructions
 above are expanded in the translations, and the program's `ic ivau`
 flushes tell fwe which code changed ([jit.md](jit.md)). Code executable
-already and unwritten since, made executable again, is not new: glibc's
-dynamic linker does so to every object built for BTI (adding
-`PROT_BTI`), and that code runs as prepared.
+already and unwritten since, made executable again (glibc adds
+`PROT_BTI` so), runs as prepared.
 
 ### CTR_EL0: emulated when it traps
 
@@ -509,12 +489,10 @@ A stub lies within a `b` instruction's reach (128 MiB either way):
   keeps its trap, and the pages holding its other sites run by
   translation, as a JIT's code does ([jit.md](jit.md)); native code's
   calls into them fault once and are then linked. What that code calls
-  runs by translation too, and each process takes the translations
-  earlier runs kept as it first reaches them. In CI Chromium loads a page
-  in 2.3 to 2.6 times the time Chrome for Testing takes on macOS; on a
-  development Mac a page loaded again by the same renderer takes 1.9
-  times. `--strace` notes how much ("KiB of code beyond its stubs'
-  reach").
+  runs by translation too, and each process reuses the translations
+  earlier runs kept. In CI Chromium loads a page in 1.7 to 2.9 times
+  the time Chrome for Testing takes on macOS (the last ten runs). `--strace` says how much
+  code this covers ("KiB of code beyond its stubs' reach").
 - **Code mapped later:** fwe reserves regions near the code, and code the
   guest let fwe place that finds none is mapped again where there is
   room. Otherwise the preparation fails: the guest's `mmap` gets
@@ -619,14 +597,11 @@ could not use it) and turned into a host address
 
 ### Faults, breakpoints and other exits
 
-Every other exception the guest takes at EL0 (an abort, a `brk`, a
-misaligned pc or sp, an unknown instruction) goes through the same vector
-and `hvc` and becomes the signal Linux would send, except an abort that
-is only a page not fetched yet (a `vfork` child's) or a stale TLB entry,
-which is fixed and retried. A stage-2 abort, `wfi`/`wfe` and a trapped
-system-register read exit the vCPU directly
-([Faults in guest code](#faults-in-guest-code),
-[hypervisor.md](hypervisor.md#the-run-loop)).
+Every other exception the guest takes at EL0 goes through the same
+vector and `hvc` and becomes the signal Linux would send
+([Faults in guest code](#faults-in-guest-code)), except an abort that is
+only a page not fetched yet (a `vfork` child's) or a stale TLB entry,
+which is fixed and retried ([hypervisor.md](hypervisor.md#the-run-loop)).
 
 ### Counters and timers
 
@@ -637,15 +612,15 @@ system-register read exit the vCPU directly
   and emulated from the host's counter minus that offset.
 - The guest cannot program the timers: its sleeps, interval timers and
   `timerfd`s are system calls served with the host's, and a virtual-timer
-  exit just resumes the vCPU.
+  exit resumes the vCPU.
 
 ### Threads
 
 Each guest thread is a host thread with a vCPU of its own, created on it;
 all vCPUs share the VM, its page tables and memory. A new thread's vCPU
 starts with its creator's registers, `x0` = 0, the new stack, and
-`TPIDR_EL0` from `CLONE_SETTLS`; the thread pointer and `x18` are simply
-its own registers.
+`TPIDR_EL0` from `CLONE_SETTLS`; the thread pointer and `x18` are its
+own registers.
 
 ### Signals into a running vCPU
 
@@ -665,8 +640,7 @@ The guest's `mmap`, `munmap`, `mprotect` and `brk` edit stage 1 only:
 slab memory is handed out and taken back, never replaced behind the VM.
 After access is taken away, a vCPU resuming first runs the TLB stub,
 which invalidates every vCPU's TLBs; memory and tables given back are
-reused only after such a flush
-([hypervisor.md](hypervisor.md#how-it-works)).
+reused only after such a flush ([hypervisor.md](hypervisor.md#how-it-works)).
 
 ### fork, execve and the end of a VM process
 
@@ -730,9 +704,8 @@ well-known property only.
 | native, Go built as PIE | Alpine's podman (building, pushing, pulling, rootless), containerd and Docker with BuildKit and Compose (tested) | Alpine builds its Go programs as PIEs ([How distributions build their programs](#how-distributions-build-their-programs)); Debian's podman, containerd and runc are non-PIE and need the VM |
 | native, C with musl | Alpine's crun, busybox (tested) | musl PIEs; crun runs its sealed copy from a memfd through `execveat` |
 | native, many libraries | Debian's `cargo` and `rustc` with its LLVM library, and clang 19 with LLVM's (tested) | large dynamic PIEs: a few very large libraries, each page's rewrites written only when it first runs |
-| native, JIT | Debian's Node.js 20 with V8 (tested) | V8's generated code run by translation, its memory untouched; OpenSSL's assembly keeps constant tables among its code, which the unwind-table rule leaves alone |
-| native, JIT | Alpine's Node.js 24 with a current V8 (tested) | the same workload: V8's tiers, compiled regular expressions and WebAssembly, deoptimization, run by translation |
-| native, JIT | Alpine's LuaJIT 2.1 (tested) | its trace compiler's code run by translation; compiled code calling C through its FFI, and C (`qsort`) calling back into Lua |
+| native, JIT | Debian's Node.js 20 and Alpine's Node.js 24 with V8 (tested) | V8's tiers, compiled regular expressions and WebAssembly run by translation, its memory untouched; OpenSSL's assembly keeps constant tables among its code, which the unwind-table rule leaves alone |
+| native, JIT | Alpine's LuaJIT 2.1 (tested) | its trace compiler's code run by translation, calling C through its FFI and called back from C |
 | native, compiling as they run | Alpine's Racket 9 (Chez Scheme), GNU Guile 3.0 (tested) | each compiles to machine code as it runs (`eval`, compiled from text, Guile's JIT), run by translation; Racket's heap holds data on the pages of its code, which `read` writes into |
 | native, interpreters making code | Alpine's Python 3.14, Debian's SQLite (tested) | Python's `eval`, `exec` and `compile` make bytecode, SQLite compiles each statement for its virtual machine; neither makes machine code, so all of it runs as prepared code |
 | native, programs that change themselves | self-modifying code, code on the stack, a program changing and running a copy of its executable, quines, IOCCC winners (tested) | code made executable at run time runs by translation, a translation ending at each `isb`; the IOCCC's entries are fetched from the contest's repository and built as old C |
@@ -742,8 +715,6 @@ well-known property only.
 | VM, compilers | Debian's GCC 14 (`gcc`, `cc1`, `collect2`) (tested) | non-PIE, linked low; GNU `as` and `ld` are PIEs and run natively, so every compiler stage is an `execve` between the backends |
 | VM, Go toolchain | Debian's Go 1.24: `go`, `compile`, `link`, and the static executables it builds by default (tested) | linked low, non-PIE; `go` starts its tools with `vfork` |
 | VM, container engine | Debian's podman 5.4 with its conmon and crun (tested) | podman is non-PIE, linked low; conmon and crun are PIEs and run natively; the pause process's `catatonit` is static and non-PIE, in the VM too |
-| fork and exec heavy | bash scripts, `apt` running `dpkg`, the GCC driver, the `go` command (tested) | each child a host `fork` (native) or a new fwe process (VM); each `execve` in a fork child re-executes fwe |
-| system-call heavy | lighttpd serving files and CGI, git (tested) | many small reads, writes and `epoll` waits: each a call into fwe's gate natively, a VM exit in the VM |
 | uses `x18` as Linux allows | hand-written assembly that allocates it; Wine on arm64, which keeps the Windows thread block in `x18` (tested, in the VM) | natively each use goes through a stub (in code made executable at run time, its translation's expansion); in the VM `x18` is the guest's own |
 
 ## Languages and runtimes
@@ -801,26 +772,23 @@ even in a loop with no system calls.
 
 Debian's Go 1.24 toolchain and the static executables it builds by
 default are linked low and run in the VM (tested: `go` builds, runs and
-tests a module with goroutines; it starts its tools with `vfork`). Go
-programs built as PIEs, as Alpine builds podman, containerd and Docker,
-run natively (tested).
+tests a module); Go programs built as PIEs, as Alpine builds podman,
+containerd and Docker, run natively (tested).
 
 ### Python and other interpreters
 
 An interpreter is an ordinary program to fwe; its scripts are data.
-Debian's Python 3.13 is linked non-PIE at `0x400000` and runs in the VM;
-its test covers C extension modules, threads, sockets, asyncio, `ctypes`
-and libffi closures, signals, `fork`, `subprocess` and a process pool
-sharing POSIX semaphores through `/dev/shm`. A Python built as a PIE runs
-natively, as bash does.
+Debian's Python 3.13 is linked non-PIE at `0x400000` and runs in the VM
+(tested: C extension modules, threads, sockets, asyncio, `ctypes`,
+signals, `fork`, `subprocess`, a process pool sharing POSIX semaphores);
+a Python built as a PIE, as Alpine's, runs natively.
 
 ### Node.js and V8
 
-Debian's Node.js 20 is a dynamic PIE and runs natively (tested: V8's JIT
-on a hot function, ICU, OpenSSL digests, zlib, timers and promises, a
-child process, an HTTP server and client, and a worker thread). V8's
-generated code runs by translation, its code pages untouched
-([jit.md](jit.md)).
+Node.js is a dynamic PIE and runs natively (tested with Debian's 20 and
+Alpine's 24: V8's JIT, ICU, OpenSSL, zlib, a child process, an HTTP
+server and client, a worker thread). V8's generated code runs by
+translation, its code pages untouched ([jit.md](jit.md)).
 
 ### Java and the JVM
 
@@ -867,11 +835,10 @@ Notepad draws on fwe's display and takes what is typed into it.
   otherwise. Natively, fwe gives it 16 KiB in `AT_PAGESZ`, and Wine
   keeps Windows' 4 KiB pages itself, as on Linux on Apple Silicon; but it
   stops at memory below 4 GiB, which it needs and macOS keeps from every
-  arm64 program (its `__PAGEZERO`: one linked with less is killed at
-  launch): Windows' shared user data at 0x7ffe0000
-  (`virtual_alloc_first_teb`: "failed to map the shared user data") and
-  its first thread's block below 2 GiB. So Wine runs under `fwe --vm`
-  ([ROADMAP](../ROADMAP.md), M6 PR 7), where its fixed reservations are
+  arm64 program ([The low 4 GiB](#the-low-4-gib)): Windows' shared user
+  data at 0x7ffe0000 ("failed to map the shared user data") and its first
+  thread's block below 2 GiB. So Wine runs under `fwe --vm` (natively:
+  [ROADMAP](../ROADMAP.md), M6 PR 7), where its fixed reservations are
   backed by slab memory
   ([Address-space layout](#address-space-layout)): each, even
   `PROT_NONE`, takes its size out of the slab (28 GiB on an M1 or M2),
@@ -909,7 +876,6 @@ and the host calls coming out:
 |---|---|---|
 | `openat(AT_FDCWD, "/etc/hosts", O_RDONLY \| O_CLOEXEC)` | resolves `/etc/hosts` component by component in the guest's root, following symlinks itself; translates the flags (`O_CLOEXEC` is `0x80000` on Linux, `0x1000000` on macOS) | `openat(<descriptor of the rootfs's etc>, "hosts", O_RDONLY \| O_CLOEXEC \| O_NOFOLLOW)`; the host descriptor is the guest's |
 | `epoll_ctl(ep, EPOLL_CTL_ADD, fd, {EPOLLIN \| EPOLLET, data})` | the epoll descriptor is a kqueue | `kevent(ep, {fd, EVFILT_READ, EV_ADD \| EV_CLEAR, udata = data})` |
-| `epoll_ctl(ep, EPOLL_CTL_MOD, fd, {EPOLLIN, data})` | the entry is looked at afresh, with its new trigger | the entry's filters deleted (`EV_DELETE`) and added anew in the same `kevent` call: a filter added again keeps its earlier `EV_CLEAR` |
 | `clock_gettime(CLOCK_BOOTTIME, &ts)` (no vDSO, so it traps) | maps the clock id | `clock_gettime(CLOCK_MONOTONIC, &ts)` |
 | `kill(pid, SIGUSR1)` | maps the pid out of the guest's pid namespace and the signal number (10 to 30); leaves a sender note for an fwe target | `kill(<host pid>, 30)` |
 | `write(fd, buf, n)` to a socket whose peer has gone | sockets are all `SO_NOSIGPIPE`, so fwe raises `SIGPIPE` itself | `write` fails with `EPIPE`; the guest gets `x0 = -32` and a pending `SIGPIPE` |
@@ -1019,8 +985,7 @@ fwe builds as Linux does in both backends:
 - **`AT_HWCAP`/`AT_HWCAP2`** come from macOS's `hw.optional.*` sysctls,
   only features a guest can use directly: SVE and SME (kernel-managed
   state), `CPUID` (trapping ID-register reads) and, natively, PAC are left
-  out. The first fwe process after boot asks for them, one call each, and
-  keeps them in the process store every later one reads.
+  out. They are read once per boot and kept in the process store.
 - **No vDSO** (no `AT_SYSINFO_EHDR`): the C library makes real system
   calls for `clock_gettime` and `gettimeofday`.
 
@@ -1081,24 +1046,20 @@ places all it maps afterwards
 - a fixed mapping or a free hint takes part of the room; a mapping left
   to fwe goes in its first free place from just past 4 TiB up; memory let
   go goes back to the room;
-- what the host keeps (below the room, the window, what macOS mapped
-  before fwe started, fwe's translation tables, past the host's highest
-  address) is listed in `/proc/<pid>/maps` as an inaccessible anonymous
-  mapping the program cannot remove; a fixed mapping over it is `ENOMEM`,
-  `MAP_FIXED_NOREPLACE` `EEXIST`, and a hint is placed elsewhere;
-- every gap the listing shows is the program's, now and later (gVisor's
-  Sentry looks in its stub processes' listings for free space);
+- what the host keeps is listed in `/proc/<pid>/maps` as inaccessible
+  anonymous mappings the program cannot remove; a fixed mapping over one
+  is `ENOMEM`, `MAP_FIXED_NOREPLACE` `EEXIST`, and a hint is placed
+  elsewhere; every gap the listing shows is the program's, now and later
+  (gVisor's Sentry looks in its stub processes' listings for free space);
 - `[63 GiB, 448 GiB)`, which macOS keeps in every process (the commpage
   is in its first GiB), cannot be replaced or deallocated: a program that
   needs addresses there runs in the VM (`--vm`);
-- macOS 26's allocator (xzone malloc) would reserve 24 GiB in
-  `[16 GiB, 63 GiB)` before fwe runs; fwe's processes start under
-  `MallocZeroOnFree=0`, which keeps it out, and the guest's environment
-  does not show it.
+- macOS 26's allocator would reserve 24 GiB in `[16 GiB, 63 GiB)` before
+  fwe runs; fwe's processes start under `MallocZeroOnFree=0`, which keeps
+  it out, and the guest's environment does not show it.
 
 The loader reserves the image's whole span, then copies each segment in,
-so gaps stay inaccessible. fwe records every guest range and none of its
-own, so `execve` unmaps exactly the old program
+so gaps stay inaccessible; `execve` unmaps exactly the old program
 ([architecture.md](architecture.md#memory-bookkeeping)).
 
 **VM backend**: the guest has an address space of its own; its private
@@ -1193,20 +1154,15 @@ from, as Linux can return; any other such call fails with `EINVAL`.
     that puts a shared mapping elsewhere, or beside another mapping in a
     host page, fails with `EINVAL`, its reason noted in the trace.
   - A host page whose 4 KiB parts' protections differ gets the
-    strictest: what every part allows (read-only beside writable parts
-    is readable). An access a part allows that its host page refuses
-    faults, and fwe carries the instruction out (a load, store or
-    atomic; an exclusive pair as a compare-and-swap) on a second view of
-    the memory, then goes on past it. An exclusive store to a readable
-    page of writable parts fails once, as one can at any time, and the
-    page is inaccessible until such a store succeeds: the program's next
-    try's exclusive load faults too, and fwe carries out the pair.
+    strictest: what every part allows. An access a part allows that its
+    host page refuses faults, and fwe carries the instruction out (a
+    load, store or atomic; an exclusive pair as a compare-and-swap) on a
+    second view of the memory, then goes on past it.
   - The second view, 4 TiB above, maps all of the guest's memory
-    readable and writable. fwe's copies of guest memory, and the host
-    calls given guest buffers, go through it after checking the guest's
-    own protections: a `read` into a writable 4 KiB page beside a
-    read-only one fills it, and one into the read-only page fails with
-    `EFAULT`.
+    readable and writable. fwe's copies of guest memory and the host
+    calls given guest buffers go through it, checked against the guest's
+    own protections: a `read` into the read-only 4 KiB page beside a
+    writable one fails with `EFAULT`.
   - The host never runs a guest page: all of the program's code runs by
     translation ([Code made executable at run time](#code-made-executable-at-run-time-translated)),
     each block within its 4 KiB page.
@@ -1220,9 +1176,8 @@ from, as Linux can return; any other such call fails with `EINVAL`.
   that shares memory at 4 KiB offsets the native layout refuses
   (upstream gVisor).
 
-Every access to a host page whose parts are writable and not is a fault
-fwe completes, some microseconds each; the benchmarks' rows marked
-"4 KiB pages" measure the calls and faults of such a program.
+Every write to a host page of mixed protections is a fault fwe
+completes, some microseconds each (the benchmarks' "4 KiB pages" rows).
 
 #### The mmap family
 
@@ -1237,7 +1192,7 @@ them out on the slab and the guest's page tables:
 | `MAP_FIXED`, `MAP_FIXED_NOREPLACE` | replace / refuse to replace | host `MAP_FIXED`, over the guest's room below 1 TiB + 4 GiB ([Address-space layout](#address-space-layout)), a free hint there taken too; `NOREPLACE` checks where macOS put it (`EEXIST`) | page-table edit; slab memory at its own address is reused, zeroed |
 | `munmap` | | host `munmap`; below 1 TiB + 4 GiB, the range goes back to the guest's room | pages removed from stage 1, TLBs flushed; the slab range zeroed before reuse |
 | `mprotect` | | host `mprotect`; memory made executable runs by translation, never executable on the host, but code executable already and unwritten since stays as prepared ([Write+exec memory](#writeexec-memory)) | stage-1 permission edit |
-| `mremap` | grow, shrink, move | shrink; grow in place where the space after it is free (a file mapping with the file's next part, the file reached by its name, or for a file with no name through the descriptor its mapping holds); move with `mach_vm_remap`, which takes the pages, contents and sharing along, `MREMAP_FIXED` and `MREMAP_DONTUNMAP` included; code is not grown or moved (`ENOMEM`) | private memory: shrink, grow in place, or move with `MREMAP_MAYMOVE`; a shared segment cannot grow (`ENOMEM`); no `MREMAP_FIXED`/`MREMAP_DONTUNMAP` (`EINVAL`) |
+| `mremap` | grow, shrink, move | shrink; grow in place where the space after it is free (a file mapping with the file's next part); move with `mach_vm_remap`, which takes the pages, contents and sharing along, `MREMAP_FIXED` and `MREMAP_DONTUNMAP` included; code is not grown or moved (`ENOMEM`) | private memory: shrink, grow in place, or move with `MREMAP_MAYMOVE`; a shared segment cannot grow (`ENOMEM`); no `MREMAP_FIXED`/`MREMAP_DONTUNMAP` (`EINVAL`) |
 | `madvise(MADV_DONTNEED)` | private anonymous pages read as zero again | each private anonymous piece replaced by a fresh mapping (macOS's own keeps the data); a private file mapping keeps its modified pages | private pages read as zero again, or as the file for a private file mapping; shared memory keeps its contents |
 | `madvise` other advice | hints; `MADV_FREE`, `MADV_WIPEONFORK` | hints passed to the host, never failing for mapped memory; advice and mappings checked as Linux checks them; `MADV_WIPEONFORK` ranges zeroed in a fork child | advice and mappings checked as natively, nothing more: no hint reaches the host, `MADV_FREE` frees nothing, a fork child keeps `MADV_WIPEONFORK` memory, `MADV_DONTDUMP` changes no core |
 | `MADV_DONTFORK`, `MADV_DOFORK` | a fork child has nothing mapped in the range | the ranges kept; a fork child unmaps them as it starts (the host's `VM_INHERIT_NONE` would too, but fwe reads a region's inheritance to tell private memory from shared) | ignored |
@@ -1283,9 +1238,7 @@ A memfd:
 
 - has its name and seals as the file's own, so every holder sees them;
   `/proc/self/fd` names it `/memfd:<name> (deleted)`;
-- keeps its data in host shared memory objects, its extents, which every
-  holder maps; a mapping across them is a host mapping of each at the
-  file's offsets;
+- keeps its data in host shared memory objects, which every holder maps;
 - refuses `F_SEAL_WRITE` (`EBUSY`) while the process maps it shared and
   writable; once sealed, refuses writes, resizing and writable shared
   mappings;
@@ -1553,28 +1506,15 @@ the pid namespace:
 | a namespace's init | takes only the signals it handles; its end kills the namespace | — | the same ([Sending a signal](#sending-a-signal), [Namespaces](#namespaces)) |
 | a service manager | systemd, OpenRC, runit, s6 | `launchd` | none of fwe's: a program starts and supervises its daemons as on Linux, inside the run (conmon for podman's containers, containerd's shims) |
 
-The tests run containers' first processes as their pid namespaces' inits
-(runc's container init, and the command `podman run` and `docker run`
-start), conmon adopting a container's processes as a subreaper, and
-`catatonit` as podman's pause process. No test runs a Linux init system
-(systemd, OpenRC, runit, s6).
+Containers' first processes run as their pid namespaces' inits (tested
+with runc, `podman run`, `docker run`, conmon as a subreaper and
+`catatonit`); no test runs a Linux init system (systemd, OpenRC, runit,
+s6).
 
 A daemon that detaches (a double `fork` and `setsid`) is a host process
 like any other, so it outlives the `fwe` command that started it, as a
 Linux daemon outlives its shell. Its parent is then 1 (`launchd`), and on
-the host it is an `fwe` process whose arguments name the program:
-
-```mermaid
-%%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
-flowchart LR
-    subgraph before["while the shell runs"]
-        L1["launchd (1)"] --> S["fwe: sh"] --> D1["fwe: the daemon"]
-    end
-    subgraph after["after the shell exits"]
-        L2["launchd (1)"] --> D2["fwe: the daemon"]
-    end
-    before --> after
-```
+the host it is an `fwe` process whose arguments name the program.
 
 To keep a Linux daemon running as a service, a `launchd` job (a
 LaunchAgent or LaunchDaemon) runs `fwe` with the daemon in the
@@ -1687,15 +1627,15 @@ host lacks, and one aimed at a thread. Call by call:
 |---|---|---|
 | `kill(pid, sig)` to another process, a signal the host has | a sender note left in the target's mailbox if it is an fwe process (`crates/kernel/src/signote.rs`) | `kill(<host pid>, <host signal>)` |
 | `kill`/`rt_sigqueueinfo` with `SIGTRAP` to another fwe process | queued in its mailbox, as a signal the host lacks is: the host would merge a host `SIGTRAP` with the target's next system-call trap (fwe's `brk`, a `SIGTRAP` too), and it would be lost | `SIGEMT` to wake the target |
-| `kill`/`tgkill` with `SIGSTOP` to an fwe process, this one too | queued in its mailbox (this one's pending set), dated by how many times it was continued; the process stops itself where it takes it, holding no lock other processes need, as Linux stops a task only on its way back to user mode ([architecture.md](architecture.md#signals)); the host's `SIGSTOP` would stop it wherever it was, a lock every other process needs held | `SIGEMT` to wake the target; its parent learns of the stop with `SIGCHLD` through its mailbox. One whose parent is a living process that is not fwe's (a shell) raises `SIGSTOP` on itself, for that parent to see |
-| `kill` with `SIGCONT` to an fwe process | its count of continuations moved on first: a stop signal sent to it before is not taken, queued or pending, traced or not, as Linux discards one as `SIGCONT` is sent; a stop signal sent drops a pending `SIGCONT`. The guest's `SIGCONT` goes through its mailbox, and the count ends a stop of fwe's; a process stopped on the host (whose parent is not fwe's) is sent the host's too, once, which its handler does not take for the guest's | the mailbox; `kill(<host pid>, SIGCONT)` for a stop on the host |
+| `kill`/`tgkill` with `SIGSTOP` to an fwe process, this one too | queued in its mailbox (this one's pending set), dated by how many times it was continued; the process stops itself where it takes it, holding no lock other processes need, as Linux stops a task only on its way back to user mode (the host's `SIGSTOP` could stop it holding one; [architecture.md](architecture.md#signals)) | `SIGEMT` to wake the target; its parent learns of the stop with `SIGCHLD` through its mailbox. One whose parent is not fwe's (a shell) raises `SIGSTOP` on itself, for that parent to see |
+| `kill` with `SIGCONT` to an fwe process | its count of continuations moved on first, so a stop signal sent before is discarded, as Linux discards one as `SIGCONT` is sent; a stop signal sent drops a pending `SIGCONT`. The guest's `SIGCONT` goes through its mailbox, and the count ends a stop of fwe's; a process stopped on the host (whose parent is not fwe's) is sent the host's too, once | the mailbox; `kill(<host pid>, SIGCONT)` for a stop on the host |
 | `kill` of itself with a fault signal (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGTRAP`) | recorded directly, since macOS's `siginfo` cannot tell a sent one from a fault | none |
 | `kill`/`tgkill`/`rt_sigqueueinfo` with a real-time signal (or `SIGSTKFLT`, `SIGPWR`) | recorded directly within the process; to another fwe process queued in its mailbox with the sender, code and value; to a process that is not fwe's `EINVAL` | `SIGEMT` to wake the target |
 | `tgkill(tgid, tid, sig)`, a signal the guest catches or a fault signal | posted to that thread directly, which a relayed host signal could not target | `SIGEMT` to wake it |
 | `tgkill`/`tkill` of a thread of another process | queued in its process's mailbox with the tid, and posted to that thread | `SIGEMT` to wake the process |
 | `tgkill` of a signal the host acts on | — | `pthread_kill(<host thread>, <host signal>)` |
 | `kill(-1, sig)` | only the caller's pid namespace or its run of fwe, never other host processes | `kill` of each |
-| fwe's own signals to a process it keeps the pid of (a stop's end, a tracer's `SIGCHLD`, a cgroup's kill, a lease's or a message queue's notice) | sent only to one of fwe's processes, one that started when the record says (a pid kept from a process that ended might be the host's now); a refusal is told on the standard error | `kill` of a process of fwe's only |
+| fwe's own signals to a process it keeps the pid of (a stop's end, a tracer's `SIGCHLD`, a cgroup's kill, a lease's or a message queue's notice) | sent only to the fwe process that started when the record says (the pid of one that ended can be another host process's now); a refusal is told on the standard error | `kill` of a process of fwe's only |
 | `kill(0, sig)`, `kill(-pgid, sig)` | the group's members listed from the host; each the caller is allowed to signal is sent the signal as one process would be (this one last), the others passed over; 0 if any took it, `EPERM` if the caller is allowed to signal none, as Linux's `kill_pgrp` | `proc_listpids(PROC_PGRP_ONLY)`, then `kill` of each |
 
 - **Permission** follows Linux: `CAP_KILL`, or the caller's real or
@@ -1805,6 +1745,7 @@ arm64, its `data` the filter's `udata`):
 | `EPOLLIN`, `EPOLLOUT` | `EVFILT_READ`, `EVFILT_WRITE` |
 | `EPOLLET` | `EV_CLEAR`; a pipe's read end, which the host reports again after a read, is reported only once it holds more than when last seen, less what the process read through that descriptor since |
 | `EPOLLONESHOT` | `EV_ONESHOT` |
+| `EPOLL_CTL_MOD` | the filters deleted and added anew in one `kevent` call (a filter added again keeps its earlier `EV_CLEAR`) |
 | `EPOLLPRI` on a TCP socket | `EVFILT_EXCEPT` with `NOTE_OOB` (its urgent data) |
 | `EPOLLEXCLUSIVE` | none: a count of a pipe's writes every fwe process shares, of which each woken set takes one to report it ([architecture.md](architecture.md#event-descriptors-and-inotify)) |
 
@@ -1838,7 +1779,7 @@ other arguments, and Unix-socket names macOS does not support:
 | `MSG_NOSIGNAL` | `SO_NOSIGPIPE` | every socket gets `SO_NOSIGPIPE`; fwe raises `SIGPIPE` itself for a write or send without `MSG_NOSIGNAL` |
 | `AF_UNIX` paths | 104-byte limit | resolved in the guest's root; a long one bound, connected or sent to from its directory with `pthread_fchdir_np`; connecting or sending needs write permission on the node, as fwe keeps its mode (`EACCES`) |
 | abstract `AF_UNIX` names | none | socket nodes in `fwe-abstract` in the user's temporary directory, or in an fwe network namespace's own directory, named by a hash of the name; the names and who bound each in a record in memory every fwe process maps, one per network namespace; a name whose socket is gone is free to bind again |
-| socket option numbers and layouts at `SOL_SOCKET`, `IPPROTO_IP`, `IPPROTO_IPV6`, `IPPROTO_TCP` and `IPPROTO_ICMPV6` | numbered apart (`IP_TOS` 1 and 3, `TCP_KEEPIDLE` 4 and `TCP_KEEPALIVE` 0x10, `ICMP6_FILTER` 1 and 18); `group_req` packed to 4 bytes; `ip_mreq_source` ordered apart; multicast TTL and loop a byte; an `icmp6_filter` bit blocks a type on Linux and passes it on macOS | each translated (`crates/kernel/src/sockopt.rs`); one the host lacks is `ENOPROTOOPT`, but `SO_NO_CHECK`, `SO_PRIORITY`, `SO_PASSCRED` (acted on, see [Socket calls](#socket-calls)), `IP_RECVERR`, `IPV6_RECVERR`, `IP_PKTINFO`, `IPV6_RECVPKTINFO` (acted on, see [Socket calls](#socket-calls)) and `SOL_RAW`'s `ICMP_FILTER` are kept and read back, and `SO_DOMAIN`/`SO_PROTOCOL`/`SO_ACCEPTCONN` answered by fwe (the protocol, and whether the socket listens, from the host's `proc_pidfdinfo`, so a ping or raw socket's protocol is its own; macOS has no `SO_ACCEPTCONN` to ask); any other level is `ENOPROTOOPT`, so no Linux option reaches the host as another |
+| socket option numbers and layouts at `SOL_SOCKET`, `IPPROTO_IP`, `IPPROTO_IPV6`, `IPPROTO_TCP` and `IPPROTO_ICMPV6` | numbered apart (`IP_TOS` 1 and 3, `TCP_KEEPIDLE` 4 and `TCP_KEEPALIVE` 0x10, `ICMP6_FILTER` 1 and 18); `group_req` packed to 4 bytes; `ip_mreq_source` ordered apart; multicast TTL and loop a byte; an `icmp6_filter` bit blocks a type on Linux and passes it on macOS | each translated (`crates/kernel/src/sockopt.rs`), so no Linux option reaches the host as another; one the host lacks is `ENOPROTOOPT`, but `SO_NO_CHECK`, `SO_PRIORITY`, `IP_RECVERR`, `IPV6_RECVERR` and `SOL_RAW`'s `ICMP_FILTER` are kept and read back, `SO_PASSCRED`, `IP_PKTINFO` and `IPV6_RECVPKTINFO` acted on ([Socket calls](#socket-calls)), and `SO_DOMAIN`, `SO_PROTOCOL` and `SO_ACCEPTCONN` answered by fwe (from the host's `proc_pidfdinfo`) |
 | `SOL_UDP` options | none (macOS's one, `UDP_NOCKSUM`, has `UDP_CORK`'s number) | fwe's: `UDP_CORK` holds sends back until cleared, then sends them as one datagram; `UDP_SEGMENT` cuts a send into datagrams of its size (64 at most, `EINVAL` past them); `UDP_GRO` joins nothing, as Linux need not; `UDP_NO_CHECK6_TX`/`RX` leave checksums to the host; `UDP_ENCAP` (IPsec) and the rest `ENOPROTOOPT` |
 | `SO_SNDBUF`/`SO_RCVBUF` doubled, capped by `wmem_max`/`rmem_max`; the `FORCE` forms with `CAP_NET_ADMIN` | the size as given | Linux's arithmetic, the host's buffer given the result |
 | a level a socket has no layer for | taken or `EINVAL` | `EOPNOTSUPP` to get, `ENOPROTOOPT` to set (`EOPNOTSUPP` on a Unix socket) |
@@ -1854,32 +1795,33 @@ other arguments, and Unix-socket names macOS does not support:
 A Linux program draws through an X server (or a Wayland compositor) it
 reaches by a Unix socket. macOS has no Linux display of its own. fwe's
 display add-on (`fwe-display`, installed beside fwe) is one: a Wayland
-compositor whose windows are the Mac's, with Xwayland, run by fwe in a
-userland of its own (`~/Library/Caches/fwe/xwayland`, made from Alpine's
-image with `apk` under fwe as an X client first connects) as its X
-server `:0` (`crates/kernel/src/display.rs`); a Wayland program's
-selection and an X program's `CLIPBOARD` are the Mac's pasteboard, both
-ways. Where it is installed, a guest's
-`/tmp/.X11-unix/X0` and `/run/user/UID/wayland-0` reach it (unless the
-guest's root has a socket of its own there), and so does `:0`'s abstract
-name `@/tmp/.X11-unix/X0` in the initial network namespace, which it
-holds as a Linux system's X server does: a guest's own X server cannot
-bind it (`EADDRINUSE`) and takes another number, as Weston's Xwayland
-takes `:1`; a guest is given
-`DISPLAY=:0`, `WAYLAND_DISPLAY=wayland-0` and `XDG_RUNTIME_DIR=/run/user/0`
-(its user's, made in its root if missing, `/run/user` open to every user
-as `systemd-logind` makes it), as a Linux session gives them, unless
-fwe's environment names its own; and no host X server is relayed. Both
-sockets are in fwe's directory for the Mac user, and every guest user is
-the Mac user, so a program of any guest user (a browser run as `nobody`)
-is let in, by Xwayland too. Without it, macOS runs X servers (XQuartz on the
-screen, Xvfb without one), and fwe hands the guest the one fwe's own
-`DISPLAY` names (`crates/kernel/src/x11.rs`):
+compositor whose windows are the Mac's, with Xwayland as its X server
+`:0`, run in a userland of its own (`~/Library/Caches/fwe/xwayland`,
+made from Alpine's image as an X client first connects;
+`crates/kernel/src/display.rs`). Where it is installed:
+
+- a guest's `/tmp/.X11-unix/X0` and `/run/user/UID/wayland-0` reach it
+  (unless the guest's root has a socket of its own there), and so does
+  `:0`'s abstract name `@/tmp/.X11-unix/X0` in the initial network
+  namespace, which it holds as a Linux system's X server does: a guest's
+  own X server takes another number (`EADDRINUSE`), as Weston's Xwayland
+  takes `:1`;
+- a guest is given `DISPLAY=:0`, `WAYLAND_DISPLAY=wayland-0` and
+  `XDG_RUNTIME_DIR=/run/user/0` (its user's, made in its root if missing),
+  as a Linux session gives them, unless fwe's environment names its own;
+- every guest user is the Mac user, so a program of any guest user (a
+  browser run as `nobody`) is let in;
+- a Wayland program's selection and an X program's `CLIPBOARD` are the
+  Mac's pasteboard, both ways; no host X server is relayed.
+
+Without it, macOS runs X servers (XQuartz on the screen, Xvfb without
+one), and fwe hands the guest the one fwe's own `DISPLAY` names
+(`crates/kernel/src/x11.rs`):
 
 | Linux | macOS | fwe |
 |---|---|---|
 | `DISPLAY=:N`, the server's socket `/tmp/.X11-unix/XN` and the abstract name `@/tmp/.X11-unix/XN` libxcb tries first | the host server's socket: Xvfb's or Xorg's `/tmp/.X11-unix/XN`, XQuartz's launchd socket `/private/tmp/com.apple.launchd.…/org.xquartz:N` | either name, in any root and from every process of the run (a VM's fork children too), reaches the host server's socket; the guest's `DISPLAY` is `:N` (XQuartz's path shortened to it) |
-| the client's authorization: the cookie for the display in its user's Xauthority file (`XAUTHORITY`, else `~/.Xauthority`), which a server that checks cookies needs | XQuartz checks them, its cookies in the Mac user's Xauthority file; Xvfb, run without one, takes any client | a setup with no authorization goes with the Mac user's cookie for the display (fwe's `XAUTHORITY`, else `.Xauthority` in the user's home), as `ssh -X` authorizes a forwarded client; one with an authorization of its own goes as it is; the guest's environment has no `XAUTHORITY` of fwe's, a path of the Mac's |
+| the client's authorization: the cookie for the display in its user's Xauthority file (`XAUTHORITY`, else `~/.Xauthority`), which a server that checks cookies needs | XQuartz checks them, its cookies in the Mac user's Xauthority file; Xvfb, run without one, takes any client | a setup with no authorization goes with the Mac user's cookie for the display (fwe's `XAUTHORITY`, else `~/.Xauthority`), as `ssh -X` authorizes a forwarded client; one with its own goes as it is; fwe's `XAUTHORITY` is not passed to the guest |
 | another display, its socket in the guest's `/tmp/.X11-unix` (an Xwayland a compositor starts, an Xvfb the guest runs) | — | the guest's own, a Unix socket in its root like any other (a server's TCP port is the host's) |
 | MIT-SHM's `ShmAttach`: the server attaches the client's System V segment by id | its own segments, which are not fwe's | sent as `ShmAttachFd` (MIT-SHM 1.2) with the segment's file, so the server draws from the guest's pages uncopied; a server without 1.2 gets the `ShmAttach` as it was |
 | `DISPLAY=host:N` (TCP) | the host's network | a host connection, as any other |
@@ -1892,18 +1834,17 @@ A Linux program plays sound through a sound server it reaches by a Unix
 socket (PulseAudio, or PipeWire's PulseAudio layer), or through ALSA's
 devices. macOS has neither: its sound is CoreAudio's. fwe's sound add-on
 (`fwe-sound`, installed beside fwe, `crates/sound`) is a PulseAudio
-server: it speaks PulseAudio's native protocol, plays on the Mac's
-default output and records from its default input, following the device
-the Mac's settings choose as it changes. Where it is installed, the
-guest's PulseAudio sockets reach it (unless the guest's root has a socket
-of its own there), and no other server is relayed. Without it, macOS
-runs PulseAudio (Homebrew's, playing on CoreAudio), and fwe hands the
-guest that server as the system-wide one (`crates/kernel/src/pulse.rs`):
+server playing on the Mac's default output and recording from its
+default input, following the device the Mac's settings choose. Where it
+is installed, the guest's PulseAudio sockets reach it (unless the guest's
+root has a socket of its own there). Without it, macOS can run
+PulseAudio (Homebrew's, on CoreAudio), and fwe hands the guest that
+server as the system-wide one (`crates/kernel/src/pulse.rs`):
 
 | Linux | macOS | fwe |
 |---|---|---|
 | a client finds its server by `PULSE_SERVER`, its user's runtime directory (`$XDG_RUNTIME_DIR/pulse/native`), then the system server's socket `/run/pulse/native` | fwe's server's socket, in fwe's directory for the user; without it, Homebrew's server's socket at `~/.config/pulse/HOST-runtime/native`, or where `PULSE_SERVER` names one | the system server's socket (`/run/pulse/native`, `/var/run/pulse/native`) and each user's runtime directory's (`/run/user/UID/pulse/native`), in any root, reach fwe's server. Without it, the system server's socket reaches the Mac's server: the one fwe's `PULSE_SERVER` names (a Unix socket), else the default one. Where fwe's environment names a server, the guest's `PULSE_SERVER` is `unix:/run/pulse/native` |
-| the client's `AUTH`: its cookie, and shared memory and memfds offered for the sound | fwe's server takes any client of its socket, which only the user reaches; Homebrew's knows a client only by its cookie (it takes no socket credentials), and maps no segment of fwe's | fwe's server: the first packet goes as it is, and the server accepts no shared memory: the sound travels over the socket. The Mac's: the first packet goes with the Mac user's cookie (fwe's `PULSE_COOKIE`, else `.config/pulse/cookie` in the user's home) and no shared memory offered. The guest's environment has no `PULSE_COOKIE` of fwe's, a path of the Mac's |
+| the client's `AUTH`: its cookie, and shared memory and memfds offered for the sound | fwe's server takes any client of its socket, which only the user reaches; Homebrew's knows a client only by its cookie (it takes no socket credentials), and maps no segment of fwe's | no shared memory either way: the sound travels over the socket. To fwe's server the first packet goes as it is; to the Mac's, with the Mac user's cookie (fwe's `PULSE_COOKIE`, else `~/.config/pulse/cookie`). fwe's `PULSE_COOKIE` is not passed to the guest |
 | a server's sinks and sources: a sink for each output device, its monitor source, a source for each input | the default output and input devices, chosen in System Settings, each of its own format | fwe's server: one sink, `fwe`, on the default output, its monitor `fwe.monitor` exactly what the sink plays, and one source, `fwe.input`, the default input; a stream of any of PulseAudio's sample formats and rates and up to 32 channels, converted to the sink's 32-bit float stereo at 48 kHz, which CoreAudio converts to the device's |
 | ALSA's programs: a device in `/dev/snd`, or ALSA's PulseAudio plugin (`-D pulse`) | no ALSA | no `/dev/snd`: they play through the plugin |
 | PipeWire's programs: the PipeWire daemon, which plays on ALSA or forwards to a PulseAudio server (`libpipewire-module-pulse-tunnel`) | none | the daemon in the guest, with its PulseAudio tunnel to the system server's socket |
@@ -1923,7 +1864,7 @@ macOS's.
 | process records, thread ids, signal mailboxes, mapping lists, how processes ended, ptrace pages, shared futex waiters, pipe-write and `ETXTBSY` locks | the process store: one shared memory object, its entries read without a lock and written under one ([architecture.md](architecture.md#process-records-and-the-process-store)) | `procstore.rs` |
 | mount tables, namespaces, System V IPC, POSIX message queues, keys, loop devices, inotify watches, abstract socket names and their binders | shared records: named slots of the process store, each a lock, a generation count and the data, with a journal of changes, so a change costs what it holds and a process reads again only after another changed it | `shared.rs` |
 | a System V segment's memory, an eventfd's counter, an eBPF map or program, the VM's anonymous shared memory, a `process_vm_readv` or `process_vm_writev` request | a shared memory object each: a segment's and a request's named for it, the others with no name, held by their descriptors and mappings | `sysvipc.rs`, `specialfd.rs`, `memobj.rs`, `procvm.rs` |
-| tmpfs, `/dev/shm`, memfds, the cgroup tree | fwe's file store: a filesystem's names, inodes, attributes and locks in a shared memory arena of its own, a regular file's data in shared memory objects, its extents ([architecture.md](architecture.md#fwes-file-store)); pages a cut or a punched hole frees are zeroed and left for macOS to take back first when it runs short (`MADV_ZERO`, `MADV_FREE_REUSABLE`: macOS takes no page of a shared object back for good), where Linux frees them | `filestore/` |
+| tmpfs, `/dev/shm`, memfds, the cgroup tree | fwe's file store: a filesystem's names, inodes, attributes and locks in a shared memory arena of its own, a regular file's data in shared memory objects, its extents ([architecture.md](architecture.md#fwes-file-store)); pages a cut or a punched hole frees are zeroed and left for macOS to take back first, where Linux frees them | `filestore/` |
 | a shared futex's wait | macOS's wait on the shared address, which keys on the memory as Linux's does | `futex.rs` |
 | the channel of a FIFO or socket in a tmpfs, the sockets a descriptor is sent between processes on, an inotify instance's socket | macOS's pipes and Unix sockets, their nodes in fwe's private directory (`fwe-<uid>` in the user's temporary directory) | `storenodes.rs`, `signote.rs`, `inotify.rs` |
 
@@ -1931,31 +1872,12 @@ The name of each record and object carries a format number, so another
 fwe build never reads it, and what no live process holds is collected
 ([architecture.md](architecture.md)).
 
-What it costs (micro benchmarks of `tools/bench/run.py`, on CI's macOS 26
-and Linux arm64 runners; the System V calls' budget is 3x macOS's, a
-segment's 3.5x, as that ratio moves with the runner's speed):
-
-| Benchmark | fwe | macOS | Linux |
-|---|---|---|---|
-| System V semaphore up+down | 1048 ns | 610 ns | 593 ns |
-| System V message send+receive | 864 ns | 1301 ns | 785 ns |
-| System V segment made, attached, written, detached, removed | 8.87 µs | 3.14 µs (a shared memory object made, mapped and removed: what fwe's segment costs the host) | 9.36 µs |
-| eventfd write+read | 954 ns | none | 504 ns |
-| shared futex wake, no one waiting | 89 ns | none | 287 ns |
-| a small file's life in `/dev/shm` (made, 4 KiB written and read back, closed, removed) | 57.8 µs | none | 6.54 µs |
-| the same file's life in `/tmp`, on the disk | 165 µs | 127 µs | 13.0 µs |
-| a memfd's life (made, 4 KiB written and read back, closed) | 29.7 µs | none | 4.31 µs |
-| a shared memory object's life in `/dev/shm` (made, sized to 64 KiB, mapped, written, removed) | 66.1 µs | none | 11.1 µs |
-
-A file in fwe's store (memfds, `/dev/shm` and every tmpfs) costs a third
-of the same file on the disk under fwe, and under half of macOS's own
-disk file. Programs at work, on the same runners:
-
-| Workload | fwe | macOS | Linux |
-|---|---|---|---|
-| LTP's IPC tests (System V and POSIX message queues), the 47 that pass | 37.0 s, 20.1 s of it `semop05`'s own sleep | none | — |
-| Lua built from clean with `make -j4` (a fork-heavy build) | 1.89 s | 1.80 s | 2.12 s |
-| PostgreSQL 18 (`tools/bench/workloads/postgres.sh`): `initdb`, a server, `pgbench` of 4 clients × 250 transactions, a `count(*)` its parallel workers scan (System V and POSIX shared memory, semaphores, signals) | 2.76 s | 1.66 s | 1.34 s |
+What it costs, from the micro benchmarks of `tools/bench/run.py` on CI's
+runners: a small file's life (made, 4 KiB written and read back, closed,
+removed) takes 58 µs in `/dev/shm` under fwe, a third of the same file on
+the disk under fwe (165 µs) and under half of macOS's own disk file
+(127 µs); a System V semaphore up+down takes 1.0 µs (0.6 µs on macOS and
+on Linux), a shared futex wake with no one waiting 89 ns.
 
 ### Namespaces
 
@@ -2024,10 +1946,9 @@ flowchart LR
   (`::1` on the loopback).
 - **Links:** veth ends and a bridge's ports join namespaces into a network
   segment, while they are up. A connection to an address on it goes to
-  the host port behind that namespace's port. Its path, in a table every
-  fwe process shares, holds each side's address and port as the
-  namespaces number them, so `getsockname`, `getpeername` and `accept`
-  show them as on Linux.
+  the host port behind that namespace's port, and `getsockname`,
+  `getpeername` and `accept` show each side's address and port as the
+  namespaces number them.
 - **Routes** choose the link: each address's own, those added
   (`RTM_NEWROUTE`), and a default route through a gateway. A namespace
   passes a connection on only while it forwards: IPv4 by the
@@ -2133,10 +2054,9 @@ follows:
   (0:0 device nodes) and opaque directories, copy-up as an APFS clone
   between host layers and as a copy otherwise, each change built in the
   work directory and renamed into place, a file made where a whiteout is
-  taking its place at once. A name in a lower layer on the host is looked
-  at once while the overlay is mounted, as Linux requires its lower
-  layers unchanged; what it is, every fwe process then knows without a
-  host call.
+  taking its place at once. As Linux requires, lower layers are taken to
+  stay unchanged while the overlay is mounted: fwe looks at each name in
+  them once.
 - **Bind mounts:** a directory opened in one stays in that mount, with
   what is mounted below it.
 - **Namespace files:** a namespace's file (`/proc/<pid>/ns/<kind>`, a
@@ -2249,8 +2169,7 @@ A container runtime turns its seccomp profile (Docker's default, podman's,
 a pod's) into such a filter and installs it in the container's first
 process, so the profile holds as on Linux: a call it refuses fails with
 the profile's errno, kills, or raises `SIGSYS`; a profile with
-`SCMP_ACT_NOTIFY` does not load. CI's crun test runs a container with a
-profile and checks `Seccomp: 2` in its `/proc/self/status`.
+`SCMP_ACT_NOTIFY` does not load.
 
 ### Security modules: SELinux, AppArmor, Landlock
 
@@ -2291,27 +2210,26 @@ socket programs use (`crates/kernel/src/bpf.rs`, `bpfmap.rs`,
   crun and Docker attach to a container's cgroup to say which devices it
   can use, run on every device open and `mknod` of the cgroup's members
   ([cgroups](#cgroups)).
-- **Socket filters** (`BPF_PROG_TYPE_SOCKET_FILTER`, `SO_ATTACH_BPF`) are
-  checked when loaded by a verifier for the subset fwe runs
-  (`bpfcheck.rs`: structure, bounds and the `__sk_buff` fields a filter
-  can read and write; a failure is `EACCES`, with a verifier log as Linux
-  gives). A filter is the socket's, in every process that has it (after
-  `fork`, `execve`, `accept` from a filtered listener, or passing it), and
-  runs on each packet that arrives, as Linux builds it (Ethernet, IP and
-  UDP or TCP headers, then the data): a Unix datagram socket's on each
-  datagram sent to it, a UDP socket's on each datagram it receives, a TCP
-  socket's on the data it receives (what it drops waits, as the peer
-  would send it again) and a listener's on each connection's SYN (a
-  dropped one is sent again on Linux's schedule, `TCP_SYNCNT`, the
-  connection waiting until one passes or failing with `ETIMEDOUT`), and a
-  netlink socket's on the kernel's messages. It reads the packet with the
-  packet loads (`BPF_ABS`, `BPF_IND`) and `bpf_skb_load_bytes` (and its
-  `_relative` form), and `__sk_buff`'s length, protocol, device, mark,
-  `cb` and socket; direct packet access is refused, as Linux refuses it
-  to a socket filter. Its other helpers are the socket's
-  (`bpf_get_socket_cookie`, `bpf_get_socket_uid`), the map, clock and
-  random-number ones, and the CPU's and NUMA node's numbers (0); others
-  are `EINVAL`. `SO_GET_FILTER` is `EACCES` for an eBPF filter.
+- **Socket filters** (`BPF_PROG_TYPE_SOCKET_FILTER`, `SO_ATTACH_BPF`):
+  - checked when loaded by a verifier for the subset fwe runs
+    (`bpfcheck.rs`: structure, bounds, the `__sk_buff` fields a filter
+    can read and write; a failure is `EACCES` with a verifier log);
+  - the socket's, in every process that has it (after `fork`, `execve`,
+    `accept` from a filtered listener, or passing it);
+  - run on each packet that arrives, as Linux builds it (Ethernet, IP and
+    UDP or TCP headers, then the data): each datagram a Unix datagram or
+    UDP socket receives, the data a TCP socket receives (what it drops
+    waits, as the peer would resend it), each SYN a listener receives (a
+    dropped one resent on Linux's `TCP_SYNCNT` schedule, the connection
+    failing with `ETIMEDOUT` if none passes), and the kernel's messages
+    to a netlink socket;
+  - reading the packet with `BPF_ABS`, `BPF_IND` and
+    `bpf_skb_load_bytes`, and `__sk_buff`'s length, protocol, device,
+    mark, `cb` and socket; no direct packet access, as Linux refuses it
+    to a socket filter. Its other helpers are the socket's cookie and
+    uid, the map, clock and random-number ones, and the CPU's and NUMA
+    node's numbers (0); others are `EINVAL`. `SO_GET_FILTER` is `EACCES`
+    for an eBPF filter.
 - **Maps**: array and hash maps (others `EINVAL`), with the lookup,
   update and delete helpers. A loaded program or map is a host shared
   memory object that its descriptor is open on, so every process holding
@@ -2387,21 +2305,12 @@ numbers mean nothing there. fwe keeps its own:
   | the loader finds the driver by its manifest | fwe's manifest and library in `/etc/vulkan/icd.d`, a directory fwe answers itself; the root's own drivers stay where they are |
   | a command, run by the driver in the process | its arguments packed into words and passed with one ioctl; fwe calls the Mac driver's function for it with them, in the same process, the guest's pointers the driver's to read and write |
   | the driver's descriptors and threads, in the process | the Mac driver's descriptors kept out of the guest's descriptor range; its threads take no signal of the guest's |
-  | a swapchain of an X window (xcb, Xlib) | the Mac driver's swapchain of no window; each frame copied to the window with `xcb_put_image` |
-  | a swapchain of a Wayland surface | the Mac driver's swapchain of no window; each frame copied to a `wl_shm` buffer the compositor has released, attached and committed, paced by its frame callbacks in the FIFO modes |
+  | a swapchain of an X window or a Wayland surface | the Mac driver's swapchain of no window; each frame copied to the X window (`xcb_put_image`) or to a `wl_shm` buffer the compositor has released, paced by its frame callbacks in the FIFO modes |
   | a process forked to use the GPU in (Chromium's GPU process, forked from its zygote) | a host fork child cannot use the Mac's libraries (Metal's shader compiler is out of its reach) until it is exec'd: its first open of the device moves it into a fresh fwe, exec'd in place with its pid, memory, threads and kernel state kept, about 7 ms once ([architecture.md](architecture.md#moving-into-a-fresh-fwe)); its copies of its parent's opens fail with `ENODEV` |
-  | a GPU's DRM device, its primary node `/dev/dri/card0` and render node `/dev/dri/renderD128`, with its device in `/sys`, which libdrm, Mesa and WebKit find a GPU by | fwe's platform device (`fwe-gpu`, of the driver `fwe`), its nodes 226:0 and 226:128, answering as Linux's DRM core does for a driver whose buffers are dma-bufs alone (PRIME handles of them, a process's own), without sync objects or modesetting, whose master is the display (the Mac's); the Vulkan device names them (`VK_EXT_physical_device_drm`), and fwe's `/etc/drirc` names Zink as Mesa's driver for their kernel driver, so Mesa draws OpenGL on the render node with Zink, as Mesa's EGL on Wayland takes it from the display's `linux-dmabuf` feedback |
-  | memory shared as a descriptor (`VK_KHR_external_memory_fd`: opaque descriptors, dma-bufs) | dma-bufs, no opaque descriptor (the Mac's GPU memory is not a descriptor's) |
-  | an image shared as a dma-buf (`VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier`), as GBM, Xwayland's glamor and Wayland programs share their buffers, the kernel ordering the GPU's writes of it by implicit fences | a file of fwe's store sized once, whose one host shared memory object every process maps; the image, of the linear modifier, is the Mac driver's linear image whose Metal texture lies on that memory, uncopied (MoltenVK); a record past its pixels counts each process's submitted and finished GPU work, which other processes' submissions, `DMA_BUF_IOCTL_SYNC` and fwe's display wait for |
-  | sync files: a dma-buf's implicit fences as a descriptor (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, `IMPORT_SYNC_FILE`) and a semaphore's (`VK_KHR_external_semaphore_fd`, `SYNC_FD`), which Zink passes between them at each submission | a pipe of fwe's, polled readable once fwe's thread for the device sees the work done (a fence after it); a semaphore's export waits for the semaphore in a submission of no work, its import signals the semaphore in one once the file is signaled |
-  | a compositor importing a client's dma-buf (`linux-dmabuf`) | fwe's display maps the dma-buf's object as it maps a memfd's pool, and reads its pixels once the GPU's writes are done |
-  | robustness2's null descriptors | the Mac driver's, or stand-ins of fwe's where it has none (MoltenVK) |
-  | the lazily allocated memory types of every transient attachment | the Mac driver's, or added by fwe where it leaves them out (MoltenVK, for an input attachment): such an image bound to lazily allocated memory is bound to device-local memory fwe allocates for it |
-  | a primitive's flat values from its last vertex (`VK_EXT_provoking_vertex`) | the Mac driver's, or fwe's where it has only the first (MoltenVK, Metal taking the first vertex's): such a draw is drawn with each primitive's vertices rotated, its last first, the indexed and indirect ones' lists made by a compute shader of fwe's before the render pass |
-  | a vertex shader's outputs captured into buffers (`VK_EXT_transform_feedback`) | the Mac driver's, or fwe's where it has none (MoltenVK): a capture pipeline of fwe's stores each captured output through buffer addresses, from the vertices compute shaders of fwe's unrolled in Vulkan's order before the render pass, and the space, counters and queries they accounted in order |
-  | a SPIR-V shader the Mac's driver translates to Metal | MoltenVK translates it; fwe first rewrites what MoltenVK's translation gets wrong, keeping its meaning (a composite argument passed through a copy of the caller's, an array copied element by element; a location split into components between the vertex and fragment shaders made whole on both sides) |
-  | host image copy, as the driver's image format queries report it | offered for an image only as the Mac driver's memory requirements back it: MoltenVK's give a depth-stencil attachment with host transfer no memory type, so fwe reports that unsupported, and reports host transfer as costly where it moves an image out of private memory |
-  | the device after `fork` | unusable in the child (macOS's libraries do not work there): its calls `ENODEV` until it calls `execve` |
+  | a GPU's DRM device: `/dev/dri/card0`, `/dev/dri/renderD128` and its device in `/sys`, by which libdrm, Mesa and WebKit find a GPU | fwe's platform device (`fwe-gpu`), its nodes 226:0 and 226:128, answering as Linux's DRM core does for a driver whose buffers are dma-bufs alone, without sync objects or modesetting; fwe's `/etc/drirc` names Zink as Mesa's driver for it, so Mesa draws OpenGL on the render node with Zink |
+  | memory and images shared as dma-bufs (`VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier`), as GBM, Xwayland's glamor and Wayland programs share their buffers, ordered by implicit fences | a file of fwe's store whose one host shared memory object every process maps; a linear image is the Mac driver's linear image on that memory, uncopied; implicit fences are counts of each process's submitted and finished GPU work; no opaque descriptors |
+  | sync files (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, `IMPORT_SYNC_FILE`, a semaphore's `SYNC_FD`), which Zink passes at each submission | a pipe of fwe's, polled readable once the device's work before it is done |
+  | what a Linux driver offers that the Mac's lacks (null descriptors, lazily allocated memory, last-vertex provoking, transform feedback, SPIR-V MoltenVK translates wrongly, host image copy) | filled in by fwe's driver ([architecture.md](architecture.md#the-gpu)) |
 
 ### Time, scheduling and limits
 
@@ -2482,7 +2391,7 @@ differently.
 | `ioctl` | See below. | `ioctl`, `tcgetattr`/`tcsetattr`, `tcgetpgrp`/`tcsetpgrp` |
 | `pipe2` | Flags set after; an unknown flag `EINVAL`, `O_NOTIFICATION_PIPE` `ENOPKG`, as without `CONFIG_WATCH_QUEUE`; `O_DIRECT` accepted, the pipe still a byte stream; the pipe's capacity recorded ([Files and descriptors](#files-and-descriptors)). | `pipe`, `fcntl` |
 | `splice`, `tee`, `vmsplice` | Copied through a buffer of fwe's, without the kernel lock: from a pipe what it holds, into one what room it has. | `read`, `write`, `poll` |
-| `sendfile`, `copy_file_range` | Copied through a buffer of fwe's, without the kernel lock, after Linux's checks. | `read`/`pread`, `write`/`pwrite`, `lseek` |
+| `sendfile`, `copy_file_range` | No host call copies between descriptors of different kinds: copied through a buffer of fwe's, without the kernel lock, after Linux's checks, at the given offsets (the file position left alone) or the file's; what is read and not written is put back by seeking the input. `copy_file_range` takes regular files only; `sendfile` also takes a loop device as input. | `read`/`pread`, `write`/`pwrite`, `lseek` |
 | `setxattr`, `getxattr`, `listxattr`, `removexattr`, their `l` and `f` forms, and their `at` forms (`setxattrat` and the rest, with `struct xattr_args`) | Linux's namespaces and rules ([Files and descriptors](#files-and-descriptors)); fwe's `/proc` files have none. | the host's attribute calls on the file's host path or descriptor |
 | `file_getattr`, `file_setattr` | The inode flags (immutable, append-only, no-dump, no-access-time) as `fa_xflags`, Linux's checks of the size and flags, in Linux's order (owner, `CAP_LINUX_IMMUTABLE`, then what the filesystem keeps); a change `EROFS` through a read-only mount, an overlay file copied up first; what only XFS keeps (extent sizes, projects) is `EOPNOTSUPP` to set. | `fstatat`, `lchflags` by path (`fstat`, `fchflags` for a descriptor) |
 | `name_to_handle_at`, `open_by_handle_at` | A handle is the host file system id and inode; opening needs `CAP_DAC_READ_SEARCH`, then opens as `openat` (permissions, read-only mounts, `O_PATH`) at the path the caller sees the file at in `mount_fd`'s mount, under its root; a file it cannot see so is `ESTALE`. | `fstatfs`, `fsgetpath`, then as `openat` |
@@ -2549,13 +2458,6 @@ elsewhere, as on Linux.
   `RNDGETENTCNT` reports 256; `PROCMAP_QUERY` on a `maps` file is fwe's.
   Any other request is `ENOTTY`.
 
-**`sendfile`**, **`copy_file_range`**: no host call copies between two
-descriptors of different kinds, so fwe reads into a buffer and writes it
-out, at the given offsets (leaving the file position alone) or the
-file's; what is read and not written is put back by seeking the input.
-`copy_file_range` takes regular files only; `sendfile` also takes a loop
-device as input.
-
 #### Mount calls
 
 No guest mount reaches the host: every mount call acts on fwe's table
@@ -2572,23 +2474,17 @@ every process of the namespace sees; fwe checks the privilege
 | `open_tree`, `move_mount` | A detached tree (`fsmount`, `OPEN_TREE_CLONE`) is kept against an `O_PATH` descriptor of its root; `move_mount` attaches or moves, `MOVE_MOUNT_BENEATH` included. | none |
 | `mount_setattr` | Sets and clears `ro`, `nosuid`, `nodev`, `noexec`, the access-time modes and `nosymfollow`, and propagation, on a mount or tree (`AT_RECURSIVE`); `MOUNT_ATTR_IDMAP` is `EINVAL`. | none |
 | `statmount`, `listmount` | From the table, by unique mount id; a mount out of the caller's reach is `EPERM` without `CAP_SYS_ADMIN`. | none |
-| `statfs`, `fstatfs` | Sizes and counts the host's; the type is the mount's (ext4 for the rootfs and its binds) with its flags; a tmpfs reports its size and inodes (by default half the memory, and an inode for every two of its pages) and how many are free, and the cgroup hierarchy cgroup2's type; a pipe, socket or anonymous descriptor reports Linux's pipefs, sockfs or anon-inode magic. | `fstatfs` |
+| `statfs`, `fstatfs` | Sizes and counts the host's; the type and flags are those of the mount the path or descriptor came through (ext4 for the rootfs and its binds; fwe remembers each descriptor's mount); a tmpfs reports its size and inodes (by default half the memory, and an inode for every two of its pages) and how many are free, and the cgroup hierarchy cgroup2's type; a pipe, socket or anonymous descriptor reports Linux's pipefs, sockfs or anon-inode magic. | `fstatfs` |
 
-- **`mount`:** a bind of a directory or file in the guest's tree is a
-  new table entry showing it, named by its path or through a descriptor
-  of it (`/proc/self/fd/N`, as bubblewrap binds `/proc/sys` onto itself);
-  a bind of a standard device node fwe serves from the host shows that
-  host file, through a descriptor too (crun masks files with
-  `/dev/null`), but never the host file that stands in for one of fwe's
-  own (`/dev/null` behind a directory of its `/proc`). `MS_REMOUNT` keeps
-  the mount's access-time mode unless one is named. A mount made under a
-  shared mount propagates to its peers and slaves, in this namespace and
-  others (`crates/kernel/src/mounts.rs`).
-- **`statfs`:** the host's `struct statfs` is translated
-  (`host::statfs_to_linux`), then the type and flags replaced by those of
-  the mount the path or descriptor came through, which fwe remembers per
-  descriptor (`crates/kernel/src/fdmarks.rs`). A path in fwe's `/proc` or
-  `/sys` reports that mount's type.
+A bind of a directory or file in the guest's tree is a new table entry
+showing it, named by its path or through a descriptor of it
+(`/proc/self/fd/N`, as bubblewrap binds `/proc/sys` onto itself); a bind
+of a standard device node fwe serves from the host shows that host
+file, through a descriptor too (crun masks files with `/dev/null`), but
+never the host file that stands in for one of fwe's own (`/dev/null`
+behind a directory of its `/proc`). `MS_REMOUNT` keeps the mount's
+access-time mode unless one is named. A mount made under a shared mount
+propagates to its peers and slaves, in this namespace and others.
 
 #### Memory calls
 
@@ -2607,7 +2503,7 @@ on guest memory. The layout and per-call differences: [Memory](#memory).
 | `madvise` | Advice and each mapping checked as Linux checks them, then as [The mmap family](#the-mmap-family) lists; `MADV_HWPOISON`/`SOFT_OFFLINE` need `CAP_SYS_ADMIN`. | native: `mmap` (fresh pages), `madvise`, `mprotect`; VM: slab edit |
 | `msync` | Flags and alignment checked; each mapping in the range synced, a hole `ENOMEM` after the rest; `MS_INVALIDATE` of locked memory `EBUSY`. | `msync` (VM: of shared segments) |
 | `mincore` | One byte per guest page, from the host's residency (in the VM, by 16 KiB host pages). | `mincore` |
-| `process_vm_readv`, `process_vm_writev` | Permission as for ptrace; the caller's own memory copied directly; another fwe process's copied by that process in its wake handler, through a request in a shared memory object both map, with the host's copies of its own task (an address with nothing behind it is an error, not a fault); a fault partway returns the bytes copied | `shm_open`, `mmap`; `mach_vm_read_overwrite`, `mach_vm_write` (in the target) |
+| `process_vm_readv`, `process_vm_writev` | Permission as for ptrace; the caller's own memory copied directly; another fwe process's copied by that process in its wake handler, through a request in a shared memory object both map; a fault partway returns the bytes copied | `shm_open`, `mmap`; `mach_vm_read_overwrite`, `mach_vm_write` (in the target) |
 | `pkey_alloc`, `pkey_free`, `pkey_mprotect` | As on a CPU without protection keys (arm64's need `FEAT_S1POE`): none to allocate (`ENOSPC`), none to free; `pkey_mprotect` with key -1 is `mprotect`. | `mprotect` |
 | `mlock`, `mlock2`, `munlock`, `mlockall`, `munlockall` | Range and `RLIMIT_MEMLOCK` checked, pages read in and wired on the host (not with `MLOCK_ONFAULT`, which the host cannot do), marked locked; the host's wiring is as far as it lets a user process (`vm.user_wire_limit`), the guest's result Linux's. A mapping made locked (`MAP_LOCKED`, or after `MCL_FUTURE`) past `RLIMIT_MEMLOCK` fails with `EAGAIN`, and `MAP_LOCKED` with a limit of 0 with `EPERM`. | `mlock`, `munlock` |
 | `mseal` | The mappings marked sealed in fwe's record; later changes to them fail with `EPERM`. | none |
@@ -2633,9 +2529,9 @@ record. `clone`, `clone3`, `execve`, `execveat`, `exit`, `wait4` and
 | `exit_group` | A traced process's exit stop, then the process ends (in the VM after every vCPU and the VM are destroyed). | `_exit` |
 | `wait4`, `waitid` | Run without the lock; as [wait](#wait) lists. | `wait4`, `waitid` |
 | `getpid`, `gettid` | The process's and thread's ids as fwe numbers them (pid namespace; thread ids from a counter fwe's processes share, from 100000, never a host pid). | none |
-| `getppid` | The parent, or the reaper that adopted the process; 0 for one outside the pid namespace. A process that asks often has a thread of fwe's watch the parent's end (`kqueue`, as for the parent-death signal) and the answer kept while the parent lives. | `getppid`, then `kqueue` |
+| `getppid` | The parent, or the reaper that adopted the process; 0 for one outside the pid namespace. A process that asks often keeps the answer while a thread of fwe's watches the parent's end. | `getppid`, then `kqueue` |
 | `getpgid`, `getsid`, `setpgid`, `setsid` | The host's ([Job control and ptys](#job-control-and-ptys)); `setpgid` of a child that has exec'd fails with `EACCES` first, as on Linux. | `getpgid`, `getsid`, `setpgid`, `setsid` |
-| `set_tid_address`, `set_robust_list`, `get_robust_list` | Kept per thread; another thread's robust list, for a caller allowed to trace it, is read from the process's registry, or for another process from its entry in the process records' memory, which its threads write. | none |
+| `set_tid_address`, `set_robust_list`, `get_robust_list` | Kept per thread; another thread's robust list, for a caller allowed to trace it, read from the process's registry or, for another process, the process store. | none |
 | `futex` | `WAIT`, `WAKE`, their `_BITSET` forms, `REQUEUE`, `CMP_REQUEUE`, `WAKE_OP` (the second word changed with an atomic compare-and-swap); the priority-inheritance locks `LOCK_PI`, `LOCK_PI2`, `TRYLOCK_PI` and `UNLOCK_PI` (see futex, priority-inheriting); `WAIT_REQUEUE_PI` and `CMP_REQUEUE_PI` fail with `ENOSYS`, and `FUTEX_FD` too, as on every Linux since 2.6.26. | `__ulock_wait2`/`__ulock_wake` for shared futexes |
 | `futex_waitv` | Up to 128 32-bit futexes, private and shared, on `CLOCK_MONOTONIC` or `CLOCK_REALTIME`. | as `futex` |
 | `futex_wake`, `futex_wait`, `futex_requeue` | As `FUTEX_WAKE_BITSET`, `FUTEX_WAIT_BITSET` (an absolute timeout on the clock given) and `FUTEX_CMP_REQUEUE`, on 32-bit futexes (another size or NUMA `EINVAL`); a requeue's two futexes are both private or both shared (`EINVAL` otherwise). | as `futex` |
@@ -2643,11 +2539,11 @@ record. `clone`, `clone3`, `execve`, `execveat`, `exit`, `wait4` and
 | `prctl` | Name, capabilities, keepcaps, securebits, child subreaper, `no_new_privs`, THP choice (kept), speculation (reported unaffected; setting it `ENXIO`), seccomp, timer slack, dumpable, Yama's `PR_SET_PTRACER`, parent-death signal, anonymous memory's names (`PR_SET_VMA_ANON_NAME`, shown in `maps`), `PR_GET_TID_ADDRESS`, `PR_SET_MM` (below); `PR_PAC_RESET_KEYS` in the VM only (natively `EINVAL`); others `EINVAL`. | none |
 | `process_madvise` | The caller's own ranges as `madvise` takes them; another process's (with `CAP_SYS_NICE`, for a caller allowed to trace it) checked to be mapped, the hint given nothing to act on; only `MADV_WILLNEED`, `MADV_COLD`, `MADV_PAGEOUT` and `MADV_COLLAPSE` (`EINVAL` otherwise). | `madvise` for the caller's own |
 | `sched_setscheduler`, `sched_setparam`, `sched_getscheduler`, `sched_getparam`, `sched_setattr`, `sched_getattr`, `sched_get_priority_max`/`min`, `sched_rr_get_interval` | Kept per process in its record with Linux's checks, inherited (`SCHED_RESET_ON_FORK` honoured); the host schedules every thread alike. | none |
-| `sched_setaffinity`, `sched_getaffinity`, `getcpu` | The mask is checked (another user's process needs `CAP_SYS_NICE`) and kept in the process record of the process named (a thread names its process), where it and any other process read it, and a fork child inherits it; `getcpu` reports its first CPU, node 0 (macOS tells no thread the CPU it runs on). | `sysconf` (online CPUs) |
+| `sched_setaffinity`, `sched_getaffinity`, `getcpu` | The mask is checked (another user's process needs `CAP_SYS_NICE`) and kept per process (a thread names its process) in its record, which other processes read, and a fork child inherits it; `getcpu` reports its first CPU, node 0 (macOS tells no thread the CPU it runs on). | `sysconf` (online CPUs) |
 | `sched_yield` | The host's. | `sched_yield` |
-| `getpriority`, `setpriority` | Nice values per thread, as Linux keeps them: the main thread's is the process's, kept in its record and given to the host process (raising it only, as the host lets a user), another thread's kept for it in the process store, where any process sets and reads it by the thread's tid, a new thread starting with its creator's; Linux's checks and `RLIMIT_NICE`; `PRIO_USER`'s user as the caller's user namespace numbers it; a process fwe did not start gets the host's. | `setpriority`, `getpriority` |
-| `ioprio_get`, `ioprio_set` | Linux's checks of class and level (`CAP_SYS_NICE` for the real-time class); the caller's priority kept and reported, another process's accepted without a permission check, not kept: the host takes no I/O priority from fwe. | none |
-| `prlimit64`, `getrlimit`, `setrlimit` | `NOFILE` virtual, fwe's own limits in `rlimits.rs`, the rest the host's; each process publishes its limits in its record (at its start, at its fork from its parent's, and when they change), where another process's `prlimit` reads them (only of fwe's processes, `ESRCH` otherwise); one set on another process is left in its record and the process woken through its mailbox to take it up at its next system call. | `getrlimit`, `setrlimit` |
+| `getpriority`, `setpriority` | Nice values per thread, as Linux keeps them, in the process store, a new thread starting with its creator's; the main thread's given to the host process (raising it only, as the host lets a user); Linux's checks and `RLIMIT_NICE`; `PRIO_USER`'s user as the caller's user namespace numbers it; a process fwe did not start gets the host's. | `setpriority`, `getpriority` |
+| `ioprio_get`, `ioprio_set` | Linux's checks of class and level (`CAP_SYS_NICE` for the real-time class); the caller's priority kept and reported; another process's accepted, not checked or kept. | none |
+| `prlimit64`, `getrlimit`, `setrlimit` | `NOFILE` virtual, fwe's own limits in `rlimits.rs`, the rest the host's; each process publishes its limits in its record, where another's `prlimit` reads them (`ESRCH` for a process not fwe's); one set on another process is left in its record, which the process takes up at its next system call. | `getrlimit`, `setrlimit` |
 | `getrusage` | The host's usage; `RUSAGE_THREAD` the calling thread's own user and system time (the host's per-thread counts), with the process's largest resident size and no fault, switch or block counts (the host keeps those per process only). | `getrusage`, `thread_info` |
 | `pidfd_open`, `pidfd_getfd` | A process descriptor is a kqueue watching the process's exit, of any host process the caller's pid namespace shows; `pidfd_getfd` asks the target for the descriptor through its signal mailbox, so a process fwe did not start gives `EPERM`. | `kqueue`/`kevent`, `sendmsg`/`recvmsg` |
 | `process_mrelease` | 0 for a process on its way out (sent `SIGKILL` by an fwe process, exiting, or ended unreaped), `EINVAL` for one that is not; the host frees an ending process's memory itself. | `sysctl(KERN_PROC_PID)` for `P_WEXIT` |
@@ -2829,8 +2725,8 @@ that ended the wait is delivered, as with `rt_sigsuspend`.
   `epoll_ctl`.
 - Events a wait has taken reach the guest even if a further take to fill
   the guest's buffer is interrupted, so an edge-triggered event is never
-  lost (Go's runtime, interrupted by its own preemption signals, would
-  otherwise wait for ever on a pipe's end).
+  lost (Go's runtime, interrupted by its own preemption signals, relies
+  on it).
 - Cases the host does not report are looked at in slices: the read end of
   a named FIFO whose writers have gone, a pty master whose slave hung up,
   a mounts file, and a pipe smaller than the host's while it is full.
@@ -2842,11 +2738,9 @@ the answer is corrected where macOS's differs from Linux's:
 
 - macOS gives `POLLPRI` and `POLLRDBAND` to a regular file, to a pipe
   or a terminal holding data and to anything hung up, where Linux gives
-  `POLLPRI` only for a TCP socket's urgent data (NSPR takes it on its
-  pipe for an error, and Firefox's socket thread then remakes the pipe
-  for ever; readline's `select` of a terminal in its exceptional set
-  would count it twice), so fwe asks the host for neither and drops them
-  from its answer.
+  `POLLPRI` only for a TCP socket's urgent data (NSPR takes it on a pipe
+  for an error), so fwe asks the host for neither and drops them from
+  its answer.
 - The host's `poll` does not report urgent data, so while it waits the
   thread's kqueue watches each TCP socket asked for `POLLPRI` with
   `EVFILT_EXCEPT`/`NOTE_OOB` (as `epoll` does), and the wait ends when it
@@ -2864,12 +2758,11 @@ the answer is corrected where macOS's differs from Linux's:
   once each time, is looked at each millisecond instead.
 - macOS's `poll` watches a descriptor asked for neither reading nor
   writing (`POLLHUP`, `POLLRDHUP` alone, or nothing) with a one-shot read
-  filter, which data arriving fires and spends without an event asked
-  for: a hang-up after it never ends the wait (gVisor's file client waits
-  so on its gofer connection as its sandbox ends). Linux reports a hang-up
-  whatever was asked. While `ppoll` waits, the thread's kqueue watches each
-  such descriptor with a read filter cleared once taken, which data fires
-  once and a hang-up again, and the wait ends when one has hung up.
+  filter, which data arriving spends, so a hang-up after it never ends
+  the wait; Linux reports a hang-up whatever was asked (gVisor's file
+  client waits so). While `ppoll` waits, the thread's kqueue watches each
+  such descriptor with a read filter cleared once taken, and the wait
+  ends when one has hung up.
 - A hung-up FIFO with nothing left to read is not readable, and an
   eventfd that can be written is writable (its pipe's read end never is
   to the host).
@@ -2973,32 +2866,19 @@ message:
 | a file of fwe's store (a memfd, a tmpfs or `/dev/shm` file) | the same open file description of the same file, its offset and flags shared; a process of the host's (an X server: a peer that was no process of fwe's when the connection was made) is handed the shared memory object of the file's data instead, which it maps, writable only if the description allows writing: the file's first extent, which holds all of a file sized before it held data; one grown past it is refused (`EOPNOTSUPP`) |
 
 macOS collects sockets in flight that it finds no process can reach,
-emptying their data and the descriptors queued in them, and looks for
-references only in sockets that are themselves in flight; one collection
-runs whenever a Unix socket goes away. Linux collects only cycles no
-process can reach. So:
-
-- The sender holds the bundle's end until the message has left flight:
-  taken by its receiver, or disposed of with the receiver's socket, as a
-  message never read is on Linux, together with what it passed (a socket
-  passed that way closes, and its peer reads end of file: Chromium's
-  zygote sees the browser go so). A lifeline sent last in the message
-  tells the sender when
-  ([architecture.md](architecture.md#sockets-and-terminals)).
-  - A process forked meanwhile holds none of its parent's bundles.
-  - A sender that ends or changes program first moves the manifest of
-    each bundle not yet read into a record every fwe process sees, by the
-    bundle's host identity, where its receiver finds it; a bundle that
-    comes empty never reaches the guest.
-- A message that passes sockets always gets a bundle, which holds them
-  too: a socket passed and then closed by its sender (Firefox's fork
-  server's exec socket) would otherwise be emptied before its receiver
-  takes it. The receiver closes those extra references as it takes the
-  message, so its own close gives the socket's peer its end of file as on
-  Linux.
-- A peek (`MSG_PEEK`) of a message with descriptors gives its data and no
-  descriptors: macOS hands none out on a peek, and the receive that takes
-  the message gets them.
+emptying their data and the descriptors queued in them; Linux collects
+only cycles no process can reach. So the sender holds each message's
+bundle, which also holds every socket the message passes, until the
+message has left flight
+([architecture.md](architecture.md#sockets-and-terminals)): a socket
+passed and then closed by its sender (Firefox's fork server's exec
+socket) reaches its receiver whole, and a message never read is disposed
+of with the receiver's socket, as on Linux, together with what it passed
+(Chromium's zygote sees the browser go so). A sender that ends or changes
+program first leaves the manifests of its unread bundles in a record
+every fwe process sees. A peek (`MSG_PEEK`) of a message with descriptors
+gives its data and no descriptors: macOS hands none out on a peek, and
+the receive that takes the message gets them.
 
 An epoll descriptor (a kqueue) cannot be passed (`EINVAL`), nor can a
 receiver that is not an fwe process use a bundle (it sees two more
@@ -3087,12 +2967,11 @@ message as Linux does, and stops after urgent data.
 **`getsockopt(SO_PEERCRED)`**:
 
 - **Who:** the peer process from the host's `LOCAL_PEERPID` as the
-  connection is made (later it names the last process to use the peer's
-  socket, which can be a `fork` child gone since): its pid in the
-  caller's pid namespace, and its effective user and group ids as fwe
-  keeps them for it (what it set inside fwe), in the caller's user
-  namespace. A peer fwe did not start has its host ids as the guest sees
-  them ([Host identity](#host-identity-and-machine-state)).
+  connection is made (later it can name a `fork` child gone since): its
+  pid in the caller's pid namespace, and its effective user and group ids
+  as fwe keeps them, in the caller's user namespace. A peer fwe did not
+  start has its host ids as the guest sees them
+  ([Host identity](#host-identity-and-machine-state)).
 - **When:** the peer's as they were when the connection was made
   (`socketpair`, `connect`, `accept`), as Linux keeps them, outlasting
   the peer; a descriptor of the socket made by `dup`, kept through
@@ -3124,16 +3003,13 @@ what is sent, so fwe does.
   first, as Linux gives each message's sender: those given, else the
   sender's own, which an fwe sender attaches where the receiver would not
   know it, else the peer's as `SO_PEERCRED` gives them.
-- To know where to attach its own, a sender looks in a record every fwe
-  process sees, naming the sockets that asked and the processes that hold
-  each: a bound datagram socket by its address, any socket by its host
-  identity (its protocol control block, as `proc_pidfdinfo` gives it, the
-  same to every process, and each end of a connection the other's). It
-  attaches them to a datagram for an address in the record, and to
-  anything it sends on an end it did not make (a `fork` child's, or one
-  it was passed: the end's maker is what its peer took at the connection)
-  whose peer is in the record; such a socket's `write` then goes as a
-  `sendmsg`.
+- The sockets that asked are named in a record every fwe process sees (a
+  bound datagram socket by its address, any socket by its host identity,
+  `proc_pidfdinfo`'s protocol control block). A sender attaches its own
+  credentials to a datagram for an address in the record, and to what it
+  sends on an end it did not make (a `fork` child's, or one it was
+  passed) whose peer is in the record; such a socket's `write` then goes
+  as a `sendmsg`.
 - A netlink socket's credentials come from the kernel (all 0), and a
   datagram from a program fwe did not start has pid 0 and the overflow
   ids.
@@ -3495,43 +3371,18 @@ process dies of the signal (natively after a register and code dump under
 The terminal is the host's: the guest's standard descriptors are the
 terminal's host descriptors, and the line discipline is macOS's, set from
 the guest's `termios`. A key stroke that means a signal becomes a macOS
-signal to the foreground process group, which fwe relays as above.
-Ctrl-C, for each of the three things a guest can have chosen for
-`SIGINT` (the tty's line discipline is macOS's; "fwe process" is the
-guest's host process):
-
-```mermaid
-%%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
-sequenceDiagram
-    actor U as User
-    participant T as Terminal, tty
-    participant X as macOS kernel
-    participant F as fwe process
-    participant G as Guest handler
-    U->>T: Ctrl-C
-    T->>X: VINTR with ISIG set, so SIGINT to the foreground process group
-    alt guest has a SIGINT handler
-        X->>F: host SIGINT (2 on both)
-        F->>F: on_async records it with the host's siginfo (no sending process)
-        F->>G: frame built, at once if guest code ran, else as the interrupted read returns EINTR or reruns
-        G->>F: rt_sigreturn
-        F-->>G: interrupted code resumes
-    else guest left SIGINT at its default
-        X->>F: host SIGINT (fwe catches it for the default)
-        F->>F: deliver_pending, the default ends the process (VM torn down first)
-        F->>X: SIGINT reset to the host default and raised
-        X-->>T: the shell's wait sees death by SIGINT
-    else guest ignores SIGINT
-        X->>F: host SIGINT, caught all the same
-        F->>F: dropped as it lands (kept pending while the guest blocks it)
-    end
-```
+signal to the foreground process group, which fwe relays as any host
+signal ([Who acts on a signal](#who-acts-on-a-signal),
+[A host signal reaching a guest thread](#a-host-signal-reaching-a-guest-thread)):
+Ctrl-C enters a guest's `SIGINT` handler, ends a process that left the
+default (the shell's `wait` sees death by `SIGINT`), and is dropped by
+one that ignores it.
 
 #### Key strokes
 
 | On macOS | What fwe does | What the guest sees |
 |---|---|---|
-| Ctrl-C (`VINTR`, with `ISIG`): `SIGINT` to the foreground group | relayed (sequence above) | `SIGINT` |
+| Ctrl-C (`VINTR`, with `ISIG`): `SIGINT` to the foreground group | relayed (above) | `SIGINT` |
 | Ctrl-\\ (`VQUIT`): `SIGQUIT` | relayed; a default ends the process with the host `SIGQUIT` | `SIGQUIT`; a core file, as Linux writes one, if `RLIMIT_CORE` allows |
 | Ctrl-Z (`VSUSP`): `SIGTSTP` (18) | relayed as 20; a default stop is fwe's: the shell's child stops itself with the host `SIGTSTP`, its children of fwe's stop in fwe | `SIGTSTP`; the shell sees the job stopped by `SIGTSTP` |
 | `fg`/`bg`: `SIGCONT` (19) | caught: the host continues the shell's child, and every process of the job takes the guest's `SIGCONT`, which ends a stop of fwe's, a guest handler entered | `SIGCONT` (18) |

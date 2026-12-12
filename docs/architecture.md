@@ -53,109 +53,74 @@ flowchart TD
     nb --> abi
 ```
 
-- **The native backend's modules:** loader, rewrite, decode, prepare, jit,
-  gate, trap, threads, pool, stacks, process, quiesce, hwcap. **`hv`**
-  holds the VM, the vCPU loop, its memory and fork. Part of `crates/abi`
-  is generated.
 - **The kernel crate** does not depend on how guest code runs. A backend
   traps a guest system call, calls `Kernel::run_syscall` with the guest's
   registers, and serves the kernel through `fwe_kernel::Platform`:
   preparing code for execution, ending a thread or the process, setting
   how the host treats a signal and, for the VM, carrying out memory calls
   (`Platform::memory`).
-- **The backends:** the native one runs guest code in-process; the
-  hypervisor one runs the guest at EL0 in a Hypervisor.framework VM.
-  Which programs each runs, and why:
+- **The backends:** the native one (`crates/native`: loader, prepare,
+  rewrite, jit, gate, trap, threads, process, small for 4 KiB pages, and
+  others) runs guest code in-process; `hv` runs the guest at EL0 in a
+  Hypervisor.framework VM. Which programs each runs, and why:
   [linux-on-macos.md](linux-on-macos.md#which-binaries-run-where-and-why).
 - **Hosts:** the kernel, ELF and ABI crates build on any Unix (`libc`
   supplies host values; on Linux most translations are the identity), and
   CI runs their unit tests on Linux too. The backends, and so `fwe`, run
   only on macOS on Apple Silicon.
 - **Translation:** Linux values (errno, flags, clock ids, signals,
-  rlimits, ioctls) map to host values in `crates/kernel/src/host.rs`.
-  - `crates/abi` holds the Linux side; `tools/gen-abi.py` generates system
-    call numbers and errno values from the UAPI headers.
-  - A host errno is a `host::HostErrno`: it reaches the guest only through
-    `.linux()` and compares only with a host constant (`.is(libc::E…)`),
-    so a host number is never returned as Linux's.
+  rlimits, ioctls) map to host values in `crates/kernel/src/host.rs`;
+  `crates/abi` holds the Linux side, partly generated from the UAPI
+  headers by `tools/gen-abi.py`. A host errno is a `host::HostErrno`: it
+  reaches the guest only through `.linux()` and compares only with a host
+  constant (`.is(libc::E…)`), so a host number is never returned as
+  Linux's.
 
 ### Userlands and root filesystems
 
-A userland (`crates/fwe/src/userland.rs`) is a directory holding a root
-filesystem (`NAME/`), its configuration (`fwe.toml`, a subset of TOML
-fwe parses itself: `image`, `root`, `cwd`, `path` and `[env]`, anything
-else refused), fwe's records (`state/`) and its logs (`logs/`).
-`fwe -r DIR` makes a missing or empty `DIR` named `debian` or `alpine` a
-userland of that distribution's image, makes a root an earlier fwe
-pulled there a userland as `fwe --pull` does (of the image fwe recorded
-on it, else the one its name names), and refuses a directory of other
-files. `fwe -r DIR [COMMAND]` runs a session in it:
+What a userland is and how a session in one starts (its program, its
+environment, `fwe.toml`'s keys) is in the
+[user guide](user-guide.md#a-linux-userland). The code:
 
-- **the program:** a name looked up in the session's `PATH` in the root,
-  a path of the root's, a command line (one argument with a space) for
-  its `/bin/sh -c`, or with no command the root user's login shell
-  (`argv[0]` `-sh`, as `login` starts one);
-- **the environment:** built afresh, not fwe's: the root user's account
-  from the root's `/etc/passwd`, Linux's default `PATH`, `LANG=C.UTF-8`,
-  the Mac's `TERM` and `COLORTERM`, `[env]`, then `-e`'s, and the
-  display's and sound server's names as fwe hands them to any guest;
-- **the directory:** `cwd`, else the user's home;
-- **its trace:** `--strace` writes to `logs/strace` unless
-  `--strace-file` names a file.
-
-`fwe -r ~/debian` and `fwe -r ~/alpine` make their userland from
-Debian's and Alpine's current images the first time. `--root DIR` stays
-the bare form: `DIR` is the root, the program a path on the Mac, and the
-environment fwe's.
-
-`fwe --pull IMAGE DIR` (`crates/fwe/src/pull.rs`) makes userland `DIR`
-(its root named after it) where `DIR` is missing or empty, updates its
-root where it is one, and first makes a userland of a root an earlier
-fwe pulled into `DIR` itself (its files moved into `DIR/NAME`). It:
-
-- fetches the image's linux/arm64 variant from its registry (`curl`, with
-  an anonymous token where asked);
-- checks each layer's SHA-256 digest and unpacks the layers in order with
-  the host's `tar`, applying whiteouts;
-- reads from the layers' headers (`crates/fwe/src/tarlist.rs`) what an
-  unprivileged unpacking loses, and keeps it as fwe keeps it for the
-  guest: owners other than root (`org.fwe.owner`), set-ID bits and modes
-  that deny the owner (`org.fwe.mode`). Every file gets the user's group,
-  which the guest sees as root's;
-- on a case-insensitive volume, keeps the first of names that differ
-  only in case and notes the others;
-- writes `/etc/resolv.conf` with the host's name servers, and `/etc/hosts`
-  where the image has none, as a container runtime does;
-- records the image in the userland's `state/image` (its name and
-  layers' digests; an earlier fwe kept it as the root's `org.fwe.image`
-  attribute, which a pull moves there). Pulling into a userland updates
-  its root: nothing changes when the layers are the same, otherwise the
-  new image is made beside the root and put in its place. A root with no
-  record, pulled before fwe kept one, is known by its `etc/os-release`
-  and replaced; any other directory with files is refused;
-- keeps layers by digest in `~/Library/Caches/fwe/layers`, so an update
-  downloads only new ones, and removes a layer once no userland's record
+- **`crates/fwe/src/userland.rs`** reads `fwe.toml` (a subset of TOML fwe
+  parses itself), builds the session's environment afresh and keeps
+  fwe's records in `state/` and its logs in `logs/`. `--root DIR` is the
+  bare form: `DIR` is the root, the program a path on the Mac, the
+  environment fwe's.
+- **`fwe --pull IMAGE DIR`** (`crates/fwe/src/pull.rs`) fetches the
+  image's linux/arm64 variant with `curl` (an anonymous token where the
+  registry asks), checks each layer's SHA-256 digest and unpacks the
+  layers in order with the host's `tar`, applying whiteouts.
+- **What an unprivileged unpacking loses** is read from the layers'
+  headers (`crates/fwe/src/tarlist.rs`) and kept as fwe keeps it for the
+  guest: owners other than root in `org.fwe.owner`, set-ID bits and modes
+  that deny the owner in `org.fwe.mode`. Every file gets the user's
+  group, which the guest sees as root's.
+- **The image record** is `state/image` (the image's name and its layers'
+  digests); a root that carries the record as its `org.fwe.image`
+  attribute has it moved there. An update with the same layers changes
+  nothing; otherwise the new image is made beside the root and put in its
+  place.
+- **Layers** are kept by digest in `~/Library/Caches/fwe/layers`, so an
+  update downloads only new ones; a layer goes once no userland's record
   names it.
 
 ### Programs in gVisor
 
 `--gvisor`, `--runsc` and `--runsc-patched` (`crates/fwe/src/gvisor.rs`)
-run `runsc do` with the program:
+run `runsc do` with the program; which build each backend runs and where
+it comes from is in the [user guide](user-guide.md#programs-in-gvisor).
+The archive is fetched with `curl`, its SHA-256 checked against the
+release's list, unpacked into the user's cache and put in place whole.
 
-- **The build** is chosen by the backend: upstream runsc runs on 4 KiB
-  pages only, so in the VM; the 16 KiB port runs natively.
-- **Its source** is `FWE_GVISOR` or fwe's release of its version (`curl`;
-  the archive's SHA-256 checked against the release's list, unpacked into
-  the user's cache and put in place whole).
-- **The guest sees it** read-only at `/.fwe-gvisor`
-  (`Options::bind_read_only`, `Fs::bind_host_read_only`): a mount of the
-  host directory in a copy of the rootfs's mount namespace, so other runs
-  on the same root do not see it.
-- **The mount point is a name in `/`,** which needs no directory in the
-  root, as a path crosses into a mount by its name. A point below a
-  directory the root lacks is refused, as Linux's `mount` refuses it, so
-  each name on the way is one a walk finds (runsc resolves its own path
-  name by name to find its Sentry beside it).
+The guest sees the build read-only at `/.fwe-gvisor`
+(`Options::bind_read_only`, `Fs::bind_host_read_only`): a mount of the
+host directory in a copy of the rootfs's mount namespace, so other runs
+on the same root do not see it. The point is a name in `/`, which needs
+no directory in the root: a path crosses into a mount by its name. A
+point below a directory the root lacks is refused, as Linux's `mount`
+refuses it, so each name on the way is one a walk finds (runsc resolves
+its own path name by name to find its Sentry beside it).
 
 ## System calls
 
@@ -228,10 +193,9 @@ A bad pointer argument MUST fail the call with `EFAULT`, not crash fwe.
 
 - Every kernel access to guest memory goes through
   `crates/kernel/src/uaccess.rs` (typed values, strings, string arrays,
-  byte ranges).
-- The copies run in a small assembly routine. When one faults, the
-  backend's fault handler resumes it at a recovery point (Linux's
-  exception-table scheme) and the call fails with `EFAULT`.
+  byte ranges). The copies run in a small assembly routine; when one
+  faults, the backend's fault handler resumes it at a recovery point
+  (Linux's exception-table scheme) and the call fails with `EFAULT`.
 - A pointer handed straight to a host call is checked by the host.
 - The macOS C library functions that work in user space
   (`clock_gettime`, `gettimeofday`, `nanosleep`) write to fwe's memory and
@@ -239,61 +203,59 @@ A bad pointer argument MUST fail the call with `EFAULT`, not crash fwe.
 - In the VM, every guest pointer is checked against the guest's mappings
   (`set_validator`) and translated (`g2h`, `host_arg`)
   ([linux-on-macos.md](linux-on-macos.md#pages-and-translation)).
-- Natively with 4 KiB pages ([4 KiB pages](#4-kib-pages)), too: there the
-  kernel translates the pointer arguments of the calls it runs itself
-  (`uaccess::args_for_host`, which `translate_args` turns on), with the
-  VM's table of which arguments are pointers, and fails a buffer the host
-  is given whole that the guest could not access so with `EFAULT`.
+- Natively with [4 KiB pages](#4-kib-pages), the kernel translates the
+  pointer arguments of the calls it runs itself (`uaccess::args_for_host`,
+  turned on by `translate_args`) with the VM's table of which arguments
+  are pointers, and fails with `EFAULT` a buffer handed to the host whole
+  that the guest could not access.
 
 ### Tracing
 
+How to trace a program is in the
+[user guide](user-guide.md#seeing-what-a-program-does). What each mode
+records:
+
 - **`--strace`** prints to standard error each call with its arguments
   (paths and names as strings) and result, and the backend's notes (what
-  was loaded and prepared). **`--strace=failures`** prints only failing
-  calls and the notes, cheap enough to keep a run's timing;
-  **`--strace=NAME,...`** prints every call of the calls named, with
-  `failures` among them the failing calls as well. A Unix socket's
-  `sendmsg`, `recvmsg`, `sendto` and `recvfrom` name the socket's host
-  identity and its peer's, which the other end's calls show the other way
-  round, and an `epoll_pwait` the events it returned. Under any of them,
-  an `exit_group` with a status other than 0 is printed with where it was
-  called from: `pc`, `lr` and the frame records' return addresses, each
-  as a mapping and an offset in it.
-- **Fault reports:** under either, a guest fault that ends its process is
-  reported: where it was, the registers, the code there, and why no
-  handler took it (the signal's action, whether the thread blocks it, its
-  alternate stack). A fault in fwe's own code is reported traced or not:
-  its signal, `pc`, address and syndrome, written without allocating.
+  was loaded and prepared). `--strace=failures` prints only failing calls
+  and the notes, cheap enough to keep a run's timing; `--strace=NAME,...`
+  prints every call named, and with `failures` among them the failing
+  calls too. A Unix socket's `sendmsg`, `recvmsg`, `sendto` and
+  `recvfrom` name the socket's host identity and its peer's, and an
+  `epoll_pwait` the events it returned. An `exit_group` with a status
+  other than 0 is printed with where it was called from: `pc`, `lr` and
+  the frame records' return addresses, each as a mapping and an offset.
+- **Fault reports:** under any of them, a guest fault that ends its
+  process is reported: where it was, the registers, the code there, and
+  why no handler took it (the signal's action, whether the thread blocks
+  it, its alternate stack). A fault in fwe's own code is reported traced
+  or not: its signal, `pc`, address and syndrome, written without
+  allocating.
 - **`--strace-file=PATH`** appends the trace of every process of the run
-  to `PATH`, each line naming its process, the time of day (UTC), as a
-  program's own log has it, and the guest thread (`t` and its id). A fault's report goes there as
-  well as to standard error, which can lead nowhere (a sandbox stub's).
-  Without `--strace` it holds fwe's notes only, among them a file's times
-  around each read whose access time fwe keeps or sets, and at the close
-  of one opened with `O_NOATIME`.
-- **`FWE_TIMING=1`** prints to standard error:
-  - how long each phase of a start, an `execve`, a `fork` (in parent and
-    child) and a `wait` took, and the page faults each took (in a fork's
-    child every page touched is one; in the parent every page written
-    while the child lives);
-  - as a process exits: its system calls by number with their time and
-    the longest single call of each, the waits for the kernel lock, the
-    host signals it took, the traps among them by what they were for, and
-    the fault signals by what fwe made of each (an `x18` group run again,
-    a first run of code, a fetch of translated code, a page copied, a
-    stack grown, the guest's own, and others) with their total and
-    longest time.
+  to `PATH`, each line naming its process, the time of day (UTC) and the
+  guest thread (`t` and its id). A fault's report goes there as well as
+  to standard error, which can lead nowhere (a sandbox stub's). Without
+  `--strace` it holds fwe's notes only, among them a file's times around
+  each read whose access time fwe keeps or sets, and at the close of one
+  opened with `O_NOATIME`.
+- **`FWE_TIMING=1`** prints to standard error how long each phase of a
+  start, an `execve`, a `fork` (parent and child) and a `wait` took, with
+  the page faults each took; and as a process exits, its system calls by
+  number with their time and longest call, the waits for the kernel lock,
+  the host signals it took, the traps by purpose, and the fault signals by
+  what fwe made of each (an `x18` group run again, a first run of code, a
+  fetch of translated code, a page copied, a stack grown, the guest's
+  own) with their total and longest time.
 - All are passed on across `execve` and `fork`. A failed code preparation
   is noted with its reason (no room for stubs, say), and the guest gets
   `ENOMEM`.
 
 ## Native backend
 
-The native backend (`crates/native`) runs guest code in the fwe process.
-It holds the loader, the code preparation that rewrites guest
-instructions, the system-call gate, the trap handlers that turn host
-signals into system calls, signals and faults for the guest, and the
-machinery for threads and `fork`.
+The native backend (`crates/native`) runs guest code in the fwe process:
+the loader, the code preparation that rewrites guest instructions, the
+system-call gate, the trap handlers that turn host signals into system
+calls, signals and faults for the guest, and threads and `fork`.
 
 ### Loading
 
@@ -302,9 +264,9 @@ for each `PT_LOAD` segment, either copies it in writable, rewrites its
 code and sets the final protections, or maps its kept image
 ([Kept preparation and images](#kept-preparation-and-images)). A 16 KiB
 host page shared by several segments gets the union of their protections.
-The program's file is mapped, private and read-only, not read
-(`fs::ProgramBytes`): a start from a kept image touches its headers
-alone. A file fwe keeps in memory (a tmpfs's, a memfd's) is read.
+The program's file is mapped private and read-only, not read
+(`fs::ProgramBytes`), so a start from a kept image touches only its
+headers; a file fwe keeps in memory (a tmpfs's, a memfd's) is read.
 
 The layout:
 
@@ -324,34 +286,31 @@ The layout:
 Around the load:
 
 - **Scripts:** `execve` of a script runs its `#!` interpreter
-  (`Kernel::exec_target`) in either backend, so no shell is needed. A
+  (`Kernel::exec_target`) in either backend, so no shell is needed; a
   script given to fwe itself does the same (`script_target`), its
   interpreter found in the root.
-- **The auxiliary vector's ids** and `AT_SECURE` are the guest's, as the
+- **The auxiliary vector's ids** and `AT_SECURE` are the guest's as the
   exec leaves them (`AuxIds`): the kernel computes them before an in-place
   `execve` loads the program, and a re-executed fwe reads them from its
-  exec state before its kernel exists, in either backend.
-- **Checks before an `execve`:**
-  - A native program is checked first (an arm64 ELF that fits the address
-    space, with a dynamic linker that exists and is
-    position-independent), whether it is loaded in place or by a
-    re-executed fwe, so a bad one fails with the caller intact.
-  - A program for the VM is checked only for being an ELF file before the
-    host `execve`, so a later failure ends the process.
-  - The program is read through the descriptor its permission checks were
-    made on (`Kernel::exec_file`): whole when loaded in place; when a
-    re-executed fwe loads it, only as far as its checks need
-    (`ProgramFile::head`: the ELF header, the program headers and the
-    dynamic linker's path; the whole of a non-PIE program linked below
-    4 GiB, whose move depends on its relocations). The dynamic linker's
-    check reads its head too.
+  exec state before its kernel exists.
+- **Checks before an `execve`:** a native program is checked first (an
+  arm64 ELF that fits the address space, with a dynamic linker that
+  exists and is position-independent), loaded in place or by a
+  re-executed fwe, so a bad one fails with the caller intact. A program
+  for the VM is checked only for being an ELF file before the host
+  `execve`, so a later failure ends the process. The program is read
+  through the descriptor its permission checks were made on
+  (`Kernel::exec_file`): whole when loaded in place; by a re-executed fwe
+  only as far as its checks need (`ProgramFile::head`: the ELF header,
+  the program headers and the dynamic linker's path; the whole of a
+  non-PIE program linked below 4 GiB, whose move depends on its
+  relocations).
 - **Busy programs** (`crates/kernel/src/textbusy.rs`): a page every fwe
   process maps holds each process's program and a ring of files recently
-  opened for writing.
-  - Opening a running program's file to write fails with `ETXTBSY`, as
-    does running a file some process holds open to write (confirmed by
-    the host).
-  - A writer whose ring entry a later open overwrote goes unseen.
+  opened for writing. Opening a running program's file to write fails
+  with `ETXTBSY`, as does running a file some process holds open to write
+  (confirmed by the host). A writer whose ring entry a later open
+  overwrote goes unseen.
 - **`argv[0]`:** a program given by a host path inside the rootfs gets its
   guest path as `argv[0]` and `AT_EXECFN` (Python finds its installation
   so); `--argv0` overrides it.
@@ -367,99 +326,74 @@ whenever a file's code or anonymous memory is mapped executable (`mmap`,
 the loader, in `crates/kernel/src/mm.rs`), passing the code ranges it
 knows from the file's sections and unwind table. The pieces:
 
-- **Scanning** (`crates/native/src/rewrite.rs`): a range is scanned word
-  by word for the sites, and the scan builds each site's stub. The sites:
-  - each `svc`, made a `brk #0x4c58` trap in place, so it stays a system
-    call where no stub can be placed;
-  - each thread-pointer access;
-  - each instruction naming `x18`. A word with no 18 in any register field
-    (bits 0, 5, 10 and 16), nearly every one, is passed over without
-    decoding.
+- **Scanning** (`crates/native/src/rewrite.rs`) goes word by word and
+  builds each site's stub: each `svc` is made a `brk #0x4c58` trap in
+  place, so it stays a system call where no stub can be placed; each
+  thread-pointer access and each instruction naming `x18` gets a stub. A
+  word with no 18 in any register field (bits 0, 5, 10 and 16), nearly
+  every one, is passed over without decoding.
 - **Decoding** (`crates/native/src/decode.rs`): an instruction naming
   `x18` is decoded so the stub can substitute a scratch register or
   rebuild a PC-relative or branch form; `sp` stays as it is. The forms
   decoded apart (`casp`, writeback onto `sp`, `sp` written from `x18`)
   are found here.
-- **Placing stubs** (`crates/native/src/prepare.rs`):
-  - Sites are grouped so one stub region reaches each group (at most a
-    quarter of the branch range apart).
-  - The region comes from the loader's arena or is reserved near the code,
-    mapped with fwe's memory tag (241, "Memory Tag 241" in `vmmap`, which
-    the benchmarks count as fwe's).
-  - The stubs are written, each site pointed at its stub, and the
-    instruction cache invalidated.
+- **Placing stubs** (`crates/native/src/prepare.rs`): sites are grouped
+  so one stub region reaches each group (at most a quarter of the branch
+  range apart). The region comes from the loader's arena or is reserved
+  near the code, mapped with fwe's memory tag (241, "Memory Tag 241" in
+  `vmmap`, which the benchmarks count as fwe's). The stubs are written,
+  each site pointed at its stub, and the instruction cache invalidated.
 - **Keeping stub regions reachable** (`crates/kernel/src/mm.rs`):
   - A mapping the guest leaves to fwe goes in the first free place of the
     guest's room from just past 4 TiB up (`room::take`), above the
     program, its break and the host's window. Mappings so fill upwards
-    with free space past the latest; in the gaps below, a library's code
+    with free space past the latest; in gaps below, a library's code
     could find no stub region in reach.
   - Code mapped without a fixed address that still finds none is mapped
     again where there is room.
-  - A large mapping (64 MiB or more) that can hold code is placed with
-    room on both sides, since code longer than a branch reaches has sites
-    that reach only room below it. Such a mapping is a file's, an
-    inaccessible one (a library's span is reserved before its code is
-    mapped over it), or an executable one.
+  - A large mapping (64 MiB or more) that can hold code (a file's, an
+    inaccessible one reserving a library's span, or an executable one) is
+    placed with room on both sides: code longer than a branch reaches has
+    sites that reach only room below it.
   - Large data (a heap, an arena) fills upwards with the rest: adjacent
     mappings are one host region, and a host fork's cost grows with the
     regions.
 - **Registers kept in TSD slots:** stubs, the gates and translations keep
   the registers they borrow in three scratch slots of the host thread's
   TSD (`scratch_slots` in `crates/native/src/lib.rs`), never below the
-  program's `sp`, which is the program's.
-  - The first slot is reached through `x18` in a group (`rewrite::TSD18`).
-  - A fault on an access through `x18` below 4 GiB, where macOS zeroed it
-    entering its kernel, starts the group again from its `mrs`
-    (`x18_restart` in `crates/native/src/trap.rs`, `rewrite::restart_at`,
-    `gate::restart` for the gates' first words).
+  program's `sp`. The first slot is reached through `x18` in a group
+  (`rewrite::TSD18`). A fault on an access through `x18` below 4 GiB,
+  where macOS zeroed it entering its kernel, starts the group again from
+  its `mrs` (`x18_restart` in `crates/native/src/trap.rs`,
+  `rewrite::restart_at`, `gate::restart` for the gates' first words).
 - **Faults and signals in stubs:** a thread stopped in a stub is shown as
-  the program is (`prepare::stub_to_guest`, `rewrite::to_guest`).
-  - The stub's slot (each stub has one of `STUB_WORDS` words from its
-    region's start) gives the site by its branch back.
-  - Before the stub's instruction (`rewrite::main_of`) the thread is at
-    its site, each register the stub kept and has not taken back read
-    from its slot (`rewrite::undo`).
-  - After it, the rest of the stub is carried out on its registers
-    (`rewrite::step`) and the thread is past the site.
-  - Translations do the same with the words they hold.
-  - Every delivery goes through this (`trap::to_program`), including a
-    signal that came while a handler ran (`trap::settle`): an `mrs`
-    emulated in a stub leaves the thread in it.
+  the program is (`prepare::stub_to_guest`, `rewrite::to_guest`). The
+  stub's slot (each stub has one of `STUB_WORDS` words from its region's
+  start) gives the site by its branch back. Before the stub's instruction
+  (`rewrite::main_of`) the thread is at its site, each register the stub
+  kept and has not taken back read from its slot (`rewrite::undo`); after
+  it, the rest of the stub is carried out on its registers
+  (`rewrite::step`) and the thread is past the site. Translations do the
+  same with the words they hold. Every delivery goes through this
+  (`trap::to_program`), including a signal that came while a handler ran
+  (`trap::settle`): an `mrs` emulated in a stub leaves the thread in it.
 - **The guest's `x18`:** the trap handler reads it into `Regs` and writes
-  it back on return. Correctness never depends on the host preserving
+  it back on return; correctness never depends on the host preserving
   `x18`. macOS 26.4's custom-`x18` ABI is only probed
-  (`fwe --host-info`), not used: switching it at every trap costs two
-  host calls, one of which could hang.
+  (`fwe --host-info`): switching it at every trap costs two host calls,
+  one of which can hang.
 
 ### Code made executable at run time
 
 Where the backend translates such code (`Platform::translates_jit`, the
-native one), code made executable after it was mapped (`mprotect` adding
-`PROT_EXEC`, or mapped writable and executable) is not prepared:
-
-- It is handed over (`Platform::jit_code`) and mapped on the host
-  readable and never executable.
-- `jit_changed` tells the backend when it is unmapped, mapped over, moved
-  or given other protections; `jit_mapped`, of every new mapping or
-  protection change.
-- Code that was executable and has not been written since, made
-  executable again (glibc's dynamic linker adds `PROT_BTI` to every object
-  built for it), runs as prepared.
-
-`crates/native/src/jit.rs` runs such code by translation into fwe's code
-cache, never changing the program's memory or letting the host execute
-it:
-
-- a fetch from it faults and the block is translated (`jit::enter`);
-- ways out go through the exit gate (`gate::fwe_exit_gate`) and are
-  linked;
-- indirect branches look their targets up in a table at 2^45;
-- the program's `ic ivau` drops the translations of the line it flushes
-  whose words changed (`jit::flushed`).
-
-Why, how each part works, what it costs and how other translators
-compare: [jit.md](jit.md).
+native one), code made executable after it was mapped is not prepared:
+it is handed over (`Platform::jit_code`), mapped on the host readable and
+never executable, and run by translation into fwe's code cache
+(`crates/native/src/jit.rs`); `jit_changed` and `jit_mapped` tell the
+backend of later changes to it. Code executable already and unwritten
+since, made executable again (glibc's dynamic linker adds `PROT_BTI` to
+every object built for it), runs as prepared. How the translation works,
+what it costs and how other translators compare: [jit.md](jit.md).
 
 ### Kept preparation and images
 
@@ -484,47 +418,39 @@ flowchart TD
 
 - **Records** (`crates/kernel/src/prepcache.rs`) live in fwe's private
   directory, keyed by a file's identity (device, inode, size, and
-  modification and change times). Each holds:
-  - the file's sections' and unwind table's code ranges;
-  - for each mapped code range of 64 KiB or more, the words the scan
-    rewrote or found sites at, with their old values.
-
-  A later mapping of that range replays them (`rewrite::replay`), touching
-  only the pages that hold them, after checking each word is unchanged
-  (scanning again if not). The loader keeps the same for the program and
-  its dynamic linker, with their stub space size.
-- **Images:** a mapping of a file's code (a library a dynamic linker
-  maps), and the program and dynamic linker fwe's loader loads, are also
-  kept as their pages as preparation left them, in a file beside the
-  record (`prepcache::store_image`), with where their stub regions were
-  (as offsets) and the sites each serves.
-  - A later mapping of the same range of the same file maps the image in
-    its place (`Platform::map_image` in `crates/native/src/prepare.rs`;
-    the loader's `map_load_image`, its stubs back in the arena), writable,
-    then given its protections (macOS maps no file executable at once).
-  - Its pages are the host's cached ones, shared by every process and
-    never copied; only the stubs are written for the process (they name
-    its gate and slots).
-  - Where a stub region's place is taken, the mapping is prepared from the
-    record instead.
-  - The process that makes an image writes every word at once.
-- **Lazy writes** (`crates/kernel/src/lazycode.rs`), for code with no image
-  being made:
-  - The stubs are written as it is mapped, but the words its pages owe
-    (branches to stubs, system calls made traps) are kept aside and those
-    pages mapped readable, not executable.
-  - The first instruction fetch there faults (on the instruction's own
-    page). Under a lock, the handler writes the page (each word only if
-    unchanged), with up to eight owed pages each way of the same
-    protections, and gives them the guest's protections; another thread
-    that faulted meanwhile finds the page written.
-  - A page made writable, or moved by `mremap`, has its words written
-    first.
-  - A large library is mostly never run: clang's `libLLVM` has sites on
-    2,081 of its 5,927 code pages, most never reached by a compile.
-  - The pages a run wrote are added to the record as the process ends
-    (`prepare::keep_hot`), and the next start writes those as it prepares
-    the range.
+  modification and change times). Each holds the file's sections' and
+  unwind table's code ranges and, for each mapped code range of 64 KiB or
+  more, the words the scan rewrote or found sites at, with their old
+  values. A later mapping of that range replays them (`rewrite::replay`),
+  touching only the pages that hold them, after checking each word is
+  unchanged (scanning again if not). The loader keeps the same for the
+  program and its dynamic linker, with their stub space size.
+- **Images:** a mapping of a file's code, and the program and dynamic
+  linker fwe's loader loads, are also kept as their pages as preparation
+  left them, in a file beside the record (`prepcache::store_image`), with
+  where their stub regions were (as offsets) and the sites each serves.
+  A later mapping of the same range of the same file maps the image in
+  its place (`Platform::map_image` in `crates/native/src/prepare.rs`;
+  the loader's `map_load_image`, its stubs back in the arena), writable,
+  then given its protections (macOS maps no file executable at once). Its
+  pages are the host's cached ones, shared by every process and never
+  copied; only the stubs, which name the process's gate and slots, are
+  written. Where a stub region's place is taken, the mapping is prepared
+  from the record instead. The process that makes an image writes every
+  word at once.
+- **Lazy writes** (`crates/kernel/src/lazycode.rs`), for code with no
+  image being made: the stubs are written as it is mapped, but the words
+  its pages owe (branches to stubs, system calls made traps) are kept
+  aside and those pages mapped readable, not executable. The first
+  instruction fetch there faults; under a lock, the handler writes the
+  page (each word only if unchanged) with up to eight owed pages each way
+  of the same protections, and gives them the guest's protections;
+  another thread that faulted meanwhile finds the page written. A page
+  made writable, or moved by `mremap`, has its words written first. A
+  large library is mostly never run: clang's `libLLVM` has sites on 2,081
+  of its 5,927 code pages, most never reached by a compile. The pages a
+  run wrote join the record as the process ends (`prepare::keep_hot`),
+  and the next start writes those as it prepares the range.
 - **Collection:** `shared::collect` removes records and images older than
   30 days, and an image once its file is gone or changed (found by device
   and inode through `/.vol`).
@@ -551,10 +477,10 @@ whose cause went meanwhile would run on without fwe's fault handler.
 
 The mask in a handler:
 
-- A handler is entered with every signal blocked.
-- For a system call it unblocks the guest's signals while the call runs,
-  so a wait can be interrupted, and blocks them again before returning;
-  the return restores the guest's mask.
+- A handler is entered with every signal blocked. For a system call it
+  unblocks the guest's signals while the call runs, so a wait can be
+  interrupted, and blocks them again before returning; the return
+  restores the guest's mask.
 - A call that neither waits nor touches guest memory (`getpid`, `brk`,
   `mmap` and the like, outside `--strace`) runs with them blocked, two
   host calls fewer; a signal arriving meanwhile is delivered as the
@@ -579,15 +505,14 @@ program, or of one, starts a fresh fwe.
   with its protection and backing (fwe's private memory, or a shared
   mapping's descriptor and offset), under one lock, `MEM`. The kernel's
   memory calls come to it through `Platform::memory`, as the VM's do,
-  and the kernel records them for `/proc` as it does any backend's.
+  and the kernel records them for `/proc` as for any backend.
 - **The host's pages** are made from the record after each change: a
   host page's memory (`mach_vm_remap`-ed shared memory, or fwe's own
   anonymous memory, contents copied in when its parts held different
   memories), its protection (the parts' strictest, never executable;
-  none while an exclusive pair to a page of read-only and writable
-  parts is under way, `Mem::exclusive`),
-  and its second view at `MIRROR` above (`mach_vm_remap` of the same
-  memory, inheritance none).
+  none while an exclusive pair to a page of read-only and writable parts
+  is under way, `Mem::exclusive`), and its second view at `MIRROR` above
+  (`mach_vm_remap` of the same memory, inheritance none).
 - **Faults** in a host page whose protection is stricter than its part's
   are completed by `small::fault` with `crate::memop` on the second view,
   from `on_fault` after the translator's own check. One taken while
@@ -636,24 +561,22 @@ flowchart TD
 ```
 
 - **State:** each guest thread has a block and a 1 MiB gate stack, mapped
-  as it first enters guest code (`trap::prepare_guest_entry`). A TSD slot
-  points to the block. A forked child keeps its copy. The block holds:
-  - the guest's `Regs` and the stub's return address;
-  - an `active` flag and a count of signals recorded for it;
-  - its `quiesce` slot, marked as the call leaves and re-enters guest
-    code.
-- **Thread pool** (`crates/native/src/pool.rs`):
-  - A thread that ends through the gate leaves its host thread waiting,
-    every host signal blocked, for the next `clone` (up to sixteen wait).
-  - The new thread runs on it, with its block, stacks and every
-    per-thread state of the kernel and backend reset as for a new host
-    thread (`fwe_kernel::thread_reused`).
-  - A host thread that ends returns its gate and signal stacks
-    (`crates/native/src/stacks.rs`); a new one takes a pair whose thread
-    has gone (its Mach thread port is dead) before mapping new ones.
+  as it first enters guest code (`trap::prepare_guest_entry`); a TSD slot
+  points to the block, and a forked child keeps its copy. The block holds
+  the guest's `Regs` and the stub's return address, an `active` flag, a
+  count of signals recorded for it, and its `quiesce` slot, marked as the
+  call leaves and re-enters guest code.
+- **Thread pool** (`crates/native/src/pool.rs`): a thread that ends
+  through the gate leaves its host thread waiting, every host signal
+  blocked, for the next `clone` (up to sixteen wait). The new thread runs
+  on it with its block, stacks and every per-thread state of the kernel
+  and backend reset as for a new host thread (`fwe_kernel::thread_reused`).
+  A host thread that ends returns its gate and signal stacks
+  (`crates/native/src/stacks.rs`); a new one takes a pair whose thread
+  has gone (its Mach thread port is dead) before mapping new ones.
 - **The mask:** guest code runs under the host mask its guest mask calls
-  for, and so does the call. A call that changes the guest's mask sets the
-  host thread's to match before the gate returns.
+  for, and so does the call. A call that changes the guest's mask sets
+  the host thread's to match before the gate returns.
 - **Plain calls only:** the Rust half (`trap::fwe_gate_call`) runs a call
   through `Kernel::run_syscall` or `fwe_kernel::blocking_syscall`, as the
   trap does.
@@ -663,29 +586,28 @@ flowchart TD
     runs its own way (`execve`, `pidfd_getfd`, `rt_sigtimedwait`).
   - An untraced thread's `clone`/`clone3` makes the thread, or the
     process, from the block's registers. A fork's child goes into the
-    program from inside the call, its block no longer active; only the
-    parent returns through the gate. A thread's `exit` ends it with every
-    host signal blocked.
+    program from inside the call, its block inactive; only the parent
+    returns through the gate. A thread's `exit` ends it with every host
+    signal blocked.
   - `wait4`, `waitid` and the IPC waits wait without the kernel lock, as
     the trap runs them.
   - The gate returns straight to the guest only when the call changed
     nothing but `x0` and the mask and nothing is to be delivered.
-  - After an `rt_sigreturn` with nothing to deliver, the program goes on
-    where the frame says by translation (`jit::resume`): the gate leaves
+  - After an `rt_sigreturn` with nothing to deliver, the gate leaves
     through the exit gate's way out (`fwe_exit_gate_out`) into the
-    translation of that place, which runs until its function returns to
-    code that runs as it is. A place first returned to goes through the
-    trap once; one returned to again is translated.
+    translation of the place the frame names (`jit::resume`), which runs
+    until its function returns to code that runs as it is. A place first
+    returned to goes through the trap once; one returned to again is
+    translated.
   - Otherwise it takes the trap (`brk #0x4c5a`), whose handler installs
     the block's state and delivers what is pending.
 - **Signals:** a host signal is taken at once only where the thread is in
   guest code: not in the gate's instructions, nor while the block is
-  active.
-  - Elsewhere it is recorded and counted. The call looks for one to
-    deliver as it ends, and the gate's way out compares the count with
-    the one the call saw.
-  - A signal landing on the way out restarts it (`gate::rewind`), so it
-    is delivered there, not at the thread's next call.
+  active. Elsewhere it is recorded and counted; the call looks for one to
+  deliver as it ends, and the gate's way out compares the count with the
+  one the call saw. A signal landing on the way out restarts it
+  (`gate::rewind`), so it is delivered there, not at the thread's next
+  call.
 
 ## Memory bookkeeping
 
@@ -700,40 +622,33 @@ the records Linux would:
   old program.
 - **Linux's view** (`crates/kernel/src/maps.rs`): each successful memory
   call, with the guest's protections and sharing and the file and offset
-  mapped.
-  - The loaders add the program, its dynamic linker (file-backed as far as
-    the file has contents, zeroed beyond) and the stack; the break is the
-    heap.
-  - Memory fwe maps that the guest did not ask for (code stubs, a guard
-    page) is listed as anonymous with the host's protections, so a program
-    looking for free space does not pick it.
-  - `prctl`'s anonymous memory names are kept with each mapping
-    (`[anon:name]` in `maps`).
+  mapped. The loaders add the program, its dynamic linker (file-backed as
+  far as the file has contents, zeroed beyond) and the stack; the break is
+  the heap. Memory fwe maps that the guest did not ask for (code stubs, a
+  guard page) is listed as anonymous with the host's protections, so a
+  program looking for free space does not pick it. `prctl`'s anonymous
+  memory names are kept with each mapping (`[anon:name]` in `maps`).
 - **The latest mapping waits** beside both records, outside their locks
   (`fwe_kernel::deferred`), until anything else changes or reads them. A
   buffer the host placed (not `MAP_FIXED`), mapped and unmapped at once,
   with no range marked by `madvise`, `MAP_GROWSDOWN` or a file view, so
   takes neither lock and changes neither record.
 - **What the host keeps:** natively, the parts of the guest's address
-  space the host keeps (below the guest's room, and what it had mapped in
-  it as the room was taken, `room::kept`) are listed as inaccessible
-  anonymous mappings where the record has none, for the guest's addresses
-  no translation backs elsewhere. They hold no resident pages and are not
-  asked about. Only the parts of fwe's tracked ranges the record leaves
-  (code stubs, a guard page) are looked up region by region for a
-  listing.
-- **Other processes:**
-  - Each process publishes its record, with its start time and what the
-    host keeps of its address space, in an entry of its own in the
-    [process store](#process-records-and-the-process-store). It does so
-    before its next system call that is not a memory call, and before a
-    `fork`, so a run of mapping calls publishes once; it removes the entry
-    as it ends.
-  - Another process's `/proc/<pid>/maps` and `smaps` read it (an entry
-    left by an earlier process of the pid is ignored), with resident pages
-    from the host (`proc_pidinfo`).
-  - `PROCMAP_QUERY` answers for any of them, with the mapped file's GNU
-    build ID.
+  space the host keeps (`room::kept`) are listed as inaccessible
+  anonymous mappings where the record has none. They hold no resident
+  pages and are not asked about; only the parts of fwe's tracked ranges
+  the record leaves (code stubs, a guard page) are looked up region by
+  region for a listing.
+- **Other processes:** each process publishes its record, with its start
+  time and what the host keeps of its address space, in an entry of its
+  own in the
+  [process store](#process-records-and-the-process-store), before its
+  next system call that is not a memory call and before a `fork`, so a
+  run of mapping calls publishes once; it removes the entry as it ends.
+  Another process's `/proc/<pid>/maps` and `smaps` read it (an entry left
+  by an earlier process of the pid is ignored), with resident pages from
+  the host (`proc_pidinfo`). `PROCMAP_QUERY` answers for any of them, with
+  the mapped file's GNU build ID.
 - **`vm.max_map_count`** (65530 by default): an `mmap`, or an `munmap`
   that splits a mapping, past it fails with `ENOMEM`.
 - **Locking** (`mlock`, `mlock2`, `mlockall`, `MAP_LOCKED`): marked in the
@@ -772,54 +687,48 @@ a page past it.
 
 - **Reservation:** inaccessible, tag 242. Nothing changes its protection;
   a guest's `mprotect` of unmapped space fails before the host is asked.
-- **Maximum protection:** none as first held, and all where a `munmap`
-  gives memory back. The host's `mach_vm_map` is a trap only with maximum
+- **Maximum protection:** none as first held, all where a `munmap` gives
+  memory back. The host's `mach_vm_map` is a trap only with maximum
   protection all (otherwise a Mach message, several times as long), but
   all costs time in proportion to the size of every range that can be
   made accessible as a process forks, execs and ends: most of a second for
   the whole room.
-- **The window** is then the only free space below the top. The host
-  places there what it maps anywhere (fwe's views of files, its code
-  cache, thread stacks, `malloc`'s regions). fwe's translation tables
-  take their fixed places first, so the room leaves them the host's.
-- **fwe's page at the window's end** (`room::ANCHOR`, 4 TiB): a page of
-  fwe's own, mapped as the room is held, beside which the guest's
-  mappings that fwe places start. The host maps memory through page
-  tables whose last level covers 32 MiB each, freed as the last page
-  mapped through one goes and made again (a page zeroed) as one is mapped
-  there next: a mapping alone in its 32 MiB, made and let go again and
-  again (a buffer, a System V segment attached and detached), would make
-  and free one each time, about as long as the rest of the mapping's
-  making and letting go. The page keeps the first mappings' table, as a
-  Linux program's vDSO, beside its first mappings, keeps theirs. Places
-  fwe takes read it first, as a fork child's page tables start empty.
-  The benchmarks measure the host's cost both ways ("64 KiB mapping made
-  and given back").
+- **The window** is the only free space below the top. The host places
+  there what it maps anywhere (fwe's views of files, its code cache,
+  thread stacks, `malloc`'s regions). fwe's translation tables take their
+  fixed places first.
+- **fwe's page at the window's end** (`room::ANCHOR`, 4 TiB), beside
+  which the guest's mappings that fwe places start, keeps their last-level
+  host page table (32 MiB of addresses) alive, as a Linux program's vDSO
+  does: the host frees a table with the last page mapped through it and
+  zeroes a new one at the next, so a mapping alone in its 32 MiB, made and
+  let go again and again (a buffer, a System V segment attached and
+  detached), would pay for that each time. Places fwe takes read the page
+  first, as a fork child's page tables start empty. The benchmarks
+  measure the cost ("64 KiB mapping made and given back").
 - **What the host keeps** is fixed as the backend starts (`room::kept`):
   below the floor, the window, what it had mapped (fwe's image and
   tables, the shared cache, macOS's range from 63 GiB and its GPU
-  carveout, `malloc`'s nano region at 96 TiB, whose later regions fall to
-  its other zones), and whatever lies past the highest address the host
-  maps. `/proc/<pid>/maps` lists all of it as inaccessible anonymous
-  mappings.
+  carveout, `malloc`'s nano region at 96 TiB), and whatever lies past the
+  highest address the host maps. `/proc/<pid>/maps` lists all of it as
+  inaccessible anonymous mappings.
 - **Every other address is the guest's for good:** what a program finds
   free in its listing, or in another process's (gVisor's Sentry, for its
   stub processes), it can map.
 - **Placing guest memory.** To the guest the room is unmapped space:
   - A fixed mapping or a free hint takes part of it (`room::claim`, which
-    `host::reserve_fixed` and the stub placement use too, for code there).
+    `host::reserve_fixed` and the stub placement use too).
   - A program's interpreter, its stack and a stub region near code are
-    placed in it with `room::place`: the first free place at a hint or
-    above it, from an index of the room's free ranges, checked with the
-    host before it is taken. A place held so for a mapping about to be
-    made carries tag 243, which the mapping made over it replaces.
+    placed with `room::place`: the first free place at a hint or above it,
+    from an index of the room's free ranges, checked with the host before
+    it is taken. A place held for a mapping about to be made carries tag
+    243, which the mapping made over it replaces.
   - A mapping the guest leaves to fwe is placed from the index alone, with
-    no host call (`room::take`): the guest's mapping goes over the room at
-    once, the kernel's mapping calls being one at a time. The only memory
-    the index can miss there, the guest's own mappings at addresses of its
-    choosing, the guest's record of its mappings (`maps`) lists. A process
-    whose address space others share places with `room::place`, as they
-    map in it too.
+    no host call (`room::take`), the kernel's mapping calls being one at a
+    time. The only memory the index can miss there, the guest's own
+    mappings at addresses of its choosing, `maps` lists. A process whose
+    address space others share places with `room::place`, as they map in
+    it too.
   - Guest memory let go goes back to the room (`room::unmap`) at once,
     never to the host.
 - **fwe's own memory** is a `hostmap::HostMap`, which takes no address:
@@ -838,17 +747,16 @@ a page past it.
   (`EEXIST`).
 - **macOS's allocator** would take part of the room before fwe runs
   (`room::ALLOCATOR_BAND`). fwe's processes start under
-  `room::HOST_ALLOCATOR_ENV`, which keeps it out:
-  - `fwe`'s `main` starts fwe again under it when the band is taken
-    (`--host-allocator`, the entry first in the environment);
-  - `reexec` starts every fwe it starts so;
-  - the entry is taken out of the guest's environment.
+  `room::HOST_ALLOCATOR_ENV`, which keeps it out: `fwe`'s `main` starts
+  fwe again under it when the band is taken (`--host-allocator`, the entry
+  first in the environment), `reexec` starts every fwe so, and the entry
+  is taken out of the guest's environment.
 
 ## Processes
 
 The fork, vfork, execve and wait models are drawn in
-[linux-on-macos.md](linux-on-macos.md#processes). This section covers what
-fwe does to make and replace processes, and the state it keeps for each.
+[linux-on-macos.md](linux-on-macos.md#processes). This section covers how
+fwe makes and replaces processes, and the state it keeps for each.
 
 ### Fork
 
@@ -859,99 +767,72 @@ is a host `fork` with the kernel's locks held:
   kernel lock for writing, every registry lock, and the locks threads take
   outside the kernel lock (epoll interest lists, pipe states, the user
   namespace...; `crates/kernel/src/forklock.rs`).
-  - These are taken all at once or not at all, so their order never
+  - They are taken all at once or not at all, so their order never
     matters.
   - The child has only the forking thread, so inherits none held by a
     thread it lacks; it clears the kernel lock's reader counters.
-  - `RwLock`s among them are replaced in the child rather than unlocked,
-    since on macOS unlocking one walks a queue of waiting threads the
-    child lacks. Every `RwLock` is a `forklock::ForkRwLock`, and
-    `clippy.toml` refuses `std::sync::RwLock` elsewhere.
+  - `RwLock`s among them are replaced in the child rather than unlocked:
+    on macOS unlocking one walks a queue of waiting threads the child
+    lacks. Every `RwLock` is a `forklock::ForkRwLock`, and `clippy.toml`
+    refuses `std::sync::RwLock` elsewhere.
   - A single-threaded process takes none of them: none can be held, and
-    taking and letting go of them would touch, and copy in both
-    processes, the pages they are on.
+    taking them would touch, and copy in both processes, the pages they
+    are on.
 - **Other threads:** those running guest code are suspended
   (`crates/native/src/quiesce.rs`). One in fwe's code (which might hold
   `malloc`'s lock) runs on and waits before re-entering guest code until
   the fork is done.
-- **The child:**
-  - goes on only once the parent has unblocked signals, so a signal it
-    sends its parent keeps its sender;
-  - enters the guest directly with `x0` = 0 rather than through the
-    inherited trap frame, whose signal mask macOS would not restore;
-  - holds every signal but `SIGSEGV`, `SIGBUS` and `SIGSYS` across the
-    host `fork`. One of those sent to the child before it is set up (it
-    might not know its pid yet, and it forgets its parent's pending
-    signals) is kept and posted once it is (`trap::post_early`).
+- **The child** goes on only once the parent has unblocked signals, so a
+  signal it sends its parent keeps its sender. It enters the guest
+  directly with `x0` = 0 rather than through the inherited trap frame,
+  whose signal mask macOS would not restore. It holds every signal but
+  `SIGSEGV`, `SIGBUS` and `SIGSYS` across the host `fork`; one of those
+  sent to it before it is set up (it might not know its pid yet, and it
+  forgets its parent's pending signals) is kept and posted once it is
+  (`trap::post_early`).
 - **Cost:** a fork costs the pages each process then touches, each a
-  fault in the child.
-  - The code a child runs as it starts and ends (the fork itself, its
-    records, `init_main`, the system calls it makes, its end) is laid out
-    together, in a section of its own (`__TEXT,__fwe_fork`, by
-    `link_section` on each function), and it runs none of fwe's other
-    code. What a plain fork's child does not run (a traced child's
-    stops, a shared descriptor table's or address space's work, an init's
-    duties, a multithreaded parent's locks, `FWE_TIMING`'s counts) is in
-    functions of their own, kept out of line (`#[inline(never)]`) and out
-    of the section, each called past a cheap check that stays in it: what
-    a plain child runs lies on a few of the section's pages. A generic
-    function's copies for both backends lie in the section. A closure's code is laid out apart from the function it is
-    written in, so the host `fork` is a function of its own
-    (`process::host_fork`). The standard library's generic code (a map's
-    or a list's drop, a hash) is laid out apart too, so the child runs it
-    only on what holds something. A release build has no unwinding code
-    (`panic = "abort"`: a panic ends the process anyway), so the code it
-    runs lies on fewer pages.
-  - It reads only what was ever used: the tables of timers and of the
-    threads' signal slots up to the highest slot ever taken.
-  - The child writes only what holds something. Its resets leave alone
-    what its parent never set: a lock never taken
-    (`crates/kernel/src/firstlock.rs`) still holds the value it was made
-    with, and the first taking of a host mutex allocates it. It keeps the
-    forking thread's pending set, counts its threads without listing them
-    (a list is made only to be published), and keeps its line of
-    ancestors, its bound and its foster flag as its parent made them
-    (they never change once the fork made them), so that it ends without
-    reading its record: it makes nothing on the heap, whose every page it
-    touched would be a fault. Its start time is the one its parent wrote
-    at the head of its record.
-  - The parent's every page written between one fork and the next is a
-    fault too (its pages are shared with the child until written). The
-    small blocks the forking thread allocates from the start of the fork
-    until it is done with it (the child's namespaces, record, limits and
-    view) come from a heap of their own (`crates/kernel/src/forkheap.rs`):
-    blocks of a power of two in bytes, packed in one region and taken
-    again by the next fork once let go, so that they lie on a few pages
-    on either side, where `malloc` gives each size pages of its own. A
-    reaping parent reads the child's real user, which its `SIGCHLD`
-    names, from the word the process store keeps beside each record
-    (`procstore::task_user`), not from a copy of the record.
-  - The child is held until its parent has written its record. The
-    parent sets the child's go word, in the child's line of the process
-    store, to the fork's number and whether it wrote the record
-    (`procstore::let_child_go`); the child reads it
+  fault, so both touch few:
+  - The code a child runs as it starts and ends is laid out together in
+    a section of its own (`__TEXT,__fwe_fork`, by `link_section`); what a
+    plain fork's child does not run (a tracee's stops, shared tables' and
+    address spaces' work, an init's duties, `FWE_TIMING`'s counts) is out
+    of line (`#[inline(never)]`) and out of the section, behind a cheap
+    check inside it. The host `fork` is a function of its own
+    (`process::host_fork`), as a closure's code lies apart from its
+    function. A release build has no unwinding code (`panic = "abort"`).
+  - The child reads only what was ever used (the timer and signal-slot
+    tables up to the highest slot taken) and writes only what holds
+    something: a lock never taken (`crates/kernel/src/firstlock.rs`) keeps
+    the value it was made with. It keeps its ancestors, bound and foster
+    flag as its parent made them, so it ends without reading its record
+    or touching the heap.
+  - The small blocks the forking thread allocates during the fork (the
+    child's namespaces, record, limits and view) come from a heap of their
+    own (`crates/kernel/src/forkheap.rs`), packed on a few pages and
+    reused by the next fork, where `malloc` gives each size pages of its
+    own. A reaping parent reads the child's real user, which its
+    `SIGCHLD` names, from a word beside the record
+    (`procstore::task_user`).
+  - The child is held until its parent has written its record: the parent
+    sets the child's go word in the process store
+    (`procstore::let_child_go`), which the child reads
     (`procstore::wait_to_go`). The host's fork handlers in the child take
-    longer than the parent's writing, so the child finds the word set,
-    and neither asks the host anything. Only a child that comes first
-    marks the word and waits on it (a shared address wait), and only then
-    does its parent wake it. A child whose parent ended first goes on and
-    writes its own record.
+    longer than the parent's writing, so neither usually asks the host
+    anything; a child that comes first waits on the word (a shared
+    address wait). A child whose parent ended first writes its own record.
   - The host's fork costs more for every page of `malloc`'s regions
-    written, and for a high descriptor ([Descriptors](#descriptors)). fwe
+    written, and for a high descriptor ([Descriptors](#descriptors)): fwe
     maps its blocks of 32 KiB and more on their own
     (`crates/fwe/src/alloc.rs`), which a fork leaves to copy as written.
 - **A process with a VM** refuses the native fork (`ENOSYS`). A VM fork
   carries its state in a snapshot (`Kernel::save_for_fork`,
   `crates/kernel/src/snapshot.rs`), whose format is private to one fwe
-  binary:
-  - the kernel's: signal dispositions, the forking thread's mask and
-    alternate stack, the break, filesystem view, credentials, descriptor
-    limits, every descriptor registry and the translated guest ranges;
-  - the backend's: registers, thread pointer, PAC keys, mapping records
-    and slab use.
-
-  The child is handed the parent's host descriptors but kqueues and those
-  of fwe's own a native fork child closes as it starts
+  binary: the kernel's signal dispositions, the forking thread's mask and
+  alternate stack, the break, filesystem view, credentials, descriptor
+  limits, every descriptor registry and the translated guest ranges; the
+  backend's registers, thread pointer, PAC keys, mapping records and slab
+  use. The child is handed the parent's host descriptors but kqueues and
+  those of fwe's own a native fork child closes as it starts
   (`Kernel::fork_private_fds`: threads' wake pipes, the POSIX timers',
   FIFOs opened ahead, a shared table's server and what it was handed, the
   bundles of messages in flight and their lifelines).
@@ -959,19 +840,17 @@ is a host `fork` with the kernel's locks held:
 A re-exec carries its state the same way (`Kernel::exec_state`); what
 crosses: [linux-on-macos.md](linux-on-macos.md#execve). Of the descriptor
 registries it carries only the descriptors without close-on-exec, which
-the host's `execve` keeps:
-
-- fwe's own descriptors behind them (an eventfd's pipe and counter, a
-  signalfd's pipe end) are cleared of the flag for it and marked again in
-  the new program;
-- the kqueues it closes (epoll sets, timerfds, process descriptors) are
-  made again at their numbers, an epoll set's duplicates too.
+the host's `execve` keeps. fwe's own descriptors behind them (an
+eventfd's pipe and counter, a signalfd's pipe end) are cleared of the
+flag for it and marked again in the new program; the kqueues it closes
+(epoll sets, timerfds, process descriptors) are made again at their
+numbers, an epoll set's duplicates too.
 
 ### Shared address spaces
 
 A process made with `CLONE_VM` and without `CLONE_THREAD` or
-`CLONE_VFORK` (gVisor's systrap stubs) shares its maker's address space,
-which is a host process of its own (model in
+`CLONE_VFORK` (gVisor's systrap stubs) shares its maker's address space
+but is a host process of its own (model in
 [linux-on-macos.md](linux-on-macos.md#shared-address-spaces)). Such
 processes form a group (`crates/kernel/src/mmgroup.rs`,
 `crates/native/src/mmgroup.rs`).
@@ -997,27 +876,23 @@ sequenceDiagram
   code it prepared whole (`lazycode::settle`) and takes the group's lock.
   - A group keeps no file views: each page of one becomes a copy of what
     it shows (`mm::own_all_views`). A private mapping of a file with no
-    name is a copy from the start in a group, as a view's first write,
-    made outside the group's lock by a host call, could reach no other
-    member.
+    name is a copy from the start in a group: a view's first write, made
+    outside the group's lock by a host call, could reach no other member.
   - The maker's waiters on private futexes, keyed by the process until
     then, are keyed by the group (`sharedfutex::group_formed`).
   - The child's bootstrap port, for the fork, is a receive right of the
     maker's. The child sends its task port and its helper's port there;
     the maker tells every member of it, then answers with the real
-    bootstrap port and every member's ports (as the VM backend's fork
-    hands over its state).
+    bootstrap port and every member's ports.
   - The maker holds its record of the members across the host `fork`, so
     no thread holds it in the child.
 - **The lock:** one per group, in the process store's `MmGroups` area
-  (`keylock`, taken over from a holder that ended). These take it before
+  (`keylock`, taken over from a holder that ended). Every call that can
+  change the address space (`mmgroup::changes_memory`, `io_setup` and
+  `io_destroy` among them, whose ring is memory), a stack's growth, a
+  file view's first write and any other fork of a member take it before
   looking at the address space, so none comes between a change and its
-  passing on:
-  - every call that can change the address space
-    (`mmgroup::changes_memory`, `io_setup` and `io_destroy` among them,
-    whose ring is memory);
-  - a stack's growth and a file view's first write;
-  - any other fork of a member.
+  passing on.
 - **A change:** `Kernel::in_shared_space` notes the ranges the call
   touches before and after it runs, and how (`mmgroup::Kind`: the record
   alone, the protections, the memory).
@@ -1026,15 +901,14 @@ sequenceDiagram
     ranges, the break and the ranges whose code runs by translation. A
     failed `MAP_FIXED_NOREPLACE` changed nothing, and sends none.
   - The member's helper drops what it translated there and maps the
-    sender's memory over its own guest memory in the range at once
-    (`mach_vm_remap` from the sender's task, shared, with
-    `VM_FLAGS_OVERWRITE`). Its threads, and the host calls fwe makes for
-    them, see the range before the change or after it, never a hole. What
-    the sender unmapped goes back to the room.
+    sender's memory over its own in the range at once (`mach_vm_remap`
+    from the sender's task, shared, with `VM_FLAGS_OVERWRITE`), so its
+    threads and the host calls fwe makes for them see the range before
+    the change or after it, never a hole. What the sender unmapped goes
+    back to the room.
   - It gives the memory the sender's protections and inheritance (a
     `MAP_SHARED` mapping's is sharing, which keys a futex in it by its
-    memory, as the sender's and every other mapper's are), and takes the
-    record (`mm::adopt`).
+    memory) and takes the record (`mm::adopt`).
   - The call returns once each member has answered. A member whose task
     ended is let go; one that cannot be told, or cannot make the change
     its own, is killed (`SIGKILL`), so no member runs on in a space unlike
@@ -1044,7 +918,7 @@ sequenceDiagram
 - **Placement:** a mapping without a fixed address goes where every
   member's task is free (`Kernel::place`), at its hint where that is the
   guest's room in each. A fixed one over fwe's own memory in any member
-  fails (`ENOMEM`), as over this process's.
+  fails (`ENOMEM`).
 - **Code:** what a member maps executable after the group formed runs by
   translation, and an instruction-cache invalidation drops the
   translations made from the line in every member (`mmgroup::flush`).
@@ -1060,49 +934,43 @@ In the VM backend (`crates/native/src/hv/group.rs`), each member is a VM
 process with a VM of its own, and the group's address space is the same
 in each member's VM:
 
-- **Memory:**
-  - Every member's slab is one memory object (`window::reserve`, a named
-    memory entry, not inherited by a host fork) at the same host address,
-    so at the same IPA in each VM.
-  - A shared segment is the same file's pages in each, at the same IPA.
-  - A part of a file a live segment with the same access holds is mapped
-    through that segment (keyed by the guest's device, inode and offset),
-    so the VM maps it once however often the guest maps it.
+- **Memory:** every member's slab is one memory object (`window::reserve`,
+  a named memory entry, not inherited by a host fork) at the same host
+  address, so at the same IPA in each VM. A shared segment is the same
+  file's pages in each, at the same IPA. A part of a file a live segment
+  with the same access holds is mapped through that segment (keyed by the
+  guest's device, inode and offset), so the VM maps it once however often
+  the guest maps it.
 - **The clone:** the maker (in a group of its own if it was in none)
   holds the group's lock until the child has joined. The child is started
   as a fork child is (`hv::fork`), given the slab's object in place of a
   copy and the maker's records, and joins through the native transport
   (`mmgroup::join_spawned`).
 - **A change** is made under the group's lock (kernel lock, then group
-  lock, then the backend's memory lock):
-  - Its maker settles its own TLBs (`vm::settle`: every vCPU stopped once,
-    counted before it reads the flush generation, so each runs the TLB
-    stub before guest code).
-  - It sends each member the kernel's records of the ranges it touched and
-    the VM's: the mappings there, the slab ranges claimed and given back,
-    the segments made and let go (`group::share`).
-  - Each member makes them its own (`group::adopt_change`) with every vCPU
-    stopped from before the first edit to after the last (the old mappings
-    out, the new ones in, the translations for the kernel's copies
-    replaced at once). Each vCPU flushes before it runs guest code again,
-    before the change returns.
-  - So what the change gave back is given back in every member at once,
-    their records stay alike, and no vCPU sees the range half made.
-    Releases in a group are synchronous for that reason.
-  - A member that cannot make a change its own is killed, its vCPUs
-    stopped for good first.
+  lock, then the backend's memory lock). Its maker settles its own TLBs
+  (`vm::settle`: every vCPU stopped once, counted before it reads the
+  flush generation, so each runs the TLB stub before guest code). It
+  sends each member the kernel's records of the ranges it touched and the
+  VM's: the mappings there, the slab ranges claimed and given back, the
+  segments made and let go (`group::share`). Each member makes them its
+  own (`group::adopt_change`) with every vCPU stopped from before the
+  first edit to after the last, and each vCPU flushes before it runs
+  guest code again, before the change returns. So what the change gave
+  back is given back in every member at once, their records stay alike,
+  and no vCPU sees the range half made; releases in a group are
+  synchronous for that reason. A member that cannot make a change its
+  own is killed, its vCPUs stopped for good first.
 - **Order:** the slab's ranges and the segments change only under the
-  group's lock (a change outside it is fatal).
-  - Whatever was changed under it and not yet passed on (by a call that
-    failed, or one nested in another hold) is passed on as the lock is let
-    go (`mmgroup::on_release`), so the members make the changes in the
-    order the lock made them.
-  - A fork first passes on what is pending, so the child's records hold
-    it and nothing is passed on to it twice.
+  group's lock (a change outside it is fatal). Whatever was changed under
+  it and not yet passed on (by a call that failed, or one nested in
+  another hold) is passed on as the lock is let go
+  (`mmgroup::on_release`), so the members make the changes in the order
+  the lock made them. A fork first passes on what is pending, so the
+  child's records hold it and nothing is passed on to it twice.
 - **Leaving:** `execve` and the end of a member take it out, once its
   vCPUs are stopped for good. A fork child of a member is a process of
   its own, its memory a copy; a `vfork` child of a member is a member
-  until it execs or exits, as natively.
+  until it execs or exits.
 
 ### Shared descriptor tables
 
@@ -1133,17 +1001,16 @@ sequenceDiagram
 - **Forming:** `fork_begin` makes the record from the maker's descriptors
   when it is in none. The child, as it starts, enters itself as a holder
   of each copy the fork gave it that is still current. At its first call
-  it closes the others: closed since, or made by a call of another of the
-  parent's threads not yet entered, which it fetches once the table names
-  it.
+  it closes the others (closed since, or made by another of the parent's
+  threads and not yet entered, which it fetches once the table names it).
 - **A server per process:** a thread on a Unix datagram socket at the
   process's reply path 0 (`signote::service_path`) answers three
   requests:
   - `FETCH` a number: its copy, as `SCM_RIGHTS` with what fwe keeps for it
     (`crates/kernel/src/scm.rs`);
   - `DROP` its copy of a number another process closed: a descriptor of
-    `/dev/null` opened for events only is put in its place, so nothing
-    else takes the number before the next call closes it;
+    `/dev/null` opened for events only takes its place, so nothing else
+    takes the number before the next call closes it;
   - `ADOPT` what a process that ended handed it: out of the guest's range,
     taken in at the next call.
 
@@ -1153,38 +1020,34 @@ sequenceDiagram
   never takes the kernel lock, so no process waits on another that waits
   on it.
 - **Before a call** (`KernelLock::before_call`, from every entry of both
-  backends, the calls made without the kernel lock too):
-  - If the record changed, copies of numbers closed or reused elsewhere
-    are closed, and what was handed over is put at its numbers.
-  - Then each descriptor the call names that is open in the table and not
-    held here is fetched from a holder and put at its number: each
-    argument that names one (`fwe_abi::fdargs`: a call's `fd` and `dfd`,
-    `mmap`'s file, `waitid`'s pidfd), and each number in a `ppoll` or
-    `pselect6` set or a `sendmsg`'s `SCM_RIGHTS`.
-  - A holder stopped on the host (by a stop its parent sees, not one of
-    fwe's own)
-    answers nothing until it is continued. It is asked after every other,
-    and waited for only while every holder is.
+  backends, the calls made without the kernel lock too): if the record
+  changed, copies of numbers closed or reused elsewhere are closed, and
+  what was handed over is put at its numbers. Then each descriptor the
+  call names that is open in the table and not held here is fetched from
+  a holder and put at its number: each argument that names one
+  (`fwe_abi::fdargs`: a call's `fd` and `dfd`, `mmap`'s file, `waitid`'s
+  pidfd), and each number in a `ppoll` or `pselect6` set or a `sendmsg`'s
+  `SCM_RIGHTS`. A holder stopped on the host (by a stop its parent sees,
+  not one of fwe's own) answers nothing until it is continued: it is asked
+  after every other, and waited for only while every holder is.
 - **After a call** (`Kernel::fds_after`, under the kernel lock; a process
   in a table runs every call under it):
-  - Each descriptor the call made (`fdtable::made`, a `recvmsg`'s too) is
-    entered. These include a clone's `CLONE_PIDFD` and those of the
-    namespace `ioctl`s (`NS_GET_USERNS`, `NS_GET_PARENT`, a pidfd's).
+  - Each descriptor the call made (`fdtable::made`, a `recvmsg`'s, a
+    clone's `CLONE_PIDFD` and the namespace `ioctl`s' too) is entered.
   - One whose number another process holds is moved by `F_DUPFD` to the
     lowest number free here at or above it that the table has free (a
     call of another thread's that makes a descriptor meanwhile takes
-    another number, never that one). The result, the `pipe2` or
-    `socketpair` array or the message is changed to match.
+    another number). The result, the `pipe2` or `socketpair` array or the
+    message is changed to match.
   - A `close`, a `dup3` over a number and `close_range` remove numbers,
     and each other holder is told to drop its copy.
-  - `F_SETFD` and `close_range`'s `CLOSE_RANGE_CLOEXEC` set the table's
-    flag, which every other holder sets on its copy before its next call.
+  - `F_SETFD` and `CLOSE_RANGE_CLOEXEC` set the table's flag, which every
+    other holder sets on its copy before its next call.
 - **Leaving:**
-  - `execve` and `unshare(CLONE_FILES)` (and `close_range`'s
-    `CLOSE_RANGE_UNSHARE`) fetch each number not held here (the
-    close-on-exec ones but for `execve`) and leave with copies of all.
-  - A fork child that does not share the table gets the same copies,
-    fetched by its parent before the fork.
+  - `execve` and `unshare(CLONE_FILES)` (and `CLOSE_RANGE_UNSHARE`) fetch
+    each number not held here (the close-on-exec ones but for `execve`)
+    and leave with copies of all. A fork child that does not share the
+    table gets the same copies, fetched by its parent before the fork.
   - A VM fork child, a fresh process, is handed the table's record and the
     serials of what it holds in its state, and joins the table as it
     starts.
@@ -1198,14 +1061,10 @@ sequenceDiagram
 ### Process records and the process store
 
 Each process has a record (`crates/kernel/src/procreg.rs`), one per host
-pid, with:
-
-- the start time, so a record never outlives its process into another
-  with the same pid;
-- cgroup, namespaces, name, command line, program, ancestors, subreaper
-  flag;
-- nice value, scheduling policy, CPU affinity, limits and
-  `oom_score_adj`.
+pid, with its start time (so a record never outlives its process into
+another with the same pid); cgroup, namespaces, name, command line,
+program, ancestors and subreaper flag; nice value, scheduling policy, CPU
+affinity, limits and `oom_score_adj`.
 
 Records live in the process store (`crates/kernel/src/procstore.rs`),
 memory every fwe process of the user maps: a POSIX shared memory object,
@@ -1229,11 +1088,10 @@ flowchart LR
 ```
 
 - **Entries:** one per pid and kind (record, threads, mappings...), each
-  with a lock naming its holder, a sequence number, where its bytes are,
-  and the end status. A pid's entries of each kind sit side by side.
-- **An entry's lock** names its holder's pid and is taken over from one
-  that died holding it; its sequence number is odd while the record
-  changes.
+  with a lock, a sequence number, where its bytes are, and the end
+  status; a pid's entries of each kind sit side by side. The lock names
+  its holder's pid and is taken over from one that died holding it; the
+  sequence number is odd while the record changes.
 - **The table of how processes ended** counts those kept, so most looks (a
   parent reaping its child) read no table.
 - **The CPU's features** are asked of the host by the first process after
@@ -1248,8 +1106,8 @@ flowchart LR
   while the child, which waits for it, is still in the host's own fork
   handlers (`procreg::Prepared`, with the child's view of its filesystem
   and limits), and writes it with the child's start time
-  (`Kernel::fork_write_child`). The child does not make it, which would
-  fault in every page of the code and memory the making needs.
+  (`Kernel::fork_write_child`). Making it in the child would fault in
+  every page of the code and memory the making needs.
 - Where the parent wrote none (another process wrote the child's record
   meanwhile, or a thread has a view of its own, which the child takes),
   the child makes its own.
@@ -1265,17 +1123,15 @@ flowchart LR
 - **Process descriptors** (`crates/kernel/src/pidfd.rs`): a kqueue
   watching the process's exit, marked with what it names
   ([linux-on-macos.md](linux-on-macos.md#waiting-and-events)).
-  - `pidfd_send_signal` is `kill`, `tgkill` or `rt_sigqueueinfo` of that
-    process.
-  - `PIDFD_GET_INFO` gives its pid, parent and ids, and once this process
-    has reaped it, its wait status.
-  - The `PIDFD_GET_*_NAMESPACE` requests and `setns` use its namespaces as
-    `/proc/<pid>/ns` has them.
-  - `pidfd_getfd` queues a request in the target's mailbox and wakes it.
-    Its wake handler sends the descriptor as `SCM_RIGHTS` to a datagram
-    socket the caller bound beside the process store (or, where that path
-    is too long for a socket address, in `/tmp/fwe-<uid>-fd`, which only
-    the user can use).
+  `pidfd_send_signal` is `kill`, `tgkill` or `rt_sigqueueinfo` of that
+  process. `PIDFD_GET_INFO` gives its pid, parent and ids, and once this
+  process has reaped it, its wait status. The `PIDFD_GET_*_NAMESPACE`
+  requests and `setns` use its namespaces as `/proc/<pid>/ns` has them.
+  `pidfd_getfd` queues a request in the target's mailbox and wakes it;
+  its wake handler sends the descriptor as `SCM_RIGHTS` to a datagram
+  socket the caller bound beside the process store (or, where that path
+  is too long for a socket address, in `/tmp/fwe-<uid>-fd`, which only
+  the user can use).
 - **Priorities, policies and limits** (`crates/kernel/src/sched.rs`,
   `rlimits.rs`) are kept in the record with Linux's checks; how each maps
   to the host:
@@ -1295,44 +1151,40 @@ flowchart LR
 - **POSIX timers** (`crates/kernel/src/posixtimer.rs`): a thread of fwe's
   per process ([linux-on-macos.md](linux-on-macos.md#time-calls)).
 - **Orphans** ([linux-on-macos.md](linux-on-macos.md#orphans-and-reapers)):
-  - A reaper's `SIGCHLD` for an adopted process is raised inside the
-    reaper (pending with a child's `siginfo`; disposition, mask and
-    `SA_NOCLDSTOP` act on it), not sent through the host, where a held one
-    would absorb it.
-  - It replaces the former parent's while that is pending, and absorbs one
-    after it, as Linux sends them.
-  - An orphan keeps the adopter it had when its parent ended.
+  a reaper's `SIGCHLD` for an adopted process is raised inside the reaper
+  (pending with a child's `siginfo`; disposition, mask and `SA_NOCLDSTOP`
+  act on it), not sent through the host, where a held one would absorb
+  it. It replaces the former parent's while that is pending, and absorbs
+  one after it, as Linux sends them. An orphan keeps the adopter it had
+  when its parent ended.
 
 ## Threads and futexes
 
 A guest thread is a host thread running guest code, scheduled by the
 host; fwe adds Linux's thread identity and futexes
 ([linux-on-macos.md](linux-on-macos.md#threads-clone-and-futexes)).
-
-- Guest threads run at the host's user-interactive quality of service, so
-  a busy host wakes them on time, as Linux wakes a sleeping task.
-- A new thread starts with its creator's thread pointer (without
-  `CLONE_SETTLS`), name, signal mask and floating-point control and status
-  registers.
+Guest threads run at the host's user-interactive quality of service, so
+a busy host wakes them on time, as Linux wakes a sleeping task. A new
+thread starts with its creator's thread pointer (without
+`CLONE_SETTLS`), name, signal mask and floating-point control and status
+registers.
 
 **Thread ids:**
 
-- The main thread's is the pid.
-- Every other thread takes a number, its `Tid`, from a counter all fwe
-  processes share: numbered from 100000 (past every macOS pid, so a thread
-  number never names another process) and wrapping below 4194304. It is
-  the number Linux's initial pid namespace gives it, and names it to every
-  other process.
+- The main thread's is the pid. Every other thread takes a number, its
+  `Tid`, from a counter all fwe processes share, numbered from 100000
+  (past every macOS pid, so a thread number never names another process)
+  and wrapping below 4194304: the number Linux's initial pid namespace
+  gives it.
 - Outside a pid namespace of fwe's, the `Tid` is also its thread id. In
   one, its thread id is a number of the namespace, whose record keeps the
   `Tid` beside it, so a caller's number for a thread is translated to the
   `Tid` and back.
 - `Tid`s are taken in blocks of 64, each block's process recorded in the
-  process store.
-- A process that has had more than its main thread publishes its
-  threads' `Tid`s and robust-list heads in entries of its own there, which
-  `/proc/<pid>/task`, `cgroup.threads` and `get_robust_list` read in the
-  reader's numbers.
+  process store. A process that has had more than its main thread
+  publishes its threads' `Tid`s and robust-list heads in entries of its
+  own there, which `/proc/<pid>/task`, `cgroup.threads` and
+  `get_robust_list` read in the reader's numbers.
 
 **Futexes** (`crates/kernel/src/futex.rs`) wait outside the kernel lock.
 
@@ -1365,28 +1217,23 @@ host; fwe adds Linux's thread identity and futexes
   is lent one.
 
 **Shared futexes** (`crates/kernel/src/sharedfutex.rs`): waiters are in a
-slot table every fwe process maps, keyed as Linux keys the page:
+slot table every fwe process maps, keyed as Linux keys the page: a shared
+mapping of a file by the file's device, inode and offset (from the
+process's record of its mappings); other shared memory by Mach memory
+object and offset; private memory by process (or address-space group)
+and address. A slot carries a generation, so a wake never claims one
+freed and reused; a dead owner's slot is freed by the next process that
+looks. A waiter takes the first free slot, and the header keeps the
+highest slot ever taken, which bounds a wake's search.
 
-- a shared mapping of a file by the file's device, inode and offset (from
-  the process's record of its mappings);
-- other shared memory by Mach memory object and offset;
-- private memory by process (or address-space group) and address.
-
-A slot carries a generation, so a wake never claims one freed and reused;
-a dead owner's slot is freed by the next process that looks. A waiter
-takes the first free slot, and the header keeps the highest slot ever
-taken, which bounds a wake's search.
-
-**Robust futex lists** (`set_robust_list`):
-
-- As a thread ends, and for every thread as its process ends or runs
-  another program, each word on its list it still owns is marked
-  `FUTEX_OWNER_DIED` (by a compare-and-swap that survives a fault in guest
-  memory) and a waiter woken, as Linux's `exit_robust_list` does.
-- Each thread's list is in its registry entry for the process's other
-  threads, and in the process store for other processes'
-  `get_robust_list` (by host pid for a main thread, by number for
-  another), cleared as the process starts and ends.
+**Robust futex lists** (`set_robust_list`): as a thread ends, and for
+every thread as its process ends or runs another program, each word on
+its list it still owns is marked `FUTEX_OWNER_DIED` (by a
+compare-and-swap that survives a fault in guest memory) and a waiter
+woken, as Linux's `exit_robust_list` does. Each thread's list is in its
+registry entry for the process's other threads, and in the process store
+for other processes' `get_robust_list` (by host pid for a main thread, by
+number for another), cleared as the process starts and ends.
 
 ## Signals
 
@@ -1401,37 +1248,34 @@ the kernel crate (`crates/kernel/src/signal.rs`, `thread.rs`,
 
 - **Pending sets** are atomics in host thread-locals (the host handler
   records into them), registered by tid so another thread can target one.
-  - Each signal's slot in a set is claimed by a compare-and-swap of its
-    state (empty, written, full or being taken). Posts and takes from many
+  - Each signal's slot is claimed by a compare-and-swap of its state
+    (empty, written, full or being taken), so posts and takes from many
     threads and handlers at once (every thread takes from the process's
-    set) so take each signal once, with the `siginfo` it was posted with.
+    set) take each signal once, with the `siginfo` it was posted with.
   - A take blocks its thread's host signals while it holds a slot, so a
     post that finds the slot being taken waits only on another running
     thread.
   - A post that finds a standard signal pending, or being written, is one
-    with it.
-  - A real-time signal already pending is queued behind it, with its own
-    `siginfo`, in a lock-free pool the process's sets share (4096
+    with it. A real-time signal already pending is queued behind it, with
+    its own `siginfo`, in a lock-free pool the process's sets share (4096
     entries), oldest first.
 - **`RLIMIT_SIGPENDING`** bounds a count of the signals pending in the
   process: each number pending and each queued, with one for each POSIX
-  timer, as Linux allocates its signal with it. Past it:
-  - a real-time signal sent with a code other than `SI_USER` (`sigqueue`,
-    `tgkill`) and `timer_create` fail with `EAGAIN`;
-  - a `kill`'s is merged into the one pending;
-  - one another process queued in the mailbox is left there while the
-    process is at its limit, and taken once a pending signal is.
+  timer, as Linux allocates its signal with it. Past it, a real-time
+  signal sent with a code other than `SI_USER` (`sigqueue`, `tgkill`) and
+  `timer_create` fail with `EAGAIN`; a `kill`'s is merged into the one
+  pending; one another process queued in the mailbox is left there until
+  a pending signal is taken.
 - **fwe's handlers** start and end with every signal blocked, so the
-  backend always knows whether it interrupted guest code or its own.
-  - Each thread otherwise runs under a host mask that blocks only the
-    guest-blocked signals the host acts on itself.
-  - A handler that interrupted fwe only records the signal. That code
-    might be in the host allocator, so nothing there allocates or frees
-    (`host::NoAllocation` marks it; a debug build's allocator ends the
-    process if something does, so the tests find it).
-  - Calls that might allocate are split from those that cannot
-    (`procstore::mailbox` finds a mailbox, `mailbox_or_make` can make one;
-    `signote::continuing_own` beside `continuing`).
+  backend always knows whether it interrupted guest code or its own. Each
+  thread otherwise runs under a host mask that blocks only the
+  guest-blocked signals the host acts on itself. A handler that
+  interrupted fwe only records the signal. That code might be in the host
+  allocator, so nothing there allocates or frees (`host::NoAllocation`
+  marks it; a debug build's allocator ends the process if something does,
+  so the tests find it). Calls that might allocate are split from those
+  that cannot (`procstore::mailbox` finds a mailbox, `mailbox_or_make`
+  can make one; `signote::continuing_own` beside `continuing`).
 - **Host masks put back by scope:** a change of a thread's host mask for a
   scope is a `host::MaskGuard`, which puts the mask back as it is dropped,
   on every path out (`sigsuspend`'s and `sigtimedwait`'s checks, a call's
@@ -1447,24 +1291,22 @@ the kernel crate (`crates/kernel/src/signal.rs`, `thread.rs`,
   faults there and its process ends, instead of writing over the mapping
   beside it, which can be memory every fwe process shares.
 - **Parked signals:** a process-wide signal the host holds can sit on a
-  thread running fwe's handlers.
-  - A native thread entering a system call with such a signal parked on
-    it, one the guest catches, takes it off the host and records it
-    against the process, and the others are woken.
-  - The look is a host call: a call that neither waits nor reads signal
-    state (ids, clocks, futex wakes) looks at most every 100 µs, every
-    other call each time.
+  thread running fwe's handlers. A native thread entering a system call
+  with such a signal parked on it, one the guest catches, takes it off the
+  host and records it against the process, and the others are woken. The
+  look is a host call: a call that neither waits nor reads signal state
+  (ids, clocks, futex wakes) looks at most every 100 µs, every other call
+  each time.
 - **Wake pipes:** every host signal a thread takes writes a byte to that
-  thread's pipe (`thread::poke_wait`).
-  - The sleeps, `poll`, `select` and the `epoll` waits watch it beside the
-    guest's descriptors (`thread::wait_ready_ns`), so a signal landing
-    between the check for pending ones and the host wait still ends the
-    wait. For `poll` and `select`, `wait_ready_urgent_ns` also watches TCP
-    sockets for urgent data on the thread's kqueue.
-  - Their time is kept by a kqueue timer of the thread's with
-    `NOTE_CRITICAL`, which the host does not coalesce.
-  - A futex wait close to its deadline sleeps the same way, a wake writing
-    to its pipe.
+  thread's pipe (`thread::poke_wait`). The sleeps, `poll`, `select` and
+  the `epoll` waits watch it beside the guest's descriptors
+  (`thread::wait_ready_ns`), so a signal landing between the check for
+  pending ones and the host wait still ends the wait; for `poll` and
+  `select`, `wait_ready_urgent_ns` also watches TCP sockets for urgent
+  data on the thread's kqueue. Their time is kept by a kqueue timer of the
+  thread's with `NOTE_CRITICAL`, which the host does not coalesce. A futex
+  wait close to its deadline sleeps the same way, a wake writing to its
+  pipe.
 - **Before a re-exec,** the whole guest mask goes on the host, and pending
   signals the guest blocks are re-raised on the thread, which the host
   `execve` keeps.
@@ -1505,13 +1347,12 @@ the kernel crate (`crates/kernel/src/signal.rs`, `thread.rs`,
     without a lock.
 - **Sender notes:** a sender of a host signal writes a note in one of
   eight slots per signal in the target's mailbox (pid, uid, time, and for
-  `SI_MESGQ` the code and value), a free one or else the oldest.
-  - The target's handler takes the note of the sender the host names, or
-    the oldest.
-  - Each slot and queue entry is claimed and taken by a compare-and-swap
-    of a word holding a generation (for the queue, its ordering ticket)
-    and the sender, so the handler takes notes without a lock, whatever
-    its thread was doing.
+  `SI_MESGQ` the code and value), a free one or else the oldest. The
+  target's handler takes the note of the sender the host names, or the
+  oldest. Each slot and queue entry is claimed and taken by a
+  compare-and-swap of a word holding a generation (for the queue, its
+  ordering ticket) and the sender, so the handler takes notes without a
+  lock, whatever its thread was doing.
 
 ```mermaid
 %%{init: {"themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"}}}%%
@@ -1556,25 +1397,24 @@ sequenceDiagram
   lock of shared memory (`procstore::Holding`: the process store's records
   and areas, the file store's arenas, the shared records, the seqpacket
   locks). A thread that holds none takes none meanwhile
-  (`procstore::stop_holding_nothing`).
-  - A fork child counts none of the locks its parent held: a group
-    member's child keeps its copy of the group's lock held for the parent
-    (`keylock::Held::leave_held`), not as its own.
+  (`procstore::stop_holding_nothing`). A fork child counts none of the
+  locks its parent held: a group member's child keeps its copy of the
+  group's lock held for the parent (`keylock::Held::leave_held`), not as
+  its own.
 - **`SIGSTOP` between fwe's processes** goes through the mailbox, dated by
   the target's count of `SIGCONT`s, so a stop sent before the latest
   `SIGCONT` is not taken, traced or not (Linux's `do_signal_stop`). The
-  count a pending stop signal was sent at is kept beside that count, in
-  the process's mailbox: a new process starts both afresh, an `execve`
-  keeps both.
+  count a pending stop signal was sent at is kept beside that count in the
+  process's mailbox: a new process starts both afresh, an `execve` keeps
+  both.
 - **The stop is fwe's** (`signal::job_stop`):
   - The stopping thread wakes the others, which then wait for the kernel
     lock it keeps (a thread in the program's code takes its wake under
     that lock, one in a host call ends the call to).
   - It waits until none of them runs the program's code (each thread's
     flag of `crates/native/src/quiesce.rs`), waking again any still
-    there, since Linux tells of a group stop only once every thread has
-    stopped: a parent's `wait` that saw the stop before then could see a
-    thread of it still at work.
+    there: Linux tells of a group stop only once every thread has
+    stopped.
   - It notes the stop in its mailbox (its signal, and a count of stops and
     of continues, which a `wait` takes each once) and tells its parent
     with `SIGCHLD` through the parent's mailbox.
@@ -1621,38 +1461,31 @@ sequenceDiagram
 ```
 
 **The mailbox** is a page per traced thread in the process store, kept
-while its tracer lives.
+while its tracer lives. It is named by the host pid for a main thread and
+the `Tid` for another, so tracers in pid namespaces whose threads have
+the same numbers never share one. It names the thread's process and
+holds the stop's wait status, the general and FP registers, the
+`siginfo`, the options, and one request at a time with its result,
+handed over through shared host address waits. A tracee detached or
+ended marks it so, and its tracer frees it as it next looks, so no
+tracer's request lands in a page made again for another tracee.
+`PTRACE_DETACH` returns once the tracee has marked it, as Linux unlinks
+the tracee in the call: an attach right after it finds the tracee
+untraced.
 
-- It is named by the host pid for a main thread and the `Tid` for another,
-  so tracers in pid namespaces whose threads have the same numbers never
-  share one.
-- It names the thread's process and holds the stop's wait status, the
-  general and FP registers, the `siginfo`, the options, and one request at
-  a time with its result, handed over through shared host address waits.
-- A tracee detached or ended marks it so, and its tracer frees it as it
-  next looks, so no tracer's request lands in a page made again for
-  another tracee. `PTRACE_DETACH` returns once the tracee has marked it,
-  as Linux unlinks the tracee in the call: an attach right after it
-  finds the tracee untraced.
-
-**Stops:**
-
-- What stops a tracee: a signal about to be delivered (every one but
-  `SIGKILL`; the host catches even ignored ones while traced, and
-  `SIGSTOP` sent to a tracee becomes fwe's), a fault (a breakpoint's
-  `SIGTRAP`), the program after `execve` (or the exec event), and each
-  system call's entry and exit under `PTRACE_SYSCALL`.
-- The tracee writes its state, tells its tracer (the page's generation,
-  `SIGCHLD` and the wake signal) and serves requests until told to go on,
-  with the signal the tracer chose and the registers as the tracer left
-  them.
-- A stop is made under the kernel lock and served without it
-  (`ptrace::Stop`, `KernelLock::serve_stop`), as Linux stops a task only
-  on its way back to user mode: the process's other threads go on, and
-  each stops for its tracer in its turn (a debugger stopping every thread,
-  a crash reporter attaching to each).
-- The exit event's stop is the exception, served holding the lock as the
-  process ends.
+**Stops:** a tracee stops for a signal about to be delivered (every one
+but `SIGKILL`; the host catches even ignored ones while traced, and
+`SIGSTOP` sent to a tracee becomes fwe's), a fault (a breakpoint's
+`SIGTRAP`), the program after `execve` (or the exec event), and each
+system call's entry and exit under `PTRACE_SYSCALL`. It writes its state,
+tells its tracer (the page's generation, `SIGCHLD` and the wake signal)
+and serves requests until told to go on, with the signal the tracer
+chose and the registers as the tracer left them. A stop is made under the
+kernel lock and served without it (`ptrace::Stop`,
+`KernelLock::serve_stop`), as Linux stops a task only on its way back to
+user mode: the process's other threads go on, and each stops for its
+tracer in its turn. The exit event's stop is the exception, served
+holding the lock as the process ends.
 
 **The tracer:**
 
@@ -1713,15 +1546,14 @@ The rest:
   register's address), stops when one is hit, and puts the instructions
   back.
 - **Attaching** makes the target's mailbox and sends it `SIGSTOP` as
-  fwe's; the target starts being traced as it takes it.
-  - A target in a job-control stop starts being traced there, without
-    being continued: its stop goes on as one its tracer sees (the
-    `SIGSTOP`'s stop for an attach, `PTRACE_EVENT_STOP` for a seize), and
-    its parent is told of no continue.
-  - Only a process of fwe's can be traced.
+  fwe's; the target starts being traced as it takes it. A target in a
+  job-control stop starts being traced there, without being continued:
+  its stop goes on as one its tracer sees (the `SIGSTOP`'s stop for an
+  attach, `PTRACE_EVENT_STOP` for a seize), and its parent is told of no
+  continue. Only a process of fwe's can be traced.
 - **A tracer that ends** leaves its tracees detached: a stop its `wait`
-  took goes on with no signal (the wait took it), one it did not take
-  with the signal it was for, as on Linux.
+  took goes on with no signal, one it did not take with the signal it was
+  for, as on Linux.
 - **Access** (`Kernel::may_access`, Linux's `__ptrace_may_access`), to
   attach (`ptrace`, `/proc/<pid>/mem`, `process_vm_readv`/`writev`,
   `pidfd_getfd`) or read (`get_robust_list`, a pidfd's namespaces), takes:
@@ -1736,14 +1568,12 @@ The rest:
 - **What others check of a process** is in its record
   (`procreg::Security`: capabilities, dumpable, named tracer,
   `no_new_privs`, seccomp), written when one of the calls that change it
-  changed it.
-  - Dumpable is set again by `execve` (to 1, or to `fs.suid_dumpable`
-    after an exec that changed the ids, gained capabilities or ran a
-    program its caller cannot read) and lost to `fs.suid_dumpable` by a
-    change of effective or file-system ids.
-  - An undumpable process's `/proc/<pid>` files are root's of its user
-    namespace.
-  - `/proc/<pid>/status` shows `TracerPid` from the mailbox.
+  changed it. Dumpable is set again by `execve` (to 1, or to
+  `fs.suid_dumpable` after an exec that changed the ids, gained
+  capabilities or ran a program its caller cannot read) and lost to
+  `fs.suid_dumpable` by a change of effective or file-system ids. An
+  undumpable process's `/proc/<pid>` files are root's of its user
+  namespace. `/proc/<pid>/status` shows `TracerPid` from the mailbox.
 
 ## Files
 
@@ -1765,8 +1595,8 @@ guest's reach, and translates what comes back. The per-call mapping:
   descriptor was opened.
 - **A trailing slash** names a directory, as on Linux: a lookup follows a
   final link and finds anything else `ENOTDIR`; a call that removes or
-  renames the name needs a directory there itself, and one that makes a
-  file there finds `ENOENT` (or `EEXIST`).
+  renames the name needs a directory there, and one that makes a file
+  there finds `ENOENT` (or `EEXIST`).
 - **Fast paths:**
 
   ```mermaid
@@ -1787,9 +1617,8 @@ guest's reach, and translates what comes back. The per-call mapping:
     and owner are the host's and that is not one of fwe's device nodes,
     while no lease is held. An `O_PATH` open without `O_DIRECTORY` looks
     at the name first (`fstatat`), so a FIFO is never opened. A node's
-    `stat` is its device's.
-  - That `stat` comes before the look for fwe's own files, which it never
-    reaches (it crosses no mount or link).
+    `stat` is its device's. That `stat` comes before the look for fwe's
+    own files, which it never reaches (it crosses no mount or link).
   - With no root filesystem, the links at the top of macOS's sealed system
     volume (`/tmp`, `/var` and `/etc`, into `/private`) are followed
     without reading them.
@@ -1802,15 +1631,13 @@ guest's reach, and translates what comes back. The per-call mapping:
   `fork` and `execve` and dropped once the descriptor names another file.
   `fstatfs` reports that mount, `/proc/self/fd` its path, and a
   `/proc/self/fd/N` link reaches the file after the mount or path is gone.
-- **Mount flags on paths:**
-  - Read-only mounts fail writes with `EROFS`. Devices, FIFOs and sockets
-    still open for writing; a socket's node is not made; fwe's `/proc` and
-    `/sys` files are not written through one.
-  - A bind mount keeps its source's per-mount flags (read-only, `nosuid`
-    and the rest; an unbindable submount stays behind), which a remount
-    changes.
-  - A rename or link across mounts fails with `EXDEV`; removing a mount's
-    root, with `EBUSY`.
+- **Mount flags on paths:** read-only mounts fail writes with `EROFS`
+  (devices, FIFOs and sockets still open for writing; a socket's node is
+  not made; fwe's `/proc` and `/sys` files are not written through one).
+  A bind mount keeps its source's per-mount flags (read-only, `nosuid`
+  and the rest; an unbindable submount stays behind), which a remount
+  changes. A rename or link across mounts fails with `EXDEV`; removing a
+  mount's root, with `EBUSY`.
 - **`openat2`** (`crates/kernel/src/openat2.rs`) walks the path itself for
   its `resolve` rules (no symlinks, no `/proc` magic links, no mount
   crossed, nothing above the directory, the directory as the root), then
@@ -1830,47 +1657,43 @@ keeping fwe's own descriptors apart and Linux's limits exact
 - **fwe's own descriptors** (the rootfs handle, which every process holds,
   pipe ends behind eventfd and signalfd, a vfork parent's pipe, the signal
   mailbox, in the VM every file mapping's file) live in a reserved range
-  from just above the guest's up to the host's limit.
-  - No limit the guest sets reaches them, and another process's listing of
-    a process's descriptors (`/proc/<pid>/fd`) leaves them out.
-  - Every process holds the range's first descriptor, so the host's
-    `close` of one of fwe's finds the next one open close by rather than
-    looking down slot by slot. A host `fork` copies the table that far (up
-    to the highest descriptor).
+  from just above the guest's up to the host's limit. No limit the guest
+  sets reaches them, and `/proc/<pid>/fd` leaves them out. Every process
+  holds the range's first descriptor, so the host's `close` of one of
+  fwe's finds the next one open close by rather than looking down slot by
+  slot.
 - **Limits:** at startup fwe raises its host soft limit as far as macOS
   allows and gives the guest a virtual `RLIMIT_NOFILE`: soft 1024, hard
   leaving fwe a quarter of the host's descriptors, at least 64 and at most
-  8448, as many as LTP's `pipe15` opens (the host's table grows to the
-  highest descriptor, a host `fork` copies it all and the child's end
-  walks it: each thousand slots cost a fork about 2.5 µs). The soft limit holds as on Linux: a new
-  descriptor at or above it is closed again and the call fails with
-  `EMFILE` (`dup3` onto one with `EBADF`, `F_DUPFD` from one with
-  `EINVAL`).
-- **The guest never reaches the range:**
-  - `close_range(3, ~0)`, closing up to the limit and listing
-    `/proc/self/fd` stop below it; a call naming one fails with `EBADF`,
-    as does `dup2` onto one.
-  - Root can raise the limit past it, up to `fs.nr_open`, as Linux allows;
-    the guest's descriptors stay below it.
-  - When the range is full, what needed one fails as Linux would (`EMFILE`
-    for an `eventfd`, `ENOMEM` for an `mmap`, `EAGAIN` for a `fork`).
+  8448, as many as LTP's `pipe15` opens. The cap is for the host's fork:
+  the host's table grows to the highest descriptor, a host `fork` copies
+  it all and the child's end walks it, each thousand slots about 2.5 µs.
+  The soft limit holds as on Linux: a new descriptor at or above it is
+  closed again and the call fails with `EMFILE` (`dup3` onto one with
+  `EBADF`, `F_DUPFD` from one with `EINVAL`).
+- **The guest never reaches the range:** `close_range(3, ~0)`, closing up
+  to the limit and listing `/proc/self/fd` stop below it; a call naming
+  one fails with `EBADF`, as does `dup2` onto one. Root can raise the
+  limit past it, up to `fs.nr_open`, as Linux allows; the guest's
+  descriptors stay below it. When the range is full, what needed one
+  fails as Linux would (`EMFILE` for an `eventfd`, `ENOMEM` for an `mmap`,
+  `EAGAIN` for a `fork`).
 - **A new descriptor is the lowest free number:** the directory fwe holds
-  while resolving a path is moved into the reserved range first.
-- **A descriptor of fwe's made outside the kernel lock** at the lowest
-  free number (a file port a group member's helper receives) is moved into
-  the reserved range under a lock the guest's `close`, `dup2`, `dup3` and
-  `close_range` share (`fdtable::made_aside`), so none closes or replaces
-  it in its moment in the guest's range.
+  while resolving a path is moved into the reserved range first. A
+  descriptor of fwe's made outside the kernel lock at the lowest free
+  number (a file port a group member's helper receives) is moved into the
+  range under a lock the guest's `close`, `dup2`, `dup3` and `close_range`
+  share (`fdtable::made_aside`), so none closes or replaces it meanwhile.
 - **An `O_CREAT` open** that macOS fails with `ENOENT` because another
   process is unlinking the name is retried.
 - **`O_PATH`** descriptors are marked and refused what Linux refuses
-  (`EBADF`).
-  - An `O_PATH` open of a FIFO, a device or socket the host cannot open,
-    or a symlink itself is a stand-in that names the file. Its `fstat`
-    (kept mode and owner too), `readlinkat`, `faccessat2`, `utimensat`,
-    `fchownat` and `fchmodat2` (`AT_EMPTY_PATH`), `name_to_handle_at` and
-    fdinfo are the file's, and its `/proc/self/fd` link reopens it.
-  - One of a link in fwe's `/proc` or `/sys` names that link.
+  (`EBADF`). An `O_PATH` open of a FIFO, a device or socket the host
+  cannot open, or a symlink itself is a stand-in that names the file: its
+  `fstat` (kept mode and owner too), `readlinkat`, `faccessat2`,
+  `utimensat`, `fchownat` and `fchmodat2` (`AT_EMPTY_PATH`),
+  `name_to_handle_at` and fdinfo are the file's, and its `/proc/self/fd`
+  link reopens it. One of a link in fwe's `/proc` or `/sys` names that
+  link.
 - **Per-descriptor `fcntl` state** (`crates/kernel/src/fdstate.rs`): owner
   thread, `F_SETSIG`'s signal, `F_CREATED_QUERY` and pipe sizes
   (`F_SETPIPE_SZ`, `fs.pipe-max-size`), checked as Linux checks them. A
@@ -1897,10 +1720,9 @@ keeping fwe's own descriptors apart and Linux's limits exact
     shared writable mapping of it, as it is made.
 - **Owners** (`crates/kernel/src/owners.rs`):
   - A file whose owner is not root (fwe's user) keeps it in
-    `org.fwe.owner`, under the same flag; `stat` reports it.
-  - A new file is its maker's (its file-system user, and group or a
-    set-group-ID directory's), and `chown` changes the record under
-    Linux's rules.
+    `org.fwe.owner`, under the same flag; `stat` reports it. A new file is
+    its maker's (its file-system user, and group or a set-group-ID
+    directory's), and `chown` changes the record under Linux's rules.
   - A new file, directory, node or link given more than the host gives it
     as it is made (an owner other than root, a mode kept) is made under a
     hidden name (`.fwe-making-`, left out of listings as `O_TMPFILE`'s
@@ -1922,15 +1744,14 @@ keeping fwe's own descriptors apart and Linux's limits exact
   `FS_IOC_FSGETXATTR`, `FS_IOC_FSSETXATTR`):
   - Immutable and append-only are the host's user flags of the same
     meaning, which it enforces. Setting them takes `CAP_LINUX_IMMUTABLE`,
-    and such a file's extended attributes cannot change.
-  - An append-only file's times can be set to the current time (fwe lifts
-    the flag for the change, which the host would refuse), not to a given
-    time.
-  - The guest's no-dump flag (`chattr +d`) is recorded apart, in
-    `org.fwe.nodump`, so the inode flags and `statx` report only it, and
-    changing them keeps the mark.
-  - Its no-access-time flag (`chattr +A`) likewise, in `org.fwe.noatime`;
-    a file with it is read as through `O_NOATIME`.
+    and such a file's extended attributes cannot change. An append-only
+    file's times can be set to the current time (fwe lifts the flag for
+    the change, which the host would refuse), not to a given time.
+  - The no-dump flag (`chattr +d`) is recorded apart, in
+    `org.fwe.nodump`, so the inode flags and `statx` report only the
+    guest's, and changing them keeps the mark. The no-access-time flag
+    (`chattr +A`) likewise, in `org.fwe.noatime`; a file with it is read
+    as through `O_NOATIME`.
   - `O_NOATIME` (a descriptor's own; the host has none) leaves the access
     time as a `noatime` mount does.
 - **Permission checks** are fwe's (`creds::Access::permits`), by the
@@ -1960,11 +1781,10 @@ keeping fwe's own descriptors apart and Linux's limits exact
   - A `security.capability` value other than revision 2 or 3 of its size
     fails with `EINVAL`. It is kept as revision 3 for the root of a
     writer's user namespace of fwe's and read back as the reader's
-    namespace sees it.
-  - It goes with a change of owner and with the first write to the file
-    (any write call, a truncation, a copy or splice into it, a shared
-    writable mapping) once this process opened it to write, by its host
-    identity as a set-ID file is watched (`modes::CAPS_FILES`).
+    namespace sees it. It goes with a change of owner and with the first
+    write to the file (any write call, a truncation, a copy or splice into
+    it, a shared writable mapping) once this process opened it to write,
+    by its host identity as a set-ID file is watched (`modes::CAPS_FILES`).
 
 ### fwe's file store
 
@@ -1976,78 +1796,69 @@ and of the cgroup tree.
   attributes, flags, seals, holders and locks are in a shared memory arena
   of its own (`arena.rs`, `tree.rs`), changed under its lock.
 - **Data:** a regular file's data lies in host shared memory objects, its
-  extents (`data.rs`).
-  - The first is sized to the file when it first holds data (at least
-    2 MiB), each further one as long as all before it, up to 16 TiB in
-    all.
-  - Each extent's object is sized to the end of its range and holds only
-    that range, so a mapping maps it at the file's own offsets.
-  - Extents keep macOS's memory compressor small: it keeps a wired index
-    of each object's pages sized to the object, so one object of 16 TiB a
-    file would cost 64 MiB of it; that allocation fails and the
-    compressor then panics the host.
-  - Each process that reads or writes the file maps the extents it needs;
-    the pages are counted against the filesystem's size as they are first
-    written.
+  extents (`data.rs`). The first is sized to the file when it first holds
+  data (at least 2 MiB), each further one as long as all before it, up to
+  16 TiB in all. Each extent's object is sized to the end of its range and
+  holds only that range, so a mapping maps it at the file's own offsets.
+  Extents keep macOS's memory compressor small: it keeps a wired index of
+  each object's pages sized to the object, so one object of 16 TiB would
+  cost 64 MiB of it; that allocation fails and the compressor then panics
+  the host. Each process that reads or writes the file maps the extents
+  it needs; the pages are counted against the filesystem's size as they
+  are first written.
 - **Descriptors:** a guest's descriptor of a store file stands on
-  `/dev/null`, which keeps the description's offset and status flags.
-  - The store keeps which process holds which file through which
-    description (`desc.rs`), so a file with no names goes once its last
-    holder lets go, a fork child holding what its parent held.
-  - A store file passed by `SCM_RIGHTS` to another fwe process is the same
-    description; to a process of the host's (an X server), the data's
-    object.
+  `/dev/null`, which keeps the description's offset and status flags. The
+  store keeps which process holds which file through which description
+  (`desc.rs`), so a file with no names goes once its last holder lets go,
+  a fork child holding what its parent held. A store file passed by
+  `SCM_RIGHTS` to another fwe process is the same description; to a
+  process of the host's (an X server), the data's object.
 - **Path calls** in a store directory run Linux's checks in Linux's order
   (`storeops.rs`); a FIFO or socket made in one has a host node in fwe's
   private directory behind it. `stat` puts a store file on its
   filesystem's own device, which `/proc/<pid>/mountinfo` gives its mount,
   in page-sized blocks.
 - **memfd** (`crates/kernel/src/memfd.rs`): a file with no name in the
-  store's filesystem of memfds.
-  - `F_SEAL_SHRINK`/`GROW` are checked by every write, `ftruncate` and
-    `fallocate`; `F_SEAL_EXEC` by `fchmod`.
-  - A mapping of a file with no name holds a descriptor of it
-    (`maps::HeldFile`), so `mremap` and `remap_file_pages` map more of it
-    as Linux's mapping, which holds its file, does.
+  store's filesystem of memfds. `F_SEAL_SHRINK`/`GROW` are checked by
+  every write, `ftruncate` and `fallocate`; `F_SEAL_EXEC` by `fchmod`. A
+  mapping of a file with no name holds a descriptor of it
+  (`maps::HeldFile`), so `mremap` and `remap_file_pages` map more of it
+  as Linux's mapping, which holds its file, does.
 
 ### Pipes and copying
 
 - **Copying** (`crates/kernel/src/splice.rs`): `splice`, `tee` and
-  `vmsplice` copy, since the pipes are the host's.
-  - From a pipe they take what it holds, into one what room it has,
-    waiting unless asked not to, without the kernel lock.
-  - A pipe's data is taken only as far as it can be written: all of it,
-    the rest put back through a write end the process holds (as `tee` puts
-    back all it copies), or else no more than the output takes at once.
-  - A pipe or socket with no reader fails with `EPIPE` before anything is
-    taken.
+  `vmsplice` copy, since the pipes are the host's. From a pipe they take
+  what it holds, into one what room it has, waiting unless asked not to,
+  without the kernel lock. A pipe's data is taken only as far as it can be
+  written: all of it, the rest put back through a write end the process
+  holds (as `tee` puts back all it copies), or else no more than the
+  output takes at once. A pipe or socket with no reader fails with
+  `EPIPE` before anything is taken.
 - **Smaller pipes:** a pipe given less than the host's capacity holds no
-  more.
-  - The writing process keeps the page buffers its writes made, as Linux
-    fills them: a write's tail shorter than a page joins the last buffer
-    if it fits whole; a read frees a buffer once it has read all of it.
-  - It learns how far reads have gone from the bytes the host pipe holds,
-    and cuts each write to the room left, waiting while blocking.
-  - A full pipe is not writable to `poll`, `select` and `epoll`, which
-    recheck it each millisecond.
+  more. The writing process keeps the page buffers its writes made, as
+  Linux fills them: a write's tail shorter than a page joins the last
+  buffer if it fits whole; a read frees a buffer once it has read all of
+  it. It learns how far reads have gone from the bytes the host pipe
+  holds, and cuts each write to the room left, waiting while blocking. A
+  full pipe is not writable to `poll`, `select` and `epoll`, which recheck
+  it each millisecond.
 - **Whole pipe writes** (`crates/kernel/src/pipelock.rs`): a write of up
   to Linux's `PIPE_BUF` (4096 bytes) arrives whole, never interleaved,
-  where the host keeps only 512 whole.
-  - A pipe's writers take turns through a lock of that pipe's own in a
-    page every fwe process maps (one whose holder has ended is taken
-    over).
-  - A non-blocking writer writes whole or fails with `EAGAIN`.
-- **FIFOs** (`crates/kernel/src/fifo.rs`):
-  - `epoll` and `ppoll` on a FIFO's read end wait in short slices and
-    probe with `select` between them (reading nothing), reporting
-    `POLLHUP` once the buffered data is read (once to an edge-triggered or
-    one-shot `epoll` entry).
-  - Each slice is an ordinary wait, which a signal ends and which moves a
-    signal blocked for a `signalfd` onto it.
-  - An anonymous pipe, whose writers' going the host reports, is told from
-    a named FIFO by its `fstat` (the host gives it no device), and an
-    epoll set skips the sockets and pipes it recorded as such.
-  - An open that waits for the other end runs without the kernel lock.
+  where the host keeps only 512 whole. A pipe's writers take turns through
+  a lock of that pipe's own in a page every fwe process maps (one whose
+  holder has ended is taken over). A non-blocking writer writes whole or
+  fails with `EAGAIN`.
+- **FIFOs** (`crates/kernel/src/fifo.rs`): `epoll` and `ppoll` on a
+  FIFO's read end wait in short slices and probe with `select` between
+  them (reading nothing), reporting `POLLHUP` once the buffered data is
+  read (once to an edge-triggered or one-shot `epoll` entry). Each slice
+  is an ordinary wait, which a signal ends and which moves a signal
+  blocked for a `signalfd` onto it. An anonymous pipe, whose writers'
+  going the host reports, is told from a named FIFO by its `fstat` (the
+  host gives it no device), and an epoll set skips the sockets and pipes
+  it recorded as such. An open that waits for the other end runs without
+  the kernel lock.
 
 ### Other file state
 
@@ -2064,31 +1875,27 @@ and of the cgroup tree.
 - **Record locks** (`crates/kernel/src/reclocks.rs`): macOS, as Linux,
   drops all of a process's record locks on a file when the process closes
   any descriptor of it, so fwe never opens a guest's file for its own
-  ends.
-  - Its attributes, flags, times, `truncate` and an overlay's copy-up go
-    by path (from the directory, `pthread_fchdir_np`, where the path is
-    past the host's 1024 bytes).
-  - A process that has taken a record lock opens to read the whole way,
-    never one host call that opens to look.
+  ends. Its attributes, flags, times, `truncate` and an overlay's copy-up
+  go by path (from the directory, `pthread_fchdir_np`, where the path is
+  past the host's 1024 bytes). A process that has taken a record lock
+  opens to read the whole way, never one host call that opens to look.
 - **`O_TMPFILE`** (`crates/kernel/src/tmpfile.rs`): the file is made under
-  a hidden name in its directory.
-  - `getdents` leaves it out; `rmdir` of a directory holding only such
-    names removes them; its link count leaves it out.
-  - It is removed when the last of its maker's descriptors of it is closed
-    or the maker ends (a fork child's close leaves it), or at once with
-    `O_EXCL`.
-  - `linkat` gives it a name through `/proc/self/fd` or `AT_EMPTY_PATH`.
+  a hidden name in its directory, which `getdents` and its link count
+  leave out; `rmdir` of a directory holding only such names removes them.
+  It is removed when the last of its maker's descriptors of it is closed
+  or the maker ends (a fork child's close leaves it), or at once with
+  `O_EXCL`. `linkat` gives it a name through `/proc/self/fd` or
+  `AT_EMPTY_PATH`.
 - **File handles** (`crates/kernel/src/handles.rs`): a handle names the
   host file system and inode, which the host turns back into a path
-  (`fsgetpath`) for `open_by_handle_at`.
-  - So it survives a rename and goes stale (`ESTALE`) with the file or on
-    another file system.
-  - A file fwe makes up has an identifier handle (`AT_HANDLE_FID`) only.
-  - The file is opened as `openat` opens it, at the path the caller sees
-    it at: under the host directory of `mount_fd`'s mount (or an overlay's
-    layer), at that mount's place, under the caller's root, and the same
-    file there. Anything else is stale, so a handle never reaches past the
-    guest's view.
+  (`fsgetpath`) for `open_by_handle_at`, so it survives a rename and goes
+  stale (`ESTALE`) with the file or on another file system. A file fwe
+  makes up has an identifier handle (`AT_HANDLE_FID`) only. The file is
+  opened as `openat` opens it, at the path the caller sees it at: under
+  the host directory of `mount_fd`'s mount (or an overlay's layer), at
+  that mount's place, under the caller's root, and the same file there.
+  Anything else is stale, so a handle never reaches past the guest's
+  view.
 - **Leases** (`crates/kernel/src/leases.rs`): a record all fwe processes
   share. An open or truncation that conflicts with a lease signals its
   holder and waits until the lease is released or downgraded, or for
@@ -2120,45 +1927,38 @@ contents come from:
   its effective user and group (root's while it is not dumpable).
 - **Another process's files** come from its records in the process store
   (it shares its mount namespace, root, working directory and limits
-  there as they change) and the host.
-  - A zombie keeps its record until reaped, so its `/proc/<pid>` exists
-    with state `Z` (the host answers for a zombie only in its
-    `kinfo_proc`).
-  - A host process fwe did not start (outside a pid namespace any number
-    names the host's, 1 its `launchd`) has what the host tells of any
-    process: `stat`, `status` and `comm` from its `kinfo_proc` (its ids
-    mapped as a file owner's are, so another user's are `nobody`'s), and
-    `cmdline` from `KERN_PROCARGS2`, empty for another user's process,
-    whose arguments the host keeps from fwe's.
+  there as they change) and the host. A zombie keeps its record until
+  reaped, so its `/proc/<pid>` exists with state `Z` (the host answers for
+  a zombie only in its `kinfo_proc`). A host process fwe did not start
+  (outside a pid namespace any number names the host's, 1 its `launchd`)
+  has what the host tells of any process: `stat`, `status` and `comm` from
+  its `kinfo_proc` (its ids mapped as a file owner's are, so another
+  user's are `nobody`'s), and `cmdline` from `KERN_PROCARGS2`, empty for
+  another user's process, whose arguments the host keeps from fwe's.
 - **`environ`** is the environment strings in the initial stack, between
   the arguments and `AT_EXECFN`'s string, read from memory (another
   process's as `process_vm_readv` reaches it); **`auxv`** the vector the
   program started with.
-- **Thread names:**
-  - Writing `comm` names the thread as `PR_SET_NAME` does; any thread of
-    the process can name another so (`pthread_setname_np`).
-  - Each thread's name is in the thread registry
-    (`crates/kernel/src/thread.rs`), inherited by a thread it starts and
-    by a fork child, and published in the process store for
-    `/proc/<pid>/task/<tid>/{comm,stat,status}`.
-  - `execve` names the thread after the last component of the path it was
-    given.
-- **The state in `stat`** is the main thread's:
-  - `S` while it waits in a system call;
-  - `D` while the host brings in a page for it;
-  - `R` while it does fwe's own work, as a Linux task doing its kernel's
-    work is not asleep. fwe's own work is waiting for one of fwe's locks
-    or the host's reading and writing of fwe's records, or not yet having
-    gone into the program (a fork's child whose making waits;
-    `procstore::entered` marks it as it goes in).
-
-  fwe's own work is a mark in the process store (`procstore::Busy`),
-  which also counts the times it was set: read before and after the host's
-  state, it tells a wait of fwe's that ended between the two. A sleep or
-  shared-word wait of fwe's takes a `Busy` (`Busy::sleep`,
-  `shared::busy_wait_word`); one of the guest's is named so
-  (`procstore::guest_sleep`, `shared::guest_wait_word`), and `clippy.toml`
-  refuses `std::thread::sleep` elsewhere.
+- **Thread names:** writing `comm` names the thread as `PR_SET_NAME` does;
+  any thread of the process can name another so (`pthread_setname_np`).
+  Each thread's name is in the thread registry
+  (`crates/kernel/src/thread.rs`), inherited by a thread it starts and by
+  a fork child, and published in the process store for
+  `/proc/<pid>/task/<tid>/{comm,stat,status}`. `execve` names the thread
+  after the last component of the path it was given.
+- **The state in `stat`** is the main thread's: `S` while it waits in a
+  system call; `D` while the host brings in a page for it; `R` while it
+  does fwe's own work, as a Linux task doing its kernel's work is not
+  asleep. fwe's own work is waiting for one of fwe's locks, the host's
+  reading and writing of fwe's records, or not yet having gone into the
+  program (a fork's child whose making waits; `procstore::entered` marks
+  it as it goes in). It is a mark in the process store
+  (`procstore::Busy`), which also counts the times it was set: read before
+  and after the host's state, it tells a wait of fwe's that ended between
+  the two. A sleep or shared-word wait of fwe's takes a `Busy`
+  (`Busy::sleep`, `shared::busy_wait_word`); one of the guest's is named
+  so (`procstore::guest_sleep`, `shared::guest_wait_word`), and
+  `clippy.toml` refuses `std::thread::sleep` elsewhere.
 - **`cpuinfo`** is Linux's arm64 format: BogoMIPS from the host's timer,
   the features of the hwcaps the program was given, the implementer and,
   for a chip Linux knows, the part from `hw.cpufamily`.
@@ -2201,9 +2001,8 @@ The Linux event descriptors are built on kqueues and pipes (mapping in
   - The host's edge-triggered read filter fires after a read of a pipe
     too. An edge-triggered set reports a pipe's read end readable once it
     holds more than when last reported, less what the process has read
-    through that descriptor since (counted as each read returns,
-    `read_from`), so a write that refills a drained pipe is an edge, as on
-    Linux.
+    through that descriptor since (`read_from`), so a write that refills a
+    drained pipe is an edge, as on Linux.
   - Changes to a set and the taking of its events, with the disarming of
     the one-shot entries they report, are made one at a time (`SETS`), as
     Linux's epoll lock makes them: an `EPOLL_CTL_MOD` that re-arms an
@@ -2222,24 +2021,22 @@ The Linux event descriptors are built on kqueues and pipes (mapping in
   - An eventfd's counter is a host shared memory object with no name,
     mapped, with a lock word: a host fork's child keeps its parent's
     mapping, and a VM's fork child or a program an `execve` started maps
-    it again.
-  - The counter counts its writes too: an edge-triggered set sees the
-    eventfd readable anew on each, as Linux wakes its waiters on each,
-    though the pipe holds its one byte throughout.
+    it again. The counter counts its writes too: an edge-triggered set
+    sees the eventfd readable anew on each, as Linux wakes its waiters on
+    each, though the pipe holds its one byte throughout.
   - A duplicate (`dup`, `dup3`, `F_DUPFD`) is the same open file: an
     eventfd's holds the pipe's write end and the counter as the original
-    does (all its state is in them), and a timerfd's shares the schedule
-    and the kqueue.
+    does, and a timerfd's shares the schedule and the kqueue.
   - A fork child rebuilds the epoll and timerfd kqueues (one for a timerfd
     and its duplicates). A timer keeps its schedule, and one with an
     expiry due and unread is readable in the child at once.
 - **`EPOLLEXCLUSIVE`** (`crates/kernel/src/exclusive.rs`): a page every
   fwe process maps counts, for each pipe a set watches exclusively, its
-  writes and the writes a waiter took.
-  - A set a write woke reports it only if it takes one; the others try
-    again at each write counted from then on (the writer counts its write
-    once the host's call returns, after the host woke every set).
-  - An edge-triggered set sees such a pipe readable anew when written to.
+  writes and the writes a waiter took. A set a write woke reports it only
+  if it takes one; the others try again at each write counted from then on
+  (the writer counts its write once the host's call returns, after the
+  host woke every set). An edge-triggered set sees such a pipe readable
+  anew when written to.
 - **signalfd** (`crates/kernel/src/signalfd.rs`): a call interrupted by a
   signal moved onto a signalfd runs again.
 - **inotify** (`crates/kernel/src/inotify.rs`): every fwe process's file
@@ -2254,10 +2051,9 @@ The Linux event descriptors are built on kqueues and pipes (mapping in
     inode. An overlay's file is named by the overlay and its lower file (a
     copy-up records that), so watches survive a copy-up.
   - A count in the process store of the times the record was made lets a
-    file call cost one word's read while nothing is watched.
-  - The events the watches ask for, all together (`watched_events`, read
-    again only when the record changes), let a call that raises none of
-    them (a close or an open while only creations are watched) skip
+    file call cost one word's read while nothing is watched. The events
+    the watches ask for, all together (`watched_events`, read again only
+    when the record changes), let a call that raises none of them skip
     finding what it acts on.
   - Shared words of each instance (a cell of the process store) count
     what is queued (to `fs.inotify.max_queued_events`, then
@@ -2280,56 +2076,45 @@ System V IPC, POSIX message queues and keys are fwe's own, kept in shared
 records ([linux-on-macos.md](linux-on-macos.md#other-ipc-calls) has the
 calls).
 
-**Changes and waits:**
-
-- A change is made under the record's lock.
-- A call that has to wait sleeps on the record's mapped generation word
-  until another process changes it.
-- Any change wakes every waiter in the namespace. A waiter woken tries its
-  operation on the data read without the lock first, and takes the lock
-  only if it can go on, so a change costs the lock once for each waiter it
-  lets go, not for every waiter.
-- What a process that has gone leaves (attachments, `SEM_UNDO`
-  adjustments) is cleaned up by the next process that looks; a process is
-  known by pid and start time.
+**Changes and waits:** a change is made under the record's lock. A call
+that has to wait sleeps on the record's mapped generation word until
+another process changes it. Any change wakes every waiter in the
+namespace; a waiter woken tries its operation on the data read without
+the lock first, and takes the lock only if it can go on, so a change
+costs the lock once for each waiter it lets go. What a process that has
+gone leaves (attachments, `SEM_UNDO` adjustments) is cleaned up by the
+next process that looks; a process is known by pid and start time.
 
 The kinds:
 
-- **System V** (`crates/kernel/src/sysvipc.rs`, `ipcops.rs`):
-  - The record holds keys, owners, permissions, times, semaphore values
-    and undo adjustments, messages, and the namespace's limits
-    (`kernel.shmmax`, `kernel.sem`, `kernel.msgmni`…, which root can
-    change).
-  - The initial namespace's record is the host boot's: no process names
-    it, and the collector keeps it until the host restarts.
-  - A fork child counts its parent's attachments; `execve` and exit
-    detach.
-  - Each change is journalled as the objects it changed, and an index (by
-    key, by slot, and of the objects that name processes) finds objects
-    directly, so a call in a namespace of thousands of objects costs what
-    it changes.
-- **POSIX message queues** (`crates/kernel/src/mqueue.rs`):
-  - Each queue counts against `fs.mqueue.queues_max` and the creator's
-    `RLIMIT_MSGQUEUE`; messages by priority, oldest first; checks in
-    Linux's order.
-  - A descriptor reads as the queue's status line; `/dev/mqueue` lists the
-    namespace's queues.
-  - A `SIGEV_THREAD` registration ends with `mq_notify` or the owner
-    closing a descriptor (`execve` included). Its netlink socket is a host
-    datagram socket bound in the namespace's directory.
+- **System V** (`crates/kernel/src/sysvipc.rs`, `ipcops.rs`): the record
+  holds keys, owners, permissions, times, semaphore values and undo
+  adjustments, messages, and the namespace's limits (`kernel.shmmax`,
+  `kernel.sem`, `kernel.msgmni`…, which root can change). The initial
+  namespace's record is the host boot's: no process names it, and the
+  collector keeps it until the host restarts. A fork child counts its
+  parent's attachments; `execve` and exit detach. Each change is
+  journalled as the objects it changed, and an index (by key, by slot,
+  and of the objects that name processes) finds objects directly, so a
+  call in a namespace of thousands of objects costs what it changes.
+- **POSIX message queues** (`crates/kernel/src/mqueue.rs`): each queue
+  counts against `fs.mqueue.queues_max` and the creator's
+  `RLIMIT_MSGQUEUE`; messages by priority, oldest first; checks in Linux's
+  order. A descriptor reads as the queue's status line; `/dev/mqueue`
+  lists the namespace's queues. A `SIGEV_THREAD` registration ends with
+  `mq_notify` or the owner closing a descriptor (`execve` included). Its
+  netlink socket is a host datagram socket bound in the namespace's
+  directory.
 - **Keys** (`crates/kernel/src/keys.rs`, `keytypes.rs`, `keycrypto.rs`):
-  - A fork child holds its parent's session keyring; `execve` drops the
-    thread and process keyrings.
-  - An unreachable key goes, invalidated keys at once and revoked or
-    expired ones after `kernel.keys.gc_delay`.
-  - Possession adds possessor permissions; root bypasses no key permission
-    but `CAP_SYS_ADMIN` changes owners.
-  - Quotas count each user's keys and bytes (description, payload charge,
-    four bytes a link) against `kernel.keys.maxkeys`/`maxbytes`
-    (`root_*` for root).
-  - Payload rules are Linux's; `KEYCTL_DH_COMPUTE`, the public-key
-    operations and signature-checking restrictions use fwe's own
-    cryptography.
+  a fork child holds its parent's session keyring; `execve` drops the
+  thread and process keyrings. An unreachable key goes, invalidated keys
+  at once and revoked or expired ones after `kernel.keys.gc_delay`.
+  Possession adds possessor permissions; root bypasses no key permission
+  but `CAP_SYS_ADMIN` changes owners. Quotas count each user's keys and
+  bytes (description, payload charge, four bytes a link) against
+  `kernel.keys.maxkeys`/`maxbytes` (`root_*` for root). Payload rules are
+  Linux's; `KEYCTL_DH_COMPUTE`, the public-key operations and
+  signature-checking restrictions use fwe's own cryptography.
 
 ## Sockets and terminals
 
@@ -2342,22 +2127,18 @@ Sockets and terminals are the host's; fwe translates their interfaces
   order before the host sees them. The socket calls run without the
   kernel lock, so the process's root, working directory and file access
   (`creds::access`, which a connect, send or bind to a Unix socket's node
-  is checked by, as an open of a file is) are published after each system
-  call.
+  is checked by) are published after each system call.
 - **What the host has no place for** is kept per socket
-  (`crates/kernel/src/sockstate.rs`):
-  - the options fwe keeps;
-  - multicast groups a TCP socket joined, with their source filters
-    (`crates/kernel/src/tcpmcast.rs`);
-  - whether `IPV6_ADDRFORM` made an IPv6 socket IPv4;
-  - a Unix socket's peer when it was connected;
-  - the process that made or connected each end, which a `fork` child or a
-    process it was passed to is not (`SCM_CREDENTIALS`).
-
-  Each socket gets a number when it is made, accepted or received. Its
-  descriptors map to it through `dup` and `close`, `execve` carries the
-  table, and a socket sent with `SCM_RIGHTS` carries its state in the
-  message's bundle. Bytes `MSG_MORE` holds back are kept per descriptor.
+  (`crates/kernel/src/sockstate.rs`): the options fwe keeps; multicast
+  groups a TCP socket joined, with their source filters
+  (`crates/kernel/src/tcpmcast.rs`); whether `IPV6_ADDRFORM` made an IPv6
+  socket IPv4; a Unix socket's peer when it was connected; the process
+  that made or connected each end, which a `fork` child or a process it
+  was passed to is not (`SCM_CREDENTIALS`). Each socket gets a number when
+  it is made, accepted or received. Its descriptors map to it through
+  `dup` and `close`, `execve` carries the table, and a socket sent with
+  `SCM_RIGHTS` carries its state in the message's bundle. Bytes
+  `MSG_MORE` holds back are kept per descriptor.
 - **`AF_UNIX` paths** resolve like file paths (`fs::resolve_host`). `bind`
   follows no final symlink and takes an existing name as in use
   (`EADDRINUSE`), then refuses a read-only mount (`EROFS`).
@@ -2406,9 +2187,8 @@ Sockets and terminals are the host's; fwe translates their interfaces
     `/dev/full`. So a directory of an overlay walks every layer in the
     receiver too (runsc's gofer sends its Sentry the container's root so),
     and the render node Xwayland sends an X client (DRI3) takes the
-    client's DRM calls.
-  - The mount is the sender's namespace's, so the receiver records the
-    file as in no mount of its own.
+    client's DRM calls. The mount is the sender's namespace's, so the
+    receiver records the file as in no mount of its own.
 - **Netlink** (`crates/kernel/src/netlink.rs`): the guest's descriptor is
   one end of a host datagram pair; fwe writes each reply to the other. A
   socket's `SOL_NETLINK` options and the groups it joins are kept with it,
@@ -2417,27 +2197,26 @@ Sockets and terminals are the host's; fwe translates their interfaces
   [linux-on-macos.md](linux-on-macos.md#namespaces)): each has a record
   of its own, with its port table (a namespace port of IPv4 or of IPv6
   to a host loopback port, the address it was bound at, and whether a
-  dual-stack IPv6 socket holds it, which holds the port of both), its loopback's state and
-  sysctls.
+  dual-stack IPv6 socket holds it, which holds the port of both), its
+  loopback's state and sysctls.
   - **Links** (`crates/kernel/src/netlinks.rs`): veth ends and bridges
     are rows of one record every fwe process shares, each naming its
     namespace (the namespace record's directory; the initial namespace's
     is empty), index, name, kind, state, MTU, addresses and routes. A
     veth end names its peer, a bridge port its bridge; a link goes with
-    its namespace.
-    - A namespace lasts while a process or thread is in it, or holds it
-      by a namespace descriptor or a socket (each process's record lists
-      what it holds), or a live mount table binds it to a path.
-    - The bindings are taken from the mount tables at each change of the
-      links and as a binding goes, with the table each is in: one counts
-      while its table's namespace lasts (an initial table always).
+    its namespace. A namespace lasts while a process or thread is in it,
+    or holds it by a namespace descriptor or a socket (each process's
+    record lists what it holds), or a live mount table binds it to a path.
+    The bindings are taken from the mount tables at each change of the
+    links and as a binding goes: one counts while its table's namespace
+    lasts (an initial table always).
   - **Reaching an address** (`netlinks::reach`): hop by hop, at most 16,
     the namespace's routes find the link and the segment the veth pairs
     and bridges that are up join, and the namespace on it with the
     address or gateway; each namespace's rules run at Linux's hooks on
-    the way (`crates/kernel/src/nfeval.rs`), and a
-    namespace passes it on only while it forwards. The result is a host
-    loopback port, which the guest's `connect` or `sendto` goes to.
+    the way (`crates/kernel/src/nfeval.rs`), and a namespace passes it on
+    only while it forwards. The result is a host loopback port, which the
+    guest's `connect` or `sendto` goes to.
   - **Paths:** a connection between namespaces records, by the host port
     it left from, each side's address and port as the namespaces number
     them, in a shared record; `getsockname`, `getpeername`, `accept` and
@@ -2451,33 +2230,30 @@ Sockets and terminals are the host's; fwe translates their interfaces
   - **Published ports** (`crates/kernel/src/forward.rs`): a listening
     socket of the initial namespace whose port its rules translate, as a
     process listens on it or starts holding it (`execve`, a fork child),
-    is forwarded by a thread of fwe's, `fwe-forward`.
-    - One process forwards each socket: a shared record names it, by the
-      socket's address, and another holder takes over within a second
-      once it has ended or let go.
-    - The thread waits on a kqueue with a duplicate of the socket out of
-      the guest's range, and takes a connection only when one waits,
-      holding the guest's descriptor numbers while it makes the new
-      descriptor.
-    - It connects a socket of its own where the rules send it, records
-      the path before connecting, and relays both ways on a thread per
-      direction.
+    is forwarded by a thread of fwe's, `fwe-forward`. One process forwards
+    each socket: a shared record names it, by the socket's address, and
+    another holder takes over within a second once it has ended or let
+    go. The thread waits on a kqueue with a duplicate of the socket out of
+    the guest's range, and takes a connection only when one waits, holding
+    the guest's descriptor numbers while it makes the new descriptor. It
+    connects a socket of its own where the rules send it, records the
+    path before connecting, and relays both ways on a thread per
+    direction.
   - **Interface settings** (`crates/kernel/src/sysctl.rs`): each
     interface of the caller's namespace, with `all` and `default`, has a
     directory under `/proc/sys/net/ipv4/conf` and `ipv6/conf`; a value
     written is kept in the namespace's sysctls by interface index (so it
-    follows a rename), IPv4's `all/forwarding` as `ip_forward`. A new
-    or moved-in link takes `default`'s values, and `all/forwarding`
-    sets every interface's, as on Linux. An opened file names its
-    interface by index, so one gone fails with `ENOENT`.
+    follows a rename), IPv4's `all/forwarding` as `ip_forward`. A new or
+    moved-in link takes `default`'s values, and `all/forwarding` sets
+    every interface's, as on Linux. An opened file names its interface by
+    index, so one gone fails with `ENOENT`.
 - **Terminals:** `termios` translation in `crates/kernel/src/term.rs`, the
   terminal requests in `Kernel::sys_ioctl`, ptys in
   `crates/kernel/src/pty.rs` (mapping in
-  [linux-on-macos.md](linux-on-macos.md#terminals-and-key-strokes)).
-  - A closed pty master keeps its number mapped, since another process
-    might still hold it.
-  - fwe tells a slave's hang-up itself, by looking at the guest processes'
-    descriptors.
+  [linux-on-macos.md](linux-on-macos.md#terminals-and-key-strokes)). A
+  closed pty master keeps its number mapped, since another process might
+  still hold it. fwe tells a slave's hang-up itself, by looking at the
+  guest processes' descriptors.
 
 ## Displays, sound and the GPU
 
@@ -2491,18 +2267,16 @@ How a Linux program's display and GPU map onto the Mac's:
 
 - **Following a connection:** fwe follows the client's bytes as it writes
   them: the setup (its authorization), then each request's header and
-  length.
-  - A write finds its connection by the socket's number in fwe's table of
-    sockets (`sockstate::Followed`), with no question to the host.
-  - The following ends with the socket's last descriptor.
-  - A process with no connection followed pays one load per write.
+  length. A write finds its connection by the socket's number in fwe's
+  table of sockets (`sockstate::Followed`), with no question to the host;
+  the following ends with the socket's last descriptor. A process with no
+  connection followed pays one load per write.
 - **`ShmAttach`** names a System V segment, which the server would look up
   among the host's. fwe's are files of its own, so it is sent as
   `ShmAttachFd` with the segment's file, which the server maps as the
-  guest has it.
-- **Whether the server takes descriptors** (MIT-SHM 1.2) fwe asks it once,
-  on a connection of its own with the client's authorization. A server
-  that does not gets the `ShmAttach` as it was.
+  guest has it. Whether the server takes descriptors (MIT-SHM 1.2) fwe
+  asks once, on a connection of its own with the client's authorization;
+  a server that does not gets the `ShmAttach` as it was.
 
 ### The GPU
 
@@ -2521,85 +2295,76 @@ flowchart TD
 
 - **The guest side** is `libvulkan_fwe.so`, an aarch64 Linux library
   built with fwe (`crates/kernel/build.rs`: clang, freestanding, and
-  `rust-lld`).
-  - It is served with its manifest from `/etc/vulkan/icd.d`, a directory
-    fwe answers itself where a Mac Vulkan driver is installed
-    (`vulkan/files.rs`), so a program's own Vulkan loader finds it beside
-    the root's drivers.
-  - It exports the loader's interface (version 5 to 7) and nothing else,
-    and is linked to bind to itself (`-Bsymbolic`), so the loader's
-    functions of the same names, in the process's global scope when a
-    program links the loader, never stand in for its own.
-  - Every command is a stub that packs its arguments into 64-bit words and
-    makes one ioctl on `/dev/fwe-gpu` (char 10:241, mode 0666).
+  `rust-lld`). It is served with its manifest from `/etc/vulkan/icd.d`, a
+  directory fwe answers itself where a Mac Vulkan driver is installed
+  (`vulkan/files.rs`), so a program's own Vulkan loader finds it beside
+  the root's drivers. It exports the loader's interface (version 5 to 7)
+  and nothing else, and binds to itself (`-Bsymbolic`), so the loader's
+  functions of the same names in the process's global scope never stand
+  in for its own. Every command is a stub that packs its arguments into
+  64-bit words and makes one ioctl on `/dev/fwe-gpu` (char 10:241, mode
+  0666).
 - **The DRM device** (`vulkan/drm.rs`, `vulkan/external.rs`): where the
   GPU is, `/dev/dri/card0` (char 226:0) and `/dev/dri/renderD128` (char
-  226:128) are the GPU's DRM primary and render nodes, as Mesa, libdrm
-  and WebKit find a GPU (Linux gives every DRM device a primary node;
-  WebKit stops at a device without one):
-  - their device in `/sys` is `fwe-gpu`, a platform device of the driver
-    `fwe`, as the Mac's GPU is to Linux (`/sys/devices/platform/fwe-gpu`,
-    with `/sys/dev/char/226:0`, `/sys/dev/char/226:128` and
-    `/sys/class/drm` linking to its nodes), so `drmGetDevices2` finds one
-    device with both, and its information: the uevent's modalias
-    (`platform:fwe-gpu`) gives its names, as a platform device's without
-    device-tree data (Firefox's `gfxtest` reads a device's information
-    without checking it has some); fwe follows `/sys`'s links in every
-    path it answers, not only in the last name;
-  - their ioctls are Linux's DRM core's for a driver whose buffers are
-    dma-bufs alone, without sync objects or modesetting, by the flags of
-    Linux's table of calls: the version (`fwe` 1.0.0), the capabilities
-    (monotonic timestamps, PRIME's import and export), the unique name, a
-    magic number and the client's record. An open's buffer handles are
-    dma-bufs' (`PRIME_FD_TO_HANDLE` gives the open's one handle of a
-    dma-buf, as Zink and GBM take it to, `PRIME_HANDLE_TO_FD` a descriptor
-    of it, `GEM_CLOSE` and `GEM_CHANGE_HANDLE` close and renumber one),
-    each held by a descriptor of fwe's until it is closed or the open's
-    last descriptor is; they are the process's, so a fork child, a new
-    program or a process the open is sent to has the open but not them. Global names, sync objects and
-    modesetting give `EOPNOTSUPP` (dumb buffers `ENOSYS`), a driver's own
-    ioctls and numbers with no call `EINVAL`; the render
-    node refuses the calls not allowed it (`EACCES`). The device's master
-    is the display (the Mac's): no open is or becomes it, so the master's
+  226:128) are its DRM primary and render nodes, as Mesa, libdrm and
+  WebKit find a GPU (Linux gives every DRM device a primary node; WebKit
+  stops at a device without one).
+  - Their device in `/sys` is `fwe-gpu`, a platform device of the driver
+    `fwe` (`/sys/devices/platform/fwe-gpu`, linked from
+    `/sys/dev/char/226:*` and `/sys/class/drm`), so `drmGetDevices2` finds
+    one device with both nodes; its uevent's modalias
+    (`platform:fwe-gpu`) gives its names (Firefox's `gfxtest` reads them
+    without checking). fwe follows `/sys`'s links in every path it
+    answers, not only in the last name.
+  - Their ioctls are Linux's DRM core's for a driver whose buffers are
+    dma-bufs alone: the version (`fwe` 1.0.0), the capabilities (monotonic
+    timestamps, PRIME import and export), the unique name, a magic number
+    and the client's record. An open's buffer handles are dma-bufs'
+    (`PRIME_FD_TO_HANDLE`, `PRIME_HANDLE_TO_FD`, `GEM_CLOSE`,
+    `GEM_CHANGE_HANDLE`), each held by a descriptor of fwe's until closed;
+    they are the process's, so a fork child, a new program or a process
+    the open is sent to has the open but not them. Global names, sync
+    objects and modesetting give `EOPNOTSUPP` (dumb buffers `ENOSYS`),
+    unknown ioctls `EINVAL`; the render node refuses the calls not allowed
+    it (`EACCES`). The device's master is the Mac's display: the master's
     calls give `EACCES` and `DRM_IOCTL_SET_MASTER` `EBUSY` (`EACCES`
     without `CAP_SYS_ADMIN`); an open by a process with `CAP_SYS_ADMIN` is
-    authenticated, as Linux's is;
-  - the Vulkan device names them (`VK_EXT_physical_device_drm`, primary
-    226:0, render 226:128), so Zink, which Mesa takes for a render node
-    with no driver of Mesa's, matches the render node to the device;
-  - memory by descriptor (`VK_KHR_external_memory_fd`), which Zink
+    authenticated, as Linux's is.
+  - The Vulkan device names them (`VK_EXT_physical_device_drm`), so Zink,
+    which Mesa takes for a render node with no driver of Mesa's, matches
+    the render node to the device.
+  - Memory by descriptor (`VK_KHR_external_memory_fd`), which Zink
     requires of such a device, holds dma-bufs and no opaque descriptor
-    (the Mac's GPU memory is not a descriptor's): buffers and images of
-    opaque descriptors are not supported, and an allocation that imports
-    or exports one fails (`VK_ERROR_INVALID_EXTERNAL_HANDLE`);
-  - images are shared as dma-bufs (`VK_EXT_external_memory_dma_buf`,
+    (the Mac's GPU memory is not a descriptor's): an allocation that
+    imports or exports an opaque one fails
+    (`VK_ERROR_INVALID_EXTERNAL_HANDLE`).
+  - Images are shared as dma-bufs (`VK_EXT_external_memory_dma_buf`,
     `VK_EXT_image_drm_format_modifier`, `VK_EXT_queue_family_foreign`;
     `vulkan/dmabuf.rs`, `dmabuf.rs`), where the Mac's driver gives an
     image a Metal texture of fwe's and exports its Metal device
     (MoltenVK):
-    - a dma-buf is a file of fwe's store made as a memfd is, of a size
-      that stays, so its data is one host shared memory object; the
-      driver's memory holds it on a descriptor of fwe's out of the
-      guest's range, and an export gives the guest a duplicate of it, as
-      Linux's `dma_buf_fd` does; an import takes the guest's descriptor;
-    - its image is of one modifier, `DRM_FORMAT_MOD_LINEAR`, of 2D
-      formats Metal has a linear texture of, one mip level, layer and
-      sample: the driver's image of linear tiling, whose texture is a
+    - A dma-buf is a file of fwe's store made as a memfd is, of a size
+      that stays, so its data is one host shared memory object. The
+      driver's memory holds it on a descriptor of fwe's out of the guest's
+      range; an export gives the guest a duplicate of it, as Linux's
+      `dma_buf_fd` does; an import takes the guest's descriptor.
+    - Its image is of one modifier, `DRM_FORMAT_MOD_LINEAR`, of 2D formats
+      Metal has a linear texture of, one mip level, layer and sample: a
       linear Metal texture on a Metal buffer made on fwe's mapping of the
-      object, with no copy (the GPU's memory is the processor's on an
-      Apple GPU). The image is bound to memory of fwe's of a type the
-      processor does not map, so the driver never copies over the
-      texture; a mapping of the memory is fwe's of the dma-buf;
-    - the GPU's writes are ordered as Linux's implicit fences order them:
+      object, with no copy (an Apple GPU's memory is the processor's). The
+      image is bound to memory of a type the processor does not map, so
+      the driver never copies over the texture; a mapping of the memory is
+      fwe's of the dma-buf.
+    - The GPU's writes are ordered as Linux's implicit fences order them:
       a page of the object past the pixels records each process's work
       submitted on a device with such memory and the work done (a thread
-      of fwe's waits for a fence after each submission); a submission
-      waits for the other processes' work, `DMA_BUF_IOCTL_SYNC` for all
-      of it, and the display waits for it, at most a second, before it
-      shows a buffer. `DMA_BUF_SET_NAME` names one;
-    - sync files (`crates/kernel/src/syncfile.rs`) are pipes whose
-      reading end the guest holds (`anon_inode:sync_file`, polled
-      readable once the work is done) and whose writing end fwe signals.
+      of fwe's waits for a fence after each submission). A submission
+      waits for the other processes' work, `DMA_BUF_IOCTL_SYNC` for all of
+      it, and the display waits for it, at most a second, before it shows
+      a buffer. `DMA_BUF_SET_NAME` names one.
+    - Sync files (`crates/kernel/src/syncfile.rs`) are pipes whose reading
+      end the guest holds (`anon_inode:sync_file`, readable once the work
+      is done) and whose writing end fwe signals.
       `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` gives one signaled once the
       record's work counted so far is done; `IMPORT_SYNC_FILE` counts the
       work of one as the process's writing the dma-buf. The driver offers
@@ -2610,7 +2375,7 @@ flowchart TD
       the file (not for one standing for the process's own work alone,
       which its queue does first) and signals the semaphore with a
       submission of no work. fwe's own submissions take a lock every
-      submission takes, as a queue is used by one thread at a time;
+      submission takes, as a queue is used by one thread at a time.
   - fwe's display names the node in its `linux-dmabuf` (version 4)
     feedback, with four linear 32-bit formats, and imports a buffer of
     one plane of a linear dma-buf, mapped as a memfd's pool is; another
@@ -2618,12 +2383,12 @@ flowchart TD
     Wayland takes the node from there, and so does its Xwayland, which
     draws with glamor (Mesa's GBM and Zink) and offers X programs DRI3,
     which Mesa's GLX takes Zink to need; with no GPU it draws in shared
-    memory;
+    memory.
   - Mesa has no driver of its own for the node's kernel driver (`fwe`):
     fwe answers `/etc/drirc` in the root (`vulkan/files.rs`), a driconf
     file whose `dri_driver` option names Zink for that kernel driver, so
-    Mesa draws on the node with Zink on the GPU, presenting through
-    Vulkan's window system.
+    Mesa draws on the node with Zink, presenting through Vulkan's window
+    system.
 - **Generated calls:** the stubs, and fwe's typed calls of the Mac
   driver's functions, are generated from Vulkan's registry
   (`tools/gen-vulkan.py`, which checks every layout it relies on against
@@ -2631,66 +2396,57 @@ flowchart TD
   apply. A timed wait's stub passes an absolute `CLOCK_MONOTONIC`
   deadline, so a wait restarted after a signal ends when it would have.
 - **The host side** (`vulkan/mod.rs`, `driver.rs`, `objects.rs`) loads the
-  Mac's driver itself, with no loader between:
-  - the one `FWE_VULKAN_DRIVER` names (a manifest), else KosmicKrisp
-    (Homebrew's `mesa`), else MoltenVK (Homebrew's `molten-vk`);
-  - it negotiates the loader's interface 7 with it (MoltenVK gives 5);
-  - handles are the driver's; each object's functions are those its
-    instance or device gave;
-  - the guest's pointers are the process's, so the driver reads and writes
-    the guest's memory itself; pages fwe has yet to make writable there
-    are made so first.
+  Mac's driver itself, with no loader between: the one
+  `FWE_VULKAN_DRIVER` names (a manifest), else KosmicKrisp (Homebrew's
+  `mesa`), else MoltenVK (Homebrew's `molten-vk`). It negotiates the
+  loader's interface 7 with it (MoltenVK gives 5). Handles are the
+  driver's; each object's functions are those its instance or device
+  gave. The guest's pointers are the process's, so the driver reads and
+  writes the guest's memory itself; pages fwe has yet to make writable
+  there are made so first.
 - **Instances and devices** are made from copies of the guest's create
   infos whose chains keep only the structures fwe lays out, with no
   layers, the window systems' extensions replaced by the driver's they are
   built on, and a portability driver's enumeration (where the driver lists
-  it: it is the loader's) and subset added. No host code calls guest code:
-  allocators reach the driver as NULL, and the extensions whose structures
-  hold callbacks are not offered.
+  it) and subset added. No host code calls guest code: allocators reach
+  the driver as NULL, and the extensions whose structures hold callbacks
+  are not offered.
 - **Locking:** most commands run without the kernel lock
   (`vulkan::device::io`), so a program's threads call the driver at once.
-  - Those in which the driver opens descriptors of its own (Metal's
-    caches, read-write and not close-on-exec, as a device is made and
-    pipelines are compiled) run under it with every free number of the
-    guest's range taken (`fdtable::plugged`), so those land in fwe's
-    reserved range.
-  - A descriptor a call without the lock makes meanwhile (`accept`, one
-    received, a pre-open) moves into the guest's range once the plug is
-    gone (`fdtable::into_range`).
-- **Waits and signals:**
-  - Waits with a timeout (fences, semaphores, acquiring an image) run in
-    5 ms slices and end with `EINTR` when a signal comes for the thread;
-    the stub makes the call again.
-  - The driver's threads begin with every signal blocked where fwe starts
-    them (making an instance or device). One started later in a guest's
-    call that takes a signal hands it to the process, wakes the guest's
-    threads to take it, and blocks every signal from then on
-    (`thread::foreign`, `trap::take_async`).
-  - A fault in the driver on a bad guest pointer ends the process with
-    `SIGSEGV`, as a fault in a Linux driver's code in the process does.
+  Those in which the driver opens descriptors of its own (Metal's caches,
+  read-write and not close-on-exec, as a device is made and pipelines are
+  compiled) run under it with every free number of the guest's range
+  taken (`fdtable::plugged`), so those land in fwe's reserved range. A
+  descriptor a call without the lock makes meanwhile (`accept`, one
+  received, a pre-open) moves into the guest's range once the plug is
+  gone (`fdtable::into_range`).
+- **Waits and signals:** waits with a timeout (fences, semaphores,
+  acquiring an image) run in 5 ms slices and end with `EINTR` when a
+  signal comes for the thread; the stub makes the call again. The
+  driver's threads begin with every signal blocked where fwe starts them
+  (making an instance or device). One started later in a guest's call
+  that takes a signal hands it to the process, wakes the guest's threads
+  to take it, and blocks every signal from then on (`thread::foreign`,
+  `trap::take_async`). A fault in the driver on a bad guest pointer ends
+  the process with `SIGSEGV`, as a fault in a Linux driver's code in the
+  process does.
 - **Window systems** are the guest library's (`driver/vulkan/wsi.c`):
-  - A program's surface is the library's, of an X window (xcb or Xlib)
-    or a Wayland surface, made when the loader asks the driver for one of
-    its own.
-  - Its swapchain is the driver's, on a surface of no window
-    (`VK_EXT_headless_surface`), so acquiring images and their fences and
-    semaphores are the driver's own.
-  - Present copies the image to memory the process reads, on the queue the
-    program presents on, after its semaphores; shows the pixels; and gives
-    the image back to the driver's swapchain.
-  - An X window's pixels are put in it with `xcb_put_image`; asking the
+  - A surface of an X window (xcb or Xlib) or a Wayland surface is the
+    library's; its swapchain is the driver's, on a surface of no window
+    (`VK_EXT_headless_surface`), so acquiring images, fences and
+    semaphores are the driver's own. Present copies the image to memory
+    the process reads, on the program's queue after its semaphores, shows
+    the pixels and gives the image back.
+  - An X window's pixels are put with `xcb_put_image`; asking the
     window's size after each frame paces frames to the X server and
-    reports a resized window (`VK_SUBOPTIMAL_KHR`).
-  - A Wayland surface's are copied to one of three `wl_shm` buffers in a
-    memfd (one the compositor has released), attached and committed, on
-    an event queue of the library's own; in the FIFO modes a frame is
-    committed once the compositor's frame callback for the last has come.
-    The surface's size is its swapchain's.
-  - The library finds xcb, Xlib and libwayland-client, the program's,
-    with `dlopen`; it asks fwe for an object's parent and a queue's
-    family. It frees xcb's replies with the `free` of the global scope,
-    the one xcb's `malloc` pairs with: the program's own where it has
-    one (Chromium's, Firefox's), not the C library's.
+    reports a resize (`VK_SUBOPTIMAL_KHR`). A Wayland surface's are copied
+    to one of three `wl_shm` buffers in a memfd, on an event queue of the
+    library's own; in the FIFO modes a frame is committed once the
+    compositor's frame callback for the last has come.
+  - The library finds the program's xcb, Xlib and libwayland-client with
+    `dlopen`, and frees xcb's replies with the `free` of the global scope,
+    the one xcb's `malloc` pairs with (the program's own where it has one,
+    as Chromium and Firefox do).
 - **Shaders MoltenVK translates wrong** are rewritten before the driver
   sees them (`vulkan/fixes.rs`), in every module made and every inline
   module of a pipeline's stage, keeping their meaning:
@@ -2706,9 +2462,10 @@ flowchart TD
     (`user(locn1_3)`) and a whole location's by the location alone
     (`user(locn1)`), so Metal would not link a component read to the
     whole location written.
-  - A pipeline the driver refuses is noted in the trace file, when the run
-    traces to one, with each stage's entry point and code as the driver
-    got it.
+
+  A pipeline the driver refuses is noted in the trace file, when the run
+  traces to one, with each stage's entry point and code as the driver
+  got it.
 - **Null descriptors** (robustness2's `nullDescriptor`, which Zink needs)
   are fwe's where the driver lacks them (MoltenVK, `vulkan/null.rs`): the
   feature is reported, taken out of the device's create info, and the
@@ -2735,14 +2492,13 @@ flowchart TD
   shader has a flat input is drawn with each primitive's vertices
   rotated, its last first and its winding kept.
   - The extension is listed where the driver lists none (Homebrew's
-    MoltenVK lists it only on Metal's private interfaces), and taken out
-    of the names the driver gets; the feature is reported and taken out
-    of the device's create info;
-    the device gets buffer device addresses and 64-bit shader integers,
-    the guest's index and indirect buffers device addresses, and its
-    memory is allocated with them. fwe calls a command under the name
-    the driver gives the device: below Vulkan 1.2 (the program's API
-    version), the extension's (`vkGetBufferDeviceAddressKHR`).
+    MoltenVK lists it only on Metal's private interfaces) and taken out of
+    the names the driver gets; the feature is reported and taken out of
+    the device's create info. The device gets buffer device addresses and
+    64-bit shader integers, the guest's index and indirect buffers device
+    addresses, and its memory is allocated with them. Below Vulkan 1.2
+    (the program's API version) fwe calls the extension's command
+    (`vkGetBufferDeviceAddressKHR`).
   - A shader module's fragment entry points with flat inputs are found in
     its SPIR-V (`vulkan/spirv.rs`, its tables generated from Khronos'
     grammar by `tools/gen-spirv.py`) when it is made; a pipeline's mode
@@ -2792,28 +2548,23 @@ flowchart TD
     `vkCmdCopyQueryPoolResults`.
 - **Host image copy** (`VK_IMAGE_USAGE_HOST_TRANSFER_BIT`) is offered for
   an image only as the driver's memory requirements back it
-  (`vulkan/hostcopy.rs`).
-  - MoltenVK takes the private memory type from an image with host
-    transfer, so a depth-stencil attachment with it has no memory type and
-    every other image moves to shared memory, while its queries report
-    host transfer as free. Zink adds host transfer wherever a format
-    offers it.
-  - fwe answers an image format query of host transfer from
-    `vkGetDeviceImageMemoryRequirements` on a device of its own for the
-    physical device (made as a program first asks, under the kernel lock
-    with the guest's range plugged, and destroyed with the instance).
-  - No memory type makes the combination unsupported; memory types other
-    than without host transfer make `optimalDeviceAccess` and
-    `identicalMemoryLayout` false, so Zink makes such images without it.
+  (`vulkan/hostcopy.rs`): MoltenVK takes the private memory type from an
+  image with host transfer (a depth-stencil attachment then has none,
+  other images move to shared memory) while its queries report it free,
+  and Zink adds it wherever a format offers it. fwe answers a format
+  query of host transfer from `vkGetDeviceImageMemoryRequirements` on a
+  device of its own (made at the first query, under the kernel lock with
+  the guest's range plugged, destroyed with the instance): no memory type
+  makes it unsupported, other memory types make `optimalDeviceAccess`
+  and `identicalMemoryLayout` false, so Zink makes such images without
+  it.
 - **MoltenVK on Apple's virtual machines' paravirtual GPU** (GitHub's
   macOS runners) draws nothing from a vertex or index buffer bound 64 KiB
-  or more into a memory it made a Metal placement heap, as Zink binds an
-  OpenGL display list's. It draws at every offset on an Apple GPU, and
-  with memory of one Metal buffer on that one. There, fwe makes its
-  instances with `VK_EXT_layer_settings`' `MVK_CONFIG_USE_MTLHEAP` 0
-  (`vulkan/objects.rs`, after the program's own settings), learnt from the
-  driver's ID and the device's name on the first instance a process makes,
-  which is made again so.
+  or more into memory it made a Metal placement heap, as Zink binds an
+  OpenGL display list's. There, recognised by the driver's ID and the
+  device's name on a process's first instance (made again so), fwe sets
+  `MVK_CONFIG_USE_MTLHEAP` 0 through `VK_EXT_layer_settings`
+  (`vulkan/objects.rs`, after the program's own settings).
 - **`execve` and fork:**
   - `execve` from a process with the driver loaded starts a fresh fwe,
     with the driver's descriptors made close-on-exec
@@ -2825,8 +2576,8 @@ flowchart TD
     So a fork child's copies of its parent's opens fail with `ENODEV`.
   - A fork child's own first open moves the process into a fresh fwe
     ([Moving into a fresh fwe](#moving-into-a-fresh-fwe)), where the open
-    runs again and works; Chromium forks its GPU process from its zygote
-    without an `execve`. A fork child's `execve` starts a fresh fwe, as
+    runs again and works (Chromium forks its GPU process from its zygote
+    without an `execve`). A fork child's `execve` starts a fresh fwe, as
     every fork child's does
     ([execve in linux-on-macos.md](linux-on-macos.md#execve)), whose opens
     work too.
@@ -2846,7 +2597,7 @@ that never opens the GPU costs what any fork costs.
 - **Threads.** fwe's wake signal brings every other guest thread to where
   the kernel delivers signals, with the program's registers (a wait it is
   in ends, and its call runs again, as after a signal the program does
-  not see); each parks there with its registers, thread pointer and own
+  not see). Each parks there with its registers, thread pointer and own
   state (thread id, masks, alternate stack, robust list, the signals
   pending for it), every host signal blocked, so one sent meanwhile stays
   pending across the exec.
@@ -2854,11 +2605,10 @@ that never opens the GPU costs what any fork costs.
   reservations, and fwe's stubs in the host's window, becomes a Mach
   memory entry of the region's most protection: copy-on-write for
   private memory, the memory itself for shared (an entry that shares asks
-  for no more than the region's protection then, so a shared region has
-  its most for the moment). macOS refuses shared memory writable and
-  executable at once, so a shared region whose most is both keeps, of
-  the two, what it has now (writable, if it has neither), as its entry's
-  and its mapping's most. No port name survives an exec, so a keeper holds them: an fwe
+  for no more than the region's protection then). macOS refuses shared
+  memory writable and executable at once, so a shared region whose most
+  is both keeps, of the two, what it has now (writable, if it has
+  neither). No port name survives an exec, so a keeper holds them: an fwe
   process the moving one starts (a grandchild, detached, so no `wait` of
   the program's reaps it; the `SIGCHLD` of the process between them is
   dropped by pid). The new image finds the keeper through a registered
@@ -2880,18 +2630,18 @@ that never opens the GPU costs what any fork costs.
   translation is noted again.
 - **What fwe knows of the code it prepared** goes with the memory that
   holds it: the stubs' regions and sites, the copies of code it moved,
-  the writes still owed to pages not run yet (`crates/kernel/src/lazycode.rs`),
-  and the call sites linked to call stubs, so a call through a register
-  the program linked before the move runs its stub after it.
+  the writes still owed to pages not run yet
+  (`crates/kernel/src/lazycode.rs`), and the call sites linked to call
+  stubs, so a call through a register the program linked before the move
+  runs its stub after it.
 - **The kernel's state** is what a fork child started as a fresh fwe
   takes (as the VM's fork child), with the process's pending signals,
   whether it holds record locks, and which opens of the GPU are its
   parent's. Descriptors are inherited, close-on-exec ones too (the flag
   cleared for the exec and set back), but kqueues, which the kernel
   rebuilds.
-- **What it costs:** about 7 ms once (debug build: parking 0.2 ms,
-  entries and state 0.3 ms, the keeper 2.6 ms, the exec 2.7 ms, the new
-  image 1.3 ms).
+- **What it costs:** about 7 ms once in a debug build, most of it the
+  keeper's start and the exec.
 - **What is not carried** fails the move, and the open with `ENODEV`,
   its reason in the trace: a traced process, one sharing its address
   space or descriptor table with another, a thread with its own
@@ -2922,11 +2672,11 @@ the Mac's default output and recording from its default input.
     place, so one found listens.
   - A guest `connect` made while it starts waits for its socket, up to
     10 s (`Addon::connect_waits`).
-  - Asked every 5 s that no client is connected: once its program file
-    has been replaced (fwe upgraded), it runs the new program in its
+  - Every 5 s with no client connected it checks its program file: once
+    it has been replaced (fwe upgraded), it runs the new program in its
     place, its lock held throughout, so a fresh fwe that found it running
-    (and so started none) is served by the new one; a `connect` meanwhile
-    waits as for one starting. It ends where its program file is gone.
+    is served by the new one; a `connect` meanwhile waits as for one
+    starting. It ends where its program file is gone.
 - **Connecting:** a guest `connect` to a name a client finds its server
   by (`/run/pulse/native`, `/var/run/pulse/native`,
   `/run/user/UID/pulse/native`) reaches the server's socket
@@ -2935,15 +2685,14 @@ the Mac's default output and recording from its default input.
   as they are. No Mac server is relayed (`pulse::set_host` sets none).
 - **The protocol** (`server.rs`): PulseAudio's native protocol, version
   35, as libpulse 17 speaks it, its packets and memory blocks
-  (`frame.rs`) holding tag structures (`tagstruct.rs`).
-  - `AUTH` is answered with no shared memory or memfds, whatever cookie
-    it carries; the descriptors a client sends (fwe's bundle of its
-    credentials) are closed as they arrive.
-  - Each command is answered as PulseAudio's server answers it; one it
-    has no counterpart for (modules, cards, ports, extensions) with an
-    error, so no client waits. A command that does not parse ends the
-    connection.
-  - Changes reach the clients subscribed to their facility as events.
+  (`frame.rs`) holding tag structures (`tagstruct.rs`). `AUTH` is answered
+  with no shared memory or memfds, whatever cookie it carries; the
+  descriptors a client sends (fwe's bundle of its credentials) are closed
+  as they arrive. Each command is answered as PulseAudio's server answers
+  it; one it has no counterpart for (modules, cards, ports, extensions)
+  with an error, so no client waits. A command that does not parse ends
+  the connection. Changes reach the clients subscribed to their facility
+  as events.
 - **Streams:** a playback stream's queue (`queue.rs`) keeps PulseAudio's
   indexes and buffer attributes, with PulseAudio's defaults and fix-ups.
   - The server asks for what the sink took (`REQUEST`) once it reaches
@@ -3011,14 +2760,11 @@ system-wide one.
   gone.
 - **The first packet,** the client's `AUTH`, is changed as it is written
   (`pulse::write`, before `x11::write` in `write`, `writev`, `sendto` and
-  `sendmsg`):
-  - the Mac user's cookie (from `PULSE_COOKIE`, else
-    `.config/pulse/cookie` in the home) goes in the guest's place;
-  - the offer of shared memory and memfds is taken out, so the sound goes
-    over the socket.
-
-  A packet written in pieces is changed as each piece passes, and a short
-  send keeps what was sent. Later packets go as they are.
+  `sendmsg`): the Mac user's cookie (from `PULSE_COOKIE`, else
+  `.config/pulse/cookie` in the home) goes in the guest's place, and the
+  offer of shared memory and memfds is taken out, so the sound goes over
+  the socket. A packet written in pieces is changed as each piece passes,
+  and a short send keeps what was sent. Later packets go as they are.
 
 #### Other sound systems
 
@@ -3026,10 +2772,8 @@ ALSA's programs play through ALSA's PulseAudio plugin; PipeWire's through
 PipeWire's daemon in the guest and its PulseAudio tunnel to the system
 server's socket. PipeWire's graph wakes on eventfds and timerfds it
 duplicates, which share their counter and schedule
-([Event descriptors](#event-descriptors-and-inotify)).
-
-Its limitations are under
-[Graphics and sound](#graphics-and-sound).
+([Event descriptors](#event-descriptors-and-inotify)). Limitations are
+under [Graphics and sound](#graphics-and-sound).
 
 ## Containers
 
@@ -3046,69 +2790,58 @@ records they are kept in (`crates/kernel/src/shared.rs`, collected by
   `fork`, so the child inherits them (a VM fork child from its snapshot).
 - **Owners:** a namespace's record names the user namespace that owns it
   (in the note beside the record's data, `shared::set_note`; the mount
-  table's `owner` for a mount namespace).
-  - `NS_GET_USERNS` reports it, and every capability check over what the
-    namespace holds asks it (`Creds::has_in`, `userns::capable_in`).
-  - `Creds::has` is the initial namespace's; `Creds::has_over` a file's
-    (its owner and group mapped in the caller's namespace).
-  - A mount copied into a less privileged namespace's table carries its
-    locks (`Mount::locked`).
+  table's `owner` for a mount namespace). `NS_GET_USERNS` reports it, and
+  every capability check over what the namespace holds asks it
+  (`Creds::has_in`, `userns::capable_in`). `Creds::has` is the initial
+  namespace's; `Creds::has_over` a file's (its owner and group mapped in
+  the caller's namespace). A mount copied into a less privileged
+  namespace's table carries its locks (`Mount::locked`).
 - **Namespace descriptors** (`crates/kernel/src/nsfd.rs`): a descriptor
-  names a namespace's record.
-  - It stats as nsfs shows it (the identity is the inode), refuses reads
-    and writes, answers `NS_GET_*` (type, parent, owner, a mount
-    namespace's id), and is what `setns` joins.
-  - Bound to a file it is an `nsfs` mount whose source is the namespace
-    (the mount table keeps its kind, identity and record), which the
-    collector counts as live.
+  names a namespace's record. It stats as nsfs shows it (the identity is
+  the inode), refuses reads and writes, answers `NS_GET_*` (type, parent,
+  owner, a mount namespace's id), and is what `setns` joins. Bound to a
+  file it is an `nsfs` mount whose source is the namespace (the mount
+  table keeps its kind, identity and record), which the collector counts
+  as live.
 - **A view processes share** (`crates/kernel/src/fsshare.rs`): processes
   made with `CLONE_FS` share their root, working directory and umask
-  through a shared record they hold.
-  - A `chdir`, `fchdir`, `chroot`, `pivot_root` or `umask` writes it.
-  - Each process takes another's change as its next call starts (a call
-    made on the kernel lock's shared side is then made holding it); a call
-    made without the lock takes it into the view such calls resolve paths
-    in.
-  - `execve` and a VM fork carry the record; `unshare(CLONE_FS)` (or
-    `CLONE_NEWNS`, `CLONE_NEWUSER`) leaves it.
-  - `setns` into a mount or user namespace is refused while another live
-    process shares it.
+  through a shared record they hold. A `chdir`, `fchdir`, `chroot`,
+  `pivot_root` or `umask` writes it. Each process takes another's change
+  as its next call starts (a call made on the kernel lock's shared side
+  is then made holding it); a call made without the lock takes it into the
+  view such calls resolve paths in. `execve` and a VM fork carry the
+  record; `unshare(CLONE_FS)` (or `CLONE_NEWNS`, `CLONE_NEWUSER`) leaves
+  it. `setns` into a mount or user namespace is refused while another
+  live process shares it.
 - **A thread's own view** (`crates/kernel/src/threadfs.rs`): a thread that
   unshares `CLONE_FS` or changes a namespace while others run gets a copy
   of the process's filesystem view (root, working directory, umask, mount
-  table and namespaces).
-  - All its path and namespace lookups use it; its sockets and IPC act in
-    its namespaces through thread-local overrides.
-  - A copy made for a namespace alone follows the process's root, working
-    directory and umask both ways, and is dropped once the thread is back
-    in the process's namespaces.
-  - The process's record lists the namespaces such copies hold, which
-    keeps them live.
+  table and namespaces). All its path and namespace lookups use it; its
+  sockets and IPC act in its namespaces through thread-local overrides. A
+  copy made for a namespace alone follows the process's root, working
+  directory and umask both ways, and is dropped once the thread is back
+  in the process's namespaces. The process's record lists the namespaces
+  such copies hold, which keeps them live.
 
 ### Mounts
 
-- **Propagation** (`crates/kernel/src/mounts.rs`):
-  - A bind of a shared mount joins its peer group.
-  - A mount under a shared one is copied to the same place in the parent's
-    peers and in the slaves of its group, on through shared slaves.
-  - An unmount takes each copy whose mounts are all copies of the
-    unmounted tree's.
-  - A mount under a shared mount cannot be moved (`EINVAL`).
-  - Peer groups span namespaces, numbered across them.
-  - A namespace copied into a user namespace other than the original's
-    owner (`unshare -Urm`) gets slaves of the original's shared mounts,
-    and its mounts are locked there (flags, attachment).
-- **Flags:**
-  - under `nosuid` a program's set-ID bits and file capabilities grant
-    nothing;
-  - `nodev` refuses device opens (`EACCES`);
-  - `noexec` refuses running a program or mapping a file executable
-    (`EACCES`, `EPERM`, and a later `mprotect`);
-  - `nosymfollow` refuses links (`ELOOP`);
-  - under `noatime`, `nodiratime` and `strictatime`,
-    `crates/kernel/src/atime.rs` sets a read file's access time as Linux
-    would, its change time left alone; `relatime` is the host's
-    ([linux-on-macos.md](linux-on-macos.md#mounts)).
+- **Propagation** (`crates/kernel/src/mounts.rs`): a bind of a shared
+  mount joins its peer group. A mount under a shared one is copied to the
+  same place in the parent's peers and in the slaves of its group, on
+  through shared slaves; an unmount takes each copy whose mounts are all
+  copies of the unmounted tree's. A mount under a shared mount cannot be
+  moved (`EINVAL`). Peer groups span namespaces, numbered across them. A
+  namespace copied into a user namespace other than the original's owner
+  (`unshare -Urm`) gets slaves of the original's shared mounts, and its
+  mounts are locked there (flags, attachment).
+- **Flags:** under `nosuid` a program's set-ID bits and file capabilities
+  grant nothing; `nodev` refuses device opens (`EACCES`); `noexec`
+  refuses running a program or mapping a file executable (`EACCES`,
+  `EPERM`, and a later `mprotect`); `nosymfollow` refuses links
+  (`ELOOP`); under `noatime`, `nodiratime` and `strictatime`,
+  `crates/kernel/src/atime.rs` sets a read file's access time as Linux
+  would, its change time left alone; `relatime` is the host's
+  ([linux-on-macos.md](linux-on-macos.md#mounts)).
 - **Busy mounts and roots:**
   - A mount is busy while something is mounted under it, the caller's
     working directory or root is in it, or a file opened through it is
@@ -3122,20 +2855,19 @@ records they are kept in (`crates/kernel/src/shared.rs`, collected by
     namespace through `/proc/self` of a `/proc` it opened before
     pivoting into its new root and letting the old one go).
   - `pivot_root` replaces the mount at the caller's root, the namespace's
-    or a chroot's.
-  - A `chroot` that leaves the working directory outside the new root has
-    `getcwd` report it `(unreachable)` until a `chdir`, as on Linux.
+    or a chroot's. A `chroot` that leaves the working directory outside
+    the new root has `getcwd` report it `(unreachable)` until a `chdir`,
+    as on Linux.
 - **New mount API** (`crates/kernel/src/mountapi.rs`): `fsconfig` checks
   as Linux checks (an unknown parameter is logged, and reading the
   context's descriptor gives the log). `statx` reports mount ids (unique
   ones for `STATX_MNT_ID_UNIQUE`), which `statmount` and `listmount` use.
 - **Overlays** (`crates/kernel/src/overlay.rs`):
   - A descriptor of a lower file changed through it (`fchmod`) moves onto
-    the copy.
-  - A descriptor opened through an overlay keeps its layers after the
-    mount moves or goes, and resolves from the mount it was opened through
-    while that exists (a bind of the overlay, with what is mounted below
-    it).
+    the copy. A descriptor opened through an overlay keeps its layers
+    after the mount moves or goes, and resolves from the mount it was
+    opened through while that exists (a bind of the overlay, with what is
+    mounted below it).
   - An opaque directory is marked `trusted.overlay.opaque`
     (`user.overlay.opaque` with `userxattr`).
   - What a name in a lower layer on the host is (missing, a whiteout, an
@@ -3153,36 +2885,33 @@ records they are kept in (`crates/kernel/src/shared.rs`, collected by
     `redirect_dir=on` and `index=on` are refused.
 - **tmpfs** (`crates/kernel/src/tmpfs.rs`): a tmpfs mount is a new
   filesystem of fwe's store, of `size=` and `nr_inodes=` (half the memory
-  and an inode for every two of its pages by default, as Linux's).
-  - Its use is the pages its files' data holds and its inodes, each file's
-    names past its first counting as one more (Linux's `shmem_link`),
-    counted as they change under the filesystem's lock.
-  - A write past the size (any of the write calls, a write through a
-    shared mapping, or `copy_file_range`, `sendfile` or `splice` into a
-    file) writes what fits or fails with `ENOSPC` (`SIGBUS` for a
-    mapping); `fallocate` fits whole or fails; a name made past the inodes
-    fails with `ENOSPC`.
-  - `statfs` reports both and what is left, and a remount with `size=` or
-    `nr_inodes=` sets a new one.
-  - Its root is its maker's, or `uid=` and `gid=`'s, with `mode=`'s mode.
-- **`proc` options** (`crates/kernel/src/procfs.rs`):
-  - `hidepid=` hides another process's `/proc/<pid>` from a reader that
-    cannot trace it and is not in the mount's `gid=` (`invisible`,
-    `ptraceable`: not listed, `ENOENT`; `noaccess`: listed, nothing in it
-    reached, `EPERM`), checked at each open, `stat` and listing.
-  - `subset=pid` shows only the processes' directories and `self` and
-    `thread-self`.
+  and an inode for every two of its pages by default, as Linux's). Its use
+  is the pages its files' data holds and its inodes, each file's names
+  past its first counting as one more (Linux's `shmem_link`), counted as
+  they change under the filesystem's lock. A write past the size (any of
+  the write calls, a write through a shared mapping, or
+  `copy_file_range`, `sendfile` or `splice` into a file) writes what fits
+  or fails with `ENOSPC` (`SIGBUS` for a mapping); `fallocate` fits whole
+  or fails; a name made past the inodes fails with `ENOSPC`. `statfs`
+  reports both and what is left, and a remount with `size=` or
+  `nr_inodes=` sets a new one. Its root is its maker's, or `uid=` and
+  `gid=`'s, with `mode=`'s mode.
+- **`proc` options** (`crates/kernel/src/procfs.rs`): `hidepid=` hides
+  another process's `/proc/<pid>` from a reader that cannot trace it and
+  is not in the mount's `gid=` (`invisible`, `ptraceable`: not listed,
+  `ENOENT`; `noaccess`: listed, nothing in it reached, `EPERM`), checked
+  at each open, `stat` and listing. `subset=pid` shows only the
+  processes' directories and `self` and `thread-self`.
 
 ### cgroups, eBPF, devices and Landlock
 
 - **cgroups** (`crates/kernel/src/cgroupfs.rs`): the tree is a filesystem
-  of fwe's store that lasts as long as the user's fwe does.
-  - A file that reports the present state (`cgroup.procs`,
-    `cgroup.events`, `pids.current`...) is made anew as it is opened where
-    what it says changed, so a reader's descriptor keeps what it was
-    shown.
-  - Device programs are attributes of the cgroup's directory no listing
-    shows, so they outlive the runtime that attached them.
+  of fwe's store that lasts as long as the user's fwe does. A file that
+  reports the present state (`cgroup.procs`, `cgroup.events`,
+  `pids.current`...) is made anew as it is opened where what it says
+  changed, so a reader's descriptor keeps what it was shown. Device
+  programs are attributes of the cgroup's directory no listing shows, so
+  they outlive the runtime that attached them.
 - **eBPF** (`crates/kernel/src/bpf.rs`, `bpfmap.rs`, `bpfcheck.rs`,
   `memobj.rs`; what runs is in
   [linux-on-macos.md](linux-on-macos.md#ebpf)):
@@ -3194,16 +2923,14 @@ records they are kept in (`crates/kernel/src/shared.rs`, collected by
     opens it by name; a record every fwe process shares lists the names,
     and the collector unlinks each that no live descriptor, program or
     socket filter reaches. A program reaches a map's elements in memory.
-  - A program of a type fwe does not run (anything but device programs and
-    socket filters) loads and is kept, never attached nor run.
   - A program keeps what Linux reports of it (type, name, license's GPL
     flag, loader's user, load time) beside its instructions, in its object
     and, attached, in the cgroup, so one found again by identity is the
     same. `/proc/self/fdinfo` and `BPF_OBJ_GET_INFO_BY_FD` show it with
     its id and tag (the first 8 bytes of its instructions' SHA-1), and a
-    map its shape, flags and name.
-  - Program and map ids are counted, each from 1, in the process store, so
-    no two of the user's processes give the same.
+    map its shape, flags and name. Program and map ids are counted, each
+    from 1, in the process store, so no two of the user's processes give
+    the same.
   - A socket filter is checked as it loads: each path is followed with
     what is known of each register, and a map access at a known offset
     outside the value is refused, as Linux's verifier refuses it; one at
@@ -3216,47 +2943,38 @@ records they are kept in (`crates/kernel/src/shared.rs`, collected by
     processes that hold the socket, which take it on through `fork`,
     `execve`, `accept` (an accepted socket has its listener's filter and
     lock) and descriptor passing, and let go with their last descriptor.
-  - It runs on the packet Linux would hand it: an Ethernet header (no
-    addresses) and an IP header with its checksum before the UDP or TCP
-    header and data, which a classic filter reaches from `SKF_LL_OFF` and
-    `SKF_NET_OFF`, with the ancillary loads (`SKF_AD_*`); and an eBPF one
-    through `__sk_buff` (length, protocol, device, mark, `cb`, the socket's
-    fields), the packet loads (`BPF_ABS`, `BPF_IND`) and the packet,
-    socket, clock and map helpers. A Unix or netlink packet is its data.
-  - Where it runs is where the packet enters fwe:
-    - a Unix datagram or `SOCK_SEQPACKET` socket's, in the sender, as
+  - It runs on the packet Linux would hand it (headers built as
+    [linux-on-macos.md](linux-on-macos.md#ebpf) lists) where the packet
+    enters fwe:
+    - a Unix datagram or `SOCK_SEQPACKET` socket's in the sender, as
       Linux runs it: dropped, the datagram is not sent and the sender is
       told it was; trimmed, it is sent cut;
-    - a UDP socket's, as the socket receives: a datagram it drops is taken
+    - a UDP socket's as the socket receives: a datagram it drops is taken
       from the host socket before `recv`, `poll`, `select` or `epoll` sees
       it;
-    - a TCP socket's, on the bytes not yet read, as one segment: what it
+    - a TCP socket's on the bytes not yet read, as one segment: what it
       drops is held back (the socket's low-water mark raised past them)
-      until the filter lets it in, as Linux's peer sends it again; what it
-      trims is read in pieces;
-    - a TCP listener's, on each connection's SYN: for a connection of
-      fwe's, in the process that connects, where a SYN it drops is sent
-      again on Linux's schedule (`TCP_SYNCNT`'s, by a thread of fwe's) and
-      the connection is not made until one passes, failing with
-      `ETIMEDOUT` when Linux gives up; for one from the Mac, at `accept`,
-      which holds it back while its SYNs are dropped and, once one passes,
-      queues it on the listener again behind a connection of fwe's that
-      stands in for it;
-    - a netlink socket's, on each message fwe makes for it.
-- **Loop devices** (`crates/kernel/src/loopdev.rs`): eight at first.
-  - An open device is its node's descriptor, marked, whose position the
-    host keeps; reads and writes are in whole sectors from the attached
-    file's offset within its size limit.
-  - A device `LOOP_CTL_GET_FREE` names is not named to another process for
-    a few seconds unless attached, so tests run side by side get different
-    ones.
+      until the filter lets it in; what it trims is read in pieces;
+    - a TCP listener's on each SYN: for a connection of fwe's, in the
+      connecting process, which sends a dropped SYN again on Linux's
+      `TCP_SYNCNT` schedule from a thread of fwe's; for one from the Mac,
+      at `accept`, which holds it back while its SYNs are dropped and,
+      once one passes, queues it on the listener again behind a
+      connection of fwe's that stands in for it;
+    - a netlink socket's on each message fwe makes for it.
+- **Loop devices** (`crates/kernel/src/loopdev.rs`): eight at first. An
+  open device is its node's descriptor, marked, whose position the host
+  keeps; reads and writes are in whole sectors from the attached file's
+  offset within its size limit. A device `LOOP_CTL_GET_FREE` names is not
+  named to another process for a few seconds unless attached, so tests
+  run side by side get different ones.
 - **Landlock** (`crates/kernel/src/landlock.rs`, checked by
   `landlockops.rs`; the rights and errors are under
   [linux-on-macos.md](linux-on-macos.md#debugging-and-sandboxing-calls)):
   - A ruleset is the process's, kept against its descriptor.
     `landlock_restrict_self` adds it to the process's domain as a layer,
-    which `fork` and `execve` carry.
-  - While a domain is in force each call it restricts is checked first.
+    which `fork` and `execve` carry. While a domain is in force each call
+    it restricts is checked first.
   - A file access is granted by a rule on the file or a directory above
     it, matched by host identity up the file's host path, or for a file of
     fwe's store by its store identity up to its mount and on from the
@@ -3278,24 +2996,20 @@ Calls whose behaviour is listed in
 need more than a translation:
 
 - **`acct`** (`crates/kernel/src/acct.rs`): the accounting file's host
-  path is kept in a record of fwe's in memory for the pid namespace.
-  - Each ending process appends its `struct acct_v3` to the nearest
-    namespace's with accounting on, its own or one above: times, memory
-    and faults from its usage, `AFORK` for a fork child that ran no
-    program.
-  - The process store counts the namespaces with accounting on; while
-    there are none, an ending process looks for no file.
+  path is kept in a record of fwe's in memory for the pid namespace. Each
+  ending process appends its `struct acct_v3` to the nearest namespace's
+  with accounting on, its own or one above: times, memory and faults from
+  its usage, `AFORK` for a fork child that ran no program. The process
+  store counts the namespaces with accounting on; while there are none,
+  an ending process looks for no file.
 - **`process_vm_readv`/`process_vm_writev`**
-  (`crates/kernel/src/procvm.rs`):
-  - The caller writes the ranges (and data to write) to a request, a host
-    shared memory object both map, and asks the other process through its
-    mailbox.
-  - Its wake handler copies with `mach_vm_read_overwrite` and
-    `mach_vm_write` on its own task (which fail for an address with
-    nothing behind it) and wakes the caller on a reply socket.
-  - In the VM it translates guest addresses without waiting on the
-    translation table (a request made while the table changes is
-    retried).
+  (`crates/kernel/src/procvm.rs`): the caller writes the ranges (and data
+  to write) to a request, a host shared memory object both map, and asks
+  the other process through its mailbox. Its wake handler copies with
+  `mach_vm_read_overwrite` and `mach_vm_write` on its own task (which fail
+  for an address with nothing behind it) and wakes the caller on a reply
+  socket. In the VM it translates guest addresses without waiting on the
+  translation table (a request made while the table changes is retried).
 - **`syslog`** (`crates/kernel/src/klog.rs`): the kernel log, which holds
   the audit records of logged seccomp actions.
 - **`clock_settime`** and the rest (`crates/kernel/src/clockset.rs`), and
@@ -3332,12 +3046,11 @@ mark what holds in one backend only.
 - Native: the memory-tagging instructions with an `sp` operand, `casp` on
   `sp`, an authenticated load written back onto `sp` and
   `blraa x18, x30` are left unrewritten when they name `x18` (`--strace`
-  counts them).
-- Native: in code made executable at run time, an authenticated branch
-  and those `x18` forms fault (`SIGILL`).
+  counts them). In code made executable at run time, those forms and the
+  authenticated branches fault (`SIGILL`).
 - A binary with neither section headers nor an unwind table has its whole
   executable segment taken as code.
-- An inline jump table in code the unwind table covers could be patched.
+- An inline jump table in code the unwind table covers can be patched.
 - Native: a program reading its own code where fwe rewrote it (a system
   call, a thread-pointer access, a use of `x18`) reads fwe's branch to the
   stub, not its instruction. A copy it runs runs the instruction
@@ -3345,10 +3058,9 @@ mark what holds in one backend only.
   around a site, or one changed there, runs the branch.
 - Native: code made executable at run time costs a translation the first
   time each block runs (and a fault the first time native code enters it
-  at a place) ([jit.md](jit.md#what-it-costs)).
-- Native: each instruction cache line the program flushes drops the
-  translations made from it whose words changed, which are made again as
-  the code runs.
+  at a place) ([jit.md](jit.md#what-it-costs)); each instruction cache
+  line the program flushes drops the translations made from it whose
+  words changed, which are made again as the code runs.
 - Native: code changed without a flush (`ic ivau`) keeps running as it was
   translated, as it can on Linux on a processor whose instruction cache is
   kept apart (`CTR_EL0.DIC` clear, as fwe reports). So does code another
@@ -3371,32 +3083,28 @@ mark what holds in one backend only.
   `SIGKILL` while it passes a change on leaves the members it had not
   reached without the change.
 - In a descriptor table shared by processes
-  ([Shared descriptor tables](#shared-descriptor-tables)):
-  - a descriptor a call makes without the kernel lock in one thread, while
-    another thread's call fetches one to the same number, is overwritten
-    by the fetch;
-  - `/proc/<pid>/fd` lists the numbers the process holds, not every number
-    open in the table;
-  - a holder ended by `SIGKILL` takes its copies with it (the numbers only
-    it held close).
+  ([Shared descriptor tables](#shared-descriptor-tables)): a descriptor a
+  call makes without the kernel lock in one thread, while another
+  thread's call fetches one to the same number, is overwritten by the
+  fetch; `/proc/<pid>/fd` lists the numbers the process holds, not every
+  number open in the table; a holder ended by `SIGKILL` takes its copies
+  with it (the numbers only it held close).
 - A thread that unshared `CLONE_FS` gives a child it makes with
   `CLONE_FS` a copy of its root, working directory and umask, not its
   own.
 - Native: a thread inside fwe's code during a `fork` (in a system call) is
   not stopped, so a write it makes to guest memory then (a `read`
   completing) might or might not reach the child.
-- In a fork child:
-  - a timerfd descriptor duplicated with `dup` is gone (only the original
-    number is rebuilt);
-  - a timerfd's expiries are counted for parent and child apart;
-  - the signals moved onto signalfds are the child's own copy while the
-    signalfds' readiness pipes are shared.
+- In a fork child: a timerfd descriptor duplicated with `dup` is gone
+  (only the original number is rebuilt); a timerfd's expiries are counted
+  for parent and child apart; the signals moved onto signalfds are the
+  child's own copy while the signalfds' readiness pipes are shared.
 - VM: a fork that fails after spawning its child can have that child
   reaped by another thread's `wait4(-1)`.
 - `clone3` chooses no pid in the initial pid namespace (`EPERM`) nor a
   thread's (`EINVAL`).
 - A `CLONE_PARENT` child is still its creator's child on the host, which
-  the creator could `wait` for while it lives (Linux's could not).
+  the creator can `wait` for while it lives (Linux's cannot).
 - A parent-death signal (`PR_SET_PDEATHSIG`) is sent when the parent
   process ends (Linux sends it when the parent thread does).
 - `waitid` reports no `rusage`.
@@ -3410,8 +3118,7 @@ mark what holds in one backend only.
   `EOWNERDEAD`) and writes no accounting record. A VM process takes a
   `SIGKILL` from fwe as its own ending, with both.
 - `FUTEX_WAIT_REQUEUE_PI` and `FUTEX_CMP_REQUEUE_PI` fail with `ENOSYS`
-  (glibc's condition variables stopped using them in 2.25, and musl's
-  never did).
+  (glibc's condition variables from 2.25 and musl's do not use them).
 - `kcmp` takes two descriptors of the same file in another process for
   one open file.
 - `PIDFD_GET_INFO` gives a wait status only to the process that reaped
@@ -3425,9 +3132,8 @@ mark what holds in one backend only.
   is stopped.
 - `process_vm_readv`/`process_vm_writev` of a stopped process (other than
   in a ptrace stop of the caller's) waits until it runs again (its
-  handler serves the request).
-- `process_vm_readv`/`process_vm_writev` of a process fwe did not start
-  fails with `EPERM`, as `pidfd_getfd` of one does.
+  handler serves the request); of a process fwe did not start it fails
+  with `EPERM`, as `pidfd_getfd` of one does.
 - VM: a `process_vm_writev` to guest memory the guest maps read-only
   succeeds.
 - A root or working directory in `/proc/<pid>` (outside its `fd` and
@@ -3448,16 +3154,13 @@ mark what holds in one backend only.
 - A process's nice value (its main thread's) is given to the host
   process, which lets a user raise it but not lower it: a guest's
   lowering stands in fwe's record and in what it reads back, while the
-  host process keeps the highest value it had.
-- Another thread's nice value is kept for it; only the process's reaches
-  the host.
+  host process keeps the highest value it had. Another thread's nice
+  value is kept for it; only the process's reaches the host.
 - A CPU affinity is checked and kept per process (a thread's is its
   process's), but threads run on any CPU: macOS has no affinity a process
-  can set.
-- `getcpu` reports the affinity's first CPU, macOS telling no thread the
-  CPU it runs on.
-- A process fwe did not start is reported to run on every CPU, and
-  setting its affinity changes nothing.
+  can set. `getcpu` reports the affinity's first CPU, macOS telling no
+  thread the CPU it runs on. A process fwe did not start is reported to
+  run on every CPU, and setting its affinity changes nothing.
 - Scheduling policies are per process, not per thread, and do not change
   how the host schedules.
 - An I/O priority set for another process (`ioprio_set`) is accepted
@@ -3537,8 +3240,8 @@ mark what holds in one backend only.
 - Native, 4 KiB pages: `clone` with `CLONE_VM` but neither
   `CLONE_THREAD` nor `CLONE_VFORK` fails with `EINVAL`, its reason in the
   trace: the guest's memory is fwe's record of it, which two processes
-  could not keep the same. A `vfork` child shares the memory, and a
-  mapping it changes is its own, as natively with 16 KiB pages.
+  cannot keep the same. A `vfork` child shares the memory, and a mapping
+  it changes is its own, as natively with 16 KiB pages.
 - Native, 4 KiB pages: a private file mapping's pages wholly past the
   file's end read as zeros, where Linux sends `SIGBUS`.
 - VM: another process's `Rss` is exact for a mapping that is a host
@@ -3549,15 +3252,11 @@ mark what holds in one backend only.
 ### Files and descriptors
 
 - A root on a case-insensitive volume (macOS's default) holds one file
-  for names that differ only in case:
-  - a lookup of `FOO` finds `foo`;
-  - an `O_CREAT|O_EXCL` open or `mkdir` of `Foo` beside `foo` is
-    `EEXIST`;
-  - a `rename` of `foo` to `Foo` renames the one file;
-  - a listing shows the case each name was made with.
-
-  fwe checks no name's case. A case-sensitive APFS volume for the root
-  avoids this.
+  for names that differ only in case: a lookup of `FOO` finds `foo`; an
+  `O_CREAT|O_EXCL` open or `mkdir` of `Foo` beside `foo` is `EEXIST`; a
+  `rename` of `foo` to `Foo` renames the one file; a listing shows the
+  case each name was made with. fwe checks no name's case. A
+  case-sensitive APFS volume for the root avoids this.
 - A process's record locks on a file are dropped, as macOS drops them on
   any close of the file, where fwe reads it through a descriptor of its
   own: the program `execve` runs, a file mapping grown by `mremap` or
@@ -3605,10 +3304,11 @@ mark what holds in one backend only.
   its first extent (its size when it first held data, at least 2 MiB) is
   not: sending one is refused (`EOPNOTSUPP`).
 - `/dev` has `null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx`,
-  `pts`, the loop devices, `fwe-gpu`, `dri/card0` and `dri/renderD128` (where a Mac
-  Vulkan driver is installed) and the `/proc/self/fd` links. A node `mknod` makes opens a
-  device only for those numbers (`ENXIO` otherwise) and lists as a regular
-  file in `getdents64`; `/dev`'s listing does not show fwe's own.
+  `pts`, the loop devices, `fwe-gpu`, `dri/card0` and `dri/renderD128`
+  (where a Mac Vulkan driver is installed) and the `/proc/self/fd` links.
+  A node `mknod` makes opens a device only for those numbers (`ENXIO`
+  otherwise) and lists as a regular file in `getdents64`; `/dev`'s
+  listing does not show fwe's own.
 - A file owner other than fwe's user, not given by the guest, reads as
   65534.
 - Where the GPU is, `/etc/drirc` is fwe's (Mesa's driver for the GPU's
@@ -3630,12 +3330,10 @@ mark what holds in one backend only.
   a loop device holds bytes but no filesystem to mount.
 - `proc`'s `hidepid=noaccess` lets another's `/proc/<pid>` directory
   itself be opened, not only `stat`ed; what is in it is refused.
-- Loop devices:
-  - a loop device's file MUST stay at its path while attached;
-  - `LOOP_CLR_FD` detaches at once even while another process has the
-    device open;
-  - `LO_FLAGS_AUTOCLEAR` detaches nothing on the last close;
-  - a device maps only where its start in the file falls on a page.
+- Loop devices: a loop device's file MUST stay at its path while
+  attached; `LOOP_CLR_FD` detaches at once even while another process has
+  the device open; `LO_FLAGS_AUTOCLEAR` detaches nothing on the last
+  close; a device maps only where its start in the file falls on a page.
 - A detached mount or filesystem context is the process's (kept across
   `fork` and `execve` with its descriptor), so one passed over a socket
   is a plain descriptor of its directory.
@@ -3699,26 +3397,22 @@ mark what holds in one backend only.
   and unreported stops are forgotten when the reaper runs another program.
 - `/proc` in the initial pid namespace lists only fwe's processes; another
   host process is reached by its number, with only its `stat`, `status`,
-  `comm` and `cmdline`.
-- `/proc/net` there shows the host's interfaces but only fwe's processes'
-  sockets.
+  `comm` and `cmdline`. `/proc/net` there shows the host's interfaces but
+  only fwe's processes' sockets.
 - `/proc/<pid>/io` counts only storage bytes, and `statm` only the size
   and resident set.
 - A thread's directory (`task/<tid>`) lists only `comm`, `stat`, `status`
   and `mem` (the caller's own, `ns` too); through one of the caller's own
   threads, the rest of its process's directory (`fd`, `maps`, ...) is
-  reached too, as the threads share it.
-- `/proc/<tid>` of a thread not its process's leader, which `/proc` does
-  not list, is its process's directory with the thread's own `comm`,
-  `stat` and `status`.
-- cgroups:
-  - memory, CPU, I/O and other limits are kept and read back but not
-    enforced (only `pids.max` and device programs are);
-  - a threaded cgroup cannot be made (`cgroup.type` refuses `threaded`);
-  - there is no cgroup v1;
-  - the tree is the user's, not the machine's;
-  - a frozen cgroup's members are stopped processes: a `SIGCONT` thaws
-    one, and its parent sees the stop.
+  reached too, as the threads share it. `/proc/<tid>` of a thread not its
+  process's leader, which `/proc` does not list, is its process's
+  directory with the thread's own `comm`, `stat` and `status`.
+- cgroups: memory, CPU, I/O and other limits are kept and read back but
+  not enforced (only `pids.max` and device programs are); a threaded
+  cgroup cannot be made (`cgroup.type` refuses `threaded`); there is no
+  cgroup v1; the tree is the user's, not the machine's; a frozen cgroup's
+  members are stopped processes: a `SIGCONT` thaws one, and its parent
+  sees the stop.
 - seccomp:
   - filters apply to every thread (as with `SECCOMP_FILTER_FLAG_TSYNC`);
   - there is no user-notification listener:
@@ -3736,13 +3430,12 @@ mark what holds in one backend only.
   was readable, and only taking the connection shows it is held. The
   Mac's client is connected from the start (the host answered its SYN),
   where Linux's would still be waiting.
-- Landlock:
-  - a domain is the process's, not the thread's that made it (the
-    process's other threads are restricted with it);
-  - its file rules follow a file's host path, so a bind mount's files are
-    under the rules of the directory they are bound from;
-  - a device fwe makes of a host socket or pipe, opened without
-    `IOCTL_DEV`, keeps no mark: its `ioctl` is not refused.
+- Landlock: a domain is the process's, not the thread's that made it (the
+  process's other threads are restricted with it); its file rules follow
+  a file's host path, so a bind mount's files are under the rules of the
+  directory they are bound from; a device fwe makes of a host socket or
+  pipe, opened without `IOCTL_DEV`, keeps no mark: its `ioctl` is not
+  refused.
 
 ### Signal delivery and timing
 
@@ -3751,10 +3444,10 @@ mark what holds in one backend only.
   signals are its own process's to know. A process's own `status`, and
   its threads', list them.
 - `RLIMIT_SIGPENDING` counts the signals pending in each process, not in
-  all of a user's processes as Linux does.
-- A process queues at most 4096 real-time signals whatever its limit.
-- A process at its limit leaves another's signals in its mailbox, so that
-  sender gets `EAGAIN` only once 64 more wait there.
+  all of a user's processes as Linux does. A process queues at most 4096
+  real-time signals whatever its limit. A process at its limit leaves
+  another's signals in its mailbox, so that sender gets `EAGAIN` only
+  once 64 more wait there.
 - A signal the host lacks reaches only fwe's processes (`EINVAL` to any
   other).
 - A blocked signal whose action the host applies (ignored, or a default
@@ -3778,9 +3471,9 @@ mark what holds in one backend only.
   except in the VM).
 - A sleep or timeout ends tens of microseconds late (the host's timer
   wake and fwe's return to the guest), and on a loaded host it, or the
-  gap between two successive calls, can stretch to milliseconds.
-- On a virtual Mac (a CI runner) the host's own `NOTE_CRITICAL` timers,
-  and so fwe's, end up to half the wait late (10 ms at most).
+  gap between two successive calls, can stretch to milliseconds. On a
+  virtual Mac (a CI runner) the host's own `NOTE_CRITICAL` timers, and so
+  fwe's, end up to half the wait late (10 ms at most).
 - A `CLOCK_REALTIME` timerfd set for an absolute time does not follow a
   later change of the host's clock, and `TFD_TIMER_CANCEL_ON_SET` never
   cancels.
@@ -3794,11 +3487,10 @@ mark what holds in one backend only.
   `accept` the others lose fails with `EAGAIN`); the host tells no waiter
   that another took it.
 - An edge-triggered set sees a pipe written to anew only by what it holds
-  and what the process read through the descriptor it watches:
-  - reads through a duplicate of the read end, or by another process
-    sharing it, go uncounted;
-  - a write that leaves the pipe holding no more than when last reported
-    is then no edge.
+  and what the process read through the descriptor it watches: reads
+  through a duplicate of the read end, or by another process sharing it,
+  go uncounted, and a write that leaves the pipe holding no more than
+  when last reported is no edge.
 - `EPOLLPRI` reports a TCP socket's urgent data (and a mounts file's
   change); on another socket it reports nothing.
 - inotify:
@@ -3815,13 +3507,11 @@ mark what holds in one backend only.
 
 ### IPC, sockets and keys
 
-- System V:
-  - `SHM_INFO` reports no resident pages;
-  - a segment stays attached in a VM fork child without being counted for
-    it;
-  - `SHM_LOCK` charges a user's locked segments within the IPC namespace,
-    not across namespaces as Linux's per-user count does, and wires an
-    attachment made later only in the process attaching.
+- System V: `SHM_INFO` reports no resident pages; a segment stays
+  attached in a VM fork child without being counted for it; `SHM_LOCK`
+  charges a user's locked segments within the IPC namespace, not across
+  namespaces as Linux's per-user count does, and wires an attachment made
+  later only in the process attaching.
 - POSIX message queues:
   - `poll`, `select` and `epoll` see a queue's descriptor as always ready;
   - a queue's file in `/dev/mqueue` is read, not opened as the queue or
@@ -3845,12 +3535,11 @@ mark what holds in one backend only.
   - a socket passed by a sender that ends before its receiver takes it can
     lose what it held, if macOS collects it in between (the sender holds
     the bundle that keeps it reachable).
-- Credentials:
-  - a message sent on an end by the process that made or connected it
-    carries that process's credentials as they were at the connection
-    (Linux takes them as they are when it sends);
-  - an unconnected datagram carries the sender's only to a bound socket
-    that asked for them.
+- Credentials: a message sent on an end by the process that made or
+  connected it carries that process's credentials as they were at the
+  connection (Linux takes them as they are when it sends); an unconnected
+  datagram carries the sender's only to a bound socket that asked for
+  them.
 - Sockets:
   - what fwe keeps of a socket
     ([Sockets and terminals](#sockets-and-terminals)) is each process's
@@ -3864,13 +3553,11 @@ mark what holds in one backend only.
     `IP_RECVTTL`, `SO_TIMESTAMP`) are refused, and so are `TCP_INFO`,
     `TCP_CONGESTION`, `SO_BINDTODEVICE` and `SO_MARK`
     ([the full list](linux-on-macos.md#ipc-and-networking)).
-- Keys:
-  - no `/sbin/request-key` helper runs, so a constructed key is negative
-    and `KEYCTL_INSTANTIATE`, `NEGATE`, `REJECT` and `ASSUME_AUTHORITY`
-    have no authorisation key;
-  - asymmetric keys are RSA only (`ENOPKG` for ECDSA and others);
-  - a certificate signed with SHA-3 or Streebog has no signature a
-    restriction can check.
+- Keys: no `/sbin/request-key` helper runs, so a constructed key is
+  negative and `KEYCTL_INSTANTIATE`, `NEGATE`, `REJECT` and
+  `ASSUME_AUTHORITY` have no authorisation key; asymmetric keys are RSA
+  only (`ENOPKG` for ECDSA and others); a certificate signed with SHA-3 or
+  Streebog has no signature a restriction can check.
 
 ### Graphics and sound
 
@@ -3933,8 +3620,7 @@ mark what holds in one backend only.
   is mixed down to two, and the Mac's device converts to its own rate
   and channels. It has no modules, cards, ports or extensions: loading a
   module fails (`NOTSUPPORTED`), and `pactl` lists none. Compressed
-  formats (passthrough) are refused.
-- Its sink's volume is its own: the Mac's output volume applies after it,
-  and is not shown to the guest.
+  formats (passthrough) are refused. Its sink's volume is its own: the
+  Mac's output volume applies after it, and is not shown to the guest.
 - A PulseAudio server named by TCP (`PULSE_SERVER=tcp:…`) is reached as
   any host connection, its cookie the guest's own.

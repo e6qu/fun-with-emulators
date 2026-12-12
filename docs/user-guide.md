@@ -3,16 +3,13 @@
 `fwe` runs Linux programs built for arm64 on a Mac with Apple Silicon,
 without a Linux VM: the program's own code runs on the Mac's processor,
 and `fwe` plays the Linux kernel for it. This guide covers installing
-`fwe`, a Linux userland, running programs (Windows programs and programs
-with windows among them) and containers, and what does not work. How
-`fwe` maps each Linux feature onto macOS is in
-[linux-on-macos.md](linux-on-macos.md). CI runs the recipes marked as
-tested exactly as written and checks the output shown after each
-(`user_guide_recipes` in `crates/fwe/tests/guests.rs`), and runs the
-examples of programs with windows and sound as written too, on fwe's
-display, checking that each window draws or each sound plays
-(`readme_examples`). Every other command block is run as written by a
-step of CI's, or says why it is not (`tools/doc-blocks.py`).
+`fwe`, a Linux userland, running programs and containers, and what does
+not work; how `fwe` maps each Linux feature onto macOS is in
+[linux-on-macos.md](linux-on-macos.md). CI runs every command block as
+written, or the block says why not (`tools/doc-blocks.py`): the recipes
+with their output checked (`user_guide_recipes` in
+`crates/fwe/tests/guests.rs`), the examples on fwe's display with their
+window or sound checked (`readme_examples`).
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
 "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and
@@ -32,10 +29,10 @@ brew tap e6qu/fwe https://github.com/e6qu/fun-with-emulators
 brew install --HEAD fwe   # the main branch
 ```
 
-Homebrew builds `fwe` from source and signs it for this Mac with the
-entitlements it needs (the hypervisor's, for programs that run in a VM;
-see [Programs linked below 4 GiB](#programs-linked-below-4-gib)), and
-installs beside it its add-ons, which fwe starts as programs need them:
+Homebrew builds `fwe` from source, signs it with the entitlements it
+needs (the hypervisor's, for programs that run in a VM:
+[Programs linked below 4 GiB](#programs-linked-below-4-gib)), and
+installs beside it the add-ons fwe starts as programs need them:
 `fwe-display`, its display, and `fwe-sound`, its sound server
 ([Sound](#sound)); MoltenVK, the Mac's Vulkan driver fwe draws on the
 GPU with; and `fwe-fetch` ([Windows programs](#windows-programs)).
@@ -81,10 +78,10 @@ Linux programs expect a Linux filesystem around them: their libraries,
 configuration for it. `fwe -r DIR COMMAND` runs a command in userland
 `DIR`; the first time, `fwe -r ~/debian` makes `~/debian` from Debian
 13's image, and `fwe -r ~/alpine` makes `~/alpine` from Alpine 3.24's,
-where the directory is missing or empty. A `~/debian` or `~/alpine`
-that an earlier fwe pulled as a root by itself becomes a userland as it
-is first opened; one holding other files is refused, so a directory of
-your own is never taken (name another, or move it aside):
+where the directory is missing or empty. A bare root an earlier fwe
+pulled there becomes a userland as it is first opened; a directory
+holding other files is refused, so one of your own is never taken (name
+another, or move it aside):
 
 <!-- tested: debian -->
 ```sh
@@ -153,8 +150,8 @@ an earlier fwe pulled becomes a userland as it is pulled again: its
 files move into `DIR/NAME`, `NAME` being the directory's own.
 
 `fwe --root DIR PROGRAM` runs `PROGRAM`, a path on the Mac inside `DIR`,
-with `DIR` as its `/` and fwe's own environment passed on as it is:
-for a root filesystem by itself, and for scripts that set every variable
+with `DIR` as its `/` and fwe's own environment passed on unchanged: for
+a bare root filesystem, and for scripts that set every variable
 themselves.
 
 Beyond unpacking, `--pull`:
@@ -178,12 +175,12 @@ Beyond unpacking, `--pull`:
   hdiutil attach linux.sparseimage    # then pull into /Volumes/linux/...
   ```
 
-Pulling into a userland updates its root to the image named: the layers
-fwe already has are not downloaded again, and the root becomes exactly
-the new image, so what was changed inside it is replaced; `fwe.toml`,
-`state` and `logs` stay. When the image is unchanged, the root is left as
-it is. A root pulled by an earlier `fwe`, which kept no record of its
-image, is replaced whole; any other directory with files is refused.
+Pulling into a userland makes its root exactly the image named, so what
+was changed inside it is replaced; layers fwe already has are not
+downloaded again, and `fwe.toml`, `state` and `logs` stay. An unchanged
+image leaves the root as it is. A root with no record of its image (an
+earlier `fwe`'s) is replaced whole; any other directory with files is
+refused.
 
 ## Running programs
 
@@ -224,15 +221,15 @@ relocations kept (`-Wl,--emit-relocs`) runs natively, moved above 4 GiB.
 
 For the VM, `fwe` MUST be signed with the hypervisor entitlement
 (Homebrew's and the releases' are) and run on a Mac that offers the
-hypervisor (`sysctl kern.hv_support` prints `1`). Otherwise `fwe` says
-the program needs the hypervisor backend and exits with status 126.
-A program linked for 4 KiB pages below 4 GiB runs in the VM too. `fwe
---vm` runs every program in the VM, whose pages are 4 KiB: programs that
-share memory at any 4 KiB offset (upstream gVisor), which 4 KiB pages
-natively refuse, and Wine, which needs memory below 4 GiB
+hypervisor (`sysctl kern.hv_support` prints `1`); otherwise `fwe` says
+the program needs the hypervisor backend and exits with status 126. A
+program linked for 4 KiB pages below 4 GiB runs in the VM too. `fwe
+--vm` runs every program in the VM, whose pages are 4 KiB: for programs
+that share memory at any 4 KiB offset (upstream gVisor), which 4 KiB
+pages natively refuse, and for Wine, which needs memory below 4 GiB
 ([Windows programs](#windows-programs)). CI's machines offer no
 hypervisor, so CI tests the VM backend only on a software stand-in for
-Hypervisor.framework ([roadmap](../ROADMAP.md)).
+Hypervisor.framework.
 
 ### Programs in gVisor
 
@@ -253,13 +250,13 @@ Starting gVisor...
 ```
 
 - **Which gVisor:** upstream gVisor runs on 4 KiB pages only, and `fwe`
-  runs programs on 16 KiB pages, as Linux on Apple Silicon does. So
-  natively `--gvisor` runs gVisor's 16 KiB port (fwe's patch to it,
-  `tools/gvisor/asahi-16k.patch`), and with `--vm` (4 KiB pages) upstream
-  gVisor. `--runsc` asks for upstream (with `--vm` only),
+  runs programs on 16 KiB pages, as Linux on Apple Silicon does, so
+  natively `--gvisor` runs fwe's 16 KiB port of it
+  (`tools/gvisor/asahi-16k.patch`), and with `--vm` (4 KiB pages)
+  upstream gVisor. `--runsc` asks for upstream (with `--vm` only),
   `--runsc-patched` for the port (natively or with `--vm`).
 - **Where it comes from:** `fwe` fetches the build the first time from
-  the release page of its own version, checked against the SHA-256s the
+  its own version's release page, checked against the SHA-256s the
   release lists, into `~/Library/Caches/fwe/gvisor`, with gVisor's
   license (Apache 2.0), those of the Go modules built into it
   (`licenses/`) and a `NOTICE` of what was built from what. A build of
@@ -272,9 +269,9 @@ Starting gVisor...
   gVisor's cgroups, its state in the root's `/var/run/runsc`.
 - **Network:** none but loopback, unless `--gvisor-network=host` gives
   the sandbox the Mac's, through fwe's sockets. That is runsc's rootless
-  mode (`runsc --rootless`), the one in which `runsc do` shares its
-  caller's network; the sandbox then runs as `nobody` in a user
-  namespace of its own.
+  mode (`runsc --rootless`), in which `runsc do` shares its caller's
+  network and the sandbox runs as `nobody` in a user namespace of its
+  own.
 - **gVisor's own network stack** (`sandbox`) is refused: it sends the
   sandbox's packets on a veth end through a packet socket (`AF_PACKET`),
   which fwe has none of. runsc run as root in a root, `runsc
@@ -283,12 +280,11 @@ Starting gVisor...
 - **Debugging:** `--runsc-debug-log=DIR` has runsc write its debug log, a
   file per process, into `DIR`, a directory in the root.
 
-For containers, runsc is podman's runtime as on Linux
+For containers, runsc is Podman's runtime as on Linux
 ([Containers](#containers)): installed in the root with its `gvisor-bin`
 beside it and named in its `containers.conf`. The 16 KiB port, from
-`fwe`'s cache once a `--gvisor` run has fetched it (or from
-`FWE_GVISOR`'s `asahi-16k/`), into the Alpine root of the
-[Podman recipe](#podman):
+`fwe`'s cache after a `--gvisor` run (or from `FWE_GVISOR`'s
+`asahi-16k/`), into the Alpine root of the [Podman recipe](#podman):
 
 <!-- not run: it copies the build a --gvisor run fetches from a release, and none is published yet; the runsc 16 KiB job gives Podman the port so -->
 ```sh
@@ -314,16 +310,15 @@ fwe --vm -r ~/alpine wine notepad
 A program of your own runs as `wine /path/in/the/root/program.exe`.
 Wine runs ARM64 programs only: an x86 or x64 one (Total Commander's
 builds, for one) needs an x86 emulator Alpine's Wine does not have.
-Paint.NET's ARM64 build for Wine needs Wine 11.21 or later (Alpine 3.24
-has 11.0), and each of its builds stops working 12 weeks after it was
-made, so no pinned copy stays usable.
+Paint.NET's ARM64 build needs Wine 11.21 or later (Alpine 3.24 has
+11.0), and each of its builds stops working 12 weeks after it is made,
+so no pinned copy stays usable.
 
 `fwe-fetch NAME DIR` fetches a Windows program the
 [README's examples](../README.md#examples) run (PuTTY, OpenTTD,
 Microsoft's File Manager) from its publisher into `DIR/NAME`, checked
 against the SHA-256 it pins: a file that does not match is deleted and
-the fetch fails, so there is nothing to check by hand. `fwe-fetch --list`
-names them. Wine's own Minesweeper (`winemine`), WordPad (`wordpad`),
+the fetch fails. `fwe-fetch --list` names them. Wine's own Minesweeper (`winemine`), WordPad (`wordpad`),
 Notepad and file manager (`winefile`) come with it.
 `zig cc -target aarch64-windows-gnu` builds such a program from C (CI's
 `wine` job runs `guests/windows/winprog.c` this way). Windows programs
@@ -332,14 +327,13 @@ driver, as Linux programs do ([Sound](#sound)).
 
 ### Programs with windows
 
-Programs with windows draw on `fwe-display`, fwe's display, which is
-installed beside `fwe` and started by it: each window is a Mac window,
-taking the Mac's keyboard and pointer. A program finds it where a Linux
-session has its display, with no setting in the userland: Wayland
-programs on its Wayland socket (`WAYLAND_DISPLAY` `wayland-0`), X
-programs on its X server (`DISPLAY` `:0`), Xwayland, which the display
-runs in a userland it makes the first time
-(`~/Library/Caches/fwe/xwayland`):
+Programs with windows draw on `fwe-display`, fwe's display, installed
+beside `fwe` and started by it: each window is a Mac window, taking the
+Mac's keyboard and pointer. A program finds it where a Linux session has
+its display, with nothing set: Wayland programs on its Wayland socket
+(`WAYLAND_DISPLAY` `wayland-0`), X programs on its X server (`DISPLAY`
+`:0`), Xwayland, which the display runs in a userland it makes the first
+time (`~/Library/Caches/fwe/xwayland`):
 
 <!-- example: guide-xterm, window "xterm", text -->
 ```sh
@@ -381,9 +375,9 @@ fwe -r ~/alpine 'Xephyr :1 -screen 800x600 & until [ -S /tmp/.X11-unix/X1 ]; do 
 
 Vulkan programs run natively draw on the Mac's GPU through fwe's own
 Linux Vulkan driver, which passes each Vulkan command to the Mac's
-Vulkan driver: MoltenVK, which Homebrew installs with `fwe`, or
-KosmicKrisp (Homebrew's `mesa`, on macOS 26 with an Apple GPU), which
-fwe takes first where it is installed. fwe puts its driver where a
+Vulkan driver: KosmicKrisp (Homebrew's `mesa`, on macOS 26 with an Apple
+GPU) where it is installed, otherwise MoltenVK, which Homebrew installs
+with `fwe`. fwe puts its driver where a
 Linux Vulkan loader looks (`/etc/vulkan/icd.d`), so a program finds the
 GPU with nothing set; `FWE_VULKAN_DRIVER`, in fwe's environment (not the
 session's), names another driver's manifest. (Alpine's `vulkan-tools`
@@ -405,11 +399,11 @@ without DRI3, as Xvfb is.
 ### Sound
 
 Programs play sound on the Mac's output and record from its input
-through `fwe-sound`, fwe's sound server, which is installed beside `fwe`
-and started by it: a PulseAudio server that plays on the output device
-and records from the input device chosen in System Settings, following
-them as they change. A program finds it where a Linux session has its
-PulseAudio server, with no setting in the userland. PulseAudio's
+through `fwe-sound`, fwe's sound server, installed beside `fwe` and
+started by it: a PulseAudio server on the output and input devices
+chosen in System Settings, following them as they change. A program
+finds it where a Linux session has its PulseAudio server, with nothing
+set. PulseAudio's
 programs play on it directly, ALSA's through ALSA's PulseAudio plugin,
 and PipeWire's through a PipeWire daemon in the userland with its
 PulseAudio tunnel:
@@ -439,11 +433,11 @@ context.modules = [
 ]
 ```
 
-The tunnel keeps half its `pulse.latency` at the server and as much
-of its own, and fills with silence what the server asks for before it has
+The tunnel keeps half its `pulse.latency` at the server and as much of
+its own, and fills with silence what the server asks for before it has
 it. Its default, 200 ms, leaves gaps when the Mac is busy; a second does
-not. A sound's last `pulse.latency` is not played once its program has
-stopped.
+not. A sound's last `pulse.latency` is not played once its program
+stops.
 
 Without `fwe-sound` beside `fwe`, programs play through a PulseAudio
 server on the Mac (`brew install pulseaudio`, then
@@ -628,10 +622,9 @@ that lacks it, and `--strace` names it.
   them): macOS gives them only to its root user, and `fwe` runs as you,
   so they fail with `EPERM`. `ping` needs none: it uses an ICMP datagram
   socket, once `net.ipv4.ping_group_range` admits its group (Linux's
-  default admits none). Running `fwe` under `sudo` would give raw
-  sockets, but every program it runs would then act as the Mac's root,
-  able to change any file and the system itself; nothing else in `fwe`
-  needs root, and it is not a supported way to run it.
+  default admits none). Running `fwe` under `sudo` is not supported: it
+  gives raw sockets, but every program would act as the Mac's root, able
+  to change any file and the system itself.
 - **Chosen process ids** outside a pid namespace of fwe's: there pids are
   the Mac's.
 - **More than 8448 open descriptors** in one process.

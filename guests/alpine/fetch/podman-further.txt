@@ -1,11 +1,11 @@
 # Alpine Linux 3.20 aarch64 files the podman build, pull and rootless test
-# fetches from https://dl-cdn.alpinelinux.org/alpine/: what podman.txt lists
-# (the minirootfs, podman and what it runs), the registry (distribution's
+# fetches from https://dl-cdn.alpinelinux.org/alpine/: the minirootfs,
+# podman 5.2.5 and what it runs, the registry (distribution's
 # `docker-registry`), `newuidmap`/`newgidmap` with their libraries, and
 # util-linux's `unshare` with its libraries (a cgroup delegated to a user
 # in a cgroup namespace of its own, which BusyBox's cannot make). Each
 # line is a path under that URL and the file's SHA-256. 3.20 is past its end
-# of life, so these files no longer change.
+# of life, so these files do not change.
 v3.20/releases/aarch64/alpine-minirootfs-3.20.10-aarch64.tar.gz 61ac877fdbcee6914731bc22a4ed5668ea3470f201f97a7078931c48b71bbeec
 v3.20/community/aarch64/podman-5.2.5-r0.apk 4c3c21547cdccf3dd2aa04e68f6eafbacdb962d79ddf54010b039490038ab930
 v3.20/community/aarch64/conmon-2.1.12-r0.apk c2072be66e323967b196756be4bb9956200be24dac2e3355fd09c38ca51d6e05

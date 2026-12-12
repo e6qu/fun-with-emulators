@@ -6,9 +6,8 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
 [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)
 when, and only when, they appear in all capitals, as shown here.
 
-The rules the VM backend keeps and why misusing Hypervisor.framework is
-dangerous, how to run the backend, how its code is laid out, and how it
-is tested: on a [stand-in](#the-stand-in), on
+The rules the VM backend keeps and why, how to run it, how its code is
+laid out, and how it is tested: on a [stand-in](#the-stand-in), on
 [real hardware](#real-hardware-runs-and-the-flight-recorder) and in
 [CI](#tests-and-ci). How the VM is used (vCPUs, fwe's exception vector,
 the two stages of translation, system calls, timers, signals, memory,
@@ -33,8 +32,8 @@ where the backend differs from Linux, in
   namespaces, cgroups, mounts and files as a native one.
 - **What it needs:** the `com.apple.security.hypervisor` entitlement (an
   ad-hoc signature carrying it is enough), no root. fwe loads the
-  framework (`dlopen`, every entry point at once) when a process first
-  uses it, so a process that runs no VM never pays for it.
+  framework (`dlopen`, every entry point at once) only when a process
+  first uses it.
 
 ## Never end a VM process abnormally
 
@@ -65,11 +64,10 @@ backend MUST keep these rules as it changes:
 - **Every way out MUST tear the VM down first:** `exit_group`, the last
   thread's `exit`, a fatal signal's default action, fwe's own fatal
   errors, faults and panics (a panic on any thread ends the whole
-  process), a start that fails once the VM exists (a
-  program it cannot place), and `execve`. Teardown stops every vCPU, has
-  each thread destroy its own (the framework requires that), then
-  destroys the VM, never before every other vCPU is gone, however long
-  that takes. A thread takes its vCPU's slot before `hv_vcpu_create`, so
+  process), a start that fails once the VM exists (a program it cannot
+  place), and `execve`. Teardown stops every vCPU, has each thread
+  destroy its own (the framework requires that), and destroys the VM
+  only once every other vCPU is gone, however long that takes. A thread takes its vCPU's slot before `hv_vcpu_create`, so
   teardown waits for a vCPU being made too; the stop and the wake are
   sent again until none is left.
 - **Signals whose default action terminates are caught**, so the process
@@ -81,7 +79,7 @@ backend MUST keep these rules as it changes:
   `SIGKILL` from outside fwe cannot be intercepted.
 - **A VM process MUST NOT fork on the host.** A fork child cannot use the
   parent's VM (`hv_vm_destroy` fails with `HV_NO_DEVICE`, `hv_vm_create`
-  with `HV_BUSY`), so it would die with a VM it inherited.
+  with `HV_BUSY`), so it would die with an inherited VM.
   `fwe_kernel::fork_locked` refuses once a VM exists; a fork child that
   fails to set up tears down any VM it made before it exits.
 - **Host memory behind the VM MUST NOT be replaced.** Private memory
@@ -176,10 +174,10 @@ A way out is `exit_group`, the last thread's `exit`, a fatal or caught
 signal, an fwe error or panic, or `execve` (which re-executes fwe).
 Teardown stops the vCPUs with `hv_vcpus_exit`.
 
-- **The VM** (`vm.rs`): stage 2 is set up once, when the VM is made, and
-  does not change while it runs: the slab (`window.rs`, all private guest
-  memory, mapped whole) and fwe's region (the page-table pool and a code
-  page). Only shared segments add and remove mappings of their own. The
+- **The VM** (`vm.rs`): stage 2 is set up once, when the VM is made: the
+  slab (`window.rs`, all private guest memory, mapped whole) and fwe's
+  region (the page-table pool and a code page). Only shared segments add
+  and remove mappings of their own. The
   framework keeps the host pages it found when a range was mapped, so the
   host memory behind stage 2 MUST NOT change either.
 - **Stage 1** (`pagetables.rs`): 4 KiB pages in a 40-bit space, each with
@@ -215,8 +213,8 @@ Teardown stops the vCPUs with `hv_vcpus_exit`.
     user cannot write, of a private copy.
 - **Pointer authentication and BTI**, where the vCPUs' ID registers offer
   them ([linux-on-macos.md](linux-on-macos.md#cache-maintenance-pac-and-bti)).
-- **Signals:** a signal stops the vCPU with `hv_vcpus_exit` and the run
-  loop delivers it; the framework's own threads block every guest signal
+- **Signals:** `hv_vcpus_exit` stops the vCPU and the run loop delivers
+  the signal; the framework's own threads block every guest signal
   ([Signals into a running vCPU](linux-on-macos.md#signals-into-a-running-vcpu)).
 - **Threads:** each guest thread has its own vCPU, created on it
   ([Threads](linux-on-macos.md#threads)).
@@ -274,7 +272,7 @@ flowchart TD
 ## The stand-in
 
 The real framework is unavailable in hosted CI and MUST NOT be used on a
-development Mac, so the backend can also run on a software imitation:
+development Mac, so the backend also runs on a software imitation:
 `fwe --hv-standin` sends every framework call
 (`crates/native/src/hv/standin.rs`) to Unicorn, QEMU's CPU emulator as a
 library (`brew install unicorn`), loaded only in this mode. It creates no
@@ -310,8 +308,8 @@ How it runs vCPUs:
   compare-and-swap) take a turn too: Unicorn's compare-and-swap is a load
   and then a store, and a host one between them would be lost (two
   threads would hold one lock).
-- **Emulation is several times slower** than the CPU, so stand-in guests
-  get a longer test time limit.
+- **Emulation is several times slower** than the CPU, so stand-in tests
+  get a longer time limit.
 
 The stand-in also checks the rules the backend MUST keep, printing a line
 with `fwe hv stand-in: VIOLATION:`, on which the tests fail:
@@ -394,8 +392,8 @@ The end-to-end tests named `hv_*` run programs in the VM backend
 (low-linked ones, and others under `--vm`):
 
 - By default they run on the stand-in with the unsigned `fwe`, which
-  could not create a real VM even by mistake (the tests check it carries
-  no entitlement).
+  cannot create a real VM even by mistake (the tests check it carries no
+  entitlement).
 - With `FWE_HV_TESTS=1` they sign a copy of `fwe` with the entitlement
   and use the real framework, one test at a time.
 - Where neither can run (no Unicorn, no hypervisor), they report the skip

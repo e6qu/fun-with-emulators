@@ -30,8 +30,8 @@ against the glibc runtime vendored under `guests/glibc`
 | `lib/libnettle.so.8` | Needed by `lighttpd`. |
 
 `ls` exercises a transitive dependency graph (`ls` → `libselinux` →
-`libpcre2`, and `libcap`, plus `libc`); `bash` is a large program needing
-`libtinfo`; the simpler programs need only `libc.so.6`. Debian 13 builds
+`libpcre2`, and `libcap`, plus `libc`); `bash` is a large program; the
+simpler programs need only `libc.so.6`. Debian 13 builds
 them all for BTI and with GCC 14, whose code computes in `x18` where it is
 free (git's SHA-1 does).
 
@@ -71,14 +71,14 @@ from the trixie index. Each manifest is a whole system: the packages its
 header names (`# seeds:`), every package Debian marks Essential (glibc,
 dash and bash, coreutils...), and every package they depend on, as
 `tools/debian-manifest.py` makes it from that header (`python3
-tools/debian-manifest.py guests/debian/fetch/<name>.txt` makes it again
-from the current index). The test downloads them from `deb.debian.org`
-(or, once a newer version has replaced one there, from the snapshot of the
-archive the manifest names, `# snapshot:`, on `snapshot.debian.org`),
-checks each checksum, unpacks them into its root filesystem, `base-files`
-first (its links, `/bin` to `/usr/bin` and the others, as debootstrap
-makes them), and caches them under `target/fetched-packages`
-(`FWE_FETCH_CACHE` overrides it; CI caches it). Each root runs with its
+tools/debian-manifest.py guests/debian/fetch/<name>.txt` remakes it from
+the current index). The test downloads them from `deb.debian.org` (or,
+for a package a newer version has replaced there, from the snapshot the
+manifest names, `# snapshot:`, on `snapshot.debian.org`), checks each
+checksum, unpacks them into its root filesystem, `base-files` first (its
+links, `/bin` to `/usr/bin` and the others, as debootstrap makes them),
+and caches them under `target/fetched-packages` (`FWE_FETCH_CACHE`
+overrides it; CI caches it). Each root runs with its
 own C library, not the vendored one. Nothing fetched is redistributed in
 this repository.
 
@@ -93,6 +93,7 @@ this repository.
 | `fetch/clang.txt` | clang 19 with LLVM 19 and its libraries, GNU binutils, and the glibc, GCC and libstdc++ files a program builds and links with | 103 MB |
 | `fetch/go.txt` | Go 1.24: the `go` command, its tools and the standard library's sources | 74 MB |
 | `fetch/podman.txt` | podman 5.4, conmon, crun, catatonit, netavark, the containers configuration, and the libraries they load (gpgme, libseccomp, libsubid, glib, libsystemd, yajl and theirs) | 63 MB |
+| `fetch/sound.txt` | PulseAudio's clients (`paplay`, `pactl`), ALSA's programs (`aplay`) with ALSA's PulseAudio plugin, and PipeWire 1.4 with WirePlumber and its modules (its PulseAudio tunnel among them), for the sound tests | 88 MB |
 | `fetch/apps.txt` | what the application tests' programs load: GTK 3, NSS, ALSA's library, GBM, the Vulkan loader, WebKitGTK 4.1, libsecret, fonts and fontconfig, D-Bus, and their libraries, and vulkaninfo ([`guests/apps`](../apps/README.md)) | 184 MB |
 
 ## License
@@ -115,5 +116,5 @@ this repository.
 - Nettle: GNU LGPL v3 or later, or GNU GPL v2 or later (redistributed here
   under the GPL v2) — `NETTLE-COPYRIGHT` and `GPL-2.0.txt`.
 
-All binaries are redistributed unmodified; source is available from Debian and
-each project's upstream.
+All binaries are redistributed unmodified; source is available from
+Debian and each project's upstream.
