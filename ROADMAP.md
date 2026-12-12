@@ -89,22 +89,42 @@ in [README.md](README.md#status); the current limitations, in
 
 ### PR 1 — No intermittent failures (across milestones)
 
-- [ ] **Each intermittent failure reproduced and fixed at its cause,**
-  with its rate. Known: the display test typing into X windows (1 run in
-  52), PipeWire's test tone cut short (1 Display run in 3), Debian's
-  `podman run` and containerd's `ctr run` hanging, the job-stop test (1 in
-  42), the `RLIMIT_SIGPENDING` test's child taking too few signals (1 in
-  16, macOS 15), Weston's foot running nothing typed (1 in 12), rootless
-  Podman 5.2.5 hanging (1 in 28), the Vulkan loader test, Chromium's
-  video, Wine's Notepad in the VM; and those found by running the suites
-  again and again.
-- [ ] **The VM's calls traced** as a native run's are, so its failures
-  leave evidence.
+- [ ] **Every failure leaves evidence the first time:** a test that
+  fails or times out has every live fwe process sampled (each thread's
+  backtrace, signal mask and pending signals) and the process store
+  dumped before anything is killed, its traces and the display's and
+  sound server's logs kept as CI artifacts; the VM's calls traced as a
+  native run's are; a script reads CI's history and gives each test's
+  failure rate.
+- [ ] **Races found before they fail:** the lock-free parts (the process
+  store's records, the JIT's tables and its dropping of blocks, the fork
+  go word, futex wait and wake) model-checked in unit tests; every
+  wait/wake pair, give-up-after-N loop, timeout standing in for an event
+  and unlocked read of shared state audited; the kernel crate's unit
+  tests under ThreadSanitizer.
+- [ ] **Failures provoked:** each end-to-end test run several at once
+  under CPU contention; fwe's host calls made to fail with `EINTR`,
+  `EAGAIN` or a short transfer, and to yield at its lock and wake points,
+  at a set rate (`FWE_INJECT`).
+- [ ] **The known failures fixed at their cause,** each reproduced first,
+  with its rate before and after: the display test typing into X windows
+  (1 run in 52), PipeWire's test tone cut short (1 Display run in 3),
+  Debian's `podman run` and containerd's `ctr run` hanging, the job-stop
+  test (1 in 42), the `RLIMIT_SIGPENDING` test (1 in 16, macOS 15),
+  Weston's foot running nothing typed (1 in 12), rootless Podman 5.2.5
+  hanging after a fork of a process made by a raw `clone` (1 in 28), the
+  Vulkan loader test, Chromium's video, Wine's Notepad in the VM; and
+  every bug found on the way, in any area.
+- [ ] **Tests deterministic:** no test waits by sleeping where it can
+  wait for an event; each test's IPC keys, ports and paths its own.
 - [ ] **Room under the `fork` + exit + wait budget:** 1.8–2.0× of 2× over
   the last ten runs; the child's exit (190 µs against 100 natively) and
   the parent's wait cut.
 
-**Done when:** ten consecutive full CI runs pass with no job run again.
+**Done when:** ten consecutive full CI runs pass with no job run again;
+the stress and injection runs pass in CI; the model checks and
+ThreadSanitizer pass; each known failure is fixed with its rate before
+and after.
 
 ### Benchmark budgets
 
