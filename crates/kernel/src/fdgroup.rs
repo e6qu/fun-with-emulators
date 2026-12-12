@@ -490,6 +490,23 @@ fn sending_socket() -> Result<i32, i32> {
 /// Send datagram `data`, with host control data `ctl`, on socket `s` to
 /// the socket at `path`.
 fn send_on(s: i32, path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), i32> {
+    // A receiver whose queue is full (`ENOBUFS` on the host) is behind,
+    // not gone: sent again once it has taken some (its server thread reads
+    // on). Any other failure is a member gone (`ESRCH`).
+    loop {
+        match send_once(s, path, data, ctl) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.is(libc::ENOBUFS) || e.is(libc::EAGAIN) || e.is(libc::EINTR) => {
+                // SAFETY: a plain host call.
+                unsafe { libc::sched_yield() };
+            }
+            Err(_) => return Err(errno::ESRCH),
+        }
+    }
+}
+
+/// [`send_on`]'s one try: the host's errno if it failed.
+fn send_once(s: i32, path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), crate::host::HostErrno> {
     let r = crate::net::at_unix_path(path, |a, l| {
         let mut iov =
             libc::iovec { iov_base: data.as_ptr() as *mut libc::c_void, iov_len: data.len() };
@@ -508,7 +525,8 @@ fn send_on(s: i32, path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), i32> {
     });
     match r {
         Ok(n) if n >= 0 => Ok(()),
-        _ => Err(errno::ESRCH),
+        Ok(_) => Err(crate::host::last_errno()),
+        Err(_) => Err(crate::host::HostErrno::new(libc::ENAMETOOLONG)),
     }
 }
 
