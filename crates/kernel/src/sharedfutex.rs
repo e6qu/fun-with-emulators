@@ -583,6 +583,27 @@ fn settled(s: &Slot) -> u32 {
     }
 }
 
+/// The other key of the word `key` names, if it has one: a word of this
+/// process's private memory, once that is a group's, is keyed by the group
+/// ([`group_formed`]), and until then by the process. Its waiters keyed by
+/// the process are moved to the group's key as the group forms (and a
+/// waiter that took its slot just before moves its own), while its other
+/// threads wake and requeue: a slot still keyed the old way, or a waker
+/// whose key was worked out before, is the same word's.
+fn alias_of(key: [u64; 3]) -> Option<[u64; 3]> {
+    let g = crate::mmgroup::group();
+    let me = u64::from(me());
+    if g == 0 || key[2] != 0 {
+        None
+    } else if key[0] == g {
+        Some([me, key[1], 0])
+    } else if key[0] == me {
+        Some([g, key[1], 0])
+    } else {
+        None
+    }
+}
+
 /// Act on up to `count` slots of `key` waiting for any of `bits`, oldest
 /// first, with `act`, which reports whether it took the slot: the number
 /// taken. A slot left by a process that has gone is freed on the way.
@@ -596,17 +617,14 @@ fn claim(
     if count == 0 {
         return 0;
     }
+    let alias = alias_of(key);
     let mut waiting: Vec<(u32, usize, u32)> = Vec::new();
     for (i, s) in in_use(t).iter().enumerate() {
         // One a requeue is moving is waited for: moved onto this key, it is
         // a waiter this claim is to find.
         let state = settled(s);
-        if st(state) != WAITING
-            || s.key[0].load(SeqCst) != key[0]
-            || s.key[1].load(SeqCst) != key[1]
-            || s.key[2].load(SeqCst) != key[2]
-            || s.bits.load(SeqCst) & bits == 0
-        {
+        let k = [s.key[0].load(SeqCst), s.key[1].load(SeqCst), s.key[2].load(SeqCst)];
+        if st(state) != WAITING || k != key && Some(k) != alias || s.bits.load(SeqCst) & bits == 0 {
             continue;
         }
         if !owner_alive(s) {
