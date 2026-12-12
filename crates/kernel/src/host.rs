@@ -1473,7 +1473,7 @@ pub unsafe fn openat(
             std::thread::yield_now();
         } else {
             // The unlinking process is off the processor: wait for it.
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            crate::procstore::Busy::new().sleep(std::time::Duration::from_millis(1));
         }
     }
 }
