@@ -66,8 +66,8 @@ options:
                in a VM (see docs/hypervisor.md; Apple Silicon, needs the
                entitlement)
   --vm         run every program in the VM (the hypervisor backend), not
-               only those linked below 4 GiB: for programs that need 4 KiB
-               pages, such as Wine (goes first)
+               only those linked below 4 GiB: for programs that map memory
+               below 4 GiB themselves, such as Wine (goes first)
   --hv-standin run the hypervisor backend on a software stand-in for
                Hypervisor.framework instead of a real VM (for development
                and tests; needs Unicorn; goes first)
