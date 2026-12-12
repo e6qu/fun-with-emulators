@@ -1088,6 +1088,8 @@ def macos(a):
     phases("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
     fork_copies("fork+exit+wait (micro)", fwe + [a.bench, "fork", "50"])
     faulted("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
+    faulted("fork+exit+wait (micro) natively", [a.native, "fork", "300"],
+            execname=os.path.basename(a.native)[:16])
     footprint("fork+exit+wait (micro)", fwe + [a.bench, "fork", "100000"],
               [a.native, "fork", "100000"])
     pcs("fork+exit+wait (micro)", fwe + [a.bench, "fork", "2000"])
@@ -2027,6 +2029,8 @@ REGION_SIZE = 96 + 152 + 1024
 # listing (`VM_MEMORY_SHARED_PMAP`), and of fwe's stubs (`STUB_TAG` in
 # crates/native/src/prepare.rs, "Memory Tag 241" in `vmmap`).
 SHARED_CACHE_TAG = 32
+# The host's page size, as a fork child faults its pages in.
+FORK_PAGE = 16384
 STUB_TAG = 241
 
 
@@ -2569,13 +2573,18 @@ def pcs(name, cmd, share=False, execname="fwe", jit_map=None):
     return mine, total
 
 
-def faulted(name, cmd):
-    """The page faults of `cmd` (an fwe process) and of the processes it
-    forks, apart, each named by the function of fwe's (or the file) whose
-    instruction took it, with DTrace's `vminfo:::as_fault`: a fork child
-    starts with no page mapped, so every page of fwe's it touches, code or
-    data, is a fault, and every page either process writes after the fork
-    is a copy. For reading only: a failure is said and the run goes on."""
+def faulted(name, cmd, execname="fwe"):
+    """The page faults of `cmd` (an fwe process, or natively the program
+    named `execname`) and of the processes it forks, apart, each named by
+    the function of the program's (or the file) whose instruction took it,
+    with DTrace's `vminfo:::as_fault`: a fork child starts with no page
+    mapped, so every page of the program's it touches, code or data, is a
+    fault, and every page either process writes after the fork is a copy.
+    Under fwe, the children's faults in fwe's own code are split by their
+    instruction: a load or store's is a page of data it reads or writes,
+    any other's the page of code it runs, told with the fork section's
+    (`__TEXT,__fwe_fork`) or not. For reading only: a failure is said and
+    the run goes on."""
     out = trace_file(name, "faults")
     output = run_output(name, "faulted")
     proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
@@ -2583,9 +2592,9 @@ def faulted(name, cmd):
     first = proc.pid
     # By the faulting instruction's stack: a fault in a library (`malloc`'s,
     # mostly) is named by the function of fwe's that called it.
-    script = (f'vminfo:::as_fault /execname == "fwe"/ {{ @f[pid == {first} ? 0 : 1, '
+    script = (f'vminfo:::as_fault /execname == "{execname}"/ {{ @f[pid == {first} ? 0 : 1, '
               'ustack(12)] = count(); } '
-              f'proc:::exit /execname == "fwe" && pid != {first}/ {{ @kids = count(); }} '
+              f'proc:::exit /execname == "{execname}" && pid != {first}/ {{ @kids = count(); }} '
               'END { printa("f %d %@d%k\\nendf\\n", @f); printa("kids %@d\\n", @kids); }')
     tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsortrev", "-n", script,
                                "-o", out],
@@ -2595,7 +2604,7 @@ def faulted(name, cmd):
     proc.stdin.close()
     looks = []
     while proc.poll() is None:
-        if proc_name(proc.pid) == "fwe":
+        if proc_name(proc.pid) == execname:
             regions = host_regions(proc.pid)
             if regions and proc.poll() is None and (not looks or looks[-1] != regions):
                 looks.append(regions)
@@ -2629,12 +2638,13 @@ def faulted(name, cmd):
         return
     regions = looks[-1] if looks else []
     lows = [r[0] for r in regions]
-    exe = next((c for c in cmd if os.path.basename(c) == "fwe" and os.path.isfile(c)), None)
-    lo = next((r[0] for r in regions if os.path.basename(r[2]) == "fwe"), None)
+    exe = next((c for c in cmd if os.path.basename(c)[:16] == execname and os.path.isfile(c)),
+               None)
+    lo = next((r[0] for r in regions if os.path.basename(r[2])[:16] == execname), None)
     pcs = sorted({pc for side in faults for frames in side for pc in frames})
     mine = [pc for pc in pcs
             if (i := bisect.bisect_right(lows, pc) - 1) >= 0 and pc < regions[i][1]
-            and os.path.basename(regions[i][2]) == "fwe"]
+            and os.path.basename(regions[i][2])[:16] == execname]
     names = subprocess.run(["atos", "-o", exe, "-l", f"{lo:#x}"] + [f"{pc:#x}" for pc in mine],
                            capture_output=True, text=True,
                            errors="replace").stdout.splitlines() if exe and lo and mine else []
@@ -2654,7 +2664,7 @@ def faulted(name, cmd):
 
     def in_fwe(pc):
         i = bisect.bisect_right(lows, pc) - 1
-        return i >= 0 and pc < regions[i][1] and os.path.basename(regions[i][2]) == "fwe"
+        return i >= 0 and pc < regions[i][1] and os.path.basename(regions[i][2])[:16] == execname
 
     def by_caller(frames):
         # The faulting function, and the first of fwe's functions on its
@@ -2674,6 +2684,57 @@ def faulted(name, cmd):
         top = "; ".join(f"{f} {n / per:.1f}" for f, n in by.most_common(40))
         print(f"{name}: page faults of {who} per fork ({kids} forks): {total / per:.1f}: {top}",
               file=sys.stderr)
+    if execname == "fwe" and exe and lo is not None:
+        own_code(name, exe, lo, per, func,
+                 [(frames[0], n) for frames, n in faults[1].items() if in_fwe(frames[0])])
+
+
+def own_code(name, exe, lo, per, func, leaves):
+    """Split the fork children's faults taken by fwe's own instructions
+    (`leaves`, (pc, faults)) as `faulted` says, and log them: the pages of
+    code run, each with its functions and whether it is the fork
+    section's, and the loads and stores by function. An instruction that
+    begins a page of code is counted as run there, whatever it is."""
+    # fwe's `__TEXT` starts its file and is mapped at `lo`: a pc's offset
+    # from it is the file's.
+    with open(exe, "rb") as f:
+        image = f.read()
+    sect = None
+    load = subprocess.run(["otool", "-l", exe], capture_output=True, text=True,
+                          errors="replace").stdout.split("sectname ")
+    for part in load[1:]:
+        if part.startswith("__fwe_fork"):
+            addr = int(re.search(r"\baddr (0x[0-9a-f]+)", part).group(1), 16)
+            size = int(re.search(r"\bsize (0x[0-9a-f]+)", part).group(1), 16)
+            sect = (addr - 0x100000000, addr - 0x100000000 + size)
+    code, data = collections.defaultdict(collections.Counter), collections.Counter()
+    for pc, n in leaves:
+        off = pc - lo
+        if off < 0 or off + 4 > len(image):
+            continue
+        insn = int.from_bytes(image[off:off + 4], "little")
+        # Loads and stores have bit 27 set and bit 25 clear.
+        if (insn >> 25) & 0b101 == 0b100 and off % FORK_PAGE:
+            data[func.get(pc, f"+{off:#x}")] += n
+        else:
+            code[off - off % FORK_PAGE][func.get(pc, f"+{off:#x}")] += n
+    def forks(page):
+        # A page holding any of the fork section.
+        return sect is not None and sect[0] - FORK_PAGE < page < sect[1]
+
+    pages = sorted(code.items(), key=lambda kv: -sum(kv[1].values()))
+    said = "; ".join(
+        f"+{page:#x}{' (fork section)' if forks(page) else ''} "
+        f"{sum(fs.values()) / per:.1f}: " + ", ".join(fs) for page, fs in pages)
+    inside = sum(sum(fs.values()) for page, fs in pages if forks(page))
+    print(f"{name}: children's faults in fwe's code per fork: code run "
+          f"{sum(sum(fs.values()) for _, fs in pages) / per:.1f} on {len(pages)} pages "
+          f"({inside / per:.1f} on the fork section's, "
+          f"{f'+{sect[0]:#x}..+{sect[1]:#x}' if sect else 'none found'}): {said}",
+          file=sys.stderr)
+    print(f"{name}: children's loads and stores in fwe's code per fork: "
+          f"{sum(data.values()) / per:.1f}: "
+          + "; ".join(f"{f} {n / per:.1f}" for f, n in data.most_common(40)), file=sys.stderr)
 
 
 def phases(name, cmd):
