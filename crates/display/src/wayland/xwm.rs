@@ -157,6 +157,10 @@ pub struct Xwm {
     /// The toplevel focused last: the one an override-redirect window that
     /// names none is over.
     focused: Option<u32>,
+    /// Whether X took the focus [`focused`](Self::focused) asked for: a
+    /// window not yet viewable refuses it, and it is asked for again as the
+    /// window is mapped.
+    focus_taken: bool,
     /// The window the window manager's selection conversions are made on.
     selection_window: u32,
     /// Whether `CLIPBOARD` is the window manager's.
@@ -282,6 +286,7 @@ impl Xwm {
             atoms,
             windows: HashMap::new(),
             focused: None,
+            focus_taken: false,
             selection_window,
             owns: false,
             targets: HashMap::new(),
@@ -363,6 +368,9 @@ impl Xwm {
                 if let Some(w) = self.windows.get_mut(&e.window) {
                     w.mapped = true;
                 }
+                if self.focused == Some(e.window) && !self.focus_taken {
+                    state.x_requests.push(Request::Focus { xid: e.window, focused: true });
+                }
             }
             Event::UnmapNotify(e) => self.unmapped(state, e.window),
             Event::DestroyNotify(e) => {
@@ -370,6 +378,7 @@ impl Xwm {
                 self.windows.remove(&e.window);
                 if self.focused == Some(e.window) {
                     self.focused = None;
+                    self.focus_taken = false;
                 }
             }
             Event::ConfigureRequest(e) => {
@@ -648,7 +657,17 @@ impl Xwm {
                 }
                 // Xwayland's answer to a request after the focus's: the
                 // focus is set, and keys sent from here reach the window.
-                self.conn.get_input_focus().map_err(x_error)?.reply().map_err(x_error)?;
+                // Unless X refused it (a window not yet viewable): the keys
+                // for it wait until it is mapped and the focus asked again.
+                let now =
+                    self.conn.get_input_focus().map_err(x_error)?.reply().map_err(x_error)?.focus;
+                self.focus_taken = now == xid;
+                if !self.focus_taken {
+                    eprintln!(
+                        "fwe-display: X window {xid:#x} refused the input focus (X's is {now:#x}): asked again as it is mapped"
+                    );
+                    return Ok(());
+                }
                 state.x_focused(Some(xid));
                 self.conn
                     .change_property32(
@@ -666,6 +685,7 @@ impl Xwm {
                 }
                 eprintln!("fwe-display: X's input focus leaves X window {xid:#x}");
                 self.focused = None;
+                self.focus_taken = false;
                 self.conn
                     .set_input_focus(InputFocus::POINTER_ROOT, x11rb::NONE, x11rb::CURRENT_TIME)
                     .map_err(x_error)?;
