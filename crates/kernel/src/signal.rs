@@ -1698,8 +1698,8 @@ pub(crate) fn fault_info(sig: u64, addr: u64, esr: Option<u64>) -> SigInfo {
 
 /// The signals the process's dispositions ignore and catch, bit `n - 1`
 /// for signal `n`: kept beside the dispositions, so that the wake handler
-/// reads them without the kernel's lock, to tell another process
-/// ([`crate::signote::answer_signals`]).
+/// reads them without the kernel's lock, to tell another process that
+/// asks ([`crate::signote::request_signals`]).
 static IGNORING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static CATCHING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
