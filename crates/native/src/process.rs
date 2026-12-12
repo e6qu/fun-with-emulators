@@ -771,8 +771,8 @@ fn select_of(pid: i32) -> reaper::Select {
 fn note_wait(name: &str, regs: &Regs) {
     if fwe_kernel::trace::noting() {
         fwe_kernel::trace::note(&format!(
-            "{name}({:#x}, {:#x}, {:#x}) begins at pc {:#x}, lr {:#x}",
-            regs.x[0], regs.x[1], regs.x[2], regs.pc, regs.x[30]
+            "{name}({:#x}, {:#x}, {:#x}) begins at pc {:#x}, lr {:#x}, sp {:#x}",
+            regs.x[0], regs.x[1], regs.x[2], regs.pc, regs.x[30], regs.sp
         ));
     }
 }
