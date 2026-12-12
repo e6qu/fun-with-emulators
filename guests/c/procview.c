@@ -1,7 +1,9 @@
 /* What each process is, as /proc shows it: its command line, state,
  * parent, pid in its namespace and signal masks, its descriptors (the
- * first 200, by number) with what each names, and each thread's state;
- * then the Unix sockets. (fwe has no /proc/<pid>/syscall: the host's
+ * first 200, by number) with what each names, and each thread's state
+ * and signal masks; then the Unix sockets. Each process's lines are
+ * written out as they are read: a read that never returns (a process
+ * that cannot answer for its signal masks) leaves those before it. (fwe has no /proc/<pid>/syscall: the host's
  * samples of a timed-out run tell where each thread waits.) The test
  * harness prints it for a run that timed out, run in the run's own root,
  * whatever that root holds besides its libc (a shell or none).
@@ -125,6 +127,7 @@ static void one(int pid) {
     for (long i = 0; i < n; i++)
         if (!buf[i]) buf[i] = ' ';
     printf("== %d: %s\n", pid, buf);
+    fflush(0);
     snprintf(path, sizeof path, "/proc/%d/status", pid);
     slurp(path);
     status_lines();
@@ -143,8 +146,13 @@ static void one(int pid) {
     for (int i = 0; i < ntasks; i++) {
         snprintf(path, sizeof path, "/proc/%d/task/%d/stat", pid, tasks[i]);
         slurp(path);
-        printf("  task %d: %c\n", tasks[i], stat_state());
+        printf("  task %d: %c ", tasks[i], stat_state());
+        fflush(0);
+        snprintf(path, sizeof path, "/proc/%d/task/%d/status", pid, tasks[i]);
+        slurp(path);
+        status_lines();
     }
+    fflush(0);
 }
 
 int main(void) {

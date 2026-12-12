@@ -427,6 +427,14 @@ pub fn tracer_of(id: i32) -> i32 {
         .map_or(0, |mb| mb.word(W_TRACER).load(Ordering::Acquire) as i32)
 }
 
+/// Whether tracee `id` (as [`tracer_of`] names one) is in a ptrace stop,
+/// where it serves its tracer's requests alone.
+pub fn in_stop(id: i32) -> bool {
+    open(mailbox_tag(id), None)
+        .filter(tracer_alive)
+        .is_some_and(|mb| !matches!(mb.word(W_STATE).load(Ordering::Acquire), RUNNING | LISTENING))
+}
+
 /// `PTRACE_TRACEME`: traced by the parent, host process `parent`.
 pub fn traceme(parent: i32) -> Result<(), i32> {
     if traced() {

@@ -506,6 +506,73 @@ pub fn request_mem(target: HostPid, token: u64) -> Result<(), i32> {
     put(target, 0, MEM_REQUEST, 0, token)
 }
 
+/// What a queue entry holds for a request for this process's signal sets
+/// ([`request_signals`]).
+const SIGNALS_REQUEST: u64 = 0x1_0004;
+
+/// Ask process `target` (woken by the caller) for its signal sets, written
+/// into the request object of reply socket `token` ([`answer_signals`]).
+pub fn request_signals(target: HostPid, token: u64) -> Result<(), i32> {
+    put(target, 0, SIGNALS_REQUEST, 0, token)
+}
+
+/// A signal-sets request's object, named as a memory request's
+/// ([`mem_name`]): a header (how many threads it has room for, how many
+/// the process has, and 1 once answered), the process's sets (pending
+/// against it, ignored, caught), then each thread's in turn (its [`Tid`]
+/// number, its pending set and its mask), each a word.
+pub const SIGNALS_HEADER: usize = 16;
+pub const SIGNALS_PROCESS: usize = 24;
+pub const SIGNALS_THREAD: usize = 24;
+
+/// In the wake handler: write this process's signal sets into process
+/// `caller`'s request `token`'s object, and tell the caller on its reply
+/// socket. Async-signal-safe.
+fn answer_signals(caller: i32, token: u64) {
+    let name = mem_name(caller, token);
+    let saved = crate::host::last_errno();
+    // SAFETY: a NUL-terminated name; the object mapped whole for the
+    // duration, every access within its size.
+    unsafe {
+        let fd = libc::shm_open(name.as_ptr().cast(), libc::O_RDWR, 0 as libc::c_uint);
+        if fd >= 0 {
+            let mut st: libc::stat = std::mem::zeroed();
+            let size = if libc::fstat(fd, &mut st) == 0 { st.st_size as usize } else { 0 };
+            let map = (size >= SIGNALS_HEADER + SIGNALS_PROCESS).then(|| {
+                crate::hostmap::HostMap::file(fd, 0, size, libc::PROT_READ | libc::PROT_WRITE, true)
+            });
+            libc::close(fd);
+            if let Some(Ok(mut map)) = map {
+                let m = map.bytes_mut();
+                let put = |m: &mut [u8], at: usize, v: u64| {
+                    m[at..at + 8].copy_from_slice(&v.to_ne_bytes());
+                };
+                let room = (u32::from_ne_bytes(m[..4].try_into().unwrap()) as usize)
+                    .min((size - SIGNALS_HEADER - SIGNALS_PROCESS) / SIGNALS_THREAD);
+                let (ignored, caught) = crate::signal::dispositions();
+                put(m, SIGNALS_HEADER, crate::thread::shared_pending());
+                put(m, SIGNALS_HEADER + 8, ignored);
+                put(m, SIGNALS_HEADER + 16, caught);
+                let mut n = 0usize;
+                crate::thread::signal_sets(|tid, pending, blocked| {
+                    if n < room {
+                        let at = SIGNALS_HEADER + SIGNALS_PROCESS + n * SIGNALS_THREAD;
+                        put(m, at, tid as u32 as u64);
+                        put(m, at + 8, pending);
+                        put(m, at + 16, blocked);
+                    }
+                    n += 1;
+                });
+                m[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
+                put(m, 8, 1);
+            }
+        }
+    }
+    crate::host::set_errno(saved);
+    // The answer itself is in the object: the caller is only woken.
+    answer_fd(caller, -1, token);
+}
+
 /// The length of a memory request object's name, its NUL included.
 pub const MEM_NAME: usize = 21;
 
@@ -797,6 +864,8 @@ fn drain_once(post: &mut impl FnMut(u64, Note)) {
             crate::procreg::limits_left();
         } else if sig == MEM_REQUEST {
             answer_mem(pid, value);
+        } else if sig == SIGNALS_REQUEST {
+            answer_signals(pid, value);
         } else if sig == FD_REQUEST {
             answer_fd(pid, code_tid as u32 as i32, value);
         } else if crate::signal::discarded_by_continue(sig, code_tid as u32 as i32)

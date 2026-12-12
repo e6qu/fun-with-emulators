@@ -3448,10 +3448,12 @@ mark what holds in one backend only.
 
 ### Signal delivery and timing
 
-- Another process's `/proc/<pid>/status` lists no signal sets (`SigPnd`,
-  `ShdPnd`, `SigBlk`, `SigIgn`, `SigCgt`): its threads' masks and pending
-  signals are its own process's to know. A process's own `status`, and
-  its threads', list them.
+- Another process's `/proc/<pid>/status` (and its threads') lists no
+  signal sets (`SigPnd`, `ShdPnd`, `SigBlk`, `SigIgn`, `SigCgt`) while it
+  is stopped (by the host, a job-control stop or a ptrace stop) or a
+  zombie: they are its own to tell, asked through its mailbox and
+  answered from its wake handler without a lock
+  (`procvm::remote_signals`), which waits while it is stopped.
 - `RLIMIT_SIGPENDING` counts the signals pending in each process, not in
   all of a user's processes as Linux does. A process queues at most 4096
   real-time signals whatever its limit. A process at its limit leaves

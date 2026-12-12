@@ -733,8 +733,10 @@ impl<P: Platform> Kernel<P> {
     }
 
     /// Tell the host how to treat relayed signal `sig`, from its disposition
-    /// and whether a `signalfd` reads it.
+    /// and whether a `signalfd` reads it; and keep its disposition in
+    /// [`dispositions`]. Called on every change of a disposition.
     pub(crate) fn sync_host_signal(&mut self, sig: u64) {
+        keep_disposition(sig, self.sigactions[(sig - 1) as usize].handler);
         if !relayed(sig) {
             return;
         }
@@ -1692,6 +1694,38 @@ impl Met {
 /// `esr` where the fault has one.
 pub(crate) fn fault_info(sig: u64, addr: u64, esr: Option<u64>) -> SigInfo {
     SigInfo { code: fault_code(sig, addr, esr), ..SigInfo::default() }
+}
+
+/// The signals the process's dispositions ignore and catch, bit `n - 1`
+/// for signal `n`: kept beside the dispositions, so that the wake handler
+/// reads them without the kernel's lock, to tell another process
+/// ([`crate::signote::answer_signals`]).
+static IGNORING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CATCHING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Signal `sig`'s disposition is now `handler`.
+fn keep_disposition(sig: u64, handler: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let b = bit(sig);
+    let (ignored, caught) = match handler {
+        signal::SIG_DFL => (false, false),
+        signal::SIG_IGN => (true, false),
+        _ => (false, true),
+    };
+    for (set, on) in [(&IGNORING, ignored), (&CATCHING, caught)] {
+        if on {
+            set.fetch_or(b, Relaxed);
+        } else {
+            set.fetch_and(!b, Relaxed);
+        }
+    }
+}
+
+/// The signals the process's dispositions ignore, and those they catch
+/// (`/proc/<pid>/status`'s `SigIgn` and `SigCgt`). Async-signal-safe.
+pub fn dispositions() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (IGNORING.load(Relaxed), CATCHING.load(Relaxed))
 }
 
 #[cfg(test)]

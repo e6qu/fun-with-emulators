@@ -434,7 +434,8 @@ pub struct Creds {
     pub locked: u64,
     /// Its tracer's pid in the reader's pid namespace (0: none).
     pub tracer: i32,
-    /// Its signal sets, where the reader knows them (its own process's).
+    /// Its signal sets, where they are known: the reader's own process's,
+    /// and another's that can tell them ([`crate::procvm::remote_signals`]).
     pub signals: Option<Signals>,
 }
 
@@ -723,13 +724,16 @@ pub fn entry(host: HostPid, pid: i32, sub: &[u8]) -> Entry {
             ..Creds::default()
         }
     };
+    // Thread `t`'s signal sets with its process's, as the process tells
+    // them: none where it cannot ([`crate::procvm::remote_signals`]).
+    let signals_of = |t| crate::procvm::remote_signals(host).map(|r| r.of(t));
     match sub {
         b"" | b"/ns" | b"/task" => Entry::Dir,
         b"/stat" => Entry::File(stat_line(pid, &rec.comm, &h)),
         b"/status" => Entry::File(status(
             &rec.comm,
             &h,
-            &creds(),
+            &Creds { signals: signals_of(crate::ids::Tid::main_of(host)), ..creds() },
             &NsNumbers::of(host.get(), None, &h, &rec.ns),
         )),
         b"/maps" | b"/smaps" => match crate::mm::MapsView::of(host) {
@@ -820,7 +824,8 @@ pub fn entry(host: HostPid, pid: i32, sub: &[u8]) -> Entry {
                         let main = thread == crate::ids::Tid::main_of(host);
                         let t = if main { None } else { Some(thread) };
                         let ns = NsNumbers::of(host.get(), t, &h, &rec.ns);
-                        Entry::File(status(&comm, &h, &creds(), &ns))
+                        let c = Creds { signals: signals_of(thread), ..creds() };
+                        Entry::File(status(&comm, &h, &c, &ns))
                     }
                     _ => Entry::Missing(fwe_abi::errno::ENOENT),
                 };

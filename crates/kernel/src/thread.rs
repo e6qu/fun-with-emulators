@@ -2008,6 +2008,28 @@ fn directed_remove(t: Tid) {
     }
 }
 
+/// This process's threads' signal sets, as another process's `status` of
+/// them shows them: `each` given each thread's [`Tid`] number, its
+/// pending set and its mask as it last set it. Async-signal-safe (as
+/// `each` is): it reads the table [`post_directed`] does, as it does.
+pub fn signal_sets(mut each: impl FnMut(i32, u64, u64)) {
+    for d in directed() {
+        let tid = d.tid.load(Ordering::Acquire);
+        if tid == 0 || tid == SLOT_TAKING {
+            continue;
+        }
+        d.readers.fetch_add(1, Ordering::AcqRel);
+        let p = d.pending.load(Ordering::Acquire);
+        if d.tid.load(Ordering::Acquire) == tid && !p.is_null() {
+            // SAFETY: the set lives while its entry names it, and the entry
+            // is not taken away while a reader is counted.
+            let p = unsafe { &*p };
+            each(tid, p.bits(), p.blocked.load(Ordering::Relaxed));
+        }
+        d.readers.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Post `sig` for thread `t` of this process and wake it: whether it was
 /// there. Async-signal-safe.
 #[allow(clippy::unnecessary_cast)] // `pthread_t` is a pointer on macOS
