@@ -503,7 +503,7 @@ static SHARED_CACHE: (std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64
 /// Note where fwe's code and the host's shared cache lie ([`host_code`]).
 fn note_host_code() {
     use std::sync::atomic::Ordering::Relaxed;
-    if let Some(r) = fwe_kernel::mm::region::query(note_host_code as usize as u64) {
+    if let Some(r) = fwe_kernel::mm::region::query(note_host_code as *const () as u64) {
         FWE_TEXT.0.store(r.start, Relaxed);
         FWE_TEXT.1.store(r.start + r.size, Relaxed);
     }
