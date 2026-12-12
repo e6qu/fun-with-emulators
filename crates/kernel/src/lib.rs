@@ -2591,8 +2591,13 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
         // normal read/write falls through to the locked host path.
         n::READ => {
             let (fd, buf, len) = (a[0] as i32, a[1], a[2]);
-            // A pty's master whose slave hung up.
-            if let Some(r) = pty::before_read(fd) {
+            // A pty's master.
+            let host_read = || {
+                // SAFETY: the host validates the guest buffer.
+                let r = unsafe { libc::read(fd, buf as *mut _, len as usize) };
+                host::ret(r as i64)
+            };
+            if let Some(r) = pty::read(fd, host_read) {
                 return Some(r);
             }
             // SAFETY: caller guarantees the buffer spans the length.
@@ -2719,7 +2724,14 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
             Ok(iov) if fdmarks::is_ping(a[0] as i32) => net::ping_read(a[0] as i32, &iov),
             Ok(iov) if iov.is_empty() => no_buffers(a[0] as i32, false),
             Ok(iov) => {
-                if let Some(r) = pty::before_read(a[0] as i32) {
+                let fd = a[0] as i32;
+                let host_read = || {
+                    // SAFETY: the iovecs are translated host buffers; the
+                    // host checks them.
+                    let r = unsafe { libc::readv(fd, iov.as_ptr(), iov.len() as i32) };
+                    host::ret(r as i64)
+                };
+                if let Some(r) = pty::read(fd, host_read) {
                     return Some(r);
                 }
                 // What a socket's filter lets in ([`crate::sockfilter`]).
