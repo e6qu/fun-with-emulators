@@ -35,6 +35,14 @@ static KNOWN: AtomicU64 = AtomicU64::new(0);
 /// How often this process asked for its parent ([`asked`]), with its pid.
 static ASKS: AtomicU64 = AtomicU64::new(0);
 
+/// The parent watched for the signal (host pid; 0: none) and its start
+/// time, and whether its end sent the signal: an `execve` carries them
+/// ([`save`]), so a parent that ends while the process runs another
+/// program, with no watch, still sends it ([`restore`]).
+static WATCHED: AtomicU64 = AtomicU64::new(0);
+static WATCHED_START: AtomicU64 = AtomicU64::new(0);
+static SENT: AtomicBool = AtomicBool::new(false);
+
 /// `PR_SET_PDEATHSIG`: `sig` is sent when the parent ends (0: nothing).
 pub fn set(sig: u64) {
     SIG.store(sig, SeqCst);
@@ -52,6 +60,11 @@ fn start() {
     let Some((kq, parent)) = watch_parent() else { return };
     let me = crate::host::pid().get();
     KNOWN.store((me as u64) << 32 | parent as u32 as u64, SeqCst);
+    if let Some(p) = crate::ids::HostPid::new(parent) {
+        WATCHED_START.store(crate::procreg::start_time(p).unwrap_or(0), SeqCst);
+        WATCHED.store(parent as u64, SeqCst);
+        SENT.store(false, SeqCst);
+    }
     let started = crate::host::with_signals_blocked(|| {
         std::thread::Builder::new().name("fwe-pdeath".into()).spawn(move || wait(kq))
     });
@@ -92,16 +105,33 @@ pub fn forked() {
     SIG.store(0, SeqCst);
     KNOWN.store(0, SeqCst);
     WATCHING.store(false, SeqCst);
+    WATCHED.store(0, SeqCst);
 }
 
-/// The signal, into a process fwe re-executes.
+/// The signal, and the parent watched for it, into a process fwe
+/// re-executes.
 pub(crate) fn save(e: &mut crate::snapshot::Enc) {
     e.u64(SIG.load(SeqCst));
+    e.u64(WATCHED.load(SeqCst));
+    e.u64(WATCHED_START.load(SeqCst));
+    e.bool(SENT.load(SeqCst));
 }
 
-/// What [`save`] wrote: the signal, and its watch again.
+/// What [`save`] wrote: the signal, and its watch again; sent now if the
+/// parent watched ended in between, with no watch to see it, as Linux
+/// sends it whatever the process runs.
 pub(crate) fn restore(d: &mut crate::snapshot::Dec) {
-    set(d.u64());
+    let (sig, parent, start, sent) = (d.u64(), d.u64(), d.u64(), d.bool());
+    let ended = crate::ids::HostPid::new(parent as i32)
+        .is_some_and(|p| crate::procreg::start_time(p) != Some(start));
+    if sig != 0 && ended && !sent {
+        SIG.store(sig, SeqCst);
+        SENT.store(true, SeqCst);
+        #[cfg(target_os = "macos")]
+        deliver(sig);
+        return;
+    }
+    set(sig);
 }
 
 /// A kqueue watching this process's Linux parent for its end, made by the
@@ -172,6 +202,7 @@ fn wait(kq: i32) {
             return;
         }
     }
+    SENT.store(true, SeqCst);
     deliver(SIG.load(SeqCst));
 }
 
