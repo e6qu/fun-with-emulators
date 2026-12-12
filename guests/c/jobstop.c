@@ -56,12 +56,13 @@ void _exit(int status);
  * others'. Shared with the parent. */
 static volatile long *count;
 
-/* What the parent's SIGCHLD handler saw. */
-static volatile int stops, conts, stop_status, cont_status, from;
+/* What the parent's SIGCHLD handler saw, and how often it ran. */
+static volatile int stops, conts, stop_status, cont_status, from, calls;
 
 static void on_chld(int sig, int *info, void *ctx) {
     (void)sig;
     (void)ctx;
+    calls++;
     /* si_code, then si_pid and si_status of the child union. */
     if (info[2] == CLD_STOPPED) {
         stops++;
@@ -134,6 +135,8 @@ int main(void) {
     kill(child, SIGSTOP);
     int reported = waitpid(child, &status, WUNTRACED) == child && stopped_by(status) == SIGSTOP;
     long before[3] = {count[0], count[1], count[2]};
+    /* Time for a thread the stop missed to move: threads standing still
+     * are nothing to wait for. */
     usleep(50000);
     long mid[3] = {count[0], count[1], count[2]};
     int still = mid[0] == before[0] && mid[1] == before[1] && mid[2] == before[2];
@@ -168,9 +171,19 @@ int main(void) {
     printf("storm: %d of %d\n", rounds, ROUNDS);
 
     handle(SA_NOCLDSTOP);
-    usleep(20000);
+    /* The storm's last SIGCHLDs, told before SA_NOCLDSTOP, are taken
+     * first: until the handler has run for none in 200 ms, for up to ten
+     * seconds. */
+    for (int i = 0; i < 50; i++) {
+        int seen = calls;
+        usleep(200000);
+        if (calls == seen)
+            break;
+    }
     stops = conts = 0;
     int both = stop_and_continue(child, SIGSTOP);
+    /* Time for a SIGCHLD that SA_NOCLDSTOP rules out to show: one that
+     * does not come is nothing to wait for. */
     usleep(20000);
     printf("SA_NOCLDSTOP: reported %d, SIGCHLDs %d\n", both, stops + conts);
 

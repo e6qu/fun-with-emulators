@@ -60,11 +60,17 @@ static int overflow(void) {
     write(efd, &big, 8);
     struct sigaction act = {caught, {0}, 0, 0};
     sigaction(14, &act, 0);
-    ualarm(50000, 0);
+    /* Every 50 ms: a tick before the write waits is taken and the next
+     * one lands in the wait. */
+    ualarm(50000, 50000);
     long interrupted = write(efd, &five, 8);
     int e = errno;
+    ualarm(0, 0);
     int child = fork();
     if (child == 0) {
+        /* Time for the parent's write to start waiting. If the read
+         * comes first, the write is done at once with the same result, so
+         * there is nothing to wait for. */
         usleep(50000);
         read(efd, &got, 8);
         _exit(0);

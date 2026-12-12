@@ -48,20 +48,32 @@ static volatile int waiting;
 static int pipe_fds[2];
 static char *volatile into;
 
-/* Woken (1) or not (0) within five seconds. */
+/* Woken (1) or not (0) within fifteen seconds (past the partner's ten
+ * seconds of tries). */
 static void *waiter(void *arg) {
     (void)arg;
     waiting = 1;
-    long ts[2] = {5, 0};
+    long ts[2] = {15, 0};
     long r = syscall(SYS_futex, &word, FUTEX_WAIT, 0, ts, 0, 0);
     return (void *)(long)(r == 0);
+}
+
+/* Whether a wake of the word wakes one within ten seconds, tried until
+ * it does (the waiter might not be asleep yet). */
+static int woke_one(void) {
+    for (int i = 0; i < 10000; i++) {
+        if (syscall(SYS_futex, &word, FUTEX_WAKE, 1, 0, 0, 0) == 1)
+            return 1;
+        usleep(1000);
+    }
+    return 0;
 }
 
 /* The partner: wakes the waiter (with `wake`), then reads the pipe into
  * `into`; ends with 0 if both did what they should. */
 static int partner(void *wake) {
     int ok = 1;
-    if (wake && syscall(SYS_futex, &word, FUTEX_WAKE, 1, 0, 0, 0) != 1)
+    if (wake && !woke_one())
         ok = 0;
     if (read(pipe_fds[0], into, 9) != 9)
         ok = 0;
@@ -110,7 +122,10 @@ int main(void) {
         return 3;
     while (!waiting)
         ;
-    /* Asleep in its wait by now. */
+    /* Time for it to fall asleep in its wait before the clone, as it
+     * does on a host not overloaded. Nothing here can see it asleep; the
+     * partner's wake is tried until it wakes one, so a wait that began
+     * later still ends. */
     usleep(200000);
     into = before;
     int st = run_partner(stack1, (void *)1);
