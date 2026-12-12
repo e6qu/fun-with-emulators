@@ -609,7 +609,7 @@ fn serve(sock: i32) {
         }
         let mut b = [0u8; REQUEST];
         let (got, fds) = {
-            let _numbers = crate::fdtable::NUMBERS.write().unwrap_or_else(|e| e.into_inner());
+            let _numbers = crate::fdtable::numbers_taken();
             let got = receive(sock, &mut b, libc::MSG_DONTWAIT);
             let fds: Vec<i32> = got
                 .as_ref()
@@ -706,7 +706,7 @@ fn answer(n: i32, serial: u64, caller: i32, token: u64) {
         // send: a guest call closing or replacing it, which lets go of it
         // here as it does ([`closing`]), waits; what it makes aside
         // ([`scm::prepare`]) leaves the guest's range before it can.
-        let _numbers = crate::fdtable::NUMBERS.write().unwrap_or_else(|e| e.into_inner());
+        let _numbers = crate::fdtable::numbers_taken();
         if held().get(&n) != Some(&serial) {
             let _ = send_on(s, &path, &errno::EBADF.to_ne_bytes(), &[]);
         } else {
@@ -750,7 +750,7 @@ fn drop_copy(n: i32, serial: u64) {
     // Number `n` is the copy the table names until it is replaced: a guest
     // call closing or replacing it lets go of it here as it does
     // ([`closing`]).
-    let numbers = crate::fdtable::NUMBERS.write().unwrap_or_else(|e| e.into_inner());
+    let numbers = crate::fdtable::numbers_taken();
     let h = held();
     if h.get(&n) == Some(&serial) {
         crate::trace::note_to_file(&format!(

@@ -259,6 +259,9 @@ pub(crate) fn hold<R>(fork: impl FnOnce() -> R) -> R {
                 }
             } else {
                 drop(held);
+                // The descriptor numbers among them: answers a wake handler
+                // put off meanwhile ([`crate::fdtable::numbers_held`]).
+                crate::signote::numbers_let_go();
             }
             return r;
         }

@@ -751,6 +751,23 @@ fn put_from(
     Err(fwe_abi::errno::EAGAIN)
 }
 
+/// A request was put back because a guest call held the descriptor
+/// numbers as it came ([`drain`]): the call wakes the process again as it
+/// lets them go ([`numbers_let_go`]).
+static PUT_OFF: AtomicBool = AtomicBool::new(false);
+
+/// A guest call let the descriptor numbers go
+/// ([`crate::fdtable::numbers_held`]): requests put back meanwhile are
+/// answered now, by the wake handler.
+pub(crate) fn numbers_let_go() {
+    // After the numbers' release: a handler that put a request back sees
+    // them free, or this sees its mark.
+    std::sync::atomic::fence(SeqCst);
+    if PUT_OFF.load(SeqCst) && PUT_OFF.swap(false, SeqCst) {
+        crate::host::kill_process(crate::host::pid(), crate::host::WAKE_SIGNAL);
+    }
+}
+
 /// A drain is under way in this process ([`drain`]).
 static DRAINING: AtomicBool = AtomicBool::new(false);
 /// A drain was asked for while one was under way: that one looks again.
@@ -862,12 +879,33 @@ fn drain_once(post: &mut impl FnMut(u64, Note)) {
             crate::reaper::fostered();
         } else if sig == LIMITS_NOTE {
             crate::procreg::limits_left();
-        } else if sig == MEM_REQUEST {
-            answer_mem(pid, value);
-        } else if sig == SIGNALS_REQUEST {
-            answer_signals(pid, value);
-        } else if sig == FD_REQUEST {
-            answer_fd(pid, code_tid as u32 as i32, value);
+        } else if matches!(sig, MEM_REQUEST | SIGNALS_REQUEST | FD_REQUEST) {
+            // Each answer makes a descriptor of its own at the lowest free
+            // number, which a guest call closing or replacing a number
+            // meanwhile could take for its own: answered only while no
+            // such call is under way, else put back for when the last one
+            // is done ([`numbers_let_go`]).
+            let numbers = crate::fdtable::NUMBERS.try_write();
+            if matches!(numbers, Err(std::sync::TryLockError::WouldBlock)) {
+                let me = crate::host::pid();
+                let sender = (pid as u32, (ids >> 32) as u32);
+                if put_from(me, 0, sig, code_tid as u32 as i32, value, sender).is_ok() {
+                    PUT_OFF.store(true, SeqCst);
+                    // The call let the numbers go before the mark: it saw
+                    // none, so the wake is this handler's to give.
+                    std::sync::atomic::fence(SeqCst);
+                    if crate::fdtable::NUMBERS.try_write().is_ok() {
+                        numbers_let_go();
+                    }
+                }
+                continue;
+            }
+            match sig {
+                MEM_REQUEST => answer_mem(pid, value),
+                SIGNALS_REQUEST => answer_signals(pid, value),
+                _ => answer_fd(pid, code_tid as u32 as i32, value),
+            }
+            drop(numbers);
         } else if crate::signal::discarded_by_continue(sig, code_tid as u32 as i32)
             && value < continued(crate::host::pid_now())
         {
