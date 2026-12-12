@@ -1075,6 +1075,12 @@ mod watch {
         /// when it is first followed, so a continue is seen as one even
         /// for a process stopped before it was adopted.
         stopped: std::collections::HashMap<HostPid, bool>,
+        /// Processes on their way out (not yet zombies) whose end no exit
+        /// event will tell: one reported ending before it was gone, one
+        /// the host would not let be followed as it was already ending, or
+        /// one that had recorded its end as it was followed. Looked at
+        /// until they are gone.
+        ending: HashSet<(HostPid, Option<u64>)>,
     }
 
     impl Watcher {
@@ -1100,11 +1106,19 @@ mod watch {
                     libc::kevent(self.kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null())
                 };
                 if r < 0 {
-                    // Gone before it could be followed.
+                    // Gone, or ending, before it could be followed: looked
+                    // at until it is gone, as nothing will tell its end.
                     self.watched.remove(&p);
-                    procreg::gone(p);
+                    self.ending.insert((p, procreg::start_time(p)));
                     gone = true;
                     continue;
+                }
+                // Followed as it was ending, its exit event perhaps past:
+                // looked at until it is gone too.
+                if let Some(start) = procreg::start_time(p)
+                    && crate::procstore::has_ended(p, start)
+                {
+                    self.ending.insert((p, Some(start)));
                 }
                 // Stopped already: from before it was followed, unless by a
                 // signal this process is sending ([`stop_signal_sent`]).
@@ -1188,7 +1202,12 @@ mod watch {
         // Signals are for the guest's threads, never this one: it starts
         // with them all blocked ([`crate::host::with_signals_blocked`]).
         let me = me();
-        let mut w = Watcher { kq, watched: HashSet::new(), stopped: Default::default() };
+        let mut w = Watcher {
+            kq,
+            watched: HashSet::new(),
+            stopped: Default::default(),
+            ending: HashSet::new(),
+        };
         // This process's forks, the host's SIGCHLD (a child of its own that
         // ended, stopped or continued), and the signals it sends that can
         // stop or continue a process ([`stop_signal_sent`]).
@@ -1214,10 +1233,6 @@ mod watch {
         });
         // SAFETY: a zeroed kevent is a valid out-parameter.
         let mut evs: [libc::kevent; 32] = unsafe { std::mem::zeroed() };
-        // Processes whose end was reported while they were still on their
-        // way out (not yet zombies): looked at again until they are, since
-        // nothing else will be reported for them.
-        let mut ending: HashSet<(HostPid, Option<u64>)> = HashSet::new();
         // Followed processes sent a signal, looked at until it has stopped
         // or continued them or [`SIGNAL_SETTLES`] has passed. The host
         // tells of a signal sent, not of the stop it makes, which takes
@@ -1227,9 +1242,9 @@ mod watch {
         let soon = libc::timespec { tv_sec: 0, tv_nsec: 5_000_000 };
         let later = libc::timespec { tv_sec: 0, tv_nsec: 50_000_000 };
         loop {
-            let idle = ending.is_empty() && signalled.is_empty() && !unwritten;
+            let idle = w.ending.is_empty() && signalled.is_empty() && !unwritten;
             // Often at first, where a stop usually is; less so after.
-            let fresh = !ending.is_empty()
+            let fresh = !w.ending.is_empty()
                 || unwritten
                 || signalled.values().any(|sent| sent.elapsed() < SIGNAL_SOON);
             let timeout = if idle {
@@ -1265,7 +1280,7 @@ mod watch {
                     if ev.fflags & libc::NOTE_EXIT != 0 && pid != me {
                         crate::trace::note(&format!("reaper: {pid} exits"));
                         w.watched.remove(&pid);
-                        ending.insert((pid, procreg::start_time(pid)));
+                        w.ending.insert((pid, procreg::start_time(pid)));
                         signalled.remove(&pid);
                         w.stopped.remove(&pid);
                         CHANGES.lock().unwrap_or_else(|e| e.into_inner()).retain(|e| e.pid != pid);
@@ -1321,11 +1336,11 @@ mod watch {
                         || orphaned(&e.lineage)
                             && adopter((e.pid, e.start), &e.lineage, e.bound) == Some(me);
                     if ours && procreg::alive((e.pid, e.start)) {
-                        ending.insert((e.pid, Some(e.start)));
+                        w.ending.insert((e.pid, Some(e.start)));
                     }
                 }
                 // Those that have ended by now: a zombie, or gone.
-                ending.retain(|&(pid, start)| {
+                w.ending.retain(|&(pid, start)| {
                     // (A pid given to another process since is done too.)
                     let done = procreg::host_info(pid)
                         .is_none_or(|(now, _, zombie)| zombie || Some(now) != start);
