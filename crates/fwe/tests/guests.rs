@@ -5558,7 +5558,11 @@ fn sound_clients_play_on_fwes_sound_server() {
     // ("no target node available"): pw-play starts once WirePlumber's
     // default sink, chosen among its items, is the tunnel's. Each quits
     // of the SIGTERM that ends it, with status 0; anything else (a fault,
-    // which the kernel's log names) fails the run.
+    // which the kernel's log names) fails the run. PipeWire is ended once
+    // the tunnel's stream is corked (WirePlumber suspends an idle node
+    // after 5 s): PipeWire 1.4's tunnel destroys its stream before it
+    // stops libpulse's thread, which, told of a cork then, sets the
+    // destroyed stream's volume (`pw_stream_set_param` of a null stream).
     let pipewire = "export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p -m 700 $XDG_RUNTIME_DIR
         pipewire 2>/tmp/pipewire.err & p=$!
         until [ -S $XDG_RUNTIME_DIR/pipewire-0 ]; do sleep 0.1; done
@@ -5566,6 +5570,7 @@ fn sound_clients_play_on_fwes_sound_server() {
         until wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node.name = \"mac\"'
         do sleep 0.1; done
         pw-play --target mac /tmp/tone-long.wav; r=$?
+        until pactl list sink-inputs | grep -q 'Corked: yes'; do sleep 0.1; done
         kill $w $p; wait $w; we=$?; wait $p; pe=$?
         if [ $r != 0 ] || [ $we != 0 ] || [ $pe != 0 ]; then
             echo \"pw-play $r, wireplumber $we, pipewire $pe\" >&2
