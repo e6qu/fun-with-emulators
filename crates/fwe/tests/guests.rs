@@ -10971,7 +10971,7 @@ const PROCSIG: &str = "queued to -1: true\n\
 #[test]
 fn process_signals_and_ends() {
     let out = fwe_within(&rust_guest("procsig"), &[], Duration::from_secs(60));
-    assert_eq!(stdout(&out), PROCSIG, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout(&out), PROCSIG, "{:?} {}", out.status, String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0));
 }
 
@@ -10980,7 +10980,7 @@ fn process_signals_and_ends() {
 #[test]
 fn hv_process_signals_and_ends() {
     let Some(out) = fwe_hv(&rust_low_guest("procsig"), &[]) else { return };
-    assert_eq!(stdout(&out), PROCSIG, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout(&out), PROCSIG, "{:?} {}", out.status, String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0));
 }
 
