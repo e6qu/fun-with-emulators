@@ -40,6 +40,27 @@ jobs:
       # The tests, as the README's Testing section runs them.
       - run: bash -euo pipefail -c "$(python3 tools/doc-blocks.py show README.md tests)"
 
+  # The kernel crate's unit tests under ThreadSanitizer: a data race
+  # between its threads (a value read without its lock or the ordering it
+  # needs) fails the job, whether or not the test saw it go wrong.
+  tsan:
+    name: ThreadSanitizer (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tsan
+      - run: rustup toolchain install nightly --profile minimal --component rust-src
+      - run: sudo apt-get update -q && sudo apt-get install -qy glslang-tools spirv-tools
+      - run: >-
+          cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu
+          -p fwe-kernel --lib
+        env:
+          RUSTFLAGS: -Zsanitizer=thread
+          TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1
+
   # The documents: Mermaid labels have room for a wider font
   # (tools/check-mermaid.mjs), links name files and headings that exist
   # (tools/check-links.py), and fwe-fetch passes shellcheck.
