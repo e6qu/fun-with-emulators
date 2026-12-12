@@ -313,8 +313,11 @@ impl<P: Platform> Kernel<P> {
     )]
     fn dispatch_counted(&mut self, n: u64, a: [u64; 6]) -> i64 {
         let _call = crate::fdmarks::Call::begin();
-        // Limits another process set for this one take effect now.
-        if crate::procreg::take_limits_left() {
+        // Limits another process set for this one take effect now: once
+        // its wake told of them, and for a call that reads them, whether or
+        // not the wake came yet (Linux's `prlimit` sets them as it returns,
+        // and the setter can tell this process so sooner than its wake).
+        if crate::procreg::take_limits_left() || matches!(n, nr::GETRLIMIT | nr::PRLIMIT64) {
             self.take_pending_limits();
         }
         // So does a root, working directory or umask another process that
