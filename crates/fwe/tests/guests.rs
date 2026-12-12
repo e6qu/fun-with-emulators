@@ -15562,14 +15562,14 @@ fn gpu_device_across_fork_and_exec() {
         let _ = std::fs::remove_file(&trace);
         let run = |args: &[&str]| {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-            cmd.arg(format!("--strace-file={}", trace.display()));
+            cmd.arg("--strace").arg(format!("--strace-file={}", trace.display()));
             cmd.arg("--root").arg(&root).arg(&inside).args(args).env("FWE_VULKAN_DRIVER", &driver);
             run_bounded(cmd)
         };
         let traced = || {
             let t = std::fs::read_to_string(&trace).unwrap_or_default();
-            let notes: Vec<&str> = t.lines().filter(|l| !l.contains("= ")).collect();
-            let calls: Vec<&str> = t.lines().rev().take(60).collect();
+            let notes: Vec<&str> = t.lines().filter(|l| !l.contains(") = ")).collect();
+            let calls: Vec<&str> = t.lines().rev().take(120).collect();
             format!(
                 "\n--- fwe's notes:\n{}\n--- the last calls:\n{}",
                 notes.join("\n"),
