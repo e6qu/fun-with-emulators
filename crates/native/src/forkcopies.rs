@@ -157,10 +157,18 @@ fn pages() -> Vec<(u64, u32)> {
 }
 
 /// In a fork child as the host's fork returns: its pages' objects noted.
+/// Inlined, so a process that measures nothing runs only its caller's
+/// code (the fork section's) for it.
+#[inline(always)]
 pub fn child_begins() {
-    if !ON.load(Relaxed) {
-        return;
+    if ON.load(Relaxed) {
+        note_pages();
     }
+}
+
+#[cold]
+#[inline(never)]
+fn note_pages() {
     // SAFETY: this task's own port.
     let task = unsafe { mach_task_self_ };
     let seen: Vec<(u64, u32, u64)> =
@@ -169,13 +177,20 @@ pub fn child_begins() {
 }
 
 /// As the process ends, in a fork child that noted its pages: those it
-/// copied or made since, as an `FWE_TIMING` mark.
+/// copied or made since, as an `FWE_TIMING` mark. Inlined, as
+/// [`child_begins`] is.
+#[inline(always)]
 pub fn report() {
     // (A process that measures nothing takes no lock: its first taking
     // allocates, a page written in every fork child.)
-    if !ON.load(Relaxed) {
-        return;
+    if ON.load(Relaxed) {
+        report_copies();
     }
+}
+
+#[cold]
+#[inline(never)]
+fn report_copies() {
     let seen = std::mem::take(&mut *SEEN.lock().unwrap_or_else(|e| e.into_inner()));
     if seen.is_empty() {
         return;

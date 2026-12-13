@@ -389,7 +389,10 @@ mod imp {
     // fwe_uaccess_load32(ptr, out) -> 0, or 1 if the access faulted: one
     // atomic load of a 32-bit word (the copy's single bytes could be torn
     // by another thread's change of it, as a futex's word is changed).
+    // All in the fork section (`__TEXT,__fwe_fork`): a fork child copies
+    // to and from the guest as it starts.
     core::arch::global_asm!(
+        ".section __TEXT,__fwe_fork,regular,pure_instructions",
         ".p2align 2",
         ".globl _fwe_uaccess_copy",
         "_fwe_uaccess_copy:",
@@ -427,6 +430,7 @@ mod imp {
         "_fwe_uaccess_fault:",
         "    mov x0, #1",
         "    ret",
+        ".text",
     );
 
     unsafe extern "C" {

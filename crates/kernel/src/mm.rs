@@ -1873,11 +1873,18 @@ pub fn any_views() -> bool {
 /// fwe is about to write guest range `[addr, addr + len)` for the guest:
 /// pages of a file view in it become copies of themselves first (see
 /// [`Ranges::file_views`]), as the guest's own write would make them. Cheap
-/// where there are none.
+/// where there are none: inlined, its caller runs only [`any_views`] (the
+/// fork section's) then.
+#[inline(always)]
 pub fn views_written(addr: u64, len: u64) {
-    if len == 0 || !any_views() {
-        return;
+    if len != 0 && any_views() {
+        copy_views(addr, len);
     }
+}
+
+/// [`views_written`]'s copies, of the views in `[addr, addr + len)`.
+#[inline(never)]
+fn copy_views(addr: u64, len: u64) {
     let (start, end) = (crate::uaccess::g2h(addr), crate::uaccess::g2h(addr).saturating_add(len));
     let page = crate::maps::page_size();
     let pages: Vec<(u64, u64)> = lock_ranges()

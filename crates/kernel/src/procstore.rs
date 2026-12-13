@@ -775,6 +775,10 @@ impl Store {
     }
 
     /// Take a free block, as `pid`'s.
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     fn take_block(&self) -> Option<u32> {
         let words = BLOCKS / 64;
         let from = (self.free_hint().load(SeqCst) as usize).min(words);
@@ -809,7 +813,12 @@ impl Store {
         self.write_chain_ends(bytes).0
     }
 
-    /// [`Store::write_chain`], and the chain's last block.
+    /// [`Store::write_chain`], and the chain's last block. In the fork
+    /// section: a fork child writes its record with it.
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
     fn write_chain_ends(&self, bytes: &[u8]) -> (u32, u32) {
         chain::write(self, bytes)
             .unwrap_or_else(|| fatal(format_args!("the process records' memory is full")))
@@ -836,10 +845,12 @@ impl chain::Blocks for Store {
         ROOM
     }
 
+    #[inline]
     fn link(&self, b: u32) -> &AtomicU32 {
         self.block(b).0
     }
 
+    #[inline]
     fn put(&self, b: u32, at: usize, bytes: &[u8]) {
         assert!(at + bytes.len() <= ROOM);
         let (_, room) = self.block(b);
@@ -860,6 +871,7 @@ impl chain::Blocks for Store {
         }
     }
 
+    #[inline]
     fn take(&self) -> Option<u32> {
         self.take_block()
     }
