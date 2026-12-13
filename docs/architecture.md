@@ -1112,8 +1112,8 @@ flowchart LR
   woken where it went, a waiter leaving and a wake agreeing on it). The
   protocol's model takes its words with acquire and release, as loom
   runs sequentially consistent operations in one order of them all,
-  which hides the torn read; controls without the fences, or without
-  a go word's wake, fail the check.
+  which hides the torn read; controls without the fences, a go word's
+  wake or a futex's, fail the check.
 - **The table of how processes ended** counts those kept, so most looks (a
   parent reaping its child) read no table.
 - **The CPU's features** are asked of the host by the first process after

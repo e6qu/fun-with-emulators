@@ -1602,6 +1602,27 @@ mod models {
     }
 
     #[test]
+    #[should_panic]
+    fn a_wake_that_wakes_none_leaves_its_waiter_asleep() {
+        checked(|| {
+            // Left for good, not counted: the checker's deadlock unwinds
+            // this thread, and a count dropped then would ask the checker
+            // again, a second panic that ends the test's process.
+            let t: &'static Table =
+                Box::leak(Box::new(Table { queues: Mutex::new(HashMap::new()) }));
+            let word: &'static AtomicU32 = Box::leak(Box::new(AtomicU32::new(0)));
+            let waiter = loom::thread::spawn(move || {
+                wait_in(t, 1, || Ok(word.load(Ordering::SeqCst)), 0, u32::MAX, &mut Woken)
+            });
+            // The word changes, but the wake wakes none: a waiter that
+            // slept before the change sleeps on, which the checker finds.
+            word.store(1, Ordering::SeqCst);
+            wake_in(t, 1, 0, u32::MAX);
+            waiter.join().unwrap();
+        });
+    }
+
+    #[test]
     fn a_requeued_waiter_is_woken_on_its_new_queue() {
         checked(|| {
             let (t, word) = (table(), Arc::new(AtomicU32::new(0)));
