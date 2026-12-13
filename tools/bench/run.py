@@ -3182,27 +3182,31 @@ def own_code(name, exe, lo, per, func, leaves):
         # A page holding any of the fork section.
         return sect is not None and sect[0] - FORK_PAGE < page < sect[1]
 
-    def name(pc):
+    def fn_name(pc):
         return func.get(pc, f"+{pc - lo:#x}")
 
     code, data = collections.defaultdict(collections.Counter), collections.Counter()
     for frames, n in leaves:
         pc = frames[0]
+        if not isinstance(pc, int):
+            # (Named by DTrace: no offset to read its instruction at.)
+            continue
         off = pc - lo
         if off < 0 or off + 4 > len(image):
             continue
         insn = int.from_bytes(image[off:off + 4], "little")
         # Loads and stores have bit 27 set and bit 25 clear.
         if (insn >> 25) & 0b101 == 0b100 and off % FORK_PAGE:
-            data[name(pc)] += n
+            data[fn_name(pc)] += n
             continue
         page = off - off % FORK_PAGE
-        said = name(pc)
+        said = fn_name(pc)
         if not forks(page):
             # Who brought the child here: the first other function of
             # fwe's on the stack (0 <= offset < the file: fwe's).
-            up = next((name(f) for f in frames[1:]
-                       if 0 <= f - lo < len(image) and name(f) != said), None)
+            up = next((fn_name(f) for f in frames[1:]
+                       if isinstance(f, int) and 0 <= f - lo < len(image)
+                       and fn_name(f) != said), None)
             said = f"{said} < {up}" if up else said
         code[page][said] += n
 

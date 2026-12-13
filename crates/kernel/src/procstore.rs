@@ -168,10 +168,14 @@ pub enum Count {
     /// Pages in use ([`page`]), never fewer than are: a process that ends
     /// looks for none of its own while none is (no tracing anywhere).
     Pages = 7,
+    /// What the registry of watched files holds
+    /// ([`crate::inotify::watched_events`]): its instances in the high 32
+    /// bits, the events its watches ask for, together, in the low ones.
+    Watched = 8,
 }
 
 /// Room for the counts.
-const COUNTS: usize = 8;
+const COUNTS: usize = 16;
 
 /// The store's layout: where each part starts in the object.
 const COUNTS_AT: usize = 0;

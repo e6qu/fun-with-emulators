@@ -202,31 +202,57 @@ pub(crate) fn make_registry() -> Option<&'static Record<Registry>> {
     REGISTRY.get()
 }
 
-/// What is watched: the generation of the registry last looked at, and
-/// the events its watches asked for, all of them together.
-static SEEN_GEN: AtomicU64 = AtomicU64::new(u64::MAX);
-static SEEN_EVENTS: AtomicU32 = AtomicU32::new(0);
-
 /// The events any watch of any process asks for, together (none: nothing
-/// is watched). Cheap: a shared word is read, the registry only when it
-/// changed. An event no watch asks for is raised to none, so the work of
-/// finding what a call acts on is left undone for it.
+/// is watched): one word of the store read ([`watched_word`]). An event no
+/// watch asks for is raised to none, so the work of finding what a call
+/// acts on is left undone for it.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn watched_events() -> u32 {
-    let Some(r) = registry() else { return 0 };
-    let g = r.generation();
-    if g == SEEN_GEN.load(Ordering::Relaxed) {
-        return SEEN_EVENTS.load(Ordering::Relaxed);
-    }
-    // Every watch's mask has an event in it (`inotify_add_watch` refuses
-    // one without), so the union is none only with no watch at all.
-    let events = r.get().watches.iter().fold(0, |m, w| m | w.mask);
-    SEEN_EVENTS.store(events, Ordering::Relaxed);
-    SEEN_GEN.store(g, Ordering::Relaxed);
-    events
+    watched_word() as u32
+}
+
+/// The store's word of what the registry holds: its instances in the high
+/// 32 bits, the events its watches ask for, together, in the low ones. A
+/// process reads it without joining the registry (a fork child that ends
+/// looks at nothing more while nothing is watched); every change of the
+/// registry writes it ([`update_maybe`]).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn watched_word() -> u64 {
+    use crate::procstore::{Count, count};
+    count(Count::Watched).load(Ordering::SeqCst)
+}
+
+/// Change the registry `r` with `f`, as [`Record::update_maybe`] does,
+/// with the store's word of what it holds ([`watched_word`]) written as
+/// it now is, under its lock: in the order of the changes.
+fn update_maybe<R>(
+    r: &Record<Registry>,
+    f: impl FnOnce(&mut Registry) -> Result<(R, bool), i32>,
+) -> Result<R, i32> {
+    use crate::procstore::{Count, count};
+    r.update_maybe(|t| {
+        let (out, changed) = f(t)?;
+        if changed {
+            let events = t.watches.iter().fold(0, |m, w| m | w.mask);
+            let word = (t.instances.len() as u64) << 32 | u64::from(events);
+            count(Count::Watched).store(word, Ordering::SeqCst);
+        }
+        Ok((out, changed))
+    })
+}
+
+/// [`update_maybe`], for a change that always changes the registry.
+fn update<R>(
+    r: &Record<Registry>,
+    f: impl FnOnce(&mut Registry) -> Result<R, i32>,
+) -> Result<R, i32> {
+    update_maybe(r, |t| f(t).map(|out| (out, true)))
 }
 
 /// Whether any file is watched, by any process ([`watched_events`]).
@@ -358,7 +384,7 @@ fn datagram(inst: &[u8], ev: &[u8]) -> Sent {
 /// its watches and its files go too.
 fn forget(inst: &[u8]) {
     let Some(r) = registry() else { return };
-    let _ = r.update_maybe(|t| {
+    let _ = update_maybe(r, |t| {
         let before = (t.instances.len(), t.watches.len());
         t.instances.retain(|i| i.path != inst);
         t.watches.retain(|w| w.inst != inst);
@@ -701,7 +727,7 @@ pub fn raise(s: &Subject, mask: u32, cookie: u32) {
 /// (after `before`, if not 0: `IN_UNMOUNT`).
 fn drop_watches(which: impl Fn(&Watch) -> bool, before: u32) {
     let Some(r) = registry() else { return };
-    let gone = r.update_maybe(|t| {
+    let gone = update_maybe(r, |t| {
         let gone: Vec<Watch> = t.watches.iter().filter(|w| which(w)).cloned().collect();
         t.watches.retain(|w| !which(w));
         let changed = !gone.is_empty();
@@ -887,10 +913,15 @@ pub fn refused(nr: u64, a: &[u64; 6]) -> Option<i64> {
 /// The process is ending: each open file not open elsewhere in it is
 /// closed (its close raised), and its instances go.
 pub fn exiting() {
-    if watching() {
+    let word = watched_word();
+    if word as u32 != 0 {
         close_all();
     }
-    drop_own(|_| true);
+    // No instance anywhere: none of them is this process's (the registry
+    // is not looked at, as most processes end).
+    if word >> 32 != 0 {
+        drop_own(|_| true);
+    }
 }
 
 /// [`exiting`]: each open file's close raised.
@@ -953,7 +984,7 @@ fn drop_own(which: impl Fn(&[u8]) -> bool) {
 /// [`drop_own`], with some of `me`'s instances in `r` that `which` picks.
 #[inline(never)]
 fn drop_found(r: &Record<Registry>, me: Proc, which: impl Fn(&[u8]) -> bool) {
-    let gone = r.update_maybe(|t| {
+    let gone = update_maybe(r, |t| {
         let gone: Vec<Vec<u8>> = t
             .instances
             .iter()
@@ -982,7 +1013,7 @@ pub fn closed(fd: i32) {
     let Some(path) = instances(|m| m.remove(&k)) else { return };
     let me = crate::sysvipc::me();
     if let Some(r) = registry() {
-        let _ = r.update_maybe(|t| {
+        let _ = update_maybe(r, |t| {
             let mine = t.instances.iter().any(|i| i.path == path && i.owner == me);
             if mine {
                 t.instances.retain(|i| i.path != path);
@@ -1326,7 +1357,7 @@ impl<P: Platform> Kernel<P> {
             )
             .as_bytes(),
         );
-        let made = r.update_maybe(|t| {
+        let made = update_maybe(r, |t| {
             let reaped = t.reap();
             let max = t.tunable("max_user_instances");
             if t.instances.iter().filter(|i| i.uid == uid).count() as i64 >= max {
@@ -1340,7 +1371,7 @@ impl<P: Platform> Kernel<P> {
             return err(e);
         }
         let fail = |e: i32| {
-            let _ = r.update(|t| {
+            let _ = update(r, |t| {
                 t.instances.retain(|i| i.path != path);
                 Ok(())
             });
@@ -1429,7 +1460,7 @@ impl<P: Platform> Kernel<P> {
         let kept = mask & (IN_ALL_EVENTS | IN_ONESHOT | IN_EXCL_UNLINK);
         let uid = self.creds.uid;
         let Some(r) = registry() else { return err(errno::ENOMEM) };
-        let wd = r.update(|t| {
+        let wd = update(r, |t| {
             if let Some(w) =
                 t.watches.iter_mut().find(|w| w.inst == inst && w.dev == s.dev && w.ino == s.ino)
             {
