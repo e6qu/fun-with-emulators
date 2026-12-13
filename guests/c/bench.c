@@ -18,8 +18,9 @@
  *                        memory object of K GiB mapped whole, a page of it
  *                        written), reserve (K TiB reserved, no access),
  *                        regions (K regions apart, each a page written),
- *                        fds (K more descriptors) or dirty (K MiB of
- *                        private memory written)
+ *                        fds (K more descriptors), malloc (K blocks of
+ *                        16 bytes allocated) or dirty (K MiB of private
+ *                        memory written)
  *   bench forkexec N P   N fork + execve(P) + waitpid; microseconds each
  *   bench thread N       N pthread_create + join; microseconds each
  *   bench par OP T N     T threads at once, each N calls of OP (getppid,
@@ -1180,6 +1181,13 @@ static int fork_load(char **load, int count) {
         } else if (strcmp(load[i], "fds") == 0) {
             for (long j = 0; j < k; j++) {
                 if (dup(1) < 0) {
+                    return 1;
+                }
+            }
+        } else if (strcmp(load[i], "malloc") == 0) {
+            /* K blocks of 16 bytes, kept: the allocator's smallest. */
+            for (long j = 0; j < k; j++) {
+                if (malloc(16) == NULL) {
                     return 1;
                 }
             }

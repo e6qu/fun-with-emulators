@@ -3316,7 +3316,10 @@ def fork_costs(name, native):
     (`native`, `bench forkparts` with a load taken on first): the native
     process alone, then with fwe's shared memory (its file stores' arenas,
     8 GiB), its room (124 TiB reserved, no access), 64 regions more, 64
-    descriptors more, or 2 MiB more written, each part's median of three
+    descriptors more, small allocations (`malloc`'s smallest blocks: an
+    fwe child's fork handlers in the host's libraries call `mprotect`
+    twice, a native bench's none), or 2 MiB more written, each
+    part's median of three
     runs and its difference from the process alone. Which of them makes
     an fwe child's start and end cost more than a native one's, macOS's
     work in its fork and in its teardown. For reading only: a failure is
@@ -3324,7 +3327,7 @@ def fork_costs(name, native):
     parts = ("the parent's fork call", "the child's start", "its end and reaping", "the whole")
     loads = (("alone", []), ("8 GiB shared", ["shm", "8"]), ("124 TiB reserved", ["reserve", "124"]),
              ("64 regions", ["regions", "64"]), ("64 descriptors", ["fds", "64"]),
-             ("2 MiB written", ["dirty", "2"]))
+             ("64 small allocations", ["malloc", "64"]), ("2 MiB written", ["dirty", "2"]))
     got = {}
     for load, words in loads:
         runs = []
