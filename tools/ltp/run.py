@@ -4,6 +4,7 @@
 Usage: tools/ltp/run.py --fwe target/checked/fwe --root OUT/root
                         [--baseline tools/ltp/baseline.txt] [--update]
                         [--jobs N] [--only REGEX] [--results FILE]
+                        [--repeat N]
 
 The root is a root filesystem with LTP in /opt/ltp (tools/ltp/build.sh
 makes it from Alpine's minirootfs). Each entry of LTP's runtest/syscalls
@@ -36,6 +37,10 @@ sleeping too long is measured against the host's own timers
 sleep added, miss the same threshold; once the host has so missed in a
 run, its other timer tests that only slept too long are named with it.
 
+With `--repeat N`, each test chosen is run N times, `--jobs` at once
+and none alone, with no baseline: a failure that comes one run in tens
+is provoked, and how many of the runs failed is said for each, with the
+output (and a hang's evidence) of each run that failed.
 The tests in exceptions.txt, which fail or skip on Linux too or test what
 is not planned, are not run and do not count as applicable; a test that
 skips and is not among them is named (what fwe lacks).
@@ -669,6 +674,7 @@ def main():
     ap.add_argument("--results", help="write every outcome to this file")
     ap.add_argument("--show", action="store_true", help="print the output of each test that does not pass")
     ap.add_argument("--hard-limit", type=int, default=HARD_LIMIT, help="seconds before a test is ended")
+    ap.add_argument("--repeat", type=int, help="run each test chosen this many times; say how many failed")
     ap.add_argument(
         "--failing-limit",
         type=int,
@@ -712,6 +718,8 @@ def main():
         return args.hard_limit if name in passing else min(args.failing_limit, args.hard_limit)
 
     tests = [t for t in tests if t[0] not in excepted]
+    if args.repeat:
+        return repeated(fwe, root, tests, args.repeat, args.jobs, limit)
     work = work_dir(root)
     os.chmod(work, 0o1777)
     try:
@@ -845,6 +853,35 @@ def main():
         print(f"REGRESSED ({len(regressed)}): " + " ".join(f"{n}={results[n]}" for n in regressed))
         return 1
     return 0
+
+
+def repeated(fwe, root, tests, times, jobs, limit):
+    """`--repeat`: each of `tests` run `times` times, `jobs` at once, as
+    [`main`] runs them (`limit` the hard limit of each); the output of each
+    run that did not pass, then how many of each test's runs failed.
+    Whether none did."""
+    work = work_dir(root)
+    os.chmod(work, 0o1777)
+    failed = {n: 0 for n, _ in tests}
+    try:
+        with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+            futures = [
+                pool.submit(run_guarded, fwe, root, work, n, a, limit(n))
+                for n, a in tests
+                for _ in range(times)
+            ]
+            for fut in concurrent.futures.as_completed(futures):
+                name, outcome, secs, tail = fut.result()
+                if outcome in ("pass", "conf", "conf-vm"):
+                    continue
+                failed[name] += 1
+                print(f"--- {name}: {outcome} ({secs:.1f}s)\n    " + tail.replace("\n", "\n    "), flush=True)
+        end_leftovers(fwe, root)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    for name, n in failed.items():
+        print(f"{name}: {n} of {times} failed")
+    return 1 if any(failed.values()) else 0
 
 
 if __name__ == "__main__":

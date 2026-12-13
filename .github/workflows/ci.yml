@@ -888,6 +888,14 @@ jobs:
           python3 tools/ltp/run.py --fwe target/checked/fwe --root target/ltp/root \
             --jobs 4 --results ltp-results.txt --show --shard ${{ matrix.shard }}/8 \
             --memory-log ltp-memory.log
+      # The message-queue tests whose fork, with a queue open, hung one
+      # CI run in 38: many runs of each at once, a hung one's processes
+      # looked at (fwe's stacks, its process store) before LTP ends it.
+      - name: Known failures, many runs of each at once
+        if: always() && matrix.shard == 1
+        run: |
+          python3 tools/ltp/run.py --fwe target/checked/fwe --root target/ltp/root \
+            --only '^(mq_timedsend01|mq_timedreceive01)$' --repeat 32 --jobs 8
       - if: always()
         uses: actions/upload-artifact@v4
         with:
