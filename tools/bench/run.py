@@ -1719,6 +1719,11 @@ def round_profile(name, tracer, pids):
         doing[procs[pid]][("faults and exceptions", "host calls", "Mach traps")[how]] += n
         if how == 0:
             place, detail = where(pid, pc)
+            # A host library's by its function: which call's wrapper or
+            # which routine the fault or exception came from.
+            if place == "host libraries" and in_region(
+                    regions[pid], pc, lambda r: r[3] == SHARED_CACHE_TAG):
+                detail = shared_cache_function(pc)
             came[procs[pid]][label(place, detail) if detail else place] += n
     print(f"{name}: where each kind of process's samples were, up to the figure:",
           file=sys.stderr)
@@ -2277,6 +2282,21 @@ def shared_cache_name(pc):
     return f"shared cache+{pc:#x}"
 
 
+def shared_cache_function(pc):
+    """The library of the host's shared cache at `pc` and the function
+    there, as this process's loader names them ("lib`function")."""
+
+    class DlInfo(ctypes.Structure):
+        _fields_ = [("fname", ctypes.c_char_p), ("fbase", ctypes.c_void_p),
+                    ("sname", ctypes.c_char_p), ("saddr", ctypes.c_void_p)]
+
+    info = DlInfo()
+    if ctypes.CDLL(None).dladdr(ctypes.c_void_p(pc), ctypes.byref(info)) and info.fname:
+        lib = os.path.basename(info.fname.decode())
+        return f"{lib}`{info.sname.decode(errors='replace')}" if info.sname else lib
+    return "shared cache"
+
+
 def cache_symbol(pc):
     """The function of the host's shared cache at `pc`, as this process's
     loader names it (the cache is at one address in every process), or
@@ -2813,8 +2833,13 @@ def faulted(name, cmd, execname="fwe"):
               + "".join(f'vminfo:::as_fault /execname == "{execname}" && this->n == {n}/ {{ '
                         f'@a[pid == {first} ? 0 : 1, uregs[R_PC], this->i, uregs[{n}]] = count(); }} '
                         for n in range(32))
+              # A fault whose instruction could not be read is the fetch of
+              # it: counted by its page.
+              + f'vminfo:::as_fault /execname == "{execname}" && this->n == 32/ {{ '
+              f'@x[pid == {first} ? 0 : 1, uregs[R_PC] & ~0x3fff] = count(); }} '
               + 'END { printa("f %d %@d%k\\nendf\\n", @f); printa("kids %@d\\n", @kids); '
-              'printa("a %d %d %d %d %@d\\n", @a); printa("v %d %s %@d\\n", @v); }')
+              'printa("a %d %d %d %d %@d\\n", @a); printa("v %d %s %@d\\n", @v); '
+              'printa("x %d %d %@d\\n", @x); }')
     tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsortrev", "-n", script,
                                "-o", out],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -2840,6 +2865,8 @@ def faulted(name, cmd, execname="fwe"):
     bases = collections.Counter()
     # (side, VM event) -> times.
     events = collections.Counter()
+    # (side, page) -> instruction fetches that faulted there.
+    fetches = collections.Counter()
     if os.path.exists(out):
         for line in open(out, errors="replace"):
             p = line.split()
@@ -2848,6 +2875,9 @@ def faulted(name, cmd, execname="fwe"):
                 continue
             if stack is None and len(p) == 4 and p[0] == "v":
                 events[(int(p[1]), p[2])] += int(p[3])
+                continue
+            if stack is None and len(p) == 4 and p[0] == "x":
+                fetches[(int(p[1]), int(p[2]))] += int(p[3])
                 continue
             if stack is not None:
                 if p == ["endf"]:
@@ -2866,7 +2896,9 @@ def faulted(name, cmd, execname="fwe"):
     if not faults[0] and not faults[1]:
         print(f"{name}: no faults traced: {said.strip()[-500:]}", file=sys.stderr)
         return
-    regions = looks[-1] if looks else []
+    # The look with the most regions: the process as it forks, not as it
+    # tears down at its end.
+    regions = max(looks, key=len) if looks else []
     lows = [r[0] for r in regions]
     exe = next((c for c in cmd if os.path.basename(c)[:16] == execname and os.path.isfile(c)),
                None)
@@ -2924,13 +2956,22 @@ def faulted(name, cmd, execname="fwe"):
             if s == side and (insn >> 25) & 0b101 == 0b100:
                 kind = "load" if (insn >> 22) & 1 else "store"
                 page = effective(insn, base) & ~(FORK_PAGE - 1)
-                pages[f"{touched(page, regions, execname, lo)}, {kind}s"][named(pc)] += n
+                what = touched(page, regions, execname, lo)
+                if what == "unmapped":
+                    what = f"unmapped {page:#x}"
+                pages[f"{what}, {kind}s"][named(pc)] += n
         print(f"{name}: loads and stores of {who} per fork, by the page they touched: "
               + "; ".join(f"{what} {sum(fs.values()) / per:.1f} ("
                           + ", ".join(f"{f} {n / per:.1f}" for f, n in fs.most_common(6)) + ")"
                           for what, fs in sorted(pages.items(),
-                                                 key=lambda kv: -sum(kv[1].values()))),
+                                                 key=lambda kv: -sum(kv[1].values()))[:40]),
               file=sys.stderr)
+        mine = sorted(((page, n) for (s, page), n in fetches.items() if s == side),
+                      key=lambda kv: -kv[1])
+        print(f"{name}: instruction fetches of {who} that faulted, per fork: "
+              f"{sum(n for _, n in mine) / per:.1f}: "
+              + "; ".join(f"{page:#x} ({touched(page, regions, execname, lo)}) {n / per:.1f}"
+                          for page, n in mine[:30]), file=sys.stderr)
     if execname == "fwe" and exe and lo is not None:
         own_code(name, exe, lo, per, func,
                  [(frames, n) for frames, n in faults[1].items() if in_fwe(frames[0])])
