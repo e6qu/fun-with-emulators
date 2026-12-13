@@ -184,6 +184,23 @@ struct Playback {
     playing_for: u64,
     /// Drains waiting for it to play out: their tags.
     drains: Vec<u32>,
+    /// What its log of a gap in its sound says: when it was last asked
+    /// for bytes, when its last bytes came, the bytes asked for and not
+    /// yet sent, and what those were where it last ran out while playing.
+    asked: Option<Instant>,
+    fed: Option<Instant>,
+    owed: u64,
+    ran_out: Option<RanOut>,
+}
+
+/// Where a playing stream ran out of sound: when, the bytes it had asked
+/// for and not been sent, and how long before it had last asked and been
+/// sent bytes.
+struct RanOut {
+    at: Instant,
+    owed: u64,
+    asked: Option<Duration>,
+    fed: Option<Duration>,
 }
 
 /// A record stream (a *source output*).
@@ -520,6 +537,8 @@ impl Server {
             for (&ch, p) in c.playback.iter_mut() {
                 let m = p.queue.pop_missing();
                 if m > 0 {
+                    p.asked = Some(Instant::now());
+                    p.owed += u64::from(m);
                     let mut w = Writer::command(cmd::REQUEST, proto::INVALID);
                     w.u32(ch).u32(m);
                     out.push(w);
@@ -592,6 +611,8 @@ impl Server {
         if !data.len().is_multiple_of(sample::frame_size(&p.spec)) {
             return;
         }
+        p.fed = Some(Instant::now());
+        p.owed = p.owed.saturating_sub(data.len() as u64);
         if seek != proto::seek::RELATIVE || offset != 0 {
             p.queue.seek(offset, seek, seek == proto::seek::RELATIVE);
         }
@@ -1366,6 +1387,10 @@ impl Server {
             underrun_for: u64::MAX,
             playing_for: 0,
             drains: Vec::new(),
+            asked: Some(Instant::now()),
+            fed: None,
+            owed: u64::from(missing),
+            ran_out: None,
         };
         c.playback.insert(ch, p);
         self.events.push((sub::SINK_INPUT | sub::NEW, index));
@@ -1942,7 +1967,7 @@ impl Server {
                 if p.corked || n == 0 {
                     continue;
                 }
-                let frames = render(p, ch, n, c.version, &mut packets);
+                let frames = render(p, ch, n, c.version, now, &mut packets);
                 for (m, x) in mix.iter_mut().zip(&frames) {
                     *m += x;
                 }
@@ -2173,14 +2198,17 @@ impl Record {
 }
 
 /// Render `n` of the sink's frames of playback stream `p` (its channel
-/// `ch`, its client of protocol `version`): what its queue gives,
-/// converted, silence where it has none; the events of its starting,
-/// running empty and draining appended to `packets`.
+/// `ch`, its client of protocol `version`) at `now`: what its queue
+/// gives, converted, silence where it has none; the events of its
+/// starting, running empty and draining appended to `packets`. A stream
+/// that plays on after running out while it played has the gap logged,
+/// with what it had been asked for and sent.
 fn render(
     p: &mut Playback,
     ch: u32,
     n: usize,
     version: u32,
+    now: Instant,
     packets: &mut Vec<Writer>,
 ) -> Vec<f32> {
     let channels = usize::from(p.spec.channels);
@@ -2199,6 +2227,14 @@ fn render(
                         packets.push(reply(tag));
                     }
                 } else if !p.is_underrun {
+                    if p.playing_for > 0 {
+                        p.ran_out = Some(RanOut {
+                            at: now,
+                            owed: p.owed,
+                            asked: p.asked.map(|t| now.saturating_duration_since(t)),
+                            fed: p.fed.map(|t| now.saturating_duration_since(t)),
+                        });
+                    }
                     let mut w = Writer::command(cmd::UNDERFLOW, proto::INVALID);
                     w.u32(ch);
                     if version >= 23 {
@@ -2224,6 +2260,9 @@ fn render(
                 break;
             }
             let real = t;
+            if let Some(out) = p.ran_out.take() {
+                log_gap(p, &out, now);
+            }
             if p.underrun_for > 0 {
                 let mut w = Writer::command(cmd::STARTED, proto::INVALID);
                 w.u32(ch);
@@ -2252,6 +2291,28 @@ fn render(
     }
     let out: Vec<f32> = p.conv.ready.drain(..n * engine::CHANNELS).collect();
     out
+}
+
+/// The log of stream `p`'s gap in its sound, which ran out as `out` says
+/// and plays on at `now`.
+fn log_gap(p: &Playback, out: &RanOut, now: Instant) {
+    let ms = |d: Option<Duration>| d.map_or("never".into(), |d| format!("{} ms", d.as_millis()));
+    let a = p.queue.attr();
+    let of = |bytes: u32| sample::bytes_to_usec(u64::from(bytes), &p.spec) / 1000;
+    eprintln!(
+        "fwe-sound: sink input {}: {} ms of silence, its sound having run out while it played; \
+         it was then owed {} bytes ({} ms) of those asked for, last asked for {} and last sent \
+         {} before; its buffer: tlength {} ms, prebuf {} ms, minreq {} ms",
+        p.index,
+        now.saturating_duration_since(out.at).as_millis(),
+        out.owed,
+        sample::bytes_to_usec(out.owed, &p.spec) / 1000,
+        ms(out.asked),
+        ms(out.fed),
+        of(a.tlength),
+        of(a.prebuf),
+        of(a.minreq),
+    );
 }
 
 /// A frame of silence in `ss`'s format.

@@ -471,6 +471,29 @@ jobs:
           FWE_DISPLAY_TESTS: "1"
           FWE_SOUND_TESTS: "1"
           FWE_DISPLAY_TRACE: "1"
+      # The sound clients' test, whose PipeWire tone lost a quantum in one
+      # Display run in 3, twelve times more: how many runs fail, a failed
+      # run's account, and each gap in a stream's sound the sound server
+      # logged (what the stream had been asked for and sent).
+      - name: The sound clients, many runs
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build -p fwe-sound
+          failed=0
+          for i in $(seq 12); do
+            if ! cargo test -p fwe --test guests -- sound_clients_play_on_fwes_sound_server \
+                --exact --test-threads=1 --nocapture > target/tmp/sound-run.out 2>&1; then
+              failed=$((failed + 1))
+              echo "--- run $i failed:"
+              cat target/tmp/sound-run.out
+            fi
+            grep -h "fwe-sound: sink input" target/tmp/display/sound-clients.log >> target/tmp/sound-gaps.txt || true
+          done
+          awk '!seen[$0]++' target/tmp/sound-gaps.txt 2>/dev/null || true
+          echo "sound clients: $failed of 12 runs failed"
+          [ "$failed" = 0 ]
+        env:
+          FWE_SOUND_TESTS: "1"
       # fwe's crash reports (tools/crash-reports.py), from a run that
       # passed as well, also kept with the programs' records.
       - if: always()
