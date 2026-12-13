@@ -42,6 +42,7 @@ pub mod dmabuf;
 pub mod dnotify;
 pub mod epoll;
 pub mod exclusive;
+pub mod fairmutex;
 pub mod fdgroup;
 pub mod fdmarks;
 pub mod fdstate;
