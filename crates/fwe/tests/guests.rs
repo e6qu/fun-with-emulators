@@ -3895,8 +3895,7 @@ fn datagrams_tell_where_they_were_sent() {
 /// (`BPF_ABS`); and a netlink socket's.
 #[test]
 fn socket_filters_are_linuxs() {
-    c_guest_prints_on(
-        Libc::Glibc,
+    c_guest_prints_traced(
         "sockfilter",
         &[],
         "options: short -22, none 0, detach none -2, attached 0, count 4, too small -22, \

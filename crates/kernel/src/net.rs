@@ -1558,6 +1558,8 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
     };
     let ms = tv.tv_sec * 1000 + i64::from(tv.tv_usec) / 1000;
     let deadline = (ms > 0).then(|| began + std::time::Duration::from_millis(ms as u64));
+    // The longest slice of the wait, for a note of a timeout that ended late.
+    let mut longest = std::time::Duration::ZERO;
     loop {
         if crate::sockstate::with(fd, |s| s.syn).flatten() != Some(crate::sockstate::Syn::Held) {
             break;
@@ -1567,12 +1569,23 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
                 as i32
         });
         if wait == 0 {
+            let late = began.elapsed().saturating_sub(std::time::Duration::from_millis(ms as u64));
+            if late > std::time::Duration::from_millis(100) && crate::trace::noting() {
+                crate::trace::note(&format!(
+                    "connect: its send timeout of {ms} ms ended {} ms late; its longest slice \
+                     of the wait {} ms",
+                    late.as_millis(),
+                    longest.as_millis()
+                ));
+            }
             return Some(err(errno::EINPROGRESS));
         }
         let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+        let slice = std::time::Instant::now();
         // SAFETY: one descriptor of the guest's; a slice of the wait, so
         // that the thread's outcome is looked at.
         let r = unsafe { libc::poll(&mut p, 1, if wait < 0 { 100 } else { wait.min(100) }) };
+        longest = longest.max(slice.elapsed());
         if r < 0 {
             return Some(last_error());
         }
