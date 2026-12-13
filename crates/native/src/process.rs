@@ -774,8 +774,14 @@ fn select_of(pid: i32) -> reaper::Select {
 fn note_wait(name: &str, regs: &Regs) {
     if fwe_kernel::trace::noting() {
         fwe_kernel::trace::note(&format!(
-            "{name}({:#x}, {:#x}, {:#x}) begins at pc {:#x}, lr {:#x}, sp {:#x}",
-            regs.x[0], regs.x[1], regs.x[2], regs.pc, regs.x[30], regs.sp
+            "{name}({:#x}, {:#x}, {:#x}) begins at pc {:#x}, lr {:#x}, sp {:#x}, in {}",
+            regs.x[0],
+            regs.x[1],
+            regs.x[2],
+            regs.pc,
+            regs.x[30],
+            regs.sp,
+            fwe_kernel::thread::tid()
         ));
     }
 }
@@ -786,7 +792,11 @@ pub fn do_wait4(regs: &Regs) -> i64 {
     note_wait("wait4", regs);
     let r = wait4_of(regs);
     if fwe_kernel::trace::noting() {
-        fwe_kernel::trace::note(&format!("wait4({:#x}) returns {r:#x}", regs.x[0]));
+        fwe_kernel::trace::note(&format!(
+            "wait4({:#x}) returns {r:#x}, in {}",
+            regs.x[0],
+            fwe_kernel::thread::tid()
+        ));
     }
     r
 }
@@ -963,13 +973,17 @@ fn reaper_wait(
         }
         if fwe_kernel::trace::noting() {
             fwe_kernel::trace::note(&format!(
-                "wait for {sel:?} sleeps: adopted ones alive {}",
-                reaper::has_live_adopted(sel)
+                "wait for {sel:?} sleeps: adopted ones alive {}, in {}",
+                reaper::has_live_adopted(sel),
+                fwe_kernel::thread::tid()
             ));
         }
         waiter.sleep();
         if fwe_kernel::trace::noting() {
-            fwe_kernel::trace::note(&format!("wait for {sel:?} woken"));
+            fwe_kernel::trace::note(&format!(
+                "wait for {sel:?} woken, in {}",
+                fwe_kernel::thread::tid()
+            ));
         }
     }
 }

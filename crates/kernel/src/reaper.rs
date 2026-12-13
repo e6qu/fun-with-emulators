@@ -966,7 +966,12 @@ pub fn superseded(pid: i32) -> bool {
 /// (standard signals are not queued twice), and the guest would hear of
 /// the orphan from neither.
 fn raise(e: &Ended) {
-    crate::trace::note(&format!("reaper: SIGCHLD for {} ({:#x})", e.pid, e.status));
+    crate::trace::note(&format!(
+        "reaper: SIGCHLD for {} ({:#x}), in {}",
+        e.pid,
+        e.status,
+        crate::host::pid()
+    ));
     // An end is what Linux reports before the former parent's own.
     if !is_stop(e.status) && e.status != CONTINUED {
         REPORTED_PARENT.store(e.lineage.first().map_or(0, |p| p.0.get()), SeqCst);
@@ -1094,7 +1099,7 @@ mod watch {
                 if !self.watched.insert(p) {
                     continue;
                 }
-                crate::trace::note(&format!("reaper: follows {p}"));
+                crate::trace::note(&format!("reaper: follows {p}, in {}", crate::host::pid()));
                 let ev = change(
                     p.get(),
                     libc::EVFILT_PROC,
