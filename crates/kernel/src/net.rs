@@ -1500,6 +1500,8 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
     if !crate::sockfilter::any() || !ip_stream(fd) {
         return None;
     }
+    // The send timeout counts from the call's start, as Linux's does.
+    let began = std::time::Instant::now();
     let held = crate::sockstate::with(fd, |s| s.syn).flatten() == Some(crate::sockstate::Syn::Held);
     if !held {
         let len = if family(hb) == libc::AF_INET6 { 28 } else { 16 };
@@ -1555,8 +1557,7 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
         libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&raw mut tv).cast(), &mut l)
     };
     let ms = tv.tv_sec * 1000 + i64::from(tv.tv_usec) / 1000;
-    let deadline =
-        (ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms as u64));
+    let deadline = (ms > 0).then(|| began + std::time::Duration::from_millis(ms as u64));
     loop {
         if crate::sockstate::with(fd, |s| s.syn).flatten() != Some(crate::sockstate::Syn::Held) {
             break;
