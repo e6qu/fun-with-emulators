@@ -1111,11 +1111,25 @@ fn publish_robust(t: Tid, head: u64) {
         (None, 0) => return,
         (None, h) => heads.push((id, h)),
     }
-    let b: Vec<u8> = heads
-        .iter()
-        .flat_map(|&(i, h)| (i as u64).to_ne_bytes().into_iter().chain(h.to_ne_bytes()))
-        .collect();
-    crate::procstore::put_own(crate::procstore::Kind::Robust, Some(&b));
+    // A few threads' heads are put together on the stack: a fork child,
+    // whose C library sets its one thread's as it starts, allocates
+    // nothing (which would take `malloc`'s pages and code).
+    let mut few = [0u8; 8 * 16];
+    let many: Vec<u8>;
+    let b: &[u8] = if heads.len() * 16 <= few.len() {
+        for (at, &(i, h)) in few.as_chunks_mut::<16>().0.iter_mut().zip(heads.iter()) {
+            at[..8].copy_from_slice(&(i as u64).to_ne_bytes());
+            at[8..].copy_from_slice(&h.to_ne_bytes());
+        }
+        &few[..heads.len() * 16]
+    } else {
+        many = heads
+            .iter()
+            .flat_map(|&(i, h)| (i as u64).to_ne_bytes().into_iter().chain(h.to_ne_bytes()))
+            .collect();
+        &many
+    };
+    crate::procstore::put_own(crate::procstore::Kind::Robust, Some(b));
 }
 
 /// Thread `t`'s robust-list head, as its process `host` published it.

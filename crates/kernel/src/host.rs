@@ -910,6 +910,45 @@ pub fn empty_sigset() -> libc::sigset_t {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn host_sigset(mask: u64) -> libc::sigset_t {
+    // macOS's set is a word, its signals' bits: each relayed signal's bit
+    // moved to the host's in straight-line code. A table (a `match`'s) is
+    // a page of constants, a fault in each fork child.
+    #[cfg(target_os = "macos")]
+    {
+        let on = |linux: u64, host: libc::c_int| -> libc::sigset_t {
+            (((mask >> (linux - 1)) & 1) as libc::sigset_t) << (host - 1)
+        };
+        on(signal::SIGHUP, libc::SIGHUP)
+            | on(signal::SIGINT, libc::SIGINT)
+            | on(signal::SIGQUIT, libc::SIGQUIT)
+            | on(signal::SIGABRT, libc::SIGABRT)
+            | on(signal::SIGUSR1, libc::SIGUSR1)
+            | on(signal::SIGUSR2, libc::SIGUSR2)
+            | on(signal::SIGPIPE, libc::SIGPIPE)
+            | on(signal::SIGALRM, libc::SIGALRM)
+            | on(signal::SIGTERM, libc::SIGTERM)
+            | on(signal::SIGCHLD, libc::SIGCHLD)
+            | on(signal::SIGCONT, libc::SIGCONT)
+            | on(signal::SIGTSTP, libc::SIGTSTP)
+            | on(signal::SIGTTIN, libc::SIGTTIN)
+            | on(signal::SIGTTOU, libc::SIGTTOU)
+            | on(signal::SIGURG, libc::SIGURG)
+            | on(signal::SIGXCPU, libc::SIGXCPU)
+            | on(signal::SIGXFSZ, libc::SIGXFSZ)
+            | on(signal::SIGVTALRM, libc::SIGVTALRM)
+            | on(signal::SIGPROF, libc::SIGPROF)
+            | on(signal::SIGWINCH, libc::SIGWINCH)
+            | on(signal::SIGIO, libc::SIGIO)
+            | on(signal::SIGSYS, libc::SIGSYS)
+    }
+    #[cfg(not(target_os = "macos"))]
+    host_sigset_of(mask)
+}
+
+/// [`host_sigset`], by [`crate::signal::relayed`] and [`signal_to_host`]
+/// for each signal.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn host_sigset_of(mask: u64) -> libc::sigset_t {
     let mut set = empty_sigset();
     for sig in 1..=signal::NSIG {
         if mask & (1 << (sig - 1)) != 0
@@ -2793,6 +2832,18 @@ pub fn at_path<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The host set of each relayed signal, and of all of them, is the one
+    /// `signal::relayed` and [`signal_to_host`] give.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn host_sigset_is_each_relayed_signals() {
+        for sig in 1..=signal::NSIG {
+            let mask = 1u64 << (sig - 1);
+            assert_eq!(host_sigset(mask), host_sigset_of(mask), "signal {sig}");
+        }
+        assert_eq!(host_sigset(u64::MAX), host_sigset_of(u64::MAX));
+    }
 
     /// How a forked child that writes a byte at `addr` ends: `None` if it
     /// exits, else the signal that ends it.
