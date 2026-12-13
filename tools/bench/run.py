@@ -1088,6 +1088,9 @@ def macos(a):
     phases("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
     fork_parts("fork+exit+wait (micro)", fwe + [a.bench, "forkparts", "300"],
                [a.native, "forkparts", "300"])
+    fork_timeline("fork+exit+wait (micro)", fwe + [a.bench, "fork", "60"])
+    fork_timeline("fork+exit+wait (micro) natively", [a.native, "fork", "60"],
+                  execname=os.path.basename(a.native)[:16])
     fork_copies("fork+exit+wait (micro)", fwe + [a.bench, "fork", "50"])
     faulted("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
     faulted("fork+exit+wait (micro) natively", [a.native, "fork", "300"],
@@ -1598,7 +1601,7 @@ def round_tracer(name):
               '@u[pid, 1, ustack(10)] = count(); } '
               'vminfo::: /execname == "fwe"/ { @v[pid, probename] = count(); } '
               # A page first touched, by the stack that touched it.
-              'vminfo:::zfod /execname == "fwe"/ { @z[pid, ustack(10)] = count(); } '
+              'vminfo:::zfod /execname == "fwe"/ { @z[pid, ustack(16)] = count(); } '
               'proc:::signal-handle /execname == "fwe"/ { @g[pid, arg0] = count(); } '
               'END { printa("s %d %d %@d\\n", @s); printa("k %d %d %d %@d\\n", @k); '
               'printa("c %d %s %@d\\n", @c); printa("v %d %s %@d\\n", @v); '
@@ -1643,6 +1646,9 @@ def round_profile(name, tracer, pids):
     # (pid, the innermost of fwe's functions on the stack, or the first
     # frame) -> zero-filled pages.
     zeroed = collections.Counter()
+    # (pid, fwe's functions on the stack, innermost first) -> zero-filled
+    # pages.
+    zeroed_by = collections.Counter()
     stack = zstack = None
     if os.path.exists(out):
         for line in open(out, errors="replace"):
@@ -1661,6 +1667,14 @@ def round_profile(name, tracer, pids):
                         zeroed[(zstack[0], next(
                             (f for f in zstack[2] if f.startswith("fwe`")), zstack[2][0]))] \
                             += zstack[1]
+                        chain = []
+                        for f in zstack[2]:
+                            if f.startswith("fwe`"):
+                                f = rust_name(f[4:].split("+")[0])
+                                if not chain or chain[-1] != f:
+                                    chain.append(f)
+                        if chain:
+                            zeroed_by[(zstack[0], " < ".join(chain[:6]))] += zstack[1]
                     zstack = None
                 elif p:
                     zstack[2].append(p[0])
@@ -1786,6 +1800,11 @@ def round_profile(name, tracer, pids):
             else:
                 zeros[frame.split("`")[0]] += n
         zero = "; ".join(f"{k} {v}" for k, v in zeros.most_common(15))
+        chains = collections.Counter()
+        for (pid, chain), n in zeroed_by.items():
+            if procs[pid] == what:
+                chains[chain] += n
+        zero_chains = "; ".join(f"{v}: {k}" for k, v in chains.most_common(10))
         print(f"  {what}: {total} samples: {places}\n    named: {top}\n"
               f"    fwe's functions with what they call: {withs[0]}\n"
               f"    host calls' CPU: {hosts}\n"
@@ -1793,7 +1812,8 @@ def round_profile(name, tracer, pids):
               f"    faults and exceptions under fwe's functions: {withs[1]}\n"
               f"    VM events: {events}; host signals handled: {handled or 'none'}\n"
               f"    pages zero-filled, by the innermost of fwe's functions on the stack "
-              f"that touched them, else where it was: {sum(zeros.values())}: {zero}",
+              f"that touched them, else where it was: {sum(zeros.values())}: {zero}\n"
+              f"    and by fwe's functions on the stack: {zero_chains}",
               file=sys.stderr, flush=True)
 
 
@@ -2842,8 +2862,9 @@ def faulted(name, cmd, execname="fwe"):
     Under fwe, the children's faults in fwe's own code are split by their
     instruction: a load or store's is a page of data it reads or writes,
     any other's the page of code it runs, told with the fork section's
-    (`__TEXT,__fwe_fork`) or not. For reading only: a failure is said and
-    the run goes on."""
+    (`__TEXT,__fwe_fork`) or not. Each process's host calls are counted
+    by their stack too. For reading only: a failure is said and the run
+    goes on."""
     out = trace_file(name, "faults")
     output = run_output(name, "faulted")
     proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
@@ -2873,12 +2894,10 @@ def faulted(name, cmd, execname="fwe"):
               # it: counted by its address.
               + f'vminfo:::as_fault /execname == "{execname}" && this->n == 32/ {{ '
               f'@x[pid == {first} ? 0 : 1, uregs[R_PC]] = count(); }} '
-              # What maps or unmaps memory, by its stack: each is a change
-              # to the map the next fork copies, and its pages faults.
-              + 'mach_trap::_kernelrpc_mach_vm_map_trap:entry, '
-              'mach_trap::_kernelrpc_mach_vm_allocate_trap:entry, '
-              'mach_trap::_kernelrpc_mach_vm_deallocate_trap:entry, '
-              f'syscall::mmap:entry, syscall::munmap:entry /execname == "{execname}"/ {{ '
+              # Each host call and Mach trap, by its stack: where a fork's
+              # calls come from (a mapping changes the map the next fork
+              # copies, and its pages fault).
+              + f'syscall:::entry, mach_trap:::entry /execname == "{execname}"/ {{ '
               f'@m[pid == {first} ? 0 : 1, probefunc, ustack(12)] = count(); }} '
               + 'END { printa("f %d %@d%k\\nendf\\n", @f); printa("kids %@d\\n", @kids); '
               'printa("a %d %d %d %d %@d\\n", @a); printa("v %d %s %@d\\n", @v); '
@@ -3025,9 +3044,9 @@ def faulted(name, cmd, execname="fwe"):
             if s == side:
                 call = call.removeprefix("_kernelrpc_").removesuffix("_trap")
                 maps[f"{call} < {chain(frames)}"] += n
-        print(f"{name}: memory mapped and unmapped by {who} per fork: "
+        print(f"{name}: host calls of {who} per fork, by their stack: "
               f"{sum(maps.values()) / per:.1f}: "
-              + "; ".join(f"{n / per:.1f}: {s}" for s, n in maps.most_common(16)),
+              + "; ".join(f"{n / per:.1f}: {s}" for s, n in maps.most_common(24)),
               file=sys.stderr)
         print(f"{name}: VM events of {who} per fork: " + ", ".join(
             f"{e} {n / per:.1f}" for (s, e), n in events.most_common() if s == side),
@@ -3289,6 +3308,97 @@ def fork_parts(name, cmd, native):
           + "; ".join(f"{part} " + ", ".join(f"{r[i]:.0f}" for r in runs["fwe"]) + " and "
                       + ", ".join(f"{r[i]:.0f}" for r in runs["natively"])
                       for i, part in enumerate(parts)), file=sys.stderr)
+
+
+def fork_timeline(name, cmd, execname="fwe"):
+    """A fork's host events in time (`cmd`, a program that forks children
+    that exit at once, under fwe or natively as `execname`), with DTrace:
+    the parent's fork call, the child's start (`proc:::start`), each host
+    call and Mach trap the child makes, its exit call, its end in the
+    host's kernel (`proc:::exit`: its address space, ports and descriptors
+    gone, the parent told), and the parent's calls until its wait returns
+    the child. The medians of the parts between them, and the fork of the
+    median whole, event by event: whether the time from a child's end to
+    its parent's wait returning is the child's own work, the host's
+    teardown or the parent's wake. For reading only: a failure is said
+    and the run goes on."""
+    out = trace_file(name, "timeline")
+    output = run_output(name, "timeline")
+    proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
+                            stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
+    first = proc.pid
+    kid = f'execname == "{execname}" && ppid == {first}'
+    script = (f'proc:::start /{kid}/ {{ printf("s %d %d\\n", pid, timestamp); }} '
+              f'syscall:::entry, mach_trap:::entry /{kid}/ {{ '
+              'printf("c %d %s %d\\n", pid, probefunc, timestamp); } '
+              f'proc:::exit /{kid}/ {{ printf("x %d %d\\n", pid, timestamp); }} '
+              f'syscall:::entry, mach_trap:::entry /pid == {first}/ {{ '
+              'printf("p %d %s %d\\n", tid, probefunc, timestamp); } '
+              f'syscall:::return /pid == {first}/ {{ '
+              'printf("r %d %s %d %d\\n", tid, probefunc, timestamp, (int)arg1); }')
+    tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "bufsize=64m", "-x",
+                               "switchrate=97hz", "-n", script, "-o", out],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              errors="replace")
+    time.sleep(2)
+    proc.stdin.close()
+    run_ended(name, "timeline", proc.wait(timeout=300), output)
+    dtrace = subprocess.run(["pgrep", "-P", str(tracer.pid)], capture_output=True,
+                            text=True).stdout.split()
+    subprocess.run(["sudo", "-n", "kill", "-INT"] + dtrace, capture_output=True)
+    said = tracer.communicate(timeout=60)[0]
+    # Each child's start, calls and end; the parent's calls and returns.
+    kids = collections.defaultdict(lambda: {"start": None, "calls": [], "end": None})
+    parent = []
+    if os.path.exists(out):
+        for line in open(out, errors="replace"):
+            p = line.split()
+            if len(p) == 3 and p[0] == "s":
+                kids[int(p[1])]["start"] = int(p[2])
+            elif len(p) == 4 and p[0] == "c":
+                kids[int(p[1])]["calls"].append((int(p[3]), p[2]))
+            elif len(p) == 3 and p[0] == "x":
+                kids[int(p[1])]["end"] = int(p[2])
+            elif len(p) == 4 and p[0] == "p":
+                parent.append((int(p[3]), int(p[1]), p[2], None))
+            elif len(p) == 5 and p[0] == "r":
+                parent.append((int(p[3]), int(p[1]), p[2] + " returns", int(p[4])))
+    parent.sort()
+    forks = []
+    for pid, k in kids.items():
+        exits = [t for t, c in k["calls"] if c == "exit"]
+        reaped = next((t for t, _, c, v in parent
+                       if v == pid and c.startswith("wait4")), None)
+        start = k["start"] if k["start"] is not None else min((t for t, _ in k["calls"]),
+                                                               default=None)
+        if start is None or not exits or k["end"] is None or reaped is None:
+            continue
+        # The parent's fork call: its last before the child started.
+        called = max((t for t, _, c, v in parent if c == "fork" and v is None and t <= start),
+                     default=None)
+        if called is None:
+            continue
+        forks.append((pid, called, start, exits[0], k["end"], reaped))
+    if not forks:
+        print(f"{name}: no fork's timeline traced: {said.strip()[-500:]}", file=sys.stderr)
+        return
+    parts = (("the child's start", 1, 2), ("its run to its exit call", 2, 3),
+             ("its end in the kernel", 3, 4), ("from its end to the parent's wait returning", 4, 5),
+             ("the whole", 1, 5))
+    print(f"{name}: a fork's host events, medians of {len(forks)} forks (us): "
+          + "; ".join(f"{part} {statistics.median((f[b] - f[a]) / 1e3 for f in forks):.0f}"
+                      for part, a, b in parts), file=sys.stderr)
+    # The fork of the median whole, event by event, from the parent's call.
+    forks.sort(key=lambda f: f[5] - f[1])
+    pid, called, start, _, end, reaped = forks[len(forks) // 2]
+    events = [(called, "parent: fork"), (start, "child starts")]
+    events += [(t, f"child: {c}") for t, c in kids[pid]["calls"]]
+    events += [(end, "child ends")]
+    events += [(t, f"parent {tid}: {c}") for t, tid, c, _ in parent
+               if called < t <= reaped and c != "fork"]
+    events.sort()
+    print(f"{name}: the fork of the median whole, its host events (us from the fork call): "
+          + "; ".join(f"{(t - called) / 1e3:.0f} {e}" for t, e in events), file=sys.stderr)
 
 
 def footprint(name, cmd, native):
