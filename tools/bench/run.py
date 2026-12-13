@@ -2834,9 +2834,9 @@ def faulted(name, cmd, execname="fwe"):
                         f'@a[pid == {first} ? 0 : 1, uregs[R_PC], this->i, uregs[{n}]] = count(); }} '
                         for n in range(32))
               # A fault whose instruction could not be read is the fetch of
-              # it: counted by its page.
+              # it: counted by its address.
               + f'vminfo:::as_fault /execname == "{execname}" && this->n == 32/ {{ '
-              f'@x[pid == {first} ? 0 : 1, uregs[R_PC] & ~0x3fff] = count(); }} '
+              f'@x[pid == {first} ? 0 : 1, uregs[R_PC]] = count(); }} '
               + 'END { printa("f %d %@d%k\\nendf\\n", @f); printa("kids %@d\\n", @kids); '
               'printa("a %d %d %d %d %@d\\n", @a); printa("v %d %s %@d\\n", @v); '
               'printa("x %d %d %@d\\n", @x); }')
@@ -2865,7 +2865,7 @@ def faulted(name, cmd, execname="fwe"):
     bases = collections.Counter()
     # (side, VM event) -> times.
     events = collections.Counter()
-    # (side, page) -> instruction fetches that faulted there.
+    # (side, pc) -> instruction fetches that faulted there.
     fetches = collections.Counter()
     if os.path.exists(out):
         for line in open(out, errors="replace"):
@@ -2903,7 +2903,8 @@ def faulted(name, cmd, execname="fwe"):
     exe = next((c for c in cmd if os.path.basename(c)[:16] == execname and os.path.isfile(c)),
                None)
     lo = next((r[0] for r in regions if os.path.basename(r[2])[:16] == execname), None)
-    pcs = sorted({pc for side in faults for frames in side for pc in frames})
+    pcs = sorted({pc for side in faults for frames in side for pc in frames}
+                 | {pc for _, pc in fetches})
     mine = [pc for pc in pcs
             if (i := bisect.bisect_right(lows, pc) - 1) >= 0 and pc < regions[i][1]
             and os.path.basename(regions[i][2])[:16] == execname]
@@ -2948,6 +2949,19 @@ def faulted(name, cmd, execname="fwe"):
         top = "; ".join(f"{f} {n / per:.1f}" for f, n in by.most_common(40))
         print(f"{name}: page faults of {who} per fork ({kids} forks): {total / per:.1f}: {top}",
               file=sys.stderr)
+        # Its commonest whole stacks, each frame named: which of fwe's
+        # calls led to a library's fault (a `malloc` writing its own page).
+        whole = collections.Counter()
+        for frames, n in faults[side].items():
+            chain = []
+            for pc in frames:
+                f = named(pc)
+                if not chain or chain[-1] != f:
+                    chain.append(f)
+            whole[" < ".join(chain[:8])] += n
+        print(f"{name}: commonest fault stacks of {who} per fork: "
+              + "; ".join(f"{n / per:.1f}: {s}" for s, n in whole.most_common(16)),
+              file=sys.stderr)
         print(f"{name}: VM events of {who} per fork: " + ", ".join(
             f"{e} {n / per:.1f}" for (s, e), n in events.most_common() if s == side),
               file=sys.stderr)
@@ -2982,12 +2996,18 @@ def faulted(name, cmd, execname="fwe"):
             print(f"{name}: faults of {who} per fork at an instruction neither a load nor a store: "
                   + "; ".join(f"{f} {insn:#010x} {n / per:.1f}"
                               for (f, insn), n in others.most_common(12)), file=sys.stderr)
-        mine = sorted(((page, n) for (s, page), n in fetches.items() if s == side),
-                      key=lambda kv: -kv[1])
+        # By page, with the functions whose first instruction there faulted.
+        mine = collections.defaultdict(collections.Counter)
+        for (s, pc), n in fetches.items():
+            if s == side:
+                mine[pc & ~(FORK_PAGE - 1)][named(pc)] += n
+        mine = sorted(mine.items(), key=lambda kv: -sum(kv[1].values()))
         print(f"{name}: instruction fetches of {who} that faulted, per fork: "
-              f"{sum(n for _, n in mine) / per:.1f}: "
-              + "; ".join(f"{page:#x} ({touched(page, regions, execname, lo)}) {n / per:.1f}"
-                          for page, n in mine[:30]), file=sys.stderr)
+              f"{sum(sum(fs.values()) for _, fs in mine) / per:.1f}: "
+              + "; ".join(f"{page:#x} ({touched(page, regions, execname, lo)}) "
+                          f"{sum(fs.values()) / per:.1f} ("
+                          + ", ".join(f for f, _ in fs.most_common(3)) + ")"
+                          for page, fs in mine[:30]), file=sys.stderr)
     if execname == "fwe" and exe and lo is not None:
         own_code(name, exe, lo, per, func,
                  [(frames, n) for frames, n in faults[1].items() if in_fwe(frames[0])])
