@@ -228,7 +228,7 @@ pub(crate) fn replace<C: Cell>(
 mod models {
     use super::*;
     use loom::sync::atomic::AtomicU32;
-    use loom::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
+    use loom::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
     use loom::sync::{Arc, Mutex};
 
     /// A cell of the model, made with its first value.
@@ -236,15 +236,22 @@ mod models {
         fn fresh(v: u32) -> Self;
     }
 
+    // The model's words are taken and set with acquire and release, not
+    // the store's sequential consistency: the checker runs sequentially
+    // consistent operations in one order of them all, which hides what the
+    // memory model lets a reader see (a writer's bytes with the number
+    // before them), while it runs acquire and release as the memory model
+    // has them. What is right with the weaker orderings is right with the
+    // store's stronger ones.
     impl Cell for AtomicU32 {
         fn get(&self) -> u32 {
-            self.load(SeqCst)
+            self.load(Acquire)
         }
         fn set(&self, v: u32) {
-            self.store(v, SeqCst)
+            self.store(v, Release)
         }
         fn exchange(&self, v: u32) -> u32 {
-            self.swap(v, SeqCst)
+            self.swap(v, AcqRel)
         }
         fn acquire_fence() {
             loom::sync::atomic::fence(Acquire)
@@ -265,13 +272,13 @@ mod models {
 
     impl Cell for Unfenced {
         fn get(&self) -> u32 {
-            self.0.load(SeqCst)
+            self.0.load(Acquire)
         }
         fn set(&self, v: u32) {
-            self.0.store(v, SeqCst)
+            self.0.store(v, Release)
         }
         fn exchange(&self, v: u32) -> u32 {
-            self.0.swap(v, SeqCst)
+            self.0.swap(v, AcqRel)
         }
         fn acquire_fence() {}
         fn release_fence() {}
@@ -328,20 +335,20 @@ mod models {
             }
         }
         fn take(&self) -> Option<u32> {
-            let mut cur = self.taken.load(SeqCst);
+            let mut cur = self.taken.load(Acquire);
             loop {
                 let bit = (!cur).trailing_zeros();
                 if bit as usize >= COUNT {
                     return None;
                 }
-                match self.taken.compare_exchange(cur, cur | 1 << bit, SeqCst, SeqCst) {
+                match self.taken.compare_exchange(cur, cur | 1 << bit, AcqRel, Acquire) {
                     Ok(_) => return Some(bit + 1),
                     Err(now) => cur = now,
                 }
             }
         }
         fn give(&self, b: u32) {
-            self.taken.fetch_and(!(1 << (b - 1)), SeqCst);
+            self.taken.fetch_and(!(1 << (b - 1)), AcqRel);
         }
     }
 

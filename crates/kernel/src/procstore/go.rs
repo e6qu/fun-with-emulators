@@ -154,11 +154,11 @@ mod models {
     #[should_panic]
     fn a_wake_lost_leaves_the_child_asleep() {
         checked(|| {
-            let go = Arc::new(Go::new(7 << 2 | GO));
-            let child = {
-                let go = go.clone();
-                loom::thread::spawn(move || wait(&go.word, 8, || false, |v| go.sleep(v)))
-            };
+            // Left for good, not counted: the checker's deadlock unwinds
+            // this thread, and a count dropped then would ask the checker
+            // again, a second panic that ends the test's process.
+            let go: &'static Go = Box::leak(Box::new(Go::new(7 << 2 | GO)));
+            let child = loom::thread::spawn(move || wait(&go.word, 8, || false, |v| go.sleep(v)));
             // The parent lets it go but wakes nobody: a child already
             // asleep stays so, which the checker finds.
             let_go(&go.word, 8, true, || {});

@@ -1109,7 +1109,11 @@ flowchart LR
   from the store's memory (`procstore/chain.rs`), and a fork child's go
   word (`procstore/go.rs`) are model-checked with loom, as are the
   private futexes' queues (`futex.rs`: no wake lost, a requeued waiter
-  woken where it went, a waiter leaving and a wake agreeing on it).
+  woken where it went, a waiter leaving and a wake agreeing on it). The
+  protocol's model takes its words with acquire and release, as loom
+  runs sequentially consistent operations in one order of them all,
+  which hides the torn read; controls without the fences, or without
+  a go word's wake, fail the check.
 - **The table of how processes ended** counts those kept, so most looks (a
   parent reaping its child) read no table.
 - **The CPU's features** are asked of the host by the first process after
