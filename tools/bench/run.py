@@ -1867,7 +1867,8 @@ def stalled(name, pids, waited):
               file=sys.stderr, flush=True)
 
 
-def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=False):
+def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=False,
+           jit=False):
     """The figure `cmd` (a browser loading one of PAGES) logs on its
     standard error as "fwe-bench KEY <number>" (Chromium writes a page's
     console there with `--enable-logging=stderr`), then the browser's
@@ -1877,31 +1878,56 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=F
     processes took is logged ([`cpu_by_process`]); with `watch`, where they
     are once it has run `watch` seconds without its figure ([`stalled`]);
     with `profile`, where its processes' time went up to its figure
-    ([`round_profile`]). Fails past LIMIT seconds, or on the page's
-    "fwe-bench error"."""
+    ([`round_profile`]); with `jit` (and `FWE_TIMING` set in `env`), the
+    browser is asked to end (`SIGTERM`) once its figure is in, and each
+    process's count of the code it ran by translation, as it ended, is
+    logged by what the process was. Fails past LIMIT seconds, or on the
+    page's "fwe-bench error"."""
     tracer = round_tracer(name) if profile else None
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                          errors="replace", start_new_session=True, env=env)
     found, tail, ran = [], collections.deque(maxlen=40), collections.Counter()
+    # The figure's line read (or the end of the error output); and each
+    # process's count of its translated code, by host pid.
+    figure, jits = threading.Event(), {}
 
     def read():
         for line in p.stderr:
             tail.append(line)
             ran.update(re.findall(r"timing: backend: (native|vm) ", line))
+            j = re.match(r"\[fwe (\d+)\] timing: exit: JIT code: (.*?) \+\d+us", line)
+            if j:
+                jits[int(j.group(1))] = j.group(2)
             m = re.search(r"fwe-bench (\w+) ([0-9.]+|.*)", line)
-            if m and (m.group(1) == key or m.group(1) == "error"):
+            if not found and m and (m.group(1) == key or m.group(1) == "error"):
                 found.append((m.group(1), m.group(2)))
-                return
+                figure.set()
+                if not jit:
+                    return
+        figure.set()
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
     started = time.monotonic()
     if watch:
-        reader.join(watch)
-        if reader.is_alive():
+        figure.wait(watch)
+        if not figure.is_set():
             stalled(name, processes_of(p, root), watch)
-    reader.join(max(LIMIT - (time.monotonic() - started), 0))
+    figure.wait(max(LIMIT - (time.monotonic() - started), 0))
     pids = processes_of(p, root)
+    if jit and found and found[0][0] == key:
+        kinds = {pid: what for pid, what, _ in browser_processes(pids)}
+        try:
+            os.kill(p.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        # (The error output ends when every process holding it has.)
+        reader.join(60)
+        for pid, counts in sorted(jits.items(), key=lambda kv: kinds.get(kv[0], "~")):
+            print(f"{name}: {kinds.get(pid, 'a process')} ({pid}), the code it ran by "
+                  f"translation: {counts}", flush=True)
+        if not jits:
+            print(f"{name}: no process said what it ran by translation as it ended", flush=True)
     if side and found and found[0][0] == key:
         cpu_by_process(name, side, float(found[0][1]), pids)
     if tracer:
@@ -1942,14 +1968,17 @@ def browsers(a, fwe, results):
     # Each fwe round's time from its start to its figure, by row.
     walls = collections.defaultdict(list)
 
-    def chromium(page, key, name, env=None, watch=None, profile=False):
+    def chromium(page, key, name, env=None, watch=None, profile=False, jit=False):
         n = next(runs)
         cmd = fwe + ["--root", root, os.path.join(root, "usr/bin/chromium")] + switches + [
             f"--user-data-dir=/tmp/fwe-bench-{n}", f"file:///tmp/fwe-pages/{page}"]
         start = time.monotonic()
         figure = logged(cmd, key, name, env=env or linux_env(), root=root, side="fwe",
-                        watch=watch, profile=profile)
-        walls[name].append(time.monotonic() - start)
+                        watch=watch, profile=profile, jit=jit)
+        if not jit:
+            # (The round whose translations are counted runs on until its
+            # processes end.)
+            walls[name].append(time.monotonic() - start)
         return figure
 
     def chrome_mac(page, key, name):
@@ -1961,7 +1990,8 @@ def browsers(a, fwe, results):
     for row, page, key in (("Chromium page load (ms)", "load.html", "load"),
                            ("Chromium video frame (ms)", "frames.html", "frame")):
         # A first run, which also prepares the browser's code: the backends.
-        _, results[BACKEND][row] = chromium(page, key, row, linux_env(FWE_TIMING="1"))
+        _, results[BACKEND][row] = chromium(page, key, row, linux_env(FWE_TIMING="1"),
+                                            jit=True)
         ours[row], theirs[row] = rounds_in_turn(
             row, lambda page=page, key=key, row=row: chromium(page, key, row)[0],
             lambda page=page, key=key, row=row: chrome_mac(page, key, row),
