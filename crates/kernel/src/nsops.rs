@@ -554,7 +554,6 @@ impl<P: Platform> Kernel<P> {
             &t.line,
             &t.inherit,
             &t.dirs,
-            &crate::maps::snapshot(),
             self.fs_opt().map_or(&[], |fs| fs.auxv()),
             from,
             &crate::syscalls::own_limits(),
@@ -596,14 +595,7 @@ impl<P: Platform> Kernel<P> {
         }
         if let Some(c) = forked.filter(|_| t.child_writes.is_none()) {
             // It starts in this process's cgroup, in its namespaces.
-            crate::procreg::forked(
-                c,
-                t.dirs.clone(),
-                &t.line,
-                &t.inherit,
-                crate::maps::snapshot(),
-                t.cgroup.as_deref(),
-            );
+            crate::procreg::forked(c, t.dirs.clone(), &t.line, &t.inherit, t.cgroup.as_deref());
             // It holds this process's session keyring.
         }
         if let Some(c) = forked.filter(|_| t.child_writes.is_some() && !t.written.get()) {
@@ -649,21 +641,10 @@ impl<P: Platform> Kernel<P> {
     fn own_record(&self, t: &ForkNs) {
         let auxv = || self.fs_opt().map(|fs| fs.auxv().to_vec()).unwrap_or_default();
         match &t.child_writes {
-            Some(from) => crate::procreg::own_whole(
-                &t.line,
-                &t.inherit,
-                t.dirs.clone(),
-                crate::maps::forked(),
-                &auxv(),
-                from,
-            ),
-            None => crate::procreg::own_line(
-                &t.line,
-                &t.inherit,
-                t.dirs.clone(),
-                crate::maps::forked(),
-                &auxv(),
-            ),
+            Some(from) => {
+                crate::procreg::own_whole(&t.line, &t.inherit, t.dirs.clone(), &auxv(), from)
+            }
+            None => crate::procreg::own_line(&t.line, &t.inherit, t.dirs.clone(), &auxv()),
         }
     }
 

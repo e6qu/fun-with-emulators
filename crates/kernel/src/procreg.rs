@@ -77,10 +77,6 @@ pub struct ProcRecord {
     /// Its scheduling policy and attributes ([`crate::sched`]), which its
     /// children inherit.
     pub sched: Sched,
-    /// Its mappings as they were when it was forked, until it publishes
-    /// its own (see [`crate::maps::publish`]): what a fork child inherits,
-    /// recorded with the record it writes anyway.
-    pub maps: Vec<u8>,
     /// Its main thread's timer slack and the default a slack of 0 restores
     /// (`PR_SET_TIMERSLACK`, `/proc/<pid>/timerslack_ns`), in nanoseconds.
     pub slack: (u64, u64),
@@ -408,7 +404,6 @@ fn encode(r: &ProcRecord) -> Vec<u8> {
         limits: &r.limits,
         nice: r.nice,
         sched: r.sched,
-        maps: &r.maps,
         slack: r.slack,
         execed: r.execed,
         auxv: &r.auxv,
@@ -444,7 +439,6 @@ struct Fields<'a> {
     limits: &'a [(u32, u64, u64)],
     nice: i32,
     sched: Sched,
-    maps: &'a [u8],
     slack: (u64, u64),
     execed: bool,
     auxv: &'a [u8],
@@ -493,7 +487,6 @@ fn encode_fields(r: &Fields) -> Vec<u8> {
     }
     e.i32(r.nice);
     r.sched.encode(&mut e);
-    e.bytes(r.maps);
     e.u64(r.slack.0);
     e.u64(r.slack.1);
     e.bool(r.execed);
@@ -699,7 +692,6 @@ fn decode(bytes: &[u8]) -> Option<ProcRecord> {
     let limits = (0..n).map(|_| (d.u32(), d.u64(), d.u64())).collect();
     let nice = d.i32();
     let sched = Sched::decode(&mut d);
-    let maps = d.bytes();
     let slack = (d.u64(), d.u64());
     let execed = d.bool();
     let auxv = d.bytes();
@@ -732,7 +724,6 @@ fn decode(bytes: &[u8]) -> Option<ProcRecord> {
         limits,
         nice,
         sched,
-        maps,
         slack,
         execed,
         auxv,
@@ -1001,7 +992,6 @@ fn fresh(pid: HostPid, start: u64) -> ProcRecord {
         // As the host started it (`nice fwe ...`).
         nice: crate::host::nice_of(pid),
         sched: Sched::default(),
-        maps: Vec::new(),
         slack: (crate::thread::DEFAULT_SLACK, crate::thread::DEFAULT_SLACK),
         execed: false,
         auxv: Vec::new(),
@@ -1281,19 +1271,19 @@ fn apply(r: &mut ProcRecord, i: &Inherit) {
 /// `cgroup`, from `CLONE_INTO_CGROUP`), in the namespaces `ns`, with the
 /// line of ancestors and bound of `line` ([`child_line`]), what it
 /// inherits (`inherit`, unless the child has written it already, see
-/// [`own_line`]) and this process's mappings `maps` (see
-/// [`crate::maps::forked`]).
+/// [`own_line`]) and this process's mappings as the child's until it
+/// publishes its own ([`crate::maps::publish_as`]).
 pub fn forked(
     child: HostPid,
     ns: Vec<Vec<u8>>,
     line: &(Vec<Proc>, Option<Proc>),
     inherit: &Inherit,
-    maps: Vec<u8>,
     cgroup: Option<&[u8]>,
 ) {
     let (comm, cmdline, exe) =
         with_own(|r| (r.comm.clone(), r.cmdline.clone(), r.exe.clone())).unwrap_or_default();
     let cgroup = cgroup.map_or_else(own_cgroup, <[u8]>::to_vec);
+    let maps = crate::maps::published(start_time(child).unwrap_or(0));
     // What the child has written of itself (its program, namespaces and
     // cgroup) stands: it might have changed it since.
     let _ = change(child, |r| {
@@ -1313,10 +1303,10 @@ pub fn forked(
         (r.lineage, r.bound) = line.clone();
         // An ignored SIGCHLD is inherited, and so is the host's reaping.
         r.autoreap = crate::host::children_reaped_by_host();
-        // Whichever of the two writes first, the child's mappings are there
-        // from the start; the child's own stand.
-        if r.maps.is_empty() {
-            r.maps = maps;
+        // Whichever of the two writes first, under the record's lock, the
+        // child's mappings are there from the start; the child's own stand.
+        if !child_wrote {
+            crate::maps::publish_as(child, &maps);
         }
     });
 }
@@ -1557,25 +1547,26 @@ pub fn load_line(d: &mut Dec) -> (Vec<Proc>, Option<Proc>) {
 
 /// This process (just forked) has the line of ancestors and bound `line`,
 /// what it inherited of its parent's record (`inherit`), the namespaces
-/// `ns` it starts in, the auxiliary vector `auxv` of the program it runs,
-/// and the mappings `maps` it inherited (see
-/// [`crate::maps::forked`]): written by the child first, so it reads its
-/// own from the start, and the parent's later write ([`forked`]) keeps
+/// `ns` it starts in and the auxiliary vector `auxv` of the program it
+/// runs, with the mappings it inherited published
+/// ([`crate::maps::publish_as`]): written by the child first, so it reads
+/// its own from the start, and the parent's later write ([`forked`]) keeps
 /// what it changed since (a namespace it unshared, say).
 pub fn own_line(
     line: &(Vec<Proc>, Option<Proc>),
     inherit: &Inherit,
     ns: Vec<Vec<u8>>,
-    maps: Vec<u8>,
     auxv: &[u8],
 ) {
-    let _ = change(me(), |r| {
+    let me = me();
+    let maps = crate::maps::published(start_time(me).unwrap_or(0));
+    let _ = change(me, |r| {
         if r.lineage.is_empty() {
             apply(r, inherit);
             r.ns = ns;
         }
         (r.lineage, r.bound) = line.clone();
-        r.maps = maps;
+        crate::maps::publish_as(me, &maps);
         // The program its parent runs, which it runs too until it execs.
         r.auxv = auxv.to_vec();
     });
@@ -1615,11 +1606,15 @@ pub fn own_whole(
     line: &(Vec<Proc>, Option<Proc>),
     inherit: &Inherit,
     ns: Vec<Vec<u8>>,
-    maps: Vec<u8>,
     auxv: &[u8],
     from: &FromParent,
 ) {
-    let _ = change(me(), |r| fill_child(r, line, inherit, ns, maps, auxv, from));
+    let me = me();
+    let maps = crate::maps::published(start_time(me).unwrap_or(0));
+    let _ = change(me, |r| {
+        crate::maps::publish_as(me, &maps);
+        fill_child(r, line, inherit, ns, auxv, from);
+    });
 }
 
 /// What [`own_whole`] writes into a child's record `r`.
@@ -1628,7 +1623,6 @@ fn fill_child(
     line: &(Vec<Proc>, Option<Proc>),
     inherit: &Inherit,
     ns: Vec<Vec<u8>>,
-    maps: Vec<u8>,
     auxv: &[u8],
     from: &FromParent,
 ) {
@@ -1644,7 +1638,6 @@ fn fill_child(
     }
     (r.lineage, r.bound) = line.clone();
     r.autoreap = from.autoreap;
-    r.maps = maps;
     r.auxv = auxv.to_vec();
 }
 
@@ -1667,7 +1660,6 @@ impl Prepared {
         line: &(Vec<Proc>, Option<Proc>),
         inherit: &Inherit,
         ns: &[Vec<u8>],
-        maps: &[u8],
         auxv: &[u8],
         from: &FromParent,
         rlimits: &[(u32, u64, u64)],
@@ -1706,7 +1698,6 @@ impl Prepared {
             limits: &[],
             nice,
             sched,
-            maps,
             slack,
             execed: false,
             auxv,
@@ -1723,12 +1714,15 @@ impl Prepared {
 /// (patched in: a record begins with it, [`encode`]), unless a record of
 /// it with that start time is there already.
 fn write_prepared(pid: HostPid, prepared: &mut Prepared) -> bool {
-    let Some(start) = start_time(pid) else { return false };
+    let Some(started) = start_time(pid) else { return false };
+    // Its mappings, this process's, there before its record is.
+    let maps = crate::maps::published(started);
     let Some(held) = crate::procstore::lock(pid) else { return false };
-    let start = start.to_le_bytes();
+    let start = started.to_le_bytes();
     if crate::procstore::record_head::<8>(pid) == Some(start) {
         return false;
     }
+    crate::maps::publish_as(pid, &maps);
     prepared.0[..8].copy_from_slice(&start);
     crate::procstore::put(&held, pid, &prepared.0);
     crate::procstore::set_task_user(pid, prepared.1);
@@ -2301,11 +2295,10 @@ mod tests {
             };
             let line = (vec![(me, 11), (HostPid::new(1).unwrap(), 1)], Some((me, 11)));
             let ns = vec![b"/s/v1-pid-2".to_vec(), b"/s/v1-mnt-3".to_vec()];
-            let (maps, auxv, rlimits) =
-                (b"maps".to_vec(), b"auxv".to_vec(), vec![(7, 3, 4), (9, 5, 6)]);
-            let prepared = Prepared::of(&line, &inherit, &ns, &maps, &auxv, &from, &rlimits);
+            let (auxv, rlimits) = (b"auxv".to_vec(), vec![(7, 3, 4), (9, 5, 6)]);
+            let prepared = Prepared::of(&line, &inherit, &ns, &auxv, &from, &rlimits);
             let mut r = fresh(me, 0);
-            fill_child(&mut r, &line, &inherit, ns, maps, &auxv, &from);
+            fill_child(&mut r, &line, &inherit, ns, &auxv, &from);
             r.rlimits = rlimits;
             assert_eq!(prepared.0, encode(&r));
             assert_eq!(prepared.1, r.ids[0]);

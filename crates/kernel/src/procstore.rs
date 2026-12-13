@@ -1542,8 +1542,9 @@ pub fn put_own(kind: Kind, bytes: Option<&[u8]>) {
     put_of(kind, crate::host::pid(), bytes);
 }
 
-/// In a parent, its child `pid`, just forked and waiting to go on (so
-/// writing nothing itself): its entry of `kind` holds `bytes`.
+/// In a parent, its child `pid`: its entry of `kind` holds `bytes`.
+/// Written while the child waits to go on (so writing nothing itself), or
+/// for an entry the child writes only under a lock the parent holds.
 pub fn put_for(kind: Kind, pid: HostPid, bytes: &[u8]) {
     put_of(kind, pid, Some(bytes));
 }

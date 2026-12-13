@@ -944,19 +944,11 @@ pub fn close_for_exit() {
 /// ([`crate::procstore`]) for `/proc/<pid>/maps`.
 pub(crate) static OUTBOX: Mutex<()> = Mutex::new(());
 
-/// This process's mappings encoded as [`publish`] publishes them.
-pub fn snapshot() -> Vec<u8> {
-    let mut e = crate::snapshot::Enc::with_capacity(LAST_SIZE.load(Relaxed));
-    snapshot_into(&mut e);
-    let bytes = e.into_bytes();
-    LAST_SIZE.store(bytes.len(), Relaxed);
-    bytes
-}
-
 /// The size of the mappings last encoded: room to encode them again in.
 static LAST_SIZE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// [`snapshot`], written into `e`.
+/// This process's mappings encoded as [`publish`] publishes them, written
+/// into `e`.
 fn snapshot_into(e: &mut crate::snapshot::Enc) {
     // The host's view first: its lock comes before the record's.
     let tracked = crate::mm::tracked();
@@ -982,11 +974,31 @@ fn snapshot_into(e: &mut crate::snapshot::Enc) {
     }
 }
 
-/// In a fork child: its mappings, which are its parent's, for the record
-/// it writes as it starts (see [`crate::procreg::own_line`]). It publishes
-/// its own only once they change.
-pub fn forked() -> Vec<u8> {
-    snapshot()
+/// Mappings [`published`] as host process `pid`'s: a fork child's, which
+/// are its parent's, as it or its parent writes its record
+/// ([`crate::procreg::own_line`], [`crate::procreg::forked`]), until it
+/// publishes its own once they change. Under the child's record's lock, so
+/// the parent's never replaces the child's own; encoded before it is
+/// taken, as the mappings' locks come first.
+pub fn publish_as(pid: crate::ids::HostPid, body: &[u8]) {
+    if pid == crate::host::pid() {
+        crate::procstore::put_own(crate::procstore::Kind::Maps, Some(body));
+    } else {
+        crate::procstore::put_for(crate::procstore::Kind::Maps, pid, body);
+    }
+}
+
+/// This process's mappings as published: prefixed with the start time
+/// `start` of the process they are published as, which a reader tells
+/// them from an earlier process's of the same pid by (one killed before it
+/// could take its own away).
+pub fn published(start: u64) -> Vec<u8> {
+    let mut e = crate::snapshot::Enc::with_capacity(8 + LAST_SIZE.load(Relaxed));
+    e.u64(start);
+    snapshot_into(&mut e);
+    let body = e.into_bytes();
+    LAST_SIZE.store(body.len(), Relaxed);
+    body
 }
 
 /// The mappings changed since they were last published.
@@ -1040,15 +1052,7 @@ pub fn flush() {
 
 /// Publish this process's mappings for other processes to read now.
 pub fn publish_now() {
-    // Prefixed with the process's start time: a reader tells them from an
-    // earlier process's of the same pid that was killed before it could
-    // take its own away.
-    let me = crate::host::pid();
-    let mut e = crate::snapshot::Enc::with_capacity(8 + LAST_SIZE.load(Relaxed));
-    e.u64(crate::procreg::start_time(me).unwrap_or(0));
-    snapshot_into(&mut e);
-    let body = e.into_bytes();
-    LAST_SIZE.store(body.len(), Relaxed);
+    let body = published(crate::procreg::start_time(crate::host::pid()).unwrap_or(0));
     let _turn = OUTBOX.lock().unwrap_or_else(|e| e.into_inner());
     if ENDED.load(std::sync::atomic::Ordering::SeqCst) {
         return;
@@ -1056,7 +1060,7 @@ pub fn publish_now() {
     crate::procstore::put_own(crate::procstore::Kind::Maps, Some(&body));
 }
 
-/// What [`snapshot`] encoded.
+/// What [`snapshot_into`] encoded.
 fn decode_published(body: &[u8]) -> Option<Published> {
     let mut d = crate::snapshot::Dec::new(body);
     let record = Record::decode(&mut d);
@@ -1084,18 +1088,11 @@ pub fn mapped_bytes(pid: crate::ids::HostPid) -> Option<u64> {
 /// The mappings host process `pid` published, if it is a process of
 /// fwe's that has.
 pub fn of_process(pid: crate::ids::HostPid) -> Option<Published> {
-    let published = crate::procstore::get_of(crate::procstore::Kind::Maps, pid).filter(|b| {
+    let body = crate::procstore::get_of(crate::procstore::Kind::Maps, pid).filter(|b| {
         b.get(..8).map(|s| u64::from_le_bytes(s.try_into().unwrap()))
             == crate::procreg::start_time(pid)
-    });
-    match published {
-        Some(body) => decode_published(&body[8..]),
-        None => {
-            // None published yet: what it was forked with.
-            let r = crate::procreg::read(pid)?;
-            (!r.maps.is_empty()).then(|| decode_published(&r.maps)).flatten()
-        }
-    }
+    })?;
+    decode_published(&body[8..])
 }
 
 /// What the listing shows of each mapping beyond its line (`smaps`).
