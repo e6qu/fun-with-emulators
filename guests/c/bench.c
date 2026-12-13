@@ -6,12 +6,20 @@
  *                        value); nanoseconds per call
  *   bench nr K N         N calls of system call number K, no arguments
  *   bench fork N         N fork + _exit + waitpid; prints microseconds each
- *   bench forkparts N    N fork + _exit + waitpid, each timed in parts:
+ *   bench forkparts N [KIND K]...
+ *                        N fork + _exit + waitpid, each timed in parts:
  *                        prints the medians, in microseconds, of the
  *                        parent's fork call, the child's start (from the
  *                        call to the child running), its end and reaping
  *                        (from the child running to the parent's waitpid
- *                        returning) and the whole
+ *                        returning) and the whole; the process first
+ *                        taking on, for each KIND K, what a fork copies
+ *                        and a child's end tears down: shm (a shared
+ *                        memory object of K GiB mapped whole, a page of it
+ *                        written), reserve (K TiB reserved, no access),
+ *                        regions (K regions apart, each a page written),
+ *                        fds (K more descriptors) or dirty (K MiB of
+ *                        private memory written)
  *   bench forkexec N P   N fork + execve(P) + waitpid; microseconds each
  *   bench thread N       N pthread_create + join; microseconds each
  *   bench par OP T N     T threads at once, each N calls of OP (getppid,
@@ -1127,6 +1135,68 @@ static double median(double *v, long n) {
     return v[n / 2];
 }
 
+/* What `bench forkparts N KIND K...` takes on before it forks: the KIND K
+ * pairs of the COUNT words at LOAD. Whether all were. */
+static int fork_load(char **load, int count) {
+    long page = sysconf(_SC_PAGESIZE);
+    for (int i = 0; i + 1 < count; i += 2) {
+        long k = atol(load[i + 1]);
+        if (strcmp(load[i], "shm") == 0) {
+            char name[64];
+            snprintf(name, sizeof name, "/bench-fork-%d-%d", (int)getpid(), i);
+            int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+            if (fd < 0) {
+                return 1;
+            }
+            shm_unlink(name);
+            size_t len = (size_t)k << 30;
+            char *p = ftruncate(fd, (off_t)len) == 0
+                          ? mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
+                          : MAP_FAILED;
+            close(fd);
+            if (p == MAP_FAILED) {
+                return 1;
+            }
+            p[0] = 1;
+        } else if (strcmp(load[i], "reserve") == 0) {
+            if (mmap(NULL, (size_t)k << 40, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1,
+                     0) == MAP_FAILED) {
+                return 1;
+            }
+        } else if (strcmp(load[i], "regions") == 0) {
+            /* Every other page read-only: K regions the host cannot join. */
+            char *p = mmap(NULL, 2 * k * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (p == MAP_FAILED) {
+                return 1;
+            }
+            for (long j = 0; j < 2 * k; j++) {
+                p[j * page] = 1;
+            }
+            for (long j = 0; j < k; j++) {
+                if (mprotect(p + (2 * j + 1) * page, page, PROT_READ) != 0) {
+                    return 1;
+                }
+            }
+        } else if (strcmp(load[i], "fds") == 0) {
+            for (long j = 0; j < k; j++) {
+                if (dup(1) < 0) {
+                    return 1;
+                }
+            }
+        } else if (strcmp(load[i], "dirty") == 0) {
+            size_t len = (size_t)k << 20;
+            char *p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (p == MAP_FAILED) {
+                return 1;
+            }
+            memset(p, 1, len);
+        } else {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* `bench forkparts N`: N forks timed in parts, the child's time read in
  * memory both processes share. */
 static int fork_parts(long n) {
@@ -1202,7 +1272,7 @@ int main(int argc, char **argv) {
         }
         printf("%.1f\n", (now_ns() - start) / n / 1e3);
     } else if (strcmp(argv[1], "forkparts") == 0) {
-        if (fork_parts(n) != 0) {
+        if (fork_load(argv + 3, argc > 3 ? argc - 3 : 0) != 0 || fork_parts(n) != 0) {
             return 1;
         }
     } else if (strcmp(argv[1], "container") == 0 && argc > 4) {

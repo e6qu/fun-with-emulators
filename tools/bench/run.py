@@ -1088,6 +1088,7 @@ def macos(a):
     phases("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
     fork_parts("fork+exit+wait (micro)", fwe + [a.bench, "forkparts", "300"],
                [a.native, "forkparts", "300"])
+    fork_costs("fork+exit+wait (micro)", [a.native])
     fork_timeline("fork+exit+wait (micro)", fwe + [a.bench, "fork", "60"])
     fork_timeline("fork+exit+wait (micro) natively", [a.native, "fork", "60"],
                   execname=os.path.basename(a.native)[:16])
@@ -3310,18 +3311,54 @@ def fork_parts(name, cmd, native):
                       for i, part in enumerate(parts)), file=sys.stderr)
 
 
+def fork_costs(name, native):
+    """What each part of what an fwe process holds costs a fork natively
+    (`native`, `bench forkparts` with a load taken on first): the native
+    process alone, then with fwe's shared memory (its file stores' arenas,
+    8 GiB), its room (124 TiB reserved, no access), 64 regions more, 64
+    descriptors more, or 2 MiB more written, each part's median of three
+    runs and its difference from the process alone. Which of them makes
+    an fwe child's start and end cost more than a native one's, macOS's
+    work in its fork and in its teardown. For reading only: a failure is
+    said and the run goes on."""
+    parts = ("the parent's fork call", "the child's start", "its end and reaping", "the whole")
+    loads = (("alone", []), ("8 GiB shared", ["shm", "8"]), ("124 TiB reserved", ["reserve", "124"]),
+             ("64 regions", ["regions", "64"]), ("64 descriptors", ["fds", "64"]),
+             ("2 MiB written", ["dirty", "2"]))
+    got = {}
+    for load, words in loads:
+        runs = []
+        for _ in range(3):
+            r = subprocess.run(native + ["forkparts", "300"] + words, capture_output=True, text=True,
+                               errors="replace", timeout=300)
+            each = r.stdout.split()
+            if r.returncode != 0 or len(each) != len(parts):
+                print(f"{name}: a fork with {load} not measured: {r.returncode} "
+                      f"{(r.stdout + r.stderr).strip()[-300:]}", file=sys.stderr)
+                return
+            runs.append([float(x) for x in each])
+        got[load] = [statistics.median(r[i] for r in runs) for i in range(len(parts))]
+    alone = got["alone"]
+    print(f"{name}: what each part of an fwe process costs a fork natively, medians of three runs "
+          "of 300 forks (us, and the difference from the process alone): "
+          + "; ".join(f"{load}: " + ", ".join(
+              f"{part} {v[i]:.0f} ({v[i] - alone[i]:+.0f})" for i, part in enumerate(parts))
+              for load, v in got.items()), file=sys.stderr)
+
+
 def fork_timeline(name, cmd, execname="fwe"):
     """A fork's host events in time (`cmd`, a program that forks children
     that exit at once, under fwe or natively as `execname`), with DTrace:
     the parent's fork call, the child's start (`proc:::start`), each host
-    call and Mach trap the child makes, its exit call, its end in the
-    host's kernel (`proc:::exit`: its address space, ports and descriptors
-    gone, the parent told), and the parent's calls until its wait returns
-    the child. The medians of the parts between them, and the fork of the
-    median whole, event by event: whether the time from a child's end to
-    its parent's wait returning is the child's own work, the host's
-    teardown or the parent's wake. For reading only: a failure is said
-    and the run goes on."""
+    call and Mach trap the child makes, its exit call, its exit taken on
+    in the host's kernel (`proc:::exit`, which XNU fires as `exit` begins,
+    before the child's threads, ports, address space and descriptors are
+    torn down and its parent told), and the parent's calls until its wait
+    returns the child. The medians of the parts between them, and the
+    fork of the median whole, event by event: whether the time from a
+    child's exit to its parent's wait returning is the host's teardown or
+    the parent's wake. For reading only: a failure is said and the run
+    goes on."""
     out = trace_file(name, "timeline")
     output = run_output(name, "timeline")
     proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
@@ -3383,7 +3420,9 @@ def fork_timeline(name, cmd, execname="fwe"):
         print(f"{name}: no fork's timeline traced: {said.strip()[-500:]}", file=sys.stderr)
         return
     parts = (("the child's start", 1, 2), ("its run to its exit call", 2, 3),
-             ("its end in the kernel", 3, 4), ("from its end to the parent's wait returning", 4, 5),
+             ("its exit taken on", 3, 4),
+             ("from then to the parent's wait returning (the host's teardown, the parent's wake)",
+              4, 5),
              ("the whole", 1, 5))
     print(f"{name}: a fork's host events, medians of {len(forks)} forks (us): "
           + "; ".join(f"{part} {statistics.median((f[b] - f[a]) / 1e3 for f in forks):.0f}"
@@ -3393,7 +3432,7 @@ def fork_timeline(name, cmd, execname="fwe"):
     pid, called, start, _, end, reaped = forks[len(forks) // 2]
     events = [(called, "parent: fork"), (start, "child starts")]
     events += [(t, f"child: {c}") for t, c in kids[pid]["calls"]]
-    events += [(end, "child ends")]
+    events += [(end, "child's exit taken on")]
     events += [(t, f"parent {tid}: {c}") for t, tid, c, _ in parent
                if called < t <= reaped and c != "fork"]
     events.sort()

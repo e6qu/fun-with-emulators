@@ -65,7 +65,8 @@ jobs:
 
   # The lock-free protocols checked by loom against every order their
   # threads' steps can take (the code fwe runs, on the checker's atomics:
-  # crates/kernel/src/procstore/chain.rs and go.rs, futex.rs).
+  # crates/kernel/src/procstore/chain.rs and go.rs, futex.rs; the JIT's
+  # lookup tables, crates/kernel/src/jittable.rs, with its lookups modelled).
   models:
     name: Model checks (Linux)
     runs-on: ubuntu-latest

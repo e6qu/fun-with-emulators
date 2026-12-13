@@ -65,6 +65,7 @@ pub mod ids;
 pub mod inject;
 pub mod inotify;
 pub mod ipcops;
+pub mod jittable;
 mod kept;
 pub mod keycrypto;
 pub mod keylock;

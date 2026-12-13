@@ -210,29 +210,30 @@ flowchart TD
   it.
   - An address goes in the entry its bits 2 to 21 pick, its earlier
     holder moving to the other entry of that one's 32-byte pair
-    (`jit::publish`), where a lookup that misses the first looks next: two
-    targets that pick one entry do not push each other out at every turn.
+    (`jittable::publish_in`), where a lookup that misses the first looks
+    next: two targets that pick one entry do not push each other out at
+    every turn.
   - A target outside run-time code (a library's) gets translation 0; a
     dropped entry is cleared.
-- **The near table** (`jit::NEAR`, at 2^46) has one entry for each 64
-  bytes of the program's code, which keeps the entries of thousands of
+- **The near table** (`jittable::NEAR`, at 2^46) has one entry for each
+  64 bytes of the program's code, which keeps the entries of thousands of
   functions in the data cache; the full table, an entry for each
   instruction, cannot, and the branch through a register waits for that
   read. It is laid out alike, an address's entry picked by its bits 6 to
-  19, with its bits 0 to 5 as the index's top six (`jit::near_entry`,
+  19, with its bits 0 to 5 as the index's top six (`jittable::near_entry`,
   `jit::near_look`, three instructions from the target): functions 64
   bytes apart have entries side by side, and a switch's cases close
   together have their own. It holds the translation of the address there
   published last. Indirect branches look in it first; the return tail
   and call sites' stubs look in the full table alone.
-- **The table of returns** (`jit::RETS`, at 2^45 + 2^44) is laid out as
-  the table of translations: a call's return address and the words after
-  its `bl`, published and dropped with the block that holds the call. A
-  return through `x30` holds only its first look; its miss goes on in the
-  return tail its chunk keeps after the exit stub (`jit::tail`, the asm
-  label `TAIL`): the pair's other entry, the table of translations, the
-  return made as it is to code not translated, and the way into fwe,
-  which `jit::exit` takes as a return. A thread stopped in the tail is as
+- **The table of returns** (`jittable::RETS`, at 2^45 + 2^44) is laid
+  out as the table of translations: a call's return address and the
+  words after its `bl`, published and dropped with the block that holds
+  the call. A return through `x30` holds only its first look; its miss
+  goes on in the return tail its chunk keeps after the exit stub
+  (`jit::tail`, the asm label `TAIL`): the pair's other entry, the table
+  of translations, the return made as it is to code not translated, and
+  the way into fwe, which `jit::exit` takes as a return. A thread stopped in the tail is as
   at the return's target.
 - **Through `x16`, `x17` or `x18`** (`jit::slot_look`), which the lookup
   takes for itself, the target is in its slot: the lookup reads the
@@ -248,6 +249,17 @@ flowchart TD
   only `x8`, `x9` and `x30`, and HotSpot keeps values in `x16` across
   them).
 - A miss in both tables goes through fwe once and fills the table.
+- **Checked:** the tables' writes, apart from where the tables are
+  (`fwe_kernel::jittable`), are model-checked with loom against lookups
+  modelled as their words run. A lookup enters only its own target's
+  translation as entries are published, moved and cleared. A thread told
+  of code another changed and invalidated does not run it old. A thread
+  the cache's flush stops anywhere in a lookup enters no room the flush
+  had back, whether its `x18` was zeroed or not. A lookup that reads a
+  pair as an address moves between its entries can miss it (arm64
+  orders neither read before the other), and goes into fwe. Controls (a
+  flush that keeps nothing, a drop from the table but not the near
+  table) fail the check.
 
 ### `x16`, `x17` and `x18`
 

@@ -27,13 +27,12 @@
 //!   address in `x30`, so the stack holds only the program's addresses,
 //!   as its unwinders and stack walkers expect. An indirect branch or
 //!   return looks its target up in a table of translations by program
-//!   address ([`TABLE`]), saving `x16` and `x17` for it: one 16-byte load
-//!   reads an entry's address and translation together (single-copy
-//!   atomic, as the table's writes are), so a match is the target's
-//!   translation. Through `x16` or `x17`, which hold the target as it is
-//!   looked up, the address and translation are read apart, and the
-//!   translation's check (that the target is its own: an entry can be
-//!   taken over as a lookup reads it) comes first. A target that is not
+//!   address ([`TABLE`], [`fwe_kernel::jittable`]), saving `x16` and
+//!   `x17` for it: one 16-byte load reads an entry's address and
+//!   translation together (single-copy atomic, as the table's writes
+//!   are), so a match is the target's translation. Through `x16`, `x17`
+//!   or `x18`, the target is read again from its slot while `x18` keeps
+//!   the translation, then compared with the address. A target that is not
 //!   the program's run-time code (a library's, prepared in place) has 0
 //!   for its translation: the lookup restores `x16` and `x17` and makes
 //!   the program's own branch through its register, so no register
@@ -95,6 +94,7 @@ use crate::asm::{Asm, Field, Label, Pos, STUB, Sec, TAIL};
 use crate::jitcount;
 use crate::rewrite::{self, Site};
 use fwe_kernel::Regs;
+use fwe_kernel::jittable::{self, NEAR, RETS, TABLE, TABLE_SIZE, entry_in};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Mutex;
@@ -269,36 +269,6 @@ pub(crate) fn reserve_table() {
     }
 }
 
-/// The table of translations by program address: at an address an `orr`
-/// can encode (one bit), 2^20 entries of (program address, translation).
-/// An address's entry is the one its bits pick, or the other of the pair
-/// of entries that one is in ([`OTHER`]): two addresses whose entry is the
-/// same, both run often, would each push the other out at every turn, a
-/// way into fwe each time.
-pub const TABLE: u64 = 1 << 45;
-/// The table of returns, laid out as [`TABLE`]: a call's return address,
-/// and the way back into the translation of the call (the words after
-/// its `bl`, where the block goes on), where a return goes with `ret`. The
-/// processor predicts a return to where the last `bl` would have come
-/// back to: found here, it is right, where a `br` to the address the
-/// table of translations gives would be guessed from the branches before
-/// it (a return to one of many callers, as a tree walk's, missed most
-/// times).
-pub const RETS: u64 = TABLE | 1 << 44;
-/// The near table, a lookup's first look: laid out as [`TABLE`], but an
-/// address's entry picked by its bits 6 to 19, its bits 0 to 5 the
-/// index's top ([`near_entry`]), holding a translation only, the one
-/// of an address there published last. Targets a lookup goes to that are
-/// far apart in the program, as functions are, have their entries close
-/// together: the entries of thousands of them stay in the data cache,
-/// where the table's (one for each instruction of the program's) would
-/// not, and the branch through a register waits for that read. Targets
-/// close together (a switch's cases) have entries far apart. A target the
-/// near table does not hold is looked for in the table.
-pub const NEAR: u64 = 1 << 46;
-const TABLE_BITS: u32 = 20;
-const TABLE_SIZE: u64 = 16 << TABLE_BITS;
-
 // Encodings of the lookup sequence and the stubs.
 /// `mrs x18, tpidrro_el0`: a save's first word ([`save_words`]).
 const SAVE: u32 = rewrite::TSD18[0];
@@ -438,7 +408,7 @@ const fn index_of(n: u32) -> u32 {
     0xd342_5411 | (n << 5)
 }
 
-/// The near table's entry ([`near_entry`]) of the address in `x<n>`,
+/// The near table's entry ([`jittable::near_entry`]) of the address in `x<n>`,
 /// into `x17`: the table's address into `x16` (`movz x16, #0x4000, lsl
 /// #32`, apart from the target, so the processor makes it early); `ubfx
 /// x17, x<n>, #6, #16`; `bfi x17, x<n>, #14, #6` (its bits 0 to 5 at the
@@ -1479,16 +1449,9 @@ fn code_page() -> u64 {
     if crate::small::active() { crate::small::PART } else { page_size() }
 }
 
-/// The table entry program address `g`'s bits pick: its key (an
-/// address) and value (a translation's lookup entry, or 0), 16 bytes
-/// aligned. `g` is there or in the other entry of the pair ([`OTHER`]).
+/// The table entry program address `g`'s bits pick ([`TABLE`]).
 fn entry(g: u64) -> u64 {
     entry_in(TABLE, g)
-}
-
-/// [`entry`] in `table` ([`TABLE`] or [`RETS`]).
-fn entry_in(table: u64, g: u64) -> u64 {
-    table | (((g >> 2) & ((1 << TABLE_BITS) - 1)) << 4)
 }
 
 /// Entry `e` as it is: key and value read at once (a 16-byte aligned
@@ -1515,10 +1478,21 @@ fn write_entry(e: u64, key: u64, value: u64) {
     }
 }
 
+/// The tables as translated code reads them: this process's.
+struct Live;
+
+impl jittable::Entries for Live {
+    fn read(&self, e: u64) -> (u64, u64) {
+        read_entry(e)
+    }
+    fn write(&self, e: u64, key: u64, value: u64) {
+        write_entry(e, key, value)
+    }
+}
+
 /// The entry of `table` that holds `g`, if one of its pair does.
 fn holding(table: u64, g: u64) -> Option<u64> {
-    let e = entry_in(table, g);
-    [e, e ^ 16].into_iter().find(|&e| read_entry(e).0 == g)
+    jittable::holding(&Live, table, g)
 }
 
 /// The value of an entry for the translation at `t`: its saved entry; 0
@@ -1527,59 +1501,15 @@ fn looked_up(t: u64) -> u64 {
     if t == 0 { 0 } else { t + 4 * ENTRY_AT as u64 }
 }
 
-/// Make `g`'s entry say translation `t` (0: code not translated): the
-/// one that holds it, else the one its bits pick, whose address moves to
-/// the other of the pair (a lookup looks there first: the address wanted
-/// last stays where it is found soonest). Under [`STATE`]'s lock: one
-/// writer, and a lookup reads an entry whole, so it finds either address
-/// in one of them as they move.
+/// Make `g`'s entry say translation `t` (0: code not translated), and a
+/// translation's near one ([`jittable::publish`]). Under [`STATE`]'s lock.
 fn publish(g: u64, t: u64) {
-    publish_in(TABLE, g, looked_up(t));
-    // A translation's, in the near table too, in place of whatever address
-    // there it held.
-    if t != 0 {
-        write_entry(near_entry(g), g, looked_up(t));
-    }
+    jittable::publish(&Live, g, looked_up(t));
 }
 
 /// Clear `g`'s entry if it says translation `t`, and its near one.
 fn unpublish(g: u64, t: u64) {
-    unpublish_in(TABLE, g, looked_up(t));
-    let e = near_entry(g);
-    if t != 0 && read_entry(e) == (g, looked_up(t)) {
-        write_entry(e, 0, 0);
-    }
-}
-
-/// `g`'s entry in the near table ([`NEAR`]): its bits 6 to 19 the index's
-/// 0 to 13, its bits 0 to 5 the index's 14 to 19 ([`near_look`]).
-fn near_entry(g: u64) -> u64 {
-    NEAR | ((((g >> 6) & 0x3fff) | ((g & 0x3f) << 14)) << 4)
-}
-
-/// [`publish`] in `table`: `g`'s entry says `value`.
-fn publish_in(table: u64, g: u64, value: u64) {
-    let first = entry_in(table, g);
-    let e = match holding(table, g) {
-        Some(e) => e,
-        None => {
-            let (k, v) = read_entry(first);
-            if k != 0 {
-                write_entry(first ^ 16, k, v);
-            }
-            first
-        }
-    };
-    write_entry(e, g, value);
-}
-
-/// [`unpublish`] in `table`: `g`'s entry cleared if it says `value`.
-fn unpublish_in(table: u64, g: u64, value: u64) {
-    if let Some(e) = holding(table, g)
-        && read_entry(e).1 == value
-    {
-        write_entry(e, 0, 0);
-    }
+    jittable::unpublish(&Live, g, looked_up(t));
 }
 
 /// Block `b`'s calls' ways back as returns find them ([`RETS`]): each
@@ -1593,7 +1523,7 @@ fn pads(b: &Block) -> impl Iterator<Item = (u64, u64)> + '_ {
 fn publish_block(b: &Block) {
     publish(b.g, b.t);
     for (g, h) in pads(b) {
-        publish_in(RETS, g, h);
+        jittable::publish_in(&Live, RETS, g, h);
     }
 }
 
@@ -1601,7 +1531,7 @@ fn publish_block(b: &Block) {
 fn unpublish_block(b: &Block) {
     unpublish(b.g, b.t);
     for (g, h) in pads(b) {
-        unpublish_in(RETS, g, h);
+        jittable::unpublish_in(&Live, RETS, g, h);
     }
 }
 
@@ -5048,6 +4978,7 @@ fn expansion(site: Site, pc: u64, start: u64, a: &mut Asm<Word>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fwe_kernel::jittable::near_entry;
 
     /// The exit gate's address loads in four words, whatever it is, so a
     /// move rewrites them in place; a call stub carried across one calls
