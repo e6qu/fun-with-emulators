@@ -225,6 +225,58 @@ jobs:
             echo "::endgroup::"
           done
           exit "$status"
+      # The tests that failed on CI, each run many times at once beside the
+      # CPU hogs: a failure one run in twenty shows here, and each line
+      # "N of M failed" is its rate. Each run's output (fwe's trace among
+      # it) is kept in test-traces/again, and a failed one's is shown.
+      - name: Known failures, many runs of each at once
+        if: always()
+        run: |
+          bin=$(cargo test -p fwe --features inject --test guests --no-run --message-format=json \
+            | jq -r 'select(.executable != null) | .executable')
+          logs="$PWD/target/tmp/test-traces/again"
+          mkdir -p "$logs"
+          n=$(sysctl -n hw.ncpu)
+          hogs=()
+          for _ in $(seq "$n"); do yes > /dev/null & hogs+=($!); done
+          trap 'kill "${hogs[@]}" 2>/dev/null || true' EXIT
+          cd crates/fwe
+          status=0
+          while read -r test batches; do
+            failed=0
+            runs=0
+            for b in $(seq "$batches"); do
+              pids=()
+              for i in $(seq 16); do
+                FWE_TIMEOUT_SCALE=4 "$bin" --exact "$test" > "$logs/$test-$b-$i.log" 2>&1 &
+                pids+=($!)
+              done
+              for i in $(seq 16); do
+                runs=$((runs + 1))
+                if ! wait "${pids[$((i - 1))]}"; then
+                  failed=$((failed + 1))
+                  echo "::group::$test, run $b-$i, failed"
+                  cat "$logs/$test-$b-$i.log"
+                  echo "::endgroup::"
+                fi
+              done
+            done
+            echo "$test: $failed of $runs failed"
+            [ "$failed" -eq 0 ] || status=1
+          done <<'EOF'
+          process_signals_and_ends 3
+          exec_replaces_the_address_space 1
+          socket_filters_are_linuxs 1
+          a_listeners_filter_holds_back_the_macs_connections 1
+          processes_share_a_descriptor_table 1
+          tracers_side_by_side_continue_only_their_own_tracees 1
+          gpu_device_across_fork_and_exec 1
+          container_runtime_calls 1
+          an_address_space_keeps_its_waits_and_views_as_it_is_shared 1
+          jit_code_runs_as_the_program_wrote_it 1
+          poll_reports_no_urgent_data_for_pipes_and_sockets 1
+          EOF
+          exit "$status"
       - if: always()
         run: |
           python3 tools/crash-reports.py ~/Library/Logs/DiagnosticReports/fwe*.ips || true
