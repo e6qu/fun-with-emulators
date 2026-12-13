@@ -717,25 +717,67 @@ fn build_guests() -> &'static Path {
                 &asm.join(format!("{name}-pie")),
             );
         }
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut build = Command::new(cargo);
-        build
-            .args(["build", "--release", "--manifest-path"])
-            .arg(repo().join("guests/rust/Cargo.toml"))
-            .arg("--target-dir")
-            .arg(out.join("rust"))
-            // Cargo reads guests/rust/.cargo/config.toml from the working
-            // directory.
-            .current_dir(repo().join("guests/rust"));
-        // Without the outer build's flags or target settings.
-        for (key, _) in std::env::vars() {
-            if key.starts_with("CARGO_") || key == "RUSTFLAGS" || key == "RUSTC_WRAPPER" {
-                build.env_remove(key);
-            }
-        }
-        run_checked(&mut build);
+        cargo_guests(&out.join("rust"), None);
         out
     })
+}
+
+/// Build the Rust guests into target directory `dir` (with `rustflags`
+/// for the config's flags, if given), and give the directory their
+/// programs are run from: one beside `dir` that only this writes, each
+/// program in it taking its place whole ([`made_whole`]). Cargo writes
+/// `release/` anew even where nothing changed (it removes a program and
+/// links it again), so a test process running a guest from there found
+/// it gone as another process's build ran. Builds and the copies they
+/// make are one at a time, under a lock on a file beside `dir`.
+fn cargo_guests(dir: &Path, rustflags: Option<&str>) -> PathBuf {
+    use std::os::fd::AsRawFd;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.with_extension("lock"))
+        .unwrap();
+    // SAFETY: a lock on a file this process holds open, let go as it closes.
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let mut build = Command::new(cargo);
+    build
+        .args(["build", "--release", "--manifest-path"])
+        .arg(repo().join("guests/rust/Cargo.toml"))
+        .arg("--target-dir")
+        .arg(dir)
+        // Cargo reads guests/rust/.cargo/config.toml from the working
+        // directory.
+        .current_dir(repo().join("guests/rust"));
+    // Without the outer build's flags or target settings.
+    for (key, _) in std::env::vars() {
+        if key.starts_with("CARGO_") || key == "RUSTFLAGS" || key == "RUSTC_WRAPPER" {
+            build.env_remove(key);
+        }
+    }
+    if let Some(flags) = rustflags {
+        build.env("RUSTFLAGS", flags);
+    }
+    run_checked(&mut build);
+    let built = dir.join("aarch64-unknown-linux-musl/release");
+    let bin = dir.with_extension("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for src in std::fs::read_dir(repo().join("guests/rust/src/bin")).unwrap() {
+        let src = src.unwrap().path();
+        let name = src.file_stem().expect("a guest's source").to_owned();
+        let program = std::fs::read(built.join(&name)).unwrap();
+        let to = bin.join(&name);
+        if std::fs::read(&to).ok().as_ref() != Some(&program) {
+            made_whole(&to, |part| {
+                std::fs::write(part, &program).unwrap();
+                std::fs::set_permissions(part, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                    .unwrap();
+            });
+        }
+    }
+    drop(lock);
+    bin
 }
 
 fn asm_guest(name: &str) -> PathBuf {
@@ -743,7 +785,7 @@ fn asm_guest(name: &str) -> PathBuf {
 }
 
 fn rust_guest(name: &str) -> PathBuf {
-    build_guests().join("rust/aarch64-unknown-linux-musl/release").join(name)
+    build_guests().join("rust.bin").join(name)
 }
 
 fn fwe(program: &Path, args: &[&str]) -> Output {
@@ -11803,30 +11845,17 @@ fn rust_low_guest(name: &str) -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     let dir = DIR.get_or_init(|| {
         build_guests();
-        let out = out_dir().join("rust-low");
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut build = Command::new(cargo);
-        build
-            .args(["build", "--release", "--manifest-path"])
-            .arg(repo().join("guests/rust/Cargo.toml"))
-            .arg("--target-dir")
-            .arg(&out)
-            .current_dir(repo().join("guests/rust"));
-        for (key, _) in std::env::vars() {
-            if key.starts_with("CARGO_") || key == "RUSTFLAGS" || key == "RUSTC_WRAPPER" {
-                build.env_remove(key);
-            }
-        }
-        // RUSTFLAGS replaces the config's flags, dropping its high image base.
-        build.env(
-            "RUSTFLAGS",
-            "-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static \
-             -C link-arg=--build-id",
-        );
-        run_checked(&mut build);
-        out
+        // RUSTFLAGS replaces the config's flags, dropping its high image
+        // base.
+        cargo_guests(
+            &out_dir().join("rust-low"),
+            Some(
+                "-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static \
+                 -C link-arg=--build-id",
+            ),
+        )
     });
-    dir.join("aarch64-unknown-linux-musl/release").join(name)
+    dir.join(name)
 }
 
 /// Held while one of the big workloads runs (a Debian program suite, natively
