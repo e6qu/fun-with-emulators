@@ -119,8 +119,7 @@ fn locks() -> Vec<&'static dyn ForkLock> {
     // The host's kqueue behind `epoll` (macOS).
     #[cfg(not(target_os = "linux"))]
     v.extend([
-        &epoll::SETS as &'static dyn ForkLock,
-        &epoll::INTEREST,
+        &epoll::INTEREST as &'static dyn ForkLock,
         &epoll::ALIASES,
         &epoll::BPF_WATCHED,
         &epoll::EDGES,
@@ -149,11 +148,11 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &pidns::THREAD_NUMS,
         &sysvipc::ATTACHED,
         &sysvipc::CURRENT,
+        &sysvipc::INITIAL,
         &inotify::INSTANCES,
         &rlimits::LIMITS,
         &seccomp::STATE,
         &creds::ACCESS,
-        &fdtable::NUMBERS,
         &creds::IDENTITY,
         &netns::SUNK,
         &net::CORKED,

@@ -178,7 +178,29 @@ pub(crate) fn root_closed(fd: i32) {
 /// without the kernel lock (a received file port's, [`made_aside`]) until
 /// it is out of the guest's range: the call never closes or replaces
 /// fwe's descriptor in its place.
+// fork: held across a fork by `fdtable::hold`, first.
 pub(crate) static NUMBERS: crate::forklock::ForkRwLock<()> = crate::forklock::ForkRwLock::new(());
+
+/// Run `f` (a fork) holding the guest's descriptor numbers whole
+/// ([`NUMBERS`], see [`crate::fork_locked`]), taken before every other
+/// lock a fork holds, as a call that holds the numbers takes the locks of
+/// the descriptors it closes, duplicates or sends under them, some without
+/// the kernel lock (the Vulkan driver's, a shared table's server); let go in the child as a fork's child lets go of a
+/// lock of its parent's ([`crate::forklock::ForkLock::release_in_child`]).
+pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
+    let taken: Box<dyn std::any::Any> =
+        Box::new(NUMBERS.write().unwrap_or_else(|e| e.into_inner()));
+    let parent = crate::host::pid();
+    let r = f();
+    if crate::host::pid() != parent {
+        crate::forklock::ForkLock::release_in_child(&NUMBERS, taken);
+    } else {
+        drop(taken);
+        // The answers a wake handler put off meanwhile.
+        crate::signote::numbers_let_go();
+    }
+    r
+}
 
 /// Hold the guest's descriptor numbers for a call that closes or replaces
 /// one ([`NUMBERS`]). A wake handler's answer to another process, which

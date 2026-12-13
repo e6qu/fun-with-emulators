@@ -775,8 +775,13 @@ is a host `fork` with the kernel's locks held:
   kernel lock for writing, every registry lock, and the locks threads take
   outside the kernel lock (epoll interest lists, pipe states, the user
   namespace...; `crates/kernel/src/forklock.rs`).
-  - They are taken all at once or not at all, so their order never
-    matters.
+  - The registries' locks are taken in a fixed order, waiting for each:
+    the descriptor numbers first, then the epoll sets, then those of the
+    kinds of file (`fwe_kernel::fork_holding`). The locks threads take
+    outside the kernel lock are then tried all at once, all let go and
+    tried again while any is held. A thread holding one of those MUST NOT
+    wait for a registry's lock: the fork would hold that lock and wait
+    for its own.
   - The child has only the forking thread, so inherits none held by a
     thread it lacks; it clears the kernel lock's reader counters.
   - `RwLock`s among them are replaced in the child rather than unlocked:

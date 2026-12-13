@@ -1794,6 +1794,13 @@ pub fn fork_locked(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
 /// a child of a process with one thread runs none of it.
 #[inline(never)]
 fn fork_holding(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
+    fdtable::hold(|| epoll::hold(|| fork_holding_rest(fork)))
+}
+
+/// [`fork_holding`]'s locks after the descriptor numbers and the epoll
+/// sets.
+#[inline(never)]
+fn fork_holding_rest(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
     reaper::hold(|| {
         signalfd::hold(|| {
             specialfd::hold(|| {

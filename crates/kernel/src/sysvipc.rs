@@ -825,16 +825,27 @@ impl<K: Ord + Clone, V> std::ops::Index<&K> for Tracked<K, V> {
 
 /// The initial IPC namespace's objects. Like Linux's, they last until the
 /// machine restarts: the record is the host boot's.
+/// Held only to look and to set, never while the record is made (which
+/// takes the file store's locks): calls that reach it without the kernel
+/// lock (an X client's shared memory, a mapping's) and a fork take it.
 pub fn initial() -> Option<Arc<Record<Ipc>>> {
-    // fork: taken only under the kernel lock.
-    static INITIAL: Mutex<Option<Arc<Record<Ipc>>>> = Mutex::new(None);
+    let had = INITIAL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if had.is_some() {
+        return had;
+    }
+    let name = format!("ipc-initial-{}", crate::host::boot_time());
+    let made = Record::named(&name, crate::ns::INIT_IPC, Ipc::default).ok().map(Arc::new);
+    // A thread that made it meanwhile: the one made first is kept (both
+    // are the same record of the file store's).
     let mut g = INITIAL.lock().unwrap_or_else(|e| e.into_inner());
     if g.is_none() {
-        let name = format!("ipc-initial-{}", crate::host::boot_time());
-        *g = Record::named(&name, crate::ns::INIT_IPC, Ipc::default).ok().map(Arc::new);
+        *g = made;
     }
     g.clone()
 }
+
+/// [`initial`]'s record, once made.
+pub(crate) static INITIAL: Mutex<Option<Arc<Record<Ipc>>>> = Mutex::new(None);
 
 /// The process's IPC namespace (`None` until it is set: the initial one).
 pub(crate) static CURRENT: crate::firstlock::Mutex<Option<Arc<Record<Ipc>>>> =

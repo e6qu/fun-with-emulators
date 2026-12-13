@@ -504,9 +504,21 @@ pub unsafe fn ctl(epfd: u64, op: u64, fd: u64, event: u64) -> i64 {
 /// as Linux's epoll lock makes them, so an `EPOLL_CTL_MOD` that re-arms an
 /// entry is never undone by the disarming of a report taken before it (a
 /// waiter that re-armed after `EAGAIN` would never be woken). The waits
-/// themselves are made without it.
+/// themselves are made without it. A fork takes it before the locks of
+/// the files a set watches, which are taken under it ([`hold`]).
+// fork: held across a fork by `epoll::hold`.
 #[cfg(not(target_os = "linux"))]
-pub(crate) static SETS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SETS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Run `f` (a fork) holding [`SETS`] (see [`crate::fork_locked`]): taken
+/// before the locks of the kinds of file a set watches (eventfds, ptys,
+/// FIFOs), which the taking of a set's events takes under it without the
+/// kernel lock.
+pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(not(target_os = "linux"))]
+    let _sets = sets();
+    f()
+}
 
 #[cfg(not(target_os = "linux"))]
 fn sets() -> std::sync::MutexGuard<'static, ()> {
