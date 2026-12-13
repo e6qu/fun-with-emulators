@@ -445,7 +445,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             trap::FORKING.store(0, Ordering::SeqCst);
         }
         fwe_kernel::timing::mark(if pid == 0 { "fork: child" } else { "fork: parent" });
-        let e = fwe_kernel::host::last_error();
+        let e = if pid < 0 { fwe_kernel::host::last_error() } else { 0 };
         // The child's pid: in the child, its own namespace's; in the
         // parent, as the parent sees it.
         let shown = if pid == 0 {
@@ -626,8 +626,10 @@ fn fork_with_signals_held(
             crate::forkcopies::child_begins();
         }
         fwe_kernel::timing::mark("fork: host fork returned");
-        // What a failed fork left, kept for the caller across the calls below.
-        let saved = host::last_errno();
+        // What a failed fork left, kept for the caller across the calls
+        // below. (Only there: a fork child's first `errno` would take two
+        // faults, the call's stub and its pointer.)
+        let saved = (pid < 0).then(host::last_errno);
         let mut wrote = false;
         if pid > 0 {
             in_parent(pid);
@@ -640,7 +642,9 @@ fn fork_with_signals_held(
             wrote = fwe_kernel::procstore::wait_to_go(host::pid(), ticket, parent);
             fwe_kernel::timing::mark("fork: child let go");
         }
-        host::set_errno(saved);
+        if let Some(e) = saved {
+            host::set_errno(e);
+        }
         (pid, wrote)
     }
 }
