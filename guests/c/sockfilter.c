@@ -104,6 +104,7 @@ int close(int fd);
 long syscall(long n, ...);
 int clock_gettime(int clock, struct timespec *ts);
 int printf(const char *fmt, ...);
+int dprintf(int fd, const char *fmt, ...);
 int snprintf(char *s, size_t n, const char *fmt, ...);
 int fflush(void *f);
 void *memset(void *s, int c, size_t n);
@@ -572,7 +573,7 @@ static void syn(void) {
            "error %d, accepted %d\n",
            first, again, held, through, at > 1.8 && at < 2.95, get_int(c, SOL_SOCKET, SO_ERROR),
            a >= 0);
-    if (!(at > 1.8 && at < 2.95)) fprintf(stderr, "SYN dropped: writable after %.3f s\n", at);
+    if (!(at > 1.8 && at < 2.95)) dprintf(2, "SYN dropped: writable after %.3f s\n", at);
     fflush(0);
     close(a);
     close(c);
@@ -587,7 +588,7 @@ static void syn(void) {
     /* Not before the second, and not as late as twice it or TCP_SYNCNT's
      * end; the time between allows for a loaded host's late wake. */
     printf("waiting: timed out %d after a second %d\n", timed, waited > 0.8 && waited < 1.95);
-    if (!(waited > 0.8 && waited < 1.95)) fprintf(stderr, "waiting: timed out after %.3f s\n", waited);
+    if (!(waited > 0.8 && waited < 1.95)) dprintf(2, "waiting: timed out after %.3f s\n", waited);
     close(c);
     c = socket(AF_INET, SOCK_STREAM, 0);
     int syncnt = get_int(c, IPPROTO_TCP, TCP_SYNCNT);

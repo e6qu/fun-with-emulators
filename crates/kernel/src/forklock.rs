@@ -187,7 +187,6 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &keys::INHERIT,
         &fs::PREOPENED,
         &maps::OUTBOX,
-        &thread::PUBLISHED,
         &thread::ROBUST,
         &thread::TID_BLOCK_LEFT,
         &crate::vulkan::objects::OBJECTS,

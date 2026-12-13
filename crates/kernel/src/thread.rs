@@ -892,7 +892,8 @@ pub fn published_tids(pid: HostPid) -> Vec<Tid> {
 
 /// Whether this process published its threads ([`publish_tids`]), and
 /// which process that was (a fork child's is its parent's).
-pub(crate) static PUBLISHED: Mutex<i32> = Mutex::new(0);
+// fork: held across a fork by `thread::hold`, before `THREADS`.
+static PUBLISHED: Mutex<i32> = Mutex::new(0);
 
 /// The process is ending: its thread list is written no more.
 static TIDS_ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1716,8 +1717,13 @@ fn own_bits(own: *const Pending) -> u64 {
     }
 }
 
-/// Run `f` holding the thread registry lock (see [`crate::fork_locked`]).
+/// Run `f` holding the thread registry lock (see [`crate::fork_locked`]),
+/// and before it the turn of the thread list's publishers, in the order
+/// [`publish_tids`] takes them: a fork that took the registry first and
+/// waited for the turn would wait for good on a publisher waiting for the
+/// registry.
 pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
+    let _turn = PUBLISHED.lock().unwrap_or_else(|e| e.into_inner());
     let _g = THREADS.lock().unwrap_or_else(|e| e.into_inner());
     f()
 }
