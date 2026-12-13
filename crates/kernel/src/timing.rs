@@ -85,22 +85,32 @@ fn write_mark(name: &str) {
     let pid = crate::host::pid();
     // Made on the stack: a mark allocates nothing, so it writes no page
     // the step it ends would not (the faults it counts are the step's).
-    let mut line = [0u8; 4096];
-    let mut at = std::io::Cursor::new(&mut line[..]);
+    // The name goes out as it is, between them, whatever its length.
     use std::io::Write;
+    let mut head = [0u8; 64];
+    let mut at = std::io::Cursor::new(&mut head[..]);
+    let _ = write!(at, "[fwe {pid}] timing: ");
+    let head_len = at.position() as usize;
     let mut clock = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: a valid out-parameter.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut clock) };
     let at_us = clock.tv_sec as u64 * 1_000_000 + clock.tv_nsec as u64 / 1000;
+    let mut tail = [0u8; 160];
+    let mut at = std::io::Cursor::new(&mut tail[..]);
     let _ = writeln!(
         at,
-        "[fwe {pid}] timing: {name} +{}us ({}us) +{since} faults @{at_us}",
+        " +{}us ({}us) +{since} faults @{at_us}",
         now.saturating_sub(last) / 1000,
         now / 1000
     );
-    let len = at.position() as usize;
-    // SAFETY: a buffer of at least `len` bytes.
-    unsafe { libc::write(2, line.as_ptr().cast(), len) };
+    let tail_len = at.position() as usize;
+    let parts = [
+        libc::iovec { iov_base: head.as_mut_ptr().cast(), iov_len: head_len },
+        libc::iovec { iov_base: name.as_ptr().cast_mut().cast(), iov_len: name.len() },
+        libc::iovec { iov_base: tail.as_mut_ptr().cast(), iov_len: tail_len },
+    ];
+    // SAFETY: three buffers of at least the lengths given, read only.
+    unsafe { libc::writev(2, parts.as_ptr(), parts.len() as libc::c_int) };
 }
 
 /// The page faults this process has taken: those the kernel resolved

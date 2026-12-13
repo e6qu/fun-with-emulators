@@ -1895,7 +1895,7 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=F
         for line in p.stderr:
             tail.append(line)
             ran.update(re.findall(r"timing: backend: (native|vm) ", line))
-            j = re.match(r"\[fwe (\d+)\] timing: exit: JIT code: (.*?) \+\d+us", line)
+            j = re.search(r"\[fwe (\d+)\] timing: exit: JIT code: (.*?) \+\d+us \(", line)
             if j:
                 jits[int(j.group(1))] = j.group(2)
             m = re.search(r"fwe-bench (\w+) ([0-9.]+|.*)", line)
