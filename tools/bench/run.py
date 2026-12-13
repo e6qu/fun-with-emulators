@@ -3447,13 +3447,17 @@ def footprint(name, cmd, native):
     """The memory of a process that forks over and over (`cmd` under fwe,
     `native` natively), as macOS counts it while it forks: its regions by
     type, each type's count and virtual, resident and dirty sizes, and its
-    writable regions' totals (`vmmap -summary`). A fork's cost grows with
-    the regions it copies and the resident memory it marks copy-on-write."""
+    writable regions' totals (`vmmap -summary`), and its descriptors by
+    type (`lsof`). A fork's cost grows with the regions it copies, the
+    resident memory it marks copy-on-write and the descriptors it copies,
+    and a child's end with what it tears down."""
     for side, c in (("fwe", cmd), ("natively", native)):
         p = subprocess.Popen(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(1)
         r = subprocess.run(["vmmap", "-summary", str(p.pid)], capture_output=True, text=True,
                            errors="replace")
+        fds = subprocess.run(["lsof", "-n", "-P", "-p", str(p.pid)], capture_output=True,
+                             text=True, errors="replace")
         p.terminate()
         try:
             p.wait(timeout=30)
@@ -3473,6 +3477,15 @@ def footprint(name, cmd, native):
         for line in lines[start:end + 1]:
             if line.strip() and not set(line.strip()) <= set("=- "):
                 print("  " + line.rstrip(), file=sys.stderr)
+        # lsof's columns: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME;
+        # the descriptors are the rows whose FD starts with a number.
+        open_fds = [l.split(None, 8) for l in fds.stdout.splitlines()[1:]]
+        open_fds = [f for f in open_fds if len(f) >= 5 and f[3][:1].isdigit()]
+        kinds = collections.Counter(f[4] for f in open_fds)
+        print(f"{name}: the forking process's descriptors {side}: {len(open_fds)} ("
+              + ", ".join(f"{k} {n}" for k, n in kinds.most_common()) + "): "
+              + "; ".join(f"{f[3]} {f[4]} {f[8] if len(f) > 8 else ''}".rstrip()
+                          for f in open_fds), file=sys.stderr)
 
 
 def fork_copies(name, cmd):

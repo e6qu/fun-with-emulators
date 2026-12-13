@@ -16,7 +16,8 @@
  *                        taking on, for each KIND K, what a fork copies
  *                        and a child's end tears down: shm (a shared
  *                        memory object of K GiB mapped whole, a page of it
- *                        written), reserve (K TiB reserved, no access),
+ *                        written), reserve (macOS: K TiB reserved, no
+ *                        access, as fwe holds its room),
  *                        regions (K regions apart, each a page written),
  *                        fds (K more descriptors), malloc (K blocks of
  *                        16 bytes allocated) or dirty (K MiB of private
@@ -1160,10 +1161,21 @@ static int fork_load(char **load, int count) {
             }
             p[0] = 1;
         } else if (strcmp(load[i], "reserve") == 0) {
-            if (mmap(NULL, (size_t)k << 40, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1,
-                     0) == MAP_FAILED) {
-                return 1;
+#ifdef __APPLE__
+            /* As fwe holds its room: no access, and none ever (the host
+             * spends time on a fork and an end in proportion to the size
+             * of what can be made accessible), in pieces of 16 TiB. */
+            for (long left = k; left > 0; left -= 16) {
+                mach_vm_address_t at = 0;
+                if (mach_vm_map(mach_task_self(), &at, (mach_vm_size_t)(left < 16 ? left : 16) << 40,
+                                0, VM_FLAGS_ANYWHERE, 0, 0, 0, VM_PROT_NONE, VM_PROT_NONE,
+                                VM_INHERIT_DEFAULT) != KERN_SUCCESS) {
+                    return 1;
+                }
             }
+#else
+            return 1;
+#endif
         } else if (strcmp(load[i], "regions") == 0) {
             /* Every other page read-only: K regions the host cannot join. */
             char *p = mmap(NULL, 2 * k * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
