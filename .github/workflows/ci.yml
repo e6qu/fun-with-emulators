@@ -233,7 +233,7 @@ jobs:
         if: always()
         run: |
           bin=$(cargo test -p fwe --features inject --test guests --no-run --message-format=json \
-            | jq -r 'select(.executable != null) | .executable')
+            | jq -r 'select(.profile.test == true and .executable != null) | .executable')
           logs="$PWD/target/tmp/test-traces/again"
           mkdir -p "$logs"
           n=$(sysctl -n hw.ncpu)
@@ -277,6 +277,7 @@ jobs:
           poll_reports_no_urgent_data_for_pipes_and_sockets 1
           a_stop_halts_every_thread_and_is_told_to_the_parent 1
           queued_signals_are_bounded_by_rlimit_sigpending 1
+          unix_connect_to_a_full_queue_waits 1
           EOF
           exit "$status"
       - if: always()

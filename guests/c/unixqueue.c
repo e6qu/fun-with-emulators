@@ -46,9 +46,13 @@ static const char *name(int e) {
 }
 
 static int listener;
+/* Set as the listener is about to accept: a connect that waited for that
+ * accept returns with it set, whatever the scheduler did meanwhile. */
+static int accepting;
 static void *accept_later(void *arg) {
     (void)arg;
     usleep(300000);
+    __atomic_store_n(&accepting, 1, __ATOMIC_SEQ_CST);
     accept(listener, 0, 0);
     return 0;
 }
@@ -92,13 +96,12 @@ int main(void) {
     unsigned long t;
     pthread_create(&t, 0, accept_later, 0);
     c = socket(AF_UNIX, SOCK_STREAM, 0);
-    began = ms();
     r = connect(c, &addr, sizeof addr);
     e = *__errno_location();
-    took = ms() - began;
+    int waited = __atomic_load_n(&accepting, __ATOMIC_SEQ_CST);
     pthread_join(t, 0);
     printf("a full queue, blocking: %s, %s\n", r == 0 ? "connected" : name(e),
-           took >= 200 ? "once one was accepted" : "at once");
+           waited ? "once one was accepted" : "at once");
 
     /* Its file with no listener behind it: refused. */
     close(listener);
