@@ -2972,6 +2972,16 @@ def faulted(name, cmd, execname="fwe"):
                           for what, fs in sorted(pages.items(),
                                                  key=lambda kv: -sum(kv[1].values()))[:40]),
               file=sys.stderr)
+        # Its faults whose instruction is neither a load nor a store, by
+        # instruction: what else takes a fault.
+        others = collections.Counter()
+        for (s, pc, insn, base), n in bases.items():
+            if s == side and (insn >> 25) & 0b101 != 0b100:
+                others[(named(pc), insn)] += n
+        if others:
+            print(f"{name}: faults of {who} per fork at an instruction neither a load nor a store: "
+                  + "; ".join(f"{f} {insn:#010x} {n / per:.1f}"
+                              for (f, insn), n in others.most_common(12)), file=sys.stderr)
         mine = sorted(((page, n) for (s, page), n in fetches.items() if s == side),
                       key=lambda kv: -kv[1])
         print(f"{name}: instruction fetches of {who} that faulted, per fork: "
