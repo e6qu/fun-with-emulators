@@ -1576,11 +1576,16 @@ def round_tracer(name):
     the kernel is kept by what the thread was doing there (in a host call,
     in a Mach trap, or neither: a fault or an exception) and the user
     program counter it came from; and each process's VM events
-    (`vminfo`) and the host signals it handled are counted."""
+    (`vminfo`) and the host signals it handled are counted. The user
+    stacks of the samples outside the kernel, and of those in it for a
+    fault or an exception, are kept too."""
     out = trace_file(name, "round")
-    script = ('profile-997 /execname == "fwe" && arg1/ { @s[pid, arg1] = count(); } '
+    script = ('profile-997 /execname == "fwe" && arg1/ { @s[pid, arg1] = count(); '
+              '@u[pid, 0, ustack(10)] = count(); } '
               'profile-997 /execname == "fwe" && arg0/ { '
               '@k[pid, self->v ? 1 : self->m ? 2 : 0, uregs[R_PC]] = count(); } '
+              'profile-997 /execname == "fwe" && arg0 && !self->v && !self->m/ { '
+              '@u[pid, 1, ustack(10)] = count(); } '
               'syscall:::entry /execname == "fwe"/ { self->v = vtimestamp; } '
               'syscall:::return /self->v/ { @c[pid, probefunc] = sum(vtimestamp - self->v); '
               'self->v = 0; } '
@@ -1591,8 +1596,8 @@ def round_tracer(name):
               'proc:::signal-handle /execname == "fwe"/ { @g[pid, arg0] = count(); } '
               'END { printa("s %d %d %@d\\n", @s); printa("k %d %d %d %@d\\n", @k); '
               'printa("c %d %s %@d\\n", @c); printa("v %d %s %@d\\n", @v); '
-              'printa("g %d %d %@d\\n", @g); }')
-    tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsize=16m", "-n", script,
+              'printa("g %d %d %@d\\n", @g); printa("u %d %d %@d%k\\nendu\\n", @u); }')
+    tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsize=64m", "-n", script,
                                "-o", out],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                               errors="replace")
@@ -1625,9 +1630,24 @@ def round_profile(name, tracer, pids):
     # In the kernel: (pid, what it was doing, the user pc), and by kind
     # of process its VM events and the host signals it handled.
     kernel, vm, signals = collections.Counter(), collections.Counter(), collections.Counter()
+    # (pid, 0 outside the kernel or 1 in it for a fault or exception) ->
+    # [(samples, fwe's functions on the stack)].
+    stacks = collections.defaultdict(list)
+    stack = None
     if os.path.exists(out):
         for line in open(out, errors="replace"):
             p = line.split()
+            if stack is not None:
+                if p == ["endu"]:
+                    if stack[0] in procs:
+                        stacks[(stack[0], stack[1])].append((stack[2], stack[3]))
+                    stack = None
+                elif p and p[0].startswith("fwe`"):
+                    stack[3].add(rust_name(p[0][4:].split("+")[0]))
+                continue
+            if len(p) == 4 and p[0] == "u" and p[1].isdigit():
+                stack = (int(p[1]), int(p[2]), int(p[3]), set())
+                continue
             if len(p) < 4 or not p[1].isdigit() or int(p[1]) not in procs:
                 continue
             if len(p) == 4 and p[0] == "s":
@@ -1713,9 +1733,23 @@ def round_profile(name, tracer, pids):
                            sorted(vm.items(), key=lambda kv: -kv[1]) if w == what)
         handled = ", ".join(f"{k} {v}" for (w, k), v in
                             sorted(signals.items(), key=lambda kv: -kv[1]) if w == what)
+        # fwe's functions with what they call: outside the kernel, and in
+        # it for faults and exceptions, each over the kind's samples.
+        withs = []
+        for k in (0, 1):
+            funcs = collections.Counter()
+            for (pid, kk), ss in stacks.items():
+                if kk == k and procs[pid] == what:
+                    for n, fs in ss:
+                        for f in fs:
+                            funcs[f] += n
+            withs.append("; ".join(f"{f} {100 * n / total:.1f}%"
+                                   for f, n in funcs.most_common(20)))
         print(f"  {what}: {total} samples: {places}\n    named: {top}\n"
+              f"    fwe's functions with what they call: {withs[0]}\n"
               f"    host calls' CPU: {hosts}\n"
               f"    in the kernel: {how}; faults and exceptions came from: {whence}\n"
+              f"    faults and exceptions under fwe's functions: {withs[1]}\n"
               f"    VM events: {events}; host signals handled: {handled or 'none'}",
               file=sys.stderr, flush=True)
 
