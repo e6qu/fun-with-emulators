@@ -371,8 +371,20 @@ pub fn wait_ready_or_woken(fds: &mut [libc::pollfd], ms: i32) -> Result<i32, i32
         // No wake pipe: looked at again each 20 ms.
         return wait_ready(fds, if (0..20).contains(&ms) { ms } else { 20 });
     };
-    let mut all: Vec<libc::pollfd> = fds.to_vec();
-    all.push(libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 });
+    // The guest's descriptors and the pipe, on the stack for a few: an
+    // allocation would write `malloc`'s pages, which a fork just made
+    // copy-on-write in a parent waiting for its child.
+    let pipe = libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 };
+    let mut few = [pipe; 8];
+    let mut many = Vec::new();
+    let all: &mut [libc::pollfd] = if fds.len() < few.len() {
+        few[..fds.len()].copy_from_slice(fds);
+        &mut few[..=fds.len()]
+    } else {
+        many.extend_from_slice(fds);
+        many.push(pipe);
+        &mut many
+    };
     // SAFETY: a valid array of `all.len()` entries.
     let n = unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, ms) };
     if n < 0 && !crate::host::last_errno().is(libc::EINTR) {
@@ -466,18 +478,33 @@ pub fn wait_ready_urgent_ns(
     for f in fds.iter_mut() {
         f.revents = 0;
     }
-    let mut all: Vec<libc::pollfd> = fds.to_vec();
-    all.push(libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 });
     // The timer kqueue only for a wait with a deadline, or one watching
     // for urgent data (which spends what the kqueue held first): one an
     // earlier wait left fired (its event unread) keeps it readable until
     // it is armed again, which an unbounded wait never does.
     let watching = timer >= 0 && !(urgent.is_empty() && hangup.is_empty());
-    if timer >= 0 && (deadline.is_some() || watching) {
-        all.push(libc::pollfd { fd: timer, events: libc::POLLIN, revents: 0 });
-    }
+    let timed = timer >= 0 && (deadline.is_some() || watching);
+    // The guest's descriptors, the pipe and the timer, on the stack for a
+    // few: an allocation would write `malloc`'s pages, which a fork just
+    // made copy-on-write in a parent waiting for its child.
+    let ours = [
+        libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: timer, events: libc::POLLIN, revents: 0 },
+    ];
+    let ours = &ours[..1 + usize::from(timed)];
+    let mut few = [ours[0]; 8];
+    let mut many = Vec::new();
+    let all: &mut [libc::pollfd] = if fds.len() + ours.len() <= few.len() {
+        few[..fds.len()].copy_from_slice(fds);
+        few[fds.len()..fds.len() + ours.len()].copy_from_slice(ours);
+        &mut few[..fds.len() + ours.len()]
+    } else {
+        many.extend_from_slice(fds);
+        many.extend_from_slice(ours);
+        &mut many
+    };
     if !watching {
-        return wait_on(fds, &mut all, deadline, wake, timer, false);
+        return wait_on(fds, all, deadline, wake, timer, false);
     }
     watch(timer, urgent, hangup, true);
     // Urgent data, or a hang-up, there already: what else is ready,
@@ -490,7 +517,7 @@ pub fn wait_ready_urgent_ns(
         .collect();
     let deadline =
         if fired.is_empty() && hung.is_empty() { deadline } else { Some(Instant::now()) };
-    let r = wait_on(fds, &mut all, deadline, wake, timer, true);
+    let r = wait_on(fds, all, deadline, wake, timer, true);
     let r = r.map(|(mut n, during)| {
         for &(i, r) in &hung {
             n += i32::from(fds[i].revents == 0);
