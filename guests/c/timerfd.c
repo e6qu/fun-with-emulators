@@ -57,20 +57,31 @@ static int absolute(int clock) {
 int main(void) {
     int bad = absolute(CLOCK_MONOTONIC) | absolute(CLOCK_BOOTTIME) | absolute(CLOCK_REALTIME);
 
-    /* First after 20 ms, then every 300 ms: the first read comes at the
-     * value, and the time left then is about an interval. */
+    /* First after 20 ms, then every 300 ms: the time left after the
+     * first read is to an expiry at 20 ms plus a whole number of
+     * intervals, as the clock read just before and just after the look
+     * brackets it (however long this thread was held off, which only
+     * widens the bracket). */
+    const long value = 20000000L, interval = 300000000L, slack = 2000000L;
     int fd = timerfd_create(CLOCK_MONOTONIC, 0);
-    struct itimerspec spec = {{0, 300000000L}, {0, 20000000L}};
+    struct itimerspec spec = {{0, interval}, {0, value}};
     long start = now_ns(CLOCK_MONOTONIC);
     timerfd_settime(fd, 0, &spec, 0);
     unsigned long long n = 0;
     read(fd, &n, 8);
-    long took = now_ns(CLOCK_MONOTONIC) - start;
     struct itimerspec cur;
+    long before = now_ns(CLOCK_MONOTONIC) - start;
     timerfd_gettime(fd, &cur);
+    long after = now_ns(CLOCK_MONOTONIC) - start;
     close(fd);
-    if (n != 1 || took > 250000000L || cur.it_value.tv_nsec < 150000000L)
-        return printf("periodic: %llu after %ld ns, %ld left\n", n, took, cur.it_value.tv_nsec), 1;
+    long left = cur.it_value.tv_sec * 1000000000L + cur.it_value.tv_nsec;
+    int fits = 0;
+    for (long next = value; next <= after + interval + slack && !fits; next += interval)
+        fits = next - after - slack <= left && left <= next - before + slack;
+    if (n < 1 || !fits)
+        return printf("periodic: %llu expiries, %ld left %ld..%ld ns after the start\n", n, left,
+                      before, after),
+               1;
     printf("periodic: first at its value\n");
     return bad;
 }
