@@ -22,6 +22,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -33,24 +34,32 @@ STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def gh(*args):
-    out = subprocess.run(["gh", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    if out.returncode != 0:
-        raise SystemExit(f"gh {' '.join(args)}: {out.stderr.strip()}")
-    return out.stdout
+def gh(*args, gone_ok=False):
+    """`gh`'s output for `args`, asked again after a server's error (GitHub
+    answers 502 at times, and the same question soon after); None for
+    another error if `gone_ok` (said on stderr), else the run ends."""
+    for wait in (5, 20, 60, None):
+        out = subprocess.run(["gh", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if out.returncode == 0:
+            return out.stdout
+        if wait is None or not re.search(r"HTTP 5\d\d", out.stderr):
+            if gone_ok:
+                print(f"gh {' '.join(args)}: {out.stderr.strip()}", file=sys.stderr)
+                return None
+            raise SystemExit(f"gh {' '.join(args)}: {out.stderr.strip()}")
+        time.sleep(wait)
 
 
 def log(job):
-    """Job `job`'s log, its lines without timestamps or colours."""
+    """Job `job`'s log, its lines without timestamps or colours, kept once
+    read whole."""
     f = LOGS / f"{job}.log"
     if not f.exists():
         LOGS.mkdir(parents=True, exist_ok=True)
-        raw = subprocess.run(
-            ["gh", "api", "--allow-escape-sequences", f"repos/{{owner}}/{{repo}}/actions/jobs/{job}/logs"],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-        ).stdout
+        raw = gh("api", "--allow-escape-sequences", f"repos/{{owner}}/{{repo}}/actions/jobs/{job}/logs",
+                 gone_ok=True)
+        if raw is None:
+            return []
         f.write_text("\n".join(STAMP.sub("", ANSI.sub("", line)) for line in raw.splitlines()))
     return f.read_text().splitlines()
 

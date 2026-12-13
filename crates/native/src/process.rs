@@ -1260,17 +1260,21 @@ fn wait_for_child<T>(host_options: i32, mut look: impl FnMut() -> Option<T>) -> 
             return Err(errno::EINTR);
         }
         let mut pfd = [libc::pollfd { fd: kq, events: libc::POLLIN, revents: 0 }];
-        if let Err(e) = thread::wait_ready_or_woken(&mut pfd, if signalless { 20 } else { -1 }) {
+        let woken = thread::wait_ready_or_woken(&mut pfd, if signalless { 20 } else { -1 });
+        // The counted signals taken, however the wait ended: one left
+        // would end the next wait at once. (Every wait looks first, so a
+        // child whose signal is taken here is found then.)
+        // SAFETY: an all-zero kevent is a valid out-parameter.
+        let mut out: libc::kevent = unsafe { std::mem::zeroed() };
+        let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: one event out, no wait.
+        unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut out, 1, &zero) };
+        if let Err(e) = woken {
             // A child ready is reported over the signal, as Linux's wait
             // looks at the children first (one whose end sent the signal,
             // as an exit signal does, among them).
             return look().ok_or(e);
         }
-        // SAFETY: an all-zero kevent is a valid out-parameter.
-        let mut out: libc::kevent = unsafe { std::mem::zeroed() };
-        let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: one event out, no wait: the counted signals taken.
-        unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut out, 1, &zero) };
     }
 }
 

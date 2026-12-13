@@ -299,6 +299,14 @@ pub fn poke_wait() {
     }
 }
 
+/// Spend the wakes the thread's wake pipe `wake` (its read end, not
+/// blocking) holds: one read, again only if it filled its buffer.
+fn spend_wakes(wake: i32) {
+    let mut b = [0u8; 64];
+    // SAFETY: the thread's own non-blocking pipe and a buffer of its length.
+    while unsafe { libc::read(wake, b.as_mut_ptr().cast(), b.len()) } == b.len() as isize {}
+}
+
 /// The calling thread's wake pipe goes, as it exits.
 fn drop_wait_pipe() {
     let me = self_id();
@@ -370,10 +378,12 @@ pub fn wait_ready_or_woken(fds: &mut [libc::pollfd], ms: i32) -> Result<i32, i32
     if n < 0 && !crate::host::last_errno().is(libc::EINTR) {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
-    if all.last().is_some_and(|p| p.revents != 0) {
-        let mut b = [0u8; 64];
-        // SAFETY: the thread's own non-blocking pipe and a buffer of its length.
-        while unsafe { libc::read(wake, b.as_mut_ptr().cast(), b.len()) } > 0 {}
+    // The wake that ended the wait is spent: one the pipe reports, or one a
+    // handler that ran in this thread wrote as it cut the `poll` short
+    // (`EINTR`, the pipe then reported by no `revents`), which would
+    // otherwise end the thread's next wait at once.
+    if n < 0 || all.last().is_some_and(|p| p.revents != 0) {
+        spend_wakes(wake);
         wake_others_if_asked(crate::host::WAKE_SIGNAL);
         crate::signal::drain_to_signalfd();
     }
@@ -510,9 +520,7 @@ fn wait_on(
     use std::time::Instant;
     loop {
         // What woke it before is spent; a signal from now on writes again.
-        let mut b = [0u8; 64];
-        // SAFETY: the thread's own non-blocking pipe and a buffer of its length.
-        while unsafe { libc::read(wake, b.as_mut_ptr().cast(), b.len()) } > 0 {}
+        spend_wakes(wake);
         // One that landed here for the process while this thread blocks
         // it: another thread that does not is woken to take it, as this
         // one waits on ([`post_landed`]).
@@ -611,9 +619,7 @@ pub fn nap_ns(ns: i64) {
     };
     // SAFETY: a valid array of at least `n` entries.
     unsafe { libc::poll(all.as_mut_ptr(), n, ms) };
-    let mut b = [0u8; 64];
-    // SAFETY: the thread's own non-blocking pipe and a buffer of its length.
-    while unsafe { libc::read(wake, b.as_mut_ptr().cast(), b.len()) } > 0 {}
+    spend_wakes(wake);
     // As [`wait_ready_ns`]: one this thread blocks goes to another.
     wake_others_if_asked(crate::host::WAKE_SIGNAL);
 }
