@@ -1086,6 +1086,8 @@ def macos(a):
     # And a fork's: its steps in fwe, the host's calls and the kernel's
     # work in both processes, under fwe and natively.
     phases("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
+    fork_parts("fork+exit+wait (micro)", fwe + [a.bench, "forkparts", "300"],
+               [a.native, "forkparts", "300"])
     fork_copies("fork+exit+wait (micro)", fwe + [a.bench, "fork", "50"])
     faulted("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
     faulted("fork+exit+wait (micro) natively", [a.native, "fork", "300"],
@@ -1595,10 +1597,13 @@ def round_tracer(name):
               'profile-997 /execname == "fwe" && arg0 && !self->v && !self->m/ { '
               '@u[pid, 1, ustack(10)] = count(); } '
               'vminfo::: /execname == "fwe"/ { @v[pid, probename] = count(); } '
+              # A page first touched, by the stack that touched it.
+              'vminfo:::zfod /execname == "fwe"/ { @z[pid, ustack(10)] = count(); } '
               'proc:::signal-handle /execname == "fwe"/ { @g[pid, arg0] = count(); } '
               'END { printa("s %d %d %@d\\n", @s); printa("k %d %d %d %@d\\n", @k); '
               'printa("c %d %s %@d\\n", @c); printa("v %d %s %@d\\n", @v); '
-              'printa("g %d %d %@d\\n", @g); printa("u %d %d %@d%k\\nendu\\n", @u); }')
+              'printa("g %d %d %@d\\n", @g); printa("u %d %d %@d%k\\nendu\\n", @u); '
+              'printa("z %d %@d%k\\nendu\\n", @z); }')
     tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsize=64m", "-n", script,
                                "-o", out],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -1635,7 +1640,10 @@ def round_profile(name, tracer, pids):
     # (pid, 0 outside the kernel or 1 in it for a fault or exception) ->
     # [(samples, fwe's functions on the stack)].
     stacks = collections.defaultdict(list)
-    stack = None
+    # (pid, the innermost of fwe's functions on the stack, or the first
+    # frame) -> zero-filled pages.
+    zeroed = collections.Counter()
+    stack = zstack = None
     if os.path.exists(out):
         for line in open(out, errors="replace"):
             p = line.split()
@@ -1647,8 +1655,21 @@ def round_profile(name, tracer, pids):
                 elif p and p[0].startswith("fwe`"):
                     stack[3].add(rust_name(p[0][4:].split("+")[0]))
                 continue
+            if zstack is not None:
+                if p == ["endu"]:
+                    if zstack[0] in procs and zstack[2]:
+                        zeroed[(zstack[0], next(
+                            (f for f in zstack[2] if f.startswith("fwe`")), zstack[2][0]))] \
+                            += zstack[1]
+                    zstack = None
+                elif p:
+                    zstack[2].append(p[0])
+                continue
             if len(p) == 4 and p[0] == "u" and p[1].isdigit():
                 stack = (int(p[1]), int(p[2]), int(p[3]), set())
+                continue
+            if len(p) == 3 and p[0] == "z" and p[1].isdigit():
+                zstack = (int(p[1]), int(p[2]), [])
                 continue
             if len(p) < 4 or not p[1].isdigit() or int(p[1]) not in procs:
                 continue
@@ -1752,12 +1773,27 @@ def round_profile(name, tracer, pids):
                             funcs[f] += n
             withs.append("; ".join(f"{f} {100 * n / total:.1f}%"
                                    for f, n in funcs.most_common(20)))
+        # Its zero-filled pages, by what touched them first.
+        zeros = collections.Counter()
+        for (pid, frame), n in zeroed.items():
+            if procs[pid] != what:
+                continue
+            if frame.startswith("fwe`"):
+                zeros[rust_name(frame[4:].split("+")[0])] += n
+            elif frame.startswith("0x"):
+                place, detail = where(pid, int(frame, 16))
+                zeros[label(place, detail) if detail else place] += n
+            else:
+                zeros[frame.split("`")[0]] += n
+        zero = "; ".join(f"{k} {v}" for k, v in zeros.most_common(15))
         print(f"  {what}: {total} samples: {places}\n    named: {top}\n"
               f"    fwe's functions with what they call: {withs[0]}\n"
               f"    host calls' CPU: {hosts}\n"
               f"    in the kernel: {how}; faults and exceptions came from: {whence}\n"
               f"    faults and exceptions under fwe's functions: {withs[1]}\n"
-              f"    VM events: {events}; host signals handled: {handled or 'none'}",
+              f"    VM events: {events}; host signals handled: {handled or 'none'}\n"
+              f"    pages zero-filled, by the innermost of fwe's functions on the stack "
+              f"that touched them, else where it was: {sum(zeros.values())}: {zero}",
               file=sys.stderr, flush=True)
 
 
@@ -3221,6 +3257,34 @@ def phases(name, cmd):
                       f"faults x{len(v)}"
                       for k, v in took if len(v) > 1),
           file=sys.stderr)
+
+
+def fork_parts(name, cmd, native):
+    """A fork's parts (`bench forkparts`), under fwe (`cmd`) and natively
+    (`native`), three runs each: the parent's fork call, the child's start
+    (from the call to the child running), its end and reaping (from the
+    child running to the parent's `waitpid` returning) and the whole,
+    each run's medians. Which part fwe's time is in: the parent's call
+    (the host's fork of a larger process), the child's start (the host
+    libraries' fork handlers, fwe's own, the pages the child touches) or
+    its end (fwe's exit, the host's teardown, the parent's wait). For
+    reading only: a failure is said and the run goes on."""
+    parts = ("the parent's fork call", "the child's start", "its end and reaping", "the whole")
+    runs = {}
+    for side, c in (("fwe", cmd), ("natively", native)):
+        runs[side] = []
+        for _ in range(3):
+            r = subprocess.run(c, capture_output=True, text=True, errors="replace", timeout=300)
+            got = r.stdout.split()
+            if r.returncode != 0 or len(got) != len(parts):
+                print(f"{name}: its parts {side} not measured: {r.returncode} "
+                      f"{(r.stdout + r.stderr).strip()[-300:]}", file=sys.stderr)
+                return
+            runs[side].append([float(x) for x in got])
+    print(f"{name}: its parts, each run's median of 300 forks, under fwe and natively (us): "
+          + "; ".join(f"{part} " + ", ".join(f"{r[i]:.0f}" for r in runs["fwe"]) + " and "
+                      + ", ".join(f"{r[i]:.0f}" for r in runs["natively"])
+                      for i, part in enumerate(parts)), file=sys.stderr)
 
 
 def footprint(name, cmd, native):

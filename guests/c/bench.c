@@ -6,6 +6,12 @@
  *                        value); nanoseconds per call
  *   bench nr K N         N calls of system call number K, no arguments
  *   bench fork N         N fork + _exit + waitpid; prints microseconds each
+ *   bench forkparts N    N fork + _exit + waitpid, each timed in parts:
+ *                        prints the medians, in microseconds, of the
+ *                        parent's fork call, the child's start (from the
+ *                        call to the child running), its end and reaping
+ *                        (from the child running to the parent's waitpid
+ *                        returning) and the whole
  *   bench forkexec N P   N fork + execve(P) + waitpid; microseconds each
  *   bench thread N       N pthread_create + join; microseconds each
  *   bench par OP T N     T threads at once, each N calls of OP (getppid,
@@ -1110,6 +1116,46 @@ static double layer_bench(const char *base, long n) {
 #endif
 }
 
+static int by_value(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+/* The median of the N values at V (sorted in place). */
+static double median(double *v, long n) {
+    qsort(v, n, sizeof *v, by_value);
+    return v[n / 2];
+}
+
+/* `bench forkparts N`: N forks timed in parts, the child's time read in
+ * memory both processes share. */
+static int fork_parts(long n) {
+    volatile double *child = mmap(NULL, sizeof(double), PROT_READ | PROT_WRITE,
+                                  MAP_SHARED | MAP_ANON, -1, 0);
+    double *parts = malloc(4 * n * sizeof(double));
+    if (child == MAP_FAILED || parts == NULL || n < 1) {
+        return 1;
+    }
+    for (long i = 0; i < n; i++) {
+        double t0 = now_ns();
+        pid_t pid = fork();
+        if (pid == 0) {
+            *child = now_ns();
+            _exit(0);
+        }
+        double t1 = now_ns();
+        waitpid(pid, NULL, 0);
+        double t2 = now_ns();
+        parts[i] = (t1 - t0) / 1e3;
+        parts[n + i] = (*child - t0) / 1e3;
+        parts[2 * n + i] = (t2 - *child) / 1e3;
+        parts[3 * n + i] = (t2 - t0) / 1e3;
+    }
+    printf("%.1f %.1f %.1f %.1f\n", median(parts, n), median(parts + n, n),
+           median(parts + 2 * n, n), median(parts + 3 * n, n));
+    return 0;
+}
+
 /* Remove what `layer_bench` made in BASE. */
 static void layer_remove(const char *base) {
     char p[512];
@@ -1155,6 +1201,10 @@ int main(int argc, char **argv) {
             waitpid(pid, NULL, 0);
         }
         printf("%.1f\n", (now_ns() - start) / n / 1e3);
+    } else if (strcmp(argv[1], "forkparts") == 0) {
+        if (fork_parts(n) != 0) {
+            return 1;
+        }
     } else if (strcmp(argv[1], "container") == 0 && argc > 4) {
         double each = container(argv[2], atol(argv[3]), &argv[4]);
         if (each < 0) {
