@@ -2937,6 +2937,8 @@ def faulted(name, cmd, execname="fwe"):
         caller = next((pc for pc in frames[1:] if in_fwe(pc)), None)
         return f"{leaf} < {named(caller)}" if caller is not None else leaf
 
+    # fwe's own data by the static or section at an offset from its image.
+    static_at = own_statics(exe) if execname == "fwe" and exe and lo is not None else None
     per = max(kids, 1)
     for side, who in ((1, "children"), (0, "the first process")):
         by = collections.Counter()
@@ -2955,11 +2957,15 @@ def faulted(name, cmd, execname="fwe"):
         for (s, pc, insn, base), n in bases.items():
             if s == side and (insn >> 25) & 0b101 == 0b100:
                 kind = "load" if (insn >> 22) & 1 else "store"
-                page = effective(insn, base) & ~(FORK_PAGE - 1)
+                at = effective(insn, base)
+                page = at & ~(FORK_PAGE - 1)
                 what = touched(page, regions, execname, lo)
                 if what == "unmapped":
                     what = f"unmapped {page:#x}"
-                pages[f"{what}, {kind}s"][named(pc)] += n
+                by = named(pc)
+                if static_at is not None and what.startswith(f"{execname}'s data"):
+                    by = f"{by} at {static_at(at - lo)}"
+                pages[f"{what}, {kind}s"][by] += n
         print(f"{name}: loads and stores of {who} per fork, by the page they touched: "
               + "; ".join(f"{what} {sum(fs.values()) / per:.1f} ("
                           + ", ".join(f"{f} {n / per:.1f}" for f, n in fs.most_common(6)) + ")"
@@ -2975,6 +2981,39 @@ def faulted(name, cmd, execname="fwe"):
     if execname == "fwe" and exe and lo is not None:
         own_code(name, exe, lo, per, func,
                  [(frames, n) for frames, n in faults[1].items() if in_fwe(frames[0])])
+
+
+def own_statics(exe):
+    """A function naming what is at an offset from fwe's image (`exe`'s
+    first segment's address): the static there (from `nm`), else its
+    section and the offset in it (a `__got` entry, a constant table)."""
+    sects = []
+    load = subprocess.run(["otool", "-l", exe], capture_output=True, text=True,
+                          errors="replace").stdout.split("sectname ")
+    for part in load[1:]:
+        seg = re.search(r"\bsegname (\S+)", part)
+        addr = re.search(r"\baddr (0x[0-9a-f]+)", part)
+        size = re.search(r"\bsize (0x[0-9a-f]+)", part)
+        if seg and addr and size:
+            a = int(addr.group(1), 16) - 0x100000000
+            sects.append((a, a + int(size.group(1), 16), f"{seg.group(1)},{part.split()[0]}"))
+    syms = []
+    listed = subprocess.run(["nm", "-n", exe], capture_output=True, text=True, errors="replace")
+    for line in listed.stdout.splitlines():
+        p = line.split(None, 2)
+        if len(p) == 3 and p[1] in "dDbBsS":
+            syms.append((int(p[0], 16) - 0x100000000, rust_name(p[2])))
+    starts = [a for a, _ in syms]
+
+    def name(off):
+        sect = next((s for s in sects if s[0] <= off < s[1]), None)
+        i = bisect.bisect_right(starts, off) - 1
+        if i >= 0 and sect is not None and syms[i][0] >= sect[0]:
+            return syms[i][1] + (f"+{off - syms[i][0]:#x}" if off != syms[i][0] else "")
+        if sect is not None:
+            return f"{sect[2]}+{off - sect[0]:#x}"
+        return f"+{off:#x}"
+    return name
 
 
 def effective(insn, base):
