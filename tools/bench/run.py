@@ -2837,9 +2837,16 @@ def faulted(name, cmd, execname="fwe"):
               # it: counted by its address.
               + f'vminfo:::as_fault /execname == "{execname}" && this->n == 32/ {{ '
               f'@x[pid == {first} ? 0 : 1, uregs[R_PC]] = count(); }} '
+              # What maps or unmaps memory, by its stack: each is a change
+              # to the map the next fork copies, and its pages faults.
+              + 'mach_trap::_kernelrpc_mach_vm_map_trap:entry, '
+              'mach_trap::_kernelrpc_mach_vm_allocate_trap:entry, '
+              'mach_trap::_kernelrpc_mach_vm_deallocate_trap:entry, '
+              f'syscall::mmap:entry, syscall::munmap:entry /execname == "{execname}"/ {{ '
+              f'@m[pid == {first} ? 0 : 1, probefunc, ustack(12)] = count(); }} '
               + 'END { printa("f %d %@d%k\\nendf\\n", @f); printa("kids %@d\\n", @kids); '
               'printa("a %d %d %d %d %@d\\n", @a); printa("v %d %s %@d\\n", @v); '
-              'printa("x %d %d %@d\\n", @x); }')
+              'printa("x %d %d %@d\\n", @x); printa("m %d %s %@d%k\\nendf\\n", @m); }')
     tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsortrev", "-n", script,
                                "-o", out],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -2858,8 +2865,9 @@ def faulted(name, cmd, execname="fwe"):
                             text=True).stdout.split()
     subprocess.run(["sudo", "-n", "kill", "-INT"] + dtrace, capture_output=True)
     said = tracer.communicate(timeout=60)[0]
-    # (side, faults, frames), the frames as addresses.
-    stacks, kids, stack = [], 0, None
+    # [side, faults, frames] and [side, call, times, frames]: each frame an
+    # address, or the name DTrace gave it (`libsystem_malloc.dylib`malloc+0x1c`).
+    stacks, calls, kids, stack = [], [], 0, None
     # (side, pc, instruction, base) -> faults: a faulting instruction, and
     # its base register's value.
     bases = collections.Counter()
@@ -2881,12 +2889,14 @@ def faulted(name, cmd, execname="fwe"):
                 continue
             if stack is not None:
                 if p == ["endf"]:
-                    stacks.append(stack)
+                    (stacks if len(stack) == 3 else calls).append(stack)
                     stack = None
-                elif p and p[0].startswith("0x"):
-                    stack[2].append(int(p[0], 16))
+                elif p:
+                    stack[-1].append(int(p[0], 16) if p[0].startswith("0x") else p[0])
             elif len(p) == 3 and p[0] == "f":
-                stack = (int(p[1]), int(p[2]), [])
+                stack = [int(p[1]), int(p[2]), []]
+            elif len(p) == 4 and p[0] == "m":
+                stack = [int(p[1]), p[2], int(p[3]), []]
             elif len(p) == 2 and p[0] == "kids":
                 kids = int(p[1])
     faults = (collections.Counter(), collections.Counter())
@@ -2903,7 +2913,9 @@ def faulted(name, cmd, execname="fwe"):
     exe = next((c for c in cmd if os.path.basename(c)[:16] == execname and os.path.isfile(c)),
                None)
     lo = next((r[0] for r in regions if os.path.basename(r[2])[:16] == execname), None)
-    pcs = sorted({pc for side in faults for frames in side for pc in frames}
+    pcs = sorted({pc for side in faults for frames in side for pc in frames
+                  if isinstance(pc, int)}
+                 | {pc for _, _, _, frames in calls for pc in frames if isinstance(pc, int)}
                  | {pc for _, pc in fetches})
     mine = [pc for pc in pcs
             if (i := bisect.bisect_right(lows, pc) - 1) >= 0 and pc < regions[i][1]
@@ -2914,6 +2926,10 @@ def faulted(name, cmd, execname="fwe"):
     func = {pc: rust_name(re.sub(r" \(in .*", "", sym).strip()) for pc, sym in zip(mine, names)}
 
     def named(pc):
+        if isinstance(pc, str):
+            # A frame DTrace named: its library, or fwe's function.
+            lib, _, fn = pc.partition("`")
+            return rust_name(fn.split("+")[0]) if lib[:16] == execname and fn else lib
         if pc in func:
             return func[pc]
         i = bisect.bisect_right(lows, pc) - 1
@@ -2926,6 +2942,8 @@ def faulted(name, cmd, execname="fwe"):
         return "unmapped (the program's)"
 
     def in_fwe(pc):
+        if isinstance(pc, str):
+            return pc.partition("`")[0][:16] == execname
         i = bisect.bisect_right(lows, pc) - 1
         return i >= 0 and pc < regions[i][1] and os.path.basename(regions[i][2])[:16] == execname
 
@@ -2937,6 +2955,15 @@ def faulted(name, cmd, execname="fwe"):
             return leaf
         caller = next((pc for pc in frames[1:] if in_fwe(pc)), None)
         return f"{leaf} < {named(caller)}" if caller is not None else leaf
+
+    def chain(frames):
+        # A stack's frames named, a run of one name said once, the first 8.
+        names = []
+        for pc in frames:
+            f = named(pc)
+            if not names or names[-1] != f:
+                names.append(f)
+        return " < ".join(names[:8])
 
     # fwe's own data by the static or section at an offset from its image.
     static_at = own_statics(exe) if execname == "fwe" and exe and lo is not None else None
@@ -2953,14 +2980,18 @@ def faulted(name, cmd, execname="fwe"):
         # calls led to a library's fault (a `malloc` writing its own page).
         whole = collections.Counter()
         for frames, n in faults[side].items():
-            chain = []
-            for pc in frames:
-                f = named(pc)
-                if not chain or chain[-1] != f:
-                    chain.append(f)
-            whole[" < ".join(chain[:8])] += n
+            whole[chain(frames)] += n
         print(f"{name}: commonest fault stacks of {who} per fork: "
               + "; ".join(f"{n / per:.1f}: {s}" for s, n in whole.most_common(16)),
+              file=sys.stderr)
+        maps = collections.Counter()
+        for s, call, n, frames in calls:
+            if s == side:
+                call = call.removeprefix("_kernelrpc_").removesuffix("_trap")
+                maps[f"{call} < {chain(frames)}"] += n
+        print(f"{name}: memory mapped and unmapped by {who} per fork: "
+              f"{sum(maps.values()) / per:.1f}: "
+              + "; ".join(f"{n / per:.1f}: {s}" for s, n in maps.most_common(16)),
               file=sys.stderr)
         print(f"{name}: VM events of {who} per fork: " + ", ".join(
             f"{e} {n / per:.1f}" for (s, e), n in events.most_common() if s == side),
@@ -2970,7 +3001,7 @@ def faulted(name, cmd, execname="fwe"):
         pages = collections.defaultdict(collections.Counter)
         for (s, pc, insn, base), n in bases.items():
             if s == side and (insn >> 25) & 0b101 == 0b100:
-                kind = "load" if (insn >> 22) & 1 else "store"
+                kind = "load" if is_load(insn) else "store"
                 at = effective(insn, base)
                 page = at & ~(FORK_PAGE - 1)
                 what = touched(page, regions, execname, lo)
@@ -3044,6 +3075,13 @@ def own_statics(exe):
             return f"{sect[2]}+{off - sect[0]:#x}"
         return f"+{off:#x}"
     return name
+
+
+def is_load(insn):
+    """Whether arm64 load or store `insn` only reads: its L bit set, or a
+    load-acquire `ldapr` (of the atomic operations' encodings, whose bit 22
+    is 0 as a store's)."""
+    return bool((insn >> 22) & 1) or insn & 0x3ffffc00 == 0x38bfc000
 
 
 def effective(insn, base):
