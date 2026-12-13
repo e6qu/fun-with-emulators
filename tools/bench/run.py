@@ -3447,8 +3447,8 @@ def footprint(name, cmd, native):
     """The memory of a process that forks over and over (`cmd` under fwe,
     `native` natively), as macOS counts it while it forks: its regions by
     type, each type's count and virtual, resident and dirty sizes, and its
-    writable regions' totals (`vmmap -summary`), and its descriptors by
-    type (`lsof`). A fork's cost grows with the regions it copies, the
+    writable regions' totals (`vmmap -summary`), each region but the
+    libraries' sections, and its descriptors by type (`lsof`). A fork's cost grows with the regions it copies, the
     resident memory it marks copy-on-write and the descriptors it copies,
     and a child's end with what it tears down."""
     for side, c in (("fwe", cmd), ("natively", native)):
@@ -3458,6 +3458,8 @@ def footprint(name, cmd, native):
                            errors="replace")
         fds = subprocess.run(["lsof", "-n", "-P", "-p", str(p.pid)], capture_output=True,
                              text=True, errors="replace")
+        each = subprocess.run(["vmmap", "-interleaved", "-noCoalesce", str(p.pid)],
+                              capture_output=True, text=True, errors="replace")
         p.terminate()
         try:
             p.wait(timeout=30)
@@ -3477,6 +3479,14 @@ def footprint(name, cmd, native):
         for line in lines[start:end + 1]:
             if line.strip() and not set(line.strip()) <= set("=- "):
                 print("  " + line.rstrip(), file=sys.stderr)
+        # Each region but the libraries' sections (`__TEXT`, `__DATA`...):
+        # its type, range, sizes, protections, share mode and file.
+        own = [l.strip() for l in each.stdout.splitlines()
+               if re.match(r"^\S.*?\s{2,}[0-9a-f]+-[0-9a-f]+\s", l)
+               and not l.startswith(("__", "unused but dirty"))]
+        print(f"{name}: the forking process's regions {side} but the libraries' sections, "
+              f"each (vmmap -interleaved -noCoalesce): {len(own)}: "
+              + "; ".join(re.sub(r"\s+", " ", l) for l in own), file=sys.stderr)
         # lsof's columns: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME;
         # the descriptors are the rows whose FD starts with a number.
         open_fds = [l.split(None, 8) for l in fds.stdout.splitlines()[1:]]
