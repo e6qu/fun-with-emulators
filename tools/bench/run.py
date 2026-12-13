@@ -1572,16 +1572,26 @@ def round_tracer(name):
     """DTrace started on every fwe process for [`round_profile`]: each
     sample's program counter (0 in the kernel), and the CPU time each spends
     in each host system call and Mach trap. Returns (the process, its
-    output file), once it has had the time it takes to start."""
+    output file), once it has had the time it takes to start. A sample in
+    the kernel is kept by what the thread was doing there (in a host call,
+    in a Mach trap, or neither: a fault or an exception) and the user
+    program counter it came from; and each process's VM events
+    (`vminfo`) and the host signals it handled are counted."""
     out = trace_file(name, "round")
-    script = ('profile-997 /execname == "fwe"/ { @s[pid, arg1] = count(); } '
+    script = ('profile-997 /execname == "fwe" && arg1/ { @s[pid, arg1] = count(); } '
+              'profile-997 /execname == "fwe" && arg0/ { '
+              '@k[pid, self->v ? 1 : self->m ? 2 : 0, uregs[R_PC]] = count(); } '
               'syscall:::entry /execname == "fwe"/ { self->v = vtimestamp; } '
               'syscall:::return /self->v/ { @c[pid, probefunc] = sum(vtimestamp - self->v); '
               'self->v = 0; } '
               'mach_trap:::entry /execname == "fwe"/ { self->m = vtimestamp; } '
               'mach_trap:::return /self->m/ { @c[pid, strjoin("mach:", probefunc)] = '
               'sum(vtimestamp - self->m); self->m = 0; } '
-              'END { printa("s %d %d %@d\\n", @s); printa("c %d %s %@d\\n", @c); }')
+              'vminfo::: /execname == "fwe"/ { @v[pid, probename] = count(); } '
+              'proc:::signal-handle /execname == "fwe"/ { @g[pid, arg0] = count(); } '
+              'END { printa("s %d %d %@d\\n", @s); printa("k %d %d %d %@d\\n", @k); '
+              'printa("c %d %s %@d\\n", @c); printa("v %d %s %@d\\n", @v); '
+              'printa("g %d %d %@d\\n", @g); }')
     tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsize=16m", "-n", script,
                                "-o", out],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -1612,13 +1622,25 @@ def round_profile(name, tracer, pids):
         print(f"{name}: DTrace did not end in 60 s", file=sys.stderr)
         return
     samples, calls = collections.Counter(), collections.Counter()
+    # In the kernel: (pid, what it was doing, the user pc), and by kind
+    # of process its VM events and the host signals it handled.
+    kernel, vm, signals = collections.Counter(), collections.Counter(), collections.Counter()
     if os.path.exists(out):
         for line in open(out, errors="replace"):
             p = line.split()
-            if len(p) == 4 and p[0] == "s" and int(p[1]) in procs:
+            if len(p) < 4 or not p[1].isdigit() or int(p[1]) not in procs:
+                continue
+            if len(p) == 4 and p[0] == "s":
                 samples[(int(p[1]), int(p[2]))] += int(p[3])
-            elif len(p) == 4 and p[0] == "c" and int(p[1]) in procs:
+            elif len(p) == 5 and p[0] == "k":
+                kernel[(int(p[1]), int(p[2]), int(p[3]))] += int(p[4])
+                samples[(int(p[1]), 0)] += int(p[4])
+            elif len(p) == 4 and p[0] == "c":
                 calls[(procs[int(p[1])], p[2])] += int(p[3])
+            elif len(p) == 4 and p[0] == "v":
+                vm[(procs[int(p[1])], p[2])] += int(p[3])
+            elif len(p) == 4 and p[0] == "g":
+                signals[(procs[int(p[1])], int(p[2]))] += int(p[3])
     if not samples:
         print(f"{name}: no samples traced: {said.strip()[-500:]}", file=sys.stderr)
         return
@@ -1630,8 +1652,9 @@ def round_profile(name, tracer, pids):
             fwes[pid] = (r[0], r[2])
     names = {}
     for pid, (lo, exe) in fwes.items():
-        mine = sorted({pc for (q, pc) in samples if q == pid and pc
-                       and in_region(regions[pid], pc, lambda r: r[2] == exe)})
+        pcs = {pc for (q, pc) in samples if q == pid} | {pc for (q, _, pc) in kernel if q == pid}
+        mine = sorted(pc for pc in pcs
+                      if pc and in_region(regions[pid], pc, lambda r: r[2] == exe))
         if mine:
             syms = subprocess.run(["atos", "-o", exe, "-l", f"{lo:#x}"]
                                   + [f"{pc:#x}" for pc in mine], capture_output=True,
@@ -1656,13 +1679,25 @@ def round_profile(name, tracer, pids):
                     os.path.basename(r[2]))
         return f"anonymous (tag {r[3]})", None
 
+    def label(place, detail):
+        return f"{detail} ({place})" if place != "fwe" else detail
+
     kinds = collections.defaultdict(lambda: (collections.Counter(), collections.Counter()))
     for (pid, pc), n in samples.items():
         place, detail = where(pid, pc)
         by_place, by_name = kinds[procs[pid]]
         by_place[place] += n
         if detail:
-            by_name[f"{detail} ({place})" if place != "fwe" else detail] += n
+            by_name[label(place, detail)] += n
+    # The kernel's samples by what the thread was doing, and those neither
+    # in a host call nor a Mach trap by the user code they came from.
+    doing = collections.defaultdict(collections.Counter)
+    came = collections.defaultdict(collections.Counter)
+    for (pid, how, pc), n in kernel.items():
+        doing[procs[pid]][("faults and exceptions", "host calls", "Mach traps")[how]] += n
+        if how == 0:
+            place, detail = where(pid, pc)
+            came[procs[pid]][label(place, detail) if detail else place] += n
     print(f"{name}: where each kind of process's samples were, up to the figure:",
           file=sys.stderr)
     for what, (by_place, by_name) in sorted(kinds.items(), key=lambda kv: -sum(kv[1][0].values())):
@@ -1671,8 +1706,18 @@ def round_profile(name, tracer, pids):
         top = "; ".join(f"{k} {100 * v / total:.1f}%" for k, v in by_name.most_common(25))
         host = sorted(((c, ns) for (w, c), ns in calls.items() if w == what), key=lambda x: -x[1])
         hosts = ", ".join(f"{c} {ns / 1e6:.0f} ms" for c, ns in host[:12])
+        inside = sum(doing[what].values()) or 1
+        how = ", ".join(f"{k} {100 * v / inside:.0f}%" for k, v in doing[what].most_common())
+        whence = "; ".join(f"{k} {100 * v / inside:.1f}%" for k, v in came[what].most_common(15))
+        events = ", ".join(f"{k} {v}" for (w, k), v in
+                           sorted(vm.items(), key=lambda kv: -kv[1]) if w == what)
+        handled = ", ".join(f"{k} {v}" for (w, k), v in
+                            sorted(signals.items(), key=lambda kv: -kv[1]) if w == what)
         print(f"  {what}: {total} samples: {places}\n    named: {top}\n"
-              f"    host calls' CPU: {hosts}", file=sys.stderr, flush=True)
+              f"    host calls' CPU: {hosts}\n"
+              f"    in the kernel: {how}; faults and exceptions came from: {whence}\n"
+              f"    VM events: {events}; host signals handled: {handled or 'none'}",
+              file=sys.stderr, flush=True)
 
 
 def in_region(regions, pc, test):
@@ -2717,7 +2762,14 @@ def faulted(name, cmd, execname="fwe"):
     script = (f'vminfo:::as_fault /execname == "{execname}"/ {{ @f[pid == {first} ? 0 : 1, '
               'ustack(12)] = count(); } '
               f'proc:::exit /execname == "{execname}" && pid != {first}/ {{ @kids = count(); }} '
-              'END { printa("f %d %@d%k\\nendf\\n", @f); printa("kids %@d\\n", @kids); }')
+              # A child's fault's instruction and its base register's value,
+              # for the page a load or store touched (an instruction fetch's
+              # fault cannot read its instruction: an error, said apart).
+              f'vminfo:::as_fault /execname == "{execname}" && pid != {first}/ {{ '
+              'this->n = (*(uint32_t *)copyin(uregs[R_PC], 4) >> 5) & 31; '
+              '@a[uregs[R_PC], this->n == 31 ? uregs[R_SP] : uregs[this->n]] = count(); } '
+              'END { printa("f %d %@d%k\\nendf\\n", @f); printa("kids %@d\\n", @kids); '
+              'printa("a %d %d %@d\\n", @a); }')
     tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsortrev", "-n", script,
                                "-o", out],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -2738,9 +2790,14 @@ def faulted(name, cmd, execname="fwe"):
     said = tracer.communicate(timeout=60)[0]
     # (side, faults, frames), the frames as addresses.
     stacks, kids, stack = [], 0, None
+    # (pc, base) -> faults: a child's faulting instruction and its base.
+    bases = collections.Counter()
     if os.path.exists(out):
         for line in open(out, errors="replace"):
             p = line.split()
+            if stack is None and len(p) == 4 and p[0] == "a":
+                bases[(int(p[1]), int(p[2]))] += int(p[3])
+                continue
             if stack is not None:
                 if p == ["endf"]:
                     stacks.append(stack)
@@ -2808,15 +2865,58 @@ def faulted(name, cmd, execname="fwe"):
               file=sys.stderr)
     if execname == "fwe" and exe and lo is not None:
         own_code(name, exe, lo, per, func,
-                 [(frames[0], n) for frames, n in faults[1].items() if in_fwe(frames[0])])
+                 [(frames, n) for frames, n in faults[1].items() if in_fwe(frames[0])],
+                 bases, regions)
 
 
-def own_code(name, exe, lo, per, func, leaves):
+def effective(insn, base):
+    """The address an arm64 load or store `insn` touches, its base register
+    holding `base`: its immediate offset added where it has one before the
+    access (the unsigned, unscaled, pair and pre-indexed forms), else the
+    base itself."""
+    if insn & 0x3b000000 == 0x39000000:
+        size = insn >> 30
+        scale = 4 if (insn >> 26) & 1 and (insn >> 23) & 1 and size == 0 else size
+        return base + (((insn >> 10) & 0xfff) << scale)
+    if insn & 0x3a000000 == 0x28000000 and (insn >> 23) & 3 != 1:
+        opc = insn >> 30
+        scale = 2 + opc if (insn >> 26) & 1 else 2 + (opc >> 1)
+        imm = (insn >> 15) & 0x7f
+        return base + (imm - (0x80 if imm & 0x40 else 0)) * (1 << scale)
+    if insn & 0x3b200000 == 0x38000000 and (insn >> 10) & 3 != 1:
+        imm = (insn >> 12) & 0x1ff
+        return base + imm - (0x200 if imm & 0x100 else 0)
+    return base
+
+
+def touched(page, regions, exe, lo):
+    """What the page at `page` is, by the first process's `regions`: fwe's
+    own data (by offset), a thread's stack, `malloc`'s by tag, a file's,
+    anonymous by tag, or unmapped."""
+    r = in_region(regions, page, lambda r: True)
+    if r is None:
+        return "unmapped"
+    if r[2] == exe:
+        return f"fwe's data +{page - lo:#x}"
+    if r[3] == 30:
+        return "a stack"
+    if 1 <= r[3] <= 11:
+        return f"malloc's (tag {r[3]})"
+    if r[2]:
+        return os.path.basename(r[2])
+    return f"anonymous (tag {r[3]})"
+
+
+def own_code(name, exe, lo, per, func, leaves, bases, regions):
     """Split the fork children's faults taken by fwe's own instructions
-    (`leaves`, (pc, faults)) as `faulted` says, and log them: the pages of
-    code run, each with its functions and whether it is the fork
-    section's, and the loads and stores by function. An instruction that
-    begins a page of code is counted as run there, whatever it is."""
+    (`leaves`, (frames, faults), the faulting pc first) as `faulted` says,
+    and log them: the pages of code run, each with its functions (and the
+    function of fwe's that called each, out of the fork section) and
+    whether it is the fork section's, and the loads and stores by function
+    and by the page they
+    touched (from `bases`, (pc, base register) -> faults, and the first
+    process's `regions`). An instruction that begins a page of code is
+    counted as run there, whatever it is."""
     # fwe's `__TEXT` starts its file and is mapped at `lo`: a pc's offset
     # from it is the file's.
     with open(exe, "rb") as f:
@@ -2829,20 +2929,33 @@ def own_code(name, exe, lo, per, func, leaves):
             addr = int(re.search(r"\baddr (0x[0-9a-f]+)", part).group(1), 16)
             size = int(re.search(r"\bsize (0x[0-9a-f]+)", part).group(1), 16)
             sect = (addr - 0x100000000, addr - 0x100000000 + size)
+    def forks(page):
+        # A page holding any of the fork section.
+        return sect is not None and sect[0] - FORK_PAGE < page < sect[1]
+
+    def name(pc):
+        return func.get(pc, f"+{pc - lo:#x}")
+
     code, data = collections.defaultdict(collections.Counter), collections.Counter()
-    for pc, n in leaves:
+    for frames, n in leaves:
+        pc = frames[0]
         off = pc - lo
         if off < 0 or off + 4 > len(image):
             continue
         insn = int.from_bytes(image[off:off + 4], "little")
         # Loads and stores have bit 27 set and bit 25 clear.
         if (insn >> 25) & 0b101 == 0b100 and off % FORK_PAGE:
-            data[func.get(pc, f"+{off:#x}")] += n
-        else:
-            code[off - off % FORK_PAGE][func.get(pc, f"+{off:#x}")] += n
-    def forks(page):
-        # A page holding any of the fork section.
-        return sect is not None and sect[0] - FORK_PAGE < page < sect[1]
+            data[name(pc)] += n
+            continue
+        page = off - off % FORK_PAGE
+        said = name(pc)
+        if not forks(page):
+            # Who brought the child here: the first other function of
+            # fwe's on the stack (0 <= offset < the file: fwe's).
+            up = next((name(f) for f in frames[1:]
+                       if 0 <= f - lo < len(image) and name(f) != said), None)
+            said = f"{said} < {up}" if up else said
+        code[page][said] += n
 
     pages = sorted(code.items(), key=lambda kv: -sum(kv[1].values()))
     said = "; ".join(
@@ -2857,6 +2970,23 @@ def own_code(name, exe, lo, per, func, leaves):
     print(f"{name}: children's loads and stores in fwe's code per fork: "
           f"{sum(data.values()) / per:.1f}: "
           + "; ".join(f"{f} {n / per:.1f}" for f, n in data.most_common(40)), file=sys.stderr)
+    # The pages those loads and stores touched, by what each page is.
+    pages = collections.defaultdict(collections.Counter)
+    for (pc, base), n in bases.items():
+        off = pc - lo
+        if off < 0 or off + 4 > len(image) or not off % FORK_PAGE:
+            continue
+        insn = int.from_bytes(image[off:off + 4], "little")
+        if (insn >> 25) & 0b101 != 0b100:
+            continue
+        page = effective(insn, base) & ~(FORK_PAGE - 1)
+        pages[touched(page, regions, exe, lo)][func.get(pc, f"+{off:#x}")] += n
+    print(f"{name}: children's loads and stores in fwe's code per fork, by the page they "
+          f"touched: " + "; ".join(
+              f"{what} {sum(fs.values()) / per:.1f} ("
+              + ", ".join(f"{f} {n / per:.1f}" for f, n in fs.most_common(6)) + ")"
+              for what, fs in sorted(pages.items(), key=lambda kv: -sum(kv[1].values()))),
+          file=sys.stderr)
 
 
 def phases(name, cmd):
