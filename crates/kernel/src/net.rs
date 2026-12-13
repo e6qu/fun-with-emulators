@@ -1587,7 +1587,14 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
         let r = unsafe { libc::poll(&mut p, 1, if wait < 0 { 100 } else { wait.min(100) }) };
         longest = longest.max(slice.elapsed());
         if r < 0 {
-            return Some(last_error());
+            let e = crate::host::last_errno();
+            // A host signal that is none of the guest's (fwe's own, a
+            // child's end the guest ignores) goes on waiting: the call made
+            // again would count its send timeout anew from then.
+            if e.is(libc::EINTR) && !crate::thread::wait_ends() {
+                continue;
+            }
+            return Some(err(crate::host::errno_to_linux(e)));
         }
     }
     Some(syn_outcome(fd))
