@@ -650,6 +650,35 @@ fn run_checked(cmd: &mut Command) {
     );
 }
 
+/// `out` made by `make`, which writes the path it is given: a name of this
+/// process's own beside `out`, which takes `out`'s place once whole. Test
+/// processes run side by side (the stress job runs sixteen at once) and
+/// build the same guests into `target/guests`: written in place, a linker
+/// read an object another process's compiler was still writing, and a
+/// program another process's lld was linking anew was gone (lld removes
+/// its output before it writes it). A rename leaves a reader the whole old
+/// file or the whole new one.
+fn made_whole(out: &Path, make: impl FnOnce(&Path)) {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = out.file_name().expect("a file's path").to_string_lossy();
+    let part = out.with_file_name(format!(".{name}.{}-{n}.part", std::process::id()));
+    make(&part);
+    std::fs::rename(&part, out)
+        .unwrap_or_else(|e| panic!("{} to {}: {e}", part.display(), out.display()));
+}
+
+/// `cmd`, a compiler or linker, run to write `out` (its `-o`), as
+/// [`made_whole`] makes it.
+fn run_to(cmd: &mut Command, out: &Path) {
+    made_whole(out, |part| run_checked(cmd.arg("-o").arg(part)));
+}
+
+/// `contents` written to `path`, as [`made_whole`] makes it.
+fn write_whole(path: &Path, contents: impl AsRef<[u8]>) {
+    made_whole(path, |part| std::fs::write(part, contents).unwrap());
+}
+
 fn rust_lld() -> PathBuf {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let sysroot = Command::new(&rustc).args(["--print", "sysroot"]).output_alone().unwrap();
@@ -669,29 +698,23 @@ fn build_guests() -> &'static Path {
         for name in ASM_GUESTS {
             let src = repo().join("guests/asm").join(format!("{name}.S"));
             let obj = asm.join(format!("{name}.o"));
-            run_checked(
-                Command::new("clang")
-                    .args(["--target=aarch64-linux-gnu", "-c", "-o"])
-                    .arg(&obj)
-                    .arg(&src),
+            run_to(
+                Command::new("clang").args(["--target=aarch64-linux-gnu", "-c"]).arg(&src),
+                &obj,
             );
-            run_checked(
-                Command::new(&lld)
-                    .args(["-flavor", "gnu", "-static", IMAGE_BASE, "-o"])
-                    .arg(asm.join(name))
-                    .arg(&obj),
+            run_to(
+                Command::new(&lld).args(["-flavor", "gnu", "-static", IMAGE_BASE]).arg(&obj),
+                &asm.join(name),
             );
-            run_checked(
-                Command::new(&lld)
-                    .args(["-flavor", "gnu", "-static", "-o"])
-                    .arg(asm.join(format!("{name}-low")))
-                    .arg(&obj),
+            run_to(
+                Command::new(&lld).args(["-flavor", "gnu", "-static"]).arg(&obj),
+                &asm.join(format!("{name}-low")),
             );
-            run_checked(
+            run_to(
                 Command::new(&lld)
-                    .args(["-flavor", "gnu", "-pie", "--no-dynamic-linker", "-o"])
-                    .arg(asm.join(format!("{name}-pie")))
+                    .args(["-flavor", "gnu", "-pie", "--no-dynamic-linker"])
                     .arg(&obj),
+                &asm.join(format!("{name}-pie")),
             );
         }
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
@@ -828,16 +851,14 @@ fn build_asm_as(name: &str, bin_name: &str, link_args: &[&str]) -> PathBuf {
     let out = out_dir().join("asm");
     std::fs::create_dir_all(&out).unwrap();
     let obj = out.join(format!("{bin_name}.o"));
-    run_checked(
+    run_to(
         Command::new("clang")
-            .args(["--target=aarch64-linux-gnu", "-c", "-o"])
-            .arg(&obj)
+            .args(["--target=aarch64-linux-gnu", "-c"])
             .arg(repo().join("guests/asm").join(format!("{name}.S"))),
+        &obj,
     );
     let bin = out.join(bin_name);
-    let mut cmd = Command::new(rust_lld());
-    cmd.args(["-flavor", "gnu"]).args(link_args).arg("-o").arg(&bin).arg(&obj);
-    run_checked(&mut cmd);
+    run_to(Command::new(rust_lld()).args(["-flavor", "gnu"]).args(link_args).arg(&obj), &bin);
     bin
 }
 
@@ -923,7 +944,7 @@ fn build_c_now(name: &str, libc: Libc, crt: bool, pie: bool, debug: bool) -> Pat
         tag.push_str("-g");
     }
     let obj = out.join(format!("{name}-{tag}.o"));
-    run_checked(
+    run_to(
         Command::new("clang")
             .args(if debug { &["-O0", "-g"][..] } else { &["-O2"][..] })
             .args([
@@ -932,10 +953,9 @@ fn build_c_now(name: &str, libc: Libc, crt: bool, pie: bool, debug: bool) -> Pat
                 if pie { "-fPIC" } else { "-fno-pic" },
                 "-ffreestanding",
                 "-c",
-                "-o",
             ])
-            .arg(&obj)
             .arg(repo().join("guests/c").join(format!("{name}.c"))),
+        &obj,
     );
     let bin = out.join(format!("{name}-{tag}"));
     link_c(&obj, &bin, libc, crt, pie);
@@ -960,7 +980,7 @@ fn link_c_with(obj: &Path, bin: &Path, libc: Libc, crt: bool, pie: bool, options
     cmd.arg(&interp);
     // A run-time search path so the glibc linker finds libc.so.6 in the
     // rootfs's /lib; harmless for musl, whose interpreter is the libc itself.
-    cmd.args(["-rpath=/lib", "-o"]).arg(bin);
+    cmd.arg("-rpath=/lib");
     if crt {
         cmd.arg(lib.join("Scrt1.o")).arg(lib.join("crti.o"));
     }
@@ -974,7 +994,7 @@ fn link_c_with(obj: &Path, bin: &Path, libc: Libc, crt: bool, pie: bool, options
         }
         cmd.arg(lib.join("crtn.o"));
     }
-    run_checked(&mut cmd);
+    run_to(&mut cmd, bin);
 }
 
 /// `guests/c/smallpages.c`, linked for 4 KiB pages (its segments aligned
@@ -986,12 +1006,12 @@ fn build_small_pages() -> PathBuf {
             let out = out_dir().join("c");
             std::fs::create_dir_all(&out).unwrap();
             let obj = out.join("smallpages.o");
-            run_checked(
+            run_to(
                 Command::new("clang")
                     .args(["-O2", "--target=aarch64-linux-gnu", "-fno-stack-protector", "-fPIC"])
-                    .args(["-ffreestanding", "-c", "-o"])
-                    .arg(&obj)
+                    .args(["-ffreestanding", "-c"])
                     .arg(repo().join("guests/c/smallpages.c")),
+                &obj,
             );
             let bin = out.join("smallpages");
             let options = ["-z", "max-page-size=4096", "-z", "common-page-size=4096"];
@@ -1014,7 +1034,7 @@ fn build_lowlinked(relocs: bool) -> PathBuf {
     let out = out_dir().join("c");
     std::fs::create_dir_all(&out).unwrap();
     let obj = out.join("lowlinked.o");
-    run_checked(
+    run_to(
         Command::new("clang")
             .args([
                 "-O2",
@@ -1024,10 +1044,9 @@ fn build_lowlinked(relocs: bool) -> PathBuf {
                 "-ffreestanding",
                 "-mcmodel=large",
                 "-c",
-                "-o",
             ])
-            .arg(&obj)
             .arg(repo().join("guests/c/lowlinked.c")),
+        &obj,
     );
     let bin = out.join(if relocs { "lowlinked-relocs" } else { "lowlinked" });
     let mut cmd = Command::new(rust_lld());
@@ -1035,8 +1054,7 @@ fn build_lowlinked(relocs: bool) -> PathBuf {
     if relocs {
         cmd.arg("--emit-relocs");
     }
-    cmd.arg("-o").arg(&bin).arg(&obj);
-    run_checked(&mut cmd);
+    run_to(cmd.arg(&obj), &bin);
     built.push((relocs, bin.clone()));
     bin
 }
@@ -1370,7 +1388,9 @@ fn x18_instructions_of_a_real_binary_compute_as_with_another_register() {
     let out = out_dir().join("x18forms");
     std::fs::create_dir_all(&out).unwrap();
     let src = out.join("x18forms.c");
-    run_checked(Command::new("python3").arg(repo().join("tools/x18forms/gen.py")).arg(&src));
+    made_whole(&src, |part| {
+        run_checked(Command::new("python3").arg(repo().join("tools/x18forms/gen.py")).arg(part))
+    });
     let prog = build_old_c(&src, "x18forms", &["-std=gnu11"]);
     let root = libc_rootfs(Libc::Musl, "x18forms");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
@@ -1945,18 +1965,17 @@ fn ioccc_source(path: &str) -> PathBuf {
 fn build_old_c(src: &Path, name: &str, flags: &[&str]) -> PathBuf {
     let out = out_dir().join("ioccc");
     std::fs::create_dir_all(out.join("include")).unwrap();
-    std::fs::write(
-        out.join("include/stdio.h"),
+    write_whole(
+        &out.join("include/stdio.h"),
         "typedef unsigned long size_t;\ntypedef struct _IO_FILE FILE;\n\
          extern FILE *const stdin, *const stdout, *const stderr;\n#define EOF (-1)\n\
          #define NULL ((void *)0)\nint printf(const char *, ...);\n\
          int fprintf(FILE *, const char *, ...);\nint sprintf(char *, const char *, ...);\n\
          int puts(const char *);\nint putchar(int);\nint getchar(void);\n\
          int fputs(const char *, FILE *);\nint fputc(int, FILE *);\nint fflush(FILE *);\n",
-    )
-    .unwrap();
+    );
     let obj = out.join(format!("{name}.o"));
-    run_checked(
+    run_to(
         Command::new("clang")
             .args(["-O2", "--target=aarch64-linux-gnu", "-fno-stack-protector", "-fPIC", "-w"])
             .args([
@@ -1971,9 +1990,8 @@ fn build_old_c(src: &Path, name: &str, flags: &[&str]) -> PathBuf {
             .arg(out.join("include"))
             .args(flags)
             .arg("-c")
-            .arg("-o")
-            .arg(&obj)
             .arg(src),
+        &obj,
     );
     let bin = out.join(name);
     link_c(&obj, &bin, Libc::Musl, true, true);
@@ -2017,7 +2035,7 @@ fn ioccc_winners_run_as_their_authors_say() {
                 return n;
             }
             src = out.join(format!("{name}-{n}.c"));
-            std::fs::write(&src, printed).unwrap();
+            write_whole(&src, printed);
         }
         panic!("{name}: no program of {most} printed the first again");
     };
@@ -2025,13 +2043,13 @@ fn ioccc_winners_run_as_their_authors_say() {
     // aku again: the cycle is aku's.
     let aku = out.join("dhyang-aku.c");
     let dhyang = build_old_c(&ioccc_source("2000/dhyang/dhyang.c"), "dhyang", &["-std=gnu99"]);
-    std::fs::write(&aku, old_c_runs(&root, &dhyang, "dhyang")).unwrap();
+    write_whole(&aku, old_c_runs(&root, &dhyang, "dhyang"));
     assert_eq!(cycle(aku, "aku", &["-std=gnu99"], 4), 3, "dhyang's cycle");
     // endoh2 (an "undead parrot") prints the first of ten parrots, each
     // printing the next, the tenth printing the first.
     let first = out.join("endoh2-parrot.c");
     let endoh2 = build_old_c(&ioccc_source("2018/endoh2/prog.c"), "endoh2", &["-std=gnu17"]);
-    std::fs::write(&first, old_c_runs(&root, &endoh2, "endoh2")).unwrap();
+    write_whole(&first, old_c_runs(&root, &endoh2, "endoh2"));
     assert_eq!(cycle(first, "parrot", &["-std=gnu17"], 12), 10, "endoh2's cycle");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -2117,20 +2135,20 @@ fn a_library_longer_than_a_branch_gets_its_stubs() {
     let out = out_dir().join("c");
     std::fs::create_dir_all(&out).unwrap();
     let obj = out.join("bigcode-lib.o");
-    run_checked(
+    run_to(
         Command::new("clang")
-            .args(["--target=aarch64-linux-gnu", "-c", "-o"])
-            .arg(&obj)
+            .args(["--target=aarch64-linux-gnu", "-c"])
             .arg(repo().join("guests/asm/bigcode.S")),
+        &obj,
     );
     let root = libc_rootfs(Libc::Musl, "bigcode");
     // Loaded first, below it: 140 MiB taken.
     let fill_obj = out.join("bigfill.o");
-    run_checked(
+    run_to(
         Command::new("clang")
-            .args(["--target=aarch64-linux-gnu", "-c", "-o"])
-            .arg(&fill_obj)
+            .args(["--target=aarch64-linux-gnu", "-c"])
             .arg(repo().join("guests/asm/bigfill.S")),
+        &fill_obj,
     );
     let fill = root.join("lib/libbigfill.so");
     run_checked(
@@ -2147,20 +2165,18 @@ fn a_library_longer_than_a_branch_gets_its_stubs() {
             .arg(&obj),
     );
     let main = out.join("bigcode-main.o");
-    run_checked(
+    run_to(
         Command::new("clang")
-            .args(["--target=aarch64-linux-gnu", "-O2", "-fPIC", "-ffreestanding", "-c", "-o"])
-            .arg(&main)
+            .args(["--target=aarch64-linux-gnu", "-O2", "-fPIC", "-ffreestanding", "-c"])
             .arg(repo().join("guests/c/bigcode.c")),
+        &main,
     );
     let musl = Libc::Musl.lib_dir();
     let prog = out.join("bigcode");
-    run_checked(
+    run_to(
         Command::new(rust_lld())
             .args(["-flavor", "gnu", "-pie", "-rpath=/lib"])
             .arg(format!("--dynamic-linker={}", Libc::Musl.interp()))
-            .arg("-o")
-            .arg(&prog)
             .arg(musl.join("Scrt1.o"))
             .arg(musl.join("crti.o"))
             .arg(&main)
@@ -2168,6 +2184,7 @@ fn a_library_longer_than_a_branch_gets_its_stubs() {
             .arg(&lib)
             .arg(Libc::Musl.libc_so())
             .arg(musl.join("crtn.o")),
+        &prog,
     );
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
     cmd.arg("--strace").arg("--root").arg(&root).arg(&prog);
@@ -4874,6 +4891,19 @@ fn unpacked_roots() -> PathBuf {
     repo().join("target/fetched-roots")
 }
 
+/// Held while this process makes cached root `root` (or adds to it):
+/// test processes run side by side, and two that find it unmade would
+/// unpack into it at once. A lock on a file beside it, released when the
+/// file is dropped; the root is looked at again once it is held.
+fn making(root: &Path) -> std::fs::File {
+    let parent = root.parent().expect("a root in a directory");
+    std::fs::create_dir_all(parent).unwrap();
+    let name = root.file_name().expect("a root's name").to_string_lossy();
+    let lock = std::fs::File::create(parent.join(format!(".{name}.lock"))).unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
 /// `root` made an empty directory, whatever was there: its read-only
 /// directories (`/proc`, `/sys`) made writable first, which would stop a
 /// removal halfway.
@@ -4980,6 +5010,7 @@ fn fetched_system(manifest_name: &str) -> PathBuf {
     let (list, _) = manifest(manifest_name);
     let roots = unpacked_roots();
     let root = roots.join(format!("root-{manifest_name}"));
+    let _other_processes = making(&root);
     if completed(&root).as_deref() == Some(list.as_str()) {
         return root;
     }
@@ -5033,6 +5064,7 @@ fn alpine_root(manifest_name: &str) -> PathBuf {
     // unpacked again.
     let list = format!("{list}\nunpacked with the archive's modes\n");
     let root = unpacked_roots().join(format!("alpine-root-{manifest_name}"));
+    let _other_processes = making(&root);
     if completed(&root).as_deref() == Some(list.as_str()) {
         return root;
     }
@@ -11660,13 +11692,16 @@ fn real_fwe() -> Option<PathBuf> {
     }
     let signed = out_dir().join("fwe-hv");
     std::fs::create_dir_all(out_dir()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_fwe"), &signed).unwrap();
-    let ok = Command::new("codesign")
-        .args(["--sign", "-", "--force", "--entitlements"])
-        .arg(repo().join("hypervisor.entitlements"))
-        .arg(&signed)
-        .status_alone()
-        .is_ok_and(|s| s.success());
+    let mut ok = false;
+    made_whole(&signed, |part| {
+        std::fs::copy(env!("CARGO_BIN_EXE_fwe"), part).unwrap();
+        ok = Command::new("codesign")
+            .args(["--sign", "-", "--force", "--entitlements"])
+            .arg(repo().join("hypervisor.entitlements"))
+            .arg(part)
+            .status_alone()
+            .is_ok_and(|s| s.success());
+    });
     // A host that has the hypervisor but refuses the VM (no
     // entitlement honoured) also counts as unavailable.
     let _one = ONE_VM.lock().unwrap_or_else(|e| e.into_inner());
@@ -14652,6 +14687,7 @@ fn display_root(cached: &Path, test: &str) -> ScratchRoot {
     static PREPARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     {
         let _one = PREPARING.lock().unwrap_or_else(|e| e.into_inner());
+        let _other_processes = making(cached);
         // Each where its package's trigger would run: the program there,
         // and what it works on.
         // (Alpine's paths, then Debian's.)
@@ -15811,23 +15847,21 @@ fn fake_vulkan_driver(test: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     let lib = dir.join("libfake_vulkan.dylib");
     let source = repo().join("crates/fwe/tests/fake_vulkan_driver.c");
-    let status = Command::new("clang")
-        .args(["-dynamiclib", "-O1", "-Wall", "-Wextra", "-Werror", "-o"])
-        .arg(&lib)
-        .arg(&source)
-        .status()
-        .expect("clang runs");
-    assert!(status.success(), "the fake Vulkan driver did not build");
+    run_to(
+        Command::new("clang")
+            .args(["-dynamiclib", "-O1", "-Wall", "-Wextra", "-Werror"])
+            .arg(&source),
+        &lib,
+    );
     let manifest = dir.join("fake_icd.json");
-    std::fs::write(
+    write_whole(
         &manifest,
         format!(
             "{{\"file_format_version\": \"1.0.1\", \"ICD\": {{\"library_path\": \"{}\", \
              \"api_version\": \"1.3.0\"}}}}\n",
             lib.display()
         ),
-    )
-    .unwrap();
+    );
     manifest
 }
 
@@ -16254,6 +16288,7 @@ fn apps_root(test: &str) -> ScratchRoot {
     static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
     let root = fetched_system("apps");
+    let other_processes = making(&root);
     let (list, archives) = manifest_in("apps", "upstream");
     let made = format!(
         "{list}{}",
@@ -16294,6 +16329,8 @@ fn apps_root(test: &str) -> ScratchRoot {
         std::fs::write(root.join("etc/group"), "root:x:0:\nnogroup:x:65534:\n").unwrap();
         std::fs::write(&stamp, &made).unwrap();
     }
+    // Released first: the display's root takes it again.
+    drop(other_processes);
     let scratch = display_root(&root, test);
     // nobody's home, and its session's runtime directory, where fwe's
     // display answers (writable by it: its programs make sockets there).
