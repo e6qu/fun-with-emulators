@@ -634,6 +634,10 @@ extern "C" fn fwe_gate_call(b: *mut crate::gate::Block) -> u64 {
     } else if nr == WAITID {
         let r = crate::process::do_waitid(regs);
         KERNEL.finish(regs, nr, &args, r);
+    } else if nr == EXIT || nr == EXIT_GROUP {
+        // Told apart before the tables that pick the calls run without the
+        // lock are read: a fork child's end reads none of their pages.
+        KERNEL.syscall(regs);
     } else if fwe_kernel::ipcops::waits(nr) {
         // A semaphore or message queue wait: what it needs of the kernel is
         // taken under the lock, and it waits without it (a guest signal
