@@ -170,6 +170,14 @@ jobs:
         env:
           FWE_PULL_TESTS: "1"
           FWE_WATCH_CLOSES: "1"
+      # The signal tests that failed on macOS 15 (ROADMAP.md, PR 1), many
+      # runs one at a time on each macOS (the stress job runs them 16 at
+      # once on macOS 26).
+      - name: The known failures, many runs
+        if: ${{ !cancelled() }}
+        run: |
+          tools/many-runs.sh 16 queued_signals_are_bounded_by_rlimit_sigpending \
+            a_stop_halts_every_thread_and_is_told_to_the_parent
       # Why the host killed a process outright (a lock misused in a signal
       # handler, a guard violation), for a guest that died of SIGKILL.
       - if: failure()
@@ -360,6 +368,16 @@ jobs:
       - run: cargo test -p fwe --test guests -- alpine_podman_builds alpine_podman_runs_a_pod_on_a_network debian_podman_runs_in_the_vm --nocapture
         env:
           FWE_PODMAN_TESTS: "1"
+      # The roadmap's known failures of the container engines (ROADMAP.md,
+      # PR 1), each run many times more, one at a time
+      # (tools/many-runs.sh).
+      - name: The known failures, many runs
+        if: ${{ !cancelled() }}
+        run: |
+          tools/many-runs.sh 6 alpine_podman_builds_pulls_and_runs_rootless alpine_containerd_runs_an_image
+          tools/many-runs.sh 3 debian_podman_runs_in_the_vm
+        env:
+          FWE_PODMAN_TESTS: "1"
       # Each process's calls and the registry's log, for a step that failed.
       - if: failure()
         uses: actions/upload-artifact@v4
@@ -495,6 +513,25 @@ jobs:
           [ "$failed" = 0 ]
         env:
           FWE_SOUND_TESTS: "1"
+      # The roadmap's known failures of this job (ROADMAP.md, PR 1), each
+      # run eight times more, one at a time: how many runs fail, and a
+      # failed run's account (tools/many-runs.sh).
+      - name: The known failures, many runs
+        if: ${{ !cancelled() }}
+        run: |
+          LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
+          FWE_VULKAN_DRIVER="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
+          export LIBX11 FWE_VULKAN_DRIVER
+          cargo build -p fwe-display -p fwe-sound
+          tools/many-runs.sh 8 display_keys_reach_each_x_window_typed_into \
+            alpine_display_weston_runs_wayland_and_xwayland_clients \
+            alpine_display_vulkan_through_a_loader_in_the_global_scope \
+            alpine_display_chromium_plays_a_video_with_its_sound \
+            alpine_display_wine_notepad_in_the_vm
+        env:
+          FWE_DISPLAY_TESTS: "1"
+          FWE_SOUND_TESTS: "1"
+          FWE_DISPLAY_TRACE: "1"
       # fwe's crash reports (tools/crash-reports.py), from a run that
       # passed as well, also kept with the programs' records.
       - if: always()
