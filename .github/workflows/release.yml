@@ -134,11 +134,10 @@ jobs:
           cat "pipewire-dist/v$version/fwe-$version-pipewire.sha256"
       - name: Check fwe fetches and shows the module
         run: |
-          root="$RUNNER_TEMP/alpine/alpine"
           module=/usr/lib/aarch64-linux-gnu/pipewire-0.3/libpipewire-module-fwe-pulse-tunnel.so
           seen=$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP/home" \
             FWE_PIPEWIRE_RELEASES="file://$PWD/pipewire-dist" \
-            target/release/fwe --root "$root" /bin/sh -c "sha256sum $module" | cut -d' ' -f1)
+            target/release/fwe -r "$RUNNER_TEMP/alpine" sha256sum "$module" | cut -d' ' -f1)
           built=$(shasum -a 256 "$RUNNER_TEMP/pipewire/libpipewire-module-fwe-pulse-tunnel.so" | cut -d' ' -f1)
           test "$seen" = "$built"
       - name: Package
