@@ -5585,6 +5585,49 @@ fn tone_wav(secs: u32, silence_ms: u32) -> Vec<u8> {
     w
 }
 
+/// Run `f` beside a host thread that sleeps 2 ms at a time, at the QoS fwe
+/// gives the threads that run guest code (user-interactive), and notes
+/// each wake 20 ms or more late: the time it woke, by the UTC wall clock
+/// PipeWire's log is stamped in, and how late. A guest thread late when
+/// this one is too was held up by the host, not by fwe.
+fn with_host_stalls<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    static STOP: AtomicBool = AtomicBool::new(false);
+    STOP.store(false, SeqCst);
+    let watch = std::thread::spawn(|| {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos: u32, relative: i32) -> i32;
+        }
+        const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+        // SAFETY: changes only how the host schedules this thread.
+        unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+        let mut late = Vec::new();
+        while !STOP.load(SeqCst) {
+            let before = Instant::now();
+            std::thread::sleep(Duration::from_millis(2));
+            let over = before.elapsed().saturating_sub(Duration::from_millis(2));
+            if over >= Duration::from_millis(20) {
+                let t = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default();
+                let s = t.as_secs() % 86_400;
+                late.push(format!(
+                    "{:02}:{:02}:{:02}.{:06} {} ms late",
+                    s / 3600,
+                    s / 60 % 60,
+                    s % 60,
+                    t.subsec_micros(),
+                    over.as_millis()
+                ));
+            }
+        }
+        late
+    });
+    let out = f();
+    STOP.store(true, SeqCst);
+    (out, watch.join().unwrap_or_default())
+}
+
 /// fwe's PipeWire tunnel module, built by `tools/pipewire/build.py` once
 /// in this test process, into a directory of its own (processes side by
 /// side each build theirs): the directory `FWE_PIPEWIRE` names to fwe.
@@ -5688,9 +5731,12 @@ fn sound_clients_play_on_fwes_sound_server() {
     // loop (volumes to set on a stream being destroyed).
     // The tunnel's own account is at debug level: what the server asked
     // of it and what its ring held (a ring that ran dry is sent as
-    // silence, which the server plays as sound).
+    // silence, which the server plays as sound). The graph's is at info
+    // level: a cycle a node had not finished when the next began (an
+    // xrun), with when that node was signalled, woke and finished; the
+    // node's input for that cycle is silence.
     let pipewire = "export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p -m 700 $XDG_RUNTIME_DIR
-        PIPEWIRE_DEBUG=2,mod.pulse-tunnel:4 pipewire 2>/tmp/pipewire.err & p=$!
+        PIPEWIRE_DEBUG=2,mod.pulse-tunnel:4,pw.node:3 pipewire 2>/tmp/pipewire.err & p=$!
         until [ -S $XDG_RUNTIME_DIR/pipewire-0 ]; do sleep 0.1; done
         wireplumber 2>/tmp/wireplumber.err & w=$!
         until wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node.name = \"mac\"'
@@ -5706,14 +5752,17 @@ fn sound_clients_play_on_fwes_sound_server() {
         &["/usr/bin/aplay", "-q", "-D", "pulse", "/tmp/tone.wav"],
         &["/bin/sh", "-c", pipewire],
     ] {
-        let rec = sound.recorded(|| {
-            run(player);
+        let (rec, stalls) = with_host_stalls(|| {
+            sound.recorded(|| {
+                run(player);
+            })
         });
-        eprintln!("{player:?}: {rec}");
+        eprintln!("{player:?}: {rec}; the host's late wakes meanwhile: {stalls:?}");
         let said = |f: &str| std::fs::read_to_string(root.0.join(f)).unwrap_or_default();
         assert!(
             rec.sound > 43_000,
-            "{player:?}: {rec}, of the tone; PipeWire said: {}; WirePlumber said: {}",
+            "{player:?}: {rec}, of the tone; the host's late wakes meanwhile: {stalls:?}; \
+             PipeWire said: {}; WirePlumber said: {}",
             said("tmp/pipewire.err"),
             said("tmp/wireplumber.err")
         );

@@ -128,6 +128,13 @@ fn tables() -> MutexGuard<'static, Option<PageTables<SysPool>>> {
 /// Host address of fwe's region, once made.
 static SYS_HOST: AtomicU64 = AtomicU64::new(0);
 
+/// The host range of fwe's region (the page-table pool and the code
+/// page), once made (empty before).
+pub fn sys_range() -> (u64, u64) {
+    let at = SYS_HOST.load(SeqCst);
+    (at, if at == 0 { 0 } else { at + SYS_SIZE })
+}
+
 // --- TLB invalidation -------------------------------------------------------
 
 /// Generations of the tables: bumped when they lose a translation; a vCPU

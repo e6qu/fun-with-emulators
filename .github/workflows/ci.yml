@@ -375,7 +375,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           tools/many-runs.sh 6 alpine_podman_builds_pulls_and_runs_rootless alpine_containerd_runs_an_image
-          tools/many-runs.sh 3 debian_podman_runs_in_the_vm
+          tools/many-runs.sh 6 debian_podman_runs_in_the_vm
         env:
           FWE_PODMAN_TESTS: "1"
       # Each process's calls and the registry's log, for a step that failed.
@@ -492,8 +492,9 @@ jobs:
           FWE_DISPLAY_TRACE: "1"
       # The sound clients' test, whose PipeWire tone lost a quantum in one
       # Display run in 3, twelve times more: how many runs fail, a failed
-      # run's account, and each gap in a stream's sound the sound server
-      # logged (what the stream had been asked for and sent).
+      # run's account, each gap in a stream's sound the sound server
+      # logged (what the stream had been asked for and sent), and the
+      # host's own late wakes while each player played.
       - name: The sound clients, many runs
         if: ${{ !cancelled() }}
         run: |
@@ -507,6 +508,7 @@ jobs:
               cat target/tmp/sound-run.out
             fi
             grep -h "fwe-sound: sink input" target/tmp/display/sound-clients.log >> target/tmp/sound-gaps.txt || true
+            sed -n "s/.*\(the host's late wakes meanwhile: .*\)/run $i: \1/p" target/tmp/sound-run.out
           done
           awk '!seen[$0]++' target/tmp/sound-gaps.txt 2>/dev/null || true
           echo "sound clients: $failed of 12 runs failed"

@@ -150,27 +150,34 @@ pub fn call_began() -> Option<Instant> {
 static HOST_UNIX: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 static HOST_MACH: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 /// Of each number's longest call: the nanoseconds its thread ran on a
-/// CPU, and the host's context switches of the process meanwhile. One
-/// that took long but ran little was off the CPU: in a host wait, or
-/// preempted.
+/// CPU, the nanoseconds the process's threads were runnable but not
+/// running meanwhile, and the host's context switches of the process
+/// meanwhile. One that took long but ran little was off the CPU: in a
+/// host wait, or preempted, which its runnable time tells apart (of a
+/// process with one thread: the whole of it when preempted, none in a
+/// wait).
 static CALL_MAX_CPU_NS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+static CALL_MAX_RUNNABLE_NS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 static CALL_MAX_SWITCHES: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 
 /// A guest system call's start ([`guest_call_began`]): when, the host's
-/// counts of the process's calls and context switches then, and its
-/// thread's time on a CPU.
+/// counts of the process's calls and context switches then, its thread's
+/// time on a CPU, and the process's time runnable.
 pub struct CallStart {
     at: Instant,
     host: (u64, u64, u64),
     cpu: u64,
+    runnable: u64,
 }
 
 /// The start of a guest system call's run, if [`on`].
 #[inline]
 pub fn guest_call_began() -> Option<CallStart> {
     on().then(|| {
+        // (Read before the host's counts are, so they leave it out.)
+        let runnable = runnable_ns();
         let cpu = thread_cpu_ns();
-        CallStart { host: host_calls(), at: Instant::now(), cpu }
+        CallStart { host: host_calls(), at: Instant::now(), cpu, runnable }
     })
 }
 
@@ -182,11 +189,13 @@ pub fn guest_call_done(nr: u64, began: Option<CallStart>) {
         let ns = b.at.elapsed().as_nanos() as u64;
         let (unix, mach, switches) = host_calls();
         let cpu = thread_cpu_ns().saturating_sub(b.cpu);
+        let runnable = runnable_ns().saturating_sub(b.runnable);
         let i = (nr as usize).min(HOST_UNIX.len() - 1);
         CALLS[i].fetch_add(1, Relaxed);
         CALL_NS[i].fetch_add(ns, Relaxed);
         if CALL_MAX_NS[i].fetch_max(ns, Relaxed) < ns {
             CALL_MAX_CPU_NS[i].store(cpu, Relaxed);
+            CALL_MAX_RUNNABLE_NS[i].store(runnable, Relaxed);
             CALL_MAX_SWITCHES[i].store(switches.saturating_sub(b.host.2), Relaxed);
         }
         HOST_UNIX[i].fetch_add(unix.saturating_sub(b.host.0), Relaxed);
@@ -201,6 +210,32 @@ fn thread_cpu_ns() -> u64 {
     // SAFETY: a valid out-parameter.
     unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
     t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+/// The time this process's threads have been runnable but not running so
+/// far, in nanoseconds (`proc_pid_rusage`'s `ri_runnable_time`, in Mach
+/// absolute time units); 0 if the host does not say.
+fn runnable_ns() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        /// `struct rusage_info_v4` (`<sys/resource.h>`): 16 bytes of UUID,
+        /// then 35 64-bit fields, `ri_runnable_time` the last.
+        #[repr(C)]
+        struct RusageV4 {
+            uuid: [u8; 16],
+            fields: [u64; 35],
+        }
+        const RUSAGE_INFO_V4: libc::c_int = 4;
+        let mut r = RusageV4 { uuid: [0; 16], fields: [0; 35] };
+        // SAFETY: this process's own usage, into a buffer of the version's
+        // size.
+        let ok = unsafe {
+            libc::proc_pid_rusage(libc::getpid(), RUSAGE_INFO_V4, (&mut r as *mut RusageV4).cast())
+        } == 0;
+        if ok { crate::procpid::mach_to_ns(r.fields[34]) } else { 0 }
+    }
+    #[cfg(not(target_os = "macos"))]
+    0
 }
 
 /// The host's counts of this process's Unix system calls, Mach traps and
@@ -415,9 +450,10 @@ pub fn calls_and_signals() -> String {
         .take(6)
         .map(|&(i, _, _, max)| {
             format!(
-                "{i}: {} us ({} us on a CPU, {} context switches)",
+                "{i}: {} us ({} us on a CPU, {} us runnable, {} context switches)",
                 max / 1000,
                 CALL_MAX_CPU_NS[i].load(Relaxed) / 1000,
+                CALL_MAX_RUNNABLE_NS[i].load(Relaxed) / 1000,
                 CALL_MAX_SWITCHES[i].load(Relaxed)
             )
         })

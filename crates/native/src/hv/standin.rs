@@ -346,9 +346,9 @@ struct Vm {
     /// Stage 2 as it was when a vCPU first ran: it MUST NOT change after
     /// (shared segments come and go beside it).
     first_run: Option<Vec<(u64, u64)>>,
-    /// The host memory behind each mapping: `(start, end, VM object)` of
-    /// each host region, so a replacement is seen.
-    objects: Vec<(u64, u64, u32)>,
+    /// The host memory behind each mapping: `(start, end, VM object,
+    /// share mode)` of each host region, so a replacement is seen.
+    objects: Vec<(u64, u64, u32, u8)>,
     /// Runs since the last check of `objects`.
     runs: u64,
 }
@@ -635,7 +635,7 @@ pub fn vm_map(addr: *mut c_void, ipa: u64, size: usize, flags: u64) -> hv_return
     }
     v.maps.insert(ipa, Mapping { end, host, flags });
     for o in region::objects(host, len) {
-        v.objects.push((o.start, o.end, o.id));
+        v.objects.push((o.start, o.end, o.id, o.share_mode));
     }
     apply(vec![Op::Map(ipa, end, host, uc_perms(flags)), Op::Flush]);
     HV_SUCCESS
@@ -678,7 +678,7 @@ pub fn vm_unmap(ipa: u64, size: usize) -> hv_return_t {
         }
         gone.push((lo, hi));
         let (h, hl) = (m.host + (lo - s), hi - lo);
-        v.objects.retain(|&(a, b, _)| b <= h || a >= h + hl);
+        v.objects.retain(|&(a, b, _, _)| b <= h || a >= h + hl);
     }
     // Shared segments come and go while the VM runs, those a process
     // mapped before it first ran too (a fork child's, a group member's,
@@ -966,19 +966,65 @@ fn fetch_va(ttbr0: u64, va: u64) -> Option<u32> {
 /// then and when stage 2 changes.
 fn check_objects(v: &mut Vm) {
     let mut updated = Vec::with_capacity(v.objects.len());
-    for &(lo, hi, obj) in &v.objects {
-        for region::Object { start: a, end: b, id: now, .. } in region::objects(lo, hi - lo) {
+    for &(lo, hi, obj, mode) in &v.objects {
+        for o in region::objects(lo, hi - lo) {
+            let (a, b, now) = (o.start, o.end, o.id);
             // An object appears when anonymous memory is first touched.
             if obj != 0 && now != 0 && now != obj {
                 violation(&format!(
                     "the host memory at {a:#x}..{b:#x} behind stage 2 was replaced while the VM \
-                     maps it (the framework keeps the pages it mapped)"
+                     maps it (the framework keeps the pages it mapped): {}",
+                    replaced(v, a, (obj, mode), &o)
                 ));
             }
-            updated.push((a, b, if now != 0 { now } else { obj }));
+            let (id, mode) = if now != 0 { (now, o.share_mode) } else { (obj, mode) };
+            updated.push((a, b, id, mode));
         }
     }
     v.objects = updated;
+}
+
+/// What a replacement of the host memory at `a` was: which stage-2
+/// mapping and which of fwe's memory it is (the slab, fwe's region or a
+/// shared segment), and its memory object and share mode (`SM_*`: 1 a
+/// copy-on-write shadow, 2 private, 4 or 5 shared) when mapped and now,
+/// with the region's protections, inheritance and tag now. A share mode
+/// gone to copy-on-write is a shadow the host made on a write after the
+/// range was copied; a new object of the same mode, a mapping made over.
+fn replaced(v: &Vm, a: u64, then: (u32, u8), now: &region::Object) -> String {
+    let stage2 = v
+        .maps
+        .iter()
+        .find(|&(&ipa, m)| m.host <= a && a < m.host + (m.end - ipa))
+        .map(|(&ipa, m)| format!("IPA {ipa:#x}..{:#x} from host {:#x}", m.end, m.host))
+        .unwrap_or_else(|| "no stage-2 mapping".into());
+    let (sys_lo, sys_hi) = super::vm::sys_range();
+    let what = if (super::window::LO..super::window::hi()).contains(&a) {
+        "the slab"
+    } else if (sys_lo..sys_hi).contains(&a) {
+        "fwe's region (page tables)"
+    } else {
+        "a shared segment"
+    };
+    let region = region::query(a).map_or_else(
+        || "no region".into(),
+        |r| {
+            format!(
+                "region {:#x}+{:#x} protection {}/{} {} tag {}",
+                r.start,
+                r.size,
+                r.protection,
+                r.max_protection,
+                if r.private { "inherited as a copy" } else { "inherited shared" },
+                r.tag
+            )
+        },
+    );
+    format!(
+        "{what}, {stage2}; object {:#x} share mode {} when mapped, object {:#x} share mode {} \
+         file {} now; {region}",
+        then.0, then.1, now.id, now.share_mode, now.file_backed
+    )
 }
 
 pub fn vcpu_create(
