@@ -425,12 +425,16 @@ pub fn calls_and_signals() -> String {
         .map(|(name, n, ms, max)| format!("{name} {n} ({ms} ms, the longest {max} us)"))
         .collect();
     let (woken, retried) = ipc_wakes();
-    let gpu: String =
-        [crate::vulkan::device::counts(), crate::fdtable::plugs(), crate::lookups::counts()]
-            .into_iter()
-            .flatten()
-            .map(|c| format!("; {c}"))
-            .collect();
+    let gpu: String = [
+        crate::vulkan::device::counts(),
+        crate::fdtable::plugs(),
+        crate::lookups::counts(),
+        crate::procvm::counts(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|c| format!("; {c}"))
+    .collect();
     format!(
         "{total} system calls, by number, the longest: {}; the longest one call: {}; the kernel lock \
          waited for: {}; host signals by number: {}; traps: {}; faults: {}; \

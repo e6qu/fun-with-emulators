@@ -18,9 +18,56 @@
 
 use crate::{Kernel, Platform, uaccess};
 use fwe_abi::{err, errno};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// The most ranges either side can name (`UIO_MAXIOV`).
 const MAX_RANGES: u64 = 1024;
+
+/// The kinds of request to another process, as [`counts`] names them.
+const REQUEST_KINDS: [&str; 2] = ["memory", "signal sets"];
+/// [`REQUEST_KINDS`]' index of a request for memory.
+#[cfg(target_os = "macos")]
+const MEMORY: usize = 0;
+/// [`REQUEST_KINDS`]' index of a request for signal sets.
+#[cfg(target_os = "macos")]
+const SIGNAL_SETS: usize = 1;
+
+/// Requests made to other processes by kind, if `FWE_TIMING` is on: how
+/// many, the time to their end in all and the longest one's.
+static REQUESTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static REQUEST_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static REQUEST_MAX_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// A request of kind `kind` that took `ns`, counted if `FWE_TIMING` is on.
+#[cfg(target_os = "macos")]
+fn counted(kind: usize, ns: u64) {
+    if crate::timing::on() {
+        REQUESTS[kind].fetch_add(1, Relaxed);
+        REQUEST_NS[kind].fetch_add(ns, Relaxed);
+        REQUEST_MAX_NS[kind].fetch_max(ns, Relaxed);
+    }
+}
+
+/// The requests to other processes counted by kind, `None` if none was.
+pub fn counts() -> Option<String> {
+    let made: Vec<String> = REQUEST_KINDS
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let (n, ns, max) = (
+                REQUESTS[i].load(Relaxed),
+                REQUEST_NS[i].load(Relaxed),
+                REQUEST_MAX_NS[i].load(Relaxed),
+            );
+            (name, n, ns, max)
+        })
+        .filter(|&(_, n, _, _)| n > 0)
+        .map(|(name, n, ns, max)| {
+            format!("{name} {n} ({} ms, the longest {} us)", ns / 1_000_000, max / 1000)
+        })
+        .collect();
+    (!made.is_empty()).then(|| format!("requests to other processes: {}", made.join(", ")))
+}
 
 /// A guest's `struct iovec` array at `at` of `count`: `EINVAL` for a
 /// length past `ssize_t` in all.
@@ -188,15 +235,33 @@ pub fn remote(
     Ok(n.max(0) as usize)
 }
 
-/// One request to process `host`, through a host shared memory object of
-/// `size` bytes both map (memory, not a file), named for this process's
-/// reply socket: `fill` writes the request into it. Then, until `done`
+/// One request of kind `kind` ([`REQUEST_KINDS`], counted) to process
+/// `host`, through a host shared memory object of `size` bytes both map
+/// (memory, not a file), named for this process's reply socket: `fill`
+/// writes the request into it. Then, until `done`
 /// takes the answer from it (up to 1000 times; `None` asks again), `ask`
 /// puts the request in the process's mailbox, the process is woken, and
 /// the caller waits on its reply socket while the process lives and
 /// `can_answer` holds (`EAGAIN` once it does not).
 #[cfg(target_os = "macos")]
 fn request<R>(
+    kind: usize,
+    host: crate::ids::HostPid,
+    size: usize,
+    ask: impl Fn(crate::ids::HostPid, u64) -> Result<(), i32>,
+    can_answer: impl Fn() -> bool,
+    fill: impl FnOnce(&mut [u8]),
+    done: impl FnMut(&mut [u8]) -> Option<R>,
+) -> Result<R, i32> {
+    let began = std::time::Instant::now();
+    let r = request_once(host, size, ask, can_answer, fill, done);
+    counted(kind, began.elapsed().as_nanos() as u64);
+    r
+}
+
+/// [`request`]'s work.
+#[cfg(target_os = "macos")]
+fn request_once<R>(
     host: crate::ids::HostPid,
     size: usize,
     ask: impl Fn(crate::ids::HostPid, u64) -> Result<(), i32>,
@@ -322,6 +387,7 @@ fn remote_copy(
         }
     };
     request(
+        MEMORY,
         host,
         size,
         crate::signote::request_mem,
@@ -413,7 +479,7 @@ pub fn remote_signals(host: crate::ids::HostPid) -> Option<RemoteSignals> {
         m[8..16].copy_from_slice(&0u64.to_ne_bytes());
     };
     let word = |m: &[u8], at: usize| u64::from_ne_bytes(m[at..at + 8].try_into().unwrap());
-    request(host, size, crate::signote::request_signals, can_answer, fill, |m| {
+    request(SIGNAL_SETS, host, size, crate::signote::request_signals, can_answer, fill, |m| {
         if word(m, 8) != 1 {
             // Woken by an earlier request's answer: this one's is to come.
             return None;

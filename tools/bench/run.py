@@ -1882,8 +1882,9 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=F
     ([`round_profile`]); with `jit` (and `FWE_TIMING` set in `env`), the
     browser is asked to end (`SIGTERM`) once its figure is in, and each
     process's count of the code it ran by translation, as it ended, and
-    the code of each image it loaded beyond its stubs' reach, are logged
-    by what the process was. Fails past LIMIT seconds, or on the
+    the code of each image it loaded beyond its stubs' reach, and its
+    system calls and requests to other processes, are logged by what the
+    process was. Fails past LIMIT seconds, or on the
     page's "fwe-bench error"."""
     tracer = round_tracer(name) if profile else None
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
@@ -1892,6 +1893,8 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=F
     # The figure's line read (or the end of the error output); and each
     # process's count of its translated code, by host pid.
     figure, jits, beyond = threading.Event(), {}, []
+    # And each process's system calls and requests to others, by host pid.
+    calls = {}
 
     def read():
         for line in p.stderr:
@@ -1900,6 +1903,10 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=F
             j = re.search(r"\[fwe (\d+)\] timing: exit: JIT code: (.*?) \+\d+us \(", line)
             if j:
                 jits[int(j.group(1))] = j.group(2)
+            c = re.search(r"\[fwe (\d+)\] timing: exit: (\d+ system calls, by number.*?) \+\d+us \(",
+                          line)
+            if c:
+                calls[int(c.group(1))] = c.group(2)
             b = re.search(r"\[fwe (\d+)\] timing: (.*? beyond its stubs' reach.*?) \+\d+us \(", line)
             if b and jit:
                 beyond.append(b.groups())
@@ -1933,6 +1940,8 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=F
                   f"translation: {counts}", flush=True)
         if not jits:
             print(f"{name}: no process said what it ran by translation as it ended", flush=True)
+        for pid, counts in sorted(calls.items(), key=lambda kv: kinds.get(kv[0], "~")):
+            print(f"{name}: {kinds.get(pid, 'a process')} ({pid}), its calls: {counts}", flush=True)
         for pid, said in sorted(set(beyond)):
             print(f"{name}: {kinds.get(int(pid), 'a process')} ({pid}): {said}", flush=True)
     if side and found and found[0][0] == key:
