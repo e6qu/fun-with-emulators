@@ -47,7 +47,7 @@ struct Header {
     roots: [AtomicU64; ROOTS],
 }
 
-const MAGIC: u64 = u64::from_le_bytes(*b"fwefsar2");
+const MAGIC: u64 = u64::from_le_bytes(*b"fwefsar3");
 
 /// Where the allocator starts: past the header, on a page.
 const START: u64 = PAGE;

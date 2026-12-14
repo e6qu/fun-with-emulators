@@ -38,7 +38,8 @@
 //! the entry's lock ([`lock`]), writes the new bytes into blocks of its
 //! own, makes them the record's, and only then frees the old ones. The
 //! lock names its holder's pid: one left by a process that died holding
-//! it is taken over.
+//! it is taken over. One waited for is marked so ([`WAITED`]): its holder
+//! wakes the waiters as it lets go, and only then.
 
 use crate::ids::HostPid;
 use std::sync::OnceLock;
@@ -1288,9 +1289,9 @@ fn writer_awaited(kind: Kind, pid: HostPid, e: &'static Entry, seq: u32) {
     };
     let _busy = Busy::new();
     if kind == Kind::Record {
-        let holder = e.lock.load(SeqCst);
-        if holder != 0 && live(holder) {
-            wait(&e.lock, holder, 10_000_000);
+        let seen = e.lock.load(SeqCst);
+        if seen != 0 && live(seen & !WAITED) {
+            wait_for_lock(&e.lock, seen);
         } else {
             let (_held, _) = hold_word(&e.lock);
             let _ = e.seq.compare_exchange(seq, seq.wrapping_add(1), SeqCst, SeqCst);
@@ -1469,9 +1470,28 @@ pub struct Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.word.store(0, SeqCst);
-        wake(self.word);
+        // Woken only if waited for: a wake is a host call.
+        if self.word.swap(0, SeqCst) & WAITED != 0 {
+            wake(self.word);
+        }
     }
+}
+
+/// The bit of a lock word ([`hold_word`]) that says a process waits for
+/// it, or for its holder to let it go ([`writer_awaited`]): set before
+/// the wait, so the holder wakes it as it lets go. The rest of the word is
+/// the holder's pid, which no pid reaches.
+const WAITED: u32 = 1 << 31;
+
+/// Mark lock `word`, which holds `seen`, waited for, and wait while it
+/// says so: until its holder lets it go, 10 ms at most (to look at the
+/// holder again). Not at all if the word changed meanwhile.
+fn wait_for_lock(word: &AtomicU32, seen: u32) {
+    let marked = seen | WAITED;
+    if seen & WAITED == 0 && word.compare_exchange(seen, marked, SeqCst, SeqCst).is_err() {
+        return;
+    }
+    wait(word, marked, 10_000_000);
 }
 
 /// Hold host pid `pid`'s record lock while the result lives.
@@ -1494,24 +1514,30 @@ fn hold(word: &'static AtomicU32) -> Held {
 }
 
 /// Hold the lock `word` of shared memory of fwe's (its holder's host pid,
-/// 0: free) while the result lives, and whether it was taken over from a
-/// holder that died holding it (which might have left a change half made).
+/// 0: free, with [`WAITED`] set while another waits) while the result
+/// lives, and whether it was taken over from a holder that died holding
+/// it (which might have left a change half made).
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub(crate) fn hold_word(word: &'static AtomicU32) -> (Held, bool) {
     let me = crate::host::pid().get() as u32;
+    // Once it has waited, it takes the lock marked waited for: others
+    // that waited with it might wait still, and its letting go wakes them.
+    let mut taken = me;
     loop {
         let holding = Holding::enter();
         crate::inject::point();
-        match word.compare_exchange(0, me, SeqCst, SeqCst) {
+        match word.compare_exchange(0, taken, SeqCst, SeqCst) {
             Ok(_) => return (Held { word, _holding: holding }, false),
-            Err(holder) => {
-                // Gone, or a zombie (it died holding the lock): taken over.
-                // So is one this process's pid names while none of its
-                // threads holds or takes a lock but this one: an earlier
-                // process of its pid died holding it.
+            Err(seen) => {
+                let holder = seen & !WAITED;
+                // Gone, or a zombie (it died holding the lock): taken over,
+                // with its mark (its waiters wait still). So is one this
+                // process's pid names while none of its threads holds or
+                // takes a lock but this one: an earlier process of its pid
+                // died holding it.
                 let live = if holder == me {
                     HOLDING.load(SeqCst) > 1
                 } else {
@@ -1519,7 +1545,9 @@ pub(crate) fn hold_word(word: &'static AtomicU32) -> (Held, bool) {
                         .and_then(crate::procreg::host_info)
                         .is_some_and(|(_, _, z)| !z)
                 };
-                if !live && word.compare_exchange(holder, me, SeqCst, SeqCst).is_ok() {
+                if !live
+                    && word.compare_exchange(seen, me | (seen & WAITED), SeqCst, SeqCst).is_ok()
+                {
                     return (Held { word, _holding: holding }, true);
                 }
                 // Not counted while it waits (a stop of this process need
@@ -1527,7 +1555,8 @@ pub(crate) fn hold_word(word: &'static AtomicU32) -> (Held, bool) {
                 // while at most, to look at the holder again.
                 drop(holding);
                 let _busy = Busy::new();
-                wait(word, holder, 10_000_000);
+                wait_for_lock(word, seen);
+                taken = me | WAITED;
             }
         }
     }
@@ -1668,11 +1697,12 @@ pub fn describe() -> String {
         let Some(e) = s.entry(pid) else { continue };
         let _ = write!(
             out,
-            "pid {}: record seq {} len {} lock {} end {:#x} mailbox {}",
+            "pid {}: record seq {} len {} lock {}{} end {:#x} mailbox {}",
             pid.get(),
             e.seq.load(SeqCst),
             e.len.load(SeqCst),
-            e.lock.load(SeqCst),
+            e.lock.load(SeqCst) & !WAITED,
+            if e.lock.load(SeqCst) & WAITED != 0 { " (waited for)" } else { "" },
             e.end.load(SeqCst),
             e.mailbox.load(SeqCst)
         );
