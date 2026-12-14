@@ -265,6 +265,15 @@ pub(crate) fn restore(d: &mut crate::snapshot::Dec) {
     #[cfg(not(target_os = "linux"))]
     {
         let n = d.count(1);
+        if n == 0 {
+            // No sets, so no interest lists and no duplicates: this
+            // process's are as empty (a fork child's are its parent's, a
+            // program an exec started has none yet). Nothing is made, so
+            // a fork child touches no page of the tables.
+            let (lists, aliases) = (d.count(4), d.count(9));
+            debug_assert_eq!((lists, aliases), (0, 0), "a set's list or duplicate with no set");
+            return;
+        }
         let ce: Vec<bool> = (0..n).map(|_| d.bool()).collect();
         let lists = crate::snapshot::read_fd_map(d, read_interest);
         // `lists` iterates in no particular order; `ce` is in fd order. Only

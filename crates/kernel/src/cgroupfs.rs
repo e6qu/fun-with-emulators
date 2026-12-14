@@ -1036,18 +1036,20 @@ fn thread_process(tid: i32) -> Result<crate::ids::HostPid, i32> {
 /// that runs a call), which a move needs to stay inside (`nsdelegate`).
 static NS_ROOT: crate::firstlock::Mutex<Vec<u8>> = crate::firstlock::Mutex::new(Vec::new());
 
-/// The process's cgroup namespace's root is cgroup `root`.
+/// The process's cgroup namespace's root is cgroup `root`, or the
+/// initial namespace's (`None`): named so, not by a literal `/`, whose
+/// page a fork child would read for it.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
-pub fn set_ns_root(root: &[u8]) {
+pub fn set_ns_root(root: Option<&[u8]>) {
     // The initial namespace's root again, never left (empty, `/`):
     // nothing changes.
-    if root == b"/" && !NS_ROOT.taken() {
+    if root.is_none() && !NS_ROOT.taken() {
         return;
     }
-    *NS_ROOT.lock().unwrap_or_else(|e| e.into_inner()) = root.to_vec();
+    *NS_ROOT.lock().unwrap_or_else(|e| e.into_inner()) = root.unwrap_or_default().to_vec();
 }
 
 fn ns_root() -> Vec<u8> {

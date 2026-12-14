@@ -48,7 +48,7 @@ pub struct Target {
 }
 
 /// The wait statuses of the processes this process reaped and holds a
-/// descriptor of, by host pid.
+/// descriptor of, by host pid (none kept yet: as an empty table).
 pub(crate) static EXITS: Mutex<Option<HashMap<i32, i32>>> = Mutex::new(None);
 
 /// How many thread descriptors were made, so that a thread's exit looks
@@ -266,8 +266,13 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc) {
 )]
 pub(crate) fn restore(d: &mut crate::snapshot::Dec, exec: bool) {
     let n = d.count(8);
-    let exits: HashMap<i32, i32> = (0..n).map(|_| (d.i32(), d.i32())).collect();
-    *EXITS.lock().unwrap_or_else(|e| e.into_inner()) = Some(exits);
+    // None kept is as an empty table ([`EXITS`]), which this process's
+    // is then too (a fork child's is its parent's, a program an exec
+    // started has none yet): left alone, so a fork child writes no page.
+    if n != 0 {
+        let exits: HashMap<i32, i32> = (0..n).map(|_| (d.i32(), d.i32())).collect();
+        *EXITS.lock().unwrap_or_else(|e| e.into_inner()) = Some(exits);
+    }
     let n = d.count(14);
     if n != 0 {
         restore_fds(d, exec, n);

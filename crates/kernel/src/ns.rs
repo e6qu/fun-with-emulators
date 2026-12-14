@@ -462,8 +462,8 @@ impl Namespaces {
             *UTS.lock().unwrap_or_else(|e| e.into_inner()) = self.uts.clone();
         }
         match &self.cgroup {
-            Some(c) => crate::cgroupfs::set_ns_root(&c.get().root.clone()),
-            None => crate::cgroupfs::set_ns_root(b"/"),
+            Some(c) => crate::cgroupfs::set_ns_root(Some(&c.get().root.clone())),
+            None => crate::cgroupfs::set_ns_root(None),
         }
     }
 

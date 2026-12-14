@@ -3360,8 +3360,8 @@ pub fn with_signals_blocked<R>(f: impl FnOnce() -> R) -> R {
 
 /// This process's host pid as the kernel has it now, asked each time: in
 /// a signal handler, which can run in a fork child before its
-/// `pthread_atfork` handlers have forgotten the parent's [`pid`] (or
-/// libc its own copy). Async-signal-safe.
+/// `pthread_atfork` handlers have kept the child's own [`pid`] (or libc
+/// its own copy). Async-signal-safe.
 pub fn pid_now() -> HostPid {
     #[cfg(target_os = "macos")]
     // SAFETY: the `getpid` system call (20), which cannot fail.
@@ -3401,8 +3401,8 @@ pub fn only_thread() -> bool {
     false
 }
 
-/// This process's host pid, kept: asked of the host once, and again in a
-/// fork child (a `pthread_atfork` handler forgets it).
+/// This process's host pid, kept: asked of the host once, and by a fork
+/// child's `pthread_atfork` handler for the child's own.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
@@ -3416,8 +3416,8 @@ pub fn pid() -> HostPid {
     pid_asked()
 }
 
-/// [`pid`], not kept yet: asked of the host, and kept. A fork child asks
-/// once, so it is in the fork section.
+/// [`pid`], not kept yet: asked of the host, and kept, the handler that
+/// keeps a fork child's registered (in the fork section, with it).
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
@@ -3425,17 +3425,20 @@ pub fn pid() -> HostPid {
 #[inline(never)]
 fn pid_asked() -> HostPid {
     use std::sync::atomic::Ordering::Relaxed;
-    static FORGET: std::sync::Once = std::sync::Once::new();
-    FORGET.call_once(|| {
+    static KEEP_CHILD: std::sync::Once = std::sync::Once::new();
+    KEEP_CHILD.call_once(|| {
         #[cfg_attr(
             target_os = "macos",
             unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
         )]
-        extern "C" fn forget() {
-            PID.store(0, std::sync::atomic::Ordering::Relaxed);
+        extern "C" fn keep_child() {
+            // Asked here, as the child starts, so that it never reads the
+            // registration's page or calls through `getpid`'s stub again.
+            PID.store(pid_now().get(), std::sync::atomic::Ordering::Relaxed);
         }
-        // SAFETY: registering a handler that only stores to an atomic.
-        unsafe { libc::pthread_atfork(None, None, Some(forget)) };
+        // SAFETY: registering a handler that only makes a system call and
+        // stores to an atomic.
+        unsafe { libc::pthread_atfork(None, None, Some(keep_child)) };
     });
     // SAFETY: getpid cannot fail.
     let p = unsafe { libc::getpid() };

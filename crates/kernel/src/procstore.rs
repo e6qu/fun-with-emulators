@@ -1304,7 +1304,12 @@ fn writer_awaited(kind: Kind, pid: HostPid, e: &'static Entry, seq: u32) {
 
 /// The first `N` bytes of host pid `pid`'s record (`N` at most a block's
 /// room), read as [`get`] reads it but with nothing of the heap: `None`
-/// if it has no record or a shorter one.
+/// if it has no record or a shorter one. In the fork section: a fork
+/// child reads its own as it ends.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 pub fn record_head<const N: usize>(pid: HostPid) -> Option<[u8; N]> {
     const { assert!(N <= ROOM) };
     let s = store();
@@ -1639,7 +1644,12 @@ fn put_of(kind: Kind, pid: HostPid, bytes: Option<&[u8]>) {
 /// lock: the old chain and its length. The sequence number is set, not
 /// counted on, so one left odd by a writer that died between its two
 /// changes is put right. Counted as a lock held ([`Holding`]): readers
-/// wait while it is odd.
+/// wait while it is odd. In the fork section: a fork child writes its
+/// record with it, and how it ended.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
 fn replace(e: &Entry, head: u32, len: u32) -> (u32, u32) {
     let _holding = Holding::enter();
     chain::replace(&e.words(), head, len, crate::inject::point)

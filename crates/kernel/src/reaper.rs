@@ -610,6 +610,12 @@ static NOTIFIED: crate::firstlock::Mutex<Option<HashSet<Proc>>> =
 static WAITERS: [std::sync::atomic::AtomicUsize; 1024] =
     [const { std::sync::atomic::AtomicUsize::new(0) }; 1024];
 
+/// How many of [`WAITERS`]' slots might be taken: counted up before one
+/// is taken and down after it is let go, so never fewer than are. A fork
+/// child, and a wake, look at the slots only if any might be: their 8 KiB
+/// are pages a child would otherwise read.
+static WAITERS_TAKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Wakes of the waiters under way: a waiter that leaves waits until there
 /// are none, so that no wake goes to a thread that has ended.
 static WAKING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -657,10 +663,13 @@ pub fn forked_child() {
             pid.store(0, SeqCst);
         }
     }
-    for w in &WAITERS {
-        if w.load(SeqCst) != 0 {
-            w.store(0, SeqCst);
+    if WAITERS_TAKEN.load(SeqCst) != 0 {
+        for w in &WAITERS {
+            if w.load(SeqCst) != 0 {
+                w.store(0, SeqCst);
+            }
         }
+        WAITERS_TAKEN.store(0, SeqCst);
     }
     if WAKING.load(SeqCst) != 0 {
         WAKING.store(0, SeqCst);
@@ -845,6 +854,7 @@ impl Waiter {
     pub fn new() -> Waiter {
         // SAFETY: pthread_self cannot fail.
         let me = unsafe { libc::pthread_self() } as usize;
+        WAITERS_TAKEN.fetch_add(1, SeqCst);
         let Some(slot) =
             WAITERS.iter().position(|w| w.compare_exchange(0, me, SeqCst, SeqCst).is_ok())
         else {
@@ -880,6 +890,7 @@ impl Drop for Waiter {
         // The mask back first, then the slot given up.
         drop(self.blocked.take());
         WAITERS[self.slot].store(0, SeqCst);
+        WAITERS_TAKEN.fetch_sub(1, SeqCst);
         while WAKING.load(SeqCst) != 0 {
             std::hint::spin_loop();
         }
@@ -888,6 +899,11 @@ impl Drop for Waiter {
 
 /// Wake every thread waiting in `wait`. Async-signal-safe.
 pub fn wake_waiters() {
+    // None waiting: a waiter that takes a slot after this looks for what
+    // it waits for once it has it (see [`Waiter`]).
+    if WAITERS_TAKEN.load(SeqCst) == 0 {
+        return;
+    }
     WAKING.fetch_add(1, SeqCst);
     for w in &WAITERS {
         let t = w.load(SeqCst);
