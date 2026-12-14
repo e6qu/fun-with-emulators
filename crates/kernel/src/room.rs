@@ -438,6 +438,34 @@ pub fn hold() {
     // has not reached.
     assert!(mach::own_page(ANCHOR, ANCHOR_LEN), "the host has {ANCHOR:#x}, the room's anchor");
     HELD.store(true, SeqCst);
+    settle_allocator_hint();
+}
+
+/// Bring the place macOS's allocator (libmalloc's magazine malloc, under
+/// [`HOST_ALLOCATOR_ENV`]) maps its regions from in line with the room.
+/// It asks for each region at a hint of its own, a random place below the
+/// main thread's stack, in the start-up band [`hold`] takes. When the host
+/// places the region past the hint's range, the allocator lets it go and
+/// asks again 256 MiB lower, until the region lands in range or the hint
+/// would pass zero, and keeps the lowered hint, in the process that
+/// lowered it only. A fork child starts with its parent's hint: in a child
+/// of a parent that has made no region since the hold, the host's `fork`
+/// handler (`libsystem_coreservices`, whose `malloc` needs a region of its
+/// own) would map and let go 8 MiB 13 times on average before it keeps
+/// one. One large block, made and freed here, lowers the hint once, in
+/// this process, for every child it forks. The block is larger than any
+/// the allocator keeps after it is freed, so the free returns its pages to
+/// the host.
+#[cfg(target_os = "macos")]
+fn settle_allocator_hint() {
+    const LARGE: usize = 4 << 30;
+    // SAFETY: a block of the host's allocator, never touched, freed by the
+    // same allocator.
+    unsafe {
+        let p = libc::malloc(LARGE);
+        assert!(!p.is_null(), "the host's allocator has no room for {LARGE:#x} in its window");
+        libc::free(p);
+    }
 }
 
 /// The anchor ([`ANCHOR`]) in this process's page tables, for a mapping
