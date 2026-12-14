@@ -217,6 +217,11 @@ static WAIT_PIPES: [(AtomicU64, AtomicI32, AtomicI32, AtomicI32); WAIT_SLOTS] =
 
 const WAIT_SLOTS: usize = 4096;
 
+/// Each [`WAIT_PIPES`] slot's mark that its pipe was written since the
+/// mark was last cleared ([`poke_wait`]): it might hold wakes. Cleared
+/// before the pipe is read, so a wake written meanwhile leaves it set.
+static WAIT_POKED: [AtomicBool; WAIT_SLOTS] = [const { AtomicBool::new(false) }; WAIT_SLOTS];
+
 /// How many of [`WAIT_PIPES`]'s slots were ever taken: those above were
 /// never written, and are never read (a fork child's every page read is a
 /// fault). Raised before a slot is taken.
@@ -269,6 +274,7 @@ fn wait_pipe() -> Option<(i32, i32)> {
         }
         WAIT_HIGH.fetch_max(i + 1, Ordering::SeqCst);
         if t.compare_exchange(0, me, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            WAIT_POKED[i].store(false, Ordering::SeqCst);
             rs.store(r, Ordering::SeqCst);
             ws.store(w, Ordering::SeqCst);
             tq.store(timer, Ordering::SeqCst);
@@ -289,19 +295,45 @@ fn wait_pipe() -> Option<(i32, i32)> {
 /// In a host signal handler: end the calling thread's wait, if it has a
 /// wake pipe. Async-signal-safe.
 pub fn poke_wait() {
-    let me = self_id();
-    if let Some((_, _, w, _)) = wait_pipes().iter().find(|(t, ..)| t.load(Ordering::SeqCst) == me) {
+    if let Some(i) = own_wait_slot() {
         let saved = crate::host::last_errno();
         // SAFETY: one byte to the thread's own pipe; a full pipe is woken
         // already.
-        unsafe { libc::write(w.load(Ordering::SeqCst), b"w".as_ptr().cast(), 1) };
+        unsafe { libc::write(WAIT_PIPES[i].2.load(Ordering::SeqCst), b"w".as_ptr().cast(), 1) };
+        // After the byte: a spend that clears the mark first reads it.
+        WAIT_POKED[i].store(true, Ordering::SeqCst);
         crate::host::set_errno(saved);
+    }
+}
+
+/// The calling thread's slot of [`WAIT_PIPES`], if it has one.
+/// Async-signal-safe.
+fn own_wait_slot() -> Option<usize> {
+    let me = self_id();
+    wait_pipes().iter().position(|(t, ..)| t.load(Ordering::SeqCst) == me)
+}
+
+/// Spend the wakes of signals the calling thread handled since its last
+/// wait ended, before a wait that looks for what it waits for (a child's
+/// end) looks first: a signal handled before this is seen by that look,
+/// and one after it ends the wait as ever. A wake written after the last
+/// wait's host wait had returned (a child's `SIGCHLD`, handled as the
+/// wait that found the child's end went on) would otherwise end this
+/// wait's host wait at once, for nothing: one more look and host wait.
+pub fn spend_stale_wakes() {
+    if let Some(i) = own_wait_slot()
+        && WAIT_POKED[i].swap(false, Ordering::SeqCst)
+    {
+        spend_wakes(WAIT_PIPES[i].1.load(Ordering::SeqCst));
     }
 }
 
 /// Spend the wakes the thread's wake pipe `wake` (its read end, not
 /// blocking) holds: one read, again only if it filled its buffer.
 fn spend_wakes(wake: i32) {
+    if let Some(i) = own_wait_slot() {
+        WAIT_POKED[i].store(false, Ordering::SeqCst);
+    }
     let mut b = [0u8; 64];
     // SAFETY: the thread's own non-blocking pipe and a buffer of its length.
     while unsafe { libc::read(wake, b.as_mut_ptr().cast(), b.len()) } == b.len() as isize {}
@@ -2517,6 +2549,31 @@ mod tests {
         assert_eq!(first_of(b(signal::SIGUSR1) | b(signal::SIGCHLD)), signal::SIGUSR1);
         assert_eq!(first_of(b(signal::SIGRTMIN) | b(signal::SIGTRAP)), signal::SIGTRAP);
         assert_eq!(first_of(0), 0);
+    }
+
+    /// A wake written between waits (a signal handled after the last
+    /// wait's host wait returned) is spent before the next wait looks; one
+    /// written after that stays for the wait.
+    #[test]
+    fn a_wake_between_waits_is_spent_and_one_after_stays() {
+        // On a thread of its own, whose wake pipe goes as it ends.
+        std::thread::spawn(|| {
+            let (wake, _) = wait_pipe().expect("a wake pipe");
+            let read_one = || {
+                let mut b = [0u8; 1];
+                // SAFETY: the thread's own non-blocking pipe, a buffer of one.
+                unsafe { libc::read(wake, b.as_mut_ptr().cast(), 1) }
+            };
+            poke_wait();
+            spend_stale_wakes();
+            assert_eq!(read_one(), -1, "the wake written before is spent");
+            spend_stale_wakes();
+            poke_wait();
+            assert_eq!(read_one(), 1, "the wake written after stays");
+            drop_wait_pipe();
+        })
+        .join()
+        .expect("the thread ran");
     }
 
     /// A thread's number is no host process's (macOS's pids end at

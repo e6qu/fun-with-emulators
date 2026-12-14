@@ -1250,6 +1250,7 @@ fn wait_for_child<T>(host_options: i32, mut look: impl FnMut() -> Option<T>) -> 
     // `PTRACE_TRACEME`, its stop told by a wake) ends the wait (`EINTR`),
     // for its caller to wait as a tracer.
     let kq = sigchld_queue()?;
+    thread::spend_stale_wakes();
     let signalless = host::sigchld_ignored()
         || host_options & (libc::WUNTRACED | libc::WCONTINUED) != 0 && host::sigchld_nocldstop();
     loop {
