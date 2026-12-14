@@ -152,12 +152,14 @@ fn direct_in(v: &View, dirfd: i32, path: &[u8]) -> Option<Direct> {
     let mut names = path.split(|&b| b == b'/').filter(|c| !c.is_empty() && *c != b".");
     let first = names.next()?;
     let more = names.clone().next().is_some();
-    // `/dev` and fwe's Vulkan driver's files are fwe's to answer.
+    // `/dev`, fwe's Vulkan driver's files and its PipeWire module are
+    // fwe's to answer.
     if first == b"dev"
         || names.clone().any(|c| c == b"..")
         || first == b".."
         || vulkan_name(path).is_some()
         || is_driconf(path)
+        || crate::pipewire::is_module(path)
     {
         return None;
     }
@@ -3316,6 +3318,25 @@ fn walk_in(v: &View, dirfd: i32, path: &[u8], follow_final: bool) -> Result<Reso
         let (dir, name) = crate::vulkan::files::place(b"drirc")?;
         return fixed_place(&dir, name, ns, mount_flags, fstype, mount_id);
     }
+    // fwe's PipeWire tunnel module, in the rootfs's own PipeWire module
+    // directory, wherever the rootfs is mounted.
+    let pipewire = absolute.as_deref().filter(|a| crate::pipewire::is_module(a)).and_then(|a| {
+        let ns = to_ns(v.proc_root, a);
+        let (m, rest) = table.locate(&ns);
+        (is_rootfs(m, v.root_host) && rest == crate::pipewire::PATH)
+            .then_some((ns, m.flags, m.fstype, m.id))
+    });
+    if let Some((ns, mount_flags, fstype, mount_id)) = pipewire {
+        let dir = crate::pipewire::dir()?;
+        return fixed_place(
+            &dir,
+            crate::pipewire::MODULE.to_vec(),
+            ns,
+            mount_flags,
+            fstype,
+            mount_id,
+        );
+    }
     // The GPU's DRM nodes and their directory, `/dev/dri`, in the
     // rootfs's own /dev, wherever the rootfs is mounted.
     let dri = absolute.as_deref().and_then(|a| {
@@ -4121,7 +4142,8 @@ fn fwe_device(name: &[u8], node: crate::devnodes::Node) -> Result<Vec<u8>, i32> 
 
 /// Name `name` in host directory `dir`, which fwe shows at namespace path
 /// `ns` in a mount of `mount_flags`, `fstype` and `mount_id` (a device node
-/// of `/dev`, a file of fwe's in `/etc/vulkan/icd.d`).
+/// of `/dev`, a file of fwe's in `/etc/vulkan/icd.d` or PipeWire's module
+/// directory).
 fn fixed_place(
     dir: &[u8],
     name: Vec<u8>,

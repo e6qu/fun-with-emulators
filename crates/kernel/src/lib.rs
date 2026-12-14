@@ -110,6 +110,7 @@ pub mod pdeath;
 pub mod pidfd;
 pub mod pidns;
 pub mod pipelock;
+pub mod pipewire;
 pub mod posixtimer;
 pub mod prepcache;
 pub mod prmm;

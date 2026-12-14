@@ -2810,8 +2810,21 @@ system-wide one.
 #### Other sound systems
 
 ALSA's programs play through ALSA's PulseAudio plugin; PipeWire's through
-PipeWire's daemon in the guest and its PulseAudio tunnel to the system
-server's socket. PipeWire's graph wakes on eventfds and timerfds it
+PipeWire's daemon in the guest and fwe's PulseAudio tunnel module to the
+system server's socket. The module, `libpipewire-module-fwe-pulse-tunnel`,
+is PipeWire 1.4's own `module-pulse-tunnel` with fwe's patch
+(`tools/pipewire/`, built by `tools/pipewire/build.py` for Debian 13's
+PipeWire), a file of fwe's in a Debian or Ubuntu root's PipeWire module
+directory (`crates/kernel/src/pipewire.rs`), fetched from fwe's release or
+named by `FWE_PIPEWIRE` the first time PipeWire loads it
+(`crates/fwe/src/pipewire.rs`). PipeWire's daemon loads its
+configuration's modules before its main loop runs, and runs what is
+invoked on a loop not yet running in the invoking thread: PipeWire's own
+tunnel, whose PulseAudio stream can be ready by then, has libpulse's
+thread make the PipeWire stream alongside the main thread's use of the
+same connection, which corrupts its messages. fwe's makes its PulseAudio
+connection from the main loop once that runs, and drops what libpulse's
+thread handed the main loop for a stream being destroyed. PipeWire's graph wakes on eventfds and timerfds it
 duplicates, which share their counter and schedule
 ([Event descriptors](#event-descriptors-and-inotify)). Limitations are
 under [Graphics and sound](#graphics-and-sound).

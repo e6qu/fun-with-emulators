@@ -11,7 +11,9 @@ mod alloc;
 
 mod gvisor;
 mod json;
+mod pipewire;
 mod pull;
+mod release;
 mod tarlist;
 mod userland;
 
@@ -509,6 +511,7 @@ fn main() -> ExitCode {
     let (host, authority) = if own_display { (None, None) } else { (host, authority) };
     fwe_kernel::x11::set_host(host.as_ref().map(|v| v.as_bytes()), authority.as_deref());
     fwe_kernel::pulse::set_host(named_pulse.as_deref(), pulse_cookie.as_deref());
+    fwe_kernel::pipewire::set_finder(pipewire::locate);
     // The guest's environment is fwe's, but for the host display, which
     // the guest knows by its number ([`fwe_kernel::x11`]), and the Mac's
     // sound server, which it knows by the system server's socket

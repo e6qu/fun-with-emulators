@@ -26,7 +26,6 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 /// A build of gVisor's runsc.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,9 +107,6 @@ pub const LOCAL_ENV: &str = "FWE_GVISOR";
 /// from, in place of fwe's release pages (a mirror; `file://` too).
 pub const RELEASES_ENV: &str = "FWE_GVISOR_RELEASES";
 
-/// Where fwe's releases keep their files: `<this>/v<version>/<file>`.
-const RELEASES: &str = "https://github.com/e6qu/fun-with-emulators/releases/download";
-
 /// The directory of `build`: from `FWE_GVISOR`, or fetched from the
 /// release of this fwe's version into the cache.
 pub fn locate(build: Build) -> Result<PathBuf, String> {
@@ -118,7 +114,7 @@ pub fn locate(build: Build) -> Result<PathBuf, String> {
         let d = PathBuf::from(dir).join(build.name());
         return complete(&d).map(|()| d).map_err(|e| format!("{LOCAL_ENV}: {e}"));
     }
-    let releases = std::env::var(RELEASES_ENV).unwrap_or_else(|_| RELEASES.into());
+    let releases = std::env::var(RELEASES_ENV).unwrap_or_else(|_| crate::release::RELEASES.into());
     let home = std::env::var_os("HOME").ok_or("HOME is not set: no cache directory")?;
     let cache = PathBuf::from(home).join("Library/Caches/fwe/gvisor");
     fetched(build, &releases, &cache, env!("CARGO_PKG_VERSION"))
@@ -178,100 +174,16 @@ pub fn sums_name(version: &str) -> String {
 }
 
 /// The directory of `build` from release `version` at `releases`, kept in
-/// `cache` (`<cache>/<version>/<build>`): fetched once, its archive
-/// checked against the SHA-256 the release lists, unpacked, and put in
-/// place whole (a directory there is always complete).
+/// `cache` (`<cache>/<version>/<build>`): fetched once
+/// ([`crate::release::fetched`]).
 fn fetched(build: Build, releases: &str, cache: &Path, version: &str) -> Result<PathBuf, String> {
-    let dir = cache.join(version).join(build.name());
-    if complete(&dir).is_ok() {
-        return Ok(dir);
-    }
-    let parent = dir.parent().ok_or("no cache directory")?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    // A directory of this process's own: another fwe fetching at once
-    // works in its own.
-    let work = parent.join(format!(".fetch-{}-{}", build.name(), std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let r = fetch_into(build, releases, version, &work, &dir);
-    let _ = std::fs::remove_dir_all(&work);
-    r.map(|()| dir)
-}
-
-fn fetch_into(
-    build: Build,
-    releases: &str,
-    version: &str,
-    work: &Path,
-    dir: &Path,
-) -> Result<(), String> {
-    let (archive, sums) = (archive_name(build, version), sums_name(version));
-    let base = format!("{}/v{version}", releases.trim_end_matches('/'));
-    eprintln!("fwe: fetching gVisor's runsc ({}) from {base}", build.name());
-    download(&format!("{base}/{sums}"), &work.join(&sums))?;
-    let listed = std::fs::read_to_string(work.join(&sums)).map_err(|e| format!("{sums}: {e}"))?;
-    let want = listed
-        .lines()
-        .filter_map(|l| l.split_once("  "))
-        .find(|&(_, name)| name == archive)
-        .map(|(sum, _)| sum.to_owned())
-        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(|| format!("{sums} lists no SHA-256 of {archive}"))?;
-    let file = work.join(&archive);
-    download(&format!("{base}/{archive}"), &file)?;
-    let got = sha256(&file)?;
-    if !got.eq_ignore_ascii_case(&want) {
-        return Err(format!("{archive}: SHA-256 {got}, but the release lists {want}"));
-    }
-    let unpacked = work.join("unpacked");
-    std::fs::create_dir(&unpacked).map_err(|e| format!("{}: {e}", unpacked.display()))?;
-    run(Command::new("tar").arg("-xzf").arg(&file).arg("-C").arg(&unpacked), "tar")?;
-    complete(&unpacked).map_err(|e| format!("{archive}: {e}"))?;
-    // Whole, at once; another fwe's that got there first is as good.
-    if std::fs::rename(&unpacked, dir).is_err() && complete(dir).is_err() {
-        return Err(format!("{} could not be put in place", dir.display()));
-    }
-    Ok(())
-}
-
-/// Fetch `url` into `out` with the host's `curl`, following redirects
-/// (a release's files are served from elsewhere), over HTTPS (or a local
-/// file). A connection not made in 30 s, or a transfer slower than 1 KiB/s
-/// for a minute, fails it (after its retries), never hangs it.
-fn download(url: &str, out: &Path) -> Result<(), String> {
-    run(
-        Command::new("curl")
-            .args(["-fsSL", "--proto", "=https,file", "--retry", "3", "--retry-all-errors"])
-            .args(["--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60"])
-            .arg("-o")
-            .arg(out)
-            .arg(url),
-        &format!("fetching {url}"),
-    )
-}
-
-/// The SHA-256 of `file`, in hex, by the host's `shasum`.
-fn sha256(file: &Path) -> Result<String, String> {
-    let out = Command::new("shasum")
-        .args(["-a", "256"])
-        .arg(file)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("shasum: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    match text.split_whitespace().next() {
-        Some(h) if out.status.success() && h.len() == 64 => Ok(h.to_owned()),
-        _ => Err(format!("shasum {}: {}", file.display(), String::from_utf8_lossy(&out.stderr))),
-    }
-}
-
-/// Run `cmd`; its failure is an error naming `what`, with what it said.
-fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
-    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("{what}: {e}"))?;
-    if out.status.success() {
-        return Ok(());
-    }
-    Err(format!("{what}: {} {}", out.status, String::from_utf8_lossy(&out.stderr).trim()))
+    let archive = crate::release::Archive {
+        what: format!("gVisor's runsc ({})", build.name()),
+        name: archive_name(build, version),
+        sums: sums_name(version),
+        complete,
+    };
+    crate::release::fetched(&archive, releases, version, &cache.join(version).join(build.name()))
 }
 
 /// The sandbox's network `--gvisor-network` names: `none` (loopback
@@ -323,6 +235,8 @@ pub fn argv(network: &str, debug_log: Option<&str>, program: Vec<OsString>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::release::{run, sha256};
+    use std::process::Command;
 
     /// An arm64 PIE whose interpreter is `interp`: its ELF header, a
     /// `PT_INTERP` and a `PT_LOAD` of the whole file, then the path.

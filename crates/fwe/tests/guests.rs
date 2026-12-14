@@ -5585,12 +5585,33 @@ fn tone_wav(secs: u32, silence_ms: u32) -> Vec<u8> {
     w
 }
 
+/// fwe's PipeWire tunnel module, built by `tools/pipewire/build.py` once
+/// in this test process, into a directory of its own (processes side by
+/// side each build theirs): the directory `FWE_PIPEWIRE` names to fwe.
+fn pipewire_module() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let base = repo().join(format!("target/pipewire/{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let out = base.join("module");
+        run_checked(
+            Command::new("python3")
+                .arg(repo().join("tools/pipewire/build.py"))
+                .arg(fetch_cache())
+                .arg(base.join("roots"))
+                .arg(&out),
+        );
+        out
+    })
+    .clone()
+}
+
 /// Linux's sound clients play on fwe's sound server (`fwe-sound`), which
 /// they find where a Linux session has its PulseAudio server, given no
 /// `PULSE_SERVER`: `pactl` lists it, and a second of tone played by
 /// PulseAudio's `paplay`, by ALSA's `aplay` (through ALSA's PulseAudio
 /// plugin) and by PipeWire's `pw-play` (through the guest's PipeWire and
-/// WirePlumber, to a sink PipeWire's PulseAudio tunnel makes, to the
+/// WirePlumber, to a sink fwe's PipeWire tunnel module makes, to the
 /// system server's socket, `/run/pulse/native`) reaches the server's
 /// sink, whose monitor records it.
 #[test]
@@ -5606,7 +5627,9 @@ fn sound_clients_play_on_fwes_sound_server() {
     std::fs::write(root.0.join("tmp/tone.wav"), tone_wav(1, 500)).unwrap();
     // For PipeWire, silence for longer than its tunnel holds.
     std::fs::write(root.0.join("tmp/tone-long.wav"), tone_wav(1, 2000)).unwrap();
-    // PipeWire's sink on fwe's server, as a user's configuration adds it.
+    // PipeWire's sink on fwe's server, as a user's configuration adds it:
+    // fwe's tunnel module (`tools/pipewire/`, PipeWire's own with fwe's
+    // patch), which fwe shows in the root's PipeWire module directory.
     // The tunnel keeps half its `pulse.latency` (200 ms by default) at the
     // server and as much in its own ring, and answers a request of the
     // server's its ring cannot fill with silence; PipeWire with no device
@@ -5620,7 +5643,7 @@ fn sound_clients_play_on_fwes_sound_server() {
     std::fs::write(
         conf.join("mac.conf"),
         "context.modules = [\n\
-         \x20 { name = libpipewire-module-pulse-tunnel\n\
+         \x20 { name = libpipewire-module-fwe-pulse-tunnel\n\
          \x20   args = { tunnel.mode = sink, pulse.server.address = \"unix:/run/pulse/native\",\n\
          \x20            pulse.latency = 1000, node.name = mac } }\n\
          ]\n",
@@ -5630,6 +5653,7 @@ fn sound_clients_play_on_fwes_sound_server() {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
         cmd.arg("--root").arg(&root.0).arg(root.0.join(&args[0][1..])).args(&args[1..]);
         cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/bin:/bin");
+        cmd.env("FWE_PIPEWIRE", pipewire_module());
         let out = run_bounded_for(cmd, &[], Duration::from_secs(120));
         if !out.status.success() {
             // PipeWire's and WirePlumber's own accounts, which the script
@@ -5657,28 +5681,21 @@ fn sound_clients_play_on_fwes_sound_server() {
     // ("no target node available"): pw-play starts once WirePlumber's
     // default sink, chosen among its items, is the tunnel's. Each quits
     // of the SIGTERM that ends it, with status 0; anything else (a fault,
-    // which the kernel's log names) fails the run. PipeWire is ended once
-    // the tunnel's stream is corked (WirePlumber suspends an idle node
-    // after 5 s): PipeWire 1.4's tunnel destroys its stream before it
-    // stops libpulse's thread, which, told of a cork then, sets the
-    // destroyed stream's volume (`pw_stream_set_param` of a null stream).
+    // which the kernel's log names) fails the run. Both are ended as soon
+    // as pw-play is done (what the tunnel holds then is the file's
+    // trailing silence), its stream still playing: the tunnel stops
+    // libpulse's thread and drops what that thread had handed its main
+    // loop (volumes to set on a stream being destroyed).
     // The tunnel's own account is at debug level: what the server asked
     // of it and what its ring held (a ring that ran dry is sent as
-    // silence, which the server plays as sound). So is the moment
-    // PipeWire's main loop begins to run: the tunnel, loaded before it,
-    // has its PulseAudio thread hand the main loop its stream's making
-    // once the server's stream is ready, and PipeWire 1.4 runs what is
-    // handed to a loop not yet running in the handing thread, so a stream
-    // ready first is made on libpulse's thread, alongside the main
-    // thread's own work on the same connection.
+    // silence, which the server plays as sound).
     let pipewire = "export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p -m 700 $XDG_RUNTIME_DIR
-        PIPEWIRE_DEBUG=2,mod.pulse-tunnel:4,pw.main-loop:4 pipewire 2>/tmp/pipewire.err & p=$!
+        PIPEWIRE_DEBUG=2,mod.pulse-tunnel:4 pipewire 2>/tmp/pipewire.err & p=$!
         until [ -S $XDG_RUNTIME_DIR/pipewire-0 ]; do sleep 0.1; done
         wireplumber 2>/tmp/wireplumber.err & w=$!
         until wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node.name = \"mac\"'
         do sleep 0.1; done
         pw-play --target mac /tmp/tone-long.wav; r=$?
-        until pactl list sink-inputs | grep -q 'Corked: yes'; do sleep 0.1; done
         kill $w $p; wait $w; we=$?; wait $p; pe=$?
         if [ $r != 0 ] || [ $we != 0 ] || [ $pe != 0 ]; then
             echo \"pw-play $r, wireplumber $we, pipewire $pe\" >&2

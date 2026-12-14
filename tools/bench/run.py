@@ -118,16 +118,19 @@ def fetch(urls, sha256, cache):
     path = os.path.join(cache, os.path.basename(url))
     if not os.path.exists(path):
         os.makedirs(cache, exist_ok=True)
+        # A name of this process's own until whole: another fetching the
+        # same file at once (tests side by side) writes its own.
+        part = f"{path}.{os.getpid()}.part"
         for u in urls:
             r = subprocess.run(
-                ["curl", "-sSfL", "--retry", "5", "--retry-all-errors", "-o", path + ".part", u]
+                ["curl", "-sSfL", "--retry", "5", "--retry-all-errors", "-o", part, u]
             )
             if r.returncode == 0:
                 url = u
                 break
         else:
             sys.exit(f"could not fetch {urls}")
-        os.replace(path + ".part", path)
+        os.replace(part, path)
     with open(path, "rb") as f:
         got = hashlib.sha256(f.read()).hexdigest()
     if got != sha256:

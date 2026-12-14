@@ -1,0 +1,58 @@
+--- a/src/modules/module-pulse-tunnel.c
++++ b/src/modules/module-pulse-tunnel.c
+@@ -524,12 +524,15 @@
+ 	if (impl->stream)
+ 		pw_stream_destroy(impl->stream);
+ }
++
++static void schedule_recovery(struct impl *impl);
+ 
+ static void on_timer_event(void *data, uint64_t expirations)
+ {
+ 	struct impl *impl = data;
+ 	cleanup_streams(impl);
+-	start_pulse_connection(impl);
++	if (start_pulse_connection(impl) < 0)
++		schedule_recovery(impl);
+ }
+ 
+ static int
+@@ -564,6 +567,10 @@
+ {
+ 	struct impl *impl = user_data;
+ 	int res;
++	/* Handed over by libpulse's thread before it stopped: not made for a
++	 * tunnel being destroyed. */
++	if (impl->stopping)
++		return 0;
+ 	if (impl->stream == NULL) {
+ 		if ((res = create_stream(impl)) < 0) {
+ 			pw_log_error("failed to create stream: %s", spa_strerror(res));
+@@ -857,6 +864,10 @@
+ 			impl->volume.channels, soft_vols);
+ 	param = spa_pod_builder_pop(&b, &f[0]);
+ 
++	/* Handed over by libpulse's thread before it stopped, the stream
++	 * since destroyed. */
++	if (impl->stream == NULL)
++		return 0;
+ 	pw_stream_set_param(impl->stream, SPA_PARAM_Props, param);
+ 	return 0;
+ }
+@@ -1233,8 +1244,14 @@
+ 			&impl->core_listener,
+ 			&core_events, impl);
+ 
+-	if ((res = start_pulse_connection(impl)) < 0)
+-		goto error;
++	/* The PulseAudio connection is made from the main loop, once it runs:
++	 * made here, as the daemon loads its modules before its loop runs, the
++	 * server's stream can be ready first, and libpulse's thread then makes
++	 * the PipeWire stream itself (what is invoked on a loop that is not
++	 * running yet runs in the invoking thread), alongside the main
++	 * thread's own use of the same connection. */
++	struct timespec at_once = { 0, 1 };
++	pw_loop_update_timer(impl->main_loop, impl->timer, &at_once, NULL, false);
+ 
+ 	pw_impl_module_add_listener(module, &impl->module_listener, &module_events, impl);
+ 

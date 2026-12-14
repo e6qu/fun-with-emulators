@@ -427,11 +427,24 @@ configuration, in the session's `~/.config/pipewire/pipewire.conf.d/mac.conf`
 
 ```
 context.modules = [
-  { name = libpipewire-module-pulse-tunnel
+  { name = libpipewire-module-fwe-pulse-tunnel
     args = { tunnel.mode = sink, pulse.server.address = "unix:/run/pulse/native",
              pulse.latency = 1000, node.name = mac } }
 ]
 ```
+
+The module is fwe's tunnel: PipeWire's own `module-pulse-tunnel`, built
+from Debian 13's PipeWire 1.4 with fwe's patch
+(`tools/pipewire/fwe-pulse-tunnel.patch`), which `fwe` shows in a Debian
+or Ubuntu root's PipeWire module directory. PipeWire's own tunnel, loaded
+from the configuration, can make its stream on libpulse's thread while
+PipeWire's daemon is still starting, which ends it; fwe's makes its
+connection once the daemon runs. `fwe` fetches the module the first time
+PipeWire loads it, from its own version's release page, checked against
+the SHA-256s the release lists, into `~/Library/Caches/fwe/pipewire`,
+with PipeWire's license (MIT) and a `NOTICE` of what was built from what.
+A build of `fwe` whose version has no release MUST be given a module
+built by `tools/pipewire/build.py` through `FWE_PIPEWIRE`.
 
 The tunnel keeps half its `pulse.latency` at the server and as much of
 its own, and fills with silence what the server asks for before it has

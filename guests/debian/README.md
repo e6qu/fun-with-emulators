@@ -94,6 +94,7 @@ this repository.
 | `fetch/go.txt` | Go 1.24: the `go` command, its tools and the standard library's sources | 74 MB |
 | `fetch/podman.txt` | podman 5.4, conmon, crun, catatonit, netavark, the containers configuration, and the libraries they load (gpgme, libseccomp, libsubid, glib, libsystemd, yajl and theirs) | 63 MB |
 | `fetch/sound.txt` | PulseAudio's clients (`paplay`, `pactl`), ALSA's programs (`aplay`) with ALSA's PulseAudio plugin, and PipeWire 1.4 with WirePlumber and its modules (its PulseAudio tunnel among them), for the sound tests | 88 MB |
+| `fetch/pipewire-dev.txt` | the headers and libraries fwe's PipeWire tunnel module is built against (`tools/pipewire/build.py`): glibc's, PipeWire 1.4's and libpulse's | 8 MB |
 | `fetch/apps.txt` | what the application tests' programs load: GTK 3, NSS, ALSA's library, GBM, the Vulkan loader, WebKitGTK 4.1, libsecret, fonts and fontconfig, D-Bus, and their libraries, and vulkaninfo ([`guests/apps`](../apps/README.md)) | 184 MB |
 
 ## License
