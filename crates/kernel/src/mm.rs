@@ -1617,7 +1617,7 @@ mod tests {
         assert_eq!(region::tags_of(task, at, LEN), vec![(at, at + LEN, crate::room::PLACE_TAG)]);
         let r = region::query(at).expect("held");
         assert_eq!((r.start, r.size, r.protection, r.max_protection), (at, LEN, 0, 0), "{r:?}");
-        assert!(super::super::map_fixed_anon(at, page, libc::PROT_READ | libc::PROT_WRITE));
+        assert!(crate::mm::map_fixed_anon(at, page, libc::PROT_READ | libc::PROT_WRITE));
         // SAFETY: the page just mapped readable and writable.
         unsafe { (at as *mut u8).write_volatile(1) };
         let rest = region::query(at + page).expect("held");
