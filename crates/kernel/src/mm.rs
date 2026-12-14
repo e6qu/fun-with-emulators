@@ -875,16 +875,18 @@ impl Brk {
     pub const RESERVATION: u64 = 1 << 30;
 
     /// Reserve up to `size` bytes of address space at page-aligned
-    /// `start`: as much of it as is free, halving the size while something
-    /// the host mapped is in the way (the break grows up to the next
-    /// mapping, as on Linux).
+    /// `start`, held as a place never itself accessible
+    /// ([`crate::host::Kept::Held`]), the break's pages mapped over it as
+    /// it grows: as much of it as is free, halving the size while
+    /// something the host mapped is in the way (the break grows up to the
+    /// next mapping, as on Linux).
     ///
     /// If none is free the break cannot grow; allocators then fall back to
     /// `mmap`, as they do on Linux when `brk` fails.
     pub fn reserve(start: u64, size: u64) -> Brk {
         let mut size = size;
         while size >= 1 << 16 {
-            match crate::host::reserve_fixed(start, size) {
+            match crate::host::reserve_fixed(start, size, crate::host::Kept::Held) {
                 Ok(()) => {
                     track(start, size);
                     return Brk { start, current: start, limit: start + size };
@@ -1594,6 +1596,33 @@ mod tests {
         assert!(!r.private() && r.tag == 0, "{r:?}");
         unmap(whole, 3 * page);
         unmap(second, page);
+    }
+
+    /// A place held as the break's is ([`crate::host::Kept::Held`]) is one
+    /// region of the host's however large, accessible at most as nothing,
+    /// and the break grows over it as over any place.
+    #[test]
+    fn a_held_place_is_one_region_the_break_grows_over() {
+        const LEN: u64 = 1 << 30;
+        let page = host_page_size();
+        // A free gigabyte: taken where the host puts it, let go, and held.
+        let at = map(LEN as usize, libc::PROT_NONE, libc::MAP_PRIVATE);
+        unmap(at, LEN as usize);
+        crate::host::reserve_fixed(at, LEN, crate::host::Kept::Held).expect("held");
+        unsafe extern "C" {
+            static mach_task_self_: libc::mach_port_t;
+        }
+        // SAFETY: this task's own port.
+        let task = unsafe { mach_task_self_ };
+        assert_eq!(region::tags_of(task, at, LEN), vec![(at, at + LEN, crate::room::PLACE_TAG)]);
+        let r = region::query(at).expect("held");
+        assert_eq!((r.start, r.size, r.protection, r.max_protection), (at, LEN, 0, 0), "{r:?}");
+        assert!(super::super::map_fixed_anon(at, page, libc::PROT_READ | libc::PROT_WRITE));
+        // SAFETY: the page just mapped readable and writable.
+        unsafe { (at as *mut u8).write_volatile(1) };
+        let rest = region::query(at + page).expect("held");
+        assert_eq!((rest.start, rest.size, rest.max_protection), (at + page, LEN - page, 0));
+        unmap(at, LEN as usize);
     }
 
     /// A region tells its memory tag, and whether a file backs it, from

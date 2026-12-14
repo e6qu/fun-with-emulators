@@ -289,7 +289,7 @@ pub fn load(
         start + front
     } else {
         let at = plan.start + if patches.is_some() { MOVE } else { 0 };
-        fwe_kernel::host::reserve_fixed(at, total)
+        fwe_kernel::host::reserve_fixed(at, total, fwe_kernel::host::Kept::Filled)
             .map_err(|reason| LoadError::AddressUnavailable { start: at, len: total, reason })?;
         at
     };

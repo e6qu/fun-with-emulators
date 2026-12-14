@@ -2,7 +2,7 @@
 
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
-use fwe_kernel::host::reserve_fixed;
+use fwe_kernel::host::{Kept, reserve_fixed};
 
 /// The guest thread pointer slot is addressed as the TSD base from
 /// `TPIDRRO_EL0` (low 3 bits masked) plus the slot offset, and is the value
@@ -31,7 +31,7 @@ fn address_space_survey() {
     for shift in 32..48 {
         for mult in [1u64, 3] {
             let addr = mult << shift;
-            let result = reserve_fixed(addr, len);
+            let result = reserve_fixed(addr, len, Kept::Filled);
             if result.is_ok() {
                 any = true;
                 // SAFETY: releasing the reservation just made (the guest's

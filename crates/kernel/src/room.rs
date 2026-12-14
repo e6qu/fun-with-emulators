@@ -577,12 +577,22 @@ pub fn all_room(host: u64, len: u64) -> bool {
 /// it (`MAP_FIXED`). Whether it was taken.
 #[cfg(target_os = "macos")]
 pub fn claim(host: u64, len: u64) -> bool {
+    claim_kept(host, len, crate::host::Kept::Filled)
+}
+
+/// [`claim`], the place kept as `kept` says ([`crate::host::Kept`]).
+#[cfg(target_os = "macos")]
+pub fn claim_kept(host: u64, len: u64, kept: crate::host::Kept) -> bool {
     let end = host.saturating_add(len);
     if !HELD.load(SeqCst) || host < floor() || end > CEILING.load(SeqCst) {
         return false;
     }
+    let max = match kept {
+        crate::host::Kept::Filled => mach::VM_PROT_ALL,
+        crate::host::Kept::Held => mach::VM_PROT_NONE,
+    };
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
-    let taken = all_room(host, len) && mach::reserve(host, len, PLACE_TAG, mach::VM_PROT_ALL, true);
+    let taken = all_room(host, len) && mach::reserve(host, len, PLACE_TAG, max, true);
     if taken {
         note_taken(&mut free, host, end);
     }

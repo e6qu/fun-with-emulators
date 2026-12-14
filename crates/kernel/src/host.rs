@@ -2284,6 +2284,21 @@ pub fn fill_random(out: &mut [u8]) {
     }
 }
 
+/// How a reservation made by [`reserve_fixed`] is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// Filled as it is made, its pieces mapped over or made accessible
+    /// (`mprotect`): accessible at most as anything, which the host makes
+    /// with a trap, but keeps as a region of each 128 MiB and copies, as
+    /// a process forks, in proportion to its size.
+    Filled,
+    /// Kept as it is (the break's place), only mapped over as the guest
+    /// needs pieces of it: never accessible itself, which the host makes
+    /// with a Mach message, but keeps as one region and copies nothing of
+    /// as a process forks.
+    Held,
+}
+
 /// Why an exact-address reservation failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReserveError {
@@ -2306,30 +2321,61 @@ impl std::fmt::Display for ReserveError {
 }
 
 /// Reserve `[addr, addr + len)` as inaccessible memory, exactly at `addr`,
-/// without disturbing anything already mapped but the guest's room
-/// ([`crate::room`]), which is taken.
+/// kept as `kept` says, without disturbing anything already mapped but
+/// the guest's room ([`crate::room`]), which is taken.
 #[cfg(target_os = "macos")]
-pub fn reserve_fixed(addr: u64, len: u64) -> Result<(), ReserveError> {
+pub fn reserve_fixed(addr: u64, len: u64, kept: Kept) -> Result<(), ReserveError> {
     unsafe extern "C" {
         static mach_task_self_: u32;
-        fn mach_vm_allocate(task: u32, addr: *mut u64, size: u64, flags: i32) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn mach_vm_map(
+            task: u32,
+            address: *mut u64,
+            size: u64,
+            mask: u64,
+            flags: i32,
+            object: u32,
+            offset: u64,
+            copy: i32,
+            cur_protection: i32,
+            max_protection: i32,
+            inheritance: u32,
+        ) -> i32;
     }
     const VM_FLAGS_FIXED: i32 = 0;
     const PLACE: i32 = (crate::room::PLACE_TAG << 24) as i32;
+    const VM_PROT_NONE: i32 = 0;
+    const VM_PROT_ALL: i32 = 7;
+    const VM_INHERIT_DEFAULT: u32 = 1;
     const KERN_INVALID_ADDRESS: i32 = 1;
     const KERN_NO_SPACE: i32 = 3;
+    let max = match kept {
+        Kept::Filled => VM_PROT_ALL,
+        Kept::Held => VM_PROT_NONE,
+    };
     let mut at = addr;
-    // SAFETY: allocating fresh memory in our own task; VM_FLAGS_FIXED without
-    // VM_FLAGS_OVERWRITE fails rather than replacing existing mappings.
-    let kr = unsafe { mach_vm_allocate(mach_task_self_, &mut at, len, VM_FLAGS_FIXED | PLACE) };
+    // SAFETY: fresh inaccessible memory in our own task; VM_FLAGS_FIXED
+    // without VM_FLAGS_OVERWRITE fails rather than replacing existing
+    // mappings.
+    let kr = unsafe {
+        mach_vm_map(
+            mach_task_self_,
+            &mut at,
+            len,
+            0,
+            VM_FLAGS_FIXED | PLACE,
+            0,
+            0,
+            0,
+            VM_PROT_NONE,
+            max,
+            VM_INHERIT_DEFAULT,
+        )
+    };
     match kr {
-        0 => {
-            // SAFETY: the range was just allocated by us.
-            unsafe { libc::mprotect(addr as *mut libc::c_void, len as usize, libc::PROT_NONE) };
-            Ok(())
-        }
+        0 => Ok(()),
         // The guest's room there is a place to take (`crate::room`).
-        KERN_NO_SPACE if crate::room::claim(addr, len) => Ok(()),
+        KERN_NO_SPACE if crate::room::claim_kept(addr, len, kept) => Ok(()),
         KERN_NO_SPACE => Err(ReserveError::Occupied),
         KERN_INVALID_ADDRESS => Err(ReserveError::OutOfRange),
         other => Err(ReserveError::Other(other)),
@@ -2337,9 +2383,9 @@ pub fn reserve_fixed(addr: u64, len: u64) -> Result<(), ReserveError> {
 }
 
 /// Reserve `[addr, addr + len)` as inaccessible memory, exactly at `addr`,
-/// without disturbing anything already mapped.
+/// without disturbing anything already mapped (kept alike either way).
 #[cfg(not(target_os = "macos"))]
-pub fn reserve_fixed(addr: u64, len: u64) -> Result<(), ReserveError> {
+pub fn reserve_fixed(addr: u64, len: u64, _kept: Kept) -> Result<(), ReserveError> {
     // SAFETY: MAP_FIXED_NOREPLACE never replaces existing mappings.
     let p = unsafe {
         libc::mmap(

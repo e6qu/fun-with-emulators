@@ -1474,7 +1474,7 @@ fn find_region(
         [after.checked_add(k * PLACEMENT_STEP), before.checked_sub(k * PLACEMENT_STEP)]
     });
     for r in candidates.flatten().filter(|&r| r != 0 && reachable(r)) {
-        match reserve_fixed(r, size) {
+        match reserve_fixed(r, size, fwe_kernel::host::Kept::Filled) {
             Ok(()) => {
                 fwe_kernel::mm::track(r, size);
                 return Ok(r);

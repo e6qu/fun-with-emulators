@@ -282,7 +282,11 @@ The layout:
   relocations is loaded 1 TiB higher (`loader::moved`).
 - **Stub space** is reserved right after the image, within branch range,
   and the break after that (up to 1 GiB, halved while something is in the
-  way), before the dynamic linker is placed.
+  way), before the dynamic linker is placed. The break's place is held
+  never accessible itself, its pages mapped over it as it grows: macOS
+  keeps such a reservation as one region, and a fork copies nothing of it
+  (one that could be made accessible is a region for each 128 MiB, and
+  costs each fork in proportion to its size).
 - **The main stack** is as large as the soft `RLIMIT_STACK` (128 KiB to
   4 GiB), with a guard page, and ends at `loader::STACK_TOP`, near the top
   of the host's 47 bits, above the image as on Linux.
