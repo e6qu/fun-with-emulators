@@ -1504,11 +1504,23 @@ pub fn load_image(
                     reason: "code beyond its stubs' reach, and no translation here".into(),
                 }));
             }
-            if strace && !loaded.translated.is_empty() {
+            if !loaded.translated.is_empty() && (strace || fwe_kernel::timing::on()) {
                 let kib: u64 = loaded.translated.iter().map(|r| r.1 >> 10).sum();
-                tracer.note(&format!(
-                    "{what}: {kib} KiB of code beyond its stubs' reach, run by translation"
-                ));
+                let (first, last) =
+                    (loaded.translated[0], loaded.translated[loaded.translated.len() - 1]);
+                let said = format!(
+                    "{what}: {kib} KiB of code beyond its stubs' reach, run by translation \
+                     ({} runs of pages from {:#x} to {:#x}; the image from {:#x} to {:#x})",
+                    loaded.translated.len(),
+                    first.0,
+                    last.0 + last.1,
+                    loaded.load_base,
+                    loaded.end
+                );
+                if strace {
+                    tracer.note(&said);
+                }
+                fwe_kernel::timing::mark(&said);
             }
             if strace && loaded.from_image {
                 tracer.note(&format!("{what} from its prepared image"));

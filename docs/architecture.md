@@ -836,7 +836,9 @@ is a host `fork` with the kernel's locks held:
   - The host's fork costs more for every page of `malloc`'s regions
     written, and for a high descriptor ([Descriptors](#descriptors)): fwe
     maps its blocks of 32 KiB and more on their own
-    (`crates/fwe/src/alloc.rs`), which a fork leaves to copy as written.
+    (`crates/fwe/src/alloc.rs`), which a fork leaves to copy as written,
+    and grows such a block where it is when the host pages after it are
+    free, neither copying nor zeroing its pages again.
 - **A process with a VM** refuses the native fork (`ENOSYS`). A VM fork
   carries its state in a snapshot (`Kernel::save_for_fork`,
   `crates/kernel/src/snapshot.rs`), whose format is private to one fwe

@@ -1880,8 +1880,9 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=F
     with `profile`, where its processes' time went up to its figure
     ([`round_profile`]); with `jit` (and `FWE_TIMING` set in `env`), the
     browser is asked to end (`SIGTERM`) once its figure is in, and each
-    process's count of the code it ran by translation, as it ended, is
-    logged by what the process was. Fails past LIMIT seconds, or on the
+    process's count of the code it ran by translation, as it ended, and
+    the code of each image it loaded beyond its stubs' reach, are logged
+    by what the process was. Fails past LIMIT seconds, or on the
     page's "fwe-bench error"."""
     tracer = round_tracer(name) if profile else None
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
@@ -1889,7 +1890,7 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=F
     found, tail, ran = [], collections.deque(maxlen=40), collections.Counter()
     # The figure's line read (or the end of the error output); and each
     # process's count of its translated code, by host pid.
-    figure, jits = threading.Event(), {}
+    figure, jits, beyond = threading.Event(), {}, []
 
     def read():
         for line in p.stderr:
@@ -1898,6 +1899,9 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=F
             j = re.search(r"\[fwe (\d+)\] timing: exit: JIT code: (.*?) \+\d+us \(", line)
             if j:
                 jits[int(j.group(1))] = j.group(2)
+            b = re.search(r"\[fwe (\d+)\] timing: (.*? beyond its stubs' reach.*?) \+\d+us \(", line)
+            if b and jit:
+                beyond.append(b.groups())
             m = re.search(r"fwe-bench (\w+) ([0-9.]+|.*)", line)
             if not found and m and (m.group(1) == key or m.group(1) == "error"):
                 found.append((m.group(1), m.group(2)))
@@ -1928,6 +1932,8 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=F
                   f"translation: {counts}", flush=True)
         if not jits:
             print(f"{name}: no process said what it ran by translation as it ended", flush=True)
+        for pid, said in sorted(set(beyond)):
+            print(f"{name}: {kinds.get(int(pid), 'a process')} ({pid}): {said}", flush=True)
     if side and found and found[0][0] == key:
         cpu_by_process(name, side, float(found[0][1]), pids)
     if tracer:
@@ -2005,6 +2011,9 @@ def browsers(a, fwe, results):
     watch = statistics.median(walls[row]) * 1.5
     for _ in range(STALL_ROUNDS):
         chromium("load.html", "load", f"{row} watched", watch=watch, profile=True)
+    # And one counted as the first was, with what the rounds before it kept
+    # of their translations there to take.
+    chromium("load.html", "load", f"{row} counted again", linux_env(FWE_TIMING="1"), jit=True)
     # Electron: an app showing a page, quitting once it is loaded
     # (FWE_QUIT_LOADED), on the display of [`x_server`].
     deb = debian_system("apps", a.cache, a.roots)

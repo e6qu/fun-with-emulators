@@ -1,5 +1,6 @@
 //! fwe's memory allocator: the host's (`malloc`), but for blocks of
-//! [`MAPPED_FROM`] bytes or more, each mapped on its own, and for the small
+//! [`MAPPED_FROM`] bytes or more, each mapped on its own (and grown where
+//! it is when the host pages after it are free), and for the small
 //! blocks a guest's `fork` allocates as it is made, packed in a heap of
 //! their own ([`fwe_kernel::forkheap`]).
 //!
@@ -110,6 +111,20 @@ unsafe impl GlobalAlloc for Allocator {
         if !forkheap::owns(p) && !mapped(l) && !mapped(new) {
             // SAFETY: a block `System` made for `l`.
             return unsafe { System.realloc(p, l, size) };
+        }
+        // A mapping of its own grown where it is, if the pages after it are
+        // free: a vector doubling past many MiB (the translator's blocks)
+        // would otherwise zero a new mapping's pages and copy every byte.
+        #[cfg(target_os = "macos")]
+        if !forkheap::owns(p) && mapped(l) && size > l.size() {
+            // SAFETY: the block's own mapping, of its size, which `alloc`
+            // kept; kept again, grown or not.
+            let mut m = unsafe { fwe_kernel::hostmap::HostMap::reclaim(p as usize, l.size()) };
+            let grown = m.grow_in_place(size);
+            m.keep();
+            if grown {
+                return p;
+            }
         }
         // SAFETY: a new block of the new layout, the old one's bytes copied
         // into it, and the old one let go.
