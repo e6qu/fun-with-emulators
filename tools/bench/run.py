@@ -2965,10 +2965,18 @@ def faulted(name, cmd, execname="fwe"):
               'this->r2 & 0xffffffffff, this->r3 & 0xffffffffff, this->r4 & 0xffffffffff, '
               'this->r5 & 0xffffffffff, this->r6 & 0xffffffffff, this->r7 & 0xffffffffff] '
               '= count(); } '
+              # Each mapping's hint, where the host put it and its size: the
+              # address the call passes in, and the one it hands back.
+              + f'mach_trap::_kernelrpc_mach_vm_map_trap:entry /execname == "{execname}"/ {{ '
+              'self->va = arg1; self->hint = *(uint64_t *)copyin(arg1, 8); self->sz = arg2; } '
+              f'mach_trap::_kernelrpc_mach_vm_map_trap:return /self->va/ {{ '
+              f'@h[pid == {first} ? 0 : 1, self->hint, *(uint64_t *)copyin(self->va, 8), '
+              'self->sz] = count(); self->va = 0; } '
               + 'END { printa("f %d %@d%k\\nendf\\n", @f); printa("kids %@d\\n", @kids); '
               'printa("a %d %d %d %d %@d\\n", @a); printa("v %d %s %@d\\n", @v); '
               'printa("x %d %d %@d\\n", @x); printa("z %d %s %d %@d\\n", @z); '
               'printa("w %s %d %d %d %d %d %d %d %d %@d\\n", @w); '
+              'printa("h %d %d %d %d %@d\\n", @h); '
               'printa("m %d %s %@d%k\\nendf\\n", @m); }')
     tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsortrev", "-n", script,
                                "-o", out],
@@ -3002,6 +3010,8 @@ def faulted(name, cmd, execname="fwe"):
     sizes = collections.Counter()
     # (Mach call, return addresses) -> times: the children's mappings.
     returns = collections.Counter()
+    # (side, hint, address, size) -> times: each side's mappings.
+    placed = collections.Counter()
     if os.path.exists(out):
         for line in open(out, errors="replace"):
             p = line.split()
@@ -3013,6 +3023,9 @@ def faulted(name, cmd, execname="fwe"):
                 continue
             if stack is None and len(p) == 4 and p[0] == "x":
                 fetches[(int(p[1]), int(p[2]))] += int(p[3])
+                continue
+            if stack is None and len(p) == 6 and p[0] == "h":
+                placed[tuple(int(x) for x in p[1:5])] += int(p[5])
                 continue
             if stack is None and len(p) == 11 and p[0] == "w":
                 returns[(p[1], tuple(int(x) for x in p[2:10]))] += int(p[10])
@@ -3148,6 +3161,16 @@ def faulted(name, cmd, execname="fwe"):
                               + " < ".join(fn(pc) for pc in pcs)
                               for (c, pcs), n in returns.most_common(6)),
                   file=sys.stderr)
+        print(f"{name}: mappings of {who} over {kids} forks, by hint, where the host put "
+              "them and size (MiB), times: " + "; ".join([
+                  f"{n}: {h / 2**20:.0f} -> {a / 2**20:.0f}, {z / 2**20:g}"
+                  for (sd, h, a, z), n in placed.most_common() if sd == side][:16]),
+              file=sys.stderr)
+        if side == 0:
+            # Where those hints point: the process's regions below 6 GiB.
+            print(f"{name}: regions of the first process below 6 GiB (MiB, tag): " + ", ".join(
+                f"{a / 2**20:.1f}-{e / 2**20:.1f} {t}" for a, e, _, t, _ in regions
+                if a < 6 << 30), file=sys.stderr)
         print(f"{name}: sizes {who} map and let go per fork: "
               + ", ".join(f"{c.removeprefix('_kernelrpc_').removesuffix('_trap')} {z >> 10} KiB "
                           f"{n / per:.1f}" for (sd, c, z), n in sizes.most_common() if sd == side),
