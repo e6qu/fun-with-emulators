@@ -920,6 +920,17 @@ jobs:
         run: |
           python3 tools/ltp/run.py --fwe target/checked/fwe --root target/ltp/root \
             --only '^(mq_timedsend01|mq_timedreceive01)$' --repeat 32 --jobs 8
+      # epoll_wait04, which allows its call with a timeout of zero 1 ms
+      # (it failed one LTP run in 20, four tests at once): many runs eight
+      # at once, which says how often a loaded runner makes it miss, then
+      # as many one at a time, as the run above runs it, which MUST pass.
+      - name: A zero timeout's return, beside other tests and alone
+        if: always() && matrix.shard == 1
+        run: |
+          python3 tools/ltp/run.py --fwe target/checked/fwe --root target/ltp/root \
+            --only '^epoll_wait04$' --repeat 64 --jobs 8 || true
+          python3 tools/ltp/run.py --fwe target/checked/fwe --root target/ltp/root \
+            --only '^epoll_wait04$' --repeat 64 --jobs 1
       - if: always()
         uses: actions/upload-artifact@v4
         with:
