@@ -65,6 +65,7 @@ import bisect
 import collections
 import contextlib
 import ctypes
+import glob
 import hashlib
 import io
 import json
@@ -1952,6 +1953,20 @@ def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=F
     return float(found[0][1]), which
 
 
+def kept_translations(name):
+    """The translations fwe keeps for later processes (crates/native/src/jit/kept.rs),
+    as they are on disk: each part's directory (the file's device, inode and
+    load address; under its build's), its files of records and their bytes."""
+    parts = sorted(glob.glob(f"/private/var/folders/*/*/T/fwe-{os.getuid()}/v*-translations/*/*"))
+    said = []
+    for d in parts:
+        recs = glob.glob(os.path.join(d, "*.rec"))
+        size = sum(os.path.getsize(r) for r in recs if os.path.exists(r))
+        build = os.path.basename(os.path.dirname(d))[:12]
+        said.append(f"{build}…/{os.path.basename(d)}: {len(recs)} files, {size >> 10} KiB")
+    print(f"{name}: translations kept: " + ("; ".join(said) or "none"), flush=True)
+
+
 def browsers(a, fwe, results):
     """Alpine's Chromium under fwe against Chrome for Testing of the same
     release natively, headless, with the same switches (no sandbox, no GPU:
@@ -1998,6 +2013,7 @@ def browsers(a, fwe, results):
         # A first run, which also prepares the browser's code: the backends.
         _, results[BACKEND][row] = chromium(page, key, row, linux_env(FWE_TIMING="1"),
                                             jit=True)
+        kept_translations(row)
         ours[row], theirs[row] = rounds_in_turn(
             row, lambda page=page, key=key, row=row: chromium(page, key, row)[0],
             lambda page=page, key=key, row=row: chrome_mac(page, key, row),
@@ -2013,6 +2029,7 @@ def browsers(a, fwe, results):
         chromium("load.html", "load", f"{row} watched", watch=watch, profile=True)
     # And one counted as the first was, with what the rounds before it kept
     # of their translations there to take.
+    kept_translations(f"{row} counted again")
     chromium("load.html", "load", f"{row} counted again", linux_env(FWE_TIMING="1"), jit=True)
     # Electron: an app showing a page, quitting once it is loaded
     # (FWE_QUIT_LOADED), on the display of [`x_server`].
@@ -2363,15 +2380,16 @@ def proc_name(pid):
     return buf.raw[:max(n, 0)].decode(errors="replace")
 
 
+class DlInfo(ctypes.Structure):
+    """`Dl_info`, as `dladdr` fills it."""
+    _fields_ = [("fname", ctypes.c_char_p), ("fbase", ctypes.c_void_p),
+                ("sname", ctypes.c_char_p), ("saddr", ctypes.c_void_p)]
+
+
 def shared_cache_name(pc):
     """The library of the host's shared cache at `pc`, and the offset into
     it: the cache is at one address in every process, so this one's
     loader names it."""
-
-    class DlInfo(ctypes.Structure):
-        _fields_ = [("fname", ctypes.c_char_p), ("fbase", ctypes.c_void_p),
-                    ("sname", ctypes.c_char_p), ("saddr", ctypes.c_void_p)]
-
     info = DlInfo()
     if ctypes.CDLL(None).dladdr(ctypes.c_void_p(pc), ctypes.byref(info)) and info.fname:
         return f"{os.path.basename(info.fname.decode())}+{pc - info.fbase:#x}"
@@ -2381,11 +2399,6 @@ def shared_cache_name(pc):
 def shared_cache_function(pc):
     """The library of the host's shared cache at `pc` and the function
     there, as this process's loader names them ("lib`function")."""
-
-    class DlInfo(ctypes.Structure):
-        _fields_ = [("fname", ctypes.c_char_p), ("fbase", ctypes.c_void_p),
-                    ("sname", ctypes.c_char_p), ("saddr", ctypes.c_void_p)]
-
     info = DlInfo()
     if ctypes.CDLL(None).dladdr(ctypes.c_void_p(pc), ctypes.byref(info)) and info.fname:
         lib = os.path.basename(info.fname.decode())
@@ -2397,11 +2410,6 @@ def cache_symbol(pc):
     """The function of the host's shared cache at `pc`, as this process's
     loader names it (the cache is at one address in every process), or
     ""."""
-
-    class DlInfo(ctypes.Structure):
-        _fields_ = [("fname", ctypes.c_char_p), ("fbase", ctypes.c_void_p),
-                    ("sname", ctypes.c_char_p), ("saddr", ctypes.c_void_p)]
-
     info = DlInfo()
     if ctypes.CDLL(None).dladdr(ctypes.c_void_p(pc), ctypes.byref(info)) and info.sname:
         return f" ({info.sname.decode(errors='replace')}+{pc - info.saddr:#x})"
@@ -2943,9 +2951,24 @@ def faulted(name, cmd, execname="fwe"):
               + f'mach_trap::_kernelrpc_mach_vm_map_trap:entry, '
               f'mach_trap::_kernelrpc_mach_vm_deallocate_trap:entry /execname == "{execname}"/ {{ '
               f'@z[pid == {first} ? 0 : 1, probefunc, arg2] = count(); }} '
+              # The children's mappings by the return addresses their frames
+              # hold (`x30`, then each frame record's up the `x29` chain):
+              # DTrace names no function of the host's libraries in a
+              # process gone by the time it prints, this one's loader does.
+              + f'mach_trap::_kernelrpc_mach_vm_map_trap:entry, '
+              f'mach_trap::_kernelrpc_mach_vm_deallocate_trap:entry '
+              f'/execname == "{execname}" && pid != {first}/ {{ this->r0 = uregs[30]; '
+              'this->fp = uregs[29]; '
+              + "".join(f'this->r{k} = *(uint64_t *)copyin(this->fp + 8, 8); '
+                        'this->fp = *(uint64_t *)copyin(this->fp, 8); ' for k in range(1, 8))
+              + '@w[probefunc, this->r0 & 0xffffffffff, this->r1 & 0xffffffffff, '
+              'this->r2 & 0xffffffffff, this->r3 & 0xffffffffff, this->r4 & 0xffffffffff, '
+              'this->r5 & 0xffffffffff, this->r6 & 0xffffffffff, this->r7 & 0xffffffffff] '
+              '= count(); } '
               + 'END { printa("f %d %@d%k\\nendf\\n", @f); printa("kids %@d\\n", @kids); '
               'printa("a %d %d %d %d %@d\\n", @a); printa("v %d %s %@d\\n", @v); '
               'printa("x %d %d %@d\\n", @x); printa("z %d %s %d %@d\\n", @z); '
+              'printa("w %s %d %d %d %d %d %d %d %d %@d\\n", @w); '
               'printa("m %d %s %@d%k\\nendf\\n", @m); }')
     tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsortrev", "-n", script,
                                "-o", out],
@@ -2977,6 +3000,8 @@ def faulted(name, cmd, execname="fwe"):
     fetches = collections.Counter()
     # (side, Mach call, size) -> times.
     sizes = collections.Counter()
+    # (Mach call, return addresses) -> times: the children's mappings.
+    returns = collections.Counter()
     if os.path.exists(out):
         for line in open(out, errors="replace"):
             p = line.split()
@@ -2988,6 +3013,9 @@ def faulted(name, cmd, execname="fwe"):
                 continue
             if stack is None and len(p) == 4 and p[0] == "x":
                 fetches[(int(p[1]), int(p[2]))] += int(p[3])
+                continue
+            if stack is None and len(p) == 11 and p[0] == "w":
+                returns[(p[1], tuple(int(x) for x in p[2:10]))] += int(p[10])
                 continue
             if stack is None and len(p) == 5 and p[0] == "z":
                 sizes[(int(p[1]), p[2], int(p[3]))] += int(p[4])
@@ -3107,6 +3135,19 @@ def faulted(name, cmd, execname="fwe"):
         print(f"{name}: mappings of {who} per fork, by their whole stack: "
               + "; ".join(f"{n / per:.1f}: {s}" for s, n in whole.most_common(4)),
               file=sys.stderr)
+        if side == 1:
+            def fn(pc):
+                info = DlInfo()
+                if ctypes.CDLL(None).dladdr(ctypes.c_void_p(pc), ctypes.byref(info)) \
+                        and info.fname and info.sname:
+                    return (f"{os.path.basename(info.fname.decode())}`"
+                            f"{info.sname.decode(errors='replace')}+{pc - info.saddr:#x}")
+                return named(pc)
+            print(f"{name}: mappings of children per fork, by their frames' return addresses: "
+                  + "; ".join(f"{n / per:.1f}: {c.removeprefix('_kernelrpc_')} < "
+                              + " < ".join(fn(pc) for pc in pcs)
+                              for (c, pcs), n in returns.most_common(6)),
+                  file=sys.stderr)
         print(f"{name}: sizes {who} map and let go per fork: "
               + ", ".join(f"{c.removeprefix('_kernelrpc_').removesuffix('_trap')} {z >> 10} KiB "
                           f"{n / per:.1f}" for (sd, c, z), n in sizes.most_common() if sd == side),

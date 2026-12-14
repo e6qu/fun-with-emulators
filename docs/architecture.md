@@ -1497,7 +1497,13 @@ holds the stop's wait status, the general and FP registers, the
 `siginfo`, the options, and one request at a time with its result,
 handed over through shared host address waits. A tracee detached or
 ended marks it so, and its tracer frees it as it next looks, so no
-tracer's request lands in a page made again for another tracee.
+tracer's request lands in a page made again for another tracee. A page
+is made, made over to another tag and freed only under the store's lock
+for its pages, a free only while the page is as its freer saw it: a
+tracer freeing the mailbox an ended tracee left, or a process finding a
+page whose owner is gone, never frees the page a new tracee given the
+same pid links meanwhile. A stopped tracee serves a request only while
+its tag still names its page.
 `PTRACE_DETACH` returns once the tracee has marked it, as Linux unlinks
 the tracee in the call: an attach right after it finds the tracee
 untraced.

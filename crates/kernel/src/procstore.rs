@@ -1012,10 +1012,15 @@ pub fn free_cell(tag: u64) {
 }
 
 /// The page tagged `tag` (not 0), or with `make` (`Some(owner)`) a new
-/// one, zeroed, kept for host process `owner` until [`free_page`] or until
-/// `owner` is gone (`None`: none so tagged, or the process it was kept for
-/// gone, whatever process has its pid now). One there already is kept for
-/// `owner` from then on.
+/// one, zeroed, kept for host process `owner` until [`free_page_if`] frees
+/// it or until `owner` is gone (`None`: none so tagged, or the process it
+/// was kept for gone, whatever process has its pid now). One there already
+/// is kept for `owner` from then on.
+///
+/// A page's tag and owner change, and a page is freed, only under the
+/// pages' lock: a process making a page again (a tracee's mailbox, under a
+/// pid that names another process now) and one finding it left by a
+/// process gone never both have it, nor two tags one page.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
@@ -1025,8 +1030,20 @@ pub fn page(tag: u64, make: Option<i32>) -> Option<&'static [Word; PAGE_WORDS]> 
         // None in use: no table to look through.
         None if count(Count::Pages).load(SeqCst) == 0 => None,
         None => tagged_page(tag),
-        Some(owner) => make_page(tag, owner),
+        Some(owner) => make_page(tag, owner, |_| ()),
     }
+}
+
+/// [`page`] `tag` made for host process `owner`, and `init` run on its
+/// words under the pages' lock: no process that looks for the page then
+/// finds it as it was before `init`, which a free decided by its words
+/// ([`free_page_if`]) then sees whole.
+pub fn page_made(
+    tag: u64,
+    owner: i32,
+    init: impl FnOnce(&'static [Word; PAGE_WORDS]),
+) -> Option<&'static [Word; PAGE_WORDS]> {
+    make_page(tag, owner, init)
 }
 
 /// Page `i` of the shared pages: its tag, the host pid it is kept for and
@@ -1040,21 +1057,29 @@ fn page_words(s: &'static Store, i: usize) -> &'static [Word; PAGE_WORDS] {
     s.at(PAGES_AT + i * PAGE_WORDS * 8)
 }
 
+/// The tag of a page being made over to another tag, under the pages'
+/// lock: none looks for it.
+const PAGE_BUSY: u64 = u64::MAX;
+
 /// The shared page tagged `tag`, if one is.
 fn find_page(s: &'static Store, tag: u64) -> Option<usize> {
     (0..PAGES).find(|&i| page_tags(s, i)[0].load(SeqCst) == tag)
 }
 
 /// Whether the process shared page `i` is kept for is there: its pid's
-/// process started when it did.
+/// process started when it did. One there whose start time the host does
+/// not tell now (a process being made or ending, on a loaded host) is
+/// taken to be it: a page a live process uses is never freed under it.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 fn page_kept(s: &'static Store, i: usize) -> bool {
     let [_, owner, start] = page_tags(s, i);
-    HostPid::new(owner.load(SeqCst) as i32)
-        .is_some_and(|o| crate::procreg::start_time(o) == Some(start.load(SeqCst)))
+    HostPid::new(owner.load(SeqCst) as i32).is_some_and(|o| match crate::procreg::start_time(o) {
+        Some(t) => t == start.load(SeqCst),
+        None => crate::host::probe(o).exists(),
+    })
 }
 
 /// [`page`] `tag`, with some in use.
@@ -1069,20 +1094,31 @@ fn tagged_page(tag: u64) -> Option<&'static [Word; PAGE_WORDS]> {
     if page_kept(s, i) {
         return Some(page_words(s, i));
     }
-    // Left by a process that is gone: free (unless taken meanwhile).
-    if page_tags(s, i)[0].compare_exchange(tag, 0, SeqCst, SeqCst).is_ok() {
-        count(Count::Pages).fetch_sub(1, SeqCst);
+    // Left by a process that is gone: freed, if it is so still under the
+    // lock (not made again for a live one meanwhile, nor freed).
+    let _held = hold(s.at(PAGES_LOCK_AT));
+    if page_tags(s, i)[0].load(SeqCst) != tag {
+        return find_page(s, tag).filter(|&j| page_kept(s, j)).map(|j| page_words(s, j));
     }
+    if page_kept(s, i) {
+        return Some(page_words(s, i));
+    }
+    page_tags(s, i)[0].store(0, SeqCst);
+    count(Count::Pages).fetch_sub(1, SeqCst);
     None
 }
 
-/// [`page`] `tag`, made for host process `owner` if there is none.
+/// [`page`] `tag`, made for host process `owner` if there is none, and
+/// `init` run on it, under the pages' lock.
 #[inline(never)]
-fn make_page(tag: u64, owner: i32) -> Option<&'static [Word; PAGE_WORDS]> {
+fn make_page(
+    tag: u64,
+    owner: i32,
+    init: impl FnOnce(&'static [Word; PAGE_WORDS]),
+) -> Option<&'static [Word; PAGE_WORDS]> {
     let s = store();
     let tags = |i: usize| page_tags(s, i);
     let words = |i: usize| page_words(s, i);
-    let find = || find_page(s, tag);
     let kept = |i: usize| page_kept(s, i);
     let start = crate::procreg::start_time(HostPid::new(owner)?)?;
     let keep_for = |i: usize| {
@@ -1090,51 +1126,61 @@ fn make_page(tag: u64, owner: i32) -> Option<&'static [Word; PAGE_WORDS]> {
         tags(i)[2].store(start, SeqCst);
     };
     let _held = hold(s.at(PAGES_LOCK_AT));
-    if let Some(i) = find() {
-        if !kept(i) {
-            for w in words(i) {
-                w.store(0, SeqCst);
-            }
-        }
-        keep_for(i);
-        return Some(words(i));
-    }
-    // Free first, then those of processes gone; one whose tag changed as
-    // it was taken (freed by a process that does not hold the lock) is
-    // looked for again.
-    'look: loop {
-        for gone in [false, true] {
-            let free = (0..PAGES).find(|&i| tags(i)[0].load(SeqCst) == 0 || gone && !kept(i));
-            if let Some(i) = free {
-                let seen = tags(i)[0].load(SeqCst);
+    let i = match find_page(s, tag) {
+        Some(i) => {
+            if !kept(i) {
+                // Its tag aside while it is emptied and kept for `owner`:
+                // one looking for it meanwhile finds none.
+                tags(i)[0].store(PAGE_BUSY, SeqCst);
                 for w in words(i) {
                     w.store(0, SeqCst);
                 }
                 keep_for(i);
-                // A free one counted before it is tagged: the count is
-                // never short of the pages in use.
-                if seen == 0 {
-                    count(Count::Pages).fetch_add(1, SeqCst);
-                }
-                if tags(i)[0].compare_exchange(seen, tag, SeqCst, SeqCst).is_err() {
-                    if seen == 0 {
-                        count(Count::Pages).fetch_sub(1, SeqCst);
-                    }
-                    continue 'look;
-                }
-                return Some(words(i));
+                tags(i)[0].store(tag, SeqCst);
+            } else {
+                keep_for(i);
             }
+            i
         }
-        fatal(format_args!("the shared pages are full ({PAGES} are kept)"))
-    }
+        None => {
+            // Free first, then those of processes gone.
+            let Some(i) = (0..PAGES)
+                .find(|&i| tags(i)[0].load(SeqCst) == 0)
+                .or_else(|| (0..PAGES).find(|&i| tags(i)[0].load(SeqCst) != PAGE_BUSY && !kept(i)))
+            else {
+                fatal(format_args!("the shared pages are full ({PAGES} are kept)"))
+            };
+            let seen = tags(i)[0].swap(PAGE_BUSY, SeqCst);
+            for w in words(i) {
+                w.store(0, SeqCst);
+            }
+            keep_for(i);
+            // A free one counted before it is tagged: the count is never
+            // short of the pages in use.
+            if seen == 0 {
+                count(Count::Pages).fetch_add(1, SeqCst);
+            }
+            tags(i)[0].store(tag, SeqCst);
+            i
+        }
+    };
+    init(words(i));
+    Some(words(i))
 }
 
-/// The page tagged `tag` is free again.
-pub fn free_page(tag: u64) {
+/// The page tagged `tag` is free again if `free` says so of the process
+/// it is kept for (its host pid and start time) and its words, under the
+/// pages' lock: a process freeing what it last saw as its own page never
+/// frees it once another made it again.
+pub fn free_page_if(tag: u64, free: impl Fn(i32, u64, &'static [Word; PAGE_WORDS]) -> bool) {
     let s = store();
+    let _held = hold(s.at(PAGES_LOCK_AT));
     for i in 0..PAGES {
-        let t: &Word = s.at(PAGE_TAGS_AT + i * PAGE_TAG);
-        if t.compare_exchange(tag, 0, SeqCst, SeqCst).is_ok() {
+        let [t, owner, start] = page_tags(s, i);
+        if t.load(SeqCst) == tag
+            && free(owner.load(SeqCst) as i32, start.load(SeqCst), page_words(s, i))
+        {
+            t.store(0, SeqCst);
             count(Count::Pages).fetch_sub(1, SeqCst);
         }
     }
@@ -1927,10 +1973,17 @@ mod tests {
         p[3].store(42, SeqCst);
         assert_eq!(page(tag, None).unwrap()[3].load(SeqCst), 42);
         assert_eq!(page(tag, Some(me)).unwrap()[3].load(SeqCst), 42);
-        free_page(tag);
+        // Not freed for another owner, nor for words that say no.
+        free_page_if(tag, |o, _, _| o != me);
+        free_page_if(tag, |_, _, w| w[3].load(SeqCst) != 42);
+        assert_eq!(page(tag, None).unwrap()[3].load(SeqCst), 42);
+        free_page_if(tag, |o, _, _| o == me);
         assert!(page(tag, None).is_none());
         assert_eq!(page(tag, Some(me)).unwrap()[3].load(SeqCst), 0);
-        free_page(tag);
+        // Made with its words set under the lock.
+        let p = page_made(tag, me, |w| w[5].store(9, SeqCst)).unwrap();
+        assert_eq!((p[3].load(SeqCst), p[5].load(SeqCst)), (0, 9));
+        free_page_if(tag, |_, _, _| true);
     }
 
     /// A record whose writer is in its write is waited for, not read as

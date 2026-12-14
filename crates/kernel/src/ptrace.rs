@@ -380,18 +380,24 @@ fn start_traced(tracer: i32) {
 /// and it in the tracer's inbox, where the tracer's `wait` looks for it
 /// (`EAGAIN` if the inbox has no room).
 fn link(id: i32, proc: i32, tracer: i32) -> Result<Page, i32> {
-    let mb = open(mailbox_tag(id), Some(tracer)).ok_or(errno::ENOMEM)?;
-    for w in FRESH {
-        mb.word(w).store(0, Ordering::Release);
-    }
     let start = if tracer == me() {
         crate::procreg::own_start()
     } else {
         HostPid::new(tracer).and_then(crate::procreg::host_info_now).map(|i| i.0)
     };
-    mb.word(W_TRACER_START).store(start.unwrap_or(0), Ordering::Release);
-    mb.word(W_TRACER).store(tracer as u64, Ordering::Release);
-    mb.word(W_PROC).store(proc as u64, Ordering::Release);
+    // Its words set as the page is made, under the pages' lock: a tracer
+    // freeing the mailbox a past tracee of this pid left it
+    // ([`take_stop`]) sees it either as that left it or as this one's.
+    let mb = crate::procstore::page_made(mailbox_tag(id), tracer, |w| {
+        for i in FRESH {
+            w[i].store(0, Ordering::Release);
+        }
+        w[W_TRACER_START].store(start.unwrap_or(0), Ordering::Release);
+        w[W_TRACER].store(tracer as u64, Ordering::Release);
+        w[W_PROC].store(proc as u64, Ordering::Release);
+    })
+    .map(|w| Page(&w[..]))
+    .ok_or(errno::ENOMEM)?;
     let inbox = open(inbox_tag(tracer), Some(tracer)).ok_or(errno::ENOMEM)?;
     let slots = &inbox.0[1..];
     if !slots.iter().any(|s| s.load(Ordering::Acquire) == id as u64)
@@ -455,7 +461,18 @@ fn end() {
             // A tracer waits for it in its detach ([`detached`]).
             wake_word(mb.word(W_STATE));
         }
-        _ => crate::procstore::free_page(tag),
+        // Freed, unless made again meanwhile for another tracing.
+        Some(mb) => {
+            let (tracer, start) = (
+                mb.word(W_TRACER).load(Ordering::Acquire),
+                mb.word(W_TRACER_START).load(Ordering::Acquire),
+            );
+            crate::procstore::free_page_if(tag, |_, _, w| {
+                w[W_TRACER].load(Ordering::Acquire) == tracer
+                    && w[W_TRACER_START].load(Ordering::Acquire) == start
+            });
+        }
+        None => {}
     }
 }
 
@@ -746,7 +763,7 @@ fn tracer_ends(inbox: Page) {
             crate::host::kill_process(pid, libc::SIGKILL);
         }
     }
-    crate::procstore::free_page(inbox_tag(me()));
+    crate::procstore::free_page_if(inbox_tag(me()), |owner, _, _| owner == me());
 }
 
 /// What a re-executed fwe needs to know: the tracer (0: none), and whether
@@ -922,6 +939,11 @@ fn serve(mb: &Page, tracer: i32, regs: &mut crate::Regs, tls: &mut u64, passing:
                 end();
                 break Served::Resume(Resume::Cont(if reported { 0 } else { passing }));
             }
+            // Its mailbox freed (its tracer gone) and made another's.
+            if !ours(mb) {
+                end();
+                break Served::Resume(Resume::Cont(passing));
+            }
             if killed() {
                 mb.word(W_STATE).store(RUNNING, Ordering::Release);
                 break Served::Resume(Resume::Cont(0));
@@ -937,6 +959,11 @@ fn serve(mb: &Page, tracer: i32, regs: &mut crate::Regs, tls: &mut u64, passing:
             guest_wait_word(mb.word(W_REQ), req, Duration::from_millis(100));
             waited = true;
             continue;
+        }
+        // A request in a mailbox made another's is not its own.
+        if !ours(mb) {
+            end();
+            break Served::Resume(Resume::Cont(passing));
         }
         let (op, addr, data) = (
             mb.word(W_OP).load(Ordering::Acquire),
@@ -1024,6 +1051,11 @@ fn serve(mb: &Page, tracer: i32, regs: &mut crate::Regs, tls: &mut u64, passing:
         mb.word(W_DONE).store(req, Ordering::Release);
         wake_word(mb.word(W_DONE));
     }
+}
+
+/// Whether `mb` is this thread's mailbox still, the page its tag names.
+fn ours(mb: &Page) -> bool {
+    open(mailbox_tag(self_id()), None).is_some_and(|m| std::ptr::eq(m.0.as_ptr(), mb.0.as_ptr()))
 }
 
 /// Stay stopped, listened to (`PTRACE_LISTEN`), until `SIGCONT` (or
@@ -1484,7 +1516,7 @@ pub fn take_stop(wanted: impl Fn(Tracee) -> bool, peek: bool) -> Option<(Tracee,
         let state = mb.word(W_STATE).load(Ordering::Acquire);
         if state == GONE {
             if !peek {
-                crate::procstore::free_page(mailbox_tag(pid));
+                free_ended(pid, state);
                 let _ = slot.compare_exchange(pid as u64, 0, Ordering::AcqRel, Ordering::Acquire);
             }
             continue;
@@ -1492,7 +1524,7 @@ pub fn take_stop(wanted: impl Fn(Tracee) -> bool, peek: bool) -> Option<(Tracee,
         if state == EXITED {
             let status = mb.word(W_STATUS).load(Ordering::Acquire) as i32;
             if !peek {
-                crate::procstore::free_page(mailbox_tag(pid));
+                free_ended(pid, state);
                 let _ = slot.compare_exchange(pid as u64, 0, Ordering::AcqRel, Ordering::Acquire);
             }
             return Some((tracee, status));
@@ -1510,6 +1542,16 @@ pub fn take_stop(wanted: impl Fn(Tracee) -> bool, peek: bool) -> Option<(Tracee,
         }
     }
     None
+}
+
+/// Free the mailbox of tracee `id` this tracer found ended (`state`),
+/// unless another tracing made it again since (a tracee given its pid
+/// since, which links the page anew under the pages' lock).
+fn free_ended(id: i32, state: u64) {
+    let me = me() as u64;
+    crate::procstore::free_page_if(mailbox_tag(id), |_, _, w| {
+        w[W_TRACER].load(Ordering::Acquire) == me && w[W_STATE].load(Ordering::Acquire) == state
+    });
 }
 
 /// The `PTRACE_*` requests on tracee host process `pid`, `addr` and `data`

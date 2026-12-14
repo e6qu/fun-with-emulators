@@ -789,7 +789,12 @@ pub(super) fn write() {
     let mut k = kept();
     let Some(k) = k.as_mut() else { return };
     let new = std::mem::take(&mut k.new);
-    if new.is_empty() || k.owner != fwe_kernel::host::pid().get() {
+    if k.owner != fwe_kernel::host::pid().get() {
+        let n: usize = new.values().map(|r| r.ends.len()).sum();
+        jitcount::KEPT_NOT_OURS.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        return;
+    }
+    if new.is_empty() {
         return;
     }
     write_new(k, new);
@@ -850,8 +855,12 @@ fn write_new(k: &mut Kept, new: HashMap<Part, New, Fast>) {
         let path = [&dir[..], name.as_bytes(), b".rec"].concat();
         let tmp = [&dir[..], name.as_bytes(), b".tmp"].concat();
         let (tmp, path) = (std::ffi::OsStr::from_bytes(&tmp), std::ffi::OsStr::from_bytes(&path));
-        if std::fs::write(tmp, &bytes).is_err() || std::fs::rename(tmp, path).is_err() {
+        if let Err(e) = std::fs::write(tmp, &bytes).and_then(|()| std::fs::rename(tmp, path)) {
             let _ = std::fs::remove_file(tmp);
+            jitcount::KEPT_UNWRITTEN
+                .fetch_add(recs.ends.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            jitcount::KEPT_ERRNO
+                .store(e.raw_os_error().unwrap_or(-1) as u64, std::sync::atomic::Ordering::Relaxed);
             continue;
         }
         jitcount::KEPT_WRITTEN
