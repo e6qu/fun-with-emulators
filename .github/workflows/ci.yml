@@ -924,13 +924,14 @@ jobs:
       # (it failed one LTP run in 20, four tests at once): many runs eight
       # at once, which says how often a loaded runner makes it miss, then
       # as many one at a time, as the run above runs it, which MUST pass.
+      # Each run is timed by fwe: a failed one shows where its time went.
       - name: A zero timeout's return, beside other tests and alone
         if: always() && matrix.shard == 1
         run: |
           python3 tools/ltp/run.py --fwe target/checked/fwe --root target/ltp/root \
-            --only '^epoll_wait04$' --repeat 64 --jobs 8 || true
+            --only '^epoll_wait04$' --repeat 64 --jobs 8 --timing || true
           python3 tools/ltp/run.py --fwe target/checked/fwe --root target/ltp/root \
-            --only '^epoll_wait04$' --repeat 64 --jobs 1
+            --only '^epoll_wait04$' --repeat 64 --jobs 1 --timing
       - if: always()
         uses: actions/upload-artifact@v4
         with:

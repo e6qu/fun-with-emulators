@@ -359,6 +359,12 @@ def hang_evidence(fwe, root, sid, work, why):
 # read, as fwe sets it back, and at the close.
 TRACED = re.compile(r"^open12$")
 
+# `--timing`: each run is timed by fwe (`FWE_TIMING`), whose report at
+# each process's end (every system call's count and time, the longest
+# first, and the code pages written as they first ran) is in the output
+# shown for a run that does not pass.
+TIMING = False
+
 
 def work_dir(root):
     """A new directory for the tests' own, in the root's `/tmp`, named so
@@ -407,6 +413,8 @@ def run_one(fwe, root, work, name, argv, hard_limit=HARD_LIMIT, failures=False):
     }
     if VIRT:
         env["LTP_VIRT_OVERRIDE"] = VIRT
+    if TIMING:
+        env["FWE_TIMING"] = "1"
     start = time.monotonic()
     # Output to a file, not a pipe: a process the test leaves behind, in a
     # process group of its own, would hold a pipe open and the read would
@@ -478,7 +486,7 @@ def run_one(fwe, root, work, name, argv, hard_limit=HARD_LIMIT, failures=False):
             out += b"\n--- fwe's notes and the calls that failed:\n" + f.read()[-20000:]
     shutil.rmtree(tmp, ignore_errors=True)
     # (A timer test's every measurement, for `host_timers_late`.)
-    keep = 400 if outcome == "timeout" or b"slept for too long" in out or b"--- fwe's notes" in out else 40
+    keep = 400 if outcome == "timeout" or b"slept for too long" in out or b"--- fwe's notes" in out or TIMING else 40
     lines = out.decode(errors="replace").splitlines()
     # What failed, and on which file system, kept however long the output.
     marks = [l for l in lines[:-keep] if re.search(r"T(FAIL|BROK|WARN)|=== Testing on", l)]
@@ -676,6 +684,7 @@ def main():
     ap.add_argument("--show", action="store_true", help="print the output of each test that does not pass")
     ap.add_argument("--hard-limit", type=int, default=HARD_LIMIT, help="seconds before a test is ended")
     ap.add_argument("--repeat", type=int, help="run each test chosen this many times; say how many failed")
+    ap.add_argument("--timing", action="store_true", help="time each run with FWE_TIMING, shown if it fails")
     ap.add_argument(
         "--failing-limit",
         type=int,
@@ -683,6 +692,8 @@ def main():
         help="seconds before a test not in the baseline is ended",
     )
     args = ap.parse_args()
+    global TIMING
+    TIMING = args.timing
 
     # The tests start at nice 0, as on a Linux test machine (their nice
     # checks assume it): a runner started higher in priority (GitHub's
