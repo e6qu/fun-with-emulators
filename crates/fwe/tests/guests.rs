@@ -5638,9 +5638,15 @@ fn sound_clients_play_on_fwes_sound_server() {
     // destroyed stream's volume (`pw_stream_set_param` of a null stream).
     // The tunnel's own account is at debug level: what the server asked
     // of it and what its ring held (a ring that ran dry is sent as
-    // silence, which the server plays as sound).
+    // silence, which the server plays as sound). So is the moment
+    // PipeWire's main loop begins to run: the tunnel, loaded before it,
+    // has its PulseAudio thread hand the main loop its stream's making
+    // once the server's stream is ready, and PipeWire 1.4 runs what is
+    // handed to a loop not yet running in the handing thread, so a stream
+    // ready first is made on libpulse's thread, alongside the main
+    // thread's own work on the same connection.
     let pipewire = "export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p -m 700 $XDG_RUNTIME_DIR
-        PIPEWIRE_DEBUG=2,mod.pulse-tunnel:4 pipewire 2>/tmp/pipewire.err & p=$!
+        PIPEWIRE_DEBUG=2,mod.pulse-tunnel:4,pw.main-loop:4 pipewire 2>/tmp/pipewire.err & p=$!
         until [ -S $XDG_RUNTIME_DIR/pipewire-0 ]; do sleep 0.1; done
         wireplumber 2>/tmp/wireplumber.err & w=$!
         until wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node.name = \"mac\"'
