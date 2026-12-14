@@ -70,9 +70,9 @@ mod tests {
     /// The path is the module's name in its place, wherever the rootfs is.
     #[test]
     fn the_module_is_its_name_in_its_place() {
-        assert_eq!(PATH, [PLACE, b"/", MODULE].concat());
+        assert_eq!(PATH, [PLACE, &b"/"[..], MODULE].concat());
         assert!(is_module(PATH));
-        assert!(is_module(&[b"/mnt/root", PATH].concat()));
+        assert!(is_module(&[&b"/mnt/root"[..], PATH].concat()));
         assert!(!is_module(
             b"/usr/lib/aarch64-linux-gnu/pipewire-0.3/libpipewire-module-pulse-tunnel.so"
         ));
