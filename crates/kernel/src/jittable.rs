@@ -17,12 +17,15 @@
 //! can miss it: arm64 orders neither of its two reads before the other.
 
 /// The table of translations by program address: at an address an `orr`
-/// can encode (one bit), 2^20 entries of (program address, translation).
-/// An address's entry is the one its bits pick, or the other of the pair
-/// of entries that one is in: two addresses whose entry is the same, both
-/// run often, would each push the other out at every turn, a way into fwe
-/// each time.
-pub const TABLE: u64 = 1 << 45;
+/// can encode (a run of ones above the index's bits), in the host's window
+/// ([`crate::room::TOP`] to [`crate::room::HOST_END`]), so the guest's room
+/// is whole around it (each place fwe took in it was a host mapping more,
+/// which every `fork` copies and every exit tears down), 2^20 entries of
+/// (program address, translation). An address's entry is the one its bits
+/// pick, or the other of the pair of entries that one is in: two addresses
+/// whose entry is the same, both run often, would each push the other out
+/// at every turn, a way into fwe each time.
+pub const TABLE: u64 = 1 << 41;
 /// The table of returns, laid out as [`TABLE`]: a call's return address,
 /// and the way back into the translation of the call (the words after
 /// its `bl`, where the block goes on), where a return goes with `ret`. The
@@ -31,7 +34,7 @@ pub const TABLE: u64 = 1 << 45;
 /// table of translations gives would be guessed from the branches before
 /// it (a return to one of many callers, as a tree walk's, missed most
 /// times).
-pub const RETS: u64 = TABLE | 1 << 44;
+pub const RETS: u64 = TABLE | 1 << 40;
 /// The near table, a lookup's first look: laid out as [`TABLE`], but an
 /// address's entry picked by its bits 6 to 19, its bits 0 to 5 the
 /// index's top ([`near_entry`]), holding a translation only, the one
@@ -42,11 +45,21 @@ pub const RETS: u64 = TABLE | 1 << 44;
 /// not, and the branch through a register waits for that read. Targets
 /// close together (a switch's cases) have entries far apart. A target the
 /// near table does not hold is looked for in the table.
-pub const NEAR: u64 = 1 << 46;
+pub const NEAR: u64 = RETS | 1 << 39;
 /// The bits of a table's index.
 pub const TABLE_BITS: u32 = 20;
 /// Each table's bytes.
 pub const TABLE_SIZE: u64 = 16 << TABLE_BITS;
+
+// Each table in the host's window, clear of the others, its base's bits
+// above its entries' offsets (an `orr` puts them together).
+const _: () = {
+    assert!(TABLE >= crate::room::TOP && NEAR + TABLE_SIZE <= crate::room::ANCHOR);
+    assert!(TABLE + TABLE_SIZE <= RETS && RETS + TABLE_SIZE <= NEAR);
+    assert!(TABLE.trailing_zeros() >= TABLE_BITS + 4);
+    assert!(RETS.trailing_zeros() >= TABLE_BITS + 4);
+    assert!(NEAR.trailing_zeros() >= TABLE_BITS + 4);
+};
 
 /// The tables' entries, each 16 bytes at its address: a key (a program
 /// address, 0 for none) and a value.

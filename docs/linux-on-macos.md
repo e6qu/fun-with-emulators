@@ -1030,8 +1030,9 @@ flowchart TB
   code stubs within the 128 MiB branch range; the break reserves up to
   1 GiB after the image and stubs; the stack is `RLIMIT_STACK` (128 KiB
   to 4 GiB) plus a guard page.
-- fwe's translation tables (at 32, 48 and 64 TiB) and `malloc`'s nano
-  region (at 96 TiB) are the host's too, taken before the room.
+- `malloc`'s nano region (at 96 TiB) is the host's too, taken before
+  the room; fwe's translation tables are in the host's window (at 2, 3
+  and 3.5 TiB).
 
 Linux leaves the low part of a program's address space free, and
 programs map there at addresses of their choosing: a JVM's heap below

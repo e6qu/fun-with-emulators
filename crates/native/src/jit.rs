@@ -240,13 +240,13 @@ pub fn configure() {
     CHUNK_SIZE.store(size, Ordering::Relaxed);
 }
 
-/// Whether this process holds the translation table.
+/// Whether this process holds the translation tables.
 static TABLE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Take the translation table's place, as fwe starts, before the guest's
-/// room is taken ([`fwe_kernel::room::hold`]): so the room leaves it the
-/// host's, and a guest's `/proc/<pid>/maps` lists it as kept. (Its pages
-/// are the host's only as they are first written.)
+/// Take the translation tables' places in the host's window, as fwe
+/// starts, before the host maps anything there ([`fwe_kernel::room::hold`]
+/// leaves the window the host's). (Their pages are the host's only as they
+/// are first written.)
 pub(crate) fn reserve_table() {
     if TABLE_HELD.swap(true, Ordering::SeqCst) {
         return;
@@ -356,11 +356,11 @@ const INDEX: u32 = 0xd342_5611;
 /// `lsl x17, x17, #4`: by the entry's size.
 const SCALE: u32 = 0xd37c_ee31;
 /// `orr x17, x17, #TABLE`
-const BASE: u32 = 0xb253_0231;
+const BASE: u32 = 0xb257_0231;
 /// `orr x17, x17, #RETS`
-const RETS_BASE: u32 = 0xb254_0631;
+const RETS_BASE: u32 = 0xb258_0631;
 /// `orr x17, x17, #NEAR`: the near table's base ([`near_look`]).
-const NEAR_BASE: u32 = 0xb252_0231;
+const NEAR_BASE: u32 = 0xb259_0a31;
 /// `ret x17`
 const RET_X17: u32 = 0xd65f_0220;
 /// `bl` (its offset added)
@@ -4979,6 +4979,22 @@ fn expansion(site: Site, pc: u64, start: u64, a: &mut Asm<Word>) {
 mod tests {
     use super::*;
     use fwe_kernel::jittable::near_entry;
+
+    /// Each lookup's `orr` puts its own table's base into `x17`: the
+    /// immediate of a 64-bit `orr` (its `N` bit set) is a run of
+    /// `imms + 1` ones rotated right by `immr`.
+    #[test]
+    fn the_lookups_base_words_are_the_tables_places() {
+        let base = |w: u32| {
+            assert_eq!(w & 0xffc0_0000, 0xb240_0000, "{w:#x} is no 64-bit orr of a 64-bit run");
+            assert_eq!(w & 0x3ff, 0x231, "{w:#x} is not of x17 into x17");
+            let (immr, imms) = ((w >> 16) & 63, (w >> 10) & 63);
+            ((1u64 << (imms + 1)) - 1).rotate_right(immr)
+        };
+        assert_eq!(base(BASE), TABLE);
+        assert_eq!(base(RETS_BASE), RETS);
+        assert_eq!(base(NEAR_BASE), NEAR);
+    }
 
     /// The exit gate's address loads in four words, whatever it is, so a
     /// move rewrites them in place; a call stub carried across one calls

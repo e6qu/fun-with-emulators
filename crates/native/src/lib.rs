@@ -1740,8 +1740,8 @@ fn start(
         ));
     }
     // The address space is the guest's from here on, but the host's window
-    // and what is mapped already (fwe's translation tables among it), before
-    // fwe's file store or the host's libraries map more.
+    // (fwe's translation tables first in it) and what is mapped already,
+    // before fwe's file store or the host's libraries map more.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     crate::jit::reserve_table();
     #[cfg(target_os = "macos")]

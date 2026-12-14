@@ -719,8 +719,8 @@ a page past it.
   first, as a fork child's page tables start empty. The benchmarks
   measure the cost ("64 KiB mapping made and given back").
 - **What the host keeps** is fixed as the backend starts (`room::kept`):
-  below the floor, the window, what it had mapped (fwe's image and
-  tables, the shared cache, macOS's range from 63 GiB and its GPU
+  below the floor, the window, what it had mapped (fwe's image, the
+  shared cache, macOS's range from 63 GiB and its GPU
   carveout, `malloc`'s nano region at 96 TiB), and whatever lies past the
   highest address the host maps. `/proc/<pid>/maps` lists all of it as
   inaccessible anonymous mappings.

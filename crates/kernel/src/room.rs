@@ -20,9 +20,10 @@
 //!
 //! What the host keeps of the guest's address space ([`kept`]) is so
 //! fixed as the backend starts, and `/proc/<pid>/maps` lists it: below
-//! [`floor`], the window, what the host had mapped before (fwe's image and
-//! its translation tables, the dynamic loader, the shared cache, the
-//! range macOS keeps from 63 GiB, `malloc`'s nano region at 96 TiB), and
+//! [`floor`], the window (fwe's translation tables among what is there),
+//! what the host had mapped before (fwe's image, the dynamic loader, the
+//! shared cache, the range macOS keeps from 63 GiB, `malloc`'s nano region
+//! at 96 TiB), and
 //! what lies past the highest address the host maps. Everything else is
 //! the guest's, and stays so: a range a program finds free there, it can
 //! map, now or later.
@@ -153,7 +154,7 @@ pub fn the_hosts_before(host: u64, len: u64) -> bool {
 /// The parts of the guest's address space from `min` up the host keeps
 /// for itself while the room is held, merged, as host addresses: below
 /// [`floor`], the host's window, what it had mapped as the room was taken
-/// (fwe's image and translation tables, the shared cache, the range macOS
+/// (fwe's image, the shared cache, the range macOS
 /// keeps in every process from 63 GiB, `malloc`'s nano region), and what
 /// lies past the highest address it maps, up to the guest's top. fwe maps
 /// nothing of the guest's there, as Linux maps nothing over a mapping a

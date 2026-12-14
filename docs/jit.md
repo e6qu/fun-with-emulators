@@ -202,12 +202,12 @@ flowchart TD
 ```
 
 - **The table of translations:** 2^20 entries of (address, translation)
-  at 2^45 (32 TiB, reachable with one `orr`), each 16 bytes, aligned and
+  at 2^41 (2 TiB, reachable with one `orr`, in the host's window, so the
+  guest's room around it stays whole), each 16 bytes, aligned and
   written whole (`stp`). A lookup reads an entry whole (`ldp`,
   single-copy atomic on every Apple processor: FEAT_LSE2), so a match
   leads to the target's own translation. Its place is taken as fwe starts
-  (`jit::configure`), before the program maps anything that could take
-  it.
+  (`jit::configure`), before the host maps anything there.
   - An address goes in the entry its bits 2 to 21 pick, its earlier
     holder moving to the other entry of that one's 32-byte pair
     (`jittable::publish_in`), where a lookup that misses the first looks
@@ -215,7 +215,7 @@ flowchart TD
     every turn.
   - A target outside run-time code (a library's) gets translation 0; a
     dropped entry is cleared.
-- **The near table** (`jittable::NEAR`, at 2^46) has one entry for each
+- **The near table** (`jittable::NEAR`, at 2^41 + 2^40 + 2^39) has one entry for each
   64 bytes of the program's code, which keeps the entries of thousands of
   functions in the data cache; the full table, an entry for each
   instruction, cannot, and the branch through a register waits for that
@@ -226,7 +226,7 @@ flowchart TD
   together have their own. It holds the translation of the address there
   published last. Indirect branches look in it first; the return tail
   and call sites' stubs look in the full table alone.
-- **The table of returns** (`jittable::RETS`, at 2^45 + 2^44) is laid
+- **The table of returns** (`jittable::RETS`, at 2^41 + 2^40) is laid
   out as the table of translations: a call's return address and the
   words after its `bl`, published and dropped with the block that holds
   the call. A return through `x30` holds only its first look; its miss
