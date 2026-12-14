@@ -735,14 +735,24 @@ fn load_files(p: Part) -> Loaded {
         if path.extension().is_none_or(|x| x != "rec") {
             continue;
         }
-        let Some(mut seg) = map(path.as_os_str().as_bytes()) else { continue };
+        let unmapped =
+            || jitcount::KEPT_UNMAPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(mut seg) = map(path.as_os_str().as_bytes()) else {
+            unmapped();
+            continue;
+        };
         let len = seg.map.len();
         let mut r = Reader(seg.bytes());
         if r.take(8) != Some(&MAGIC[..]) {
+            unmapped();
             continue;
         }
-        let Some(n) = r.u32() else { continue };
+        let Some(n) = r.u32() else {
+            unmapped();
+            continue;
+        };
         if 12 + ENTRY * n as usize > len {
+            unmapped();
             continue;
         }
         seg.n = n as usize;
