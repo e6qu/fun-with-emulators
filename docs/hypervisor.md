@@ -181,7 +181,10 @@ Teardown stops the vCPUs with `hv_vcpus_exit`.
   region (the page-table pool and a code page). Only shared segments add
   and remove mappings of their own. The
   framework keeps the host pages it found when a range was mapped, so the
-  host memory behind stage 2 MUST NOT change either.
+  host memory behind stage 2 MUST NOT change either: the slab and fwe's
+  region are each a memory object of their own (a Mach memory entry),
+  which a copy of their pages leaves in place, where private anonymous
+  memory would get a new object at its next write after one.
 - **Stage 1** (`pagetables.rs`): 4 KiB pages in a 40-bit space, each with
   its EL0 permissions and BTI guard, written with single 64-bit stores, a
   new table filled before it is linked in.

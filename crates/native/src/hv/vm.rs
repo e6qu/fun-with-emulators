@@ -441,23 +441,57 @@ pub fn create() -> Result<(), String> {
     mapped
 }
 
-/// Fresh zero-fill host memory of `len` bytes, kept for the process's life.
+/// Fresh zero-fill host memory of `len` bytes, kept for the process's life:
+/// a memory object of its own (a Mach memory entry, as the slab is,
+/// [`window`]), never inherited. Private anonymous memory does not stay
+/// behind stage 2: once anything makes a virtual copy of it (an
+/// out-of-line `mach_msg`, a `vm_read`), its next write puts a new object
+/// behind the range while the framework keeps the pages it mapped. A
+/// named object is copied by keeping its pages, never replaced.
 fn alloc_host(len: u64) -> Result<u64, String> {
-    // SAFETY: a fresh anonymous mapping, never unmapped.
-    let p = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            len as usize,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANON,
-            -1,
+    use crate::mach::{
+        KERN_SUCCESS, MAP_MEM_NAMED_CREATE, VM_FLAGS_ANYWHERE, VM_INHERIT_NONE, VM_PROT_DEFAULT,
+        mach_make_memory_entry_64, mach_port_deallocate, mach_vm_map, task,
+    };
+    let (mut size, mut entry) = (len, 0);
+    // SAFETY: a new memory object of `len` bytes, its send right ours.
+    let kr = unsafe {
+        mach_make_memory_entry_64(
+            task(),
+            &mut size,
+            0,
+            MAP_MEM_NAMED_CREATE | VM_PROT_DEFAULT,
+            &mut entry,
             0,
         )
     };
-    if p == libc::MAP_FAILED {
-        return Err("allocating the VM's own memory failed".into());
+    if kr != KERN_SUCCESS || size < len {
+        return Err(format!("making the VM's own memory failed ({kr:#x})"));
     }
-    Ok(p as u64)
+    let mut at = 0;
+    // SAFETY: the object just made, mapped where the host has room, never
+    // inherited (a VM process never forks on the host).
+    let kr = unsafe {
+        mach_vm_map(
+            task(),
+            &mut at,
+            len,
+            0,
+            VM_FLAGS_ANYWHERE,
+            entry,
+            0,
+            0,
+            VM_PROT_DEFAULT,
+            VM_PROT_DEFAULT,
+            VM_INHERIT_NONE,
+        )
+    };
+    // SAFETY: the send right made above; the mapping holds the object.
+    unsafe { mach_port_deallocate(task(), entry) };
+    if kr != KERN_SUCCESS {
+        return Err(format!("allocating the VM's own memory failed ({kr:#x})"));
+    }
+    Ok(at)
 }
 
 /// What the VM offers the guest beyond the base architecture, from its
