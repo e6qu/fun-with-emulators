@@ -460,9 +460,13 @@ pub fn hold() {
 fn settle_allocator_hint() {
     const LARGE: usize = 4 << 30;
     // SAFETY: a block of the host's allocator, never touched, freed by the
-    // same allocator.
+    // same allocator; the volatile load reads a local the line before set.
     unsafe {
+        // Its address read back by a volatile load: the compiler removes a
+        // `malloc` and `free` of a block nothing else uses (LLVM knows
+        // `malloc`), and with them the hint's lowering.
         let p = libc::malloc(LARGE);
+        let p = std::ptr::read_volatile(&p);
         assert!(!p.is_null(), "the host's allocator has no room for {LARGE:#x} in its window");
         libc::free(p);
     }
