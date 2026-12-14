@@ -45,7 +45,10 @@ static int worker(void) {
             if (pid < 0)
                 return -1;
             if (pid == 0) {
-                ptrace(PTRACE_TRACEME, 0, 0, 0);
+                /* A refused request ends it with 100 and the error, a
+                 * signal that neither stopped nor ended it with 0. */
+                if (ptrace(PTRACE_TRACEME, 0, 0, 0) != 0)
+                    _exit(100 + *__errno_location());
                 kill(getpid(), sig);
                 _exit(0);
             }
@@ -54,7 +57,8 @@ static int worker(void) {
             if ((status & 0xff) != 0x7f) {
                 /* What went wrong, on standard error: the report on
                  * standard output stays the count. */
-                fprintf(stderr, "signal %d: waitpid %d, status %#x, not a stop\n", sig, got, status);
+                fprintf(stderr, "signal %d: waitpid %d of %d, status %#x, not a stop\n", sig, got, pid,
+                        status);
                 failed++;
                 continue;
             }

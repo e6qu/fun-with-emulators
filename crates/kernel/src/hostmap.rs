@@ -183,8 +183,11 @@ impl HostMap {
     /// had stay as they are, neither copied nor zeroed again. Whether it
     /// grew (where those pages are taken, it is left as it was). Never
     /// over another mapping: the pages are asked for at a fixed address
-    /// that the host gives only if nothing holds it, and the guest's room
-    /// holds every address of the guest's ([`crate::room`]).
+    /// that the host gives only if nothing holds it. And never at an
+    /// address of the guest's: while the room is held, only within the
+    /// host's window ([`crate::room::TOP`] to [`crate::room::ANCHOR`]),
+    /// where the guest has nothing, as a part of the room the guest let go
+    /// is free for a moment before the room takes it back.
     #[cfg(target_os = "macos")]
     pub fn grow_in_place(&mut self, len: usize) -> bool {
         unsafe extern "C" {
@@ -195,6 +198,10 @@ impl HostMap {
         let (had, wants) = (self.len.next_multiple_of(page), len.next_multiple_of(page));
         if wants > had {
             let mut at = (self.at + had) as u64;
+            let end = self.at as u64 + wants as u64;
+            if crate::room::held() && !(at >= crate::room::TOP && end <= crate::room::ANCHOR) {
+                return false;
+            }
             // SAFETY: new pages at a fixed address, which the host maps
             // only where nothing is (no `VM_FLAGS_OVERWRITE`): the flags
             // are `VM_FLAGS_FIXED` (0) and the tag (`VM_MAKE_TAG`).

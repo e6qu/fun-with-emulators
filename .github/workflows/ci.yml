@@ -270,7 +270,7 @@ jobs:
           socket_filters_are_linuxs 1
           a_listeners_filter_holds_back_the_macs_connections 1
           processes_share_a_descriptor_table 1
-          tracers_side_by_side_continue_only_their_own_tracees 1
+          tracers_side_by_side_continue_only_their_own_tracees 4
           gpu_device_across_fork_and_exec 1
           container_runtime_calls 1
           an_address_space_keeps_its_waits_and_views_as_it_is_shared 1
