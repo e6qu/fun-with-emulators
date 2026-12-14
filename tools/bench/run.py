@@ -3458,7 +3458,11 @@ def fork_costs(name, native):
     fwe child's fork handlers in the host's libraries call `mprotect`
     twice, a native bench's none), or 2 MiB more written, each
     part's median of three
-    runs and its difference from the process alone. Which of them makes
+    runs and its difference from the process alone; and small
+    allocations under the allocator fwe runs under (`MallocZeroOnFree=0`:
+    libmalloc's magazine malloc, with its nano zone, whose fork handler
+    unprotects the zone and protects it again), and under it without the
+    nano zone (`MallocNanoZone=0`). Which of them makes
     an fwe child's start and end cost more than a native one's, macOS's
     work in its fork and in its teardown. For reading only: a failure is
     said and the run goes on."""
@@ -3466,12 +3470,17 @@ def fork_costs(name, native):
     loads = (("alone", []), ("8 GiB shared", ["shm", "8"]), ("124 TiB reserved", ["reserve", "124"]),
              ("64 regions", ["regions", "64"]), ("64 descriptors", ["fds", "64"]),
              ("64 small allocations", ["malloc", "64"]), ("2 MiB written", ["dirty", "2"]))
+    fwes = {"MallocZeroOnFree": "0"}
+    loads = [(load, words, {}) for load, words in loads] + [
+        ("64 small allocations, fwe's allocator", ["malloc", "64"], fwes),
+        ("64 small allocations, fwe's allocator without its nano zone", ["malloc", "64"],
+         dict(fwes, MallocNanoZone="0"))]
     got = {}
-    for load, words in loads:
+    for load, words, env in loads:
         runs = []
         for _ in range(3):
             r = subprocess.run(native + ["forkparts", "300"] + words, capture_output=True, text=True,
-                               errors="replace", timeout=300)
+                               errors="replace", timeout=300, env=dict(os.environ, **env))
             each = r.stdout.split()
             if r.returncode != 0 or len(each) != len(parts):
                 print(f"{name}: a fork with {load} not measured: {r.returncode} "
