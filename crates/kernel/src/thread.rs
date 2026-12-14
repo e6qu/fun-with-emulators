@@ -2305,10 +2305,13 @@ pub fn deliverable() -> u64 {
 }
 
 /// Whether a wait for the guest ends (`EINTR`): a signal it takes is
-/// pending, or the process is moving into a fresh fwe, where the call,
-/// which no handler interrupted, runs again ([`crate::moving`]).
+/// pending, one whose delivery does something
+/// ([`crate::signal::without_effect`]: an ignored one would end the wait
+/// only for the call to run again, its timeout counted anew), or the
+/// process is moving into a fresh fwe, where the call, which no handler
+/// interrupted, runs again ([`crate::moving`]).
 pub fn wait_ends() -> bool {
-    deliverable() != 0 || crate::moving::requested()
+    deliverable() & !crate::signal::without_effect() != 0 || crate::moving::requested()
 }
 
 /// The signals of a fault or of seccomp, raised by the instruction the

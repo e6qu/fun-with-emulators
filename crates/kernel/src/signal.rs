@@ -1652,7 +1652,7 @@ pub unsafe fn sigtimedwait(set: u64, info: u64, timeout: u64, size: u64) -> i64 
             );
         }
         drop(checking);
-        if thread::deliverable() & !want != 0 || crate::moving::requested() {
+        if thread::deliverable() & !want & !without_effect() != 0 || crate::moving::requested() {
             // A signal the guest handles arrived instead.
             return err(errno::EINTR);
         }
@@ -1728,6 +1728,26 @@ pub fn dispositions() -> (u64, u64) {
     (IGNORING.load(Relaxed), CATCHING.load(Relaxed))
 }
 
+/// The signals whose default action does nothing as they are delivered:
+/// those it ignores, and `SIGCONT`, which continues a stopped process as
+/// it is sent.
+const DEFAULT_IGNORED: u64 =
+    bit(signal::SIGCHLD) | bit(signal::SIGURG) | bit(signal::SIGWINCH) | bit(signal::SIGCONT);
+
+/// The signals whose delivery does nothing now: those the process ignores
+/// (`SIG_IGN`), and those it leaves to a default action that does nothing
+/// then (`SIGCHLD`, `SIGURG`, `SIGWINCH`, `SIGCONT`). Linux discards such
+/// a signal as it is sent, so it never ends a wait; fwe keeps one pending
+/// until it is delivered and dropped. None while this thread is traced: a
+/// tracee stops for every signal. Async-signal-safe.
+pub fn without_effect() -> u64 {
+    if crate::ptrace::traced() {
+        return 0;
+    }
+    let (ignoring, catching) = dispositions();
+    ignoring | DEFAULT_IGNORED & !catching
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1746,6 +1766,30 @@ mod tests {
         assert!(!forced_fault(signal::SIGTERM, &fault));
         let queued = SigInfo { code: signal::SI_QUEUE, ..SigInfo::default() };
         assert!(!forced_fault(signal::SIGBUS, &queued));
+    }
+
+    /// A pending signal ends a wait only if its delivery does something: one
+    /// left to a default action that ignores it, or ignored, does not, as
+    /// Linux discards it as it is sent; one caught, or whose default ends
+    /// the process, does. In a process of its own: the dispositions are
+    /// the process's.
+    #[test]
+    fn only_a_signal_that_acts_ends_a_wait() {
+        if !crate::alone::in_own_process(module_path!(), "only_a_signal_that_acts_ends_a_wait") {
+            return;
+        }
+        let _held = thread::signals_held();
+        thread::set_mask(0);
+        thread::post_self(signal::SIGCHLD, SigInfo::default());
+        keep_disposition(signal::SIGCHLD, signal::SIG_DFL);
+        assert!(!thread::wait_ends(), "SIGCHLD left to its default");
+        keep_disposition(signal::SIGCHLD, signal::SIG_IGN);
+        assert!(!thread::wait_ends(), "SIGCHLD ignored");
+        keep_disposition(signal::SIGCHLD, 0x1000);
+        assert!(thread::wait_ends(), "SIGCHLD caught");
+        keep_disposition(signal::SIGCHLD, signal::SIG_DFL);
+        thread::post_self(signal::SIGTERM, SigInfo::default());
+        assert!(thread::wait_ends(), "SIGTERM left to its default, which ends the process");
     }
 
     /// The computed frame offsets match the arm64 kernel layout.

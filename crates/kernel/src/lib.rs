@@ -1419,6 +1419,13 @@ impl<P: Platform> Kernel<P> {
                 }
             };
             if rerun {
+                if crate::trace::noting() {
+                    crate::trace::note(&format!(
+                        "call {nr} interrupted runs again: signals pending {:#x}, moving {}",
+                        thread::deliverable(),
+                        moving::requested()
+                    ));
+                }
                 // Leave pc on the trap and x0 holding the first argument, so
                 // the call is made again (after any handler returns).
                 return;
