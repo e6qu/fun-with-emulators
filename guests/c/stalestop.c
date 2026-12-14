@@ -21,6 +21,10 @@ int printf(const char *format, ...);
 int fflush(void *f);
 int strcmp(const char *a, const char *b);
 void _exit(int status);
+int open(const char *path, int flags, ...);
+ssize_t read(int fd, void *buf, size_t n);
+int close(int fd);
+int snprintf(char *s, size_t n, const char *fmt, ...);
 
 #define PTRACE_TRACEME 0
 #define PTRACE_CONT 7
@@ -43,6 +47,27 @@ static int reported(int pid, int options) {
     return -1;
 }
 
+/* Wait, 10 s at most, until process `pid`'s state (its stat file's
+ * letter after its name's ')') is `state` (`is`) or is not (`!is`). */
+static int await_state(int pid, char state, int is) {
+    char path[64], buf[512];
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    for (int i = 0; i < 2000; i++) {
+        int fd = open(path, 0);
+        ssize_t n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+        if (fd >= 0)
+            close(fd);
+        char *end = 0;
+        for (ssize_t j = 0; j < n; j++)
+            if (buf[j] == ')')
+                end = buf + j;
+        if (end && end + 2 < buf + n && (end[2] == state) == is)
+            return 1;
+        usleep(5000);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     int traced = argc > 1 && strcmp(argv[1], "traced") == 0;
     /* This process stopped and continued twice, by a helper. */
@@ -51,9 +76,11 @@ int main(int argc, char **argv) {
     if (helper == 0) {
         for (int i = 0; i < 2; i++) {
             kill(me, SIGSTOP);
-            usleep(100000);
+            if (!await_state(me, 'T', 1))
+                printf("the parent never stopped\n");
             kill(me, SIGCONT);
-            usleep(100000);
+            if (!await_state(me, 'T', 0))
+                printf("the parent never went on\n");
         }
         _exit(0);
     }

@@ -461,16 +461,22 @@ fn nproc_threads() {
             setrlimit(RLIMIT_NPROC, &Rlimit { cur: least + 10, max: hard });
             let mut stop = [0i32; 2];
             pipe(stop.as_mut_ptr());
+            // Each says it runs before it waits.
+            let (running, ran) = std::sync::mpsc::channel();
             let threads: Vec<_> = (0..2)
                 .map(|_| {
                     let r = stop[0];
+                    let running = running.clone();
                     std::thread::spawn(move || {
+                        let _ = running.send(());
                         let mut b = 0u8;
                         read(r, (&mut b as *mut u8).cast(), 1);
                     })
                 })
                 .collect();
-            usleep(100_000);
+            for _ in 0..2 {
+                let _ = ran.recv();
+            }
             let refused = !forks(least);
             let again = forks(least + 2);
             close(stop[1]);

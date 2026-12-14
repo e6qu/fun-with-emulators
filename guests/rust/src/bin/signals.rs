@@ -302,7 +302,7 @@ fn main() {
                     unsafe { pause() };
                 }
             });
-            std::thread::sleep(Duration::from_millis(50));
+            await_state(&format!("/proc/{pid}/stat"), "S");
             // SAFETY: plain call.
             assert_eq!(unsafe { kill(pid, SIGTERM) }, 0);
             println!("{}", describe(wait_status(pid)));
@@ -1073,7 +1073,10 @@ fn main() {
         "threaded-fork" => {
             let stop = std::sync::Arc::new(AtomicBool::new(false));
             let s = stop.clone();
+            // Forked once the other thread runs.
+            let (running, runs) = std::sync::mpsc::channel();
             let t = std::thread::spawn(move || {
+                let _ = running.send(());
                 let mut n = 0u64;
                 while !s.load(Ordering::Relaxed) {
                     n = n.wrapping_add(1);
@@ -1081,7 +1084,7 @@ fn main() {
                 }
                 n
             });
-            std::thread::sleep(Duration::from_millis(20));
+            let _ = runs.recv();
             let pid = child(|| {
                 println!("child of a threaded parent");
                 5
@@ -1362,12 +1365,15 @@ fn main() {
                 umask(0o027);
             }
             if std::env::args().nth(2).as_deref() == Some("threaded") {
-                std::thread::spawn(|| {
+                // The new program started once the other thread runs.
+                let (running, runs) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = running.send(());
                     loop {
                         std::thread::sleep(Duration::from_secs(1));
                     }
                 });
-                std::thread::sleep(Duration::from_millis(20));
+                let _ = runs.recv();
             }
             let mut path = std::env::current_exe().unwrap().into_os_string().into_encoded_bytes();
             path.push(0);

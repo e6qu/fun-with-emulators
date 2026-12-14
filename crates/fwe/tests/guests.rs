@@ -5507,19 +5507,45 @@ impl SoundServer {
     /// and a second after, recorded from its monitor as 16-bit stereo at
     /// 44.1 kHz.
     fn recorded(&self, play: impl FnOnce()) -> Recording {
+        let raw = self.record();
+        play();
+        std::thread::sleep(Duration::from_secs(1));
+        self.stop(&raw)
+    }
+
+    /// The frames of sound its sink plays from now until more than `sound`
+    /// of them are recorded (as [`SoundServer::recorded`] records them), or
+    /// for `most` at most.
+    fn recorded_until(&self, sound: u64, most: Duration) -> Recording {
+        let raw = self.record();
+        let began = Instant::now();
+        // The recording's file, read as it is written (a frame written in
+        // part is left out).
+        while began.elapsed() < most
+            && Recording::of(&std::fs::read(&raw).unwrap_or_default()).sound <= sound
+        {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.stop(&raw)
+    }
+
+    /// A recording begun, into the file named.
+    fn record(&self) -> PathBuf {
         let raw = std::env::temp_dir().join(format!(
             "fwe-sound-{}-{}.raw",
             self.test,
             std::process::id()
         ));
-        let raw_name = raw.display();
-        assert_eq!(self.command(&format!("record {raw_name} 44100 2")), "ok\n");
-        play();
-        std::thread::sleep(Duration::from_secs(1));
-        let stopped = self.command(&format!("stop {raw_name}"));
+        assert_eq!(self.command(&format!("record {} 44100 2", raw.display())), "ok\n");
+        raw
+    }
+
+    /// Recording `raw` ([`SoundServer::record`]) stopped: what it holds.
+    fn stop(&self, raw: &Path) -> Recording {
+        let stopped = self.command(&format!("stop {}", raw.display()));
         assert!(stopped.starts_with("ok "), "{stopped}");
-        let rec = Recording::of(&std::fs::read(&raw).unwrap());
-        let _ = std::fs::remove_file(&raw);
+        let rec = Recording::of(&std::fs::read(raw).unwrap());
+        let _ = std::fs::remove_file(raw);
         rec
     }
 }
@@ -5901,9 +5927,10 @@ fn run_example(e: &Example, home: &Path, x: &XServer, server: &SoundServer) -> b
         let drawn = x.drawn_found(&mut gui, &["--name", search], *size, &shot, least, 300);
         assert!(drawn.drawn > least, "{} drew {drawn:?}: {}", e.name, gui.report());
         if e.sound {
-            // What it plays a while after: on the stand-in, a while longer.
+            // What it plays after, until it has played a tenth of a second
+            // (on the stand-in, a while longer at most).
             let secs = if e.vm { 120 } else { 20 };
-            let rec = server.recorded(|| std::thread::sleep(Duration::from_secs(secs)));
+            let rec = server.recorded_until(4_410, Duration::from_secs(secs));
             assert!(rec.sound > 4_410, "{} played {rec}: {}", e.name, gui.report());
         }
     }))
@@ -16649,7 +16676,8 @@ fn plays_the_test_video(x: &XServer, name: &str, gui: &mut Gui, sound: &SoundSer
         seen.len(),
         gui.report()
     );
-    let rec = sound.recorded(|| std::thread::sleep(Duration::from_secs(3)));
+    // A second of its sound, within 30 s.
+    let rec = sound.recorded_until(44_100, Duration::from_secs(30));
     assert!(rec.sound > 44_100, "{name}'s video is silent: {rec}: {}", gui.report());
 }
 

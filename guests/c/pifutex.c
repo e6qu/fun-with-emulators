@@ -177,10 +177,10 @@ int main(void) {
     pthread_create(&t, 0, interruptee, 0);
     marked();
     syscall(SYS_tgkill, syscall(SYS_getpid), interrupted_tid, 10);
-    /* Time for the signal to land in the wait; the handler runs whether
-     * it does or the lock is handed over first, so nothing is seen to
-     * wait for. */
-    usleep(100000);
+    /* Handed over once the signal has landed in the wait (its handler
+     * ran), ten seconds at most. */
+    for (int i = 0; i < 10000 && !caught; i++)
+        usleep(1000);
     futex(&word, FUTEX_UNLOCK_PI, 0);
     pthread_join(t, 0);
     printf("interrupted: handler ran %d, then locked: %ld\n", caught, interrupted);

@@ -2054,8 +2054,14 @@ mod tests {
         let e = store().entry(pid).unwrap();
         let seq = e.seq.load(SeqCst);
         e.seq.store(seq | 1, SeqCst);
+        // The write ends once the reader waits for it: it marks the lock
+        // of the record's holder (this thread) waited for.
         let writer = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while e.lock.load(SeqCst) & WAITED == 0 {
+                assert!(std::time::Instant::now() < deadline, "the reader never waited");
+                std::thread::yield_now();
+            }
             e.seq.store((seq | 1).wrapping_add(1), SeqCst);
         });
         assert_eq!(get(pid).as_deref(), Some(&b"there"[..]));

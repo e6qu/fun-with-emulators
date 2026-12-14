@@ -1390,13 +1390,25 @@ mod tests {
             // SAFETY: `addr` points to the leaked word, valid for the process.
             unsafe { op(addr, FUTEX_WAIT, 0, 0) }
         });
-        // Give the waiter time to block, then change the value and wake it.
-        thread::sleep(Duration::from_millis(50));
-        word.store(1, Ordering::SeqCst);
+        // The word left as it is, woken once it waits: a wake before that
+        // finds no one, and is made again.
+        let deadline = Instant::now() + Duration::from_secs(10);
         // SAFETY: same valid address.
-        let woken = unsafe { op(addr, FUTEX_WAKE, 1, 0) };
+        while unsafe { op(addr, FUTEX_WAKE, 1, 0) } == 0 {
+            assert!(Instant::now() < deadline, "the waiter never waited");
+            thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(waiter.join().unwrap(), 0);
-        assert!(woken <= 1);
+    }
+
+    /// Wait, 10 s at most, until `n` threads are queued on the private
+    /// futex at `addr`.
+    fn until_queued(addr: u64, n: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while table().lock().get(&key(addr)).map_or(0, |q| q.len()) < n {
+            assert!(Instant::now() < deadline, "no waiter queued");
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// An absolute `FUTEX_WAIT_BITSET` deadline is on CLOCK_MONOTONIC (the
@@ -1471,7 +1483,8 @@ mod tests {
         let wake_op = FUTEX_WAKE_OP | FUTEX_PRIVATE_FLAG;
         // SAFETY: the leaked words live for the process.
         let waiter = thread::spawn(move || unsafe { op(b, wait_op, 0, 0) });
-        thread::sleep(Duration::from_millis(50));
+        // Queued before the word changes (which would be `EAGAIN`).
+        until_queued(b, 1);
         // Old value 0 is not 1: the second word's waiter stays.
         let set_if_one = (FUTEX_OP_SET << 28) | (FUTEX_OP_CMP_EQ << 24) | (2 << 12) | 1;
         // SAFETY: as above.
@@ -1479,16 +1492,8 @@ mod tests {
         assert_eq!(words[1].load(Ordering::SeqCst), 2);
         // Old value 2: woken.
         let set_if_two = (FUTEX_OP_SET << 28) | (FUTEX_OP_CMP_EQ << 24) | (3 << 12) | 2;
-        let mut woken = 0;
-        for _ in 0..100 {
-            // SAFETY: as above.
-            woken = unsafe { op_full(a, wake_op, 1, 1, b, set_if_two) };
-            if woken == 1 {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(woken, 1);
+        // SAFETY: as above.
+        assert_eq!(unsafe { op_full(a, wake_op, 1, 1, b, set_if_two) }, 1);
         assert_eq!(waiter.join().unwrap(), 0);
         // SAFETY: as above.
         assert_eq!(unsafe { op_full(a, wake_op, 1, 1, b + 1, 0) }, err(errno::EINVAL));

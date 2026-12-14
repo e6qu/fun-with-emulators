@@ -6323,6 +6323,13 @@ mod udp_option_tests {
         (n >= 0).then(|| b[..n as usize].to_vec())
     }
 
+    /// Wait, 10 s at most, until socket `fd` has something to read.
+    fn until_readable(fd: i32) {
+        let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd.
+        assert_eq!(unsafe { libc::poll(&mut p, 1, 10_000) }, 1, "nothing came to read");
+    }
+
     /// Descriptors sent on a socket that is not a Unix one are let by, as
     /// Linux lets them by: the data goes, none of them with it.
     #[test]
@@ -6331,7 +6338,7 @@ mod udp_option_tests {
         // SAFETY: a valid sockaddr.
         assert_eq!(unsafe { connect(tx as u64, to.as_ptr() as u64, 16) }, 0);
         assert_eq!(scm_tests::send_control(tx, &scm_tests::rights(&[0])), 1);
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        until_readable(rx);
         let (r, control, _) = scm_tests::recv_control(rx, 64, MSG_DONTWAIT);
         assert_eq!(r, 1);
         assert!(scm_tests::fds_in(&control).is_empty());
@@ -6349,7 +6356,7 @@ mod udp_option_tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert_eq!(next(rx), None);
         assert_eq!(set(tx, SOL_UDP, UDP_CORK, 0), 0);
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        until_readable(rx);
         assert_eq!(next(rx).as_deref(), Some(&b"abcd"[..]));
         closed(tx);
         // SAFETY: the sockets made above.
@@ -6361,9 +6368,15 @@ mod udp_option_tests {
         let (rx, tx, to) = udp_pair();
         assert_eq!(set(tx, SOL_UDP, UDP_SEGMENT, 4), 0);
         assert_eq!(send(tx, b"0123456789", &to), 10);
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let got: Vec<Vec<u8>> = std::iter::from_fn(|| next(rx)).collect();
-        assert_eq!(got, [b"0123".to_vec(), b"4567".to_vec(), b"89".to_vec()]);
+        let got: Vec<Option<Vec<u8>>> = (0..3)
+            .map(|_| {
+                until_readable(rx);
+                next(rx)
+            })
+            .collect();
+        let want = [b"0123".to_vec(), b"4567".to_vec(), b"89".to_vec()];
+        assert_eq!(got, want.map(Some));
+        assert_eq!(next(rx), None);
         assert_eq!(set(tx, SOL_UDP, UDP_SEGMENT, 70_000), err(errno::EINVAL));
         closed(tx);
         // SAFETY: the sockets made above.
