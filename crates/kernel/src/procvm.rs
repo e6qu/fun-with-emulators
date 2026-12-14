@@ -33,18 +33,31 @@ const MEMORY: usize = 0;
 const SIGNAL_SETS: usize = 1;
 
 /// Requests made to other processes by kind, if `FWE_TIMING` is on: how
-/// many, the time to their end in all and the longest one's.
+/// many, the time to their end in all and the longest one's, the process
+/// that one went to, and the waits for an answer that ran a whole slice
+/// ([`SLICE_MS`]).
 static REQUESTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static REQUEST_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static REQUEST_MAX_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static REQUEST_MAX_TO: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static REQUEST_SLICES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-/// A request of kind `kind` that took `ns`, counted if `FWE_TIMING` is on.
+/// How long a request's wait for its answer runs before it looks whether
+/// the process it went to lives and can answer.
 #[cfg(target_os = "macos")]
-fn counted(kind: usize, ns: u64) {
+const SLICE_MS: i32 = 100;
+
+/// A request of kind `kind` to process `to` that took `ns`, its wait
+/// running `slices` whole slices, counted if `FWE_TIMING` is on.
+#[cfg(target_os = "macos")]
+fn counted(kind: usize, to: crate::ids::HostPid, ns: u64, slices: u64) {
     if crate::timing::on() {
         REQUESTS[kind].fetch_add(1, Relaxed);
         REQUEST_NS[kind].fetch_add(ns, Relaxed);
-        REQUEST_MAX_NS[kind].fetch_max(ns, Relaxed);
+        REQUEST_SLICES[kind].fetch_add(slices, Relaxed);
+        if REQUEST_MAX_NS[kind].fetch_max(ns, Relaxed) < ns {
+            REQUEST_MAX_TO[kind].store(to.get() as u64, Relaxed);
+        }
     }
 }
 
@@ -59,11 +72,17 @@ pub fn counts() -> Option<String> {
                 REQUEST_NS[i].load(Relaxed),
                 REQUEST_MAX_NS[i].load(Relaxed),
             );
-            (name, n, ns, max)
+            let (to, slices) = (REQUEST_MAX_TO[i].load(Relaxed), REQUEST_SLICES[i].load(Relaxed));
+            (name, n, ns, max, to, slices)
         })
-        .filter(|&(_, n, _, _)| n > 0)
-        .map(|(name, n, ns, max)| {
-            format!("{name} {n} ({} ms, the longest {} us)", ns / 1_000_000, max / 1000)
+        .filter(|&(_, n, ..)| n > 0)
+        .map(|(name, n, ns, max, to, slices)| {
+            format!(
+                "{name} {n} ({} ms, the longest {} us, to process {to}; waits of a whole slice \
+                 {slices})",
+                ns / 1_000_000,
+                max / 1000
+            )
         })
         .collect();
     (!made.is_empty()).then(|| format!("requests to other processes: {}", made.join(", ")))
@@ -254,8 +273,9 @@ fn request<R>(
     done: impl FnMut(&mut [u8]) -> Option<R>,
 ) -> Result<R, i32> {
     let began = std::time::Instant::now();
-    let r = request_once(host, size, ask, can_answer, fill, done);
-    counted(kind, began.elapsed().as_nanos() as u64);
+    let mut slices = 0;
+    let r = request_once(host, size, ask, can_answer, fill, done, &mut slices);
+    counted(kind, host, began.elapsed().as_nanos() as u64, slices);
     r
 }
 
@@ -268,7 +288,9 @@ fn request_once<R>(
     can_answer: impl Fn() -> bool,
     fill: impl FnOnce(&mut [u8]),
     mut done: impl FnMut(&mut [u8]) -> Option<R>,
+    slices: &mut u64,
 ) -> Result<R, i32> {
+    use crate::signote::ASKED_AT;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let reply = crate::signote::fd_reply_socket().ok_or(errno::EMFILE)?;
     let name = crate::signote::mem_name(crate::host::pid().get(), reply.token);
@@ -315,6 +337,8 @@ fn request_once<R>(
             if !can_answer() {
                 return Err(errno::EAGAIN);
             }
+            let now = crate::signote::asked_now();
+            m[ASKED_AT..ASKED_AT + 8].copy_from_slice(&now.to_ne_bytes());
             ask(host, reply.token)?;
             if crate::host::kill_process(host, crate::host::WAKE_SIGNAL) != 0 {
                 return Err(errno::ESRCH);
@@ -323,8 +347,12 @@ fn request_once<R>(
             loop {
                 let mut fds = [libc::pollfd { fd: reply.sock, events: libc::POLLIN, revents: 0 }];
                 // SAFETY: one valid pollfd.
-                if unsafe { libc::poll(fds.as_mut_ptr(), 1, 100) } > 0 {
+                let r = unsafe { libc::poll(fds.as_mut_ptr(), 1, SLICE_MS) };
+                if r > 0 {
                     break;
+                }
+                if r == 0 {
+                    *slices += 1;
                 }
                 if !crate::host::probe(host).exists() {
                     return Err(errno::ESRCH);

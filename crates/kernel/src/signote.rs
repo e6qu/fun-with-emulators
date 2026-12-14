@@ -516,12 +516,86 @@ pub fn request_signals(target: HostPid, token: u64) -> Result<(), i32> {
     put(target, 0, SIGNALS_REQUEST, 0, token)
 }
 
+/// The word of a request's object (memory, signal sets) that the asker
+/// writes as it asks each time: the host's monotonic clock in
+/// nanoseconds, which every process reads alike.
+pub const ASKED_AT: usize = 16;
+
+/// The host's monotonic clock in nanoseconds, as [`ASKED_AT`] holds it.
+/// Async-signal-safe.
+pub fn asked_now() -> u64 {
+    now_ns()
+}
+
+/// The kinds of request this process answers, as [`answer_counts`] names
+/// them: memory and signal sets, timed from their asking, and
+/// descriptors.
+const ANSWER_KINDS: [&str; 3] = ["memory", "signal sets", "descriptors"];
+
+/// Requests from other processes answered by kind ([`ANSWER_KINDS`]), if
+/// `FWE_TIMING` is on: how many, the time from their asking to their
+/// answer in all and the longest; how many were put back while a guest
+/// call held the descriptor numbers; and the longest drain of the
+/// mailbox ([`drain`]).
+static ANSWERS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static ANSWER_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static ANSWER_MAX_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static PUT_BACK: AtomicU64 = AtomicU64::new(0);
+static DRAIN_MAX_NS: AtomicU64 = AtomicU64::new(0);
+
+/// A request of kind `kind` ([`ANSWER_KINDS`]) answered, from object `m`
+/// if it has one (its [`ASKED_AT`] read), counted if `FWE_TIMING` is on.
+/// Async-signal-safe.
+fn answered(kind: usize, m: Option<&[u8]>) {
+    if !crate::timing::on() {
+        return;
+    }
+    ANSWERS[kind].fetch_add(1, SeqCst);
+    if let Some(asked) = m.and_then(|m| m.get(ASKED_AT..ASKED_AT + 8)) {
+        let asked = u64::from_ne_bytes(asked.try_into().unwrap());
+        let ns = now_ns().saturating_sub(asked);
+        ANSWER_NS[kind].fetch_add(ns, SeqCst);
+        ANSWER_MAX_NS[kind].fetch_max(ns, SeqCst);
+    }
+}
+
+/// The requests from other processes this process answered, by kind, and
+/// what held them up, `None` if none was counted.
+pub fn answer_counts() -> Option<String> {
+    let kinds: Vec<String> = ANSWER_KINDS
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| ANSWERS[i].load(SeqCst) > 0)
+        .map(|(i, name)| {
+            let n = ANSWERS[i].load(SeqCst);
+            match (ANSWER_NS.get(i), ANSWER_MAX_NS.get(i)) {
+                (Some(ns), Some(max)) => format!(
+                    "{name} {n} (from their asking {} ms in all, the longest {} us)",
+                    ns.load(SeqCst) / 1_000_000,
+                    max.load(SeqCst) / 1000
+                ),
+                _ => format!("{name} {n}"),
+            }
+        })
+        .collect();
+    (!kinds.is_empty()).then(|| {
+        format!(
+            "requests from other processes answered: {}, put back while the descriptor numbers \
+             were held {}, the longest drain of the mailbox {} us",
+            kinds.join(", "),
+            PUT_BACK.load(SeqCst),
+            DRAIN_MAX_NS.load(SeqCst) / 1000
+        )
+    })
+}
+
 /// A signal-sets request's object, named as a memory request's
 /// ([`mem_name`]): a header (how many threads it has room for, how many
-/// the process has, and 1 once answered), the process's sets (pending
-/// against it, ignored, caught), then each thread's in turn (its [`Tid`]
-/// number, its pending set and its mask), each a word.
-pub const SIGNALS_HEADER: usize = 16;
+/// the process has, 1 once answered, and when it was asked for,
+/// [`ASKED_AT`]), the process's sets (pending against it, ignored,
+/// caught), then each thread's in turn (its [`Tid`] number, its pending
+/// set and its mask), each a word.
+pub const SIGNALS_HEADER: usize = 24;
 pub const SIGNALS_PROCESS: usize = 24;
 pub const SIGNALS_THREAD: usize = 24;
 
@@ -565,6 +639,7 @@ fn answer_signals(caller: i32, token: u64) {
                 });
                 m[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
                 put(m, 8, 1);
+                answered(1, Some(&*m));
             }
         }
     }
@@ -599,11 +674,11 @@ pub fn mem_name(pid: i32, token: u64) -> [u8; MEM_NAME] {
 
 /// A memory request's object: a header (the operation, 0 to read this
 /// process's memory and 1 to write it; the count of ranges; the result,
-/// written by the answer), the ranges (address and length), then the
-/// data. The answer's result is the bytes copied, `-EFAULT` if none could
+/// written by the answer; when it was asked for, [`ASKED_AT`]), the
+/// ranges (address and length), then the data. The answer's result is the bytes copied, `-EFAULT` if none could
 /// be, or [`MEM_RETRY`] when the translation of guest addresses was being
 /// changed.
-pub const MEM_HEADER: usize = 16;
+pub const MEM_HEADER: usize = 24;
 pub const MEM_RETRY: i64 = i64::MIN;
 
 #[cfg(target_os = "macos")]
@@ -689,6 +764,7 @@ fn answer_mem(caller: i32, token: u64) {
                     -i64::from(fwe_abi::errno::EFAULT)
                 };
                 m[8..16].copy_from_slice(&result.to_ne_bytes());
+                answered(0, Some(&*m));
             }
         }
     }
@@ -802,8 +878,12 @@ pub fn drain(mut post: impl FnMut(u64, Note)) {
         if DRAINING.compare_exchange(false, true, SeqCst, SeqCst).is_err() {
             return;
         }
+        let began = crate::timing::on().then(now_ns);
         while AGAIN.swap(false, SeqCst) {
             drain_once(&mut post);
+        }
+        if let Some(began) = began {
+            DRAIN_MAX_NS.fetch_max(now_ns().saturating_sub(began), SeqCst);
         }
         DRAINING.store(false, SeqCst);
         // One asked for after the last look, and before the drain ended,
@@ -890,6 +970,9 @@ fn drain_once(post: &mut impl FnMut(u64, Note)) {
                 let me = crate::host::pid();
                 let sender = (pid as u32, (ids >> 32) as u32);
                 if put_from(me, 0, sig, code_tid as u32 as i32, value, sender).is_ok() {
+                    if crate::timing::on() {
+                        PUT_BACK.fetch_add(1, SeqCst);
+                    }
                     PUT_OFF.store(true, SeqCst);
                     // The call let the numbers go before the mark: it saw
                     // none, so the wake is this handler's to give.
@@ -903,7 +986,10 @@ fn drain_once(post: &mut impl FnMut(u64, Note)) {
             match sig {
                 MEM_REQUEST => answer_mem(pid, value),
                 SIGNALS_REQUEST => answer_signals(pid, value),
-                _ => answer_fd(pid, code_tid as u32 as i32, value),
+                _ => {
+                    answer_fd(pid, code_tid as u32 as i32, value);
+                    answered(2, None);
+                }
             }
             drop(numbers);
         } else if crate::signal::discarded_by_continue(sig, code_tid as u32 as i32)

@@ -430,6 +430,7 @@ pub fn calls_and_signals() -> String {
         crate::fdtable::plugs(),
         crate::lookups::counts(),
         crate::procvm::counts(),
+        crate::signote::answer_counts(),
     ]
     .into_iter()
     .flatten()
