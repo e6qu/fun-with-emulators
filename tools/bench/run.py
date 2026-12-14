@@ -2939,9 +2939,14 @@ def faulted(name, cmd, execname="fwe"):
               # copies, and its pages fault).
               + f'syscall:::entry, mach_trap:::entry /execname == "{execname}"/ {{ '
               f'@m[pid == {first} ? 0 : 1, probefunc, ustack(12)] = count(); }} '
+              # The sizes mapped and let go, by Mach call.
+              + f'mach_trap::_kernelrpc_mach_vm_map_trap:entry, '
+              f'mach_trap::_kernelrpc_mach_vm_deallocate_trap:entry /execname == "{execname}"/ {{ '
+              f'@z[pid == {first} ? 0 : 1, probefunc, arg2] = count(); }} '
               + 'END { printa("f %d %@d%k\\nendf\\n", @f); printa("kids %@d\\n", @kids); '
               'printa("a %d %d %d %d %@d\\n", @a); printa("v %d %s %@d\\n", @v); '
-              'printa("x %d %d %@d\\n", @x); printa("m %d %s %@d%k\\nendf\\n", @m); }')
+              'printa("x %d %d %@d\\n", @x); printa("z %d %s %d %@d\\n", @z); '
+              'printa("m %d %s %@d%k\\nendf\\n", @m); }')
     tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsortrev", "-n", script,
                                "-o", out],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -2970,6 +2975,8 @@ def faulted(name, cmd, execname="fwe"):
     events = collections.Counter()
     # (side, pc) -> instruction fetches that faulted there.
     fetches = collections.Counter()
+    # (side, Mach call, size) -> times.
+    sizes = collections.Counter()
     if os.path.exists(out):
         for line in open(out, errors="replace"):
             p = line.split()
@@ -2981,6 +2988,9 @@ def faulted(name, cmd, execname="fwe"):
                 continue
             if stack is None and len(p) == 4 and p[0] == "x":
                 fetches[(int(p[1]), int(p[2]))] += int(p[3])
+                continue
+            if stack is None and len(p) == 5 and p[0] == "z":
+                sizes[(int(p[1]), p[2], int(p[3]))] += int(p[4])
                 continue
             if stack is not None:
                 if p == ["endf"]:
@@ -3087,6 +3097,19 @@ def faulted(name, cmd, execname="fwe"):
         print(f"{name}: host calls of {who} per fork, by their stack: "
               f"{sum(maps.values()) / per:.1f}: "
               + "; ".join(f"{n / per:.1f}: {s}" for s, n in maps.most_common(24)),
+              file=sys.stderr)
+        # The commonest mappings' whole stacks, each library's frame by its
+        # function (`libsystem_malloc.dylib`malloc+0x1c`); and the sizes.
+        whole = collections.Counter()
+        for s, call, n, frames in calls:
+            if s == side and "vm_" in call:
+                whole[" < ".join(f if isinstance(f, str) else named(f) for f in frames)] += n
+        print(f"{name}: mappings of {who} per fork, by their whole stack: "
+              + "; ".join(f"{n / per:.1f}: {s}" for s, n in whole.most_common(4)),
+              file=sys.stderr)
+        print(f"{name}: sizes {who} map and let go per fork: "
+              + ", ".join(f"{c.removeprefix('_kernelrpc_').removesuffix('_trap')} {z >> 10} KiB "
+                          f"{n / per:.1f}" for (sd, c, z), n in sizes.most_common() if sd == side),
               file=sys.stderr)
         print(f"{name}: VM events of {who} per fork: " + ", ".join(
             f"{e} {n / per:.1f}" for (s, e), n in events.most_common() if s == side),
