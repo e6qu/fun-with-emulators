@@ -144,35 +144,34 @@ pub fn call_began() -> Option<Instant> {
     on().then(Instant::now)
 }
 
-/// System call `nr`, begun at `began` ([`call_began`]), done.
-#[inline]
-pub fn call_done(nr: u64, began: Option<Instant>) {
-    if let Some(b) = began {
-        let i = (nr as usize).min(CALLS.len() - 1);
-        let ns = b.elapsed().as_nanos() as u64;
-        CALLS[i].fetch_add(1, Relaxed);
-        CALL_NS[i].fetch_add(ns, Relaxed);
-        CALL_MAX_NS[i].fetch_max(ns, Relaxed);
-    }
-}
-
 /// The host calls each guest system call made, by its number: Unix
 /// system calls and Mach traps, as the host counts the whole process's
 /// (so a call's count takes in what other threads made meanwhile).
 static HOST_UNIX: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 static HOST_MACH: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+/// Of each number's longest call: the nanoseconds its thread ran on a
+/// CPU, and the host's context switches of the process meanwhile. One
+/// that took long but ran little was off the CPU: in a host wait, or
+/// preempted.
+static CALL_MAX_CPU_NS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+static CALL_MAX_SWITCHES: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 
-/// A guest system call's start ([`guest_call_began`]): when, and the
-/// host's counts of the process's calls then.
+/// A guest system call's start ([`guest_call_began`]): when, the host's
+/// counts of the process's calls and context switches then, and its
+/// thread's time on a CPU.
 pub struct CallStart {
     at: Instant,
-    host: (u64, u64),
+    host: (u64, u64, u64),
+    cpu: u64,
 }
 
 /// The start of a guest system call's run, if [`on`].
 #[inline]
 pub fn guest_call_began() -> Option<CallStart> {
-    on().then(|| CallStart { host: host_calls(), at: Instant::now() })
+    on().then(|| {
+        let cpu = thread_cpu_ns();
+        CallStart { host: host_calls(), at: Instant::now(), cpu }
+    })
 }
 
 /// Guest system call `nr`, begun at `began` ([`guest_call_began`]), done:
@@ -180,18 +179,34 @@ pub fn guest_call_began() -> Option<CallStart> {
 #[inline]
 pub fn guest_call_done(nr: u64, began: Option<CallStart>) {
     if let Some(b) = began {
-        call_done(nr, Some(b.at));
-        let (unix, mach) = host_calls();
+        let ns = b.at.elapsed().as_nanos() as u64;
+        let (unix, mach, switches) = host_calls();
+        let cpu = thread_cpu_ns().saturating_sub(b.cpu);
         let i = (nr as usize).min(HOST_UNIX.len() - 1);
+        CALLS[i].fetch_add(1, Relaxed);
+        CALL_NS[i].fetch_add(ns, Relaxed);
+        if CALL_MAX_NS[i].fetch_max(ns, Relaxed) < ns {
+            CALL_MAX_CPU_NS[i].store(cpu, Relaxed);
+            CALL_MAX_SWITCHES[i].store(switches.saturating_sub(b.host.2), Relaxed);
+        }
         HOST_UNIX[i].fetch_add(unix.saturating_sub(b.host.0), Relaxed);
         // (Less this count's own trap.)
         HOST_MACH[i].fetch_add(mach.saturating_sub(b.host.1 + 1), Relaxed);
     }
 }
 
-/// The host's counts of this process's Unix system calls and Mach traps
-/// so far (`TASK_EVENTS_INFO`); reading them is a Mach trap.
-fn host_calls() -> (u64, u64) {
+/// The calling thread's time on a CPU so far, in nanoseconds.
+fn thread_cpu_ns() -> u64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a valid out-parameter.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+/// The host's counts of this process's Unix system calls, Mach traps and
+/// context switches so far (`TASK_EVENTS_INFO`); reading them is a Mach
+/// trap.
+fn host_calls() -> (u64, u64, u64) {
     #[cfg(target_os = "macos")]
     {
         /// `task_events_info` (`<mach/task_info.h>`).
@@ -225,10 +240,14 @@ fn host_calls() -> (u64, u64) {
             )
         };
         // (The host's counts are 32 bits wide, and wrap.)
-        if r == 0 { (e.syscalls_unix as u32 as u64, e.syscalls_mach as u32 as u64) } else { (0, 0) }
+        if r == 0 {
+            (e.syscalls_unix as u32 as u64, e.syscalls_mach as u32 as u64, e.csw as u32 as u64)
+        } else {
+            (0, 0, 0)
+        }
     }
     #[cfg(not(target_os = "macos"))]
-    (0, 0)
+    (0, 0, 0)
 }
 
 /// Waits for the kernel lock ([`crate::klock`]): for itself, and for its
@@ -391,8 +410,18 @@ pub fn calls_and_signals() -> String {
             )
         })
         .collect();
-    let longest: Vec<String> =
-        longest.iter().take(6).map(|(i, _, _, max)| format!("{i}: {} us", max / 1000)).collect();
+    let longest: Vec<String> = longest
+        .iter()
+        .take(6)
+        .map(|&(i, _, _, max)| {
+            format!(
+                "{i}: {} us ({} us on a CPU, {} context switches)",
+                max / 1000,
+                CALL_MAX_CPU_NS[i].load(Relaxed) / 1000,
+                CALL_MAX_SWITCHES[i].load(Relaxed)
+            )
+        })
+        .collect();
     let lock: Vec<String> = ["for itself", "its shared side"]
         .iter()
         .enumerate()
