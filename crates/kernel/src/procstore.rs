@@ -2046,8 +2046,9 @@ mod tests {
     /// its write is read once its sequence number is put right.
     #[test]
     fn a_record_in_a_write_is_waited_for() {
-        // A pid no process here has.
-        let pid = HostPid::new((std::process::id() as i32 % 1000) + 98_000).unwrap();
+        // A pid no process has: above macOS's last (99999), inside the
+        // store's, one for each test process.
+        let pid = HostPid::new((std::process::id() as i32 % 10_000) + 100_000).unwrap();
         let held = lock(pid).unwrap();
         put(&held, pid, b"there");
         let e = store().entry(pid).unwrap();
@@ -2073,8 +2074,9 @@ mod tests {
     /// removed, its blocks given back; an ended account is taken once.
     #[test]
     fn records_are_kept_replaced_and_removed() {
-        // A pid no process here has: the test's own and above.
-        let pid = HostPid::new((std::process::id() as i32 % 1000) + 99_000).unwrap();
+        // A pid no process has: above macOS's last (99999), inside the
+        // store's, one for each test process.
+        let pid = HostPid::new((std::process::id() as i32 % 10_000) + 110_000).unwrap();
         let held = lock(pid).unwrap();
         let big: Vec<u8> = (0..3 * ROOM + 17).map(|i| i as u8).collect();
         put(&held, pid, &big);
