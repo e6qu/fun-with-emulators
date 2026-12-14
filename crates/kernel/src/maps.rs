@@ -948,13 +948,17 @@ pub(crate) static OUTBOX: Mutex<()> = Mutex::new(());
 static LAST_SIZE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// This process's mappings encoded as [`publish`] publishes them, written
-/// into `e`.
+/// into `e`: the bytes mapped in all first, which a reader of only them
+/// ([`mapped_bytes`]) takes without the rest.
 fn snapshot_into(e: &mut crate::snapshot::Enc) {
     // The host's view first: its lock comes before the record's.
     let tracked = crate::mm::tracked();
     let translations = crate::uaccess::translations();
     let kept = crate::room::kept(crate::mm::mmap_min_addr());
-    record().encode(e);
+    let r = record();
+    e.u64(r.total_bytes());
+    r.encode(e);
+    drop(r);
     e.u64(page_size());
     e.u64(tracked.len() as u64);
     for (start, len) in tracked {
@@ -1063,6 +1067,7 @@ pub fn publish_now() {
 /// What [`snapshot_into`] encoded.
 fn decode_published(body: &[u8]) -> Option<Published> {
     let mut d = crate::snapshot::Dec::new(body);
+    let _total = d.u64();
     let record = Record::decode(&mut d);
     let page = d.u64();
     let n = d.count(16);
@@ -1077,12 +1082,20 @@ fn decode_published(body: &[u8]) -> Option<Published> {
 
 /// How many bytes host process `pid` has mapped, if it is a process of
 /// fwe's: this one's as its record has them, another's as it published
-/// them.
+/// them, read from the head of what it published alone (every lookup of
+/// another process's `/proc` entry asks, through
+/// [`crate::procpid::host_info`]).
 pub fn mapped_bytes(pid: crate::ids::HostPid) -> Option<u64> {
     if pid == crate::host::pid() {
         return Some(record().total_bytes());
     }
-    of_process(pid).map(|p| p.record.total_bytes())
+    let head = crate::procstore::get_head_of(crate::procstore::Kind::Maps, pid, 16)?;
+    let word = |at: usize| head.get(at..at + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap()));
+    // Published as this process, not an earlier one of its pid.
+    if word(0)? != crate::procreg::start_time(pid)? {
+        return None;
+    }
+    word(8)
 }
 
 /// The mappings host process `pid` published, if it is a process of
@@ -1281,6 +1294,18 @@ pub fn name_of<'a>(a: &'a Area, exe: &Exe<'a>) -> (&'a [u8], (u64, u64)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a process publishes starts with its start time and the bytes
+    /// it has mapped in all, which a reader takes from the head alone
+    /// ([`mapped_bytes`]); the rest decodes as the mappings they count.
+    #[test]
+    fn the_published_head_holds_the_bytes_mapped() {
+        let body = published(42);
+        let word = |at: usize| u64::from_le_bytes(body[at..at + 8].try_into().unwrap());
+        assert_eq!(word(0), 42);
+        let p = decode_published(&body[8..]).expect("what was published decodes");
+        assert_eq!(word(8), p.record.total_bytes());
+    }
 
     /// A plain mapping kept apart is in the record for anyone who looks,
     /// counted meanwhile, and one unmapped whole at once leaves nothing.

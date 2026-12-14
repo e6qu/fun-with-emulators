@@ -1239,6 +1239,21 @@ pub fn get_of(kind: Kind, pid: HostPid) -> Option<Vec<u8>> {
     read_entry(kind, pid, e, |head, len| if head == 0 { None } else { s.read_chain(head, len) })
 }
 
+/// The first `n` bytes of host pid `pid`'s record of `kind` (all of it,
+/// if shorter), as [`get_of`] reads the whole: none of the rest is copied.
+pub fn get_head_of(kind: Kind, pid: HostPid, n: usize) -> Option<Vec<u8>> {
+    let s = store();
+    let e = s.entry_of(kind, pid)?;
+    read_entry(
+        kind,
+        pid,
+        e,
+        |head, len| {
+            if head == 0 { None } else { s.read_chain(head, len.min(n)) }
+        },
+    )
+}
+
 /// What `read` makes of entry `e` (host pid `pid`'s of `kind`) from its
 /// first block and length, read at a moment no writer changed them: a
 /// read that began and ended on one even sequence number. A writer in
