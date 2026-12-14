@@ -409,14 +409,21 @@ const fn index_of(n: u32) -> u32 {
 }
 
 /// The near table's entry ([`jittable::near_entry`]) of the address in `x<n>`,
-/// into `x17`: the table's address into `x16` (`movz x16, #0x4000, lsl
-/// #32`, apart from the target, so the processor makes it early); `ubfx
+/// into `x17`: the table's address into `x16` ([`NEAR_INTO_X16`], apart
+/// from the target, so the processor makes it early); `ubfx
 /// x17, x<n>, #6, #16`; `bfi x17, x<n>, #14, #6` (its bits 0 to 5 at the
 /// index's 14 to 19); `add x17, x16, x17, lsl #4`. Through `x16`, which
 /// holds the target ([`slot_look`]), [`near_look_x16`].
 const fn near_look(n: u32) -> [u32; 4] {
-    [0xd2c8_0010, 0xd346_5411 | (n << 5), 0xb372_1411 | (n << 5), 0x8b11_1211]
+    [NEAR_INTO_X16, 0xd346_5411 | (n << 5), 0xb372_1411 | (n << 5), 0x8b11_1211]
 }
+
+/// `movz x16, #(NEAR >> 32), lsl #32`: the near table's base, whose bits
+/// are all in the instruction's third 16-bit part.
+const NEAR_INTO_X16: u32 = {
+    assert!(NEAR & 0xffff_ffff == 0 && NEAR >> 48 == 0);
+    0xd2c0_0010 | (((NEAR >> 32) as u32) << 5)
+};
 
 /// [`near_look`] of the address in `x16`: `ubfx x17, x16, #6, #16`; `bfi
 /// x17, x16, #14, #6`; `ubfiz x17, x17, #4, #20`; `orr x17, x17, #NEAR`.
@@ -4994,6 +5001,10 @@ mod tests {
         assert_eq!(base(BASE), TABLE);
         assert_eq!(base(RETS_BASE), RETS);
         assert_eq!(base(NEAR_BASE), NEAR);
+        // `movz`: its 16 bits at bits 5 to 20, shifted by 16 times `hw`.
+        let (hw, imm) = ((NEAR_INTO_X16 >> 21) & 3, u64::from((NEAR_INTO_X16 >> 5) & 0xffff));
+        assert_eq!(NEAR_INTO_X16 & 0xff80_001f, 0xd280_0010, "not a movz into x16");
+        assert_eq!(imm << (16 * hw), NEAR);
     }
 
     /// The exit gate's address loads in four words, whatever it is, so a

@@ -3099,8 +3099,8 @@ mark what holds in one backend only.
 - Native: the program shares its address space with fwe, so a `MAP_FIXED`
   mapping over memory fwe keeps for itself replaces it, and fwe fails:
   its own code, heap and stacks, the stubs, the code cache, the tables of
-  translations and of returns at 32 and 48 TiB. Mappings left to fwe
-  never land there.
+  translations and of returns and the near table at 2, 3 and 3.5 TiB.
+  Mappings left to fwe never land there.
 - Native: the memory-tagging instructions with an `sp` operand, `casp` on
   `sp`, an authenticated load written back onto `sp` and
   `blraa x18, x30` are left unrewritten when they name `x18` (`--strace`
