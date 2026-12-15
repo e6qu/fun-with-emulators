@@ -5585,47 +5585,82 @@ fn tone_wav(secs: u32, silence_ms: u32) -> Vec<u8> {
     w
 }
 
-/// Run `f` beside a host thread that sleeps 2 ms at a time, at the QoS fwe
-/// gives the threads that run guest code (user-interactive), and notes
+/// Run `f` beside two host threads that sleep 2 ms at a time, noting
 /// each wake 20 ms or more late: the time it woke, by the UTC wall clock
-/// PipeWire's log is stamped in, and how late. A guest thread late when
-/// this one is too was held up by the host, not by fwe.
+/// PipeWire's log is stamped in, which thread, and how late. One is at
+/// the QoS fwe gives the threads that run guest code (user-interactive):
+/// a guest thread late when it is too was held up by the host, not by
+/// fwe. The other is a real-time thread (Mach's time-constraint policy,
+/// a 2 ms period, as the host's own sound threads run): whether one is on
+/// time where the first is not.
 fn with_host_stalls<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     static STOP: AtomicBool = AtomicBool::new(false);
     STOP.store(false, SeqCst);
-    let watch = std::thread::spawn(|| {
-        unsafe extern "C" {
-            fn pthread_set_qos_class_self_np(qos: u32, relative: i32) -> i32;
-        }
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(qos: u32, relative: i32) -> i32;
+        fn mach_thread_self() -> u32;
+        fn thread_policy_set(thread: u32, flavor: u32, policy: *const u32, count: u32) -> i32;
+        fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
+    }
+    fn sleeper(
+        name: &'static str,
+        setup: fn() -> Result<(), String>,
+    ) -> std::thread::JoinHandle<Vec<String>> {
+        std::thread::spawn(move || {
+            if let Err(e) = setup() {
+                return vec![format!("{name}: {e}")];
+            }
+            let mut late = Vec::new();
+            while !STOP.load(SeqCst) {
+                let before = Instant::now();
+                std::thread::sleep(Duration::from_millis(2));
+                let over = before.elapsed().saturating_sub(Duration::from_millis(2));
+                if over >= Duration::from_millis(20) {
+                    let t = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default();
+                    let s = t.as_secs() % 86_400;
+                    late.push(format!(
+                        "{:02}:{:02}:{:02}.{:06} {name} {} ms late",
+                        s / 3600,
+                        s / 60 % 60,
+                        s % 60,
+                        t.subsec_micros(),
+                        over.as_millis()
+                    ));
+                }
+            }
+            late
+        })
+    }
+    let interactive = sleeper("interactive", || {
         const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
         // SAFETY: changes only how the host schedules this thread.
         unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
-        let mut late = Vec::new();
-        while !STOP.load(SeqCst) {
-            let before = Instant::now();
-            std::thread::sleep(Duration::from_millis(2));
-            let over = before.elapsed().saturating_sub(Duration::from_millis(2));
-            if over >= Duration::from_millis(20) {
-                let t = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default();
-                let s = t.as_secs() % 86_400;
-                late.push(format!(
-                    "{:02}:{:02}:{:02}.{:06} {} ms late",
-                    s / 3600,
-                    s / 60 % 60,
-                    s % 60,
-                    t.subsec_micros(),
-                    over.as_millis()
-                ));
-            }
-        }
-        late
+        Ok(())
+    });
+    let realtime = sleeper("real-time", || {
+        const THREAD_TIME_CONSTRAINT_POLICY: u32 = 2;
+        let mut tb = [0u32; 2];
+        // SAFETY: fills the two words given.
+        unsafe { mach_timebase_info(&mut tb) };
+        let ticks = |ns: u64| (ns * u64::from(tb[1]) / u64::from(tb[0].max(1))) as u32;
+        // Period, computation, constraint (in host ticks), preemptible.
+        let policy = [ticks(2_000_000), ticks(500_000), ticks(2_000_000), 1];
+        // SAFETY: changes only how the host schedules this thread; the
+        // policy's four words, as the flavor takes them.
+        let kr = unsafe {
+            thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, policy.as_ptr(), 4)
+        };
+        if kr == 0 { Ok(()) } else { Err(format!("the time-constraint policy refused ({kr:#x})")) }
     });
     let out = f();
     STOP.store(true, SeqCst);
-    (out, watch.join().unwrap_or_default())
+    let mut late = interactive.join().unwrap_or_default();
+    late.extend(realtime.join().unwrap_or_default());
+    late.sort();
+    (out, late)
 }
 
 /// fwe's PipeWire tunnel module, built by `tools/pipewire/build.py` once
