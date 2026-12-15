@@ -562,6 +562,11 @@ fn send_once(s: i32, path: &[u8], data: &[u8], ctl: &[u8]) -> Result<(), crate::
             m.msg_control = ctl.as_ptr() as *mut libc::c_void;
             m.msg_controllen = ctl.len() as _;
         }
+        // A full receiver's queue fails a datagram at once (`ENOBUFS`,
+        // or `EAGAIN`), as injected failures do.
+        if crate::inject::failed(false) {
+            return -1;
+        }
         // SAFETY: a message whose buffers live across the call.
         unsafe { libc::sendmsg(s, &m, 0) as i32 }
     });
@@ -583,6 +588,11 @@ fn receive(s: i32, data: &mut [u8], flags: libc::c_int) -> Option<(usize, Vec<u8
     m.msg_iovlen = 1;
     m.msg_control = ctl.as_mut_ptr().cast();
     m.msg_controllen = ctl.len() as _;
+    // One taken without waiting finds nothing now and then, as another
+    // reader might have taken it first.
+    if flags & libc::MSG_DONTWAIT != 0 && crate::inject::failed(false) {
+        return None;
+    }
     // SAFETY: a message whose buffers live across the call.
     let n = unsafe { libc::recvmsg(s, &mut m, flags) };
     if n < 0 {
@@ -615,8 +625,14 @@ fn serve(sock: i32) {
         // guest's, and leave its range before a guest call can close or
         // replace a number ([`crate::fdtable::NUMBERS`]).
         let mut p = libc::pollfd { fd: sock, events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd.
-        if unsafe { libc::poll(&mut p, 1, -1) } < 0 {
+        let r = if crate::inject::interrupted() {
+            crate::host::set_errno(crate::host::HostErrno::new(libc::EINTR));
+            -1
+        } else {
+            // SAFETY: one valid pollfd.
+            unsafe { libc::poll(&mut p, 1, -1) }
+        };
+        if r < 0 {
             if crate::host::last_errno().is(libc::EINTR) {
                 continue;
             }
@@ -866,8 +882,13 @@ fn await_reply_while(
 ) -> Result<(usize, Vec<u8>), i32> {
     loop {
         let mut p = libc::pollfd { fd: sock, events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd.
-        let r = unsafe { libc::poll(&mut p, 1, 200) };
+        let r = if crate::inject::interrupted() {
+            crate::host::set_errno(crate::host::HostErrno::new(libc::EINTR));
+            -1
+        } else {
+            // SAFETY: one valid pollfd.
+            unsafe { libc::poll(&mut p, 1, 200) }
+        };
         if r == 0 {
             if !alive_kept(from) || !listed() {
                 return Err(errno::ESRCH);

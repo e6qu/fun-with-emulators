@@ -225,10 +225,15 @@ pub fn send(
     let header = (len as u32).to_le_bytes();
     let mut frame = vec![libc::iovec { iov_base: header.as_ptr() as *mut _, iov_len: HEADER }];
     frame.extend_from_slice(iov);
+    // The first part sent: all of the frame, but for an injected short
+    // send ([`crate::inject::short`]).
+    let cut = crate::inject::short(total);
+    let mut part = if cut < total { part_of(&frame, 0, cut) } else { Vec::new() };
+    let first = if cut < total { &mut part } else { &mut frame };
     // SAFETY: zeroed bytes are a valid `msghdr`, filled in below.
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-    msg.msg_iov = frame.as_mut_ptr();
-    msg.msg_iovlen = frame.len() as _;
+    msg.msg_iov = first.as_mut_ptr();
+    msg.msg_iovlen = first.len() as _;
     msg.msg_control = control.0;
     msg.msg_controllen = control.1 as _;
     // SAFETY: the message references the header and the caller's buffers.
@@ -240,25 +245,13 @@ pub fn send(
     // (there was room for all of it: none is left but when the host sent
     // less than it had room for).
     while (sent as usize) < total {
-        let mut skip = sent as usize;
-        let rest: Vec<libc::iovec> = frame
-            .iter()
-            .filter_map(|v| {
-                if skip >= v.iov_len {
-                    skip -= v.iov_len;
-                    return None;
-                }
-                let part = libc::iovec {
-                    // SAFETY: within the buffer.
-                    iov_base: unsafe { v.iov_base.cast::<u8>().add(skip) }.cast(),
-                    iov_len: v.iov_len - skip,
-                };
-                skip = 0;
-                Some(part)
-            })
-            .collect();
-        // SAFETY: the rest of the same buffers.
-        let r = unsafe { libc::writev(fd, rest.as_ptr(), rest.len() as i32) };
+        let rest = part_of(&frame, sent as usize, crate::inject::short(total - sent as usize));
+        let r = if crate::inject::failed(true) {
+            -1
+        } else {
+            // SAFETY: the rest of the same buffers.
+            unsafe { libc::writev(fd, rest.as_ptr(), rest.len() as i32) }
+        };
         if r < 0 {
             match host::last_errno().raw() {
                 libc::EINTR => continue,
@@ -272,6 +265,29 @@ pub fn send(
         sent += r;
     }
     len as i64
+}
+
+/// The `len` bytes of `frame`'s buffers from byte `skip` on, as buffers.
+fn part_of(frame: &[libc::iovec], mut skip: usize, mut len: usize) -> Vec<libc::iovec> {
+    let mut part = Vec::with_capacity(frame.len());
+    for v in frame {
+        if len == 0 {
+            break;
+        }
+        if skip >= v.iov_len {
+            skip -= v.iov_len;
+            continue;
+        }
+        let n = (v.iov_len - skip).min(len);
+        part.push(libc::iovec {
+            // SAFETY: within the buffer.
+            iov_base: unsafe { v.iov_base.cast::<u8>().add(skip) }.cast(),
+            iov_len: n,
+        });
+        len -= n;
+        skip = 0;
+    }
+    part
 }
 
 /// Read `buf.len()` bytes from `fd`, or with `peek` look at them, the host
@@ -291,10 +307,12 @@ fn read_exact(
     while got < buf.len() {
         // A peek sees what is there from the start each time.
         let at = if peek { 0 } else { got };
+        // (A read cut short, now and then injected, takes less.)
+        let want = if peek { buf.len() } else { crate::inject::short(buf.len() - at) };
         let mut v = libc::iovec {
             // SAFETY: within `buf`.
             iov_base: unsafe { buf.as_mut_ptr().add(at) }.cast(),
-            iov_len: buf.len() - at,
+            iov_len: want,
         };
         // SAFETY: zeroed bytes are a valid `msghdr`, filled in below.
         let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
@@ -305,11 +323,17 @@ fn read_exact(
             msg.msg_controllen = control.1 as _;
         }
         let flags = libc::MSG_WAITALL | if peek { libc::MSG_PEEK } else { 0 };
-        // SAFETY: a valid message header and buffers.
-        let r = unsafe { libc::recvmsg(fd, &mut msg, flags) };
+        let begun = got > 0 || committed;
+        // A frame begun is read on through a signal's interruption, now
+        // and then injected.
+        let r = if begun && crate::inject::failed(true) {
+            -1
+        } else {
+            // SAFETY: a valid message header and buffers.
+            unsafe { libc::recvmsg(fd, &mut msg, flags) }
+        };
         if r < 0 {
             let e = host::last_errno();
-            let begun = got > 0 || committed;
             if begun && e.is(libc::EINTR) {
                 continue;
             }

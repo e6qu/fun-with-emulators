@@ -210,7 +210,10 @@ cargo test
 - **On other hosts** only the unit tests run.
 - **Under stress,** CI runs the end-to-end tests again with fwe built
   to provoke failures (`cargo build --features fwe/inject`: its points of
-  contention yield now and then, its host waits end as a signal would),
+  contention yield now and then, its host waits end as a signal would,
+  and the calls carrying its own messages fail with `EINTR` or `EAGAIN`
+  or move part of a stream's bytes, as the host can; `FWE_INJECT=N`
+  yields once in `N` passes and fails once in `4N`, 64 by default),
   twice as many at once as the runner has CPUs, beside CPU hogs; and the
   kernel crate's unit tests under ThreadSanitizer.
 - **Model checks:** the process store's lock-free protocols (a record

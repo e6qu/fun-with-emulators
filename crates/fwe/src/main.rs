@@ -100,6 +100,7 @@ options:
 
 fn main() -> ExitCode {
     fwe_kernel::timing::init();
+    fwe_kernel::inject::init();
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Whether the environment's first entry is fwe's, not the guest's.
     #[cfg(target_os = "macos")]

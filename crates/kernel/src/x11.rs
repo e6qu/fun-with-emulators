@@ -547,8 +547,9 @@ fn attach_fd(fd: i32, major: u8, req: &[u8], big_endian: bool) -> bool {
 fn send_all(fd: i32, data: &[u8], pass: Option<i32>) -> bool {
     let mut at = 0;
     while at < data.len() {
-        let mut iov =
-            libc::iovec { iov_base: data[at..].as_ptr() as *mut _, iov_len: data.len() - at };
+        // (A send cut short, now and then injected, sends less.)
+        let len = crate::inject::short(data.len() - at);
+        let mut iov = libc::iovec { iov_base: data[at..].as_ptr() as *mut _, iov_len: len };
         // Room for one descriptor's control message, aligned for cmsghdr.
         let mut control = [0u64; 4];
         // SAFETY: an all-zero msghdr is valid; its fields are set below.
@@ -571,8 +572,12 @@ fn send_all(fd: i32, data: &[u8], pass: Option<i32>) -> bool {
                 std::ptr::write_unaligned(libc::CMSG_DATA(c).cast::<i32>(), pass);
             }
         }
-        // SAFETY: a valid message over live buffers.
-        let r = unsafe { libc::sendmsg(fd, &msg, 0) };
+        let r = if crate::inject::failed(false) {
+            -1
+        } else {
+            // SAFETY: a valid message over live buffers.
+            unsafe { libc::sendmsg(fd, &msg, 0) }
+        };
         if r > 0 {
             at += r as usize;
             continue;
