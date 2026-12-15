@@ -2701,14 +2701,19 @@ fn c_guest_prints(name: &str, args: &[&str], want: &str) {
 /// [`c_guest_prints`], with fwe's notes (`--strace=failures`) kept and
 /// shown when the output is not `want`.
 fn c_guest_prints_traced(name: &str, args: &[&str], want: &str) {
-    let prog = build_c_dynamic(name, Libc::Glibc, true);
-    let tag = [name_suffix(Libc::Glibc), name, "traced"]
+    c_guest_prints_traced_on(Libc::Glibc, name, args, want);
+}
+
+/// [`c_guest_prints_traced`] on the C library `libc`.
+fn c_guest_prints_traced_on(libc: Libc, name: &str, args: &[&str], want: &str) {
+    let prog = build_c_dynamic(name, libc, true);
+    let tag = [name_suffix(libc), name, "traced"]
         .iter()
         .chain(args)
         .copied()
         .collect::<Vec<_>>()
         .join("-");
-    let root = libc_rootfs(Libc::Glibc, &tag);
+    let root = libc_rootfs(libc, &tag);
     let trace = root.with_extension("trace");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
     cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
@@ -3137,7 +3142,7 @@ fn code_copied_from_the_program_runs_as_built() {
 /// that is not a descriptor fetches none (`guests/c/sharedfiles.c`).
 #[test]
 fn processes_share_a_descriptor_table() {
-    c_guest_prints_on(
+    c_guest_prints_traced_on(
         Libc::Musl,
         "sharedfiles",
         &[],

@@ -1071,11 +1071,14 @@ sequenceDiagram
     serials of what it holds in its state, and joins the table as it
     starts.
   - A process that leaves (ends, execs or unshares) hands each number only
-    it holds to another member, queued at that member's server before the
-    table names the member as its holder. A call of the member's that
-    finds itself named and the number not yet taken in waits for its own
-    server to take it in (never for the ending process, or for a member
-    that is stopped).
+    it holds to another member, and waits for that member's server to say
+    it holds it before the table names the member as its holder: until
+    then only the sender's reference keeps the descriptor's bundle from
+    macOS's collection of sockets in flight, which the sender's own
+    sockets set off as it ends. The member is one that runs if any does,
+    and is waited for while it runs and stays in the table. A call of the member's that finds itself named and the
+    number not yet put at its place waits for its own server (never for
+    the ending process).
 
 ### Process records and the process store
 
@@ -3146,7 +3149,11 @@ mark what holds in one backend only.
   thread's call fetches one to the same number, is overwritten by the
   fetch; `/proc/<pid>/fd` lists the numbers the process holds, not every
   number open in the table; a holder ended by `SIGKILL` takes its copies
-  with it (the numbers only it held close).
+  with it (the numbers only it held close); a process that leaves while
+  every other member is stopped on the host hands an eventfd, timerfd,
+  signalfd, netlink socket, process descriptor or file of fwe's store
+  only it holds to one whose server cannot take it in yet, and it can
+  come as its bare host object.
 - A thread that unshared `CLONE_FS` gives a child it makes with
   `CLONE_FS` a copy of its root, working directory and umask, not its
   own.

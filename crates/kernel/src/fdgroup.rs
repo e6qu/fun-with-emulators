@@ -42,10 +42,15 @@
 //!   a fork child that does not share it gets the same copy (its parent
 //!   fetches them first). A process that leaves (it ends, execs or
 //!   unshares) hands each descriptor no other process holds to one that
-//!   stays, as the others keep every descriptor of the table: queued at
-//!   that one's server before the table lists it as the holder; a call
-//!   there that finds it listed and not yet taken in waits for its own
-//!   server to take it in.
+//!   stays, as the others keep every descriptor of the table: sent to
+//!   that one's server, and waited for until the server says it holds it
+//!   (while that process runs and stays in the table), before the table
+//!   lists it as the holder; a call there that finds it listed and not
+//!   yet taken in waits for its own server to take it in. Until the
+//!   server holds it, only its sender's reference keeps what travels with
+//!   a descriptor fwe stands in for ([`crate::scm`]'s bundle) from
+//!   macOS's collection of sockets in flight, which the sender's own
+//!   sockets going away as it ends sets off.
 //!
 //! A server never takes the kernel lock, so no process waits for another
 //! that waits for it. Each request names its table, and a server takes
@@ -491,8 +496,18 @@ fn table_key(r: &Record<Table>) -> u64 {
 /// no such descriptor (`EBADF`): its request was about a table this
 /// process is not in.
 fn refuse(caller: i32, token: u64) {
+    reply(caller, token, errno::EBADF);
+}
+
+/// Tell process `caller`'s reply socket `token` the request's `status`
+/// (0: done), with nothing more.
+fn reply(caller: i32, token: u64, status: i32) {
+    // (Token 0 is no reply socket: [`crate::signote::service_path`].)
+    if token == 0 {
+        return;
+    }
     let Some(path) = crate::signote::reply_socket_path(caller, token) else { return };
-    let _ = send_to(&path, &errno::EBADF.to_ne_bytes(), &[]);
+    let _ = send_to(&path, &status.to_ne_bytes(), &[]);
 }
 
 /// Send datagram `data`, with host control data `ctl`, to the socket at
@@ -645,7 +660,10 @@ fn serve(sock: i32) {
         if !record().is_some_and(|r| table_key(&r) == table) {
             match b[0] {
                 FETCH => refuse(caller, token),
-                ADOPT => close_all(&fds),
+                ADOPT => {
+                    close_all(&fds);
+                    refuse(caller, token);
+                }
                 _ => {}
             }
             continue;
@@ -655,12 +673,15 @@ fn serve(sock: i32) {
             DROP => drop_copy(n, serial),
             ADOPT => {
                 // (Out of the guest's range at once, as they came.)
-                if !fds.is_empty() {
+                let came = !fds.is_empty();
+                if came {
                     adopted().push((n, serial, fds));
                 }
                 // A call waiting for what it is listed as holding
                 // ([`Kernel::fds_fetch`]) looks again.
                 ADOPTED_CAME.notify_all();
+                // Held here now: its sender ([`hand_over`]) can end.
+                reply(caller, token, if came { 0 } else { errno::EBADF });
             }
             _ => {}
         }
@@ -799,18 +820,32 @@ fn host_stopped(from: Member) -> bool {
     crate::ids::HostPid::new(from.0).is_some_and(crate::procreg::host_stopped)
 }
 
-/// Hand this process's copy of number `n` (serial `serial`) of the table
-/// `table` names ([`table_key`]) to process `to`, as this one leaves the
-/// table: queued at its server, which takes it in when it next reads
-/// (never waited for: `to` can be stopped).
-fn hand_over(to: Member, n: i32, serial: u64, table: u64) -> Result<(), i32> {
+/// Hand this process's copy of number `n` (serial `serial`) of table `r`
+/// to process `to`, as this one leaves the table: queued at its server,
+/// and waited for until the server has taken it in. A descriptor fwe
+/// stands in for travels with a bundle ([`crate::scm`]) that only its
+/// sender's reference keeps from macOS's collection of sockets in flight,
+/// and one runs whenever a Unix socket goes away, as this process's own do
+/// as it ends. Not waited for once `to` is stopped on the host (its server
+/// answers only once it is continued: a descriptor with a bundle can come
+/// empty), has ended, or has left the table (its server reads no more).
+fn hand_over(r: &Record<Table>, to: Member, n: i32, serial: u64) -> Result<(), i32> {
     let path = crate::signote::service_path(to.0).ok_or(errno::ESRCH)?;
+    let reply = crate::signote::fd_reply_socket().ok_or(errno::EMFILE)?;
     let p = scm::prepare(&[n], None, scm::Peer::Fwe)?;
-    if let Err(e) = send_to(&path, &request(ADOPT, n, serial, 0, table), &p.buf) {
+    if let Err(e) = send_to(&path, &request(ADOPT, n, serial, reply.token, table_key(r)), &p.buf) {
         p.unsent();
         return Err(e);
     }
-    Ok(())
+    let mut b = [0u8; 4];
+    let listed = || r.get().members.contains(&to);
+    match await_reply_while(reply.sock, to, &mut b, listed) {
+        Ok((4, _)) if i32::from_ne_bytes(b) == 0 => Ok(()),
+        Ok(_) => Err(errno::EBADF),
+        // Queued, taken in once `to` is continued.
+        Err(errno::EAGAIN) => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// The answer to a request on reply socket `sock`, into `data`, with its
@@ -818,12 +853,23 @@ fn hand_over(to: Member, n: i32, serial: u64, table: u64) -> Result<(), i32> {
 /// lives and runs (`EAGAIN` once it is stopped on the host, where its
 /// server answers nothing until it is continued).
 fn await_reply(sock: i32, from: Member, data: &mut [u8]) -> Result<(usize, Vec<u8>), i32> {
+    await_reply_while(sock, from, data, || true)
+}
+
+/// [`await_reply`], waited for only while `listed` also holds (`ESRCH`
+/// once it does not).
+fn await_reply_while(
+    sock: i32,
+    from: Member,
+    data: &mut [u8],
+    listed: impl Fn() -> bool,
+) -> Result<(usize, Vec<u8>), i32> {
     loop {
         let mut p = libc::pollfd { fd: sock, events: libc::POLLIN, revents: 0 };
         // SAFETY: one valid pollfd.
         let r = unsafe { libc::poll(&mut p, 1, 200) };
         if r == 0 {
-            if !alive_kept(from) {
+            if !alive_kept(from) || !listed() {
                 return Err(errno::ESRCH);
             }
             if host_stopped(from) {
@@ -995,10 +1041,14 @@ impl<P: Platform> Kernel<P> {
             // (Taken by the receive: each moved into the guest's range,
             // its reserved number closed, or closed.)
             let got = scm::receive(&scm::host_rights(&fds), 1, false);
+            // A copy held here at the number, of what was there before
+            // (closed or reused by another process, closed here below): the
+            // one handed over takes its place.
+            let stale = held().get(&n).is_some_and(|s| *s != serial);
             match (entry, got.fds.first()) {
-                // (A number this process holds open meanwhile is one a call
-                // of another thread made, not yet in the table.)
-                (Some(x), Some(&fd)) if !host_open(n) || fd == n => {
+                // (Any other number this process holds open meanwhile is one
+                // a call of another thread made, not yet in the table.)
+                (Some(x), Some(&fd)) if !host_open(n) || fd == n || stale => {
                     self.put_at(fd, n, x.cloexec);
                     held().insert(n, serial);
                 }
@@ -1011,6 +1061,9 @@ impl<P: Platform> Kernel<P> {
                 }
             }
         }
+        // A call waiting for one of them ([`Self::fds_await_adopted`])
+        // finds it held now.
+        ADOPTED_CAME.notify_all();
         drop(a);
         let stale: Vec<i32> = held()
             .iter()
@@ -1092,16 +1145,19 @@ impl<P: Platform> Kernel<P> {
     }
 
     /// Wait for this process's server to take in number `n` (serial
-    /// `serial`), handed over by a process that ended, and put it at its
-    /// number: whether it is held now. Bounded: the server reads what is
-    /// queued at once, unless what was sent never came.
+    /// `serial`), handed over by a process that left the table, and put it
+    /// at its number: whether it is held now. Bounded: the server reads
+    /// what is queued at once, unless what was sent never came.
     fn fds_await_adopted(&mut self, r: &Record<Table>, n: i32, serial: u64) -> bool {
         // However long a busy host keeps this process's server from it: the
         // record names this process its holder only once the hand-over was
         // sent, so it is in the server's queue, and the server, which lives
-        // as long as the process, takes it in.
+        // as long as the process, takes it in; another thread's call can
+        // have put it at its number meanwhile.
         let mut a = adopted();
-        while !a.iter().any(|(an, s, _)| *an == n && *s == serial) {
+        while !a.iter().any(|(an, s, _)| *an == n && *s == serial)
+            && held().get(&n) != Some(&serial)
+        {
             a = ADOPTED_CAME.wait(a).unwrap_or_else(|e| e.into_inner());
         }
         drop(a);
@@ -1148,6 +1204,16 @@ impl<P: Platform> Kernel<P> {
                 break;
             }
             crate::procstore::Busy::new().sleep(std::time::Duration::from_millis(20));
+        }
+        // Handed to this process by a holder that left the table as it was
+        // asked (listed now, not when looked at): taken in as it comes.
+        let handed = !x.holders.contains(&me)
+            && r.get()
+                .open
+                .get(&n)
+                .is_some_and(|e| e.serial == x.serial && e.holders.contains(&me));
+        if handed && self.fds_await_adopted(r, n, x.serial) {
+            return;
         }
         if !gone.is_empty() {
             crate::trace::note(&format!(
@@ -1382,9 +1448,10 @@ fn let_go(r: &Record<Table>, n: i32, serial: u64) {
 
 /// This process leaves the table it shares (it ends, execs, or unshares
 /// it): each descriptor no other process holds goes to one that stays, as
-/// Linux's others keep every descriptor of the table. Each is queued at
-/// that process's server before the table lists it as the holder: a call of its that finds itself listed and the descriptor not
-/// yet taken in waits for its own server to take it in
+/// Linux's others keep every descriptor of the table. Each is taken in by
+/// that process's server ([`hand_over`]) before the table lists it as the
+/// holder: a call of its that finds itself listed and the descriptor not
+/// yet put at its number waits for its own server
 /// ([`Kernel::fds_fetch`]), never for this process.
 #[cfg_attr(
     target_os = "macos",
@@ -1404,7 +1471,10 @@ fn leave_active() {
     let mine = held().clone();
     let (heir, alone) = {
         let t = r.get();
-        let heir = t.members.iter().copied().find(|&m| m != me && alive_kept(m));
+        // One that runs, if any: one stopped on the host takes nothing in
+        // until it is continued ([`hand_over`]).
+        let others = || t.members.iter().copied().filter(|&m| m != me && alive_kept(m));
+        let heir = others().find(|&m| !host_stopped(m)).or_else(|| others().next());
         let alone: Vec<(i32, u64)> = mine
             .iter()
             .filter(|&(n, s)| {
@@ -1414,12 +1484,11 @@ fn leave_active() {
             .collect();
         (heir, alone)
     };
-    let table = table_key(&r);
     let handed: Vec<(i32, u64)> = match heir {
         Some(h) => alone
             .into_iter()
             .filter(|&(n, s)| {
-                let sent = hand_over(h, n, s, table);
+                let sent = hand_over(&r, h, n, s);
                 if let Err(e) = sent {
                     crate::trace::note(&format!(
                         "descriptor table: handing {n} to {} failed ({e})",
