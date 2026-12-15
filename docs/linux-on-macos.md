@@ -1030,8 +1030,9 @@ flowchart TB
   code stubs within the 128 MiB branch range; the break reserves up to
   1 GiB after the image and stubs; the stack is `RLIMIT_STACK` (128 KiB
   to 4 GiB) plus a guard page.
-- `malloc`'s nano region (at 96 TiB) is the host's too, taken before
-  the room; fwe's translation tables are in the host's window (at 2, 3
+- `malloc`'s nano region (at 96 TiB), in an fwe started without its
+  allocator's entries (below), is the host's too, taken before the
+  room; fwe's translation tables are in the host's window (at 2, 3
   and 3.5 TiB).
 
 Linux leaves the low part of a program's address space free, and
@@ -1057,7 +1058,9 @@ places all it maps afterwards
   needs addresses there runs in the VM (`--vm`);
 - macOS 26's allocator would reserve 24 GiB in `[16 GiB, 63 GiB)` before
   fwe runs; fwe's processes start under `MallocZeroOnFree=0`, which keeps
-  it out, and the guest's environment does not show it.
+  it out, and `MallocNanoZone=0`, an allocator without a nano zone,
+  whose fork handlers and teardown cost each fork; the guest's
+  environment shows neither.
 
 The loader reserves the image's whole span, then copies each segment in,
 so gaps stay inaccessible; `execve` unmaps exactly the old program

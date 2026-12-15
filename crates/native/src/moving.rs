@@ -618,22 +618,25 @@ fn exec_fresh(keeper: Port, intermediate: i32, fds: &[(i32, bool)]) -> String {
         return "fwe's own path holds a NUL".into();
     };
     // Under the host allocator fwe starts under, first in its environment
-    // (`fwe_kernel::room::HOST_ALLOCATOR_ENV`).
+    // (`fwe_kernel::room::HOST_ALLOCATOR_ENV`'s entries).
     let mut words: Vec<std::ffi::CString> = vec![path.clone(), c"--host-allocator".to_owned()];
     words.extend(crate::hv::passed_on().into_iter().filter_map(|w| std::ffi::CString::new(w).ok()));
     words.push(c"--move-in".to_owned());
     words.push(std::ffi::CString::new(intermediate.to_string()).expect("no NUL in a number"));
     let mut argv: Vec<*const libc::c_char> = words.iter().map(|w| w.as_ptr()).collect();
     argv.push(std::ptr::null());
-    // The host's environment, with the allocator fwe starts under.
+    // The host's environment, with the allocator fwe starts under first.
     let allocator = fwe_kernel::room::HOST_ALLOCATOR_ENV;
-    let mut env: Vec<std::ffi::CString> = std::env::vars_os()
-        .filter(|(k, _)| k.as_bytes() != allocator.split('=').next().unwrap_or_default().as_bytes())
-        .filter_map(|(k, v)| {
+    let ours = |k: &[u8]| {
+        allocator.iter().any(|e| e.split('=').next().unwrap_or_default().as_bytes() == k)
+    };
+    let env: Vec<std::ffi::CString> = allocator
+        .iter()
+        .map(|e| std::ffi::CString::new(*e).expect("no NUL"))
+        .chain(std::env::vars_os().filter(|(k, _)| !ours(k.as_bytes())).filter_map(|(k, v)| {
             std::ffi::CString::new([k.as_bytes(), b"=", v.as_bytes()].concat()).ok()
-        })
+        }))
         .collect();
-    env.insert(0, std::ffi::CString::new(allocator).expect("no NUL"));
     let mut envp: Vec<*const libc::c_char> = env.iter().map(|w| w.as_ptr()).collect();
     envp.push(std::ptr::null());
     fwe_kernel::vulkan::device::before_exec(None);

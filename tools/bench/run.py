@@ -937,7 +937,7 @@ def startup_ms_once(cmd, n=30, env=None):
 
 # The host allocator fwe starts under on a host whose default one takes part
 # of the guest's room (`fwe_kernel::room::HOST_ALLOCATOR_ENV`).
-HOST_ALLOCATOR_ENV = {"MallocZeroOnFree": "0"}
+HOST_ALLOCATOR_ENV = {"MallocZeroOnFree": "0", "MallocNanoZone": "0"}
 
 
 def unpack_lua(tarball, into):
@@ -3473,10 +3473,10 @@ def fork_costs(name, native):
     twice, a native bench's none), or 2 MiB more written, each
     part's median of three
     runs and its difference from the process alone; and small
-    allocations under the allocator fwe runs under (`MallocZeroOnFree=0`:
-    libmalloc's magazine malloc, with its nano zone, whose fork handler
-    unprotects the zone and protects it again), and under it without the
-    nano zone (`MallocNanoZone=0`). Which of them makes
+    allocations under libmalloc's magazine malloc (`MallocZeroOnFree=0`),
+    with its nano zone, whose fork handler unprotects the zone and
+    protects it again, and under the allocator fwe runs under, that one
+    without the nano zone (`HOST_ALLOCATOR_ENV`). Which of them makes
     an fwe child's start and end cost more than a native one's, macOS's
     work in its fork and in its teardown. For reading only: a failure is
     said and the run goes on."""
@@ -3484,11 +3484,10 @@ def fork_costs(name, native):
     loads = (("alone", []), ("8 GiB shared", ["shm", "8"]), ("124 TiB reserved", ["reserve", "124"]),
              ("64 regions", ["regions", "64"]), ("64 descriptors", ["fds", "64"]),
              ("64 small allocations", ["malloc", "64"]), ("2 MiB written", ["dirty", "2"]))
-    fwes = {"MallocZeroOnFree": "0"}
     loads = [(load, words, {}) for load, words in loads] + [
-        ("64 small allocations, fwe's allocator", ["malloc", "64"], fwes),
-        ("64 small allocations, fwe's allocator without its nano zone", ["malloc", "64"],
-         dict(fwes, MallocNanoZone="0"))]
+        ("64 small allocations, magazine malloc with its nano zone", ["malloc", "64"],
+         {"MallocZeroOnFree": "0"}),
+        ("64 small allocations, fwe's allocator", ["malloc", "64"], HOST_ALLOCATOR_ENV)]
     got = {}
     for load, words, env in loads:
         runs = []
