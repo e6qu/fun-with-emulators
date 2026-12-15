@@ -3467,7 +3467,8 @@ def fork_costs(name, native):
     """What each part of what an fwe process holds costs a fork natively
     (`native`, `bench forkparts` with a load taken on first): the native
     process alone, then with fwe's shared memory (its file stores' arenas,
-    8 GiB), its room (124 TiB reserved, no access), 64 regions more, 64
+    8 GiB), its room (124 TiB reserved, no access; and the same shared
+    with the child or not passed to it), 64 regions more, 64
     descriptors more, small allocations (`malloc`'s smallest blocks: an
     fwe child's fork handlers in the host's libraries call `mprotect`
     twice, a native bench's none), or 2 MiB more written, each
@@ -3482,6 +3483,8 @@ def fork_costs(name, native):
     said and the run goes on."""
     parts = ("the parent's fork call", "the child's start", "its end and reaping", "the whole")
     loads = (("alone", []), ("8 GiB shared", ["shm", "8"]), ("124 TiB reserved", ["reserve", "124"]),
+             ("124 TiB reserved, shared with the child", ["reserve-shared", "124"]),
+             ("124 TiB reserved, not passed to the child", ["reserve-unpassed", "124"]),
              ("64 regions", ["regions", "64"]), ("64 descriptors", ["fds", "64"]),
              ("64 small allocations", ["malloc", "64"]), ("2 MiB written", ["dirty", "2"]))
     fwes = {"MallocZeroOnFree": "0"}

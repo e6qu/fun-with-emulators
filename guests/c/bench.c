@@ -21,7 +21,9 @@
  *                        and a child's end tears down: shm (a shared
  *                        memory object of K GiB mapped whole, a page of it
  *                        written), reserve (macOS: K TiB reserved, no
- *                        access, as fwe holds its room),
+ *                        access, as fwe holds its room; reserve-shared
+ *                        and reserve-unpassed the same, shared with the
+ *                        child or not passed to it),
  *                        regions (K regions apart, each a page written),
  *                        fds (K more descriptors), malloc (K blocks of
  *                        16 bytes allocated) or dirty (K MiB of private
@@ -1171,16 +1173,28 @@ static int fork_load(char **load, int count) {
                 return 1;
             }
             p[0] = 1;
-        } else if (strcmp(load[i], "reserve") == 0) {
+        } else if (strncmp(load[i], "reserve", 7) == 0) {
 #ifdef __APPLE__
             /* As fwe holds its room: no access, and none ever (the host
              * spends time on a fork and an end in proportion to the size
-             * of what can be made accessible), in pieces of 16 TiB. */
+             * of what can be made accessible), in pieces of 16 TiB;
+             * copied into a child (reserve), shared with it
+             * (reserve-shared) or not passed to it (reserve-unpassed). */
+            vm_inherit_t inherit;
+            if (strcmp(load[i], "reserve") == 0) {
+                inherit = VM_INHERIT_COPY;
+            } else if (strcmp(load[i], "reserve-shared") == 0) {
+                inherit = VM_INHERIT_SHARE;
+            } else if (strcmp(load[i], "reserve-unpassed") == 0) {
+                inherit = VM_INHERIT_NONE;
+            } else {
+                return 1;
+            }
             for (long left = k; left > 0; left -= 16) {
                 mach_vm_address_t at = 0;
                 if (mach_vm_map(mach_task_self(), &at, (mach_vm_size_t)(left < 16 ? left : 16) << 40,
                                 0, VM_FLAGS_ANYWHERE, 0, 0, 0, VM_PROT_NONE, VM_PROT_NONE,
-                                VM_INHERIT_DEFAULT) != KERN_SUCCESS) {
+                                inherit) != KERN_SUCCESS) {
                     return 1;
                 }
             }
