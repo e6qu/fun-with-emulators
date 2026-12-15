@@ -151,23 +151,26 @@ static HOST_UNIX: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 static HOST_MACH: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 /// Of each number's longest call: the nanoseconds its thread ran on a
 /// CPU, the nanoseconds the process's threads were runnable but not
-/// running meanwhile, and the host's context switches of the process
-/// meanwhile. One that took long but ran little was off the CPU: in a
-/// host wait, or preempted, which its runnable time tells apart (of a
+/// running meanwhile, the nanoseconds its other threads (fwe's own among
+/// them) ran on a CPU meanwhile, and the host's context switches of the
+/// process meanwhile. One that took long but ran little was off the CPU:
+/// in a host wait, or preempted, which its runnable time tells apart (of a
 /// process with one thread: the whole of it when preempted, none in a
-/// wait).
+/// wait); its process's other threads' time tells whether they held the
+/// processors it waited for.
 static CALL_MAX_CPU_NS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 static CALL_MAX_RUNNABLE_NS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+static CALL_MAX_OTHERS_NS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 static CALL_MAX_SWITCHES: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 
 /// A guest system call's start ([`guest_call_began`]): when, the host's
 /// counts of the process's calls and context switches then, its thread's
-/// time on a CPU, and the process's time runnable.
+/// time on a CPU, and the process's times runnable and on a CPU.
 pub struct CallStart {
     at: Instant,
     host: (u64, u64, u64),
     cpu: u64,
-    runnable: u64,
+    usage: (u64, u64),
 }
 
 /// The start of a guest system call's run, if [`on`].
@@ -175,9 +178,9 @@ pub struct CallStart {
 pub fn guest_call_began() -> Option<CallStart> {
     on().then(|| {
         // (Read before the host's counts are, so they leave it out.)
-        let runnable = runnable_ns();
+        let usage = usage_ns();
         let cpu = thread_cpu_ns();
-        CallStart { host: host_calls(), at: Instant::now(), cpu, runnable }
+        CallStart { host: host_calls(), at: Instant::now(), cpu, usage }
     })
 }
 
@@ -189,13 +192,16 @@ pub fn guest_call_done(nr: u64, began: Option<CallStart>) {
         let ns = b.at.elapsed().as_nanos() as u64;
         let (unix, mach, switches) = host_calls();
         let cpu = thread_cpu_ns().saturating_sub(b.cpu);
-        let runnable = runnable_ns().saturating_sub(b.runnable);
+        let (runnable, task_cpu) = usage_ns();
+        let runnable = runnable.saturating_sub(b.usage.0);
+        let others = task_cpu.saturating_sub(b.usage.1).saturating_sub(cpu);
         let i = (nr as usize).min(HOST_UNIX.len() - 1);
         CALLS[i].fetch_add(1, Relaxed);
         CALL_NS[i].fetch_add(ns, Relaxed);
         if CALL_MAX_NS[i].fetch_max(ns, Relaxed) < ns {
             CALL_MAX_CPU_NS[i].store(cpu, Relaxed);
             CALL_MAX_RUNNABLE_NS[i].store(runnable, Relaxed);
+            CALL_MAX_OTHERS_NS[i].store(others, Relaxed);
             CALL_MAX_SWITCHES[i].store(switches.saturating_sub(b.host.2), Relaxed);
         }
         HOST_UNIX[i].fetch_add(unix.saturating_sub(b.host.0), Relaxed);
@@ -213,13 +219,16 @@ fn thread_cpu_ns() -> u64 {
 }
 
 /// The time this process's threads have been runnable but not running so
-/// far, in nanoseconds (`proc_pid_rusage`'s `ri_runnable_time`, in Mach
-/// absolute time units); 0 if the host does not say.
-fn runnable_ns() -> u64 {
+/// far, and the time they have run on a CPU, in nanoseconds
+/// (`proc_pid_rusage`'s `ri_runnable_time`, and `ri_user_time` and
+/// `ri_system_time`, in Mach absolute time units); 0 if the host does not
+/// say.
+fn usage_ns() -> (u64, u64) {
     #[cfg(target_os = "macos")]
     {
         /// `struct rusage_info_v4` (`<sys/resource.h>`): 16 bytes of UUID,
-        /// then 35 64-bit fields, `ri_runnable_time` the last.
+        /// then 35 64-bit fields, `ri_user_time` and `ri_system_time`
+        /// first, `ri_runnable_time` the last.
         #[repr(C)]
         struct RusageV4 {
             uuid: [u8; 16],
@@ -232,10 +241,14 @@ fn runnable_ns() -> u64 {
         let ok = unsafe {
             libc::proc_pid_rusage(libc::getpid(), RUSAGE_INFO_V4, (&mut r as *mut RusageV4).cast())
         } == 0;
-        if ok { crate::procpid::mach_to_ns(r.fields[34]) } else { 0 }
+        if !ok {
+            return (0, 0);
+        }
+        let ns = crate::procpid::mach_to_ns;
+        (ns(r.fields[34]), ns(r.fields[0]) + ns(r.fields[1]))
     }
     #[cfg(not(target_os = "macos"))]
-    0
+    (0, 0)
 }
 
 /// The host's counts of this process's Unix system calls, Mach traps and
@@ -450,10 +463,12 @@ pub fn calls_and_signals() -> String {
         .take(6)
         .map(|&(i, _, _, max)| {
             format!(
-                "{i}: {} us ({} us on a CPU, {} us runnable, {} context switches)",
+                "{i}: {} us ({} us on a CPU, {} us runnable, {} us of its process's other \
+                 threads on a CPU, {} context switches)",
                 max / 1000,
                 CALL_MAX_CPU_NS[i].load(Relaxed) / 1000,
                 CALL_MAX_RUNNABLE_NS[i].load(Relaxed) / 1000,
+                CALL_MAX_OTHERS_NS[i].load(Relaxed) / 1000,
                 CALL_MAX_SWITCHES[i].load(Relaxed)
             )
         })
