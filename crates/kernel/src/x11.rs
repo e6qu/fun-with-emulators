@@ -415,7 +415,7 @@ struct Conn {
 static CONNS: crate::sockstate::Followed<Conn> = crate::sockstate::Followed::new();
 
 /// MIT-SHM's request number at each server (by socket), if it takes
-/// descriptors (1.2); asked once.
+/// descriptors (1.2), as each answered.
 static SHM: Mutex<Option<HashMap<Vec<u8>, Option<u8>>>> = Mutex::new(None);
 
 /// Socket `fd` is now connected to the host display's socket `socket`.
@@ -595,24 +595,34 @@ fn send_all(fd: i32, data: &[u8], pass: Option<i32>) -> bool {
 }
 
 /// MIT-SHM's request number at the server at `socket`, if it takes
-/// descriptors, asked once with authorization `auth`.
+/// descriptors, asked with authorization `auth` until the server answers.
 fn shm_major(socket: &[u8], auth: &(Vec<u8>, Vec<u8>)) -> Option<u8> {
-    let mut known = SHM.lock().unwrap_or_else(|e| e.into_inner());
-    *known
+    let known =
+        SHM.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(socket).copied());
+    if let Some(known) = known {
+        return known;
+    }
+    // Asked without the lock, which other threads' requests take: a busy
+    // server takes its time. Only the server's answer is kept; a
+    // connection that failed is asked again by the next request.
+    let answer = query_shm(socket, auth).ok()?;
+    SHM.lock()
+        .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(HashMap::new)
-        .entry(socket.to_vec())
-        .or_insert_with(|| query_shm(socket, auth))
+        .insert(socket.to_vec(), answer);
+    answer
 }
 
 /// Ask the server at `socket`, on a connection of fwe's with the client's
 /// authorization, for MIT-SHM's request number, if its version is 1.2 or
-/// later (it takes descriptors).
-fn query_shm(socket: &[u8], auth: &(Vec<u8>, Vec<u8>)) -> Option<u8> {
+/// later (it takes descriptors): `Err` if the connection failed before
+/// the server answered. The server answers or closes the connection, so
+/// the reads wait as long as it takes.
+fn query_shm(socket: &[u8], auth: &(Vec<u8>, Vec<u8>)) -> Result<Option<u8>, ()> {
     use std::io::{Read, Write};
     use std::os::unix::ffi::OsStrExt;
     let path = std::path::Path::new(std::ffi::OsStr::from_bytes(socket));
-    let mut s = std::os::unix::net::UnixStream::connect(path).ok()?;
-    s.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok()?;
+    let mut s = std::os::unix::net::UnixStream::connect(path).map_err(drop)?;
     let (name, data) = auth;
     let mut setup = vec![b'l', 0, 11, 0, 0, 0];
     setup.extend((name.len() as u16).to_le_bytes());
@@ -631,30 +641,30 @@ fn query_shm(socket: &[u8], auth: &(Vec<u8>, Vec<u8>)) -> Option<u8> {
     q.extend([0, 0]);
     q.extend(ext);
     q.resize(pad4(q.len()), 0);
-    s.write_all(&setup).ok()?;
-    s.write_all(&q).ok()?;
+    s.write_all(&setup).map_err(drop)?;
+    s.write_all(&q).map_err(drop)?;
     let mut head = [0u8; 8];
-    s.read_exact(&mut head).ok()?;
+    s.read_exact(&mut head).map_err(drop)?;
     if head[0] != 1 {
-        return None;
+        return Ok(None);
     }
     let more = 4 * usize::from(u16::from_le_bytes([head[6], head[7]]));
     let mut rest = vec![0u8; more];
-    s.read_exact(&mut rest).ok()?;
+    s.read_exact(&mut rest).map_err(drop)?;
     let mut reply = [0u8; 32];
-    s.read_exact(&mut reply).ok()?;
+    s.read_exact(&mut reply).map_err(drop)?;
     if reply[0] != 1 || reply[8] == 0 {
-        return None;
+        return Ok(None);
     }
     let major = reply[9];
-    s.write_all(&[major, 0, 1, 0]).ok()?;
-    s.read_exact(&mut reply).ok()?;
+    s.write_all(&[major, 0, 1, 0]).map_err(drop)?;
+    s.read_exact(&mut reply).map_err(drop)?;
     if reply[0] != 1 {
-        return None;
+        return Ok(None);
     }
     let (maj, min) =
         (u16::from_le_bytes([reply[8], reply[9]]), u16::from_le_bytes([reply[10], reply[11]]));
-    (maj > 1 || (maj == 1 && min >= 2)).then_some(major)
+    Ok((maj > 1 || (maj == 1 && min >= 2)).then_some(major))
 }
 
 /// This module's locks a fork holds ([`crate::forklock`]): threads take

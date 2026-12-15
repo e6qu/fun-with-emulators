@@ -1932,24 +1932,7 @@ pub fn zombie_info(pid: HostPid) -> Option<Kinfo> {
 /// Whether host process `p` is alive (not ended, nor a zombie) and the one
 /// that started then.
 pub fn alive(p: Proc) -> bool {
-    host_info_now(p.0).is_some_and(|(start, _, zombie)| start == p.1 && !zombie)
-}
-
-/// [`host_info`] of a process that is there, asked again until the host
-/// tells it (a process being made or ending, on a loaded host, can be
-/// there with its start time not to be read for now, and only its start
-/// time tells it from another given its pid since); `None` once it is
-/// gone.
-pub fn host_info_now(pid: HostPid) -> Option<(u64, i32, bool)> {
-    loop {
-        if let Some(i) = host_info(pid) {
-            return Some(i);
-        }
-        if !crate::host::probe(pid).exists() {
-            return None;
-        }
-        crate::thread::nap_ns(1_000_000);
-    }
+    host_info(p.0).is_some_and(|(start, _, zombie)| start == p.1 && !zombie)
 }
 
 /// [`alive`] of a process kept as bare numbers (a pid and a start time)
@@ -1958,7 +1941,8 @@ pub fn alive_kept((pid, start): (i32, u64)) -> bool {
     HostPid::new(pid).is_some_and(|p| alive((p, start)))
 }
 
-/// Host process `pid`'s start time, parent and whether it is a zombie.
+/// Host process `pid`'s start time, parent and whether it is a zombie;
+/// `None` once it is gone (only then).
 pub fn host_info(pid: HostPid) -> Option<(u64, i32, bool)> {
     #[cfg(target_os = "macos")]
     {
@@ -1991,20 +1975,26 @@ pub fn host_info(pid: HostPid) -> Option<(u64, i32, bool)> {
         }
         // The host tells nothing that way of a zombie, nor of a process
         // still ending (its descriptors not yet closed, so not gone): its
-        // `kinfo_proc`. Asked again while the host says the process is
-        // there: on a loaded host both looks can fail for a live one,
-        // which would be taken for gone.
-        for _ in 0..8 {
+        // `kinfo_proc`. Asked again for as long as the host says the
+        // process is there: on a loaded host both looks can fail for a live
+        // one (one being made or ending), and `None` is taken for gone, a
+        // lock's holder's taken over, a child's record forgotten.
+        let mut tries = 0u32;
+        loop {
             if let Some(k) = kinfo(pid) {
                 return Some((k.start, k.ppid, k.state == 5));
             }
             if crate::host::probe(pid) == crate::host::Probe::Gone {
                 return None;
             }
-            // SAFETY: a plain host call.
-            unsafe { libc::sched_yield() };
+            if tries < 8 {
+                // SAFETY: a plain host call.
+                unsafe { libc::sched_yield() };
+            } else {
+                crate::procstore::Busy::new().sleep(std::time::Duration::from_millis(1));
+            }
+            tries = tries.saturating_add(1);
         }
-        None
     }
     #[cfg(not(target_os = "macos"))]
     {

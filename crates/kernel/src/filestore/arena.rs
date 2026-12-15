@@ -87,7 +87,7 @@ impl Arena {
         // for.
         // SAFETY: a plain host call on the descriptor.
         unsafe { libc::ftruncate(raw, SIZE as libc::off_t) };
-        let st = crate::procstore::sized(raw).ok_or_else(last)?;
+        let st = crate::procstore::sized(raw, SIZE).ok_or_else(last)?;
         if st.st_uid != crate::host::euid() {
             return Err(fwe_abi::errno::EACCES);
         }

@@ -292,7 +292,12 @@ impl<T: Data> Record<T> {
             return Err(errno::ENOENT);
         }
         let r = Record::with(dir.to_vec(), id, slot);
-        let copy = r.read_current(None).map_err(|_| errno::ENOENT)?;
+        // A read that changes tore each time is made under the lock, where
+        // none is made (as [`Record::open_or_make`] reads).
+        let copy = match r.read_current(None) {
+            Ok(copy) => copy,
+            Err(_) => r.with_lock(|_| r.read_current(None)).map_err(|_| errno::ENOENT)?,
+        };
         *r.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(copy);
         Ok(r)
     }
@@ -526,14 +531,29 @@ impl<T: Data> Record<T> {
         {
             return c.data.clone();
         }
-        match self.read_current(cache.as_ref()) {
+        if let Ok(fresh) = self.read_current(cache.as_ref()) {
+            let data = fresh.data.clone();
+            *cache = Some(fresh);
+            return data;
+        }
+        // Torn by changes each time it was read: read under the lock, where
+        // none is made, the copy let go first (a change takes the lock,
+        // then the copy).
+        let held = cache.take();
+        drop(cache);
+        let fresh = self.with_lock(|_| self.read_current(held.as_ref()));
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        match fresh {
             Ok(fresh) => {
                 let data = fresh.data.clone();
                 *cache = Some(fresh);
                 data
             }
-            // Torn by changes each time it was read: the copy as it was.
-            Err(_) => cache.as_ref().map_or_else(|| Arc::new(T::default()), |c| c.data.clone()),
+            Err(_) => {
+                let data = held.as_ref().map_or_else(|| Arc::new(T::default()), |c| c.data.clone());
+                *cache = held;
+                data
+            }
         }
     }
 

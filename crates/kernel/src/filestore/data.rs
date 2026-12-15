@@ -150,8 +150,28 @@ fn object(id: u64, k: u32, read_only: bool, make: bool) -> Result<Option<OwnedFd
         if fd >= 0 {
             // SAFETY: the descriptor just opened, owned from here on.
             let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-            // Another process making it at once sizes it: waited for.
-            crate::procstore::sized(fd.as_raw_fd()).ok_or_else(last)?;
+            // Another process making it at once sizes it: waited for (and
+            // sized here if it ended first, through a descriptor that
+            // writes).
+            // SAFETY: zeroed bytes are a valid `stat`.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: a valid out-parameter.
+            if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0 && st.st_size != 0 {
+                return Ok(Some(fd));
+            }
+            let writes = if read_only {
+                // SAFETY: a NUL-terminated name.
+                let w = unsafe { libc::shm_open(n.as_ptr(), libc::O_RDWR, 0) };
+                if w < 0 {
+                    return Err(last());
+                }
+                // SAFETY: the descriptor just opened, owned from here on.
+                Some(unsafe { OwnedFd::from_raw_fd(w) })
+            } else {
+                None
+            };
+            let sizing = writes.as_ref().unwrap_or(&fd).as_raw_fd();
+            crate::procstore::sized(sizing, extent(id, k).1 as usize).ok_or_else(last)?;
             return Ok(Some(fd));
         }
         let e = crate::host::last_errno();

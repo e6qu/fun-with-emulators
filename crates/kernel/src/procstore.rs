@@ -352,7 +352,7 @@ fn map() -> Result<Store, String> {
         // (macOS refuses to change it after, so a failure here is one made
         // already, which the size below checks).
         libc::ftruncate(fd, SIZE as libc::off_t);
-        let Some(st) = sized(fd) else {
+        let Some(st) = sized(fd, SIZE) else {
             libc::close(fd);
             return Err(err("looking at"));
         };
@@ -378,27 +378,36 @@ fn map() -> Result<Store, String> {
     }
 }
 
-/// The metadata of the shared memory object open as `fd`, once it has a
-/// size: another process making it at once sizes it, and its size is 0
-/// until that process's `ftruncate` is done (this one's is refused
-/// meanwhile). `None` if it cannot be looked at.
+/// The metadata of the shared memory object open (for writing) as `fd`,
+/// once it has a size: another process making it at once sizes it, and
+/// its size is 0 until that process's `ftruncate` is done (this one's is
+/// refused meanwhile). Waited for however long a busy host keeps that
+/// process from it; after a while sized here to `len`, which a maker that
+/// ended before it sized the object leaves to whoever opens it next (the
+/// maker's size, refused if the maker's came first). `None` if it cannot
+/// be looked at.
 // Its sleep is unmarked: the store it is sized for might be this process's,
 // which a busy mark is kept in.
 #[allow(clippy::disallowed_methods)]
-pub(crate) fn sized(fd: i32) -> Option<libc::stat> {
+pub(crate) fn sized(fd: i32, len: usize) -> Option<libc::stat> {
     // SAFETY: zeroed bytes are a valid `stat`.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    for _ in 0..1000 {
+    let mut tries = 0u32;
+    loop {
         // SAFETY: a valid out-parameter.
         if unsafe { libc::fstat(fd, &mut st) } != 0 {
             return None;
         }
         if st.st_size != 0 {
-            break;
+            return Some(st);
         }
+        if tries >= 100 {
+            // SAFETY: a plain host call on the caller's descriptor.
+            unsafe { libc::ftruncate(fd, len as libc::off_t) };
+        }
+        tries = tries.saturating_add(1);
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    Some(st)
 }
 
 /// The store, mapped on first use. fwe cannot run without it (no process

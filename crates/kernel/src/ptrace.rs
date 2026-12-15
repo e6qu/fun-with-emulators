@@ -383,7 +383,7 @@ fn link(id: i32, proc: i32, tracer: i32) -> Result<Page, i32> {
     let start = if tracer == me() {
         crate::procreg::own_start()
     } else {
-        HostPid::new(tracer).and_then(crate::procreg::host_info_now).map(|i| i.0)
+        HostPid::new(tracer).and_then(crate::procreg::host_info).map(|i| i.0)
     };
     // Its words set as the page is made, under the pages' lock: a tracer
     // freeing the mailbox a past tracee of this pid left it
