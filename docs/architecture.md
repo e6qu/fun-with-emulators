@@ -707,8 +707,13 @@ a page past it.
   the whole room.
 - **The window** is the only free space below the top. The host places
   there what it maps anywhere (fwe's views of files, its code cache,
-  thread stacks, `malloc`'s regions). fwe's translation tables take their
-  fixed places first.
+  thread stacks, `malloc`'s regions), from its bottom up. fwe's
+  translation tables take their fixed places first, and the
+  `rt_sigreturn` trampoline its page below fwe's page at the end
+  (`room::TRAMPOLINE`), the same in every fwe: a process that moves into
+  a fresh fwe maps it back there, where nothing is yet. Code stubs are
+  never in the window, whose bottom a fresh fwe's own first mappings
+  take.
 - **fwe's page at the window's end** (`room::ANCHOR`, 4 TiB), beside
   which the guest's mappings that fwe places start, keeps their last-level
   host page table (32 MiB of addresses) alive, as a Linux program's vDSO
@@ -2652,19 +2657,19 @@ that never opens the GPU costs what any fork costs.
   pending for it), every host signal blocked, so one sent meanwhile stays
   pending across the exec.
 - **Memory.** Every region of the guest's room but the room's own
-  reservations, and fwe's stubs in the host's window, becomes a Mach
-  memory entry of the region's most protection: copy-on-write for
-  private memory, the memory itself for shared (an entry that shares asks
-  for no more than the region's protection then). macOS refuses shared
-  memory writable and executable at once, so a shared region whose most
-  is both keeps, of the two, what it has now (writable, if it has
-  neither). No port name survives an exec, so a keeper holds them: an fwe
-  process the moving one starts (a grandchild, detached, so no `wait` of
-  the program's reaps it; the `SIGCHLD` of the process between them is
-  dropped by pid). The new image finds the keeper through a registered
-  port (`mach_ports_register`, which an exec keeps; the bootstrap port
-  stays the real one, which `libxpc` reads before `main`) and maps each
-  entry back at its address. No page is copied.
+  reservations, and the `rt_sigreturn` trampoline in the host's window,
+  becomes a Mach memory entry of the region's most protection:
+  copy-on-write for private memory, the memory itself for shared (an entry
+  that shares asks for no more than the region's protection then). macOS
+  refuses shared memory writable and executable at once, so a shared
+  region whose most is both keeps, of the two, what it has now (writable,
+  if it has neither). No port name survives an exec, so a keeper holds
+  them: an fwe process the moving one starts (a grandchild, detached, so
+  no `wait` of the program's reaps it; the `SIGCHLD` of the process
+  between them is dropped by pid). The new image finds the keeper through
+  a registered port (`mach_ports_register`, which an exec keeps; the
+  bootstrap port stays the real one, which `libxpc` reads before `main`)
+  and maps each entry back at its address. No page is copied.
 - **The new image's own mappings.** The room starts past the band a
   fresh process's start-up mappings fall in (its image at 4 GiB and a
   slide, the dynamic loader, `malloc`'s first regions, the main stack:

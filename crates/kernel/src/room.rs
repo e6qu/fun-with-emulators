@@ -92,9 +92,22 @@ pub const TOP: u64 = (1 << 40) + (1 << 32);
 
 /// The end of the host's window, `[TOP, HOST_END)`: almost 3 TiB of address
 /// space for what the host maps anywhere (fwe's views of files, its code,
-/// its libraries' memory), and last a page of fwe's own ([`ANCHOR`]). The
-/// guest's mappings fwe places go above it ([`place`]).
+/// its libraries' memory), and last two pages of fwe's own
+/// ([`TRAMPOLINE`], [`ANCHOR`]). The guest's mappings fwe places go above
+/// it ([`place`]).
 pub const HOST_END: u64 = ANCHOR + ANCHOR_LEN;
+
+/// The page of fwe's signal-return trampoline, below the anchor: the same
+/// place in every image of fwe, which the host, placing from the window's
+/// bottom up, has not reached. A process that moves into a fresh fwe maps
+/// it back there, where nothing is yet; at the window's bottom, the fresh
+/// image's own first mappings would be in its way.
+pub const TRAMPOLINE: u64 = ANCHOR - ANCHOR_LEN;
+
+/// Whether any of `[host, host + len)` is in the host's window.
+pub fn in_window(host: u64, len: u64) -> bool {
+    host < HOST_END && host.saturating_add(len) > TOP
+}
 
 /// A page of fwe's, 4 TiB up, at the end of the host's window: the guest's
 /// mappings fwe places fill upwards from beside it ([`hold`] maps it,
@@ -420,8 +433,8 @@ pub fn hold() {
     // host's window stays the only free space it has; an image that
     // replaces this one (a move, an exec) finds them free. Held last, once
     // the lists above are made and let go: what they took in the band
-    // left no hole there for a later mapping of fwe's (the signal return's
-    // trampoline) to land in, where a move would not take it along.
+    // left no hole there for a later mapping of fwe's to land in, where a
+    // move would not take it along.
     let mut at = BOTTOM;
     while at < START_BAND_END {
         let next = crate::mm::region::query(at);

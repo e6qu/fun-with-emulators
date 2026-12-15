@@ -1473,7 +1473,12 @@ fn find_region(
     let candidates = (0..steps).flat_map(|k| {
         [after.checked_add(k * PLACEMENT_STEP), before.checked_sub(k * PLACEMENT_STEP)]
     });
-    for r in candidates.flatten().filter(|&r| r != 0 && reachable(r)) {
+    // Never in the host's window, whose bottom the host maps from: there a
+    // move into a fresh fwe would find the fresh image's own mappings in
+    // the way (code in reach of the window, a program moved up to 1 TiB,
+    // finds room below it).
+    let candidates = candidates.flatten().filter(|&r| !fwe_kernel::room::in_window(r, size));
+    for r in candidates.filter(|&r| r != 0 && reachable(r)) {
         match reserve_fixed(r, size, fwe_kernel::host::Kept::Filled) {
             Ok(()) => {
                 fwe_kernel::mm::track(r, size);
@@ -1483,7 +1488,7 @@ fn find_region(
         }
     }
     // The first place free near the code: the guest's room's, where it is
-    // held (the host's window is out of every guest code's reach).
+    // held (never in the host's window).
     for hint in [after, before] {
         let p = if fwe_kernel::room::held() {
             match fwe_kernel::room::place(hint, size, fwe_kernel::mm::host_page_size()) {

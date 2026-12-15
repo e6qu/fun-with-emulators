@@ -1252,16 +1252,20 @@ const MOVZ_X8_139: u32 = 0xd280_1168;
 /// says without a host signal ([`gate`]). The page is fwe's, outliving
 /// the program's memory across `execve`, and carries the memory tag of
 /// fwe's stubs, so a move into a fresh fwe takes it along and points its
-/// stub at the new gate ([`moving`]).
+/// stub at the new gate ([`moving`]). It is at its own place in the
+/// host's window ([`fwe_kernel::room::TRAMPOLINE`]), which the fresh
+/// image keeps free for it.
 ///
 /// The layout: the `movz`, the site (a branch to the stub), fwe's trap
 /// where the stub's branch back leads (never taken: the call goes on
 /// where the frame says), and the stub, 8-byte aligned for its literal.
 fn make_sigreturn_trampoline(page: u64) -> Result<u64, Error> {
-    // SAFETY: a fresh writable mapping, tagged as fwe's stubs on macOS.
+    let at = fwe_kernel::room::TRAMPOLINE;
+    // SAFETY: a fresh writable mapping, tagged as fwe's stubs on macOS;
+    // the address is a hint, kept only if the host gives that place.
     let p = unsafe {
         libc::mmap(
-            std::ptr::null_mut(),
+            at as *mut libc::c_void,
             page as usize,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_PRIVATE | libc::MAP_ANON,
@@ -1271,6 +1275,14 @@ fn make_sigreturn_trampoline(page: u64) -> Result<u64, Error> {
     };
     if p == libc::MAP_FAILED {
         return Err(Error::Load(loader::LoadError::Map(std::io::Error::last_os_error())));
+    }
+    if p as u64 != at {
+        // SAFETY: the mapping just made, which nothing uses.
+        unsafe { fwe_kernel::room::unmap(p as u64, page) };
+        return Err(Error::Load(loader::LoadError::Map(std::io::Error::other(format!(
+            "the signal return's trampoline's place {at:#x} is taken (the host gave {:#x})",
+            p as u64
+        )))));
     }
     let addr = p as u64;
     let words = sigreturn_trampoline(addr, syscall_gate(), slots());

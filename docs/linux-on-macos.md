@@ -1021,11 +1021,13 @@ flowchart TB
 ```
 
 - **The host's window** holds fwe's own memory and the host libraries'
-  (heaps, file store views, code cache, signal stacks, the
-  `rt_sigreturn` trampoline), and ends with a page of fwe's at 4 TiB that
-  keeps the page table of the guest's first mappings, beside it, as a
-  Linux program's vDSO does
-  ([architecture.md](architecture.md#the-guests-room)).
+  (heaps, file store views, code cache, signal stacks), and ends with
+  two pages of fwe's: the `rt_sigreturn` trampoline's, at the same place
+  in every fwe so a process that moves into a fresh fwe finds it free,
+  and one at 4 TiB that keeps the page table of the guest's first
+  mappings, beside it, as a Linux program's vDSO does
+  ([architecture.md](architecture.md#the-guests-room)). Code stubs are
+  never in the window.
 - **The image:** a PIE has free room below it; the stub arena holds the
   code stubs within the 128 MiB branch range; the break reserves up to
   1 GiB after the image and stubs; the stack is `RLIMIT_STACK` (128 KiB
