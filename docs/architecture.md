@@ -721,9 +721,9 @@ a page past it.
 - **What the host keeps** is fixed as the backend starts (`room::kept`):
   below the floor, the window, what it had mapped (fwe's image, the
   shared cache, macOS's range from 63 GiB and its GPU
-  carveout, `malloc`'s nano region at 96 TiB where there is one), and
-  whatever lies past the highest address the host maps.
-  `/proc/<pid>/maps` lists all of it as inaccessible anonymous mappings.
+  carveout, `malloc`'s nano region at 96 TiB), and whatever lies past the
+  highest address the host maps. `/proc/<pid>/maps` lists all of it as
+  inaccessible anonymous mappings.
 - **Every other address is the guest's for good:** what a program finds
   free in its listing, or in another process's (gVisor's Sentry, for its
   stub processes), it can map.

@@ -22,9 +22,8 @@
 //! fixed as the backend starts, and `/proc/<pid>/maps` lists it: below
 //! [`floor`], the window (fwe's translation tables among what is there),
 //! what the host had mapped before (fwe's image, the dynamic loader, the
-//! shared cache, the range macOS keeps from 63 GiB, and in a process
-//! started without [`HOST_ALLOCATOR_ENV`] `malloc`'s nano region at
-//! 96 TiB), and
+//! shared cache, the range macOS keeps from 63 GiB, `malloc`'s nano region
+//! at 96 TiB), and
 //! what lies past the highest address the host maps. Everything else is
 //! the guest's, and stays so: a range a program finds free there, it can
 //! map, now or later.
@@ -156,8 +155,7 @@ pub fn the_hosts_before(host: u64, len: u64) -> bool {
 /// for itself while the room is held, merged, as host addresses: below
 /// [`floor`], the host's window, what it had mapped as the room was taken
 /// (fwe's image, the shared cache, the range macOS
-/// keeps in every process from 63 GiB, `malloc`'s nano region where it has
-/// one), and what
+/// keeps in every process from 63 GiB, `malloc`'s nano region), and what
 /// lies past the highest address it maps, up to the guest's top. fwe maps
 /// nothing of the guest's there, as Linux maps nothing over a mapping a
 /// program cannot remove, so a guest's `/proc/<pid>/maps` lists them,
@@ -348,24 +346,18 @@ mod mach {
 #[cfg(target_os = "macos")]
 pub const ALLOCATOR_BAND: (u64, u64) = (16 << 30, 63 << 30);
 
-/// The environment entries fwe's processes start with, first in their
-/// environment, in this order. Under the first, macOS's allocator is the
-/// one macOS 15 has (libmalloc runs xzone malloc only under its default
-/// zero-on-free policy, which `MallocZeroOnFree=0` turns off), which
-/// reserves nothing in [`ALLOCATOR_BAND`]; freed memory of fwe's own is
-/// then not cleared. Under the second, that allocator has no nano zone
-/// (its blocks of up to 256 bytes come from its tiny zone): the nano
-/// zone's fork handlers unprotect it and protect it again in every fork,
-/// and the host's teardown of a child takes longer with it, 26 us a fork
-/// in all (the benchmarks' "what each part of an fwe process costs a fork
-/// natively"). The guest's memory is the guest's allocator's, which
-/// neither touches.
+/// The environment entry fwe's processes start with: under it macOS's
+/// allocator is the one macOS 15 has (libmalloc runs xzone malloc only
+/// under its default zero-on-free policy, which `MallocZeroOnFree=0`
+/// turns off), which reserves nothing in [`ALLOCATOR_BAND`]. Freed memory
+/// of fwe's own is then not cleared; the guest's memory is the guest's
+/// allocator's, which this does not touch.
 #[cfg(target_os = "macos")]
-pub const HOST_ALLOCATOR_ENV: [&str; 2] = ["MallocZeroOnFree=0", "MallocNanoZone=0"];
+pub const HOST_ALLOCATOR_ENV: &str = "MallocZeroOnFree=0";
 
 /// Whether the host has anything mapped in [`ALLOCATOR_BAND`]: as a
 /// process starts, before it maps anything itself, macOS's allocator's
-/// reservation ([`HOST_ALLOCATOR_ENV`]'s first entry keeps it out).
+/// reservation ([`HOST_ALLOCATOR_ENV`] keeps it out).
 #[cfg(target_os = "macos")]
 pub fn allocator_band_taken() -> bool {
     crate::mm::region::query(ALLOCATOR_BAND.0).is_some_and(|r| r.start < ALLOCATOR_BAND.1)
