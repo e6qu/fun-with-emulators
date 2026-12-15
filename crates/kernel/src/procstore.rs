@@ -1987,9 +1987,25 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(30));
                 libc::ftruncate(fd, 1 << 20);
             });
-            let st = sized(fd).unwrap();
+            // (Its own size, which it would set only after 100 ms, is not
+            // the maker's.)
+            let st = sized(fd, 1 << 14).unwrap();
             other.join().unwrap();
             assert_eq!(st.st_size, 1 << 20);
+            libc::close(fd);
+            libc::shm_unlink(name.as_ptr());
+        }
+    }
+
+    #[test]
+    fn a_store_its_maker_never_sized_is_sized_by_its_opener() {
+        let name = std::ffi::CString::new(format!("/fwe-u{}", std::process::id())).unwrap();
+        // SAFETY: plain host calls on an object of the test's own.
+        unsafe {
+            let fd = libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT, 0o600);
+            assert!(fd >= 0);
+            let st = sized(fd, 1 << 14).unwrap();
+            assert_eq!(st.st_size, 1 << 14);
             libc::close(fd);
             libc::shm_unlink(name.as_ptr());
         }
