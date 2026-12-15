@@ -3432,21 +3432,35 @@ def fork_parts(name, cmd, native):
     its end (fwe's exit, the host's teardown, the parent's wait). For
     reading only: a failure is said and the run goes on."""
     parts = ("the parent's fork call", "the child's start", "its end and reaping", "the whole")
-    runs = {}
+    runs, tails = {}, {}
     for side, c in (("fwe", cmd), ("natively", native)):
-        runs[side] = []
+        runs[side], tails[side] = [], []
         for _ in range(3):
             r = subprocess.run(c, capture_output=True, text=True, errors="replace", timeout=300)
-            got = r.stdout.split()
-            if r.returncode != 0 or len(got) != len(parts):
+            lines = r.stdout.splitlines()
+            got = lines[0].split() if lines else []
+            tail = lines[1].split() if len(lines) > 1 else []
+            if r.returncode != 0 or len(got) != len(parts) or len(tail) != 1 + 4 * len(parts):
                 print(f"{name}: its parts {side} not measured: {r.returncode} "
                       f"{(r.stdout + r.stderr).strip()[-300:]}", file=sys.stderr)
                 return
             runs[side].append([float(x) for x in got])
+            tails[side].append([float(x) for x in tail])
     print(f"{name}: its parts, each run's median of 300 forks, under fwe and natively (us): "
           + "; ".join(f"{part} " + ", ".join(f"{r[i]:.0f}" for r in runs["fwe"]) + " and "
                       + ", ".join(f"{r[i]:.0f}" for r in runs["natively"])
                       for i, part in enumerate(parts)), file=sys.stderr)
+    # The few slow forks a mean holds (the fork row's figure is one), and
+    # the first fork's whole, run by run.
+    print(f"{name}: its parts' tails, each run's mean, 90th and 99th percentiles and longest of "
+          "300 forks, under fwe and natively (us): "
+          + "; ".join(f"{part} " + " and ".join(
+              ", ".join("/".join(f"{t[1 + 4 * i + j]:.0f}" for j in range(4)) for t in tails[side])
+              for side in ("fwe", "natively"))
+              for i, part in enumerate(parts))
+          + "; the first fork's whole " + " and ".join(
+              ", ".join(f"{t[0]:.0f}" for t in tails[side]) for side in ("fwe", "natively")),
+          file=sys.stderr)
 
 
 def fork_costs(name, native):
@@ -3481,7 +3495,8 @@ def fork_costs(name, native):
         for _ in range(3):
             r = subprocess.run(native + ["forkparts", "300"] + words, capture_output=True, text=True,
                                errors="replace", timeout=300, env=dict(os.environ, **env))
-            each = r.stdout.split()
+            lines = r.stdout.splitlines()
+            each = lines[0].split() if lines else []
             if r.returncode != 0 or len(each) != len(parts):
                 print(f"{name}: a fork with {load} not measured: {r.returncode} "
                       f"{(r.stdout + r.stderr).strip()[-300:]}", file=sys.stderr)

@@ -12,7 +12,11 @@
  *                        parent's fork call, the child's start (from the
  *                        call to the child running), its end and reaping
  *                        (from the child running to the parent's waitpid
- *                        returning) and the whole; the process first
+ *                        returning) and the whole, then on a second
+ *                        line the first fork's whole and, for each part,
+ *                        the mean, the 90th and 99th percentiles and the
+ *                        longest (how much of a mean a few slow forks
+ *                        make); the process first
  *                        taking on, for each KIND K, what a fork copies
  *                        and a child's end tears down: shm (a shared
  *                        memory object of K GiB mapped whole, a page of it
@@ -1137,6 +1141,13 @@ static double median(double *v, long n) {
     return v[n / 2];
 }
 
+/* The mean of the N values at V. */
+static double mean(const double *v, long n) {
+    double sum = 0;
+    for (long i = 0; i < n; i++) sum += v[i];
+    return sum / n;
+}
+
 /* What `bench forkparts N KIND K...` takes on before it forks: the KIND K
  * pairs of the COUNT words at LOAD. Whether all were. */
 static int fork_load(char **load, int count) {
@@ -1241,8 +1252,19 @@ static int fork_parts(long n) {
         parts[2 * n + i] = (t2 - *child) / 1e3;
         parts[3 * n + i] = (t2 - t0) / 1e3;
     }
+    double first = parts[3 * n], means[4];
+    for (int k = 0; k < 4; k++) {
+        means[k] = mean(parts + k * n, n);
+    }
     printf("%.1f %.1f %.1f %.1f\n", median(parts, n), median(parts + n, n),
            median(parts + 2 * n, n), median(parts + 3 * n, n));
+    /* Each part sorted by its median above. */
+    printf("%.1f", first);
+    for (int k = 0; k < 4; k++) {
+        double *v = parts + k * n;
+        printf(" %.1f %.1f %.1f %.1f", means[k], v[n * 9 / 10], v[n * 99 / 100], v[n - 1]);
+    }
+    printf("\n");
     return 0;
 }
 
