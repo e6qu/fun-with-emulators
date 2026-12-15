@@ -8,7 +8,7 @@
  * alive, which makes fwe re-execute itself for the execve rather than
  * load the program in place. The second run reports what it finds, and
  * that its environment is the one execve gave it, without the entry an
- * fwe started by fwe starts under (MallocZeroOnFree).
+ * fwe started by fwe starts under (MallocZeroOnFree, MallocNanoZone).
  *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */
@@ -78,8 +78,9 @@ int main(int argc, char **argv) {
     if (argc == 8) {
         int entries = 0;
         for (char **e = environ; *e; e++)
-            entries += strncmp(*e, "MallocZeroOnFree=", 17) == 0;
-        printf("MallocZeroOnFree entries: %d\n", entries);
+            entries += strncmp(*e, "MallocZeroOnFree=", 17) == 0 ||
+                       strncmp(*e, "MallocNanoZone=", 15) == 0;
+        printf("host allocator entries: %d\n", entries);
         int ep = strtol(argv[1], 0, 10), copy = strtol(argv[2], 0, 10);
         int tfd = strtol(argv[3], 0, 10), efd = strtol(argv[4], 0, 10);
         int w = strtol(argv[5], 0, 10), sfd = strtol(argv[6], 0, 10);

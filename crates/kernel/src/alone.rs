@@ -24,7 +24,7 @@ pub fn in_own_process(module: &str, name: &str) -> bool {
     // As fwe's processes start: with the guest's room free of the host
     // allocator's reservation.
     #[cfg(target_os = "macos")]
-    if let Some((k, v)) = crate::room::HOST_ALLOCATOR_ENV.split_once('=') {
+    for (k, v) in crate::room::HOST_ALLOCATOR_ENV.iter().filter_map(|e| e.split_once('=')) {
         test.env(k, v);
     }
     let out = test.stdin(std::process::Stdio::null()).output().expect("the test binary runs");
