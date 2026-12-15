@@ -220,7 +220,7 @@ jobs:
       - run: brew install vulkan-tools glslang spirv-tools
       - run: cargo build --features fwe/inject
       - name: The injection's own tests
-        run: cargo test -p fwe-kernel --features inject --lib inject::
+        run: cargo test -p fwe-kernel --features inject --lib 'inject::'
       - name: Three rounds beside CPU hogs
         run: |
           n=$(sysctl -n hw.ncpu)
