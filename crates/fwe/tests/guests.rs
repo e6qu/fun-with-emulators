@@ -3782,7 +3782,7 @@ fn a_link_to_a_file_fwe_makes_up_is_followed() {
 /// prints the same.
 #[test]
 fn event_descriptors_survive_execve() {
-    let want = "host allocator entries: 0\nafter execve: epoll sees 42, its duplicate 42; timerfd 8 bytes, 1 expiry; \
+    let want = "MallocZeroOnFree entries: 0\nafter execve: epoll sees 42, its duplicate 42; timerfd 8 bytes, 1 expiry; \
                 eventfd 8 bytes, count 5; signalfd 128 bytes, signal 10\n\
                 /proc file: 14 bytes, Name:\texeckeep\n";
     c_guest_prints("execkeep", &[], want);
@@ -4499,7 +4499,7 @@ fn the_low_address_space_is_the_programs() {
         Libc::Musl,
         "lowheap",
         &[],
-        "host allocator entries: 0\nthe program maps below 32 GiB: 0\n\
+        "MallocZeroOnFree entries: 0\nthe program maps below 32 GiB: 0\n\
          so does its fork child: 0\n",
     );
 }

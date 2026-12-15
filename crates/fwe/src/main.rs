@@ -102,21 +102,14 @@ fn main() -> ExitCode {
     fwe_kernel::timing::init();
     fwe_kernel::inject::init();
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // How many of the environment's first entries are fwe's, not the
-    // guest's.
+    // Whether the environment's first entry is fwe's, not the guest's.
     #[cfg(target_os = "macos")]
     let hosts_first = match host_allocator(&mut args) {
-        Ok(given) => {
-            if given {
-                fwe_kernel::room::HOST_ALLOCATOR_ENV.len()
-            } else {
-                0
-            }
-        }
+        Ok(given) => given,
         Err(code) => return code,
     };
     #[cfg(not(target_os = "macos"))]
-    let hosts_first = 0;
+    let hosts_first = false;
     fwe_native::end_on_panic();
     // Until its handler is in place, a wake another process sends would
     // end this one ([`fwe_kernel::host::hold_wake`]).
@@ -584,7 +577,7 @@ fn main() -> ExitCode {
         env
     });
     let mut env: Vec<OsString> = std::env::vars_os()
-        .skip(hosts_first)
+        .skip(usize::from(hosts_first))
         .filter(|(k, _)| options.guest_path || (k != "XAUTHORITY" && k != "PULSE_COOKIE"))
         .map(|(k, v)| {
             use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -641,9 +634,9 @@ fn open_userland(dir: &std::path::Path) -> Result<userland::Userland, String> {
     userland::Userland::open(dir)
 }
 
-/// The option an fwe starting another fwe gives first: the first entries
-/// of the environment are [`fwe_kernel::room::HOST_ALLOCATOR_ENV`]'s,
-/// fwe's, not the guest's.
+/// The option an fwe starting another fwe gives first: the first entry of
+/// the environment is [`fwe_kernel::room::HOST_ALLOCATOR_ENV`], fwe's,
+/// not the guest's.
 #[cfg(target_os = "macos")]
 const HOST_ALLOCATOR: &str = "--host-allocator";
 
@@ -652,11 +645,11 @@ const HOST_ALLOCATOR: &str = "--host-allocator";
 /// reserved part of it at start, fwe re-executes itself under
 /// [`fwe_kernel::room::HOST_ALLOCATOR_ENV`], put first in the environment
 /// and taken out of the guest's. Returns whether the environment's first
-/// entries are fwe's ([`HOST_ALLOCATOR`] given, and taken out of `args`).
+/// entry is fwe's ([`HOST_ALLOCATOR`] given, and taken out of `args`).
 #[cfg(target_os = "macos")]
 fn host_allocator(args: &mut Vec<OsString>) -> Result<bool, ExitCode> {
     use fwe_kernel::room::{HOST_ALLOCATOR_ENV, allocator_band_taken};
-    use std::ffi::{CString, OsStr};
+    use std::ffi::CString;
     use std::os::unix::ffi::OsStringExt;
     let entry = |(k, v): (OsString, OsString)| {
         let mut kv = k;
@@ -666,12 +659,9 @@ fn host_allocator(args: &mut Vec<OsString>) -> Result<bool, ExitCode> {
     };
     if args.first().is_some_and(|a| a == HOST_ALLOCATOR) {
         args.remove(0);
-        let first: Vec<OsString> =
-            std::env::vars_os().take(HOST_ALLOCATOR_ENV.len()).map(entry).collect();
-        if first.iter().map(OsString::as_os_str).ne(HOST_ALLOCATOR_ENV.iter().map(OsStr::new)) {
+        if std::env::vars_os().next().map(entry).as_deref() != Some(HOST_ALLOCATOR_ENV.as_ref()) {
             eprintln!(
-                "fwe: {HOST_ALLOCATOR} without {} first in the environment",
-                HOST_ALLOCATOR_ENV.join(" ")
+                "fwe: {HOST_ALLOCATOR} without {HOST_ALLOCATOR_ENV} first in the environment"
             );
             return Err(ExitCode::from(2));
         }
@@ -683,18 +673,15 @@ fn host_allocator(args: &mut Vec<OsString>) -> Result<bool, ExitCode> {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => {
-            eprintln!("fwe: its own path, to start under {}: {e}", HOST_ALLOCATOR_ENV.join(" "));
+            eprintln!("fwe: its own path, to start under {HOST_ALLOCATOR_ENV}: {e}");
             return Err(ExitCode::from(126));
         }
     };
     let argv0 = std::env::args_os().next().unwrap_or_else(|| exe.clone().into_os_string());
     let argv: Vec<OsString> =
         [argv0, HOST_ALLOCATOR.into()].into_iter().chain(args.iter().cloned()).collect();
-    let env: Vec<OsString> = HOST_ALLOCATOR_ENV
-        .iter()
-        .map(OsString::from)
-        .chain(std::env::vars_os().map(entry))
-        .collect();
+    let env: Vec<OsString> =
+        std::iter::once(HOST_ALLOCATOR_ENV.into()).chain(std::env::vars_os().map(entry)).collect();
     let c = |v: Vec<OsString>| -> Option<Vec<CString>> {
         v.into_iter().map(|s| CString::new(s.into_vec()).ok()).collect()
     };
@@ -713,8 +700,7 @@ fn host_allocator(args: &mut Vec<OsString>) -> Result<bool, ExitCode> {
     // across the call; on success this process is replaced.
     unsafe { libc::execve(cexe.as_ptr(), pargv.as_ptr(), penv.as_ptr()) };
     eprintln!(
-        "fwe: starting again under {}: {}",
-        HOST_ALLOCATOR_ENV.join(" "),
+        "fwe: starting again under {HOST_ALLOCATOR_ENV}: {}",
         std::io::Error::last_os_error()
     );
     Err(ExitCode::from(126))

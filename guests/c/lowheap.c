@@ -8,8 +8,7 @@
  * filesystems are mounted first (in namespaces of the program's own), as
  * a container runtime mounts them, each with fwe's memory for its
  * metadata. The environment is the one the program was given, without
- * the entries fwe's process starts under (MallocZeroOnFree,
- * MallocNanoZone). */
+ * the entry fwe's process starts under (MallocZeroOnFree). */
 typedef unsigned long size_t;
 int printf(const char *format, ...);
 int memfd_create(const char *name, unsigned flags);
@@ -76,8 +75,8 @@ static int starts(const char *s, const char *with) {
 int main(int argc, char **argv, char **envp) {
     int entries = 0;
     for (char **e = envp; *e; e++)
-        entries += starts(*e, "MallocZeroOnFree=") || starts(*e, "MallocNanoZone=");
-    printf("host allocator entries: %d\n", entries);
+        entries += starts(*e, "MallocZeroOnFree=");
+    printf("MallocZeroOnFree entries: %d\n", entries);
     if (unshare(0x10000000 /* CLONE_NEWUSER */ | 0x20000 /* CLONE_NEWNS */) != 0) return 11;
     char dir[] = "/m0";
     for (int i = 0; i < 8; i++) {

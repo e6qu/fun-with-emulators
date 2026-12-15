@@ -702,8 +702,8 @@ pub(crate) fn reexec(
     let path = &target[..];
     let Some(fwe) = FWE_EXE.get() else { return err(errno::ENOEXEC) };
     // The new fwe starts with macOS's allocator out of the guest's room:
-    // under the entries, first in its environment, that it takes out of
-    // the guest's (`fwe_kernel::room::HOST_ALLOCATOR_ENV`).
+    // under the entry, first in its environment, that it takes out of the
+    // guest's (`fwe_kernel::room::HOST_ALLOCATOR_ENV`).
     let mut argv: Vec<Vec<u8>> =
         vec![fwe.as_os_str().as_bytes().to_vec(), b"--host-allocator".to_vec()];
     argv.extend(hv::passed_on());
@@ -777,12 +777,11 @@ pub(crate) fn reexec(
     argv.push(path.to_vec());
     argv.extend(args.iter().skip(1).cloned());
     let cargs: Result<Vec<CString>, _> = argv.into_iter().map(CString::new).collect();
-    let cenv: Result<Vec<CString>, _> = fwe_kernel::room::HOST_ALLOCATOR_ENV
-        .iter()
-        .map(|e| e.as_bytes().to_vec())
-        .chain(env.iter().cloned())
-        .map(CString::new)
-        .collect();
+    let cenv: Result<Vec<CString>, _> =
+        std::iter::once(fwe_kernel::room::HOST_ALLOCATOR_ENV.as_bytes().to_vec())
+            .chain(env.iter().cloned())
+            .map(CString::new)
+            .collect();
     let (Ok(cargs), Ok(cenv)) = (cargs, cenv) else {
         release();
         return err(errno::EINVAL);
