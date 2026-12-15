@@ -488,9 +488,10 @@ pub fn wake(uaddr: u64, count: u32, bits: u32) -> i64 {
     // No slot waiting: nothing to wake, and no key to work out (two looks
     // at the host's regions). A waiter takes its slot before it looks at
     // the word again, so one that comes after this look sees the word the
-    // waker changed.
+    // waker changed. A slot a requeue is moving is a waiter too: it waits
+    // again once moved, and only looks for its wake, not at the word.
     if let Some(t) = table()
-        && !in_use(t).iter().any(|s| st(s.state.load(SeqCst)) == WAITING)
+        && !in_use(t).iter().any(|s| matches!(st(s.state.load(SeqCst)), WAITING | MOVING))
         && !crate::futex::any_private_waiting()
     {
         return 0;
@@ -554,15 +555,53 @@ pub fn group_formed(g: u64) {
 /// `requeue` of the rest to the futex at `uaddr2`: the number woken and
 /// moved.
 pub fn requeue(uaddr: u64, wake_n: u32, requeue_n: u32, uaddr2: u64) -> i64 {
-    let woken = wake(uaddr, wake_n, u32::MAX);
     let (Some(t), Some(from), Some(to)) = (table(), key_of(uaddr), key_of(uaddr2)) else {
-        return woken;
+        return wake(uaddr, wake_n, u32::MAX);
     };
+    // As in [`wake`]: the waker's store to the word is seen before the
+    // slots are looked at.
+    std::sync::atomic::fence(SeqCst);
+    crate::inject::point();
+    // Linux wakes and moves holding both futexes' locks, so no wake of
+    // `uaddr2` comes between: one a woken waiter makes (a lock it took,
+    // let go) finds the waiters moved. Here every slot to be woken or
+    // moved is held first ([`MOVING`]), which a wake that meets it waits
+    // out ([`settled`]); then the oldest are woken, then the rest moved.
     // A waiter sleeps on its slot, not the word: moving it is changing its
-    // key, while it is held so no wake claims it half moved, and in a new
-    // generation, so a wake that saw it on `from` does not claim it after.
-    let moved = claim(t, from, u32::MAX, requeue_n, |s, state| rekey(s, state, to));
-    woken + moved
+    // key, in a new generation, so a wake that saw it on `from` does not
+    // claim it after.
+    let held = std::cell::RefCell::new(Vec::new());
+    claim(t, from, u32::MAX, wake_n.saturating_add(requeue_n), |s, state| {
+        if s.state.compare_exchange(state, with_state(state, MOVING), SeqCst, SeqCst).is_err() {
+            return false;
+        }
+        let i = (s as *const Slot as usize - t.as_ptr() as usize) / size_of::<Slot>();
+        held.borrow_mut().push((i, state));
+        true
+    });
+    let held = held.into_inner();
+    let woken = held.len().min(wake_n as usize);
+    for &(i, state) in &held[..woken] {
+        let s = &t[i];
+        s.state.store(with_state(state, WOKEN), SeqCst);
+        // SAFETY: wakes whoever sleeps on the slot's word; reads nothing.
+        unsafe {
+            __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0)
+        };
+    }
+    for &(i, state) in &held[woken..] {
+        let s = &t[i];
+        s.key[0].store(to[0], SeqCst);
+        s.key[1].store(to[1], SeqCst);
+        s.key[2].store(to[2], SeqCst);
+        s.state.store(next(state, WAITING), SeqCst);
+        // SAFETY: as in [`wake`]: the waiter goes back to sleep on the new
+        // state.
+        unsafe {
+            __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0)
+        };
+    }
+    held.len() as i64
 }
 
 /// Slot `s`'s state once no requeue is moving it ([`MOVING`]), which is

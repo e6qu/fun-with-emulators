@@ -397,10 +397,14 @@ fn forget_wait_pipes() {
 /// that are not the guest's). A wake that came before the call ends it at
 /// once: it is spent only after the poll that saw it.
 pub fn wait_ready_or_woken(fds: &mut [libc::pollfd], ms: i32) -> Result<i32, i32> {
+    // The pipe first, then the look: a signal handled while a thread's
+    // first wait makes its pipe writes no byte to it (it has no slot yet),
+    // and only a look after it sees that signal.
+    let pipe = wait_pipe();
     if wait_ends() {
         return Err(fwe_abi::errno::EINTR);
     }
-    let Some((wake, _)) = wait_pipe() else {
+    let Some((wake, _)) = pipe else {
         // No wake pipe: looked at again each 20 ms.
         return wait_ready(fds, if (0..20).contains(&ms) { ms } else { 20 });
     };

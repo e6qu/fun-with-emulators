@@ -1175,9 +1175,17 @@ impl<P: Platform> Kernel<P> {
         // sent, so it is in the server's queue, and the server, which lives
         // as long as the process, takes it in; another thread's call can
         // have put it at its number meanwhile.
+        // Until then the table lists this process as its holder: another
+        // thread's sync that took the hand-over and could not keep it (the
+        // number closed meanwhile, the bundle come empty) lets it go, and
+        // what this waits for comes no more.
+        let me = me();
+        let listed =
+            || r.get().open.get(&n).is_some_and(|e| e.serial == serial && e.holders.contains(&me));
         let mut a = adopted();
         while !a.iter().any(|(an, s, _)| *an == n && *s == serial)
             && held().get(&n) != Some(&serial)
+            && listed()
         {
             a = ADOPTED_CAME.wait(a).unwrap_or_else(|e| e.into_inner());
         }

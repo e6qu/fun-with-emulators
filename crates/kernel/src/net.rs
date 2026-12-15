@@ -1646,6 +1646,12 @@ struct HeldAccept {
 #[cfg(not(target_os = "linux"))]
 static HELD_ACCEPTS: std::sync::Mutex<Vec<HeldAccept>> = std::sync::Mutex::new(Vec::new());
 
+/// How many connections [`HELD_ACCEPTS`] has taken, counted under
+/// [`HELD_SYNS`] as [`SYN_THREAD`] is told: the thread, which looks at
+/// the held accepts without that lock, waits only if none came since.
+#[cfg(not(target_os = "linux"))]
+static ACCEPTS_HELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Held connections whose SYN passed at last, by the host address of the
 /// connection of fwe's that stands for each in the listener's queue: the
 /// held socket, and fwe's end of the stand-in.
@@ -1724,6 +1730,8 @@ fn syn_at_accept(
     });
     drop(l);
     start_syn_thread();
+    let _syns = HELD_SYNS.lock().unwrap_or_else(|e| e.into_inner());
+    ACCEPTS_HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     SYN_THREAD.notify_all();
     false
 }
@@ -1822,8 +1830,10 @@ fn syn_outcome(fd: i32) -> i64 {
         return err(e);
     }
     let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+    // Waited for through a handled signal: a connection still under way
+    // has no outcome to tell yet.
     // SAFETY: one descriptor of the guest's; the connection under way.
-    unsafe { libc::poll(&mut p, 1, -1) };
+    while unsafe { libc::poll(&mut p, 1, -1) } < 0 && crate::host::last_errno().is(libc::EINTR) {}
     let mut so_error: libc::c_int = 0;
     let mut len = 4 as libc::socklen_t;
     // SAFETY: a valid out-parameter of its length.
@@ -1902,9 +1912,15 @@ fn syn_thread() {
             l[i].next += 1;
             i += 1;
         }
+        // A connection held as the accepts are looked at below is told
+        // after the look: looked at again rather than waited past.
+        let seen = ACCEPTS_HELD.load(std::sync::atomic::Ordering::Relaxed);
         drop(l);
         let accepts = held_accepts_due();
         l = HELD_SYNS.lock().unwrap_or_else(|e| e.into_inner());
+        if ACCEPTS_HELD.load(std::sync::atomic::Ordering::Relaxed) != seen {
+            continue;
+        }
         let next = l.iter().map(due).chain(accepts).min();
         l = match next {
             Some(t) => {
@@ -2012,8 +2028,11 @@ fn connect_host(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> i64 {
         && let Some(path) = node_path(hb, a)
         && let Some(addon) = crate::addon::of_socket(&path)
     {
-        let since = std::time::Instant::now();
-        while addon.connect_waits(e.raw(), since) {
+        while addon.connect_waits(e.raw()) {
+            // As a blocking connect's wait, a signal for the guest ends it.
+            if crate::thread::wait_ends() {
+                return err(errno::EINTR);
+            }
             crate::procstore::guest_sleep(std::time::Duration::from_millis(10));
             if bind_or_connect(fd, hb, a, false) == 0 {
                 connecting(fd, false);
