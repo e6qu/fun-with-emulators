@@ -12007,12 +12007,26 @@ fn run_hv_for(cmd: Command, what: &str, limit: Duration) -> Output {
 }
 
 /// [`run_hv_for`] without echoing the standard error, for a traced run.
+/// A run the stand-in found breaking a rule of the framework fails the
+/// test, its `--strace-file` kept first in `test-traces/hv-violations`
+/// for CI (the stand-in's note gives the process and the time of day,
+/// which its calls there line up with).
 fn run_hv_quietly(cmd: Command, what: &str, limit: Duration) -> Output {
     let _one = matches!(hv_mode(), Some(HvMode::Real(_)))
         .then(|| ONE_VM.lock().unwrap_or_else(|e| e.into_inner()));
+    let trace = cmd
+        .get_args()
+        .find_map(|a| a.to_str().and_then(|a| a.strip_prefix("--strace-file=")).map(PathBuf::from));
     let out = run_vm_bounded_for(cmd, limit);
     let stderr = String::from_utf8_lossy(&out.stderr);
     if let Some(line) = stderr.lines().find(|l| l.contains("fwe hv stand-in: VIOLATION")) {
+        if let Some(trace) = trace {
+            let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces/hv-violations");
+            let _ = std::fs::create_dir_all(&kept);
+            let name = format!("{}-{}.trace", what.replace(' ', "-"), std::process::id());
+            let _ = std::fs::copy(&trace, kept.join(&name));
+            eprintln!("--- {what}: its trace kept as test-traces/hv-violations/{name}");
+        }
         panic!("{what}: {line}");
     }
     out

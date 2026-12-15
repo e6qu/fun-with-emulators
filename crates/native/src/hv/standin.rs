@@ -307,7 +307,24 @@ fn say(kind: &str, msg: &str) {
         }
     }
     let pid = std::str::from_utf8(&pid[i..]).unwrap_or("");
-    for part in ["fwe hv stand-in: ", kind, msg, " [", pid, "]", "\n"] {
+    // The time of day (UTC) as `--strace-file`'s lines give it, so a note
+    // lines up with the process's calls: `HH:MM:SS.uuuuuu`.
+    let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
+    // SAFETY: a valid `timeval` to fill; no time zone asked.
+    unsafe { libc::gettimeofday(&mut now, std::ptr::null_mut()) };
+    let day = now.tv_sec.rem_euclid(86_400) as u64;
+    let mut time = *b"00:00:00.000000";
+    for (at, value, width) in
+        [(0, day / 3600, 2), (3, day / 60 % 60, 2), (6, day % 60, 2), (9, now.tv_usec as u64, 6)]
+    {
+        let mut value = value;
+        for d in (at..at + width).rev() {
+            time[d] = b'0' + (value % 10) as u8;
+            value /= 10;
+        }
+    }
+    let time = std::str::from_utf8(&time).unwrap_or("");
+    for part in ["fwe hv stand-in: ", kind, msg, " [", pid, " at ", time, "]", "\n"] {
         for &b in part.as_bytes() {
             if n < buf.len() - 1 {
                 buf[n] = b;
@@ -962,11 +979,17 @@ fn fetch_va(ttbr0: u64, va: u64) -> Option<u32> {
 // --- Host memory behind stage 2 ----------------------------------------------
 
 /// The host memory behind stage 2 MUST NOT have been replaced since it was
-/// mapped: the framework keeps the pages it found then. Checked now and
-/// then and when stage 2 changes.
-fn check_objects(v: &mut Vm) {
+/// mapped: the framework keeps the pages it found then. Checked within
+/// `only` (all of it if `None`): fwe's region at every run, so a
+/// replacement is told right after the call that made it, and the rest
+/// now and then and when stage 2 changes.
+fn check_objects(v: &mut Vm, only: Option<(u64, u64)>) {
     let mut updated = Vec::with_capacity(v.objects.len());
     for &(lo, hi, obj, mode) in &v.objects {
+        if only.is_some_and(|(s, e)| hi <= s || e <= lo) {
+            updated.push((lo, hi, obj, mode));
+            continue;
+        }
         for o in region::objects(lo, hi - lo) {
             let (a, b, now) = (o.start, o.end, o.id);
             // An object appears when anonymous memory is first touched.
@@ -1212,9 +1235,8 @@ pub fn vcpu_run(id: hv_vcpu_t) -> hv_return_t {
             let mut g = vm();
             if let Some(vmr) = g.as_mut() {
                 vmr.runs += 1;
-                if vmr.runs % 4096 == 1 {
-                    check_objects(vmr);
-                }
+                let all = vmr.runs % 4096 == 1;
+                check_objects(vmr, if all { None } else { Some(super::vm::sys_range()) });
             }
         }
         if take_turn(me, &cancelled).is_none() {
@@ -2410,7 +2432,7 @@ mod tests {
         assert_eq!(p as u64, host + 0x8000);
         // SAFETY: touching the new page, so it has an object of its own.
         unsafe { ((host + 0x8000) as *mut u8).write_volatile(1) };
-        check_objects(vm().as_mut().unwrap());
+        check_objects(vm().as_mut().unwrap(), None);
         assert!(broken() > before, "host memory behind stage 2 replaced");
         end(id);
 

@@ -349,6 +349,7 @@ jobs:
           name: docker-traces
           path: |
             target/tmp/docker-traces
+            target/tmp/test-traces
             target/tmp/samples
 
   # Alpine's podman (fetched) building, pushing and pulling images and
@@ -387,6 +388,7 @@ jobs:
           name: podman-traces
           path: |
             target/tmp/podman-traces
+            target/tmp/test-traces
             target/tmp/samples
 
   # Alpine's Wine (fetched) running Windows programs built for ARM64, in the
@@ -417,6 +419,7 @@ jobs:
           name: wine-traces
           path: |
             target/tmp/wine-traces
+            target/tmp/test-traces
             target/tmp/samples
 
   # Graphical programs on fwe's display (`fwe-display`, with Xwayland as
