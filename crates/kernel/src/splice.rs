@@ -194,8 +194,10 @@ fn wait_data(fd: i32, nonblock: bool) -> Result<bool, i32> {
         let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         // SAFETY: one pollfd, without waiting.
         let n = unsafe { libc::poll(&mut p, 1, 0) };
-        if n > 0 && held(fd) == 0 {
-            // Readable with nothing in it: no writer is left.
+        if n > 0 && p.revents & libc::POLLHUP != 0 && held(fd) == 0 {
+            // No writer is left (the host's end of file), and nothing in
+            // it. (Readable with nothing in it but a writer left is data
+            // another reader took meanwhile: waited for again.)
             return Ok(false);
         }
         ready(fd, libc::POLLIN, nonblock)?;
