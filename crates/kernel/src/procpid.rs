@@ -242,6 +242,22 @@ pub fn ns_to_ticks(ns: u64) -> u64 {
 /// nanoseconds.
 #[cfg(target_os = "macos")]
 pub fn mach_to_ns(t: u64) -> u64 {
+    let (numer, denom) = timebase();
+    (t as u128 * numer as u128 / denom as u128) as u64
+}
+
+/// [`mach_to_ns`]'s inverse: `ns` nanoseconds in Mach absolute time units
+/// (what the host's thread policies take).
+#[cfg(target_os = "macos")]
+pub fn ns_to_mach(ns: u64) -> u64 {
+    let (numer, denom) = timebase();
+    (ns as u128 * denom as u128 / numer as u128) as u64
+}
+
+/// The host's Mach time base: nanoseconds are units times `numer` over
+/// `denom`.
+#[cfg(target_os = "macos")]
+fn timebase() -> (u32, u32) {
     use std::sync::OnceLock;
     #[repr(C)]
     struct Timebase {
@@ -253,13 +269,12 @@ pub fn mach_to_ns(t: u64) -> u64 {
         fn mach_timebase_info(info: *mut Timebase) -> i32;
     }
     static BASE: OnceLock<(u32, u32)> = OnceLock::new();
-    let (numer, denom) = *BASE.get_or_init(|| {
+    *BASE.get_or_init(|| {
         let mut info = Timebase { numer: 1, denom: 1 };
         // SAFETY: a valid out-parameter.
         unsafe { mach_timebase_info(&mut info) };
-        (info.numer, info.denom.max(1))
-    });
-    (t as u128 * numer as u128 / denom as u128) as u64
+        (info.numer.max(1), info.denom.max(1))
+    })
 }
 
 /// The files of a `/proc/<pid>` directory.

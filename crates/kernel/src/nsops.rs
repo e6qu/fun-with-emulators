@@ -479,6 +479,15 @@ impl<P: Platform> Kernel<P> {
         let dirs = fs.ns_dirs();
         let caps = new_user.then(|| std::mem::replace(&mut self.creds.caps, caps_in_new_userns()));
         let mut inherit = crate::procreg::inherit();
+        // The calling thread's scheduling and nice value, as Linux's child
+        // takes its creator's (the main thread's are the record's).
+        let me = crate::thread::tid();
+        if me != crate::thread::tgid()
+            && let Some(s) = crate::thread::sched_of(me)
+        {
+            (inherit.sched, inherit.nice) =
+                crate::procreg::passed_on(s, crate::thread::nice_of(me));
+        }
         // Its security state: this process's, with its own capabilities,
         // and no tracer named for it.
         inherit.sec = crate::procreg::Security { ptracer: 0, ..self.security() };
@@ -677,6 +686,10 @@ impl<P: Platform> Kernel<P> {
         }
         if t.inherit.foster {
             crate::reaper::foster_started(&t.line.0);
+        }
+        // A real-time policy it took from the thread that forked it.
+        if t.inherit.sched.realtime() {
+            crate::thread::forked_sched(&t.inherit.sched);
         }
         if let Some(cg) = &t.cgroup {
             // Where it starts, in case it looks before the parent writes it.

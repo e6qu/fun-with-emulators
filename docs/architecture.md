@@ -1202,7 +1202,13 @@ A guest thread is a host thread running guest code, scheduled by the
 host; fwe adds Linux's thread identity and futexes
 ([linux-on-macos.md](linux-on-macos.md#threads-clone-and-futexes)).
 Guest threads run at the host's user-interactive quality of service, so
-a busy host wakes them on time, as Linux wakes a sleeping task. A new
+a busy host wakes them on time, as Linux wakes a sleeping task. A thread
+whose policy is `SCHED_FIFO` or `SCHED_RR` (`crates/kernel/src/sched.rs`)
+takes the host's time-constraint policy, its audio threads': a
+user-interactive thread can still wake tens of milliseconds late on a
+loaded host (a 2 ms sleep woke up to 97 ms late on CI's runners, where a
+time-constraint one never woke 20 ms late), and a sound server's
+real-time thread then misses its cycle. A new
 thread starts with its creator's thread pointer (without
 `CLONE_SETTLS`), name, signal mask and floating-point control and status
 registers.
@@ -3227,8 +3233,11 @@ mark what holds in one backend only.
   can set. `getcpu` reports the affinity's first CPU, macOS telling no
   thread the CPU it runs on. A process fwe did not start is reported to
   run on every CPU, and setting its affinity changes nothing.
-- Scheduling policies are per process, not per thread, and do not change
-  how the host schedules.
+- Scheduling policies: a real-time thread's priority orders nothing on
+  the host; a deadline policy, and a policy another process sets for a
+  process's main thread, change nothing in how the host schedules; the
+  scheduling calls do not find another process's thread other than its
+  main one (`ESRCH`).
 - An I/O priority set for another process (`ioprio_set`) is accepted
   without a permission check, and not kept: `ioprio_get` reports that
   process's as (none, 0).

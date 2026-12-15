@@ -197,6 +197,14 @@ pub struct Sched {
 }
 
 impl Sched {
+    /// Whether its policy is a real-time one (`SCHED_FIFO`, `SCHED_RR`),
+    /// which the host is asked to keep ([`crate::host::set_thread_realtime`]).
+    #[inline]
+    pub fn realtime(&self) -> bool {
+        use fwe_abi::sched::*;
+        matches!(self.policy, SCHED_FIFO | SCHED_RR)
+    }
+
     fn encode(&self, e: &mut Enc) {
         e.u32(self.policy);
         e.u32(self.priority);
@@ -1148,8 +1156,10 @@ pub struct Inherit {
     /// capabilities the child has (every one, in a new user namespace).
     pub sec: Security,
     oom: (i32, i32),
-    nice: i32,
-    sched: Sched,
+    /// The child's nice value and scheduling: the forking thread's, as
+    /// [`passed_on`] gives them.
+    pub nice: i32,
+    pub sched: Sched,
     /// The forking thread's timer slack: the child's, and its default.
     slack: u64,
     /// The child is made with `CLONE_PARENT` ([`ProcRecord::foster`]).
@@ -1160,6 +1170,24 @@ pub struct Inherit {
     rlimits: Vec<(u32, u64, u64)>,
 }
 
+/// What a thread or process made by one with scheduling `s` and nice value
+/// `nice` takes of them: those, but an ordinary policy and a nice value no
+/// less than 0 from one that asked to reset on fork, as Linux's
+/// `sched_fork` gives a task.
+pub fn passed_on(s: Sched, nice: i32) -> (Sched, i32) {
+    if !s.reset_on_fork {
+        return (s, nice);
+    }
+    use fwe_abi::sched::*;
+    let realtime = matches!(s.policy, SCHED_FIFO | SCHED_RR | SCHED_DEADLINE);
+    let sched = if realtime {
+        Sched::default()
+    } else {
+        Sched { reset_on_fork: false, util_min: None, util_max: None, ..s }
+    };
+    (sched, if realtime { 0 } else { nice.max(0) })
+}
+
 /// What a child forked now inherits ([`Inherit`]): a child of a process
 /// that asked to reset on fork starts as an ordinary one, its nice value no
 /// less than 0, as on Linux.
@@ -1168,19 +1196,7 @@ pub fn inherit() -> Inherit {
 }
 
 fn inherit_of(r: &ProcRecord) -> Inherit {
-    let (sched, nice) = match r.sched {
-        s if s.reset_on_fork => {
-            use fwe_abi::sched::*;
-            let realtime = matches!(s.policy, SCHED_FIFO | SCHED_RR | SCHED_DEADLINE);
-            let sched = if realtime {
-                Sched::default()
-            } else {
-                Sched { reset_on_fork: false, util_min: None, util_max: None, ..s }
-            };
-            (sched, if realtime { 0 } else { r.nice.max(0) })
-        }
-        s => (s, r.nice),
-    };
+    let (sched, nice) = passed_on(r.sched, r.nice);
     let slack = crate::thread::slack();
     Inherit {
         ids: r.ids,
@@ -1320,6 +1336,11 @@ pub fn nice(pid: HostPid) -> i32 {
 /// Host process `pid`'s scheduling attributes, if fwe has its record.
 pub fn sched(pid: HostPid) -> Option<Sched> {
     read(pid).map(|r| r.sched)
+}
+
+/// [`sched`] and [`nice`] of one read of the record.
+pub fn sched_and_nice(pid: HostPid) -> (Sched, i32) {
+    read(pid).map_or_else(|| (Sched::default(), crate::host::nice_of(pid)), |r| (r.sched, r.nice))
 }
 
 /// Change host process `pid`'s scheduling attributes and nice value with

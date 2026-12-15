@@ -12,6 +12,7 @@
 //! direct a signal at it.
 
 use crate::ids::{HostPid, Tid};
+use crate::procreg::Sched;
 use fwe_abi::{Stack, signal};
 use std::cell::Cell;
 use std::sync::atomic::{
@@ -1684,6 +1685,9 @@ struct Registered {
     robust: u64,
     /// Its name ([`name`]).
     name: Option<Name>,
+    /// Its scheduling policy and attributes (the main thread's are its
+    /// process's, in its record: [`sched_of`]).
+    sched: Sched,
 }
 
 /// Every live guest thread's pending set, by tid.
@@ -1844,9 +1848,10 @@ pub fn register(new: NewThread) -> Arc<Pending> {
 )]
 fn register_with(new: NewThread, reused: Option<Arc<Pending>>) -> Arc<Pending> {
     let tid = new.tid;
-    let name = if tid != tgid() { inherit(&new) } else { None };
+    let (name, sched) = if tid != tgid() { inherit(&new) } else { (None, Sched::default()) };
     let pending = reused.unwrap_or_else(|| Arc::new(Pending::new()));
-    let entry = Registered { tid, id: new.id, pending: pending.clone(), host: 0, robust: 0, name };
+    let entry =
+        Registered { tid, id: new.id, pending: pending.clone(), host: 0, robust: 0, name, sched };
     let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
     threads.push(entry);
     if name.is_some() {
@@ -1859,16 +1864,117 @@ fn register_with(new: NewThread, reused: Option<Arc<Pending>>) -> Arc<Pending> {
 }
 
 /// [`register_with`], of thread `new` other than the main one: what it
-/// takes of its creator's, the calling thread's. Its name, returned.
+/// takes of its creator's, the calling thread's. Its name and scheduling,
+/// returned.
 #[inline(never)]
-fn inherit(new: &NewThread) -> Option<Name> {
+fn inherit(new: &NewThread) -> (Option<Name>, Sched) {
     let s = slack();
     SLACK_HANDOFF.lock().unwrap_or_else(|e| e.into_inner()).push((new.tid, s));
     // Its filesystem view and namespaces are its creator's.
     crate::threadfs::started(new.tid);
-    // Its creator's nice value and name, as Linux's thread inherits them.
-    set_thread_nice(new.id, nice_of(self::tid()));
-    name()
+    // Its creator's nice value, scheduling and name, as Linux's thread
+    // inherits them (`sched_fork`'s reset on fork as well).
+    let me = self::tid();
+    let (sched, nice) = if me == tgid() {
+        crate::procreg::sched_and_nice(crate::host::pid())
+    } else {
+        (sched_of(me).unwrap_or_default(), nice_of(me))
+    };
+    let (sched, nice) = crate::procreg::passed_on(sched, nice);
+    set_thread_nice(new.id, nice);
+    (name(), sched)
+}
+
+/// Thread `tid` of this process's scheduling policy and attributes: the
+/// main thread's are the process's, in its record
+/// ([`crate::procreg::sched`]), which other processes read and set. None
+/// for a tid not of this process.
+pub fn sched_of(tid: i32) -> Option<Sched> {
+    if tid == tgid() {
+        return Some(crate::procreg::sched(crate::host::pid()).unwrap_or_default());
+    }
+    let threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
+    threads.iter().find(|r| r.tid == tid).map(|r| r.sched)
+}
+
+/// Change thread `tid` of this process's scheduling and nice value with
+/// `f`, as [`crate::procreg::change_sched`] changes the process's (the
+/// main thread's), and have the host schedule its host thread as its
+/// policy asks ([`crate::host::set_thread_realtime`]). `ESRCH` for a tid
+/// not of this process.
+pub fn change_sched_of(
+    tid: i32,
+    f: impl FnOnce(&Sched, i32) -> Result<(Sched, i32), i32>,
+) -> Result<(), i32> {
+    if tid == tgid() {
+        let mut realtime = None;
+        crate::procreg::change_sched(crate::host::pid(), |cur, nice| {
+            let r = f(cur, nice)?;
+            realtime = Some((cur.realtime(), r.0.realtime()));
+            Ok(r)
+        })?;
+        if let Some((was, now)) = realtime.filter(|&(was, now)| was || now) {
+            let threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(host) = host_of(&threads, tid) {
+                host_realtime(tid, host, now, was);
+            }
+        }
+        return Ok(());
+    }
+    let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
+    let i = threads.iter().position(|r| r.tid == tid).ok_or(fwe_abi::errno::ESRCH)?;
+    let r = &mut threads[i];
+    let (new, nice) = f(&r.sched, thread_nice(r.id))?;
+    let was = r.sched.realtime();
+    r.sched = new;
+    set_thread_nice(r.id, nice);
+    if (was || new.realtime())
+        && let Some(host) = host_of(&threads, tid)
+    {
+        host_realtime(tid, host, new.realtime(), was);
+    }
+    Ok(())
+}
+
+/// Guest thread `tid`'s host thread, the registry `threads` held: the
+/// calling thread's own, or another's once it is recorded.
+#[allow(clippy::unnecessary_cast)] // `pthread_t` is a pointer on macOS
+fn host_of(threads: &[Registered], tid: i32) -> Option<libc::pthread_t> {
+    if tid == self::tid() {
+        // SAFETY: pthread_self cannot fail.
+        return Some(unsafe { libc::pthread_self() });
+    }
+    threads.iter().find(|r| r.tid == tid).map(|r| r.host).filter(|&h| h != 0 as libc::pthread_t)
+}
+
+/// Have the host schedule guest thread `tid`'s host thread `host` as
+/// real-time work (`realtime`) or not ([`crate::host::set_thread_realtime`]),
+/// it having been real-time if `was`; held alive by the caller (the
+/// registry held, which a thread leaves before it ends). Noted in fwe's
+/// trace.
+#[inline(never)]
+fn host_realtime(tid: i32, host: libc::pthread_t, realtime: bool, was: bool) {
+    let r = crate::host::set_thread_realtime(host, realtime);
+    if crate::trace::noting() {
+        let how = if realtime { "real-time work" } else { "any other" };
+        crate::trace::note(&match r {
+            Ok(()) => format!("thread {tid}: the host schedules it as {how}"),
+            Err(kr) => format!(
+                "thread {tid}: the host refused to schedule it as {how} ({kr:#x}; real-time: {was})"
+            ),
+        });
+    }
+}
+
+/// The calling thread, the one a fork child starts with: the host
+/// schedules it as real-time work if `s` (the child's) asks it to, set
+/// again rather than left to what the host's fork gives its thread.
+#[inline(never)]
+pub fn forked_sched(s: &Sched) {
+    if s.realtime() {
+        // SAFETY: pthread_self cannot fail.
+        host_realtime(tid(), unsafe { libc::pthread_self() }, true, false);
+    }
 }
 
 /// Thread `tid` of this process's nice value: the main thread's is the
@@ -1941,6 +2047,11 @@ pub fn set_host_thread(pending: &Arc<Pending>, host: libc::pthread_t) {
     if let Some(r) = threads.iter_mut().find(|r| Arc::ptr_eq(&r.pending, pending)) {
         r.host = host;
         directed_host(r.id, host);
+        // A real-time thread's host thread is scheduled so from its start
+        // (one set while it was made, before it had one, too).
+        if r.sched.realtime() {
+            host_realtime(r.tid, host, true, false);
+        }
     }
 }
 

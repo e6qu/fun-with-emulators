@@ -3159,6 +3159,46 @@ fn processes_share_a_descriptor_table() {
     );
 }
 
+/// Scheduling policies are each thread's, as on Linux: one a thread sets
+/// is its own, not the main thread's; another thread sets it by its tid;
+/// the threads and fork children it makes take it, but a fork child once it
+/// asked to reset on fork. A real-time thread's host thread is real-time
+/// work for the host too, which fwe's notes say, and the host never refuses
+/// (`guests/c/schedthreads.c`).
+#[test]
+fn scheduling_policies_are_each_threads() {
+    let prog = build_c_dynamic("schedthreads", Libc::Glibc, true);
+    let root = libc_rootfs(Libc::Glibc, "schedthreads");
+    let trace = root.with_extension("trace");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    cmd.arg("--root").arg(&root).arg(&prog);
+    let out = run_bounded(cmd);
+    let report = std::fs::read_to_string(&trace).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_file(&trace);
+    assert_eq!(
+        stdout(&out),
+        "the thread set FIFO 10: 0, its policy 1, priority 10\n\
+         the main thread's policy: 0; the thread's, by its tid: 1\n\
+         the main thread sets the thread's RR 5: 0\n\
+         set by the main thread: policy 2, priority 5\n\
+         its new thread's policy: 2\n\
+         its fork child's policy: 2\n\
+         reset on fork: its fork child's policy 0\n\
+         back to an ordinary one: 0, policy 0\n\
+         the main thread's policy at the end: 0\n",
+        "{}\n--- fwe's notes:\n{report}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let realtime = report.matches("the host schedules it as real-time work").count();
+    assert!(
+        realtime >= 4 && !report.contains("refused to schedule"),
+        "the host's real-time threads, in fwe's notes:\n{report}"
+    );
+}
+
 /// A forked child is in its parent's cgroup however the child's start and
 /// the parent's record of it interleave.
 #[test]

@@ -733,6 +733,58 @@ pub fn set_nice(pid: HostPid, nice: i32) {
     unsafe { libc::setpriority(libc::PRIO_PROCESS, pid.get() as libc::id_t, nice) };
 }
 
+/// The time-constraint policy's period, computation and constraint, in
+/// nanoseconds, that a real-time thread's host thread takes
+/// ([`set_thread_realtime`]).
+pub const REALTIME_NS: [u64; 3] = [2_000_000, 500_000, 2_000_000];
+
+/// Have the host schedule host thread `t` of this process as real-time
+/// work (`realtime`), or as it schedules any other (its quality of service
+/// then is what it was given, [`crate::thread`]). Real-time is the host's
+/// time-constraint policy, its audio threads' ([`REALTIME_NS`]): a thread
+/// woken then runs ahead of every timeshare thread, where the
+/// user-interactive quality of service every guest thread has can wake one
+/// tens of milliseconds late on a busy host. A real-time thread that keeps
+/// a processor past its computation for long is made timeshare by the host
+/// for a while, so a spinning one does not take the machine. The host's
+/// error (a `kern_return_t`) if it refuses.
+pub fn set_thread_realtime(t: libc::pthread_t, realtime: bool) -> Result<(), i32> {
+    #[cfg(target_os = "macos")]
+    {
+        let ticks = |ns: u64| crate::procpid::ns_to_mach(ns) as u32;
+        let [period, computation, constraint] = REALTIME_NS.map(ticks);
+        let mut policy =
+            libc::thread_time_constraint_policy { period, computation, constraint, preemptible: 1 };
+        // SAFETY: a live thread of this process (the caller's guarantee);
+        // the policy's words, as many as its flavour takes (none for the
+        // standard policy, which reads nothing).
+        let kr = unsafe {
+            let port = libc::pthread_mach_thread_np(t);
+            if realtime {
+                libc::thread_policy_set(
+                    port,
+                    libc::THREAD_TIME_CONSTRAINT_POLICY as libc::thread_policy_flavor_t,
+                    (&mut policy as *mut libc::thread_time_constraint_policy).cast(),
+                    libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+                )
+            } else {
+                libc::thread_policy_set(
+                    port,
+                    libc::THREAD_STANDARD_POLICY as libc::thread_policy_flavor_t,
+                    (&mut policy as *mut libc::thread_time_constraint_policy).cast(),
+                    libc::THREAD_STANDARD_POLICY_COUNT as libc::mach_msg_type_number_t,
+                )
+            }
+        };
+        if kr == 0 { Ok(()) } else { Err(kr) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (t, realtime);
+        Ok(())
+    }
+}
+
 /// Whether host process `pid` is a live fwe process (one with a record):
 /// the only kind that takes fwe's internal signals ([`WAKE_SIGNAL`]) and
 /// serves requests left in its mailbox.
