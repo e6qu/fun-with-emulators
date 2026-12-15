@@ -3489,7 +3489,7 @@ fn a_process_shown_sleeping_in_a_semaphore_wait_is_counted() {
 /// taking the child or its files with it.
 #[test]
 fn cgroups_made_and_removed_side_by_side() {
-    c_guest_prints("cgrouprace", &[], "failed steps: 0\n");
+    c_guest_prints_traced("cgrouprace", &[], "failed steps: 0\n");
 }
 
 /// A signal for a process whose main thread blocks it is taken by another
