@@ -335,32 +335,53 @@ pub fn controllers(cg: &[u8]) -> Vec<String> {
     read_words(&crate::fs::normalize(cg, b".."), b"cgroup.subtree_control")
 }
 
-/// A new cgroup `cg`'s files, made by the caller after the `mkdir` that
-/// made its directory.
-pub fn made(cg: &[u8]) -> Result<(), i32> {
-    let enabled = controllers(cg);
-    let owner = maker();
-    in_tree(|t| {
-        let dir = dir_in(t, cg)?;
+/// What a new cgroup `cg`'s files are made of, read before the hold of
+/// the hierarchy that makes it: the controllers its parent enables, and
+/// who makes it.
+pub struct ToMake {
+    enabled: Vec<String>,
+    owner: (u32, u32),
+}
+
+/// What new cgroup `cg`'s files will be made of ([`made`]).
+pub fn to_make(cg: &[u8]) -> ToMake {
+    ToMake { enabled: controllers(cg), owner: maker() }
+}
+
+/// A new cgroup's files, in its directory `dir` (named `name` in
+/// directory `parent`), made in the hold `t` that made the directory: on
+/// a failure, what was made goes, the directory with it, before the hold
+/// ends, so no one sees a cgroup without its files (Linux's
+/// `cgroup_mkdir` makes all of a cgroup or none of it).
+pub fn made(t: &mut Tx, parent: Ino, name: &[u8], dir: Ino, m: &ToMake) -> Result<(), i32> {
+    let files = |t: &mut Tx| -> Result<(), i32> {
         for (name, content, writable) in CORE_FILES {
             let content = if *name == "cgroup.controllers" {
-                enabled.join(" ") + "\n"
+                m.enabled.join(" ") + "\n"
             } else {
                 content.to_string()
             };
-            put_new(t, dir, name, &content, *writable, owner)?;
+            put_new(t, dir, name, &content, *writable, m.owner)?;
         }
         let cpus = all_cpus();
         for (ctl, name, content, writable) in CONTROLLER_FILES {
-            if enabled.iter().any(|e| e == ctl) {
+            if m.enabled.iter().any(|e| e == ctl) {
                 // Every CPU is the cgroup's: none is held back.
                 let content =
                     if *name == "cpuset.cpus.effective" { cpus.as_str() } else { content };
-                put_new(t, dir, name, content, *writable, owner)?;
+                put_new(t, dir, name, content, *writable, m.owner)?;
             }
         }
         Ok(())
-    })
+    };
+    let Err(e) = files(t) else { return Ok(()) };
+    for f in t.list(dir, 0, usize::MAX, 0)? {
+        if f.kind != S_IFDIR {
+            drop_gone(t.unlink(dir, &f.name, false)?);
+        }
+    }
+    drop_gone(t.unlink(parent, name, true)?);
+    Err(e)
 }
 
 /// The processes in cgroup `cg` (host pids), or in it and every cgroup
@@ -1267,13 +1288,15 @@ mod tests {
 
     /// A cgroup of the test's own, below the root: made with its files.
     fn make(cg: &[u8]) {
+        let files = to_make(cg);
         in_tree(|t| {
             let parent = dir_in(t, &crate::fs::normalize(cg, b".."))?;
             let name = cg.rsplit(|&b| b == b'/').next().unwrap();
-            t.create(parent, name, &New { mode: S_IFDIR | 0o755, uid: 0, gid: 0, rdev: 0 })
+            let dir =
+                t.create(parent, name, &New { mode: S_IFDIR | 0o755, uid: 0, gid: 0, rdev: 0 })?;
+            made(t, parent, name, dir, &files)
         })
         .unwrap();
-        made(cg).unwrap();
     }
 
     /// Cgroup `cg` and those below it go.
