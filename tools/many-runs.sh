@@ -5,9 +5,9 @@
 #     tools/many-runs.sh RUNS TEST...
 #
 # Each run's output is kept in target/tmp/many-runs/TEST-N.log, and a
-# failed run's is shown. The tests are the roadmap's known failures, run
-# so that a failure one run in ten shows with its rate. Exits 1 if any
-# run failed.
+# failed run's is shown. The tests are those whose outcome hangs most on
+# timing, run so that a failure one run in ten shows with its rate. Exits
+# 1 if any run failed.
 set -u
 runs=$1
 shift

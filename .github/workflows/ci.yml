@@ -170,10 +170,10 @@ jobs:
         env:
           FWE_PULL_TESTS: "1"
           FWE_WATCH_CLOSES: "1"
-      # The signal tests that failed on macOS 15 (ROADMAP.md, PR 1), many
-      # runs one at a time on each macOS (the stress job runs them 16 at
-      # once on macOS 26).
-      - name: The known failures, many runs
+      # The signal tests whose outcome hangs most on timing, many runs one
+      # at a time on each macOS (the stress job runs them 16 at once on
+      # macOS 26): how many runs fail (tools/many-runs.sh).
+      - name: Tests open to timing, many runs
         if: ${{ !cancelled() }}
         run: |
           tools/many-runs.sh 16 queued_signals_are_bounded_by_rlimit_sigpending \
@@ -236,11 +236,12 @@ jobs:
             echo "::endgroup::"
           done
           exit "$status"
-      # The tests that failed on CI, each run many times at once beside the
-      # CPU hogs: a failure one run in twenty shows here, and each line
-      # "N of M failed" is its rate. Each run's output (fwe's trace among
-      # it) is kept in test-traces/again, and a failed one's is shown.
-      - name: Known failures, many runs of each at once
+      # The tests whose outcome hangs most on timing, each run many times
+      # at once beside the CPU hogs: a failure one run in twenty shows
+      # here, and each line "N of M failed" is its rate. Each run's output
+      # (fwe's trace among it) is kept in test-traces/again, and a failed
+      # one's is shown.
+      - name: Tests open to timing, many runs of each at once
         if: always()
         run: |
           bin=$(cargo test -p fwe --features inject --test guests --no-run --message-format=json \
@@ -371,10 +372,10 @@ jobs:
       - run: cargo test -p fwe --test guests -- alpine_podman_builds alpine_podman_runs_a_pod_on_a_network debian_podman_runs_in_the_vm --nocapture
         env:
           FWE_PODMAN_TESTS: "1"
-      # The roadmap's known failures of the container engines (ROADMAP.md,
-      # PR 1), each run many times more, one at a time
+      # The container engines' tests whose outcome hangs most on timing,
+      # each run many times more, one at a time: how many runs fail
       # (tools/many-runs.sh).
-      - name: The known failures, many runs
+      - name: Tests open to timing, many runs
         if: ${{ !cancelled() }}
         run: |
           tools/many-runs.sh 6 alpine_podman_builds_pulls_and_runs_rootless alpine_containerd_runs_an_image
@@ -520,10 +521,10 @@ jobs:
           [ "$failed" = 0 ]
         env:
           FWE_SOUND_TESTS: "1"
-      # The roadmap's known failures of this job (ROADMAP.md, PR 1), each
-      # run eight times more, one at a time: how many runs fail, and a
-      # failed run's account (tools/many-runs.sh).
-      - name: The known failures, many runs
+      # This job's tests whose outcome hangs most on timing, each run eight
+      # times more, one at a time: how many runs fail, and a failed run's
+      # account (tools/many-runs.sh).
+      - name: Tests open to timing, many runs
         if: ${{ !cancelled() }}
         run: |
           LIBX11="$(brew --prefix libx11)/lib/libX11.6.dylib"
@@ -956,10 +957,10 @@ jobs:
           python3 tools/ltp/run.py --fwe target/checked/fwe --root target/ltp/root \
             --jobs 4 --results ltp-results.txt --show --shard ${{ matrix.shard }}/8 \
             --memory-log ltp-memory.log
-      # The message-queue tests whose fork, with a queue open, hung one
-      # CI run in 38: many runs of each at once, a hung one's processes
-      # looked at (fwe's stacks, its process store) before LTP ends it.
-      - name: Known failures, many runs of each at once
+      # The message-queue tests that fork with a queue open: many runs of
+      # each at once, a hung one's processes looked at (fwe's stacks, its
+      # process store) before LTP ends it.
+      - name: Tests open to timing, many runs of each at once
         if: always() && matrix.shard == 1
         run: |
           python3 tools/ltp/run.py --fwe target/checked/fwe --root target/ltp/root \
