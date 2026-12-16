@@ -820,8 +820,10 @@ jobs:
       # are (tools/bench/run.py, MICRO_4K).
       - run: gcc -O2 -static-pie -Wl,-z,max-page-size=4096 -o bench-4k guests/c/bench.c
       # The Vulkan benchmark, for Alpine (it runs in an Alpine root), in
-      # Docker's official Alpine image from its AWS mirror: Docker Hub
-      # refuses anonymous pulls from the runners' shared addresses at times.
+      # Docker's official Alpine image from its AWS mirror (Docker Hub
+      # refuses anonymous pulls from the runners' shared addresses for
+      # longer), pulled as tools/pull-image.sh asks again.
+      - run: tools/pull-image.sh public.ecr.aws/docker/library/alpine:3.24
       - run: docker run --rm -v "$PWD:/w" -w /w public.ecr.aws/docker/library/alpine:3.24 sh -c 'apk add -q gcc musl-dev vulkan-headers && gcc -O2 -o vkbench tools/bench/vkbench.c'
       # An X server for the X benchmarks.
       - run: sudo apt-get update -q && sudo apt-get install -qy xvfb
