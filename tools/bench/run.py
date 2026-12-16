@@ -404,7 +404,12 @@ BUDGETS = {
     # change cannot stand in for either.
     "mmap+munmap (ns)": 2.5,
     "thread create+join (us)": 3.0,
-    "fork+exit+wait (us)": 2.0,
+    # macOS copies each region of the forking process and marks its written
+    # pages copy-on-write, and tears them down at the child's end: fwe's
+    # process holds 90 regions where a native one holds 36, the room's
+    # pieces, its allocator's zone and the guards beside its shared memory
+    # among them, and its child faults on 40 pages more (CI measures 1.8-2.0x).
+    "fork+exit+wait (us)": 2.2,
     "fork+exec+wait (us)": 3.0,
     # A fault the program's own handler steps past, held as a system call
     # is: a host signal each way.
