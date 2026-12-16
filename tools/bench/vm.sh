@@ -49,7 +49,8 @@ limactl shell --workdir "$repo" "$vm" sh -euc "
         { sudo apt-get update -q && sudo apt-get install -qy docker.io gcc xvfb; }
     gcc -O2 -static-pie -o $out/bench guests/c/bench.c
     gcc -O2 -static-pie -Wl,-z,max-page-size=4096 -o $out/bench-4k guests/c/bench.c
-    sudo docker run --rm -v $repo:/w:ro -v $out:/out -w /w alpine:3.24 sh -c \
+    # Docker's official Alpine image, from its AWS mirror (as in CI).
+    sudo docker run --rm -v $repo:/w:ro -v $out:/out -w /w public.ecr.aws/docker/library/alpine:3.24 sh -c \
         'apk add -q gcc musl-dev vulkan-headers && gcc -O2 -o /out/vkbench tools/bench/vkbench.c'
     sudo python3 tools/bench/run.py linux --bench $out/bench --cache $out/cache --roots $out/roots --xvfb /usr/bin/Xvfb --out $out/linux-vm.json
 "

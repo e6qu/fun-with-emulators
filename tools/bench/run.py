@@ -987,7 +987,9 @@ def linux(a):
     lua = fetch(*LUA, a.cache)
     with tempfile.TemporaryDirectory() as d:
         src = unpack_lua(lua, d)
-        image = "alpine:3.24"
+        # Docker's official Alpine image from its AWS mirror: Docker Hub
+        # refuses anonymous pulls from CI runners' shared addresses at times.
+        image = "public.ecr.aws/docker/library/alpine:3.24"
         subprocess.run(["docker", "pull", "-q", image], check=True, capture_output=True)
         # The toolchain installed once, in a container kept for the builds.
         name = f"fwe-bench-{os.getpid()}"
