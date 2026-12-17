@@ -56,7 +56,9 @@ native one beside it): a runner whose speed drifts slows both sides of a
 round alike. Such a row takes its least rounds, then more until its ratio
 is known within 5% either way (at 95%, from the rounds' order), or its
 most. The table gives each such row's rounds and how well its ratio is
-known.
+known. A row of fwe's judged against another of fwe's (RATIOS) has its
+rounds taken in turn with that one's, and is judged by the median of
+their ratios, the same way.
 """
 
 import argparse
@@ -801,6 +803,11 @@ def median(f, rounds=ROUNDS):
 # moves both sides of a round alike, the ratio of the two medians not).
 BY_ROUND = "fwe / macOS, round by round"
 ROUND_RATIOS = {}
+# The same of each row of fwe's whose rounds were taken in turn with those
+# of the row of fwe's its budget names ([`RATIOS`]): the median of the
+# rounds' own ratios, which the budget judges.
+BY_BASE = "fwe / its RATIOS row, round by round"
+BASE_RATIOS = {}
 # How well each such row's ratio is known: its rounds, and how far either
 # way of it its true median lies at 95% ([`median_within`]), a fraction of
 # it.
@@ -823,32 +830,35 @@ def median_within(ratios):
     return (xs[n - 1 - k] - xs[k]) / 2 / statistics.median(xs)
 
 
-def in_turn(row, ours, theirs, fmt="{:.4g}"):
+def in_turn(row, ours, theirs, fmt="{:.4g}", base=None):
     """Row `row`'s rounds under fwe (`ours`) and natively (`theirs`), taken
     in turn: logged, the median of their ratios and how well it is known
-    kept ([`BY_ROUND`], [`SPREAD`]), and each side's median returned."""
+    kept ([`BY_ROUND`], [`SPREAD`]), and each side's median returned.
+    With `base`, `theirs` are the rounds of that row of fwe's instead, and
+    the median of the ratios is kept in [`BY_BASE`]."""
+    other = ", natively " if base is None else f", of {base} "
     print(f"{row}: rounds under fwe " + ", ".join(fmt.format(t) for t in ours)
-          + ", natively " + ", ".join(fmt.format(t) for t in theirs), file=sys.stderr)
+          + other + ", ".join(fmt.format(t) for t in theirs), file=sys.stderr)
     ratios = [a / b for a, b in zip(ours, theirs)]
-    ROUND_RATIOS[row] = statistics.median(ratios)
+    (ROUND_RATIOS if base is None else BASE_RATIOS)[row] = statistics.median(ratios)
     within = median_within(ratios)
     ROUND_SPREAD[row] = (len(ratios), within if math.isfinite(within) else None)
     return statistics.median(ours), statistics.median(theirs)
 
 
-def rounds_in_turn(row, ours, theirs, least, most, fmt="{:.4g}"):
+def rounds_in_turn(row, ours, theirs, least, most, fmt="{:.4g}", base=None):
     """Row `row`'s rounds under fwe (`ours`, a function giving one round's
     figure) and natively (`theirs`), taken in turn, so both sides see the
     same span of a machine whose speed drifts: `least` of them, then more
     until the median of their ratios is known within [`STEADY`], or there
-    are `most` ([`in_turn`])."""
+    are `most` ([`in_turn`], which `base` goes to)."""
     a, b = [], []
     while len(a) < most:
         a.append(ours())
         b.append(theirs())
         if len(a) >= least and median_within([x / y for x, y in zip(a, b)]) <= STEADY:
             break
-    return in_turn(row, a, b, fmt)
+    return in_turn(row, a, b, fmt, base)
 
 
 def run_bench(prefix, bench, args):
@@ -916,12 +926,23 @@ def micro_pair(fwe, guest, native):
     for name, f in runs:
         ours[name], theirs[name] = rounds_in_turn(
             name, lambda: f(fwe, guest), lambda: f([], native), MICRO_ROUNDS, MICRO_MOST)
-    # What macOS has no counterpart of, under fwe alone.
-    for name, args, unit in MICRO_LINUX:
-        took = [run_bench(fwe, guest, args) for _ in range(MICRO_ROUNDS)]
-        print(f"{name} ({unit}): rounds under fwe " + ", ".join(f"{t:.4g}" for t in took),
-              file=sys.stderr)
-        ours[f"{name} ({unit})"] = statistics.median(took)
+    # What macOS has no counterpart of, under fwe alone; a row whose budget
+    # is its ratio to another of these (RATIOS) with its rounds and that
+    # row's taken in turn.
+    linux = {f"{name} ({unit})": args for name, args, unit in MICRO_LINUX}
+    bases = {RATIOS[row][0] for row in linux if row in RATIOS}
+    for row, args in linux.items():
+        if row in RATIOS and RATIOS[row][0] in linux:
+            base = RATIOS[row][0]
+            ours[row], ours[base] = rounds_in_turn(
+                row, lambda args=args: run_bench(fwe, guest, args),
+                lambda args=linux[base]: run_bench(fwe, guest, args),
+                MICRO_ROUNDS, MICRO_MOST, base=base)
+        elif row not in bases:
+            took = [run_bench(fwe, guest, args) for _ in range(MICRO_ROUNDS)]
+            print(f"{row}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in took),
+                  file=sys.stderr)
+            ours[row] = statistics.median(took)
     for name, args, unit in MICRO_NATIVE:
         took = [run_bench([], native, args) for _ in range(MICRO_ROUNDS)]
         print(f"{name} ({unit}): rounds natively " + ", ".join(f"{t:.4g}" for t in took),
@@ -1153,6 +1174,7 @@ def macos(a):
         with open(a.fwe_vm) as f:
             results[FWE_VM] = json.load(f)["fwe"]
     results[BY_ROUND] = ROUND_RATIOS
+    results[BY_BASE] = BASE_RATIOS
     results[SPREAD] = ROUND_SPREAD
     write(a.out, results)
     table = render(results, read_history(a.history) if a.history else ())
@@ -1209,8 +1231,8 @@ def over_budget(results):
             continue
         if not of:
             over.append(f"{row}: no figure of {base}")
-        elif fwe / of > ratio:
-            over.append(f"{row} {fwe / of:.2f}x {base} > {ratio}x")
+        elif (by := results.get(BY_BASE, {}).get(row, fwe / of)) > ratio:
+            over.append(f"{row} {by:.2f}x {base} > {ratio}x")
     return over
 
 
