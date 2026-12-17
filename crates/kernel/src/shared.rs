@@ -111,7 +111,7 @@ fn wake_all(word: &AtomicU64) {
 
 /// Sleep up to `slice` while shared word `word` reads `seen`, in a wait of
 /// the guest's own (a blocking call's, a stop), which `/proc` shows.
-pub(crate) fn guest_wait_word(word: &AtomicU64, seen: u64, slice: std::time::Duration) {
+pub fn guest_wait_word(word: &AtomicU64, seen: u64, slice: std::time::Duration) {
     if word.load(Ordering::Acquire) == seen {
         wait_word(word, seen, slice);
     }
@@ -130,7 +130,7 @@ pub(crate) fn busy_wait_word(
 }
 
 /// Wake every process waiting for shared word `word` to change.
-pub(crate) fn wake_word(word: &AtomicU64) {
+pub fn wake_word(word: &AtomicU64) {
     wake_all(word);
 }
 

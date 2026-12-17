@@ -22,7 +22,7 @@
 
 use std::cell::Cell;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 
 /// One guest thread, or a free entry (`port` 0) for the next to start.
 struct Slot {
@@ -33,9 +33,25 @@ struct Slot {
 /// Every slot handed out. Slots are never freed, only reused.
 static SLOTS: Mutex<Vec<&'static Slot>> = Mutex::new(Vec::new());
 
-/// A fork is copying memory, or the code cache is being emptied: threads
-/// wait before entering guest code.
-static STOPPED: AtomicBool = AtomicBool::new(false);
+/// Why threads wait before entering guest code: a fork is copying memory,
+/// or the code cache is being emptied ([`FORK`]: briefly, so they yield
+/// until it is over); the process is in a job-control stop ([`JOB`]: they
+/// sleep on this word until it ends, [`hold_out`]).
+static HELD_OUT: AtomicU64 = AtomicU64::new(0);
+const FORK: u64 = 1;
+const JOB: u64 = 2;
+
+/// Wait until what `held` ([`HELD_OUT`] as read) holds threads out of guest
+/// code for is over.
+fn wait_let_in(held: u64) {
+    if held & FORK != 0 {
+        while HELD_OUT.load(SeqCst) & FORK != 0 {
+            std::thread::yield_now();
+        }
+    } else {
+        fwe_kernel::shared::guest_wait_word(&HELD_OUT, held, std::time::Duration::from_secs(60));
+    }
+}
 
 thread_local! {
     static MINE: Cell<Option<&'static Slot>> = const { Cell::new(None) };
@@ -101,13 +117,12 @@ pub fn enter() {
     let Some(slot) = MINE.get() else { return };
     loop {
         slot.in_guest.store(true, SeqCst);
-        if !STOPPED.load(SeqCst) {
+        let held = HELD_OUT.load(SeqCst);
+        if held == 0 {
             return;
         }
         slot.in_guest.store(false, SeqCst);
-        while STOPPED.load(SeqCst) {
-            std::thread::yield_now();
-        }
+        wait_let_in(held);
     }
 }
 
@@ -127,13 +142,12 @@ pub fn enter_at(slot: u64) {
     let slot = unsafe { &*(slot as *const Slot) };
     loop {
         slot.in_guest.store(true, SeqCst);
-        if !STOPPED.load(SeqCst) {
+        let held = HELD_OUT.load(SeqCst);
+        if held == 0 {
             return;
         }
         slot.in_guest.store(false, SeqCst);
-        while STOPPED.load(SeqCst) {
-            std::thread::yield_now();
-        }
+        wait_let_in(held);
     }
 }
 
@@ -175,6 +189,27 @@ pub fn wait_others_out(wake: impl Fn()) {
     }
 }
 
+/// This process's job-control stop: no other thread enters guest code
+/// until [`let_in`], and those in it leave it ([`wait_others_out`]). The
+/// mark is set before the look at the threads, as each thread marks itself
+/// in guest code before it reads the mark ([`enter`]): either the look sees
+/// a thread in guest code (and wakes it again), or the thread sees the stop
+/// (and sleeps until it ends). A thread out of guest code with no lock of
+/// the stopper's to wait for (one in a call that takes none, a cache flush
+/// say) would otherwise go back into guest code through the stop.
+pub fn hold_out(wake: impl Fn()) {
+    HELD_OUT.fetch_or(JOB, SeqCst);
+    wait_others_out(wake);
+}
+
+/// The job-control stop is over: the threads [`hold_out`] held enter guest
+/// code again.
+pub fn let_in() {
+    if HELD_OUT.fetch_and(!JOB, SeqCst) & JOB != 0 {
+        fwe_kernel::shared::wake_word(&HELD_OUT);
+    }
+}
+
 /// This thread is ending: free its slot.
 pub fn forget_current() {
     let Some(slot) = MINE.take() else { return };
@@ -205,7 +240,7 @@ pub struct Stopped {
 
 impl Drop for Stopped {
     fn drop(&mut self) {
-        STOPPED.store(false, SeqCst);
+        HELD_OUT.fetch_and(!FORK, SeqCst);
         for &port in &self.ports {
             // SAFETY: resuming a thread `stop_others` suspended.
             unsafe { thread_resume(port) };
@@ -224,7 +259,7 @@ pub fn stop_others(visit: &mut dyn FnMut(&[u64; 34])) -> Stopped {
     let me = mine();
     let slots = slots();
     let mut ports = Vec::with_capacity(slots.len());
-    STOPPED.store(true, SeqCst);
+    HELD_OUT.fetch_or(FORK, SeqCst);
     for slot in slots.iter().filter(|s| !std::ptr::eq(**s, me)) {
         let port = slot.port.load(SeqCst);
         // SAFETY: a thread of this task, registered in its slot (the slot
@@ -253,7 +288,7 @@ pub fn stop_others(visit: &mut dyn FnMut(&[u64; 34])) -> Stopped {
 pub fn fork_stopped(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
     let me = mine();
     let slots = slots();
-    STOPPED.store(true, SeqCst);
+    HELD_OUT.fetch_or(FORK, SeqCst);
     let mut stopped = Vec::new();
     for slot in slots.iter().filter(|s| !std::ptr::eq(**s, me)) {
         let port = slot.port.load(SeqCst);
@@ -271,7 +306,7 @@ pub fn fork_stopped(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
         }
     }
     let pid = fork();
-    STOPPED.store(false, SeqCst);
+    HELD_OUT.fetch_and(!FORK, SeqCst);
     if pid == 0 {
         // (Only what is set is written: a written page is a copy.)
         for slot in slots.iter() {

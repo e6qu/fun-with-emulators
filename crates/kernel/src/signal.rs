@@ -417,6 +417,9 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) -> bool {
             }
             crate::shared::guest_wait_word(word, seen, std::time::Duration::from_secs(60));
         }
+        // The other threads back into the program's code (killed, they end
+        // with the process).
+        platform.others_into_guest();
         // Killed, or attached to (the stop a tracer's from here): no
         // continue to tell of.
         let continued = crate::signote::continued(host::pid_now()) != at;

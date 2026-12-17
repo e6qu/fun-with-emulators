@@ -1443,8 +1443,8 @@ sequenceDiagram
     participant S as stopping thread
     participant M as its mailbox
     participant P as parent
-    S->>O: wake
-    O->>O: wait for the<br/>kernel lock S keeps
+    S->>O: mark the stop, wake
+    O->>O: wait for the kernel lock<br/>S keeps, or the mark
     S->>S: wait until none runs<br/>the program's code
     S->>M: note the stop
     S->>P: SIGCHLD through<br/>the parent's mailbox
@@ -1452,6 +1452,14 @@ sequenceDiagram
     Note over S,M: a continue or an<br/>attach wakes it
 ```
 
+- **The other threads:** each woken goes into fwe and waits for the
+  kernel lock the stopping thread keeps; one in a call that takes no lock
+  (a cache flush through the gate) waits on the stop's mark before it goes
+  back into the program's code (`quiesce::hold_out`). The mark is set
+  before the stopping thread looks for threads in the program's code, and
+  each thread marks itself there before it reads the mark, so none runs
+  the program's code through the stop
+  ([verify/tla/JobStop.tla](../verify/tla/JobStop.tla)).
 - **Where a process stops:** only where it takes the signal, at the end of
   a call or in its handler, and only once none of its threads holds a
   lock of shared memory (`procstore::Holding`: the process store's records
