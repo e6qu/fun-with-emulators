@@ -784,9 +784,8 @@ fn put(target: HostPid, tid: i32, sig: u64, code: i32, value: u64) -> Result<(),
 
 /// Queue a signal (or note, or request) in `target`'s mailbox
 /// ([`put_from`]) and wake `target` to take it, as one step to a guest's
-/// `SIGKILL` of this process (relayed by a host signal, which waits, with
-/// every other, until both are done), as a Linux `kill` is done before its
-/// caller dies: killed between them, the sender would leave an entry half
+/// `SIGKILL` of this process ([`crate::host::kill_waits_for`]), as a Linux
+/// `kill` is done before its caller dies: killed between them, the sender would leave an entry half
 /// written, which holds back every later one, or one written that no wake
 /// brings (`verify/tla/Mailbox.tla`). `Err` with `ESRCH` if `target` is
 /// gone by the wake.
@@ -798,7 +797,7 @@ fn send(
     value: u64,
     sender: (u32, u32),
 ) -> Result<(), i32> {
-    crate::host::with_signals_blocked(|| {
+    crate::host::kill_waits_for(|| {
         put_from(target, tid, sig, code, value, sender)?;
         match crate::host::kill_process(target, crate::host::WAKE_SIGNAL) {
             0 => Ok(()),

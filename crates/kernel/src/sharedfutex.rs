@@ -216,13 +216,22 @@ pub fn process_started() {
 }
 
 /// Take a free slot for this waiter, filled in and waiting: its index and
-/// state. With none free, those of processes that have gone are freed.
+/// state. With none free, the waiting slots of processes that have gone
+/// are freed: not one being filled in, whose owner is still its last
+/// one's until its taker writes its own. Taken and filled in as one step
+/// to a guest's `SIGKILL` ([`crate::host::kill_waits_for`]): a taker
+/// killed partway would leave the slot taken for good.
 fn take_slot(t: &[Slot], key: [u64; 3], bits: u32, tid: u32) -> Option<(usize, u32)> {
+    crate::host::kill_waits_for(|| take_slot_now(t, key, bits, tid))
+}
+
+/// [`take_slot`]'s work.
+fn take_slot_now(t: &[Slot], key: [u64; 3], bits: u32, tid: u32) -> Option<(usize, u32)> {
     for round in 0..2 {
         for (i, s) in t.iter().enumerate() {
             let cur = s.state.load(SeqCst);
             if st(cur) != FREE {
-                if round == 1 && !owner_alive(s) {
+                if round == 1 && st(cur) == WAITING && !owner_alive(s) {
                     free(s, cur);
                 }
                 continue;
@@ -450,15 +459,23 @@ pub fn pi_hand(uaddr: u64, give: impl FnOnce(u32) -> bool) -> Option<Result<bool
     let Some(&(i, state)) = pi_waiters(t, key).first() else { return Some(Ok(false)) };
     let s = &t[i];
     // Held while the word changes, so its waiter does not leave meanwhile
-    // ([`give_back`] waits it out).
-    if s.state.compare_exchange(state, with_state(state, MOVING), SeqCst, SeqCst).is_err() {
+    // ([`give_back`] waits it out); and let go before a guest's `SIGKILL`
+    // ends this process ([`crate::host::kill_waits_for`]), as every wake
+    // waits for a held slot ([`settled`]).
+    let handed = crate::host::kill_waits_for(|| {
+        if s.state.compare_exchange(state, with_state(state, MOVING), SeqCst, SeqCst).is_err() {
+            return false;
+        }
+        if !give(s.tid.load(SeqCst)) {
+            s.state.store(state, SeqCst);
+            return false;
+        }
+        s.state.store(with_state(state, WOKEN), SeqCst);
+        true
+    });
+    if !handed {
         return Some(Err(()));
     }
-    if !give(s.tid.load(SeqCst)) {
-        s.state.store(state, SeqCst);
-        return Some(Err(()));
-    }
-    s.state.store(with_state(state, WOKEN), SeqCst);
     // SAFETY: wakes whoever sleeps on the slot's word; reads nothing.
     unsafe { __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0) };
     Some(Ok(true))
@@ -515,13 +532,21 @@ pub fn wake(uaddr: u64, count: u32, bits: u32) -> i64 {
 /// held while its key changes, so no wake claims it half moved, and in a
 /// new generation. Whether it was moved (not claimed first).
 fn rekey(s: &Slot, state: u32, to: [u64; 3]) -> bool {
-    if s.state.compare_exchange(state, with_state(state, MOVING), SeqCst, SeqCst).is_err() {
+    // Let go before a guest's `SIGKILL` ends this process
+    // ([`crate::host::kill_waits_for`]): every wake waits for a held slot.
+    let moved = crate::host::kill_waits_for(|| {
+        if s.state.compare_exchange(state, with_state(state, MOVING), SeqCst, SeqCst).is_err() {
+            return false;
+        }
+        s.key[0].store(to[0], SeqCst);
+        s.key[1].store(to[1], SeqCst);
+        s.key[2].store(to[2], SeqCst);
+        s.state.store(next(state, WAITING), SeqCst);
+        true
+    });
+    if !moved {
         return false;
     }
-    s.key[0].store(to[0], SeqCst);
-    s.key[1].store(to[1], SeqCst);
-    s.key[2].store(to[2], SeqCst);
-    s.state.store(next(state, WAITING), SeqCst);
     // SAFETY: as in [`wake`]: the waiter goes back to sleep on the new
     // state.
     unsafe { __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0) };
@@ -558,6 +583,14 @@ pub fn requeue(uaddr: u64, wake_n: u32, requeue_n: u32, uaddr2: u64) -> i64 {
     let (Some(t), Some(from), Some(to)) = (table(), key_of(uaddr), key_of(uaddr2)) else {
         return wake(uaddr, wake_n, u32::MAX);
     };
+    // The slots it holds let go before a guest's `SIGKILL` ends this
+    // process ([`crate::host::kill_waits_for`]): every wake waits for a
+    // held slot ([`settled`]).
+    crate::host::kill_waits_for(|| requeue_held(t, wake_n, requeue_n, from, to))
+}
+
+/// [`requeue`]'s work, the table `t` and both keys known.
+fn requeue_held(t: &[Slot], wake_n: u32, requeue_n: u32, from: [u64; 3], to: [u64; 3]) -> i64 {
     // As in [`wake`]: the waker's store to the word is seen before the
     // slots are looked at.
     std::sync::atomic::fence(SeqCst);

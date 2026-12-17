@@ -1271,9 +1271,15 @@ mapping of a file by the file's device, inode and offset (from the
 process's record of its mappings); other shared memory by Mach memory
 object and offset; private memory by process (or address-space group)
 and address. A slot carries a generation, so a wake never claims one
-freed and reused; a dead owner's slot is freed by the next process that
-looks. A waiter takes the first free slot, and the header keeps the
-highest slot ever taken, which bounds a wake's search.
+freed and reused; a dead owner's waiting slot is freed by the next process
+that looks (not one being filled in, whose owner is still its last one's
+until its taker writes its own). A waiter takes the first free slot, and
+the header keeps the highest slot ever taken, which bounds a wake's
+search. Taking a slot, and holding one while a requeue or a
+priority-inheritance hand-off moves it (which every wake waits for), are
+each one step to a guest's `SIGKILL` (`host::kill_waits_for`): a process
+killed partway would leave a slot taken, or held, for good
+([verify/tla/FutexTable.tla](../verify/tla/FutexTable.tla)).
 
 **Robust futex lists** (`set_robust_list`): as a thread ends, and for
 every thread as its process ends or runs another program, each word on

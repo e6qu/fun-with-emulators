@@ -606,6 +606,21 @@ fn raw_kill(pid: libc::pid_t, sig: libc::c_int) -> libc::c_int {
     unsafe { libc::kill(pid, sig) }
 }
 
+/// Run `f` as one step to a guest's `SIGKILL` of this process: its relay
+/// ([`KILL_RELAY`]) waits, blocked, until `f` is done, as a Linux system
+/// call is done before its caller dies; every other signal comes as it
+/// would (a fault's, say). For work other processes would find half done
+/// if the process ended partway: a mailbox entry
+/// ([`crate::signote`]), a shared futex's waiter being moved
+/// ([`crate::sharedfutex`]). Async-signal-safe.
+pub fn kill_waits_for<R>(f: impl FnOnce() -> R) -> R {
+    let mut set = empty_sigset();
+    // SAFETY: an initialized signal set.
+    unsafe { libc::sigaddset(&mut set, KILL_RELAY) };
+    let _held = MaskGuard::block(&set);
+    f()
+}
+
 /// Host signal `sig` to this process itself. Async-signal-safe.
 pub fn kill_self(sig: libc::c_int) {
     raw_kill(pid_now().get(), sig);
