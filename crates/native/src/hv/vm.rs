@@ -289,14 +289,26 @@ fn edit<T>(
     }
 }
 
-/// Map guest pages `[va, va + len)` to IPAs from `ipa` with `p`.
+/// Map guest pages `[va, va + len)` to IPAs from `ipa` with `p`: pages of
+/// the guest's address space, which ends at fwe's code page ([`CODE_VA`];
+/// `ENOMEM` past it).
 pub fn map_pages(va: u64, len: u64, ipa: Ipa, p: Perms) -> Result<(), i32> {
+    if va.checked_add(len).is_none_or(|end| end > CODE_VA) {
+        return Err(fwe_abi::errno::ENOMEM);
+    }
     edit(|t| Ok((t.map(va, len, ipa, p).map_err(|()| fwe_abi::errno::ENOMEM)?, ())))
 }
 
-/// Unmap guest pages `[va, va + len)`.
+/// Unmap guest pages `[va, va + len)`: those of the guest's address space,
+/// which ends at fwe's code page ([`CODE_VA`]). A guest's range can reach
+/// past it (its `munmap` can, the kernel's address space being `VA_LIMIT`
+/// wide), and fwe's page, which the tables map as any other, stays: its
+/// exception vectors are where every call and fault of the guest goes.
 pub fn unmap_pages(va: u64, len: u64) {
-    let _ = edit(|t| Ok((t.unmap(va, len), ())));
+    let end = va.saturating_add(len).min(CODE_VA);
+    if end > va {
+        let _ = edit(|t| Ok((t.unmap(va, end - va), ())));
+    }
 }
 
 // --- Shared segments ---------------------------------------------------------

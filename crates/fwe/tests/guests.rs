@@ -4368,6 +4368,29 @@ fn hv_vm_option_runs_a_pie_in_the_vm() {
     }
 }
 
+/// In the VM, the guest's address space ends at fwe's code page (its
+/// exception vectors): a `munmap` reaching past the guest's last page
+/// takes that page and leaves fwe's, so the calls after it return.
+#[test]
+fn hv_a_munmap_past_the_guests_last_page_leaves_fwes() {
+    let prog = build_c_dynamic("vmtop", Libc::Musl, true);
+    let root = libc_rootfs(Libc::Musl, "vm-top");
+    let Some(mut cmd) = hv_command() else { return };
+    cmd.arg("--vm").arg("--root").arg(&root).arg(&prog);
+    let out = run_hv(cmd, "vmtop --vm");
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stdout(&out),
+        "the guest's last page: mapped, holds 7\n\
+         munmap past it: 0\n\
+         calls after it: pid read\n\
+         the guest's last page: free again\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0));
+}
+
 /// In the VM, processes made with `CLONE_FILES` share one descriptor
 /// table as they do natively ([`processes_share_a_descriptor_table`],
 /// [`a_shutdown_wakes_a_poller_in_a_shared_descriptor_table`]): each VM
