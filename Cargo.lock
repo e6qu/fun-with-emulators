@@ -115,6 +115,7 @@ version = "0.1.0"
 dependencies = [
  "fwe-abi",
  "fwe-elf",
+ "fwe-seccomp",
  "libc",
  "loom",
 ]
@@ -128,6 +129,10 @@ dependencies = [
  "fwe-kernel",
  "libc",
 ]
+
+[[package]]
+name = "fwe-seccomp"
+version = "0.1.0"
 
 [[package]]
 name = "fwe-sound"

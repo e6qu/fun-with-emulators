@@ -2156,7 +2156,16 @@ are kept across `fork` and `execve`.
 - **Strict mode** allows `read`, `write`, `exit` and `rt_sigreturn` and
   ends the process with `SIGKILL` on any other call. `PR_SET_SECCOMP` and
   `PR_GET_SECCOMP` reach the same code.
-- **Installing:** a filter is checked as Linux checks it and installed
+- **Checking and running:** a filter is checked as Linux checks it
+  (`bpf_check_classic`, then `seccomp_check_filter`: Linux's codes only,
+  no constant divisor of 0 or shift of 32 or more, scratch words in range
+  and stored on every path before a load, jumps inside the filter, aligned
+  loads inside `seccomp_data`, a return last) and run as Linux's
+  interpreter runs it (a shift by X takes X's low five bits, a division
+  by an X of 0 answers 0), in `crates/seccomp`. That crate's translation
+  to Lean is proved never to fail checking any filter, nor running one it
+  accepts ([verify/lean](../verify/lean)).
+- **Installing:** a filter is installed
   only under `no_new_privs` or with `CAP_SYS_ADMIN` (`EACCES`). With no
   listener, `SECCOMP_FILTER_FLAG_NEW_LISTENER` and
   `FLAG_WAIT_KILLABLE_RECV` are `EINVAL` and `GET_ACTION_AVAIL` of

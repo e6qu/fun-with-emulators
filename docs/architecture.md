@@ -1314,7 +1314,12 @@ the kernel crate (`crates/kernel/src/signal.rs`, `thread.rs`,
   signal sent with a code other than `SI_USER` (`sigqueue`, `tgkill`) and
   `timer_create` fail with `EAGAIN`; a `kill`'s is merged into the one
   pending; one another process queued in the mailbox is left there until
-  a pending signal is taken.
+  room is freed (a signal taken, a timer deleted). The handler marks the
+  hold before it looks for room, and whatever frees room clears the mark
+  and wakes the process (a process-directed wake, which a thread not
+  blocking it takes): a TLA+ spec of the hold,
+  [verify/tla/SignalHold.tla](../verify/tla/SignalHold.tla), shows none
+  stays queued for good, and each other order stuck.
 - **fwe's handlers** start and end with every signal blocked, so the
   backend always knows whether it interrupted guest code or its own. Each
   thread otherwise runs under a host mask that blocks only the

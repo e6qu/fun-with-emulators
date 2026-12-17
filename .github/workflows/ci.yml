@@ -87,6 +87,18 @@ jobs:
       # each protocol the code no longer follows shown to break them.
       - run: tools/check-tla.sh
 
+  # The Lean proofs of fwe's code (verify/lean, tools/check-lean.sh): the
+  # Rust translated again by Charon and Aeneas, which MUST give the
+  # translation committed, then the proofs of it built, with no `sorry` and
+  # no axiom but Lean's own.
+  proofs:
+    name: Proofs (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/check-lean.sh
+
   # The documents: Mermaid labels have room for a wider font
   # (tools/check-mermaid.mjs), links name files and headings that exist
   # (tools/check-links.py), and fwe-fetch passes shellcheck.

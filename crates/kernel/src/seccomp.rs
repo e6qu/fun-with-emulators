@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// `AUDIT_ARCH_AARCH64`.
-pub const AUDIT_ARCH_AARCH64: u32 = 0xc000_00b7;
+pub use fwe_seccomp::AUDIT_ARCH_AARCH64;
 
 /// Actions (the high 16 bits of a filter's answer).
 pub const RET_KILL_PROCESS: u32 = 0x8000_0000;
@@ -48,17 +48,8 @@ const FLAG_SPEC_ALLOW: u64 = 4;
 const FLAG_NEW_LISTENER: u64 = 8;
 const FLAG_TSYNC_ESRCH: u64 = 16;
 
-/// The longest filter (`BPF_MAXINSNS`).
-const MAX_INSNS: usize = 4096;
-
 /// One classic BPF instruction (`struct sock_filter`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Insn {
-    pub code: u16,
-    pub jt: u8,
-    pub jf: u8,
-    pub k: u32,
-}
+pub use fwe_seccomp::Insn;
 
 /// A filter checked to be well formed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,161 +77,24 @@ pub enum Action {
     Skip,
 }
 
-const BPF_LD: u16 = 0x00;
-const BPF_LDX: u16 = 0x01;
-const BPF_ST: u16 = 0x02;
-const BPF_STX: u16 = 0x03;
-const BPF_ALU: u16 = 0x04;
-const BPF_JMP: u16 = 0x05;
-const BPF_RET: u16 = 0x06;
-const BPF_MISC: u16 = 0x07;
-const BPF_W: u16 = 0x00;
-const BPF_IMM: u16 = 0x00;
-const BPF_ABS: u16 = 0x20;
-const BPF_MEM: u16 = 0x60;
-const BPF_LEN: u16 = 0x80;
-const BPF_X: u16 = 0x08;
-const BPF_A: u16 = 0x10;
-/// `struct seccomp_data`'s size.
-const DATA_LEN: u32 = 64;
-
-/// Check `insns` as Linux checks a seccomp filter: every instruction known,
-/// loads aligned words inside `seccomp_data`, jumps forward and inside the
-/// program, scratch slots in range, and the last a return.
+/// Check `insns` as Linux checks a seccomp filter ([`fwe_seccomp::check`]):
+/// `EINVAL` if it refuses it.
 pub fn load(insns: &[Insn]) -> Result<Filter, i32> {
-    let n = insns.len();
-    if n == 0 || n > MAX_INSNS {
-        return Err(errno::EINVAL);
-    }
-    for (i, ins) in insns.iter().enumerate() {
-        let class = ins.code & 7;
-        let ok = match class {
-            BPF_LD => match ins.code {
-                c if c == BPF_LD | BPF_W | BPF_ABS => ins.k % 4 == 0 && ins.k < DATA_LEN,
-                c if c == BPF_LD | BPF_W | BPF_LEN || c == BPF_LD | BPF_IMM => true,
-                c if c == BPF_LD | BPF_MEM => ins.k < 16,
-                _ => false,
-            },
-            BPF_LDX => match ins.code {
-                c if c == BPF_LDX | BPF_W | BPF_IMM || c == BPF_LDX | BPF_W | BPF_LEN => true,
-                c if c == BPF_LDX | BPF_MEM => ins.k < 16,
-                _ => false,
-            },
-            BPF_ST | BPF_STX => ins.code & !7 == 0 && ins.k < 16,
-            BPF_ALU => {
-                let op = ins.code & 0xf0;
-                // add sub mul div or and lsh rsh neg mod xor
-                op <= 0xa0 && !(op == 0x30 || op == 0x90)
-                    || (op == 0x30 || op == 0x90) && (ins.code & BPF_X != 0 || ins.k != 0)
-            }
-            BPF_JMP => {
-                let op = ins.code & 0xf0;
-                if op == 0x00 {
-                    (i as u64 + 1 + ins.k as u64) < n as u64
-                } else {
-                    op <= 0x40 && i + 1 + (ins.jt as usize) < n && i + 1 + (ins.jf as usize) < n
-                }
-            }
-            BPF_RET => ins.code & 0x18 != BPF_X,
-            BPF_MISC => ins.code == BPF_MISC || ins.code == (BPF_MISC | 0x80),
-            _ => false,
-        };
-        if !ok {
-            return Err(errno::EINVAL);
-        }
-    }
-    if insns[n - 1].code & 7 != BPF_RET {
+    if !fwe_seccomp::check(insns) {
         return Err(errno::EINVAL);
     }
     Ok(Filter(insns.to_vec()))
 }
 
 /// `struct seccomp_data` for call `nr` with `args` at `pc`.
-fn data(nr: u64, args: &[u64; 6], pc: u64) -> [u8; DATA_LEN as usize] {
-    let mut d = [0u8; DATA_LEN as usize];
-    d[0..4].copy_from_slice(&(nr as u32).to_le_bytes());
-    d[4..8].copy_from_slice(&AUDIT_ARCH_AARCH64.to_le_bytes());
-    d[8..16].copy_from_slice(&pc.to_le_bytes());
-    for (i, a) in args.iter().enumerate() {
-        d[16 + 8 * i..24 + 8 * i].copy_from_slice(&a.to_le_bytes());
-    }
-    d
+fn data(nr: u64, args: &[u64; 6], pc: u64) -> [u8; fwe_seccomp::DATA_LEN] {
+    fwe_seccomp::data(nr, args, pc)
 }
 
-/// Run `f` on `seccomp_data` `d`: its answer.
-fn run(f: &Filter, d: &[u8; DATA_LEN as usize]) -> u32 {
-    let (mut a, mut x) = (0u32, 0u32);
-    let mut mem = [0u32; 16];
-    let mut pc = 0usize;
-    // Jumps only go forward, so every program ends.
-    while let Some(ins) = f.0.get(pc) {
-        pc += 1;
-        let src = if ins.code & BPF_X != 0 { x } else { ins.k };
-        match ins.code & 7 {
-            BPF_LD => {
-                a = match ins.code & 0xe0 {
-                    BPF_ABS => u32::from_le_bytes(
-                        d[ins.k as usize..ins.k as usize + 4].try_into().unwrap(),
-                    ),
-                    BPF_LEN => DATA_LEN,
-                    BPF_MEM => mem[ins.k as usize],
-                    _ => ins.k,
-                }
-            }
-            BPF_LDX => {
-                x = match ins.code & 0xe0 {
-                    BPF_LEN => DATA_LEN,
-                    BPF_MEM => mem[ins.k as usize],
-                    _ => ins.k,
-                }
-            }
-            BPF_ST => mem[ins.k as usize] = a,
-            BPF_STX => mem[ins.k as usize] = x,
-            BPF_ALU => {
-                // Dividing by a zero X ends the program with 0, as Linux's
-                // classic BPF does.
-                if matches!(ins.code & 0xf0, 0x30 | 0x90) && ins.code & BPF_X != 0 && x == 0 {
-                    return 0;
-                }
-                a = match ins.code & 0xf0 {
-                    0x00 => a.wrapping_add(src),
-                    0x10 => a.wrapping_sub(src),
-                    0x20 => a.wrapping_mul(src),
-                    0x30 => a.checked_div(src).unwrap_or(0),
-                    0x40 => a | src,
-                    0x50 => a & src,
-                    0x60 => a.checked_shl(src).unwrap_or(0),
-                    0x70 => a.checked_shr(src).unwrap_or(0),
-                    0x80 => a.wrapping_neg(),
-                    0x90 => a.checked_rem(src).unwrap_or(0),
-                    _ => a ^ src,
-                }
-            }
-            BPF_JMP => {
-                let op = ins.code & 0xf0;
-                if op == 0x00 {
-                    pc += ins.k as usize;
-                } else {
-                    let taken = match op {
-                        0x10 => a == src,
-                        0x20 => a > src,
-                        0x30 => a >= src,
-                        _ => a & src != 0,
-                    };
-                    pc += if taken { ins.jt } else { ins.jf } as usize;
-                }
-            }
-            BPF_RET => return if ins.code & 0x18 == BPF_A { a } else { ins.k },
-            _ => {
-                if ins.code == BPF_MISC {
-                    x = a; // tax
-                } else {
-                    a = x; // txa
-                }
-            }
-        }
-    }
-    RET_KILL_PROCESS
+/// Run `f` on `seccomp_data` `d`: its answer ([`fwe_seccomp::run`], of a
+/// filter [`load`] checked).
+fn run(f: &Filter, d: &[u8; fwe_seccomp::DATA_LEN]) -> u32 {
+    fwe_seccomp::run(&f.0, d)
 }
 
 /// The process's seccomp state.
@@ -391,7 +245,7 @@ pub fn install_filter(prog: u64, flags: u64, allowed: bool) -> Result<i64, i32> 
     // then the caller's standing.
     let hdr: [u64; 2] = crate::uaccess::read(prog)?;
     let len = (hdr[0] & 0xffff) as usize;
-    if len == 0 || len > MAX_INSNS {
+    if len == 0 || len > fwe_seccomp::MAX_INSNS {
         return Err(errno::EINVAL);
     }
     if !allowed {
@@ -491,28 +345,34 @@ mod tests {
         Insn { code, jt, jf, k }
     }
 
+    /// `BPF_LD | BPF_W | BPF_ABS`, `BPF_JMP | BPF_JEQ | BPF_K` and
+    /// `BPF_RET | BPF_K`.
+    const LD_ABS: u16 = 0x20;
+    const JEQ: u16 = 0x15;
+    const RET: u16 = 0x06;
+
     /// The shape of a runtime's profile: check the architecture, then fail
     /// one call with EPERM and allow the rest.
     #[test]
     fn a_profile_answers_by_call() {
         let f = load(&[
-            ins(BPF_LD | BPF_W | BPF_ABS, 0, 0, 4),
-            ins(BPF_JMP | 0x10, 1, 0, AUDIT_ARCH_AARCH64),
-            ins(BPF_RET, 0, 0, RET_KILL_PROCESS),
-            ins(BPF_LD | BPF_W | BPF_ABS, 0, 0, 0),
-            ins(BPF_JMP | 0x10, 0, 1, 40), // mount
-            ins(BPF_RET, 0, 0, RET_ERRNO | 1),
-            ins(BPF_RET, 0, 0, RET_ALLOW),
+            ins(LD_ABS, 0, 0, 4),
+            ins(JEQ, 1, 0, AUDIT_ARCH_AARCH64),
+            ins(RET, 0, 0, RET_KILL_PROCESS),
+            ins(LD_ABS, 0, 0, 0),
+            ins(JEQ, 0, 1, 40), // mount
+            ins(RET, 0, 0, RET_ERRNO | 1),
+            ins(RET, 0, 0, RET_ALLOW),
         ])
         .unwrap();
         assert_eq!(run(&f, &data(40, &[0; 6], 0)), RET_ERRNO | 1);
         assert_eq!(run(&f, &data(63, &[0; 6], 0)), RET_ALLOW);
         // Out-of-range and misaligned loads, backward jumps and a program
         // that does not end in a return are refused.
-        assert!(load(&[ins(BPF_LD | BPF_W | BPF_ABS, 0, 0, 64), ins(BPF_RET, 0, 0, 0)]).is_err());
-        assert!(load(&[ins(BPF_LD | BPF_W | BPF_ABS, 0, 0, 2), ins(BPF_RET, 0, 0, 0)]).is_err());
-        assert!(load(&[ins(BPF_JMP | 0x10, 5, 0, 0), ins(BPF_RET, 0, 0, 0)]).is_err());
-        assert!(load(&[ins(BPF_LD | BPF_W | BPF_ABS, 0, 0, 0)]).is_err());
+        assert!(load(&[ins(LD_ABS, 0, 0, 64), ins(RET, 0, 0, 0)]).is_err());
+        assert!(load(&[ins(LD_ABS, 0, 0, 2), ins(RET, 0, 0, 0)]).is_err());
+        assert!(load(&[ins(JEQ, 5, 0, 0), ins(RET, 0, 0, 0)]).is_err());
+        assert!(load(&[ins(LD_ABS, 0, 0, 0)]).is_err());
     }
 
     /// What Linux's default `kernel.seccomp.actions_logged` logs: the log

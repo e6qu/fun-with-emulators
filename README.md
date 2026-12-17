@@ -222,6 +222,13 @@ cargo test
   by [loom](https://github.com/tokio-rs/loom) against every order their
   threads' steps can take: `RUSTFLAGS="--cfg loom" cargo test -p
   fwe-kernel --lib models`.
+- **Specs and proofs** ([verify](verify)): TLA+ specs of protocols
+  between threads and processes, checked by TLC over every state their
+  bounds allow, each with the orders the code no longer follows shown to
+  break them (`tools/check-tla.sh`); and Lean proofs of Rust code kept to
+  what Aeneas translates (`crates/seccomp`: a seccomp filter's check
+  never fails, nor its run once checked), proved of the translation
+  `tools/gen-lean.sh` makes again in CI (`tools/check-lean.sh`).
 - **Failure rates:** `python3 tools/ci-rates.py` gives each test's rate
   of failure over CI's recent runs (an LTP test that passed only when run
   again counts as failed). A test that times out prints its processes'
