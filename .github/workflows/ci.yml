@@ -112,9 +112,13 @@ jobs:
       matrix:
         os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
-    # A full run takes about 15 minutes; a hang fails instead of holding the
-    # runner for GitHub's six hours.
-    timeout-minutes: 45
+    # A full run takes 22 to 39 minutes, most of it the VM tests on the
+    # stand-in, which emulates the guest's instructions; a slow runner takes
+    # up to half as long again. Each guest run in the tests has a limit of
+    # its own, which fails the test and samples its processes; this one,
+    # twice the longest run, ends a hang outside them instead of holding
+    # the runner for GitHub's six hours.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -777,7 +781,8 @@ jobs:
   homebrew:
     name: Homebrew formula (macos-26)
     runs-on: macos-26
-    timeout-minutes: 30
+    # Twice the longest run (20 minutes).
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Install the formula from this commit
@@ -847,7 +852,8 @@ jobs:
     name: Benchmarks (macos-26)
     needs: bench-linux
     runs-on: macos-26
-    timeout-minutes: 90
+    # Twice the longest run (63 minutes).
+    timeout-minutes: 130
     # actions: read, for earlier runs' results (tools/bench/history.py).
     permissions:
       actions: read
