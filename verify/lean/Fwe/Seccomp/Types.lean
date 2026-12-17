@@ -21,7 +21,7 @@ set_option maxRecDepth 2048
 namespace fwe_seccomp
 
 /-- [fwe_seccomp::Insn]
-    Source: 'crates/seccomp/src/lib.rs', lines 26:0-31:1
+    Source: 'crates/seccomp/src/lib.rs', lines 27:0-32:1
     Visibility: public -/
 structure Insn where
   code : Std.U16
@@ -30,7 +30,7 @@ structure Insn where
   k : Std.U32
 
 /-- [fwe_seccomp::Next]
-    Source: 'crates/seccomp/src/lib.rs', lines 318:0-323:1 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 319:0-324:1 -/
 @[discriminant isize]
 inductive Next where
 | Skip : Std.Usize → Next

@@ -22,7 +22,7 @@ if [ ! -x "$tools/$release/aeneas" ]; then
     mkdir -p "$tools/$release"
     curl -sSfLo "$tools/$asset" "https://github.com/AeneasVerif/aeneas/releases/download/$release/$asset"
     echo "$digest  $tools/$asset" | shasum -a 256 -c - > /dev/null
-    tar xzf "$tools/$asset" -C "$tools/$release" aeneas charon charon-driver libs rust-toolchain
+    tar xzf "$tools/$asset" -C "$tools/$release"
     rm "$tools/$asset"
 fi
 bin=$tools/$release

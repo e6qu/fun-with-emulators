@@ -77,8 +77,9 @@ pub enum Action {
     Skip,
 }
 
-/// Check `insns` as Linux checks a seccomp filter ([`fwe_seccomp::check`]):
-/// `EINVAL` if it refuses it.
+/// Check `insns` as Linux checks a seccomp filter ([`fwe_seccomp::check`],
+/// proved to accept exactly what Linux's checks accept): `EINVAL` if it
+/// refuses it.
 pub fn load(insns: &[Insn]) -> Result<Filter, i32> {
     if !fwe_seccomp::check(insns) {
         return Err(errno::EINVAL);

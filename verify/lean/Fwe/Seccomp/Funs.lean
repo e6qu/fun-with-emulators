@@ -22,27 +22,27 @@ set_option maxRecDepth 2048
 namespace fwe_seccomp
 
 /-- [fwe_seccomp::{impl core::clone::Clone for fwe_seccomp::Insn}::clone]:
-    Source: 'crates/seccomp/src/lib.rs', lines 25:9-25:14
+    Source: 'crates/seccomp/src/lib.rs', lines 26:9-26:14
     Visibility: public -/
 def Insn.Insts.CoreCloneClone.clone (self : Insn) : Result Insn := do
   ok self
 
 /-- Trait implementation: [fwe_seccomp::{impl core::clone::Clone for fwe_seccomp::Insn}]
-    Source: 'crates/seccomp/src/lib.rs', lines 25:9-25:14 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 26:9-26:14 -/
 @[reducible]
 def Insn.Insts.CoreCloneClone : core.clone.Clone Insn := {
   clone := Insn.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [fwe_seccomp::{impl core::marker::Copy for fwe_seccomp::Insn}]
-    Source: 'crates/seccomp/src/lib.rs', lines 25:16-25:20 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 26:16-26:20 -/
 @[reducible]
 def Insn.Insts.CoreMarkerCopy : core.marker.Copy Insn := {
   cloneInst := Insn.Insts.CoreCloneClone
 }
 
 /-- [fwe_seccomp::{impl core::fmt::Debug for fwe_seccomp::Insn}::fmt]:
-    Source: 'crates/seccomp/src/lib.rs', lines 25:22-25:27
+    Source: 'crates/seccomp/src/lib.rs', lines 26:22-26:27
     Visibility: public -/
 def Insn.Insts.CoreFmtDebug.fmt
   (self : Insn) (f : core.fmt.Formatter) :
@@ -56,14 +56,14 @@ def Insn.Insts.CoreFmtDebug.fmt
     dyn dyn1 dyn2 dyn3
 
 /-- Trait implementation: [fwe_seccomp::{impl core::fmt::Debug for fwe_seccomp::Insn}]
-    Source: 'crates/seccomp/src/lib.rs', lines 25:22-25:27 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 26:22-26:27 -/
 @[reducible]
 def Insn.Insts.CoreFmtDebug : core.fmt.Debug Insn := {
   fmt := Insn.Insts.CoreFmtDebug.fmt
 }
 
 /-- [fwe_seccomp::{impl core::cmp::PartialEq<fwe_seccomp::Insn> for fwe_seccomp::Insn}::eq]:
-    Source: 'crates/seccomp/src/lib.rs', lines 25:29-25:38
+    Source: 'crates/seccomp/src/lib.rs', lines 26:29-26:38
     Visibility: public -/
 def Insn.Insts.CoreCmpPartialEqInsn.eq
   (self : Insn) (other : Insn) : Result Bool := do
@@ -77,27 +77,27 @@ def Insn.Insts.CoreCmpPartialEqInsn.eq
   else ok false
 
 /-- Trait implementation: [fwe_seccomp::{impl core::cmp::PartialEq<fwe_seccomp::Insn> for fwe_seccomp::Insn}]
-    Source: 'crates/seccomp/src/lib.rs', lines 25:29-25:38 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 26:29-26:38 -/
 @[reducible]
 def Insn.Insts.CoreCmpPartialEqInsn : core.cmp.PartialEq Insn Insn := {
   eq := Insn.Insts.CoreCmpPartialEqInsn.eq
 }
 
 /-- Trait implementation: [fwe_seccomp::{impl core::marker::StructuralPartialEq for fwe_seccomp::Insn}]
-    Source: 'crates/seccomp/src/lib.rs', lines 25:29-25:38 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 26:29-26:38 -/
 @[reducible]
 def Insn.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Insn := {
 }
 
 /-- [fwe_seccomp::{impl core::cmp::Eq for fwe_seccomp::Insn}::assert_fields_are_eq]:
-    Source: 'crates/seccomp/src/lib.rs', lines 25:40-25:42
+    Source: 'crates/seccomp/src/lib.rs', lines 26:40-26:42
     Visibility: public -/
 def Insn.Insts.CoreCmpEq.assert_fields_are_eq (self : Insn) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [fwe_seccomp::{impl core::cmp::Eq for fwe_seccomp::Insn}]
-    Source: 'crates/seccomp/src/lib.rs', lines 25:40-25:42 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 26:40-26:42 -/
 @[reducible]
 def Insn.Insts.CoreCmpEq : core.cmp.Eq Insn := {
   partialEqInst := Insn.Insts.CoreCmpPartialEqInsn
@@ -105,119 +105,119 @@ def Insn.Insts.CoreCmpEq : core.cmp.Eq Insn := {
 }
 
 /-- [fwe_seccomp::MAX_INSNS]
-    Source: 'crates/seccomp/src/lib.rs', lines 34:0-34:34
+    Source: 'crates/seccomp/src/lib.rs', lines 35:0-35:34
     Visibility: public -/
 @[global_simps, irreducible] def MAX_INSNS : Std.Usize := 4096#usize
 
 /-- [fwe_seccomp::DATA_LEN]
-    Source: 'crates/seccomp/src/lib.rs', lines 36:0-36:31
+    Source: 'crates/seccomp/src/lib.rs', lines 37:0-37:31
     Visibility: public -/
 @[global_simps, irreducible] def DATA_LEN : Std.Usize := 64#usize
 
 /-- [fwe_seccomp::AUDIT_ARCH_AARCH64]
-    Source: 'crates/seccomp/src/lib.rs', lines 38:0-38:48
+    Source: 'crates/seccomp/src/lib.rs', lines 39:0-39:48
     Visibility: public -/
 @[global_simps, irreducible] def AUDIT_ARCH_AARCH64 : Std.U32 := 3221225655#u32
 
 /-- [fwe_seccomp::RET_KILL_PROCESS]
-    Source: 'crates/seccomp/src/lib.rs', lines 42:0-42:46
+    Source: 'crates/seccomp/src/lib.rs', lines 43:0-43:46
     Visibility: public -/
 @[global_simps, irreducible] def RET_KILL_PROCESS : Std.U32 := 2147483648#u32
 
 /-- [fwe_seccomp::MEMWORDS]
-    Source: 'crates/seccomp/src/lib.rs', lines 45:0-45:25 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 46:0-46:25 -/
 @[global_simps, irreducible] def MEMWORDS : Std.U32 := 16#u32
 
 /-- [fwe_seccomp::LD_W_ABS]
-    Source: 'crates/seccomp/src/lib.rs', lines 49:0-49:27 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 50:0-50:27 -/
 @[global_simps, irreducible] def LD_W_ABS : Std.U16 := 32#u16
 
 /-- [fwe_seccomp::LD_W_LEN]
-    Source: 'crates/seccomp/src/lib.rs', lines 50:0-50:27 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 51:0-51:27 -/
 @[global_simps, irreducible] def LD_W_LEN : Std.U16 := 128#u16
 
 /-- [fwe_seccomp::LDX_W_LEN]
-    Source: 'crates/seccomp/src/lib.rs', lines 51:0-51:28 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 52:0-52:28 -/
 @[global_simps, irreducible] def LDX_W_LEN : Std.U16 := 129#u16
 
 /-- [fwe_seccomp::LD_MEM]
-    Source: 'crates/seccomp/src/lib.rs', lines 52:0-52:25 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 53:0-53:25 -/
 @[global_simps, irreducible] def LD_MEM : Std.U16 := 96#u16
 
 /-- [fwe_seccomp::LDX_MEM]
-    Source: 'crates/seccomp/src/lib.rs', lines 53:0-53:26 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 54:0-54:26 -/
 @[global_simps, irreducible] def LDX_MEM : Std.U16 := 97#u16
 
 /-- [fwe_seccomp::ST]
-    Source: 'crates/seccomp/src/lib.rs', lines 54:0-54:21 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 55:0-55:21 -/
 @[global_simps, irreducible] def ST : Std.U16 := 2#u16
 
 /-- [fwe_seccomp::STX]
-    Source: 'crates/seccomp/src/lib.rs', lines 55:0-55:22 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 56:0-56:22 -/
 @[global_simps, irreducible] def STX : Std.U16 := 3#u16
 
 /-- [fwe_seccomp::DIV_K]
-    Source: 'crates/seccomp/src/lib.rs', lines 56:0-56:24 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 57:0-57:24 -/
 @[global_simps, irreducible] def DIV_K : Std.U16 := 52#u16
 
 /-- [fwe_seccomp::LSH_K]
-    Source: 'crates/seccomp/src/lib.rs', lines 57:0-57:24 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 58:0-58:24 -/
 @[global_simps, irreducible] def LSH_K : Std.U16 := 100#u16
 
 /-- [fwe_seccomp::RSH_K]
-    Source: 'crates/seccomp/src/lib.rs', lines 58:0-58:24 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 59:0-59:24 -/
 @[global_simps, irreducible] def RSH_K : Std.U16 := 116#u16
 
 /-- [fwe_seccomp::JA]
-    Source: 'crates/seccomp/src/lib.rs', lines 59:0-59:21 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 60:0-60:21 -/
 @[global_simps, irreducible] def JA : Std.U16 := 5#u16
 
 /-- [fwe_seccomp::JEQ_K]
-    Source: 'crates/seccomp/src/lib.rs', lines 60:0-60:24 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 61:0-61:24 -/
 @[global_simps, irreducible] def JEQ_K : Std.U16 := 21#u16
 
 /-- [fwe_seccomp::JEQ_X]
-    Source: 'crates/seccomp/src/lib.rs', lines 61:0-61:24 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 62:0-62:24 -/
 @[global_simps, irreducible] def JEQ_X : Std.U16 := 29#u16
 
 /-- [fwe_seccomp::JGT_K]
-    Source: 'crates/seccomp/src/lib.rs', lines 62:0-62:24 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 63:0-63:24 -/
 @[global_simps, irreducible] def JGT_K : Std.U16 := 37#u16
 
 /-- [fwe_seccomp::JGT_X]
-    Source: 'crates/seccomp/src/lib.rs', lines 63:0-63:24 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 64:0-64:24 -/
 @[global_simps, irreducible] def JGT_X : Std.U16 := 45#u16
 
 /-- [fwe_seccomp::JGE_K]
-    Source: 'crates/seccomp/src/lib.rs', lines 64:0-64:24 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 65:0-65:24 -/
 @[global_simps, irreducible] def JGE_K : Std.U16 := 53#u16
 
 /-- [fwe_seccomp::JGE_X]
-    Source: 'crates/seccomp/src/lib.rs', lines 65:0-65:24 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 66:0-66:24 -/
 @[global_simps, irreducible] def JGE_X : Std.U16 := 61#u16
 
 /-- [fwe_seccomp::JSET_K]
-    Source: 'crates/seccomp/src/lib.rs', lines 66:0-66:25 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 67:0-67:25 -/
 @[global_simps, irreducible] def JSET_K : Std.U16 := 69#u16
 
 /-- [fwe_seccomp::JSET_X]
-    Source: 'crates/seccomp/src/lib.rs', lines 67:0-67:25 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 68:0-68:25 -/
 @[global_simps, irreducible] def JSET_X : Std.U16 := 77#u16
 
 /-- [fwe_seccomp::RET_K]
-    Source: 'crates/seccomp/src/lib.rs', lines 68:0-68:24 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 69:0-69:24 -/
 @[global_simps, irreducible] def RET_K : Std.U16 := 6#u16
 
 /-- [fwe_seccomp::RET_A]
-    Source: 'crates/seccomp/src/lib.rs', lines 69:0-69:24 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 70:0-70:24 -/
 @[global_simps, irreducible] def RET_A : Std.U16 := 22#u16
 
 /-- [fwe_seccomp::TAX]
-    Source: 'crates/seccomp/src/lib.rs', lines 70:0-70:22 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 71:0-71:22 -/
 @[global_simps, irreducible] def TAX : Std.U16 := 7#u16
 
 /-- [fwe_seccomp::known_byte]:
-    Source: 'crates/seccomp/src/lib.rs', lines 83:0-128:1 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 84:0-129:1 -/
 def known_byte (code : Std.U8) : Result Bool := do
   match code with
   | 32#uscalar => ok true
@@ -264,7 +264,7 @@ def known_byte (code : Std.U8) : Result Bool := do
   | _ => ok false
 
 /-- [fwe_seccomp::known]:
-    Source: 'crates/seccomp/src/lib.rs', lines 77:0-79:1 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 78:0-80:1 -/
 def known (code : Std.U16) : Result Bool := do
   if code <= 255#u16
   then let i ← lift (UScalar.cast .U8 code)
@@ -272,7 +272,7 @@ def known (code : Std.U16) : Result Bool := do
   else ok false
 
 /-- [fwe_seccomp::conditional]:
-    Source: 'crates/seccomp/src/lib.rs', lines 131:0-133:1 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 132:0-134:1 -/
 def conditional (code : Std.U16) : Result Bool := do
   match code with
   | 21#uscalar => ok true
@@ -286,7 +286,7 @@ def conditional (code : Std.U16) : Result Bool := do
   | _ => ok false
 
 /-- [fwe_seccomp::insn_ok]:
-    Source: 'crates/seccomp/src/lib.rs', lines 138:0-163:1 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 139:0-164:1 -/
 def insn_ok (ins : Insn) (pc : Std.Usize) (n : Std.Usize) : Result Bool := do
   let b ← known ins.code
   if b
@@ -344,7 +344,7 @@ def insn_ok (ins : Insn) (pc : Std.Usize) (n : Std.Usize) : Result Bool := do
   else ok false
 
 /-- [fwe_seccomp::loads_after_stores]: loop 0:
-    Source: 'crates/seccomp/src/lib.rs', lines 1:0-191:5 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 1:0-192:5 -/
 @[rust_loop]
 def loads_after_stores_loop
   (insns : Slice Insn) (n : Std.Usize) (masks : Array Std.U16 4096#usize)
@@ -425,14 +425,14 @@ def loads_after_stores_loop
 partial_fixpoint
 
 /-- [fwe_seccomp::loads_after_stores]:
-    Source: 'crates/seccomp/src/lib.rs', lines 169:0-193:1 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 170:0-194:1 -/
 def loads_after_stores (insns : Slice Insn) : Result Bool := do
   let n := Slice.len insns
   let masks := Array.repeat 4096#usize 65535#u16
   loads_after_stores_loop insns n masks 0#u16 true 0#usize
 
 /-- [fwe_seccomp::check]: loop 0:
-    Source: 'crates/seccomp/src/lib.rs', lines 1:0-209:5
+    Source: 'crates/seccomp/src/lib.rs', lines 1:0-210:5
     Visibility: public -/
 @[rust_loop]
 def check_loop
@@ -452,7 +452,7 @@ def check_loop
 partial_fixpoint
 
 /-- [fwe_seccomp::check]:
-    Source: 'crates/seccomp/src/lib.rs', lines 199:0-218:1
+    Source: 'crates/seccomp/src/lib.rs', lines 200:0-219:1
     Visibility: public -/
 def check (insns : Slice Insn) : Result Bool := do
   let n := Slice.len insns
@@ -475,7 +475,7 @@ def check (insns : Slice Insn) : Result Bool := do
       else ok false
 
 /-- [fwe_seccomp::put32]:
-    Source: 'crates/seccomp/src/lib.rs', lines 221:0-226:1 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 222:0-227:1 -/
 def put32
   (d : Array Std.U8 64#usize) («at» : Std.Usize) (v : Std.U32) :
   Result (Array Std.U8 64#usize)
@@ -496,7 +496,7 @@ def put32
   Array.update d3 i8 i9
 
 /-- [fwe_seccomp::put64]:
-    Source: 'crates/seccomp/src/lib.rs', lines 229:0-232:1 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 230:0-233:1 -/
 def put64
   (d : Array Std.U8 64#usize) («at» : Std.Usize) (v : Std.U64) :
   Result (Array Std.U8 64#usize)
@@ -509,7 +509,7 @@ def put64
   put32 d1 i1 i3
 
 /-- [fwe_seccomp::data]: loop 0:
-    Source: 'crates/seccomp/src/lib.rs', lines 243:4-246:5
+    Source: 'crates/seccomp/src/lib.rs', lines 244:4-247:5
     Visibility: public -/
 @[rust_loop]
 def data_loop
@@ -528,7 +528,7 @@ def data_loop
 partial_fixpoint
 
 /-- [fwe_seccomp::data]:
-    Source: 'crates/seccomp/src/lib.rs', lines 237:0-248:1
+    Source: 'crates/seccomp/src/lib.rs', lines 238:0-249:1
     Visibility: public -/
 def data
   (nr : Std.U64) (args : Array Std.U64 6#usize) (pc : Std.U64) :
@@ -542,7 +542,7 @@ def data
   data_loop args d3 0#usize
 
 /-- [fwe_seccomp::word]:
-    Source: 'crates/seccomp/src/lib.rs', lines 251:0-253:1 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 252:0-254:1 -/
 def word
   (d : Array Std.U8 64#usize) («at» : Std.Usize) : Result Std.U32 := do
   let i ← Array.index_usize d «at»
@@ -564,7 +564,7 @@ def word
   ok (i11 ||| i15)
 
 /-- [fwe_seccomp::load]:
-    Source: 'crates/seccomp/src/lib.rs', lines 258:0-268:1 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 259:0-269:1 -/
 def load
   (c : Std.U16) (k : Std.U32) (d : Array Std.U8 64#usize)
   (mem : Array Std.U32 16#usize) :
@@ -590,7 +590,7 @@ def load
           else ok k
 
 /-- [fwe_seccomp::alu]:
-    Source: 'crates/seccomp/src/lib.rs', lines 273:0-296:1 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 274:0-297:1 -/
 def alu (c : Std.U16) (a : Std.U32) (src : Std.U32) : Result Std.U32 := do
   let op ← lift (c &&& 240#u16)
   if op = 0#u16
@@ -624,7 +624,7 @@ def alu (c : Std.U16) (a : Std.U32) (src : Std.U32) : Result Std.U32 := do
                   else ok (a ^^^ src)
 
 /-- [fwe_seccomp::jump]:
-    Source: 'crates/seccomp/src/lib.rs', lines 300:0-315:1 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 301:0-316:1 -/
 def jump (ins : Insn) (a : Std.U32) (src : Std.U32) : Result Std.Usize := do
   let op ← lift (ins.code &&& 240#u16)
   if op = 0#u16
@@ -647,7 +647,7 @@ def jump (ins : Insn) (a : Std.U32) (src : Std.U32) : Result Std.Usize := do
     else ok (UScalar.cast .Usize ins.jf)
 
 /-- [fwe_seccomp::exec]:
-    Source: 'crates/seccomp/src/lib.rs', lines 328:0-355:1 -/
+    Source: 'crates/seccomp/src/lib.rs', lines 329:0-356:1 -/
 def exec
   (ins : Insn) (d : Array Std.U8 64#usize) (a : Std.U32) (x : Std.U32)
   (mem : Array Std.U32 16#usize) :
@@ -708,7 +708,7 @@ def exec
                 else ok (Next.Skip 0#usize, x, x, mem)
 
 /-- [fwe_seccomp::run]: loop 0:
-    Source: 'crates/seccomp/src/lib.rs', lines 1:0-381:5
+    Source: 'crates/seccomp/src/lib.rs', lines 1:0-382:5
     Visibility: public -/
 @[rust_loop]
 def run_loop
@@ -735,7 +735,7 @@ def run_loop
 partial_fixpoint
 
 /-- [fwe_seccomp::run]:
-    Source: 'crates/seccomp/src/lib.rs', lines 363:0-383:1
+    Source: 'crates/seccomp/src/lib.rs', lines 364:0-384:1
     Visibility: public -/
 def run (insns : Slice Insn) (d : Array Std.U8 64#usize) : Result Std.U32 := do
   let mem := Array.repeat 16#usize 0#u32

@@ -8,10 +8,11 @@
 //! The code is in the part of Rust that Aeneas translates to Lean (loops
 //! over indices, fixed arrays, no closures, iterators or allocation), and
 //! the Lean proofs in `verify/lean/Fwe/Seccomp` are of its translation
-//! (`tools/check-lean.sh`): [`check`] never fails, whatever it is given,
-//! and [`run`] of a filter [`check`] accepts never fails (no index out of
-//! bounds, no division by zero, no shift past the word, no jump that
-//! overflows).
+//! (`tools/check-lean.sh`): [`check`] accepts exactly the filters Linux's
+//! checks, written there as Linux has them, accept, and never fails,
+//! whatever it is given; and [`run`] of a filter [`check`] accepts never
+//! fails (no index out of bounds, no division by zero, no shift past the
+//! word, no jump that overflows).
 //!
 //! The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
 //! "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and

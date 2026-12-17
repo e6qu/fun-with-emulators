@@ -2162,9 +2162,11 @@ are kept across `fork` and `execve`.
   and stored on every path before a load, jumps inside the filter, aligned
   loads inside `seccomp_data`, a return last) and run as Linux's
   interpreter runs it (a shift by X takes X's low five bits, a division
-  by an X of 0 answers 0), in `crates/seccomp`. That crate's translation
-  to Lean is proved never to fail checking any filter, nor running one it
-  accepts ([verify/lean](../verify/lean)).
+  by an X of 0 answers 0), in `crates/seccomp`. Of that crate's
+  translation to Lean it is proved that the check accepts exactly the
+  filters Linux's checks, written in Lean as Linux has them, accept, and
+  that neither the check nor a run of a filter it accepts fails
+  ([verify/lean](../verify/lean)).
 - **Installing:** a filter is installed
   only under `no_new_privs` or with `CAP_SYS_ADMIN` (`EACCES`). With no
   listener, `SECCOMP_FILTER_FLAG_NEW_LISTENER` and
