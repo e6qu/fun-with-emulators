@@ -840,7 +840,7 @@ pub(crate) fn numbers_let_go() {
     // them free, or this sees its mark.
     std::sync::atomic::fence(SeqCst);
     if PUT_OFF.load(SeqCst) && PUT_OFF.swap(false, SeqCst) {
-        crate::host::kill_process(crate::host::pid(), crate::host::WAKE_SIGNAL);
+        crate::host::kill_self(crate::host::WAKE_SIGNAL);
     }
 }
 

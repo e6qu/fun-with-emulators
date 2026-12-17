@@ -1628,18 +1628,25 @@ impl Drop for Pending {
     }
 }
 
-/// `n` signals pending are taken: and if the wake handler left signals in
-/// the mailbox for want of room, it is woken to take them now.
-/// Async-signal-safe.
+/// `n` signals pending are taken ([`room_freed`]). Async-signal-safe.
 fn uncount(n: u64) {
     if n == 0 {
         return;
     }
-    COUNT.fetch_sub(n, Ordering::Relaxed);
-    if HELD.swap(false, Ordering::AcqRel) {
-        // SAFETY: signalling this thread itself; the handler drains the
-        // mailbox.
-        unsafe { libc::pthread_kill(libc::pthread_self(), crate::host::WAKE_SIGNAL) };
+    COUNT.fetch_sub(n, Ordering::SeqCst);
+    room_freed();
+}
+
+/// Room under the limit was freed (a signal taken, a POSIX timer deleted):
+/// if the wake handler left signals in the mailbox for want of it
+/// ([`admits`]), it is woken to take them now. The wake goes to the
+/// process, which the host gives a thread not blocking it: the calling
+/// thread might block it (the POSIX timers' thread blocks every signal)
+/// or be ending. After the room's change, in one order with the hold's
+/// mark and look (`verify/tla/SignalHold.tla`). Async-signal-safe.
+pub(crate) fn room_freed() {
+    if HELD.swap(false, Ordering::SeqCst) {
+        crate::host::kill_self(crate::host::WAKE_SIGNAL);
     }
 }
 
@@ -2408,9 +2415,9 @@ pub fn host_state(tid: i32) -> Option<(u64, u64, u8)> {
 /// allows and the pool holds. Linux counts those of the user's processes;
 /// those of this process are counted here. Async-signal-safe.
 fn room(extra: u64) -> bool {
-    let used = COUNT.load(Ordering::Relaxed) + crate::posixtimer::count() as u64 + extra;
+    let used = COUNT.load(Ordering::SeqCst) + crate::posixtimer::count() as u64 + extra;
     used < crate::rlimits::sigpending()
-        && POOL_USED.load(Ordering::Relaxed) + extra < QUEUE_MAX as u64
+        && POOL_USED.load(Ordering::SeqCst) + extra < QUEUE_MAX as u64
 }
 
 /// Whether signal `sig` sent with `si_code` `code` can be queued: Linux
@@ -2430,14 +2437,19 @@ pub fn may_add_timer() -> bool {
 /// In the wake handler, for signal `sig` with `code` another process
 /// queued in the mailbox, `taken` taken in this drain already: whether it
 /// can be taken now ([`may_queue`]). One that cannot stays in the
-/// mailbox, and is taken once a signal pending is ([`uncount`]): the
-/// sender found room in the mailbox, so it is not lost. Async-signal-safe.
+/// mailbox, and is taken once room is freed ([`room_freed`]): the sender
+/// found room in the mailbox, so it is not lost. The hold is marked before
+/// the look for room: room freed after the look finds the mark and wakes
+/// the handler, where a mark after the look could follow a take that
+/// found none, and the signal wait for good (`verify/tla/SignalHold.tla`).
+/// A mark the look then finds room past only brings a wake that finds
+/// nothing held. Async-signal-safe.
 pub fn admits(sig: u64, code: i32, taken: u64) -> bool {
-    if sig < signal::SIGRTMIN || code == signal::SI_USER || room(taken) {
+    if sig < signal::SIGRTMIN || code == signal::SI_USER {
         return true;
     }
-    HELD.store(true, Ordering::Release);
-    false
+    HELD.store(true, Ordering::SeqCst);
+    room(taken)
 }
 
 /// Signals pending against the calling thread or the process.

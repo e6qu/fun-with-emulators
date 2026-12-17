@@ -82,6 +82,10 @@ jobs:
           RUSTFLAGS: --cfg loom
           # The checks' own code optimized: they run each order of steps.
           CARGO_PROFILE_DEV_OPT_LEVEL: 2
+      # The TLA+ specs of the protocols between threads and processes
+      # (verify/tla), each checked over every state its bounds allow, and
+      # each protocol the code no longer follows shown to break them.
+      - run: tools/check-tla.sh
 
   # The documents: Mermaid labels have room for a wider font
   # (tools/check-mermaid.mjs), links name files and headings that exist

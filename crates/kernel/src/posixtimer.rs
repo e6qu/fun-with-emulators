@@ -315,17 +315,18 @@ pub fn forked_child() {
 /// `RLIMIT_SIGPENDING`'s ([`crate::thread::may_add_timer`]).
 /// Async-signal-safe.
 pub fn count() -> usize {
-    SLOTS[..HIGH.load(Ordering::Acquire)].iter().filter(|s| s.used.load(Ordering::Acquire)).count()
+    SLOTS[..HIGH.load(Ordering::Acquire)].iter().filter(|s| s.used.load(Ordering::SeqCst)).count()
 }
 
 /// At `execve`: the timers are deleted (the thread, idle, stays).
 pub fn exec() {
     for s in &SLOTS[..HIGH.load(Ordering::Acquire)] {
-        s.used.store(false, Ordering::Release);
+        s.used.store(false, Ordering::SeqCst);
         s.due.store(0, Ordering::Release);
         s.pending.store(false, Ordering::Release);
     }
     notify().clear();
+    crate::thread::room_freed();
 }
 
 fn to_ns(t: fwe_abi::Timespec) -> Result<u64, i32> {
@@ -531,12 +532,14 @@ impl<P: crate::Platform> crate::Kernel<P> {
             Err(e) => return err(e),
         };
         let mut notes = notify();
-        s.used.store(false, Ordering::Release);
+        s.used.store(false, Ordering::SeqCst);
         s.due.store(0, Ordering::Release);
         s.pending.store(false, Ordering::Release);
         if let Some(n) = notes.get_mut(id as usize) {
             *n = None;
         }
+        // The signal of the limit's it held is free.
+        crate::thread::room_freed();
         0
     }
 }
