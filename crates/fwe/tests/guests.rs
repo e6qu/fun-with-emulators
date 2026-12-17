@@ -135,8 +135,19 @@ fn run_bounded_for(cmd: Command, input: &[u8], limit: Duration) -> Output {
 /// ([`sample_process`]). They are left running (a daemon the test
 /// goes on using among them).
 fn sample_strays(cmd: &Command, pgid: u32) {
+    sample_group(root_of(cmd).as_deref(), pgid);
+}
+
+/// The root `cmd` (an fwe command) names with `--root`, if any.
+fn root_of(cmd: &Command) -> Option<String> {
     let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-    let root = args.iter().position(|a| a == "--root").and_then(|i| args.get(i + 1));
+    let root = args.iter().position(|a| a == "--root");
+    root.and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// [`sample_strays`] of process group `pgid`, whose guests run under
+/// `root` where it is known.
+fn sample_group(root: Option<&str>, pgid: u32) {
     let Ok(ps) = Command::new("ps").args(["-A", "-o", "pid=,ppid=,pgid=,command="]).output_alone()
     else {
         return;
@@ -172,7 +183,7 @@ fn sample_strays(cmd: &Command, pgid: u32) {
         // that left both (one reparented as its parent ended).
         let ours = *group == pgid as i32
             || descendants.contains(pid)
-            || root.is_some_and(|r| command.contains(r.as_str()));
+            || root.is_some_and(|r| command.contains(r));
         if !ours || !command.contains("fwe") {
             continue;
         }
@@ -15090,15 +15101,14 @@ impl Gui {
             .stdout(std::fs::File::create(dir.join(format!("{name}.out"))).unwrap())
             .stderr(std::fs::File::create(dir.join(format!("{name}.err"))).unwrap())
             .process_group(0);
-        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        let root = args.iter().position(|a| a == "--root");
-        let root = root.and_then(|i| args.get(i + 1)).cloned();
+        let root = root_of(&cmd);
         Gui { name: name.into(), child: cmd.spawn_alone().unwrap(), root }
     }
 
     /// What the program said and its last calls, for a failure; where it
-    /// still runs, what its processes and threads are in (printed: the
-    /// guest's view of its root, [`print_guest_view`]).
+    /// still runs, what its processes and threads are in (printed: each
+    /// fwe process of its group sampled, and the guest's view,
+    /// [`sample_group`]).
     fn report(&mut self) -> String {
         let dir = display_dir();
         let err = std::fs::read_to_string(dir.join(format!("{}.err", self.name)));
@@ -15108,9 +15118,7 @@ impl Gui {
         let state = match self.child.try_wait() {
             Ok(Some(s)) => format!("ended: {s}"),
             _ => {
-                if let Some(root) = &self.root {
-                    print_guest_view(root);
-                }
+                sample_group(self.root.as_deref(), self.child.id());
                 "running".to_string()
             }
         };
