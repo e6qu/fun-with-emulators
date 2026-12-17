@@ -2654,7 +2654,9 @@ POSIX timers.
   deleted or reset while it waits is still delivered.
 - The `*_ALARM` clocks need `CAP_WAKE_ALARM`; `MONOTONIC_RAW` and the
   coarse clocks are refused (`EOPNOTSUPP`). A CPU-time timer is checked
-  at least every 10 ms.
+  at least every 10 ms. A thread's CPU-time clock names the guest thread,
+  looked up at each check: once the thread ended, its timer never fires,
+  as on Linux, and never counts the next thread its host thread runs.
 - A fork child has none of its parent's timers, and `execve` deletes
   them.
 

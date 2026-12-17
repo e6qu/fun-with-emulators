@@ -4947,8 +4947,14 @@ fn task_entry(rest: &[u8]) -> crate::procfs::Entry {
         b"" => Entry::Dir,
         b"/stat" => {
             let mut h = crate::procpid::host_info(host).unwrap_or_default();
-            if let Some((user, system, running)) = crate::thread::host_state(tid) {
-                h.state = if running { b'R' } else { b'S' };
+            if let Some((user, system, state)) = crate::thread::host_state(tid) {
+                // The main thread's state is the process's, which tells
+                // fwe's own work from the guest's waits
+                // ([`crate::procpid::host_info`]); another's is its host
+                // thread's, in a process neither stopped nor ended.
+                if tid != crate::thread::tgid() && !matches!(h.state, b'T' | b'Z') {
+                    h.state = state;
+                }
                 (h.utime, h.stime) =
                     (crate::procpid::ns_to_ticks(user), crate::procpid::ns_to_ticks(system));
             }

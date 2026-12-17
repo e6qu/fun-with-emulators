@@ -2380,21 +2380,26 @@ pub fn host_thread(tid: i32) -> Option<libc::pthread_t> {
     threads.iter().find(|r| r.tid == tid).map(|r| r.host)
 }
 
-/// Guest thread `tid`'s CPU time (user, system, in nanoseconds) and whether
-/// it runs, as the host reports its thread: asked while the thread is
-/// registered (one that ends unregisters first, so its host thread is
-/// never asked about once it is gone). The calling thread's own too.
-pub fn host_state(tid: i32) -> Option<(u64, u64, bool)> {
+/// Guest thread `tid`'s CPU time (user, system, in nanoseconds) and state
+/// letter, as the host reports its thread ([`crate::host::HeldThread`]):
+/// held while the thread is registered (one that ends unregisters first),
+/// asked with the record let go. A thread waiting for the record (its
+/// `clone` naming the thread it made, say) would otherwise wait for this
+/// look, and the host show it waiting. The calling thread's own too.
+pub fn host_state(tid: i32) -> Option<(u64, u64, u8)> {
     if tid == self::tid() {
-        // SAFETY: plain host call.
-        return crate::host::thread_state(unsafe { libc::pthread_self() });
+        return crate::host::own_thread_state();
     }
-    let threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
-    let host = threads.iter().find(|r| r.tid == tid).map(|r| r.host)?;
-    if host == 0 as libc::pthread_t {
-        return None;
-    }
-    crate::host::thread_state(host)
+    let held = {
+        let threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
+        let host = threads.iter().find(|r| r.tid == tid).map(|r| r.host)?;
+        if host == 0 as libc::pthread_t {
+            return None;
+        }
+        // SAFETY: a registered thread's host thread is live.
+        unsafe { crate::host::HeldThread::hold(host) }?
+    };
+    held.state()
 }
 
 /// Whether one more signal can be queued with `extra` more already on

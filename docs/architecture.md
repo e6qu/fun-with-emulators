@@ -2014,6 +2014,13 @@ contents come from:
   (`Busy::sleep`, `shared::busy_wait_word`); one of the guest's is named
   so (`procstore::guest_sleep`, `shared::guest_wait_word`), and
   `clippy.toml` refuses `std::thread::sleep` elsewhere.
+- **A thread's state** in `task/<tid>/stat` is the process's for the
+  main thread, and another's its host thread's (`R`, `D` or `S`, as
+  above) unless the process is stopped or ended. A thread is held by a
+  reference to its port taken under the thread registry's lock
+  (`host::HeldThread`), and asked about with the lock let go: a thread
+  waiting for the registry (a `clone` recording the thread it made) would
+  otherwise wait for the look itself, and show asleep.
 - **`cpuinfo`** is Linux's arm64 format: BogoMIPS from the host's timer,
   the features of the hwcaps the program was given, the implementer and,
   for a chip Linux knows, the part from `hw.cpufamily`.

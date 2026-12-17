@@ -165,10 +165,7 @@ fn host_thread_state(pid: HostPid) -> u8 {
     /// `PROC_PIDLISTTHREADS`: the process's thread handles.
     const PROC_PIDLISTTHREADS: i32 = 6;
     if pid == crate::host::pid() {
-        return match crate::thread::host_state(crate::thread::tgid()) {
-            Some((_, _, true)) | None => b'R',
-            Some((_, _, false)) => b'S',
-        };
+        return crate::thread::host_state(crate::thread::tgid()).map_or(b'R', |(_, _, s)| s);
     }
     let mut handles = [0u64; 256];
     let size = std::mem::size_of_val(&handles) as i32;
@@ -196,13 +193,7 @@ fn host_thread_state(pid: HostPid) -> u8 {
     if n != tsize {
         return b'R';
     }
-    match t.pth_run_state {
-        libc::TH_STATE_RUNNING => b'R',
-        // A wait it cannot be woken from by a signal (a page brought in):
-        // Linux's disk sleep.
-        libc::TH_STATE_UNINTERRUPTIBLE => b'D',
-        _ => b'S',
-    }
+    crate::host::run_state_letter(t.pth_run_state)
 }
 
 /// The CPU time host process `pid` has used, user and system, in

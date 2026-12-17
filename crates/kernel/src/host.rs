@@ -230,41 +230,119 @@ pub fn clock_to_host(id: u64) -> Option<libc::clockid_t> {
     })
 }
 
-/// The CPU time host thread `t` of this process has used, user and
-/// system, in nanoseconds.
-pub fn thread_cpu_ns(t: libc::pthread_t) -> Option<(u64, u64)> {
-    thread_state(t).map(|(user, system, _)| (user, system))
-}
-
-/// Host thread `t` of this process: its CPU time, user and system, in
-/// nanoseconds, and whether it runs (or waits only for a processor).
-pub fn thread_state(t: libc::pthread_t) -> Option<(u64, u64, bool)> {
+/// The calling thread's CPU time, user and system, in nanoseconds, and
+/// state letter ([`HeldThread::state`]).
+pub fn own_thread_state() -> Option<(u64, u64, u8)> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: a live thread of this process (the caller's guarantee:
-        // fwe's record of it); zeroed bytes are a valid info structure,
-        // which the call fills, `count` words of it.
-        unsafe {
-            let port = libc::pthread_mach_thread_np(t);
-            let mut info: libc::thread_extended_info = std::mem::zeroed();
-            let mut count = libc::THREAD_EXTENDED_INFO_COUNT;
-            let kr = libc::thread_info(
-                port,
-                libc::THREAD_EXTENDED_INFO as libc::thread_flavor_t,
-                (&mut info as *mut libc::thread_extended_info).cast(),
-                &mut count,
-            );
-            (kr == 0).then_some((
-                info.pth_user_time,
-                info.pth_system_time,
-                info.pth_run_state == libc::TH_STATE_RUNNING,
-            ))
-        }
+        // SAFETY: plain host call; the calling thread's port, which lives
+        // as long as the thread.
+        port_state(unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) })
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = t;
         None
+    }
+}
+
+/// A host thread of this process, held by a reference to its port of the
+/// holder's own: asked about once the thread ended, it is no thread (the
+/// host's answer an error), never another that took its port's name.
+pub struct HeldThread(u32);
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    static mach_task_self_: u32;
+    fn mach_port_mod_refs(task: u32, name: u32, right: u32, delta: i32) -> i32;
+    fn mach_port_deallocate(task: u32, name: u32) -> i32;
+}
+
+impl HeldThread {
+    /// Hold host thread `t`.
+    ///
+    /// # Safety
+    /// `t` MUST be a live thread of this process for the call (fwe's
+    /// record of it, under its lock).
+    pub unsafe fn hold(t: libc::pthread_t) -> Option<HeldThread> {
+        #[cfg(target_os = "macos")]
+        {
+            /// `MACH_PORT_RIGHT_SEND`.
+            const SEND: u32 = 0;
+            // SAFETY: `t` is live (the caller's guarantee), so its port is
+            // a send right of this task's, which one more reference keeps.
+            unsafe {
+                let port = libc::pthread_mach_thread_np(t);
+                (mach_port_mod_refs(mach_task_self_, port, SEND, 1) == 0)
+                    .then_some(HeldThread(port))
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = t;
+            None
+        }
+    }
+
+    /// The thread's CPU time, user and system, in nanoseconds, and Linux's
+    /// letter for its state: `R` if it runs or waits only for a processor,
+    /// `D` in a wait no signal ends (a page brought in), `S` in any other.
+    /// `None` once it ended.
+    pub fn state(&self) -> Option<(u64, u64, u8)> {
+        #[cfg(target_os = "macos")]
+        {
+            port_state(self.0)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = self.0;
+            None
+        }
+    }
+}
+
+impl Drop for HeldThread {
+    fn drop(&mut self) {
+        // SAFETY: the reference `hold` took.
+        #[cfg(target_os = "macos")]
+        unsafe {
+            mach_port_deallocate(mach_task_self_, self.0);
+        }
+    }
+}
+
+/// [`HeldThread::state`] of the thread whose port is `port`.
+#[cfg(target_os = "macos")]
+fn port_state(port: u32) -> Option<(u64, u64, u8)> {
+    // SAFETY: zeroed bytes are a valid info structure, which the call
+    // fills, `count` words of it; a port that names no thread is the
+    // host's error.
+    let (kr, info) = unsafe {
+        let mut info: libc::thread_extended_info = std::mem::zeroed();
+        let mut count = libc::THREAD_EXTENDED_INFO_COUNT;
+        let kr = libc::thread_info(
+            port,
+            libc::THREAD_EXTENDED_INFO as libc::thread_flavor_t,
+            (&mut info as *mut libc::thread_extended_info).cast(),
+            &mut count,
+        );
+        (kr, info)
+    };
+    (kr == 0).then_some((
+        info.pth_user_time,
+        info.pth_system_time,
+        run_state_letter(info.pth_run_state),
+    ))
+}
+
+/// Linux's letter for a host thread in run state `state` (`pth_run_state`):
+/// `R` running or waiting only for a processor, `D` in a wait no signal
+/// ends (a page brought in), `S` in any other.
+#[cfg(target_os = "macos")]
+pub(crate) fn run_state_letter(state: i32) -> u8 {
+    match state {
+        libc::TH_STATE_RUNNING => b'R',
+        libc::TH_STATE_UNINTERRUPTIBLE => b'D',
+        _ => b'S',
     }
 }
 

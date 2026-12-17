@@ -29,28 +29,28 @@ const NS: u64 = 1_000_000_000;
 enum Clock {
     /// A host clock.
     Host(libc::clockid_t),
-    /// A host thread's CPU time.
-    Thread(libc::pthread_t),
+    /// A guest thread's CPU time, by its id: looked up each time, so a
+    /// thread that ended has none (its host thread runs the next thread a
+    /// `clone` makes, or is gone).
+    Thread(i32),
     /// Another process's CPU time: Linux's clock id for it.
     Cpu(u64),
 }
 
 impl Clock {
     /// Encoded in a word, for [`Slot::clock`].
-    #[allow(clippy::unnecessary_cast)] // `pthread_t` is a pointer on macOS
     fn encode(self) -> u64 {
         match self {
             Clock::Host(id) => id as u64,
-            Clock::Thread(t) => 1 << 62 | t as usize as u64 & ((1 << 62) - 1),
+            Clock::Thread(tid) => 1 << 62 | tid as u32 as u64,
             Clock::Cpu(id) => 2 << 62 | id & 0xffff_ffff,
         }
     }
 
-    #[allow(clippy::unnecessary_cast)] // `pthread_t` is a pointer on macOS
     fn decode(w: u64) -> Clock {
         match w >> 62 {
             0 => Clock::Host(w as libc::clockid_t),
-            1 => Clock::Thread((w & ((1 << 62) - 1)) as usize as libc::pthread_t),
+            1 => Clock::Thread(w as u32 as i32),
             _ => Clock::Cpu(w & 0xffff_ffff | 0xffff_ffff_0000_0000),
         }
     }
@@ -64,7 +64,7 @@ impl Clock {
                 (unsafe { libc::clock_gettime(id, &mut ts) } == 0)
                     .then(|| ts.tv_sec.max(0) as u64 * NS + ts.tv_nsec as u64)
             }
-            Clock::Thread(t) => crate::host::thread_cpu_ns(t).map(|(u, s)| u + s),
+            Clock::Thread(tid) => crate::thread::host_state(tid).map(|(u, s, _)| u + s),
             Clock::Cpu(id) => crate::syscalls::cpu_clock_ns(id)?.ok(),
         }
     }
@@ -378,10 +378,10 @@ impl<P: crate::Platform> crate::Kernel<P> {
             let who = !(which >> 3);
             if which & 4 != 0 {
                 let tid = if who == 0 { crate::thread::tid() } else { who };
-                match self.thread_of(tid) {
-                    Some(t) => Clock::Thread(t),
-                    None => return err(errno::EINVAL),
+                if crate::thread::host_state(tid).is_none() {
+                    return err(errno::EINVAL);
                 }
+                Clock::Thread(tid)
             } else if who == 0 || who == crate::thread::tgid() {
                 Clock::Host(libc::CLOCK_PROCESS_CPUTIME_ID)
             } else {
@@ -403,8 +403,7 @@ impl<P: crate::Platform> crate::Kernel<P> {
                     Clock::Host(host)
                 }
                 c::CLOCK_PROCESS_CPUTIME_ID => Clock::Host(libc::CLOCK_PROCESS_CPUTIME_ID),
-                // SAFETY: pthread_self cannot fail.
-                c::CLOCK_THREAD_CPUTIME_ID => Clock::Thread(unsafe { libc::pthread_self() }),
+                c::CLOCK_THREAD_CPUTIME_ID => Clock::Thread(crate::thread::tid()),
                 // Clocks without timers.
                 c::CLOCK_MONOTONIC_RAW | c::CLOCK_REALTIME_COARSE | c::CLOCK_MONOTONIC_COARSE => {
                     return err(errno::EOPNOTSUPP);
@@ -470,15 +469,6 @@ impl<P: crate::Platform> crate::Kernel<P> {
             start_thread();
         }
         0
-    }
-
-    /// The host thread of guest thread `tid` of this process.
-    fn thread_of(&self, tid: i32) -> Option<libc::pthread_t> {
-        if tid == crate::thread::tid() {
-            // SAFETY: pthread_self cannot fail.
-            return Some(unsafe { libc::pthread_self() });
-        }
-        crate::thread::host_thread(tid).filter(|&h| h != 0 as libc::pthread_t)
     }
 
     /// `timer_settime(id, flags, new, old)`.
@@ -560,7 +550,7 @@ mod tests {
         for c in [
             Clock::Host(libc::CLOCK_REALTIME),
             Clock::Host(libc::CLOCK_MONOTONIC),
-            Clock::Thread(12345usize as libc::pthread_t),
+            Clock::Thread(12345),
             Clock::Cpu(!(42u64 << 3) & 0xffff_ffff | 0xffff_ffff_0000_0000),
         ] {
             assert_eq!(Clock::decode(c.encode()), c);

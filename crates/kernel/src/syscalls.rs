@@ -1160,10 +1160,7 @@ impl<P: Platform> Kernel<P> {
                     // process (faults, switches, blocks) are not this
                     // thread's, and are left 0. The largest resident size
                     // is the process's, as on Linux.
-                    // SAFETY: plain host call.
-                    let Some((user, system, _)) =
-                        host::thread_state(unsafe { libc::pthread_self() })
-                    else {
+                    let Some((user, system, _)) = host::own_thread_state() else {
                         return err(errno::EINVAL);
                     };
                     let tv = |ns: u64| libc::timeval {
