@@ -82,6 +82,14 @@ in [README.md](README.md#status); the current limitations, in
   with host calls made to fail at a set rate (`FWE_INJECT`); tests wait
   for events, not for time; each failure CI had shown failing in none
   of 85 to 597 runs since.
+- **Specs and proofs (across milestones):** TLA+ specs of the protocols
+  between processes and threads whose failures tests catch least (the
+  signal limit's hold, the mailbox, the job stop, the shared futex table,
+  the locks of shared memory), checked by TLC with each order the code no
+  longer follows shown to break them; and the seccomp filter's check and
+  run (`crates/seccomp`) proved in Lean, of the Rust's own translation by
+  Aeneas: the check accepts exactly what Linux's checks accept, and
+  neither it nor a run of a filter it accepted fails.
 
 ## Left to 1.0
 
