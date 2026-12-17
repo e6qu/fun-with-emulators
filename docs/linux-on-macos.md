@@ -2658,7 +2658,9 @@ POSIX timers.
   signals, which blocks every host signal and sleeps until the next timer
   is due (`nanosleep` under 2 ms, otherwise `poll` on a wake pipe).
 - A due timer's signal is posted for the process, or for one thread with
-  `SIGEV_THREAD_ID`, and the target woken with `SIGEMT`. `SIGEV_THREAD`
+  `SIGEV_THREAD_ID`, and the target woken with `SIGEMT`. Each timer's is
+  queued as its own, behind one pending of its number, as Linux queues
+  each timer's entry: two timers of one standard signal are each taken. `SIGEV_THREAD`
   is sent as a signal to the process, which the C library acts on.
 - A periodic timer starts again only once its signal is taken; the
   intervals that passed meanwhile are its overrun. The signal of a timer

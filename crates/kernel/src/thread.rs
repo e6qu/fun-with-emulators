@@ -1444,7 +1444,10 @@ impl Pending {
         }
         let i = (sig - 1) as usize;
         let (state, slot) = (&self.state[i], &self.info[i]);
-        let realtime = sig >= signal::SIGRTMIN;
+        // Queued behind the one pending: a real-time signal, and a POSIX
+        // timer's of any number, as Linux queues each timer's own entry
+        // (two timers of one standard signal each have theirs taken).
+        let queues = sig >= signal::SIGRTMIN || info.code == signal::SI_TIMER;
         loop {
             match state.load(Ordering::SeqCst) {
                 EMPTY => {
@@ -1452,14 +1455,15 @@ impl Pending {
                         .compare_exchange(EMPTY, WRITING, Ordering::SeqCst, Ordering::SeqCst)
                         .is_ok()
                     {
-                        // A real-time signal queued before the slot was
-                        // emptied, and not yet brought in by the take that
-                        // emptied it ([`Pending::promote`]), comes first:
-                        // this one waits behind it.
-                        match self.dequeue_if(realtime, sig) {
+                        // A signal queued before the slot was emptied, and
+                        // not yet brought in by the take that emptied it
+                        // ([`Pending::promote`]), comes first: this one
+                        // waits behind it, or, standard and no timer's, is
+                        // one with it.
+                        match self.dequeue(sig) {
                             Some(older) => {
                                 store_slot(slot, &older);
-                                if info.code != signal::SI_USER || room(0) {
+                                if queues && (info.code != signal::SI_USER || room(0)) {
                                     self.enqueue(sig, &info);
                                 }
                             }
@@ -1478,10 +1482,10 @@ impl Pending {
                 TAKING => std::hint::spin_loop(),
                 // Pending, or being written by another post (perhaps one
                 // this handler interrupted): a standard signal is one with
-                // it, as Linux keeps one of each; the exception is an
-                // adopted process's `SIGCHLD`, which takes the place of
-                // its former parent's.
-                pending if !realtime => {
+                // it, as Linux keeps one of each; the exceptions are a
+                // timer's (queued, below) and an adopted process's
+                // `SIGCHLD`, which takes the place of its former parent's.
+                pending if !queues => {
                     let replaces =
                         || crate::reaper::precedes(info.pid, slot.pid.load(Ordering::SeqCst));
                     if !(sig == signal::SIGCHLD && pending == FULL && replaces()) {
@@ -1499,10 +1503,11 @@ impl Pending {
                         return;
                     }
                 }
-                // A real-time signal pending, or being written: this one
-                // waits behind it (a sender checked there was room,
-                // [`may_queue`]). A `kill`'s, past `RLIMIT_SIGPENDING`, is
-                // merged into the one pending, as Linux merges it.
+                // A real-time signal, or a timer's, pending or being
+                // written: this one waits behind it (a sender checked there
+                // was room, [`may_queue`]). A `kill`'s, past
+                // `RLIMIT_SIGPENDING`, is merged into the one pending, as
+                // Linux merges it.
                 _ => {
                     if (info.code != signal::SI_USER || room(0)) && self.enqueue(sig, &info) {
                         self.promote(sig);
@@ -1514,12 +1519,9 @@ impl Pending {
     }
 
     /// [`Pending::dequeue`], for a real-time signal only.
-    fn dequeue_if(&self, realtime: bool, sig: u64) -> Option<SigInfo> {
-        if realtime { self.dequeue(sig) } else { None }
-    }
-
-    /// Real-time `sig` was queued as the one pending of its number might
-    /// have been taken, its slot emptied: the oldest queued takes the slot.
+    /// `sig` (real-time, or a timer's) was queued as the one pending of its
+    /// number might have been taken, its slot emptied: the oldest queued
+    /// takes the slot.
     /// Async-signal-safe.
     fn promote(&self, sig: u64) {
         let i = (sig - 1) as usize;
@@ -1566,8 +1568,9 @@ impl Pending {
             return None;
         }
         let mut info = load_slot(slot);
-        // The next of a queued real-time signal takes its place.
-        let next = if sig >= signal::SIGRTMIN { self.dequeue(sig) } else { None };
+        // The next queued (a real-time signal, or a timer's) takes its
+        // place.
+        let next = self.dequeue(sig);
         if let Some(next) = next {
             store_slot(slot, &next);
             state.store(FULL, Ordering::SeqCst);
@@ -1575,8 +1578,12 @@ impl Pending {
             self.bits.fetch_and(!bit, Ordering::SeqCst);
             state.store(EMPTY, Ordering::SeqCst);
             uncount(1);
-            // One queued as the slot was emptied.
-            if sig >= signal::SIGRTMIN {
+            // One queued as the slot was emptied. Of a standard signal only
+            // when a timer's is queued: a promotion holds the empty slot as
+            // it looks, and a standard post that meets it is one with what
+            // it takes for a signal being written. (A timer's queued after
+            // this look promotes itself, as a real-time post does.)
+            if sig >= signal::SIGRTMIN || self.queued(sig).next().is_some() {
                 self.promote(sig);
             }
         }
@@ -2787,6 +2794,27 @@ mod tests {
 
     fn valued(value: u64) -> SigInfo {
         SigInfo { code: signal::SI_QUEUE, value, ..SigInfo::default() }
+    }
+
+    /// Two POSIX timers' signals of one standard number are each taken,
+    /// with its own `siginfo`, as Linux queues each timer's entry; another
+    /// sender's is one with the one pending.
+    #[test]
+    fn timers_of_one_standard_signal_are_each_taken() {
+        let _held = signals_held();
+        let p = Pending::new();
+        let timer = |value: u64| SigInfo {
+            code: signal::SI_TIMER,
+            pid: 1000 + value as i32,
+            value,
+            ..SigInfo::default()
+        };
+        p.post(signal::SIGALRM, timer(1));
+        p.post(signal::SIGALRM, timer(2));
+        p.post(signal::SIGALRM, SigInfo { code: signal::SI_USER, ..SigInfo::default() });
+        let taken: Vec<u64> =
+            std::iter::from_fn(|| p.take(signal::SIGALRM)).map(|i| i.value).collect();
+        assert_eq!(taken, [1, 2]);
     }
 
     /// Real-time signals queue, each with its own `siginfo`, oldest first;

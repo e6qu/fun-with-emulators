@@ -3587,6 +3587,14 @@ fn a_parent_death_fault_signal_reaches_its_handler() {
     }
 }
 
+/// Two POSIX timers of one standard signal are each taken, with its own
+/// value, as Linux queues each timer's signal entry of its own (merged
+/// into the first's pending, the second would wait for it for good).
+#[test]
+fn two_timers_of_one_standard_signal_both_fire() {
+    c_guest_prints("timers2", &[], "first timer: taken\nsecond timer: taken\n");
+}
+
 /// A pipe several processes' epoll sets watch with `EPOLLEXCLUSIVE` wakes
 /// exactly one of them for each byte written, as LTP's `epoll_wait16`
 /// checks.
