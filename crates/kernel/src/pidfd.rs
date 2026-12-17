@@ -783,9 +783,6 @@ mod imp {
         if let Err(e) = crate::signote::request_fd(g.host, g.fd, reply.token) {
             return err(e);
         }
-        if crate::host::kill_process(g.host, crate::host::WAKE_SIGNAL) != 0 {
-            return err(errno::ESRCH);
-        }
         loop {
             let mut p = [
                 libc::pollfd { fd: reply.sock, events: libc::POLLIN, revents: 0 },

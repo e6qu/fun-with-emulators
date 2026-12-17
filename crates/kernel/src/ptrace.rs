@@ -2114,10 +2114,9 @@ impl<P: crate::Platform> crate::Kernel<P> {
             let stop = fwe_abi::signal::SIGSTOP;
             return match crate::signote::queue_thread(owner, t, stop, code, 0) {
                 Ok(()) => {
-                    let r = crate::host::kill_process(owner, crate::host::WAKE_SIGNAL);
                     // In a job-control stop, it stops again for its tracer.
                     crate::signote::nudge_stopped(owner);
-                    r
+                    0
                 }
                 Err(e) => err(e),
             };
@@ -2248,7 +2247,7 @@ impl<P: crate::Platform> crate::Kernel<P> {
         let stop = fwe_abi::signal::SIGSTOP;
         if let Some(t) = crate::ids::Tid::new(id).filter(|_| proc.get() != id) {
             return match crate::signote::queue_thread(proc, t, stop, POKE_CODE, 0) {
-                Ok(()) => crate::host::kill_process(proc, crate::host::WAKE_SIGNAL),
+                Ok(()) => 0,
                 Err(e) => fwe_abi::err(e),
             };
         }

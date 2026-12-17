@@ -444,9 +444,7 @@ fn notify_parent(code: i32, status: i32) {
         return;
     };
     let me = (host::pid_now().get(), crate::creds::real_uid());
-    if crate::signote::queue_from(parent, signal::SIGCHLD, code, status as u64, me).is_ok() {
-        host::kill_process(parent, host::WAKE_SIGNAL);
-    }
+    let _ = crate::signote::queue_from(parent, signal::SIGCHLD, code, status as u64, me);
 }
 
 /// Take what other processes queued in this process's mailbox: a signal
@@ -516,10 +514,10 @@ pub(crate) fn send_unhosted_from(
     if !host::is_fwe(host) {
         return err(errno::EINVAL);
     }
-    if let Err(e) = crate::signote::queue_from(host, sig, code, value, sender) {
-        return err(e);
+    match crate::signote::queue_from(host, sig, code, value, sender) {
+        Ok(()) => 0,
+        Err(e) => err(e),
     }
-    host::kill_process(host, host::WAKE_SIGNAL)
 }
 
 /// `kill` of this process with `sig` it takes itself (one the host lacks,
@@ -1407,15 +1405,12 @@ impl<P: Platform> Kernel<P> {
             signal::SIGCONT => {
                 crate::signote::continuing(owner);
                 match crate::signote::queue_thread(owner, tid, sig, signal::SI_TKILL, 0) {
-                    Ok(()) => match host::kill_process(owner, host::WAKE_SIGNAL) {
-                        0 => resume_process(owner),
-                        r => r,
-                    },
+                    Ok(()) => resume_process(owner),
                     Err(e) => err(e),
                 }
             }
             _ => match crate::signote::queue_thread(owner, tid, sig, signal::SI_TKILL, 0) {
-                Ok(()) => host::kill_process(owner, host::WAKE_SIGNAL),
+                Ok(()) => 0,
                 Err(e) => err(e),
             },
         }

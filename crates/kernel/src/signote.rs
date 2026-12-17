@@ -56,12 +56,16 @@ fn is_busy(low: u64) -> bool {
 }
 
 /// Whether the sender filling in a slot whose low word is `low` is gone:
-/// killed as it wrote, it never ends the write, and the slot is free to
-/// take back. Async-signal-safe (errno kept).
+/// ended as it wrote (the host's own `SIGKILL`: a guest's waits for the
+/// send, [`send`]), it never ends the write, and the slot is free to take
+/// back. Ended is gone or a zombie: `kill(pid, 0)` finds a zombie there.
+/// (One whose pid another process took before any drain looked is not
+/// seen; the next sender's wake brings a drain while it is a zombie.)
+/// Async-signal-safe (errno kept).
 fn busy_sender_gone(low: u64) -> bool {
     let Some(pid) = HostPid::new((low & !BUSY) as i32) else { return false };
     let saved = crate::host::last_errno();
-    let gone = !crate::host::probe(pid).exists();
+    let gone = !crate::host::probe(pid).exists() || crate::procreg::is_zombie(pid);
     crate::host::set_errno(saved);
     gone
 }
@@ -257,8 +261,8 @@ const ENTRY: usize = 4;
 /// Queue Linux signal `sig`, which the host lacks, for host process
 /// `target`, sent with `code` and `value` (and this process as sender):
 /// a standard one already queued is not queued again, as Linux keeps one;
-/// a full queue refuses a real-time one (`EAGAIN`). The caller wakes the
-/// target.
+/// a full queue refuses a real-time one (`EAGAIN`). The target is woken
+/// to take it ([`send`]).
 pub fn queue(target: HostPid, sig: u64, code: i32, value: u64) -> Result<(), i32> {
     put(target, 0, sig, code, value)
 }
@@ -273,7 +277,7 @@ pub fn queue_from(
     value: u64,
     (pid, uid): (i32, u32),
 ) -> Result<(), i32> {
-    put_from(target, 0, sig, code, value, (pid as u32, uid))
+    send(target, 0, sig, code, value, (pid as u32, uid))
 }
 
 /// [`queue`] for thread `tid` of host process `target`.
@@ -290,7 +294,7 @@ pub fn queue_thread_from(
     value: u64,
     (pid, uid): (i32, u32),
 ) -> Result<(), i32> {
-    put_from(target, tid.get(), sig, code, value, (pid as u32, uid))
+    send(target, tid.get(), sig, code, value, (pid as u32, uid))
 }
 
 /// The mailbox's count of the `SIGCONT`s sent to its process
@@ -468,7 +472,7 @@ pub fn take_job_change(
 /// descriptor ([`request_fd`]): above every signal number.
 const FD_REQUEST: u64 = 0x1_0000;
 
-/// Ask host process `target` (woken by the caller) for its descriptor
+/// Ask host process `target` for its descriptor
 /// `fd`, to be sent to this process's reply socket `token`
 /// ([`fd_reply_socket`]).
 pub fn request_fd(target: HostPid, fd: i32, token: u64) -> Result<(), i32> {
@@ -483,7 +487,7 @@ const MEM_REQUEST: u64 = 0x1_0001;
 /// child, or that one it takes ended ([`foster`]).
 const FOSTER_NOTE: u64 = 0x1_0002;
 
-/// Tell host process `target` (woken by the caller) that it has a child
+/// Tell host process `target` that it has a child
 /// made with `CLONE_PARENT` ([`crate::reaper::foster_started`]), or that
 /// one it takes ended ([`crate::reaper::ended_for`]).
 pub fn foster(target: HostPid) -> Result<(), i32> {
@@ -494,7 +498,7 @@ pub fn foster(target: HostPid) -> Result<(), i32> {
 /// receiver resource limits ([`limits_set`]).
 const LIMITS_NOTE: u64 = 0x1_0003;
 
-/// Tell host process `target` (woken by the caller) that limits were left
+/// Tell host process `target` that limits were left
 /// in its record for it ([`crate::procreg::limits_left`]).
 pub fn limits_set(target: HostPid) -> Result<(), i32> {
     put(target, 0, LIMITS_NOTE, 0, 0)
@@ -510,7 +514,7 @@ pub fn request_mem(target: HostPid, token: u64) -> Result<(), i32> {
 /// ([`request_signals`]).
 const SIGNALS_REQUEST: u64 = 0x1_0004;
 
-/// Ask process `target` (woken by the caller) for its signal sets, written
+/// Ask process `target` for its signal sets, written
 /// into the request object of reply socket `token` ([`answer_signals`]).
 pub fn request_signals(target: HostPid, token: u64) -> Result<(), i32> {
     put(target, 0, SIGNALS_REQUEST, 0, token)
@@ -775,7 +779,32 @@ fn answer_mem(caller: i32, token: u64) {
 
 fn put(target: HostPid, tid: i32, sig: u64, code: i32, value: u64) -> Result<(), i32> {
     let me = (crate::host::pid().get() as u32, crate::creds::real_uid());
-    put_from(target, tid, sig, code, value, me)
+    send(target, tid, sig, code, value, me)
+}
+
+/// Queue a signal (or note, or request) in `target`'s mailbox
+/// ([`put_from`]) and wake `target` to take it, as one step to a guest's
+/// `SIGKILL` of this process (relayed by a host signal, which waits, with
+/// every other, until both are done), as a Linux `kill` is done before its
+/// caller dies: killed between them, the sender would leave an entry half
+/// written, which holds back every later one, or one written that no wake
+/// brings (`verify/tla/Mailbox.tla`). `Err` with `ESRCH` if `target` is
+/// gone by the wake.
+fn send(
+    target: HostPid,
+    tid: i32,
+    sig: u64,
+    code: i32,
+    value: u64,
+    sender: (u32, u32),
+) -> Result<(), i32> {
+    crate::host::with_signals_blocked(|| {
+        put_from(target, tid, sig, code, value, sender)?;
+        match crate::host::kill_process(target, crate::host::WAKE_SIGNAL) {
+            0 => Ok(()),
+            r => Err((-r) as i32),
+        }
+    })
 }
 
 /// [`put`] naming host pid `me` and user `uid` as the sender.
@@ -1320,10 +1349,13 @@ mod tests {
             return;
         }
         drain(|_, _| {});
-        queue(me, 34, -1, 7).unwrap();
-        queue(me, 16, 0, 0).unwrap();
-        queue(me, 16, 0, 0).unwrap();
-        queue(me, 34, -1, 8).unwrap();
+        // Queued without the wake (`send`'s), which a test process takes
+        // no handler for: the drains below take them.
+        let sender = (me.get() as u32, crate::creds::real_uid());
+        put_from(me, 0, 34, -1, 7, sender).unwrap();
+        put_from(me, 0, 16, 0, 0, sender).unwrap();
+        put_from(me, 0, 16, 0, 0, sender).unwrap();
+        put_from(me, 0, 34, -1, 8, sender).unwrap();
         let mut got = Vec::new();
         drain(|sig, n| got.push((sig, n.code, n.value, n.pid)));
         let me = me.get();

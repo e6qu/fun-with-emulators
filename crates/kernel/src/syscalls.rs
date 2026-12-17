@@ -2755,9 +2755,7 @@ impl<P: Platform> Kernel<P> {
                 return err(e);
             }
             // Woken to take it up now (it has a mailbox, being fwe's).
-            if crate::signote::limits_set(target).is_ok() {
-                host::kill_process(target, host::WAKE_SIGNAL);
-            }
+            let _ = crate::signote::limits_set(target);
         }
         0
     }

@@ -196,12 +196,8 @@ pub fn ended_for(who: Proc, lineage: &[Proc], bound: Option<Proc>, foster: bool)
     };
     let Some(t) = taker else { return };
     let noted = crate::signote::foster(t);
-    let woken = noted.is_ok().then(|| crate::host::kill_process(t, crate::host::WAKE_SIGNAL));
     if crate::trace::noting() {
-        crate::trace::note(&format!(
-            "reaper: {} tells {t} of its end: note {noted:?}, wake {woken:?}",
-            who.0
-        ));
+        crate::trace::note(&format!("reaper: {} tells {t} of its end: {noted:?}", who.0));
     }
 }
 
@@ -210,9 +206,7 @@ pub fn ended_for(who: Proc, lineage: &[Proc], bound: Option<Proc>, foster: bool)
 /// the parent has it before the maker goes on, and the child as it starts.
 pub fn foster_started(lineage: &[Proc]) {
     let Some(&(parent, _)) = lineage.first() else { return };
-    if crate::signote::foster(parent).is_ok() {
-        let _ = crate::host::kill_process(parent, crate::host::WAKE_SIGNAL);
-    }
+    let _ = crate::signote::foster(parent);
 }
 
 /// `PR_SET_CHILD_SUBREAPER`: make this process a subreaper (`on`), or

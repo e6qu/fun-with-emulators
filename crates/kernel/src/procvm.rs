@@ -340,9 +340,6 @@ fn request_once<R>(
             let now = crate::signote::asked_now();
             m[ASKED_AT..ASKED_AT + 8].copy_from_slice(&now.to_ne_bytes());
             ask(host, reply.token)?;
-            if crate::host::kill_process(host, crate::host::WAKE_SIGNAL) != 0 {
-                return Err(errno::ESRCH);
-            }
             // Its answer, while it lives and can give one.
             loop {
                 let mut fds = [libc::pollfd { fd: reply.sock, events: libc::POLLIN, revents: 0 }];

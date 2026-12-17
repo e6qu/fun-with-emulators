@@ -1924,6 +1924,39 @@ pub fn kinfo(_: HostPid) -> Option<Kinfo> {
     None
 }
 
+/// Whether host process `pid` is a zombie: ended, not yet reaped. Asks
+/// the host for its `kinfo_proc` into a buffer on the stack, so
+/// async-signal-safe (errno kept).
+pub fn is_zombie(pid: HostPid) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        const SIZE: usize = 648;
+        let mut buf = [0u8; SIZE];
+        let mut len = SIZE;
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid.get()];
+        let saved = crate::host::last_errno();
+        // SAFETY: a valid name and out-buffer of `len` bytes.
+        let r = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                4,
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        crate::host::set_errno(saved);
+        // `p_stat` (SZOMB is 5), as `kinfo` reads it.
+        r == 0 && len == SIZE && buf[36] == 5
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// Host process `pid`'s `kinfo_proc`, if it is a zombie.
 pub fn zombie_info(pid: HostPid) -> Option<Kinfo> {
     kinfo(pid).filter(|k| k.state == 5)

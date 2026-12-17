@@ -1395,6 +1395,12 @@ the kernel crate (`crates/kernel/src/signal.rs`, `thread.rs`,
     looking, none behind one still being written. A sender's next signal
     can land in an entry the look has passed; its wake brings the next
     drain.
+  - A send (the entry claimed, written, and the target woken) is one step
+    to a guest's `SIGKILL` of the sender, whose relay waits for it, as
+    Linux's `kill` is done before its caller dies
+    ([verify/tla/Mailbox.tla](../verify/tla/Mailbox.tla)). An entry a
+    sender the host itself killed left half written is taken back by the
+    next drain once the sender is a zombie or gone.
   - One for a thread of another process (`tgkill`, ptrace's attach) is
     queued with the thread's `Tid` and posted to that thread through a
     table of the threads' pending sets, by `Tid`, which the handler reads

@@ -719,9 +719,10 @@ impl<P: Platform> Kernel<P> {
             if let Err(e) = crate::signote::queue_thread_from(host, t, s, code, value, (pid, uid)) {
                 return err(e);
             }
-            return match crate::host::kill_process(host, crate::host::WAKE_SIGNAL) {
-                0 if s == fwe_abi::signal::SIGCONT => crate::signal::resume_process(host),
-                r => r,
+            return if s == fwe_abi::signal::SIGCONT {
+                crate::signal::resume_process(host)
+            } else {
+                0
             };
         }
         // A stop or a continue of another of fwe's processes goes through
