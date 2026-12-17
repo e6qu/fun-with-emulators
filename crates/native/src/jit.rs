@@ -4494,7 +4494,7 @@ fn one(
         match (v, opc) {
             (0, 3) => {} // prfm: a hint, dropped
             (0, _) if rt == 18 => expansion(Site::X18 { insn: w }, pc, here(a), a),
-            (0, _) => {
+            (0, _) if rt != 31 => {
                 let load = match opc {
                     0 => 0xb940_0000,
                     1 => 0xf940_0000,
@@ -4504,8 +4504,10 @@ fn one(
                 a.extend(H, words, at_pc(*saved));
             }
             (_, _) => {
-                // A vector register: the address in x16, kept in a scratch
-                // slot around it ([`rewrite::TSD18`]).
+                // A vector register, or the zero register (a load whose
+                // only effect is its access, and whose register as a base
+                // would be sp): the address in x16, kept in a scratch slot
+                // around it ([`rewrite::TSD18`]).
                 let start = here(a);
                 let s0 = crate::scratch_slots()[0];
                 let (str16, ldr16) = (
@@ -4516,9 +4518,12 @@ fn one(
                 let undo = Word::Undo { g: pc, start, of: Of::Load };
                 a.extend(H, [rewrite::TSD18[1], str16], undo);
                 a.extend(H, materialized(16, addr), undo);
-                let load = match opc {
-                    0 => 0xbd40_0000,
-                    1 => 0xfd40_0000,
+                let load = match (v, opc) {
+                    (0, 0) => 0xb940_0000,
+                    (0, 1) => 0xf940_0000,
+                    (0, _) => 0xb980_0000,
+                    (_, 0) => 0xbd40_0000,
+                    (_, 1) => 0xfd40_0000,
                     _ => 0x3dc0_0000,
                 };
                 a.push(H, load | (16 << 5) | rt, undo);
