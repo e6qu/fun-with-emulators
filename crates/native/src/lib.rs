@@ -811,9 +811,10 @@ pub(crate) fn reexec(
 }
 
 /// Die of `SIGKILL` on the relayed form of a guest's `SIGKILL`
-/// ([`fwe_kernel::host::KILL_RELAY`]). Installed first thing in every fwe
-/// process; the hypervisor backend replaces it with one that tears the VM
-/// down first.
+/// ([`fwe_kernel::host::KILL_RELAY`]), holding no lock of shared memory
+/// ([`fwe_kernel::procstore::kill_holding_nothing`]). Installed first thing
+/// in every fwe process; the hypervisor backend replaces it with one that
+/// tears the VM down first.
 pub fn install_kill_relay() {
     #[cfg(target_os = "macos")]
     {
@@ -822,9 +823,9 @@ pub fn install_kill_relay() {
                 // The host's own SIGINFO (Ctrl-T): nothing on Linux.
                 return;
             }
-            // To the pid from the system call itself, not libc's copy, which
-            // a fork child has the parent's of until `fork` returns in it.
-            fwe_kernel::host::kill_self(libc::SIGKILL);
+            // (To the pid from the system call itself, not libc's copy, which
+            // a fork child has the parent's of until `fork` returns in it.)
+            fwe_kernel::procstore::kill_holding_nothing();
         }
         // SAFETY: installing a handler that only ends the process.
         unsafe { libc::signal(fwe_kernel::host::KILL_RELAY, die as *const () as usize) };

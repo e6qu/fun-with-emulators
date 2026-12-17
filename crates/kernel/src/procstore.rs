@@ -43,7 +43,7 @@
 
 use crate::ids::HostPid;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 
 mod chain;
 mod go;
@@ -1371,6 +1371,26 @@ pub fn version(pid: HostPid) -> Option<u32> {
 /// threads hold or are taking ([`Holding`]).
 static HOLDING: AtomicU32 = AtomicU32::new(0);
 
+/// A guest's `SIGKILL` came while the process held a lock of shared memory
+/// ([`kill_holding_nothing`]): it ends as the last is let go.
+static KILL_DEFERRED: AtomicBool = AtomicBool::new(false);
+
+/// In the handler of a guest's `SIGKILL` (relayed, [`crate::host::KILL_RELAY`]):
+/// end the process with the host's `SIGKILL` now if it holds no lock of
+/// shared memory, else as it lets the last go, as Linux acts on `SIGKILL`
+/// only on a task's way back to user mode, never with a kernel lock held.
+/// A process killed holding one would leave the change it made half made,
+/// and the lock to whoever looks while it is a zombie or gone: one whose
+/// pid another process took first holds it for good. The mark is set
+/// before the count is read, as a lock let go lowers the count before it
+/// reads the mark: one of the two ends the process. Async-signal-safe.
+pub fn kill_holding_nothing() {
+    KILL_DEFERRED.store(true, SeqCst);
+    if HOLDING.load(SeqCst) == 0 {
+        crate::host::kill_self(libc::SIGKILL);
+    }
+}
+
 /// The threads of this process stopping it ([`stop_holding_nothing`]):
 /// while there are any, a thread that holds no lock of shared memory waits
 /// before it takes one.
@@ -1438,8 +1458,14 @@ impl Drop for Holding {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 fn leave() {
-    if HOLDING.fetch_sub(1, SeqCst) == 1 && STOPPING.load(SeqCst) != 0 {
-        wake(&HOLDING);
+    if HOLDING.fetch_sub(1, SeqCst) == 1 {
+        // The last let go: a guest's `SIGKILL` that came meanwhile acts now.
+        if KILL_DEFERRED.load(SeqCst) {
+            crate::host::kill_self(libc::SIGKILL);
+        }
+        if STOPPING.load(SeqCst) != 0 {
+            wake(&HOLDING);
+        }
     }
 }
 
@@ -1467,6 +1493,8 @@ pub fn stop_holding_nothing(stop: impl FnOnce()) {
 /// others' threads are not the child's), and nothing stops it.
 pub(crate) fn forked_child_holds() {
     HOLDING.store(DEPTH.with(|d| d.get()), SeqCst);
+    // A kill of the parent's is the parent's.
+    KILL_DEFERRED.store(false, SeqCst);
     STOPPING.store(0, SeqCst);
 }
 

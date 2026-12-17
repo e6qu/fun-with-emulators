@@ -1117,10 +1117,16 @@ flowchart LR
 - **Entries:** one per pid and kind (record, threads, mappings...), each
   with a lock, a sequence number, where its bytes are, and the end
   status; a pid's entries of each kind sit side by side. The lock names
-  its holder's pid and is taken over from one that died holding it; a
-  process that waits for it marks it so, and only a marked lock's holder
-  wakes anyone as it lets go (a wake is a host call). The sequence
-  number is odd while the record changes.
+  its holder's pid and is taken over from one that died holding it (gone
+  or a zombie); a process that waits for it marks it so, and only a
+  marked lock's holder wakes anyone as it lets go (a wake is a host
+  call). A guest's `SIGKILL` of a process that holds a lock ends it as it
+  lets the last go (`procstore::kill_holding_nothing`), as Linux acts on
+  `SIGKILL` only on a task's way back to user mode: killed holding one,
+  it would leave its change half made, and the lock held for good by its
+  pid if another process took the pid before anyone looked
+  ([verify/tla/SharedLock.tla](../verify/tla/SharedLock.tla)). The
+  sequence number is odd while the record changes.
 - **A read** takes no lock and can follow a chain whose blocks a writer
   is giving back and another taking: the reader completes its reads of
   the bytes before it looks at the sequence number again, and a writer
