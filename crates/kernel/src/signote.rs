@@ -939,7 +939,8 @@ fn drain_once(post: &mut impl FnMut(u64, Note)) {
         let (a, b, c) = (e[1].load(SeqCst), e[2].load(SeqCst), e[3].load(SeqCst));
         if sig <= fwe_abi::signal::NSIG {
             let bit = 1u64 << (sig - 1);
-            if held & bit != 0 || !crate::thread::admits(sig, b as u32 as i32, admitted) {
+            if held & bit != 0 || !crate::thread::admits(sig, b as u32 as i32, admitted, held != 0)
+            {
                 held |= bit;
                 continue;
             }

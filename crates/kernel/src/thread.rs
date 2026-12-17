@@ -2435,21 +2435,29 @@ pub fn may_add_timer() -> bool {
 }
 
 /// In the wake handler, for signal `sig` with `code` another process
-/// queued in the mailbox, `taken` taken in this drain already: whether it
-/// can be taken now ([`may_queue`]). One that cannot stays in the
-/// mailbox, and is taken once room is freed ([`room_freed`]): the sender
-/// found room in the mailbox, so it is not lost. The hold is marked before
-/// the look for room: room freed after the look finds the mark and wakes
-/// the handler, where a mark after the look could follow a take that
-/// found none, and the signal wait for good (`verify/tla/SignalHold.tla`).
-/// A mark the look then finds room past only brings a wake that finds
-/// nothing held. Async-signal-safe.
-pub fn admits(sig: u64, code: i32, taken: u64) -> bool {
+/// queued in the mailbox, `taken` taken in this drain already, `holding`
+/// whether the drain holds one already: whether it can be taken now
+/// ([`may_queue`]). One that cannot stays in the mailbox, and is taken
+/// once room is freed ([`room_freed`]): the sender found room in the
+/// mailbox, so it is not lost. The hold is marked before the look for
+/// room: room freed after the look finds the mark and wakes the handler,
+/// where a mark after the look could follow a take that found none, and
+/// the signal wait for good (`verify/tla/SignalHold.tla`). A look that
+/// finds room clears the mark again unless the drain holds another (each
+/// drain looks at every signal queued): room freed in between brings only
+/// a wake that finds nothing held. Async-signal-safe.
+pub fn admits(sig: u64, code: i32, taken: u64, holding: bool) -> bool {
     if sig < signal::SIGRTMIN || code == signal::SI_USER {
         return true;
     }
     HELD.store(true, Ordering::SeqCst);
-    room(taken)
+    if !room(taken) {
+        return false;
+    }
+    if !holding {
+        HELD.store(false, Ordering::SeqCst);
+    }
+    true
 }
 
 /// Signals pending against the calling thread or the process.

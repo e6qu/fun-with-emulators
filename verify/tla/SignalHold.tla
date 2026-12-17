@@ -71,8 +71,9 @@ HandlerWakes ==
     /\ UNCHANGED <<mailbox, count, timers, held, t, d>>
 
 (* `room`: the count and the timers loaded. Room posts the signal (COUNT  *)
-(* up); none marks the hold (HeldFirst: already marked) and ends the       *)
-(* drain.                                                                  *)
+(* up), the mark cleared again (HeldFirst: the drain holds no other; one   *)
+(* signal number here); none marks the hold (HeldFirst: already marked)   *)
+(* and ends the drain.                                                     *)
 HandlerLooks ==
     /\ h = "look"
     /\ IF Used < Limit
@@ -80,9 +81,10 @@ HandlerLooks ==
               /\ count' = count + 1
               /\ h' = IF mailbox - 1 = 0 THEN "idle"
                       ELSE IF HeldFirst THEN "mark" ELSE "look"
-         ELSE /\ UNCHANGED <<mailbox, count>>
+              /\ held' = IF HeldFirst THEN FALSE ELSE held
+         ELSE /\ UNCHANGED <<mailbox, count, held>>
               /\ h' = IF HeldFirst THEN "idle" ELSE "mark"
-    /\ UNCHANGED <<timers, held, wake, t, d>>
+    /\ UNCHANGED <<timers, wake, t, d>>
 
 (* `HELD.store(true)`.                                                     *)
 HandlerMarks ==
