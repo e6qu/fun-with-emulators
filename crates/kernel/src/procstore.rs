@@ -441,18 +441,20 @@ pub fn init() {
     not_busy();
 }
 
-/// While one lives, the calling thread, if it is its process's main
-/// thread, is in fwe's own work (a shared record read, or written under
-/// its lock), where the host can make it wait. `/proc` shows it running,
-/// as Linux shows a thread doing kernel work: a program waiting for it to
-/// sleep (in a semaphore wait, say) would otherwise take a host wait of
-/// fwe's for the guest's.
+/// While one lives, the calling thread is in fwe's own work (a shared
+/// record read, or written under its lock), where the host can make it
+/// wait. `/proc` shows it running, as Linux shows a thread doing kernel
+/// work: a program waiting for it to sleep (in a semaphore wait, say)
+/// would otherwise take a host wait of fwe's for the guest's. The main
+/// thread's mark is its process's, which other processes read
+/// ([`busy_word`]); each thread's is also its own
+/// ([`crate::thread::own_busy_enter`]).
 ///
 /// fwe's own sleeps and waits take one ([`Busy::sleep`],
 /// [`crate::shared::busy_wait_word`]); the guest's own are
 /// [`guest_sleep`] and [`crate::shared::guest_wait_word`]. The mark is
 /// its thread's, so a `Busy` stays on it (neither `Send` nor `Sync`).
-pub struct Busy(bool, std::marker::PhantomData<*const ()>);
+pub struct Busy(bool, *const crate::thread::Pending);
 
 /// A busy mark's depth (the [`Busy`] alive) is its low 15 bits, and
 /// [`IN_CALL`] the next; its high half counts each [`Busy`] made and each
@@ -470,7 +472,7 @@ impl Busy {
         if main && let Some(w) = busy_word(crate::host::pid()) {
             busy_enter(w);
         }
-        Busy(main, std::marker::PhantomData)
+        Busy(main, crate::thread::own_busy_enter())
     }
 
     /// Sleep for `d` in fwe's own work.
@@ -495,6 +497,7 @@ impl Default for Busy {
 
 impl Drop for Busy {
     fn drop(&mut self) {
+        crate::thread::own_busy_leave(self.1);
         if self.0
             && let Some(w) = busy_word(crate::host::pid())
         {

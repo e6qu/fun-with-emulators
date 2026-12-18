@@ -2061,8 +2061,10 @@ contents come from:
   `std::thread::sleep` elsewhere.
 - **A thread's state** in `task/<tid>/stat` is the process's for the
   main thread, and another's its host thread's (`R`, `D` or `S`, as
-  above: `S` only all through one call a signal ends, by a count in its
-  pending set the call marks) unless the process is stopped or ended. A
+  above: `S` only all through one call a signal ends with none of fwe's
+  own work under way in it, by a count in its pending set the call and
+  fwe's work (`procstore::Busy`) move on, and a count of that work)
+  unless the process is stopped or ended. A
   thread is held by a reference to its port taken under the thread
   registry's lock (`host::HeldThread`), and asked about with the lock let
   go: a thread waiting for the registry (a `clone` recording the thread
@@ -3204,9 +3206,12 @@ mark what holds in one backend only.
   not its mappings (an `mmap`, `munmap` or `mprotect` in it stays in the
   child).
 - A process sharing its address space with others
-  ([Shared address spaces](#shared-address-spaces)) that is ended by
-  `SIGKILL` while it passes a change on leaves the members it had not
-  reached without the change.
+  ([Shared address spaces](#shared-address-spaces)) that is ended by a
+  `SIGKILL` from outside fwe while it passes a change on leaves the
+  members it had not reached without the change (a guest's `SIGKILL`
+  waits until it has passed it on). A change waits for a member stopped
+  on the host (the first process of a run, under a shell) until it is
+  continued, where Linux's goes on.
 - In a descriptor table shared by processes
   ([Shared descriptor tables](#shared-descriptor-tables)): a descriptor a
   call makes without the kernel lock in one thread, while another
