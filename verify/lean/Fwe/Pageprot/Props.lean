@@ -77,22 +77,68 @@ theorem host_prot_spec (p : Option Std.U64) : host_prot p ⦃ h => h.val = hostP
   unfold host_prot
   split
   · simp [hostP]
-  · step*
-    all_goals first
-      | (simp_all [hostP, global_simps, UScalar.eq_equiv, bne_iff_ne, UScalar.neq_to_neq_val,
-          UScalar.val_and, UScalar.val_or]; done)
-      | (simp_all [hostP, global_simps]; agrind)
-      | pp_close
+  · rename_i q
+    by_cases c7 : q.val &&& 7 = 0
+    · have c2 := and_two_of_and_seven q.val c7
+      simp [lift, bind_ok, global_simps, hostP, c7, c2, UScalar.eq_equiv, UScalar.val_and,
+        UScalar.val_or]
+    · by_cases c2 : q.val &&& 2 = 0
+      · simp [lift, bind_ok, global_simps, hostP, c7, c2, UScalar.eq_equiv, UScalar.val_and,
+          UScalar.val_or]
+      · simp [lift, bind_ok, global_simps, hostP, c7, c2, UScalar.eq_equiv, UScalar.val_and,
+          UScalar.val_or]
 
 @[step]
 theorem writable_spec (p : Option Std.U64) : writable p ⦃ x1 => x1 = wr p ⦄ := by
   unfold writable
-  step*
-  all_goals first
-    | (simp_all [wr, Bool.eq_iff_iff, bne_iff_ne, UScalar.neq_to_neq_val, global_simps,
-        UScalar.val_and]; done)
-    | (rw [wr, Bool.eq_iff_iff]; simp_all [UScalar.neq_to_neq_val, global_simps]; done)
-    | (simp_all [wr, global_simps]; agrind)
+  apply WP.spec_bind (host_prot_spec p)
+  intro i hi
+  simp only [lift, bind_ok, WP.spec_ok, global_simps]
+  rw [wr]
+  by_cases hz : hostP p &&& 2 = 0
+  · have hb : (i &&& 2#u32 != 0#u32) = false := by
+      simp [UScalar.eq_equiv, UScalar.val_and, hi, hz]
+    rw [hb]
+    simp [hz]
+  · have hb : (i &&& 2#u32 != 0#u32) = true := by
+      simp [UScalar.eq_equiv, UScalar.val_and, hi, hz]
+    rw [hb]
+    simp [hz]
+
+/-- A computation that ends with `v`, if it ends, and does not fail, is
+`ok v`. -/
+theorem eq_ok_of_spec {α : Type} {m : Result α} {v : α} (h : m ⦃ x => x = v ⦄) : m = ok v := by
+  cases m
+  · rw [WP.spec_ok] at h
+    rw [h]
+  · exact absurd h (by rw [WP.spec_fail]; exact id)
+  · exact absurd h (by rw [WP.spec_div]; exact id)
+
+theorem writable_eq (p : Option Std.U64) : writable p = ok (wr p) :=
+  eq_ok_of_spec (writable_spec p)
+
+/-- The parts, each at its index. -/
+theorem index_parts (parts : Std.Array (Option Std.U64) 4#usize) (x0 x1 x2 x3 : Option Std.U64)
+    (h : parts.val = [x0, x1, x2, x3]) :
+    Array.index_usize parts 0#usize = ok x0 ∧ Array.index_usize parts 1#usize = ok x1 ∧
+      Array.index_usize parts 2#usize = ok x2 ∧ Array.index_usize parts 3#usize = ok x3 := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · apply eq_ok_of_spec
+    apply WP.spec_mono (Array.index_usize_spec parts 0#usize (by scalar_tac))
+    intro x hx
+    simp [hx, h]
+  · apply eq_ok_of_spec
+    apply WP.spec_mono (Array.index_usize_spec parts 1#usize (by scalar_tac))
+    intro x hx
+    simp [hx, h]
+  · apply eq_ok_of_spec
+    apply WP.spec_mono (Array.index_usize_spec parts 2#usize (by scalar_tac))
+    intro x hx
+    simp [hx, h]
+  · apply eq_ok_of_spec
+    apply WP.spec_mono (Array.index_usize_spec parts 3#usize (by scalar_tac))
+    intro x hx
+    simp [hx, h]
 
 @[step]
 theorem same_spec (x0 x1 : Option Std.U64) : same x0 x1 ⦃ r => r = decide (x0 = x1) ⦄ := by
@@ -115,12 +161,40 @@ theorem mixed_spec (parts : Std.Array (Option Std.U64) 4#usize) (x0 x1 x2 x3 : O
 @[step]
 theorem split_spec (parts : Std.Array (Option Std.U64) 4#usize) (x0 x1 x2 x3 : Option Std.U64)
     (h : parts.val = [x0, x1, x2, x3]) : split parts ⦃ r => r = splitP x0 x1 x2 x3 ⦄ := by
+  obtain ⟨i0, i1, i2, i3⟩ := index_parts parts x0 x1 x2 x3 h
   unfold split
-  step*
-  all_goals first
-    | (simp_all [splitP]; done)
-    | (cases hw0 : wr x0 <;> cases hw1 : wr x1 <;> cases hw2 : wr x2 <;> cases hw3 : wr x3 <;>
-        simp_all [splitP])
+  simp only [i0, i1, i2, i3, writable_eq, bind_ok]
+  cases w0 : wr x0
+  · cases w1 : wr x1
+    · cases w2 : wr x2
+      · cases w3 : wr x3
+        · simp [splitP, w0, w1, w2, w3]
+        · simp [splitP, w0, w1, w2, w3]
+      · cases w3 : wr x3
+        · simp [splitP, w0, w1, w2, w3]
+        · simp [splitP, w0, w1, w2, w3]
+    · cases w2 : wr x2
+      · cases w3 : wr x3
+        · simp [splitP, w0, w1, w2, w3]
+        · simp [splitP, w0, w1, w2, w3]
+      · cases w3 : wr x3
+        · simp [splitP, w0, w1, w2, w3]
+        · simp [splitP, w0, w1, w2, w3]
+  · cases w1 : wr x1
+    · cases w2 : wr x2
+      · cases w3 : wr x3
+        · simp [splitP, w0, w1, w2, w3]
+        · simp [splitP, w0, w1, w2, w3]
+      · cases w3 : wr x3
+        · simp [splitP, w0, w1, w2, w3]
+        · simp [splitP, w0, w1, w2, w3]
+    · cases w2 : wr x2
+      · cases w3 : wr x3
+        · simp [splitP, w0, w1, w2, w3]
+        · simp [splitP, w0, w1, w2, w3]
+      · cases w3 : wr x3
+        · simp [splitP, w0, w1, w2, w3]
+        · simp [splitP, w0, w1, w2, w3]
 
 @[step]
 theorem page_prot_spec (parts : Std.Array (Option Std.U64) 4#usize) (x0 x1 x2 x3 : Option Std.U64)
