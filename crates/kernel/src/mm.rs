@@ -4245,7 +4245,7 @@ impl<P: Platform> Kernel<P> {
     /// `MREMAP_MAYMOVE` (the latter keeping the size), a new length, an
     /// aligned new address that does not overlap the old range (`EINVAL`);
     /// then the old range, which needs to be mapped, one mapping without a gap
-    /// (`EFAULT`).
+    /// (`EFAULT`); then a new length the address space holds (`ENOMEM`).
     fn mremap_check(
         &self,
         old: u64,
@@ -4261,7 +4261,7 @@ impl<P: Platform> Kernel<P> {
             || old & (page - 1) != 0
             || flags & MREMAP_FIXED != 0 && !may_move
             || flags & MREMAP_DONTUNMAP != 0 && (!may_move || old_len != new_len)
-            || self.page_up(new_len) == 0
+            || self.pages(new_len).is_none_or(|l| l == 0)
         {
             return Err(errno::EINVAL);
         }
@@ -4277,6 +4277,10 @@ impl<P: Platform> Kernel<P> {
         {
             return Err(errno::EINVAL);
         }
+        // An old range past the address space is not mapped (`EFAULT`).
+        if old > top || old_len.max(page) > top - old {
+            return Err(errno::EFAULT);
+        }
         let areas = crate::maps::record().areas_in(old, old + old_len.max(page));
         let mut at = old;
         for p in &areas {
@@ -4287,6 +4291,11 @@ impl<P: Platform> Kernel<P> {
         }
         if areas.is_empty() || at < old + old_len.max(page) {
             return Err(errno::EFAULT);
+        }
+        // Longer than the address space: no room to grow into or move to,
+        // as Linux's search for a place finds none (`ENOMEM`).
+        if new_len > top {
+            return Err(errno::ENOMEM);
         }
         Ok(())
     }

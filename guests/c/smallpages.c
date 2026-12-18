@@ -20,6 +20,8 @@
  *     writes to the shared one seen; a writable shared mapping of that
  *     file refused (EACCES);
  *   - a private file mapping grown by mremap, its new part the file's;
+ *     a mapping grown past the address space refused (ENOMEM), in place
+ *     or moved, and an old range past it (EFAULT);
  *   - a handler of SIGSEGV run for faults on an inaccessible 4 KiB page,
  *     its program going on past each, as the handler had it;
  *   - a vfork child's write seen by its parent.
@@ -57,6 +59,7 @@ int sigaction(int sig, const struct ksigaction *act, struct ksigaction *old);
 #define MAP_ANONYMOUS 0x20
 #define PAGE 4096ul
 #define HOST (16 * 1024ul)
+#define ENOMEM 12
 #define EFAULT 14
 #define EACCES 13
 #define MREMAP_MAYMOVE 1
@@ -279,6 +282,23 @@ int main(void) {
           "byte", g2 != (void *)-1 ? g2[PAGE] : 0);
     close(fd);
     unlink("/tmp/smallpages.ro");
+
+    /* Grown past the address space, in place or moved: no room (ENOMEM);
+     * an old range past it: not mapped (EFAULT). */
+    unsigned char *a = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    errno = 0;
+    void *in_place = mremap(a, PAGE, 0xffffffffffff0000UL, 0);
+    int e_in_place = errno;
+    errno = 0;
+    void *moved = mremap(a, PAGE, 0xffffffffffff0000UL, MREMAP_MAYMOVE);
+    int e_moved = errno;
+    errno = 0;
+    void *old_past = mremap(a, 0xffffffffffff0000UL, 2 * PAGE, MREMAP_MAYMOVE);
+    int e_old_past = errno;
+    check("growth past the address space",
+          in_place == (void *)-1 && e_in_place == ENOMEM && moved == (void *)-1 && e_moved == ENOMEM &&
+              old_past == (void *)-1 && e_old_past == EFAULT && a[0] == 0,
+          "errno", (unsigned long)(e_in_place << 16 | e_moved << 8 | e_old_past));
 
     /* Faults on an inaccessible 4 KiB page beside a writable one, each
      * handled and stepped past. */
