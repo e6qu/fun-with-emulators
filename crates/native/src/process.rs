@@ -882,7 +882,9 @@ fn wait4_of(regs: &Regs) -> i64 {
     // Options Linux does not know are refused first: besides those that
     // pick what to report, the ones that pick which children (all are
     // fwe's processes, so they change nothing).
-    let options = regs.x[2];
+    // An `int` to Linux: what is above its 32 bits is not read (a C
+    // caller's `__WCLONE`, the sign bit, comes sign-extended).
+    let options = u64::from(regs.x[2] as u32);
     let known = fwe_abi::wait::WNOHANG
         | fwe_abi::wait::WUNTRACED
         | fwe_abi::wait::WCONTINUED
@@ -1418,8 +1420,9 @@ pub fn do_waitid(regs: &Regs) -> i64 {
     use fwe_abi::wait as w;
     let _call = fwe_kernel::thread::InCall::begin();
     note_wait("waitid", regs);
+    // (`options` an `int` to Linux, as `wait4`'s.)
     let (idtype, id, infop, options, rusage) =
-        (regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4]);
+        (regs.x[0], regs.x[1], regs.x[2], u64::from(regs.x[3] as u32), regs.x[4]);
     // In Linux's order: the options, then what they name.
     let known = w::WNOHANG
         | w::WNOWAIT
