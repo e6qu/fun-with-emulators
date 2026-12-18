@@ -105,13 +105,13 @@ theorem writable_spec (p : Option Std.U64) : writable p ⦃ x1 => x1 = wr p ⦄ 
     rw [hb]
     simp [hz]
 
-/-- A computation that ends with `v`, if it ends, and does not fail, is
-`ok v`. -/
+/-- A computation whose every end is `v`, and that neither fails (an
+effect, of which failing is one) nor runs forever, is `ok v`. -/
 theorem eq_ok_of_spec {α : Type} {m : Result α} {v : α} (h : m ⦃ x => x = v ⦄) : m = ok v := by
   cases m
   · rw [WP.spec_ok] at h
     rw [h]
-  · exact absurd h (by rw [WP.spec_fail]; exact id)
+  · exact absurd h (by rw [WP.spec_vis]; exact id)
   · exact absurd h (by rw [WP.spec_div]; exact id)
 
 theorem writable_eq (p : Option Std.U64) : writable p = ok (wr p) :=
