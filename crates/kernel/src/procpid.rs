@@ -147,12 +147,18 @@ fn ticks_since_boot(started: f64) -> u64 {
 /// kernel's work is: the mark is read before and after the host's state,
 /// and a wait the host showed is the guest's only if fwe's work neither
 /// went on at either look nor began or ended between them (a wait for
-/// fwe's lock, over just before the second look, is fwe's).
+/// fwe's lock, over just before the second look, is fwe's), and one it
+/// showed asleep only if the thread was in one call of the guest's that a
+/// signal ends all through ([`crate::thread::InCall`]): a wait outside
+/// one (a `clone` waiting for its thread to start) is fwe's too.
 #[cfg(target_os = "macos")]
 fn threads_state(pid: HostPid) -> u8 {
     let before = crate::procstore::busy_mark(pid);
     let host = host_thread_state(pid);
-    if host != b'R' && crate::procstore::busy_between(before, crate::procstore::busy_mark(pid)) {
+    let after = crate::procstore::busy_mark(pid);
+    let fwes = crate::procstore::busy_between(before, after)
+        || host == b'S' && !crate::procstore::in_call_throughout(before, after);
+    if host != b'R' && fwes {
         return b'R';
     }
     host

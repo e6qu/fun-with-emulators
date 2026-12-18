@@ -1340,6 +1340,9 @@ pub struct Pending {
     /// The mask of the thread whose set this is, as it last set it: what
     /// its `/proc/<pid>/task/<tid>/status` shows (`SigBlk`).
     blocked: AtomicU64,
+    /// Each time the thread whose set this is begins or ends a call a
+    /// signal ends ([`InCall`]): odd while it is in one.
+    calls: AtomicU64,
     state: [AtomicU32; signal::NSIG as usize],
     info: [SigSlot; signal::NSIG as usize],
 }
@@ -1349,6 +1352,7 @@ impl Pending {
         Pending {
             bits: AtomicU64::new(0),
             blocked: AtomicU64::new(0),
+            calls: AtomicU64::new(0),
             state: [const { AtomicU32::new(EMPTY) }; signal::NSIG as usize],
             info: [const { SigSlot::new() }; signal::NSIG as usize],
         }
@@ -1757,6 +1761,8 @@ struct Hot {
     /// A process signal landed here while this thread blocked it: the
     /// other threads are to be woken to take it ([`post_landed`]).
     wake_others: Cell<bool>,
+    /// The thread is in a call a signal ends ([`InCall`]).
+    calling: Cell<bool>,
 }
 
 thread_local! {
@@ -1766,6 +1772,7 @@ thread_local! {
             saved_mask: Cell::new(None),
             own: Cell::new(std::ptr::null()),
             wake_others: Cell::new(false),
+            calling: Cell::new(false),
         }
     };
     static ALTSTACK: Cell<Stack> = const {
@@ -1786,6 +1793,7 @@ pub(crate) fn thread_reused() {
         h.saved_mask.set(None);
         h.own.set(std::ptr::null());
         h.wake_others.set(false);
+        h.calling.set(false);
     });
     ALTSTACK.with(|a| a.set(Stack { ss_sp: 0, ss_flags: signal::SS_DISABLE, _pad: 0, ss_size: 0 }));
 }
@@ -2400,20 +2408,82 @@ pub fn host_thread(tid: i32) -> Option<libc::pthread_t> {
 /// asked with the record let go. A thread waiting for the record (its
 /// `clone` naming the thread it made, say) would otherwise wait for this
 /// look, and the host show it waiting. The calling thread's own too.
+///
+/// A host wait is the guest's (`S`) only where the thread was in one call
+/// a signal ends ([`InCall`]) all through the look: its mark is read
+/// before and after the host's state. Any other is fwe's own work (a
+/// lock, a `clone` waiting for the thread it made to start), which shows
+/// it running, as Linux shows a thread doing its kernel's work: a program
+/// waiting for a thread to sleep in a call (to interrupt it there) would
+/// otherwise take fwe's wait on its way to the call for it.
 pub fn host_state(tid: i32) -> Option<(u64, u64, u8)> {
     if tid == self::tid() {
         return crate::host::own_thread_state();
     }
-    let held = {
+    let (held, pending) = {
         let threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
-        let host = threads.iter().find(|r| r.tid == tid).map(|r| r.host)?;
-        if host == 0 as libc::pthread_t {
+        let r = threads.iter().find(|r| r.tid == tid)?;
+        if r.host == 0 as libc::pthread_t {
             return None;
         }
         // SAFETY: a registered thread's host thread is live.
-        unsafe { crate::host::HeldThread::hold(host) }?
+        (unsafe { crate::host::HeldThread::hold(r.host) }?, r.pending.clone())
     };
-    held.state()
+    let before = pending.calls.load(Ordering::SeqCst);
+    let (user, system, state) = held.state()?;
+    let after = pending.calls.load(Ordering::SeqCst);
+    let in_call = before == after && before % 2 == 1;
+    Some((user, system, if state == b'S' && !in_call { b'R' } else { state }))
+}
+
+/// While one lives, the calling thread is in a call of the guest's that a
+/// signal ends (one that can block, a wait): a host wait then is the
+/// guest's, which `/proc` shows asleep ([`host_state`],
+/// [`crate::procstore::call_enter`]). Calls in it make no more of one.
+/// The mark is its thread's (neither `Send` nor `Sync`).
+pub struct InCall {
+    own: *const Pending,
+    outer: bool,
+}
+
+impl InCall {
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
+    pub fn begin() -> InCall {
+        let (own, outer) = HOT.with(|h| (h.own.get(), !h.calling.replace(true)));
+        if outer {
+            if !own.is_null() {
+                // SAFETY: the pointer is cleared before the registry drops
+                // its Arc.
+                unsafe { &*own }.calls.fetch_add(1, Ordering::SeqCst);
+            }
+            crate::procstore::call_enter();
+        }
+        InCall { own, outer }
+    }
+}
+
+impl Drop for InCall {
+    #[cfg_attr(
+        target_os = "macos",
+        unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+    )]
+    fn drop(&mut self) {
+        if !self.outer {
+            return;
+        }
+        crate::procstore::call_leave();
+        HOT.with(|h| {
+            h.calling.set(false);
+            if !self.own.is_null() && h.own.get() == self.own {
+                // SAFETY: still the thread's registered set: the pointer
+                // is cleared before the registry drops its Arc.
+                unsafe { &*self.own }.calls.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+    }
 }
 
 /// Whether one more signal can be queued with `extra` more already on

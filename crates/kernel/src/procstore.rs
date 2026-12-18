@@ -454,10 +454,14 @@ pub fn init() {
 /// its thread's, so a `Busy` stays on it (neither `Send` nor `Sync`).
 pub struct Busy(bool, std::marker::PhantomData<*const ()>);
 
-/// A busy mark's depth (the [`Busy`] alive) is its low half; its high half
-/// counts each one made, so a look that reads the mark before and after
-/// another of the host's sees whether fwe's work began or ended between.
-const BUSY_DEPTH: u32 = 0xffff;
+/// A busy mark's depth (the [`Busy`] alive) is its low 15 bits, and
+/// [`IN_CALL`] the next; its high half counts each [`Busy`] made and each
+/// call begun or ended, so a look that reads the mark before and after
+/// another of the host's sees whether either changed between.
+const BUSY_DEPTH: u32 = 0x7fff;
+/// The main thread is in a call of the guest's that a signal ends
+/// ([`call_enter`]).
+const IN_CALL: u32 = 0x8000;
 const BUSY_ENTRY: u32 = 1 << 16;
 
 impl Busy {
@@ -503,6 +507,59 @@ fn busy_enter(w: &AtomicU32) {
     w.fetch_add(BUSY_ENTRY | 1, SeqCst);
 }
 
+/// The calling thread, if it is its process's main thread, begins a call
+/// of the guest's that a signal ends ([`crate::thread::InCall`]): a host
+/// wait of its until [`call_leave`] is the guest's, which `/proc` shows
+/// asleep, unless fwe's own work goes on in it ([`Busy`]); one at any
+/// other time is fwe's.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub(crate) fn call_enter() {
+    if crate::thread::tid() == crate::thread::tgid()
+        && let Some(w) = busy_word(crate::host::pid())
+    {
+        mark_call(w);
+    }
+}
+
+/// The main thread's call of [`call_enter`] ends.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+pub(crate) fn call_leave() {
+    if crate::thread::tid() == crate::thread::tgid()
+        && let Some(w) = busy_word(crate::host::pid())
+    {
+        unmark_call(w);
+    }
+}
+
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn mark_call(w: &AtomicU32) {
+    w.fetch_add(BUSY_ENTRY | IN_CALL, SeqCst);
+}
+
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn unmark_call(w: &AtomicU32) {
+    // (Only a mark there: a fork child starts with none.)
+    let mut n = w.load(SeqCst);
+    while n & IN_CALL != 0 {
+        match w.compare_exchange(n, (n & !IN_CALL).wrapping_add(BUSY_ENTRY), SeqCst, SeqCst) {
+            Ok(_) => break,
+            Err(now) => n = now,
+        }
+    }
+}
+
 fn busy_leave(w: &AtomicU32) {
     // (Not below zero: a fork child starts with none.)
     let mut n = w.load(SeqCst);
@@ -536,6 +593,14 @@ pub fn busy_mark(pid: HostPid) -> u32 {
 /// work begun or ended between them.
 pub fn busy_between(before: u32, after: u32) -> bool {
     before != after || after & BUSY_DEPTH != 0
+}
+
+/// Whether a process whose busy mark read `before` and then `after` had
+/// its main thread in one call of the guest's that a signal ends all
+/// through, fwe's own work not in it: a host wait seen between is the
+/// guest's.
+pub fn in_call_throughout(before: u32, after: u32) -> bool {
+    before == after && after & IN_CALL != 0 && after & BUSY_DEPTH == 0
 }
 
 /// This process's main thread goes into the program: its first
@@ -2002,6 +2067,34 @@ mod tests {
         // A leave with none (a fork child's) keeps the mark as it is.
         busy_leave(&w);
         assert_eq!(w.load(SeqCst), after);
+    }
+
+    /// A wait is the guest's only within one call, fwe's work not in it.
+    #[test]
+    fn a_wait_is_the_guests_only_all_through_one_call() {
+        let w = AtomicU32::new(0);
+        let idle = w.load(SeqCst);
+        assert!(!in_call_throughout(idle, idle), "outside a call");
+        mark_call(&w);
+        let calling = w.load(SeqCst);
+        assert!(in_call_throughout(calling, calling));
+        assert!(!in_call_throughout(idle, calling), "begun between");
+        busy_enter(&w);
+        let working = w.load(SeqCst);
+        assert!(!in_call_throughout(working, working), "fwe's work in it");
+        busy_leave(&w);
+        let back = w.load(SeqCst);
+        assert!(in_call_throughout(back, back));
+        unmark_call(&w);
+        let out = w.load(SeqCst);
+        assert!(!in_call_throughout(back, out), "ended between");
+        assert!(!in_call_throughout(out, out));
+        assert_eq!(out & (IN_CALL | BUSY_DEPTH), 0);
+        mark_call(&w);
+        unmark_call(&w);
+        assert!(!in_call_throughout(out, w.load(SeqCst)), "another between");
+        unmark_call(&w);
+        assert_eq!(w.load(SeqCst) & IN_CALL, 0, "no mark to take");
     }
 
     #[test]

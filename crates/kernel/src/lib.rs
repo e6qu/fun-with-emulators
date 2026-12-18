@@ -2525,6 +2525,7 @@ fn host_writes_of(nr: u64, a: &[u64; 6]) {
 )]
 pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
     use fwe_abi::nr as n;
+    let _call = thread::InCall::begin();
     if let Err(e) = fdtable::check_args(nr, &a) {
         return Some(e);
     }

@@ -793,6 +793,7 @@ fn note_wait(name: &str, regs: &Regs) {
 /// `wait4(pid, wstatus, options, rusage)`: reap a child. Blocks, so it runs
 /// without the kernel lock.
 pub fn do_wait4(regs: &Regs) -> i64 {
+    let _call = fwe_kernel::thread::InCall::begin();
     note_wait("wait4", regs);
     let r = wait4_of(regs);
     if fwe_kernel::trace::noting() {
@@ -1339,6 +1340,7 @@ fn wait4_host(pid: i32, host_options: i32, wstatus: u64, rusage: u64) -> i64 {
 /// is zero-filled.
 pub fn do_waitid(regs: &Regs) -> i64 {
     use fwe_abi::wait as w;
+    let _call = fwe_kernel::thread::InCall::begin();
     note_wait("waitid", regs);
     let (idtype, id, infop, options, rusage) =
         (regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4]);

@@ -1594,6 +1594,7 @@ pub(crate) unsafe fn sigsuspend(set: u64, size: u64) -> i64 {
 /// `siginfo_t`, and `timeout` (if non-null) to a `timespec`.
 pub unsafe fn sigtimedwait(set: u64, info: u64, timeout: u64, size: u64) -> i64 {
     use std::time::{Duration, Instant};
+    let _call = crate::thread::InCall::begin();
     if size != signal::SIGSET_SIZE {
         return err(errno::EINVAL);
     }

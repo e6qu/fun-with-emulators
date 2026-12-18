@@ -959,6 +959,7 @@ pub fn waits(nr: u64) -> bool {
 /// message it sends, MUST NOT wait for this one to let go.
 pub fn blocking(ctx: Result<IpcContext, i32>, nr: u64, a: [u64; 6]) -> i64 {
     use fwe_abi::nr as n;
+    let _call = crate::thread::InCall::begin();
     let ctx = match ctx {
         Ok(c) => c,
         Err(e) => return err(e),

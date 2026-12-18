@@ -2033,25 +2033,32 @@ contents come from:
   `/proc/<pid>/task/<tid>/{comm,stat,status}`. `execve` names the thread
   after the last component of the path it was given.
 - **The state in `stat`** is the main thread's: `S` while it waits in a
-  system call; `D` while the host brings in a page for it; `R` while it
-  does fwe's own work, as a Linux task doing its kernel's work is not
-  asleep. fwe's own work is waiting for one of fwe's locks, the host's
-  reading and writing of fwe's records, or not yet having gone into the
-  program (a fork's child whose making waits; `procstore::entered` marks
-  it as it goes in). It is a mark in the process store
-  (`procstore::Busy`), which also counts the times it was set: read before
-  and after the host's state, it tells a wait of fwe's that ended between
-  the two. A sleep or shared-word wait of fwe's takes a `Busy`
-  (`Busy::sleep`, `shared::busy_wait_word`); one of the guest's is named
-  so (`procstore::guest_sleep`, `shared::guest_wait_word`), and
-  `clippy.toml` refuses `std::thread::sleep` elsewhere.
+  system call a signal ends; `D` while the host brings in a page for it;
+  `R` while it does fwe's own work, as a Linux task doing its kernel's
+  work is not asleep. A host wait is the guest's only inside such a call:
+  the calls that can block (`blocking_call`, the System V and message
+  queue waits, `rt_sigtimedwait`, `wait4` and `waitid`) mark their thread
+  as in one (`thread::InCall`), and a wait outside one (a `clone` waiting
+  for the thread it made to start) is fwe's. Inside one, fwe's own work
+  is waiting for one of fwe's locks, the host's reading and writing of
+  fwe's records, or not yet having gone into the program (a fork's child
+  whose making waits; `procstore::entered` marks it as it goes in). Both
+  are marks in the process store (`procstore::Busy`, and the call's bit
+  beside it), which also count the times they were set: read before and
+  after the host's state, they tell a wait of fwe's, or a call, that
+  began or ended between the two. A sleep or shared-word wait of fwe's
+  takes a `Busy` (`Busy::sleep`, `shared::busy_wait_word`); one of the
+  guest's is named so (`procstore::guest_sleep`,
+  `shared::guest_wait_word`), and `clippy.toml` refuses
+  `std::thread::sleep` elsewhere.
 - **A thread's state** in `task/<tid>/stat` is the process's for the
   main thread, and another's its host thread's (`R`, `D` or `S`, as
-  above) unless the process is stopped or ended. A thread is held by a
-  reference to its port taken under the thread registry's lock
-  (`host::HeldThread`), and asked about with the lock let go: a thread
-  waiting for the registry (a `clone` recording the thread it made) would
-  otherwise wait for the look itself, and show asleep.
+  above: `S` only all through one call a signal ends, by a count in its
+  pending set the call marks) unless the process is stopped or ended. A
+  thread is held by a reference to its port taken under the thread
+  registry's lock (`host::HeldThread`), and asked about with the lock let
+  go: a thread waiting for the registry (a `clone` recording the thread
+  it made) would otherwise wait for the look itself.
 - **`cpuinfo`** is Linux's arm64 format: BogoMIPS from the host's timer,
   the features of the hwcaps the program was given, the implementer and,
   for a chip Linux knows, the part from `hw.cpufamily`.
