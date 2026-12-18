@@ -494,7 +494,12 @@ impl<P: Platform> Kernel<P> {
         // Its parent is this process's, not this one (a foster child).
         inherit.foster = flags & fwe_abi::clone::CLONE_PARENT != 0;
         let clear_sighand = flags & fwe_abi::clone::CLONE_CLEAR_SIGHAND != 0;
-        let exit_signal = flags & fwe_abi::clone::CSIGNAL;
+        // A foster child's end is its parent's to hear of (`reaper`).
+        let exit_signal = if flags & fwe_abi::clone::CLONE_PARENT != 0 {
+            crate::reaper::FOSTER
+        } else {
+            flags & fwe_abi::clone::CSIGNAL
+        };
         // `CLONE_FS`: the record the child shares the view through. The
         // view of a thread that unshared it is that thread's alone, and the
         // child's a copy of it.

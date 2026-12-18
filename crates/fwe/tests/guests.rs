@@ -3443,6 +3443,32 @@ fn a_stop_signal_sent_before_a_sigcont_is_not_taken() {
     );
 }
 
+/// A child made with an exit signal other than `SIGCHLD` is reported only
+/// to a `wait` with `__WCLONE` or `__WALL`, and `__WCLONE` alone passes
+/// the other children over, as Linux's `eligible_child` has it
+/// (`guests/c/waitclone.c`).
+#[test]
+fn a_clone_child_is_reported_only_with_wclone_or_wall() {
+    c_guest_prints(
+        "waitclone",
+        &[],
+        "a plain wait reaps the plain child: 1\n\
+         and then finds no child: 1\n\
+         nor the clone child, named: 1\n\
+         __WCLONE reaps it: 1\n\
+         __WCLONE passes the plain child over: 1\n\
+         __WALL reaps both: 1\n",
+    );
+}
+
+/// A `wait` for a child's stop or end returns as the child ends, whichever
+/// thread takes its `SIGCHLD`: the waiter blocks it, four spinning threads
+/// take it (`guests/c/waitwoken.c`).
+#[test]
+fn a_wait_returns_whichever_thread_takes_the_childs_sigchld() {
+    c_guest_prints("waitwoken", &[], "children reaped as they ended: 300 of 300\n");
+}
+
 /// A tracer that detaches with SIGSTOP as the signal to deliver and at once
 /// sends a SIGCONT, as gVisor's Sentry readies a stub's system-call thread,
 /// leaves its tracee running: the SIGCONT is the later, however late the

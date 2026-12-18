@@ -1505,7 +1505,8 @@ sequenceDiagram
     then stops for, traced. A `SIGKILL` ends it there as anywhere.
 - **A parent's `wait`** for stops or continues (`WUNTRACED`, `WSTOPPED`,
   `WCONTINUED`) looks at its children's mailboxes beside what the host
-  reports, woken by that `SIGCHLD` (`reaper::take_own_change`); an
+  reports (`reaper::take_own_change`), woken by any `SIGCHLD`, whichever
+  of the process's threads it comes to (`reaper::wake_waiters`); an
   adopter's watcher sees an adopted one's.
 - **Host stops:** only a process whose parent is a living process that is
   not fwe's (the first of a run, under a shell that needs to see it stop)

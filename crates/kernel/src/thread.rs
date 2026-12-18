@@ -2309,6 +2309,11 @@ pub fn post_self(sig: u64, info: SigInfo) {
 /// calls it.
 pub fn post_landed(sig: u64, info: SigInfo) {
     use fwe_abi::wait::{CLD_DUMPED, CLD_EXITED, CLD_KILLED};
+    // A child changed: the threads in `wait` look again, whichever thread
+    // this signal came to, as Linux's `wait` wakes on the change itself.
+    if sig == signal::SIGCHLD {
+        crate::reaper::wake_waiters();
+    }
     // A child's end that Linux tells with its own exit signal (or none).
     let sig = match sig {
         signal::SIGCHLD if matches!(info.code, CLD_EXITED | CLD_KILLED | CLD_DUMPED) => {
