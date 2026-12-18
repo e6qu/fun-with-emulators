@@ -90,6 +90,13 @@ in [README.md](README.md#status); the current limitations, in
   run (`crates/seccomp`) proved in Lean, of the Rust's own translation by
   Aeneas: the check accepts exactly what Linux's checks accept, and
   neither it nor a run of a filter it accepted fails.
+- **More specs and proofs (across milestones):** TLA+ specs of a `wait`'s
+  wake by whichever thread takes the child's `SIGCHLD`, the shared
+  descriptor table's hand-over, a thread's state as `/proc` shows it and
+  the threads held out of the program's code around a fork, each with the
+  orders the code no longer follows shown to break them; the 4 KiB page
+  mode's host-page protections (`crates/pageprot`) proved in Lean: a host
+  page never allows what one of its parts does not.
 
 ## Left to 1.0
 
@@ -123,25 +130,18 @@ Held in CI against the same work natively on the same runner
 
 ### Across milestones
 
-#### Specs and proofs, more of them
+#### Specs and proofs of the address space
 
-TLA+ specs of more of the protocols between processes and threads, and
-Lean proofs of more of the code a bug in which costs most, of the Rust's
-own translation by Aeneas where it fits.
+Lean proofs, of the Rust's own translation by Aeneas, of the code that
+places and protects the guest's memory.
 
-- [ ] **TLA+:** `wait4`/`waitid` and the reaping of children (zombies, a
-  reused pid, `SIGCHLD` beside the wait); the threads held out of guest
-  code around a fork; a thread's state as `/proc` shows it (the busy and
-  in-call word); the shared descriptor table's hand-over to its heir; an
-  address-space group's change reaching every member.
-- [ ] **Lean:** the room and the guest's region map (places, claims and
-  unmaps never overlap one another or the host's window); 4 KiB pages on
-  16 KiB ones; the VM's page tables (a map or unmap never reaches fwe's
-  own pages).
+- [ ] **The room and the guest's region map:** places, claims and unmaps
+  never overlap one another or the host's window.
+- [ ] **The VM's page tables:** a map or unmap never reaches fwe's own
+  pages, and walks stay in the pool.
 
-**Done when:** TLC checks each spec in CI, with each order the code no
-longer follows shown to break it; the proofs build in CI's Proofs job,
-with no `sorry`; every bug they show is fixed.
+**Done when:** the proofs build in CI's Proofs job, with no `sorry`; every
+bug they show is fixed.
 
 ### M6 — Native speed and native coverage
 
