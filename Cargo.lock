@@ -127,8 +127,13 @@ dependencies = [
  "fwe-abi",
  "fwe-elf",
  "fwe-kernel",
+ "fwe-pageprot",
  "libc",
 ]
+
+[[package]]
+name = "fwe-pageprot"
+version = "0.1.0"
 
 [[package]]
 name = "fwe-seccomp"

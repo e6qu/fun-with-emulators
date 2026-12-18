@@ -1,8 +1,9 @@
 #!/bin/sh
-# Translate the Rust crates proved in Lean (crates/seccomp) into Lean with
-# Charon and Aeneas, into verify/lean/Fwe: tools/gen-lean.sh. The tools are
-# the pinned Aeneas release, fetched into target/tools/aeneas and checked
-# against its digest; Charon runs on the nightly Rust that release names.
+# Translate the Rust crates proved in Lean (crates/seccomp, crates/pageprot)
+# into Lean with Charon and Aeneas, into verify/lean/Fwe: tools/gen-lean.sh.
+# The tools are the pinned Aeneas release, fetched into target/tools/aeneas
+# and checked against its digest; Charon runs on the nightly Rust that
+# release names.
 # CI runs this and fails if the result differs from what is committed, so
 # the proofs are of the code as it is.
 set -eu
@@ -31,7 +32,7 @@ rustup toolchain install "$nightly" --profile minimal \
     --component rustc-dev,llvm-tools,rust-src,miri > /dev/null 2>&1
 out=$root/target/aeneas
 # The crates proved, each crates/NAME (package fwe-NAME).
-crates="seccomp"
+crates="seccomp pageprot"
 mkdir -p "$out"
 for crate in $crates; do
     name=fwe_$crate
