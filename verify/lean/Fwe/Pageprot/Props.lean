@@ -42,7 +42,7 @@ def pageP (x0 x1 x2 x3 : Option Std.U64) (e : Bool) : Nat :=
   else if e && splitP x0 x1 x2 x3 then 0
   else hostP x0 &&& hostP x1 &&& hostP x2 &&& hostP x3
 
-/-- Closes a goal of this file's specs: the scalars' values and the
+/- Closes a goal of this file's specs: the scalars' values and the
 constants unfolded, then Lean's and Aeneas's automation. -/
 set_option hygiene false in
 macro "pp_close" : tactic => `(tactic| first
@@ -77,15 +77,22 @@ theorem host_prot_spec (p : Option Std.U64) : host_prot p ⦃ h => h.val = hostP
   unfold host_prot
   split
   · simp [hostP]
-  · simp only [lift, global_simps]
-    split_ifs
-    all_goals pp_close
+  · step*
+    all_goals first
+      | (simp_all [hostP, global_simps, UScalar.eq_equiv, bne_iff_ne, UScalar.neq_to_neq_val,
+          UScalar.val_and, UScalar.val_or]; done)
+      | (simp_all [hostP, global_simps]; agrind)
+      | pp_close
 
 @[step]
 theorem writable_spec (p : Option Std.U64) : writable p ⦃ x1 => x1 = wr p ⦄ := by
   unfold writable
   step*
-  all_goals pp_close
+  all_goals first
+    | (simp_all [wr, Bool.eq_iff_iff, bne_iff_ne, UScalar.neq_to_neq_val, global_simps,
+        UScalar.val_and]; done)
+    | (rw [wr, Bool.eq_iff_iff]; simp_all [UScalar.neq_to_neq_val, global_simps]; done)
+    | (simp_all [wr, global_simps]; agrind)
 
 @[step]
 theorem same_spec (x0 x1 : Option Std.U64) : same x0 x1 ⦃ r => r = decide (x0 = x1) ⦄ := by
@@ -110,7 +117,10 @@ theorem split_spec (parts : Std.Array (Option Std.U64) 4#usize) (x0 x1 x2 x3 : O
     (h : parts.val = [x0, x1, x2, x3]) : split parts ⦃ r => r = splitP x0 x1 x2 x3 ⦄ := by
   unfold split
   step*
-  all_goals pp_close
+  all_goals first
+    | (simp_all [splitP]; done)
+    | (cases hw0 : wr x0 <;> cases hw1 : wr x1 <;> cases hw2 : wr x2 <;> cases hw3 : wr x3 <;>
+        simp_all [splitP])
 
 @[step]
 theorem page_prot_spec (parts : Std.Array (Option Std.U64) 4#usize) (x0 x1 x2 x3 : Option Std.U64)
@@ -118,7 +128,10 @@ theorem page_prot_spec (parts : Std.Array (Option Std.U64) 4#usize) (x0 x1 x2 x3
     page_prot parts e ⦃ r => r.val = pageP x0 x1 x2 x3 e ⦄ := by
   unfold page_prot
   step*
-  all_goals pp_close
+  all_goals first
+    | (simp_all [pageP, UScalar.val_and]; done)
+    | (simp_all [pageP, UScalar.val_and, Nat.land_assoc]; done)
+    | (simp_all [pageP]; agrind)
 
 /-- What an `&&&` of host protections allows, each of them allows. -/
 theorem land_within (x y : Nat) : (x &&& y) &&& y = x &&& y := by
