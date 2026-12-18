@@ -19,16 +19,6 @@ definition (`hostP`, `wr`, `mixedP`, `splitP`, `pageP`), and never to fail
 open Aeneas Aeneas.Std Result
 namespace fwe_pageprot
 
-/-- Closes a goal of this file's specs: the scalars' values and the
-constants unfolded, then Lean's and Aeneas's automation. -/
-macro "pp_close" : tactic => `(tactic| first
-  | (simp_all [hostP, wr, mixedP, splitP, pageP, lift, global_simps, UScalar.eq_equiv,
-      UScalar.val_and, UScalar.val_or, bne_iff_ne]; done)
-  | agrind
-  | grind
-  | (simp [*] at *; agrind)
-  | (simp_all [hostP, wr, mixedP, splitP, pageP, global_simps]; tauto))
-
 /-- The host's protection for a part, as a number: readable (1) where the
 part can be read, written or run, and writable (2) too where it can be
 written; nothing for an unmapped part. -/
@@ -52,12 +42,22 @@ def pageP (x0 x1 x2 x3 : Option Std.U64) (e : Bool) : Nat :=
   else if e && splitP x0 x1 x2 x3 then 0
   else hostP x0 &&& hostP x1 &&& hostP x2 &&& hostP x3
 
+/-- Closes a goal of this file's specs: the scalars' values and the
+constants unfolded, then Lean's and Aeneas's automation. -/
+set_option hygiene false in
+macro "pp_close" : tactic => `(tactic| first
+  | (simp_all [hostP, wr, mixedP, splitP, pageP, lift, global_simps, UScalar.eq_equiv,
+      UScalar.val_and, UScalar.val_or, bne_iff_ne, WP.spec_ok, bind_tc_ok]; done)
+  | agrind
+  | grind
+  | (simp [*] at *; agrind)
+  | (simp_all [hostP, wr, mixedP, splitP, pageP, global_simps]; tauto))
+
 /-- A writable part is readable: bit 1 of the protections lies in 7. -/
 theorem and_two_of_and_seven (x : Nat) (h : x &&& 7 = 0) : x &&& 2 = 0 := by
-  have : x &&& 2 = (x &&& 7) &&& 2 := by
-    rw [Nat.land_assoc]
-  rw [this, h]
-  rfl
+  have e : (2 : Nat) = 7 &&& 2 := by decide
+  rw [e, ← Nat.land_assoc, h]
+  simp
 
 /-- A part's host protection is none, readable, or readable and writable. -/
 theorem hostP_cases (p : Option Std.U64) : hostP p = 0 ∨ hostP p = 1 ∨ hostP p = 3 := by
@@ -77,28 +77,9 @@ theorem host_prot_spec (p : Option Std.U64) : host_prot p ⦃ h => h.val = hostP
   unfold host_prot
   split
   · simp [hostP]
-  · rename_i q
-    simp only [lift, bind_tc_ok, global_simps]
-    by_cases c7 : q.val &&& 7 = 0
-    · have c2 := and_two_of_and_seven q.val c7
-      have n7 : ¬ (q &&& (1#u64 ||| 2#u64 ||| 4#u64) != 0#u64) = true := by
-        simp [UScalar.eq_equiv, c7]
-      have n2 : ¬ (q &&& 2#u64 != 0#u64) = true := by
-        simp [UScalar.eq_equiv, c2]
-      simp only [n7, n2, if_false, Bool.false_eq_true]
-      pp_close
-    · have y7 : (q &&& (1#u64 ||| 2#u64 ||| 4#u64) != 0#u64) = true := by
-        simp [UScalar.eq_equiv, c7]
-      simp only [y7, if_true]
-      by_cases c2 : q.val &&& 2 = 0
-      · have n2 : ¬ (q &&& 2#u64 != 0#u64) = true := by
-          simp [UScalar.eq_equiv, c2]
-        simp only [n2, if_false, Bool.false_eq_true]
-        pp_close
-      · have y2 : (q &&& 2#u64 != 0#u64) = true := by
-          simp [UScalar.eq_equiv, c2]
-        simp only [y2, if_true]
-        pp_close
+  · simp only [lift, global_simps]
+    split_ifs
+    all_goals pp_close
 
 @[step]
 theorem writable_spec (p : Option Std.U64) : writable p ⦃ x1 => x1 = wr p ⦄ := by
@@ -141,7 +122,7 @@ theorem page_prot_spec (parts : Std.Array (Option Std.U64) 4#usize) (x0 x1 x2 x3
 
 /-- What an `&&&` of host protections allows, each of them allows. -/
 theorem land_within (x y : Nat) : (x &&& y) &&& y = x &&& y := by
-  rw [Nat.land_assoc, Nat.land_self]
+  rw [Nat.land_assoc, Nat.and_self]
 
 theorem pageP_sound (x0 x1 x2 x3 : Option Std.U64) (e : Bool) :
     pageP x0 x1 x2 x3 e &&& hostP x0 = pageP x0 x1 x2 x3 e ∧
@@ -161,7 +142,7 @@ theorem pageP_sound (x0 x1 x2 x3 : Option Std.U64) (e : Bool) :
     simp only [mixedP, Bool.not_eq_false', Bool.and_eq_true, decide_eq_true_eq] at hm'
     obtain ⟨⟨hb, hc⟩, hd⟩ := hm'
     subst hb hc hd
-    simp [mixedP, Nat.land_self]
+    simp [mixedP, Nat.and_self]
 
 /-- The host page allows nothing that one of its parts' protection does
 not: its protection, `&&&` any part's, is itself. -/

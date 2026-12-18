@@ -68,15 +68,10 @@ pub fn split(parts: &[Option<u64>; 4]) -> bool {
 /// Whether parts `a` and `b` are mapped alike: both unmapped, or both
 /// with the same protections.
 fn same(a: Option<u64>, b: Option<u64>) -> bool {
-    match a {
-        None => match b {
-            None => true,
-            Some(_) => false,
-        },
-        Some(x) => match b {
-            None => false,
-            Some(y) => x == y,
-        },
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x == y,
+        _ => false,
     }
 }
 
