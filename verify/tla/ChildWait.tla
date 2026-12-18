@@ -85,7 +85,7 @@ ToWaiter ==
 ToOther ==
     /\ sigchld
     /\ sigchld' = FALSE
-    /\ wake' = (wake \/ Woken /\ Registered)
+    /\ wake' = (wake \/ (Woken /\ Registered))
     /\ UNCHANGED <<w, child>>
 
 Next == Register \/ Look \/ Sleep \/ WakeLands \/ Exit \/ ToWaiter \/ ToOther

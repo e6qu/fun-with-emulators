@@ -35,7 +35,7 @@ VARIABLES
     cur,     \* the member it asks now
     member,  \* each member still in the table
     took,    \* each member took the descriptor in
-    listed,  \* the holders the table names: "L" or members
+    listed,  \* the holders the table names: 0 (the leaver) or members
     entry    \* the number: "open", "removed"
 
 vars == <<l, cur, member, took, listed, entry>>
@@ -45,7 +45,7 @@ Init ==
     /\ cur = 1
     /\ member = [i \in Heirs |-> TRUE]
     /\ took = [i \in Heirs |-> FALSE]
-    /\ listed = {"L"}
+    /\ listed = {0}
     /\ entry = "open"
 
 (* Member `cur` answers: taken in, or refused, having left.               *)
@@ -82,7 +82,7 @@ Kill ==
 
 (* Another member asks the holders named; every one gone, it forgets the  *)
 (* number.                                                                *)
-Gone(h) == IF h = "L" THEN l = "dead" ELSE ~member[h]
+Gone(h) == IF h = 0 THEN l = "dead" ELSE ~member[h]
 
 Forget ==
     /\ entry = "open"
