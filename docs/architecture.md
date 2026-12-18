@@ -1080,10 +1080,17 @@ sequenceDiagram
     it holds it before the table names the member as its holder: until
     then only the sender's reference keeps the descriptor's bundle from
     macOS's collection of sockets in flight, which the sender's own
-    sockets set off as it ends. The member is one that runs if any does,
-    and is waited for while it runs and stays in the table. A call of the member's that finds itself named and the
-    number not yet put at its place waits for its own server (never for
-    the ending process).
+    sockets set off as it ends. The members are tried in turn, those that
+    run first, until one takes it in; each is waited for while it runs and
+    stays in the table. The leaving process first stops its own server,
+    under the lock that server takes hand-overs in under, and hands on
+    what came to it and was not taken in yet. A guest `SIGKILL` waits
+    until the table names the new holders (`procstore::Holding`). A call
+    of the member's that finds itself named and the number not yet put at
+    its place waits for its own server (never for the ending process).
+  - A fetch from a holder is waited for while the table names it a
+    holder: one that leaves meanwhile answers no more, and the numbers'
+    new holders are asked instead.
 
 ### Process records and the process store
 
