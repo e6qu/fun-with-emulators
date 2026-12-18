@@ -1428,8 +1428,16 @@ static EXIT_SIGNALS: [(std::sync::atomic::AtomicI32, std::sync::atomic::AtomicU6
 #[inline(never)]
 pub fn set_exit_signal(child: i32, sig: u64) {
     use std::sync::atomic::Ordering::SeqCst;
-    while ring_take(&GIVEN, child) || ring_take(&LANDED, child) {}
+    let mut stale = 0;
+    while ring_take(&GIVEN, child) || ring_take(&LANDED, child) {
+        stale += 1;
+    }
     let kept = if sig == FOSTER { FOSTER } else { LinuxSig::new(sig).map_or(0, LinuxSig::get) };
+    crate::trace::note_raw(&[
+        ("child ", i64::from(child)),
+        ("'s exit signal: ", kept as i64),
+        (", earlier entries of its pid gone: ", stale),
+    ]);
     if kept == fwe_abi::signal::SIGCHLD || exit_signal(child).is_some() {
         return;
     }
@@ -1529,6 +1537,15 @@ pub fn reaped_child_signal(pid: i32, info: crate::thread::SigInfo) {
     if pid <= 0 {
         return;
     }
+    let note = |what: i64| {
+        crate::trace::note_raw(&[
+            ("a child reaped: pid ", i64::from(pid)),
+            (", its signal ", sig.get() as i64),
+            (", taken ", i64::from(taken)),
+            (", blocked ", i64::from(crate::thread::mask() & bit != 0)),
+            (", owed (0 nothing, 1 landed already, 2 given now): ", what),
+        ]);
+    };
     if !taken {
         // Neither caught nor watched: Linux discarded it as the child
         // ended unless the thread blocked it then, so the host's landing
@@ -1540,6 +1557,7 @@ pub fn reaped_child_signal(pid: i32, info: crate::thread::SigInfo) {
                 ring_take(&GIVEN, pid);
             }
         }
+        note(0);
         return;
     }
     // Marked given first: the host's landing from now on is dropped.
@@ -1547,8 +1565,10 @@ pub fn reaped_child_signal(pid: i32, info: crate::thread::SigInfo) {
     if ring_take(&LANDED, pid) {
         // It had landed: nothing owed.
         ring_take(&GIVEN, pid);
+        note(1);
         return;
     }
+    note(2);
     crate::thread::post_process(sig.get(), info);
 }
 

@@ -921,7 +921,15 @@ impl<P: Platform> Kernel<P> {
                 // A pid namespace's init takes only the signals it handles.
                 signal::SIG_DFL if unkillable_init() && !forced_fault(sig, &info) => {}
                 signal::SIG_DFL => match signal::default_action(sig) {
-                    signal::Default::Terminate => self.terminate_with(sig, Some(regs)),
+                    signal::Default::Terminate => {
+                        if self.tracer.enabled && self.tracer.every {
+                            self.tracer.note(&format!(
+                                "--- signal {sig} {{si_code={}, si_pid={}}} ends the process ---",
+                                info.code, info.pid
+                            ));
+                        }
+                        self.terminate_with(sig, Some(regs))
+                    }
                     // One sent before the process was last continued is
                     // gone, traced or not, as Linux's `do_signal_stop`
                     // ignores a stop signal a `SIGCONT` came after.

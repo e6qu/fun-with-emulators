@@ -69,6 +69,64 @@ pub fn noting() -> bool {
     FILE.get().is_some() || ALL_CALLS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// [`note`] where no lock can be taken and nothing allocated (a host
+/// signal handler): each part's text, then its number in decimal, on one
+/// line. Async-signal-safe.
+pub fn note_raw(parts: &[(&str, i64)]) {
+    if !noting() {
+        return;
+    }
+    let mut line = Line { buf: [0; 256], len: 0 };
+    if FILE.get().is_none() {
+        line.put(b"[fwe] ");
+    }
+    for &(text, n) in parts {
+        line.put(text.as_bytes());
+        line.number(n);
+    }
+    line.put(b"\n");
+    let text = &line.buf[..line.len];
+    if FILE.get().is_some() {
+        write_raw(text);
+    } else {
+        // SAFETY: a valid buffer of the length given.
+        unsafe { libc::write(2, text.as_ptr().cast(), text.len()) };
+    }
+}
+
+/// A line made without allocating ([`note_raw`]): what does not fit is
+/// cut.
+struct Line {
+    buf: [u8; 256],
+    len: usize,
+}
+
+impl Line {
+    fn put(&mut self, b: &[u8]) {
+        let n = b.len().min(self.buf.len() - self.len);
+        self.buf[self.len..self.len + n].copy_from_slice(&b[..n]);
+        self.len += n;
+    }
+
+    fn number(&mut self, n: i64) {
+        let mut digits = [0u8; 20];
+        let mut at = digits.len();
+        let mut v = n.unsigned_abs();
+        loop {
+            at -= 1;
+            digits[at] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        if n < 0 {
+            self.put(b"-");
+        }
+        self.put(&digits[at..]);
+    }
+}
+
 /// Whether the run traces to a file.
 pub fn to_a_file() -> bool {
     FILE.get().is_some()

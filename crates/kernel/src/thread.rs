@@ -2321,15 +2321,28 @@ pub fn post_landed(sig: u64, info: SigInfo) {
     // A child's end that Linux tells with its own exit signal (or none).
     let sig = match sig {
         signal::SIGCHLD if matches!(info.code, CLD_EXITED | CLD_KILLED | CLD_DUMPED) => {
+            let note = |told: i64| {
+                crate::trace::note_raw(&[
+                    ("a child's end landed: pid ", i64::from(info.pid)),
+                    (", told with ", told),
+                    (" (-1: given by its wait), on thread ", i64::from(tid())),
+                ]);
+            };
             if crate::reaper::child_signal_landed(info.pid) {
                 // Given already, by the `wait` that reaped it.
+                note(-1);
                 return;
             }
-            match crate::reaper::exit_signal(info.pid) {
-                Some(None) => return,
+            let told = match crate::reaper::exit_signal(info.pid) {
+                Some(None) => 0,
                 Some(Some(s)) => s.get(),
                 None => sig,
+            };
+            note(told as i64);
+            if told == 0 {
+                return;
             }
+            told
         }
         _ => sig,
     };
