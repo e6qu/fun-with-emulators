@@ -241,7 +241,6 @@ pub mod mman {
     pub const MADV_SOFT_OFFLINE: u64 = 101;
 }
 
-/// File status flags (`asm-generic/fcntl.h`, arm64 overrides).
 /// `prctl` options.
 pub mod prctl {
     /// `PR_SET_VMA` ("SVMA") and its one option.
@@ -404,6 +403,7 @@ pub mod rwf {
     pub const NOAPPEND: u64 = 0x20;
 }
 
+/// File status flags (`asm-generic/fcntl.h`, arm64 overrides).
 pub mod fcntl {
     pub const O_ACCMODE: u64 = 0o3;
     pub const O_RDONLY: u64 = 0o0;
@@ -1197,8 +1197,6 @@ pub mod term {
     pub const VEOL2: usize = 16;
 }
 
-/// Resource limits (`asm-generic/resource.h`).
-/// `getpriority`/`setpriority`'s `which`.
 /// Linux security modules' ids (`include/uapi/linux/lsm.h`).
 pub mod lsm {
     pub const LSM_ID_CAPABILITY: u64 = 100;
@@ -1206,12 +1204,14 @@ pub mod lsm {
     pub const LSM_ID_LANDLOCK: u64 = 110;
 }
 
+/// `getpriority`/`setpriority`'s `which`.
 pub mod prio {
     pub const PROCESS: u64 = 0;
     pub const PGRP: u64 = 1;
     pub const USER: u64 = 2;
 }
 
+/// Resource limits (`asm-generic/resource.h`).
 pub mod resource {
     pub const RLIMIT_CPU: u64 = 0;
     pub const RLIMIT_FSIZE: u64 = 1;
@@ -1732,7 +1732,10 @@ pub mod statfs {
     pub const ST_NOSYMFOLLOW: i64 = 0x2000;
     /// Set in every `f_flags`: they are filled in.
     pub const ST_VALID: i64 = 0x0020;
-    /// `msync` flags.
+}
+
+/// `msync` flags.
+pub mod msync {
     pub const MS_ASYNC: u64 = 1;
     pub const MS_INVALIDATE: u64 = 2;
     pub const MS_SYNC: u64 = 4;
@@ -2012,8 +2015,8 @@ mod tests {
         assert_eq!(size_of::<Stat>(), 128);
         assert_eq!(size_of::<StatxTimestamp>(), 16);
         assert_eq!(size_of::<Statx>(), 256);
-        // The header is packed in the kernel ABI; our struct is naturally
-        // aligned, so we serialize its first DIRENT64_HEADER bytes by hand.
+        // Linux packs the header; `Dirent64` is naturally aligned, so its
+        // first DIRENT64_HEADER bytes are written out by hand.
         assert_eq!(DIRENT64_HEADER, 19);
     }
 

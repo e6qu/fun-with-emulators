@@ -2,11 +2,10 @@
 //! table ([`crate::mounts`]).
 //!
 //! A tmpfs is a fresh filesystem of fwe's file store, in memory
-//! ([`crate::filestore`]), the synthetic
-//! filesystems (`proc`, `sysfs`, `cgroup2`, `devpts`, `mqueue`) are fwe's
-//! own, an overlay stacks directories the guest names
-//! ([`crate::overlay`]), and a bind mount shows a directory or file the
-//! guest names. A mount made under a shared mount propagates to its peers
+//! ([`crate::filestore`]), the synthetic filesystems (`proc`, `sysfs`,
+//! `cgroup2`, `devpts`, `mqueue`) are fwe's own, an overlay stacks
+//! directories the guest names ([`crate::overlay`]), and a bind mount
+//! shows a directory or file the guest names. A mount made under a shared mount propagates to its peers
 //! and slaves, in this namespace and others ([`crate::mounts`]).
 
 use crate::mounts::{FsType, Source, ms};
@@ -567,7 +566,7 @@ impl<P: Platform> Kernel<P> {
 
     /// `pivot_root(new_root, put_old)`: the mount at `new_root` becomes the
     /// namespace's root, the old root moves to `put_old`, and a process
-    /// whose root was the old one now has the new one; its working
+    /// whose root was the old one gets the new one; its working
     /// directory, if in the old tree, follows it there.
     pub(crate) fn sys_pivot_root(&mut self, new_root: u64, put_old: u64) -> i64 {
         if !self.may_mount() {

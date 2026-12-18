@@ -511,7 +511,7 @@ impl<P: Platform> Kernel<P> {
             if let Err(e) = parent.and_then(|p| crate::cgroupfs::may_make(&p)).and(made.clone()) {
                 return err(e);
             }
-            made.ok().map(|cg| (cg, held))
+            made.ok().map(|cg| (crate::cgroupfs::to_make(&cg), held))
         } else {
             None
         };
@@ -519,15 +519,17 @@ impl<P: Platform> Kernel<P> {
         let (uid, gid, perm) = self.store_owner(&dir, perm, mode, true);
         let made = d.fs.lock().and_then(|mut t| {
             let new = New { mode: S_IFDIR | perm, uid, gid, rdev: 0 };
-            make_over(&mut t, d.ino, &r.name, r.over_whiteout(), |t| t.create(d.ino, &r.name, &new))
+            let ino = make_over(&mut t, d.ino, &r.name, r.over_whiteout(), |t| {
+                t.create(d.ino, &r.name, &new)
+            })?;
+            // A cgroup's interface files, in the same hold: all of it or
+            // none.
+            match &cgroup {
+                Some((files, _held)) => crate::cgroupfs::made(&mut t, d.ino, &r.name, ino, files),
+                None => Ok(()),
+            }
         });
         if let Err(e) = made {
-            return err(e);
-        }
-        // Its interface files.
-        if let Some((cg, _held)) = cgroup
-            && let Err(e) = crate::cgroupfs::made(&cg)
-        {
             return err(e);
         }
         0

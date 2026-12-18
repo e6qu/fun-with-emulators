@@ -1,13 +1,12 @@
 //! Phase timings of a start, an `execve` and a `fork`, for finding where
 //! their time goes: with `FWE_TIMING` set, each mark writes to standard
-//! error how long since the previous one and since the process began,
-//! how many page faults the process took since the previous one, and the
-//! host's monotonic clock (`@` microseconds), by which marks of different
-//! processes, and of one pid across a host `execve`, are placed against
-//! each other. A
-//! `backend:` mark names the backend each program starts in, native or the
-//! VM (the benchmarks count them).
-//! Off (the default), a mark costs one relaxed load.
+//! error the time since the previous mark and since the process began, the
+//! page faults since the previous mark, and the host's monotonic clock
+//! (`@` microseconds), which places marks of different processes, and of
+//! one pid across a host `execve`, against each other. A `backend:` mark
+//! names the backend each program starts in, native or the VM (the
+//! benchmarks count them). Off (the default), a mark costs one relaxed
+//! load.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -86,22 +85,32 @@ fn write_mark(name: &str) {
     let pid = crate::host::pid();
     // Made on the stack: a mark allocates nothing, so it writes no page
     // the step it ends would not (the faults it counts are the step's).
-    let mut line = [0u8; 4096];
-    let mut at = std::io::Cursor::new(&mut line[..]);
+    // The name goes out as it is, between them, whatever its length.
     use std::io::Write;
+    let mut head = [0u8; 64];
+    let mut at = std::io::Cursor::new(&mut head[..]);
+    let _ = write!(at, "[fwe {pid}] timing: ");
+    let head_len = at.position() as usize;
     let mut clock = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: a valid out-parameter.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut clock) };
     let at_us = clock.tv_sec as u64 * 1_000_000 + clock.tv_nsec as u64 / 1000;
+    let mut tail = [0u8; 160];
+    let mut at = std::io::Cursor::new(&mut tail[..]);
     let _ = writeln!(
         at,
-        "[fwe {pid}] timing: {name} +{}us ({}us) +{since} faults @{at_us}",
+        " +{}us ({}us) +{since} faults @{at_us}",
         now.saturating_sub(last) / 1000,
         now / 1000
     );
-    let len = at.position() as usize;
-    // SAFETY: a buffer of at least `len` bytes.
-    unsafe { libc::write(2, line.as_ptr().cast(), len) };
+    let tail_len = at.position() as usize;
+    let parts = [
+        libc::iovec { iov_base: head.as_mut_ptr().cast(), iov_len: head_len },
+        libc::iovec { iov_base: name.as_ptr().cast_mut().cast(), iov_len: name.len() },
+        libc::iovec { iov_base: tail.as_mut_ptr().cast(), iov_len: tail_len },
+    ];
+    // SAFETY: three buffers of at least the lengths given, read only.
+    unsafe { libc::writev(2, parts.as_ptr(), parts.len() as libc::c_int) };
 }
 
 /// The page faults this process has taken: those the kernel resolved
@@ -135,35 +144,44 @@ pub fn call_began() -> Option<Instant> {
     on().then(Instant::now)
 }
 
-/// System call `nr`, begun at `began` ([`call_began`]), done.
-#[inline]
-pub fn call_done(nr: u64, began: Option<Instant>) {
-    if let Some(b) = began {
-        let i = (nr as usize).min(CALLS.len() - 1);
-        let ns = b.elapsed().as_nanos() as u64;
-        CALLS[i].fetch_add(1, Relaxed);
-        CALL_NS[i].fetch_add(ns, Relaxed);
-        CALL_MAX_NS[i].fetch_max(ns, Relaxed);
-    }
-}
-
 /// The host calls each guest system call made, by its number: Unix
 /// system calls and Mach traps, as the host counts the whole process's
 /// (so a call's count takes in what other threads made meanwhile).
 static HOST_UNIX: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 static HOST_MACH: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+/// Of each number's longest call: the nanoseconds its thread ran on a
+/// CPU, the nanoseconds the process's threads were runnable but not
+/// running meanwhile, the nanoseconds its other threads (fwe's own among
+/// them) ran on a CPU meanwhile, and the host's context switches of the
+/// process meanwhile. One that took long but ran little was off the CPU:
+/// in a host wait, or preempted, which its runnable time tells apart (of a
+/// process with one thread: the whole of it when preempted, none in a
+/// wait); its process's other threads' time tells whether they held the
+/// processors it waited for.
+static CALL_MAX_CPU_NS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+static CALL_MAX_RUNNABLE_NS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+static CALL_MAX_OTHERS_NS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+static CALL_MAX_SWITCHES: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 
-/// A guest system call's start ([`guest_call_began`]): when, and the
-/// host's counts of the process's calls then.
+/// A guest system call's start ([`guest_call_began`]): when, the host's
+/// counts of the process's calls and context switches then, its thread's
+/// time on a CPU, and the process's times runnable and on a CPU.
 pub struct CallStart {
     at: Instant,
-    host: (u64, u64),
+    host: (u64, u64, u64),
+    cpu: u64,
+    usage: (u64, u64),
 }
 
 /// The start of a guest system call's run, if [`on`].
 #[inline]
 pub fn guest_call_began() -> Option<CallStart> {
-    on().then(|| CallStart { host: host_calls(), at: Instant::now() })
+    on().then(|| {
+        // (Read before the host's counts are, so they leave it out.)
+        let usage = usage_ns();
+        let cpu = thread_cpu_ns();
+        CallStart { host: host_calls(), at: Instant::now(), cpu, usage }
+    })
 }
 
 /// Guest system call `nr`, begun at `began` ([`guest_call_began`]), done:
@@ -171,18 +189,72 @@ pub fn guest_call_began() -> Option<CallStart> {
 #[inline]
 pub fn guest_call_done(nr: u64, began: Option<CallStart>) {
     if let Some(b) = began {
-        call_done(nr, Some(b.at));
-        let (unix, mach) = host_calls();
+        let ns = b.at.elapsed().as_nanos() as u64;
+        let (unix, mach, switches) = host_calls();
+        let cpu = thread_cpu_ns().saturating_sub(b.cpu);
+        let (runnable, task_cpu) = usage_ns();
+        let runnable = runnable.saturating_sub(b.usage.0);
+        let others = task_cpu.saturating_sub(b.usage.1).saturating_sub(cpu);
         let i = (nr as usize).min(HOST_UNIX.len() - 1);
+        CALLS[i].fetch_add(1, Relaxed);
+        CALL_NS[i].fetch_add(ns, Relaxed);
+        if CALL_MAX_NS[i].fetch_max(ns, Relaxed) < ns {
+            CALL_MAX_CPU_NS[i].store(cpu, Relaxed);
+            CALL_MAX_RUNNABLE_NS[i].store(runnable, Relaxed);
+            CALL_MAX_OTHERS_NS[i].store(others, Relaxed);
+            CALL_MAX_SWITCHES[i].store(switches.saturating_sub(b.host.2), Relaxed);
+        }
         HOST_UNIX[i].fetch_add(unix.saturating_sub(b.host.0), Relaxed);
         // (Less this count's own trap.)
         HOST_MACH[i].fetch_add(mach.saturating_sub(b.host.1 + 1), Relaxed);
     }
 }
 
-/// The host's counts of this process's Unix system calls and Mach traps
-/// so far (`TASK_EVENTS_INFO`); reading them is a Mach trap.
-fn host_calls() -> (u64, u64) {
+/// The calling thread's time on a CPU so far, in nanoseconds.
+fn thread_cpu_ns() -> u64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a valid out-parameter.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+/// The time this process's threads have been runnable but not running so
+/// far, and the time they have run on a CPU, in nanoseconds
+/// (`proc_pid_rusage`'s `ri_runnable_time`, and `ri_user_time` and
+/// `ri_system_time`, in Mach absolute time units); 0 if the host does not
+/// say.
+fn usage_ns() -> (u64, u64) {
+    #[cfg(target_os = "macos")]
+    {
+        /// `struct rusage_info_v4` (`<sys/resource.h>`): 16 bytes of UUID,
+        /// then 35 64-bit fields, `ri_user_time` and `ri_system_time`
+        /// first, `ri_runnable_time` the last.
+        #[repr(C)]
+        struct RusageV4 {
+            uuid: [u8; 16],
+            fields: [u64; 35],
+        }
+        const RUSAGE_INFO_V4: libc::c_int = 4;
+        let mut r = RusageV4 { uuid: [0; 16], fields: [0; 35] };
+        // SAFETY: this process's own usage, into a buffer of the version's
+        // size.
+        let ok = unsafe {
+            libc::proc_pid_rusage(libc::getpid(), RUSAGE_INFO_V4, (&mut r as *mut RusageV4).cast())
+        } == 0;
+        if !ok {
+            return (0, 0);
+        }
+        let ns = crate::procpid::mach_to_ns;
+        (ns(r.fields[34]), ns(r.fields[0]) + ns(r.fields[1]))
+    }
+    #[cfg(not(target_os = "macos"))]
+    (0, 0)
+}
+
+/// The host's counts of this process's Unix system calls, Mach traps and
+/// context switches so far (`TASK_EVENTS_INFO`); reading them is a Mach
+/// trap.
+fn host_calls() -> (u64, u64, u64) {
     #[cfg(target_os = "macos")]
     {
         /// `task_events_info` (`<mach/task_info.h>`).
@@ -216,10 +288,14 @@ fn host_calls() -> (u64, u64) {
             )
         };
         // (The host's counts are 32 bits wide, and wrap.)
-        if r == 0 { (e.syscalls_unix as u32 as u64, e.syscalls_mach as u32 as u64) } else { (0, 0) }
+        if r == 0 {
+            (e.syscalls_unix as u32 as u64, e.syscalls_mach as u32 as u64, e.csw as u32 as u64)
+        } else {
+            (0, 0, 0)
+        }
     }
     #[cfg(not(target_os = "macos"))]
-    (0, 0)
+    (0, 0, 0)
 }
 
 /// Waits for the kernel lock ([`crate::klock`]): for itself, and for its
@@ -354,9 +430,9 @@ pub fn ipc_wakes() -> (u64, u64) {
 }
 
 /// The calls that took longest (number, count, milliseconds), the signals
-/// taken (number, count), what the traps and faults among them were for, the IPC
-/// waiters woken, and the Vulkan commands run ([`crate::vulkan::device::counts`]),
-/// as text.
+/// taken (number, count), what the traps and faults among them were for,
+/// the IPC waiters woken, and the Vulkan commands run
+/// ([`crate::vulkan::device::counts`]), as text.
 pub fn calls_and_signals() -> String {
     let mut calls: Vec<(usize, u64, u64, u64)> = (0..CALLS.len())
         .map(|i| {
@@ -382,8 +458,21 @@ pub fn calls_and_signals() -> String {
             )
         })
         .collect();
-    let longest: Vec<String> =
-        longest.iter().take(6).map(|(i, _, _, max)| format!("{i}: {} us", max / 1000)).collect();
+    let longest: Vec<String> = longest
+        .iter()
+        .take(6)
+        .map(|&(i, _, _, max)| {
+            format!(
+                "{i}: {} us ({} us on a CPU, {} us runnable, {} us of its process's other \
+                 threads on a CPU, {} context switches)",
+                max / 1000,
+                CALL_MAX_CPU_NS[i].load(Relaxed) / 1000,
+                CALL_MAX_RUNNABLE_NS[i].load(Relaxed) / 1000,
+                CALL_MAX_OTHERS_NS[i].load(Relaxed) / 1000,
+                CALL_MAX_SWITCHES[i].load(Relaxed)
+            )
+        })
+        .collect();
     let lock: Vec<String> = ["for itself", "its shared side"]
         .iter()
         .enumerate()
@@ -416,12 +505,17 @@ pub fn calls_and_signals() -> String {
         .map(|(name, n, ms, max)| format!("{name} {n} ({ms} ms, the longest {max} us)"))
         .collect();
     let (woken, retried) = ipc_wakes();
-    let gpu: String =
-        [crate::vulkan::device::counts(), crate::fdtable::plugs(), crate::lookups::counts()]
-            .into_iter()
-            .flatten()
-            .map(|c| format!("; {c}"))
-            .collect();
+    let gpu: String = [
+        crate::vulkan::device::counts(),
+        crate::fdtable::plugs(),
+        crate::lookups::counts(),
+        crate::procvm::counts(),
+        crate::signote::answer_counts(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|c| format!("; {c}"))
+    .collect();
     format!(
         "{total} system calls, by number, the longest: {}; the longest one call: {}; the kernel lock \
          waited for: {}; host signals by number: {}; traps: {}; faults: {}; \

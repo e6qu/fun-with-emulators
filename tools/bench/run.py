@@ -13,52 +13,52 @@ macOS and natively on Linux.
                  [--linux linux.json] [--history DIR] [--no-build] --out macos.json
         On macOS: BENCH (the Linux build) runs under FWE; NATIVE (the same
         source built for macOS) runs natively; BENCH4K (the Linux build
-        linked for 4 KiB pages) runs under FWE with them, beside NATIVE
-        (MICRO_4K). Lua is built with clang under
-        FWE in an Alpine root (guests/alpine/fetch/clang.txt, fetched into
-        the --cache DIR and unpacked in the --roots DIR, which no cache
-        keeps), and natively with Homebrew's clang of the same release
-        (under PREFIX); the workloads (tools/bench/workloads: Lua,
-        Python, SQLite, git and xz) run under FWE in an Alpine root of those programs
-        (guests/alpine/fetch/workloads.txt) and natively with Homebrew's
-        builds of them, each side's output checked against the other's.
-        `--linux-vm` adds the same benchmarks run in a Linux VM on the
-        same Mac (tools/bench/vm.sh), with fwe's ratio to them; `--fwe-vm`
-        those of a run under fwe's VM backend (`fwe --vm`).
+        linked for 4 KiB pages) runs under FWE beside NATIVE (MICRO_4K).
+        Lua is built with clang under FWE in an Alpine root
+        (guests/alpine/fetch/clang.txt, fetched into the --cache DIR and
+        unpacked in the --roots DIR, which no cache keeps), and natively
+        with Homebrew's clang of the same release (under PREFIX). The
+        workloads (tools/bench/workloads: Lua, Python, SQLite, git and xz)
+        run under FWE in an Alpine root (guests/alpine/fetch/workloads.txt)
+        and natively with Homebrew's builds, each side's output checked
+        against the other's. `--linux-vm` adds the same benchmarks run in a
+        Linux VM on the same Mac (tools/bench/vm.sh), with fwe's ratio to
+        them; `--fwe-vm` those of a run under fwe's VM backend (`fwe --vm`).
         With the Linux results, a table of all three is printed (and
-        appended to $GITHUB_STEP_SUMMARY); with `--history DIR`
-        (tools/bench/history.py's), beside each row the range its ratio
-        to macOS took in earlier runs on main, and which of them held
-        their budgets. `--no-build` leaves the build and
-        the workloads out (Alpine's programs run only in CI). It fails when
-        a figure of fwe's exceeds its budget against macOS's (BUDGETS), its
-        own limit (LIMITS) or its ratio to another of fwe's (RATIOS), or a
-        computing program's share of fwe's its own (SHARE_BUDGETS).
+        appended to $GITHUB_STEP_SUMMARY); `--history DIR`
+        (tools/bench/history.py's) adds beside each row the range of its
+        ratio to macOS in earlier runs on main, and which of them held
+        their budgets. `--no-build` leaves the build and the workloads out
+        (Alpine's programs run only in CI). It fails when a figure of fwe's
+        exceeds its budget against macOS's (BUDGETS), its own limit
+        (LIMITS) or its ratio to another of fwe's (RATIOS), or a computing
+        program's share exceeds its budget (SHARE_BUDGETS).
 
     run.py runsc --runsc DIR --cache DIR --roots DIR [--fwe FWE] [--linux runsc.json]
                  --out runsc.json
         gVisor's runsc (DIR: tools/gvisor/build.py's output) running the
-        JDK workload: Podman runs, with runsc as its runtime, a container
-        whose root is the JDK's Alpine root (`--rootfs`), and in it `javac`
+        JDK workload: Podman, with runsc as its runtime, runs a container
+        whose root is the JDK's Alpine root (`--rootfs`), in which `javac`
         compiles the application and `java` runs it. On arm64 Linux
-        natively (as root: `sudo podman`), with upstream runsc; with FWE,
-        under fwe in an Alpine root of Podman's, with runsc's port to 16
-        KiB pages, and with the Linux results, a table of the two. A run
-        that fails keeps its output and runsc's logs in
-        bench-runsc-<side>-failed.
+        natively (`sudo podman`) with upstream runsc; with FWE, under fwe
+        in an Alpine root of Podman's with runsc's 16 KiB port, and, given
+        the Linux results, a table of the two. A failed run keeps its
+        output and runsc's logs in bench-runsc-<side>-failed.
 
-The X benchmarks talk to an X server run here (XVFB, an Xvfb), the same
-one for fwe's side and the native one.
+The X benchmarks talk to one X server run here (XVFB, an Xvfb), for
+both fwe's side and the native one.
 
 Each figure is the median of several rounds: the machines are shared, and
-one round sped up or slowed down by them moves the median little. Where
-fwe's rounds and the native ones are taken in turn, the row's ratio, which
-its budget judges, is the median of each round's (fwe's round over the
-native one beside it): a runner whose speed drifts over the run slows
-both sides of a round alike. Such a row takes its least rounds, then more
-until its ratio is known within 5% either way (at 95%, from the rounds'
-order), or its most: a row whose rounds spread takes more. The table
-gives each such row's rounds and how well its ratio is known.
+one round sped up or slowed down moves the median little. Where fwe's
+rounds and the native ones are taken in turn, the row's ratio, which its
+budget judges, is the median of each round's ratio (fwe's round over the
+native one beside it): a runner whose speed drifts slows both sides of a
+round alike. Such a row takes its least rounds, then more until its ratio
+is known within 5% either way (at 95%, from the rounds' order), or its
+most. The table gives each such row's rounds and how well its ratio is
+known. A row of fwe's judged against another of fwe's (RATIOS) has its
+rounds taken in turn with that one's, and is judged by the median of
+their ratios, the same way.
 """
 
 import argparse
@@ -67,6 +67,7 @@ import bisect
 import collections
 import contextlib
 import ctypes
+import glob
 import hashlib
 import io
 import json
@@ -119,16 +120,19 @@ def fetch(urls, sha256, cache):
     path = os.path.join(cache, os.path.basename(url))
     if not os.path.exists(path):
         os.makedirs(cache, exist_ok=True)
+        # A name of this process's own until whole: another fetching the
+        # same file at once (tests side by side) writes its own.
+        part = f"{path}.{os.getpid()}.part"
         for u in urls:
             r = subprocess.run(
-                ["curl", "-sSfL", "--retry", "5", "--retry-all-errors", "-o", path + ".part", u]
+                ["curl", "-sSfL", "--retry", "5", "--retry-all-errors", "-o", part, u]
             )
             if r.returncode == 0:
                 url = u
                 break
         else:
             sys.exit(f"could not fetch {urls}")
-        os.replace(path + ".part", path)
+        os.replace(part, path)
     with open(path, "rb") as f:
         got = hashlib.sha256(f.read()).hexdigest()
     if got != sha256:
@@ -330,11 +334,6 @@ MICRO_LINUX = [
     ("/proc/self/maps read, 2000 mappings", ["file", "maps", "2000"], "us"),
     # A synthetic file (/proc/self/stat) opened, read whole and closed.
     ("/proc file open+read+close", ["file", "proc", "20000"], "ns"),
-    # Files in memory (fwe's store; Linux's tmpfs), beside the same on the
-    # disk above: a small file's life in /dev/shm, a POSIX shared memory
-    # object's (made, sized to 64 KiB, mapped, written, removed: as
-    # `shm_open` makes one there), and a memfd's (made, 4 KiB written and
-    # read back, closed).
     # TCP between two processes in network namespaces of their own: over
     # a namespace's loopback, and between two namespaces joined through
     # veth pairs and a bridge (ROADMAP.md M8), a byte's round trip and a
@@ -343,6 +342,11 @@ MICRO_LINUX = [
     ("TCP round trip over veth and a bridge", ["net", "veth-rtt", "20000"], "us"),
     ("TCP stream over loopback in a namespace", ["net", "lo-stream", "256"], "us/MiB"),
     ("TCP stream over veth and a bridge", ["net", "veth-stream", "256"], "us/MiB"),
+    # Files in memory (fwe's store; Linux's tmpfs), beside the same on the
+    # disk above: a small file's life in /dev/shm, a POSIX shared memory
+    # object's (made, sized to 64 KiB, mapped, written, removed: as
+    # `shm_open` makes one there), and a memfd's (made, 4 KiB written and
+    # read back, closed).
     ("file's life in /dev/shm", ["mem", "life", "/dev/shm", "3000"], "us"),
     ("shared memory object's life in /dev/shm", ["mem", "segment", "/dev/shm", "3000"], "us"),
     ("memfd's life", ["mem", "memfd", "-", "3000"], "us"),
@@ -372,11 +376,11 @@ MICRO_NATIVE = [
 # starts a fresh fwe, as macOS's libraries work only in a process exec'd
 # since its fork).
 BUDGETS = {
-    # A start on macOS 26 starts fwe twice: the host's allocator there
-    # takes part of the guest's room before fwe runs, so fwe starts again
-    # under the one that does not (`fwe_kernel::room::HOST_ALLOCATOR_ENV`),
-    # about 5 ms. fwe's own start is held at 3x by the row with that
-    # allocator chosen beforehand.
+    # On macOS 26 fwe starts twice: the host's allocator there takes part
+    # of the guest's room before fwe runs, so fwe starts again under the
+    # one that does not (`fwe_kernel::room::HOST_ALLOCATOR_ENV`), about
+    # 5 ms. fwe's own start is held at 3x by the row with that allocator
+    # chosen beforehand.
     "startup (ms)": 4.0,
     "startup, the host's allocator chosen beforehand (ms)": 3.0,
     "getpid (ns)": 1.5,
@@ -388,29 +392,33 @@ BUDGETS = {
     "pread 4 KiB (ns)": 1.5,
     "stat (ns)": 1.5,
     "stat of an absent name (ns)": 1.5,
-    # A lookup through an overlay's layers, each a look in a layer kept in
-    # shared memory where macOS's stat makes one host call (CI measures
+    # A lookup through an overlay's layers looks in each layer, kept in
+    # shared memory, where macOS's stat makes one host call (CI measures
     # 1.8-1.9x).
     "stat through an image's layers (ns)": 2.5,
     # fwe opens a file non-blocking (a FIFO would wait for its other end)
     # and looks at it (`fstat`): two host calls where macOS makes one.
     "open+close (ns)": 1.5,
     # Each guest mapping is made over, and given back as, a place reserved
-    # in the guest's room: two host mappings replaced in a round where
-    # macOS makes one and removes one. A place's host tag, which tells
-    # the room from guest memory, changes only with a new mapping, so no
-    # protection change can stand in for either.
+    # in the guest's room: two host mappings replaced where macOS makes
+    # one and removes one. A place's host tag, which tells the room from
+    # guest memory, changes only with a new mapping, so a protection
+    # change cannot stand in for either.
     "mmap+munmap (ns)": 2.5,
     "thread create+join (us)": 3.0,
-    "fork+exit+wait (us)": 2.0,
+    # macOS copies each region of the forking process and marks its written
+    # pages copy-on-write, and tears them down at the child's end: fwe's
+    # process holds 90 regions where a native one holds 36, the room's
+    # pieces, its allocator's zone and the guards beside its shared memory
+    # among them, and its child faults on 40 pages more (CI measures 1.8-2.0x).
+    "fork+exit+wait (us)": 2.2,
     "fork+exec+wait (us)": 3.0,
-    # A fault the program's own handler steps past, as a system call is
-    # one: a host signal each way.
+    # A fault the program's own handler steps past, held as a system call
+    # is: a host signal each way.
     "SIGSEGV handled (us)": 2.0,
-    # A small file's life on the disk (made, written, read back, closed,
-    # removed), as a call is; and a file used as shared memory there,
-    # whose life holds a mapping made and let go ("mmap+munmap"'s budget
-    # is 2.5x; CI measures 1.2-1.4x).
+    # A small file's life on the disk, held as a call is; and a file used
+    # as shared memory there, whose life holds a mapping made and let go
+    # ("mmap+munmap"'s budget is 2.5x; CI measures 1.2-1.4x).
     "file's life in /tmp (us)": 1.5,
     "shared memory file's life in /tmp (us)": 2.0,
     # Programs at work that are mostly system calls (a database on disk, a
@@ -422,8 +430,8 @@ BUDGETS = {
     # git runs its commands by fork and exec, as a fork's and an exec's
     # budgets hold them (CI measures 1.2-1.4x).
     "git (s)": 1.5,
-    # Its status in a tree of many files: a stat of each, and git's
-    # threads looking side by side (CI measures 1.4-2.5x, with the runner).
+    # Its status in a tree of many files: a stat of each, from git's
+    # threads side by side (CI measures 1.4-2.5x, by runner).
     "git status in a large tree (ms)": 3.0,
     # A Python's start, its interpreter and modules looked up and mapped
     # (CI measures 1.1-1.5x), and the same start in a container, its root
@@ -432,11 +440,11 @@ BUDGETS = {
     "Python started in a container (ms)": 1.5,
     # JIT runtimes at work (OpenJDK compiling, then running, a
     # multi-threaded application; Node.js and LuaJIT running a script),
-    # against the same releases built for macOS. The JDK's javac makes
-    # about 50,000 blocks of translations, each made on a way out of
-    # translated code into fwe, and Node.js's run is translated as it
-    # goes too: both held at 2x (CI's medians measure 1.1-1.8x and
-    # 1.0-1.7x) until generated code runs as it is (ROADMAP.md M6 PR 3).
+    # against the same releases built for macOS. javac makes about 50,000
+    # translated blocks, each on an exit from translated code into fwe,
+    # and Node.js's run is translated too: both held at 2x (CI's medians:
+    # 1.1-1.8x, 1.0-1.7x) until generated code runs natively (ROADMAP.md
+    # M6 PR 3).
     "JDK (s)": 2.0,
     "Node.js (s)": 2.0,
     "LuaJIT (s)": 1.5,
@@ -452,9 +460,9 @@ BUDGETS = {
     # in fwe's process, against the same program on MoltenVK natively
     # (ROADMAP.md M7 PR 2).
     "vkcube frame (ms)": 1.5,
-    # A submission's round trip waits on the GPU through MoltenVK: the
-    # host's time for the same calls (4.7 host calls a submission on every
-    # runner) moves with the runner, 1.0-1.7x on CI's.
+    # A submission's round trip waits on the GPU through MoltenVK, whose
+    # time for the same host calls (4.7 a submission) moves with the
+    # runner: 1.0-1.7x on CI's.
     "Vulkan submission round trip (us)": 2.0,
     "Vulkan frame made and read (us)": 1.5,
     "Vulkan pass of 100 draws recorded and drawn (us)": 1.5,
@@ -464,15 +472,13 @@ BUDGETS = {
     # macOS, loading a page and decoding and drawing video frames, as a
     # computing workload is; Electron's start-up, as a program's start is.
     # The page load is held at 4x until Chromium's code beyond its stubs'
-    # reach runs natively (ROADMAP.md M6 PR 8): that code, and what it
-    # calls, runs by translation, each process taking the translations
-    # kept by earlier runs as it first reaches them. CI measures 1.2x to
-    # 4.0x on the same code (fwe 1085-2625 ms, macOS 551-1143 ms, each
-    # the best of its rounds, over 13 runs).
+    # reach runs natively (ROADMAP.md M6 PR 8): that code runs by
+    # translation, each process taking the translations earlier runs kept
+    # as it first reaches them. CI measures 1.2-4.0x.
     "Chromium page load (ms)": 4.0,
-    # A video frame is held at 3x as well: fwe takes 1.4-1.8 ms a frame on
-    # every runner, macOS 0.56-1.27 ms by the runner (1.3-2.6x), until
-    # where fwe's time goes is found and cut (ROADMAP.md M6 PR 8).
+    # A video frame is held at 3x until where fwe's time goes is found and
+    # cut (ROADMAP.md M6 PR 8): fwe takes 1.4-1.8 ms a frame on every
+    # runner, macOS 0.56-1.27 ms by runner (1.3-2.6x).
     "Chromium video frame (ms)": 3.0,
     "Electron start-up (ms)": 3.0,
     # Kernel state every process shares, kept in memory as a kernel keeps
@@ -482,21 +488,19 @@ BUDGETS = {
     # Each segment is a host shared memory object of its own (one MIT-SHM
     # shares without a copy, freed when removed): the host's own cycle of
     # one ("POSIX shared memory object made and removed", natively) is
-    # 1.2-1.5x macOS's System V segment, and fwe's four calls' work comes
-    # on top of it (docs/linux-on-macos.md). The ratio moves with the
-    # runner's speed, 2.5-3.1x on CI's runners.
+    # 1.2-1.5x macOS's System V segment, and fwe's four calls come on top
+    # (docs/linux-on-macos.md). CI measures 2.5-3.1x, by runner.
     "System V segment made and removed (ns)": 3.5,
     # A sound stream's latency on the Mac's PulseAudio server ([`sound`]),
     # as a program's system calls are.
     "sound stream latency (ms)": 1.5,
 }
 
-# The most fwe's figure is allowed to be, in the row's own unit: making a
-# translation, which running code natively has no counterpart of (a
-# function made and run: the block made for it, placed and linked). Its
-# first run takes a fault, whose cost moves with the runner: the same
-# build's processes on one of CI's runners measure 1.5-7.6 us, a median
-# of 2.1-2.3 us, against 0.8 us on an M-series Mac outside a VM.
+# The most fwe's figure is allowed to be, in the row's own unit, for what
+# native code has no counterpart of: making a translation (a function made
+# and run: its block made, placed and linked). Its first run takes a
+# fault, whose cost moves with the runner: 1.5-7.6 us on CI's runners
+# (median 2.1-2.3 us), 0.8 us on an M-series Mac outside a VM.
 LIMITS = {
     "JIT code: a function made and run (us)": 4.0,
 }
@@ -512,9 +516,9 @@ RATIOS = {
         ("TCP stream over loopback in a namespace (us/MiB)", 1.5),
 }
 
-# How much longer than its own code fwe is allowed to make a program that
-# computes take: its share ([`pcs`]), all of a run's samples over those in the
-# program's own code. Its time against macOS's stays in the table, but
+# How much longer than its own code fwe is allowed to make a computing
+# program take: its share ([`pcs`]), all of a run's samples over those in
+# the program's own code. Its time against macOS's stays in the table, but
 # that also measures the builds' differences (Alpine's compiler and C
 # library against Homebrew's), not only fwe.
 SHARE = "fwe's share"
@@ -555,6 +559,9 @@ PAGES = os.path.join(REPO, "guests/apps/pages")
 ELECTRON_APP = os.path.join(REPO, "guests/apps/electron")
 # Each browser figure's median of so many runs: a run starts a browser.
 BROWSER_ROUNDS = 5
+# Unmeasured browser rounds after a row's, each watched for a stall
+# ([`stalled`]).
+STALL_ROUNDS = 6
 
 # The workloads (tools/bench/workloads).
 WORKLOADS = os.path.join(REPO, "tools/bench/workloads")
@@ -628,9 +635,8 @@ GEARS_CMD = f"DISPLAY=:{GEARS_DISPLAY} exec /usr/bin/glxgears -geometry 300x300+
 
 
 def gears_ms(cmd, env=None):
-    """glxgears' time per frame as `cmd` runs it: it reports its frames
-    every 5 seconds; the second report, the first's taking its start
-    too."""
+    """glxgears' time per frame as `cmd` runs it, from its second
+    5-second report (the first includes its start)."""
     err = tempfile.TemporaryFile()
     p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=err, text=True)
     timer = threading.Timer(120, p.kill)
@@ -655,9 +661,9 @@ def gears_ms(cmd, env=None):
 
 
 def gears_fwe(a, fwe, guest_env):
-    """glxgears under fwe, on Alpine's Xvfb run by fwe in the same root (a
-    display of the root's own); against the same two programs in a Linux
-    container, there being no macOS build of them."""
+    """glxgears under fwe, on Alpine's Xvfb run by fwe in the same root;
+    compared with the same two programs in a Linux container, as macOS has
+    no build of them."""
     root = alpine_root("display", a.cache, a.roots)
     in_root = guest_env + fwe + ["--root", root]
     x11 = os.path.join(root, "tmp/.X11-unix")
@@ -691,17 +697,16 @@ def gears_fwe(a, fwe, guest_env):
 
 
 VKCUBE = "vkcube frame (ms)"
-# Frames as fast as they are made, not at a display's refresh, of the same
-# size on both sides. (A runner's display paces MoltenVK's frames all the
-# same: natively a frame there is its refresh, 16.7 ms; under fwe the
-# frames are copied to Xvfb, which paces nothing. The same frame's work
-# unpaced on both sides, VK_FRAME, and a submission's round trip,
-# VK_SUBMIT, are what compare the GPU's work.)
+# Frames as fast as they are made, the same size on both sides. A runner's
+# display still paces MoltenVK's frames natively (16.7 ms, its refresh),
+# while under fwe they are copied to Xvfb, which paces nothing: the GPU's
+# work is compared by VK_FRAME (the same frame unpaced on both sides) and
+# VK_SUBMIT (a submission's round trip).
 VKCUBE_ARGS = ["--present_mode", "0", "--width", "300", "--height", "300"]
 # Two runs' frames: their times' difference is the frames' alone.
 VKCUBE_FRAMES = (200, 1200)
 # fwe's Vulkan driver, the guest's only one, on MoltenVK (the native side's
-# driver): fwe's environment and the guest's alike.
+# driver), for fwe's environment and the guest's.
 def gpu_env(brew):
     return ["VK_DRIVER_FILES=/etc/vulkan/icd.d/fwe_icd.aarch64.json",
             "FWE_VULKAN_DRIVER=" + os.path.join(brew, "etc/vulkan/icd.d/MoltenVK_icd.json")]
@@ -798,6 +803,11 @@ def median(f, rounds=ROUNDS):
 # moves both sides of a round alike, the ratio of the two medians not).
 BY_ROUND = "fwe / macOS, round by round"
 ROUND_RATIOS = {}
+# The same of each row of fwe's whose rounds were taken in turn with those
+# of the row of fwe's its budget names ([`RATIOS`]): the median of the
+# rounds' own ratios, which the budget judges.
+BY_BASE = "fwe / its RATIOS row, round by round"
+BASE_RATIOS = {}
 # How well each such row's ratio is known: its rounds, and how far either
 # way of it its true median lies at 95% ([`median_within`]), a fraction of
 # it.
@@ -820,32 +830,35 @@ def median_within(ratios):
     return (xs[n - 1 - k] - xs[k]) / 2 / statistics.median(xs)
 
 
-def in_turn(row, ours, theirs, fmt="{:.4g}"):
+def in_turn(row, ours, theirs, fmt="{:.4g}", base=None):
     """Row `row`'s rounds under fwe (`ours`) and natively (`theirs`), taken
     in turn: logged, the median of their ratios and how well it is known
-    kept ([`BY_ROUND`], [`SPREAD`]), and each side's median returned."""
+    kept ([`BY_ROUND`], [`SPREAD`]), and each side's median returned.
+    With `base`, `theirs` are the rounds of that row of fwe's instead, and
+    the median of the ratios is kept in [`BY_BASE`]."""
+    other = ", natively " if base is None else f", of {base} "
     print(f"{row}: rounds under fwe " + ", ".join(fmt.format(t) for t in ours)
-          + ", natively " + ", ".join(fmt.format(t) for t in theirs), file=sys.stderr)
+          + other + ", ".join(fmt.format(t) for t in theirs), file=sys.stderr)
     ratios = [a / b for a, b in zip(ours, theirs)]
-    ROUND_RATIOS[row] = statistics.median(ratios)
+    (ROUND_RATIOS if base is None else BASE_RATIOS)[row] = statistics.median(ratios)
     within = median_within(ratios)
     ROUND_SPREAD[row] = (len(ratios), within if math.isfinite(within) else None)
     return statistics.median(ours), statistics.median(theirs)
 
 
-def rounds_in_turn(row, ours, theirs, least, most, fmt="{:.4g}"):
+def rounds_in_turn(row, ours, theirs, least, most, fmt="{:.4g}", base=None):
     """Row `row`'s rounds under fwe (`ours`, a function giving one round's
     figure) and natively (`theirs`), taken in turn, so both sides see the
     same span of a machine whose speed drifts: `least` of them, then more
     until the median of their ratios is known within [`STEADY`], or there
-    are `most` ([`in_turn`]). A row whose rounds spread so takes more."""
+    are `most` ([`in_turn`], which `base` goes to)."""
     a, b = [], []
     while len(a) < most:
         a.append(ours())
         b.append(theirs())
         if len(a) >= least and median_within([x / y for x, y in zip(a, b)]) <= STEADY:
             break
-    return in_turn(row, a, b, fmt)
+    return in_turn(row, a, b, fmt, base)
 
 
 def run_bench(prefix, bench, args):
@@ -913,12 +926,23 @@ def micro_pair(fwe, guest, native):
     for name, f in runs:
         ours[name], theirs[name] = rounds_in_turn(
             name, lambda: f(fwe, guest), lambda: f([], native), MICRO_ROUNDS, MICRO_MOST)
-    # What macOS has no counterpart of, under fwe alone.
-    for name, args, unit in MICRO_LINUX:
-        took = [run_bench(fwe, guest, args) for _ in range(MICRO_ROUNDS)]
-        print(f"{name} ({unit}): rounds under fwe " + ", ".join(f"{t:.4g}" for t in took),
-              file=sys.stderr)
-        ours[f"{name} ({unit})"] = statistics.median(took)
+    # What macOS has no counterpart of, under fwe alone; a row whose budget
+    # is its ratio to another of these (RATIOS) with its rounds and that
+    # row's taken in turn.
+    linux = {f"{name} ({unit})": args for name, args, unit in MICRO_LINUX}
+    bases = {RATIOS[row][0] for row in linux if row in RATIOS}
+    for row, args in linux.items():
+        if row in RATIOS and RATIOS[row][0] in linux:
+            base = RATIOS[row][0]
+            ours[row], ours[base] = rounds_in_turn(
+                row, lambda args=args: run_bench(fwe, guest, args),
+                lambda args=linux[base]: run_bench(fwe, guest, args),
+                MICRO_ROUNDS, MICRO_MOST, base=base)
+        elif row not in bases:
+            took = [run_bench(fwe, guest, args) for _ in range(MICRO_ROUNDS)]
+            print(f"{row}: rounds under fwe " + ", ".join(f"{t:.4g}" for t in took),
+                  file=sys.stderr)
+            ours[row] = statistics.median(took)
     for name, args, unit in MICRO_NATIVE:
         took = [run_bench([], native, args) for _ in range(MICRO_ROUNDS)]
         print(f"{name} ({unit}): rounds natively " + ", ".join(f"{t:.4g}" for t in took),
@@ -984,8 +1008,11 @@ def linux(a):
     lua = fetch(*LUA, a.cache)
     with tempfile.TemporaryDirectory() as d:
         src = unpack_lua(lua, d)
-        image = "alpine:3.24"
-        subprocess.run(["docker", "pull", "-q", image], check=True, capture_output=True)
+        # Docker's official Alpine image from its AWS mirror (Docker Hub
+        # refuses anonymous pulls from CI runners' shared addresses for
+        # longer), pulled as tools/pull-image.sh asks again.
+        image = "public.ecr.aws/docker/library/alpine:3.24"
+        subprocess.run([os.path.join(REPO, "tools", "pull-image.sh"), image], check=True)
         # The toolchain installed once, in a container kept for the builds.
         name = f"fwe-bench-{os.getpid()}"
         subprocess.run(
@@ -1092,7 +1119,18 @@ def macos(a):
     # And a fork's: its steps in fwe, the host's calls and the kernel's
     # work in both processes, under fwe and natively.
     phases("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
+    fork_parts("fork+exit+wait (micro)", fwe + [a.bench, "forkparts", "300"],
+               [a.native, "forkparts", "300"])
+    fork_costs("fork+exit+wait (micro)", [a.native])
+    fork_timeline("fork+exit+wait (micro)", fwe + [a.bench, "fork", "60"])
+    fork_timeline("fork+exit+wait (micro) natively", [a.native, "fork", "60"],
+                  execname=os.path.basename(a.native)[:16])
+    fork_copies("fork+exit+wait (micro)", fwe + [a.bench, "fork", "50"])
     faulted("fork+exit+wait (micro)", fwe + [a.bench, "fork", "300"])
+    faulted("fork+exit+wait (micro) natively", [a.native, "fork", "300"],
+            execname=os.path.basename(a.native)[:16])
+    footprint("fork+exit+wait (micro)", fwe + [a.bench, "fork", "100000"],
+              [a.native, "fork", "100000"])
     pcs("fork+exit+wait (micro)", fwe + [a.bench, "fork", "2000"])
     # And an X frame drawn through shared memory: where the program spends
     # its time, under fwe and natively.
@@ -1136,6 +1174,7 @@ def macos(a):
         with open(a.fwe_vm) as f:
             results[FWE_VM] = json.load(f)["fwe"]
     results[BY_ROUND] = ROUND_RATIOS
+    results[BY_BASE] = BASE_RATIOS
     results[SPREAD] = ROUND_SPREAD
     write(a.out, results)
     table = render(results, read_history(a.history) if a.history else ())
@@ -1192,8 +1231,8 @@ def over_budget(results):
             continue
         if not of:
             over.append(f"{row}: no figure of {base}")
-        elif fwe / of > ratio:
-            over.append(f"{row} {fwe / of:.2f}x {base} > {ratio}x")
+        elif (by := results.get(BY_BASE, {}).get(row, fwe / of)) > ratio:
+            over.append(f"{row} {by:.2f}x {base} > {ratio}x")
     return over
 
 
@@ -1346,14 +1385,14 @@ def jit_runtime(a, fwe, guest_env, results, name, manifest, program, script, cpu
     """A JIT runtime at work: `program` of Alpine's root `manifest` running
     `script` (tools/bench/workloads) under fwe, and Homebrew's build of the
     same release natively (BREW, by the program's name). Then where its
-    time goes under fwe, by program counter, translated code named by the
-    code cache's map; and the translator's counts, the script run three
-    times into one directory of the blocks made (`FWE_JIT_SEEN`): how many
-    each run made that an earlier one had, of a file's code and generated,
-    the third making none that two earlier made at the same address from
-    the same words, with the same calls into other blocks' words and the
-    same entry (it takes them, kept); then once with its blocks
-    counting their runs (`FWE_JIT_COUNT`)."""
+    time goes under fwe by program counter, translated code named by the
+    code cache's map; and the translator's counts. The script runs three
+    times sharing one directory of blocks made (`FWE_JIT_SEEN`), each run
+    counting the blocks an earlier one made, of a file's code and of
+    generated code: the third makes none that two earlier runs made at the
+    same address from the same words, calls and entry (it takes them from
+    the directory). Then it runs once with its blocks counting their runs
+    (`FWE_JIT_COUNT`)."""
     root = alpine_root(manifest, a.cache, a.roots)
     shutil.copytree(WORKLOADS, os.path.join(root, "tmp/wl"), dirs_exist_ok=True)
     ours = guest_env + fwe + ["--root", root, os.path.join(root, program.lstrip("/")),
@@ -1390,23 +1429,22 @@ def jit_runtime(a, fwe, guest_env, results, name, manifest, program, script, cpu
     shutil.rmtree(seen, ignore_errors=True)
 
 
-# The most seconds one run of a workload is allowed to take: a run that hangs fails
-# the benchmarks with where it is, rather than the job's time limit with
-# nothing.
+# The most seconds one run of a workload is allowed to take: a run that
+# hangs fails the benchmarks saying where it is, rather than the job's time
+# limit saying nothing.
 LIMIT = 300
 
 
 def run_limited(cmd, name, env=None, limit=LIMIT, keep=None):
     """`cmd` run as `subprocess.run` with its output captured as text (in
     environment `env`, or this one's), for at most `limit` seconds. Past
-    them, each of its processes is sampled
-    (`bench-<name>-hung-<pid>.sample`, uploaded with the results; what is
-    on top of its threads' stacks printed), the host's Unix sockets are
-    listed ([`hung_sockets`]), they are ended, `keep` (if given) is handed
-    what they wrote, and the benchmarks fail. Its processes are its
-    descendants and, for a run under
-    fwe, every process of fwe's on its root: a daemon a guest started (a
-    database's server) has left the session and its parent."""
+    them, each of its processes is sampled (`bench-<name>-hung-<pid>.sample`,
+    uploaded with the results; the top of its threads' stacks printed), the
+    host's Unix sockets are listed ([`hung_sockets`]), the processes are
+    ended, `keep` (if given) is handed what they wrote, and the benchmarks
+    fail. Its processes are its descendants and, for a run under fwe, every
+    process of fwe's on its root: a daemon a guest started (a database's
+    server) has left the session and its parent."""
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          errors="replace", start_new_session=True, env=env)
     try:
@@ -1521,31 +1559,429 @@ def linux_env(**extra):
     return dict({"PATH": "/usr/bin:/bin", "HOME": "/root", "LANG": "C.UTF-8"}, **extra)
 
 
-def logged(cmd, key, name, env=None, root=None):
+def cpu_seconds(text):
+    """`ps`'s CPU time ("M:SS.ss", or "H:MM:SS.ss") in seconds."""
+    total = 0.0
+    for part in text.split(":"):
+        total = total * 60 + float(part)
+    return total
+
+
+def browser_processes(pids):
+    """Each of `pids` still running, as (pid, what it is, CPU seconds so
+    far): what it is is Chromium's or Electron's process type
+    (`--type=`, a utility's sub-type), "browser" without one, and a
+    zygote's fork child (a renderer, whose host command line is the
+    zygote's) as "zygote child"."""
+    if not pids:
+        return []
+    ps = subprocess.run(["ps", "-o", "pid=,ppid=,time=,command=", "-p",
+                         ",".join(map(str, pids))], capture_output=True, text=True,
+                        errors="replace").stdout
+    rows = {}
+    for line in ps.splitlines():
+        p = line.split(None, 3)
+        if len(p) < 4:
+            continue
+        kind = re.search(r"--type=(\S+)", p[3])
+        sub = re.search(r"--utility-sub-type=(?:\w+\.)*?(\w+)\.mojom", p[3])
+        what = (kind.group(1) if kind else "browser") + (f" {sub.group(1)}" if sub else "")
+        rows[int(p[0])] = (int(p[1]), what, p[3], cpu_seconds(p[2]))
+    out = []
+    for pid, (ppid, what, command, cpu) in rows.items():
+        if ppid in rows and rows[ppid][2] == command:
+            what = f"{what} child"
+        out.append((pid, what, cpu))
+    return out
+
+
+def cpu_by_process(name, side, ms, pids):
+    """Log a browser round's figure `ms` beside the CPU time its processes
+    (`pids`) took, in all and by what each is ([`browser_processes`]): a
+    slow round that took more CPU worked more, one that did not waited."""
+    procs = browser_processes(pids)
+    kinds = collections.defaultdict(float)
+    for _, what, cpu in procs:
+        kinds[what] += cpu
+    each = ", ".join(f"{k} {v:.2f}" for k, v in sorted(kinds.items(), key=lambda kv: -kv[1]))
+    print(f"{name}: {side} round {ms:.1f} ms, CPU {sum(kinds.values()):.2f} s in "
+          f"{len(procs)} processes: {each}", file=sys.stderr, flush=True)
+
+
+def round_tracer(name):
+    """DTrace started on every fwe process for [`round_profile`]: each
+    sample's program counter (0 in the kernel), and the CPU time each spends
+    in each host system call and Mach trap. Returns (the process, its
+    output file), once it has had the time it takes to start. A sample in
+    the kernel is kept by what the thread was doing there (in a host call,
+    in a Mach trap, or neither: a fault or an exception) and the user
+    program counter it came from; and each process's VM events
+    (`vminfo`) and the host signals it handled are counted. The user
+    stacks of the samples outside the kernel, and of those in it for a
+    fault or an exception, are kept too."""
+    out = trace_file(name, "round")
+    # The calls' clauses come first: D takes a thread-local variable's type
+    # from the first clause that assigns it, and the samples' read them.
+    script = ('syscall:::entry /execname == "fwe"/ { self->v = vtimestamp; } '
+              'syscall:::return /self->v/ { @c[pid, probefunc] = sum(vtimestamp - self->v); '
+              'self->v = 0; } '
+              'mach_trap:::entry /execname == "fwe"/ { self->m = vtimestamp; } '
+              'mach_trap:::return /self->m/ { @c[pid, strjoin("mach:", probefunc)] = '
+              'sum(vtimestamp - self->m); self->m = 0; } '
+              'profile-997 /execname == "fwe" && arg1/ { @s[pid, arg1] = count(); '
+              '@u[pid, 0, ustack(10)] = count(); } '
+              'profile-997 /execname == "fwe" && arg0/ { '
+              '@k[pid, self->v ? 1 : self->m ? 2 : 0, uregs[R_PC]] = count(); } '
+              'profile-997 /execname == "fwe" && arg0 && !self->v && !self->m/ { '
+              '@u[pid, 1, ustack(10)] = count(); } '
+              'vminfo::: /execname == "fwe"/ { @v[pid, probename] = count(); } '
+              # A page first touched, by the stack that touched it.
+              'vminfo:::zfod /execname == "fwe"/ { @z[pid, ustack(16)] = count(); } '
+              'proc:::signal-handle /execname == "fwe"/ { @g[pid, arg0] = count(); } '
+              'END { printa("s %d %d %@d\\n", @s); printa("k %d %d %d %@d\\n", @k); '
+              'printa("c %d %s %@d\\n", @c); printa("v %d %s %@d\\n", @v); '
+              'printa("g %d %d %@d\\n", @g); printa("u %d %d %@d%k\\nendu\\n", @u); '
+              'printa("z %d %@d%k\\nendu\\n", @z); }')
+    tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsize=64m", "-n", script,
+                               "-o", out],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              errors="replace")
+    time.sleep(2)
+    return tracer, out
+
+
+def round_profile(name, tracer, pids):
+    """Log where a browser round's processes (`pids`, still running) spent
+    their time up to its figure, from [`round_tracer`]'s DTrace, by what
+    each is ([`browser_processes`]): its samples in the kernel, in fwe's
+    functions, in the guest's files (its prepared images among them), in
+    fwe's stubs, in anonymous memory by tag (fwe's translations of code made
+    at run time among it) and in the host's libraries; and
+    the CPU time of the host calls it made. For reading only: a failure is
+    said and the run goes on."""
+    procs = {pid: what for pid, what, _ in browser_processes(pids)}
+    regions = {pid: host_regions(pid) for pid in procs}
+    proc, out = tracer
+    dtrace = subprocess.run(["pgrep", "-P", str(proc.pid)], capture_output=True,
+                            text=True).stdout.split()
+    subprocess.run(["sudo", "-n", "kill", "-INT"] + dtrace, capture_output=True)
+    try:
+        said = proc.communicate(timeout=60)[0]
+    except subprocess.TimeoutExpired:
+        subprocess.run(["sudo", "-n", "kill", "-KILL"] + dtrace, capture_output=True)
+        print(f"{name}: DTrace did not end in 60 s", file=sys.stderr)
+        return
+    samples, calls = collections.Counter(), collections.Counter()
+    # In the kernel: (pid, what it was doing, the user pc), and by kind
+    # of process its VM events and the host signals it handled.
+    kernel, vm, signals = collections.Counter(), collections.Counter(), collections.Counter()
+    # (pid, 0 outside the kernel or 1 in it for a fault or exception) ->
+    # [(samples, fwe's functions on the stack)].
+    stacks = collections.defaultdict(list)
+    # (pid, the innermost of fwe's functions on the stack, or the first
+    # frame) -> zero-filled pages.
+    zeroed = collections.Counter()
+    # (pid, fwe's functions on the stack, innermost first) -> zero-filled
+    # pages.
+    zeroed_by = collections.Counter()
+    stack = zstack = None
+    if os.path.exists(out):
+        for line in open(out, errors="replace"):
+            p = line.split()
+            if stack is not None:
+                if p == ["endu"]:
+                    if stack[0] in procs:
+                        stacks[(stack[0], stack[1])].append((stack[2], stack[3]))
+                    stack = None
+                elif p and p[0].startswith("fwe`"):
+                    stack[3].add(rust_name(p[0][4:].split("+")[0]))
+                continue
+            if zstack is not None:
+                if p == ["endu"]:
+                    if zstack[0] in procs and zstack[2]:
+                        zeroed[(zstack[0], next(
+                            (f for f in zstack[2] if f.startswith("fwe`")), zstack[2][0]))] \
+                            += zstack[1]
+                        chain = []
+                        for f in zstack[2]:
+                            if f.startswith("fwe`"):
+                                f = rust_name(f[4:].split("+")[0])
+                                if not chain or chain[-1] != f:
+                                    chain.append(f)
+                        if chain:
+                            zeroed_by[(zstack[0], " < ".join(chain[:6]))] += zstack[1]
+                    zstack = None
+                elif p:
+                    zstack[2].append(p[0])
+                continue
+            if len(p) == 4 and p[0] == "u" and p[1].isdigit():
+                stack = (int(p[1]), int(p[2]), int(p[3]), set())
+                continue
+            if len(p) == 3 and p[0] == "z" and p[1].isdigit():
+                zstack = (int(p[1]), int(p[2]), [])
+                continue
+            if len(p) < 4 or not p[1].isdigit() or int(p[1]) not in procs:
+                continue
+            if len(p) == 4 and p[0] == "s":
+                samples[(int(p[1]), int(p[2]))] += int(p[3])
+            elif len(p) == 5 and p[0] == "k":
+                kernel[(int(p[1]), int(p[2]), int(p[3]))] += int(p[4])
+                samples[(int(p[1]), 0)] += int(p[4])
+            elif len(p) == 4 and p[0] == "c":
+                calls[(procs[int(p[1])], p[2])] += int(p[3])
+            elif len(p) == 4 and p[0] == "v":
+                vm[(procs[int(p[1])], p[2])] += int(p[3])
+            elif len(p) == 4 and p[0] == "g":
+                signals[(procs[int(p[1])], int(p[2]))] += int(p[3])
+    if not samples:
+        print(f"{name}: no samples traced: {said.strip()[-500:]}", file=sys.stderr)
+        return
+    # Each process's fwe: its own slide (every exec starts a fresh one).
+    fwes = {}
+    for pid, rs in regions.items():
+        r = next((r for r in rs if os.path.basename(r[2]) == "fwe"), None)
+        if r:
+            fwes[pid] = (r[0], r[2])
+    names = {}
+    for pid, (lo, exe) in fwes.items():
+        pcs = {pc for (q, pc) in samples if q == pid} | {pc for (q, _, pc) in kernel if q == pid}
+        mine = sorted(pc for pc in pcs
+                      if pc and in_region(regions[pid], pc, lambda r: r[2] == exe))
+        if mine:
+            syms = subprocess.run(["atos", "-o", exe, "-l", f"{lo:#x}"]
+                                  + [f"{pc:#x}" for pc in mine], capture_output=True,
+                                  text=True, errors="replace").stdout.splitlines()
+            for pc, sym in zip(mine, syms):
+                names[(pid, pc)] = rust_name(re.sub(r" \(in .*", "", sym).strip())
+
+    def where(pid, pc):
+        if pc == 0:
+            return "kernel", None
+        r = in_region(regions[pid], pc, lambda r: True)
+        if r is None:
+            return "unmapped", None
+        if pid in fwes and r[2] == fwes[pid][1]:
+            return "fwe", names.get((pid, pc))
+        if r[3] == STUB_TAG:
+            return "fwe's stubs", None
+        if r[3] == SHARED_CACHE_TAG:
+            return "host libraries", shared_cache_name(pc).split("+")[0]
+        if r[2]:
+            return ("host libraries" if r[2].startswith(("/usr/lib", "/System")) else "guest",
+                    os.path.basename(r[2]))
+        return f"anonymous (tag {r[3]})", None
+
+    def label(place, detail):
+        return f"{detail} ({place})" if place != "fwe" else detail
+
+    kinds = collections.defaultdict(lambda: (collections.Counter(), collections.Counter()))
+    for (pid, pc), n in samples.items():
+        place, detail = where(pid, pc)
+        by_place, by_name = kinds[procs[pid]]
+        by_place[place] += n
+        if detail:
+            by_name[label(place, detail)] += n
+    # The kernel's samples by what the thread was doing, and those neither
+    # in a host call nor a Mach trap by the user code they came from.
+    doing = collections.defaultdict(collections.Counter)
+    came = collections.defaultdict(collections.Counter)
+    for (pid, how, pc), n in kernel.items():
+        doing[procs[pid]][("faults and exceptions", "host calls", "Mach traps")[how]] += n
+        if how == 0:
+            place, detail = where(pid, pc)
+            # A host library's by its function: which call's wrapper or
+            # which routine the fault or exception came from.
+            if place == "host libraries" and in_region(
+                    regions[pid], pc, lambda r: r[3] == SHARED_CACHE_TAG):
+                detail = shared_cache_function(pc)
+            came[procs[pid]][label(place, detail) if detail else place] += n
+    print(f"{name}: where each kind of process's samples were, up to the figure:",
+          file=sys.stderr)
+    for what, (by_place, by_name) in sorted(kinds.items(), key=lambda kv: -sum(kv[1][0].values())):
+        total = sum(by_place.values())
+        places = ", ".join(f"{k} {100 * v / total:.0f}%" for k, v in by_place.most_common())
+        top = "; ".join(f"{k} {100 * v / total:.1f}%" for k, v in by_name.most_common(25))
+        host = sorted(((c, ns) for (w, c), ns in calls.items() if w == what), key=lambda x: -x[1])
+        hosts = ", ".join(f"{c} {ns / 1e6:.0f} ms" for c, ns in host[:12])
+        inside = sum(doing[what].values()) or 1
+        how = ", ".join(f"{k} {100 * v / inside:.0f}%" for k, v in doing[what].most_common())
+        whence = "; ".join(f"{k} {100 * v / inside:.1f}%" for k, v in came[what].most_common(15))
+        events = ", ".join(f"{k} {v}" for (w, k), v in
+                           sorted(vm.items(), key=lambda kv: -kv[1]) if w == what)
+        handled = ", ".join(f"{k} {v}" for (w, k), v in
+                            sorted(signals.items(), key=lambda kv: -kv[1]) if w == what)
+        # fwe's functions with what they call: outside the kernel, and in
+        # it for faults and exceptions, each over the kind's samples.
+        withs = []
+        for k in (0, 1):
+            funcs = collections.Counter()
+            for (pid, kk), ss in stacks.items():
+                if kk == k and procs[pid] == what:
+                    for n, fs in ss:
+                        for f in fs:
+                            funcs[f] += n
+            withs.append("; ".join(f"{f} {100 * n / total:.1f}%"
+                                   for f, n in funcs.most_common(20)))
+        # Its zero-filled pages, by what touched them first.
+        zeros = collections.Counter()
+        for (pid, frame), n in zeroed.items():
+            if procs[pid] != what:
+                continue
+            if frame.startswith("fwe`"):
+                zeros[rust_name(frame[4:].split("+")[0])] += n
+            elif frame.startswith("0x"):
+                place, detail = where(pid, int(frame, 16))
+                zeros[label(place, detail) if detail else place] += n
+            else:
+                zeros[frame.split("`")[0]] += n
+        zero = "; ".join(f"{k} {v}" for k, v in zeros.most_common(15))
+        chains = collections.Counter()
+        for (pid, chain), n in zeroed_by.items():
+            if procs[pid] == what:
+                chains[chain] += n
+        zero_chains = "; ".join(f"{v}: {k}" for k, v in chains.most_common(10))
+        print(f"  {what}: {total} samples: {places}\n    named: {top}\n"
+              f"    fwe's functions with what they call: {withs[0]}\n"
+              f"    host calls' CPU: {hosts}\n"
+              f"    in the kernel: {how}; faults and exceptions came from: {whence}\n"
+              f"    faults and exceptions under fwe's functions: {withs[1]}\n"
+              f"    VM events: {events}; host signals handled: {handled or 'none'}\n"
+              f"    pages zero-filled, by the innermost of fwe's functions on the stack "
+              f"that touched them, else where it was: {sum(zeros.values())}: {zero}\n"
+              f"    and by fwe's functions on the stack: {zero_chains}",
+              file=sys.stderr, flush=True)
+
+
+def in_region(regions, pc, test):
+    """The region of `regions` (in address order, as [`host_regions`]
+    gives them) holding `pc`, if it passes `test`, else None."""
+    i = bisect.bisect_right([r[0] for r in regions], pc) - 1
+    if i >= 0 and pc < regions[i][1] and test(regions[i]):
+        return regions[i]
+    return None
+
+
+def stalled(name, pids, waited):
+    """Where each of a browser round's processes (`pids`) is, once the
+    round has taken `waited` seconds, past what its rounds take: each
+    sampled for a second at once (macOS's `sample`), its CPU time over that
+    second and its threads' most frequent tops of stack."""
+    before = {pid: cpu for pid, _, cpu in browser_processes(pids)}
+    files = {pid: trace_file(f"{name} stalled {pid}", "sample") for pid in before}
+    samplers = [subprocess.Popen(["sample", str(pid), "1", "1", "-file", f],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for pid, f in files.items()]
+    for s in samplers:
+        try:
+            s.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            s.kill()
+    print(f"{name}: a round past {waited:.1f} s, its processes over one second:",
+          file=sys.stderr)
+    for pid, what, cpu in browser_processes(list(before)):
+        tops = collections.Counter()
+        if os.path.exists(files[pid]):
+            with open(files[pid], errors="replace") as f:
+                lines = iter(f)
+                for line in lines:
+                    if line.startswith("Sort by top of stack"):
+                        break
+                for line in lines:
+                    m = re.match(r"\s+(.+?)\s+\(in ([^)]*)\)\s+(?:\[[^]]*\]\s+)?(\d+)\s*$", line)
+                    if not m:
+                        if line.strip() == "" and tops:
+                            break
+                        continue
+                    sym, where = m.group(1), m.group(2)
+                    if where.startswith("<unknown") or sym.startswith("???"):
+                        sym, where = "guest code", "guest"
+                    tops[f"{sym[:50]} ({where})"] += int(m.group(3))
+        top = "; ".join(f"{s} {n}" for s, n in tops.most_common(8))
+        print(f"  {pid} {what}: CPU {cpu - before.get(pid, cpu):.2f} s; {top}",
+              file=sys.stderr, flush=True)
+
+
+def logged(cmd, key, name, env=None, root=None, side=None, watch=None, profile=False,
+           jit=False):
     """The figure `cmd` (a browser loading one of PAGES) logs on its
     standard error as "fwe-bench KEY <number>" (Chromium writes a page's
     console there with `--enable-logging=stderr`), then the browser's
-    processes ended ([`processes_of`]); and the
-    backends that ran its programs until then, by `FWE_TIMING`'s marks
-    where `env` sets it ([`backends`]). Fails past LIMIT seconds, or on the
+    processes ended ([`processes_of`]); and the backends that ran its
+    programs until then, by `FWE_TIMING`'s marks where `env` sets it
+    ([`backends`]). With `side` ("fwe" or "macOS"), the CPU time its
+    processes took is logged ([`cpu_by_process`]); with `watch`, where they
+    are once it has run `watch` seconds without its figure ([`stalled`]);
+    with `profile`, where its processes' time went up to its figure
+    ([`round_profile`]); with `jit` (and `FWE_TIMING` set in `env`), the
+    browser is asked to end (`SIGTERM`) once its figure is in, and each
+    process's count of the code it ran by translation, as it ended, and
+    the code of each image it loaded beyond its stubs' reach, and its
+    system calls and requests to other processes, are logged by what the
+    process was. Fails past LIMIT seconds, or on the
     page's "fwe-bench error"."""
+    tracer = round_tracer(name) if profile else None
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                          errors="replace", start_new_session=True, env=env)
     found, tail, ran = [], collections.deque(maxlen=40), collections.Counter()
+    # The figure's line read (or the end of the error output); and each
+    # process's count of its translated code, by host pid.
+    figure, jits, beyond = threading.Event(), {}, []
+    # And each process's system calls and requests to others, by host pid.
+    calls = {}
 
     def read():
         for line in p.stderr:
             tail.append(line)
             ran.update(re.findall(r"timing: backend: (native|vm) ", line))
+            j = re.search(r"\[fwe (\d+)\] timing: exit: JIT code: (.*?) \+\d+us \(", line)
+            if j:
+                jits[int(j.group(1))] = j.group(2)
+            c = re.search(r"\[fwe (\d+)\] timing: exit: (\d+ system calls, by number.*?) \+\d+us \(",
+                          line)
+            if c:
+                calls[int(c.group(1))] = c.group(2)
+            b = re.search(r"\[fwe (\d+)\] timing: (.*? beyond its stubs' reach.*?) \+\d+us \(", line)
+            if b and jit:
+                beyond.append(b.groups())
             m = re.search(r"fwe-bench (\w+) ([0-9.]+|.*)", line)
-            if m and (m.group(1) == key or m.group(1) == "error"):
+            if not found and m and (m.group(1) == key or m.group(1) == "error"):
                 found.append((m.group(1), m.group(2)))
-                return
+                figure.set()
+                if not jit:
+                    return
+        figure.set()
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
-    reader.join(LIMIT)
-    for pid in processes_of(p, root):
+    started = time.monotonic()
+    if watch:
+        figure.wait(watch)
+        if not figure.is_set():
+            stalled(name, processes_of(p, root), watch)
+    figure.wait(max(LIMIT - (time.monotonic() - started), 0))
+    pids = processes_of(p, root)
+    if jit and found and found[0][0] == key:
+        kinds = {pid: what for pid, what, _ in browser_processes(pids)}
+        try:
+            os.kill(p.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        # (The error output ends when every process holding it has.)
+        reader.join(60)
+        for pid, counts in sorted(jits.items(), key=lambda kv: kinds.get(kv[0], "~")):
+            print(f"{name}: {kinds.get(pid, 'a process')} ({pid}), the code it ran by "
+                  f"translation: {counts}", flush=True)
+        if not jits:
+            print(f"{name}: no process said what it ran by translation as it ended", flush=True)
+        for pid, counts in sorted(calls.items(), key=lambda kv: kinds.get(kv[0], "~")):
+            print(f"{name}: {kinds.get(pid, 'a process')} ({pid}), its calls: {counts}", flush=True)
+        for pid, said in sorted(set(beyond)):
+            print(f"{name}: {kinds.get(int(pid), 'a process')} ({pid}): {said}", flush=True)
+    if side and found and found[0][0] == key:
+        cpu_by_process(name, side, float(found[0][1]), pids)
+    if tracer:
+        round_profile(name, tracer, pids)
+    for pid in pids:
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
@@ -1557,6 +1993,20 @@ def logged(cmd, key, name, env=None, root=None):
     which = ("native" if "native" in ran else "VM") if len(ran) == 1 else (
         f"native {ran['native']}, VM {ran['vm']}" if ran else "unknown")
     return float(found[0][1]), which
+
+
+def kept_translations(name):
+    """The translations fwe keeps for later processes (crates/native/src/jit/kept.rs),
+    as they are on disk: each part's directory (the file's device, inode and
+    load address; under its build's), its files of records and their bytes."""
+    parts = sorted(glob.glob(f"/private/var/folders/*/*/T/fwe-{os.getuid()}/v*-translations/*/*"))
+    said = []
+    for d in parts:
+        recs = glob.glob(os.path.join(d, "*.rec"))
+        size = sum(os.path.getsize(r) for r in recs if os.path.exists(r))
+        build = os.path.basename(os.path.dirname(d))[:12]
+        said.append(f"{build}…/{os.path.basename(d)}: {len(recs)} files, {size >> 10} KiB")
+    print(f"{name}: translations kept: " + ("; ".join(said) or "none"), flush=True)
 
 
 def browsers(a, fwe, results):
@@ -1578,27 +2028,51 @@ def browsers(a, fwe, results):
                 "--enable-logging=stderr", "--v=0"]
     runs = iter(range(1 << 30))
 
-    def chromium(page, key, name, env=None):
+    # Each fwe round's time from its start to its figure, by row.
+    walls = collections.defaultdict(list)
+
+    def chromium(page, key, name, env=None, watch=None, profile=False, jit=False):
         n = next(runs)
         cmd = fwe + ["--root", root, os.path.join(root, "usr/bin/chromium")] + switches + [
             f"--user-data-dir=/tmp/fwe-bench-{n}", f"file:///tmp/fwe-pages/{page}"]
-        return logged(cmd, key, name, env=env or linux_env(), root=root)
+        start = time.monotonic()
+        figure = logged(cmd, key, name, env=env or linux_env(), root=root, side="fwe",
+                        watch=watch, profile=profile, jit=jit)
+        if not jit:
+            # (The round whose translations are counted runs on until its
+            # processes end.)
+            walls[name].append(time.monotonic() - start)
+        return figure
 
     def chrome_mac(page, key, name):
         with tempfile.TemporaryDirectory() as profile:
             cmd = [chrome] + switches + [f"--user-data-dir={profile}",
                                          "file://" + os.path.join(PAGES, page)]
-            return logged(cmd, key, name)[0]
+            return logged(cmd, key, name, side="macOS")[0]
 
     for row, page, key in (("Chromium page load (ms)", "load.html", "load"),
                            ("Chromium video frame (ms)", "frames.html", "frame")):
         # A first run, which also prepares the browser's code: the backends.
-        _, results[BACKEND][row] = chromium(page, key, row, linux_env(FWE_TIMING="1"))
+        _, results[BACKEND][row] = chromium(page, key, row, linux_env(FWE_TIMING="1"),
+                                            jit=True)
+        kept_translations(row)
         ours[row], theirs[row] = rounds_in_turn(
             row, lambda page=page, key=key, row=row: chromium(page, key, row)[0],
             lambda page=page, key=key, row=row: chrome_mac(page, key, row),
             BROWSER_ROUNDS, BROWSER_MOST, "{:.1f}")
         print(f"{row}: fwe {ours[row]:.1f}, macOS {theirs[row]:.1f}", flush=True)
+    # The page load's rounds again, unmeasured, each watched and profiled:
+    # where a slow one's processes are once it has run half as long again as
+    # the measured rounds' median, start to figure, and where each round's
+    # time went.
+    row = "Chromium page load (ms)"
+    watch = statistics.median(walls[row]) * 1.5
+    for _ in range(STALL_ROUNDS):
+        chromium("load.html", "load", f"{row} watched", watch=watch, profile=True)
+    # And one counted as the first was, with what the rounds before it kept
+    # of their translations there to take.
+    kept_translations(f"{row} counted again")
+    chromium("load.html", "load", f"{row} counted again", linux_env(FWE_TIMING="1"), jit=True)
     # Electron: an app showing a page, quitting once it is loaded
     # (FWE_QUIT_LOADED), on the display of [`x_server`].
     deb = debian_system("apps", a.cache, a.roots)
@@ -1697,8 +2171,8 @@ def sound(a, fwe, results):
     server at the same latency: the latency each reports (its buffer and
     the sink's), and how often it ran dry. The underruns have no budget:
     the server's sink thread, scheduled late, runs a stream dry under fwe
-    and natively alike (on a development Mac, 2 runs of 27 under fwe and 1
-    of 27 natively ran dry once)."""
+    and natively alike (on a development Mac, 2 of 27 runs under fwe and 1
+    of 27 natively)."""
     root = debian_system("sound", a.cache, a.roots)
     frames = 44100 * SOUND_SECS
     tone = b"".join(struct.pack("<hh", v, v) for v in (
@@ -1918,6 +2392,8 @@ REGION_SIZE = 96 + 152 + 1024
 # listing (`VM_MEMORY_SHARED_PMAP`), and of fwe's stubs (`STUB_TAG` in
 # crates/native/src/prepare.rs, "Memory Tag 241" in `vmmap`).
 SHARED_CACHE_TAG = 32
+# The host's page size, as a fork child faults its pages in.
+FORK_PAGE = 16384
 STUB_TAG = 241
 
 
@@ -1946,30 +2422,36 @@ def proc_name(pid):
     return buf.raw[:max(n, 0)].decode(errors="replace")
 
 
+class DlInfo(ctypes.Structure):
+    """`Dl_info`, as `dladdr` fills it."""
+    _fields_ = [("fname", ctypes.c_char_p), ("fbase", ctypes.c_void_p),
+                ("sname", ctypes.c_char_p), ("saddr", ctypes.c_void_p)]
+
+
 def shared_cache_name(pc):
     """The library of the host's shared cache at `pc`, and the offset into
     it: the cache is at one address in every process, so this one's
     loader names it."""
-
-    class DlInfo(ctypes.Structure):
-        _fields_ = [("fname", ctypes.c_char_p), ("fbase", ctypes.c_void_p),
-                    ("sname", ctypes.c_char_p), ("saddr", ctypes.c_void_p)]
-
     info = DlInfo()
     if ctypes.CDLL(None).dladdr(ctypes.c_void_p(pc), ctypes.byref(info)) and info.fname:
         return f"{os.path.basename(info.fname.decode())}+{pc - info.fbase:#x}"
     return f"shared cache+{pc:#x}"
 
 
+def shared_cache_function(pc):
+    """The library of the host's shared cache at `pc` and the function
+    there, as this process's loader names them ("lib`function")."""
+    info = DlInfo()
+    if ctypes.CDLL(None).dladdr(ctypes.c_void_p(pc), ctypes.byref(info)) and info.fname:
+        lib = os.path.basename(info.fname.decode())
+        return f"{lib}`{info.sname.decode(errors='replace')}" if info.sname else lib
+    return "shared cache"
+
+
 def cache_symbol(pc):
     """The function of the host's shared cache at `pc`, as this process's
     loader names it (the cache is at one address in every process), or
     ""."""
-
-    class DlInfo(ctypes.Structure):
-        _fields_ = [("fname", ctypes.c_char_p), ("fbase", ctypes.c_void_p),
-                    ("sname", ctypes.c_char_p), ("saddr", ctypes.c_void_p)]
-
     info = DlInfo()
     if ctypes.CDLL(None).dladdr(ctypes.c_void_p(pc), ctypes.byref(info)) and info.sname:
         return f" ({info.sname.decode(errors='replace')}+{pc - info.saddr:#x})"
@@ -2156,15 +2638,14 @@ def callers(name, cmd, funcs):
 
 def translated(name, jit_map, counts, where):
     """The samples in fwe's translations (`counts`, by program counter),
-    named by the maps of the code cache fwe wrote to directory `jit_map`:
-    by what each word stands for (the program's instruction with its `x16`
-    and `x17` in place or saved, or its `x18` held in `x17`, their save or
-    restore, inside an expansion and of what, a lookup, a way out) and
-    whether it is among a block's hot words or its cold ones, the hottest
-    blocks word by word, by the program's code each block was made from
-    (`where` names its address), and the hottest blocks; and the blocks
-    made, by the program's code, by what ended each, and by how many
-    instructions."""
+    named by the maps of the code cache fwe wrote to directory `jit_map`.
+    Logged by what each word stands for (the program's instruction with its
+    `x16` and `x17` in place or saved, or its `x18` held in `x17`, their
+    save or restore, inside an expansion and of what, a lookup, an exit)
+    and whether it is among a block's hot or cold words; by the program's
+    code each block was made from (`where` names its address); the hottest
+    blocks, word by word; and the blocks made, by the program's code, by
+    what ended each, and by length."""
     # Each block's parts: its hot words (with how many of the program's
     # words it was made from, and the last), and its cold ones.
     parts = []
@@ -2248,11 +2729,10 @@ def pcs(name, cmd, share=False, execname="fwe", jit_map=None):
     fwe's, or a native program's to compare with.
 
     What is mapped where is the first process's ([`host_regions`]), looked
-    at again and again from when it runs `execname` to its end; a sample is
-    named by the latest look that saw its address mapped. One look at one
-    moment would miss what is mapped after it, and a look slower than the
-    program (`vmmap`'s, half a second, against a compile's third) would
-    see nothing.
+    at repeatedly from when it runs `execname` to its end; a sample is
+    named by the latest look that saw its address mapped. One look would
+    miss what is mapped after it, and a look slower than the program
+    (`vmmap`'s half second, against a compile's third) would see nothing.
 
     With `share`, it returns the samples in the program's own code and all
     of them (none when no look saw the process). A sample is fwe's in fwe
@@ -2462,13 +2942,19 @@ def pcs(name, cmd, share=False, execname="fwe", jit_map=None):
     return mine, total
 
 
-def faulted(name, cmd):
-    """The page faults of `cmd` (an fwe process) and of the processes it
-    forks, apart, each named by the function of fwe's (or the file) whose
-    instruction took it, with DTrace's `vminfo:::as_fault`: a fork child
-    starts with no page mapped, so every page of fwe's it touches, code or
-    data, is a fault, and every page either process writes after the fork
-    is a copy. For reading only: a failure is said and the run goes on."""
+def faulted(name, cmd, execname="fwe"):
+    """The page faults of `cmd` (an fwe process, or natively the program
+    named `execname`) and of the processes it forks, apart, each named by
+    the function of the program's (or the file) whose instruction took it,
+    with DTrace's `vminfo:::as_fault`: a fork child starts with no page
+    mapped, so every page of the program's it touches, code or data, is a
+    fault, and every page either process writes after the fork is a copy.
+    Under fwe, the children's faults in fwe's own code are split by their
+    instruction: a load or store's is a page of data it reads or writes,
+    any other's the page of code it runs, told with the fork section's
+    (`__TEXT,__fwe_fork`) or not. Each process's host calls are counted
+    by their stack too. For reading only: a failure is said and the run
+    goes on."""
     out = trace_file(name, "faults")
     output = run_output(name, "faulted")
     proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
@@ -2476,10 +2962,64 @@ def faulted(name, cmd):
     first = proc.pid
     # By the faulting instruction's stack: a fault in a library (`malloc`'s,
     # mostly) is named by the function of fwe's that called it.
-    script = (f'vminfo:::as_fault /execname == "fwe"/ {{ @f[pid == {first} ? 0 : 1, '
+    script = (f'vminfo:::as_fault /execname == "{execname}"/ {{ @f[pid == {first} ? 0 : 1, '
               'ustack(12)] = count(); } '
-              f'proc:::exit /execname == "fwe" && pid != {first}/ {{ @kids = count(); }} '
-              'END { printa("f %d %@d%k\\nendf\\n", @f); printa("kids %@d\\n", @kids); }')
+              f'proc:::exit /execname == "{execname}" && pid != {first}/ {{ @kids = count(); }} '
+              # Each side's VM events by kind: a copy on write, a zero fill,
+              # a page found in memory.
+              f'vminfo::: /execname == "{execname}"/ {{ @v[pid == {first} ? 0 : 1, probename] '
+              '= count(); } '
+              # A fault's instruction and its base register's value, for the
+              # page a load or store touched (an instruction fetch's fault
+              # cannot read its instruction: an error, said apart, which
+              # leaves the register number at 32, none). `uregs` takes only a
+              # constant, so each register has a clause; 31 is `sp`.
+              f'vminfo:::as_fault /execname == "{execname}"/ {{ this->n = 32; }} '
+              f'vminfo:::as_fault /execname == "{execname}"/ {{ '
+              'this->i = *(uint32_t *)copyin(uregs[R_PC], 4); this->n = (this->i >> 5) & 31; } '
+              + "".join(f'vminfo:::as_fault /execname == "{execname}" && this->n == {n}/ {{ '
+                        f'@a[pid == {first} ? 0 : 1, uregs[R_PC], this->i, uregs[{n}]] = count(); }} '
+                        for n in range(32))
+              # A fault whose instruction could not be read is the fetch of
+              # it: counted by its address.
+              + f'vminfo:::as_fault /execname == "{execname}" && this->n == 32/ {{ '
+              f'@x[pid == {first} ? 0 : 1, uregs[R_PC]] = count(); }} '
+              # Each host call and Mach trap, by its stack: where a fork's
+              # calls come from (a mapping changes the map the next fork
+              # copies, and its pages fault).
+              + f'syscall:::entry, mach_trap:::entry /execname == "{execname}"/ {{ '
+              f'@m[pid == {first} ? 0 : 1, probefunc, ustack(12)] = count(); }} '
+              # The sizes mapped and let go, by Mach call.
+              + f'mach_trap::_kernelrpc_mach_vm_map_trap:entry, '
+              f'mach_trap::_kernelrpc_mach_vm_deallocate_trap:entry /execname == "{execname}"/ {{ '
+              f'@z[pid == {first} ? 0 : 1, probefunc, arg2] = count(); }} '
+              # The children's mappings by the return addresses their frames
+              # hold (`x30`, then each frame record's up the `x29` chain):
+              # DTrace names no function of the host's libraries in a
+              # process gone by the time it prints, this one's loader does.
+              + f'mach_trap::_kernelrpc_mach_vm_map_trap:entry, '
+              f'mach_trap::_kernelrpc_mach_vm_deallocate_trap:entry '
+              f'/execname == "{execname}" && pid != {first}/ {{ this->r0 = uregs[30]; '
+              'this->fp = uregs[29]; '
+              + "".join(f'this->r{k} = *(uint64_t *)copyin(this->fp + 8, 8); '
+                        'this->fp = *(uint64_t *)copyin(this->fp, 8); ' for k in range(1, 8))
+              + '@w[probefunc, this->r0 & 0xffffffffff, this->r1 & 0xffffffffff, '
+              'this->r2 & 0xffffffffff, this->r3 & 0xffffffffff, this->r4 & 0xffffffffff, '
+              'this->r5 & 0xffffffffff, this->r6 & 0xffffffffff, this->r7 & 0xffffffffff] '
+              '= count(); } '
+              # Each mapping's hint, where the host put it and its size: the
+              # address the call passes in, and the one it hands back.
+              + f'mach_trap::_kernelrpc_mach_vm_map_trap:entry /execname == "{execname}"/ {{ '
+              'self->va = arg1; self->hint = *(uint64_t *)copyin(arg1, 8); self->sz = arg2; } '
+              f'mach_trap::_kernelrpc_mach_vm_map_trap:return /self->va/ {{ '
+              f'@h[pid == {first} ? 0 : 1, self->hint, *(uint64_t *)copyin(self->va, 8), '
+              'self->sz] = count(); self->va = 0; } '
+              + 'END { printa("f %d %@d%k\\nendf\\n", @f); printa("kids %@d\\n", @kids); '
+              'printa("a %d %d %d %d %@d\\n", @a); printa("v %d %s %@d\\n", @v); '
+              'printa("x %d %d %@d\\n", @x); printa("z %d %s %d %@d\\n", @z); '
+              'printa("w %s %d %d %d %d %d %d %d %d %@d\\n", @w); '
+              'printa("h %d %d %d %d %@d\\n", @h); '
+              'printa("m %d %s %@d%k\\nendf\\n", @m); }')
     tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "aggsortrev", "-n", script,
                                "-o", out],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -2488,7 +3028,7 @@ def faulted(name, cmd):
     proc.stdin.close()
     looks = []
     while proc.poll() is None:
-        if proc_name(proc.pid) == "fwe":
+        if proc_name(proc.pid) == execname:
             regions = host_regions(proc.pid)
             if regions and proc.poll() is None and (not looks or looks[-1] != regions):
                 looks.append(regions)
@@ -2498,19 +3038,53 @@ def faulted(name, cmd):
                             text=True).stdout.split()
     subprocess.run(["sudo", "-n", "kill", "-INT"] + dtrace, capture_output=True)
     said = tracer.communicate(timeout=60)[0]
-    # (side, faults, frames), the frames as addresses.
-    stacks, kids, stack = [], 0, None
+    # [side, faults, frames] and [side, call, times, frames]: each frame an
+    # address, or the name DTrace gave it (`libsystem_malloc.dylib`malloc+0x1c`).
+    stacks, calls, kids, stack = [], [], 0, None
+    # (side, pc, instruction, base) -> faults: a faulting instruction, and
+    # its base register's value.
+    bases = collections.Counter()
+    # (side, VM event) -> times.
+    events = collections.Counter()
+    # (side, pc) -> instruction fetches that faulted there.
+    fetches = collections.Counter()
+    # (side, Mach call, size) -> times.
+    sizes = collections.Counter()
+    # (Mach call, return addresses) -> times: the children's mappings.
+    returns = collections.Counter()
+    # (side, hint, address, size) -> times: each side's mappings.
+    placed = collections.Counter()
     if os.path.exists(out):
         for line in open(out, errors="replace"):
             p = line.split()
+            if stack is None and len(p) == 6 and p[0] == "a":
+                bases[tuple(int(x) for x in p[1:5])] += int(p[5])
+                continue
+            if stack is None and len(p) == 4 and p[0] == "v":
+                events[(int(p[1]), p[2])] += int(p[3])
+                continue
+            if stack is None and len(p) == 4 and p[0] == "x":
+                fetches[(int(p[1]), int(p[2]))] += int(p[3])
+                continue
+            if stack is None and len(p) == 6 and p[0] == "h":
+                placed[tuple(int(x) for x in p[1:5])] += int(p[5])
+                continue
+            if stack is None and len(p) == 11 and p[0] == "w":
+                returns[(p[1], tuple(int(x) for x in p[2:10]))] += int(p[10])
+                continue
+            if stack is None and len(p) == 5 and p[0] == "z":
+                sizes[(int(p[1]), p[2], int(p[3]))] += int(p[4])
+                continue
             if stack is not None:
                 if p == ["endf"]:
-                    stacks.append(stack)
+                    (stacks if len(stack) == 3 else calls).append(stack)
                     stack = None
-                elif p and p[0].startswith("0x"):
-                    stack[2].append(int(p[0], 16))
+                elif p:
+                    stack[-1].append(int(p[0], 16) if p[0].startswith("0x") else p[0])
             elif len(p) == 3 and p[0] == "f":
-                stack = (int(p[1]), int(p[2]), [])
+                stack = [int(p[1]), int(p[2]), []]
+            elif len(p) == 4 and p[0] == "m":
+                stack = [int(p[1]), p[2], int(p[3]), []]
             elif len(p) == 2 and p[0] == "kids":
                 kids = int(p[1])
     faults = (collections.Counter(), collections.Counter())
@@ -2520,20 +3094,30 @@ def faulted(name, cmd):
     if not faults[0] and not faults[1]:
         print(f"{name}: no faults traced: {said.strip()[-500:]}", file=sys.stderr)
         return
-    regions = looks[-1] if looks else []
+    # The look with the most regions: the process as it forks, not as it
+    # tears down at its end.
+    regions = max(looks, key=len) if looks else []
     lows = [r[0] for r in regions]
-    exe = next((c for c in cmd if os.path.basename(c) == "fwe" and os.path.isfile(c)), None)
-    lo = next((r[0] for r in regions if os.path.basename(r[2]) == "fwe"), None)
-    pcs = sorted({pc for side in faults for frames in side for pc in frames})
+    exe = next((c for c in cmd if os.path.basename(c)[:16] == execname and os.path.isfile(c)),
+               None)
+    lo = next((r[0] for r in regions if os.path.basename(r[2])[:16] == execname), None)
+    pcs = sorted({pc for side in faults for frames in side for pc in frames
+                  if isinstance(pc, int)}
+                 | {pc for _, _, _, frames in calls for pc in frames if isinstance(pc, int)}
+                 | {pc for _, pc in fetches})
     mine = [pc for pc in pcs
             if (i := bisect.bisect_right(lows, pc) - 1) >= 0 and pc < regions[i][1]
-            and os.path.basename(regions[i][2]) == "fwe"]
+            and os.path.basename(regions[i][2])[:16] == execname]
     names = subprocess.run(["atos", "-o", exe, "-l", f"{lo:#x}"] + [f"{pc:#x}" for pc in mine],
                            capture_output=True, text=True,
                            errors="replace").stdout.splitlines() if exe and lo and mine else []
     func = {pc: rust_name(re.sub(r" \(in .*", "", sym).strip()) for pc, sym in zip(mine, names)}
 
     def named(pc):
+        if isinstance(pc, str):
+            # A frame DTrace named: its library, or fwe's function.
+            lib, _, fn = pc.partition("`")
+            return rust_name(fn.split("+")[0]) if lib[:16] == execname and fn else lib
         if pc in func:
             return func[pc]
         i = bisect.bisect_right(lows, pc) - 1
@@ -2546,8 +3130,10 @@ def faulted(name, cmd):
         return "unmapped (the program's)"
 
     def in_fwe(pc):
+        if isinstance(pc, str):
+            return pc.partition("`")[0][:16] == execname
         i = bisect.bisect_right(lows, pc) - 1
-        return i >= 0 and pc < regions[i][1] and os.path.basename(regions[i][2]) == "fwe"
+        return i >= 0 and pc < regions[i][1] and os.path.basename(regions[i][2])[:16] == execname
 
     def by_caller(frames):
         # The faulting function, and the first of fwe's functions on its
@@ -2558,6 +3144,17 @@ def faulted(name, cmd):
         caller = next((pc for pc in frames[1:] if in_fwe(pc)), None)
         return f"{leaf} < {named(caller)}" if caller is not None else leaf
 
+    def chain(frames):
+        # A stack's frames named, a run of one name said once, the first 8.
+        names = []
+        for pc in frames:
+            f = named(pc)
+            if not names or names[-1] != f:
+                names.append(f)
+        return " < ".join(names[:8])
+
+    # fwe's own data by the static or section at an offset from its image.
+    static_at = own_statics(exe) if execname == "fwe" and exe and lo is not None else None
     per = max(kids, 1)
     for side, who in ((1, "children"), (0, "the first process")):
         by = collections.Counter()
@@ -2567,6 +3164,253 @@ def faulted(name, cmd):
         top = "; ".join(f"{f} {n / per:.1f}" for f, n in by.most_common(40))
         print(f"{name}: page faults of {who} per fork ({kids} forks): {total / per:.1f}: {top}",
               file=sys.stderr)
+        # Its commonest whole stacks, each frame named: which of fwe's
+        # calls led to a library's fault (a `malloc` writing its own page).
+        whole = collections.Counter()
+        for frames, n in faults[side].items():
+            whole[chain(frames)] += n
+        print(f"{name}: commonest fault stacks of {who} per fork: "
+              + "; ".join(f"{n / per:.1f}: {s}" for s, n in whole.most_common(16)),
+              file=sys.stderr)
+        maps = collections.Counter()
+        for s, call, n, frames in calls:
+            if s == side:
+                call = call.removeprefix("_kernelrpc_").removesuffix("_trap")
+                maps[f"{call} < {chain(frames)}"] += n
+        print(f"{name}: host calls of {who} per fork, by their stack: "
+              f"{sum(maps.values()) / per:.1f}: "
+              + "; ".join(f"{n / per:.1f}: {s}" for s, n in maps.most_common(24)),
+              file=sys.stderr)
+        # The commonest mappings' whole stacks, each library's frame by its
+        # function (`libsystem_malloc.dylib`malloc+0x1c`); and the sizes.
+        whole = collections.Counter()
+        for s, call, n, frames in calls:
+            if s == side and "vm_" in call:
+                whole[" < ".join(f if isinstance(f, str) else named(f) for f in frames)] += n
+        print(f"{name}: mappings of {who} per fork, by their whole stack: "
+              + "; ".join(f"{n / per:.1f}: {s}" for s, n in whole.most_common(4)),
+              file=sys.stderr)
+        if side == 1:
+            def fn(pc):
+                info = DlInfo()
+                if ctypes.CDLL(None).dladdr(ctypes.c_void_p(pc), ctypes.byref(info)) \
+                        and info.fname and info.sname:
+                    return (f"{os.path.basename(info.fname.decode())}`"
+                            f"{info.sname.decode(errors='replace')}+{pc - info.saddr:#x}")
+                return named(pc)
+            print(f"{name}: mappings of children per fork, by their frames' return addresses: "
+                  + "; ".join(f"{n / per:.1f}: {c.removeprefix('_kernelrpc_')} < "
+                              + " < ".join(fn(pc) for pc in pcs)
+                              for (c, pcs), n in returns.most_common(6)),
+                  file=sys.stderr)
+        print(f"{name}: mappings of {who} over {kids} forks, by hint, where the host put "
+              "them and size (MiB), times: " + "; ".join([
+                  f"{n}: {h / 2**20:.0f} -> {a / 2**20:.0f}, {z / 2**20:g}"
+                  for (sd, h, a, z), n in placed.most_common() if sd == side][:16]),
+              file=sys.stderr)
+        if side == 0:
+            # Where those hints point: the process's regions below 6 GiB.
+            print(f"{name}: regions of the first process below 6 GiB (MiB, tag): " + ", ".join(
+                f"{a / 2**20:.1f}-{e / 2**20:.1f} {t}" for a, e, _, t, _ in regions
+                if a < 6 << 30), file=sys.stderr)
+        print(f"{name}: sizes {who} map and let go per fork: "
+              + ", ".join(f"{c.removeprefix('_kernelrpc_').removesuffix('_trap')} {z >> 10} KiB "
+                          f"{n / per:.1f}" for (sd, c, z), n in sizes.most_common() if sd == side),
+              file=sys.stderr)
+        print(f"{name}: VM events of {who} per fork: " + ", ".join(
+            f"{e} {n / per:.1f}" for (s, e), n in events.most_common() if s == side),
+              file=sys.stderr)
+        # Its loads and stores, by the page each touched and the function
+        # whose instruction it was.
+        pages = collections.defaultdict(collections.Counter)
+        for (s, pc, insn, base), n in bases.items():
+            if s == side and (insn >> 25) & 0b101 == 0b100:
+                kind = "load" if is_load(insn) else "store"
+                at = effective(insn, base)
+                page = at & ~(FORK_PAGE - 1)
+                what = touched(page, regions, execname, lo)
+                if what == "unmapped":
+                    what = f"unmapped {page:#x}"
+                by = named(pc)
+                if static_at is not None and what.startswith(f"{execname}'s data"):
+                    by = f"{by} at {static_at(at - lo)}"
+                pages[f"{what}, {kind}s"][by] += n
+        print(f"{name}: loads and stores of {who} per fork, by the page they touched: "
+              + "; ".join(f"{what} {sum(fs.values()) / per:.1f} ("
+                          + ", ".join(f"{f} {n / per:.1f}" for f, n in fs.most_common(6)) + ")"
+                          for what, fs in sorted(pages.items(),
+                                                 key=lambda kv: -sum(kv[1].values()))[:40]),
+              file=sys.stderr)
+        # Its faults whose instruction is neither a load nor a store, by
+        # instruction: what else takes a fault.
+        others = collections.Counter()
+        for (s, pc, insn, base), n in bases.items():
+            if s == side and (insn >> 25) & 0b101 != 0b100:
+                others[(named(pc), insn)] += n
+        if others:
+            print(f"{name}: faults of {who} per fork at an instruction neither a load nor a store: "
+                  + "; ".join(f"{f} {insn:#010x} {n / per:.1f}"
+                              for (f, insn), n in others.most_common(12)), file=sys.stderr)
+        # By page, with the functions whose first instruction there faulted.
+        mine = collections.defaultdict(collections.Counter)
+        for (s, pc), n in fetches.items():
+            if s == side:
+                mine[pc & ~(FORK_PAGE - 1)][named(pc)] += n
+        mine = sorted(mine.items(), key=lambda kv: -sum(kv[1].values()))
+        print(f"{name}: instruction fetches of {who} that faulted, per fork: "
+              f"{sum(sum(fs.values()) for _, fs in mine) / per:.1f}: "
+              + "; ".join(f"{page:#x} ({touched(page, regions, execname, lo)}) "
+                          f"{sum(fs.values()) / per:.1f} ("
+                          + ", ".join(f for f, _ in fs.most_common(3)) + ")"
+                          for page, fs in mine[:30]), file=sys.stderr)
+    if execname == "fwe" and exe and lo is not None:
+        own_code(name, exe, lo, per, func,
+                 [(frames, n) for frames, n in faults[1].items() if in_fwe(frames[0])])
+
+
+def own_statics(exe):
+    """A function naming what is at an offset from fwe's image (`exe`'s
+    first segment's address): the static there (from `nm`), else its
+    section and the offset in it (a `__got` entry, a constant table)."""
+    sects = []
+    load = subprocess.run(["otool", "-l", exe], capture_output=True, text=True,
+                          errors="replace").stdout.split("sectname ")
+    for part in load[1:]:
+        seg = re.search(r"\bsegname (\S+)", part)
+        addr = re.search(r"\baddr (0x[0-9a-f]+)", part)
+        size = re.search(r"\bsize (0x[0-9a-f]+)", part)
+        if seg and addr and size:
+            a = int(addr.group(1), 16) - 0x100000000
+            sects.append((a, a + int(size.group(1), 16), f"{seg.group(1)},{part.split()[0]}"))
+    syms = []
+    listed = subprocess.run(["nm", "-n", exe], capture_output=True, text=True, errors="replace")
+    for line in listed.stdout.splitlines():
+        p = line.split(None, 2)
+        if len(p) == 3 and p[1] in "dDbBsS":
+            syms.append((int(p[0], 16) - 0x100000000, rust_name(p[2])))
+    starts = [a for a, _ in syms]
+
+    def name(off):
+        sect = next((s for s in sects if s[0] <= off < s[1]), None)
+        i = bisect.bisect_right(starts, off) - 1
+        if i >= 0 and sect is not None and syms[i][0] >= sect[0]:
+            return syms[i][1] + (f"+{off - syms[i][0]:#x}" if off != syms[i][0] else "")
+        if sect is not None:
+            return f"{sect[2]}+{off - sect[0]:#x}"
+        return f"+{off:#x}"
+    return name
+
+
+def is_load(insn):
+    """Whether arm64 load or store `insn` only reads: its L bit set, or a
+    load-acquire `ldapr` (of the atomic operations' encodings, whose bit 22
+    is 0 as a store's)."""
+    return bool((insn >> 22) & 1) or insn & 0x3ffffc00 == 0x38bfc000
+
+
+def effective(insn, base):
+    """The address an arm64 load or store `insn` touches, its base register
+    holding `base`: its immediate offset added where it has one before the
+    access (the unsigned, unscaled, pair and pre-indexed forms), else the
+    base itself."""
+    if insn & 0x3b000000 == 0x39000000:
+        size = insn >> 30
+        scale = 4 if (insn >> 26) & 1 and (insn >> 23) & 1 and size == 0 else size
+        return base + (((insn >> 10) & 0xfff) << scale)
+    if insn & 0x3a000000 == 0x28000000 and (insn >> 23) & 3 != 1:
+        opc = insn >> 30
+        scale = 2 + opc if (insn >> 26) & 1 else 2 + (opc >> 1)
+        imm = (insn >> 15) & 0x7f
+        return base + (imm - (0x80 if imm & 0x40 else 0)) * (1 << scale)
+    if insn & 0x3b200000 == 0x38000000 and (insn >> 10) & 3 != 1:
+        imm = (insn >> 12) & 0x1ff
+        return base + imm - (0x200 if imm & 0x100 else 0)
+    return base
+
+
+def touched(page, regions, execname, lo):
+    """What the page at `page` is, by the first process's `regions`: the
+    program's (`execname`, mapped at `lo`) own data by offset, a thread's
+    stack, `malloc`'s by tag, a file's, anonymous by tag, or unmapped."""
+    r = in_region(regions, page, lambda r: True)
+    if r is None:
+        return "unmapped"
+    if os.path.basename(r[2])[:16] == execname and lo is not None:
+        return f"{execname}'s data +{page - lo:#x}"
+    if r[3] == 30:
+        return "a stack"
+    if 1 <= r[3] <= 11:
+        return f"malloc's (tag {r[3]})"
+    if r[2]:
+        return os.path.basename(r[2])
+    return f"anonymous (tag {r[3]})"
+
+
+def own_code(name, exe, lo, per, func, leaves):
+    """Split the fork children's faults taken by fwe's own instructions
+    (`leaves`, (frames, faults), the faulting pc first) as `faulted` says,
+    and log them: the pages of code run, each with its functions (and the
+    function of fwe's that called each, out of the fork section) and
+    whether it is the fork section's, and the loads and stores by function.
+    An instruction that begins a page of code is counted as run there,
+    whatever it is."""
+    # fwe's `__TEXT` starts its file and is mapped at `lo`: a pc's offset
+    # from it is the file's.
+    with open(exe, "rb") as f:
+        image = f.read()
+    sect = None
+    load = subprocess.run(["otool", "-l", exe], capture_output=True, text=True,
+                          errors="replace").stdout.split("sectname ")
+    for part in load[1:]:
+        if part.startswith("__fwe_fork"):
+            addr = int(re.search(r"\baddr (0x[0-9a-f]+)", part).group(1), 16)
+            size = int(re.search(r"\bsize (0x[0-9a-f]+)", part).group(1), 16)
+            sect = (addr - 0x100000000, addr - 0x100000000 + size)
+    def forks(page):
+        # A page holding any of the fork section.
+        return sect is not None and sect[0] - FORK_PAGE < page < sect[1]
+
+    def fn_name(pc):
+        return func.get(pc, f"+{pc - lo:#x}")
+
+    code, data = collections.defaultdict(collections.Counter), collections.Counter()
+    for frames, n in leaves:
+        pc = frames[0]
+        if not isinstance(pc, int):
+            # (Named by DTrace: no offset to read its instruction at.)
+            continue
+        off = pc - lo
+        if off < 0 or off + 4 > len(image):
+            continue
+        insn = int.from_bytes(image[off:off + 4], "little")
+        # Loads and stores have bit 27 set and bit 25 clear.
+        if (insn >> 25) & 0b101 == 0b100 and off % FORK_PAGE:
+            data[fn_name(pc)] += n
+            continue
+        page = off - off % FORK_PAGE
+        said = fn_name(pc)
+        if not forks(page):
+            # Who brought the child here: the first other function of
+            # fwe's on the stack (0 <= offset < the file: fwe's).
+            up = next((fn_name(f) for f in frames[1:]
+                       if isinstance(f, int) and 0 <= f - lo < len(image)
+                       and fn_name(f) != said), None)
+            said = f"{said} < {up}" if up else said
+        code[page][said] += n
+
+    pages = sorted(code.items(), key=lambda kv: -sum(kv[1].values()))
+    said = "; ".join(
+        f"+{page:#x}{' (fork section)' if forks(page) else ''} "
+        f"{sum(fs.values()) / per:.1f}: " + ", ".join(fs) for page, fs in pages)
+    inside = sum(sum(fs.values()) for page, fs in pages if forks(page))
+    print(f"{name}: children's faults in fwe's code per fork: code run "
+          f"{sum(sum(fs.values()) for _, fs in pages) / per:.1f} on {len(pages)} pages "
+          f"({inside / per:.1f} on the fork section's, "
+          f"{f'+{sect[0]:#x}..+{sect[1]:#x}' if sect else 'none found'}): {said}",
+          file=sys.stderr)
+    print(f"{name}: children's loads and stores in fwe's code per fork: "
+          f"{sum(data.values()) / per:.1f}: "
+          + "; ".join(f"{f} {n / per:.1f}" for f, n in data.most_common(40)), file=sys.stderr)
 
 
 def phases(name, cmd):
@@ -2605,6 +3449,291 @@ def phases(name, cmd):
                       f"faults x{len(v)}"
                       for k, v in took if len(v) > 1),
           file=sys.stderr)
+
+
+def fork_parts(name, cmd, native):
+    """A fork's parts (`bench forkparts`), under fwe (`cmd`) and natively
+    (`native`), three runs each: the parent's fork call, the child's start
+    (from the call to the child running), its end and reaping (from the
+    child running to the parent's `waitpid` returning) and the whole,
+    each run's medians. Which part fwe's time is in: the parent's call
+    (the host's fork of a larger process), the child's start (the host
+    libraries' fork handlers, fwe's own, the pages the child touches) or
+    its end (fwe's exit, the host's teardown, the parent's wait). For
+    reading only: a failure is said and the run goes on."""
+    parts = ("the parent's fork call", "the child's start", "its end and reaping", "the whole")
+    runs, tails = {}, {}
+    for side, c in (("fwe", cmd), ("natively", native)):
+        runs[side], tails[side] = [], []
+        for _ in range(3):
+            r = subprocess.run(c, capture_output=True, text=True, errors="replace", timeout=300)
+            lines = r.stdout.splitlines()
+            got = lines[0].split() if lines else []
+            tail = lines[1].split() if len(lines) > 1 else []
+            if r.returncode != 0 or len(got) != len(parts) or len(tail) != 1 + 4 * len(parts):
+                print(f"{name}: its parts {side} not measured: {r.returncode} "
+                      f"{(r.stdout + r.stderr).strip()[-300:]}", file=sys.stderr)
+                return
+            runs[side].append([float(x) for x in got])
+            tails[side].append([float(x) for x in tail])
+    print(f"{name}: its parts, each run's median of 300 forks, under fwe and natively (us): "
+          + "; ".join(f"{part} " + ", ".join(f"{r[i]:.0f}" for r in runs["fwe"]) + " and "
+                      + ", ".join(f"{r[i]:.0f}" for r in runs["natively"])
+                      for i, part in enumerate(parts)), file=sys.stderr)
+    # The few slow forks a mean holds (the fork row's figure is one), and
+    # the first fork's whole, run by run.
+    print(f"{name}: its parts' tails, each run's mean, 90th and 99th percentiles and longest of "
+          "300 forks, under fwe and natively (us): "
+          + "; ".join(f"{part} " + " and ".join(
+              ", ".join("/".join(f"{t[1 + 4 * i + j]:.0f}" for j in range(4)) for t in tails[side])
+              for side in ("fwe", "natively"))
+              for i, part in enumerate(parts))
+          + "; the first fork's whole " + " and ".join(
+              ", ".join(f"{t[0]:.0f}" for t in tails[side]) for side in ("fwe", "natively")),
+          file=sys.stderr)
+
+
+def fork_costs(name, native):
+    """What each part of what an fwe process holds costs a fork natively
+    (`native`, `bench forkparts` with a load taken on first): the native
+    process alone, then with fwe's shared memory (its file stores' arenas,
+    8 GiB), its room (124 TiB reserved, no access; and the same shared
+    with the child or not passed to it), 64 regions more, 64
+    descriptors more, small allocations (`malloc`'s smallest blocks: an
+    fwe child's fork handlers in the host's libraries call `mprotect`
+    twice, a native bench's none), or 2 MiB more written, each
+    part's median of three
+    runs and its difference from the process alone; and small
+    allocations under the allocator fwe runs under (`MallocZeroOnFree=0`:
+    libmalloc's magazine malloc, with its nano zone, whose fork handler
+    unprotects the zone and protects it again), and under it without the
+    nano zone (`MallocNanoZone=0`). Which of them makes
+    an fwe child's start and end cost more than a native one's, macOS's
+    work in its fork and in its teardown. For reading only: a failure is
+    said and the run goes on."""
+    parts = ("the parent's fork call", "the child's start", "its end and reaping", "the whole")
+    loads = (("alone", []), ("8 GiB shared", ["shm", "8"]), ("124 TiB reserved", ["reserve", "124"]),
+             ("124 TiB reserved, shared with the child", ["reserve-shared", "124"]),
+             ("124 TiB reserved, not passed to the child", ["reserve-unpassed", "124"]),
+             ("64 regions", ["regions", "64"]), ("64 descriptors", ["fds", "64"]),
+             ("64 small allocations", ["malloc", "64"]), ("2 MiB written", ["dirty", "2"]))
+    fwes = {"MallocZeroOnFree": "0"}
+    loads = [(load, words, {}) for load, words in loads] + [
+        ("64 small allocations, fwe's allocator", ["malloc", "64"], fwes),
+        ("64 small allocations, fwe's allocator without its nano zone", ["malloc", "64"],
+         dict(fwes, MallocNanoZone="0"))]
+    got = {}
+    for load, words, env in loads:
+        runs = []
+        for _ in range(3):
+            r = subprocess.run(native + ["forkparts", "300"] + words, capture_output=True, text=True,
+                               errors="replace", timeout=300, env=dict(os.environ, **env))
+            lines = r.stdout.splitlines()
+            each = lines[0].split() if lines else []
+            if r.returncode != 0 or len(each) != len(parts):
+                print(f"{name}: a fork with {load} not measured: {r.returncode} "
+                      f"{(r.stdout + r.stderr).strip()[-300:]}", file=sys.stderr)
+                return
+            runs.append([float(x) for x in each])
+        got[load] = [statistics.median(r[i] for r in runs) for i in range(len(parts))]
+    alone = got["alone"]
+    print(f"{name}: what each part of an fwe process costs a fork natively, medians of three runs "
+          "of 300 forks (us, and the difference from the process alone): "
+          + "; ".join(f"{load}: " + ", ".join(
+              f"{part} {v[i]:.0f} ({v[i] - alone[i]:+.0f})" for i, part in enumerate(parts))
+              for load, v in got.items()), file=sys.stderr)
+
+
+def fork_timeline(name, cmd, execname="fwe"):
+    """A fork's host events in time (`cmd`, a program that forks children
+    that exit at once, under fwe or natively as `execname`), with DTrace:
+    the parent's fork call, the child's start (`proc:::start`), each host
+    call and Mach trap the child makes, its exit call, its exit taken on
+    in the host's kernel (`proc:::exit`, which XNU fires as `exit` begins,
+    before the child's threads, ports, address space and descriptors are
+    torn down and its parent told), and the parent's calls until its wait
+    returns the child. The medians of the parts between them, and the
+    fork of the median whole, event by event: whether the time from a
+    child's exit to its parent's wait returning is the host's teardown or
+    the parent's wake. For reading only: a failure is said and the run
+    goes on."""
+    out = trace_file(name, "timeline")
+    output = run_output(name, "timeline")
+    proc = subprocess.Popen(["/bin/sh", "-c", 'read _; exec "$0" "$@"'] + cmd,
+                            stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
+    first = proc.pid
+    kid = f'execname == "{execname}" && ppid == {first}'
+    script = (f'proc:::start /{kid}/ {{ printf("s %d %d\\n", pid, timestamp); }} '
+              f'syscall:::entry, mach_trap:::entry /{kid}/ {{ '
+              'printf("c %d %s %d\\n", pid, probefunc, timestamp); } '
+              f'proc:::exit /{kid}/ {{ printf("x %d %d\\n", pid, timestamp); }} '
+              f'syscall:::entry, mach_trap:::entry /pid == {first}/ {{ '
+              'printf("p %d %s %d\\n", tid, probefunc, timestamp); } '
+              f'syscall:::return /pid == {first}/ {{ '
+              'printf("r %d %s %d %d\\n", tid, probefunc, timestamp, (int)arg1); }')
+    tracer = subprocess.Popen(["sudo", "-n", "dtrace", "-q", "-x", "bufsize=64m", "-x",
+                               "switchrate=97hz", "-n", script, "-o", out],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              errors="replace")
+    time.sleep(2)
+    proc.stdin.close()
+    run_ended(name, "timeline", proc.wait(timeout=300), output)
+    dtrace = subprocess.run(["pgrep", "-P", str(tracer.pid)], capture_output=True,
+                            text=True).stdout.split()
+    subprocess.run(["sudo", "-n", "kill", "-INT"] + dtrace, capture_output=True)
+    said = tracer.communicate(timeout=60)[0]
+    # Each child's start, calls and end; the parent's calls and returns.
+    kids = collections.defaultdict(lambda: {"start": None, "calls": [], "end": None})
+    parent = []
+    if os.path.exists(out):
+        for line in open(out, errors="replace"):
+            p = line.split()
+            if len(p) == 3 and p[0] == "s":
+                kids[int(p[1])]["start"] = int(p[2])
+            elif len(p) == 4 and p[0] == "c":
+                kids[int(p[1])]["calls"].append((int(p[3]), p[2]))
+            elif len(p) == 3 and p[0] == "x":
+                kids[int(p[1])]["end"] = int(p[2])
+            elif len(p) == 4 and p[0] == "p":
+                parent.append((int(p[3]), int(p[1]), p[2], None))
+            elif len(p) == 5 and p[0] == "r":
+                parent.append((int(p[3]), int(p[1]), p[2] + " returns", int(p[4])))
+    parent.sort()
+    forks = []
+    for pid, k in kids.items():
+        exits = [t for t, c in k["calls"] if c == "exit"]
+        reaped = next((t for t, _, c, v in parent
+                       if v == pid and c.startswith("wait4")), None)
+        start = k["start"] if k["start"] is not None else min((t for t, _ in k["calls"]),
+                                                               default=None)
+        if start is None or not exits or k["end"] is None or reaped is None:
+            continue
+        # The parent's fork call: its last before the child started.
+        called = max((t for t, _, c, v in parent if c == "fork" and v is None and t <= start),
+                     default=None)
+        if called is None:
+            continue
+        forks.append((pid, called, start, exits[0], k["end"], reaped))
+    if not forks:
+        print(f"{name}: no fork's timeline traced: {said.strip()[-500:]}", file=sys.stderr)
+        return
+    parts = (("the child's start", 1, 2), ("its run to its exit call", 2, 3),
+             ("its exit taken on", 3, 4),
+             ("from then to the parent's wait returning (the host's teardown, the parent's wake)",
+              4, 5),
+             ("the whole", 1, 5))
+    print(f"{name}: a fork's host events, medians of {len(forks)} forks (us): "
+          + "; ".join(f"{part} {statistics.median((f[b] - f[a]) / 1e3 for f in forks):.0f}"
+                      for part, a, b in parts), file=sys.stderr)
+    # The fork of the median whole, event by event, from the parent's call.
+    forks.sort(key=lambda f: f[5] - f[1])
+    pid, called, start, _, end, reaped = forks[len(forks) // 2]
+    events = [(called, "parent: fork"), (start, "child starts")]
+    events += [(t, f"child: {c}") for t, c in kids[pid]["calls"]]
+    events += [(end, "child's exit taken on")]
+    events += [(t, f"parent {tid}: {c}") for t, tid, c, _ in parent
+               if called < t <= reaped and c != "fork"]
+    events.sort()
+    print(f"{name}: the fork of the median whole, its host events (us from the fork call): "
+          + "; ".join(f"{(t - called) / 1e3:.0f} {e}" for t, e in events), file=sys.stderr)
+
+
+def footprint(name, cmd, native):
+    """The memory of a process that forks over and over (`cmd` under fwe,
+    `native` natively), as macOS counts it while it forks: its regions by
+    type, each type's count and virtual, resident and dirty sizes, and its
+    writable regions' totals (`vmmap -summary`), each region but the
+    libraries' sections, and its descriptors by type (`lsof`). A fork's cost grows with the regions it copies, the
+    resident memory it marks copy-on-write and the descriptors it copies,
+    and a child's end with what it tears down."""
+    for side, c in (("fwe", cmd), ("natively", native)):
+        p = subprocess.Popen(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        r = subprocess.run(["vmmap", "-summary", str(p.pid)], capture_output=True, text=True,
+                           errors="replace")
+        fds = subprocess.run(["lsof", "-n", "-P", "-p", str(p.pid)], capture_output=True,
+                             text=True, errors="replace")
+        each = subprocess.run(["vmmap", "-interleaved", "-noCoalesce", str(p.pid)],
+                              capture_output=True, text=True, errors="replace")
+        p.terminate()
+        try:
+            p.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+        lines = r.stdout.splitlines()
+        start = next((i for i, l in enumerate(lines) if l.startswith("REGION TYPE")), None)
+        if start is None:
+            print(f"{name}: no vmmap summary {side}: {r.stderr.strip()[-300:]}", file=sys.stderr)
+            continue
+        end = next((i for i in range(start, len(lines)) if lines[i].startswith("TOTAL")),
+                   len(lines) - 1)
+        writable = [l.strip() for l in lines if l.startswith("Writable regions")]
+        print(f"{name}: the forking process's regions {side} (vmmap -summary); "
+              + "; ".join(writable), file=sys.stderr)
+        for line in lines[start:end + 1]:
+            if line.strip() and not set(line.strip()) <= set("=- "):
+                print("  " + line.rstrip(), file=sys.stderr)
+        # Each region but the libraries' sections (`__TEXT`, `__DATA`...):
+        # its type, range, sizes, protections, share mode and file.
+        own = [l.strip() for l in each.stdout.splitlines()
+               if re.match(r"^\S.*?\s{2,}[0-9a-f]+-[0-9a-f]+\s", l)
+               and not l.startswith(("__", "unused but dirty"))]
+        print(f"{name}: the forking process's regions {side} but the libraries' sections, "
+              f"each (vmmap -interleaved -noCoalesce): {len(own)}: "
+              + "; ".join(re.sub(r"\s+", " ", l) for l in own), file=sys.stderr)
+        # lsof's columns: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME;
+        # the descriptors are the rows whose FD starts with a number.
+        open_fds = [l.split(None, 8) for l in fds.stdout.splitlines()[1:]]
+        open_fds = [f for f in open_fds if len(f) >= 5 and f[3][:1].isdigit()]
+        kinds = collections.Counter(f[4] for f in open_fds)
+        print(f"{name}: the forking process's descriptors {side}: {len(open_fds)} ("
+              + ", ".join(f"{k} {n}" for k, n in kinds.most_common()) + "): "
+              + "; ".join(f"{f[3]} {f[4]} {f[8] if len(f) > 8 else ''}".rstrip()
+                          for f in open_fds), file=sys.stderr)
+
+
+def fork_copies(name, cmd):
+    """Run `cmd` (fwe and a program that forks) with `FWE_FORK_COPIES`, and
+    log the pages its fork children copied or made (each a page written
+    after the fork, and a fault), from fwe's `exit: fork copies:` marks:
+    per child, those of fwe's own data by the statics on each (from `nm`),
+    and the others by memory tag. What a fork child writes is what makes
+    its fork cost more than a native one."""
+    exe = next((c for c in cmd if os.path.basename(c) == "fwe" and os.path.isfile(c)), None)
+    r = subprocess.run(cmd, env=dict(os.environ, FWE_TIMING="1", FWE_FORK_COPIES="1"),
+                       capture_output=True, text=True, errors="replace")
+    ours, tags, n = collections.Counter(), collections.Counter(), 0
+    for line in r.stderr.splitlines():
+        m = re.match(r"\[fwe (\d+)\] timing: exit: fork copies: fwe([^;]*)(?:; by tag(.*?))? \+\d+us",
+                     line)
+        if not m:
+            continue
+        n += 1
+        ours.update(int(o, 16) for o in m.group(2).split())
+        for t in (m.group(3) or "").split():
+            tag, k = t.split(":")
+            tags[int(tag)] += int(k)
+    if not n or not exe:
+        print(f"{name}: no fork copies reported", file=sys.stderr)
+        return
+    # fwe's symbols, by address, as offsets from its image (its first
+    # segment's address: the header's).
+    syms = []
+    listed = subprocess.run(["nm", "-n", exe], capture_output=True, text=True, errors="replace")
+    for line in listed.stdout.splitlines():
+        p = line.split(None, 2)
+        if len(p) == 3 and p[1] in "dDbBsS":
+            syms.append((int(p[0], 16) - 0x100000000, rust_name(p[2])))
+    page = 16384
+    parts = []
+    for off, k in sorted(ours.items(), key=lambda kv: -kv[1]):
+        on = [s for a, s in syms if off <= a < off + page]
+        parts.append(f"+{off:#x} {k / n:.1f} ({', '.join(on[:6])}{', ...' if len(on) > 6 else ''})")
+    print(f"{name}: pages each fork child copied or made ({n} children): "
+          f"fwe's data {sum(ours.values()) / n:.1f}: " + "; ".join(parts), file=sys.stderr)
+    print(f"{name}: and by memory tag, per child: "
+          + ", ".join(f"{t}: {k / n:.1f}" for t, k in tags.most_common()), file=sys.stderr)
 
 
 def sampled(name, cmd):
@@ -2687,9 +3816,9 @@ def profile(name, cmd, theirs, fresh, share=False):
         os.makedirs(d)
     mine = pcs(name, cmd, share)
     if share and mine:
-        # A share is a ratio of samples, a second's run some hundreds of
-        # them: more runs, their samples summed, so that it is known to a
-        # hundredth, not to the few hundredths one run's count leaves.
+        # A share is a ratio of samples, and a second's run gives some
+        # hundreds: several runs' samples summed know it to a hundredth, not
+        # to the few hundredths one run leaves.
         own, all_ = mine
         for _ in range(SHARE_RUNS - 1):
             for d in fresh:
@@ -2979,8 +4108,8 @@ def workloads(a, fwe, guest_env, lua_src, results):
     workload(results, "git (s)", *script("git.sh", "/usr/bin/git", brew["git"]), fresh, at,
              rounds=7)
     git_commands(*script("git.sh", "/usr/bin/git", brew["git"]), fresh, root)
-    # `git status` in the workload's repository, again and again: the
-    # command whose share differs most.
+    # `git status` in the workload's repository, repeatedly: one of the two
+    # commands whose share differs most.
     for d in fresh:
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
@@ -2994,7 +4123,7 @@ def workloads(a, fwe, guest_env, lua_src, results):
         subprocess.run(cmd, capture_output=True, check=True)
         print(f"git status {side}: {(time.perf_counter() - t) * 10:.2f} ms each", file=sys.stderr)
     pcs("git status", statuses["fwe"])
-    # Commits, one after another: the command whose share differs most.
+    # Commits, one after another: the other.
     loop = ("cd /tmp/w && i=0; while [ $i -lt 20 ]; do echo $i >> src/lua.c; "
             "/usr/bin/git commit -q -am $i; i=$((i+1)); done")
     pcs("git commit", under("/bin/sh", "-c", loop))
@@ -3138,7 +4267,8 @@ def read_history(path):
     return index
 
 
-# The row of the JDK workload in gVisor, and the longest one run of it is given.
+# The row of the JDK workload in gVisor, and the most seconds one run of it
+# is given.
 RUNSC_ROW = "JDK in gVisor (s)"
 RUNSC_LIMIT = 1800
 

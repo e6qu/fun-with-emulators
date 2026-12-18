@@ -94,6 +94,14 @@ pub(crate) static KEPT_READ: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LOADED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LOAD_NS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static KEPT_WRITTEN: AtomicU64 = AtomicU64::new(0);
+/// Records not added: their file's write failing (and its last errno), or
+/// their process not the one that made them (a fork child before
+/// [`crate::jit`]'s `forked`).
+pub(crate) static KEPT_UNWRITTEN: AtomicU64 = AtomicU64::new(0);
+pub(crate) static KEPT_ERRNO: AtomicU64 = AtomicU64::new(0);
+pub(crate) static KEPT_NOT_OURS: AtomicU64 = AtomicU64::new(0);
+/// Files of records found but not taken: not mapped, or not whole.
+pub(crate) static KEPT_UNMAPPED: AtomicU64 = AtomicU64::new(0);
 /// Generated blocks made where a past process made one from the same
 /// words (and so kept).
 pub(crate) static NOTED_AGAIN: AtomicU64 = AtomicU64::new(0);
@@ -497,8 +505,9 @@ pub(crate) fn report(blocks: &[Counted], is_file: impl Fn(u64) -> bool) -> Strin
     }
     out.push_str(&format!(
         "; taken from those kept {} {}, {} {} ({} ms), {} records read for them, {} found made \
-         otherwise, {} files of them mapped ({} ms), {} generated made again where a past process \
-         made them (kept)",
+         otherwise, {} files of them mapped ({} ms) and {} not, {} generated made again where a \
+         past process made them (kept); {} records added as it ended, {} not (errno {}), {} not \
+         its own",
         ORIGINS[FILE],
         n(&TAKEN[FILE]),
         ORIGINS[GENERATED],
@@ -508,7 +517,12 @@ pub(crate) fn report(blocks: &[Counted], is_file: impl Fn(u64) -> bool) -> Strin
         n(&KEPT_OTHER),
         n(&LOADED),
         ms(&LOAD_NS),
+        n(&KEPT_UNMAPPED),
         n(&NOTED_AGAIN),
+        n(&KEPT_WRITTEN),
+        n(&KEPT_UNWRITTEN),
+        n(&KEPT_ERRNO),
+        n(&KEPT_NOT_OURS),
     ));
     let made = n(&MADE[FILE]) + n(&MADE[GENERATED]);
     out.push_str(&format!(

@@ -2,18 +2,18 @@
 //!
 //! macOS clears `x18` on every exception return — including involuntary
 //! preemption, which no handler can intercept — so a Linux value kept in `x18`
-//! can vanish between any two instructions. The fix is to never let guest state
-//! live in the hardware `x18`: each instruction that names `x18` is redirected
-//! to a stub that keeps the guest's `x18` in a per-thread memory slot and uses
-//! an ordinary scratch register (which macOS *does* preserve) in its place.
+//! can vanish between any two instructions. So guest state never lives in the
+//! hardware `x18`: each instruction that names `x18` is redirected to a stub
+//! that keeps the guest's `x18` in a per-thread memory slot and uses an
+//! ordinary scratch register (which macOS *does* preserve) in its place.
 //!
-//! To build such a stub we need, for one instruction, which register-operand
-//! fields it has and whether each is read or written. [`operands`] returns that
-//! for the instruction classes this pass handles, and `None` for everything
-//! else — the conservative answer, since an undecoded instruction is simply
-//! left alone rather than risk a wrong rewrite. The PC-relative forms,
-//! compare/test branches and indirect branches through `x18` have their own
-//! decoders here, since their stubs differ, as do `casp` (register pairs), a
+//! A stub needs, for one instruction, which register-operand fields it has
+//! and whether each is read or written. [`operands`] returns that for the
+//! instruction classes this pass handles, and `None` for everything else: an
+//! undecoded instruction is left alone rather than risk a wrong rewrite. The
+//! PC-relative forms, compare/test branches and indirect branches through
+//! `x18` have their own decoders here, since their stubs differ, as do
+//! `casp` (register pairs), a
 //! load/store with writeback onto `sp` and a result written to `sp`. What is
 //! still left alone — the memory-tagging instructions with an `sp` operand
 //! (which no Apple CPU runs), `casp` on `sp`, a pointer-authenticated load
@@ -126,8 +126,9 @@ fn reg(insn: u32, shift: u32) -> u32 {
 }
 
 /// The register-operand fields of `insn`, if it is a class this pass can
-/// relocate and rewrite. `None` means "leave it alone" (unknown class,
-/// PC-relative, a branch, a load/store, or anything that uses `sp`).
+/// relocate and rewrite. `None` means "leave it alone": an unknown class,
+/// the PC-relative forms and branches, and the forms with a stub of their
+/// own (`casp`, a result written to `sp`).
 pub fn operands(insn: u32) -> Option<Few<Field>> {
     // System instructions with a general register: `mrs`/`msr` of a system
     // register, `sys`/`sysl` (`dc civac, x18` and the like) and `wfet`/
@@ -293,7 +294,7 @@ pub fn operands(insn: u32) -> Option<Few<Field>> {
         let rd = Field { shift: RD, read: false, write: true };
         let sp = |shift| reg(insn, shift) == 31;
         return match opcode {
-            // `pacga`: Rm 31 is `sp`, through a scratch register.
+            // `pacga`: Rm 31 is `sp`, as it is.
             0b001100 => Some(few![rd, rn, rm]),
             // The memory-tagging `subp`, `irg` and `gmi`, whose 31s are
             // `sp`: left alone with one (no Apple CPU runs them).
@@ -450,9 +451,9 @@ fn atomic(insn: u32) -> Option<Few<Field>> {
 /// Load/store exclusive (`ldxr`/`stxr`, `ldaxr`/`stlxr`, the pairs), the
 /// ordered loads and stores (`ldar`/`stlr`, `ldlar`/`stllr`) and
 /// compare-and-swap (`cas*`). A store-exclusive writes its status to Rs (at
-/// the Rm position); `cas` reads and writes Rs. An `sp` base goes through a
-/// scratch register (no immediate to adjust). `casp` names register pairs,
-/// which a stub of its own takes ([`x18_casp`]).
+/// the Rm position); `cas` reads and writes Rs. An `sp` base stays as it
+/// is. `casp` names register pairs, which a stub of its own takes
+/// ([`x18_casp`]).
 fn exclusive(insn: u32) -> Option<Few<Field>> {
     let o2 = (insn >> 23) & 1;
     let load = (insn >> 22) & 1 == 1;
@@ -758,11 +759,11 @@ mod tests {
     fn add_sub_immediate_with_sp() {
         // add x1, x2, #4 -> Rd write, Rn read
         assert_eq!(operands(0x91001041), Some(few![rd(RD), rr(RN)]));
-        // add x18, sp, #0 (mov x18, sp) -> sp source, folded into the stub
+        // add x18, sp, #0 (mov x18, sp) -> sp as it is
         assert_eq!(operands(0x910003f2), Some(few![rd(RD)]));
-        // adds x18, sp, #8 -> flag-setting from sp: sp through a scratch
+        // adds x18, sp, #8 -> flag-setting from sp: sp as it is
         assert_eq!(operands(0xb10023f2), Some(few![rd(RD)]));
-        // add x18, sp, #1, lsl #12 -> shifted immediate: sp through a scratch
+        // add x18, sp, #1, lsl #12 -> shifted immediate: sp as it is
         assert_eq!(operands(0x914007f2), Some(few![rd(RD)]));
         // add sp, x18, #8 -> Rd is sp, deferred
         assert_eq!(operands(0x9100225f), None);
@@ -827,7 +828,7 @@ mod tests {
     fn register_only_data_processing() {
         // ubfx x18, x0, #4, #8 (bitfield, UBFM): Rd write, Rn read
         assert_eq!(operands(0xd3442c12), Some(few![rd(RD), rr(RN)]));
-        // sbfiz x18, x1, #3, #5 (SBFM): Rd write only
+        // sbfiz x18, x1, #3, #5 (SBFM): Rd write, Rn read
         assert_eq!(operands(0x937d1032), Some(few![rd(RD), rr(RN)]));
         // extr x18, x0, x1, #8: Rd write, Rn/Rm read
         assert_eq!(operands(0x93c12012), Some(few![rd(RD), rr(RN), rr(RM)]));
@@ -865,7 +866,7 @@ mod tests {
         assert_eq!(operands(0xf9400012), Some(few![rd(RD), rr(RN)]));
         // str x18, [x1, #8]   -> Rt read, Rn read
         assert_eq!(operands(0xf9000432), Some(few![rr(RD), rr(RN)]));
-        // ldr x18, [sp, #16]  -> allowed (sp offset adjusts)
+        // ldr x18, [sp, #16]  -> sp base, as it is
         assert_eq!(operands(0xf9400bf2), Some(few![rd(RD), rr(RN)]));
         // ldr x18, [x18, #8]  -> base and dest both x18
         assert_eq!(operands(0xf9400652), Some(few![rd(RD), rr(RN)]));
@@ -894,7 +895,7 @@ mod tests {
         assert_eq!(operands(0xf8616812), Some(few![rd(RD), rr(RN), rr(RM)]));
         // ldp x18, x19, [x0, #16] : pair offset, Rt/Rt2 write, base read
         assert_eq!(operands(0xa9414c12), Some(few![rd(RD), rd(10), rr(RN)]));
-        // ldp x18, x19, [sp, #16] : pair offset onto sp -> allowed (imm7 adjusts)
+        // ldp x18, x19, [sp, #16] : pair offset onto sp, sp as it is
         assert_eq!(operands(0xa9414ff2), Some(few![rd(RD), rd(10), rr(RN)]));
         // ldp x18, x19, [x0], #16 : pair post-index, base read+write
         assert_eq!(
@@ -979,7 +980,7 @@ mod tests {
         assert_eq!(operands(0xeb21425f), Some(few![rd(RD), rr(RN), rr(RM)]));
         // add sp, x18, x1: Rd is sp, deferred
         assert_eq!(operands(0x8b21625f), None);
-        // add x18, sp, x1: Rn is sp, which the stub keeps in a scratch
+        // add x18, sp, x1: Rn is sp, as it is
         assert_eq!(operands(0x8b2163f2), Some(few![rd(RD), rr(RN), rr(RM)]));
         // adc x18, x0, x1; sbcs x18, x0, x1
         assert_eq!(operands(0x9a010012), Some(few![rd(RD), rr(RN), rr(RM)]));

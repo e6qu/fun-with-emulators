@@ -1,12 +1,13 @@
 /* Vulkan's last-vertex provoking mode (VK_EXT_provoking_vertex) on fwe's
  * driver: the extension is in the device's list and enabled by name, its
- * feature reported; each topology fwe rotates (triangle lists, strips and fans, line
- * lists and strips), drawn by each kind of draw (vkCmdDraw, vkCmdDrawIndexed
- * of 16- and 32-bit indices, a strip's restart, vkCmdDrawIndirect,
- * vkCmdDrawIndexedIndirect of one draw and of two, and
- * vkCmdDrawIndexedIndirectCount where the device has it), into an image of 32-bit integers: the
- * fragment shader writes its flat input, the vertex index of the vertex
- * that gave it, and each primitive's is read back where it is drawn. A
+ * feature reported; each topology fwe rotates (triangle lists, strips and
+ * fans, line lists and strips), drawn by each kind of draw (vkCmdDraw,
+ * vkCmdDrawIndexed of 16- and 32-bit indices, a strip's restart,
+ * vkCmdDrawIndirect, vkCmdDrawIndexedIndirect of one draw and of two, and
+ * vkCmdDrawIndexedIndirectCount where the device has it), into an image
+ * of 32-bit integers: the fragment shader writes its flat input, the
+ * vertex index of the vertex that gave it, and each primitive's is read
+ * back where it is drawn. A
  * pipeline in the first-vertex mode draws its first vertex's. Each case
  * prints "NAME: ok", or what it found.
  *

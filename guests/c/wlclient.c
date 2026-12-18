@@ -5,9 +5,9 @@
  * it from a pool of a memfd (passed with SCM_RIGHTS): 64x48 pixels of
  * 0xff2080c0, then, the memfd and the pool grown to 3 MiB, a second buffer
  * of 0xff40c020 at 2.5 MiB, past the file's first 2 MiB (fwe's store keeps
- * a file's data in extents, the first of which is sized as the file first
- * holds data), which is the one shown. It says
- * "drawn", then reports each key ("key CODE 1|0"), answers pings, and ends
+ * a file's data in extents, the first sized as the file first holds
+ * data), which is the one shown. It says "drawn", then reports each key
+ * ("key CODE 1|0"), answers pings, and ends
  * when asked to close ("closed"). Given a user id second, it becomes that
  * user (and group) before it connects, as a program run as another user
  * of the session's is.

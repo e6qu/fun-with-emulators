@@ -4,7 +4,7 @@
  *
  * Prototypes are declared locally so the guest builds with a bare
  * `clang --target=aarch64-linux-gnu` and no Linux/libc headers on the host,
- * exactly like the assembly guests. */
+ * as the assembly guests do. */
 
 int printf(const char *fmt, ...);
 void *malloc(unsigned long size);

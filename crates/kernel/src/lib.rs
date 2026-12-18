@@ -42,6 +42,7 @@ pub mod dmabuf;
 pub mod dnotify;
 pub mod epoll;
 pub mod exclusive;
+pub mod fairmutex;
 pub mod fdgroup;
 pub mod fdmarks;
 pub mod fdstate;
@@ -61,8 +62,10 @@ mod handles;
 pub mod host;
 pub mod hostmap;
 pub mod ids;
+pub mod inject;
 pub mod inotify;
 pub mod ipcops;
+pub mod jittable;
 mod kept;
 pub mod keycrypto;
 pub mod keylock;
@@ -107,6 +110,7 @@ pub mod pdeath;
 pub mod pidfd;
 pub mod pidns;
 pub mod pipelock;
+pub mod pipewire;
 pub mod posixtimer;
 pub mod prepcache;
 pub mod prmm;
@@ -221,7 +225,6 @@ pub struct FpRegs {
     pub fpcr: u32,
 }
 
-/// Services the kernel needs from the execution backend.
 /// A memory system call, for a backend that manages the guest's memory
 /// itself ([`Platform::memory`]). Addresses are guest addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,11 +289,8 @@ pub struct PrepareFailed {
     pub why: String,
 }
 
+/// Services the kernel needs from the execution backend.
 pub trait Platform {
-    /// Carry out a memory system call, for a backend whose guest has an
-    /// address space of its own that it manages (the hypervisor backend);
-    /// `None` leaves it to the kernel, which maps host memory at the
-    /// guest's addresses. `brk` is the program break, which `Brk` moves.
     /// Whether a shared mapping made of several pieces reserves its range
     /// as shared memory placed by the file offset (`MAP_SHARED |
     /// MAP_ANONYMOUS`, the offset given): for a backend whose shared
@@ -300,6 +300,10 @@ pub trait Platform {
         false
     }
 
+    /// Carry out a memory system call, for a backend whose guest has an
+    /// address space of its own that it manages (the hypervisor backend);
+    /// `None` leaves it to the kernel, which maps host memory at the
+    /// guest's addresses. `brk` is the program break, which `Brk` moves.
     fn memory(&mut self, _call: MemCall, _brk: &mut mm::Brk) -> Option<i64> {
         None
     }
@@ -358,11 +362,16 @@ pub trait Platform {
         Ok(())
     }
 
-    /// Wait until no other thread of the process runs the program's code:
-    /// each was woken ([`thread::wake_others`]) and goes into fwe, where it
-    /// waits for the kernel lock the calling thread holds (a job-control
-    /// stop is told of only once every thread has stopped).
+    /// A job-control stop: wait until no other thread of the process runs
+    /// the program's code, and keep each out of it until
+    /// [`Platform::others_into_guest`]: each was woken
+    /// ([`thread::wake_others`]) and goes into fwe, where it waits (a
+    /// job-control stop is told of only once every thread has stopped).
     fn wait_others_out_of_guest(&mut self) {}
+
+    /// The job-control stop is over: the other threads go back into the
+    /// program's code.
+    fn others_into_guest(&mut self) {}
 
     /// Whether another process this one shares its address space with has
     /// memory in host range `[addr, addr + len)` outside `guest` (the
@@ -385,9 +394,9 @@ pub trait Platform {
 
     /// `[addr, addr + len)` (guest addresses, where its code runs) was
     /// just mapped or given other protections, and the record of mappings
-    /// says so: a mapping
-    /// of a file's pages code was translated from is noted as theirs (an
-    /// instruction cache flush through it is a flush of their code).
+    /// says so: a mapping of a file's pages code was translated from is
+    /// noted as theirs (an instruction cache flush through it is a flush of
+    /// their code).
     fn jit_mapped(&mut self, _addr: u64, _len: u64) {}
 
     /// Map the prepared image kept under `key` ([`prepcache::image_key`])
@@ -932,10 +941,6 @@ impl<P: Platform> Kernel<P> {
         Ok(target)
     }
 
-    /// Whether the caller can run the program at guest path `path`: only a
-    /// regular file whose bits let it (`EACCES`; root needs one execute
-    /// bit set), and that no process has open for writing (`ETXTBSY`).
-    /// What running it grants ([`ExecPrivs`]) is noted for the exec.
     /// The program file at `path`, which the caller can run
     /// ([`Kernel::may_exec`]): open to be read through the one descriptor
     /// its checks were made on (`None` with no filesystem).
@@ -1004,6 +1009,10 @@ impl<P: Platform> Kernel<P> {
         EXEC_FILE.with(|f| f.borrow_mut().take()).filter(|(p, _)| p == path).map(|(_, d)| d)
     }
 
+    /// Whether the caller can run the program at guest path `path`: only a
+    /// regular file whose bits let it (`EACCES`; root needs one execute
+    /// bit set), and that no process has open for writing (`ETXTBSY`).
+    /// What running it grants ([`ExecPrivs`]) is noted for the exec.
     pub fn may_exec(&self, path: &[u8]) -> Result<(), i32> {
         EXEC_PRIVS.with(|p| p.set(ExecPrivs::default()));
         use fwe_abi::fcntl;
@@ -1416,6 +1425,13 @@ impl<P: Platform> Kernel<P> {
                 }
             };
             if rerun {
+                if crate::trace::noting() {
+                    crate::trace::note(&format!(
+                        "call {nr} interrupted runs again: signals pending {:#x}, moving {}",
+                        thread::deliverable(),
+                        moving::requested()
+                    ));
+                }
                 // Leave pc on the trap and x0 holding the first argument, so
                 // the call is made again (after any handler returns).
                 return;
@@ -1493,7 +1509,7 @@ pub fn thread_exit_cleanup() {
     thread::unregister_current();
     let addr = thread::clear_child_tid();
     if addr != 0 {
-        // Linux ignores a fault here too: the word is simply not cleared.
+        // Linux ignores a fault here too: the word stays as it is.
         if uaccess::write(addr, 0u32).is_ok() {
             wake_futex(addr, 1);
         }
@@ -1793,6 +1809,13 @@ pub fn fork_locked(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
 /// a child of a process with one thread runs none of it.
 #[inline(never)]
 fn fork_holding(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
+    fdtable::hold(|| epoll::hold(|| fork_holding_rest(fork)))
+}
+
+/// [`fork_holding`]'s locks after the descriptor numbers and the epoll
+/// sets.
+#[inline(never)]
+fn fork_holding_rest(fork: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
     reaper::hold(|| {
         signalfd::hold(|| {
             specialfd::hold(|| {
@@ -1924,9 +1947,9 @@ pub(crate) fn after_write(nr: u64, a: &[u64; 6], r: i64) {
 }
 
 /// The result of system call `nr` as Linux reports it where the host's
-/// differs: a socket that stands in for
-/// another kind, a read of an unconnected Unix socket, and the `SIGPIPE` a
-/// socket write to a closed peer raises.
+/// differs: a socket that stands in for another kind, a read of an
+/// unconnected Unix socket, and the `SIGPIPE` a socket write to a closed
+/// peer raises.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
@@ -1966,13 +1989,6 @@ fn is_regular(fd: i32) -> bool {
     unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFREG }
 }
 
-/// `sendfile` (`both_files` false) and `copy_file_range` (true): copy up to
-/// `count` bytes from `input` to `output`, from the offset at `in_off` (a
-/// guest pointer, updated, leaving the file's own offset alone) or the
-/// file's, and for `copy_file_range` to the one at `out_off` likewise.
-/// The input needs to be a regular file or a block device (a loop device), as
-/// Linux has it; `copy_file_range` needs both to be regular files. Returns
-/// the bytes copied, or an errno when none were.
 /// The host status of the file open as `fd` (a file of fwe's store's as
 /// the store keeps it).
 fn file_stat(fd: i32) -> Result<libc::stat, i32> {
@@ -2064,6 +2080,13 @@ fn copy_range_checks(
     Ok(count)
 }
 
+/// `sendfile` (`both_files` false) and `copy_file_range` (true): copy up to
+/// `count` bytes from `input` to `output`, from the offset at `in_off` (a
+/// guest pointer, updated, leaving the file's own offset alone) or the
+/// file's, and for `copy_file_range` to the one at `out_off` likewise.
+/// The input needs to be a regular file or a block device (a loop device), as
+/// Linux has it; `copy_file_range` needs both to be regular files. Returns
+/// the bytes copied, or an errno when none were.
 fn copy_between(
     input: i32,
     in_off: u64,
@@ -2502,6 +2525,7 @@ fn host_writes_of(nr: u64, a: &[u64; 6]) {
 )]
 pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
     use fwe_abi::nr as n;
+    let _call = thread::InCall::begin();
     if let Err(e) = fdtable::check_args(nr, &a) {
         return Some(e);
     }
@@ -2590,8 +2614,13 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
         // normal read/write falls through to the locked host path.
         n::READ => {
             let (fd, buf, len) = (a[0] as i32, a[1], a[2]);
-            // A pty's master whose slave hung up.
-            if let Some(r) = pty::before_read(fd) {
+            // A pty's master.
+            let host_read = || {
+                // SAFETY: the host validates the guest buffer.
+                let r = unsafe { libc::read(fd, buf as *mut _, len as usize) };
+                host::ret(r as i64)
+            };
+            if let Some(r) = pty::read(fd, host_read) {
                 return Some(r);
             }
             // SAFETY: caller guarantees the buffer spans the length.
@@ -2718,7 +2747,14 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
             Ok(iov) if fdmarks::is_ping(a[0] as i32) => net::ping_read(a[0] as i32, &iov),
             Ok(iov) if iov.is_empty() => no_buffers(a[0] as i32, false),
             Ok(iov) => {
-                if let Some(r) = pty::before_read(a[0] as i32) {
+                let fd = a[0] as i32;
+                let host_read = || {
+                    // SAFETY: the iovecs are translated host buffers; the
+                    // host checks them.
+                    let r = unsafe { libc::readv(fd, iov.as_ptr(), iov.len() as i32) };
+                    host::ret(r as i64)
+                };
+                if let Some(r) = pty::read(fd, host_read) {
                     return Some(r);
                 }
                 // What a socket's filter lets in ([`crate::sockfilter`]).
@@ -2869,8 +2905,7 @@ pub(crate) unsafe fn blocking_call(nr: u64, a: [u64; 6]) -> Option<i64> {
 
         // Socket calls that can block run without the kernel lock, so a thread
         // waiting in accept/recv does not stall the threads meant to feed it.
-        // SAFETY: caller guarantees the sockaddr pointer.
-        // Each as its socket's network namespace.
+        // Each runs as its socket's network namespace.
         n::CONNECT => netns::as_socket(a[0] as i32, || {
             match landlock::active().then(|| landlockops::check_connect(a[0] as i32, a[1], a[2])) {
                 Some(Err(e)) => fwe_abi::err(e),

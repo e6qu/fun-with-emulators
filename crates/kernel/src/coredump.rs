@@ -22,8 +22,8 @@
 //! given `MADV_DONTDUMP`. Pages of zeros and those left out are holes,
 //! which do not count against the limit. Past `RLIMIT_CORE` the file is
 //! cut short, the core still reported dumped, as on Linux. That filter is
-//! what `/proc/<pid>/coredump_filter` shows. A pipe (`|program`) in `core_pattern` is not run:
-//! no core is dumped.
+//! what `/proc/<pid>/coredump_filter` shows. A pipe (`|program`) in
+//! `core_pattern` is not run: no core is dumped.
 
 use crate::{Kernel, Platform, Regs};
 use fwe_abi::{fcntl, signal};

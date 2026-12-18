@@ -397,9 +397,6 @@ fn bind_or_connect(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr, bind: bool) -
     in_dir(a.dir.as_ref(), call)
 }
 
-/// Run `call` (a host call taking a relative path) from directory `dir`
-/// as this thread's working directory, if one is given; its result and
-/// `errno` are the call's.
 /// A socket node `name` in directory `dir`, as `mknod` makes one: a Unix
 /// socket bound there, from the directory, and closed, leaving the node.
 pub fn make_socket_node(dir: i32, name: &std::ffi::CStr, perm: u32) -> Result<(), i32> {
@@ -443,6 +440,9 @@ pub fn make_socket_node(dir: i32, name: &std::ffi::CStr, perm: u32) -> Result<()
     Ok(())
 }
 
+/// Run `call` (a host call taking a relative path) from directory `dir`
+/// as this thread's working directory, if one is given; its result and
+/// `errno` are the call's.
 fn in_dir(dir: Option<&std::os::fd::OwnedFd>, call: impl FnOnce() -> i32) -> i32 {
     let Some(dir) = dir else { return call() };
     #[cfg(target_os = "macos")]
@@ -1045,12 +1045,11 @@ pub unsafe fn socketpair(domain: u64, type_: u64, protocol: u64, sv: u64) -> i64
     0
 }
 
-/// `bind(fd, addr, addrlen)`.
+/// `bind(fd, addr, addrlen)`. `may_low`: the caller can bind a port below
+/// 1024 (`CAP_NET_BIND_SERVICE`), as a network namespace of fwe's asks.
 ///
 /// # Safety
 /// `addr` MUST point to `addrlen` readable bytes.
-/// `may_low`: the caller can bind a port below 1024
-/// (`CAP_NET_BIND_SERVICE`), as a network namespace of fwe's asks.
 pub unsafe fn bind(fd: u64, addr: u64, addrlen: u64, may_low: bool, umask: u32) -> i64 {
     let src = match guest_sockaddr(fd as i32, addr, addrlen, true) {
         Ok(s) => s,
@@ -1501,6 +1500,8 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
     if !crate::sockfilter::any() || !ip_stream(fd) {
         return None;
     }
+    // The send timeout counts from the call's start, as Linux's does.
+    let began = std::time::Instant::now();
     let held = crate::sockstate::with(fd, |s| s.syn).flatten() == Some(crate::sockstate::Syn::Held);
     if !held {
         let len = if family(hb) == libc::AF_INET6 { 28 } else { 16 };
@@ -1556,8 +1557,9 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
         libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&raw mut tv).cast(), &mut l)
     };
     let ms = tv.tv_sec * 1000 + i64::from(tv.tv_usec) / 1000;
-    let deadline =
-        (ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms as u64));
+    let deadline = (ms > 0).then(|| began + std::time::Duration::from_millis(ms as u64));
+    // The longest slice of the wait, for a note of a timeout that ended late.
+    let mut longest = std::time::Duration::ZERO;
     loop {
         if crate::sockstate::with(fd, |s| s.syn).flatten() != Some(crate::sockstate::Syn::Held) {
             break;
@@ -1567,21 +1569,40 @@ fn syn_held(fd: i32, hb: &[u8; SOCKADDR_MAX], src: &[u8]) -> Option<i64> {
                 as i32
         });
         if wait == 0 {
+            let late = began.elapsed().saturating_sub(std::time::Duration::from_millis(ms as u64));
+            if late > std::time::Duration::from_millis(100) && crate::trace::noting() {
+                crate::trace::note(&format!(
+                    "connect: its send timeout of {ms} ms ended {} ms late; its longest slice \
+                     of the wait {} ms",
+                    late.as_millis(),
+                    longest.as_millis()
+                ));
+            }
             return Some(err(errno::EINPROGRESS));
         }
         let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+        let slice = std::time::Instant::now();
         // SAFETY: one descriptor of the guest's; a slice of the wait, so
         // that the thread's outcome is looked at.
         let r = unsafe { libc::poll(&mut p, 1, if wait < 0 { 100 } else { wait.min(100) }) };
+        longest = longest.max(slice.elapsed());
         if r < 0 {
-            return Some(last_error());
+            let e = crate::host::last_errno();
+            // A host signal that is none of the guest's (fwe's own, a
+            // child's end the guest ignores) goes on waiting: the call made
+            // again would count its send timeout anew from then.
+            if e.is(libc::EINTR) && !crate::thread::wait_ends() {
+                continue;
+            }
+            return Some(err(crate::host::errno_to_linux(e)));
         }
     }
     Some(syn_outcome(fd))
 }
 
 /// The connection of socket `fd` (its host address) had its SYN let in:
-/// the listener's `accept` takes it as it is ([`crate::sockfilter::syn_passed`]).
+/// the listener's `accept` takes it as it is
+/// ([`crate::sockfilter::syn_passed`]).
 #[cfg(not(target_os = "linux"))]
 fn note_syn_passed(fd: i32) {
     let mut hb = empty_sockaddr();
@@ -1624,6 +1645,12 @@ struct HeldAccept {
 
 #[cfg(not(target_os = "linux"))]
 static HELD_ACCEPTS: std::sync::Mutex<Vec<HeldAccept>> = std::sync::Mutex::new(Vec::new());
+
+/// How many connections [`HELD_ACCEPTS`] has taken, counted under
+/// [`HELD_SYNS`] as [`SYN_THREAD`] is told: the thread, which looks at
+/// the held accepts without that lock, waits only if none came since.
+#[cfg(not(target_os = "linux"))]
+static ACCEPTS_HELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Held connections whose SYN passed at last, by the host address of the
 /// connection of fwe's that stands for each in the listener's queue: the
@@ -1703,6 +1730,8 @@ fn syn_at_accept(
     });
     drop(l);
     start_syn_thread();
+    let _syns = HELD_SYNS.lock().unwrap_or_else(|e| e.into_inner());
+    ACCEPTS_HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     SYN_THREAD.notify_all();
     false
 }
@@ -1801,8 +1830,10 @@ fn syn_outcome(fd: i32) -> i64 {
         return err(e);
     }
     let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+    // Waited for through a handled signal: a connection still under way
+    // has no outcome to tell yet.
     // SAFETY: one descriptor of the guest's; the connection under way.
-    unsafe { libc::poll(&mut p, 1, -1) };
+    while unsafe { libc::poll(&mut p, 1, -1) } < 0 && crate::host::last_errno().is(libc::EINTR) {}
     let mut so_error: libc::c_int = 0;
     let mut len = 4 as libc::socklen_t;
     // SAFETY: a valid out-parameter of its length.
@@ -1881,9 +1912,15 @@ fn syn_thread() {
             l[i].next += 1;
             i += 1;
         }
+        // A connection held as the accepts are looked at below is told
+        // after the look: looked at again rather than waited past.
+        let seen = ACCEPTS_HELD.load(std::sync::atomic::Ordering::Relaxed);
         drop(l);
         let accepts = held_accepts_due();
         l = HELD_SYNS.lock().unwrap_or_else(|e| e.into_inner());
+        if ACCEPTS_HELD.load(std::sync::atomic::Ordering::Relaxed) != seen {
+            continue;
+        }
         let next = l.iter().map(due).chain(accepts).min();
         l = match next {
             Some(t) => {
@@ -1991,8 +2028,11 @@ fn connect_host(fd: i32, hb: &[u8; SOCKADDR_MAX], a: &HostAddr) -> i64 {
         && let Some(path) = node_path(hb, a)
         && let Some(addon) = crate::addon::of_socket(&path)
     {
-        let since = std::time::Instant::now();
-        while addon.connect_waits(e.raw(), since) {
+        while addon.connect_waits(e.raw()) {
+            // As a blocking connect's wait, a signal for the guest ends it.
+            if crate::thread::wait_ends() {
+                return err(errno::EINTR);
+            }
             crate::procstore::guest_sleep(std::time::Duration::from_millis(10));
             if bind_or_connect(fd, hb, a, false) == 0 {
                 connecting(fd, false);
@@ -2632,7 +2672,6 @@ fn udp_option(fd: i32, optname: u64) -> i32 {
     kept_value(fd, SOL_UDP << 32 | optname)
 }
 
-/// The value fwe keeps for `fd` under `key` ([`kept_key`]), 0 if none.
 /// `IPV6_V6ONLY`'s key among the kept options ([`kept_key`]'s form).
 const V6ONLY_KEY: u64 = 41 << 32 | 26;
 
@@ -2721,6 +2760,7 @@ pub(crate) fn listens(fd: i32) -> bool {
     }
 }
 
+/// The value fwe keeps for `fd` under `key` ([`kept_key`]), 0 if none.
 fn kept_value(fd: i32, key: u64) -> i32 {
     crate::sockstate::with(fd, |s| s.kept.iter().find(|v| v.0 == key).map_or(0, |v| v.1))
         .unwrap_or(0)
@@ -2969,8 +3009,9 @@ pub(crate) fn screened_datagram(fd: i32, dontwait: bool) -> Result<Option<usize>
 /// Before a receive on TCP socket `fd`, which waits unless `dontwait`: the
 /// bytes that arrived and are not yet read go through its filter as one
 /// segment. What it drops is held back, as Linux's peer sends it again and
-/// the stream waits: the host's low-water mark ([`crate::sockstate::State::lowat`])
-/// then waits for more to arrive, and the filter sees all of it; once the
+/// the stream waits: the host's low-water mark
+/// ([`crate::sockstate::State::lowat`]) then waits for more to arrive, and
+/// the filter sees all of it; once the
 /// stream has ended no more can, and the receive waits for a signal or its
 /// timeout. `None`: no filter (or the stream's end); else how many bytes
 /// the receive can take. `Err`: the wait's end (`-EAGAIN`, `-EINTR`...).
@@ -4192,8 +4233,7 @@ pub unsafe fn setsockopt(
         };
         // A UDP socket of the initial namespace, which the Mac's own sockets
         // reach, is told by the host where each datagram went: its
-        // filter's packet has that destination
-        // ([`screened_datagram`]).
+        // filter's packet has that destination ([`screened_datagram`]).
         #[cfg(not(target_os = "linux"))]
         if r.is_ok()
             && optname != SO_LOCK_FILTER
@@ -6302,6 +6342,13 @@ mod udp_option_tests {
         (n >= 0).then(|| b[..n as usize].to_vec())
     }
 
+    /// Wait, 10 s at most, until socket `fd` has something to read.
+    fn until_readable(fd: i32) {
+        let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd.
+        assert_eq!(unsafe { libc::poll(&mut p, 1, 10_000) }, 1, "nothing came to read");
+    }
+
     /// Descriptors sent on a socket that is not a Unix one are let by, as
     /// Linux lets them by: the data goes, none of them with it.
     #[test]
@@ -6310,7 +6357,7 @@ mod udp_option_tests {
         // SAFETY: a valid sockaddr.
         assert_eq!(unsafe { connect(tx as u64, to.as_ptr() as u64, 16) }, 0);
         assert_eq!(scm_tests::send_control(tx, &scm_tests::rights(&[0])), 1);
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        until_readable(rx);
         let (r, control, _) = scm_tests::recv_control(rx, 64, MSG_DONTWAIT);
         assert_eq!(r, 1);
         assert!(scm_tests::fds_in(&control).is_empty());
@@ -6328,7 +6375,7 @@ mod udp_option_tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert_eq!(next(rx), None);
         assert_eq!(set(tx, SOL_UDP, UDP_CORK, 0), 0);
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        until_readable(rx);
         assert_eq!(next(rx).as_deref(), Some(&b"abcd"[..]));
         closed(tx);
         // SAFETY: the sockets made above.
@@ -6340,9 +6387,15 @@ mod udp_option_tests {
         let (rx, tx, to) = udp_pair();
         assert_eq!(set(tx, SOL_UDP, UDP_SEGMENT, 4), 0);
         assert_eq!(send(tx, b"0123456789", &to), 10);
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let got: Vec<Vec<u8>> = std::iter::from_fn(|| next(rx)).collect();
-        assert_eq!(got, [b"0123".to_vec(), b"4567".to_vec(), b"89".to_vec()]);
+        let got: Vec<Option<Vec<u8>>> = (0..3)
+            .map(|_| {
+                until_readable(rx);
+                next(rx)
+            })
+            .collect();
+        let want = [b"0123".to_vec(), b"4567".to_vec(), b"89".to_vec()];
+        assert_eq!(got, want.map(Some));
+        assert_eq!(next(rx), None);
         assert_eq!(set(tx, SOL_UDP, UDP_SEGMENT, 70_000), err(errno::EINVAL));
         closed(tx);
         // SAFETY: the sockets made above.
@@ -6568,6 +6621,17 @@ mod protocol_tests {
         // SAFETY: the socket made here.
         unsafe { libc::close(fd as i32) };
     }
+}
+
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    #[cfg(not(target_os = "linux"))]
+    let v: Vec<&'static dyn crate::forklock::ForkLock> =
+        vec![&HELD_SYNS, &HELD_ACCEPTS, &STAND_INS, &CONNECTING];
+    #[cfg(target_os = "linux")]
+    let v: Vec<&'static dyn crate::forklock::ForkLock> = vec![&CONNECTING];
+    v
 }
 
 #[cfg(all(test, not(target_os = "linux")))]

@@ -14,6 +14,31 @@ int waitpid(int pid, int *status, int options);
 void _exit(int status);
 int usleep(unsigned usec);
 int ualarm(unsigned usecs, unsigned interval);
+int getppid(void);
+int open(const char *path, int flags, ...);
+int close(int fd);
+int snprintf(char *s, size_t n, const char *fmt, ...);
+
+/* Wait, 10 s at most, until process `pid` sleeps in a blocking call:
+ * state S in its stat file, after its name's ')'. */
+static int await_sleeping(int pid) {
+    char path[64], buf[512];
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    for (int i = 0; i < 2000; i++) {
+        int fd = open(path, 0);
+        long n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+        if (fd >= 0)
+            close(fd);
+        char *end = 0;
+        for (long j = 0; j < n; j++)
+            if (buf[j] == ')')
+                end = buf + j;
+        if (end && end + 2 < buf + n && end[2] == 'S')
+            return 1;
+        usleep(5000);
+    }
+    return 0;
+}
 
 struct sigaction {
     void (*handler)(int);
@@ -60,12 +85,17 @@ static int overflow(void) {
     write(efd, &big, 8);
     struct sigaction act = {caught, {0}, 0, 0};
     sigaction(14, &act, 0);
-    ualarm(50000, 0);
+    /* Every 50 ms: a tick before the write waits is taken and the next
+     * one lands in the wait. */
+    ualarm(50000, 50000);
     long interrupted = write(efd, &five, 8);
     int e = errno;
+    ualarm(0, 0);
     int child = fork();
     if (child == 0) {
-        usleep(50000);
+        /* Read once the parent's write waits. */
+        if (!await_sleeping(getppid()))
+            _exit(1);
         read(efd, &got, 8);
         _exit(0);
     }

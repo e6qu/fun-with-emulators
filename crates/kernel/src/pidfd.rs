@@ -48,7 +48,7 @@ pub struct Target {
 }
 
 /// The wait statuses of the processes this process reaped and holds a
-/// descriptor of, by host pid.
+/// descriptor of, by host pid (none kept yet: as an empty table).
 pub(crate) static EXITS: Mutex<Option<HashMap<i32, i32>>> = Mutex::new(None);
 
 /// How many thread descriptors were made, so that a thread's exit looks
@@ -266,8 +266,13 @@ pub(crate) fn save(e: &mut crate::snapshot::Enc) {
 )]
 pub(crate) fn restore(d: &mut crate::snapshot::Dec, exec: bool) {
     let n = d.count(8);
-    let exits: HashMap<i32, i32> = (0..n).map(|_| (d.i32(), d.i32())).collect();
-    *EXITS.lock().unwrap_or_else(|e| e.into_inner()) = Some(exits);
+    // None kept is as an empty table ([`EXITS`]), which this process's
+    // is then too (a fork child's is its parent's, a program an exec
+    // started has none yet): left alone, so a fork child writes no page.
+    if n != 0 {
+        let exits: HashMap<i32, i32> = (0..n).map(|_| (d.i32(), d.i32())).collect();
+        *EXITS.lock().unwrap_or_else(|e| e.into_inner()) = Some(exits);
+    }
     let n = d.count(14);
     if n != 0 {
         restore_fds(d, exec, n);
@@ -288,8 +293,8 @@ fn restore_fds(d: &mut crate::snapshot::Dec, exec: bool, n: usize) {
             fdmarks::closed(fd);
             continue;
         }
-        // Another process's thread now (a fork child's view of its
-        // parent's): watched as its process.
+        // Another process's thread (a fork child's view of its parent's):
+        // watched as its process.
         let watched = Target { host, tid: if host == me { tid } else { 0 }, nonblock };
         let Ok(kq) = watch(watched) else { continue };
         // SAFETY: the kqueue made above, moved to the descriptor's number.
@@ -322,8 +327,8 @@ pub fn wait_target(fd: i32) -> Result<(i32, bool), i32> {
 /// killed, as Linux's: no flags (`EINVAL`); a process descriptor
 /// (`EBADF`), of a process, not another thread (`ESRCH`), not yet reaped
 /// (`ESRCH`); one that has ended already has no memory left (0); else it
-/// needs to be on its way out, killed (a `SIGKILL` an fwe process sent it) or
-/// exiting (`EINVAL`). The host frees an ending process's memory itself,
+/// needs to be on its way out, killed (a `SIGKILL` an fwe process sent it)
+/// or exiting (`EINVAL`). The host frees an ending process's memory itself,
 /// as it ends: nothing is left for fwe to free first.
 pub fn process_mrelease(fd: u64, flags: u64) -> i64 {
     if flags != 0 {
@@ -777,9 +782,6 @@ mod imp {
         };
         if let Err(e) = crate::signote::request_fd(g.host, g.fd, reply.token) {
             return err(e);
-        }
-        if crate::host::kill_process(g.host, crate::host::WAKE_SIGNAL) != 0 {
-            return err(errno::ESRCH);
         }
         loop {
             let mut p = [

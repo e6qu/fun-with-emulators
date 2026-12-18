@@ -18,13 +18,14 @@
 //!
 //! Its calls are Linux's: `DMA_BUF_IOCTL_SYNC` brackets a program's own
 //! reads and writes of its mapping, which wait for what the GPU has yet to
-//! write first; `DMA_BUF_SET_NAME` names it; `DMA_BUF_IOCTL_EXPORT_SYNC_FILE`
-//! gives a sync file ([`crate::syncfile`]) signaled once the work submitted
-//! so far that writes it is done, and `DMA_BUF_IOCTL_IMPORT_SYNC_FILE` makes
-//! the work a sync file stands for this process's writing it, which its
-//! readers then wait for ([`crate::vulkan::dmabuf::export_sync`],
-//! [`crate::vulkan::dmabuf::import_sync`]). fwe counts every access of
-//! the GPU's as a write, so a read's sync file and a write's are the same.
+//! write first; `DMA_BUF_SET_NAME` names it;
+//! `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` gives a sync file
+//! ([`crate::syncfile`]) signaled once the work submitted so far that
+//! writes it is done, and `DMA_BUF_IOCTL_IMPORT_SYNC_FILE` makes the work a
+//! sync file stands for this process's writing it, which its readers then
+//! wait for ([`crate::vulkan::dmabuf::export_sync`],
+//! [`crate::vulkan::dmabuf::import_sync`]). fwe counts every access of the
+//! GPU's as a write, so a read's sync file and a write's are the same.
 
 use crate::creds::Creds;
 use fwe_abi::{dmabuf as abi, err, errno};

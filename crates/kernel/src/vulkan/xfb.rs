@@ -526,10 +526,13 @@ struct Capturing {
 /// fwe's query pools, by the handle of a pool of the driver's that stands
 /// for each (so the handle is one, its debug name too): their device,
 /// records and queries.
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 static POOLS: ForkRwLock<BTreeMap<u64, (u64, Slab, u32)>> = ForkRwLock::new(BTreeMap::new());
 /// The capturing vertex shaders' modules: their words as the guest gave them.
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 static MODULES: ForkRwLock<BTreeMap<u64, Vec<u32>>> = ForkRwLock::new(BTreeMap::new());
 /// The pipelines that capture.
+// fork: a fork child never calls the driver (its first open moves it into a fresh fwe).
 static CAPTURING: ForkRwLock<BTreeMap<u64, Capturing>> = ForkRwLock::new(BTreeMap::new());
 
 /// Whether fwe gives transform feedback for physical device `pd`: its

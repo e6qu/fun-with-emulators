@@ -20,9 +20,10 @@
 //!
 //! What the host keeps of the guest's address space ([`kept`]) is so
 //! fixed as the backend starts, and `/proc/<pid>/maps` lists it: below
-//! [`floor`], the window, what the host had mapped before (fwe's image and
-//! its translation tables, the dynamic loader, the shared cache, the
-//! range macOS keeps from 63 GiB, `malloc`'s nano region at 96 TiB), and
+//! [`floor`], the window (fwe's translation tables among what is there),
+//! what the host had mapped before (fwe's image, the dynamic loader, the
+//! shared cache, the range macOS keeps from 63 GiB, `malloc`'s nano region
+//! at 96 TiB), and
 //! what lies past the highest address the host maps. Everything else is
 //! the guest's, and stays so: a range a program finds free there, it can
 //! map, now or later.
@@ -91,22 +92,32 @@ pub const TOP: u64 = (1 << 40) + (1 << 32);
 
 /// The end of the host's window, `[TOP, HOST_END)`: almost 3 TiB of address
 /// space for what the host maps anywhere (fwe's views of files, its code,
-/// its libraries' memory), and last a page of fwe's own ([`ANCHOR`]). The
-/// guest's mappings fwe places go above it ([`place`]).
+/// its libraries' memory), and last two pages of fwe's own
+/// ([`TRAMPOLINE`], [`ANCHOR`]). The guest's mappings fwe places go above
+/// it ([`place`]).
 pub const HOST_END: u64 = ANCHOR + ANCHOR_LEN;
+
+/// The page of fwe's signal-return trampoline, below the anchor: the same
+/// place in every image of fwe, which the host, placing from the window's
+/// bottom up, has not reached. A process that moves into a fresh fwe maps
+/// it back there, where nothing is yet; at the window's bottom, the fresh
+/// image's own first mappings would be in its way.
+pub const TRAMPOLINE: u64 = ANCHOR - ANCHOR_LEN;
+
+/// Whether any of `[host, host + len)` is in the host's window.
+pub fn in_window(host: u64, len: u64) -> bool {
+    host < HOST_END && host.saturating_add(len) > TOP
+}
 
 /// A page of fwe's, 4 TiB up, at the end of the host's window: the guest's
 /// mappings fwe places fill upwards from beside it ([`hold`] maps it,
-/// [`take`] and [`place`] touch it). The host maps a process's memory
-/// through page tables, each of the last level covering 32 MiB of
-/// addresses (2048 pages of 16 KiB); it frees one as the last page mapped
-/// through it goes, and makes one again, a page zeroed, as a page is
-/// mapped there next. A mapping alone in its 32 MiB, made and let go
-/// again and again (a program's buffer, a shared memory segment attached
-/// and detached), would make and free one each time, which costs more
-/// than the rest of the mapping's making and letting go. Mapped beside
-/// the first mappings, as Linux has a program's vDSO beside its first, the
-/// page keeps their table.
+/// [`take`] and [`place`] touch it). The host frees a last-level page
+/// table (one per 32 MiB) as the last page mapped through it goes, and
+/// makes it again, zeroed, as a page is mapped there next: a mapping alone
+/// in its 32 MiB, made and let go repeatedly (a buffer, a shared memory
+/// segment attached and detached), would pay for that each time, more than
+/// the rest of the mapping costs. The page, beside the first mappings (as
+/// Linux's vDSO is beside a program's first), keeps their table.
 pub const ANCHOR: u64 = 1 << 42;
 
 /// The anchor's length: a host page.
@@ -156,7 +167,7 @@ pub fn the_hosts_before(host: u64, len: u64) -> bool {
 /// The parts of the guest's address space from `min` up the host keeps
 /// for itself while the room is held, merged, as host addresses: below
 /// [`floor`], the host's window, what it had mapped as the room was taken
-/// (fwe's image and translation tables, the shared cache, the range macOS
+/// (fwe's image, the shared cache, the range macOS
 /// keeps in every process from 63 GiB, `malloc`'s nano region), and what
 /// lies past the highest address it maps, up to the guest's top. fwe maps
 /// nothing of the guest's there, as Linux maps nothing over a mapping a
@@ -371,9 +382,59 @@ pub fn allocator_band_taken() -> bool {
 #[cfg(target_os = "macos")]
 pub fn hold() {
     let top = crate::mm::task_size();
+    // What the walk below keeps, made before it: an allocation of the
+    // host's during it would map at the lowest free address, in a gap
+    // about to be held, and that gap's reservation would fail.
+    let mut before = Vec::with_capacity(8192);
+    let mut gaps: Vec<(u64, u64)> = Vec::with_capacity(4096);
+    let mut at = floor();
+    let mut ceiling = top;
+    let mut retried = None;
+    'walk: while at < top {
+        let next = crate::mm::region::query(at);
+        let gap_end = next.map_or(top, |r| r.start.min(top));
+        for (s, e) in outside_window(at, gap_end).into_iter().filter(|&(s, e)| s < e) {
+            if mach::reserve(s, e - s, TAG, mach::VM_PROT_NONE, false) {
+                gaps.push((s, e));
+            } else if next.is_none() {
+                // The last gap, past every mapping: the host maps nothing
+                // above some address below the top. As much of it as the
+                // host takes is the room; the rest is no one's.
+                let end = highest_end(s, e);
+                if end > s && mach::reserve(s, end - s, TAG, mach::VM_PROT_NONE, false) {
+                    gaps.push((s, end));
+                }
+                ceiling = end;
+            } else if retried != Some(s) {
+                // Something the host mapped meanwhile (another thread's):
+                // looked at again from here, it is the host's, and the free
+                // parts around it the room's. (Once: a place refused again
+                // with nothing new there stays out of the room.)
+                retried = Some(s);
+                at = s;
+                continue 'walk;
+            }
+        }
+        match next {
+            Some(r) if r.start < top => {
+                before.push((r.start, r.start + r.size, r.tag));
+                at = (r.start + r.size).max(gap_end);
+            }
+            _ => break,
+        }
+    }
+    let _ = BEFORE.set(before);
+    let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+    for (s, e) in gaps {
+        note_free(&mut free, s, e);
+    }
+    drop(free);
     // The start-up band's free parts, below the room: held too, so the
     // host's window stays the only free space it has; an image that
-    // replaces this one (a move, an exec) finds them free.
+    // replaces this one (a move, an exec) finds them free. Held last, once
+    // the lists above are made and let go: what they took in the band
+    // left no hole there for a later mapping of fwe's to land in, where a
+    // move would not take it along.
     let mut at = BOTTOM;
     while at < START_BAND_END {
         let next = crate::mm::region::query(at);
@@ -386,42 +447,43 @@ pub fn hold() {
             _ => break,
         }
     }
-    let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut at = floor();
-    let mut before = Vec::new();
-    let mut ceiling = top;
-    while at < top {
-        let next = crate::mm::region::query(at);
-        let gap_end = next.map_or(top, |r| r.start.min(top));
-        for (s, e) in outside_window(at, gap_end).into_iter().filter(|&(s, e)| s < e) {
-            // (A range something took meanwhile stays its.)
-            if mach::reserve(s, e - s, TAG, mach::VM_PROT_NONE, false) {
-                note_free(&mut free, s, e);
-            } else if next.is_none() {
-                // The last gap, past every mapping: the host maps nothing
-                // above some address below the top. As much of it as the
-                // host takes is the room; the rest is no one's.
-                let end = highest_end(s, e);
-                if end > s && mach::reserve(s, end - s, TAG, mach::VM_PROT_NONE, false) {
-                    note_free(&mut free, s, end);
-                }
-                ceiling = end;
-            }
-        }
-        match next {
-            Some(r) if r.start < top => {
-                before.push((r.start, r.start + r.size, r.tag));
-                at = (r.start + r.size).max(gap_end);
-            }
-            _ => break,
-        }
-    }
-    let _ = BEFORE.set(before);
     CEILING.store(ceiling, SeqCst);
     // The window's last page, which the host, placing from its bottom up,
     // has not reached.
     assert!(mach::own_page(ANCHOR, ANCHOR_LEN), "the host has {ANCHOR:#x}, the room's anchor");
     HELD.store(true, SeqCst);
+    settle_allocator_hint();
+}
+
+/// Bring the place macOS's allocator (libmalloc's magazine malloc, under
+/// [`HOST_ALLOCATOR_ENV`]) maps its regions from in line with the room.
+/// It asks for each region at a hint of its own, a random place below the
+/// main thread's stack, in the start-up band [`hold`] takes. When the host
+/// places the region past the hint's range, the allocator lets it go and
+/// asks again 256 MiB lower, until the region lands in range or the hint
+/// would pass zero, and keeps the lowered hint, in the process that
+/// lowered it only. A fork child starts with its parent's hint: in a child
+/// of a parent that has made no region since the hold, the host's `fork`
+/// handler (`libsystem_coreservices`, whose `malloc` needs a region of its
+/// own) would map and let go 8 MiB 13 times on average before it keeps
+/// one. One large block, made and freed here, lowers the hint once, in
+/// this process, for every child it forks. The block is larger than any
+/// the allocator keeps after it is freed, so the free returns its pages to
+/// the host.
+#[cfg(target_os = "macos")]
+fn settle_allocator_hint() {
+    const LARGE: usize = 4 << 30;
+    // SAFETY: a block of the host's allocator, never touched, freed by the
+    // same allocator; the volatile load reads a local the line before set.
+    unsafe {
+        // Its address read back by a volatile load: the compiler removes a
+        // `malloc` and `free` of a block nothing else uses (LLVM knows
+        // `malloc`), and with them the hint's lowering.
+        let p = libc::malloc(LARGE);
+        let p = std::ptr::read_volatile(&p);
+        assert!(!p.is_null(), "the host's allocator has no room for {LARGE:#x} in its window");
+        libc::free(p);
+    }
 }
 
 /// The anchor ([`ANCHOR`]) in this process's page tables, for a mapping
@@ -529,16 +591,51 @@ pub fn all_room(host: u64, len: u64) -> bool {
 /// it (`MAP_FIXED`). Whether it was taken.
 #[cfg(target_os = "macos")]
 pub fn claim(host: u64, len: u64) -> bool {
+    claim_kept(host, len, crate::host::Kept::Filled)
+}
+
+/// [`claim`], the place kept as `kept` says ([`crate::host::Kept`]).
+#[cfg(target_os = "macos")]
+pub fn claim_kept(host: u64, len: u64, kept: crate::host::Kept) -> bool {
     let end = host.saturating_add(len);
     if !HELD.load(SeqCst) || host < floor() || end > CEILING.load(SeqCst) {
         return false;
     }
+    let max = match kept {
+        crate::host::Kept::Filled => mach::VM_PROT_ALL,
+        crate::host::Kept::Held => mach::VM_PROT_NONE,
+    };
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
-    let taken = all_room(host, len) && mach::reserve(host, len, PLACE_TAG, mach::VM_PROT_ALL, true);
+    let taken = all_room(host, len) && mach::reserve(host, len, PLACE_TAG, max, true);
     if taken {
         note_taken(&mut free, host, end);
     }
     taken
+}
+
+/// Why [`claim`] would not take `[host, host + len)`: whether the room is
+/// held, its bounds, and what the host has at `host` (the region there,
+/// or the next above it), for an error to show.
+#[cfg(target_os = "macos")]
+pub fn why_not(host: u64, len: u64) -> String {
+    let region = crate::mm::region::query(host).map_or("nothing".to_string(), |r| {
+        format!(
+            "{:#x}+{:#x} tag {} protection {}/{}{}",
+            r.start,
+            r.size,
+            r.tag,
+            r.protection,
+            r.max_protection,
+            if r.file_backed { " file" } else { "" }
+        )
+    });
+    format!(
+        "room held {}, floor {:#x}, ceiling {:#x}, all room {}; the host has {region}",
+        HELD.load(SeqCst),
+        floor(),
+        CEILING.load(SeqCst),
+        all_room(host, len)
+    )
 }
 
 /// A place of `len` bytes on an `align` boundary (a power of two, at

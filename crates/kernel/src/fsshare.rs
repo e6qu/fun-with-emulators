@@ -307,6 +307,11 @@ pub(crate) fn load(d: &mut Dec) {
     }
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&RECORD]
+}
 #[cfg(test)]
 mod tests {
     use super::*;

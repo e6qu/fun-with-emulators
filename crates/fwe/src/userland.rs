@@ -317,7 +317,7 @@ pub fn is_userland(dir: &Path) -> bool {
     dir.join(CONFIG).is_file()
 }
 
-/// The image a userland named as `dir` is is made from the first time:
+/// The image a userland named as `dir` is made from the first time:
 /// the distributions' current releases, by their names.
 pub fn default_image(dir: &Path) -> Option<&'static str> {
     match dir.file_name()?.to_str()? {

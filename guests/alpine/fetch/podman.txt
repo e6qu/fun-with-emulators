@@ -17,7 +17,7 @@ v3.24/community/aarch64/passt-2026.05.26-r0.apk dd1659d6b13229af53d6c0816ebafe55
 v3.24/community/aarch64/shadow-subids-4.20.4-r0.apk 207508b08af4cab0cd5f2405960b4dc8e4248bf2a1de892adbdc945ae2578e36
 v3.24/community/aarch64/gpgme-2.3.1-r0.apk 4b717db4898460e986092c464b860ef5d73c00407393243edc0b934dad691207
 v3.24/main/aarch64/libseccomp-2.6.2-r0.apk 767decea988a5946595473934c5568145a41741008205bf1b4952860dfc7a9c3
-v3.24/main/aarch64/sqlite-libs-3.53.4-r0.apk b39d8d73c1208838a436f2d481ba605b52a095f8d6ff781556eafc81cd1a13e9
+v3.24/main/aarch64/sqlite-libs-3.54.1-r0.apk eca7a0df6fcb81a895c2700bc862ee24ba96610f894eee9ba1ca2601473e07e9
 v3.24/main/aarch64/glib-2.88.4-r0.apk 0605a48319f3cca14b3d026175fd7c41a28c854632cda48fc12d1a1318ab5919
 v3.24/main/aarch64/libcap2-2.78-r0.apk e13be383f18b1fcfe895361d816ff7cfd2b3c265e442bb371c4a234b29b0e4a9
 v3.24/main/aarch64/json-c-0.18-r1.apk 2b9ac9f748f4c7b8a19edd51f3ae4cdf4275541763058381627f55a8bbf71ae6
@@ -37,7 +37,7 @@ v3.24/main/aarch64/gpg-agent-2.4.9-r1.apk 9e27f6b99a0b51daf20a1a814c50bf55111737
 v3.24/main/aarch64/gpgsm-2.4.9-r1.apk af35cd2cec3fa528efeaba1db7ebdef76036fc80651988a8068126cefe75a052
 v3.24/main/aarch64/libassuan-3.0.2-r0.apk cdb29e97ead73ea599d5e771d02ecef1ac3314775ed9a0d73f24020e25c0a403
 v3.24/main/aarch64/libgpg-error-1.61-r0.apk 73a31c0615677702ae183724d3c322eb3c75f687d3d5dc77bc28e06cae28745d
-v3.24/main/aarch64/libffi-3.8.2-r0.apk 231d78957b26072bee17deab6cfc26c6ad3336ab52435f479ad63a2af1e6d1d4
+v3.24/main/aarch64/libffi-3.8.3-r0.apk 14553e261afcc113fef929b8bc18daa00b6e3291feec774e8503843068ebe3fd
 v3.24/main/aarch64/libintl-1.0-r0.apk d106a13e3e68103d3a8217406aae6186289baf352d0f3d10fc21938d2dd8adb1
 v3.24/main/aarch64/libmount-2.42.3-r1.apk a2a6fc6aab7a59c70ec060f5fb8c950be42d1a017934bf32e5dd6984eaab15cc
 v3.24/main/aarch64/pcre2-10.49-r0.apk 03efd0b29f7f38deb10a9ccb54f56e19683eb7ac27eb1f347e6dbd2e59ea000d

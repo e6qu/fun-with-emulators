@@ -77,10 +77,18 @@ static int receiver(struct sockaddr_in *a) {
     return rx;
 }
 
-/* The sizes of the datagrams waiting on `rx`, printed. */
-static void drain(int rx) {
+/* The sizes of the datagrams come to `rx`, printed: the `sent` that Linux
+ * delivers, each waited for (up to five seconds), then any more come
+ * within 20 ms. */
+static void drain(int rx, int sent) {
     char b[64];
     long n;
+    for (int i = 0; i < sent; i++) {
+        struct pollfd p = {rx, 1 /* POLLIN */, 0};
+        if (poll(&p, 1, 5000) != 1 || (n = recv(rx, b, sizeof b, MSG_DONTWAIT)) < 0)
+            break;
+        printf(" %ld", n);
+    }
     usleep(20000);
     while ((n = recv(rx, b, sizeof b, MSG_DONTWAIT)) >= 0)
         printf(" %ld", n);
@@ -98,14 +106,14 @@ static int udp(void) {
     sendto(tx, "ab", 2, 0, &a, sizeof a);
     sendto(tx, "cde", 3, 0, &a, sizeof a);
     printf("corked:");
-    drain(rx);
+    drain(rx, 0);
     setsockopt(tx, SOL_UDP, UDP_CORK, &zero, sizeof zero);
     printf("uncorked:");
-    drain(rx);
+    drain(rx, 1);
     setsockopt(tx, SOL_UDP, UDP_SEGMENT, &four, sizeof four);
     sendto(tx, "0123456789", 10, 0, &a, sizeof a);
     printf("segmented:");
-    drain(rx);
+    drain(rx, 3);
     int r = setsockopt(tx, SOL_UDP, UDP_ENCAP, &one, sizeof one);
     printf("encap: %d errno %d\n", r, errno);
     return 0;

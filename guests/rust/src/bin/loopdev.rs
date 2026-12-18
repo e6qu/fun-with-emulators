@@ -2,8 +2,9 @@
 //! from `/dev/loop-control`, a file attached, its contents read and
 //! written through the device, from an offset and within a size limit,
 //! mapped, at a position a fork child shares, shown in `/sys/block`, then
-//! detached (and run down until closed); and a device added and removed. It prints what it observed,
-//! in terms that do not depend on which device it was given.
+//! detached (and run down until closed); and a device added and removed.
+//! It prints what it observed, in terms that do not depend on which device
+//! it was given.
 //!
 //! The C library calls go straight to the statically linked musl, declared
 //! here, so the guest needs no crates.
@@ -174,7 +175,7 @@ fn main() {
         println!("size: {}, sector size {ssz}", size64(dev));
         let sys = format!("/sys/block/loop{n}");
         println!("sys size: {}", read_file(&format!("{sys}/size")).trim());
-        // The file's own path, its links resolved (`/tmp` may be one).
+        // The file's own path, its links resolved (`/tmp` can be one).
         let real = std::fs::canonicalize(&path).unwrap();
         println!(
             "sys backing file: {}",

@@ -75,8 +75,7 @@ fn allocate(cur: i32, max: i32) -> Result<Host, String> {
     Ok(Host { addr, owned: true })
 }
 
-/// A shared memory entry of read-only memory, mapped at most readable: what
-/// a `vfork` child was given for the parent's code before the fix.
+/// A shared memory entry of read-only memory, mapped at most readable.
 fn shared_read_only() -> Result<Host, String> {
     let src =
         allocate(VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE)?;

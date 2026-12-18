@@ -1,8 +1,6 @@
-/* What the kernel-interface guests (sysctls.c, cgroups.c, nsprocs.c,
- * procfiles.c, newcalls.c, memlimits.c, restore.c) declare of the C library
- * and Linux's ABI: they
- * are built freestanding with no system headers, as the other dynamic
- * guests, and linked against glibc's shared library. */
+/* What the guests that include this declare of the C library and Linux's
+ * ABI: they are built freestanding with no system headers, as the other
+ * dynamic guests, and linked against the target libc's shared library. */
 
 typedef unsigned long size_t;
 typedef long ssize_t;

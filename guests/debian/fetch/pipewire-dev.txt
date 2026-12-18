@@ -1,0 +1,19 @@
+# Debian 13 (trixie) arm64 packages fwe's PipeWire tunnel module is built
+# against (tools/pipewire/build.py, by clang and lld on the build machine):
+# the C library's, PipeWire's and libpulse's headers and libraries, of the
+# PipeWire the sound tests' root has.
+# Each line is a pool path and the package's SHA-256 from the trixie index,
+# as tools/debian-manifest.py makes them from the seeds below: the seeds
+# alone.
+# suite: trixie
+# seeds: libc6 libc6-dev linux-libc-dev libpipewire-0.3-0t64 libpipewire-0.3-dev libspa-0.2-dev libpulse0 libpulse-dev
+# only-seeds: yes
+# snapshot: 20261213T000000Z
+pool/main/g/glibc/libc6-dev_2.41-12+deb13u5_arm64.deb ff13ef61799ef4a9526a9e9568a8b91311f25f4211ea2ab1dd63028c000b0451
+pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb 0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5
+pool/main/l/linux/linux-libc-dev_6.12.107-1_all.deb dc68dd53c7356598d005866da0d19d7bd33af2a62971aced624cdf04492902b4
+pool/main/p/pipewire/libpipewire-0.3-0t64_1.4.2-1_arm64.deb f25ab475f09ab5ec952f13a2d6b7a870dd5eb8c7806664baf8be9bdee3ae995b
+pool/main/p/pipewire/libpipewire-0.3-dev_1.4.2-1_arm64.deb 0cc2a8e1c2234bdd59581c842b405d1471178c59a1d3cf88b211713729ecd35f
+pool/main/p/pipewire/libspa-0.2-dev_1.4.2-1_arm64.deb 0e6f052b893af6e8855b6f8024abd14a07b4d39a005ac1f9aa286d705cfbfa8d
+pool/main/p/pulseaudio/libpulse-dev_17.0+dfsg1-2+b1_arm64.deb 6c6f69b2e021e82fb51bf8000d1ac8799a2511e81f39a93d8f6b43fb90ec4d0f
+pool/main/p/pulseaudio/libpulse0_17.0+dfsg1-2+b1_arm64.deb 2de5610e3affe69cfb11110f890375261b47c9e0fc1a81eef7ecc4d6d2dc9a6d

@@ -3,9 +3,9 @@
  * (as Go's heap arenas are) continues it: a read into a buffer across the
  * two is one read. A third, mapped (at a fixed address) between two
  * others after them, can be backed apart from both: a read or write
- * across its edges is still whole, each made of as many calls as Linux might need (a shorter count is
- * read or written again from where it ended, as programs do). Every line
- * printed is what Linux prints. */
+ * across its edges is still whole, in as many calls as Linux can need (a
+ * short count is read or written again from where it ended, as programs
+ * do). Every line printed is what Linux prints. */
 int printf(const char *fmt, ...);
 void *mmap(void *addr, unsigned long len, int prot, int flags, int fd, long off);
 int pipe(int fd[2]);

@@ -51,6 +51,9 @@ int ppoll(struct pollfd *fds, unsigned long n, const void *timeout, const void *
 int pthread_create(pthread_t *t, const void *attr, void *(*f)(void *), void *arg);
 int pthread_join(pthread_t t, void **ret);
 int usleep(unsigned usec);
+long syscall(long nr, ...);
+int open(const char *path, int flags, ...);
+int snprintf(char *s, size_t n, const char *fmt, ...);
 unsigned alarm(unsigned seconds);
 void _exit(int status);
 int printf(const char *format, ...);
@@ -71,6 +74,28 @@ void *memcpy(void *d, const void *s, size_t n);
 
 static int conn[2];
 static volatile int entering;
+static volatile int waiter;
+
+/* Wait, 10 s at most, until thread `tid` of this process sleeps in a
+ * blocking call: state S in its stat file, after its name's ')'. */
+static int await_sleeping(int tid) {
+    char path[64], buf[512];
+    snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
+    for (int i = 0; i < 2000; i++) {
+        int fd = open(path, 0);
+        long n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+        if (fd >= 0)
+            close(fd);
+        char *end = 0;
+        for (long j = 0; j < n; j++)
+            if (buf[j] == ')')
+                end = buf + j;
+        if (end && end + 2 < buf + n && end[2] == 'S')
+            return 1;
+        usleep(5000);
+    }
+    return 0;
+}
 static char stack1[65536] __attribute__((aligned(16)));
 static char stack2[65536] __attribute__((aligned(16)));
 static int stub2;
@@ -78,6 +103,7 @@ static int stub2;
 static void *waits(void *arg) {
     (void)arg;
     struct pollfd p = {conn[0], POLLHUP | POLLRDHUP, 0};
+    waiter = (int)syscall(178); /* gettid */
     entering = 1;
     int n = ppoll(&p, 1, 0, 0);
     return (void *)(long)(n == 1 ? p.revents : -1);
@@ -155,7 +181,9 @@ int main(void) {
     entering = 0;
     pthread_create(&t, 0, waits, 0);
     while (!entering) usleep(10);
-    usleep(1000);
+    /* The descriptor work goes on while it waits in its ppoll. */
+    if (!await_sleeping(waiter))
+        printf("the thread never waited\n");
     /* Descriptors received before the stubs exist, some closed. */
     int early = request();
     int gone = request();
@@ -176,7 +204,8 @@ int main(void) {
         close(n);
     }
     printf("descriptors received meanwhile: %s\n", ok ? "yes" : "no");
-    usleep(1000);
+    if (!await_sleeping(waiter))
+        printf("the thread no longer waits\n");
     shutdown(conn[0], SHUT_RDWR);
     void *seen;
     pthread_join(t, &seen);

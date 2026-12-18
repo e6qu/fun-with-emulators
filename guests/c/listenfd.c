@@ -1,8 +1,9 @@
 /* A listening Unix socket handed to the program as descriptor 3, as an X
  * server's `-listenfd 3` is (Xwayland's, by fwe's display): the program
- * asks its name and type as an X server does, waits on it with epoll, accepts the connection that comes, reads the
- * client's 12 bytes as they come (waiting with epoll again) and answers
- * "accepted", then prints what it did.
+ * asks its name and type as an X server does, waits on it with epoll,
+ * accepts the connection that comes, reads the client's 12 bytes as they
+ * come (waiting with epoll again) and answers "accepted", then prints what
+ * it did.
  *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */

@@ -139,10 +139,7 @@ pub fn deliver(inst: &[u8], mask: u32) -> bool {
         return false;
     };
     let value = fd as u32 as u64;
-    if crate::signote::queue(pid, fwe_abi::signal::SIGIO, POLL_MSG, value).is_err() {
-        return false;
-    }
-    crate::host::kill_process(pid, crate::host::WAKE_SIGNAL) == 0
+    crate::signote::queue(pid, fwe_abi::signal::SIGIO, POLL_MSG, value).is_ok()
 }
 
 /// Post the signal for an event on this process's watch of `fd`.

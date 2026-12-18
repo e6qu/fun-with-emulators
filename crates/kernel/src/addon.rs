@@ -172,12 +172,10 @@ impl Addon {
 
     /// Whether a connection to the add-on's socket that failed with host
     /// errno `e` is to be tried again: the add-on is starting (its lock is
-    /// held, its socket not yet bound), for up to [`STARTING`] since
-    /// `since`.
-    pub fn connect_waits(&self, e: i32, since: std::time::Instant) -> bool {
-        matches!(e, libc::ENOENT | libc::ECONNREFUSED)
-            && since.elapsed() < STARTING
-            && self.running()
+    /// held, its socket not yet bound), however long a busy host keeps it
+    /// from binding.
+    pub fn connect_waits(&self, e: i32) -> bool {
+        matches!(e, libc::ENOENT | libc::ECONNREFUSED) && self.running()
     }
 
     /// A connection to the add-on was refused (it does not run): say once
@@ -198,9 +196,6 @@ impl Addon {
         });
     }
 }
-
-/// How long a connection waits for an add-on that is starting.
-const STARTING: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Start each add-on that is installed and not running: for a fresh fwe,
 /// before the guest runs (the process is single-threaded).

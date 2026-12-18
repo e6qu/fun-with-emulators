@@ -5,13 +5,13 @@
 #
 # Fetches the pinned LTP release (checked against its SHA-256), configures it
 # for aarch64 musl with `zig cc`, and builds testcases/kernel/syscalls (and
-# the tests elsewhere that runtest/syscalls runs) as
-# stripped static PIE executables (PIE so they load above the 4 GiB macOS
-# reserves, on the in-process backend). Installs them in /opt/ltp of a root
-# filesystem in OUT/root (testcases/bin and runtest/syscalls, as LTP lays
-# them out): the Alpine minirootfs, the root of the standard `alpine`
-# image, which gives the tests a shell, the usual utilities and users.
-# For tools/ltp/run.py. Needs zig and xz on the PATH.
+# the tests elsewhere that runtest/syscalls runs) as stripped static PIE
+# executables (PIE so they load above the 4 GiB macOS reserves, on the
+# in-process backend). Installs them in /opt/ltp of a root filesystem in
+# OUT/root (testcases/bin and runtest/syscalls, as LTP lays them out): the
+# Alpine minirootfs, the root of the standard `alpine` image, which gives
+# the tests a shell, the usual utilities and users. For tools/ltp/run.py.
+# Needs zig and xz on the PATH.
 set -eu
 
 VERSION=20260930
@@ -68,8 +68,8 @@ mkdir -p "$src" "$tools" "$out/root"
 tar -xJf "$tarball" -C "$src" --strip-components=1
 tar -xzf "$out/$ROOTFS" -C "$out/root"
 # The packages, unpacked into the root as apk installs them (an .apk is
-# gzipped tar segments: signature, metadata, files); the metadata files
-# go.
+# gzipped tar segments: signature, metadata, files), without the metadata
+# files.
 echo "$PACKAGES" | while read -r pkg sum; do
     name=${pkg#*/}
     fetch "$APK_URL/${pkg%%/*}/aarch64/$name.apk" "$sum" "$out/$name.apk"

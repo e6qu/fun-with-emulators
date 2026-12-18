@@ -147,12 +147,18 @@ fn ticks_since_boot(started: f64) -> u64 {
 /// kernel's work is: the mark is read before and after the host's state,
 /// and a wait the host showed is the guest's only if fwe's work neither
 /// went on at either look nor began or ended between them (a wait for
-/// fwe's lock, over just before the second look, is fwe's).
+/// fwe's lock, over just before the second look, is fwe's), and one it
+/// showed asleep only if the thread was in one call of the guest's that a
+/// signal ends all through ([`crate::thread::InCall`]): a wait outside
+/// one (a `clone` waiting for its thread to start) is fwe's too.
 #[cfg(target_os = "macos")]
 fn threads_state(pid: HostPid) -> u8 {
     let before = crate::procstore::busy_mark(pid);
     let host = host_thread_state(pid);
-    if host != b'R' && crate::procstore::busy_between(before, crate::procstore::busy_mark(pid)) {
+    let after = crate::procstore::busy_mark(pid);
+    let fwes = crate::procstore::busy_between(before, after)
+        || host == b'S' && !crate::procstore::in_call_throughout(before, after);
+    if host != b'R' && fwes {
         return b'R';
     }
     host
@@ -165,10 +171,7 @@ fn host_thread_state(pid: HostPid) -> u8 {
     /// `PROC_PIDLISTTHREADS`: the process's thread handles.
     const PROC_PIDLISTTHREADS: i32 = 6;
     if pid == crate::host::pid() {
-        return match crate::thread::host_state(crate::thread::tgid()) {
-            Some((_, _, true)) | None => b'R',
-            Some((_, _, false)) => b'S',
-        };
+        return crate::thread::host_state(crate::thread::tgid()).map_or(b'R', |(_, _, s)| s);
     }
     let mut handles = [0u64; 256];
     let size = std::mem::size_of_val(&handles) as i32;
@@ -196,13 +199,7 @@ fn host_thread_state(pid: HostPid) -> u8 {
     if n != tsize {
         return b'R';
     }
-    match t.pth_run_state {
-        libc::TH_STATE_RUNNING => b'R',
-        // A wait it cannot be woken from by a signal (a page brought in):
-        // Linux's disk sleep.
-        libc::TH_STATE_UNINTERRUPTIBLE => b'D',
-        _ => b'S',
-    }
+    crate::host::run_state_letter(t.pth_run_state)
 }
 
 /// The CPU time host process `pid` has used, user and system, in
@@ -242,6 +239,22 @@ pub fn ns_to_ticks(ns: u64) -> u64 {
 /// nanoseconds.
 #[cfg(target_os = "macos")]
 pub fn mach_to_ns(t: u64) -> u64 {
+    let (numer, denom) = timebase();
+    (t as u128 * numer as u128 / denom as u128) as u64
+}
+
+/// [`mach_to_ns`]'s inverse: `ns` nanoseconds in Mach absolute time units
+/// (what the host's thread policies take).
+#[cfg(target_os = "macos")]
+pub fn ns_to_mach(ns: u64) -> u64 {
+    let (numer, denom) = timebase();
+    (ns as u128 * denom as u128 / numer as u128) as u64
+}
+
+/// The host's Mach time base: nanoseconds are units times `numer` over
+/// `denom`.
+#[cfg(target_os = "macos")]
+fn timebase() -> (u32, u32) {
     use std::sync::OnceLock;
     #[repr(C)]
     struct Timebase {
@@ -253,13 +266,12 @@ pub fn mach_to_ns(t: u64) -> u64 {
         fn mach_timebase_info(info: *mut Timebase) -> i32;
     }
     static BASE: OnceLock<(u32, u32)> = OnceLock::new();
-    let (numer, denom) = *BASE.get_or_init(|| {
+    *BASE.get_or_init(|| {
         let mut info = Timebase { numer: 1, denom: 1 };
         // SAFETY: a valid out-parameter.
         unsafe { mach_timebase_info(&mut info) };
-        (info.numer, info.denom.max(1))
-    });
-    (t as u128 * numer as u128 / denom as u128) as u64
+        (info.numer.max(1), info.denom.max(1))
+    })
 }
 
 /// The files of a `/proc/<pid>` directory.
@@ -434,7 +446,8 @@ pub struct Creds {
     pub locked: u64,
     /// Its tracer's pid in the reader's pid namespace (0: none).
     pub tracer: i32,
-    /// Its signal sets, where the reader knows them (its own process's).
+    /// Its signal sets, where they are known: the reader's own process's,
+    /// and another's that can tell them ([`crate::procvm::remote_signals`]).
     pub signals: Option<Signals>,
 }
 
@@ -723,13 +736,16 @@ pub fn entry(host: HostPid, pid: i32, sub: &[u8]) -> Entry {
             ..Creds::default()
         }
     };
+    // Thread `t`'s signal sets with its process's, as the process tells
+    // them: none where it cannot ([`crate::procvm::remote_signals`]).
+    let signals_of = |t| crate::procvm::remote_signals(host).map(|r| r.of(t));
     match sub {
         b"" | b"/ns" | b"/task" => Entry::Dir,
         b"/stat" => Entry::File(stat_line(pid, &rec.comm, &h)),
         b"/status" => Entry::File(status(
             &rec.comm,
             &h,
-            &creds(),
+            &Creds { signals: signals_of(crate::ids::Tid::main_of(host)), ..creds() },
             &NsNumbers::of(host.get(), None, &h, &rec.ns),
         )),
         b"/maps" | b"/smaps" => match crate::mm::MapsView::of(host) {
@@ -820,7 +836,8 @@ pub fn entry(host: HostPid, pid: i32, sub: &[u8]) -> Entry {
                         let main = thread == crate::ids::Tid::main_of(host);
                         let t = if main { None } else { Some(thread) };
                         let ns = NsNumbers::of(host.get(), t, &h, &rec.ns);
-                        Entry::File(status(&comm, &h, &creds(), &ns))
+                        let c = Creds { signals: signals_of(thread), ..creds() };
+                        Entry::File(status(&comm, &h, &c, &ns))
                     }
                     _ => Entry::Missing(fwe_abi::errno::ENOENT),
                 };
@@ -903,13 +920,13 @@ fn legacy_adj(adj: i32) -> i32 {
     if adj == 1000 { 15 } else { adj * 17 / 1000 }
 }
 
-/// What a write of `data` to `/proc/<pid>/oom_score_adj` (or `oom_adj`)
-/// opened as `mark` does.
 /// `data` up to its first NUL, if it has one.
 fn c_text(data: &[u8]) -> &[u8] {
     data.split(|&b| b == 0).next().unwrap_or_default()
 }
 
+/// What a write of `data` to `/proc/<pid>/oom_score_adj` (or `oom_adj`)
+/// opened as `mark` does.
 pub fn oom_write(mark: crate::fdmarks::Mark, data: &[u8], len: u64) -> i64 {
     use fwe_abi::{err, errno};
     let crate::fdmarks::Mark::OomScore { host, legacy, privileged } = mark else {

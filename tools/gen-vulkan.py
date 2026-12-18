@@ -43,11 +43,11 @@ GUEST_SIDE = {
 # (crates/kernel/src/vulkan, GUEST_EXTENSIONS), not as the driver's.
 HOST_WSI = {"VK_KHR_surface", "VK_KHR_swapchain", "VK_EXT_headless_surface"}
 
-# Commands of the window systems the guest library answers itself
+# Window-system commands the guest library answers itself
 # (driver/vulkan/wsi.c, `fwe_wsi_<name>`): those that take a surface (the
-# library's, of an X window), directly or in a structure, and present and a
-# swapchain's end. Every other command of a swapchain's the driver answers:
-# a guest's swapchain is the driver's.
+# library's, of an X window), directly or in a structure, plus these two:
+# present and a swapchain's end. The driver answers every other swapchain
+# command: a guest's swapchain is the driver's.
 WSI_ALSO = {"vkQueuePresentKHR", "vkDestroySwapchainKHR"}
 # Extensions whose commands only the library calls: a surface of no window.
 INTERNAL = {"VK_EXT_headless_surface"}
@@ -78,9 +78,9 @@ def use_of(reg, name, exts):
     return "STUB"
 
 
-# Window systems' extensions: a block of another extension's that needs one
+# Window systems' extensions. A block of another extension that needs one
 # brings commands and structures of window systems the library does not
-# have (a device group's present modes, say): left out.
+# have (a device group's present modes, say), and is left out.
 WSI_DEPENDS = ("VK_KHR_surface", "VK_KHR_swapchain", "VK_KHR_display")
 
 
@@ -91,8 +91,8 @@ def wsi_block(ext, req):
 
 
 # Extensions never offered: their commands or structures hand the driver a
-# function of the guest's to call (host code never calls guest code), or
-# they speak of the Mac's own objects or of a host the guest is not on.
+# guest function to call (host code never calls guest code), or concern the
+# Mac's own objects or a host the guest is not on.
 EXCLUDED_EXTENSIONS = {
     "VK_EXT_debug_utils",
     "VK_EXT_debug_report",

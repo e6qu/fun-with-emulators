@@ -14,21 +14,21 @@
 //! readers count themselves in one of [`SHARDS`] counters, each on a line
 //! of its own and each thread keeping to one, and look at a flag only a
 //! writer sets. A writer takes the writers' mutex, sets the flag and waits
-//! for every counter given to a thread to drain; a reader that finds the flag set steps back
-//! and comes in holding the mutex, and a writer lets the readers waiting
-//! so come in first, and the writers waiting for the mutex, so that no
-//! thread is kept out by others making one exclusive call after another
-//! (the host's mutex goes to whichever thread asks first, often the one
-//! that just let it go). Shared sections are short (no call on this side
-//! waits), so a writer spins. A host `fork` is made holding the lock for
-//! writing; the child clears the counters and the count of waiting
-//! readers, which might hold readers of other threads stepping back
-//! ([`KernelLock::forked_child`]), and lets the mutex go as any other.
+//! for every counter given to a thread to drain; a reader that finds the
+//! flag set steps back and comes in holding the mutex. The mutex goes to
+//! the threads waiting for it in turn ([`crate::fairmutex`]), readers that
+//! stepped back and writers alike, so that no thread is kept out by others
+//! making one exclusive call after another; they sleep while they wait.
+//! Shared sections are short (no call on this side waits), so a writer
+//! spins for the readers. A host `fork` is made holding the lock for
+//! writing; the child clears the counters, which might hold readers of
+//! other threads, and makes the mutex anew, held
+//! ([`KernelLock::forked_child`]), letting it go as any other.
 
+use crate::fairmutex::{FairGuard, FairMutex};
 use crate::{Kernel, Platform, Regs, thread};
 use std::cell::{Cell, UnsafeCell};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
-use std::sync::{Mutex, MutexGuard};
 
 /// How many counters readers spread over.
 const SHARDS: usize = 32;
@@ -49,12 +49,8 @@ thread_local! {
 pub struct Lock<T> {
     value: UnsafeCell<T>,
     readers: [Shard; SHARDS],
-    writers: Mutex<()>,
+    writers: FairMutex,
     writing: AtomicBool,
-    /// Readers that stepped back for a writer and wait to come in.
-    waiting: AtomicUsize,
-    /// Writers waiting for the writers' mutex.
-    writers_waiting: AtomicUsize,
 }
 
 /// A backend's kernel, `None` until the program is loaded.
@@ -67,7 +63,7 @@ unsafe impl<T: Send + Sync> Sync for Lock<T> {}
 /// A [`Lock`] held for writing.
 pub struct Exclusive<'a, T> {
     lock: &'a Lock<T>,
-    _writers: MutexGuard<'a, ()>,
+    _writers: FairGuard<'a>,
 }
 
 /// A [`Lock`] held shared.
@@ -119,10 +115,8 @@ impl<T> Lock<T> {
         Lock {
             value: UnsafeCell::new(value),
             readers: [const { Shard(AtomicUsize::new(0)) }; SHARDS],
-            writers: Mutex::new(()),
+            writers: FairMutex::new(),
             writing: AtomicBool::new(false),
-            waiting: AtomicUsize::new(0),
-            writers_waiting: AtomicUsize::new(0),
         }
     }
 
@@ -134,28 +128,9 @@ impl<T> Lock<T> {
     )]
     pub fn lock(&self) -> Exclusive<'_, T> {
         let began = crate::timing::call_began();
-        // Readers and writers that wait come in first: a thread making one
-        // exclusive call after another would otherwise take the mutex back
-        // each time (the host's mutex gives it to whoever asks first), and
-        // keep another thread out of every call it makes.
-        let mut turns = 0;
-        while (self.waiting.load(Acquire) != 0 || self.writers_waiting.load(Acquire) != 0)
-            && turns < 10_000
-        {
-            std::thread::yield_now();
-            turns += 1;
-        }
-        // A writer counts as waiting only while another holds the mutex.
-        let writers = match self.writers.try_lock() {
-            Ok(w) => w,
-            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                self.writers_waiting.fetch_add(1, SeqCst);
-                let w = self.writers.lock().unwrap_or_else(|e| e.into_inner());
-                self.writers_waiting.fetch_sub(1, Release);
-                w
-            }
-        };
+        // After the readers that stepped back and the writers that waited
+        // before this one.
+        let writers = self.writers.lock();
         self.writing.store(true, SeqCst);
         // Only the counters given out can count readers: a thread given one
         // after this look finds `writing` set, and steps back (the given
@@ -200,27 +175,25 @@ impl<T> Lock<T> {
         // for this reader, so readers get their turns with writers that
         // follow one another.
         let began = crate::timing::call_began();
-        self.waiting.fetch_add(1, SeqCst);
         count.fetch_sub(1, Release);
-        let _writers = self.writers.lock().unwrap_or_else(|e| e.into_inner());
+        let _writers = self.writers.lock();
         count.fetch_add(1, SeqCst);
-        self.waiting.fetch_sub(1, Release);
         crate::timing::lock_waited(false, began);
         Shared { lock: self, shard }
     }
 
     /// In the child of a host `fork` made holding the lock for writing:
-    /// forget the parent's other threads' readers, which the child does
-    /// not have.
+    /// forget the parent's other threads' readers, and its threads waiting
+    /// for the writers' mutex, which the child does not have.
     ///
     /// # Safety
     /// Only in a fork's child, whose only thread holds the lock for writing.
-    pub unsafe fn forked_child(&self, _held: &Exclusive<'_, T>) {
+    pub unsafe fn forked_child(&self, held: &Exclusive<'_, T>) {
         for shard in &self.readers {
             shard.0.store(0, SeqCst);
         }
-        self.waiting.store(0, SeqCst);
-        self.writers_waiting.store(0, SeqCst);
+        // SAFETY: the child's only thread holds the mutex, through `held`.
+        unsafe { self.writers.forked_child(&held._writers) };
     }
 }
 
@@ -607,7 +580,6 @@ mod tests {
         let held = lock.lock();
         // As another thread left them when the host forked.
         lock.readers[3].0.store(1, SeqCst);
-        lock.waiting.store(1, SeqCst);
         // SAFETY: standing in for the child: nothing else uses the lock.
         unsafe { lock.forked_child(&held) };
         drop(held);

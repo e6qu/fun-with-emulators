@@ -35,13 +35,40 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 /// (the handlers read it without allocating).
 static DIR: OnceLock<Vec<u8>> = OnceLock::new();
 
-/// A slot's words: its state (generation above, sender or [`BUSY`] or 0
+/// A slot's words: its state (generation above, sender or busy or 0
 /// below), the sender's uid and Linux `si_code`, when it was written
 /// (monotonic nanoseconds), and the value.
 const SLOT: usize = 4;
 
-/// A slot's sender while one fills it in.
-const BUSY: u64 = 0xffff_ffff;
+/// The low word of a slot or queue entry a sender fills in: this bit and
+/// the sender's host pid ([`busy_by`]), so that one killed as it filled
+/// it in is known, and its slot taken back ([`busy_sender_gone`]).
+const BUSY: u64 = 1 << 31;
+
+/// The low word of a slot sender `pid` fills in.
+fn busy_by(pid: u32) -> u64 {
+    BUSY | u64::from(pid)
+}
+
+/// Whether a slot's low word `low` is a sender's filling it in.
+fn is_busy(low: u64) -> bool {
+    low & BUSY != 0
+}
+
+/// Whether the sender filling in a slot whose low word is `low` is gone:
+/// ended as it wrote (the host's own `SIGKILL`: a guest's waits for the
+/// send, [`send`]), it never ends the write, and the slot is free to take
+/// back. Ended is gone or a zombie: `kill(pid, 0)` finds a zombie there.
+/// (One whose pid another process took before any drain looked is not
+/// seen; the next sender's wake brings a drain while it is a zombie.)
+/// Async-signal-safe (errno kept).
+fn busy_sender_gone(low: u64) -> bool {
+    let Some(pid) = HostPid::new((low & !BUSY) as i32) else { return false };
+    let saved = crate::host::last_errno();
+    let gone = !crate::host::probe(pid).exists() || crate::procreg::is_zombie(pid);
+    crate::host::set_errno(saved);
+    gone
+}
 
 /// A sender's note, as a handler takes it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,11 +123,13 @@ fn slots(mb: &[crate::procstore::Word], sig: libc::c_int) -> Option<&[crate::pro
 /// The mailbox's words: a ticket counter, the notes, then the queue.
 const NOTES_AT: usize = 1;
 
-/// Claim the slot whose state word is `w`, seen as `seen`: its next
-/// generation, marked [`BUSY`] until filled in.
-fn claim(w: &crate::procstore::Word, seen: u64) -> Option<u64> {
+/// Claim the slot whose state word is `w`, seen as `seen`, for sender
+/// `me`: its next generation, marked busy ([`busy_by`]) until filled in.
+fn claim(w: &crate::procstore::Word, seen: u64, me: u32) -> Option<u64> {
     let generation = (seen >> 32).wrapping_add(1) & 0xffff_ffff;
-    w.compare_exchange(seen, generation << 32 | BUSY, SeqCst, SeqCst).ok().map(|_| generation)
+    w.compare_exchange(seen, generation << 32 | busy_by(me), SeqCst, SeqCst)
+        .ok()
+        .map(|_| generation)
 }
 
 /// The signal [`note`] was for could not be sent: take the note back, if
@@ -129,7 +158,7 @@ pub fn kill_noted(target: HostPid) -> bool {
     let now = now_ns();
     slots.chunks(SLOT).any(|s| {
         let pid = s[0].load(SeqCst) & 0xffff_ffff;
-        pid != 0 && pid != BUSY && now.saturating_sub(s[2].load(SeqCst)) < FRESH_NS
+        pid != 0 && !is_busy(pid) && now.saturating_sub(s[2].load(SeqCst)) < FRESH_NS
     })
 }
 
@@ -146,13 +175,15 @@ pub fn note_with(target: HostPid, sig: libc::c_int, code: i32, value: u64, uid: 
     let Some(mb) = crate::procstore::mailbox_or_make(target) else { return };
     let Some(slots) = slots(mb, sig) else { return };
     let me = crate::host::pid().get() as u64;
-    // A free slot of the signal's, or the oldest note's.
+    // A free slot of the signal's (or one a sender killed as it wrote
+    // left), or the oldest note's.
     for _ in 0..64 {
         let state = |s: &[crate::procstore::Word]| s[0].load(SeqCst);
-        let pick = slots.chunks(SLOT).find(|s| state(s) & 0xffff_ffff == 0).or_else(|| {
+        let free = |low: u64| low == 0 || is_busy(low) && busy_sender_gone(low);
+        let pick = slots.chunks(SLOT).find(|s| free(state(s) & 0xffff_ffff)).or_else(|| {
             slots
                 .chunks(SLOT)
-                .filter(|s| state(s) & 0xffff_ffff != BUSY)
+                .filter(|s| !is_busy(state(s) & 0xffff_ffff))
                 .min_by_key(|s| s[2].load(SeqCst))
         });
         let Some(s) = pick else {
@@ -160,7 +191,7 @@ pub fn note_with(target: HostPid, sig: libc::c_int, code: i32, value: u64, uid: 
             continue;
         };
         let seen = state(s);
-        let Some(generation) = claim(&s[0], seen) else { continue };
+        let Some(generation) = claim(&s[0], seen, me as u32) else { continue };
         s[1].store(u64::from(uid) | (code as u32 as u64) << 32, SeqCst);
         s[2].store(now_ns(), SeqCst);
         s[3].store(value, SeqCst);
@@ -186,7 +217,7 @@ fn read_note(sig: libc::c_int, clear_if: Option<i32>) -> Option<(Note, u64)> {
             .filter(|&(s, state)| {
                 let pid = state & 0xffff_ffff;
                 pid != 0
-                    && pid != BUSY
+                    && !is_busy(pid)
                     && match clear_if {
                         Some(c) if c != 0 => pid == c as u64,
                         _ => now.saturating_sub(s[2].load(SeqCst)) < FRESH_NS,
@@ -218,7 +249,7 @@ fn read_note(sig: libc::c_int, clear_if: Option<i32>) -> Option<(Note, u64)> {
 /// The queue of signals the host has no equivalent of (Linux's real-time
 /// signals, `SIGSTKFLT`, `SIGPWR`), after the host signals' slots: each
 /// entry's words are its state (the ticket it was queued with above, the
-/// Linux signal or 0 or [`BUSY`] below), the sender's pid and uid, the
+/// Linux signal or 0 or busy ([`busy_by`]) below), the sender's pid and uid, the
 /// `si_code` and thread, and the value. A sender queues one ([`queue`]),
 /// then wakes the target with [`crate::host::WAKE_SIGNAL`], whose handler
 /// takes them all, in the order of their tickets ([`drain`]).
@@ -230,8 +261,8 @@ const ENTRY: usize = 4;
 /// Queue Linux signal `sig`, which the host lacks, for host process
 /// `target`, sent with `code` and `value` (and this process as sender):
 /// a standard one already queued is not queued again, as Linux keeps one;
-/// a full queue refuses a real-time one (`EAGAIN`). The caller wakes the
-/// target.
+/// a full queue refuses a real-time one (`EAGAIN`). The target is woken
+/// to take it ([`send`]).
 pub fn queue(target: HostPid, sig: u64, code: i32, value: u64) -> Result<(), i32> {
     put(target, 0, sig, code, value)
 }
@@ -246,7 +277,7 @@ pub fn queue_from(
     value: u64,
     (pid, uid): (i32, u32),
 ) -> Result<(), i32> {
-    put_from(target, 0, sig, code, value, (pid as u32, uid))
+    send(target, 0, sig, code, value, (pid as u32, uid))
 }
 
 /// [`queue`] for thread `tid` of host process `target`.
@@ -263,7 +294,7 @@ pub fn queue_thread_from(
     value: u64,
     (pid, uid): (i32, u32),
 ) -> Result<(), i32> {
-    put_from(target, tid.get(), sig, code, value, (pid as u32, uid))
+    send(target, tid.get(), sig, code, value, (pid as u32, uid))
 }
 
 /// The mailbox's count of the `SIGCONT`s sent to its process
@@ -441,7 +472,7 @@ pub fn take_job_change(
 /// descriptor ([`request_fd`]): above every signal number.
 const FD_REQUEST: u64 = 0x1_0000;
 
-/// Ask host process `target` (woken by the caller) for its descriptor
+/// Ask host process `target` for its descriptor
 /// `fd`, to be sent to this process's reply socket `token`
 /// ([`fd_reply_socket`]).
 pub fn request_fd(target: HostPid, fd: i32, token: u64) -> Result<(), i32> {
@@ -453,11 +484,12 @@ pub fn request_fd(target: HostPid, fd: i32, token: u64) -> Result<(), i32> {
 const MEM_REQUEST: u64 = 0x1_0001;
 
 /// What a queue entry holds for the note that the receiver has a foster
-/// child ([`foster`]).
+/// child, or that one it takes ended ([`foster`]).
 const FOSTER_NOTE: u64 = 0x1_0002;
 
-/// Tell host process `target` (woken by the caller) that it has a child
-/// made with `CLONE_PARENT` ([`crate::reaper::foster_started`]).
+/// Tell host process `target` that it has a child
+/// made with `CLONE_PARENT` ([`crate::reaper::foster_started`]), or that
+/// one it takes ended ([`crate::reaper::ended_for`]).
 pub fn foster(target: HostPid) -> Result<(), i32> {
     put(target, 0, FOSTER_NOTE, 0, 0)
 }
@@ -466,7 +498,7 @@ pub fn foster(target: HostPid) -> Result<(), i32> {
 /// receiver resource limits ([`limits_set`]).
 const LIMITS_NOTE: u64 = 0x1_0003;
 
-/// Tell host process `target` (woken by the caller) that limits were left
+/// Tell host process `target` that limits were left
 /// in its record for it ([`crate::procreg::limits_left`]).
 pub fn limits_set(target: HostPid) -> Result<(), i32> {
     put(target, 0, LIMITS_NOTE, 0, 0)
@@ -476,6 +508,148 @@ pub fn limits_set(target: HostPid) -> Result<(), i32> {
 /// of reply socket `token` ([`answer_mem`]).
 pub fn request_mem(target: HostPid, token: u64) -> Result<(), i32> {
     put(target, 0, MEM_REQUEST, 0, token)
+}
+
+/// What a queue entry holds for a request for this process's signal sets
+/// ([`request_signals`]).
+const SIGNALS_REQUEST: u64 = 0x1_0004;
+
+/// Ask process `target` for its signal sets, written
+/// into the request object of reply socket `token` ([`answer_signals`]).
+pub fn request_signals(target: HostPid, token: u64) -> Result<(), i32> {
+    put(target, 0, SIGNALS_REQUEST, 0, token)
+}
+
+/// The word of a request's object (memory, signal sets) that the asker
+/// writes as it asks each time: the host's monotonic clock in
+/// nanoseconds, which every process reads alike.
+pub const ASKED_AT: usize = 16;
+
+/// The host's monotonic clock in nanoseconds, as [`ASKED_AT`] holds it.
+/// Async-signal-safe.
+pub fn asked_now() -> u64 {
+    now_ns()
+}
+
+/// The kinds of request this process answers, as [`answer_counts`] names
+/// them: memory and signal sets, timed from their asking, and
+/// descriptors.
+const ANSWER_KINDS: [&str; 3] = ["memory", "signal sets", "descriptors"];
+
+/// Requests from other processes answered by kind ([`ANSWER_KINDS`]), if
+/// `FWE_TIMING` is on: how many, the time from their asking to their
+/// answer in all and the longest; how many were put back while a guest
+/// call held the descriptor numbers; and the longest drain of the
+/// mailbox ([`drain`]).
+static ANSWERS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static ANSWER_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static ANSWER_MAX_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static PUT_BACK: AtomicU64 = AtomicU64::new(0);
+static DRAIN_MAX_NS: AtomicU64 = AtomicU64::new(0);
+
+/// A request of kind `kind` ([`ANSWER_KINDS`]) answered, from object `m`
+/// if it has one (its [`ASKED_AT`] read), counted if `FWE_TIMING` is on.
+/// Async-signal-safe.
+fn answered(kind: usize, m: Option<&[u8]>) {
+    if !crate::timing::on() {
+        return;
+    }
+    ANSWERS[kind].fetch_add(1, SeqCst);
+    if let Some(asked) = m.and_then(|m| m.get(ASKED_AT..ASKED_AT + 8)) {
+        let asked = u64::from_ne_bytes(asked.try_into().unwrap());
+        let ns = now_ns().saturating_sub(asked);
+        ANSWER_NS[kind].fetch_add(ns, SeqCst);
+        ANSWER_MAX_NS[kind].fetch_max(ns, SeqCst);
+    }
+}
+
+/// The requests from other processes this process answered, by kind, and
+/// what held them up, `None` if none was counted.
+pub fn answer_counts() -> Option<String> {
+    let kinds: Vec<String> = ANSWER_KINDS
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| ANSWERS[i].load(SeqCst) > 0)
+        .map(|(i, name)| {
+            let n = ANSWERS[i].load(SeqCst);
+            match (ANSWER_NS.get(i), ANSWER_MAX_NS.get(i)) {
+                (Some(ns), Some(max)) => format!(
+                    "{name} {n} (from their asking {} ms in all, the longest {} us)",
+                    ns.load(SeqCst) / 1_000_000,
+                    max.load(SeqCst) / 1000
+                ),
+                _ => format!("{name} {n}"),
+            }
+        })
+        .collect();
+    (!kinds.is_empty()).then(|| {
+        format!(
+            "requests from other processes answered: {}, put back while the descriptor numbers \
+             were held {}, the longest drain of the mailbox {} us",
+            kinds.join(", "),
+            PUT_BACK.load(SeqCst),
+            DRAIN_MAX_NS.load(SeqCst) / 1000
+        )
+    })
+}
+
+/// A signal-sets request's object, named as a memory request's
+/// ([`mem_name`]): a header (how many threads it has room for, how many
+/// the process has, 1 once answered, and when it was asked for,
+/// [`ASKED_AT`]), the process's sets (pending against it, ignored,
+/// caught), then each thread's in turn (its [`Tid`] number, its pending
+/// set and its mask), each a word.
+pub const SIGNALS_HEADER: usize = 24;
+pub const SIGNALS_PROCESS: usize = 24;
+pub const SIGNALS_THREAD: usize = 24;
+
+/// In the wake handler: write this process's signal sets into process
+/// `caller`'s request `token`'s object, and tell the caller on its reply
+/// socket. Async-signal-safe.
+fn answer_signals(caller: i32, token: u64) {
+    let name = mem_name(caller, token);
+    let saved = crate::host::last_errno();
+    // SAFETY: a NUL-terminated name; the object mapped whole for the
+    // duration, every access within its size.
+    unsafe {
+        let fd = libc::shm_open(name.as_ptr().cast(), libc::O_RDWR, 0 as libc::c_uint);
+        if fd >= 0 {
+            let mut st: libc::stat = std::mem::zeroed();
+            let size = if libc::fstat(fd, &mut st) == 0 { st.st_size as usize } else { 0 };
+            let map = (size >= SIGNALS_HEADER + SIGNALS_PROCESS).then(|| {
+                crate::hostmap::HostMap::file(fd, 0, size, libc::PROT_READ | libc::PROT_WRITE, true)
+            });
+            libc::close(fd);
+            if let Some(Ok(mut map)) = map {
+                let m = map.bytes_mut();
+                let put = |m: &mut [u8], at: usize, v: u64| {
+                    m[at..at + 8].copy_from_slice(&v.to_ne_bytes());
+                };
+                let room = (u32::from_ne_bytes(m[..4].try_into().unwrap()) as usize)
+                    .min((size - SIGNALS_HEADER - SIGNALS_PROCESS) / SIGNALS_THREAD);
+                let (ignored, caught) = crate::signal::dispositions();
+                put(m, SIGNALS_HEADER, crate::thread::shared_pending());
+                put(m, SIGNALS_HEADER + 8, ignored);
+                put(m, SIGNALS_HEADER + 16, caught);
+                let mut n = 0usize;
+                crate::thread::signal_sets(|tid, pending, blocked| {
+                    if n < room {
+                        let at = SIGNALS_HEADER + SIGNALS_PROCESS + n * SIGNALS_THREAD;
+                        put(m, at, tid as u32 as u64);
+                        put(m, at + 8, pending);
+                        put(m, at + 16, blocked);
+                    }
+                    n += 1;
+                });
+                m[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
+                put(m, 8, 1);
+                answered(1, Some(&*m));
+            }
+        }
+    }
+    crate::host::set_errno(saved);
+    // The answer itself is in the object: the caller is only woken.
+    answer_fd(caller, -1, token);
 }
 
 /// The length of a memory request object's name, its NUL included.
@@ -504,11 +678,11 @@ pub fn mem_name(pid: i32, token: u64) -> [u8; MEM_NAME] {
 
 /// A memory request's object: a header (the operation, 0 to read this
 /// process's memory and 1 to write it; the count of ranges; the result,
-/// written by the answer), the ranges (address and length), then the
-/// data. The answer's result is the bytes copied, `-EFAULT` if none could
+/// written by the answer; when it was asked for, [`ASKED_AT`]), the
+/// ranges (address and length), then the data. The answer's result is the bytes copied, `-EFAULT` if none could
 /// be, or [`MEM_RETRY`] when the translation of guest addresses was being
 /// changed.
-pub const MEM_HEADER: usize = 16;
+pub const MEM_HEADER: usize = 24;
 pub const MEM_RETRY: i64 = i64::MIN;
 
 #[cfg(target_os = "macos")]
@@ -594,6 +768,7 @@ fn answer_mem(caller: i32, token: u64) {
                     -i64::from(fwe_abi::errno::EFAULT)
                 };
                 m[8..16].copy_from_slice(&result.to_ne_bytes());
+                answered(0, Some(&*m));
             }
         }
     }
@@ -604,7 +779,31 @@ fn answer_mem(caller: i32, token: u64) {
 
 fn put(target: HostPid, tid: i32, sig: u64, code: i32, value: u64) -> Result<(), i32> {
     let me = (crate::host::pid().get() as u32, crate::creds::real_uid());
-    put_from(target, tid, sig, code, value, me)
+    send(target, tid, sig, code, value, me)
+}
+
+/// Queue a signal (or note, or request) in `target`'s mailbox
+/// ([`put_from`]) and wake `target` to take it, as one step to a guest's
+/// `SIGKILL` of this process ([`crate::host::kill_waits_for`]), as a Linux
+/// `kill` is done before its caller dies: killed between them, the sender would leave an entry half
+/// written, which holds back every later one, or one written that no wake
+/// brings (`verify/tla/Mailbox.tla`). `Err` with `ESRCH` if `target` is
+/// gone by the wake.
+fn send(
+    target: HostPid,
+    tid: i32,
+    sig: u64,
+    code: i32,
+    value: u64,
+    sender: (u32, u32),
+) -> Result<(), i32> {
+    crate::host::kill_waits_for(|| {
+        put_from(target, tid, sig, code, value, sender)?;
+        match crate::host::kill_process(target, crate::host::WAKE_SIGNAL) {
+            0 => Ok(()),
+            r => Err((-r) as i32),
+        }
+    })
 }
 
 /// [`put`] naming host pid `me` and user `uid` as the sender.
@@ -642,9 +841,10 @@ fn put_from(
                 continue;
             }
             let ticket = mb[0].fetch_add(1, SeqCst) & 0xffff_ffff;
-            if e[0].compare_exchange(seen, ticket << 32 | BUSY, SeqCst, SeqCst).is_err() {
+            if e[0].compare_exchange(seen, ticket << 32 | busy_by(me), SeqCst, SeqCst).is_err() {
                 continue;
             }
+            crate::inject::point();
             e[1].store(u64::from(me) | u64::from(uid) << 32, SeqCst);
             e[2].store(code as u32 as u64 | (tid as u32 as u64) << 32, SeqCst);
             e[3].store(value, SeqCst);
@@ -653,6 +853,23 @@ fn put_from(
         }
     }
     Err(fwe_abi::errno::EAGAIN)
+}
+
+/// A request was put back because a guest call held the descriptor
+/// numbers as it came ([`drain`]): the call wakes the process again as it
+/// lets them go ([`numbers_let_go`]).
+static PUT_OFF: AtomicBool = AtomicBool::new(false);
+
+/// A guest call let the descriptor numbers go
+/// ([`crate::fdtable::numbers_held`]): requests put back meanwhile are
+/// answered now, by the wake handler.
+pub(crate) fn numbers_let_go() {
+    // After the numbers' release: a handler that put a request back sees
+    // them free, or this sees its mark.
+    std::sync::atomic::fence(SeqCst);
+    if PUT_OFF.load(SeqCst) && PUT_OFF.swap(false, SeqCst) {
+        crate::host::kill_self(crate::host::WAKE_SIGNAL);
+    }
 }
 
 /// A drain is under way in this process ([`drain`]).
@@ -689,8 +906,12 @@ pub fn drain(mut post: impl FnMut(u64, Note)) {
         if DRAINING.compare_exchange(false, true, SeqCst, SeqCst).is_err() {
             return;
         }
+        let began = crate::timing::on().then(now_ns);
         while AGAIN.swap(false, SeqCst) {
             drain_once(&mut post);
+        }
+        if let Some(began) = began {
+            DRAIN_MAX_NS.fetch_max(now_ns().saturating_sub(began), SeqCst);
         }
         DRAINING.store(false, SeqCst);
         // One asked for after the last look, and before the drain ended,
@@ -722,9 +943,12 @@ fn drain_once(post: &mut impl FnMut(u64, Note)) {
     for (i, e) in q.chunks(ENTRY).enumerate() {
         let state = e[0].load(SeqCst);
         let sig = state & 0xffff_ffff;
-        if sig == BUSY && ticketed(age(state)) {
+        if is_busy(sig) && busy_sender_gone(sig) {
+            // Its sender was killed writing it: it never ends the write.
+            let _ = e[0].compare_exchange(state, state & !0xffff_ffff, SeqCst, SeqCst);
+        } else if is_busy(sig) && ticketed(age(state)) {
             writing = writing.max(age(state));
-        } else if sig != 0 && sig != BUSY && ticketed(age(state)) {
+        } else if sig != 0 && !is_busy(sig) && ticketed(age(state)) {
             queued[n] = (age(state), i, state);
             n += 1;
         }
@@ -743,7 +967,8 @@ fn drain_once(post: &mut impl FnMut(u64, Note)) {
         let (a, b, c) = (e[1].load(SeqCst), e[2].load(SeqCst), e[3].load(SeqCst));
         if sig <= fwe_abi::signal::NSIG {
             let bit = 1u64 << (sig - 1);
-            if held & bit != 0 || !crate::thread::admits(sig, b as u32 as i32, admitted) {
+            if held & bit != 0 || !crate::thread::admits(sig, b as u32 as i32, admitted, held != 0)
+            {
                 held |= bit;
                 continue;
             }
@@ -763,10 +988,39 @@ fn drain_once(post: &mut impl FnMut(u64, Note)) {
             crate::reaper::fostered();
         } else if sig == LIMITS_NOTE {
             crate::procreg::limits_left();
-        } else if sig == MEM_REQUEST {
-            answer_mem(pid, value);
-        } else if sig == FD_REQUEST {
-            answer_fd(pid, code_tid as u32 as i32, value);
+        } else if matches!(sig, MEM_REQUEST | SIGNALS_REQUEST | FD_REQUEST) {
+            // Each answer makes a descriptor of its own at the lowest free
+            // number, which a guest call closing or replacing a number
+            // meanwhile could take for its own: answered only while no
+            // such call is under way, else put back for when the last one
+            // is done ([`numbers_let_go`]).
+            let numbers = crate::fdtable::NUMBERS.try_write();
+            if matches!(numbers, Err(std::sync::TryLockError::WouldBlock)) {
+                let me = crate::host::pid();
+                let sender = (pid as u32, (ids >> 32) as u32);
+                if put_from(me, 0, sig, code_tid as u32 as i32, value, sender).is_ok() {
+                    if crate::timing::on() {
+                        PUT_BACK.fetch_add(1, SeqCst);
+                    }
+                    PUT_OFF.store(true, SeqCst);
+                    // The call let the numbers go before the mark: it saw
+                    // none, so the wake is this handler's to give.
+                    std::sync::atomic::fence(SeqCst);
+                    if crate::fdtable::NUMBERS.try_write().is_ok() {
+                        numbers_let_go();
+                    }
+                }
+                continue;
+            }
+            match sig {
+                MEM_REQUEST => answer_mem(pid, value),
+                SIGNALS_REQUEST => answer_signals(pid, value),
+                _ => {
+                    answer_fd(pid, code_tid as u32 as i32, value);
+                    answered(2, None);
+                }
+            }
+            drop(numbers);
         } else if crate::signal::discarded_by_continue(sig, code_tid as u32 as i32)
             && value < continued(crate::host::pid_now())
         {
@@ -1094,10 +1348,13 @@ mod tests {
             return;
         }
         drain(|_, _| {});
-        queue(me, 34, -1, 7).unwrap();
-        queue(me, 16, 0, 0).unwrap();
-        queue(me, 16, 0, 0).unwrap();
-        queue(me, 34, -1, 8).unwrap();
+        // Queued without the wake (`send`'s), which a test process takes
+        // no handler for: the drains below take them.
+        let sender = (me.get() as u32, crate::creds::real_uid());
+        put_from(me, 0, 34, -1, 7, sender).unwrap();
+        put_from(me, 0, 16, 0, 0, sender).unwrap();
+        put_from(me, 0, 16, 0, 0, sender).unwrap();
+        put_from(me, 0, 34, -1, 8, sender).unwrap();
         let mut got = Vec::new();
         drain(|sig, n| got.push((sig, n.code, n.value, n.pid)));
         let me = me.get();

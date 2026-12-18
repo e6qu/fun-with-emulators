@@ -286,8 +286,8 @@ pub fn publish() {
         return;
     }
     let me = crate::host::pid();
-    // After when the process started: a reader tells its chain from an
-    // earlier process's of the same pid.
+    // Prefixed with the process's start time: a reader tells its chain
+    // from an earlier process's of the same pid.
     let mut b = Vec::new();
     b.extend_from_slice(&crate::procreg::start_time(me).unwrap_or(0).to_ne_bytes());
     for id in chain() {

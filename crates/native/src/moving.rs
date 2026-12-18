@@ -346,11 +346,11 @@ impl Region {
 }
 
 /// Every region of the guest's room but the room's own reservations: the
-/// guest's memory and what fwe made there (places held); and fwe's stubs,
-/// wherever they are (in the host's window too, within a branch's reach
-/// of the code that calls them). Not the rest of the host's window, nor
-/// what the host had mapped before the room was taken (fwe's image, the
-/// shared cache), which the new image has of its own.
+/// guest's memory and what fwe made there (places held, code stubs); and
+/// the signal return's trampoline, in the host's window
+/// ([`fwe_kernel::room::TRAMPOLINE`]). Not the rest of the host's window,
+/// nor what the host had mapped before the room was taken (fwe's image,
+/// the shared cache), which the new image has of its own.
 fn regions() -> Vec<Region> {
     use fwe_kernel::room;
     let top = fwe_kernel::mm::task_size();
@@ -363,9 +363,9 @@ fn regions() -> Vec<Region> {
         }
         at = r.start + r.size;
         let (start, end) = (r.start.max(room::floor()), (r.start + r.size).min(top));
-        // In the host's window, only fwe's stubs: placed within a branch's
-        // reach of the code that calls them.
-        let window = start < room::HOST_END && end > room::TOP;
+        // In the host's window, only the signal return's trampoline, which
+        // carries the tag of fwe's stubs ([`room::TRAMPOLINE`]).
+        let window = room::in_window(start, end - start);
         if start >= end
             || window && r.tag != STUB_TAG
             || r.tag == room::TAG
@@ -995,12 +995,16 @@ fn map_back(regions: &[Region], entries: &[Port]) -> Result<(), String> {
     let entries_len = entries.len();
     let mut entries = entries.iter();
     for r in regions {
-        // The room's taken first; a stub region in the host's window is
-        // mapped only where nothing is.
-        let in_room =
-            !(r.start < fwe_kernel::room::HOST_END && r.start + r.len > fwe_kernel::room::TOP);
+        // The room's taken first; the trampoline, in the host's window, is
+        // mapped only where nothing is (its place, kept free).
+        let in_room = !fwe_kernel::room::in_window(r.start, r.len);
         if in_room && !fwe_kernel::room::claim(r.start, r.len) {
-            return Err(format!("{:#x}+{:#x} is not the room's here", r.start, r.len));
+            return Err(format!(
+                "{:#x}+{:#x} is not the room's here ({})",
+                r.start,
+                r.len,
+                fwe_kernel::room::why_not(r.start, r.len)
+            ));
         }
         let object =
             if r.empty { 0 } else { *entries.next().ok_or("fewer memory entries than regions")? };

@@ -6,10 +6,9 @@
 //! up, and the addresses of the namespaces its links join it to ([`reach`
 //! below](connect_prepare)); a bind to an address the namespace does not
 //! have fails with `EADDRNOTAVAIL`, a connection or a datagram where no
-//! route goes with `ENETUNREACH`. Its ports are the
-//! namespace's: a bind to a port is a bind to an ephemeral port of the
-//! host's loopback, recorded in the namespace's table ([`crate::ns::Net`]),
-//! and addresses are translated through it both ways, so two namespaces
+//! route goes with `ENETUNREACH`. Its ports are the namespace's: a bind to
+//! a port is a bind to an ephemeral port of the host's loopback, recorded
+//! in the namespace's table ([`crate::ns::Net`]), and addresses are translated through it both ways, so two namespaces
 //! can each have their own port 80 and neither is reachable from the host
 //! or another namespace by its number. A bind to the wildcard address is a
 //! bind to the host's loopback. A datagram socket the host gave a port
@@ -1186,8 +1185,8 @@ fn is_loopback(a: &[u8]) -> bool {
 /// Socket `fd`'s own end (of IPv6 if `v6`, reaching IPv4 through the
 /// IPv4-mapped loopback if `mapped`), as it reaches another address than
 /// a loopback one from the namespace whose ports are `own`, from address
-/// `src` its route gives: its address (the one it is bound to, if not a loopback
-/// one or the wildcard), its port in the namespace and the host's. A
+/// `src` its route gives: its address (the one it is bound to, if not a
+/// loopback one or the wildcard), its port in the namespace and the host's. A
 /// socket bound to none is bound now, to a port of the namespace's that is
 /// the host's loopback's (marked with `mark`), under `key` ([`port_key`]).
 fn own_end(

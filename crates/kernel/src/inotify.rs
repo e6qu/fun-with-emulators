@@ -13,12 +13,11 @@
 //! socket bound to a path in fwe's private directory, so a process that
 //! raises an event sends it there, one datagram an event, and reading,
 //! `poll` and `epoll` are the host's own. Beside it, three shared words (a
-//! cell of the process store, [`crate::procstore::cell`])
-//! count the events queued (up to `fs.inotify.max_queued_events`, past
-//! which events are dropped and the reader is given `IN_Q_OVERFLOW` once
-//! it has read the rest), note an overflow, and keep the last event sent,
-//! so an event identical to the one before it is merged with it, as Linux
-//! merges them.
+//! cell of the process store, [`crate::procstore::cell`]) count the events
+//! queued (up to `fs.inotify.max_queued_events`, past which events are
+//! dropped and the reader is given `IN_Q_OVERFLOW` once it has read the
+//! rest), note an overflow, and keep the last event sent, so an event
+//! identical to the one before it is merged with it, as Linux merges them.
 
 use crate::fdmarks::{self, Mark};
 use crate::shared::{Data, Record};
@@ -143,7 +142,7 @@ fn alive(p: Proc) -> bool {
     p == crate::sysvipc::me() || crate::procreg::alive_kept(p)
 }
 
-static REGISTRY: OnceLock<Record<Registry>> = OnceLock::new();
+static REGISTRY: OnceLock<Shared> = OnceLock::new();
 
 /// The count of registries made ([`make_registry`]) this process last
 /// looked for one at and found none: it looks again only once the count
@@ -167,7 +166,7 @@ fn registry_dir() -> Option<Vec<u8>> {
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
-pub fn registry() -> Option<&'static Record<Registry>> {
+pub fn registry() -> Option<&'static Shared> {
     use crate::procstore::{Count, count};
     if let Some(r) = REGISTRY.get() {
         return Some(r);
@@ -181,53 +180,89 @@ pub fn registry() -> Option<&'static Record<Registry>> {
 
 /// [`registry`], joined: some process made it, `made` times so far.
 #[inline(never)]
-fn join_registry(made: u64) -> Option<&'static Record<Registry>> {
+fn join_registry(made: u64) -> Option<&'static Shared> {
     let Some(r) = registry_dir().and_then(|d| Record::join(&d, 0).ok()) else {
         MISSED_AT.store(made, Ordering::Relaxed);
         return None;
     };
-    let _ = REGISTRY.set(r);
+    let _ = REGISTRY.set(Shared(r));
     REGISTRY.get()
 }
 
 /// The registry, made if no process has made it yet.
-pub(crate) fn make_registry() -> Option<&'static Record<Registry>> {
+pub(crate) fn make_registry() -> Option<&'static Shared> {
     use crate::procstore::{Count, count};
     if let Some(r) = registry() {
         return Some(r);
     }
     let r = Record::named("inotify", 0, Registry::default).ok()?;
-    let _ = REGISTRY.set(r);
+    let _ = REGISTRY.set(Shared(r));
     // Every process looks for it from now on, those that missed one too.
     count(Count::Watches).fetch_add(1, Ordering::SeqCst);
     REGISTRY.get()
 }
 
-/// What is watched: the generation of the registry last looked at, and
-/// the events its watches asked for, all of them together.
-static SEEN_GEN: AtomicU64 = AtomicU64::new(u64::MAX);
-static SEEN_EVENTS: AtomicU32 = AtomicU32::new(0);
-
 /// The events any watch of any process asks for, together (none: nothing
-/// is watched). Cheap: a shared word is read, the registry only when it
-/// changed. An event no watch asks for is raised to none, so the work of
-/// finding what a call acts on is left undone for it.
+/// is watched): one word of the store read ([`watched_word`]). An event no
+/// watch asks for is raised to none, so the work of finding what a call
+/// acts on is left undone for it.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn watched_events() -> u32 {
-    let Some(r) = registry() else { return 0 };
-    let g = r.generation();
-    if g == SEEN_GEN.load(Ordering::Relaxed) {
-        return SEEN_EVENTS.load(Ordering::Relaxed);
+    watched_word() as u32
+}
+
+/// The store's word of what the registry holds: its instances in the high
+/// 32 bits, the events its watches ask for, together, in the low ones. A
+/// process reads it without joining the registry (a fork child that ends
+/// looks at nothing more while nothing is watched); every change of the
+/// registry writes it ([`Shared::update_maybe`]).
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
+)]
+fn watched_word() -> u64 {
+    use crate::procstore::{Count, count};
+    count(Count::Watched).load(Ordering::SeqCst)
+}
+
+/// The registry as every process shares it, reached only through this: a
+/// change of it writes the store's word of what it holds
+/// ([`watched_word`]), under its lock, so in the order of the changes, and
+/// no change leaves the word behind.
+pub struct Shared(Record<Registry>);
+
+impl Shared {
+    /// The registry as it is now ([`Record::get`]).
+    pub fn get(&self) -> std::sync::Arc<Registry> {
+        self.0.get()
     }
-    // Every watch's mask has an event in it (`inotify_add_watch` refuses
-    // one without), so the union is none only with no watch at all.
-    let events = r.get().watches.iter().fold(0, |m, w| m | w.mask);
-    SEEN_EVENTS.store(events, Ordering::Relaxed);
-    SEEN_GEN.store(g, Ordering::Relaxed);
-    events
+
+    /// Change the registry with `f` if `f` says it changed it
+    /// ([`Record::update_maybe`]), with the store's word written.
+    pub fn update_maybe<R>(
+        &self,
+        f: impl FnOnce(&mut Registry) -> Result<(R, bool), i32>,
+    ) -> Result<R, i32> {
+        use crate::procstore::{Count, count};
+        self.0.update_maybe(|t| {
+            let (out, changed) = f(t)?;
+            if changed {
+                let events = t.watches.iter().fold(0, |m, w| m | w.mask);
+                let word = (t.instances.len() as u64) << 32 | u64::from(events);
+                count(Count::Watched).store(word, Ordering::SeqCst);
+            }
+            Ok((out, changed))
+        })
+    }
+
+    /// Change the registry with `f` ([`Record::update`]), with the store's
+    /// word written.
+    pub fn update<R>(&self, f: impl FnOnce(&mut Registry) -> Result<R, i32>) -> Result<R, i32> {
+        self.update_maybe(|t| f(t).map(|out| (out, true)))
+    }
 }
 
 /// Whether any file is watched, by any process ([`watched_events`]).
@@ -368,9 +403,11 @@ fn forget(inst: &[u8]) {
     remove_files(inst);
 }
 
+/// [`sender`]'s, held across a fork ([`fork_locks`]).
+static S: Mutex<(i32, i32)> = Mutex::new((-1, 0));
+
 /// Run `f` with this process's socket for sending events.
 fn sender(f: impl FnOnce(i32) -> Result<i32, i32>) -> Result<i32, i32> {
-    static S: Mutex<(i32, i32)> = Mutex::new((-1, 0));
     let mut g = S.lock().unwrap_or_else(|e| e.into_inner());
     let me = crate::host::pid().get();
     if g.0 < 0 || g.1 != me {
@@ -886,10 +923,15 @@ pub fn refused(nr: u64, a: &[u64; 6]) -> Option<i64> {
 /// The process is ending: each open file not open elsewhere in it is
 /// closed (its close raised), and its instances go.
 pub fn exiting() {
-    if watching() {
+    let word = watched_word();
+    if word as u32 != 0 {
         close_all();
     }
-    drop_own(|_| true);
+    // No instance anywhere: none of them is this process's (the registry
+    // is not looked at, as most processes end).
+    if word >> 32 != 0 {
+        drop_own(|_| true);
+    }
 }
 
 /// [`exiting`]: each open file's close raised.
@@ -951,7 +993,7 @@ fn drop_own(which: impl Fn(&[u8]) -> bool) {
 
 /// [`drop_own`], with some of `me`'s instances in `r` that `which` picks.
 #[inline(never)]
-fn drop_found(r: &Record<Registry>, me: Proc, which: impl Fn(&[u8]) -> bool) {
+fn drop_found(r: &Shared, me: Proc, which: impl Fn(&[u8]) -> bool) {
     let gone = r.update_maybe(|t| {
         let gone: Vec<Vec<u8>> = t
             .instances
@@ -1544,6 +1586,11 @@ fn raise_fd(fd: i32, mask: u32) {
     }
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&S]
+}
 #[cfg(test)]
 mod tests {
     use super::*;

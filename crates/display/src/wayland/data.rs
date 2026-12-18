@@ -4,12 +4,13 @@
 //! The selection is a program's (a data source it set, or an X program's
 //! `CLIPBOARD`, which the X window manager bridges: [`super::xwm`]) or the
 //! Mac's (what the Mac's pasteboard held as a program of fwe's last took
-//! the keyboard, [`super::FromUi::Clipboard`]). The program with the keyboard is offered it
-//! whenever it changes, and as it takes the keyboard. A program's
-//! selection is also read at once, in the forms the Mac's pasteboard
-//! takes ([`MAC_FORMS`]), through pipes the compositor's loop reads, and
-//! handed to the window side for the pasteboard ([`ToUi::Clipboard`]); a
-//! program that reads the Mac's is written it from a thread of its own.
+//! the keyboard, [`super::FromUi::Clipboard`]). The program with the
+//! keyboard is offered it whenever it changes, and as it takes the
+//! keyboard. A program's selection is also read at once, in the forms the
+//! Mac's pasteboard takes ([`MAC_FORMS`]), through pipes the compositor's
+//! loop reads, and handed to the window side for the pasteboard
+//! ([`ToUi::Clipboard`]); a program that reads the Mac's is written it
+//! from a thread of its own.
 //! Dragging and dropping is not offered: a drag a program starts is
 //! cancelled at once.
 

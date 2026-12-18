@@ -47,7 +47,7 @@ unsafe extern "C" {
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn kill(pid: c_int, sig: c_int) -> c_int;
     fn getpid() -> c_int;
-    fn usleep(us: u32) -> c_int;
+    fn close(fd: c_int) -> c_int;
     fn _exit(code: c_int) -> !;
     fn syscall(nr: c_long, ...) -> c_long;
     fn pthread_create(
@@ -58,20 +58,44 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-/// The thread [`lock_and_exit`] holds its mutex.
+/// Whether the thread [`lock_and_exit`] holds its mutex.
 static LOCKED: AtomicBool = AtomicBool::new(false);
+/// Whether the main thread, having seen [`LOCKED`], goes on to lock.
+static LOCKING: AtomicBool = AtomicBool::new(false);
 
-/// A thread that locks the mutex at `m`, says so, and ends with the raw
-/// `exit` call (so it is never joined: musl's join waits for its own
-/// `pthread_exit`).
-extern "C" fn lock_and_exit(m: *mut c_void) -> *mut c_void {
-    // SAFETY: the mutex `main` made; ending only this thread.
-    unsafe {
-        pthread_mutex_lock(m.cast());
-        LOCKED.store(true, Ordering::SeqCst);
-        usleep(50_000);
-        syscall(SYS_EXIT, 0 as c_long);
+/// Wait until the thread or process whose `stat` is at `at` sleeps in a
+/// blocking call (state `S`), for up to 10 s; past that, say so and go on.
+fn asleep(at: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let stat = std::fs::read_to_string(at).unwrap_or_else(|e| e.to_string());
+        // The state follows the name, in parentheses.
+        if stat.rsplit_once(") ").and_then(|(_, rest)| rest.get(..1)) == Some("S") {
+            return;
+        }
+        if std::time::Instant::now() > deadline {
+            eprintln!("{at} never shows a wait: {stat:?}");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+/// A thread that locks the mutex at `m`, says so, and once the main thread
+/// waits for it ends with the raw `exit` call (so it is never joined:
+/// musl's join waits for its own `pthread_exit`).
+extern "C" fn lock_and_exit(m: *mut c_void) -> *mut c_void {
+    // SAFETY: the mutex `main` made.
+    unsafe { pthread_mutex_lock(m.cast()) };
+    LOCKED.store(true, Ordering::SeqCst);
+    while !LOCKING.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    // SAFETY: a plain call.
+    let main = unsafe { getpid() };
+    asleep(&format!("/proc/self/task/{main}/stat"));
+    // SAFETY: ending only this thread.
+    unsafe { syscall(SYS_EXIT, 0 as c_long) };
     std::ptr::null_mut()
 }
 
@@ -104,22 +128,32 @@ fn recover(m: *mut Mutex) -> (bool, bool) {
     }
 }
 
-/// A child that locks `m`, says so, and ends by `end` while holding it.
+/// A child that locks `m`, says so, and ends by `end` while holding it,
+/// once this process, told to go on, waits (for the mutex or the child).
 fn child_holding(m: *mut Mutex, end: fn()) -> c_int {
-    let mut fds = [0 as c_int; 2];
-    // SAFETY: a valid out-array; plain calls.
+    let (mut held, mut go) = ([0 as c_int; 2], [0 as c_int; 2]);
+    // SAFETY: valid out-arrays; plain calls; buffers of one byte.
     unsafe {
-        pipe(fds.as_mut_ptr());
+        pipe(held.as_mut_ptr());
+        pipe(go.as_mut_ptr());
+        let parent = getpid();
         let c = fork();
         if c == 0 {
             pthread_mutex_lock(m);
-            write(fds[1], b"x".as_ptr().cast(), 1);
-            usleep(50_000);
+            write(held[1], b"x".as_ptr().cast(), 1);
+            let mut b = [0u8; 1];
+            read(go[0], b.as_mut_ptr().cast(), 1);
+            asleep(&format!("/proc/{parent}/stat"));
             end();
             _exit(1);
         }
         let mut b = [0u8; 1];
-        read(fds[0], b.as_mut_ptr().cast(), 1);
+        read(held[0], b.as_mut_ptr().cast(), 1);
+        // From here to its wait, this process makes no blocking call.
+        write(go[1], b"g".as_ptr().cast(), 1);
+        for fd in held.into_iter().chain(go) {
+            close(fd);
+        }
         c
     }
 }
@@ -155,6 +189,7 @@ fn main() {
     while started && !LOCKED.load(Ordering::SeqCst) {
         std::thread::yield_now();
     }
+    LOCKING.store(true, Ordering::SeqCst);
     let (dead, ok) = recover(m);
     println!("thread holder: started {started}, owner dead {dead}, recovered {ok}");
 }

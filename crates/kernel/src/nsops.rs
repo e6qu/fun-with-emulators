@@ -31,15 +31,15 @@ fn caps_in_new_userns() -> crate::caps::Caps {
     }
 }
 
-/// What a `clone` that makes a process arranges for the child's
-/// namespaces, from before the host `fork` until it is known how it went
-/// ([`Kernel::fork_parent`], [`Kernel::fork_child`]).
 /// A fork under way resets the child's handlers (`CLONE_CLEAR_SIGHAND`):
 /// for the state a VM child is handed ([`crate::Kernel::save_for_fork`]).
 /// Set and cleared under the kernel lock.
 pub(crate) static CLEAR_SIGHAND: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// What a `clone` that makes a process arranges for the child's
+/// namespaces, from before the host `fork` until it is known how it went
+/// ([`Kernel::fork_parent`], [`Kernel::fork_child`]).
 pub struct ForkNs {
     /// The parent's own, while it has the child's for the fork.
     saved: Option<(Arc<crate::mounts::store::Ns>, Namespaces)>,
@@ -90,7 +90,8 @@ impl ForkNs {
     }
 
     /// Whether its parent wrote its record and view for it (and cleared
-    /// what an earlier process of its pid left: [`crate::thread::clear_left_for`]).
+    /// what an earlier process of its pid left:
+    /// [`crate::thread::clear_left_for`]).
     pub fn written(&self) -> bool {
         self.written.get()
     }
@@ -478,6 +479,15 @@ impl<P: Platform> Kernel<P> {
         let dirs = fs.ns_dirs();
         let caps = new_user.then(|| std::mem::replace(&mut self.creds.caps, caps_in_new_userns()));
         let mut inherit = crate::procreg::inherit();
+        // The calling thread's scheduling and nice value, as Linux's child
+        // takes its creator's (the main thread's are the record's).
+        let me = crate::thread::tid();
+        if me != crate::thread::tgid()
+            && let Some(s) = crate::thread::sched_of(me)
+        {
+            (inherit.sched, inherit.nice) =
+                crate::procreg::passed_on(s, crate::thread::nice_of(me));
+        }
         // Its security state: this process's, with its own capabilities,
         // and no tracer named for it.
         inherit.sec = crate::procreg::Security { ptracer: 0, ..self.security() };
@@ -553,7 +563,6 @@ impl<P: Platform> Kernel<P> {
             &t.line,
             &t.inherit,
             &t.dirs,
-            &crate::maps::snapshot(),
             self.fs_opt().map_or(&[], |fs| fs.auxv()),
             from,
             &crate::syscalls::own_limits(),
@@ -595,14 +604,7 @@ impl<P: Platform> Kernel<P> {
         }
         if let Some(c) = forked.filter(|_| t.child_writes.is_none()) {
             // It starts in this process's cgroup, in its namespaces.
-            crate::procreg::forked(
-                c,
-                t.dirs.clone(),
-                &t.line,
-                &t.inherit,
-                crate::maps::snapshot(),
-                t.cgroup.as_deref(),
-            );
+            crate::procreg::forked(c, t.dirs.clone(), &t.line, &t.inherit, t.cgroup.as_deref());
             // It holds this process's session keyring.
         }
         if let Some(c) = forked.filter(|_| t.child_writes.is_some() && !t.written.get()) {
@@ -648,21 +650,10 @@ impl<P: Platform> Kernel<P> {
     fn own_record(&self, t: &ForkNs) {
         let auxv = || self.fs_opt().map(|fs| fs.auxv().to_vec()).unwrap_or_default();
         match &t.child_writes {
-            Some(from) => crate::procreg::own_whole(
-                &t.line,
-                &t.inherit,
-                t.dirs.clone(),
-                crate::maps::forked(),
-                &auxv(),
-                from,
-            ),
-            None => crate::procreg::own_line(
-                &t.line,
-                &t.inherit,
-                t.dirs.clone(),
-                crate::maps::forked(),
-                &auxv(),
-            ),
+            Some(from) => {
+                crate::procreg::own_whole(&t.line, &t.inherit, t.dirs.clone(), &auxv(), from)
+            }
+            None => crate::procreg::own_line(&t.line, &t.inherit, t.dirs.clone(), &auxv()),
         }
     }
 
@@ -695,6 +686,10 @@ impl<P: Platform> Kernel<P> {
         }
         if t.inherit.foster {
             crate::reaper::foster_started(&t.line.0);
+        }
+        // A real-time policy it took from the thread that forked it.
+        if t.inherit.sched.realtime() {
+            crate::thread::forked_sched(&t.inherit.sched);
         }
         if let Some(cg) = &t.cgroup {
             // Where it starts, in case it looks before the parent writes it.

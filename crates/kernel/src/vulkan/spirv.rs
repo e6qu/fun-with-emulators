@@ -502,8 +502,7 @@ fn ids_at(o: u16, n: usize) -> bool {
     }
 }
 
-/// The storage classes of a shader's interface variables, for the
-/// rewrites: what a program's flat inputs are.
+/// The storage classes of a shader's interface variables.
 pub const INPUT: u32 = storageclass::Input;
 pub const OUTPUT: u32 = storageclass::Output;
 /// The decoration of a flat (not interpolated) input or output.

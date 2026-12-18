@@ -959,6 +959,7 @@ pub fn waits(nr: u64) -> bool {
 /// message it sends, MUST NOT wait for this one to let go.
 pub fn blocking(ctx: Result<IpcContext, i32>, nr: u64, a: [u64; 6]) -> i64 {
     use fwe_abi::nr as n;
+    let _call = crate::thread::InCall::begin();
     let ctx = match ctx {
         Ok(c) => c,
         Err(e) => return err(e),
@@ -1003,13 +1004,14 @@ fn huge_segment(flags: u64, creds: &crate::creds::Creds) -> Result<(), i32> {
 
 /// `SHM_LOCK` (`lock`) or `SHM_UNLOCK` of segment `id` in table `t` by a
 /// caller with `creds` and a `RLIMIT_MEMLOCK` of `limit`, in pages of
-/// `page` bytes, as Linux's `shmctl_do_lock`: without `CAP_IPC_LOCK` in the user namespace owning
-/// the IPC namespace, only by the segment's owner or creator, and locking
-/// only with a limit above 0 (`EPERM`). A segment newly locked charges its
-/// pages to the caller's user, whose locked segments need to fit the limit
-/// unless it has `CAP_IPC_LOCK` (`ENOMEM`, `user_shm_lock`); unlocking (or
-/// removing the segment) gives them back. Locking a locked segment, or
-/// unlocking an unlocked one, changes nothing.
+/// `page` bytes, as Linux's `shmctl_do_lock`: without `CAP_IPC_LOCK` in
+/// the user namespace owning the IPC namespace, only by the segment's
+/// owner or creator, and locking only with a limit above 0 (`EPERM`). A
+/// segment newly locked charges its pages to the caller's user, whose
+/// locked segments need to fit the limit unless it has `CAP_IPC_LOCK`
+/// (`ENOMEM`, `user_shm_lock`); unlocking (or removing the segment) gives
+/// them back. Locking a locked segment, or unlocking an unlocked one,
+/// changes nothing.
 fn shm_lock(
     t: &mut Ipc,
     id: i32,

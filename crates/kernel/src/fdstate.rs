@@ -57,9 +57,10 @@ pub fn pipe_max_size() -> u64 {
     crate::sysctl::number(b"fs/pipe-max-size").map_or(1_048_576, |n| n.max(0) as u64)
 }
 
-/// The capacity a new pipe starts with, made by a caller with `CAP_SYS_RESOURCE`
-/// (`privileged`) or without, in the guest's pages of `page` bytes: the
-/// default, or no more pages than `fs.pipe-max-size` holds for one without.
+/// The capacity a new pipe starts with, made by a caller with
+/// `CAP_SYS_RESOURCE` (`privileged`) or without, in the guest's pages of
+/// `page` bytes: the default, or no more pages than `fs.pipe-max-size`
+/// holds for one without.
 pub fn new_pipe_size(privileged: bool, page: u64) -> u64 {
     let max = pipe_max_size();
     let default = default_pipe_size();

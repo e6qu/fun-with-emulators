@@ -424,7 +424,7 @@ fn stack_run(limit_mib: u64, use_mib: u32) -> String {
 }
 
 /// `RLIMIT_STACK` sizes the main thread's stack of the program `execve`
-/// runs: past the 8 MiB fwe's stack once had, and no further.
+/// runs: 20 MiB fit under a 32 MiB limit, 4 MiB do not under 1 MiB.
 fn stack_limit() {
     println!(
         "limit 32 MiB, 20 MiB used: {}; limit 1 MiB, 4 MiB used: {}",
@@ -461,16 +461,22 @@ fn nproc_threads() {
             setrlimit(RLIMIT_NPROC, &Rlimit { cur: least + 10, max: hard });
             let mut stop = [0i32; 2];
             pipe(stop.as_mut_ptr());
+            // Each says it runs before it waits.
+            let (running, ran) = std::sync::mpsc::channel();
             let threads: Vec<_> = (0..2)
                 .map(|_| {
                     let r = stop[0];
+                    let running = running.clone();
                     std::thread::spawn(move || {
+                        let _ = running.send(());
                         let mut b = 0u8;
                         read(r, (&mut b as *mut u8).cast(), 1);
                     })
                 })
                 .collect();
-            usleep(100_000);
+            for _ in 0..2 {
+                let _ = ran.recv();
+            }
             let refused = !forks(least);
             let again = forks(least + 2);
             close(stop[1]);
@@ -981,7 +987,7 @@ fn sender_ids() {
 }
 
 /// `kill(0)` and `kill(-pgid)` from a process of uid 1000, in a group
-/// with root's processes and one of uid 1000: each member it may signal
+/// with root's processes and one of uid 1000: each member it can signal
 /// takes the signal, the others do not, and a group of root's only gives
 /// `EPERM`.
 fn group_kill() {

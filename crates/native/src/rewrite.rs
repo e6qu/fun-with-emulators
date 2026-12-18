@@ -136,9 +136,8 @@ pub struct Patched {
     /// Offsets (from the start of the block) of instructions that are
     /// redirected to stubs.
     pub sites: Vec<(u64, Site)>,
-    /// Count of instructions that name `x18` but are left alone (the `sp`
-    /// writeback and `sp` register-offset load/store forms, and data-processing
-    /// forms with an `sp` operand). Diagnostic only.
+    /// Count of instructions that name `x18` but are left alone (listed in
+    /// [`crate::decode`]). Diagnostic only.
     pub x18_deferred: usize,
     /// Each word that was changed in place or is a site: its offset, what
     /// it was, and whether it was taken for code and known to be code,
@@ -266,8 +265,7 @@ pub fn patch(code: &mut [u8], known: Option<&[(u64, u64)]>) -> Patched {
     // say there is code: as data it is likelier than `svc #0`'s one word.
     let known_code = |i: usize| known.is_some() && is_code[i];
     for (i, word) in code.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        // Words that belong to a literal pool are data, not instructions, and a
-        // constant can encode anything — they are never rewritten.
+        // Literal-pool words are data, never rewritten.
         if data[i] {
             continue;
         }
@@ -1106,9 +1104,6 @@ mod tests {
         assert_eq!(code, words(&[TRAP, TRAP, svc80]));
     }
 
-    /// A system call's stub saves `x30` and `x0` in one store (its only
-    /// one that can fault), calls the gate from its literal and goes back
-    /// past the site; its site is found from its first word.
     #[test]
     fn finds_thread_pointer_accesses() {
         let mut code = words(&[
@@ -1467,13 +1462,12 @@ mod tests {
 
     /// Runs a stub's words from word 0, as the host would but for the
     /// program's instruction (word `skip`) and the call into the gate
-    /// (skipped; the literal load
-    /// of the gate's address gives `x30` a value of its own), up to its
-    /// first branch out or word `stop`, `x18` zeroed before word `zero`
-    /// (the host entering its kernel there): an access through `x18`
-    /// faults then and starts again where [`restart_at`] says. Memory
-    /// other than the TSD's is not modelled. The words reached, in order,
-    /// and the registers and slots there.
+    /// (skipped; the literal load of the gate's address gives `x30` a value
+    /// of its own), up to its first branch out or word `stop`, `x18` zeroed
+    /// before word `zero` (the host entering its kernel there): an access
+    /// through `x18` faults then and starts again where [`restart_at`]
+    /// says. Memory other than the TSD's is not modelled. The words
+    /// reached, in order, and the registers and slots there.
     fn run(
         words: &[u32],
         skip: usize,
@@ -1662,8 +1656,8 @@ mod tests {
     }
 
     /// A data word that happens to decode as a literal load does not make a
-    /// real instruction it "targets" into data (it hid an `x18` use in
-    /// OpenSSL's MD5 from the rewrite).
+    /// real instruction it "targets" into data (OpenSSL's MD5 has one aimed
+    /// at an `x18` use).
     #[test]
     fn literal_lookalikes_in_data_hide_no_code() {
         let mut code = words(&[

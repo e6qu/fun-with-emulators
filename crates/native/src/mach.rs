@@ -31,6 +31,7 @@ pub(crate) const MACH_MSG_OOL_DESCRIPTOR: u32 = 1;
 pub(crate) const MACH_MSG_OOL_PORTS_DESCRIPTOR: u32 = 2;
 
 pub(crate) const VM_FLAGS_FIXED: i32 = 0;
+pub(crate) const VM_FLAGS_ANYWHERE: i32 = 1;
 pub(crate) const VM_FLAGS_OVERWRITE: i32 = 0x4000;
 pub(crate) const VM_INHERIT_COPY: u32 = 1;
 pub(crate) const VM_INHERIT_NONE: u32 = 2;

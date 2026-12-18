@@ -117,11 +117,14 @@ int main(int argc, char **argv) {
         printf("descriptors: before %s, after %s\n", before, after);
     fflush(0);
 
-    /* The driver's thread takes SIGUSR1 a second after the device was
-     * made: this thread, waiting, is to take it. */
+    /* The driver's thread takes SIGUSR1 once the thread that waited for
+     * the device to be idle (this one) waits again: this thread, waiting
+     * in its poll, is to take it. */
     int p[2];
     pipe(p);
     struct pollfd pf = {p[0], POLLIN, 0};
+    u64 idle[1] = {device};
+    vk(FWE_VK_CMD_vkDeviceWaitIdle, idle, 1);
     long began = now_ms();
     int n = poll(&pf, 1, 20000);
     int e = errno;

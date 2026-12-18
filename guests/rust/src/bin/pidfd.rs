@@ -353,7 +353,8 @@ fn main() {
         close(tfd);
 
         // A child's file, taken with pidfd_getfd.
-        let path = CString::new("/tmp/fwe-pidfd-getfd").unwrap();
+        // The host's /tmp, beside other runs of this guest: one of its own.
+        let path = CString::new(format!("/tmp/fwe-pidfd-getfd-{}", getpid())).unwrap();
         let mut report = [0i32; 2];
         pipe(report.as_mut_ptr());
         let (child, go) = {

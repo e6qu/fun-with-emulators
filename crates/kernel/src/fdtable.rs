@@ -178,12 +178,48 @@ pub(crate) fn root_closed(fd: i32) {
 /// without the kernel lock (a received file port's, [`made_aside`]) until
 /// it is out of the guest's range: the call never closes or replaces
 /// fwe's descriptor in its place.
+// fork: held across a fork by `fdtable::hold`, first.
 pub(crate) static NUMBERS: crate::forklock::ForkRwLock<()> = crate::forklock::ForkRwLock::new(());
 
+/// Run `f` (a fork) holding the guest's descriptor numbers whole
+/// ([`NUMBERS`], see [`crate::fork_locked`]), taken before every other
+/// lock a fork holds, as a call that holds the numbers takes the locks of
+/// the descriptors it closes, duplicates or sends under them, some without
+/// the kernel lock (the Vulkan driver's, a shared table's server); let go in the child as a fork's child lets go of a
+/// lock of its parent's ([`crate::forklock::ForkLock::release_in_child`]).
+pub(crate) fn hold<R>(f: impl FnOnce() -> R) -> R {
+    let taken: Box<dyn std::any::Any> =
+        Box::new(NUMBERS.write().unwrap_or_else(|e| e.into_inner()));
+    let parent = crate::host::pid();
+    let r = f();
+    if crate::host::pid() != parent {
+        crate::forklock::ForkLock::release_in_child(&NUMBERS, taken);
+    } else {
+        drop(taken);
+        // The answers a wake handler put off meanwhile.
+        crate::signote::numbers_let_go();
+    }
+    r
+}
+
 /// Hold the guest's descriptor numbers for a call that closes or replaces
-/// one ([`NUMBERS`]).
-pub fn numbers_held() -> std::sync::RwLockReadGuard<'static, ()> {
-    NUMBERS.read().unwrap_or_else(|e| e.into_inner())
+/// one ([`NUMBERS`]). A wake handler's answer to another process, which
+/// makes a descriptor, waits for the call ([`crate::signote`]): it is
+/// given once the numbers are let go.
+pub fn numbers_held() -> NumbersHeld {
+    NumbersHeld(Some(NUMBERS.read().unwrap_or_else(|e| e.into_inner())))
+}
+
+/// The guest's descriptor numbers held ([`numbers_held`]).
+pub struct NumbersHeld(Option<std::sync::RwLockReadGuard<'static, ()>>);
+
+impl Drop for NumbersHeld {
+    fn drop(&mut self) {
+        // Let go first: the answers put off are given by the wake handler,
+        // which takes the numbers for itself.
+        drop(self.0.take());
+        crate::signote::numbers_let_go();
+    }
 }
 
 /// A descriptor of fwe's that `make` makes at the lowest free number, from
@@ -191,8 +227,26 @@ pub fn numbers_held() -> std::sync::RwLockReadGuard<'static, ()> {
 /// received file port), moved out of the guest's range ([`reserve`])
 /// before a guest call can close or replace its number ([`NUMBERS`]).
 pub fn made_aside(make: impl FnOnce() -> i32) -> Result<i32, i32> {
-    let _held = NUMBERS.write().unwrap_or_else(|e| e.into_inner());
+    let _taken = numbers_taken();
     reserve(make())
+}
+
+/// Hold the guest's descriptor numbers whole, for a thread of fwe's that
+/// makes or replaces a descriptor at a number the guest's calls would
+/// otherwise reach ([`NUMBERS`]); as [`numbers_held`], the answers a wake
+/// handler put off meanwhile are given once they are let go.
+pub(crate) fn numbers_taken() -> NumbersTaken {
+    NumbersTaken(Some(NUMBERS.write().unwrap_or_else(|e| e.into_inner())))
+}
+
+/// The guest's descriptor numbers held whole ([`numbers_taken`]).
+pub(crate) struct NumbersTaken(Option<std::sync::RwLockWriteGuard<'static, ()>>);
+
+impl Drop for NumbersTaken {
+    fn drop(&mut self) {
+        drop(self.0.take());
+        crate::signote::numbers_let_go();
+    }
 }
 
 /// Move `fd` into the reserved range, close-on-exec, and return its new

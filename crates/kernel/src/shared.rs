@@ -111,7 +111,7 @@ fn wake_all(word: &AtomicU64) {
 
 /// Sleep up to `slice` while shared word `word` reads `seen`, in a wait of
 /// the guest's own (a blocking call's, a stop), which `/proc` shows.
-pub(crate) fn guest_wait_word(word: &AtomicU64, seen: u64, slice: std::time::Duration) {
+pub fn guest_wait_word(word: &AtomicU64, seen: u64, slice: std::time::Duration) {
     if word.load(Ordering::Acquire) == seen {
         wait_word(word, seen, slice);
     }
@@ -130,7 +130,7 @@ pub(crate) fn busy_wait_word(
 }
 
 /// Wake every process waiting for shared word `word` to change.
-pub(crate) fn wake_word(word: &AtomicU64) {
+pub fn wake_word(word: &AtomicU64) {
     wake_all(word);
 }
 
@@ -143,7 +143,7 @@ pub fn hash(bytes: &[u8]) -> u64 {
 /// name, so a record written by another fwe build is never read as this
 /// one's. Raised whenever a record's encoding, a namespace's initial
 /// contents or the stubs a kept image of prepared code holds change.
-pub const FORMAT: u32 = 75;
+pub const FORMAT: u32 = 82;
 
 /// A number no other call of any process gives: for the names of host
 /// objects of fwe's (a System V segment's memory, an eventfd's counter).
@@ -292,7 +292,12 @@ impl<T: Data> Record<T> {
             return Err(errno::ENOENT);
         }
         let r = Record::with(dir.to_vec(), id, slot);
-        let copy = r.read_current(None).map_err(|_| errno::ENOENT)?;
+        // A read that changes tore each time is made under the lock, where
+        // none is made (as [`Record::open_or_make`] reads).
+        let copy = match r.read_current(None) {
+            Ok(copy) => copy,
+            Err(_) => r.with_lock(|_| r.read_current(None)).map_err(|_| errno::ENOENT)?,
+        };
         *r.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(copy);
         Ok(r)
     }
@@ -304,6 +309,18 @@ impl<T: Data> Record<T> {
 
     fn open_or_make(dir: Vec<u8>, id: u64, initial: impl FnOnce() -> T) -> Result<Record<T>, i32> {
         let r = Record::with(dir.clone(), id, named::find_or_make(&dir));
+        // One made already is read as every reader reads it, without its
+        // lock: a process's first look at a record (the socket filters' on
+        // its first `epoll_wait`, which a zero timeout makes a poll) never
+        // waits for another process's change, or for its holder to get a
+        // CPU back. Only a read that changes tore each time is made under
+        // the lock, where none is made.
+        if r.slot.has_data()
+            && let Ok(copy) = r.read_current(None)
+        {
+            *r.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(copy);
+            return Ok(r);
+        }
         r.with_lock(|held| {
             if r.slot.has_data() {
                 let copy = r.read_current(None)?;
@@ -514,14 +531,29 @@ impl<T: Data> Record<T> {
         {
             return c.data.clone();
         }
-        match self.read_current(cache.as_ref()) {
+        if let Ok(fresh) = self.read_current(cache.as_ref()) {
+            let data = fresh.data.clone();
+            *cache = Some(fresh);
+            return data;
+        }
+        // Torn by changes each time it was read: read under the lock, where
+        // none is made, the copy let go first (a change takes the lock,
+        // then the copy).
+        let held = cache.take();
+        drop(cache);
+        let fresh = self.with_lock(|_| self.read_current(held.as_ref()));
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        match fresh {
             Ok(fresh) => {
                 let data = fresh.data.clone();
                 *cache = Some(fresh);
                 data
             }
-            // Torn by changes each time it was read: the copy as it was.
-            Err(_) => cache.as_ref().map_or_else(|| Arc::new(T::default()), |c| c.data.clone()),
+            Err(_) => {
+                let data = held.as_ref().map_or_else(|| Arc::new(T::default()), |c| c.data.clone());
+                *cache = held;
+                data
+            }
         }
     }
 

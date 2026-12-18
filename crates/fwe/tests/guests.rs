@@ -110,7 +110,7 @@ fn run_vm_bounded_for(mut cmd: Command, limit: Duration) -> Output {
             String::from_utf8_lossy(&out.0.stdout),
             String::from_utf8_lossy(&out.0.stderr)
         );
-        panic!("a process of a VM test outlived it (process group {pgid})");
+        panic!("a process of the guest outlived it (process group {pgid})");
     }
     out.0
 }
@@ -135,8 +135,19 @@ fn run_bounded_for(cmd: Command, input: &[u8], limit: Duration) -> Output {
 /// ([`sample_process`]). They are left running (a daemon the test
 /// goes on using among them).
 fn sample_strays(cmd: &Command, pgid: u32) {
+    sample_group(root_of(cmd).as_deref(), pgid);
+}
+
+/// The root `cmd` (an fwe command) names with `--root`, if any.
+fn root_of(cmd: &Command) -> Option<String> {
     let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-    let root = args.iter().position(|a| a == "--root").and_then(|i| args.get(i + 1));
+    let root = args.iter().position(|a| a == "--root");
+    root.and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// [`sample_strays`] of process group `pgid`, whose guests run under
+/// `root` where it is known.
+fn sample_group(root: Option<&str>, pgid: u32) {
     let Ok(ps) = Command::new("ps").args(["-A", "-o", "pid=,ppid=,pgid=,command="]).output_alone()
     else {
         return;
@@ -172,7 +183,7 @@ fn sample_strays(cmd: &Command, pgid: u32) {
         // that left both (one reparented as its parent ended).
         let ours = *group == pgid as i32
             || descendants.contains(pid)
-            || root.is_some_and(|r| command.contains(r.as_str()));
+            || root.is_some_and(|r| command.contains(r));
         if !ours || !command.contains("fwe") {
             continue;
         }
@@ -186,8 +197,33 @@ fn sample_strays(cmd: &Command, pgid: u32) {
             eprintln!("    host Unix sockets:\n{}", String::from_utf8_lossy(&out.stdout));
         }
     }
-    if let Some(root) = root {
-        print_guest_view(root);
+    // Each process's signal masks and pending signals, threads and
+    // descriptors: the viewer runs in the guest's root, or in one holding
+    // the libc it needs alone.
+    match root {
+        Some(root) => print_guest_view(root),
+        None => {
+            static VIEWS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let libc_root = libc_rootfs(Libc::Musl, &format!("view{n}"));
+            print_guest_view(&libc_root.to_string_lossy());
+            let _ = std::fs::remove_dir_all(&libc_root);
+        }
+    }
+    print_records();
+}
+
+/// fwe's process store as it stands (`fwe --probe records`): each
+/// process's record and entries, a write under way, the locks held.
+fn print_records() {
+    if let Ok(out) =
+        Command::new(env!("CARGO_BIN_EXE_fwe")).args(["--probe", "records"]).output_alone()
+    {
+        eprintln!(
+            "--- fwe's process store:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
 
@@ -234,7 +270,9 @@ fn print_guest_view(root: &str) {
 /// Process `pid` (`command`) sampled: its host threads' stacks, kept in
 /// `target/tmp/samples` for CI to keep, and printed: each thread, with the
 /// innermost frame of its heaviest stack whose line holds `frames` (fwe's
-/// `fwe_`, or a library's prefix for a host program).
+/// `fwe_`, or a library's prefix for a host program), and that stack's
+/// innermost frame of all where it is another (the lock or host call the
+/// thread waits in, called from code inlined into that frame).
 fn sample_process(pid: i32, command: &str, frames: &str) {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("samples");
     let _ = std::fs::create_dir_all(&dir);
@@ -249,21 +287,100 @@ fn sample_process(pid: i32, command: &str, frames: &str) {
         .status_alone();
     eprintln!("--- {pid} {command}");
     let text = std::fs::read_to_string(&file).unwrap_or_default();
-    let mut inner: Option<&str> = None;
-    let flush = |inner: &mut Option<&str>| {
-        if let Some(l) = inner.take() {
-            eprintln!("      {}", l.trim_start_matches([' ', '+', '!', ':', '|']).trim());
+    let short = |l: &str| l.trim_start_matches([' ', '+', '!', ':', '|']).trim().to_string();
+    // A frame's depth: the tree's marks before its count. `sample` lists a
+    // thread's heaviest stack first, a frame below its caller; the first
+    // frame no deeper than the one before begins another stack.
+    let depth = |l: &str| l.len() - l.trim_start_matches([' ', '+', '!', ':', '|']).len();
+    // The thread's innermost `frames` frame not printed yet, the last one
+    // printed, and the innermost frame of all.
+    #[derive(Default)]
+    struct Seen<'a> {
+        inner: Option<&'a str>,
+        shown: Option<&'a str>,
+        leaf: Option<&'a str>,
+    }
+    let flush = |seen: &mut Seen| {
+        if let Some(l) = seen.inner.take() {
+            eprintln!("      {}", short(l));
+            seen.shown = Some(l);
         }
+        if let Some(l) = seen.leaf.take()
+            && seen.shown != Some(l)
+        {
+            eprintln!("      in {}", short(l));
+        }
+        *seen = Seen::default();
     };
+    // The main thread's whole chain of such frames (the call it is in,
+    // through which path), each other thread's innermost.
+    let mut threads = 0;
+    let mut seen = Seen::default();
+    let mut deepest = 0;
+    let mut heaviest_done = false;
     for l in text.lines().take_while(|l| !l.starts_with("Total number in stack")) {
         if l.contains("Thread_") {
-            flush(&mut inner);
+            flush(&mut seen);
+            threads += 1;
+            deepest = depth(l);
+            heaviest_done = false;
             eprintln!("    {}", l.trim());
-        } else if l.contains(frames) {
-            inner = Some(l);
+            continue;
+        }
+        if threads == 0 || heaviest_done || l.trim().is_empty() {
+            continue;
+        }
+        if depth(l) <= deepest {
+            heaviest_done = true;
+            continue;
+        }
+        deepest = depth(l);
+        seen.leaf = Some(l);
+        if l.contains(frames) {
+            if threads == 1 {
+                eprintln!("      {}", short(l));
+                seen.shown = Some(l);
+            } else {
+                seen.inner = Some(l);
+            }
         }
     }
-    flush(&mut inner);
+    flush(&mut seen);
+    signal_state(pid);
+}
+
+/// Each host thread of process `pid` with its blocked and pending host
+/// signals (macOS's `sigset_t`, bit `n - 1` for signal `n`), which neither
+/// `sample` nor `ps` shows: a wake that never lands shows pending. Read by
+/// attaching `lldb` and calling `pthread_sigmask` and `sigpending` on each
+/// thread, each call bounded at 2 s and run on its thread alone; after the
+/// sample, as a call interrupts the thread's wait. Only on CI (`CI` set),
+/// where `sudo` asks for no password and an attach for no permission, and
+/// never where VMs run on the real framework (`FWE_HV_TESTS`): a debugger
+/// stopping a process with a VM alive is not done.
+fn signal_state(pid: i32) {
+    if std::env::var_os("CI").is_none() || std::env::var_os("FWE_HV_TESTS").is_some() {
+        return;
+    }
+    let each = "script [print('      thread %d %s: blocked %#x, pending %#x' % (t.GetIndexID(), \
+        t.GetName() or '', t.GetFrameAtIndex(0).EvaluateExpression('unsigned int m = 0; \
+        (void)pthread_sigmask(1, (void *)0, &m); m', o).GetValueAsUnsigned(), \
+        t.GetFrameAtIndex(0).EvaluateExpression('unsigned int s = 0; (void)sigpending(&s); s', \
+        o).GetValueAsUnsigned())) for t in lldb.process]";
+    let attach = format!("process attach -p {pid}");
+    let mut lldb = Command::new("sudo");
+    lldb.args(["-n", "lldb", "--batch", "-o", attach.as_str()]);
+    lldb.args(["-o", "script o = lldb.SBExpressionOptions()"]);
+    lldb.args(["-o", "script o.SetTimeoutInMicroSeconds(2000000)"]);
+    lldb.args(["-o", "script o.SetTryAllThreads(False)"]);
+    lldb.args(["-o", each, "-o", "process detach"]);
+    let Ok(out) = lldb.output_alone() else { return };
+    eprintln!("    host signals, blocked and pending, by thread:");
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if line.starts_with("      thread ") {
+            eprintln!("{line}");
+        }
+    }
 }
 
 /// Below this share of the host's memory available (macOS's
@@ -273,8 +390,8 @@ fn sample_process(pid: i32, command: &str, frames: &str) {
 const MEMORY_FLOOR: i64 = 20;
 
 /// Above this share of the host's memory wired (percent), likewise: wired
-/// memory is never compressed or paged out, and it grew so before each of
-/// the host panics fwe's data objects once caused.
+/// memory is never compressed or paged out, and a host with this much
+/// wired can panic.
 const WIRED_CEILING: i64 = 50;
 
 /// Why the host is too short of memory to run a guest, if it is.
@@ -334,6 +451,10 @@ fn host_short_of_memory() -> Option<String> {
 fn run_bounded_inner(mut cmd: Command, input: &[u8], limit: Duration, vm: bool) -> (Output, i32) {
     use std::io::{Read, Write};
     use std::os::unix::process::CommandExt;
+    // Longer where CI's stress job runs the tests on loaded CPUs
+    // (`FWE_TIMEOUT_SCALE`): it looks for races, not for speed.
+    let scale = std::env::var("FWE_TIMEOUT_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let limit = limit * scale;
     if let Some(why) = host_short_of_memory() {
         panic!("{why}: not starting {cmd:?}");
     }
@@ -540,6 +661,35 @@ fn run_checked(cmd: &mut Command) {
     );
 }
 
+/// `out` made by `make`, which writes the path it is given: a name of this
+/// process's own beside `out`, which takes `out`'s place once whole. Test
+/// processes run side by side (the stress job runs sixteen at once) and
+/// build the same guests into `target/guests`: written in place, a linker
+/// read an object another process's compiler was still writing, and a
+/// program another process's lld was linking anew was gone (lld removes
+/// its output before it writes it). A rename leaves a reader the whole old
+/// file or the whole new one.
+fn made_whole(out: &Path, make: impl FnOnce(&Path)) {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = out.file_name().expect("a file's path").to_string_lossy();
+    let part = out.with_file_name(format!(".{name}.{}-{n}.part", std::process::id()));
+    make(&part);
+    std::fs::rename(&part, out)
+        .unwrap_or_else(|e| panic!("{} to {}: {e}", part.display(), out.display()));
+}
+
+/// `cmd`, a compiler or linker, run to write `out` (its `-o`), as
+/// [`made_whole`] makes it.
+fn run_to(cmd: &mut Command, out: &Path) {
+    made_whole(out, |part| run_checked(cmd.arg("-o").arg(part)));
+}
+
+/// `contents` written to `path`, as [`made_whole`] makes it.
+fn write_whole(path: &Path, contents: impl AsRef<[u8]>) {
+    made_whole(path, |part| std::fs::write(part, contents).unwrap());
+}
+
 fn rust_lld() -> PathBuf {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let sysroot = Command::new(&rustc).args(["--print", "sysroot"]).output_alone().unwrap();
@@ -559,50 +709,86 @@ fn build_guests() -> &'static Path {
         for name in ASM_GUESTS {
             let src = repo().join("guests/asm").join(format!("{name}.S"));
             let obj = asm.join(format!("{name}.o"));
-            run_checked(
-                Command::new("clang")
-                    .args(["--target=aarch64-linux-gnu", "-c", "-o"])
-                    .arg(&obj)
-                    .arg(&src),
+            run_to(
+                Command::new("clang").args(["--target=aarch64-linux-gnu", "-c"]).arg(&src),
+                &obj,
             );
-            run_checked(
-                Command::new(&lld)
-                    .args(["-flavor", "gnu", "-static", IMAGE_BASE, "-o"])
-                    .arg(asm.join(name))
-                    .arg(&obj),
+            run_to(
+                Command::new(&lld).args(["-flavor", "gnu", "-static", IMAGE_BASE]).arg(&obj),
+                &asm.join(name),
             );
-            run_checked(
-                Command::new(&lld)
-                    .args(["-flavor", "gnu", "-static", "-o"])
-                    .arg(asm.join(format!("{name}-low")))
-                    .arg(&obj),
+            run_to(
+                Command::new(&lld).args(["-flavor", "gnu", "-static"]).arg(&obj),
+                &asm.join(format!("{name}-low")),
             );
-            run_checked(
+            run_to(
                 Command::new(&lld)
-                    .args(["-flavor", "gnu", "-pie", "--no-dynamic-linker", "-o"])
-                    .arg(asm.join(format!("{name}-pie")))
+                    .args(["-flavor", "gnu", "-pie", "--no-dynamic-linker"])
                     .arg(&obj),
+                &asm.join(format!("{name}-pie")),
             );
         }
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut build = Command::new(cargo);
-        build
-            .args(["build", "--release", "--manifest-path"])
-            .arg(repo().join("guests/rust/Cargo.toml"))
-            .arg("--target-dir")
-            .arg(out.join("rust"))
-            // Cargo reads guests/rust/.cargo/config.toml from the working
-            // directory.
-            .current_dir(repo().join("guests/rust"));
-        // Without the outer build's flags or target settings.
-        for (key, _) in std::env::vars() {
-            if key.starts_with("CARGO_") || key == "RUSTFLAGS" || key == "RUSTC_WRAPPER" {
-                build.env_remove(key);
-            }
-        }
-        run_checked(&mut build);
+        cargo_guests(&out.join("rust"), None);
         out
     })
+}
+
+/// Build the Rust guests into target directory `dir` (with `rustflags`
+/// for the config's flags, if given), and give the directory their
+/// programs are run from: one beside `dir` that only this writes, each
+/// program in it taking its place whole ([`made_whole`]). Cargo writes
+/// `release/` anew even where nothing changed (it removes a program and
+/// links it again), so a test process running a guest from there found
+/// it gone as another process's build ran. Builds and the copies they
+/// make are one at a time, under a lock on a file beside `dir`.
+fn cargo_guests(dir: &Path, rustflags: Option<&str>) -> PathBuf {
+    use std::os::fd::AsRawFd;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.with_extension("lock"))
+        .unwrap();
+    // SAFETY: a lock on a file this process holds open, let go as it closes.
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let mut build = Command::new(cargo);
+    build
+        .args(["build", "--release", "--manifest-path"])
+        .arg(repo().join("guests/rust/Cargo.toml"))
+        .arg("--target-dir")
+        .arg(dir)
+        // Cargo reads guests/rust/.cargo/config.toml from the working
+        // directory.
+        .current_dir(repo().join("guests/rust"));
+    // Without the outer build's flags or target settings.
+    for (key, _) in std::env::vars() {
+        if key.starts_with("CARGO_") || key == "RUSTFLAGS" || key == "RUSTC_WRAPPER" {
+            build.env_remove(key);
+        }
+    }
+    if let Some(flags) = rustflags {
+        build.env("RUSTFLAGS", flags);
+    }
+    run_checked(&mut build);
+    let built = dir.join("aarch64-unknown-linux-musl/release");
+    let bin = dir.with_extension("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for src in std::fs::read_dir(repo().join("guests/rust/src/bin")).unwrap() {
+        let src = src.unwrap().path();
+        let name = src.file_stem().expect("a guest's source").to_owned();
+        let program = std::fs::read(built.join(&name)).unwrap();
+        let to = bin.join(&name);
+        if std::fs::read(&to).ok().as_ref() != Some(&program) {
+            made_whole(&to, |part| {
+                std::fs::write(part, &program).unwrap();
+                std::fs::set_permissions(part, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                    .unwrap();
+            });
+        }
+    }
+    drop(lock);
+    bin
 }
 
 fn asm_guest(name: &str) -> PathBuf {
@@ -610,7 +796,7 @@ fn asm_guest(name: &str) -> PathBuf {
 }
 
 fn rust_guest(name: &str) -> PathBuf {
-    build_guests().join("rust/aarch64-unknown-linux-musl/release").join(name)
+    build_guests().join("rust.bin").join(name)
 }
 
 fn fwe(program: &Path, args: &[&str]) -> Output {
@@ -718,16 +904,14 @@ fn build_asm_as(name: &str, bin_name: &str, link_args: &[&str]) -> PathBuf {
     let out = out_dir().join("asm");
     std::fs::create_dir_all(&out).unwrap();
     let obj = out.join(format!("{bin_name}.o"));
-    run_checked(
+    run_to(
         Command::new("clang")
-            .args(["--target=aarch64-linux-gnu", "-c", "-o"])
-            .arg(&obj)
+            .args(["--target=aarch64-linux-gnu", "-c"])
             .arg(repo().join("guests/asm").join(format!("{name}.S"))),
+        &obj,
     );
     let bin = out.join(bin_name);
-    let mut cmd = Command::new(rust_lld());
-    cmd.args(["-flavor", "gnu"]).args(link_args).arg("-o").arg(&bin).arg(&obj);
-    run_checked(&mut cmd);
+    run_to(Command::new(rust_lld()).args(["-flavor", "gnu"]).args(link_args).arg(&obj), &bin);
     bin
 }
 
@@ -813,7 +997,7 @@ fn build_c_now(name: &str, libc: Libc, crt: bool, pie: bool, debug: bool) -> Pat
         tag.push_str("-g");
     }
     let obj = out.join(format!("{name}-{tag}.o"));
-    run_checked(
+    run_to(
         Command::new("clang")
             .args(if debug { &["-O0", "-g"][..] } else { &["-O2"][..] })
             .args([
@@ -822,10 +1006,9 @@ fn build_c_now(name: &str, libc: Libc, crt: bool, pie: bool, debug: bool) -> Pat
                 if pie { "-fPIC" } else { "-fno-pic" },
                 "-ffreestanding",
                 "-c",
-                "-o",
             ])
-            .arg(&obj)
             .arg(repo().join("guests/c").join(format!("{name}.c"))),
+        &obj,
     );
     let bin = out.join(format!("{name}-{tag}"));
     link_c(&obj, &bin, libc, crt, pie);
@@ -850,7 +1033,7 @@ fn link_c_with(obj: &Path, bin: &Path, libc: Libc, crt: bool, pie: bool, options
     cmd.arg(&interp);
     // A run-time search path so the glibc linker finds libc.so.6 in the
     // rootfs's /lib; harmless for musl, whose interpreter is the libc itself.
-    cmd.args(["-rpath=/lib", "-o"]).arg(bin);
+    cmd.arg("-rpath=/lib");
     if crt {
         cmd.arg(lib.join("Scrt1.o")).arg(lib.join("crti.o"));
     }
@@ -864,7 +1047,7 @@ fn link_c_with(obj: &Path, bin: &Path, libc: Libc, crt: bool, pie: bool, options
         }
         cmd.arg(lib.join("crtn.o"));
     }
-    run_checked(&mut cmd);
+    run_to(&mut cmd, bin);
 }
 
 /// `guests/c/smallpages.c`, linked for 4 KiB pages (its segments aligned
@@ -876,12 +1059,12 @@ fn build_small_pages() -> PathBuf {
             let out = out_dir().join("c");
             std::fs::create_dir_all(&out).unwrap();
             let obj = out.join("smallpages.o");
-            run_checked(
+            run_to(
                 Command::new("clang")
                     .args(["-O2", "--target=aarch64-linux-gnu", "-fno-stack-protector", "-fPIC"])
-                    .args(["-ffreestanding", "-c", "-o"])
-                    .arg(&obj)
+                    .args(["-ffreestanding", "-c"])
                     .arg(repo().join("guests/c/smallpages.c")),
+                &obj,
             );
             let bin = out.join("smallpages");
             let options = ["-z", "max-page-size=4096", "-z", "common-page-size=4096"];
@@ -904,7 +1087,7 @@ fn build_lowlinked(relocs: bool) -> PathBuf {
     let out = out_dir().join("c");
     std::fs::create_dir_all(&out).unwrap();
     let obj = out.join("lowlinked.o");
-    run_checked(
+    run_to(
         Command::new("clang")
             .args([
                 "-O2",
@@ -914,10 +1097,9 @@ fn build_lowlinked(relocs: bool) -> PathBuf {
                 "-ffreestanding",
                 "-mcmodel=large",
                 "-c",
-                "-o",
             ])
-            .arg(&obj)
             .arg(repo().join("guests/c/lowlinked.c")),
+        &obj,
     );
     let bin = out.join(if relocs { "lowlinked-relocs" } else { "lowlinked" });
     let mut cmd = Command::new(rust_lld());
@@ -925,8 +1107,7 @@ fn build_lowlinked(relocs: bool) -> PathBuf {
     if relocs {
         cmd.arg("--emit-relocs");
     }
-    cmd.arg("-o").arg(&bin).arg(&obj);
-    run_checked(&mut cmd);
+    run_to(cmd.arg(&obj), &bin);
     built.push((relocs, bin.clone()));
     bin
 }
@@ -1029,8 +1210,7 @@ fn reads_synthetic_proc() {
 
 /// epoll: a guest registers a pipe's read end for EPOLLIN, writes a byte, and
 /// `epoll_pwait` returns exactly one event carrying EPOLLIN and the registered
-/// data word. Exercises the kqueue translation on macOS and passthrough on
-/// Linux end to end.
+/// data word (the kqueue translation).
 #[test]
 fn epoll_round_trip() {
     for name in ["epolltest", "epolltest-pie"] {
@@ -1040,8 +1220,8 @@ fn epoll_round_trip() {
 
 /// eventfd: a guest registers a non-blocking eventfd in epoll, confirms it is
 /// not ready at count 0, writes 5, sees epoll report it readable with the
-/// registered data, and reads the counter back as 5. Covers the pipe-backed
-/// counter emulation on macOS and passthrough on Linux.
+/// registered data, and reads the counter back as 5 (the pipe-backed
+/// counter).
 #[test]
 fn eventfd_through_epoll() {
     for name in ["eventfdtest", "eventfdtest-pie"] {
@@ -1050,8 +1230,7 @@ fn eventfd_through_epoll() {
 }
 
 /// timerfd: a guest arms a one-shot timer, blocks in `read`, and gets at least
-/// one expiration. Covers the kqueue-timer emulation on macOS and passthrough
-/// on Linux.
+/// one expiration (the kqueue timer).
 #[test]
 fn timerfd_fires() {
     for name in ["timerfdtest", "timerfdtest-pie"] {
@@ -1060,8 +1239,8 @@ fn timerfd_fires() {
 }
 
 /// sockets: a guest creates a connected AF_UNIX stream pair with `socketpair`
-/// and passes a message through it, exercising the socket syscall path end to
-/// end (socketpair on macOS applies the type flags and translates the family).
+/// and passes a message through it (fwe applies the type flags and
+/// translates the family).
 #[test]
 fn socketpair_message() {
     for name in ["socketpairtest", "socketpairtest-pie"] {
@@ -1070,7 +1249,7 @@ fn socketpair_message() {
 }
 
 /// synthetic directory listing: a guest opens `/proc` and finds the `cpuinfo`
-/// entry via `getdents64`, exercising the synthetic directory fd.
+/// entry via `getdents64`.
 #[test]
 fn lists_proc_directory() {
     for name in ["procdir", "procdir-pie"] {
@@ -1088,8 +1267,7 @@ fn virtual_credentials() {
 }
 
 /// signalfd: a guest blocks SIGUSR1, creates a signalfd for it, raises it, and
-/// reads the queued `signalfd_siginfo` back, exercising the virtual-signal to
-/// signalfd path end to end.
+/// reads the queued `signalfd_siginfo` back.
 #[test]
 fn signalfd_delivers() {
     for name in ["signalfdtest", "signalfdtest-pie"] {
@@ -1098,8 +1276,7 @@ fn signalfd_delivers() {
 }
 
 /// job control: a forked child starts a new session with `setsid` and confirms
-/// `getsid(0)` and `getpgid(0)` agree, exercising the session/process-group
-/// syscalls end to end.
+/// `getsid(0)` and `getpgid(0)` agree.
 #[test]
 fn session_and_process_groups() {
     for name in ["jobctl", "jobctl-pie"] {
@@ -1140,8 +1317,8 @@ fn pty_master_reads_what_a_hung_up_slave_left() {
 }
 
 /// fork and wait: a guest forks, the child exits 7, and the parent reaps it
-/// and exits with the child's decoded `WEXITSTATUS` — so a passing run (7)
-/// confirms the whole fork/exit/wait path and the Linux status encoding.
+/// and exits with the child's decoded `WEXITSTATUS` (7), which takes the
+/// Linux status encoding.
 #[test]
 fn fork_and_wait() {
     for name in ["forktest", "forktest-pie"] {
@@ -1198,7 +1375,7 @@ fn signal_handler_runs() {
 }
 
 /// The dynamic loader: a PIE executable names an interpreter via PT_INTERP;
-/// fwe loads the interpreter (from the rootfs) and hand control to it
+/// fwe loads the interpreter (from the rootfs) and hands control to it
 /// with AT_ENTRY pointing at the executable, which the interpreter jumps to.
 #[test]
 fn dynamic_loader_hands_off_to_interpreter() {
@@ -1225,10 +1402,11 @@ fn dynamic_loader_hands_off_to_interpreter() {
 /// call, a blocking call interrupted by a handler with `SA_RESTART`, a signal
 /// landing in the code, a tracer's view of a call made from it, a null
 /// check's fault seen at its instruction and resumed at a continuation, a
-/// `brk` seen at its instruction and stepped past, code patched and run, code copied and run, return
-/// addresses that are the code's own, threads running code another thread
-/// patches, threads writing data in a page of code they run, W^X toggling, a fork child running and changing code; and the
-/// program's memory reads back as it wrote it.
+/// `brk` seen at its instruction and stepped past, code patched and run,
+/// code copied and run, return addresses that are the code's own, threads
+/// running code another thread patches, threads writing data in a page of
+/// code they run, W^X toggling, a fork child running and changing code;
+/// and the program's memory reads back as it wrote it.
 #[test]
 fn jit_code_runs_as_the_program_wrote_it() {
     let prog = build_c("jitlab", Libc::Musl, true, true);
@@ -1243,7 +1421,7 @@ fn jit_code_runs_as_the_program_wrote_it() {
          restart: 1 j, the handler saw the call\n\
          signal: seen in the code\n\
          tracer: pc in the code\n\
-         fault: seen at the load, 77\nbrk: at its instruction 1000 of 1000, 500500\npatch: 1000 of 1000\ncopy: 90 30583\n\
+         fault: seen at the load, 77\nzero load: the literal read\nbrk: at its instruction 1000 of 1000, 500500\npatch: 1000 of 1000\ncopy: 90 30583\n\
          x16 and x17 across a call: changed in 0 of 1000\n\
          return address: the code's own\nthreads: ok\nwriters: ok\nw^x: 90 2\nread into code's page: 5 6 hello, then 5\ntwo views: 1 2 3\nfile code: getpid matches, memory as written\nbl out: 1001000\nx16 and x17 into the code: 1000 of 1000\nexecute only: 4\ndiscarded: 7, then 0, then 9\nmemory: as written\n\
          fork: child ok, parent 1\n"
@@ -1263,7 +1441,9 @@ fn x18_instructions_of_a_real_binary_compute_as_with_another_register() {
     let out = out_dir().join("x18forms");
     std::fs::create_dir_all(&out).unwrap();
     let src = out.join("x18forms.c");
-    run_checked(Command::new("python3").arg(repo().join("tools/x18forms/gen.py")).arg(&src));
+    made_whole(&src, |part| {
+        run_checked(Command::new("python3").arg(repo().join("tools/x18forms/gen.py")).arg(part))
+    });
     let prog = build_old_c(&src, "x18forms", &["-std=gnu11"]);
     let root = libc_rootfs(Libc::Musl, "x18forms");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
@@ -1838,18 +2018,17 @@ fn ioccc_source(path: &str) -> PathBuf {
 fn build_old_c(src: &Path, name: &str, flags: &[&str]) -> PathBuf {
     let out = out_dir().join("ioccc");
     std::fs::create_dir_all(out.join("include")).unwrap();
-    std::fs::write(
-        out.join("include/stdio.h"),
+    write_whole(
+        &out.join("include/stdio.h"),
         "typedef unsigned long size_t;\ntypedef struct _IO_FILE FILE;\n\
          extern FILE *const stdin, *const stdout, *const stderr;\n#define EOF (-1)\n\
          #define NULL ((void *)0)\nint printf(const char *, ...);\n\
          int fprintf(FILE *, const char *, ...);\nint sprintf(char *, const char *, ...);\n\
          int puts(const char *);\nint putchar(int);\nint getchar(void);\n\
          int fputs(const char *, FILE *);\nint fputc(int, FILE *);\nint fflush(FILE *);\n",
-    )
-    .unwrap();
+    );
     let obj = out.join(format!("{name}.o"));
-    run_checked(
+    run_to(
         Command::new("clang")
             .args(["-O2", "--target=aarch64-linux-gnu", "-fno-stack-protector", "-fPIC", "-w"])
             .args([
@@ -1864,9 +2043,8 @@ fn build_old_c(src: &Path, name: &str, flags: &[&str]) -> PathBuf {
             .arg(out.join("include"))
             .args(flags)
             .arg("-c")
-            .arg("-o")
-            .arg(&obj)
             .arg(src),
+        &obj,
     );
     let bin = out.join(name);
     link_c(&obj, &bin, Libc::Musl, true, true);
@@ -1910,7 +2088,7 @@ fn ioccc_winners_run_as_their_authors_say() {
                 return n;
             }
             src = out.join(format!("{name}-{n}.c"));
-            std::fs::write(&src, printed).unwrap();
+            write_whole(&src, printed);
         }
         panic!("{name}: no program of {most} printed the first again");
     };
@@ -1918,13 +2096,13 @@ fn ioccc_winners_run_as_their_authors_say() {
     // aku again: the cycle is aku's.
     let aku = out.join("dhyang-aku.c");
     let dhyang = build_old_c(&ioccc_source("2000/dhyang/dhyang.c"), "dhyang", &["-std=gnu99"]);
-    std::fs::write(&aku, old_c_runs(&root, &dhyang, "dhyang")).unwrap();
+    write_whole(&aku, old_c_runs(&root, &dhyang, "dhyang"));
     assert_eq!(cycle(aku, "aku", &["-std=gnu99"], 4), 3, "dhyang's cycle");
     // endoh2 (an "undead parrot") prints the first of ten parrots, each
     // printing the next, the tenth printing the first.
     let first = out.join("endoh2-parrot.c");
     let endoh2 = build_old_c(&ioccc_source("2018/endoh2/prog.c"), "endoh2", &["-std=gnu17"]);
-    std::fs::write(&first, old_c_runs(&root, &endoh2, "endoh2")).unwrap();
+    write_whole(&first, old_c_runs(&root, &endoh2, "endoh2"));
     assert_eq!(cycle(first, "parrot", &["-std=gnu17"], 12), 10, "endoh2's cycle");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -1984,10 +2162,10 @@ fn jit_code_survives_signals_faults_and_writes() {
 }
 
 /// Real dynamic linking, minimal case: a PIE with its own `_start` that calls
-/// `write` and `_exit` resolved from a genuine musl shared libc. This drives
-/// the real musl dynamic linker end to end — it maps and self-relocates,
-/// applies this program's jump-slot relocations against libc, sets up the
-/// thread pointer, and transfers control — with no C runtime in the way.
+/// `write` and `_exit` resolved from a genuine musl shared libc: musl's
+/// dynamic linker maps and relocates itself, applies this program's
+/// jump-slot relocations against libc, sets up the thread pointer and
+/// transfers control, with no C runtime in the way.
 #[test]
 fn dynamic_min_resolves_libc_symbols() {
     let prog = build_c_dynamic("dynmin", Libc::Musl, false);
@@ -2010,20 +2188,20 @@ fn a_library_longer_than_a_branch_gets_its_stubs() {
     let out = out_dir().join("c");
     std::fs::create_dir_all(&out).unwrap();
     let obj = out.join("bigcode-lib.o");
-    run_checked(
+    run_to(
         Command::new("clang")
-            .args(["--target=aarch64-linux-gnu", "-c", "-o"])
-            .arg(&obj)
+            .args(["--target=aarch64-linux-gnu", "-c"])
             .arg(repo().join("guests/asm/bigcode.S")),
+        &obj,
     );
     let root = libc_rootfs(Libc::Musl, "bigcode");
     // Loaded first, below it: 140 MiB taken.
     let fill_obj = out.join("bigfill.o");
-    run_checked(
+    run_to(
         Command::new("clang")
-            .args(["--target=aarch64-linux-gnu", "-c", "-o"])
-            .arg(&fill_obj)
+            .args(["--target=aarch64-linux-gnu", "-c"])
             .arg(repo().join("guests/asm/bigfill.S")),
+        &fill_obj,
     );
     let fill = root.join("lib/libbigfill.so");
     run_checked(
@@ -2040,20 +2218,18 @@ fn a_library_longer_than_a_branch_gets_its_stubs() {
             .arg(&obj),
     );
     let main = out.join("bigcode-main.o");
-    run_checked(
+    run_to(
         Command::new("clang")
-            .args(["--target=aarch64-linux-gnu", "-O2", "-fPIC", "-ffreestanding", "-c", "-o"])
-            .arg(&main)
+            .args(["--target=aarch64-linux-gnu", "-O2", "-fPIC", "-ffreestanding", "-c"])
             .arg(repo().join("guests/c/bigcode.c")),
+        &main,
     );
     let musl = Libc::Musl.lib_dir();
     let prog = out.join("bigcode");
-    run_checked(
+    run_to(
         Command::new(rust_lld())
             .args(["-flavor", "gnu", "-pie", "-rpath=/lib"])
             .arg(format!("--dynamic-linker={}", Libc::Musl.interp()))
-            .arg("-o")
-            .arg(&prog)
             .arg(musl.join("Scrt1.o"))
             .arg(musl.join("crti.o"))
             .arg(&main)
@@ -2061,6 +2237,7 @@ fn a_library_longer_than_a_branch_gets_its_stubs() {
             .arg(&lib)
             .arg(Libc::Musl.libc_so())
             .arg(musl.join("crtn.o")),
+        &prog,
     );
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
     cmd.arg("--strace").arg("--root").arg(&root).arg(&prog);
@@ -2225,16 +2402,21 @@ fn a_process_that_stops_itself_is_always_continued() {
 /// thread stands still, `/proc` shows `T`, each stop and continue is
 /// reported once to `wait` and told with `SIGCHLD` (none with
 /// `SA_NOCLDSTOP`), a storm of them is all reported, and `SIGKILL` ends a
-/// stopped child at once.
+/// stopped child at once. fwe's notes (its failed calls, each wait and its
+/// wakes, each signal posted and delivered) are shown should it fail.
 #[test]
 fn a_stop_halts_every_thread_and_is_told_to_the_parent() {
     for libc in [Libc::Musl, Libc::Glibc] {
         let prog = build_c_dynamic("jobstop", libc, true);
         let root = libc_rootfs(libc, "jobstop");
+        let trace = root.with_extension("trace");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
         cmd.arg("--root").arg(&root).arg(&prog);
         let out = run_bounded(cmd);
-        let err = String::from_utf8_lossy(&out.stderr);
+        let notes = std::fs::read_to_string(&trace).unwrap_or_default();
+        let _ = std::fs::remove_file(&trace);
+        let err = format!("{}\n--- fwe's notes:\n{notes}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(
             stdout(&out),
             "stop: reported 1, threads still 1, state T; continue: reported 1, threads on 1\n\
@@ -2248,9 +2430,6 @@ fn a_stop_halts_every_thread_and_is_told_to_the_parent() {
     }
 }
 
-/// A program run on a pty of the test's, as a terminal runs it: in a
-/// session of its own with the pty as its controlling terminal. What it
-/// writes is read as it comes, and keys are typed into it.
 /// The threads of host process `pid`, each with its stack, as lldb reads
 /// them (as root, where `sudo` asks no password: CI's runners), for a
 /// failure's report.
@@ -2266,20 +2445,23 @@ fn host_stacks(pid: u32) -> String {
     format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr))
 }
 
-/// Wait (up to 30 s) until process `pid` of fwe's, run in `root`, sleeps
-/// in a blocking call, as its `/proc/<pid>/stat` says (state `S`), read by
-/// the root's `cat`.
-fn waits_in_a_call(root: &Path, pid: u32) {
+/// Wait (up to 30 s) until process `pid` of fwe's, running program
+/// `name`, sleeps in a blocking call, as its `/proc/<pid>/stat` says (state
+/// `S`), read by the vendored Debian `cat`.
+fn waits_in_a_call(pid: u32, name: &str) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-        cmd.arg("--root").arg(root).arg(root.join("bin/cat")).arg(format!("/proc/{pid}/stat"));
-        cmd.env_clear().env("LD_LIBRARY_PATH", "/lib");
+        cmd.arg("--root").arg(debian_root()).arg(debian_bin("cat"));
+        cmd.arg(format!("/proc/{pid}/stat")).env_clear().env("LD_LIBRARY_PATH", "/lib");
         let out = run_bounded(cmd);
         let stat = stdout(&out);
         // The state follows the name, in parentheses.
-        let state = stat.rsplit_once(") ").and_then(|(_, rest)| rest.get(..1));
-        if state == Some("S") {
+        let (named, state) = match stat.rsplit_once(") ") {
+            Some((before, rest)) => (before.ends_with(&format!("({name}")), rest.get(..1)),
+            None => (false, None),
+        };
+        if named && state == Some("S") {
             return;
         }
         assert!(
@@ -2291,6 +2473,9 @@ fn waits_in_a_call(root: &Path, pid: u32) {
     }
 }
 
+/// A program run on a pty of the test's, as a terminal runs it: in a
+/// session of its own with the pty as its controlling terminal. What it
+/// writes is read as it comes, and keys are typed into it.
 struct OnAPty {
     master: std::fs::File,
     child: std::process::Child,
@@ -2378,6 +2563,28 @@ impl OnAPty {
         self.master.write_all(keys).unwrap();
     }
 
+    /// Wait (up to 30 s) until a process group other than the program's
+    /// own is the terminal's foreground, as the master tells it: that
+    /// group's id, its leader's pid (a job's, given the terminal).
+    fn job_in_front(&self) -> u32 {
+        use std::os::fd::AsRawFd;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            // SAFETY: plain host call on the master, which this owns.
+            let pg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+            assert!(pg >= 0, "the pty's foreground: {}", std::io::Error::last_os_error());
+            if pg > 0 && pg as u32 != self.child.id() {
+                return pg as u32;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no job in front of the program; the pty showed:\n{}",
+                self.seen
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// How the program ended, within 30 s; what it writes meanwhile is
     /// read, as a terminal does (macOS's last close of a pty's slave waits
     /// until its output has been read, so a process that leaves output
@@ -2432,18 +2639,20 @@ fn ctrl_c_ends_the_foreground_job() {
             let mut pty = OnAPty::start(cmd);
             for job in ["fork", "exec"] {
                 pty.expect(&format!("ready {job}"));
-                std::thread::sleep(Duration::from_millis(200));
+                // The job sleeps in its pause, SIGINT at its default.
+                waits_in_a_call(pty.job_in_front(), "ctrlc");
                 pty.type_keys(b"\x03");
                 pty.expect(&format!("{job}: "));
                 pty.expect("\n");
             }
             pty.expect("prompt\r\n");
-            std::thread::sleep(Duration::from_millis(200));
+            // The shell sleeps in its read at the prompt.
+            waits_in_a_call(pty.child.id(), "ctrlc");
             pty.type_keys(b"\x03");
             pty.expect("prompt: ");
             let st = pty.ended();
             pty.expect("ours ");
-            std::thread::sleep(Duration::from_millis(100));
+            pty.expect("\n");
             // The terminal echoes each Ctrl-C as `^C`.
             let seen = pty.seen.replace("\r\n", "\n").replace("^C", "");
             let lines: Vec<&str> = seen.lines().filter(|l| l.contains(": ")).collect();
@@ -2463,7 +2672,8 @@ fn ctrl_c_ends_the_foreground_job() {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
         cmd.arg("--root").arg(&root).arg(&prog).arg("wait");
         let mut pty = OnAPty::start(cmd);
-        std::thread::sleep(Duration::from_millis(500));
+        // It sleeps in its pause.
+        waits_in_a_call(pty.child.id(), "ctrlc");
         pty.type_keys(b"\x03");
         let st = pty.ended();
         assert_eq!(
@@ -2502,14 +2712,19 @@ fn c_guest_prints(name: &str, args: &[&str], want: &str) {
 /// [`c_guest_prints`], with fwe's notes (`--strace=failures`) kept and
 /// shown when the output is not `want`.
 fn c_guest_prints_traced(name: &str, args: &[&str], want: &str) {
-    let prog = build_c_dynamic(name, Libc::Glibc, true);
-    let tag = [name_suffix(Libc::Glibc), name, "traced"]
+    c_guest_prints_traced_on(Libc::Glibc, name, args, want);
+}
+
+/// [`c_guest_prints_traced`] on the C library `libc`.
+fn c_guest_prints_traced_on(libc: Libc, name: &str, args: &[&str], want: &str) {
+    let prog = build_c_dynamic(name, libc, true);
+    let tag = [name_suffix(libc), name, "traced"]
         .iter()
         .chain(args)
         .copied()
         .collect::<Vec<_>>()
         .join("-");
-    let root = libc_rootfs(Libc::Glibc, &tag);
+    let root = libc_rootfs(libc, &tag);
     let trace = root.with_extension("trace");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
     cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
@@ -2611,21 +2826,26 @@ fn a_userlands_session_is_a_linux_login() {
 /// A process's signal sets in its `status`, and a thread's in its own, as
 /// Linux lists them: what is pending against the main thread and against
 /// the process, each thread's mask, and what the process ignores and
-/// catches (`guests/c/statussigs.c`).
+/// catches; read by the process itself, and by its parent from the
+/// child's `/proc/<pid>` (`guests/c/statussigs.c`).
 #[test]
 fn status_lists_each_threads_signal_sets() {
     // Linux's sets: SIGUSR1 (bit 9) raised at the main thread, SIGTERM
     // (bit 14) sent to the process, both blocked by both threads, the
     // thread blocking SIGHUP (bit 0) too; SIGPIPE (bit 12) ignored and
     // SIGUSR2 (bit 11) caught.
+    let process = "SigPnd: 0000000000000200 ShdPnd: 0000000000004000 SigBlk: 0000000000004200 \
+                   SigIgn: 0000000000001000 SigCgt: 0000000000000800";
+    let thread = "SigPnd: 0000000000000000 ShdPnd: 0000000000004000 SigBlk: 0000000000004201 \
+                  SigIgn: 0000000000001000 SigCgt: 0000000000000800";
     c_guest_prints_on(
         Libc::Musl,
         "statussigs",
         &[],
-        "process: SigPnd: 0000000000000200 ShdPnd: 0000000000004000 SigBlk: 0000000000004200 \
-         SigIgn: 0000000000001000 SigCgt: 0000000000000800\n\
-         thread: SigPnd: 0000000000000000 ShdPnd: 0000000000004000 SigBlk: 0000000000004201 \
-         SigIgn: 0000000000001000 SigCgt: 0000000000000800\n",
+        &format!(
+            "another process: {process}\nits thread: {thread}\n\
+             process: {process}\nthread: {thread}\n"
+        ),
     );
 }
 
@@ -2933,7 +3153,7 @@ fn code_copied_from_the_program_runs_as_built() {
 /// that is not a descriptor fetches none (`guests/c/sharedfiles.c`).
 #[test]
 fn processes_share_a_descriptor_table() {
-    c_guest_prints_on(
+    c_guest_prints_traced_on(
         Libc::Musl,
         "sharedfiles",
         &[],
@@ -2947,6 +3167,46 @@ fn processes_share_a_descriptor_table() {
          close-on-exec the table's: 1\n\
          the exec'd child read it: 7\n\
          opened by one that ended: 1\n",
+    );
+}
+
+/// Scheduling policies are each thread's, as on Linux: one a thread sets
+/// is its own, not the main thread's; another thread sets it by its tid;
+/// the threads and fork children it makes take it, but a fork child once it
+/// asked to reset on fork. A real-time thread's host thread is real-time
+/// work for the host too, which fwe's notes say, and the host never refuses
+/// (`guests/c/schedthreads.c`).
+#[test]
+fn scheduling_policies_are_each_threads() {
+    let prog = build_c_dynamic("schedthreads", Libc::Glibc, true);
+    let root = libc_rootfs(Libc::Glibc, "schedthreads");
+    let trace = root.with_extension("trace");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    cmd.arg("--root").arg(&root).arg(&prog);
+    let out = run_bounded(cmd);
+    let report = std::fs::read_to_string(&trace).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_file(&trace);
+    assert_eq!(
+        stdout(&out),
+        "the thread set FIFO 10: 0, its policy 1, priority 10\n\
+         the main thread's policy: 0; the thread's, by its tid: 1\n\
+         the main thread sets the thread's RR 5: 0\n\
+         set by the main thread: policy 2, priority 5\n\
+         its new thread's policy: 2\n\
+         its fork child's policy: 2\n\
+         reset on fork: its fork child's policy 0\n\
+         back to an ordinary one: 0, policy 0\n\
+         the main thread's policy at the end: 0\n",
+        "{}\n--- fwe's notes:\n{report}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let realtime = report.matches("the host schedules it as real-time work").count();
+    assert!(
+        realtime >= 4 && !report.contains("refused to schedule"),
+        "the host's real-time threads, in fwe's notes:\n{report}"
     );
 }
 
@@ -3010,8 +3270,8 @@ fn proc_pid_files_are_timed_at_the_process_start() {
 /// `vm.mmap_min_addr` is the lowest address a mapping can be at: natively
 /// 4 GiB, which macOS reserves on arm64. A fixed mapping below it is
 /// refused to a process without `CAP_SYS_RAWIO` and a hint below it not
-/// taken (`guests/c/mmapmin.c`), so gVisor's
-/// Sentry places its programs' memory where fwe can map it. To root, a
+/// taken (`guests/c/mmapmin.c`), so gVisor's Sentry places its programs'
+/// memory where fwe can map it. To root, a
 /// place there asked for with `MAP_FIXED_NOREPLACE` is mapped (Linux) or
 /// taken (`EEXIST`, natively), as LTP's `munmap04` expects as it looks for
 /// room.
@@ -3240,7 +3500,7 @@ fn a_process_shown_sleeping_in_a_semaphore_wait_is_counted() {
 /// taking the child or its files with it.
 #[test]
 fn cgroups_made_and_removed_side_by_side() {
-    c_guest_prints("cgrouprace", &[], "failed steps: 0\n");
+    c_guest_prints_traced("cgrouprace", &[], "failed steps: 0\n");
 }
 
 /// A signal for a process whose main thread blocks it is taken by another
@@ -3338,6 +3598,14 @@ fn a_parent_death_fault_signal_reaches_its_handler() {
     }
 }
 
+/// Two POSIX timers of one standard signal are each taken, with its own
+/// value, as Linux queues each timer's signal entry of its own (merged
+/// into the first's pending, the second would wait for it for good).
+#[test]
+fn two_timers_of_one_standard_signal_both_fire() {
+    c_guest_prints("timers2", &[], "first timer: taken\nsecond timer: taken\n");
+}
+
 /// A pipe several processes' epoll sets watch with `EPOLLEXCLUSIVE` wakes
 /// exactly one of them for each byte written, as LTP's `epoll_wait16`
 /// checks.
@@ -3384,9 +3652,9 @@ fn a_listening_socket_handed_to_a_program_takes_connections() {
     drop(listener);
     // SAFETY: the copy made above, closed once.
     unsafe { libc::close(fd) };
-    // A client, as an X client is: connected, its request written in two
+    // A client, as an X client is: connected (into the listener's queue,
+    // which the program holds from its start), its request written in two
     // parts, the answer awaited.
-    std::thread::sleep(Duration::from_millis(500));
     let mut client = match std::os::unix::net::UnixStream::connect(&path) {
         Ok(c) => c,
         Err(e) => {
@@ -3528,8 +3796,7 @@ fn a_link_to_a_file_fwe_makes_up_is_followed() {
 /// (guests/c/execkeep.c): an epoll set and its duplicate, a timerfd that
 /// expired meanwhile, an eventfd's count, a signalfd with its blocked
 /// signal pending, a file of `/proc` as it read when opened; loaded in
-/// place, and with a
-/// second thread alive, so fwe re-executes itself. The environment is the
+/// place, and with a second thread alive, so fwe re-executes itself. The environment is the
 /// one `execve` gave, without the entry the new fwe starts under. Linux
 /// prints the same.
 #[test]
@@ -3734,8 +4001,7 @@ fn datagrams_tell_where_they_were_sent() {
 /// (`BPF_ABS`); and a netlink socket's.
 #[test]
 fn socket_filters_are_linuxs() {
-    c_guest_prints_on(
-        Libc::Glibc,
+    c_guest_prints_traced(
         "sockfilter",
         &[],
         "options: short -22, none 0, detach none -2, attached 0, count 4, too small -22, \
@@ -4003,10 +4269,9 @@ fn timerfd_keeps_its_clock_and_schedule() {
 }
 
 /// Real dynamic linking, full startup: a normal `main` linked through musl's
-/// crt objects, using the heap and buffered stdio from the shared libc. Covers
-/// the complete path — `ld-musl` self-relocation, `crt` `_start`,
-/// `__libc_start_main`, `main`, then `malloc`/`printf` — against a genuine
-/// musl build, the way a real dynamically linked program starts.
+/// crt objects, using the heap and buffered stdio from the shared libc:
+/// `ld-musl` relocating itself, `crt` `_start`, `__libc_start_main`, `main`,
+/// then `malloc`/`printf`, as a dynamically linked program starts.
 #[test]
 fn dynamic_hello_runs_through_musl_startup() {
     let prog = build_c_dynamic("dynhello", Libc::Musl, true);
@@ -4023,7 +4288,7 @@ fn dynamic_hello_runs_through_musl_startup() {
 /// Real glibc dynamic linking, minimal case: a PIE with its own `_start`
 /// calling only `_exit` (a plain syscall wrapper, so no thread-control-block
 /// setup is needed). glibc's dynamic linker is a separate object from the
-/// shared libc, so this drives the path musl never did: load `ld-linux`, have
+/// shared libc, so this takes a path musl does not: load `ld-linux`, have
 /// it map `libc.so.6` itself at run time (translated through the section-aware
 /// `mmap` path, since libc.so.6's code segment also holds its symbol and
 /// string tables), resolve `_exit`, and hand off. The trace names where it
@@ -4044,10 +4309,6 @@ fn dynamic_glibc_exit_maps_shared_libc() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Real glibc dynamic linking, full startup: a normal `main` linked through
-/// glibc's crt objects, using the heap and buffered stdio from the shared
-/// libc. Covers the complete path — `ld-linux` maps and relocates `libc.so.6`,
-/// crt `_start`, `__libc_start_main` (thread-control-block and TLS setup),
 /// Code prepared once is mapped from its prepared image the next time, in
 /// the same root (the files unchanged): the program and its dynamic linker,
 /// which fwe loads, and glibc, which the dynamic linker maps; and the
@@ -4091,8 +4352,11 @@ fn code_runs_from_its_prepared_image_the_next_time() {
     );
 }
 
-/// `main`, then `malloc`/`printf` — against a genuine glibc, the way a Debian
-/// program starts.
+/// Real glibc dynamic linking, full startup: a normal `main` linked through
+/// glibc's crt objects, using the heap and buffered stdio from the shared
+/// libc: `ld-linux` maps and relocates `libc.so.6`, crt `_start`,
+/// `__libc_start_main` (thread-control-block and TLS setup), `main`, then
+/// `malloc`/`printf`, as a Debian program starts.
 #[test]
 fn dynamic_glibc_hello_runs_through_libc_startup() {
     let prog = build_c_dynamic("dynhello", Libc::Glibc, true);
@@ -4121,6 +4385,29 @@ fn hv_vm_option_runs_a_pie_in_the_vm() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("hypervisor backend: exe entry"), "not in the VM: {err}");
     }
+}
+
+/// In the VM, the guest's address space ends at fwe's code page (its
+/// exception vectors): a `munmap` reaching past the guest's last page
+/// takes that page and leaves fwe's, so the calls after it return.
+#[test]
+fn hv_a_munmap_past_the_guests_last_page_leaves_fwes() {
+    let prog = build_c_dynamic("vmtop", Libc::Musl, true);
+    let root = libc_rootfs(Libc::Musl, "vm-top");
+    let Some(mut cmd) = hv_command() else { return };
+    cmd.arg("--vm").arg("--root").arg(&root).arg(&prog);
+    let out = run_hv(cmd, "vmtop --vm");
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stdout(&out),
+        "the guest's last page: mapped, holds 7\n\
+         munmap past it: 0\n\
+         calls after it: pid read\n\
+         the guest's last page: free again\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0));
 }
 
 /// In the VM, processes made with `CLONE_FILES` share one descriptor
@@ -4337,9 +4624,8 @@ fn hv_mmap_takes_a_free_hint() {
 }
 
 /// Real Debian coreutils: unmodified glibc programs from a Debian rootfs run
-/// and produce correct output. These are genuine distribution binaries, not
-/// built here — the whole chain (glibc dynamic linking, process startup, file
-/// and terminal syscalls, exit status) has to work for them to behave.
+/// and produce correct output, which takes glibc dynamic linking, process
+/// startup, file and terminal calls and the exit status.
 #[test]
 fn debian_coreutils_true_and_false_exit_status() {
     assert_eq!(run_debian("true", &[], &[]).status.code(), Some(0));
@@ -4400,10 +4686,9 @@ fn debian_coreutils_ls_lists_directory() {
     assert_eq!(out.status.code(), Some(0));
 }
 
-/// Real Debian bash (run with `-c`, non-interactively): the shell itself, a
-/// large glibc program linked against libtinfo. It has to start up, parse, and
-/// run builtins, arithmetic and loops in the shell process — covering far more
-/// of libc than the coreutils programs do.
+/// Real Debian bash (run with `-c`, non-interactively), a large glibc
+/// program linked against libtinfo: it starts up, parses, and runs
+/// builtins, arithmetic and loops in the shell process.
 #[test]
 fn debian_bash_runs_a_command() {
     let out = run_debian("bash", &["-c", "echo hello world"], &[]);
@@ -4411,11 +4696,11 @@ fn debian_bash_runs_a_command() {
     assert_eq!(out.status.code(), Some(0));
 }
 
-/// Debian's git, the first of M2's target programs, driven by Debian's bash
-/// inside the guest: a repository is created, committed to on two branches,
-/// merged, stashed, rebased, searched (`git grep` compiles its pattern with
-/// PCRE2's JIT, so code written to writable and executable memory runs),
-/// blamed, packed with `gc` and cloned over `file://` (through `/bin/sh` and
+/// Debian's git, driven by Debian's bash inside the guest: a repository is
+/// created, committed to on two branches, merged, stashed, rebased,
+/// searched (`git grep` compiles its pattern with PCRE2's JIT, so code
+/// written to writable and executable memory runs), blamed, packed with
+/// `gc` and cloned over `file://` (through `/bin/sh` and
 /// `git-upload-pack`). Every object name is fixed by the dates, and each
 /// matches what git on the host makes of the same steps.
 #[test]
@@ -4662,11 +4947,12 @@ $[0]|10
 $[1][0]|20
 "#;
 
-/// Debian's SQLite, the first of M2's databases: a write-ahead-logged
+/// Debian's SQLite: a write-ahead-logged
 /// database (its index shared between processes through a `MAP_SHARED`
 /// mapping) with three processes inserting at once under `fcntl` locks,
 /// then full-text search, a recursive query, JSON, an integrity check and
-/// the schema.
+/// the schema. The writers log SQLite's own account of an error (its
+/// extended code, the host call that failed) to standard error.
 #[test]
 fn debian_sqlite_runs_a_database() {
     let _workload = workload();
@@ -4684,7 +4970,7 @@ insert into docs values ('the quick brown fox'), ('lazy dogs sleep'), ('quick th
 SQL
         for w in 1 2 3; do
             (for i in $(seq 1 8); do
-                sqlite3 -cmd '.timeout 10000' db "insert into kv(v) values ('w$w-$i')"
+                sqlite3 -cmd '.timeout 10000' -cmd '.log stderr' db "insert into kv(v) values ('w$w-$i')"
             done) &
         done
         wait
@@ -4731,6 +5017,19 @@ fn fetch_cache() -> PathBuf {
 /// gave back, whole or not, is unpacked again.
 fn unpacked_roots() -> PathBuf {
     repo().join("target/fetched-roots")
+}
+
+/// Held while this process makes cached root `root` (or adds to it):
+/// test processes run side by side, and two that find it unmade would
+/// unpack into it at once. A lock on a file beside it, released when the
+/// file is dropped; the root is looked at again once it is held.
+fn making(root: &Path) -> std::fs::File {
+    let parent = root.parent().expect("a root in a directory");
+    std::fs::create_dir_all(parent).unwrap();
+    let name = root.file_name().expect("a root's name").to_string_lossy();
+    let lock = std::fs::File::create(parent.join(format!(".{name}.lock"))).unwrap();
+    lock.lock().unwrap();
+    lock
 }
 
 /// `root` made an empty directory, whatever was there: its read-only
@@ -4839,6 +5138,7 @@ fn fetched_system(manifest_name: &str) -> PathBuf {
     let (list, _) = manifest(manifest_name);
     let roots = unpacked_roots();
     let root = roots.join(format!("root-{manifest_name}"));
+    let _other_processes = making(&root);
     if completed(&root).as_deref() == Some(list.as_str()) {
         return root;
     }
@@ -4892,6 +5192,7 @@ fn alpine_root(manifest_name: &str) -> PathBuf {
     // unpacked again.
     let list = format!("{list}\nunpacked with the archive's modes\n");
     let root = unpacked_roots().join(format!("alpine-root-{manifest_name}"));
+    let _other_processes = making(&root);
     if completed(&root).as_deref() == Some(list.as_str()) {
         return root;
     }
@@ -4947,8 +5248,6 @@ fn mark_completed(root: &Path, list: &str) {
     assert_eq!(rc, 0, "marking {} whole: {}", root.display(), std::io::Error::last_os_error());
 }
 
-/// The minirootfs of an Alpine manifest: the standard `alpine` image's
-/// root filesystem, for a container to run.
 /// The Alpine release of manifest `manifest_name`'s minirootfs: in full
 /// (`3.24.4`), and the image's tag (`alpine:3.24`).
 fn alpine_release(manifest_name: &str) -> (String, String) {
@@ -4959,6 +5258,8 @@ fn alpine_release(manifest_name: &str) -> (String, String) {
     (full.to_string(), format!("alpine:{}", minor.join(".")))
 }
 
+/// The minirootfs of an Alpine manifest: the standard `alpine` image's
+/// root filesystem, for a container to run.
 fn alpine_image(manifest_name: &str) -> PathBuf {
     fetched_alpine(manifest_name)
         .into_iter()
@@ -5042,9 +5343,9 @@ fn pulled_and_run(image: &str, sh: &str, script: &str) -> Output {
 
 /// Alpine's and Debian's images, pulled from Docker Hub (`fwe --pull`) and
 /// run with `--root`: their shells and package tools (`apk add` fetching
-/// and installing a package), the owners and
-/// set-ID modes an unprivileged unpacking loses kept, and `su` (set-ID)
-/// running a command as another user. Only where `FWE_PULL_TESTS` is set
+/// and installing a package), the owners and set-ID modes an unprivileged
+/// unpacking loses kept, and `su` (set-ID) running a command as another
+/// user. Only where `FWE_PULL_TESTS` is set
 /// (CI): the images' programs are downloaded.
 #[test]
 fn pulled_images_run() {
@@ -5135,9 +5436,9 @@ fn pulling_again_updates_the_root() {
 
 /// The user guide's tested recipes (`docs/user-guide.md`), run as written:
 /// each block marked `<!-- tested: NAME -->` runs in `bash` on the host,
-/// in order, sharing a home directory, with `fwe` on the `PATH`, and passes if it prints what the
-/// `text` block after it shows. Only where `FWE_PULL_TESTS` is set (CI): they
-/// pull images and run their programs.
+/// in order, sharing a home directory, with `fwe` on the `PATH`, and passes
+/// if it prints what the `text` block after it shows. Only where
+/// `FWE_PULL_TESTS` is set (CI): they pull images and run their programs.
 #[test]
 fn user_guide_recipes() {
     if !fetched_program_tests("FWE_PULL_TESTS") {
@@ -5293,19 +5594,45 @@ impl SoundServer {
     /// and a second after, recorded from its monitor as 16-bit stereo at
     /// 44.1 kHz.
     fn recorded(&self, play: impl FnOnce()) -> Recording {
+        let raw = self.record();
+        play();
+        std::thread::sleep(Duration::from_secs(1));
+        self.stop(&raw)
+    }
+
+    /// The frames of sound its sink plays from now until more than `sound`
+    /// of them are recorded (as [`SoundServer::recorded`] records them), or
+    /// for `most` at most.
+    fn recorded_until(&self, sound: u64, most: Duration) -> Recording {
+        let raw = self.record();
+        let began = Instant::now();
+        // The recording's file, read as it is written (a frame written in
+        // part is left out).
+        while began.elapsed() < most
+            && Recording::of(&std::fs::read(&raw).unwrap_or_default()).sound <= sound
+        {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.stop(&raw)
+    }
+
+    /// A recording begun, into the file named.
+    fn record(&self) -> PathBuf {
         let raw = std::env::temp_dir().join(format!(
             "fwe-sound-{}-{}.raw",
             self.test,
             std::process::id()
         ));
-        let raw_name = raw.display();
-        assert_eq!(self.command(&format!("record {raw_name} 44100 2")), "ok\n");
-        play();
-        std::thread::sleep(Duration::from_secs(1));
-        let stopped = self.command(&format!("stop {raw_name}"));
+        assert_eq!(self.command(&format!("record {} 44100 2", raw.display())), "ok\n");
+        raw
+    }
+
+    /// Recording `raw` ([`SoundServer::record`]) stopped: what it holds.
+    fn stop(&self, raw: &Path) -> Recording {
+        let stopped = self.command(&format!("stop {}", raw.display()));
         assert!(stopped.starts_with("ok "), "{stopped}");
-        let rec = Recording::of(&std::fs::read(&raw).unwrap());
-        let _ = std::fs::remove_file(&raw);
+        let rec = Recording::of(&std::fs::read(raw).unwrap());
+        let _ = std::fs::remove_file(raw);
         rec
     }
 }
@@ -5345,12 +5672,111 @@ fn tone_wav(secs: u32, silence_ms: u32) -> Vec<u8> {
     w
 }
 
+/// Run `f` beside two host threads that sleep 2 ms at a time, noting
+/// each wake 20 ms or more late: the time it woke, by the UTC wall clock
+/// PipeWire's log is stamped in, which thread, and how late. One is at
+/// the QoS fwe gives the threads that run guest code (user-interactive):
+/// a guest thread late when it is too was held up by the host, not by
+/// fwe. The other is a real-time thread (Mach's time-constraint policy,
+/// a 2 ms period, as the host's own sound threads run): whether one is on
+/// time where the first is not.
+fn with_host_stalls<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    static STOP: AtomicBool = AtomicBool::new(false);
+    STOP.store(false, SeqCst);
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(qos: u32, relative: i32) -> i32;
+        fn mach_thread_self() -> u32;
+        fn thread_policy_set(thread: u32, flavor: u32, policy: *const u32, count: u32) -> i32;
+        fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
+    }
+    fn sleeper(
+        name: &'static str,
+        setup: fn() -> Result<(), String>,
+    ) -> std::thread::JoinHandle<Vec<String>> {
+        std::thread::spawn(move || {
+            if let Err(e) = setup() {
+                return vec![format!("{name}: {e}")];
+            }
+            let mut late = Vec::new();
+            while !STOP.load(SeqCst) {
+                let before = Instant::now();
+                std::thread::sleep(Duration::from_millis(2));
+                let over = before.elapsed().saturating_sub(Duration::from_millis(2));
+                if over >= Duration::from_millis(20) {
+                    let t = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default();
+                    let s = t.as_secs() % 86_400;
+                    late.push(format!(
+                        "{:02}:{:02}:{:02}.{:06} {name} {} ms late",
+                        s / 3600,
+                        s / 60 % 60,
+                        s % 60,
+                        t.subsec_micros(),
+                        over.as_millis()
+                    ));
+                }
+            }
+            late
+        })
+    }
+    let interactive = sleeper("interactive", || {
+        const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+        // SAFETY: changes only how the host schedules this thread.
+        unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+        Ok(())
+    });
+    let realtime = sleeper("real-time", || {
+        const THREAD_TIME_CONSTRAINT_POLICY: u32 = 2;
+        let mut tb = [0u32; 2];
+        // SAFETY: fills the two words given.
+        unsafe { mach_timebase_info(&mut tb) };
+        let ticks = |ns: u64| (ns * u64::from(tb[1]) / u64::from(tb[0].max(1))) as u32;
+        // Period, computation, constraint (in host ticks), preemptible.
+        let policy = [ticks(2_000_000), ticks(500_000), ticks(2_000_000), 1];
+        // SAFETY: changes only how the host schedules this thread; the
+        // policy's four words, as the flavor takes them.
+        let kr = unsafe {
+            thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, policy.as_ptr(), 4)
+        };
+        if kr == 0 { Ok(()) } else { Err(format!("the time-constraint policy refused ({kr:#x})")) }
+    });
+    let out = f();
+    STOP.store(true, SeqCst);
+    let mut late = interactive.join().unwrap_or_default();
+    late.extend(realtime.join().unwrap_or_default());
+    late.sort();
+    (out, late)
+}
+
+/// fwe's PipeWire tunnel module, built by `tools/pipewire/build.py` once
+/// in this test process, into a directory of its own (processes side by
+/// side each build theirs): the directory `FWE_PIPEWIRE` names to fwe.
+fn pipewire_module() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let base = repo().join(format!("target/pipewire/{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let out = base.join("module");
+        run_checked(
+            Command::new("python3")
+                .arg(repo().join("tools/pipewire/build.py"))
+                .arg(fetch_cache())
+                .arg(base.join("roots"))
+                .arg(&out),
+        );
+        out
+    })
+    .clone()
+}
+
 /// Linux's sound clients play on fwe's sound server (`fwe-sound`), which
 /// they find where a Linux session has its PulseAudio server, given no
 /// `PULSE_SERVER`: `pactl` lists it, and a second of tone played by
 /// PulseAudio's `paplay`, by ALSA's `aplay` (through ALSA's PulseAudio
 /// plugin) and by PipeWire's `pw-play` (through the guest's PipeWire and
-/// WirePlumber, to a sink PipeWire's PulseAudio tunnel makes, to the
+/// WirePlumber, to a sink fwe's PipeWire tunnel module makes, to the
 /// system server's socket, `/run/pulse/native`) reaches the server's
 /// sink, whose monitor records it.
 #[test]
@@ -5366,7 +5792,9 @@ fn sound_clients_play_on_fwes_sound_server() {
     std::fs::write(root.0.join("tmp/tone.wav"), tone_wav(1, 500)).unwrap();
     // For PipeWire, silence for longer than its tunnel holds.
     std::fs::write(root.0.join("tmp/tone-long.wav"), tone_wav(1, 2000)).unwrap();
-    // PipeWire's sink on fwe's server, as a user's configuration adds it.
+    // PipeWire's sink on fwe's server, as a user's configuration adds it:
+    // fwe's tunnel module (`tools/pipewire/`, PipeWire's own with fwe's
+    // patch), which fwe shows in the root's PipeWire module directory.
     // The tunnel keeps half its `pulse.latency` (200 ms by default) at the
     // server and as much in its own ring, and answers a request of the
     // server's its ring cannot fill with silence; PipeWire with no device
@@ -5380,7 +5808,7 @@ fn sound_clients_play_on_fwes_sound_server() {
     std::fs::write(
         conf.join("mac.conf"),
         "context.modules = [\n\
-         \x20 { name = libpipewire-module-pulse-tunnel\n\
+         \x20 { name = libpipewire-module-fwe-pulse-tunnel\n\
          \x20   args = { tunnel.mode = sink, pulse.server.address = \"unix:/run/pulse/native\",\n\
          \x20            pulse.latency = 1000, node.name = mac } }\n\
          ]\n",
@@ -5390,8 +5818,21 @@ fn sound_clients_play_on_fwes_sound_server() {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
         cmd.arg("--root").arg(&root.0).arg(root.0.join(&args[0][1..])).args(&args[1..]);
         cmd.env_clear().env("HOME", "/root").env("PATH", "/usr/bin:/bin");
+        cmd.env("FWE_PIPEWIRE", pipewire_module());
         let out = run_bounded_for(cmd, &[], Duration::from_secs(120));
-        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        if !out.status.success() {
+            // PipeWire's and WirePlumber's own accounts, which the script
+            // shows only when pw-play fails (a run that times out ends
+            // before).
+            let logs: String = ["tmp/pipewire.err", "tmp/wireplumber.err"]
+                .iter()
+                .filter_map(|f| {
+                    let text = std::fs::read_to_string(root.0.join(f)).ok()?;
+                    Some(format!("\n--- /{f}:\n{text}"))
+                })
+                .collect();
+            panic!("{args:?}: {}{logs}", String::from_utf8_lossy(&out.stderr));
+        }
         stdout(&out)
     };
     let info = run(&["/usr/bin/pactl", "info"]);
@@ -5403,29 +5844,47 @@ fn sound_clients_play_on_fwes_sound_server() {
     // WirePlumber links a stream to its own item for a node, made after
     // PipeWire lists the node, and a stream that comes first is refused
     // ("no target node available"): pw-play starts once WirePlumber's
-    // default sink, chosen among its items, is the tunnel's.
+    // default sink, chosen among its items, is the tunnel's. Each quits
+    // of the SIGTERM that ends it, with status 0; anything else (a fault,
+    // which the kernel's log names) fails the run. Both are ended as soon
+    // as pw-play is done (what the tunnel holds then is the file's
+    // trailing silence), its stream still playing: the tunnel stops
+    // libpulse's thread and drops what that thread had handed its main
+    // loop (volumes to set on a stream being destroyed).
+    // The tunnel's own account is at debug level: what the server asked
+    // of it and what its ring held (a ring that ran dry is sent as
+    // silence, which the server plays as sound). The graph's is at info
+    // level: a cycle a node had not finished when the next began (an
+    // xrun), with when that node was signalled, woke and finished; the
+    // node's input for that cycle is silence.
     let pipewire = "export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p -m 700 $XDG_RUNTIME_DIR
-        pipewire 2>/tmp/pipewire.err & p=$!
+        PIPEWIRE_DEBUG=2,mod.pulse-tunnel:4,pw.node:3 pipewire 2>/tmp/pipewire.err & p=$!
         until [ -S $XDG_RUNTIME_DIR/pipewire-0 ]; do sleep 0.1; done
         wireplumber 2>/tmp/wireplumber.err & w=$!
         until wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node.name = \"mac\"'
         do sleep 0.1; done
         pw-play --target mac /tmp/tone-long.wav; r=$?
-        [ $r = 0 ] || cat /tmp/pipewire.err /tmp/wireplumber.err >&2
-        kill $w $p; wait; exit $r";
+        kill $w $p; wait $w; we=$?; wait $p; pe=$?
+        if [ $r != 0 ] || [ $we != 0 ] || [ $pe != 0 ]; then
+            echo \"pw-play $r, wireplumber $we, pipewire $pe\" >&2
+            cat /tmp/pipewire.err /tmp/wireplumber.err >&2; dmesg | tail -20 >&2; exit 1
+        fi";
     for player in [
         &["/usr/bin/paplay", "/tmp/tone.wav"][..],
         &["/usr/bin/aplay", "-q", "-D", "pulse", "/tmp/tone.wav"],
         &["/bin/sh", "-c", pipewire],
     ] {
-        let rec = sound.recorded(|| {
-            run(player);
+        let (rec, stalls) = with_host_stalls(|| {
+            sound.recorded(|| {
+                run(player);
+            })
         });
-        eprintln!("{player:?}: {rec}");
+        eprintln!("{player:?}: {rec}; the host's late wakes meanwhile: {stalls:?}");
         let said = |f: &str| std::fs::read_to_string(root.0.join(f)).unwrap_or_default();
         assert!(
             rec.sound > 43_000,
-            "{player:?}: {rec}, of the tone; PipeWire said: {}; WirePlumber said: {}",
+            "{player:?}: {rec}, of the tone; the host's late wakes meanwhile: {stalls:?}; \
+             PipeWire said: {}; WirePlumber said: {}",
             said("tmp/pipewire.err"),
             said("tmp/wireplumber.err")
         );
@@ -5476,10 +5935,9 @@ fn memory_below_4_gib_names_the_vm_to_a_program_that_fails() {
 /// played some once its window has drawn, and one marked `NAME, sound`
 /// alone, while it runs to its end, which it reaches with status 0. A
 /// window marked `text` shows text on a plain background (a terminal's
-/// prompt): a thousand pixels of it drawn, not ten thousand. A
-/// block marked `vm` runs only where `FWE_README_VM` is set (CI), its `fwe`
-/// on the hypervisor stand-in: VM programs are not run on a development
-/// Mac.
+/// prompt): a thousand pixels of it drawn, not ten thousand. A block
+/// marked `vm` runs only where `FWE_README_VM` is set (CI), its `fwe` on the
+/// hypervisor stand-in: VM programs are not run on a development Mac.
 #[test]
 fn readme_examples() {
     if std::env::var_os("FWE_README_TESTS").is_none() {
@@ -5657,9 +6115,10 @@ fn run_example(e: &Example, home: &Path, x: &XServer, server: &SoundServer) -> b
         let drawn = x.drawn_found(&mut gui, &["--name", search], *size, &shot, least, 300);
         assert!(drawn.drawn > least, "{} drew {drawn:?}: {}", e.name, gui.report());
         if e.sound {
-            // What it plays a while after: on the stand-in, a while longer.
+            // What it plays after, until it has played a tenth of a second
+            // (on the stand-in, a while longer at most).
             let secs = if e.vm { 120 } else { 20 };
-            let rec = server.recorded(|| std::thread::sleep(Duration::from_secs(secs)));
+            let rec = server.recorded_until(4_410, Duration::from_secs(secs));
             assert!(rec.sound > 4_410, "{} played {rec}: {}", e.name, gui.report());
         }
     }))
@@ -6071,7 +6530,6 @@ fn alpine_podman_runs_a_pod_on_a_network() {
         .unwrap();
     alpine_oci_archive("podman", &root.join("tmp/alpine.tar"), false);
     let (_, image) = alpine_release("podman");
-    let port = free_port();
     let _workload = workload();
     let step = std::cell::Cell::new(0);
     let podman = |args: &[&str]| {
@@ -6105,9 +6563,23 @@ fn alpine_podman_runs_a_pod_on_a_network() {
     };
     let loaded = podman(&["load", "-i", "/tmp/alpine.tar"]);
     let network = podman(&["network", "create", "fwenet"]);
-    let published = format!("127.0.0.1:{port}:8080");
-    let pod = podman(&["pod", "create", "--name", "web", "--network", "fwenet", "-p", &published]);
-    let started = podman(&["pod", "start", "web"]);
+    // A port free a moment ago, which another test can take before the pod
+    // publishes it: then its start fails, and the pod is made again on
+    // another.
+    let mut tries = 0;
+    let (port, pod, started) = loop {
+        tries += 1;
+        let port = free_port();
+        let published = format!("127.0.0.1:{port}:8080");
+        let pod =
+            podman(&["pod", "create", "--name", "web", "--network", "fwenet", "-p", &published]);
+        let started = podman(&["pod", "start", "web"]);
+        let taken = String::from_utf8_lossy(&started.stderr).contains("address already in use");
+        if !taken || tries == 5 {
+            break (port, pod, started);
+        }
+        podman(&["pod", "rm", "-f", "-t", "0", "web"]);
+    };
     let before = mac_connection_ends(port);
     let server =
         podman(&["run", "-d", "--pod", "web", "--name", "server", &image, "sh", "-c", POD_SERVER]);
@@ -6181,8 +6653,9 @@ fn runsc_dir() -> Option<PathBuf> {
 }
 
 /// A root of Alpine's podman, with `newuidmap` for its rootless runs
-/// (fetched: `guests/alpine/fetch/podman-further.txt`), with gVisor's runsc at `runsc` installed as its runtime `runsc`, and an
-/// ordinary user with subordinate ids, its home and runtime directory
+/// (fetched: `guests/alpine/fetch/podman-further.txt`), with gVisor's runsc
+/// at `runsc` installed as its runtime `runsc`, and an ordinary user with
+/// subordinate ids, its home and runtime directory
 /// (made its own by [`runsc_step`]'s first step, as root), the script
 /// that runs a command as the user in a cgroup of its own ([`DELEGATED`],
 /// with util-linux's `unshare`), and the standard `alpine` image's
@@ -6216,9 +6689,9 @@ fn runsc_podman_root(runsc: &Path, tag: &str) -> PathBuf {
     root
 }
 
-/// A root of Alpine's podman (fetched: `guests/alpine/fetch/podman-further.txt`)
-/// with an ordinary user, `user` (1000), and the script that runs a
-/// command as it in a cgroup delegated to it ([`DELEGATED`]).
+/// A root of Alpine's podman (fetched:
+/// `guests/alpine/fetch/podman-further.txt`) with an ordinary user, `user`
+/// (1000), and the script that runs a command as it in a cgroup delegated to it ([`DELEGATED`]).
 fn delegating_root(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("fwe-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -6614,10 +7087,10 @@ fn alpine_docker_dnat_replies_come_from_where_they_were_sent() {
 const ROOTLESS_ENV: &str = "export XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/user;";
 
 /// A shell command in `root`, a [`runsc_podman_root`], as root or
-/// (`user`) as its user in a cgroup delegated to it ([`DELEGATED`]), with `step` naming it. Its failed calls are
-/// traced: printed for a step that fails (a run's own exit status aside),
-/// and kept in `test-traces` for CI, a run's whole (its gofer's and
-/// Sentry's among them).
+/// (`user`) as its user in a cgroup delegated to it ([`DELEGATED`]), with
+/// `step` naming it. Its failed calls are traced: printed for a step that
+/// fails (a run's own exit status aside), and kept in `test-traces` for
+/// CI, a run's whole (its gofer's and Sentry's among them).
 fn runsc_step(root: &Path, step: &str, script: &str, user: bool) -> std::process::Output {
     let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
@@ -6849,7 +7322,8 @@ impl CloseWatch {
              syscall::read:return, syscall::read_nocancel:return /self->reading && errno == 9/ \
                {{ printf(\"%d/%d read(%d) EBADF at %d\\n\", pid, tid, self->reading - 1, \
                   timestamp); ustack(48); }} \
-             syscall::read:return, syscall::read_nocancel:return {{ self->reading = 0; }}"
+             syscall::read:return, syscall::read_nocancel:return {{ self->reading = 0; }} \
+             dtrace:::BEGIN {{ printf(\"probes in place\\n\"); }}"
         );
         // In a process group of its own: sudo relays no signal sent from
         // its command's group, which a child left in the test's would be.
@@ -6864,8 +7338,15 @@ impl CloseWatch {
             .process_group(0)
             .spawn()
             .ok();
-        // Its probes in place before the work starts.
-        std::thread::sleep(Duration::from_secs(3));
+        // Its probes in place before the work starts: `BEGIN` fires once
+        // they all are, and says so in its output.
+        let began = Instant::now();
+        while dtrace.is_some() && began.elapsed() < Duration::from_secs(60) {
+            if std::fs::read_to_string(out).is_ok_and(|t| t.contains("probes in place")) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         CloseWatch { dtrace }
     }
 }
@@ -6926,9 +7407,9 @@ fn alpine_containerd_runs_an_image() {
     .unwrap();
     alpine_oci_archive("containerd", &root.join("tmp/alpine.tar"), false);
     let _workload = workload();
-    // runc's stage-0 has found a synchronising socket of its (descriptor 9
-    // or 11) gone between a write and a read, as a child made with
-    // `CLONE_PARENT` closed its own copy: whatever closes it is named.
+    // A synchronising socket of runc's stage-0 (descriptor 9 or 11) found
+    // gone between a write and a read (as when a child made with
+    // `CLONE_PARENT` closes its own copy): whatever closes it is named.
     let closes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces/containerd-closes.txt");
     let _ = std::fs::create_dir_all(closes.parent().unwrap());
     let watch = CloseWatch::start(&[9, 11], &closes);
@@ -7146,8 +7627,7 @@ fn free_port() -> u16 {
 /// its iptables rules; the `docker` CLI loads the standard `alpine` image
 /// from an archive, runs containers of it through containerd's runc shim
 /// and runc, with no network, the host's and the default bridge's, and
-/// builds an image from a
-/// Dockerfile with BuildKit (through the buildx plugin), whose `RUN` step
+/// builds an image from a Dockerfile with BuildKit (through the buildx plugin), whose `RUN` step
 /// runs in a container and whose `COPY` takes a file of the build context;
 /// a container of the built image runs. Docker Compose (the CLI's plugin)
 /// brings up a project of two services sharing a named volume, one built,
@@ -7173,18 +7653,12 @@ fn alpine_docker_runs_and_builds_images() {
     std::fs::create_dir_all(root.join("tmp/compose")).unwrap();
     std::fs::write(root.join("tmp/compose/compose.yaml"), COMPOSE.replace("@IMAGE@", &image))
         .unwrap();
-    let port = free_port();
     std::fs::create_dir_all(root.join("tmp/net")).unwrap();
-    std::fs::write(
-        root.join("tmp/net/compose.yaml"),
-        COMPOSE_NET.replace("@IMAGE@", &image).replace("@PORT@", &port.to_string()),
-    )
-    .unwrap();
     std::fs::create_dir_all(root.join("root")).unwrap();
     let _workload = workload();
-    // runc's stage-0 has found a synchronising socket of its (descriptor 9
-    // or 11) gone between a write and a read, as a child made with
-    // `CLONE_PARENT` closed its own copy: whatever closes it is named.
+    // A synchronising socket of runc's stage-0 (descriptor 9 or 11) found
+    // gone between a write and a read (as when a child made with
+    // `CLONE_PARENT` closes its own copy): whatever closes it is named.
     let closes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("docker-closes.txt");
     let watch = CloseWatch::start(&[9, 11], &closes);
     // Each process's calls, for a step that fails: the daemon's (containerd's,
@@ -7253,7 +7727,25 @@ fn alpine_docker_runs_and_builds_images() {
     );
     let down = docker(&[&compose[..], &["down", "--volumes"]].concat(), 0);
     let net = ["compose", "-p", "fwenet", "-f", "/tmp/net/compose.yaml"];
-    let web = docker(&[&net[..], &["up", "-d", "web"]].concat(), 0);
+    // A port free a moment ago, which another test can take before the
+    // service publishes it: then its start fails, and the project is
+    // brought up again on another.
+    let mut tries = 0;
+    let (port, web) = loop {
+        tries += 1;
+        let port = free_port();
+        std::fs::write(
+            root.join("tmp/net/compose.yaml"),
+            COMPOSE_NET.replace("@IMAGE@", &image).replace("@PORT@", &port.to_string()),
+        )
+        .unwrap();
+        let web = docker(&[&net[..], &["up", "-d", "web"]].concat(), 0);
+        let taken = String::from_utf8_lossy(&web.stderr).contains("address already in use");
+        if !taken || tries == 5 {
+            break (port, web);
+        }
+        docker(&[&net[..], &["down"]].concat(), 0);
+    };
     let by_name = docker(&[&net[..], &["run", "--rm", "client"]].concat(), 0);
     let from_mac = http_get_from_the_mac(port);
     let net_down = docker(&[&net[..], &["down"]].concat(), 0);
@@ -7710,21 +8202,6 @@ fn alpine_wine_runs_windows_programs() {
     let prefix = root.join("root/.wine/system.reg").exists();
     let batch = wine("wine cmd /c echo hello from cmd");
     let program = wine("wine /tmp/winprog.exe");
-    // What Wine's memory calls ask of 4 KiB pages on the host's 16 KiB
-    // ones (tools/pages-probe.py), for running it natively.
-    let traces: Vec<PathBuf> =
-        (1..=step).map(|k| root.join(format!("tmp/step-{k}.trace"))).collect();
-    let probe = Command::new("python3")
-        .arg("-I")
-        .arg(repo().join("tools/pages-probe.py"))
-        .args(&traces)
-        .output_alone()
-        .unwrap();
-    eprintln!(
-        "--- Wine's memory calls at 4 KiB:\n{}{}",
-        stdout(&probe),
-        String::from_utf8_lossy(&probe.stderr)
-    );
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(stdout(&version), "wine-11.0\n");
     assert!(boot.status.success() && prefix, "wineboot: {} prefix {prefix}", boot.status);
@@ -8566,7 +9043,7 @@ fn http(port: u16, method: &str, path: &str, body: &str) -> (String, Vec<u8>) {
     (status, reply[split + 4..].to_vec())
 }
 
-/// Debian's lighttpd, M2's web server: it serves a page, a large file
+/// Debian's lighttpd: it serves a page, a large file
 /// (through `sendfile`), a directory listing from a loaded module and a
 /// 404, to clients at once from one `epoll` loop; and through `mod_cgi`
 /// runs a bash script per request (fork, exec and pipes) that keeps its
@@ -8803,23 +9280,23 @@ fn asm_registers_preserved() {
     }
 }
 
-/// x18 across trapped system calls. Guest uses of x18 are rewritten to a
-/// per-thread slot, so this holds regardless of whether the host preserves x18.
+/// x18 across trapped system calls: guest uses of x18 are rewritten to a
+/// per-thread slot, whatever the host does to x18.
 #[test]
 fn asm_x18_survives_syscalls() {
     assert_eq!(fwe(&asm_guest("x18-pie"), &[]).status.code(), Some(0));
 }
 
-/// x18 across preemption alone — the case the custom x18 ABI could not cover on
-/// the CI VMs. The rewrite keeps x18 in a slot, so it survives preemption.
+/// x18 across preemption alone: the rewrite keeps x18 in a slot, which
+/// preemption leaves alone.
 #[test]
 fn asm_x18_survives_preemption() {
     assert_eq!(fwe(&asm_guest("x18spin-pie"), &[]).status.code(), Some(0));
 }
 
 /// x18 spilled to memory (a register-based buffer and a stack slot) and
-/// reloaded, across preemption. Exercises the x18 load/store rewrite including
-/// the sp-offset adjustment.
+/// reloaded, across preemption: the x18 load/store rewrite, with its
+/// sp-offset adjustment.
 #[test]
 fn asm_x18_survives_memory_spill() {
     assert_eq!(fwe(&asm_guest("x18mem-pie"), &[]).status.code(), Some(0));
@@ -8875,7 +9352,7 @@ fn asm_x18_survives_compare_branches() {
 }
 
 /// x18 moved to/from floating-point registers (fmov, scvtf, fcvtzs), across
-/// preemption — the form a compiled SIMD scan loop uses.
+/// preemption: the form a compiled SIMD scan loop uses.
 #[test]
 fn asm_x18_survives_fp_moves() {
     assert_eq!(fwe(&asm_guest("x18fp-pie"), &[]).status.code(), Some(0));
@@ -9063,11 +9540,9 @@ fn a_program_starts_in_the_directory_fwe_was_started_in() {
     assert!(run(Some(root)).contains(&format!("cwd={}\n./args found: true\n", inside.display())));
 }
 
-/// A compiled Rust/musl binary exercising heap, sleep, clock and a large
-/// allocation. Compiled code uses x18 as a scratch register throughout; the
-/// x18 rewrite (every x18-naming instruction in this binary is covered) keeps
-/// it correct across preemption and faults with no reliance on the host, so
-/// this runs unconditionally.
+/// A compiled Rust/musl binary using the heap, sleep, the clock and a large
+/// allocation. Its code uses x18 as a scratch register throughout, which
+/// the x18 rewrite keeps across preemption and faults.
 #[test]
 fn rust_runtime_services() {
     let out = fwe(&rust_guest("sysinfo"), &[]);
@@ -9123,8 +9598,7 @@ fn kill_reaches_another_process() {
 /// A flood of signals, from other processes and between the guest's own
 /// threads (as Go's runtime preempts them), while those threads make
 /// system calls: fwe's handlers do not nest without bound on the signal
-/// stack (one that interrupts fwe's own code only records the signal);
-/// before, the process hung in nested handlers or its signal stack ran out.
+/// stack (one that interrupts fwe's own code only records the signal).
 #[test]
 fn signal_flood_during_system_calls() {
     // What it checks is that the storm is survived, not how fast: on a
@@ -9274,7 +9748,8 @@ fn a_signal_at_an_emulated_read_of_x18_keeps_the_registers() {
 
 /// A fault that ends its process is reported in the trace file
 /// (`--strace=failures`), with why no handler took it, whatever the
-/// process's standard error leads to (guests/c/faultdies.c).
+/// process's standard error leads to, and in the kernel log as Linux's
+/// arm64 kernel logs it, which the program reads (guests/c/faultdies.c).
 #[test]
 fn a_fatal_fault_is_reported_in_the_trace_file() {
     use std::os::unix::process::ExitStatusExt;
@@ -9289,6 +9764,7 @@ fn a_fatal_fault_is_reported_in_the_trace_file() {
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_file(&trace);
     assert_eq!(out.status.signal(), Some(libc::SIGSEGV), "{report}");
+    assert_eq!(stdout(&out), "child's fault logged: yes\n", "{report}");
     let fault = report.lines().find(|l| l.contains("] [fwe] guest fault: signal 11 at pc"));
     assert!(fault.is_some_and(|l| l.contains("address 0x8")), "{report}");
     assert!(report.contains("[fwe] not delivered: signal 11, handler 0x0 flags 0x0"), "{report}");
@@ -9617,7 +10093,8 @@ fn debian_bash_ctrl_c_ends_the_foreground_program() {
     let mut pty = OnAPty::start(cmd);
     pty.expect("prompt> ");
     pty.type_keys(b"cat\n");
-    std::thread::sleep(Duration::from_millis(500));
+    // `cat`, bash's job in front, sleeps in its read.
+    waits_in_a_call(pty.job_in_front(), "cat");
     pty.type_keys(b"\x03");
     pty.expect("prompt> ");
     pty.type_keys(b"echo status=$?\n");
@@ -9631,7 +10108,7 @@ fn debian_bash_ctrl_c_ends_the_foreground_program() {
     // the interrupt ends the wait.
     pty.type_keys(b"half a line");
     pty.expect("half a line");
-    waits_in_a_call(&root, pty.child.id());
+    waits_in_a_call(pty.child.id(), "bash");
     pty.type_keys(b"\x03");
     pty.expect("prompt> ");
     pty.type_keys(b"echo still here\n");
@@ -9870,9 +10347,9 @@ fn display_x_window_is_the_macs() {
         std::thread::sleep(Duration::from_millis(200));
     }
 
-    // A key, once the window has the keyboard, and the close.
+    // A key, once the window has the keyboard, and the close: the display
+    // holds a key for an X window until X's input focus is on it.
     assert_eq!(display_command(&format!("focus {id}")), "ok\n");
-    std::thread::sleep(Duration::from_secs(1));
     assert_eq!(display_command(&format!("key {id} 30")), "ok\n");
     assert_eq!((next(30), next(30)), ("key 30 1".to_string(), "key 30 0".to_string()));
 
@@ -10216,7 +10693,8 @@ fn pivot_root_keeps_the_old_roots_devices() {
 
 /// A network namespace has a loopback interface, down until brought up,
 /// and ports of its own: a stream within it works, a port is taken once,
-/// other addresses are unreachable, and a port it holds is free outside.
+/// other addresses are unreachable, and a port the host holds is free in
+/// it.
 #[test]
 fn network_namespace_has_its_own_loopback() {
     assert_eq!(
@@ -10224,7 +10702,7 @@ fn network_namespace_has_its_own_loopback() {
         "lo down: true\nlo up: true\nbound: 127.0.0.1:18080\nclient's peer: 127.0.0.1:18080\n\
          served: ping\ntaken: true\nelsewhere: true\nnobody there: true\nchild exited 0\n"
     );
-    assert_eq!(namespaces("net-outside"), "inside: 127.0.0.1:18082\noutside too: true\n");
+    assert_eq!(namespaces("net-outside"), "inside: bound true\noutside too: true\n");
 }
 
 /// Network namespaces joined by veth pairs and a bridge (guests/c/veth.c):
@@ -10354,9 +10832,8 @@ fn sysvipc(scenario: &str) -> String {
 /// System V IPC between processes, as on Linux: a segment a child writes
 /// is what its parent reads (and counts the parent's attachment), a
 /// semaphore a child posts ends its parent's wait (whose operation is the
-/// last on it),
-/// a child's `SEM_UNDO` post is undone as it ends, and messages go both
-/// ways by type.
+/// last on it), a child's `SEM_UNDO` post is undone as it ends, and
+/// messages go both ways by type.
 #[test]
 fn sysv_ipc_between_processes() {
     assert_eq!(
@@ -10682,8 +11159,8 @@ const PTRACE: &str = "stop: signal 19\n\
 /// ptrace: a traced child stops for a signal, has its memory read and
 /// written and its registers read, stops at a system call's entry and
 /// exit, has a fork and a thread it makes followed, is reported by
-/// `waitid`, runs one
-/// instruction at a time to its end and stops at a breakpoint.
+/// `waitid`, runs one instruction at a time to its end and stops at a
+/// breakpoint.
 #[test]
 fn ptrace_traces_a_child() {
     let out = fwe(&rust_guest("ptrace"), &[]);
@@ -10780,9 +11257,9 @@ const MOUNTAPI: &str = "fsopen: config 0, bogus -1, logged \"e tmpfs: Unknown pa
 /// The new mount API: a tmpfs made through a filesystem context and
 /// attached from a detached mount, a detached copy attached beneath
 /// another mount, `fspick` (a flag, and a tmpfs's size, which it holds
-/// to), `mount_setattr`, `statx`, `statmount` and
-/// `listmount` agreeing on the mount, a mount under a shared one
-/// propagating into a copied namespace, the `nodev`, `noexec` and
+/// to), `mount_setattr`, `statx`, `statmount` and `listmount` agreeing on
+/// the mount, a mount under a shared one propagating into a copied
+/// namespace, the `nodev`, `noexec` and
 /// `nosymfollow` flags acted on, and a busy mount refused.
 #[test]
 fn the_new_mount_api_makes_and_attaches_mounts() {
@@ -10918,14 +11395,14 @@ const PROCSIG: &str = "queued to -1: true\n\
 /// Signals between processes and how processes end: a queued real-time
 /// signal, `rt_sigqueueinfo` to -1 refused, signals the moment a child is
 /// forked, core dumps, a clone's own exit signal, a blocked `SIGCHLD` kept
-/// pending at its default action, a child sharing the
-/// memory, the hard CPU limit and an inherited timer slack. (The CPU limit
+/// pending at its default action, a child sharing the memory, the hard
+/// CPU limit and an inherited timer slack. (The CPU limit
 /// waits for its child to have run 2 s, which a machine busy with other
 /// tests gives it slowly.)
 #[test]
 fn process_signals_and_ends() {
     let out = fwe_within(&rust_guest("procsig"), &[], Duration::from_secs(60));
-    assert_eq!(stdout(&out), PROCSIG, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout(&out), PROCSIG, "{:?} {}", out.status, String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0));
 }
 
@@ -10934,7 +11411,7 @@ fn process_signals_and_ends() {
 #[test]
 fn hv_process_signals_and_ends() {
     let Some(out) = fwe_hv(&rust_low_guest("procsig"), &[]) else { return };
-    assert_eq!(stdout(&out), PROCSIG, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout(&out), PROCSIG, "{:?} {}", out.status, String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0));
 }
 
@@ -10948,8 +11425,7 @@ const CALLS2: &str = "openat2: plain true, beneath ../ true, no symlinks true, i
     remap_file_pages: 0, first page showed 0, now 3\n";
 
 /// Newer calls: `openat2`'s resolve rules (from a directory of `/proc`
-/// too), `epoll_pwait2`, `mseal`,
-/// `futex_waitv` and `remap_file_pages`.
+/// too), `epoll_pwait2`, `mseal`, `futex_waitv` and `remap_file_pages`.
 #[test]
 fn newer_calls() {
     let out = fwe(&rust_guest("calls2"), &[]);
@@ -11481,13 +11957,16 @@ fn real_fwe() -> Option<PathBuf> {
     }
     let signed = out_dir().join("fwe-hv");
     std::fs::create_dir_all(out_dir()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_fwe"), &signed).unwrap();
-    let ok = Command::new("codesign")
-        .args(["--sign", "-", "--force", "--entitlements"])
-        .arg(repo().join("hypervisor.entitlements"))
-        .arg(&signed)
-        .status_alone()
-        .is_ok_and(|s| s.success());
+    let mut ok = false;
+    made_whole(&signed, |part| {
+        std::fs::copy(env!("CARGO_BIN_EXE_fwe"), part).unwrap();
+        ok = Command::new("codesign")
+            .args(["--sign", "-", "--force", "--entitlements"])
+            .arg(repo().join("hypervisor.entitlements"))
+            .arg(part)
+            .status_alone()
+            .is_ok_and(|s| s.success());
+    });
     // A host that has the hypervisor but refuses the VM (no
     // entitlement honoured) also counts as unavailable.
     let _one = ONE_VM.lock().unwrap_or_else(|e| e.into_inner());
@@ -11570,12 +12049,26 @@ fn run_hv_for(cmd: Command, what: &str, limit: Duration) -> Output {
 }
 
 /// [`run_hv_for`] without echoing the standard error, for a traced run.
+/// A run the stand-in found breaking a rule of the framework fails the
+/// test, its `--strace-file` kept first in `test-traces/hv-violations`
+/// for CI (the stand-in's note gives the process and the time of day,
+/// which its calls there line up with).
 fn run_hv_quietly(cmd: Command, what: &str, limit: Duration) -> Output {
     let _one = matches!(hv_mode(), Some(HvMode::Real(_)))
         .then(|| ONE_VM.lock().unwrap_or_else(|e| e.into_inner()));
+    let trace = cmd
+        .get_args()
+        .find_map(|a| a.to_str().and_then(|a| a.strip_prefix("--strace-file=")).map(PathBuf::from));
     let out = run_vm_bounded_for(cmd, limit);
     let stderr = String::from_utf8_lossy(&out.stderr);
     if let Some(line) = stderr.lines().find(|l| l.contains("fwe hv stand-in: VIOLATION")) {
+        if let Some(trace) = trace {
+            let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces/hv-violations");
+            let _ = std::fs::create_dir_all(&kept);
+            let name = format!("{}-{}.trace", what.replace(' ', "-"), std::process::id());
+            let _ = std::fs::copy(&trace, kept.join(&name));
+            eprintln!("--- {what}: its trace kept as test-traces/hv-violations/{name}");
+        }
         panic!("{what}: {line}");
     }
     out
@@ -11587,36 +12080,23 @@ fn rust_low_guest(name: &str) -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     let dir = DIR.get_or_init(|| {
         build_guests();
-        let out = out_dir().join("rust-low");
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut build = Command::new(cargo);
-        build
-            .args(["build", "--release", "--manifest-path"])
-            .arg(repo().join("guests/rust/Cargo.toml"))
-            .arg("--target-dir")
-            .arg(&out)
-            .current_dir(repo().join("guests/rust"));
-        for (key, _) in std::env::vars() {
-            if key.starts_with("CARGO_") || key == "RUSTFLAGS" || key == "RUSTC_WRAPPER" {
-                build.env_remove(key);
-            }
-        }
-        // RUSTFLAGS replaces the config's flags, dropping its high image base.
-        build.env(
-            "RUSTFLAGS",
-            "-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static \
-             -C link-arg=--build-id",
-        );
-        run_checked(&mut build);
-        out
+        // RUSTFLAGS replaces the config's flags, dropping its high image
+        // base.
+        cargo_guests(
+            &out_dir().join("rust-low"),
+            Some(
+                "-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static \
+                 -C link-arg=--build-id",
+            ),
+        )
     });
-    dir.join("aarch64-unknown-linux-musl/release").join(name)
+    dir.join(name)
 }
 
 /// Held while one of the big workloads runs (a Debian program suite, natively
 /// or in the VM), so they run one at a time: each is bounded by a time limit
-/// that is meant to catch a hang, and run beside the others on a busy runner
-/// they took several times as long. Taken once a test's files are fetched,
+/// that is meant to catch a hang, and beside the others on a busy runner
+/// each takes several times as long. Taken once a test's files are fetched,
 /// and before [`ONE_VM`].
 static WORKLOAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -11638,7 +12118,7 @@ fn fwe_hv(program: &Path, args: &[&str]) -> Option<Output> {
 }
 
 /// Assembly guests linked below 4 GiB run in the VM: system calls, the
-/// thread pointer, x18 (simply the guest's own register there), signal
+/// thread pointer, x18 (the guest's own register there), signal
 /// handlers with their frames and FP state, the event descriptors, sockets,
 /// /proc, credentials and bad pointers.
 #[test]
@@ -11928,8 +12408,8 @@ fn hv_descriptors_and_translated_pointers() {
     assert_eq!(stdout(&out), FDS_LIMITS);
 }
 
-/// A dynamically linked, non-PIE glibc program at a low address — the shape
-/// of Debian's `python3.13` — runs in the VM: the image at its link address
+/// A dynamically linked, non-PIE glibc program at a low address (the shape
+/// of Debian's `python3.13`) runs in the VM: the image at its link address
 /// (translated), glibc's dynamic linker and `libc.so.6` mapped by the guest
 /// at the same addresses as in the host, relocations and RELRO applied by
 /// the guest's own `ld.so`.
@@ -13254,8 +13734,7 @@ fn unix_socket_nodes() {
 
 /// `--strace-file` traces every process of a run to one file, each line
 /// naming its process, the time and the thread: here a parent and the
-/// child it forks;
-/// and `--strace=failures,NAME` traces the calls that fail and every call
+/// child it forks; and `--strace=failures,NAME` traces the calls that fail and every call
 /// NAME names, in the child as in its parent.
 #[test]
 fn strace_file_follows_children() {
@@ -13597,8 +14076,8 @@ fn a_tmpfile_in_another_groups_set_group_id_directory_links_in() {
 
 /// `open_by_handle_at` opens as `openat` does, in the guest's own view:
 /// read through a handle, `O_PATH` for naming only, `O_DIRECTORY` for a
-/// directory only (`ENOTDIR`), `EROFS` to write
-/// through a read-only mount, the file's mode for a caller without
+/// directory only (`ENOTDIR`), `EROFS` to write through a read-only mount,
+/// the file's mode for a caller without
 /// `CAP_DAC_OVERRIDE`, `EPERM` without `CAP_DAC_READ_SEARCH`; a handle
 /// forged for a host file outside the root is stale, as is one used with
 /// a descriptor of another file system; a link's own handle opens as
@@ -14205,9 +14684,10 @@ enum Run {
     /// look at and type into its windows through its test interface
     /// ([`display_command`]).
     Fwe,
-    /// A root's own Xvfb run by fwe, in a process group of its own: the
-    /// host's tools reach it over TCP ([`XServer::in_root`]).
-    InRoot(std::process::Child),
+    /// A root's own Xvfb run by fwe, in a process group of its own, and
+    /// the name of its logs: the host's tools reach it over TCP
+    /// ([`XServer::in_root`]).
+    InRoot(std::process::Child, String),
 }
 
 impl XServer {
@@ -14228,20 +14708,33 @@ impl XServer {
     /// not), run by fwe in `root`, in a process group of its own: the
     /// root's programs reach it as `:N` (its socket in the root's
     /// `/tmp/.X11-unix`), the host's tools over TCP ([`XServer::display`]).
+    /// Xvfb takes the first display number whose names are free (its TCP
+    /// port on the host, its abstract socket's name: another test's Xvfb
+    /// holds those of its own), and says which on descriptor 3
+    /// (`-displayfd`) once it takes connections.
     fn in_root(root: &ScratchRoot) -> XServer {
+        use std::io::BufRead;
+        use std::os::fd::AsRawFd;
         use std::os::unix::process::CommandExt;
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let number = 170 + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = display_dir();
-        let name = format!("xvfb-{number}");
-        let child = Command::new(env!("CARGO_BIN_EXE_fwe"))
-            .arg("--strace=failures")
+        let name = format!(
+            "xvfb-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        // Both ends close on exec: the child's descriptor 3 is a copy.
+        let (said, says) = std::io::pipe().unwrap();
+        let says_fd = says.as_raw_fd();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("--strace=failures")
             .arg(format!("--strace-file={}", dir.join(format!("{name}.trace")).display()))
             .arg("--root")
             .arg(&root.0)
             .arg(root.0.join("usr/bin/Xvfb"))
             .args([
-                &format!(":{number}"),
+                "-displayfd",
+                "3",
                 "-screen",
                 "0",
                 "1024x768x24",
@@ -14257,26 +14750,47 @@ impl XServer {
             .stdin(Stdio::null())
             .stdout(std::fs::File::create(dir.join(format!("{name}.out"))).unwrap())
             .stderr(std::fs::File::create(dir.join(format!("{name}.err"))).unwrap())
-            .process_group(0)
-            .spawn_alone()
-            .unwrap();
-        let x = XServer { number, run: Run::InRoot(child) };
-        let began = Instant::now();
-        while std::net::TcpStream::connect(("127.0.0.1", 6000 + number as u16)).is_err() {
-            let err = std::fs::read_to_string(dir.join(format!("{name}.err"))).unwrap_or_default();
-            assert!(
-                began.elapsed() < Duration::from_secs(120),
-                "Xvfb :{number} did not start: {err}"
-            );
-            std::thread::sleep(Duration::from_millis(200));
+            .process_group(0);
+        // SAFETY: only async-signal-safe calls between fork and exec;
+        // `says_fd` stays open in the parent until the child is made.
+        unsafe {
+            cmd.pre_exec(move || {
+                // Descriptor 3 kept across the exec: a copy, or the pipe's
+                // end itself, close-on-exec no more.
+                let r = if says_fd == 3 {
+                    libc::fcntl(3, libc::F_SETFD, 0)
+                } else {
+                    libc::dup2(says_fd, 3)
+                };
+                if r < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
         }
+        let child = cmd.spawn_alone().unwrap();
+        drop(says);
+        // Its line, read on a thread of its own: up to 120 s for it. The
+        // server is ended as the test fails (its `Drop`).
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(said).read_line(&mut line);
+            let _ = tx.send(line);
+        });
+        let mut x = XServer { number: 0, run: Run::InRoot(child, name.clone()) };
+        let line = rx.recv_timeout(Duration::from_secs(120)).unwrap_or_default();
+        x.number = line.trim().parse().unwrap_or_else(|_| {
+            let err = std::fs::read_to_string(dir.join(format!("{name}.err"))).unwrap_or_default();
+            panic!("Xvfb ({name}) said no display number ({line:?}): {err}")
+        });
         x
     }
 
     /// The display as the host's tools (and fwe's `DISPLAY`) name it.
     fn display(&self) -> String {
         match self.run {
-            Run::InRoot(_) => format!("127.0.0.1:{}", self.number),
+            Run::InRoot(..) => format!("127.0.0.1:{}", self.number),
             Run::Fwe => format!(":{}", self.number),
         }
     }
@@ -14285,7 +14799,7 @@ impl XServer {
 impl Drop for XServer {
     fn drop(&mut self) {
         match &mut self.run {
-            Run::InRoot(child) => {
+            Run::InRoot(child, _) => {
                 let pgid = child.id() as i32;
                 assert!(pgid > 1);
                 // SAFETY: signals to the process group this test made (its
@@ -14439,6 +14953,7 @@ fn display_root(cached: &Path, test: &str) -> ScratchRoot {
     static PREPARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     {
         let _one = PREPARING.lock().unwrap_or_else(|e| e.into_inner());
+        let _other_processes = making(cached);
         // Each where its package's trigger would run: the program there,
         // and what it works on.
         // (Alpine's paths, then Debian's.)
@@ -14586,15 +15101,14 @@ impl Gui {
             .stdout(std::fs::File::create(dir.join(format!("{name}.out"))).unwrap())
             .stderr(std::fs::File::create(dir.join(format!("{name}.err"))).unwrap())
             .process_group(0);
-        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        let root = args.iter().position(|a| a == "--root");
-        let root = root.and_then(|i| args.get(i + 1)).cloned();
+        let root = root_of(&cmd);
         Gui { name: name.into(), child: cmd.spawn_alone().unwrap(), root }
     }
 
     /// What the program said and its last calls, for a failure; where it
-    /// still runs, what its processes and threads are in (printed: the
-    /// guest's view of its root, [`print_guest_view`]).
+    /// still runs, what its processes and threads are in (printed: each
+    /// fwe process of its group sampled, and the guest's view,
+    /// [`sample_group`]).
     fn report(&mut self) -> String {
         let dir = display_dir();
         let err = std::fs::read_to_string(dir.join(format!("{}.err", self.name)));
@@ -14604,9 +15118,7 @@ impl Gui {
         let state = match self.child.try_wait() {
             Ok(Some(s)) => format!("ended: {s}"),
             _ => {
-                if let Some(root) = &self.root {
-                    print_guest_view(root);
-                }
+                sample_group(self.root.as_deref(), self.child.id());
                 "running".to_string()
             }
         };
@@ -14642,7 +15154,13 @@ impl Drop for Gui {
             // SAFETY: signals to the process group this test made (its
             // leader is the child), never pid 0, 1 or -1.
             unsafe { libc::kill(-pgid, libc::SIGTERM) };
-            std::thread::sleep(Duration::from_secs(1));
+            // Its end, or a second past the signal.
+            let began = Instant::now();
+            while matches!(self.child.try_wait(), Ok(None))
+                && began.elapsed() < Duration::from_secs(1)
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         // SAFETY: as above; the group's other processes might outlive it.
         unsafe { libc::kill(-pgid, libc::SIGKILL) };
@@ -14699,9 +15217,9 @@ impl XServer {
             return out;
         }
         match &self.run {
-            Run::InRoot(child) => {
+            Run::InRoot(child, name) => {
                 sample_process(child.id() as i32, "fwe: Xvfb", "fwe_");
-                print_last_calls(&display_dir().join(format!("xvfb-{}.trace", self.number)));
+                print_last_calls(&display_dir().join(format!("{name}.trace")));
             }
             Run::Fwe => {}
         }
@@ -14947,17 +15465,21 @@ impl XServer {
     }
 
     /// Window `w` asked to close, as a window manager's close button asks
-    /// (`tools/display/close.py`: there is no window manager to).
-    fn close(&self, w: &Window) {
+    /// (`tools/display/close.py`: there is no window manager to), where it
+    /// can be gone already: why the request was not sent, if it was not.
+    fn try_close(&self, w: &Window) -> Result<(), String> {
         if let Run::Fwe = self.run {
-            assert_eq!(display_command(&format!("close {}", w.id)), "ok\n");
-            return;
+            let answer = display_command(&format!("close {}", w.id));
+            return if answer == "ok\n" { Ok(()) } else { Err(answer) };
         }
         let lib = std::env::var("LIBX11").expect("LIBX11: Homebrew's libX11");
         let mut cmd = Command::new("python3");
         cmd.arg(repo().join("tools/display/close.py")).arg(lib).arg(self.display()).arg(&w.id);
         let out = self.tool(cmd);
-        assert!(out.status.success(), "close.py: {}", String::from_utf8_lossy(&out.stderr));
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(format!("close.py: {}", String::from_utf8_lossy(&out.stderr)))
     }
 
     /// Keys (xdotool's names, `ctrl+q`) pressed and released with window
@@ -15097,8 +15619,8 @@ fn alpine_display_xterm_runs_what_is_typed() {
     let args = ["-fa", "monospace", "-fs", "11", "-geometry", "80x24+0+0", "-e", "/bin/sh"];
     let mut gui = Gui::start(&x, "xterm", &root, "/usr/bin/xterm", &args, &[]);
     let w = x.window(&mut gui, &["--class", "xterm"], 120);
-    std::thread::sleep(Duration::from_secs(1));
-    let before = x.shot(&w, "xterm-before");
+    // Its shell's prompt drawn, and its focus where it stays.
+    let before = x.settled(&w, "xterm-before", 30);
     x.type_into(&w, "echo typed in > /tmp/typed; printf '\\033[41m%40s\\033[0m\\n' ''\n");
     let after = x.changes(&w, &before, "xterm-after", 30);
     let typed = root.0.join("tmp/typed");
@@ -15461,9 +15983,8 @@ fn alpine_display_vulkan_through_a_loader_in_the_global_scope() {
 /// before the move called again after it (its call site linked to a stub
 /// that leaves for fwe's exit gate), a signal it handles before the move
 /// handled after it (glibc's handler returning through fwe's trampoline),
-/// and memory it shares with its parent
-/// stays shared; after an `execve` its own open works too, and the
-/// parent's open goes on working.
+/// and memory it shares with its parent stays shared; after an `execve`
+/// its own open works too, and the parent's open goes on working.
 #[test]
 fn gpu_device_across_fork_and_exec() {
     let Some(driver) = mock_vulkan_driver() else { return };
@@ -15473,10 +15994,26 @@ fn gpu_device_across_fork_and_exec() {
         // Inside the root, where `/proc/self/exe` leads back to it.
         let inside = root.join("gpufork");
         std::fs::copy(&prog, &inside).unwrap();
+        // Every process's trace and fwe's notes (a move that failed says
+        // why there), shown if the test fails.
+        let trace = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("gpufork-{libc:?}-{}.trace", std::process::id()));
+        let _ = std::fs::remove_file(&trace);
         let run = |args: &[&str]| {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+            cmd.arg("--strace").arg(format!("--strace-file={}", trace.display()));
             cmd.arg("--root").arg(&root).arg(&inside).args(args).env("FWE_VULKAN_DRIVER", &driver);
             run_bounded(cmd)
+        };
+        let traced = || {
+            let t = std::fs::read_to_string(&trace).unwrap_or_default();
+            let notes: Vec<&str> = t.lines().filter(|l| !l.contains(") = ")).collect();
+            let calls: Vec<&str> = t.lines().rev().take(120).collect();
+            format!(
+                "\n--- fwe's notes:\n{}\n--- the last calls:\n{}",
+                notes.join("\n"),
+                calls.join("\n")
+            )
         };
         let used = run(&[]);
         let fresh = run(&["fresh"]);
@@ -15492,8 +16029,9 @@ fn gpu_device_across_fork_and_exec() {
              exec'd child: its own open works\n\
              parent: shared memory written by the moved child\n\
              parent: child exit 0, its open works\n",
-            "{libc:?}: {}",
-            String::from_utf8_lossy(&used.stderr)
+            "{libc:?}: {}{}",
+            String::from_utf8_lossy(&used.stderr),
+            traced()
         );
         assert_eq!(used.status.code(), Some(0), "{libc:?}");
         assert_eq!(
@@ -15515,8 +16053,8 @@ fn gpu_device_across_fork_and_exec() {
 
 /// The GPU's DRM device as libdrm finds it: `/dev/dri/card0` (226:0) and
 /// `/dev/dri/renderD128` (226:128), one platform device of the driver
-/// `fwe` through `/sys/dev/char`, listed in `/sys/class/drm`; the render node's ioctls
-/// name the driver `fwe`, give a render node's capabilities, and refuse
+/// `fwe` through `/sys/dev/char`, listed in `/sys/class/drm`; the render
+/// node's ioctls name the driver `fwe`, give a render node's capabilities, and refuse
 /// buffers and the primary node's calls; the primary node's give the
 /// device's unique name and a magic number, and refuse the master (the
 /// display's) and modesetting (guests/c/drmnode.c).
@@ -15572,23 +16110,21 @@ fn fake_vulkan_driver(test: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     let lib = dir.join("libfake_vulkan.dylib");
     let source = repo().join("crates/fwe/tests/fake_vulkan_driver.c");
-    let status = Command::new("clang")
-        .args(["-dynamiclib", "-O1", "-Wall", "-Wextra", "-Werror", "-o"])
-        .arg(&lib)
-        .arg(&source)
-        .status()
-        .expect("clang runs");
-    assert!(status.success(), "the fake Vulkan driver did not build");
+    run_to(
+        Command::new("clang")
+            .args(["-dynamiclib", "-O1", "-Wall", "-Wextra", "-Werror"])
+            .arg(&source),
+        &lib,
+    );
     let manifest = dir.join("fake_icd.json");
-    std::fs::write(
+    write_whole(
         &manifest,
         format!(
             "{{\"file_format_version\": \"1.0.1\", \"ICD\": {{\"library_path\": \"{}\", \
              \"api_version\": \"1.3.0\"}}}}\n",
             lib.display()
         ),
-    )
-    .unwrap();
+    );
     manifest
 }
 
@@ -15809,23 +16345,46 @@ fn alpine_display_weston_runs_wayland_and_xwayland_clients() {
     // Found by its class: Weston names its window only in `_NET_WM_NAME`,
     // which xdotool's `--name` does not read.
     let w = x.window(&mut weston, &["--class", "Weston Compositor"], 180);
-    std::thread::sleep(Duration::from_secs(3));
-    let empty = x.shot(&w, "weston-empty");
+    // Empty: its background drawn over most of it.
+    let began = Instant::now();
+    let empty = loop {
+        let now = x.shot(&w, "weston-empty");
+        if now.count(0x204060) > now.pixels / 2 {
+            break now;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "no background drawn: {now:?}: {}",
+            weston.report()
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    };
     let wl = [("WAYLAND_DISPLAY", "wayland-1")];
     let mut foot = Gui::start(&x, "foot", &root, "/usr/bin/foot", &[], &wl);
-    let with_foot = x.changes(&w, &empty, "weston-foot", 120);
+    // Its window drawn whole, not a first change (the pointer's, say).
+    let with_foot = x.drawn(&w, "weston-foot", empty.drawn + 10_000, 120);
     assert!(
         with_foot.drawn > empty.drawn + 10_000,
         "foot drew {with_foot:?} on {empty:?}: {}\n{}",
         foot.report(),
         weston.report()
     );
-    std::thread::sleep(Duration::from_secs(2));
+    // Foot done drawing (its shell's prompt shown), its window Weston's
+    // focus since it was mapped.
+    x.settled(&w, "weston-foot-settled", 60);
     x.type_into(&w, "echo typed in foot > /tmp/typed\n");
     let typed = root.0.join("tmp/typed");
     let began = Instant::now();
     while std::fs::read_to_string(&typed).unwrap_or_default() != "typed in foot\n" {
-        assert!(began.elapsed() < Duration::from_secs(60), "foot ran nothing: {}", foot.report());
+        if began.elapsed() > Duration::from_secs(60) {
+            // Where fwe's display sent the keys, and what moved its
+            // keyboard.
+            let display = match x.run {
+                Run::Fwe => format!("\n--- fwe's display's log:\n{}", display_log()),
+                _ => String::new(),
+            };
+            panic!("foot ran nothing: {}\n{}{display}", foot.report(), weston.report());
+        }
         std::thread::sleep(Duration::from_millis(500));
     }
     // Xwayland's display is the guest's own, the number Weston says.
@@ -15853,9 +16412,19 @@ fn toolkit_draws_and_takes_a_key(x: &XServer, name: &str, root: &ScratchRoot, gu
     let mut gui = gui;
     // Its own title: the toolkits' tests run at once on one display.
     let w = x.window(&mut gui, &["--name", &format!("^fwe-toolkit-{name}$")], 180);
-    std::thread::sleep(Duration::from_secs(1));
-    let shot = x.shot(&w, name);
-    assert!(shot.count(0x3366cc) >= 18000, "{name} drew {shot:?}: {}", gui.report());
+    let began = Instant::now();
+    loop {
+        let shot = x.shot(&w, name);
+        if shot.count(0x3366cc) >= 18000 {
+            break;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "{name} drew {shot:?}: {}",
+            gui.report()
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
     x.key_into(&w, "q");
     let status = gui.exits(60);
     assert!(status.success(), "{name}: {status}: {}", gui.report());
@@ -15924,9 +16493,10 @@ fn gtk_demo(x: &XServer, name: &str, env: &[(&str, &str)]) {
     let root = toolkits_root(name);
     let mut gui = Gui::start(x, name, &root, &format!("/usr/bin/{name}"), &[], env);
     let w = x.window(&mut gui, &["--class", name], 180);
-    std::thread::sleep(Duration::from_secs(2));
-    let before = x.shot(&w, &format!("{name}-before"));
-    assert!(before.drawn > 20_000, "{name} drew {before:?}: {}", gui.report());
+    let drawn = x.drawn(&w, &format!("{name}-before"), 20_000, 60);
+    assert!(drawn.drawn > 20_000, "{name} drew {drawn:?}: {}", gui.report());
+    // Its focus where it ends up before keys are typed.
+    let before = x.settled(&w, &format!("{name}-before"), 30);
     x.type_into(&w, "button");
     let after = x.changes(&w, &before, &format!("{name}-searched"), 30);
     assert_ne!(after.digest, before.digest, "typing changed nothing: {}", gui.report());
@@ -15935,8 +16505,24 @@ fn gtk_demo(x: &XServer, name: &str, env: &[(&str, &str)]) {
     // manager's close button closes it: on a bare Xvfb, gtk3-demo does not
     // quit on ctrl+q, under Linux itself either.
     x.key_into(&w, "Escape");
-    std::thread::sleep(Duration::from_secs(1));
-    x.close(&w);
+    // The close asked again every 5 s until the program ends: while the
+    // search's grab holds (its Escape not yet taken), the request goes
+    // nowhere. One that finds the window gone (a close under way) is no
+    // error.
+    let began = Instant::now();
+    let mut said = Ok(());
+    while !gui.ended() {
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "{name} did not close ({said:?}): {}",
+            gui.report()
+        );
+        said = x.try_close(&w);
+        let asked = Instant::now();
+        while !gui.ended() && asked.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
     let status = gui.exits(60);
     assert!(status.success(), "{name}: {status}: {}", gui.report());
 }
@@ -15965,6 +16551,7 @@ fn apps_root(test: &str) -> ScratchRoot {
     static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
     let root = fetched_system("apps");
+    let other_processes = making(&root);
     let (list, archives) = manifest_in("apps", "upstream");
     let made = format!(
         "{list}{}",
@@ -16005,6 +16592,8 @@ fn apps_root(test: &str) -> ScratchRoot {
         std::fs::write(root.join("etc/group"), "root:x:0:\nnogroup:x:65534:\n").unwrap();
         std::fs::write(&stamp, &made).unwrap();
     }
+    // Released first: the display's root takes it again.
+    drop(other_processes);
     let scratch = display_root(&root, test);
     // nobody's home, and its session's runtime directory, where fwe's
     // display answers (writable by it: its programs make sockets there).
@@ -16286,7 +16875,8 @@ fn plays_the_test_video(x: &XServer, name: &str, gui: &mut Gui, sound: &SoundSer
         seen.len(),
         gui.report()
     );
-    let rec = sound.recorded(|| std::thread::sleep(Duration::from_secs(3)));
+    // A second of its sound, within 30 s.
+    let rec = sound.recorded_until(44_100, Duration::from_secs(30));
     assert!(rec.sound > 44_100, "{name}'s video is silent: {rec}: {}", gui.report());
 }
 
@@ -16408,9 +16998,9 @@ const APP_BUILD_LIMIT: Duration = Duration::from_secs(40 * 60);
 /// `guests/alpine/fetch/apps.txt` lists: `build`, a shell command run in a
 /// copy of its sources at `/src/<app>`, fetches what its lock file pins
 /// (the root given the Mac's name servers, as `fwe --pull` gives an
-/// image's) and makes `output` there. Built once and kept in `target/built-apps`
-/// by the hash of its sources and that manifest (CI caches it); the path
-/// of the program made.
+/// image's) and makes `output` there. Built once and kept in
+/// `target/built-apps` by the hash of its sources and that manifest (CI
+/// caches it); the path of the program made.
 fn built_app(app: &str, build: &str, output: &str) -> PathBuf {
     static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -16838,7 +17428,7 @@ fn appending_writes_and_rwf_noappend() {
 /// A socket passed with `SCM_RIGHTS` and closed by its sender keeps the
 /// data written into it until its receiver takes it, whatever happens
 /// meanwhile: macOS empties such a socket when any Unix socket goes away
-/// (as Firefox's fork server's exec socket was), Linux never does.
+/// (Firefox's fork server's exec socket is one), Linux never does.
 #[test]
 fn a_socket_in_flight_keeps_its_data() {
     c_guest_prints(

@@ -4,9 +4,9 @@
 //!
 //! - **The guest side** is fwe's Linux Vulkan driver, `libvulkan_fwe.so`
 //!   (`driver/vulkan/`), which the program's own Vulkan loader loads from
-//!   its manifest in `/etc/vulkan/icd.d` ([`files::PLACE`]). Its stub for a command packs
-//!   the command's arguments into 64-bit words and makes one ioctl on fwe's
-//!   GPU device ([`generated::IOCTL_CALL`]).
+//!   its manifest in `/etc/vulkan/icd.d` ([`files::PLACE`]). Its stub for a
+//!   command packs the command's arguments into 64-bit words and makes one
+//!   ioctl on fwe's GPU device ([`generated::IOCTL_CALL`]).
 //! - **The call**: fwe calls the driver's function for the command with
 //!   those words, typed as the command is ([`generated::call`]), so the
 //!   Mac's calling convention is the compiler's to apply. The guest's
@@ -29,8 +29,9 @@
 //! - **Window systems** are the guest library's (`driver/vulkan/wsi.c`):
 //!   a program's swapchain is the driver's, on a surface of no window
 //!   (`VK_EXT_headless_surface`), whose frames the library shows in the
-//!   program's X window or Wayland surface. fwe answers its queries of an object's parent and
-//!   a queue's family ([`generated::PARENT`], [`generated::QUEUE_FAMILY`]).
+//!   program's X window or Wayland surface. fwe answers its queries of an
+//!   object's parent and a queue's family ([`generated::PARENT`],
+//!   [`generated::QUEUE_FAMILY`]).
 //! - **Null descriptors** where the driver has none are stand-ins of fwe's
 //!   ([`null`]).
 //! - **Host image copy** is offered for an image only where the driver's
@@ -474,9 +475,8 @@ fn registry_version() -> u32 {
 }
 
 /// A wait with a timeout (`vkWaitForFences`, `vkWaitSemaphores`,
-/// `vkAcquireNextImageKHR`), whose
-/// stub made the timeout argument an absolute `CLOCK_MONOTONIC` deadline:
-/// waited for in slices of [`SLICE_NS`] until the GPU is done, the
+/// `vkAcquireNextImageKHR`), whose stub made the timeout argument an
+/// absolute `CLOCK_MONOTONIC` deadline: waited for in slices of [`SLICE_NS`] until the GPU is done, the
 /// deadline passes, or a signal for the thread comes (`EINTR`: the stub
 /// asks again, with the same deadline).
 fn wait(driver: &driver::Driver, index: usize, w: &[u64; MOST_ARGS]) -> Result<u64, i32> {

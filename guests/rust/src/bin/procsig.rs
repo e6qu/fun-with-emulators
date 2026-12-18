@@ -100,6 +100,26 @@ fn ended(status: i32) -> (i32, bool) {
     }
 }
 
+/// The state letter `/proc/<pid>/stat` shows, or `None` once it is gone.
+fn state_of(pid: i32) -> Option<u8> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The state follows the name, in parentheses.
+    stat.rsplit_once(") ").and_then(|(_, rest)| rest.bytes().next())
+}
+
+/// Wait until `done` holds, for up to 10 s; past that, say what was waited
+/// for and go on.
+fn await_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        if std::time::Instant::now() > deadline {
+            eprintln!("not seen in 10 s: {what}");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 static SHARED: AtomicI32 = AtomicI32::new(0);
 static XCPU: AtomicI32 = AtomicI32::new(0);
 
@@ -224,7 +244,7 @@ fn main() {
         if pid == 0 {
             _exit(0);
         }
-        usleep(200_000);
+        await_until("the child ended", || state_of(pid) == Some(b'Z'));
         let t = Timespec { sec: 2, nsec: 0 };
         let kept = sigtimedwait(&chld, &mut got, &t) == SIGCHLD;
         waitpid(pid, &mut status, 0);
@@ -325,12 +345,13 @@ fn main() {
         pipe(report.as_mut_ptr());
         let maker = fork();
         if maker == 0 {
+            let me = getpid();
             let g = syscall(220, i64::from(CLONE_PARENT | SIGCHLD), 0i64, 0i64, 0i64, 0i64);
             if g == 0 {
                 prctl(PR_SET_PDEATHSIG, SIGKILL as u64);
                 write(ready[1], b"r".as_ptr().cast(), 1);
-                // Past its maker's end.
-                usleep(300_000);
+                // Once its maker has ended (a zombie, or reaped).
+                await_until("its maker ended", || state_of(me).is_none_or(|s| s == b'Z'));
                 write(report[1], b"a".as_ptr().cast(), 1);
                 _exit(3);
             }

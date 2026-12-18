@@ -4,9 +4,9 @@
 //!
 //! It exists so the VM backend can be developed and tested without a real
 //! VM: misusing the framework can bring the machine down (see the safety
-//! rules in `docs/hypervisor.md`). It can never prove the real backend
-//! works — only the real framework on real hardware can — so VM changes
-//! still run there now and then.
+//! rules in `docs/hypervisor.md`). It never proves the real backend works:
+//! only the real framework on real hardware can, so VM changes are run
+//! there too.
 //!
 //! What it models, as the backend sees it:
 //!
@@ -17,10 +17,9 @@
 //!   `hv_vm_map` mapped, with its flags; an access to anything else stops
 //!   the vCPU with a stage-2 abort, as the framework reports it. Mapping
 //!   asks the host memory behind it to be mapped, page-aligned (16 KiB),
-//!   and able to become readable and writable: the real framework mapped
-//!   memory whose most was RWX or RW, whatever the flags, but refused a
-//!   vfork child's code, which could only ever be read (an inferred rule,
-//!   to be confirmed on real hardware).
+//!   and able to become readable and writable, whatever the flags: a rule
+//!   inferred from the real framework, which `fwe --probe hv-map-rules`
+//!   compares with it ([`super::probe`]).
 //! - **Stage 1 is fwe's own tables**, walked as the hardware walks them
 //!   and cached until fwe's TLB stub runs; only what they let EL0 touch is
 //!   mapped for the emulated CPU.
@@ -60,13 +59,12 @@
 //! (`save_jit_state`/`restore_jit_state`: `nested`, `current_executable`),
 //! which the emulating thread updates too on each register access from a
 //! hook, and from which it re-applies the JIT region's write protection
-//! after each hook. Stops and mapping changes from other threads corrupted
-//! guest state (a register update lost about once in ten runs of a
-//! threaded test); confined to their own threads, none in 300. The block
-//! hook costs about half the emulation speed in tight loops.
+//! after each hook. Stops and mapping changes from other threads corrupt
+//! guest state (a register update lost in about one run in ten of a
+//! threaded test; none in 300 with each engine confined to its thread).
+//! The block hook costs about half the emulation speed in tight loops.
 //!
-//! Not modelled: the virtual
-//! timer, stack-pointer alignment checks, and
+//! Not modelled: the virtual timer, stack-pointer alignment checks, and
 //! code another vCPU writes without a mapping change (each emulated CPU
 //! sees its own writes to code, and every mapping change discards
 //! translated code).
@@ -172,9 +170,9 @@ const EXCP_DATA_ABORT: u32 = 4;
 const EXCP_BKPT: u32 = 7;
 
 /// Where emulation stops by itself: Unicorn's usual 0 (it translates code
-/// at this address when the CPU halts, so it needs to be one it can fetch from
-/// or fault on cleanly). A guest that jumps there gets the instruction abort
-/// the VM gives it, as page 0 is never mapped.
+/// at this address when the CPU halts, so it needs to be one it can fetch
+/// from or fault on cleanly). A guest that jumps there gets the instruction
+/// abort the VM gives it, as page 0 is never mapped.
 const UNTIL: u64 = 0;
 
 #[repr(C)]
@@ -309,7 +307,24 @@ fn say(kind: &str, msg: &str) {
         }
     }
     let pid = std::str::from_utf8(&pid[i..]).unwrap_or("");
-    for part in ["fwe hv stand-in: ", kind, msg, " [", pid, "]", "\n"] {
+    // The time of day (UTC) as `--strace-file`'s lines give it, so a note
+    // lines up with the process's calls: `HH:MM:SS.uuuuuu`.
+    let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
+    // SAFETY: a valid `timeval` to fill; no time zone asked.
+    unsafe { libc::gettimeofday(&mut now, std::ptr::null_mut()) };
+    let day = now.tv_sec.rem_euclid(86_400) as u64;
+    let mut time = *b"00:00:00.000000";
+    for (at, value, width) in
+        [(0, day / 3600, 2), (3, day / 60 % 60, 2), (6, day % 60, 2), (9, now.tv_usec as u64, 6)]
+    {
+        let mut value = value;
+        for d in (at..at + width).rev() {
+            time[d] = b'0' + (value % 10) as u8;
+            value /= 10;
+        }
+    }
+    let time = std::str::from_utf8(&time).unwrap_or("");
+    for part in ["fwe hv stand-in: ", kind, msg, " [", pid, " at ", time, "]", "\n"] {
         for &b in part.as_bytes() {
             if n < buf.len() - 1 {
                 buf[n] = b;
@@ -348,9 +363,9 @@ struct Vm {
     /// Stage 2 as it was when a vCPU first ran: it MUST NOT change after
     /// (shared segments come and go beside it).
     first_run: Option<Vec<(u64, u64)>>,
-    /// The host memory behind each mapping: `(start, end, VM object)` of
-    /// each host region, so a replacement is seen.
-    objects: Vec<(u64, u64, u32)>,
+    /// The host memory behind each mapping: `(start, end, VM object,
+    /// share mode)` of each host region, so a replacement is seen.
+    objects: Vec<(u64, u64, u32, u8)>,
     /// Runs since the last check of `objects`.
     runs: u64,
 }
@@ -373,7 +388,8 @@ const PAGE: u64 = 16 << 10;
 const MAX_VCPUS: usize = 256;
 
 struct Vcpu {
-    /// The Unicorn instance; used under `engine`, or by its `emu_stop`.
+    /// The Unicorn instance, driven only by the owner thread (its hooks
+    /// included).
     uc: Uc,
     engine: Mutex<Engine>,
     exit: *mut hv_vcpu_exit_t,
@@ -430,9 +446,8 @@ enum Event {
     Direct { syndrome: u64, va: u64, pc: u64 },
 }
 
-// SAFETY: a Vcpu's raw pointers are owned by it and used by its owner
-// thread, or under its `engine` lock, or (`uc_emu_stop`) from anywhere, which
-// Unicorn allows.
+// SAFETY: a Vcpu's raw pointers are owned by it and used only by its owner
+// thread; other threads touch only its atomics and its `engine` lock.
 unsafe impl Send for Vcpu {}
 // SAFETY: as for Send; shared use goes through atomics and the lock.
 unsafe impl Sync for Vcpu {}
@@ -621,7 +636,7 @@ pub fn vm_map(addr: *mut c_void, ipa: u64, size: usize, flags: u64) -> hv_return
     if flags & !(HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) != 0 {
         return HV_BAD_ARGUMENT;
     }
-    if let Err(e) = host_allows(host, len, flags) {
+    if let Err(e) = host_allows(host, len) {
         note(&format!("hv_vm_map refused at {ipa:#x}+{len:#x}: {e}"));
         return HV_BAD_ARGUMENT;
     }
@@ -637,7 +652,7 @@ pub fn vm_map(addr: *mut c_void, ipa: u64, size: usize, flags: u64) -> hv_return
     }
     v.maps.insert(ipa, Mapping { end, host, flags });
     for o in region::objects(host, len) {
-        v.objects.push((o.start, o.end, o.id));
+        v.objects.push((o.start, o.end, o.id, o.share_mode));
     }
     apply(vec![Op::Map(ipa, end, host, uc_perms(flags)), Op::Flush]);
     HV_SUCCESS
@@ -680,7 +695,7 @@ pub fn vm_unmap(ipa: u64, size: usize) -> hv_return_t {
         }
         gone.push((lo, hi));
         let (h, hl) = (m.host + (lo - s), hi - lo);
-        v.objects.retain(|&(a, b, _)| b <= h || a >= h + hl);
+        v.objects.retain(|&(a, b, _, _)| b <= h || a >= h + hl);
     }
     // Shared segments come and go while the VM runs, those a process
     // mapped before it first ran too (a fork child's, a group member's,
@@ -704,7 +719,7 @@ pub fn vm_unmap(ipa: u64, size: usize) -> hv_return_t {
 
 /// A change to the emulated memory map, which each vCPU's CPU applies on
 /// its own thread before it next emulates: a Unicorn engine is driven only
-/// by its own thread (QEMU keeps per-thread state), except `uc_emu_stop`.
+/// by its own thread (QEMU keeps per-thread state).
 #[derive(Clone, Copy)]
 enum Op {
     /// `(lo, hi, host, perms)`.
@@ -843,11 +858,9 @@ fn flush(uc: Uc) {
     }
 }
 
-/// The host memory `[host, host + len)` is mapped and allows `flags`.
-fn host_allows(host: u64, len: u64, flags: u64) -> Result<(), String> {
-    let want = (if flags & HV_MEMORY_READ != 0 { libc::PROT_READ } else { 0 })
-        | (if flags & HV_MEMORY_WRITE != 0 { libc::PROT_WRITE } else { 0 })
-        | (if flags & HV_MEMORY_EXEC != 0 { libc::PROT_EXEC } else { 0 });
+/// The host memory `[host, host + len)` is mapped, and can be mapped into
+/// the VM with any flags.
+fn host_allows(host: u64, len: u64) -> Result<(), String> {
     let end = host + len;
     let mut at = host;
     while at < end {
@@ -857,12 +870,11 @@ fn host_allows(host: u64, len: u64, flags: u64) -> Result<(), String> {
         if r.start > at {
             return Err(format!("host memory at {at:#x} is not mapped"));
         }
-        // Inferred from what the real framework did, not documented: it
-        // mapped memory whose most was RWX (with any flags) and RW (as R+X,
-        // a fork child's code), but refused memory that could only ever be
-        // read (a vfork child's shared code, as R+X). So the host memory needs
-        // to allow reading and writing at most, whatever the VM asks for.
-        let _ = want;
+        // Inferred from the real framework, not documented (`fwe --probe
+        // hv-map-rules` compares the two): it maps memory whose most is RWX
+        // (with any flags) or RW (as R+X), but refuses memory that can only
+        // ever be read (as R+X). So the host memory needs to allow reading
+        // and writing at most, whatever the VM asks for.
         let rw = libc::PROT_READ | libc::PROT_WRITE;
         if r.max_protection & rw != rw {
             return Err(format!(
@@ -967,23 +979,75 @@ fn fetch_va(ttbr0: u64, va: u64) -> Option<u32> {
 // --- Host memory behind stage 2 ----------------------------------------------
 
 /// The host memory behind stage 2 MUST NOT have been replaced since it was
-/// mapped: the framework keeps the pages it found then. Checked now and
-/// then and when stage 2 changes.
-fn check_objects(v: &mut Vm) {
+/// mapped: the framework keeps the pages it found then. Checked within
+/// `only` (all of it if `None`): fwe's region at every run, so a
+/// replacement is told right after the call that made it, and the rest
+/// now and then and when stage 2 changes.
+fn check_objects(v: &mut Vm, only: Option<(u64, u64)>) {
     let mut updated = Vec::with_capacity(v.objects.len());
-    for &(lo, hi, obj) in &v.objects {
-        for region::Object { start: a, end: b, id: now, .. } in region::objects(lo, hi - lo) {
+    for &(lo, hi, obj, mode) in &v.objects {
+        if only.is_some_and(|(s, e)| hi <= s || e <= lo) {
+            updated.push((lo, hi, obj, mode));
+            continue;
+        }
+        for o in region::objects(lo, hi - lo) {
+            let (a, b, now) = (o.start, o.end, o.id);
             // An object appears when anonymous memory is first touched.
             if obj != 0 && now != 0 && now != obj {
                 violation(&format!(
                     "the host memory at {a:#x}..{b:#x} behind stage 2 was replaced while the VM \
-                     maps it (the framework keeps the pages it mapped)"
+                     maps it (the framework keeps the pages it mapped): {}",
+                    replaced(v, a, (obj, mode), &o)
                 ));
             }
-            updated.push((a, b, if now != 0 { now } else { obj }));
+            let (id, mode) = if now != 0 { (now, o.share_mode) } else { (obj, mode) };
+            updated.push((a, b, id, mode));
         }
     }
     v.objects = updated;
+}
+
+/// What a replacement of the host memory at `a` was: which stage-2
+/// mapping and which of fwe's memory it is (the slab, fwe's region or a
+/// shared segment), and its memory object and share mode (`SM_*`: 1 a
+/// copy-on-write shadow, 2 private, 4 or 5 shared) when mapped and now,
+/// with the region's protections, inheritance and tag now. A share mode
+/// gone to copy-on-write is a shadow the host made on a write after the
+/// range was copied; a new object of the same mode, a mapping made over.
+fn replaced(v: &Vm, a: u64, then: (u32, u8), now: &region::Object) -> String {
+    let stage2 = v
+        .maps
+        .iter()
+        .find(|&(&ipa, m)| m.host <= a && a < m.host + (m.end - ipa))
+        .map(|(&ipa, m)| format!("IPA {ipa:#x}..{:#x} from host {:#x}", m.end, m.host))
+        .unwrap_or_else(|| "no stage-2 mapping".into());
+    let (sys_lo, sys_hi) = super::vm::sys_range();
+    let what = if (super::window::LO..super::window::hi()).contains(&a) {
+        "the slab"
+    } else if (sys_lo..sys_hi).contains(&a) {
+        "fwe's region (page tables)"
+    } else {
+        "a shared segment"
+    };
+    let region = region::query(a).map_or_else(
+        || "no region".into(),
+        |r| {
+            format!(
+                "region {:#x}+{:#x} protection {}/{} {} tag {}",
+                r.start,
+                r.size,
+                r.protection,
+                r.max_protection,
+                if r.private { "inherited as a copy" } else { "inherited shared" },
+                r.tag
+            )
+        },
+    );
+    format!(
+        "{what}, {stage2}; object {:#x} share mode {} when mapped, object {:#x} share mode {} \
+         file {} now; {region}",
+        then.0, then.1, now.id, now.share_mode, now.file_backed
+    )
 }
 
 pub fn vcpu_create(
@@ -1106,7 +1170,7 @@ pub fn vcpu_create(
     HV_SUCCESS
 }
 
-/// Async-signal-safe: the vCPU leaves the table and is freed later.
+/// Async-signal-safe: the vCPU only leaves the table.
 pub fn vcpu_destroy(id: hv_vcpu_t) -> hv_return_t {
     let Some(v) = own(id, "hv_vcpu_destroy") else { return HV_BAD_ARGUMENT };
     if v.running.load(SeqCst) {
@@ -1171,9 +1235,8 @@ pub fn vcpu_run(id: hv_vcpu_t) -> hv_return_t {
             let mut g = vm();
             if let Some(vmr) = g.as_mut() {
                 vmr.runs += 1;
-                if vmr.runs % 4096 == 1 {
-                    check_objects(vmr);
-                }
+                let all = vmr.runs % 4096 == 1;
+                check_objects(vmr, if all { None } else { Some(super::vm::sys_range()) });
             }
         }
         if take_turn(me, &cancelled).is_none() {
@@ -2369,12 +2432,12 @@ mod tests {
         assert_eq!(p as u64, host + 0x8000);
         // SAFETY: touching the new page, so it has an object of its own.
         unsafe { ((host + 0x8000) as *mut u8).write_volatile(1) };
-        check_objects(vm().as_mut().unwrap());
+        check_objects(vm().as_mut().unwrap(), None);
         assert!(broken() > before, "host memory behind stage 2 replaced");
         end(id);
 
-        // Anonymous memory behind stage 2 also mapped elsewhere (as a
-        // vfork child's VM once shared its parent's): reported at the run.
+        // Anonymous memory behind stage 2 also mapped elsewhere (private
+        // memory in two processes' VMs): reported at the run.
         let shared = map(
             LEN as usize,
             libc::PROT_READ | libc::PROT_WRITE,

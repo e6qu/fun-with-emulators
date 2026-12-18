@@ -46,6 +46,10 @@ cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
 (cd guests/rust && cargo fmt --check && cargo clippy --release -- -D warnings)
 RUSTDOCFLAGS="-D warnings -A rustdoc::private-intra-doc-links" cargo doc --workspace --no-deps --document-private-items --target aarch64-apple-darwin
 cargo test                      # end-to-end tests run on macOS arm64 only
+RUSTFLAGS="--cfg loom" cargo test -p fwe-kernel --lib models  # model checks (loom)
+tools/check-tla.sh              # TLA+ specs of verify/tla, checked by TLC
+tools/gen-lean.sh               # translate crates/seccomp to Lean (Charon, Aeneas)
+tools/check-lean.sh             # the Lean proofs of verify/lean, of that translation
 node tools/check-mermaid.mjs README.md PLAN.md ROADMAP.md docs/*.md  # needs @mermaid-js/mermaid-cli
 python3 tools/check-links.py    # links and #anchors between the documents
 python3 tools/doc-blocks.py check  # each shell block of the README and guide says how CI runs it
@@ -140,11 +144,12 @@ updated by [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)):
   beginning. Code comments are covered by the notice in the root
   documentation of each crate that uses them (`lib.rs`, `main.rs`, or an
   integration test's file) and in `driver/vulkan/fwe_vk.h` for the C
-  driver; the comments of `tools/`, the guests' sources and the CI
-  workflows, by the notice of this file.
+  driver; the comments of `tools/`, the guests' sources, the CI
+  workflows and the specs and proofs of `verify/`, by the notice of this
+  file.
 - A generated file's comments change through its generator
   (`tools/gen-abi.py`, `tools/gen-cpuid.py`, `tools/gen-vulkan.py`,
-  `tools/gen-spirv.py`), never by hand.
+  `tools/gen-spirv.py`, `tools/gen-lean.sh`), never by hand.
 
 ## Conventions
 

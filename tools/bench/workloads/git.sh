@@ -1,5 +1,5 @@
 # A repository's work: commits over a source tree, its history read with
-# patches, status looked at again and again, and a repack.
+# patches, status read repeatedly, and a repack.
 # Run in an empty directory, with a C source directory at "$1" and git as
 # "$2".
 set -e

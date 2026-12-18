@@ -4,12 +4,12 @@
  * lists, strips and fans), drawn by each kind of draw (vkCmdDraw,
  * vkCmdDrawIndexed of 16- and 32-bit indices, a strip's restart,
  * vkCmdDrawIndirect, vkCmdDrawIndexedIndirect, and vkCmdDrawIndirectCount
- * where the device has it),
- * with instances; then a buffer too small for the draw (whole primitives
- * only, and a query's primitives written and needed), counter buffers
- * resuming a capture in a second render pass, and a draw rasterized while
- * captured. Each case checks the buffers against the records Vulkan's
- * order gives, and prints "NAME: ok", or what it found.
+ * where the device has it), with instances; then a buffer too small for
+ * the draw (whole primitives only, and a query's primitives written and
+ * needed), counter buffers resuming a capture in a second render pass,
+ * and a draw rasterized while captured. Each case checks the buffers
+ * against the records Vulkan's order gives, and prints "NAME: ok", or
+ * what it found.
  *
  *   layout(location = 0) in vec2 pos;
  *   layout(location = 1) in uint tag;    (per vertex)

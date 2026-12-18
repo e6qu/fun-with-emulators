@@ -67,9 +67,9 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         // Close every descriptor from 3 to the limit, as daemons and spawn
         // helpers do, keeping only an eventfd and a signalfd: paths still
-        // resolve, and both descriptors still work.
-        // The same after raising the soft limit to the hard one, so the
-        // closing reaches every descriptor the guest could ever have.
+        // resolve, and both descriptors still work. Then the same with the
+        // soft limit raised to the hard one, reaching every descriptor the
+        // guest could have.
         Some(mode @ ("close-all" | "close-all-hard")) => {
             if mode == "close-all-hard" {
                 let lim = nofile();
@@ -87,7 +87,7 @@ fn main() {
             println!("soft limit {}", lim.cur);
             for fd in 3..lim.cur as i32 {
                 if fd != efd && fd != sfd {
-                    // SAFETY: closing descriptors this process may hold.
+                    // SAFETY: closing descriptors this process might hold.
                     unsafe { close(fd) };
                 }
             }
@@ -175,7 +175,7 @@ fn main() {
             // SAFETY: plain calls.
             let (r, e) = unsafe { (fcntl(1, F_DUPFD, lim.cur as i32), errno()) };
             println!("F_DUPFD from it: {r} {}", name(e));
-            // Root may raise it as far as `fs.nr_open`, not past it.
+            // Root can raise it as far as `fs.nr_open`, not past it.
             let nr_open: u64 = std::fs::read_to_string("/proc/sys/fs/nr_open")
                 .ok()
                 .and_then(|s| s.trim().parse().ok())

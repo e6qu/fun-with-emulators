@@ -293,10 +293,11 @@ pub fn page_dispositions(addr: u64, out: &mut [i32]) {
 }
 
 /// Make slab memory `[start, end)` read as zero, writing zeros only over
-/// the host pages that ever held data ([`page_dispositions`]): a page never touched reads as zero already, and writing to it
-/// would make the host commit it. A program that reserves gigabytes and
-/// maps over them (Wine) would otherwise have all of it committed. What is
-/// written might have held code: the caches are told.
+/// the host pages that ever held data ([`page_dispositions`]): a page never
+/// touched reads as zero already, and writing to it would make the host
+/// commit it (a program that reserves gigabytes and maps over them, such as
+/// Wine, would have all of it committed). What is written might have held
+/// code: the caches are told.
 ///
 /// # Safety
 ///

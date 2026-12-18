@@ -6,6 +6,28 @@
  *                        value); nanoseconds per call
  *   bench nr K N         N calls of system call number K, no arguments
  *   bench fork N         N fork + _exit + waitpid; prints microseconds each
+ *   bench forkparts N [KIND K]...
+ *                        N fork + _exit + waitpid, each timed in parts:
+ *                        prints the medians, in microseconds, of the
+ *                        parent's fork call, the child's start (from the
+ *                        call to the child running), its end and reaping
+ *                        (from the child running to the parent's waitpid
+ *                        returning) and the whole, then on a second
+ *                        line the first fork's whole and, for each part,
+ *                        the mean, the 90th and 99th percentiles and the
+ *                        longest (how much of a mean a few slow forks
+ *                        make); the process first
+ *                        taking on, for each KIND K, what a fork copies
+ *                        and a child's end tears down: shm (a shared
+ *                        memory object of K GiB mapped whole, a page of it
+ *                        written), reserve (macOS: K TiB reserved, no
+ *                        access, as fwe holds its room; reserve-shared
+ *                        and reserve-unpassed the same, shared with the
+ *                        child or not passed to it),
+ *                        regions (K regions apart, each a page written),
+ *                        fds (K more descriptors), malloc (K blocks of
+ *                        16 bytes allocated) or dirty (K MiB of private
+ *                        memory written)
  *   bench forkexec N P   N fork + execve(P) + waitpid; microseconds each
  *   bench thread N       N pthread_create + join; microseconds each
  *   bench par OP T N     T threads at once, each N calls of OP (getppid,
@@ -20,13 +42,14 @@
  *                        runs with the overlay its root, in a user and
  *                        mount namespace of its own, as a container's
  *                        command; on macOS, which has no overlay, of the
- *                        file in its layer), open
- *                        (open + close), mmap (64 KiB anonymous, mapped and
- *                        unmapped); nanoseconds per call; and on Linux
- *                        watched (open + close with an inotify watch on
- *                        another directory), nanoseconds per call, and
- *                        maps (/proc/self/maps read whole, with 2000
- *                        mappings), microseconds per read
+ *                        file in its layer), open (open + close), proc
+ *                        (/proc/self/stat opened, read whole, closed), mmap
+ *                        (64 KiB anonymous, mapped and unmapped);
+ *                        nanoseconds per call; and on Linux watched (open +
+ *                        close with an inotify watch on another directory),
+ *                        nanoseconds per call, and maps (/proc/self/maps
+ *                        read whole, with 2000 mappings), microseconds per
+ *                        read
  *   bench container DIR N PROG [ARG...]
  *                        PROG started N times (fork, execv, wait) in a
  *                        container: on Linux, in a user and mount namespace
@@ -65,8 +88,11 @@
  *                        V semaphore raised and lowered), `msg` (a message
  *                        of 64 bytes sent and received), `shm` (a segment of
  *                        64 KiB made, attached, written, detached and
- *                        removed), and on Linux `eventfd` (written and
- *                        read), `futex` (a process-shared wake, none
+ *                        removed), `pshm` (a POSIX shared memory object of
+ *                        64 KiB made, sized, mapped, touched, unmapped and
+ *                        removed: the host's least cost of a System V
+ *                        segment under fwe), and on Linux `eventfd` (written
+ *                        and read), `futex` (a process-shared wake, none
  *                        waiting, on memory mapped shared) and `epollet` (a
  *                        byte through a pipe in an edge-triggered epoll set:
  *                        written, reported by the wait, read)
@@ -1106,6 +1132,156 @@ static double layer_bench(const char *base, long n) {
 #endif
 }
 
+static int by_value(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+/* The median of the N values at V (sorted in place). */
+static double median(double *v, long n) {
+    qsort(v, n, sizeof *v, by_value);
+    return v[n / 2];
+}
+
+/* The mean of the N values at V. */
+static double mean(const double *v, long n) {
+    double sum = 0;
+    for (long i = 0; i < n; i++) sum += v[i];
+    return sum / n;
+}
+
+/* What `bench forkparts N KIND K...` takes on before it forks: the KIND K
+ * pairs of the COUNT words at LOAD. Whether all were. */
+static int fork_load(char **load, int count) {
+    long page = sysconf(_SC_PAGESIZE);
+    for (int i = 0; i + 1 < count; i += 2) {
+        long k = atol(load[i + 1]);
+        if (strcmp(load[i], "shm") == 0) {
+            char name[64];
+            snprintf(name, sizeof name, "/bench-fork-%d-%d", (int)getpid(), i);
+            int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+            if (fd < 0) {
+                return 1;
+            }
+            shm_unlink(name);
+            size_t len = (size_t)k << 30;
+            char *p = ftruncate(fd, (off_t)len) == 0
+                          ? mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
+                          : MAP_FAILED;
+            close(fd);
+            if (p == MAP_FAILED) {
+                return 1;
+            }
+            p[0] = 1;
+        } else if (strncmp(load[i], "reserve", 7) == 0) {
+#ifdef __APPLE__
+            /* As fwe holds its room: no access, and none ever (the host
+             * spends time on a fork and an end in proportion to the size
+             * of what can be made accessible), in pieces of 16 TiB;
+             * copied into a child (reserve), shared with it
+             * (reserve-shared) or not passed to it (reserve-unpassed). */
+            vm_inherit_t inherit;
+            if (strcmp(load[i], "reserve") == 0) {
+                inherit = VM_INHERIT_COPY;
+            } else if (strcmp(load[i], "reserve-shared") == 0) {
+                inherit = VM_INHERIT_SHARE;
+            } else if (strcmp(load[i], "reserve-unpassed") == 0) {
+                inherit = VM_INHERIT_NONE;
+            } else {
+                return 1;
+            }
+            for (long left = k; left > 0; left -= 16) {
+                mach_vm_address_t at = 0;
+                if (mach_vm_map(mach_task_self(), &at, (mach_vm_size_t)(left < 16 ? left : 16) << 40,
+                                0, VM_FLAGS_ANYWHERE, 0, 0, 0, VM_PROT_NONE, VM_PROT_NONE,
+                                inherit) != KERN_SUCCESS) {
+                    return 1;
+                }
+            }
+#else
+            return 1;
+#endif
+        } else if (strcmp(load[i], "regions") == 0) {
+            /* Every other page read-only: K regions the host cannot join. */
+            char *p = mmap(NULL, 2 * k * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (p == MAP_FAILED) {
+                return 1;
+            }
+            for (long j = 0; j < 2 * k; j++) {
+                p[j * page] = 1;
+            }
+            for (long j = 0; j < k; j++) {
+                if (mprotect(p + (2 * j + 1) * page, page, PROT_READ) != 0) {
+                    return 1;
+                }
+            }
+        } else if (strcmp(load[i], "fds") == 0) {
+            for (long j = 0; j < k; j++) {
+                if (dup(1) < 0) {
+                    return 1;
+                }
+            }
+        } else if (strcmp(load[i], "malloc") == 0) {
+            /* K blocks of 16 bytes, kept: the allocator's smallest. */
+            for (long j = 0; j < k; j++) {
+                if (malloc(16) == NULL) {
+                    return 1;
+                }
+            }
+        } else if (strcmp(load[i], "dirty") == 0) {
+            size_t len = (size_t)k << 20;
+            char *p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (p == MAP_FAILED) {
+                return 1;
+            }
+            memset(p, 1, len);
+        } else {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* `bench forkparts N`: N forks timed in parts, the child's time read in
+ * memory both processes share. */
+static int fork_parts(long n) {
+    volatile double *child = mmap(NULL, sizeof(double), PROT_READ | PROT_WRITE,
+                                  MAP_SHARED | MAP_ANON, -1, 0);
+    double *parts = malloc(4 * n * sizeof(double));
+    if (child == MAP_FAILED || parts == NULL || n < 1) {
+        return 1;
+    }
+    for (long i = 0; i < n; i++) {
+        double t0 = now_ns();
+        pid_t pid = fork();
+        if (pid == 0) {
+            *child = now_ns();
+            _exit(0);
+        }
+        double t1 = now_ns();
+        waitpid(pid, NULL, 0);
+        double t2 = now_ns();
+        parts[i] = (t1 - t0) / 1e3;
+        parts[n + i] = (*child - t0) / 1e3;
+        parts[2 * n + i] = (t2 - *child) / 1e3;
+        parts[3 * n + i] = (t2 - t0) / 1e3;
+    }
+    double first = parts[3 * n], means[4];
+    for (int k = 0; k < 4; k++) {
+        means[k] = mean(parts + k * n, n);
+    }
+    printf("%.1f %.1f %.1f %.1f\n", median(parts, n), median(parts + n, n),
+           median(parts + 2 * n, n), median(parts + 3 * n, n));
+    /* Each part sorted by its median above. */
+    printf("%.1f", first);
+    for (int k = 0; k < 4; k++) {
+        double *v = parts + k * n;
+        printf(" %.1f %.1f %.1f %.1f", means[k], v[n * 9 / 10], v[n * 99 / 100], v[n - 1]);
+    }
+    printf("\n");
+    return 0;
+}
+
 /* Remove what `layer_bench` made in BASE. */
 static void layer_remove(const char *base) {
     char p[512];
@@ -1151,6 +1327,10 @@ int main(int argc, char **argv) {
             waitpid(pid, NULL, 0);
         }
         printf("%.1f\n", (now_ns() - start) / n / 1e3);
+    } else if (strcmp(argv[1], "forkparts") == 0) {
+        if (fork_load(argv + 3, argc > 3 ? argc - 3 : 0) != 0 || fork_parts(n) != 0) {
+            return 1;
+        }
     } else if (strcmp(argv[1], "container") == 0 && argc > 4) {
         double each = container(argv[2], atol(argv[3]), &argv[4]);
         if (each < 0) {
@@ -1289,15 +1469,15 @@ int main(int argc, char **argv) {
             } else if (strcmp(op, "open") == 0) {
                 int f = open(path, O_RDONLY);
                 sink += close(f);
+            } else if (strcmp(op, "mmap") == 0) {
+                void *m = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+                sink += munmap(m, 65536);
+#ifdef __linux__
             } else if (strcmp(op, "proc") == 0) {
                 /* A synthetic file: opened, read whole, closed. */
                 int f = open("/proc/self/stat", O_RDONLY);
                 sink += read(f, buf, 4096);
                 sink += close(f);
-            } else if (strcmp(op, "mmap") == 0) {
-                void *m = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-                sink += munmap(m, 65536);
-#ifdef __linux__
             } else if (strcmp(op, "watched") == 0) {
                 int f = open(path, O_RDONLY);
                 sink += close(f);

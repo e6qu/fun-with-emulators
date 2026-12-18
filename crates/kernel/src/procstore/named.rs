@@ -25,7 +25,7 @@
 //! journal's length, set last, says how far its bytes go), so needs no
 //! sequence number.
 
-use super::{BLOCKS, NAMED_AT, NAMED_LOCK_AT, NAMED_NEXT_AT, ROOM, Store, hold, store, wait, wake};
+use super::{NAMED_AT, NAMED_LOCK_AT, NAMED_NEXT_AT, ROOM, Store, hold, store, wait, wake};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
 /// How many records there can be.
@@ -98,38 +98,8 @@ impl Store {
     /// The bytes `start..end` of the chain from block `b`, as they read now
     /// (the caller checks they were not changed meanwhile); `None` if the
     /// chain is not whole.
-    fn read_range(&self, mut b: u32, start: usize, end: usize) -> Option<Vec<u8>> {
-        if end < start || end > BLOCKS * ROOM {
-            return None;
-        }
-        if end == start {
-            return Some(Vec::new());
-        }
-        for _ in 0..start / ROOM {
-            if b == 0 || b as usize > BLOCKS {
-                return None;
-            }
-            b = self.block(b).0.load(SeqCst);
-        }
-        let mut out: Vec<u8> = Vec::with_capacity(end - start);
-        let mut at = start % ROOM;
-        while out.len() < end - start {
-            if b == 0 || b as usize > BLOCKS {
-                return None;
-            }
-            let (link, room) = self.block(b);
-            let n = (end - start - out.len()).min(ROOM - at);
-            let len = out.len();
-            // SAFETY: `n` bytes of a block's room, from `at` (with `at + n`
-            // at most `ROOM`), into spare capacity of `out`, then counted.
-            unsafe {
-                std::ptr::copy_nonoverlapping(room.add(at), out.as_mut_ptr().add(len), n);
-                out.set_len(len + n);
-            }
-            at = 0;
-            b = link.load(SeqCst);
-        }
-        Some(out)
+    fn read_range(&self, b: u32, start: usize, end: usize) -> Option<Vec<u8>> {
+        super::chain::read(self, b, start, end)
     }
 }
 
@@ -360,7 +330,13 @@ impl Slot {
             // might have died.
             drop(holding);
             wait(word, cur | WAITED, 10_000_000);
-            if word.load(SeqCst) == cur | WAITED && !holder_live(cur & !WAITED) {
+            // Held by this process's pid while none of its threads holds or
+            // takes a lock of shared memory: an earlier process of its pid
+            // died holding it, as one gone or a zombie did.
+            let holder = cur & !WAITED;
+            let live =
+                if holder == me { super::HOLDING.load(SeqCst) > 0 } else { holder_live(holder) };
+            if word.load(SeqCst) == cur | WAITED && !live {
                 self.take_over(cur | WAITED, me);
             }
         }
@@ -406,7 +382,7 @@ impl Slot {
                     }
                 };
                 let journal = s.read_range(head, start as usize, len as usize);
-                if n.seq.load(SeqCst) == seq
+                if super::chain::unchanged(&n.seq, seq)
                     && let (Some(journal), Some(data)) = (journal, data)
                 {
                     return Some(Read { generation, data, journal, start, epoch });
@@ -487,7 +463,7 @@ impl Slot {
             if seq.is_multiple_of(2) {
                 let (h, l) = (n.note_head.load(SeqCst), n.note_len.load(SeqCst));
                 let bytes = if h == 0 { Some(None) } else { s.read_chain(h, l as usize).map(Some) };
-                if n.seq.load(SeqCst) == seq
+                if super::chain::unchanged(&n.seq, seq)
                     && let Some(bytes) = bytes
                 {
                     return bytes;

@@ -1,10 +1,9 @@
 """The host's memory, watched while fwe's tests and benchmarks run.
 
-A Mac short of memory can panic: its memory compressor once did, over a
-wired index of fwe's objects' pages that had grown to half the host's
-memory. So a run stops, saying what holds the memory and ending its own
-processes, before the host is out of it: below `LEVEL_FLOOR` of its memory
-available (macOS's `kern.memorystatus_level`, what `memory_pressure`
+A Mac short of memory can panic (its memory compressor does when a wired
+index grows to half the host's memory). So a run stops, saying what holds
+the memory and ending its own processes, before the host is out of it:
+below `LEVEL_FLOOR` of its memory available (macOS's `kern.memorystatus_level`, what `memory_pressure`
 shows) or above `WIRED_CEILING` of it wired (memory never compressed or
 paged out). The Rust tests check the same bounds before and while each
 guest runs (`crates/fwe/tests/guests.rs`).
@@ -85,9 +84,9 @@ def end_processes(pattern):
 
 
 class Guard(threading.Thread):
-    """Twice a second, the host's memory, given to `seen` (with the time)
-    if set; once it is short, `on_short` is called with why, and the
-    guard stops."""
+    """Reads the host's memory twice a second and gives it to `seen` (with
+    the time) if set; once it is short, calls `on_short` with why and
+    stops."""
 
     def __init__(self, on_short, seen=None):
         super().__init__(daemon=True)

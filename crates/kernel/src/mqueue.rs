@@ -8,8 +8,9 @@
 //! creator's `RLIMIT_MSGQUEUE`. The record holds the queue's owner,
 //! permissions, attributes, messages (by priority, oldest first within
 //! one), the receivers waiting and the notification registered. Every
-//! send or receive is one change of it, under its lock; one that needs to wait
-//! (a full or empty queue) waits for the record to change and tries again.
+//! send or receive is one change of it, under its lock; one that needs to
+//! wait (a full or empty queue) waits for the record to change and tries
+//! again.
 //!
 //! The guest's descriptor stands on `/dev/null`, opened with the guest's
 //! access mode, marked with its number ([`Mark::Mq`]), which names the
@@ -317,8 +318,8 @@ pub fn forked(child: crate::ids::HostPid) {
     }
 }
 
-/// In a fork child, as it starts: the same, from its side, in case it goes on
-/// before its parent counted it.
+/// In a fork child, as it starts: the same, from its side, in case it goes
+/// on before its parent counted it.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
@@ -330,8 +331,6 @@ pub fn forked_child() {
     }
 }
 
-/// Process `p` holds each queue this process holds as many times as it
-/// does, unless it counted itself already.
 /// The queues this process holds, with how many times it holds each.
 #[cfg_attr(
     target_os = "macos",
@@ -344,7 +343,8 @@ fn held() -> Vec<(Vec<u8>, u32)> {
     }
 }
 
-/// Process `p` holds the queues `held` as this one does.
+/// Process `p` holds the queues `held` as this one does, unless it
+/// counted itself already.
 fn hand_on(p: Proc, held: Vec<(Vec<u8>, u32)>) {
     for (dir, n) in held {
         if let Ok(r) = queue_at(&dir) {

@@ -337,11 +337,11 @@ const SYSCTLS: &[Sysctl] = &[
         kind: Kind::Int(0, INT_MAX),
         space: Space::Global,
     },
-    // Pids are below it (fwe's namespaces number below it; the host's
-    // own pids are the host's).
     // The pid the caller's pid namespace gave last; the next is the one
     // after it that is free.
     Sysctl { path: NS_LAST_PID, default: "0", kind: Kind::Int(0, 4_194_304), space: Space::Pid },
+    // Pids are below it (fwe's namespaces number below it; the host's
+    // own pids are the host's).
     Sysctl {
         path: b"kernel/pid_max",
         default: "4194304",

@@ -420,6 +420,11 @@ impl Layer {
     }
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&KEPT]
+}
 #[cfg(test)]
 mod tests {
     use super::*;

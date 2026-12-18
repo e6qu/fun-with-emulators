@@ -48,7 +48,6 @@ impl std::fmt::Display for HostErrno {
     }
 }
 
-/// The calling thread's host `errno`.
 /// The user's home on the Mac, the password database's (fwe's `HOME` can
 /// be the guest's): looked up once, as it is first needed (a request to
 /// the directory service, which takes milliseconds).
@@ -67,6 +66,7 @@ pub fn user_home() -> Option<&'static [u8]> {
     .as_deref()
 }
 
+/// The calling thread's host `errno`.
 pub fn last_errno() -> HostErrno {
     HostErrno(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO))
 }
@@ -230,41 +230,119 @@ pub fn clock_to_host(id: u64) -> Option<libc::clockid_t> {
     })
 }
 
-/// The CPU time host thread `t` of this process has used, user and
-/// system, in nanoseconds.
-pub fn thread_cpu_ns(t: libc::pthread_t) -> Option<(u64, u64)> {
-    thread_state(t).map(|(user, system, _)| (user, system))
-}
-
-/// Host thread `t` of this process: its CPU time, user and system, in
-/// nanoseconds, and whether it runs (or waits only for a processor).
-pub fn thread_state(t: libc::pthread_t) -> Option<(u64, u64, bool)> {
+/// The calling thread's CPU time, user and system, in nanoseconds, and
+/// state letter ([`HeldThread::state`]).
+pub fn own_thread_state() -> Option<(u64, u64, u8)> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: a live thread of this process (the caller's guarantee:
-        // fwe's record of it); zeroed bytes are a valid info structure,
-        // which the call fills, `count` words of it.
-        unsafe {
-            let port = libc::pthread_mach_thread_np(t);
-            let mut info: libc::thread_extended_info = std::mem::zeroed();
-            let mut count = libc::THREAD_EXTENDED_INFO_COUNT;
-            let kr = libc::thread_info(
-                port,
-                libc::THREAD_EXTENDED_INFO as libc::thread_flavor_t,
-                (&mut info as *mut libc::thread_extended_info).cast(),
-                &mut count,
-            );
-            (kr == 0).then_some((
-                info.pth_user_time,
-                info.pth_system_time,
-                info.pth_run_state == libc::TH_STATE_RUNNING,
-            ))
-        }
+        // SAFETY: plain host call; the calling thread's port, which lives
+        // as long as the thread.
+        port_state(unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) })
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = t;
         None
+    }
+}
+
+/// A host thread of this process, held by a reference to its port of the
+/// holder's own: asked about once the thread ended, it is no thread (the
+/// host's answer an error), never another that took its port's name.
+pub struct HeldThread(u32);
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    static mach_task_self_: u32;
+    fn mach_port_mod_refs(task: u32, name: u32, right: u32, delta: i32) -> i32;
+    fn mach_port_deallocate(task: u32, name: u32) -> i32;
+}
+
+impl HeldThread {
+    /// Hold host thread `t`.
+    ///
+    /// # Safety
+    /// `t` MUST be a live thread of this process for the call (fwe's
+    /// record of it, under its lock).
+    pub unsafe fn hold(t: libc::pthread_t) -> Option<HeldThread> {
+        #[cfg(target_os = "macos")]
+        {
+            /// `MACH_PORT_RIGHT_SEND`.
+            const SEND: u32 = 0;
+            // SAFETY: `t` is live (the caller's guarantee), so its port is
+            // a send right of this task's, which one more reference keeps.
+            unsafe {
+                let port = libc::pthread_mach_thread_np(t);
+                (mach_port_mod_refs(mach_task_self_, port, SEND, 1) == 0)
+                    .then_some(HeldThread(port))
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = t;
+            None
+        }
+    }
+
+    /// The thread's CPU time, user and system, in nanoseconds, and Linux's
+    /// letter for its state: `R` if it runs or waits only for a processor,
+    /// `D` in a wait no signal ends (a page brought in), `S` in any other.
+    /// `None` once it ended.
+    pub fn state(&self) -> Option<(u64, u64, u8)> {
+        #[cfg(target_os = "macos")]
+        {
+            port_state(self.0)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = self.0;
+            None
+        }
+    }
+}
+
+impl Drop for HeldThread {
+    fn drop(&mut self) {
+        // SAFETY: the reference `hold` took.
+        #[cfg(target_os = "macos")]
+        unsafe {
+            mach_port_deallocate(mach_task_self_, self.0);
+        }
+    }
+}
+
+/// [`HeldThread::state`] of the thread whose port is `port`.
+#[cfg(target_os = "macos")]
+fn port_state(port: u32) -> Option<(u64, u64, u8)> {
+    // SAFETY: zeroed bytes are a valid info structure, which the call
+    // fills, `count` words of it; a port that names no thread is the
+    // host's error.
+    let (kr, info) = unsafe {
+        let mut info: libc::thread_extended_info = std::mem::zeroed();
+        let mut count = libc::THREAD_EXTENDED_INFO_COUNT;
+        let kr = libc::thread_info(
+            port,
+            libc::THREAD_EXTENDED_INFO as libc::thread_flavor_t,
+            (&mut info as *mut libc::thread_extended_info).cast(),
+            &mut count,
+        );
+        (kr, info)
+    };
+    (kr == 0).then_some((
+        info.pth_user_time,
+        info.pth_system_time,
+        run_state_letter(info.pth_run_state),
+    ))
+}
+
+/// Linux's letter for a host thread in run state `state` (`pth_run_state`):
+/// `R` running or waiting only for a processor, `D` in a wait no signal
+/// ends (a page brought in), `S` in any other.
+#[cfg(target_os = "macos")]
+pub(crate) fn run_state_letter(state: i32) -> u8 {
+    match state {
+        libc::TH_STATE_RUNNING => b'R',
+        libc::TH_STATE_UNINTERRUPTIBLE => b'D',
+        _ => b'S',
     }
 }
 
@@ -355,7 +433,7 @@ pub const WAKE_SIGNAL: libc::c_int = libc::SIGPWR;
 /// its VM alive, so fwe processes are sent this instead (a host signal with
 /// no Linux counterpart): a VM process takes it as the guest's `SIGKILL`,
 /// tearing its VM down before it dies of `SIGKILL`, and a native one
-/// simply dies of `SIGKILL`. Other processes get the real `SIGKILL`.
+/// dies of `SIGKILL`. Other processes get the real `SIGKILL`.
 #[cfg(target_os = "macos")]
 pub const KILL_RELAY: libc::c_int = libc::SIGINFO;
 #[cfg(not(target_os = "macos"))]
@@ -526,6 +604,21 @@ fn kill(pid: HostPid, sig: libc::c_int) -> i64 {
 fn raw_kill(pid: libc::pid_t, sig: libc::c_int) -> libc::c_int {
     // SAFETY: plain host call; every caller names its target by type.
     unsafe { libc::kill(pid, sig) }
+}
+
+/// Run `f` as one step to a guest's `SIGKILL` of this process: its relay
+/// ([`KILL_RELAY`]) waits, blocked, until `f` is done, as a Linux system
+/// call is done before its caller dies; every other signal comes as it
+/// would (a fault's, say). For work other processes would find half done
+/// if the process ended partway: a mailbox entry
+/// ([`crate::signote`]), a shared futex's waiter being moved
+/// ([`crate::sharedfutex`]). Async-signal-safe.
+pub fn kill_waits_for<R>(f: impl FnOnce() -> R) -> R {
+    let mut set = empty_sigset();
+    // SAFETY: an initialized signal set.
+    unsafe { libc::sigaddset(&mut set, KILL_RELAY) };
+    let _held = MaskGuard::block(&set);
+    f()
 }
 
 /// Host signal `sig` to this process itself. Async-signal-safe.
@@ -733,6 +826,58 @@ pub fn set_nice(pid: HostPid, nice: i32) {
     unsafe { libc::setpriority(libc::PRIO_PROCESS, pid.get() as libc::id_t, nice) };
 }
 
+/// The time-constraint policy's period, computation and constraint, in
+/// nanoseconds, that a real-time thread's host thread takes
+/// ([`set_thread_realtime`]).
+pub const REALTIME_NS: [u64; 3] = [2_000_000, 500_000, 2_000_000];
+
+/// Have the host schedule host thread `t` of this process as real-time
+/// work (`realtime`), or as it schedules any other (its quality of service
+/// then is what it was given, [`crate::thread`]). Real-time is the host's
+/// time-constraint policy, its audio threads' ([`REALTIME_NS`]): a thread
+/// woken then runs ahead of every timeshare thread, where the
+/// user-interactive quality of service every guest thread has can wake one
+/// tens of milliseconds late on a busy host. A real-time thread that keeps
+/// a processor past its computation for long is made timeshare by the host
+/// for a while, so a spinning one does not take the machine. The host's
+/// error (a `kern_return_t`) if it refuses.
+pub fn set_thread_realtime(t: libc::pthread_t, realtime: bool) -> Result<(), i32> {
+    #[cfg(target_os = "macos")]
+    {
+        let ticks = |ns: u64| crate::procpid::ns_to_mach(ns) as u32;
+        let [period, computation, constraint] = REALTIME_NS.map(ticks);
+        let mut policy =
+            libc::thread_time_constraint_policy { period, computation, constraint, preemptible: 1 };
+        // SAFETY: a live thread of this process (the caller's guarantee);
+        // the policy's words, as many as its flavour takes (none for the
+        // standard policy, which reads nothing).
+        let kr = unsafe {
+            let port = libc::pthread_mach_thread_np(t);
+            if realtime {
+                libc::thread_policy_set(
+                    port,
+                    libc::THREAD_TIME_CONSTRAINT_POLICY as libc::thread_policy_flavor_t,
+                    (&mut policy as *mut libc::thread_time_constraint_policy).cast(),
+                    libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+                )
+            } else {
+                libc::thread_policy_set(
+                    port,
+                    libc::THREAD_STANDARD_POLICY as libc::thread_policy_flavor_t,
+                    (&mut policy as *mut libc::thread_time_constraint_policy).cast(),
+                    libc::THREAD_STANDARD_POLICY_COUNT as libc::mach_msg_type_number_t,
+                )
+            }
+        };
+        if kr == 0 { Ok(()) } else { Err(kr) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (t, realtime);
+        Ok(())
+    }
+}
+
 /// Whether host process `pid` is a live fwe process (one with a record):
 /// the only kind that takes fwe's internal signals ([`WAKE_SIGNAL`]) and
 /// serves requests left in its mailbox.
@@ -910,6 +1055,45 @@ pub fn empty_sigset() -> libc::sigset_t {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn host_sigset(mask: u64) -> libc::sigset_t {
+    // macOS's set is a word, its signals' bits: each relayed signal's bit
+    // moved to the host's in straight-line code. A table (a `match`'s) is
+    // a page of constants, a fault in each fork child.
+    #[cfg(target_os = "macos")]
+    {
+        let on = |linux: u64, host: libc::c_int| -> libc::sigset_t {
+            (((mask >> (linux - 1)) & 1) as libc::sigset_t) << (host - 1)
+        };
+        on(signal::SIGHUP, libc::SIGHUP)
+            | on(signal::SIGINT, libc::SIGINT)
+            | on(signal::SIGQUIT, libc::SIGQUIT)
+            | on(signal::SIGABRT, libc::SIGABRT)
+            | on(signal::SIGUSR1, libc::SIGUSR1)
+            | on(signal::SIGUSR2, libc::SIGUSR2)
+            | on(signal::SIGPIPE, libc::SIGPIPE)
+            | on(signal::SIGALRM, libc::SIGALRM)
+            | on(signal::SIGTERM, libc::SIGTERM)
+            | on(signal::SIGCHLD, libc::SIGCHLD)
+            | on(signal::SIGCONT, libc::SIGCONT)
+            | on(signal::SIGTSTP, libc::SIGTSTP)
+            | on(signal::SIGTTIN, libc::SIGTTIN)
+            | on(signal::SIGTTOU, libc::SIGTTOU)
+            | on(signal::SIGURG, libc::SIGURG)
+            | on(signal::SIGXCPU, libc::SIGXCPU)
+            | on(signal::SIGXFSZ, libc::SIGXFSZ)
+            | on(signal::SIGVTALRM, libc::SIGVTALRM)
+            | on(signal::SIGPROF, libc::SIGPROF)
+            | on(signal::SIGWINCH, libc::SIGWINCH)
+            | on(signal::SIGIO, libc::SIGIO)
+            | on(signal::SIGSYS, libc::SIGSYS)
+    }
+    #[cfg(not(target_os = "macos"))]
+    host_sigset_of(mask)
+}
+
+/// [`host_sigset`], by [`crate::signal::relayed`] and [`signal_to_host`]
+/// for each signal.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn host_sigset_of(mask: u64) -> libc::sigset_t {
     let mut set = empty_sigset();
     for sig in 1..=signal::NSIG {
         if mask & (1 << (sig - 1)) != 0
@@ -998,6 +1182,9 @@ fn raise_stop(sig: libc::c_int) {
 pub fn hand_over_for_exec() {
     let mask = crate::thread::mask();
     set_signal_mask(&host_sigset(mask));
+    // Held across the exec, whose image has no handler for it until it
+    // installs one ([`hold_wake`]).
+    hold_wake(true);
     let pending = crate::thread::pending() & mask;
     for sig in 1..=signal::NSIG {
         if pending & (1 << (sig - 1)) == 0 || !crate::signal::relayed(sig) {
@@ -1008,6 +1195,25 @@ pub fn hand_over_for_exec() {
             // SAFETY: raising a signal this thread blocks, on itself.
             unsafe { libc::pthread_kill(libc::pthread_self(), h) };
         }
+    }
+}
+
+/// fwe's wake signal ([`WAKE_SIGNAL`]) held on the calling thread, or let
+/// through. Its default action ends the process, and another fwe process
+/// sends it to any process with a record (to ask for its memory or signal
+/// sets, or to tell it of a signal): it is held from fwe's start, and from
+/// before a host `execve` ([`hand_over_for_exec`]), until the image's
+/// handler for it is in place, a wake sent meanwhile kept pending. (A
+/// Chromium process exec'd anew died of one its browser sent as it read
+/// the new process's `status`.)
+pub fn hold_wake(held: bool) {
+    let mut set = empty_sigset();
+    // SAFETY: an initialized signal set.
+    unsafe { libc::sigaddset(&mut set, WAKE_SIGNAL) };
+    if held {
+        block_signals(&set);
+    } else {
+        unblock_signals(&set);
     }
 }
 
@@ -1059,8 +1265,6 @@ pub fn signal_is_ignored(sig: u64) -> bool {
     }
 }
 
-/// Whether the host's `SIGCHLD` action has `SA_NOCLDSTOP` (the guest's
-/// does): no `SIGCHLD` for a child that stops or continues.
 /// This process's parent on the host (none once it is reparented to no
 /// process, which the host never does: launchd's is 1). Async-signal-safe.
 pub fn parent_pid() -> Option<HostPid> {
@@ -1078,6 +1282,8 @@ pub fn sigchld_ignored() -> bool {
     old.sa_sigaction == libc::SIG_IGN
 }
 
+/// Whether the host's `SIGCHLD` action has `SA_NOCLDSTOP` (the guest's
+/// does): no `SIGCHLD` for a child that stops or continues.
 pub fn sigchld_nocldstop() -> bool {
     // SAFETY: zeroed bytes are a valid `sigaction`; the call only reads.
     let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -1422,13 +1628,23 @@ pub fn flock_op_to_host(op: u64) -> Option<libc::c_int> {
     Some(if op & fcntl::LOCK_NB != 0 { lock | libc::LOCK_NB } else { lock })
 }
 
+/// How long [`openat`] tries again an `O_CREAT` open that fails with
+/// macOS's spurious `ENOENT`: far past any one unlink's, however loaded
+/// the machine.
+const CREAT_RETRIES: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The host `openat`, without macOS's spurious `ENOENT` for `O_CREAT`.
 ///
 /// On macOS an `O_CREAT` open fails with `ENOENT` when another process is
 /// unlinking the same name at that moment (SQLite's processes do this to
-/// a `-wal` file as each closes). Linux creates the file instead, and fails
-/// an `O_CREAT` open with `ENOENT` only when the directory itself has been
-/// removed, so the open is retried while the directory still exists.
+/// a `-wal` file as each closes), for as long as the unlinking process
+/// takes, which on a loaded machine is longer than any fixed number of
+/// tries. Linux creates the file instead, and fails an `O_CREAT` open with
+/// `ENOENT` only when the directory itself has been removed or the name is
+/// a symbolic link into a directory that does not exist, so the open is
+/// retried until it succeeds or fails otherwise, or one of those holds;
+/// or, as names unlinked over and over without a pause can keep it
+/// failing, until [`CREAT_RETRIES`] is up, noted in the trace.
 ///
 /// # Safety
 /// `dir` is an open directory descriptor.
@@ -1438,11 +1654,23 @@ pub unsafe fn openat(
     flags: libc::c_int,
     mode: libc::c_uint,
 ) -> libc::c_int {
-    let mut tries = 0;
+    let mut tries = 0u32;
+    let began = std::time::Instant::now();
     loop {
         // SAFETY: `name` is NUL-terminated; the caller vouches for `dir`.
         let fd = unsafe { libc::openat(dir, name.as_ptr(), flags, mode) };
-        if fd >= 0 || flags & libc::O_CREAT == 0 || !last_errno().is(libc::ENOENT) || tries == 100 {
+        let spurious = fd < 0 && flags & libc::O_CREAT != 0 && last_errno().is(libc::ENOENT);
+        let given_up = spurious && began.elapsed() >= CREAT_RETRIES;
+        if given_up || !spurious {
+            if given_up || tries > 100 {
+                // (The caller reads the open's errno after.)
+                let saved = last_errno();
+                let end = if given_up { "given up" } else { "then the open's own answer" };
+                crate::trace::note(&format!(
+                    "openat({name:?}): O_CREAT's spurious ENOENT for {tries} tries: {end}"
+                ));
+                set_errno(saved);
+            }
             return fd;
         }
         // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
@@ -1452,8 +1680,21 @@ pub unsafe fn openat(
             set_errno(HostErrno::new(libc::ENOENT));
             return -1;
         }
+        // SAFETY: as above, with a NUL-terminated name.
+        let named =
+            unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+        if named == 0 && st.st_mode & libc::S_IFMT == libc::S_IFLNK {
+            // A link whose target's directory is missing: Linux's answer too.
+            set_errno(HostErrno::new(libc::ENOENT));
+            return -1;
+        }
         tries += 1;
-        std::thread::yield_now();
+        if tries < 100 {
+            std::thread::yield_now();
+        } else {
+            // The unlinking process is off the processor: wait for it.
+            crate::procstore::Busy::new().sleep(std::time::Duration::from_millis(1));
+        }
     }
 }
 
@@ -1467,9 +1708,8 @@ pub fn tty_error() -> i64 {
     }
 }
 
-/// A host `struct statfs` in Linux layout. The filesystem type is reported
-/// as ext4, which is what a Linux rootfs would most likely be; the sizes
-/// and counts are the host's.
+/// A host `struct statfs` in Linux layout: the type ext4, a Linux root's
+/// usual one; the sizes and counts the host's.
 #[cfg(target_os = "macos")]
 pub fn statfs_to_linux(s: &libc::statfs) -> fwe_abi::Statfs {
     use fwe_abi::statfs::*;
@@ -1526,7 +1766,7 @@ fn fsid(id: &libc::fsid_t) -> [i32; 2] {
 /// `msync` flags from Linux to host, or `None` for an unknown bit or for
 /// both `MS_ASYNC` and `MS_SYNC`.
 pub fn msync_flags_to_host(flags: u64) -> Option<libc::c_int> {
-    use fwe_abi::statfs::*;
+    use fwe_abi::msync::*;
     if flags & !(MS_ASYNC | MS_INVALIDATE | MS_SYNC) != 0
         || flags & MS_ASYNC != 0 && flags & MS_SYNC != 0
     {
@@ -1543,8 +1783,6 @@ pub fn msync_flags_to_host(flags: u64) -> Option<libc::c_int> {
     Some(h)
 }
 
-/// Seconds since the host booted (macOS's `CLOCK_MONOTONIC` counts sleep,
-/// as Linux's boot-time clock does).
 /// When the host started, in seconds since the epoch (0 if unknown).
 pub fn boot_time() -> u64 {
     #[cfg(target_os = "macos")]
@@ -2040,6 +2278,8 @@ pub fn disk_io(pid: i32) -> (u64, u64) {
     }
 }
 
+/// Seconds since the host booted (macOS's `CLOCK_MONOTONIC` counts sleep,
+/// as Linux's boot-time clock does).
 pub fn uptime() -> f64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: `ts` is a valid out parameter.
@@ -2140,8 +2380,8 @@ pub fn settable_flags_to_host(linux: u64) -> libc::c_int {
 
 /// Translate Linux `open` flags to host flags.
 ///
-/// Symlinks are resolved by the filesystem layer, so the final open always
-/// uses the host `O_NOFOLLOW`. Flags with no host equivalent (`O_PATH`,
+/// The filesystem layer resolves symlinks, so the open always takes the
+/// host's `O_NOFOLLOW`. Flags with no host equivalent (`O_PATH`,
 /// `O_TMPFILE`, `O_DIRECT`, `O_NOATIME`, `O_LARGEFILE`) are dropped.
 pub fn open_flags_to_host(linux: u64) -> libc::c_int {
     let mut f = match linux & fcntl::O_ACCMODE {
@@ -2189,6 +2429,21 @@ pub fn fill_random(out: &mut [u8]) {
     }
 }
 
+/// How a reservation made by [`reserve_fixed`] is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// Filled as it is made, its pieces mapped over or made accessible
+    /// (`mprotect`): accessible at most as anything, which the host makes
+    /// with a trap, but keeps as a region of each 128 MiB and copies, as
+    /// a process forks, in proportion to its size.
+    Filled,
+    /// Kept as it is (the break's place), only mapped over as the guest
+    /// needs pieces of it: never accessible itself, which the host makes
+    /// with a Mach message, but keeps as one region and copies nothing of
+    /// as a process forks.
+    Held,
+}
+
 /// Why an exact-address reservation failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReserveError {
@@ -2211,30 +2466,61 @@ impl std::fmt::Display for ReserveError {
 }
 
 /// Reserve `[addr, addr + len)` as inaccessible memory, exactly at `addr`,
-/// without disturbing anything already mapped but the guest's room
-/// ([`crate::room`]), which is taken.
+/// kept as `kept` says, without disturbing anything already mapped but
+/// the guest's room ([`crate::room`]), which is taken.
 #[cfg(target_os = "macos")]
-pub fn reserve_fixed(addr: u64, len: u64) -> Result<(), ReserveError> {
+pub fn reserve_fixed(addr: u64, len: u64, kept: Kept) -> Result<(), ReserveError> {
     unsafe extern "C" {
         static mach_task_self_: u32;
-        fn mach_vm_allocate(task: u32, addr: *mut u64, size: u64, flags: i32) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn mach_vm_map(
+            task: u32,
+            address: *mut u64,
+            size: u64,
+            mask: u64,
+            flags: i32,
+            object: u32,
+            offset: u64,
+            copy: i32,
+            cur_protection: i32,
+            max_protection: i32,
+            inheritance: u32,
+        ) -> i32;
     }
     const VM_FLAGS_FIXED: i32 = 0;
     const PLACE: i32 = (crate::room::PLACE_TAG << 24) as i32;
+    const VM_PROT_NONE: i32 = 0;
+    const VM_PROT_ALL: i32 = 7;
+    const VM_INHERIT_DEFAULT: u32 = 1;
     const KERN_INVALID_ADDRESS: i32 = 1;
     const KERN_NO_SPACE: i32 = 3;
+    let max = match kept {
+        Kept::Filled => VM_PROT_ALL,
+        Kept::Held => VM_PROT_NONE,
+    };
     let mut at = addr;
-    // SAFETY: allocating fresh memory in our own task; VM_FLAGS_FIXED without
-    // VM_FLAGS_OVERWRITE fails rather than replacing existing mappings.
-    let kr = unsafe { mach_vm_allocate(mach_task_self_, &mut at, len, VM_FLAGS_FIXED | PLACE) };
+    // SAFETY: fresh inaccessible memory in our own task; VM_FLAGS_FIXED
+    // without VM_FLAGS_OVERWRITE fails rather than replacing existing
+    // mappings.
+    let kr = unsafe {
+        mach_vm_map(
+            mach_task_self_,
+            &mut at,
+            len,
+            0,
+            VM_FLAGS_FIXED | PLACE,
+            0,
+            0,
+            0,
+            VM_PROT_NONE,
+            max,
+            VM_INHERIT_DEFAULT,
+        )
+    };
     match kr {
-        0 => {
-            // SAFETY: the range was just allocated by us.
-            unsafe { libc::mprotect(addr as *mut libc::c_void, len as usize, libc::PROT_NONE) };
-            Ok(())
-        }
+        0 => Ok(()),
         // The guest's room there is a place to take (`crate::room`).
-        KERN_NO_SPACE if crate::room::claim(addr, len) => Ok(()),
+        KERN_NO_SPACE if crate::room::claim_kept(addr, len, kept) => Ok(()),
         KERN_NO_SPACE => Err(ReserveError::Occupied),
         KERN_INVALID_ADDRESS => Err(ReserveError::OutOfRange),
         other => Err(ReserveError::Other(other)),
@@ -2242,9 +2528,9 @@ pub fn reserve_fixed(addr: u64, len: u64) -> Result<(), ReserveError> {
 }
 
 /// Reserve `[addr, addr + len)` as inaccessible memory, exactly at `addr`,
-/// without disturbing anything already mapped.
+/// without disturbing anything already mapped (kept alike either way).
 #[cfg(not(target_os = "macos"))]
-pub fn reserve_fixed(addr: u64, len: u64) -> Result<(), ReserveError> {
+pub fn reserve_fixed(addr: u64, len: u64, _kept: Kept) -> Result<(), ReserveError> {
     // SAFETY: MAP_FIXED_NOREPLACE never replaces existing mappings.
     let p = unsafe {
         libc::mmap(
@@ -2738,6 +3024,18 @@ pub fn at_path<T>(
 mod tests {
     use super::*;
 
+    /// The host set of each relayed signal, and of all of them, is the one
+    /// `signal::relayed` and [`signal_to_host`] give.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn host_sigset_is_each_relayed_signals() {
+        for sig in 1..=signal::NSIG {
+            let mask = 1u64 << (sig - 1);
+            assert_eq!(host_sigset(mask), host_sigset_of(mask), "signal {sig}");
+        }
+        assert_eq!(host_sigset(u64::MAX), host_sigset_of(u64::MAX));
+    }
+
     /// How a forked child that writes a byte at `addr` ends: `None` if it
     /// exits, else the signal that ends it.
     fn write_in_child(addr: usize) -> Option<i32> {
@@ -2994,6 +3292,48 @@ mod tests {
         }
         let _ = std::fs::remove_file(&path);
     }
+
+    /// An `O_CREAT` open fails with `ENOENT` only as Linux's does: of a
+    /// symbolic link into a directory that does not exist, or in a removed
+    /// directory. Elsewhere it makes the file, also while other threads
+    /// unlink the name over and over.
+    #[test]
+    fn an_o_creat_open_fails_with_enoent_only_as_linux_does() {
+        use std::os::fd::AsRawFd;
+        let base = std::env::temp_dir().join(format!("fwe-creat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::os::unix::fs::symlink("missing/file", base.join("link")).unwrap();
+        let dir = std::fs::File::open(&base).unwrap();
+        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC;
+        // SAFETY: a live directory and NUL-terminated names.
+        let open = |name: &std::ffi::CStr| unsafe { openat(dir.as_raw_fd(), name, flags, 0o600) };
+        assert_eq!(open(c"link"), -1);
+        assert!(last_errno().is(libc::ENOENT));
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            // Unlinked again and again, as SQLite's processes do its
+            // write-ahead log, with a pause between.
+            s.spawn(|| {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = std::fs::remove_file(base.join("file"));
+                    for _ in 0..10_000 {
+                        std::hint::spin_loop();
+                    }
+                }
+            });
+            for _ in 0..500 {
+                let fd = open(c"file");
+                assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+                // SAFETY: the descriptor just opened.
+                unsafe { libc::close(fd) };
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(open(c"file"), -1);
+        assert!(last_errno().is(libc::ENOENT));
+    }
 }
 
 /// What [`rename_at`] does about a file already at the new name.
@@ -3155,9 +3495,9 @@ pub fn map_shared_guarded(fd: i32, size: usize) -> Result<Guarded, HostErrno> {
 /// back after. A thread `f` creates starts with them all blocked: one of
 /// fwe's own keeps them so (a guest's signal is a guest thread's to take),
 /// and a guest thread takes the guest's mask once its thread-local storage
-/// is made. A signal handled before then would have the host make that
-/// storage in the handler, in `malloc`, which the thread might be in
-/// already, making it for the thread's own first access.
+/// is made: a signal handled before then would have the host make that
+/// storage in the handler, in `malloc`, which the thread might already be
+/// in making it for the thread's own first access.
 pub fn with_signals_blocked<R>(f: impl FnOnce() -> R) -> R {
     let _blocked = MaskGuard::set(&full_sigset());
     f()
@@ -3165,8 +3505,8 @@ pub fn with_signals_blocked<R>(f: impl FnOnce() -> R) -> R {
 
 /// This process's host pid as the kernel has it now, asked each time: in
 /// a signal handler, which can run in a fork child before its
-/// `pthread_atfork` handlers have forgotten the parent's [`pid`] (or
-/// libc its own copy). Async-signal-safe.
+/// `pthread_atfork` handlers have kept the child's own [`pid`] (or libc
+/// its own copy). Async-signal-safe.
 pub fn pid_now() -> HostPid {
     #[cfg(target_os = "macos")]
     // SAFETY: the `getpid` system call (20), which cannot fail.
@@ -3206,8 +3546,8 @@ pub fn only_thread() -> bool {
     false
 }
 
-/// This process's host pid, kept: asked of the host once, and again in a
-/// fork child (a `pthread_atfork` handler forgets it).
+/// This process's host pid, kept: asked of the host once, and by a fork
+/// child's `pthread_atfork` handler for the child's own.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
@@ -3221,8 +3561,8 @@ pub fn pid() -> HostPid {
     pid_asked()
 }
 
-/// [`pid`], not kept yet: asked of the host, and kept. A fork child asks
-/// once, so it is in the fork section.
+/// [`pid`], not kept yet: asked of the host, and kept, the handler that
+/// keeps a fork child's registered (in the fork section, with it).
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
@@ -3230,17 +3570,20 @@ pub fn pid() -> HostPid {
 #[inline(never)]
 fn pid_asked() -> HostPid {
     use std::sync::atomic::Ordering::Relaxed;
-    static FORGET: std::sync::Once = std::sync::Once::new();
-    FORGET.call_once(|| {
+    static KEEP_CHILD: std::sync::Once = std::sync::Once::new();
+    KEEP_CHILD.call_once(|| {
         #[cfg_attr(
             target_os = "macos",
             unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
         )]
-        extern "C" fn forget() {
-            PID.store(0, std::sync::atomic::Ordering::Relaxed);
+        extern "C" fn keep_child() {
+            // Asked here, as the child starts, so that it never reads the
+            // registration's page or calls through `getpid`'s stub again.
+            PID.store(pid_now().get(), std::sync::atomic::Ordering::Relaxed);
         }
-        // SAFETY: registering a handler that only stores to an atomic.
-        unsafe { libc::pthread_atfork(None, None, Some(forget)) };
+        // SAFETY: registering a handler that only makes a system call and
+        // stores to an atomic.
+        unsafe { libc::pthread_atfork(None, None, Some(keep_child)) };
     });
     // SAFETY: getpid cannot fail.
     let p = unsafe { libc::getpid() };

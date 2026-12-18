@@ -10,8 +10,8 @@
 //! as the Mesa driver of the render node's kernel driver (`fwe`,
 //! [`super::drm`]): driconf's `dri_driver` option is how Mesa is told the
 //! driver of a kernel driver it has none of its own for. Mesa's files stay
-//! the rootfs's
-//! (`/usr/share/drirc.d`), and a user's settings go in `~/.drirc`.
+//! the rootfs's (`/usr/share/drirc.d`), and a user's settings go in
+//! `~/.drirc`.
 //!
 //! The files are fwe's, written once (read-only) to a directory of fwe's
 //! named for their contents, so each build of fwe has its own.

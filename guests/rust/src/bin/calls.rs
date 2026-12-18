@@ -1,7 +1,7 @@
 //! System calls a program makes of the kernel's own: moving data through
 //! pipes (`splice` from a file's offset, `tee`, `vmsplice`), the
 //! personality, a scheduling policy set and read back (and a fork child
-//! that inherits it), the clock, which may be read but not set, a pipe's
+//! that inherits it), the clock, which can be read but not set, a pipe's
 //! filesystem, a `statx` request Linux refuses, and a working directory
 //! that moves with its directory. It prints what it observed.
 //!

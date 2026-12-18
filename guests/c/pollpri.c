@@ -21,6 +21,10 @@ int accept(int fd, void *a, unsigned *len);
 int getsockname(int fd, void *a, unsigned *len);
 long send(int fd, const void *b, unsigned long n, int flags);
 int usleep(unsigned us);
+long read(int fd, void *b, unsigned long n);
+int open(const char *path, int flags, ...);
+int getppid(void);
+int snprintf(char *s, unsigned long n, const char *fmt, ...);
 int fork(void);
 int waitpid(int pid, int *status, int options);
 int clock_gettime(int clock, void *ts);
@@ -28,6 +32,13 @@ int epoll_create1(int flags);
 int epoll_ctl(int ep, int op, int fd, void *ev);
 int epoll_wait(int ep, void *evs, int n, int timeout);
 void _exit(int status);
+
+/* Wait (up to five seconds) for TCP socket `fd`'s peer's end of the
+ * stream to come: input, which urgent data alone is not. */
+static void peer_end(int fd) {
+    struct pollfd p = {fd, 0x1 /* POLLIN */, 0};
+    poll(&p, 1, 5000);
+}
 
 static void show(const char *what, int rd, int wr) {
     /* POLLIN | POLLPRI | POLLRDNORM | POLLRDBAND */
@@ -43,6 +54,27 @@ static void show(const char *what, int rd, int wr) {
     poll(&p, 1, 0);
     printf("%s with data, writer gone: %#x\n", what, p.revents);
     close(rd);
+}
+
+/* Wait, 10 s at most, until process `pid` sleeps in a blocking call:
+ * state S in its stat file, after its name's ')'. */
+static int await_sleeping(int pid) {
+    char path[64], buf[512];
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    for (int i = 0; i < 2000; i++) {
+        int fd = open(path, 0);
+        long n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+        if (fd >= 0)
+            close(fd);
+        char *end = 0;
+        for (long j = 0; j < n; j++)
+            if (buf[j] == ')')
+                end = buf + j;
+        if (end && end + 2 < buf + n && end[2] == 'S')
+            return 1;
+        usleep(5000);
+    }
+    return 0;
 }
 
 int main(void) {
@@ -78,11 +110,12 @@ int main(void) {
     struct pollfd t = {s, 0x1 | 0x2 | 0x40 | 0x80, 0};
     poll(&t, 1, 0);
     printf("tcp empty: %#x\n", t.revents);
-    /* A wait for urgent data ends when it comes (the sender's after
-     * 50 ms). */
+    /* A wait for urgent data ends when it comes (the sender's once the
+     * parent waits). */
     int pid = fork();
     if (pid == 0) {
-        usleep(50000);
+        if (!await_sleeping(getppid()))
+            _exit(1);
         send(c, "U", 1, 1 /* MSG_OOB */);
         _exit(0);
     }
@@ -99,7 +132,7 @@ int main(void) {
     printf("tcp select: %d, read %d, except %d\n", sel, (int)(tr[s / 64] >> (s % 64) & 1),
            (int)(te[s / 64] >> (s % 64) & 1));
     close(c);
-    usleep(50000);
+    peer_end(s);
     t.revents = 0;
     poll(&t, 1, 0);
     printf("tcp with urgent data, peer gone: %#x\n", t.revents);
@@ -109,7 +142,7 @@ int main(void) {
     connect(c, &a, sizeof a);
     s = accept(l, 0, 0);
     close(c);
-    usleep(50000);
+    peer_end(s);
     struct ts { long s, ns; } t0, t1;
     clock_gettime(1, &t0);
     urg.fd = s;

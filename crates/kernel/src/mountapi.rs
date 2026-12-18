@@ -1,7 +1,6 @@
 //! The new mount API: `fsopen`, `fsconfig`, `fsmount`, `fspick`,
-//! `open_tree`, `move_mount`, `mount_setattr`,
-//! `statmount` and `listmount`, on the mount namespace's table
-//! ([`crate::mounts`]).
+//! `open_tree`, `move_mount`, `mount_setattr`, `statmount` and
+//! `listmount`, on the mount namespace's table ([`crate::mounts`]).
 //!
 //! A filesystem context (`fsopen`, or `fspick` of a mounted one) is the
 //! process's, kept by number against a descriptor of an anonymous file
@@ -17,7 +16,8 @@
 //!
 //! Mount ids for `statmount` and `listmount` are the unique ones
 //! ([`crate::mounts::UNIQUE_ID_BASE`]); a mount the caller cannot reach
-//! from its root is refused (`EPERM`) without `CAP_SYS_ADMIN` in the initial user namespace.
+//! from its root is refused (`EPERM`) without `CAP_SYS_ADMIN` in the
+//! initial user namespace.
 
 use crate::fdmarks::{self, Mark};
 use crate::mounts::{FsType, Mount, Source, join, ms, under};
@@ -754,8 +754,8 @@ impl<P: Platform> Kernel<P> {
                 | if follow { 0 } else { fcntl::O_NOFOLLOW };
             return self.sys_openat(dfd, path, oflags, 0);
         }
-        // A detached tree of one in the caller's namespace.
-        // Not of a detached one: it is in no namespace of the caller's.
+        // A detached tree is made of a mount in the caller's namespace, not
+        // of a detached one, which is in no namespace of the caller's.
         if tree_key(dfd as i32).is_some() && name.is_empty() && empty {
             return err(errno::EINVAL);
         }

@@ -1,3 +1,4 @@
 /target
 /guests/rust/target
 __pycache__/
+/verify/lean/.lake

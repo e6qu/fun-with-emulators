@@ -3,9 +3,12 @@
  * descriptor (read-write, not close-on-exec, as Metal's caches are) and
  * starts a thread of its own, which takes signals (its mask unblocked, as
  * a thread started later in a guest's call has the guest's), and raises
- * SIGUSR1 on itself a second later. One physical device; fences that never
- * signal. Built by the tests (clang -dynamiclib), for macOS. */
+ * SIGUSR1 on itself once the thread that waits for the device to be idle
+ * has gone on to wait in the host (Mach's state of it waiting). One
+ * physical device; fences that never signal. Built by the tests (clang
+ * -dynamiclib), for macOS. */
 #include <fcntl.h>
+#include <mach/mach.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -63,12 +66,27 @@ static result enumerate_physical_devices(void *instance, uint32_t *count, void *
     return 0;
 }
 
+/* The thread that waited for the device to be idle, once one has. */
+static _Atomic(mach_port_t) idler;
+
+/* Whether `thread` waits (its Mach run state). */
+static int waiting(mach_port_t thread) {
+    thread_basic_info_data_t info;
+    mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+    return thread_info(thread, THREAD_BASIC_INFO, (thread_info_t)&info, &n) == KERN_SUCCESS &&
+           info.run_state == TH_STATE_WAITING;
+}
+
 static void *raiser(void *arg) {
     (void)arg;
     sigset_t none;
     sigemptyset(&none);
     pthread_sigmask(SIG_SETMASK, &none, 0);
-    sleep(1);
+    /* 20 s at most, 1 ms apart. */
+    struct timespec ms = {0, 1000000};
+    int i = 0;
+    for (; i < 20000 && !idler; i++) nanosleep(&ms, 0);
+    for (; i < 20000 && !waiting(idler); i++) nanosleep(&ms, 0);
     pthread_kill(pthread_self(), SIGUSR1);
     for (;;) pause();
     return 0;
@@ -81,6 +99,12 @@ static result create_device(void *pd, const void *info, const void *allocator, v
     if (pthread_create(&t, 0, raiser, 0) != 0) return -3;
     pthread_detach(t);
     *device = calloc(1, sizeof(struct object));
+    return 0;
+}
+
+static result device_wait_idle(void *device) {
+    (void)device;
+    idler = pthread_mach_thread_np(pthread_self());
     return 0;
 }
 
@@ -121,6 +145,7 @@ static const struct {
     {"vkEnumeratePhysicalDevices", (fn)enumerate_physical_devices},
     {"vkCreateDevice", (fn)create_device},
     {"vkDestroyDevice", (fn)destroy_device},
+    {"vkDeviceWaitIdle", (fn)device_wait_idle},
     {"vkGetDeviceProcAddr", (fn)get_device_proc_addr},
     {"vkCreateFence", (fn)create_fence},
     {"vkWaitForFences", (fn)wait_for_fences},

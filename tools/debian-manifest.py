@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Make a Debian manifest (guests/debian/fetch/<name>.txt) again from what
-its header names:
+"""Regenerate a Debian manifest (guests/debian/fetch/<name>.txt) from its
+header:
 
     # suite: trixie
     # seeds: nodejs
-    # only-seeds: yes        (optional: the seeds alone, no closure)
+    # only-seeds: yes        (if present: the seeds alone, no closure)
 
     python3 tools/debian-manifest.py guests/debian/fetch/node.txt...
 

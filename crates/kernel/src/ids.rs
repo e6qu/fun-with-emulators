@@ -3,9 +3,8 @@
 //! [`Tid`]; neither converts from a guest-visible number (one a pid
 //! namespace numbers), or to the other, without saying so. A Linux signal
 //! is a [`LinuxSig`], one of Linux's 64, whose bit in a set it names. Each
-//! is the
-//! bare number in memory (`#[repr(transparent)]`), so a call that takes
-//! one costs what it did with the number.
+//! is the bare number in memory (`#[repr(transparent)]`), so a call that
+//! takes one costs no more than one that takes the number.
 
 use std::num::{NonZeroI32, NonZeroU8};
 

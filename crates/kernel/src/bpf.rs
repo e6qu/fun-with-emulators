@@ -13,9 +13,9 @@
 //!
 //! A socket filter (`BPF_PROG_TYPE_SOCKET_FILTER`) can also load maps
 //! ([`crate::bpfmap`]) and call their helpers (lookup, update, delete),
-//! reading and writing a value through the pointer a lookup returns, and
-//! read the packet with `bpf_skb_load_bytes`.
-//! Attached to a socket (`SO_ATTACH_BPF`), it runs as data is sent to it
+//! reading and writing a value through the pointer a lookup returns, read
+//! the packet (`bpf_skb_load_bytes`), and call the socket, clock and
+//! random-number helpers. Attached to a socket (`SO_ATTACH_BPF`), it runs as data is sent to it
 //! by this process, found by the socket's connected peer: what it returns
 //! is how much of the data arrives (none: dropped).
 
@@ -100,7 +100,8 @@ const LD_IMM64: u8 = 0x18;
 
 /// A program checked to be well formed: its instructions decode, every
 /// jump lands inside it, register numbers are real, and it calls no
-/// helper. What it does at run time is checked as it runs.
+/// helper (a socket filter: only those of [`filter_helper`]). What it
+/// does at run time is checked as it runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     pub insns: Vec<Insn>,
@@ -113,7 +114,7 @@ pub fn load(bytes: &[u8]) -> Result<Program, i32> {
 }
 
 /// [`load`] for a socket filter, which can load a map's descriptor
-/// (`BPF_LD_MAP_FD`) and call the map helpers.
+/// (`BPF_LD_MAP_FD`) and call the helpers of [`filter_helper`].
 pub fn load_filter(bytes: &[u8]) -> Result<Program, i32> {
     check(bytes, true)
 }
@@ -287,7 +288,7 @@ fn check(bytes: &[u8], filter: bool) -> Result<Program, i32> {
             CLASS_JMP | CLASS_JMP32 => {
                 let op = ins.code & 0xf0;
                 match op {
-                    // A helper call: the map helpers, for a filter.
+                    // A helper call, for a filter: one of `filter_helper`'s.
                     0x80 if filter && class == CLASS_JMP && filter_helper(ins.imm) => {}
                     0x80 => return Err(errno::EINVAL),
                     0x90 => {} // exit
@@ -1201,7 +1202,7 @@ pub fn sys_bpf(cmd: u64, attr: u64, size: u64, capable: bool) -> i64 {
             }
             let new = prog_get(prog)?;
             if new.ty != BPF_PROG_TYPE_CGROUP_DEVICE {
-                // fwe runs device programs only.
+                // Only device programs attach to a cgroup.
                 return Err(errno::EINVAL);
             }
             // Without BPF_F_ALLOW_MULTI the program replaces what was

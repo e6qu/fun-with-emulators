@@ -279,6 +279,23 @@ fn text(p: &str) -> String {
         .unwrap_or_else(|e| format!("<{}>", name(e.raw_os_error().unwrap_or(0))))
 }
 
+/// Wait until thread `tid` of this process sleeps in a blocking call, as
+/// its `/proc/self/task/<tid>/stat` shows (state `S`), for up to 10 s;
+/// then fail with what it showed.
+fn thread_asleep(tid: i32) {
+    let at = format!("/proc/self/task/{tid}/stat");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let stat = text(&at);
+        // The state follows the name, in parentheses.
+        if stat.rsplit_once(") ").and_then(|(_, rest)| rest.get(..1)) == Some("S") {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "thread {tid} never waits: {stat:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// The names `getdents64` gives for `fd`, `size` bytes at a time, until
 /// there are `max` or more.
 fn dents(fd: i32, size: usize, max: usize) -> Vec<String> {
@@ -471,7 +488,7 @@ fn main() {
                 waitpid(-1, std::ptr::null_mut(), 0);
             }
             // Joining a user namespace a user made, as rootless podman joins
-            // its pause process's: the user may, another user may not.
+            // its pause process's: the user can, another user cannot.
             Some("userns-join") => {
                 let (mut ready, mut go) = ([0i32; 2], [0i32; 2]);
                 pipe2(ready.as_mut_ptr(), 0);
@@ -609,7 +626,7 @@ fn main() {
                     waitpid(-1, std::ptr::null_mut(), 0);
                 }
             }
-            // Who a user without capabilities may trace (Linux's
+            // Who a user without capabilities can trace (Linux's
             // `ptrace_may_access` with Yama's scope 1 and Landlock): its
             // child, shown as its tracer; not one that made itself
             // undumpable; not a sibling, unless that names it with
@@ -814,20 +831,23 @@ fn main() {
                 if fork() == 0 {
                     syscall(154, 0, 0);
                     signal(10, on_alarm as extern "C" fn(i32) as usize);
-                    let mut ready = [0i32; 2];
+                    let (mut ready, mut sent) = ([0i32; 2], [0i32; 2]);
                     pipe2(ready.as_mut_ptr(), 0);
+                    pipe2(sent.as_mut_ptr(), 0);
                     let outside = fork();
                     if outside == 0 {
-                        // Ended by the signal's default action if it comes.
+                        // Ended by the signal's default action if it comes,
+                        // before the word that the signals were sent.
                         signal(10, 0);
                         write(ready[1], b"r".as_ptr().cast(), 1);
-                        usleep(500_000);
+                        read(sent[0], (&raw mut b).cast(), 1);
                         _exit(0);
                     }
                     read(ready[0], (&raw mut b).cast(), 1);
                     restrict(0, 2, &[]);
                     let group = syscall(129, 0, 10);
                     let every = syscall(129, -1, 10);
+                    write(sent[1], b"s".as_ptr().cast(), 1);
                     let mut status = 0;
                     waitpid(outside, &mut status, 0);
                     println!(
@@ -924,7 +944,7 @@ fn main() {
             // seccomp beyond allowing and refusing: the number of filters
             // shown, a logged action in the kernel log, a traced action
             // stopping a tracer that asked for it (and `ENOSYS` without
-            // one); another process's capabilities; who may make ping and
+            // one); another process's capabilities; who can make ping and
             // raw sockets; the security sysctls.
             Some("seccomp-more") => {
                 let prog = |insns: &[(u16, u8, u8, u32)]| {
@@ -1399,7 +1419,6 @@ fn main() {
                 println!("cgroup removed: {}", res(i64::from(rmdir(c(&dir).as_ptr()))));
             }
             // A program only the VM runs, on a host without one: the exec
-
             // fails and the caller goes on, as podman's pause process does
             // when its catatonit cannot run.
             Some("exec-low") => {
@@ -1500,7 +1519,7 @@ fn main() {
                     // `/proc` files root's) until it says otherwise.
                     println!("dumpable after setuid: {}", prctl(3, 0, 0, 0, 0));
                     prctl(4, 1, 0, 0, 0);
-                    // A user may make a whiteout (as rootless overlay
+                    // A user can make a whiteout (as rootless overlay
                     // storage does), not a device.
                     let wh = mknod(c("/tmp/wh").as_ptr(), 0o20000 | 0o644, 0);
                     let dev = mknod(c("/tmp/null").as_ptr(), 0o20000 | 0o644, (1 << 8) | 3);
@@ -1985,11 +2004,13 @@ fn main() {
                 let mut sv = [0i32; 2];
                 socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv.as_mut_ptr());
                 let r = sv[1];
+                let (tid_tx, tid_rx) = std::sync::mpsc::channel();
                 let waiting = std::thread::spawn(move || {
+                    tid_tx.send(syscall(178) as i32).unwrap();
                     let mut b = [0u8; 16];
                     read(r, b.as_mut_ptr().cast(), 16)
                 });
-                std::thread::sleep(std::time::Duration::from_millis(200));
+                thread_asleep(tid_rx.recv().unwrap());
                 let child = fork();
                 if child == 0 {
                     alarm(10);
@@ -2004,7 +2025,7 @@ fn main() {
                 println!("thread got: {}", waiting.join().unwrap());
                 println!("child got one: {}", status == 0);
             }
-            // What an overlay must not do: write a layer through a layer's
+            // What an overlay does not do: write a layer through a layer's
             // own directory, a descriptor that outlived its mount, or a
             // name it does not show; lose track of a moved directory or a
             // listing's place; show what a whiteout hid. With `-tmpfs`, every
@@ -2174,20 +2195,33 @@ fn main() {
                 let n = readlink(c(&format!("/proc/self/fd/{p}")).as_ptr(), buf.as_mut_ptr(), 64);
                 println!("its link: {}", String::from_utf8_lossy(&buf[..n.max(0) as usize]));
                 // A FIFO's open waits for the other end without stopping the
-                // process; its reader sees the writer go, in epoll and poll.
-                let other = std::thread::spawn(|| {
-                    usleep(100_000);
+                // process (the writer comes only once another thread has
+                // run, which tells it so); its reader sees the writer go, in
+                // epoll and poll.
+                let mut ran = [0i32; 2];
+                pipe2(ran.as_mut_ptr(), 0);
+                let told = ran[1];
+                let other = std::thread::spawn(move || {
                     println!("another thread ran");
+                    write(told, b"r".as_ptr().cast(), 1);
                 });
                 if fork() == 0 {
-                    usleep(400_000);
+                    let mut x = [0u8; 1];
+                    read(ran[0], x.as_mut_ptr().cast(), 1);
                     let w = open(c("/tmp/ff").as_ptr(), O_WRONLY);
                     write(w, b"x".as_ptr().cast(), 1);
+                    // A while for the reader to wait in its epoll_wait: it
+                    // sees the writer go whether it waits by then or not.
                     usleep(200_000);
                     _exit(0);
                 }
+                // Each end closed once the parent is done with it, so the
+                // descriptors after them have the numbers they had (a child
+                // below dups onto 9 by number).
+                close(ran[0]);
                 let fd = open(c("/tmp/ff").as_ptr(), O_RDONLY);
                 other.join().unwrap();
+                close(ran[1]);
                 println!("opened the FIFO: {}", fd >= 0);
                 let ep = epoll_create1(0);
                 let mut ev = EpollEvent { events: EPOLLIN, data: 7 };
@@ -2266,10 +2300,11 @@ fn main() {
                         println!("CLONE_PARENT's parent is the grandparent: {}", getppid() == me);
                         _exit(0);
                     }
-                    usleep(300_000);
                     _exit(0);
                 }
-                usleep(500_000);
+                // Both are this process's children: its line is out once
+                // both have ended.
+                waitpid(-1, std::ptr::null_mut(), 0);
                 waitpid(-1, std::ptr::null_mut(), 0);
                 // AT_EMPTY_PATH.
                 let f = open(c("/tmp/linked").as_ptr(), O_WRONLY | O_CREAT, 0o644);
@@ -2510,8 +2545,8 @@ fn main() {
                 let mut got = EpollEvent { events: 0, data: 0 };
                 println!("epoll_wait: {}", r(epoll_wait(ep, &mut got, 1, -1) as i64));
                 // oom_adj scales by 17/1000; a privileged write sets the
-                // floor an unprivileged one may not go below; another
-                // user's file is not to be written.
+                // floor an unprivileged one cannot go below; another
+                // user's file cannot be written.
                 let set = |file: &str, v: &str| -> &'static str {
                     io(std::fs::write(format!("/proc/self/{file}"), v))
                 };

@@ -260,6 +260,9 @@ int main(int argc, char **argv) {
     }
     int status = 0;
     waitpid(pid, &status, 0);
+    /* A child a signal ended says so (its exit code would read 0). */
+    if (status & 0x7f)
+        printf("parent: child ended by signal %d\n", status & 0x7f);
     printf("parent: shared memory %s\n",
            *shared_anon == 41 && *shared_file == 42 ? "written by the moved child" : "not shared");
     if (fresh)

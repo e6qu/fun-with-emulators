@@ -23,7 +23,10 @@
 //!   adopted one end, stop or continue: it then
 //!   raises `SIGCHLD` in the reaper, and wakes its threads waiting in
 //!   `wait`, which report the stop or continue as Linux reports a
-//!   child's ([`take_change`]).
+//!   child's ([`take_change`]). A process that records its end for one
+//!   that is not its host parent tells that one too ([`ended_for`]), as
+//!   Linux's exiting child signals its parent: the host gives no exit
+//!   event for a process followed as it was already ending.
 //!
 //! A child made with `CLONE_PARENT` is its creator's parent's, which is not
 //! its parent on the host: its record says so (a *foster* child,
@@ -129,10 +132,15 @@ fn own_proc() -> Option<Proc> {
 /// This process has a foster child: its watcher is to run.
 static FOSTERING: AtomicBool = AtomicBool::new(false);
 
-/// This process was told it has a foster child (from the signal handler
-/// that takes the note). Async-signal-safe.
+/// This process was told it has a foster child, or that one it takes
+/// ended (from the signal handler that takes the note): its threads in
+/// `wait` look again, whichever thread the note's signal came to, and its
+/// watcher looks at what it follows (an end its exit event missed raises
+/// `SIGCHLD`). Async-signal-safe.
 pub fn fostered() {
     FOSTERING.store(true, SeqCst);
+    kick_watcher();
+    wake_waiters();
 }
 
 /// A `wait` about to find no children: whether this process has a foster
@@ -168,14 +176,37 @@ pub fn watcher_wanted() -> bool {
     FOSTERING.load(SeqCst) && !active()
 }
 
+/// Process `who`, with line `lineage`, bound `bound`, a foster child or
+/// not (`foster`), recorded how it ended: whoever takes that record, if
+/// not its host parent (which the host's `SIGCHLD` tells), is told, as
+/// Linux's exiting child signals its parent: a foster child's living
+/// parent, or the adopter of one whose parent has gone. Its watcher sees
+/// the end too, by the host's exit event, but one followed as the process
+/// was already ending gets none.
+pub fn ended_for(who: Proc, lineage: &[Proc], bound: Option<Proc>, foster: bool) {
+    let Some(&parent) = lineage.first() else { return };
+    // SAFETY: plain host call.
+    if !foster && parent.0.get() == unsafe { libc::getppid() } {
+        return;
+    }
+    let taker = if procreg::alive(parent) {
+        foster.then_some(parent.0)
+    } else {
+        adopter(who, lineage, bound)
+    };
+    let Some(t) = taker else { return };
+    let noted = crate::signote::foster(t);
+    if crate::trace::noting() {
+        crate::trace::note(&format!("reaper: {} tells {t} of its end: {noted:?}", who.0));
+    }
+}
+
 /// A foster child (made with `CLONE_PARENT`) with line `lineage` tells its
 /// parent, whose watcher is to follow it: its maker as the fork returns, so
 /// the parent has it before the maker goes on, and the child as it starts.
 pub fn foster_started(lineage: &[Proc]) {
     let Some(&(parent, _)) = lineage.first() else { return };
-    if crate::signote::foster(parent).is_ok() {
-        let _ = crate::host::kill_process(parent, crate::host::WAKE_SIGNAL);
-    }
+    let _ = crate::signote::foster(parent);
 }
 
 /// `PR_SET_CHILD_SUBREAPER`: make this process a subreaper (`on`), or
@@ -400,6 +431,7 @@ pub fn has_live_adopted(sel: Select) -> bool {
 /// The stops and continues of adopted processes not yet reported to
 /// `wait`: the latest of each, as an [`Ended`] whose status is the Linux
 /// wait status of the stop or continue.
+// fork: held across a fork by `reaper::hold`.
 static CHANGES: crate::firstlock::Mutex<Vec<Ended>> = crate::firstlock::Mutex::new(Vec::new());
 
 /// Whether Linux wait status `status` is a stop's.
@@ -501,7 +533,7 @@ fn own_children() -> Vec<HostPid> {
 /// asked not to be (`SA_NOCLDSTOP`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn changed(pid: HostPid, r: &procreg::ProcRecord, sig: Option<i32>) {
-    crate::trace::note_to_file(&match sig {
+    crate::trace::note(&match sig {
         Some(s) => format!("reaper: {pid} stopped by {s}"),
         None => format!("reaper: {pid} continued"),
     });
@@ -562,6 +594,7 @@ pub fn active() -> bool {
 }
 
 /// The adopted processes whose end the watcher has raised `SIGCHLD` for.
+// fork: held across a fork by `reaper::hold`.
 static NOTIFIED: crate::firstlock::Mutex<Option<HashSet<Proc>>> =
     crate::firstlock::Mutex::new(None);
 
@@ -571,6 +604,12 @@ static NOTIFIED: crate::firstlock::Mutex<Option<HashSet<Proc>>> =
 static WAITERS: [std::sync::atomic::AtomicUsize; 1024] =
     [const { std::sync::atomic::AtomicUsize::new(0) }; 1024];
 
+/// How many of [`WAITERS`]' slots might be taken: counted up before one
+/// is taken and down after it is let go, so never fewer than are. A fork
+/// child, and a wake, look at the slots only if any might be: their 8 KiB
+/// are pages a child would otherwise read.
+static WAITERS_TAKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Wakes of the waiters under way: a waiter that leaves waits until there
 /// are none, so that no wake goes to a thread that has ended.
 static WAKING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -579,6 +618,7 @@ static WAKING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 /// it looks at the records: a host `fork` takes it ([`hold`]), so neither
 /// holds any of the locks it uses then (a shared record's, say), which a
 /// child would inherit held by a thread it does not have.
+// fork: held across a fork by `reaper::hold`.
 static BUSY: Mutex<()> = Mutex::new(());
 
 /// Run `f` (a host `fork`) with the reaper's locks held, released in both
@@ -617,10 +657,13 @@ pub fn forked_child() {
             pid.store(0, SeqCst);
         }
     }
-    for w in &WAITERS {
-        if w.load(SeqCst) != 0 {
-            w.store(0, SeqCst);
+    if WAITERS_TAKEN.load(SeqCst) != 0 {
+        for w in &WAITERS {
+            if w.load(SeqCst) != 0 {
+                w.store(0, SeqCst);
+            }
         }
+        WAITERS_TAKEN.store(0, SeqCst);
     }
     if WAKING.load(SeqCst) != 0 {
         WAKING.store(0, SeqCst);
@@ -657,6 +700,7 @@ struct Inits {
     children: std::collections::BTreeMap<i32, Vec<u8>>,
 }
 
+// fork: held across a fork by `reaper::hold`.
 static INITS: crate::firstlock::Mutex<Inits> =
     crate::firstlock::Mutex::new(Inits { kq: None, children: std::collections::BTreeMap::new() });
 
@@ -804,6 +848,7 @@ impl Waiter {
     pub fn new() -> Waiter {
         // SAFETY: pthread_self cannot fail.
         let me = unsafe { libc::pthread_self() } as usize;
+        WAITERS_TAKEN.fetch_add(1, SeqCst);
         let Some(slot) =
             WAITERS.iter().position(|w| w.compare_exchange(0, me, SeqCst, SeqCst).is_ok())
         else {
@@ -839,6 +884,7 @@ impl Drop for Waiter {
         // The mask back first, then the slot given up.
         drop(self.blocked.take());
         WAITERS[self.slot].store(0, SeqCst);
+        WAITERS_TAKEN.fetch_sub(1, SeqCst);
         while WAKING.load(SeqCst) != 0 {
             std::hint::spin_loop();
         }
@@ -847,6 +893,11 @@ impl Drop for Waiter {
 
 /// Wake every thread waiting in `wait`. Async-signal-safe.
 pub fn wake_waiters() {
+    // None waiting: a waiter that takes a slot after this looks for what
+    // it waits for once it has it (see [`Waiter`]).
+    if WAITERS_TAKEN.load(SeqCst) == 0 {
+        return;
+    }
     WAKING.fetch_add(1, SeqCst);
     for w in &WAITERS {
         let t = w.load(SeqCst);
@@ -880,7 +931,7 @@ fn notify() {
     };
     let sig = fwe_abi::signal::SIGCHLD;
     for e in fresh {
-        crate::trace::note_to_file(&format!("reaper: {} ended, adopted", e.pid));
+        crate::trace::note(&format!("reaper: {} ended, adopted", e.pid));
         if crate::host::children_reaped_by_host() && procreg::take_ended(&e) {
             crate::pidns::released(&e.numbers, e.pid.get());
         }
@@ -920,11 +971,17 @@ pub fn superseded(pid: i32) -> bool {
 
 /// Raise the `SIGCHLD` for adopted process `e`'s end: pending for the
 /// guest with the `siginfo` Linux gives a child's end, and the guest's
-/// threads woken, so the one that takes it does. It is not sent through the host: a `SIGCHLD` the host
-/// holds or is delivering would absorb it (standard signals are not queued
-/// twice), and the guest would hear of the orphan from neither.
+/// threads woken, so the one that takes it does. It is not sent through
+/// the host: a `SIGCHLD` the host holds or is delivering would absorb it
+/// (standard signals are not queued twice), and the guest would hear of
+/// the orphan from neither.
 fn raise(e: &Ended) {
-    crate::trace::note_to_file(&format!("reaper: SIGCHLD for {} ({:#x})", e.pid, e.status));
+    crate::trace::note(&format!(
+        "reaper: SIGCHLD for {} ({:#x}), in {}",
+        e.pid,
+        e.status,
+        crate::host::pid()
+    ));
     // An end is what Linux reports before the former parent's own.
     if !is_stop(e.status) && e.status != CONTINUED {
         REPORTED_PARENT.store(e.lineage.first().map_or(0, |p| p.0.get()), SeqCst);
@@ -962,6 +1019,7 @@ pub fn children(pid: HostPid) -> Vec<HostPid> {
 
 /// Processes this one sent a signal that can stop or continue them, for the
 /// watcher to look at ([`stop_signal_sent`]).
+// fork: held across a fork by `reaper::hold`.
 static SENT: Mutex<Vec<HostPid>> = Mutex::new(Vec::new());
 
 /// The watcher's kqueue, where a user event wakes it (-1: none).
@@ -979,6 +1037,13 @@ pub fn stop_signal_sent(pid: HostPid) {
         return;
     }
     SENT.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+    kick_watcher();
+}
+
+/// Have the watcher, if it runs, look at what it follows now: its loop
+/// runs once (an ended adopted one's `SIGCHLD` raised, waiters woken).
+/// Async-signal-safe.
+fn kick_watcher() {
     #[cfg(target_os = "macos")]
     {
         let kq = WATCH_KQ.load(SeqCst);
@@ -1025,6 +1090,12 @@ mod watch {
         /// when it is first followed, so a continue is seen as one even
         /// for a process stopped before it was adopted.
         stopped: std::collections::HashMap<HostPid, bool>,
+        /// Processes on their way out (not yet zombies) whose end no exit
+        /// event will tell: one reported ending before it was gone, one
+        /// the host would not let be followed as it was already ending, or
+        /// one that had recorded its end as it was followed. Looked at
+        /// until they are gone.
+        ending: HashSet<(HostPid, Option<u64>)>,
     }
 
     impl Watcher {
@@ -1038,7 +1109,7 @@ mod watch {
                 if !self.watched.insert(p) {
                     continue;
                 }
-                crate::trace::note_to_file(&format!("reaper: follows {p}"));
+                crate::trace::note(&format!("reaper: follows {p}, in {}", crate::host::pid()));
                 let ev = change(
                     p.get(),
                     libc::EVFILT_PROC,
@@ -1050,11 +1121,19 @@ mod watch {
                     libc::kevent(self.kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null())
                 };
                 if r < 0 {
-                    // Gone before it could be followed.
+                    // Gone, or ending, before it could be followed: looked
+                    // at until it is gone, as nothing will tell its end.
                     self.watched.remove(&p);
-                    procreg::gone(p);
+                    self.ending.insert((p, procreg::start_time(p)));
                     gone = true;
                     continue;
+                }
+                // Followed as it was ending, its exit event perhaps past:
+                // looked at until it is gone too.
+                if let Some(start) = procreg::start_time(p)
+                    && crate::procstore::has_ended(p, start)
+                {
+                    self.ending.insert((p, Some(start)));
                 }
                 // Stopped already: from before it was followed, unless by a
                 // signal this process is sending ([`stop_signal_sent`]).
@@ -1096,9 +1175,8 @@ mod watch {
     }
 
     /// The thread that waits for this process's children that are pid
-    /// namespaces' inits to end ([`init_child`]).
-    /// Its signals are blocked from its start
-    /// ([`crate::host::with_signals_blocked`]).
+    /// namespaces' inits to end ([`init_child`]). Its signals are blocked
+    /// from its start ([`crate::host::with_signals_blocked`]).
     pub(super) fn inits(kq: i32) {
         // SAFETY: a zeroed kevent is a valid out-parameter.
         let mut evs: [libc::kevent; 8] = unsafe { std::mem::zeroed() };
@@ -1139,11 +1217,15 @@ mod watch {
         // Signals are for the guest's threads, never this one: it starts
         // with them all blocked ([`crate::host::with_signals_blocked`]).
         let me = me();
-        let mut w = Watcher { kq, watched: HashSet::new(), stopped: Default::default() };
-        // This process's forks, and the host's SIGCHLD (a child of its own
-        // that ended, stopped or continued).
-        // And the signals it sends that can stop or continue a process
-        // ([`stop_signal_sent`]).
+        let mut w = Watcher {
+            kq,
+            watched: HashSet::new(),
+            stopped: Default::default(),
+            ending: HashSet::new(),
+        };
+        // This process's forks, the host's SIGCHLD (a child of its own that
+        // ended, stopped or continued), and the signals it sends that can
+        // stop or continue a process ([`stop_signal_sent`]).
         let own = [
             change(me.get(), libc::EVFILT_PROC, libc::EV_ADD | libc::EV_CLEAR, libc::NOTE_FORK),
             change(libc::SIGCHLD, libc::EVFILT_SIGNAL, libc::EV_ADD | libc::EV_CLEAR, 0),
@@ -1166,10 +1248,6 @@ mod watch {
         });
         // SAFETY: a zeroed kevent is a valid out-parameter.
         let mut evs: [libc::kevent; 32] = unsafe { std::mem::zeroed() };
-        // Processes whose end was reported while they were still on their
-        // way out (not yet zombies): looked at again until they are, since
-        // nothing else will be reported for them.
-        let mut ending: HashSet<(HostPid, Option<u64>)> = HashSet::new();
         // Followed processes sent a signal, looked at until it has stopped
         // or continued them or [`SIGNAL_SETTLES`] has passed. The host
         // tells of a signal sent, not of the stop it makes, which takes
@@ -1179,9 +1257,9 @@ mod watch {
         let soon = libc::timespec { tv_sec: 0, tv_nsec: 5_000_000 };
         let later = libc::timespec { tv_sec: 0, tv_nsec: 50_000_000 };
         loop {
-            let idle = ending.is_empty() && signalled.is_empty() && !unwritten;
+            let idle = w.ending.is_empty() && signalled.is_empty() && !unwritten;
             // Often at first, where a stop usually is; less so after.
-            let fresh = !ending.is_empty()
+            let fresh = !w.ending.is_empty()
                 || unwritten
                 || signalled.values().any(|sent| sent.elapsed() < SIGNAL_SOON);
             let timeout = if idle {
@@ -1215,9 +1293,9 @@ mod watch {
                         }
                     }
                     if ev.fflags & libc::NOTE_EXIT != 0 && pid != me {
-                        crate::trace::note_to_file(&format!("reaper: {pid} exits"));
+                        crate::trace::note(&format!("reaper: {pid} exits"));
                         w.watched.remove(&pid);
-                        ending.insert((pid, procreg::start_time(pid)));
+                        w.ending.insert((pid, procreg::start_time(pid)));
                         signalled.remove(&pid);
                         w.stopped.remove(&pid);
                         CHANGES.lock().unwrap_or_else(|e| e.into_inner()).retain(|e| e.pid != pid);
@@ -1265,8 +1343,19 @@ mod watch {
                     }
                     sent.elapsed() < SIGNAL_SETTLES
                 });
+                // Those that recorded their end for this process and are
+                // still on their way out (followed as they were ending,
+                // their exit event already past): looked at until gone.
+                for e in procreg::all_ended() {
+                    let ours = fostered_here(&e.lineage, e.foster)
+                        || orphaned(&e.lineage)
+                            && adopter((e.pid, e.start), &e.lineage, e.bound) == Some(me);
+                    if ours && procreg::alive((e.pid, e.start)) {
+                        w.ending.insert((e.pid, Some(e.start)));
+                    }
+                }
                 // Those that have ended by now: a zombie, or gone.
-                ending.retain(|&(pid, start)| {
+                w.ending.retain(|&(pid, start)| {
                     // (A pid given to another process since is done too.)
                     let done = procreg::host_info(pid)
                         .is_none_or(|(now, _, zombie)| zombie || Some(now) != start);

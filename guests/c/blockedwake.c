@@ -10,8 +10,13 @@ typedef unsigned long pthread_t;
 typedef struct { unsigned long bits[16]; } sigset_t;
 
 int fork(void);
+int pipe(int fds[2]);
+int close(int fd);
+long read(int fd, void *buf, unsigned long n);
+long write(int fd, const void *buf, unsigned long n);
 int kill(int pid, int sig);
 int pause(void);
+int sigsuspend(const sigset_t *mask);
 int usleep(unsigned usec);
 int waitpid(int pid, int *status, int options);
 int pthread_create(pthread_t *t, const void *attr, void *(*f)(void *), void *arg);
@@ -32,15 +37,23 @@ void _exit(int status);
 static volatile int got;
 static void on(int sig) { got = sig; }
 
+/* The child's thread tells the parent through it that it takes SIGUSR1. */
+static int ready[2];
+
 static void *waits(void *how) {
     sigset_t none;
     sigemptyset(&none);
-    pthread_sigmask(SIG_SETMASK, &none, 0);
+    if (how) {
+        /* A signal before the sleep is seen after it. */
+        pthread_sigmask(SIG_SETMASK, &none, 0);
+    }
+    write(ready[1], "r", 1);
     for (;;) {
         if (how) {
             usleep(1000000);
         } else {
-            pause();
+            /* Unblocked and waited for at once: none lands between. */
+            sigsuspend(&none);
         }
         if (got) {
             printf("taken by the other thread\n");
@@ -52,6 +65,7 @@ static void *waits(void *how) {
 
 int main(int argc, char **argv) {
     (void)argv;
+    pipe(ready);
     int pid = fork();
     if (pid == 0) {
         signal(SIGUSR1, on);
@@ -65,9 +79,14 @@ int main(int argc, char **argv) {
             pause();
         }
     }
-    usleep(200000);
+    close(ready[1]);
+    char c;
+    if (read(ready[0], &c, 1) != 1) {
+        printf("the child's thread never started\n");
+        return 1;
+    }
     kill(pid, SIGUSR1);
-    for (int i = 0; i < 50; i++) {
+    for (int i = 0; i < 100; i++) {
         int status;
         if (waitpid(pid, &status, WNOHANG) == pid) {
             return 0;

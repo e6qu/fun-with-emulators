@@ -36,7 +36,8 @@
 //!   window's, or the topmost popup that grabbed it. One window has the
 //!   keyboard: the one it leaves is no longer active. Keys for an X window
 //!   wait for X's input focus on it, and are dropped if the keyboard
-//!   leaves it first.
+//!   leaves it first; those the test interface types into a window take
+//!   the keyboard back to it, whatever the Mac made key meanwhile.
 //! - **The cursor** ([`cursor`]) is the program's, over its surfaces.
 //! - **The clipboard** ([`data`]) is the Mac's pasteboard, both ways.
 //! - **X programs** reach the display's Xwayland ([`xwayland`]), whose
@@ -421,11 +422,20 @@ impl State {
             }
             FromUi::Button { window, button, pressed } => self.button(window, button, pressed),
             FromUi::Scroll { window, dx, dy } => self.scroll(window, dx, dy),
-            FromUi::Key { window, code, pressed } => self.key(window, code, pressed),
+            FromUi::Key { window, code, pressed } => self.key(window, false, code, pressed),
             FromUi::Modifiers { window, depressed, locked } => {
-                self.modifiers(window, depressed, locked)
+                self.modifiers(window, false, depressed, locked)
             }
-            FromUi::Focused { window, focused } => self.focus(window, focused),
+            FromUi::Focused { window, focused } => {
+                // Logged, as the test interface's moves of the keyboard are:
+                // the log shows what took it from a window typed into.
+                if focused {
+                    eprintln!("fwe-display: the Mac makes window {window} key");
+                } else {
+                    eprintln!("fwe-display: the Mac's key leaves window {window}");
+                }
+                self.focus(window, focused)
+            }
             FromUi::Resized { window, width, height } => {
                 self.resized(window, width, height);
             }
@@ -498,7 +508,9 @@ impl State {
                     Ok("ok\n".into())
                 }
                 Some("focus") => {
-                    self.focus(window(1)?, true);
+                    let id = window(1)?;
+                    eprintln!("fwe-display: the test interface gives window {id} the keyboard");
+                    self.focus(id, true);
                     Ok("ok\n".into())
                 }
                 Some("frames") => Ok(self.pacing.said()),
@@ -510,10 +522,11 @@ impl State {
                     let id = window(1)?;
                     let code = number(2)? as u32;
                     if self.keyboard_in.as_ref().is_none_or(|(w, _)| *w != id) {
+                        eprintln!("fwe-display: the test interface gives window {id} the keyboard");
                         self.focus(id, true);
                     }
-                    self.key(id, code, true);
-                    self.key(id, code, false);
+                    self.key(id, true, code, true);
+                    self.key(id, true, code, false);
                     Ok("ok\n".into())
                 }
                 Some("type") => {
@@ -585,23 +598,24 @@ impl State {
     /// released in the opposite order, the modifiers among them held.
     fn press(&mut self, id: WindowId, codes: &[u32]) {
         if self.keyboard_in.as_ref().is_none_or(|(w, _)| *w != id) {
+            eprintln!("fwe-display: the test interface gives window {id} the keyboard");
             self.focus(id, true);
         }
         let mut held = 0;
         for &code in codes {
-            self.key(id, code, true);
+            self.key(id, true, code, true);
             let m = crate::keys::modifier(code);
             if m != 0 {
                 held |= m;
-                self.modifiers(id, held, 0);
+                self.modifiers(id, true, held, 0);
             }
         }
         for &code in codes.iter().rev() {
-            self.key(id, code, false);
+            self.key(id, true, code, false);
             let m = crate::keys::modifier(code);
             if m != 0 {
                 held &= !m;
-                self.modifiers(id, held, 0);
+                self.modifiers(id, true, held, 0);
             }
         }
     }
@@ -887,8 +901,8 @@ pub fn run(socket: &Path, x_socket: &Path, control: &Path, ui: UiLink) -> Result
                 let peer = xwayland::peer_pid(stream.as_raw_fd());
                 let xwayland = state.xwayland.is_some() && peer == state.xwayland;
                 if state.xwayland.is_some() {
-                    // Which client is Xwayland is told by its process: the
-                    // log says how each was told while it runs.
+                    // Xwayland's connection is told by its peer's process;
+                    // the log says how each connection was told.
                     eprintln!(
                         "fwe-display: a client of process {} connects (Xwayland's is {}): {}",
                         peer.map_or("unknown".into(), |p| p.to_string()),

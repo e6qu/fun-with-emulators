@@ -47,7 +47,7 @@ struct Header {
     roots: [AtomicU64; ROOTS],
 }
 
-const MAGIC: u64 = u64::from_le_bytes(*b"fwefsar2");
+const MAGIC: u64 = u64::from_le_bytes(*b"fwefsar3");
 
 /// Where the allocator starts: past the header, on a page.
 const START: u64 = PAGE;
@@ -87,7 +87,7 @@ impl Arena {
         // for.
         // SAFETY: a plain host call on the descriptor.
         unsafe { libc::ftruncate(raw, SIZE as libc::off_t) };
-        let st = crate::procstore::sized(raw).ok_or_else(last)?;
+        let st = crate::procstore::sized(raw, SIZE).ok_or_else(last)?;
         if st.st_uid != crate::host::euid() {
             return Err(fwe_abi::errno::EACCES);
         }
@@ -119,7 +119,8 @@ impl Arena {
         Ok(a)
     }
 
-    /// Arena `id` goes once no process maps it (its name now).
+    /// Arena `id` goes: its name at once, its memory once no process maps
+    /// it.
     pub fn remove(id: u64) {
         // SAFETY: a NUL-terminated name of fwe's own object.
         unsafe { libc::shm_unlink(name(id).as_ptr()) };

@@ -837,8 +837,7 @@ fn open(
             window.makeFirstResponder(Some(&view));
             let app = NSApplication::sharedApplication(mtm);
             app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-            // (`activate` is macOS 14's; this one every macOS fwe runs on
-            // has.)
+            // (`activate` needs macOS 14; every macOS fwe runs on has this.)
             #[allow(deprecated)]
             app.activateIgnoringOtherApps(true);
         }
@@ -894,7 +893,7 @@ fn show_contents(surface: SurfaceId, contents: &Contents) {
     WINDOWS.with_borrow(|w| {
         for shown in w.values() {
             if let Some(layer) = shown.layers.get(&surface) {
-                // SAFETY: a layer's contents may be an IOSurface.
+                // SAFETY: a layer's contents can be an IOSurface.
                 unsafe { layer.setContents(Some(&s)) };
                 layer.setOpaque(opaque);
             }
@@ -922,7 +921,7 @@ fn lay_out(window: WindowId, width: f64, height: f64, layers: &[Layer]) {
                 if let Some(image) = images.get(&layer.surface)
                     && let Some(s) = &image.shown
                 {
-                    // SAFETY: a layer's contents may be an IOSurface.
+                    // SAFETY: a layer's contents can be an IOSurface.
                     unsafe { l.setContents(Some(s)) };
                     l.setOpaque(image.opaque);
                     let (cw, ch) = (f64::from(image.size.0.max(1)), f64::from(image.size.1.max(1)));

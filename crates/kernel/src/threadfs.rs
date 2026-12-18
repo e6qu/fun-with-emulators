@@ -44,6 +44,7 @@ pub fn has_own() -> bool {
 }
 
 /// Each thread's own view, by thread id.
+// fork: held across a fork by `threadfs::hold`.
 static OWNERS: crate::firstlock::Mutex<Option<HashMap<i32, Own>>> =
     crate::firstlock::Mutex::new(None);
 

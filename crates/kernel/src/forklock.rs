@@ -119,14 +119,14 @@ fn locks() -> Vec<&'static dyn ForkLock> {
     // The host's kqueue behind `epoll` (macOS).
     #[cfg(not(target_os = "linux"))]
     v.extend([
-        &epoll::SETS as &'static dyn ForkLock,
-        &epoll::INTEREST,
+        &epoll::INTEREST as &'static dyn ForkLock,
         &epoll::ALIASES,
         &epoll::BPF_WATCHED,
         &epoll::EDGES,
         &epoll::ALWAYS,
         &epoll::HELD,
         &epoll::WRITES,
+        &epoll::KINDS,
         &scm::PENDING,
         &forward::LISTENERS,
     ]);
@@ -148,11 +148,11 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &pidns::THREAD_NUMS,
         &sysvipc::ATTACHED,
         &sysvipc::CURRENT,
+        &sysvipc::INITIAL,
         &inotify::INSTANCES,
         &rlimits::LIMITS,
         &seccomp::STATE,
         &creds::ACCESS,
-        &fdtable::NUMBERS,
         &creds::IDENTITY,
         &netns::SUNK,
         &net::CORKED,
@@ -186,7 +186,6 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &keys::INHERIT,
         &fs::PREOPENED,
         &maps::OUTBOX,
-        &thread::PUBLISHED,
         &thread::ROBUST,
         &thread::TID_BLOCK_LEFT,
         &crate::vulkan::objects::OBJECTS,
@@ -197,11 +196,31 @@ fn locks() -> Vec<&'static dyn ForkLock> {
         &crate::vulkan::transient::IMAGES,
         &crate::vulkan::transient::LAZY,
     ]);
+    // Locks threads take outside the kernel lock, each module's.
+    for locks in [
+        ns::fork_locks(),
+        fdmarks::fork_locks(),
+        fdgroup::fork_locks(),
+        inotify::fork_locks(),
+        layercache::fork_locks(),
+        thread::fork_locks(),
+        net::fork_locks(),
+        fsshare::fork_locks(),
+        x11::fork_locks(),
+        userns::fork_locks(),
+        cgroupfs::fork_locks(),
+        lazycode::fork_locks(),
+        crate::filestore::fs::fork_locks(),
+        crate::filestore::data::fork_locks(),
+    ] {
+        v.extend(locks);
+    }
     v.extend(BACKEND.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().copied());
     v
 }
 
 /// The backend's locks of the same kind ([`register`]).
+// fork: filled at start-up, before a second thread; read by the forking thread.
 static BACKEND: Mutex<Vec<&'static dyn ForkLock>> = Mutex::new(Vec::new());
 
 /// Add the backend's lock `lock` to those [`hold`] takes all at once: one
@@ -238,10 +257,80 @@ pub(crate) fn hold<R>(fork: impl FnOnce() -> R) -> R {
                 }
             } else {
                 drop(held);
+                // The descriptor numbers among them: answers a wake handler
+                // put off meanwhile ([`crate::fdtable::numbers_held`]).
+                crate::signote::numbers_let_go();
             }
             return r;
         }
         drop(held);
         std::thread::yield_now();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every static lock of the kernel's sources is held across a fork (in
+    /// [`super::locks`], or its module's `fork_locks`), or says why it need
+    /// not be: a `// fork:` line above it. One added with neither is a lock
+    /// a fork child can find held for good.
+    #[test]
+    fn every_static_lock_is_held_across_a_fork_or_says_why_not() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let forklock = std::fs::read_to_string(src.join("forklock.rs")).unwrap();
+        let mut files = vec![src.clone()];
+        let mut missing = Vec::new();
+        while let Some(at) = files.pop() {
+            if at.is_dir() {
+                files.extend(std::fs::read_dir(&at).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            if at.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let rel = at.strip_prefix(&src).unwrap().with_extension("");
+            let module = rel.to_string_lossy().trim_end_matches("/mod").replace('/', "::");
+            if at.file_name().is_some_and(|n| n == "tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&at).unwrap();
+            let own = text[text.find("fn fork_locks").unwrap_or(text.len())..].to_string();
+            let lines: Vec<&str> = text.lines().collect();
+            // The module's own code, not its tests: a top-level item under
+            // a `cfg` naming `test` is skipped to its closing brace.
+            let mut in_test = false;
+            for (i, line) in lines.iter().enumerate() {
+                if line.starts_with("#[cfg(") && line.contains("test") && !line.contains("not(test")
+                {
+                    in_test = true;
+                }
+                if in_test {
+                    // Its end: a closing brace, or a one-line item.
+                    let top = !line.starts_with([' ', '#', '/']);
+                    if *line == "}" || top && line.ends_with(';') {
+                        in_test = false;
+                    }
+                    continue;
+                }
+                let l = line.trim_start();
+                let l =
+                    l.strip_prefix("pub(crate) ").or_else(|| l.strip_prefix("pub ")).unwrap_or(l);
+                let Some(decl) = l.strip_prefix("static ") else { continue };
+                let Some((name, ty)) = decl.split_once(':') else { continue };
+                if !(ty.contains("Mutex<") || ty.contains("RwLock<")) {
+                    continue;
+                }
+                let held = forklock.contains(&format!("{module}::{name}"))
+                    || own.contains(&format!("&{name}"));
+                let says = lines[i.saturating_sub(3)..i].iter().any(|l| l.contains("// fork:"));
+                if !held && !says {
+                    missing.push(format!("{module}::{name}"));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "static locks neither held across a fork nor saying why: {missing:?}"
+        );
     }
 }

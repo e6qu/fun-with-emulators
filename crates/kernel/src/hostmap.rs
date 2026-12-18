@@ -8,10 +8,10 @@
 //! where the guest then finds its own place taken. fwe's own memory is a
 //! [`HostMap`], which takes no address. The host places it in its window
 //! of the space, the only part below the guest's top the room leaves free
-//! ([`crate::room`]), and the map is unmapped once, by its owner. `libc::munmap`
-//! is not called elsewhere (`clippy.toml`). Its anonymous memory carries
-//! fwe's own tag ([`OWN_TAG`]), so a host map (`vmmap`) or fwe's own notes
-//! tell it from the guest's, which is untagged.
+//! ([`crate::room`]), and the map is unmapped once, by its owner;
+//! `libc::munmap` is not called elsewhere (`clippy.toml`). Its anonymous
+//! memory carries fwe's own tag ([`OWN_TAG`]), so a host map (`vmmap`) or
+//! fwe's own notes tell it from the guest's, which is untagged.
 
 use crate::host::{HostErrno, last_errno};
 
@@ -175,6 +175,50 @@ impl HostMap {
         // SAFETY: `len` mapped bytes at `at`, borrowed mutably with `self`,
         // as the caller ensures nothing else here reaches them.
         unsafe { std::slice::from_raw_parts_mut(self.at as *mut u8, self.len) }
+    }
+
+    /// Grow an anonymous mapping of fwe's own ([`HostMap::anonymous`]) to
+    /// `len` bytes where the host pages after it are free: new pages
+    /// there, zeroed, read and written, tagged as fwe's own. The pages it
+    /// had stay as they are, neither copied nor zeroed again. Whether it
+    /// grew (where those pages are taken, it is left as it was). Never
+    /// over another mapping: the pages are asked for at a fixed address
+    /// that the host gives only if nothing holds it. And never at an
+    /// address of the guest's: while the room is held, only within the
+    /// host's window ([`crate::room::TOP`] to [`crate::room::ANCHOR`]),
+    /// where the guest has nothing, as a part of the room the guest let go
+    /// is free for a moment before the room takes it back.
+    #[cfg(target_os = "macos")]
+    pub fn grow_in_place(&mut self, len: usize) -> bool {
+        unsafe extern "C" {
+            static mach_task_self_: u32;
+            fn mach_vm_allocate(task: u32, addr: *mut u64, size: u64, flags: i32) -> i32;
+        }
+        let page = crate::mm::host_page_size() as usize;
+        let (had, wants) = (self.len.next_multiple_of(page), len.next_multiple_of(page));
+        if wants > had {
+            let mut at = (self.at + had) as u64;
+            let end = self.at as u64 + wants as u64;
+            if crate::room::held() && !(at >= crate::room::TOP && end <= crate::room::ANCHOR) {
+                return false;
+            }
+            // SAFETY: new pages at a fixed address, which the host maps
+            // only where nothing is (no `VM_FLAGS_OVERWRITE`): the flags
+            // are `VM_FLAGS_FIXED` (0) and the tag (`VM_MAKE_TAG`).
+            let kr = unsafe {
+                mach_vm_allocate(
+                    mach_task_self_,
+                    &mut at,
+                    (wants - had) as u64,
+                    i32::from(OWN_TAG) << 24,
+                )
+            };
+            if kr != 0 {
+                return false;
+            }
+        }
+        self.len = self.len.max(len);
+        true
     }
 
     /// Keep it past its owner: its address, never unmapped unless taken

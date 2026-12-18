@@ -21,6 +21,10 @@ struct timespec {
     long tv_sec, tv_nsec;
 };
 int clock_gettime(int clock, struct timespec *t);
+int open(const char *path, int flags, ...);
+long read(int fd, void *buf, unsigned long n);
+int getpid(void);
+int snprintf(char *s, unsigned long n, const char *fmt, ...);
 
 #define AF_UNIX 1
 #define SOCK_STREAM 1
@@ -45,10 +49,37 @@ static const char *name(int e) {
     return e == EAGAIN ? "EAGAIN" : e == ECONNREFUSED ? "ECONNREFUSED" : "another error";
 }
 
+/* Wait, 10 s at most, until thread `tid` of this process sleeps in a
+ * blocking call: state S in its stat file, after its name's ')'. */
+static int await_sleeping(int tid) {
+    char path[64], buf[512];
+    snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
+    for (int i = 0; i < 2000; i++) {
+        int fd = open(path, 0);
+        long n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+        if (fd >= 0)
+            close(fd);
+        char *end = 0;
+        for (long j = 0; j < n; j++)
+            if (buf[j] == ')')
+                end = buf + j;
+        if (end && end + 2 < buf + n && end[2] == 'S')
+            return 1;
+        usleep(5000);
+    }
+    return 0;
+}
+
 static int listener;
+/* Set as the listener is about to accept: a connect that waited for that
+ * accept returns with it set, whatever the scheduler did meanwhile. */
+static int accepting;
+/* Accepts once the main thread waits in its connect. */
 static void *accept_later(void *arg) {
     (void)arg;
-    usleep(300000);
+    if (!await_sleeping(getpid()))
+        printf("the connect never waited\n");
+    __atomic_store_n(&accepting, 1, __ATOMIC_SEQ_CST);
     accept(listener, 0, 0);
     return 0;
 }
@@ -92,13 +123,12 @@ int main(void) {
     unsigned long t;
     pthread_create(&t, 0, accept_later, 0);
     c = socket(AF_UNIX, SOCK_STREAM, 0);
-    began = ms();
     r = connect(c, &addr, sizeof addr);
     e = *__errno_location();
-    took = ms() - began;
+    int waited = __atomic_load_n(&accepting, __ATOMIC_SEQ_CST);
     pthread_join(t, 0);
     printf("a full queue, blocking: %s, %s\n", r == 0 ? "connected" : name(e),
-           took >= 200 ? "once one was accepted" : "at once");
+           waited ? "once one was accepted" : "at once");
 
     /* Its file with no listener behind it: refused. */
     close(listener);

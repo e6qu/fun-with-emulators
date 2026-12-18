@@ -9,7 +9,18 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Failures provoked at fwe's points of contention, for CI's stress runs
+# (src/inject.rs).
+inject = []
+
 [dependencies]
 fwe-abi.workspace = true
 fwe-elf.workspace = true
+fwe-seccomp.workspace = true
 libc.workspace = true
+
+# The model checks of the lock-free protocols (`cfg(loom)`, CI's model
+# checks job).
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"

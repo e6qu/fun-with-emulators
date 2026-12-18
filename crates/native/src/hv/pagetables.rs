@@ -361,9 +361,9 @@ impl<P: Pool> PageTables<P> {
 }
 
 /// The translation regime these tables are walked with, for `TCR_EL1`:
-/// T0SZ = 24 (40 bits), 4 KiB granule (TG0 = 0), inner shareable write-back walks,
-/// no TTBR1 walks, 40-bit IPAs, top byte ignored (as Linux sets it for user
-/// space), ASIDs of 16 bits.
+/// T0SZ = 24 (40 bits), 4 KiB granule (TG0 = 0), inner shareable write-back
+/// walks, no TTBR1 walks, 40-bit IPAs, top byte ignored (as Linux sets it
+/// for user space), ASIDs of 16 bits.
 pub fn tcr() -> u64 {
     let t0sz = 64 - u64::from(VA_BITS);
     t0sz | (1 << 8) | (1 << 10) | (0b11 << 12) | (1 << 23) | (0b010 << 32) | (1 << 36) | (1 << 37)

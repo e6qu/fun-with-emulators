@@ -2,7 +2,9 @@
  * /proc/self/task/<tid>/status, as Linux lists them: a signal pending
  * against the main thread (raise(), which directs it at the caller) and
  * one against the process (kill()), each thread's mask, and the signals
- * the process ignores and catches.
+ * the process ignores and catches. Then the same of a child that set its
+ * own up so, read by its parent from /proc/<pid>/status and
+ * /proc/<pid>/task/<tid>/status.
  *
  * Built freestanding and linked against the target libc's shared library
  * (no system headers), as the other dynamic guests. */
@@ -36,6 +38,9 @@ ssize_t read(int fd, void *buf, size_t n);
 ssize_t write(int fd, const void *buf, size_t n);
 int close(int fd);
 int printf(const char *format, ...);
+int fork(void);
+int waitpid(int pid, int *status, int options);
+void _exit(int code);
 int snprintf(char *s, size_t n, const char *format, ...);
 int strncmp(const char *a, const char *b, size_t n);
 int fflush(void *stream);
@@ -94,7 +99,10 @@ static void show(const char *who, const char *path) {
     printf("\n");
 }
 
-int main(void) {
+/* The sets as the process shows them: a thread started and waiting,
+ * SIGUSR2 caught, SIGPIPE ignored, SIGUSR1 raised and SIGTERM sent, both
+ * blocked. */
+static void set_up(void) {
     struct sigaction a = {0};
     a.handler = caught;
     sigaction(SIGUSR2, &a, 0);
@@ -113,8 +121,34 @@ int main(void) {
     read(ready[0], &c, 1);
     raise(SIGUSR1);
     kill(getpid(), SIGTERM);
-    show("process", "/proc/self/status");
+}
+
+int main(void) {
+    int told[2], go[2];
+    pipe(told);
+    pipe(go);
+    int child = fork();
+    if (child == 0) {
+        set_up();
+        write(told[1], (const void *)&thread_tid, sizeof thread_tid);
+        char c;
+        read(go[0], &c, 1);
+        write(done[1], "d", 1);
+        _exit(0);
+    }
+    int tid = 0;
+    read(told[0], &tid, sizeof tid);
     char path[64];
+    snprintf(path, sizeof path, "/proc/%d/status", child);
+    show("another process", path);
+    snprintf(path, sizeof path, "/proc/%d/task/%d/status", child, tid);
+    show("its thread", path);
+    fflush(0);
+    write(go[1], "g", 1);
+    waitpid(child, 0, 0);
+
+    set_up();
+    show("process", "/proc/self/status");
     snprintf(path, sizeof path, "/proc/self/task/%d/status", thread_tid);
     show("thread", path);
     fflush(0);

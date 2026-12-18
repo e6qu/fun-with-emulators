@@ -11,9 +11,9 @@
 //! action where that is ignoring it or continuing. A default action that
 //! ends or stops the process is fwe's to take: a stop is fwe's, its parent
 //! told through its mailbox ([`job_stop`]), unless the parent is a process
-//! that is not fwe's and needs to see it stop on the host. The host never blocks a
-//! caught signal ([`caught`]): fwe keeps it pending while the guest blocks
-//! it. Signals with no host equivalent (`SIGSTKFLT`, `SIGPWR`, the
+//! that is not fwe's and needs to see it stop on the host. The host never
+//! blocks a caught signal ([`caught`]): fwe keeps it pending while the
+//! guest blocks it. Signals with no host equivalent (`SIGSTKFLT`, `SIGPWR`, the
 //! real-time signals), and caught ones sent with `tgkill`, are recorded
 //! here directly within the process; to another fwe process they travel
 //! through its mailbox ([`crate::signote::queue`]), with the sender, code
@@ -368,9 +368,9 @@ pub fn host_continued(sender: i32) -> bool {
 /// sleeps until it is continued, killed or attached to by a tracer (whose
 /// SIGSTOP it then stops for, traced: [`crate::ptrace::attach_waiting`]),
 /// and its parent learns of it through fwe (an adopter, through its
-/// watcher). One whose parent is a
-/// living process that is not fwe's (the first process of a run, under a
-/// shell that needs to see it stop) stops on the host. Whether a tracer
+/// watcher). One whose parent is a living process that is not fwe's (the
+/// first process of a run, under a shell that needs to see it stop) stops
+/// on the host. Whether a tracer
 /// seized it meanwhile: its stop is then a group-stop of the tracer's.
 fn job_stop(platform: &mut impl crate::Platform, sig: u64) -> bool {
     if !crate::procreg::stops_in_fwe() {
@@ -417,6 +417,9 @@ fn job_stop(platform: &mut impl crate::Platform, sig: u64) -> bool {
             }
             crate::shared::guest_wait_word(word, seen, std::time::Duration::from_secs(60));
         }
+        // The other threads back into the program's code (killed, they end
+        // with the process).
+        platform.others_into_guest();
         // Killed, or attached to (the stop a tracer's from here): no
         // continue to tell of.
         let continued = crate::signote::continued(host::pid_now()) != at;
@@ -444,9 +447,7 @@ fn notify_parent(code: i32, status: i32) {
         return;
     };
     let me = (host::pid_now().get(), crate::creds::real_uid());
-    if crate::signote::queue_from(parent, signal::SIGCHLD, code, status as u64, me).is_ok() {
-        host::kill_process(parent, host::WAKE_SIGNAL);
-    }
+    let _ = crate::signote::queue_from(parent, signal::SIGCHLD, code, status as u64, me);
 }
 
 /// Take what other processes queued in this process's mailbox: a signal
@@ -458,11 +459,14 @@ fn notify_parent(code: i32, status: i32) {
 pub fn take_notes() {
     crate::signote::drain(|lsig, note| {
         let info = host::sent_info(lsig, note);
-        if lsig == signal::SIGCHLD
-            && matches!(info.code, fwe_abi::wait::CLD_STOPPED | fwe_abi::wait::CLD_CONTINUED)
-        {
+        if lsig == signal::SIGCHLD {
+            // Any `SIGCHLD` wakes the waits, which look again: a child's
+            // stop queued as one was there already (a guest's `sigqueue`,
+            // with another code) is kept as that one, as Linux keeps one.
             crate::reaper::wake_waiters();
-            if host::sigchld_nocldstop() || host::sigchld_ignored() {
+            if matches!(info.code, fwe_abi::wait::CLD_STOPPED | fwe_abi::wait::CLD_CONTINUED)
+                && (host::sigchld_nocldstop() || host::sigchld_ignored())
+            {
                 return;
             }
         }
@@ -513,10 +517,10 @@ pub(crate) fn send_unhosted_from(
     if !host::is_fwe(host) {
         return err(errno::EINVAL);
     }
-    if let Err(e) = crate::signote::queue_from(host, sig, code, value, sender) {
-        return err(e);
+    match crate::signote::queue_from(host, sig, code, value, sender) {
+        Ok(()) => 0,
+        Err(e) => err(e),
     }
-    host::kill_process(host, host::WAKE_SIGNAL)
 }
 
 /// `kill` of this process with `sig` it takes itself (one the host lacks,
@@ -684,10 +688,9 @@ pub(crate) fn raise_self(sig: u64) {
 /// `SIGSEGV`, an address the guest has no mapping at or one mapped without
 /// the access (as Linux tells them, by the guest's mappings
 /// ([`crate::maps`]), not by page tables, which keep nothing for a page
-/// with no access); for `SIGBUS`,
-/// poisoned memory (`MADV_HWPOISON`), a misaligned pc, stack or access
-/// (the syndrome `esr`'s exception class or abort status), or else an
-/// address past what is mapped there; a breakpoint's `SIGTRAP`; an unknown
+/// with no access); for `SIGBUS`, poisoned memory (`MADV_HWPOISON`), a
+/// misaligned pc, stack or access (the syndrome `esr`'s exception class or
+/// abort status), or else an address past what is mapped there; a breakpoint's `SIGTRAP`; an unknown
 /// instruction's `SIGILL`.
 fn fault_code(sig: u64, addr: u64, esr: Option<u64>) -> i32 {
     const EC_PC_ALIGN: u64 = 0x22;
@@ -731,8 +734,10 @@ impl<P: Platform> Kernel<P> {
     }
 
     /// Tell the host how to treat relayed signal `sig`, from its disposition
-    /// and whether a `signalfd` reads it.
+    /// and whether a `signalfd` reads it; and keep its disposition in
+    /// [`dispositions`]. Called on every change of a disposition.
     pub(crate) fn sync_host_signal(&mut self, sig: u64) {
+        keep_disposition(sig, self.sigactions[(sig - 1) as usize].handler);
         if !relayed(sig) {
             return;
         }
@@ -1006,20 +1011,18 @@ impl<P: Platform> Kernel<P> {
             ));
         }
 
-        // Choose the stack: the alternate stack if requested and available.
-        // A handler already running on the alternate stack keeps using it
-        // from its current sp, as Linux does; starting over from the top would
-        // overwrite the live frame beneath it.
+        // The alternate stack if requested and available. A handler already
+        // running on it keeps using it from its current sp, as Linux does:
+        // starting over from the top would overwrite the live frame.
         let altstack = thread::altstack();
         let alt_enabled = altstack.ss_flags & signal::SS_DISABLE == 0;
         let on_altstack = action.flags & signal::SA_ONSTACK != 0 && alt_enabled;
         let alt_top = altstack.ss_sp.wrapping_add(altstack.ss_size);
         let already_on_alt = alt_enabled && regs.sp >= altstack.ss_sp && regs.sp < alt_top;
         let base_sp = if on_altstack && !already_on_alt { alt_top } else { regs.sp };
-        // If there is no room for a frame (e.g. a stack-overflow fault leaves sp
-        // below FRAME_SIZE, or the chosen stack base is tiny), we cannot deliver
-        // on this stack. Report it as undelivered rather than crashing `fwe`;
-        // the caller then takes the default action and prints diagnostics.
+        // No room for a frame (a stack overflow left sp below FRAME_SIZE, or
+        // the stack is tiny): undelivered, and the caller takes the default
+        // action and prints diagnostics.
         let frame = match base_sp.checked_sub(FRAME_SIZE) {
             Some(v) => align_down(v, 16),
             None => return false,
@@ -1383,10 +1386,6 @@ impl<P: Platform> Kernel<P> {
         sig == signal::SIGCONT && unsafe { libc::getsid(target.get()) == libc::getsid(0) }
     }
 
-    /// `tgkill(tgid, tid, sig)`, and `tkill(tid, sig)` as `tgid == -1`: send
-    /// `sig` to one thread of this process. A relayed signal is sent to that
-    /// host thread; any other is recorded pending against the thread, which
-    /// is woken to take it.
     /// `sig` for thread `tid` of host process `owner` (not this one): in the
     /// process's queue, the process woken to give it to the thread
     /// ([`crate::signote::queue_thread`]); SIGKILL ends the process.
@@ -1409,20 +1408,21 @@ impl<P: Platform> Kernel<P> {
             signal::SIGCONT => {
                 crate::signote::continuing(owner);
                 match crate::signote::queue_thread(owner, tid, sig, signal::SI_TKILL, 0) {
-                    Ok(()) => match host::kill_process(owner, host::WAKE_SIGNAL) {
-                        0 => resume_process(owner),
-                        r => r,
-                    },
+                    Ok(()) => resume_process(owner),
                     Err(e) => err(e),
                 }
             }
             _ => match crate::signote::queue_thread(owner, tid, sig, signal::SI_TKILL, 0) {
-                Ok(()) => host::kill_process(owner, host::WAKE_SIGNAL),
+                Ok(()) => 0,
                 Err(e) => err(e),
             },
         }
     }
 
+    /// `tgkill(tgid, tid, sig)`, and `tkill(tid, sig)` as `tgid == -1`: send
+    /// `sig` to one thread. To a thread of this process, a host signal the
+    /// host does not catch is sent to that host thread; any other is
+    /// recorded pending against the thread, which is woken to take it.
     pub(crate) fn sys_tgkill(&mut self, tgid: i64, tid: i64, sig: u64) -> i64 {
         if sig > signal::NSIG || tid <= 0 || tgid == 0 || tgid < -1 {
             return err(errno::EINVAL);
@@ -1594,6 +1594,7 @@ pub(crate) unsafe fn sigsuspend(set: u64, size: u64) -> i64 {
 /// `siginfo_t`, and `timeout` (if non-null) to a `timespec`.
 pub unsafe fn sigtimedwait(set: u64, info: u64, timeout: u64, size: u64) -> i64 {
     use std::time::{Duration, Instant};
+    let _call = crate::thread::InCall::begin();
     if size != signal::SIGSET_SIZE {
         return err(errno::EINVAL);
     }
@@ -1650,7 +1651,7 @@ pub unsafe fn sigtimedwait(set: u64, info: u64, timeout: u64, size: u64) -> i64 
             );
         }
         drop(checking);
-        if thread::deliverable() & !want != 0 || crate::moving::requested() {
+        if thread::deliverable() & !want & !without_effect() != 0 || crate::moving::requested() {
             // A signal the guest handles arrived instead.
             return err(errno::EINTR);
         }
@@ -1694,6 +1695,58 @@ pub(crate) fn fault_info(sig: u64, addr: u64, esr: Option<u64>) -> SigInfo {
     SigInfo { code: fault_code(sig, addr, esr), ..SigInfo::default() }
 }
 
+/// The signals the process's dispositions ignore and catch, bit `n - 1`
+/// for signal `n`: kept beside the dispositions, so that the wake handler
+/// reads them without the kernel's lock, to tell another process that
+/// asks ([`crate::signote::request_signals`]).
+static IGNORING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CATCHING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Signal `sig`'s disposition is now `handler`.
+fn keep_disposition(sig: u64, handler: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let b = bit(sig);
+    let (ignored, caught) = match handler {
+        signal::SIG_DFL => (false, false),
+        signal::SIG_IGN => (true, false),
+        _ => (false, true),
+    };
+    for (set, on) in [(&IGNORING, ignored), (&CATCHING, caught)] {
+        if on {
+            set.fetch_or(b, Relaxed);
+        } else {
+            set.fetch_and(!b, Relaxed);
+        }
+    }
+}
+
+/// The signals the process's dispositions ignore, and those they catch
+/// (`/proc/<pid>/status`'s `SigIgn` and `SigCgt`). Async-signal-safe.
+pub fn dispositions() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (IGNORING.load(Relaxed), CATCHING.load(Relaxed))
+}
+
+/// The signals whose default action does nothing as they are delivered:
+/// those it ignores, and `SIGCONT`, which continues a stopped process as
+/// it is sent.
+const DEFAULT_IGNORED: u64 =
+    bit(signal::SIGCHLD) | bit(signal::SIGURG) | bit(signal::SIGWINCH) | bit(signal::SIGCONT);
+
+/// The signals whose delivery does nothing now: those the process ignores
+/// (`SIG_IGN`), and those it leaves to a default action that does nothing
+/// then (`SIGCHLD`, `SIGURG`, `SIGWINCH`, `SIGCONT`). Linux discards such
+/// a signal as it is sent, so it never ends a wait; fwe keeps one pending
+/// until it is delivered and dropped. None while this thread is traced: a
+/// tracee stops for every signal. Async-signal-safe.
+pub fn without_effect() -> u64 {
+    if crate::ptrace::traced() {
+        return 0;
+    }
+    let (ignoring, catching) = dispositions();
+    ignoring | DEFAULT_IGNORED & !catching
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1712,6 +1765,30 @@ mod tests {
         assert!(!forced_fault(signal::SIGTERM, &fault));
         let queued = SigInfo { code: signal::SI_QUEUE, ..SigInfo::default() };
         assert!(!forced_fault(signal::SIGBUS, &queued));
+    }
+
+    /// A pending signal ends a wait only if its delivery does something: one
+    /// left to a default action that ignores it, or ignored, does not, as
+    /// Linux discards it as it is sent; one caught, or whose default ends
+    /// the process, does. In a process of its own: the dispositions are
+    /// the process's.
+    #[test]
+    fn only_a_signal_that_acts_ends_a_wait() {
+        if !crate::alone::in_own_process(module_path!(), "only_a_signal_that_acts_ends_a_wait") {
+            return;
+        }
+        let _held = thread::signals_held();
+        thread::set_mask(0);
+        thread::post_self(signal::SIGCHLD, SigInfo::default());
+        keep_disposition(signal::SIGCHLD, signal::SIG_DFL);
+        assert!(!thread::wait_ends(), "SIGCHLD left to its default");
+        keep_disposition(signal::SIGCHLD, signal::SIG_IGN);
+        assert!(!thread::wait_ends(), "SIGCHLD ignored");
+        keep_disposition(signal::SIGCHLD, 0x1000);
+        assert!(thread::wait_ends(), "SIGCHLD caught");
+        keep_disposition(signal::SIGCHLD, signal::SIG_DFL);
+        thread::post_self(signal::SIGTERM, SigInfo::default());
+        assert!(thread::wait_ends(), "SIGTERM left to its default, which ends the process");
     }
 
     /// The computed frame offsets match the arm64 kernel layout.
@@ -1757,8 +1834,8 @@ mod tests {
     const TRAMP: u64 = 0x5555_0000;
 
     fn kernel() -> Kernel<NoPlatform> {
-        // Pending signals are per thread; without a registration they would
-        // land in the process-wide set the concurrently running tests share.
+        // Pending signals are per thread; unregistered, they land in the
+        // process-wide set the concurrently running tests share.
         thread::register_current();
         let mut k = Kernel::new(
             NoPlatform,
@@ -1802,7 +1879,7 @@ mod tests {
         // Pending bit cleared.
         assert_eq!(thread::pending(), 0);
 
-        // Now return from the handler.
+        // Return from the handler.
         regs.x[8] = fwe_abi::nr::RT_SIGRETURN;
         k.enter_syscall(&mut regs);
         assert_eq!(regs.pc, 0x1000);

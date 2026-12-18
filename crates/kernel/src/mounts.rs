@@ -12,9 +12,8 @@
 //! [`Source::Host`]), a stack of them ([`Source::Overlay`], see
 //! [`crate::overlay`]), one of fwe's file store in memory (a tmpfs,
 //! [`Source::Store`]) or one fwe generates (`proc`, `sysfs`, `cgroup2`,
-//! `devpts`, `mqueue`), each reached from
-//! [`Mount::root`], the path inside it the mount shows (a bind mount of a
-//! subdirectory).
+//! `devpts`, `mqueue`), each reached from [`Mount::root`], the path inside
+//! it the mount shows (a bind mount of a subdirectory).
 //!
 //! The table is the namespace's, shared by every process in it: a shared
 //! record in memory ([`store`]).

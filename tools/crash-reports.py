@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Where fwe itself crashed: the macOS crash reports given (fwe*.ips), the
-newest first, each with its faulting thread's registers and frames, but
-those of a process that ended itself with the guest's fatal signal (one
-line each: the guest's, not fwe's). At most ten are shown whole.
+"""Where fwe itself crashed: the macOS crash reports given (fwe*.ips),
+newest first, each with its faulting thread's registers and frames. A
+process that ended itself with the guest's fatal signal gets one line (the
+crash is the guest's, not fwe's); one that fwe ended of the guest's
+fault, the note fwe left in it (`asi`, crates/native/src/crashinfo.rs):
+the fault as Linux logs it and where the guest's frames are. At most ten
+of fwe's own are shown whole.
 
     python3 tools/crash-reports.py ~/Library/Logs/DiagnosticReports/fwe*.ips
 """
@@ -22,8 +25,14 @@ def main(paths):
         frames = [(imgs[fr["imageIndex"]].get("name"), fr.get("symbol"), fr.get("imageOffset", 0))
                   for fr in th["frames"]]
         ex = r.get("exception", {})
+        note = "\n".join(line for lines in r.get("asi", {}).values() for line in lines)
         if any(s and "kill_self" in s for _, s, _ in frames):
             print(f"{f}: {ex.get('signal')}, the guest's (kill_self)")
+            continue
+        if note:
+            # The guest's own fault, which fwe ended the process of.
+            print(f"{f}: {ex.get('signal')}, the guest's fault (parent {r.get('parentProc')} "
+                  f"{r.get('parentPid')}):\n  " + note.replace("\n", "\n  "))
             continue
         if shown == 10:
             continue

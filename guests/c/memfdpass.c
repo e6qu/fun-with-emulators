@@ -9,8 +9,7 @@
  * sent ahead of reads of 4 KiB, which stop at each message's descriptors,
  * a child of the sender's having ended (and another having started a
  * program: this one, which ends at once given an argument) before they
- * are read.
- * First, Firefox's test of memfds: one made with
+ * are read. Before all that, Firefox's test of memfds: one made with
  * MFD_NOEXEC_SEAL, reopened read-only through /proc/self/fd. */
 struct stat {
     unsigned long st_dev, st_ino;

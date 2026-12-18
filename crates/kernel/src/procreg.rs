@@ -77,10 +77,6 @@ pub struct ProcRecord {
     /// Its scheduling policy and attributes ([`crate::sched`]), which its
     /// children inherit.
     pub sched: Sched,
-    /// Its mappings as they were when it was forked, until it publishes
-    /// its own (see [`crate::maps::publish`]): what a fork child inherits,
-    /// recorded with the record it writes anyway.
-    pub maps: Vec<u8>,
     /// Its main thread's timer slack and the default a slack of 0 restores
     /// (`PR_SET_TIMERSLACK`, `/proc/<pid>/timerslack_ns`), in nanoseconds.
     pub slack: (u64, u64),
@@ -162,6 +158,7 @@ impl Security {
 }
 
 /// The security state this process last published ([`publish_security`]).
+// fork: taken only under the kernel lock.
 static PUBLISHED: std::sync::Mutex<Option<Security>> = std::sync::Mutex::new(None);
 
 /// This process's security state is `s`: written to its record when it
@@ -200,6 +197,14 @@ pub struct Sched {
 }
 
 impl Sched {
+    /// Whether its policy is a real-time one (`SCHED_FIFO`, `SCHED_RR`),
+    /// which the host is asked to keep ([`crate::host::set_thread_realtime`]).
+    #[inline]
+    pub fn realtime(&self) -> bool {
+        use fwe_abi::sched::*;
+        matches!(self.policy, SCHED_FIFO | SCHED_RR)
+    }
+
     fn encode(&self, e: &mut Enc) {
         e.u32(self.policy);
         e.u32(self.priority);
@@ -407,7 +412,6 @@ fn encode(r: &ProcRecord) -> Vec<u8> {
         limits: &r.limits,
         nice: r.nice,
         sched: r.sched,
-        maps: &r.maps,
         slack: r.slack,
         execed: r.execed,
         auxv: &r.auxv,
@@ -443,7 +447,6 @@ struct Fields<'a> {
     limits: &'a [(u32, u64, u64)],
     nice: i32,
     sched: Sched,
-    maps: &'a [u8],
     slack: (u64, u64),
     execed: bool,
     auxv: &'a [u8],
@@ -492,7 +495,6 @@ fn encode_fields(r: &Fields) -> Vec<u8> {
     }
     e.i32(r.nice);
     r.sched.encode(&mut e);
-    e.bytes(r.maps);
     e.u64(r.slack.0);
     e.u64(r.slack.1);
     e.bool(r.execed);
@@ -528,21 +530,32 @@ pub fn read(pid: HostPid) -> Option<ProcRecord> {
     let r = read_any(pid).filter(|r| start_time(pid) == Some(r.start));
     if r.is_none() && crate::procstore::unwritten(pid) {
         // A process just forked writes its own record as it starts
-        // ([`own_whole`]): wait for it, as it is there on Linux.
+        // ([`own_whole`]): wait for it, as it is there on Linux, however
+        // long a busy host keeps it from writing; not for one gone, gone
+        // into the program without one, or stopped by the host before it
+        // wrote (a stop of the terminal's process group), which a continue
+        // it might be waiting for here would end.
         let live = || host_info(pid).is_some_and(|(_, _, zombie)| !zombie);
         let busy = crate::procstore::Busy::new();
-        for _ in 0..2000 {
+        loop {
             if let Some(r) = read_any(pid).filter(|r| start_time(pid) == Some(r.start)) {
                 return with_held(pid, Some(r));
             }
             if !live() {
+                // Gone before it wrote one.
+                crate::procstore::forget_unwritten(pid);
+                break;
+            }
+            if host_stopped(pid) {
+                break;
+            }
+            // One that went into the program without a record writes none
+            // (it writes it before): ended in the guest's terms, say, as a
+            // VM process tearing its VM down is.
+            if start_time(pid).is_some_and(|s| !crate::procstore::not_yet_entered(pid, s)) {
                 break;
             }
             busy.sleep(std::time::Duration::from_micros(50));
-        }
-        // Gone before it wrote one.
-        if !live() {
-            crate::procstore::forget_unwritten(pid);
         }
     }
     with_held(pid, r)
@@ -553,6 +566,12 @@ pub fn read(pid: HostPid) -> Option<ProcRecord> {
 /// fork returns ([`crate::procstore::mark_unwritten`]).
 pub fn child_writes_own(child: HostPid) {
     crate::procstore::mark_unwritten(child);
+    // A child let go before this might have written it already, its write
+    // clearing the mark first: the mark goes again, or it would outlive
+    // the child (and a process that has the pid next would be waited for).
+    if read_any(child).is_some_and(|r| start_time(child) == Some(r.start)) {
+        crate::procstore::forget_unwritten(child);
+    }
 }
 
 /// This process's record as last read, by its version then
@@ -681,7 +700,6 @@ fn decode(bytes: &[u8]) -> Option<ProcRecord> {
     let limits = (0..n).map(|_| (d.u32(), d.u64(), d.u64())).collect();
     let nice = d.i32();
     let sched = Sched::decode(&mut d);
-    let maps = d.bytes();
     let slack = (d.u64(), d.u64());
     let execed = d.bool();
     let auxv = d.bytes();
@@ -714,7 +732,6 @@ fn decode(bytes: &[u8]) -> Option<ProcRecord> {
         limits,
         nice,
         sched,
-        maps,
         slack,
         execed,
         auxv,
@@ -747,9 +764,9 @@ pub fn forget_end(pid: HostPid) {
 }
 
 /// Forget host process `pid` (it ended), whose record's lock is `held`.
-/// Where a new process has the pid already, only the old one's record
-/// goes: the files beside it (its mailbox and mappings) are the new one's
-/// now, which might have opened them before it wrote its own record.
+/// Where a new process has the pid already, the signal mailbox stays: it
+/// is the new one's, which might have been given it before it wrote its
+/// own record.
 pub fn remove(held: &crate::procstore::Held, pid: HostPid) {
     crate::procstore::remove(held, pid);
     if start_time(pid).is_some() {
@@ -823,8 +840,8 @@ fn listed(wait: bool) -> (Vec<(HostPid, ProcRecord)>, bool) {
         }
         // A zombie has ended (Linux lists it in no cgroup either): its
         // record goes, and how it ended is kept for whoever reaps it.
-        // Read again once before it is taken for gone: another process might
-        // have been replacing the record, or the host not yet answered.
+        // Read again once before it is taken for gone: another process
+        // might have been replacing the record, or the host not answered.
         let live = || read(pid).filter(|r| alive((pid, r.start)));
         match live().or_else(live) {
             Some(r) => out.push((pid, r)),
@@ -983,7 +1000,6 @@ fn fresh(pid: HostPid, start: u64) -> ProcRecord {
         // As the host started it (`nice fwe ...`).
         nice: crate::host::nice_of(pid),
         sched: Sched::default(),
-        maps: Vec::new(),
         slack: (crate::thread::DEFAULT_SLACK, crate::thread::DEFAULT_SLACK),
         execed: false,
         auxv: Vec::new(),
@@ -1024,6 +1040,7 @@ pub fn set_namespaces(pid: HostPid, ns: Vec<Vec<u8>>) {
 type Pending = Box<dyn Fn(&mut ProcRecord) + Send>;
 
 /// The changes [`batch`] holds back, with the process they are for.
+// fork: taken only in a single-threaded start or execve, which no fork overlaps.
 static BATCH: std::sync::Mutex<Option<(HostPid, Vec<Pending>)>> = std::sync::Mutex::new(None);
 
 /// Whether a [`batch`] runs: only then is [`BATCH`] looked at, so a
@@ -1139,8 +1156,10 @@ pub struct Inherit {
     /// capabilities the child has (every one, in a new user namespace).
     pub sec: Security,
     oom: (i32, i32),
-    nice: i32,
-    sched: Sched,
+    /// The child's nice value and scheduling: the forking thread's, as
+    /// [`passed_on`] gives them.
+    pub nice: i32,
+    pub sched: Sched,
     /// The forking thread's timer slack: the child's, and its default.
     slack: u64,
     /// The child is made with `CLONE_PARENT` ([`ProcRecord::foster`]).
@@ -1151,6 +1170,24 @@ pub struct Inherit {
     rlimits: Vec<(u32, u64, u64)>,
 }
 
+/// What a thread or process made by one with scheduling `s` and nice value
+/// `nice` takes of them: those, but an ordinary policy and a nice value no
+/// less than 0 from one that asked to reset on fork, as Linux's
+/// `sched_fork` gives a task.
+pub fn passed_on(s: Sched, nice: i32) -> (Sched, i32) {
+    if !s.reset_on_fork {
+        return (s, nice);
+    }
+    use fwe_abi::sched::*;
+    let realtime = matches!(s.policy, SCHED_FIFO | SCHED_RR | SCHED_DEADLINE);
+    let sched = if realtime {
+        Sched::default()
+    } else {
+        Sched { reset_on_fork: false, util_min: None, util_max: None, ..s }
+    };
+    (sched, if realtime { 0 } else { nice.max(0) })
+}
+
 /// What a child forked now inherits ([`Inherit`]): a child of a process
 /// that asked to reset on fork starts as an ordinary one, its nice value no
 /// less than 0, as on Linux.
@@ -1159,19 +1196,7 @@ pub fn inherit() -> Inherit {
 }
 
 fn inherit_of(r: &ProcRecord) -> Inherit {
-    let (sched, nice) = match r.sched {
-        s if s.reset_on_fork => {
-            use fwe_abi::sched::*;
-            let realtime = matches!(s.policy, SCHED_FIFO | SCHED_RR | SCHED_DEADLINE);
-            let sched = if realtime {
-                Sched::default()
-            } else {
-                Sched { reset_on_fork: false, util_min: None, util_max: None, ..s }
-            };
-            (sched, if realtime { 0 } else { r.nice.max(0) })
-        }
-        s => (s, r.nice),
-    };
+    let (sched, nice) = passed_on(r.sched, r.nice);
     let slack = crate::thread::slack();
     Inherit {
         ids: r.ids,
@@ -1259,24 +1284,24 @@ fn apply(r: &mut ProcRecord, i: &Inherit) {
 }
 
 /// A child `child` of this process starts in this process's cgroup (or in
-/// `cgroup`, from `CLONE_INTO_CGROUP`), in the
-/// namespaces `ns`, with the line of ancestors and bound of `line`
-/// ([`child_line`]), what it inherits (`inherit`, unless the child has
-/// written it already, see [`own_line`]) and this process's mappings `maps`
-/// (see [`crate::maps::forked`]).
+/// `cgroup`, from `CLONE_INTO_CGROUP`), in the namespaces `ns`, with the
+/// line of ancestors and bound of `line` ([`child_line`]), what it
+/// inherits (`inherit`, unless the child has written it already, see
+/// [`own_line`]) and this process's mappings as the child's until it
+/// publishes its own ([`crate::maps::publish_as`]).
 pub fn forked(
     child: HostPid,
     ns: Vec<Vec<u8>>,
     line: &(Vec<Proc>, Option<Proc>),
     inherit: &Inherit,
-    maps: Vec<u8>,
     cgroup: Option<&[u8]>,
 ) {
     let (comm, cmdline, exe) =
         with_own(|r| (r.comm.clone(), r.cmdline.clone(), r.exe.clone())).unwrap_or_default();
     let cgroup = cgroup.map_or_else(own_cgroup, <[u8]>::to_vec);
-    // Kept what the child has already written of itself (its program,
-    // and its namespaces and cgroup, which it might have changed since).
+    let maps = crate::maps::published(start_time(child).unwrap_or(0));
+    // What the child has written of itself (its program, namespaces and
+    // cgroup) stands: it might have changed it since.
     let _ = change(child, |r| {
         let child_wrote = !r.lineage.is_empty();
         if !child_wrote || r.cgroup.is_empty() {
@@ -1288,18 +1313,16 @@ pub fn forked(
         if r.exe.is_empty() {
             (r.comm, r.cmdline, r.exe) = (comm, cmdline, exe);
         }
-        // What the child wrote of itself already stands: it might have
-        // changed it since.
         if r.lineage.is_empty() {
             apply(r, inherit);
         }
         (r.lineage, r.bound) = line.clone();
         // An ignored SIGCHLD is inherited, and so is the host's reaping.
         r.autoreap = crate::host::children_reaped_by_host();
-        // Whichever of the two writes first, the child's mappings are there
-        // from the start; the child's own stand.
-        if r.maps.is_empty() {
-            r.maps = maps;
+        // Whichever of the two writes first, under the record's lock, the
+        // child's mappings are there from the start; the child's own stand.
+        if !child_wrote {
+            crate::maps::publish_as(child, &maps);
         }
     });
 }
@@ -1313,6 +1336,11 @@ pub fn nice(pid: HostPid) -> i32 {
 /// Host process `pid`'s scheduling attributes, if fwe has its record.
 pub fn sched(pid: HostPid) -> Option<Sched> {
     read(pid).map(|r| r.sched)
+}
+
+/// [`sched`] and [`nice`] of one read of the record.
+pub fn sched_and_nice(pid: HostPid) -> (Sched, i32) {
+    read(pid).map_or_else(|| (Sched::default(), crate::host::nice_of(pid)), |r| (r.sched, r.nice))
 }
 
 /// Change host process `pid`'s scheduling attributes and nice value with
@@ -1540,25 +1568,26 @@ pub fn load_line(d: &mut Dec) -> (Vec<Proc>, Option<Proc>) {
 
 /// This process (just forked) has the line of ancestors and bound `line`,
 /// what it inherited of its parent's record (`inherit`), the namespaces
-/// `ns` it starts in, the auxiliary vector `auxv` of the program it runs,
-/// and the mappings `maps` it inherited (see
-/// [`crate::maps::forked`]): written by the child first, so it reads its
-/// own from the start, and the parent's later write ([`forked`]) keeps
+/// `ns` it starts in and the auxiliary vector `auxv` of the program it
+/// runs, with the mappings it inherited published
+/// ([`crate::maps::publish_as`]): written by the child first, so it reads
+/// its own from the start, and the parent's later write ([`forked`]) keeps
 /// what it changed since (a namespace it unshared, say).
 pub fn own_line(
     line: &(Vec<Proc>, Option<Proc>),
     inherit: &Inherit,
     ns: Vec<Vec<u8>>,
-    maps: Vec<u8>,
     auxv: &[u8],
 ) {
-    let _ = change(me(), |r| {
+    let me = me();
+    let maps = crate::maps::published(start_time(me).unwrap_or(0));
+    let _ = change(me, |r| {
         if r.lineage.is_empty() {
             apply(r, inherit);
             r.ns = ns;
         }
         (r.lineage, r.bound) = line.clone();
-        r.maps = maps;
+        crate::maps::publish_as(me, &maps);
         // The program its parent runs, which it runs too until it execs.
         r.auxv = auxv.to_vec();
     });
@@ -1598,11 +1627,15 @@ pub fn own_whole(
     line: &(Vec<Proc>, Option<Proc>),
     inherit: &Inherit,
     ns: Vec<Vec<u8>>,
-    maps: Vec<u8>,
     auxv: &[u8],
     from: &FromParent,
 ) {
-    let _ = change(me(), |r| fill_child(r, line, inherit, ns, maps, auxv, from));
+    let me = me();
+    let maps = crate::maps::published(start_time(me).unwrap_or(0));
+    let _ = change(me, |r| {
+        crate::maps::publish_as(me, &maps);
+        fill_child(r, line, inherit, ns, auxv, from);
+    });
 }
 
 /// What [`own_whole`] writes into a child's record `r`.
@@ -1611,7 +1644,6 @@ fn fill_child(
     line: &(Vec<Proc>, Option<Proc>),
     inherit: &Inherit,
     ns: Vec<Vec<u8>>,
-    maps: Vec<u8>,
     auxv: &[u8],
     from: &FromParent,
 ) {
@@ -1627,7 +1659,6 @@ fn fill_child(
     }
     (r.lineage, r.bound) = line.clone();
     r.autoreap = from.autoreap;
-    r.maps = maps;
     r.auxv = auxv.to_vec();
 }
 
@@ -1650,7 +1681,6 @@ impl Prepared {
         line: &(Vec<Proc>, Option<Proc>),
         inherit: &Inherit,
         ns: &[Vec<u8>],
-        maps: &[u8],
         auxv: &[u8],
         from: &FromParent,
         rlimits: &[(u32, u64, u64)],
@@ -1689,7 +1719,6 @@ impl Prepared {
             limits: &[],
             nice,
             sched,
-            maps,
             slack,
             execed: false,
             auxv,
@@ -1706,12 +1735,15 @@ impl Prepared {
 /// (patched in: a record begins with it, [`encode`]), unless a record of
 /// it with that start time is there already.
 fn write_prepared(pid: HostPid, prepared: &mut Prepared) -> bool {
-    let Some(start) = start_time(pid) else { return false };
+    let Some(started) = start_time(pid) else { return false };
+    // Its mappings, this process's, there before its record is.
+    let maps = crate::maps::published(started);
     let Some(held) = crate::procstore::lock(pid) else { return false };
-    let start = start.to_le_bytes();
+    let start = started.to_le_bytes();
     if crate::procstore::record_head::<8>(pid) == Some(start) {
         return false;
     }
+    crate::maps::publish_as(pid, &maps);
     prepared.0[..8].copy_from_slice(&start);
     crate::procstore::put(&held, pid, &prepared.0);
     crate::procstore::set_task_user(pid, prepared.1);
@@ -1892,6 +1924,39 @@ pub fn kinfo(_: HostPid) -> Option<Kinfo> {
     None
 }
 
+/// Whether host process `pid` is a zombie: ended, not yet reaped. Asks
+/// the host for its `kinfo_proc` into a buffer on the stack, so
+/// async-signal-safe (errno kept).
+pub fn is_zombie(pid: HostPid) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        const SIZE: usize = 648;
+        let mut buf = [0u8; SIZE];
+        let mut len = SIZE;
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid.get()];
+        let saved = crate::host::last_errno();
+        // SAFETY: a valid name and out-buffer of `len` bytes.
+        let r = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                4,
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        crate::host::set_errno(saved);
+        // `p_stat` (SZOMB is 5), as `kinfo` reads it.
+        r == 0 && len == SIZE && buf[36] == 5
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// Host process `pid`'s `kinfo_proc`, if it is a zombie.
 pub fn zombie_info(pid: HostPid) -> Option<Kinfo> {
     kinfo(pid).filter(|k| k.state == 5)
@@ -1909,7 +1974,8 @@ pub fn alive_kept((pid, start): (i32, u64)) -> bool {
     HostPid::new(pid).is_some_and(|p| alive((p, start)))
 }
 
-/// Host process `pid`'s start time, parent and whether it is a zombie.
+/// Host process `pid`'s start time, parent and whether it is a zombie;
+/// `None` once it is gone (only then).
 pub fn host_info(pid: HostPid) -> Option<(u64, i32, bool)> {
     #[cfg(target_os = "macos")]
     {
@@ -1942,8 +2008,26 @@ pub fn host_info(pid: HostPid) -> Option<(u64, i32, bool)> {
         }
         // The host tells nothing that way of a zombie, nor of a process
         // still ending (its descriptors not yet closed, so not gone): its
-        // `kinfo_proc`.
-        kinfo(pid).map(|k| (k.start, k.ppid, k.state == 5))
+        // `kinfo_proc`. Asked again for as long as the host says the
+        // process is there: on a loaded host both looks can fail for a live
+        // one (one being made or ending), and `None` is taken for gone, a
+        // lock's holder's taken over, a child's record forgotten.
+        let mut tries = 0u32;
+        loop {
+            if let Some(k) = kinfo(pid) {
+                return Some((k.start, k.ppid, k.state == 5));
+            }
+            if crate::host::probe(pid) == crate::host::Probe::Gone {
+                return None;
+            }
+            if tries < 8 {
+                // SAFETY: a plain host call.
+                unsafe { libc::sched_yield() };
+            } else {
+                crate::procstore::Busy::new().sleep(std::time::Duration::from_millis(1));
+            }
+            tries = tries.saturating_add(1);
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -2098,14 +2182,14 @@ pub fn reaped(pid: HostPid) {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn exiting(status: i32) {
-    // Memory below 4 GiB it was refused, said if it failed.
+    // A failed process that asked for memory below 4 GiB says so.
     crate::mm::low_memory_at_end(status);
     // The robust futexes its threads hold.
     crate::release_robust_lists();
     // Its files closed, as it ends (inotify's close events), and its
     // instances gone.
     crate::inotify::exiting();
-    // The program it runs no longer; no tracer waits on it.
+    // Its program file is busy no more; no tracer waits on it.
     crate::textbusy::exiting();
     // Its `O_TMPFILE` files' hidden names, as their descriptors close.
     crate::tmpfile::exiting();
@@ -2186,7 +2270,7 @@ fn write_end(
     bound: Option<Proc>,
     foster: bool,
 ) {
-    write_ended(&Ended {
+    let e = Ended {
         pid: me,
         start,
         status,
@@ -2199,7 +2283,9 @@ fn write_end(
         lineage: lineage.into_owned(),
         bound,
         foster,
-    });
+    };
+    write_ended(&e);
+    crate::reaper::ended_for((me, start), &e.lineage, bound, foster);
 }
 
 /// The host reaped the children of `parent` as they ended (it ignores
@@ -2253,11 +2339,10 @@ mod tests {
             };
             let line = (vec![(me, 11), (HostPid::new(1).unwrap(), 1)], Some((me, 11)));
             let ns = vec![b"/s/v1-pid-2".to_vec(), b"/s/v1-mnt-3".to_vec()];
-            let (maps, auxv, rlimits) =
-                (b"maps".to_vec(), b"auxv".to_vec(), vec![(7, 3, 4), (9, 5, 6)]);
-            let prepared = Prepared::of(&line, &inherit, &ns, &maps, &auxv, &from, &rlimits);
+            let (auxv, rlimits) = (b"auxv".to_vec(), vec![(7, 3, 4), (9, 5, 6)]);
+            let prepared = Prepared::of(&line, &inherit, &ns, &auxv, &from, &rlimits);
             let mut r = fresh(me, 0);
-            fill_child(&mut r, &line, &inherit, ns, maps, &auxv, &from);
+            fill_child(&mut r, &line, &inherit, ns, &auxv, &from);
             r.rlimits = rlimits;
             assert_eq!(prepared.0, encode(&r));
             assert_eq!(prepared.1, r.ids[0]);

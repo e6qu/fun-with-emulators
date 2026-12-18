@@ -3,13 +3,26 @@
 //! `sched_get_priority_max`, `sched_get_priority_min` and
 //! `sched_rr_get_interval`.
 //!
-//! Each process's policy and attributes are kept in its record
-//! ([`crate::procreg::Sched`]), set with Linux's checks (a real-time or
+//! Each thread's policy and attributes ([`crate::procreg::Sched`]) are
+//! kept as Linux keeps a task's: set with Linux's checks (a real-time or
 //! deadline policy, or another user's process, takes `CAP_SYS_NICE` or
 //! what `RLIMIT_RTPRIO` and `RLIMIT_NICE` allow), read back, and inherited
-//! by its children, as Linux keeps a task's. The host schedules the
-//! process as it does any: a policy changes what is reported, not how the
-//! process runs. Linux keeps them per thread; fwe per process.
+//! by the threads and processes it makes (`SCHED_RESET_ON_FORK` honoured).
+//! A thread of the calling process is named by its tid (0: the caller),
+//! and its own are kept in the thread registry
+//! ([`crate::thread::sched_of`]); the main thread's are its process's, in
+//! its record, which another process reads and sets by the process's pid.
+//!
+//! A thread whose policy is `SCHED_FIFO` or `SCHED_RR` is real-time work
+//! on the host too ([`crate::host::set_thread_realtime`]): its host thread
+//! takes the host's time-constraint policy, its audio threads', and runs
+//! ahead of every other once woken, as Linux runs a real-time task ahead of
+//! the fair ones. Its priority orders nothing on the host, where real-time
+//! threads are alike. Any other policy leaves the host thread as fwe runs
+//! every guest thread, at the user-interactive quality of service; a
+//! deadline policy's parameters are reported, not given to the host. A
+//! policy another process sets for this one is kept in its record, not
+//! given to the host.
 
 use crate::procreg::Sched;
 use crate::{Kernel, Platform, uaccess};
@@ -65,31 +78,54 @@ struct Request {
     util_max: Option<u32>,
 }
 
+/// What a `pid` argument names: a thread of the calling process (0: the
+/// caller), whose scheduling is its own, or another process, whose record
+/// holds its main thread's.
+#[derive(Clone, Copy)]
+enum Target {
+    Thread(i32),
+    Process(crate::ids::HostPid),
+}
+
 impl<P: Platform> Kernel<P> {
-    /// The host process `pid` names (0: the caller; an `int`, its upper
-    /// half not the guest's): `EINVAL` for a negative one, `ESRCH` for one
-    /// that is not there. A host process fwe did not start counts, as an
+    /// What `pid` names (0: the calling thread; an `int`, its upper half
+    /// not the guest's): `EINVAL` for a negative one, `ESRCH` for one that
+    /// is not there. A host process fwe did not start counts, as an
     /// ordinary one that fwe cannot change.
-    fn sched_target(&self, pid: u64) -> Result<crate::ids::HostPid, i32> {
+    fn sched_target(&self, pid: u64) -> Result<Target, i32> {
         let pid = pid as i32;
         if pid < 0 {
             return Err(errno::EINVAL);
         }
-        let me = crate::host::pid();
-        if pid == 0 || pid == crate::thread::tgid() || crate::thread::tids().contains(&pid) {
-            return Ok(me);
+        if pid == 0 {
+            return Ok(Target::Thread(crate::thread::tid()));
+        }
+        if pid == crate::thread::tgid() || crate::thread::tids().contains(&pid) {
+            return Ok(Target::Thread(pid));
         }
         let host = crate::pidns::to_host(pid).ok_or(errno::ESRCH)?;
         if crate::procreg::read(host).is_none() && !crate::host::probe(host).exists() {
             return Err(errno::ESRCH);
         }
-        Ok(host)
+        Ok(Target::Process(host))
     }
 
-    /// Process `host`'s attributes (an ordinary process's for one without
-    /// a record).
-    fn sched_of(&self, host: crate::ids::HostPid) -> Sched {
-        crate::procreg::sched(host).unwrap_or_default()
+    /// Target `t`'s attributes (an ordinary process's for one without a
+    /// record, or a thread that has just ended).
+    fn sched_of(&self, t: Target) -> Sched {
+        match t {
+            Target::Thread(tid) => crate::thread::sched_of(tid),
+            Target::Process(h) => crate::procreg::sched(h),
+        }
+        .unwrap_or_default()
+    }
+
+    /// Target `t`'s nice value.
+    fn sched_nice(&self, t: Target) -> i32 {
+        match t {
+            Target::Thread(tid) => crate::thread::nice_of(tid),
+            Target::Process(h) => crate::procreg::nice(h),
+        }
     }
 
     /// Whether the caller can change process `host`'s scheduling from `cur`
@@ -192,16 +228,28 @@ impl<P: Platform> Kernel<P> {
         Ok((new, nice))
     }
 
-    /// Set process `host`'s scheduling as `req` asks, under its record's
-    /// lock. A host process fwe did not start is the host's to schedule:
-    /// checked, then `EPERM`.
-    fn sched_set(&mut self, host: crate::ids::HostPid, req: Request) -> Result<(), i32> {
-        if crate::procreg::read(host).is_none() {
-            let nice = crate::procreg::nice(host);
-            self.sched_apply(host, &Sched::default(), nice, &req)?;
-            return Err(errno::EPERM);
+    /// Set target `t`'s scheduling as `req` asks: a thread of this process
+    /// under the registry's lock, its host thread then scheduled as its
+    /// policy asks ([`crate::thread::change_sched_of`]); another process
+    /// under its record's lock. A host process fwe did not start is the
+    /// host's to schedule: checked, then `EPERM`.
+    fn sched_set(&mut self, t: Target, req: Request) -> Result<(), i32> {
+        match t {
+            Target::Thread(tid) => {
+                let me = crate::host::pid();
+                crate::thread::change_sched_of(tid, |cur, nice| {
+                    self.sched_apply(me, cur, nice, &req)
+                })
+            }
+            Target::Process(host) if crate::procreg::read(host).is_none() => {
+                let nice = crate::procreg::nice(host);
+                self.sched_apply(host, &Sched::default(), nice, &req)?;
+                Err(errno::EPERM)
+            }
+            Target::Process(host) => crate::procreg::change_sched(host, |cur, nice| {
+                self.sched_apply(host, cur, nice, &req)
+            }),
         }
-        crate::procreg::change_sched(host, |cur, nice| self.sched_apply(host, cur, nice, &req))
     }
 
     /// `sched_setscheduler(pid, policy, param)` (`policy` `None`:
@@ -217,7 +265,7 @@ impl<P: Platform> Kernel<P> {
                 return Err(errno::EINVAL);
             }
             let priority: i32 = uaccess::read(param)?;
-            let host = self.sched_target(pid)?;
+            let target = self.sched_target(pid)?;
             let (policy, reset_on_fork) = match policy {
                 None => (None, None),
                 Some(p) => {
@@ -232,7 +280,7 @@ impl<P: Platform> Kernel<P> {
             if priority < 0 {
                 return Err(errno::EINVAL);
             }
-            let cur = self.sched_of(host);
+            let cur = self.sched_of(target);
             let req = Request {
                 policy,
                 reset_on_fork,
@@ -245,7 +293,7 @@ impl<P: Platform> Kernel<P> {
                 util_min: None,
                 util_max: None,
             };
-            self.sched_set(host, req)
+            self.sched_set(target, req)
         })();
         match r {
             Ok(()) => 0,
@@ -256,8 +304,8 @@ impl<P: Platform> Kernel<P> {
     /// `sched_getscheduler(pid)`.
     pub(crate) fn sys_sched_getscheduler(&mut self, pid: u64) -> i64 {
         match self.sched_target(pid) {
-            Ok(host) => {
-                let s = self.sched_of(host);
+            Ok(target) => {
+                let s = self.sched_of(target);
                 (s.policy | if s.reset_on_fork { SCHED_RESET_ON_FORK } else { 0 }) as i64
             }
             Err(e) => err(e),
@@ -270,7 +318,7 @@ impl<P: Platform> Kernel<P> {
             return err(errno::EINVAL);
         }
         match self.sched_target(pid) {
-            Ok(host) => match uaccess::write(param, self.sched_of(host).priority as i32) {
+            Ok(target) => match uaccess::write(param, self.sched_of(target).priority as i32) {
                 Ok(()) => 0,
                 Err(e) => err(e),
             },
@@ -281,11 +329,11 @@ impl<P: Platform> Kernel<P> {
     /// `sched_rr_get_interval(pid, tp)`: a round-robin process's time
     /// slice; none for the others (a fair process's is under a tick).
     pub(crate) fn sys_sched_rr_get_interval(&mut self, pid: u64, tp: u64) -> i64 {
-        let host = match self.sched_target(pid) {
-            Ok(h) => h,
+        let target = match self.sched_target(pid) {
+            Ok(t) => t,
             Err(e) => return err(e),
         };
-        let ns = if self.sched_of(host).policy == SCHED_RR { RR_SLICE_NS } else { 0 };
+        let ns = if self.sched_of(target).policy == SCHED_RR { RR_SLICE_NS } else { 0 };
         match uaccess::write(tp, [ns / 1_000_000_000, ns % 1_000_000_000]) {
             Ok(()) => 0,
             Err(e) => err(e),
@@ -329,8 +377,8 @@ impl<P: Platform> Kernel<P> {
             if (policy as i32) < 0 {
                 return Err(errno::EINVAL);
             }
-            let host = self.sched_target(pid)?;
-            let cur = self.sched_of(host);
+            let target = self.sched_target(pid)?;
+            let cur = self.sched_of(target);
             let keep_params = sflags & SCHED_FLAG_KEEP_PARAMS != 0;
             let req = Request {
                 policy: (sflags & SCHED_FLAG_KEEP_POLICY == 0).then_some(policy),
@@ -339,7 +387,7 @@ impl<P: Platform> Kernel<P> {
                     .then_some(sflags & SCHED_FLAG_RESET_ON_FORK != 0),
                 priority: if keep_params { cur.priority } else { u32_at(20) },
                 nice: if keep_params {
-                    Some(crate::procreg::nice(host))
+                    Some(self.sched_nice(target))
                 } else {
                     Some((u32_at(16) as i32).clamp(-20, 19))
                 },
@@ -350,7 +398,7 @@ impl<P: Platform> Kernel<P> {
                 util_min: (sflags & SCHED_FLAG_UTIL_CLAMP_MIN != 0).then_some(u32_at(48)),
                 util_max: (sflags & SCHED_FLAG_UTIL_CLAMP_MAX != 0).then_some(u32_at(52)),
             };
-            self.sched_set(host, req)
+            self.sched_set(target, req)
         })();
         match r {
             Ok(()) => 0,
@@ -368,11 +416,11 @@ impl<P: Platform> Kernel<P> {
         {
             return err(errno::EINVAL);
         }
-        let host = match self.sched_target(pid) {
-            Ok(h) => h,
+        let target = match self.sched_target(pid) {
+            Ok(t) => t,
             Err(e) => return err(e),
         };
-        let s = self.sched_of(host);
+        let s = self.sched_of(target);
         let n = (size as usize).min(ATTR_SIZE_VER1);
         let mut a = [0u8; ATTR_SIZE_VER1];
         let mut put32 = |at: usize, v: u32| a[at..at + 4].copy_from_slice(&v.to_le_bytes());
@@ -381,7 +429,7 @@ impl<P: Platform> Kernel<P> {
         // A real-time or deadline process has a priority or parameters; any
         // other, its nice value.
         let timed = rt(s.policy) || s.policy == SCHED_DEADLINE;
-        put32(16, if timed { 0 } else { crate::procreg::nice(host) as u32 });
+        put32(16, if timed { 0 } else { self.sched_nice(target) as u32 });
         put32(20, s.priority);
         put32(48, s.util_min.unwrap_or(0));
         put32(52, s.util_max.unwrap_or(CAPACITY));
@@ -413,6 +461,26 @@ pub fn priority_bound(policy: u64, max: bool) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a thread or process made takes of its creator's scheduling:
+    /// all of it, but an ordinary policy and a nice value no less than 0
+    /// once it asked to reset on fork (a real-time one's nice value 0).
+    #[test]
+    fn scheduling_passed_on() {
+        use crate::procreg::{Sched, passed_on};
+        let rr = Sched { policy: SCHED_RR, priority: 5, ..Sched::default() };
+        assert_eq!(passed_on(rr, -5), (rr, -5));
+        assert_eq!(passed_on(Sched { reset_on_fork: true, ..rr }, -5), (Sched::default(), 0));
+        let batch = Sched {
+            policy: SCHED_BATCH,
+            reset_on_fork: true,
+            util_min: Some(3),
+            ..Sched::default()
+        };
+        assert_eq!(passed_on(batch, -5), (Sched { policy: SCHED_BATCH, ..Sched::default() }, 0));
+        assert_eq!(passed_on(batch, 4).1, 4);
+        assert!(rr.realtime() && !batch.realtime());
+    }
 
     #[test]
     fn priority_ranges() {

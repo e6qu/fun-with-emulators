@@ -2,19 +2,17 @@
 """The X server's screen as a PNG:
 `shot.py <libX11> <display> <out.png> [<x> <y> <w> <h> | window <id>]`.
 
-Grabs the root window of `display` (a 24- or 32-bit TrueColor screen, as
-Xvfb's is) through libX11 (`libX11`, the host's), or the rectangle of it
-given, as much of it as is on the screen (a window can reach past it),
-or with `window`, window `id` itself (XQuartz's root shows none of its
-windows: each keeps its own pixels), as much of it as is on the screen
-(X gives no pixels of a window's part beyond it), and writes it to
-`out.png`. An X error ends it with the screen's and the window's
-geometry; a window that is no more (a program can make a new one in its
-place), with status 2. Prints its size and how many of its
-pixels are not its most common colour (what was drawn on the
-background); then `colour <rrggbb> <n>` for each colour of the whole
-image, most common first (the first 32), and `digest <hex>`, a hash of
-every pixel, which tells two images apart.
+Grabs, through libX11 (`libX11`, the host's), the root window of
+`display` (a 24- or 32-bit TrueColor screen, as Xvfb's is), or the given
+rectangle of it, or with `window` window `id` itself (XQuartz's root shows
+none of its windows: each keeps its own pixels), each clipped to the
+screen (X gives no pixels beyond it), and writes it to `out.png`. An X
+error ends it with the screen's and the window's geometry; a window that
+is gone (a program can make a new one in its place) ends it with status
+2. Prints the image's size and how many of its pixels are not its most
+common colour (what was drawn on the background); then `colour <rrggbb>
+<n>` for each of the 32 most common colours, most common first, and
+`digest <hex>`, a hash of every pixel, which tells two images apart.
 """
 
 import collections
@@ -37,7 +35,7 @@ class XImage(ctypes.Structure):
 
 # X's error for a window that is not there.
 BAD_WINDOW = 3
-# The exit status for a window that is no more.
+# The exit status for a window that is gone.
 GONE = 2
 
 

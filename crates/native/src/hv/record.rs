@@ -1,8 +1,8 @@
 //! The flight recorder (`--hv-record DEST`, or `FWE_HV_RECORD=DEST` for the
-//! first process): a line per framework call that changes the VM's state —
-//! made, mapped, unmapped, a vCPU made or destroyed, the VM destroyed —
-//! written before the call and after it, plus the process's
-//! start, its `execve` and fork children, and a heartbeat with the count of
+//! first process): a line per framework call that changes the VM's state
+//! (made, mapped, unmapped, a vCPU made or destroyed, the VM destroyed),
+//! written before the call and after it, plus the process's start, its
+//! `execve` and fork children, and a heartbeat with the count of
 //! `hv_vcpu_run` calls every half second.
 //!
 //! It is for runs on real hardware, where a kernel crash can follow the
@@ -12,17 +12,16 @@
 //! written, so each line is written synchronously: to a file (`file:PATH`),
 //! with `F_FULLFSYNC` so it is on the disk before the call it announces
 //! (a vCPU's destruction, which every thread records at once as a process
-//! ends, is synced by the VM's destruction after it), or
-//! as a UDP datagram to another machine (`udp:HOST:PORT`), which a reset
-//! cannot take back. Several destinations are separated by commas; the
-//! setting is passed on to every fwe a guest's `execve`, `fork` or `vfork`
-//! starts.
+//! ends, is synced by the VM's destruction after it), or as a UDP datagram
+//! to another machine (`udp:HOST:PORT`), which a reset cannot take back.
+//! Several destinations are separated by commas; the setting is passed on
+//! to every fwe a guest's `execve`, `fork` or `vfork` starts.
 //!
 //! A line is `fwe-hv <wall-clock seconds>.<µs> pid <pid> tid <tid> <what>`;
 //! a call is `> name args` before and `< name = rc` after. A process's
-//! record ends with its `exit` line ([`exit`]): the heartbeat stops first. Everything here
-//! is async-signal-safe: teardown and the framework calls it makes can run
-//! in a signal handler.
+//! record ends with its `exit` line ([`exit`]): the heartbeat stops first.
+//! Everything here is async-signal-safe: teardown and the framework calls
+//! it makes can run in a signal handler.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::SeqCst};

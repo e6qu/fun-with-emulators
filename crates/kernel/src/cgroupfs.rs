@@ -335,32 +335,53 @@ pub fn controllers(cg: &[u8]) -> Vec<String> {
     read_words(&crate::fs::normalize(cg, b".."), b"cgroup.subtree_control")
 }
 
-/// A new cgroup `cg`'s files, made by the caller after the `mkdir` that
-/// made its directory.
-pub fn made(cg: &[u8]) -> Result<(), i32> {
-    let enabled = controllers(cg);
-    let owner = maker();
-    in_tree(|t| {
-        let dir = dir_in(t, cg)?;
+/// What a new cgroup `cg`'s files are made of, read before the hold of
+/// the hierarchy that makes it: the controllers its parent enables, and
+/// who makes it.
+pub struct ToMake {
+    enabled: Vec<String>,
+    owner: (u32, u32),
+}
+
+/// What new cgroup `cg`'s files will be made of ([`made`]).
+pub fn to_make(cg: &[u8]) -> ToMake {
+    ToMake { enabled: controllers(cg), owner: maker() }
+}
+
+/// A new cgroup's files, in its directory `dir` (named `name` in
+/// directory `parent`), made in the hold `t` that made the directory: on
+/// a failure, what was made goes, the directory with it, before the hold
+/// ends, so no one sees a cgroup without its files (Linux's
+/// `cgroup_mkdir` makes all of a cgroup or none of it).
+pub fn made(t: &mut Tx, parent: Ino, name: &[u8], dir: Ino, m: &ToMake) -> Result<(), i32> {
+    let files = |t: &mut Tx| -> Result<(), i32> {
         for (name, content, writable) in CORE_FILES {
             let content = if *name == "cgroup.controllers" {
-                enabled.join(" ") + "\n"
+                m.enabled.join(" ") + "\n"
             } else {
                 content.to_string()
             };
-            put_new(t, dir, name, &content, *writable, owner)?;
+            put_new(t, dir, name, &content, *writable, m.owner)?;
         }
         let cpus = all_cpus();
         for (ctl, name, content, writable) in CONTROLLER_FILES {
-            if enabled.iter().any(|e| e == ctl) {
+            if m.enabled.iter().any(|e| e == ctl) {
                 // Every CPU is the cgroup's: none is held back.
                 let content =
                     if *name == "cpuset.cpus.effective" { cpus.as_str() } else { content };
-                put_new(t, dir, name, content, *writable, owner)?;
+                put_new(t, dir, name, content, *writable, m.owner)?;
             }
         }
         Ok(())
-    })
+    };
+    let Err(e) = files(t) else { return Ok(()) };
+    for f in t.list(dir, 0, usize::MAX, 0)? {
+        if f.kind != S_IFDIR {
+            drop_gone(t.unlink(dir, &f.name, false)?);
+        }
+    }
+    drop_gone(t.unlink(parent, name, true)?);
+    Err(e)
 }
 
 /// The processes in cgroup `cg` (host pids), or in it and every cgroup
@@ -1036,18 +1057,20 @@ fn thread_process(tid: i32) -> Result<crate::ids::HostPid, i32> {
 /// that runs a call), which a move needs to stay inside (`nsdelegate`).
 static NS_ROOT: crate::firstlock::Mutex<Vec<u8>> = crate::firstlock::Mutex::new(Vec::new());
 
-/// The process's cgroup namespace's root is cgroup `root`.
+/// The process's cgroup namespace's root is cgroup `root`, or the
+/// initial namespace's (`None`): named so, not by a literal `/`, whose
+/// page a fork child would read for it.
 #[cfg_attr(
     target_os = "macos",
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
-pub fn set_ns_root(root: &[u8]) {
+pub fn set_ns_root(root: Option<&[u8]>) {
     // The initial namespace's root again, never left (empty, `/`):
     // nothing changes.
-    if root == b"/" && !NS_ROOT.taken() {
+    if root.is_none() && !NS_ROOT.taken() {
         return;
     }
-    *NS_ROOT.lock().unwrap_or_else(|e| e.into_inner()) = root.to_vec();
+    *NS_ROOT.lock().unwrap_or_else(|e| e.into_inner()) = root.unwrap_or_default().to_vec();
 }
 
 fn ns_root() -> Vec<u8> {
@@ -1230,6 +1253,11 @@ pub fn try_write(fd: i32, data: &[u8], len: u64) -> Option<i64> {
     })
 }
 
+/// This module's locks a fork holds ([`crate::forklock`]): threads take
+/// them outside the kernel lock, and a fork child takes them.
+pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
+    vec![&NS_ROOT]
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1260,13 +1288,15 @@ mod tests {
 
     /// A cgroup of the test's own, below the root: made with its files.
     fn make(cg: &[u8]) {
+        let files = to_make(cg);
         in_tree(|t| {
             let parent = dir_in(t, &crate::fs::normalize(cg, b".."))?;
             let name = cg.rsplit(|&b| b == b'/').next().unwrap();
-            t.create(parent, name, &New { mode: S_IFDIR | 0o755, uid: 0, gid: 0, rdev: 0 })
+            let dir =
+                t.create(parent, name, &New { mode: S_IFDIR | 0o755, uid: 0, gid: 0, rdev: 0 })?;
+            made(t, parent, name, dir, &files)
         })
         .unwrap();
-        made(cg).unwrap();
     }
 
     /// Cgroup `cg` and those below it go.

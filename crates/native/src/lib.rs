@@ -9,7 +9,11 @@
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod asm;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod crashinfo;
 pub mod decode;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod forkcopies;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod gate;
 pub mod hv;
@@ -88,16 +92,27 @@ fn mark_exit_counts() {
 
 /// End the calling guest thread: the last thread ends the process, any other
 /// ends just its host thread, or, from the system-call gate (`from_gate`),
-/// leaves it to run the next thread ([`threads::wait_for_next`]). Must be
-/// called without the kernel lock held, since neither returns and the lock
-/// would never be released.
+/// leaves it to run the next thread ([`threads::wait_for_next`]). MUST be
+/// called without the kernel lock held: neither returns, so the lock would
+/// never be released.
 pub(crate) fn exit_current_thread(code: i32, from_gate: bool) -> ! {
+    use std::sync::atomic::Ordering::SeqCst;
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     let _ = from_gate;
-    if LIVE_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+    let me = fwe_kernel::host::pid().get() as u32 as u64;
+    if fwe_kernel::thread::tid() == fwe_kernel::thread::tgid() {
+        LEADER_EXIT.store(me << 32 | u64::from(code as u32), SeqCst);
+    }
+    if LIVE_THREADS.fetch_sub(1, SeqCst) == 1 {
+        // The process's status is its leader's, as Linux's `wait` reports
+        // the thread group's when no thread ended it as a whole.
+        let leader = LEADER_EXIT.load(SeqCst);
+        let code = if leader >> 32 == me { leader as u32 as i32 } else { code };
         mark_exit();
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         fwe_kernel::timing::mark("exit: recorded");
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        forkcopies::report();
         // SAFETY: terminating the process.
         unsafe { libc::_exit(code) }
     }
@@ -115,6 +130,11 @@ pub(crate) fn exit_current_thread(code: i32, from_gate: bool) -> ! {
     // SAFETY: ends the calling host thread; the process keeps running.
     unsafe { libc::pthread_exit(std::ptr::null_mut()) }
 }
+
+/// The exit code the process's leader (its main thread) left with, with
+/// this process's pid above: the code of the process when its last thread
+/// ends ([`exit_current_thread`]).
+static LEADER_EXIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 use fwe_abi::auxv;
 use fwe_elf::Elf;
@@ -287,7 +307,12 @@ impl Platform for NativePlatform {
 
     fn wait_others_out_of_guest(&mut self) {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        quiesce::wait_others_out(|| fwe_kernel::thread::wake_others(fwe_kernel::host::WAKE_SIGNAL));
+        quiesce::hold_out(|| fwe_kernel::thread::wake_others(fwe_kernel::host::WAKE_SIGNAL));
+    }
+
+    fn others_into_guest(&mut self) {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        quiesce::let_in();
     }
 
     fn others_hold(&self, addr: u64, len: u64, guest: &[(u64, u64)]) -> bool {
@@ -322,6 +347,8 @@ impl Platform for NativePlatform {
         mark_exit();
         fwe_kernel::procreg::exiting((code & 0xff) << 8);
         fwe_kernel::timing::mark("exit: recorded");
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        forkcopies::report();
         // SAFETY: terminating the process; the guest owns all its state.
         unsafe { libc::_exit(code) }
     }
@@ -777,14 +804,17 @@ pub(crate) fn reexec(
     // that live across the call.
     unsafe { libc::execve(pargs[0], pargs.as_ptr(), penv.as_ptr()) };
     let e = fwe_kernel::host::last_error();
+    // Still this image, its handler in place.
+    fwe_kernel::host::hold_wake(false);
     release();
     e
 }
 
 /// Die of `SIGKILL` on the relayed form of a guest's `SIGKILL`
-/// ([`fwe_kernel::host::KILL_RELAY`]). Installed first thing in every fwe
-/// process; the hypervisor backend replaces it with one that tears the VM
-/// down first.
+/// ([`fwe_kernel::host::KILL_RELAY`]), holding no lock of shared memory
+/// ([`fwe_kernel::procstore::kill_holding_nothing`]). Installed first thing
+/// in every fwe process; the hypervisor backend replaces it with one that
+/// tears the VM down first.
 pub fn install_kill_relay() {
     #[cfg(target_os = "macos")]
     {
@@ -793,9 +823,9 @@ pub fn install_kill_relay() {
                 // The host's own SIGINFO (Ctrl-T): nothing on Linux.
                 return;
             }
-            // To the pid from the system call itself, not libc's copy, which
-            // a fork child has the parent's of until `fork` returns in it.
-            fwe_kernel::host::kill_self(libc::SIGKILL);
+            // (To the pid from the system call itself, not libc's copy, which
+            // a fork child has the parent's of until `fork` returns in it.)
+            fwe_kernel::procstore::kill_holding_nothing();
         }
         // SAFETY: installing a handler that only ends the process.
         unsafe { libc::signal(fwe_kernel::host::KILL_RELAY, die as *const () as usize) };
@@ -1184,6 +1214,8 @@ pub fn probe(name: &str) -> Result<String, String> {
     };
     let yn = |b: bool| if b { "preserved" } else { "lost" }.to_string();
     match name {
+        // The process store as it stands (a test's report of a hang).
+        "records" => Ok(fwe_kernel::procstore::describe()),
         "x18-mode" => with_mode(&|| true).map(|_| "mode toggled".into()),
         "x18-spin" => Ok(yn(x18_survives(false))),
         "x18-syscall" => Ok(yn(x18_survives(true))),
@@ -1226,16 +1258,20 @@ const MOVZ_X8_139: u32 = 0xd280_1168;
 /// says without a host signal ([`gate`]). The page is fwe's, outliving
 /// the program's memory across `execve`, and carries the memory tag of
 /// fwe's stubs, so a move into a fresh fwe takes it along and points its
-/// stub at the new gate ([`moving`]).
+/// stub at the new gate ([`moving`]). It is at its own place in the
+/// host's window ([`fwe_kernel::room::TRAMPOLINE`]), which the fresh
+/// image keeps free for it.
 ///
 /// The layout: the `movz`, the site (a branch to the stub), fwe's trap
 /// where the stub's branch back leads (never taken: the call goes on
 /// where the frame says), and the stub, 8-byte aligned for its literal.
 fn make_sigreturn_trampoline(page: u64) -> Result<u64, Error> {
-    // SAFETY: a fresh writable mapping, tagged as fwe's stubs on macOS.
+    let at = fwe_kernel::room::TRAMPOLINE;
+    // SAFETY: a fresh writable mapping, tagged as fwe's stubs on macOS;
+    // the address is a hint, kept only if the host gives that place.
     let p = unsafe {
         libc::mmap(
-            std::ptr::null_mut(),
+            at as *mut libc::c_void,
             page as usize,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_PRIVATE | libc::MAP_ANON,
@@ -1245,6 +1281,14 @@ fn make_sigreturn_trampoline(page: u64) -> Result<u64, Error> {
     };
     if p == libc::MAP_FAILED {
         return Err(Error::Load(loader::LoadError::Map(std::io::Error::last_os_error())));
+    }
+    if p as u64 != at {
+        // SAFETY: the mapping just made, which nothing uses.
+        unsafe { fwe_kernel::room::unmap(p as u64, page) };
+        return Err(Error::Load(loader::LoadError::Map(std::io::Error::other(format!(
+            "the signal return's trampoline's place {at:#x} is taken (the host gave {:#x})",
+            p as u64
+        )))));
     }
     let addr = p as u64;
     let words = sigreturn_trampoline(addr, syscall_gate(), slots());
@@ -1328,6 +1372,8 @@ pub fn interactive() {
 /// `argv[0]`) and `env`. Returns only on failure to start the program.
 pub fn run(path: &Path, args: &[OsString], env: &[OsString], options: &Options) -> Error {
     interactive();
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    forkcopies::init();
     match start(path, args, env, options) {
         Ok(never) => match never {},
         Err(e) => e,
@@ -1476,11 +1522,23 @@ pub fn load_image(
                     reason: "code beyond its stubs' reach, and no translation here".into(),
                 }));
             }
-            if strace && !loaded.translated.is_empty() {
+            if !loaded.translated.is_empty() && (strace || fwe_kernel::timing::on()) {
                 let kib: u64 = loaded.translated.iter().map(|r| r.1 >> 10).sum();
-                tracer.note(&format!(
-                    "{what}: {kib} KiB of code beyond its stubs' reach, run by translation"
-                ));
+                let (first, last) =
+                    (loaded.translated[0], loaded.translated[loaded.translated.len() - 1]);
+                let said = format!(
+                    "{what}: {kib} KiB of code beyond its stubs' reach, run by translation \
+                     ({} runs of pages from {:#x} to {:#x}; the image from {:#x} to {:#x})",
+                    loaded.translated.len(),
+                    first.0,
+                    last.0 + last.1,
+                    loaded.load_base,
+                    loaded.end
+                );
+                if strace {
+                    tracer.note(&said);
+                }
+                fwe_kernel::timing::mark(&said);
             }
             if strace && loaded.from_image {
                 tracer.note(&format!("{what} from its prepared image"));
@@ -1700,15 +1758,19 @@ fn start(
         ));
     }
     // The address space is the guest's from here on, but the host's window
-    // and what is mapped already (fwe's translation tables among it), before
-    // fwe's file store or the host's libraries map more.
+    // (fwe's translation tables first in it) and what is mapped already,
+    // before fwe's file store or the host's libraries map more.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     crate::jit::reserve_table();
     #[cfg(target_os = "macos")]
     fwe_kernel::room::hold();
-    // Before any second thread: the spare stacks' list is held across a fork.
+    // Before any second thread: the spare stacks' and gate blocks' lists
+    // are held across a fork.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    stacks::register();
+    {
+        stacks::register();
+        gate::register();
+    }
     // fwe's own descriptors go above the guest's range from here on.
     fwe_kernel::fdtable::init();
     fwe_kernel::timing::mark("main");
@@ -1808,9 +1870,6 @@ fn start(
     enter(out.sp, out.entry)
 }
 
-/// The guest's absolute path of the program fwe was asked to run, for
-/// `/proc/self/exe`: the host path, made relative to the root filesystem when
-/// the program lies inside it, its symbolic links followed there.
 /// The program's file, open as fwe's own descriptor, for `/proc/self/exe`
 /// to reach whatever becomes of its path (a file outside the root, too),
 /// as Linux holds a process's `exe_file`; `None` when fwe holds it already
@@ -1830,6 +1889,9 @@ fn open_program(path: &Path, options: &Options, fs: &fwe_kernel::Fs) -> Option<i
     fwe_kernel::fdtable::reserve(fd).ok()
 }
 
+/// The guest's absolute path of the program fwe was asked to run, for
+/// `/proc/self/exe`: the host path, made relative to the root filesystem when
+/// the program lies inside it, its symbolic links followed there.
 fn guest_exe_path(path: &Path, options: &Options, fs: &fwe_kernel::Fs) -> Vec<u8> {
     if options.guest_path {
         return path.as_os_str().as_bytes().to_vec();
@@ -1859,15 +1921,17 @@ fn enter(sp: u64, entry: u64) -> Result<std::convert::Infallible, Error> {
         KERNEL.exec_stops(&mut regs);
         regs
     });
-    // From here on this thread runs guest code, which can use x18 freely;
-    // the trap handlers leave the mode while they run host code. Its waits
-    // from here on are the program's.
+    // From here on this thread runs guest code, and its waits are the
+    // program's.
     fwe_kernel::procstore::entered();
-    trap::prepare_guest_entry();
-    match traced {
+    let traced_entry = traced.is_some();
+    let regs = traced.unwrap_or(fwe_kernel::Regs { sp, pc: entry, ..fwe_kernel::Regs::default() });
+    trap::prepare_guest_entry(&regs);
+    if traced_entry {
         // SAFETY: the registers of the program's entry, as the tracer left them.
-        Some(regs) => unsafe { trap::enter_guest_full(&regs) },
-        None => trap::enter_guest(sp, entry),
+        unsafe { trap::enter_guest_full(&regs) }
+    } else {
+        trap::enter_guest(sp, entry)
     }
 }
 

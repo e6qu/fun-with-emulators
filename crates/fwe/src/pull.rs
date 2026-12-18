@@ -6,34 +6,31 @@
 //! the host's `curl`, and each layer, checked against its SHA-256 digest,
 //! is unpacked into `DIR` in order with the host's `tar`, its whiteouts
 //! (`.wh.` entries) removing what earlier layers left. What an
-//! unprivileged unpacking loses, owners other than root and set-ID bits or
-//! modes that deny the owner, is kept as fwe keeps it for the guest
+//! unprivileged unpacking loses (owners other than root, set-ID bits,
+//! modes that deny the owner) is kept as fwe keeps it for the guest
 //! ([`fwe_kernel::owners`], [`fwe_kernel::modes`]), and every file is
 //! given the user's own group, so that the guest sees root's. As a
 //! container runtime does, it writes `/etc/resolv.conf` with the host's
-//! name servers, and `/etc/hosts` where the image has none. The result is a
-//! root `fwe -r DIR` runs programs in.
+//! name servers, and `/etc/hosts` where the image has none.
 //!
 //! `DIR` is a userland: made where it is missing or empty (`fwe.toml`
-//! naming the image and the root, `DIR/NAME` for the root, named after
-//! `DIR`, and its `state` and `logs`), and updated where it is one. A
-//! directory that is itself a root an earlier fwe pulled (no `fwe.toml`)
-//! is made a userland first, its files moved into `DIR/NAME`.
+//! naming the image and the root, the root `DIR/NAME` named after `DIR`,
+//! and `state` and `logs`), and updated where it is one. A bare root (no
+//! `fwe.toml`) pulled by an older fwe is made a userland first, its files
+//! moved into `DIR/NAME`.
 //!
-//! On a case-insensitive volume (macOS's default) two names that differ
-//! only in case would become one file: the later of such files is left
-//! out, and noted.
+//! On a case-insensitive volume (macOS's default) of two names that differ
+//! only in case, the later is left out, and noted.
 //!
-//! A userland keeps a record of its root's image (`state/image`, out of
-//! the guest's sight): the image's name and its layers' digests (an
-//! earlier fwe kept it as the root's `org.fwe.image` extended attribute).
-//! Pulling into it again is an update: nothing to do when the layers are
-//! the same, otherwise the root becomes exactly the new image, made
-//! beside it and put in its place. Layers are kept by digest in `~/Library/Caches/fwe/layers`, so an
-//! update downloads only those it has not got; a layer no root's record
-//! names any more is removed. A root with no record (pulled before fwe
-//! kept one) is known by its `etc/os-release` and replaced; any other
-//! directory with files is not fwe's to change, and is refused.
+//! A userland records its root's image in `state/image`, out of the
+//! guest's sight: the image's name and its layers' digests (a bare root
+//! carries it as the `org.fwe.image` extended attribute). Pulling again is
+//! an update: nothing to do when the layers are the same, otherwise the
+//! new image is made beside the root and put in its place. Layers are kept
+//! by digest in `~/Library/Caches/fwe/layers`, so an update downloads only
+//! those it lacks; a layer no root's record names is removed. A root with
+//! no record is known by its `etc/os-release` and replaced; any other
+//! directory with files is refused.
 
 use crate::json::Json;
 use crate::tarlist::{Entry, Kind};
@@ -108,8 +105,8 @@ const MANIFEST_TYPES: [&str; 2] = [
     "application/vnd.docker.distribution.manifest.v2+json",
 ];
 
-/// The extended attribute in which an earlier fwe recorded a root's image
-/// (Linux's names take a namespace: a user's, there).
+/// The extended attribute holding a bare root's record (Linux's names
+/// take a namespace: a user's, there).
 #[cfg(target_os = "macos")]
 const RECORD: &str = "org.fwe.image";
 #[cfg(not(target_os = "macos"))]
@@ -142,8 +139,7 @@ impl Record {
             .then_some(Record { image, layers })
     }
 
-    /// The record of userland `dir` (`state/image`), or of `dir`, a root
-    /// an earlier fwe pulled, if fwe pulled it.
+    /// The record of userland `dir` (`state/image`), or of bare root `dir`.
     fn of(dir: &Path) -> Option<Record> {
         if userland::is_userland(dir) {
             let text = std::fs::read_to_string(userland::state(dir).join("image")).ok()?;
@@ -152,7 +148,7 @@ impl Record {
         Record::of_root(dir)
     }
 
-    /// The record an earlier fwe kept on root `dir`.
+    /// The record kept on bare root `dir`.
     fn of_root(dir: &Path) -> Option<Record> {
         let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
         let name = std::ffi::CString::new(RECORD).ok()?;
@@ -189,16 +185,15 @@ impl Record {
     }
 }
 
-/// Whether `dir`, not a userland, is a root an earlier fwe pulled: it
-/// carries fwe's record, or is a distribution's root (`etc/os-release`).
+/// Whether `dir`, not a userland, is a bare root fwe pulled: it carries
+/// fwe's record, or is a distribution's root (`etc/os-release`).
 fn pulled_root(dir: &Path) -> bool {
     Record::of_root(dir).is_some() || std::fs::symlink_metadata(dir.join("etc/os-release")).is_ok()
 }
 
-/// Root `dir`, which an earlier fwe pulled (no `fwe.toml`), made a
-/// userland as `fwe -r` opens it, naming the image its record names, else
-/// the one `dir`'s name suggests ([`userland::default_image`]). Whether it
-/// was such a root.
+/// Makes bare root `dir` a userland as `fwe -r` opens it, naming the image
+/// its record names, else the one `dir`'s name suggests
+/// ([`userland::default_image`]). Returns whether it was such a root.
 pub fn adopt_root(dir: &Path) -> Result<bool, String> {
     if userland::is_userland(dir) || !has_files(dir) || !pulled_root(dir) {
         return Ok(false);
@@ -220,9 +215,9 @@ pub fn adopt_root(dir: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Root `dir`, which an earlier fwe pulled (no `fwe.toml`), made a
-/// userland: its files moved into `dir/NAME` (`dir`'s name), its record
-/// moved into `state`, and its configuration written, naming `image`.
+/// Makes bare root `dir` a userland: its files moved into `dir/NAME`
+/// (`dir`'s name), its record into `state`, and its configuration written,
+/// naming `image`.
 fn into_userland(dir: &Path, image: &str) -> Result<(), String> {
     let name = dir.file_name().ok_or_else(|| format!("{}: no name", dir.display()))?;
     let root = dir.join(name);
@@ -320,7 +315,7 @@ pub fn pull(image: &str, dir: &Path) -> Result<(), String> {
     let had = if has_files(&root) {
         match Record::of(dir) {
             Some(r) => Some(r),
-            // A root pulled before fwe recorded its image.
+            // A root with no record.
             None if std::fs::symlink_metadata(root.join("etc/os-release")).is_ok() => {
                 Some(Record { image: "an image fwe did not record".into(), layers: Vec::new() })
             }
@@ -438,11 +433,10 @@ fn cache_lock(
     }
 }
 
-/// Add userland `dir` to `cache`'s list of roots (`roots`: userlands, and
-/// roots an earlier fwe pulled), and keep in `cache` only the layers some
-/// listed one's record names, one whose record is gone dropped from the
-/// list. Pulls running at once share the cache:
-/// it is pruned only once none uses it, by the last to end.
+/// Add userland `dir` to `cache`'s list of roots (`roots`: userlands and
+/// bare roots), drop from it those whose record is gone, and keep in
+/// `cache` only the layers a listed record names. Pulls running at once
+/// share the cache: the last to end prunes it.
 fn prune(cache: &Path, dir: &Path) -> Result<(), String> {
     let list = cache.join(ROOTS);
     let read = || -> Vec<PathBuf> {
@@ -633,10 +627,9 @@ fn glob_escape(path: &str) -> String {
 
 /// What a container runtime gives a container at its start:
 /// `/etc/resolv.conf` with the host's name servers (from `host_resolv`,
-/// the host's own file), in place of whatever the image has (a runtime
-/// never uses the image's: it names servers of wherever the image was
-/// built, or a link to a resolver that is not running), and `/etc/hosts`
-/// for `localhost` where the image has none.
+/// the host's own file) in place of the image's (which names the build
+/// host's servers, or links to a resolver that is not running), and
+/// `/etc/hosts` for `localhost` where the image has none.
 fn runtime_files(dir: &Path, host_resolv: &str) -> Result<(), String> {
     let etc = dir.join("etc");
     std::fs::create_dir_all(&etc).map_err(|e| format!("{}: {e}", etc.display()))?;
@@ -1171,9 +1164,9 @@ mod tests {
         remove_tree(&dir).unwrap();
     }
 
-    /// `fwe -r` makes a root an earlier fwe pulled a userland: of the image
-    /// its record names, else the one its name suggests; a root of neither
-    /// is refused, and a directory of other files left as it is.
+    /// `fwe -r` makes a bare root a userland: of the image its record
+    /// names, else the one its name suggests; a root of neither is
+    /// refused, and a directory of other files left as it is.
     #[test]
     fn fwe_r_adopts_an_earlier_root() {
         let base = std::env::temp_dir().join(format!("fwe-pull-adopt-{}", std::process::id()));
@@ -1207,9 +1200,9 @@ mod tests {
         remove_tree(&base).unwrap();
     }
 
-    /// A root an earlier fwe pulled (its record on the directory) is made a
-    /// userland: its files moved into the root named after it, its record
-    /// into the userland's state, and a configuration naming the image.
+    /// A bare root (its record on the directory) is made a userland: its
+    /// files moved into the root named after it, its record into the
+    /// userland's state, and a configuration naming the image.
     #[test]
     fn an_earlier_root_becomes_a_userland() {
         let base = std::env::temp_dir().join(format!("fwe-pull-layout-{}", std::process::id()));

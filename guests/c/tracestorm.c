@@ -20,6 +20,10 @@ int pipe(int fds[2]);
 ssize_t read(int fd, void *buf, size_t n);
 ssize_t write(int fd, const void *buf, size_t n);
 int printf(const char *format, ...);
+typedef struct FILE FILE;
+extern FILE *stderr;
+int fprintf(FILE *stream, const char *format, ...);
+int *__errno_location(void);
 
 #define PTRACE_TRACEME 0
 #define PTRACE_CONT 7
@@ -41,19 +45,32 @@ static int worker(void) {
             if (pid < 0)
                 return -1;
             if (pid == 0) {
-                ptrace(PTRACE_TRACEME, 0, 0, 0);
+                /* A refused request ends it with 100 and the error, a
+                 * signal that neither stopped nor ended it with 0. */
+                if (ptrace(PTRACE_TRACEME, 0, 0, 0) != 0)
+                    _exit(100 + *__errno_location());
                 kill(getpid(), sig);
                 _exit(0);
             }
             int status;
-            waitpid(pid, &status, 0);
+            int got = waitpid(pid, &status, 0);
             if ((status & 0xff) != 0x7f) {
+                /* What went wrong, on standard error: the report on
+                 * standard output stays the count. */
+                fprintf(stderr, "signal %d: waitpid %d of %d, status %#x, not a stop\n", sig, got, pid,
+                        status);
                 failed++;
                 continue;
             }
             if (ptrace(PTRACE_CONT, pid, 0, 0) != 0) {
+                int e = *__errno_location();
                 failed++;
                 ptrace(PTRACE_KILL, pid, 0, 0);
+                int end = 0;
+                waitpid(pid, &end, 0);
+                fprintf(stderr, "signal %d: stopped (status %#x), PTRACE_CONT failed (errno %d), then status %#x\n",
+                        sig, status, e, end);
+                continue;
             }
             waitpid(pid, &status, 0);
         }

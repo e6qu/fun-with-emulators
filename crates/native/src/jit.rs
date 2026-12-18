@@ -27,13 +27,12 @@
 //!   address in `x30`, so the stack holds only the program's addresses,
 //!   as its unwinders and stack walkers expect. An indirect branch or
 //!   return looks its target up in a table of translations by program
-//!   address ([`TABLE`]), saving `x16` and `x17` for it: one 16-byte load
-//!   reads an entry's address and translation together (single-copy
-//!   atomic, as the table's writes are), so a match is the target's
-//!   translation. Through `x16` or `x17`, which hold the target as it is
-//!   looked up, the address and translation are read apart, and the
-//!   translation's check (that the target is its own: an entry can be
-//!   taken over as a lookup reads it) comes first. A target that is not
+//!   address ([`TABLE`], [`fwe_kernel::jittable`]), saving `x16` and
+//!   `x17` for it: one 16-byte load reads an entry's address and
+//!   translation together (single-copy atomic, as the table's writes
+//!   are), so a match is the target's translation. Through `x16`, `x17`
+//!   or `x18`, the target is read again from its slot while `x18` keeps
+//!   the translation, then compared with the address. A target that is not
 //!   the program's run-time code (a library's, prepared in place) has 0
 //!   for its translation: the lookup restores `x16` and `x17` and makes
 //!   the program's own branch through its register, so no register
@@ -45,14 +44,13 @@
 //! A translation entered with `x16` and `x17` saved keeps them in two
 //! slots of the thread's (reached through `tpidrro_el0`, as `x18`'s is)
 //! until an instruction names them or fwe's code for it needs them in
-//! their registers ([`keeps_saved`]),
-//! and a way out or lookup saves them again only if they were restored:
-//! code that never names them (an interpreter's dispatch, a recursion
-//! moving `sp` at each call) runs its lookups and calls with no save or
-//! restore between them. A block is entered with the program's own
-//! registers past its restore, or at a copy of its words up to there
-//! ([`translate`]).
-
+//! their registers ([`keeps_saved`]), and a way out or lookup saves them
+//! again only if they were restored: code that never names them (an
+//! interpreter's dispatch, a recursion moving `sp` at each call) runs its
+//! lookups and calls with no save or restore between them. A block is
+//! entered with the program's own registers past its restore, or at a
+//! copy of its words up to there ([`translate`]).
+//!
 //! What the program can observe stays its own: a fault or signal in a
 //! translation is delivered at the program's instruction, with its
 //! registers ([`to_guest`]).
@@ -96,6 +94,7 @@ use crate::asm::{Asm, Field, Label, Pos, STUB, Sec, TAIL};
 use crate::jitcount;
 use crate::rewrite::{self, Site};
 use fwe_kernel::Regs;
+use fwe_kernel::jittable::{self, NEAR, RETS, TABLE, TABLE_SIZE, entry_in};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Mutex;
@@ -241,13 +240,13 @@ pub fn configure() {
     CHUNK_SIZE.store(size, Ordering::Relaxed);
 }
 
-/// Whether this process holds the translation table.
+/// Whether this process holds the translation tables.
 static TABLE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Take the translation table's place, as fwe starts, before the guest's
-/// room is taken ([`fwe_kernel::room::hold`]): so the room leaves it the
-/// host's, and a guest's `/proc/<pid>/maps` lists it as kept. (Its pages
-/// are the host's only as they are first written.)
+/// Take the translation tables' places in the host's window, as fwe
+/// starts, before the host maps anything there ([`fwe_kernel::room::hold`]
+/// leaves the window the host's). (Their pages are the host's only as they
+/// are first written.)
 pub(crate) fn reserve_table() {
     if TABLE_HELD.swap(true, Ordering::SeqCst) {
         return;
@@ -269,36 +268,6 @@ pub(crate) fn reserve_table() {
         }
     }
 }
-
-/// The table of translations by program address: at an address an `orr`
-/// can encode (one bit), 2^20 entries of (program address, translation).
-/// An address's entry is the one its bits pick, or the other of the pair
-/// of entries that one is in ([`OTHER`]): two addresses whose entry is the
-/// same, both run often, would each push the other out at every turn, a
-/// way into fwe each time.
-pub const TABLE: u64 = 1 << 45;
-/// The table of returns, laid out as [`TABLE`]: a call's return address,
-/// and the way back into the translation of the call (the words after
-/// its `bl`, where the block goes on), where a return goes with `ret`. The
-/// processor predicts a return to where the last `bl` would have come
-/// back to: found here, it is right, where a `br` to the address the
-/// table of translations gives would be guessed from the branches before
-/// it (a return to one of many callers, as a tree walk's, missed most
-/// times).
-pub const RETS: u64 = TABLE | 1 << 44;
-/// The near table, a lookup's first look: laid out as [`TABLE`], but an
-/// address's entry picked by its bits 6 to 19, its bits 0 to 5 the
-/// index's top ([`near_entry`]), holding a translation only, the one
-/// of an address there published last. Targets a lookup goes to that are
-/// far apart in the program, as functions are, have their entries close
-/// together: the entries of thousands of them stay in the data cache,
-/// where the table's (one for each instruction of the program's) would
-/// not, and the branch through a register waits for that read. Targets
-/// close together (a switch's cases) have entries far apart. A target the
-/// near table does not hold is looked for in the table.
-pub const NEAR: u64 = 1 << 46;
-const TABLE_BITS: u32 = 20;
-const TABLE_SIZE: u64 = 16 << TABLE_BITS;
 
 // Encodings of the lookup sequence and the stubs.
 /// `mrs x18, tpidrro_el0`: a save's first word ([`save_words`]).
@@ -387,11 +356,11 @@ const INDEX: u32 = 0xd342_5611;
 /// `lsl x17, x17, #4`: by the entry's size.
 const SCALE: u32 = 0xd37c_ee31;
 /// `orr x17, x17, #TABLE`
-const BASE: u32 = 0xb253_0231;
+const BASE: u32 = 0xb257_0231;
 /// `orr x17, x17, #RETS`
-const RETS_BASE: u32 = 0xb254_0631;
+const RETS_BASE: u32 = 0xb258_0631;
 /// `orr x17, x17, #NEAR`: the near table's base ([`near_look`]).
-const NEAR_BASE: u32 = 0xb252_0231;
+const NEAR_BASE: u32 = 0xb259_0a31;
 /// `ret x17`
 const RET_X17: u32 = 0xd65f_0220;
 /// `bl` (its offset added)
@@ -439,15 +408,22 @@ const fn index_of(n: u32) -> u32 {
     0xd342_5411 | (n << 5)
 }
 
-/// The near table's entry ([`near_entry`]) of the address in `x<n>`,
-/// into `x17`: the table's address into `x16` (`movz x16, #0x4000, lsl
-/// #32`, apart from the target, so the processor makes it early); `ubfx
+/// The near table's entry ([`jittable::near_entry`]) of the address in `x<n>`,
+/// into `x17`: the table's address into `x16` ([`NEAR_INTO_X16`], apart
+/// from the target, so the processor makes it early); `ubfx
 /// x17, x<n>, #6, #16`; `bfi x17, x<n>, #14, #6` (its bits 0 to 5 at the
 /// index's 14 to 19); `add x17, x16, x17, lsl #4`. Through `x16`, which
 /// holds the target ([`slot_look`]), [`near_look_x16`].
 const fn near_look(n: u32) -> [u32; 4] {
-    [0xd2c8_0010, 0xd346_5411 | (n << 5), 0xb372_1411 | (n << 5), 0x8b11_1211]
+    [NEAR_INTO_X16, 0xd346_5411 | (n << 5), 0xb372_1411 | (n << 5), 0x8b11_1211]
 }
+
+/// `movz x16, #(NEAR >> 32), lsl #32`: the near table's base, whose bits
+/// are all in the instruction's third 16-bit part.
+const NEAR_INTO_X16: u32 = {
+    assert!(NEAR & 0xffff_ffff == 0 && NEAR >> 48 == 0);
+    0xd2c0_0010 | (((NEAR >> 32) as u32) << 5)
+};
 
 /// [`near_look`] of the address in `x16`: `ubfx x17, x16, #6, #16`; `bfi
 /// x17, x16, #14, #6`; `ubfiz x17, x17, #4, #20`; `orr x17, x17, #NEAR`.
@@ -466,9 +442,9 @@ const fn key_against(n: u32) -> u32 {
 /// slot holds while the lookup has the registers: the target loaded into
 /// `x16`, the entry read whole (`x16` its address, `x17` its translation),
 /// the translation kept in `x18` ([`STASH`]) while `x17` reads the target
-/// again, against the address. Then `x17` is
-/// 0 where the entry is the target's, and a [`MISS`] follows; found, the
-/// lookup takes the translation back ([`UNSTASH`]), `x16` the target.
+/// again, against the address. Then `x17` is 0 where the entry is the
+/// target's, and a [`MISS`] follows; found, the lookup takes the
+/// translation back ([`UNSTASH`]), `x16` the target.
 fn slot_look(n: u32, other: bool, near: bool) -> impl Iterator<Item = u32> {
     let (s16, s17) = crate::parked_slots();
     let slot = match n {
@@ -556,9 +532,9 @@ enum Word {
     /// program's `x30` in `x16`.
     Called(u64),
     /// A way out, as at the branch at `g`; `saved`, with the program's
-    /// `x16` and `x17` in their slots, and `x18`, with its `x18` (back in its slot) in
-    /// `x17` too, the thread's area in `x16`; the taken way of the
-    /// conditional branch `cond` words before it (0: none).
+    /// `x16` and `x17` in their slots, and `x18`, with its `x18` (back in
+    /// its slot) in `x17` too, the thread's area in `x16`; the taken way of
+    /// the conditional branch `cond` words before it (0: none).
     Out { g: u64, exit: Exit, saved: bool, x18: bool, cond: u16 },
 }
 
@@ -1019,8 +995,7 @@ pub struct State {
     blocks: Vec<Block>,
     /// Program pages -> the blocks made from them.
     pages: BTreeMap<u64, Vec<usize>>,
-    /// Program addresses the table says are code not
-    /// translated.
+    /// Program addresses the table says are code not translated.
     outside: std::collections::BTreeSet<u64>,
     /// Pages translated from that map a file shared (a memfd a JIT maps
     /// twice, writable and executable): the file's page (device, inode,
@@ -1372,6 +1347,7 @@ impl Held {
     fn unlocked<R>(&mut self, work: impl FnOnce() -> R) -> R {
         self.since.add_to(&HOLD_NS[self.site]);
         self.s = None;
+        fwe_kernel::inject::point();
         let r = work();
         self.s = Some(lock_state());
         self.since = Clock::now();
@@ -1480,16 +1456,9 @@ fn code_page() -> u64 {
     if crate::small::active() { crate::small::PART } else { page_size() }
 }
 
-/// The table entry program address `g`'s bits pick: its key (an
-/// address) and value (a translation's lookup entry, or 0), 16 bytes
-/// aligned. `g` is there or in the other entry of the pair ([`OTHER`]).
+/// The table entry program address `g`'s bits pick ([`TABLE`]).
 fn entry(g: u64) -> u64 {
     entry_in(TABLE, g)
-}
-
-/// [`entry`] in `table` ([`TABLE`] or [`RETS`]).
-fn entry_in(table: u64, g: u64) -> u64 {
-    table | (((g >> 2) & ((1 << TABLE_BITS) - 1)) << 4)
 }
 
 /// Entry `e` as it is: key and value read at once (a 16-byte aligned
@@ -1516,10 +1485,21 @@ fn write_entry(e: u64, key: u64, value: u64) {
     }
 }
 
+/// The tables as translated code reads them: this process's.
+struct Live;
+
+impl jittable::Entries for Live {
+    fn read(&self, e: u64) -> (u64, u64) {
+        read_entry(e)
+    }
+    fn write(&self, e: u64, key: u64, value: u64) {
+        write_entry(e, key, value)
+    }
+}
+
 /// The entry of `table` that holds `g`, if one of its pair does.
 fn holding(table: u64, g: u64) -> Option<u64> {
-    let e = entry_in(table, g);
-    [e, e ^ 16].into_iter().find(|&e| read_entry(e).0 == g)
+    jittable::holding(&Live, table, g)
 }
 
 /// The value of an entry for the translation at `t`: its saved entry; 0
@@ -1528,59 +1508,15 @@ fn looked_up(t: u64) -> u64 {
     if t == 0 { 0 } else { t + 4 * ENTRY_AT as u64 }
 }
 
-/// Make `g`'s entry say translation `t` (0: code not translated): the
-/// one that holds it, else the one its bits pick, whose address moves to
-/// the other of the pair (a lookup looks there first: the address wanted
-/// last stays where it is found soonest). Under [`STATE`]'s lock: one
-/// writer, and a lookup reads an entry whole, so it finds either address
-/// in one of them as they move.
+/// Make `g`'s entry say translation `t` (0: code not translated), and a
+/// translation's near one ([`jittable::publish`]). Under [`STATE`]'s lock.
 fn publish(g: u64, t: u64) {
-    publish_in(TABLE, g, looked_up(t));
-    // A translation's, in the near table too, in place of whatever address
-    // there it held.
-    if t != 0 {
-        write_entry(near_entry(g), g, looked_up(t));
-    }
+    jittable::publish(&Live, g, looked_up(t));
 }
 
 /// Clear `g`'s entry if it says translation `t`, and its near one.
 fn unpublish(g: u64, t: u64) {
-    unpublish_in(TABLE, g, looked_up(t));
-    let e = near_entry(g);
-    if t != 0 && read_entry(e) == (g, looked_up(t)) {
-        write_entry(e, 0, 0);
-    }
-}
-
-/// `g`'s entry in the near table ([`NEAR`]): its bits 6 to 19 the index's
-/// 0 to 13, its bits 0 to 5 the index's 14 to 19 ([`near_look`]).
-fn near_entry(g: u64) -> u64 {
-    NEAR | ((((g >> 6) & 0x3fff) | ((g & 0x3f) << 14)) << 4)
-}
-
-/// [`publish`] in `table`: `g`'s entry says `value`.
-fn publish_in(table: u64, g: u64, value: u64) {
-    let first = entry_in(table, g);
-    let e = match holding(table, g) {
-        Some(e) => e,
-        None => {
-            let (k, v) = read_entry(first);
-            if k != 0 {
-                write_entry(first ^ 16, k, v);
-            }
-            first
-        }
-    };
-    write_entry(e, g, value);
-}
-
-/// [`unpublish`] in `table`: `g`'s entry cleared if it says `value`.
-fn unpublish_in(table: u64, g: u64, value: u64) {
-    if let Some(e) = holding(table, g)
-        && read_entry(e).1 == value
-    {
-        write_entry(e, 0, 0);
-    }
+    jittable::unpublish(&Live, g, looked_up(t));
 }
 
 /// Block `b`'s calls' ways back as returns find them ([`RETS`]): each
@@ -1594,7 +1530,7 @@ fn pads(b: &Block) -> impl Iterator<Item = (u64, u64)> + '_ {
 fn publish_block(b: &Block) {
     publish(b.g, b.t);
     for (g, h) in pads(b) {
-        publish_in(RETS, g, h);
+        jittable::publish_in(&Live, RETS, g, h);
     }
 }
 
@@ -1602,7 +1538,7 @@ fn publish_block(b: &Block) {
 fn unpublish_block(b: &Block) {
     unpublish(b.g, b.t);
     for (g, h) in pads(b) {
-        unpublish_in(RETS, g, h);
+        jittable::unpublish_in(&Live, RETS, g, h);
     }
 }
 
@@ -2613,10 +2549,6 @@ fn as_guest(w: Word, regs: &mut Regs, parked: (u64, u64), word_at: impl Fn(u64) 
 /// its slot holds, rather than in a register of the lookup's.
 const IN_SLOT: u8 = 32;
 
-/// `regs` stopped in a call stub ([`link_call_site`]): as at its site,
-/// which calls or branches again (`x30` as a call sets it), the program's `x16`
-/// and `x17` in their registers in its save and at its last word, and in
-/// their slots between. `false` if `regs.pc` is in none.
 /// The call site whose call stub ([`link_call_site`]) holds `pc`, if
 /// one does.
 pub fn call_stub_site(pc: u64) -> Option<u64> {
@@ -2682,6 +2614,10 @@ fn x18_branch_to_guest(regs: &mut Regs) -> bool {
     true
 }
 
+/// `regs` stopped in a call stub ([`link_call_site`]): as at its site,
+/// which calls or branches again (`x30` as a call sets it), the program's
+/// `x16` and `x17` in their registers in its save and at its last word,
+/// and in their slots between. `false` if `regs.pc` is in none.
 fn call_stub_to_guest(s: &State, regs: &mut Regs) -> bool {
     let Some((&stub, CallStub { site, words, .. })) = s.call_stubs.range(..=regs.pc).next_back()
     else {
@@ -3363,11 +3299,10 @@ fn new_cache() -> Cache {
 /// The block that branches from the cache to `to`, code not translated,
 /// for a way out (with the program's `x16` and `x17` saved, `saved`: they
 /// are taken back first): a branch to `to`, or where that does not reach,
-/// `to` loaded
-/// into `x16` and `br x16`, as a linker's veneer does (AAPCS64 lets one
-/// clobber `x16` and `x17` on a direct branch to other code). A block, so
-/// emptying the cache keeps it while a thread is in it, and unlinks the
-/// branches to it when it goes.
+/// `to` loaded into `x16` and `br x16`, as a linker's veneer does (AAPCS64
+/// lets one clobber `x16` and `x17` on a direct branch to other code). A
+/// block, so emptying the cache keeps it while a thread is in it, and
+/// unlinks the branches to it when it goes.
 fn veneer(s: &mut State, to: u64, saved: bool) -> usize {
     if let Some(&i) = s.veneers.get(&(to, saved)) {
         return i;
@@ -3619,9 +3554,6 @@ fn emit(s: &mut State, hot: &[u32], cold: &[u32]) -> (u64, u64) {
     (t, cold_t)
 }
 
-/// The program's instruction at `g`, from the words [`with_snapshot`]
-/// holds there while it translates, or read from its memory: 0 (`udf
-/// #0`) where nothing is there to read ([`words_at`]).
 /// The program's word at `at` as it is now, or none where nothing is
 /// there to read. Read as the host copies, which reports a hole rather
 /// than fault (with a lock held), or with 4 KiB pages through fwe's view
@@ -3635,6 +3567,9 @@ pub(crate) fn guest_word(at: u64) -> Option<u32> {
     }
 }
 
+/// The program's instruction at `g`, from the words [`with_snapshot`]
+/// holds there while it translates, or read from its memory: 0 (`udf #0`)
+/// where nothing is there to read ([`words_at`]).
 fn read(g: u64) -> u32 {
     let (base, words, n) = SNAPSHOT.with(std::cell::Cell::get);
     if g >= base && g < base + 4 * n as u64 {
@@ -3717,8 +3652,8 @@ struct Room {
 
 thread_local! {
     /// The room a thread makes blocks in ([`translate`], [`place`]), kept
-    /// for the next: made afresh, its words and the rest grew a push at a
-    /// time, copied at each doubling, and were let go each block.
+    /// for the next: made afresh for each block, its vectors would grow a
+    /// push at a time, copied at each doubling.
     static ROOM: std::cell::Cell<Option<Room>> = const { std::cell::Cell::new(None) };
 }
 
@@ -4154,8 +4089,8 @@ fn keeps_saved(w: u32, x18: bool) -> bool {
 
 /// Whether the program's instruction `w` names none of the general
 /// registers in `regs` (a bit each), nor `sp` where `sp` counts, as
-/// [`keeps_saved`] tells. Where a field can be a register,
-/// it is taken for one.
+/// [`keeps_saved`] tells. Where a field can be a register, it is taken for
+/// one.
 fn names_none(w: u32, regs: u32, sp: bool) -> bool {
     let reg = |shift: u32| (w >> shift) & 31;
     let named = |fields: &[u32]| fields.iter().any(|&f| reg(f) != 31 && regs & 1 << reg(f) != 0);
@@ -4354,11 +4289,11 @@ fn put_x18(x18: &mut Option<bool>, pc: u64, a: &mut Asm<Word>) {
 }
 
 /// A way out into fwe through the exit gate, in section `s` (first a save
-/// of the program's `x16` and `x17` in their slots unless `saved`): `x16` the
-/// way out's address, and a branch to its chunk's exit stub ([`exit_stub`],
-/// [`STUB`]). A direct one is
-/// linked by making its first word a branch to the target's translation,
-/// entered as the way out has them ([`entered`]). Its first word's place.
+/// of the program's `x16` and `x17` in their slots unless `saved`): `x16`
+/// the way out's address, and a branch to its chunk's exit stub
+/// ([`exit_stub`], [`STUB`]). A direct one is linked by making its first
+/// word a branch to the target's translation, entered as the way out has
+/// them ([`entered`]). Its first word's place.
 fn gate_out(g: u64, exit: Exit, saved: bool, x18: bool, s: Sec, a: &mut Asm<Word>) -> Pos {
     let out = Word::Out { g, exit, saved, x18: saved && x18, cond: 0 };
     let at = if saved {
@@ -4559,7 +4494,7 @@ fn one(
         match (v, opc) {
             (0, 3) => {} // prfm: a hint, dropped
             (0, _) if rt == 18 => expansion(Site::X18 { insn: w }, pc, here(a), a),
-            (0, _) => {
+            (0, _) if rt != 31 => {
                 let load = match opc {
                     0 => 0xb940_0000,
                     1 => 0xf940_0000,
@@ -4569,8 +4504,10 @@ fn one(
                 a.extend(H, words, at_pc(*saved));
             }
             (_, _) => {
-                // A vector register: the address in x16, kept in a scratch
-                // slot around it ([`rewrite::TSD18`]).
+                // A vector register, or the zero register (a load whose
+                // only effect is its access, and whose register as a base
+                // would be sp): the address in x16, kept in a scratch slot
+                // around it ([`rewrite::TSD18`]).
                 let start = here(a);
                 let s0 = crate::scratch_slots()[0];
                 let (str16, ldr16) = (
@@ -4581,9 +4518,12 @@ fn one(
                 let undo = Word::Undo { g: pc, start, of: Of::Load };
                 a.extend(H, [rewrite::TSD18[1], str16], undo);
                 a.extend(H, materialized(16, addr), undo);
-                let load = match opc {
-                    0 => 0xbd40_0000,
-                    1 => 0xfd40_0000,
+                let load = match (v, opc) {
+                    (0, 0) => 0xb940_0000,
+                    (0, 1) => 0xf940_0000,
+                    (0, _) => 0xb980_0000,
+                    (_, 0) => 0xbd40_0000,
+                    (_, 1) => 0xfd40_0000,
                     _ => 0x3dc0_0000,
                 };
                 a.push(H, load | (16 << 5) | rt, undo);
@@ -5050,6 +4990,27 @@ fn expansion(site: Site, pc: u64, start: u64, a: &mut Asm<Word>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fwe_kernel::jittable::near_entry;
+
+    /// Each lookup's `orr` puts its own table's base into `x17`: the
+    /// immediate of a 64-bit `orr` (its `N` bit set) is a run of
+    /// `imms + 1` ones rotated right by `immr`.
+    #[test]
+    fn the_lookups_base_words_are_the_tables_places() {
+        let base = |w: u32| {
+            assert_eq!(w & 0xffc0_0000, 0xb240_0000, "{w:#x} is no 64-bit orr of a 64-bit run");
+            assert_eq!(w & 0x3ff, 0x231, "{w:#x} is not of x17 into x17");
+            let (immr, imms) = ((w >> 16) & 63, (w >> 10) & 63);
+            ((1u64 << (imms + 1)) - 1).rotate_right(immr)
+        };
+        assert_eq!(base(BASE), TABLE);
+        assert_eq!(base(RETS_BASE), RETS);
+        assert_eq!(base(NEAR_BASE), NEAR);
+        // `movz`: its 16 bits at bits 5 to 20, shifted by 16 times `hw`.
+        let (hw, imm) = ((NEAR_INTO_X16 >> 21) & 3, u64::from((NEAR_INTO_X16 >> 5) & 0xffff));
+        assert_eq!(NEAR_INTO_X16 & 0xff80_001f, 0xd280_0010, "not a movz into x16");
+        assert_eq!(imm << (16 * hw), NEAR);
+    }
 
     /// The exit gate's address loads in four words, whatever it is, so a
     /// move rewrites them in place; a call stub carried across one calls
