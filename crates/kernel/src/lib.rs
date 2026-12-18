@@ -1237,8 +1237,10 @@ impl<P: Platform> Kernel<P> {
         e.i32(ptrace::ptracer());
         // Its Landlock domain, which a program run keeps.
         landlock::save(&mut e);
-        // Its foster children, still its own to follow.
+        // Its foster children, still its own to follow, and the adopted
+        // ones whose SIGCHLD it raised.
         e.bool(reaper::fostering());
+        reaper::save_notified(&mut e);
         // The root, working directory and umask it shares with other
         // processes (`CLONE_FS`), shared still.
         fsshare::save(&mut e);
@@ -1282,9 +1284,11 @@ impl<P: Platform> Kernel<P> {
         let ptracer = d.i32();
         landlock::load(&mut d);
         let fostering = d.bool();
+        let notified = reaper::load_notified(&mut d);
         fsshare::load(&mut d);
         d.finish()?;
         reaper::set_fostering(fostering);
+        reaper::set_notified(notified);
         ptrace::restore(tracer, syscalls);
         ptrace::set_ptracer(ptracer);
         syscalls::THP_DISABLE.store(thp, std::sync::atomic::Ordering::Relaxed);

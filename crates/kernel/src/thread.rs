@@ -1341,8 +1341,11 @@ pub struct Pending {
     /// its `/proc/<pid>/task/<tid>/status` shows (`SigBlk`).
     blocked: AtomicU64,
     /// Each time the thread whose set this is begins or ends a call a
-    /// signal ends ([`InCall`]): odd while it is in one.
+    /// signal ends ([`InCall`]): odd while it is in one. Moved on by two
+    /// each time it begins or ends fwe's own work ([`own_busy_enter`]).
     calls: AtomicU64,
+    /// The thread's fwe work under way ([`crate::procstore::Busy`]).
+    busy: AtomicU32,
     state: [AtomicU32; signal::NSIG as usize],
     info: [SigSlot; signal::NSIG as usize],
 }
@@ -1353,6 +1356,7 @@ impl Pending {
             bits: AtomicU64::new(0),
             blocked: AtomicU64::new(0),
             calls: AtomicU64::new(0),
+            busy: AtomicU32::new(0),
             state: [const { AtomicU32::new(EMPTY) }; signal::NSIG as usize],
             info: [const { SigSlot::new() }; signal::NSIG as usize],
         }
@@ -2309,18 +2313,36 @@ pub fn post_self(sig: u64, info: SigInfo) {
 /// calls it.
 pub fn post_landed(sig: u64, info: SigInfo) {
     use fwe_abi::wait::{CLD_DUMPED, CLD_EXITED, CLD_KILLED};
+    // A child changed: the threads in `wait` look again, whichever thread
+    // this signal came to, as Linux's `wait` wakes on the change itself.
+    if sig == signal::SIGCHLD {
+        crate::reaper::wake_waiters();
+    }
     // A child's end that Linux tells with its own exit signal (or none).
     let sig = match sig {
         signal::SIGCHLD if matches!(info.code, CLD_EXITED | CLD_KILLED | CLD_DUMPED) => {
+            let note = |told: i64| {
+                crate::trace::note_raw(&[
+                    ("a child's end landed: pid ", i64::from(info.pid)),
+                    (", told with ", told),
+                    (" (-1: given by its wait), on thread ", i64::from(tid())),
+                ]);
+            };
             if crate::reaper::child_signal_landed(info.pid) {
                 // Given already, by the `wait` that reaped it.
+                note(-1);
                 return;
             }
-            match crate::reaper::exit_signal(info.pid) {
-                Some(None) => return,
+            let told = match crate::reaper::exit_signal(info.pid) {
+                Some(None) => 0,
                 Some(Some(s)) => s.get(),
                 None => sig,
+            };
+            note(told as i64);
+            if told == 0 {
+                return;
             }
+            told
         }
         _ => sig,
     };
@@ -2410,8 +2432,9 @@ pub fn host_thread(tid: i32) -> Option<libc::pthread_t> {
 /// look, and the host show it waiting. The calling thread's own too.
 ///
 /// A host wait is the guest's (`S`) only where the thread was in one call
-/// a signal ends ([`InCall`]) all through the look: its mark is read
-/// before and after the host's state. Any other is fwe's own work (a
+/// a signal ends ([`InCall`]), doing none of fwe's own work
+/// ([`own_busy_enter`]), all through the look: its marks are read before
+/// and after the host's state. Any other is fwe's own work (a
 /// lock, a `clone` waiting for the thread it made to start), which shows
 /// it running, as Linux shows a thread doing its kernel's work: a program
 /// waiting for a thread to sleep in a call (to interrupt it there) would
@@ -2430,10 +2453,42 @@ pub fn host_state(tid: i32) -> Option<(u64, u64, u8)> {
         (unsafe { crate::host::HeldThread::hold(r.host) }?, r.pending.clone())
     };
     let before = pending.calls.load(Ordering::SeqCst);
+    let busy = pending.busy.load(Ordering::SeqCst);
     let (user, system, state) = held.state()?;
     let after = pending.calls.load(Ordering::SeqCst);
-    let in_call = before == after && before % 2 == 1;
+    // (fwe's work begun or ended meanwhile moves `calls` on.)
+    let in_call = before == after && before % 2 == 1 && busy == 0;
     Some((user, system, if state == b'S' && !in_call { b'R' } else { state }))
+}
+
+/// The calling thread begins fwe's own work ([`crate::procstore::Busy`]):
+/// a host wait of its until [`own_busy_leave`] is fwe's, which `/proc`
+/// shows running, in a call too ([`host_state`]). Its registered set, for
+/// [`own_busy_leave`] (null for a thread of fwe's own).
+pub(crate) fn own_busy_enter() -> *const Pending {
+    // (None once the thread's own state is gone, as it ends.)
+    let own = HOT.try_with(|h| h.own.get()).unwrap_or(std::ptr::null());
+    if !own.is_null() {
+        // SAFETY: the pointer is cleared before the registry drops its Arc.
+        let p = unsafe { &*own };
+        p.busy.fetch_add(1, Ordering::SeqCst);
+        p.calls.fetch_add(2, Ordering::SeqCst);
+    }
+    own
+}
+
+/// The calling thread's fwe work that [`own_busy_enter`] began (`own`, as
+/// it returned) ends.
+pub(crate) fn own_busy_leave(own: *const Pending) {
+    let _ = HOT.try_with(|h| {
+        if !own.is_null() && h.own.get() == own {
+            // SAFETY: still the thread's registered set: the pointer is
+            // cleared before the registry drops its Arc.
+            let p = unsafe { &*own };
+            p.busy.fetch_sub(1, Ordering::SeqCst);
+            p.calls.fetch_add(2, Ordering::SeqCst);
+        }
+    });
 }
 
 /// While one lives, the calling thread is in a call of the guest's that a

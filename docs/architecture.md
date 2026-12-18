@@ -1080,10 +1080,17 @@ sequenceDiagram
     it holds it before the table names the member as its holder: until
     then only the sender's reference keeps the descriptor's bundle from
     macOS's collection of sockets in flight, which the sender's own
-    sockets set off as it ends. The member is one that runs if any does,
-    and is waited for while it runs and stays in the table. A call of the member's that finds itself named and the
-    number not yet put at its place waits for its own server (never for
-    the ending process).
+    sockets set off as it ends. The members are tried in turn, those that
+    run first, until one takes it in; each is waited for while it runs and
+    stays in the table. The leaving process first stops its own server,
+    under the lock that server takes hand-overs in under, and hands on
+    what came to it and was not taken in yet. A guest `SIGKILL` waits
+    until the table names the new holders (`procstore::Holding`). A call
+    of the member's that finds itself named and the number not yet put at
+    its place waits for its own server (never for the ending process).
+  - A fetch from a holder is waited for while the table names it a
+    holder: one that leaves meanwhile answers no more, and the numbers'
+    new holders are asked instead.
 
 ### Process records and the process store
 
@@ -1505,7 +1512,8 @@ sequenceDiagram
     then stops for, traced. A `SIGKILL` ends it there as anywhere.
 - **A parent's `wait`** for stops or continues (`WUNTRACED`, `WSTOPPED`,
   `WCONTINUED`) looks at its children's mailboxes beside what the host
-  reports, woken by that `SIGCHLD` (`reaper::take_own_change`); an
+  reports (`reaper::take_own_change`), woken by any `SIGCHLD`, whichever
+  of the process's threads it comes to (`reaper::wake_waiters`); an
   adopter's watcher sees an adopted one's.
 - **Host stops:** only a process whose parent is a living process that is
   not fwe's (the first of a run, under a shell that needs to see it stop)
@@ -2053,8 +2061,10 @@ contents come from:
   `std::thread::sleep` elsewhere.
 - **A thread's state** in `task/<tid>/stat` is the process's for the
   main thread, and another's its host thread's (`R`, `D` or `S`, as
-  above: `S` only all through one call a signal ends, by a count in its
-  pending set the call marks) unless the process is stopped or ended. A
+  above: `S` only all through one call a signal ends with none of fwe's
+  own work under way in it, by a count in its pending set the call and
+  fwe's work (`procstore::Busy`) move on, and a count of that work)
+  unless the process is stopped or ended. A
   thread is held by a reference to its port taken under the thread
   registry's lock (`host::HeldThread`), and asked about with the lock let
   go: a thread waiting for the registry (a `clone` recording the thread
@@ -3196,9 +3206,12 @@ mark what holds in one backend only.
   not its mappings (an `mmap`, `munmap` or `mprotect` in it stays in the
   child).
 - A process sharing its address space with others
-  ([Shared address spaces](#shared-address-spaces)) that is ended by
-  `SIGKILL` while it passes a change on leaves the members it had not
-  reached without the change.
+  ([Shared address spaces](#shared-address-spaces)) that is ended by a
+  `SIGKILL` from outside fwe while it passes a change on leaves the
+  members it had not reached without the change (a guest's `SIGKILL`
+  waits until it has passed it on). A change waits for a member stopped
+  on the host (the first process of a run, under a shell) until it is
+  continued, where Linux's goes on.
 - In a descriptor table shared by processes
   ([Shared descriptor tables](#shared-descriptor-tables)): a descriptor a
   call makes without the kernel lock in one thread, while another

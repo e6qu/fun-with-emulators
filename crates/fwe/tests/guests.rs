@@ -2317,7 +2317,7 @@ fn four_kib_pages_natively() {
     cmd.arg("--root").arg(&root).arg(&prog);
     let out = run_bounded(cmd);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(stdout(&out).ends_with("16 of 16 cases ok\n"), "{}{err}", stdout(&out));
+    assert!(stdout(&out).ends_with("17 of 17 cases ok\n"), "{}{err}", stdout(&out));
     assert_eq!(out.status.code(), Some(0), "{err}");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -3441,6 +3441,32 @@ fn a_stop_signal_sent_before_a_sigcont_is_not_taken() {
         "child stopped for its SIGSTOP: 1\nthen stopped for: 18\n\
          resumed with it after a SIGCONT, went on and exited: 1\n",
     );
+}
+
+/// A child made with an exit signal other than `SIGCHLD` is reported only
+/// to a `wait` with `__WCLONE` or `__WALL`, and `__WCLONE` alone passes
+/// the other children over, as Linux's `eligible_child` has it
+/// (`guests/c/waitclone.c`).
+#[test]
+fn a_clone_child_is_reported_only_with_wclone_or_wall() {
+    c_guest_prints(
+        "waitclone",
+        &[],
+        "a plain wait reaps the plain child: 1\n\
+         and then finds no child: 1\n\
+         nor the clone child, named: 1\n\
+         __WCLONE reaps it: 1\n\
+         __WCLONE passes the plain child over: 1\n\
+         __WALL reaps both: 1\n",
+    );
+}
+
+/// A `wait` for a child's stop or end returns as the child ends, whichever
+/// thread takes its `SIGCHLD`: the waiter blocks it, four spinning threads
+/// take it (`guests/c/waitwoken.c`).
+#[test]
+fn a_wait_returns_whichever_thread_takes_the_childs_sigchld() {
+    c_guest_prints("waitwoken", &[], "children reaped as they ended: 300 of 300\n");
 }
 
 /// A tracer that detaches with SIGSTOP as the signal to deliver and at once

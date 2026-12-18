@@ -332,6 +332,7 @@ pub(super) fn fork(
     let number = Kernel::<HvPlatform>::fork_number(&token);
     let line = Kernel::<HvPlatform>::fork_line(&token).clone();
     let inherit = Kernel::<HvPlatform>::fork_inherit(&token).clone();
+    let exit_signal = token.exit_signal();
     // The child writes one byte here once it is ready to run; its end is
     // close-on-exec there, so a vfork parent also sees it close on exec. It
     // is made and the parent's write end closed under the kernel lock, so
@@ -478,6 +479,9 @@ pub(super) fn fork(
             backend::resume_others();
         }
         if let Ok(pid) = r {
+            // Before it runs guest code, and so before it can end: an end
+            // it comes to at once is told with its own signal.
+            fwe_kernel::reaper::set_exit_signal(pid, exit_signal);
             // Its tracer's from the clone on (`CLONE_PTRACE`,
             // `PTRACE_O_TRACEFORK`), before the call returns, as Linux's
             // `ptrace_init_task` links it: it has run no guest code yet.

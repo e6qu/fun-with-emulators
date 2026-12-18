@@ -69,6 +69,96 @@ pub fn noting() -> bool {
     FILE.get().is_some() || ALL_CALLS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// [`note`] where no lock can be taken and nothing allocated (a host
+/// signal handler): each part's text, then its number in decimal, on one
+/// line. Async-signal-safe.
+pub fn note_raw(parts: &[(&str, i64)]) {
+    if !noting() {
+        return;
+    }
+    let mut line = Line { buf: [0; 256], len: 0 };
+    if FILE.get().is_some() {
+        // The time of day and the thread, as [`Tracer::write_line`] has
+        // them after the process ([`write_raw`] puts that), read by a call
+        // a signal handler can make.
+        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: a valid `timespec` to fill.
+        unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) };
+        let day = now.tv_sec.rem_euclid(86_400);
+        line.padded(day / 3600, 2);
+        line.put(b":");
+        line.padded(day / 60 % 60, 2);
+        line.put(b":");
+        line.padded(day % 60, 2);
+        line.put(b".");
+        line.padded(now.tv_nsec / 1000, 6);
+        line.put(b" t");
+        line.number(i64::from(crate::thread::tid()));
+        line.put(b" ");
+    } else {
+        line.put(b"[fwe] ");
+    }
+    for &(text, n) in parts {
+        line.put(text.as_bytes());
+        line.number(n);
+    }
+    line.put(b"\n");
+    let text = &line.buf[..line.len];
+    if FILE.get().is_some() {
+        write_raw(text);
+    } else {
+        // SAFETY: a valid buffer of the length given.
+        unsafe { libc::write(2, text.as_ptr().cast(), text.len()) };
+    }
+}
+
+/// A line made without allocating ([`note_raw`]): what does not fit is
+/// cut.
+struct Line {
+    buf: [u8; 256],
+    len: usize,
+}
+
+impl Line {
+    fn put(&mut self, b: &[u8]) {
+        let n = b.len().min(self.buf.len() - self.len);
+        self.buf[self.len..self.len + n].copy_from_slice(&b[..n]);
+        self.len += n;
+    }
+
+    fn number(&mut self, n: i64) {
+        let mut digits = [0u8; 20];
+        let mut at = digits.len();
+        let mut v = n.unsigned_abs();
+        loop {
+            at -= 1;
+            digits[at] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        if n < 0 {
+            self.put(b"-");
+        }
+        self.put(&digits[at..]);
+    }
+
+    /// `n` (not negative) in decimal, zeros before it to `width` digits.
+    fn padded(&mut self, n: i64, width: usize) {
+        let mut digits = 1;
+        let mut v = n / 10;
+        while v > 0 {
+            digits += 1;
+            v /= 10;
+        }
+        for _ in digits..width {
+            self.put(b"0");
+        }
+        self.number(n);
+    }
+}
+
 /// Whether the run traces to a file.
 pub fn to_a_file() -> bool {
     FILE.get().is_some()

@@ -11,8 +11,12 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 lean=$root/verify/lean
 "$root/tools/gen-lean.sh"
-if ! git -C "$root" diff --quiet -- verify/lean/Fwe; then
-    git -C "$root" diff --stat -- verify/lean/Fwe
+# (A file the translation makes that is not committed differs too.)
+if [ -n "$(git -C "$root" status --porcelain -- verify/lean/Fwe)" ]; then
+    git -C "$root" status --short -- verify/lean/Fwe
+    git -C "$root" diff -- verify/lean/Fwe
+    git -C "$root" ls-files --others --exclude-standard -- verify/lean/Fwe |
+        while read -r f; do echo "--- $f (not committed)"; cat "$root/$f"; done
     echo "the translation differs from the committed one: run tools/gen-lean.sh" >&2
     exit 1
 fi

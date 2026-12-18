@@ -1243,6 +1243,11 @@ fn take_async(
                 // Kept until the child forgets its parent's signals.
                 keep_early(lsig, info);
             } else if REROUTING.with(Cell::get) {
+                fwe_kernel::trace::note_raw(&[
+                    ("a parked signal rerouted: ", lsig as i64),
+                    (" from pid ", i64::from(info.pid)),
+                    (", code ", i64::from(info.code)),
+                ]);
                 thread::post_process(lsig, info);
             } else {
                 thread::post_landed(lsig, info);

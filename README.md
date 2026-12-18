@@ -228,7 +228,8 @@ cargo test
   break them (`tools/check-tla.sh`); and Lean proofs of Rust code kept to
   what Aeneas translates (`crates/seccomp`: a seccomp filter's check
   accepts what Linux's accepts, and neither it nor a run once checked
-  fails), proved of the translation
+  fails; `crates/pageprot`: a host page of four 4 KiB pages never allows
+  what one of them does not), proved of the translation
   `tools/gen-lean.sh` makes again in CI (`tools/check-lean.sh`).
 - **Failure rates:** `python3 tools/ci-rates.py` gives each test's rate
   of failure over CI's recent runs (an LTP test that passed only when run

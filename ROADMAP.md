@@ -90,6 +90,13 @@ in [README.md](README.md#status); the current limitations, in
   run (`crates/seccomp`) proved in Lean, of the Rust's own translation by
   Aeneas: the check accepts exactly what Linux's checks accept, and
   neither it nor a run of a filter it accepted fails.
+- **More specs and proofs (across milestones):** TLA+ specs of a `wait`'s
+  wake by whichever thread takes the child's `SIGCHLD`, the shared
+  descriptor table's hand-over, a thread's state as `/proc` shows it and
+  the threads held out of the program's code around a fork, each with the
+  orders the code no longer follows shown to break them; the 4 KiB page
+  mode's host-page protections (`crates/pageprot`) proved in Lean: a host
+  page never allows what one of its parts does not.
 
 ## Left to 1.0
 
@@ -120,6 +127,21 @@ Held in CI against the same work natively on the same runner
 | a C build (Lua), a Lua script, a Python script, xz | fwe's share of CPU samples 1.2× |
 | translated code (calls and returns, a switch, calls through a register, a loop) against the same code natively | 1.3× |
 | a function made at run time and run (no native counterpart) | 4 µs |
+
+### Across milestones
+
+#### Specs and proofs of the address space
+
+Lean proofs, of the Rust's own translation by Aeneas, of the code that
+places and protects the guest's memory.
+
+- [ ] **The room and the guest's region map:** places, claims and unmaps
+  never overlap one another or the host's window.
+- [ ] **The VM's page tables:** a map or unmap never reaches fwe's own
+  pages, and walks stay in the pool.
+
+**Done when:** the proofs build in CI's Proofs job, with no `sorry`; every
+bug they show is fixed.
 
 ### M6 — Native speed and native coverage
 

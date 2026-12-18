@@ -95,6 +95,14 @@ impl ForkNs {
     pub fn written(&self) -> bool {
         self.written.get()
     }
+
+    /// The child's exit signal, as [`crate::reaper::set_exit_signal`] takes
+    /// it: the backend records it once the child exists and before the
+    /// parent can take the host's signal of its end (a signal of an end
+    /// recorded later would be taken for an earlier child's).
+    pub fn exit_signal(&self) -> u64 {
+        self.exit_signal
+    }
 }
 
 impl<P: Platform> Kernel<P> {
@@ -494,7 +502,12 @@ impl<P: Platform> Kernel<P> {
         // Its parent is this process's, not this one (a foster child).
         inherit.foster = flags & fwe_abi::clone::CLONE_PARENT != 0;
         let clear_sighand = flags & fwe_abi::clone::CLONE_CLEAR_SIGHAND != 0;
-        let exit_signal = flags & fwe_abi::clone::CSIGNAL;
+        // A foster child's end is its parent's to hear of (`reaper`).
+        let exit_signal = if flags & fwe_abi::clone::CLONE_PARENT != 0 {
+            crate::reaper::FOSTER
+        } else {
+            flags & fwe_abi::clone::CSIGNAL
+        };
         // `CLONE_FS`: the record the child shares the view through. The
         // view of a thread that unshared it is that thread's alone, and the
         // child's a copy of it.
@@ -612,7 +625,6 @@ impl<P: Platform> Kernel<P> {
         }
         if child > 0 {
             crate::keys::forked(child);
-            crate::reaper::set_exit_signal(child, t.exit_signal);
             if let Some((fd, at)) = t.pidfd {
                 crate::pidfd::attach(fd, child);
                 let _ = crate::uaccess::write(at, fd);

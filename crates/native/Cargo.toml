@@ -13,4 +13,5 @@ workspace = true
 fwe-abi.workspace = true
 fwe-elf.workspace = true
 fwe-kernel.workspace = true
+fwe-pageprot.workspace = true
 libc.workspace = true

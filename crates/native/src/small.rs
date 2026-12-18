@@ -282,19 +282,6 @@ fn allows(prot: u64, write: bool) -> bool {
     }
 }
 
-/// The host's protection for guest protections `prot`: never executable
-/// (code runs by translation), readable where it runs.
-fn host_prot(prot: u64) -> i32 {
-    let mut p = 0;
-    if prot & (mman::PROT_READ | mman::PROT_EXEC | mman::PROT_WRITE) != 0 {
-        p |= libc::PROT_READ;
-    }
-    if prot & mman::PROT_WRITE != 0 {
-        p |= libc::PROT_WRITE;
-    }
-    p
-}
-
 /// How a host page's memory is had.
 #[derive(Debug, Clone)]
 enum Backing {
@@ -369,22 +356,18 @@ impl Mem {
         }
     }
 
-    /// Host page `page`'s protection, from its parts.
+    /// Host page `page`'s protection, from its parts
+    /// ([`fwe_pageprot::page_prot`], whose constants are Linux's and the
+    /// host's).
     fn page_prot(&self, page: u64) -> i32 {
-        let parts = self.parts(page);
-        if let [Some(a), Some(b), Some(c), Some(d)] = parts
-            && a == b
-            && b == c
-            && c == d
-        {
-            return host_prot(a);
-        }
-        let hp: Vec<i32> = parts.iter().map(|p| p.map_or(0, host_prot)).collect();
-        let writes = hp.iter().filter(|&&p| p & libc::PROT_WRITE != 0).count();
-        if writes != 0 && writes != 4 && self.exclusive.contains(&page) {
-            return libc::PROT_NONE;
-        }
-        hp.into_iter().fold(libc::PROT_READ | libc::PROT_WRITE, |a, p| a & p)
+        const _: () = assert!(
+            fwe_pageprot::PROT_READ == mman::PROT_READ
+                && fwe_pageprot::PROT_WRITE == mman::PROT_WRITE
+                && fwe_pageprot::PROT_EXEC == mman::PROT_EXEC
+                && fwe_pageprot::HOST_READ == libc::PROT_READ as u32
+                && fwe_pageprot::HOST_WRITE == libc::PROT_WRITE as u32
+        );
+        fwe_pageprot::page_prot(&self.parts(page), self.exclusive.contains(&page)) as i32
     }
 }
 
@@ -392,8 +375,7 @@ impl Mem {
 /// apart from the others (so that some of its accesses are completed by
 /// fwe).
 fn mixed(m: &Mem, page: u64) -> bool {
-    let parts = m.parts(page);
-    parts.iter().any(|p| *p != parts[0])
+    fwe_pageprot::mixed(&m.parts(page))
 }
 
 mod mach {
@@ -1594,7 +1576,7 @@ pub fn fault(addr: u64, insn: u32, regs: &mut fwe_kernel::Regs, zva: u64) -> Com
     // the program's next try's exclusive load completed by fwe; this store
     // fails ([`memop`]'s monitor holds no load for it).
     let exclusive = store_exclusive(insn);
-    if exclusive && m.page_prot(page) == libc::PROT_READ && m.exclusive.insert(page) {
+    if exclusive && fwe_pageprot::exclusive(&m.parts(page)) && m.exclusive.insert(page) {
         // SAFETY: a guest page of fwe's making.
         unsafe { libc::mprotect(page as *mut libc::c_void, HOST as usize, libc::PROT_NONE) };
     }

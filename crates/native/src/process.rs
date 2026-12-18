@@ -402,7 +402,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // The fork's number, which its child waits to be let go with.
         let parent = host::pid();
         let ticket = next_ticket(parent);
-        let pid = fwe_kernel::fork_locked(|| host_fork(&mut token, flags, &share, ticket, parent));
+        let pid = fwe_kernel::fork_locked(|| host_fork(&mut token, &share, ticket, parent));
         // The child's code cache's views, its own.
         if pid == 0 {
             crate::jit::forked(&mut jit);
@@ -675,12 +675,12 @@ fn next_ticket(me: HostPid) -> u64 {
 )]
 fn host_fork(
     token: &mut fwe_kernel::nsops::ForkNs,
-    flags: u64,
     share: &[(u64, u64)],
     ticket: u64,
     parent: HostPid,
 ) -> libc::pid_t {
     fwe_kernel::timing::mark("fork: locked");
+    let exit_signal = token.exit_signal();
     for &(start, len) in share {
         region::set_shared_on_fork(start, len, true);
     }
@@ -690,11 +690,9 @@ fn host_fork(
             // calling thread, as on Linux.
             || unsafe { libc::fork() },
             // Before the parent takes signals again: a child that ends at
-            // once is told of with its own signal. A foster child's end is
-            // its parent's to hear of (see `reaper`), not this process's.
+            // once is told of with its own signal.
             |child| {
-                let sig = if flags & cl::CLONE_PARENT != 0 { 0 } else { flags & cl::CSIGNAL };
-                reaper::set_exit_signal(child, sig);
+                reaper::set_exit_signal(child, exit_signal);
                 // Its tracer's from the clone on (`CLONE_PTRACE`,
                 // `PTRACE_O_TRACEFORK`), before the call returns.
                 if let Some(c) = fwe_kernel::ids::HostPid::new(child) {
@@ -772,6 +770,73 @@ fn select_of(pid: i32) -> reaper::Select {
     }
 }
 
+/// The children a `wait` for those `sel` picks asks the host of one at a
+/// time, where the host's own pick among them could be one Linux's `wait`
+/// would not report (`options`, Linux's): a clone child
+/// ([`reaper::clone_child`]) without `__WCLONE` or `__WALL`, any other with
+/// `__WCLONE` alone, and, for a `wait` that does not block, a pid
+/// namespace's init whose namespace lives on ([`reaper::init_unreapable`]).
+/// `None`: the host's pick is Linux's. Else the children, and whether one
+/// was passed over as not reapable yet (the `wait` finds nothing yet,
+/// rather than no child).
+fn picked(sel: reaper::Select, options: u64) -> Option<(Vec<i32>, bool)> {
+    use fwe_abi::wait as w;
+    let wall = options & w::WALL != 0;
+    let wclone = options & w::WCLONE != 0;
+    let nohang = options & w::WNOHANG != 0;
+    let inits = nohang && reaper::has_init_children();
+    if !inits && (wall || (!wclone && !reaper::has_clone_children())) {
+        return None;
+    }
+    let mut each = Vec::new();
+    let mut passed = false;
+    for c in reaper::children(fwe_kernel::host::pid_now()) {
+        // A zombie's group, which `getpgid` does not tell, from its
+        // `kinfo_proc`.
+        let pgid = || {
+            // SAFETY: plain host call.
+            let g = unsafe { libc::getpgid(c.get()) };
+            if g >= 0 { g } else { fwe_kernel::procreg::kinfo(c).map_or(-1, |k| k.pgid) }
+        };
+        let selected = match sel {
+            reaper::Select::Pgid(_) => sel.matches(c, pgid()),
+            _ => sel.matches(c, 0),
+        };
+        if !selected || (!wall && reaper::clone_child(c.get()) != wclone) {
+            continue;
+        }
+        if nohang && reaper::init_unreapable(c.get()) {
+            passed = true;
+            continue;
+        }
+        each.push(c.get());
+    }
+    Some((each, passed))
+}
+
+/// One look of a `wait` for the children `sel` picks (`options`, Linux's):
+/// `host` asked of them as the host picks (`None`), or of each child in
+/// turn ([`picked`], `Some(pid)`), until one reports. As `host` returns: a
+/// pid, 0 for none, or -1 with the host's errno set (`ECHILD`: no child to
+/// wait for).
+fn look_picked(sel: reaper::Select, options: u64, mut host: impl FnMut(Option<i32>) -> i32) -> i32 {
+    let Some((each, passed)) = picked(sel, options) else { return host(None) };
+    let mut any = passed;
+    for c in each {
+        match host(Some(c)) {
+            0 => any = true,
+            // Reaped meanwhile by another thread's `wait`: no child now.
+            r if r < 0 && fwe_kernel::host::last_errno().is(libc::ECHILD) => {}
+            r => return r,
+        }
+    }
+    if any {
+        return 0;
+    }
+    fwe_kernel::host::set_errno(fwe_kernel::host::HostErrno::new(libc::ECHILD));
+    -1
+}
+
 /// A wait as it begins, in the trace: a call's line is written as it
 /// returns, and a wait that never does shows here, with where the
 /// program made it.
@@ -811,7 +876,9 @@ fn wait4_of(regs: &Regs) -> i64 {
     // Options Linux does not know are refused first: besides those that
     // pick what to report, the ones that pick which children (all are
     // fwe's processes, so they change nothing).
-    let options = regs.x[2];
+    // An `int` to Linux: what is above its 32 bits is not read (a C
+    // caller's `__WCLONE`, the sign bit, comes sign-extended).
+    let options = u64::from(regs.x[2] as u32);
     let known = fwe_abi::wait::WNOHANG
         | fwe_abi::wait::WUNTRACED
         | fwe_abi::wait::WCONTINUED
@@ -858,7 +925,7 @@ fn wait4_of(regs: &Regs) -> i64 {
         // is its process's to the host).
         let guest = regs.x[0] as i32;
         let tracee = if guest > 0 { fwe_kernel::ptrace::target_of(guest) } else { None };
-        return wait4_tracer(pid, tracee, host_options, wstatus, rusage);
+        return wait4_tracer(pid, tracee, host_options, wstatus, rusage, options);
     }
     let want = Want {
         exited: true,
@@ -868,12 +935,12 @@ fn wait4_of(regs: &Regs) -> i64 {
     // Ends alone are the host's to report; stops and continues of fwe's,
     // and an adopted child's anything, are looked for too.
     if !reaper::active() && !want.stopped && !want.continued {
-        let r = wait4_host(pid, host_options, wstatus, rusage);
+        let r = wait4_host(pid, host_options, wstatus, rusage, options);
         // A child that began to be traced while this waited, and stopped.
         if r == err(errno::EINTR) && fwe_kernel::ptrace::tracing() {
             let guest = regs.x[0] as i32;
             let tracee = if guest > 0 { fwe_kernel::ptrace::target_of(guest) } else { None };
-            return wait4_tracer(pid, tracee, host_options, wstatus, rusage);
+            return wait4_tracer(pid, tracee, host_options, wstatus, rusage, options);
         }
         return r;
     }
@@ -883,7 +950,7 @@ fn wait4_of(regs: &Regs) -> i64 {
         sel,
         host_options & libc::WNOHANG != 0,
         want,
-        || wait4_host(pid, host_options | libc::WNOHANG, wstatus, rusage),
+        || wait4_host(pid, host_options | libc::WNOHANG, wstatus, rusage, options),
         |e| wait4_report(e, wstatus, rusage),
         false,
     )
@@ -1015,6 +1082,7 @@ fn wait4_tracer(
     host_options: i32,
     wstatus: u64,
     rusage: u64,
+    options: u64,
 ) -> i64 {
     use fwe_kernel::ptrace::Tracee;
     // SAFETY: plain host calls.
@@ -1066,7 +1134,7 @@ fn wait4_tracer(
             select_of(pid),
             true,
             want,
-            || wait4_host(pid, host_options | libc::WNOHANG, wstatus, rusage),
+            || wait4_host(pid, host_options | libc::WNOHANG, wstatus, rusage, options),
             |e| wait4_report(e, wstatus, rusage),
             false,
         );
@@ -1280,9 +1348,9 @@ fn wait_for_child<T>(host_options: i32, mut look: impl FnMut() -> Option<T>) -> 
     }
 }
 
-/// `wait4` of the host's children (`pid` is the host's), the result
-/// written in Linux's layout.
-fn wait4_host(pid: i32, host_options: i32, wstatus: u64, rusage: u64) -> i64 {
+/// `wait4` of the host's children (`pid` is the host's; `options`,
+/// Linux's), the result written in Linux's layout.
+fn wait4_host(pid: i32, host_options: i32, wstatus: u64, rusage: u64, options: u64) -> i64 {
     if host_options & libc::WNOHANG != 0 && pid > 0 && reaper::init_unreapable(pid) {
         return 0;
     }
@@ -1291,8 +1359,12 @@ fn wait4_host(pid: i32, host_options: i32, wstatus: u64, rusage: u64) -> i64 {
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     fwe_kernel::timing::mark("wait: begins");
     let mut look = || {
-        // SAFETY: `status` and `usage` are valid out-parameters.
-        let r = unsafe { libc::wait4(pid, &mut status, host_options | libc::WNOHANG, &mut usage) };
+        let r = look_picked(select_of(pid), options, |c| {
+            // SAFETY: `status` and `usage` are valid out-parameters.
+            unsafe {
+                libc::wait4(c.unwrap_or(pid), &mut status, host_options | libc::WNOHANG, &mut usage)
+            }
+        });
         (r != 0).then(|| if r < 0 { fwe_kernel::host::last_error() } else { r as i64 })
     };
     let r = if host_options & libc::WNOHANG != 0 {
@@ -1342,8 +1414,9 @@ pub fn do_waitid(regs: &Regs) -> i64 {
     use fwe_abi::wait as w;
     let _call = fwe_kernel::thread::InCall::begin();
     note_wait("waitid", regs);
+    // (`options` an `int` to Linux, as `wait4`'s.)
     let (idtype, id, infop, options, rusage) =
-        (regs.x[0], regs.x[1], regs.x[2], regs.x[3], regs.x[4]);
+        (regs.x[0], regs.x[1], regs.x[2], u64::from(regs.x[3] as u32), regs.x[4]);
     // In Linux's order: the options, then what they name.
     let known = w::WNOHANG
         | w::WNOWAIT
@@ -1503,15 +1576,23 @@ fn waitid_host(
     }
     // SAFETY: an all-zero siginfo is a valid out-parameter.
     let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let sel = match idtype {
+        libc::P_PID => reaper::Select::Pid(id as i32),
+        libc::P_PGID => reaper::Select::Pgid(id as i32),
+        _ => reaper::Select::Any,
+    };
     // A look: an error, or a child's report (`si_pid` set), or none.
     let mut look = || {
-        // SAFETY: `si` is a valid out-parameter.
-        let r = unsafe { libc::waitid(idtype, id, &mut si, host_options | libc::WNOHANG) };
-        if r != 0 {
-            return Some(fwe_kernel::host::last_error());
-        }
-        // SAFETY: `si` was filled by the host, or left zero.
-        (unsafe { si.si_pid() } != 0).then_some(0)
+        let r = look_picked(sel, options, |c| {
+            let (idtype, id) = c.map_or((idtype, id), |c| (libc::P_PID, c as libc::id_t));
+            // SAFETY: an all-zero siginfo is a valid out-parameter.
+            si = unsafe { std::mem::zeroed() };
+            // SAFETY: `si` is a valid out-parameter.
+            let r = unsafe { libc::waitid(idtype, id, &mut si, host_options | libc::WNOHANG) };
+            // SAFETY: `si` was filled by the host, or left zero.
+            if r != 0 { -1 } else { unsafe { si.si_pid() } }
+        });
+        (r != 0).then(|| if r < 0 { fwe_kernel::host::last_error() } else { 0 })
     };
     let r = if host_options & libc::WNOHANG != 0 {
         look().unwrap_or(0)

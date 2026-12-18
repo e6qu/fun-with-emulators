@@ -345,7 +345,8 @@ pub enum Select {
 }
 
 impl Select {
-    fn matches(self, pid: HostPid, pgid: i32) -> bool {
+    /// Whether process `pid`, of group `pgid`, is one this picks.
+    pub fn matches(self, pid: HostPid, pgid: i32) -> bool {
         match self {
             Select::Any => true,
             Select::Pid(p) => p == pid.get(),
@@ -780,6 +781,11 @@ pub fn init_unreapable(child: i32) -> bool {
     })
 }
 
+/// Whether a child of this process is a pid namespace's init.
+pub fn has_init_children() -> bool {
+    !INITS.lock().unwrap_or_else(|e| e.into_inner()).children.is_empty()
+}
+
 /// This process reaped child `child`: if it was a pid namespace's init,
 /// its `wait` reports that only once the rest of the namespace has gone,
 /// as on Linux, where an init is not reaped before its namespace is
@@ -941,6 +947,38 @@ fn notify() {
             raise(&e);
         }
     }
+}
+
+/// The adopted processes whose `SIGCHLD` was raised ([`NOTIFIED`]), for
+/// the state kept across `execve`: the program run next raises none again
+/// for those still unreaped, as Linux sends each once.
+pub fn save_notified(e: &mut crate::snapshot::Enc) {
+    let n = NOTIFIED.lock().unwrap_or_else(|e| e.into_inner());
+    let told: Vec<Proc> = n.iter().flatten().copied().collect();
+    e.u32(told.len() as u32);
+    for (pid, start) in told {
+        e.i32(pid.get());
+        e.u64(start);
+    }
+}
+
+/// [`save_notified`]'s record, read: kept by [`set_notified`] once the
+/// whole state is read.
+pub fn load_notified(d: &mut crate::snapshot::Dec) -> HashSet<Proc> {
+    let count = d.u32();
+    let mut told = HashSet::new();
+    for _ in 0..count {
+        let (pid, start) = (d.i32(), d.u64());
+        if let Some(pid) = HostPid::new(pid) {
+            told.insert((pid, start));
+        }
+    }
+    told
+}
+
+/// The adopted processes whose `SIGCHLD` the program run before raised.
+pub fn set_notified(told: HashSet<Proc>) {
+    *NOTIFIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(told);
 }
 
 /// Whether the guest takes `SIGCHLD`: a handler, or a signalfd.
@@ -1383,21 +1421,53 @@ static EXIT_SIGNALS: [(std::sync::atomic::AtomicI32, std::sync::atomic::AtomicU6
 
 /// Child `child` (host pid) was made with exit signal `sig`: a number
 /// that is no signal (0, or past 64) tells its end with none, as Linux
-/// does.
+/// does. Called before the host can signal its end: what an earlier child
+/// with its pid left in [`GIVEN`] and [`LANDED`] (one whose `SIGCHLD` the
+/// host merged into another's, and so never landed as its own) goes, so
+/// this one's `SIGCHLD` is neither dropped nor taken for given.
 #[inline(never)]
 pub fn set_exit_signal(child: i32, sig: u64) {
     use std::sync::atomic::Ordering::SeqCst;
-    let sig = LinuxSig::new(sig);
-    if sig.map(LinuxSig::get) == Some(fwe_abi::signal::SIGCHLD) || exit_signal(child).is_some() {
+    let mut stale = 0;
+    while ring_take(&GIVEN, child) || ring_take(&LANDED, child) {
+        stale += 1;
+    }
+    let kept = if sig == FOSTER { FOSTER } else { LinuxSig::new(sig).map_or(0, LinuxSig::get) };
+    crate::trace::note_raw(&[
+        ("child ", i64::from(child)),
+        ("'s exit signal: ", kept as i64),
+        (", earlier entries of its pid gone: ", stale),
+    ]);
+    if kept == fwe_abi::signal::SIGCHLD || exit_signal(child).is_some() {
         return;
     }
     for (pid, s) in &EXIT_SIGNALS {
         if pid.compare_exchange(0, -1, SeqCst, SeqCst).is_ok() {
-            s.store(sig.map_or(0, LinuxSig::get), SeqCst);
+            s.store(kept, SeqCst);
             pid.store(child, SeqCst);
             return;
         }
     }
+}
+
+/// The exit signal [`set_exit_signal`] keeps for a child made with
+/// `CLONE_PARENT`, a foster child, whose end is its parent's to hear of:
+/// none here, and not a clone child ([`clone_child`]) either.
+pub const FOSTER: u64 = u64::MAX;
+
+/// Whether child `child` is a clone child, as Linux's `wait` has them: made
+/// with an exit signal other than `SIGCHLD` (or none), reported only to a
+/// `wait` with `__WCLONE` or `__WALL`; a foster child is not one.
+pub fn clone_child(child: i32) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    child > 0
+        && EXIT_SIGNALS.iter().any(|(pid, s)| pid.load(SeqCst) == child && s.load(SeqCst) != FOSTER)
+}
+
+/// Whether any child of this process is a clone child ([`clone_child`]).
+pub fn has_clone_children() -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    EXIT_SIGNALS.iter().any(|(pid, s)| pid.load(SeqCst) > 0 && s.load(SeqCst) != FOSTER)
 }
 
 /// The signal child `child`'s end is told with, if not `SIGCHLD` (`None`
@@ -1467,6 +1537,15 @@ pub fn reaped_child_signal(pid: i32, info: crate::thread::SigInfo) {
     if pid <= 0 {
         return;
     }
+    let note = |what: i64| {
+        crate::trace::note_raw(&[
+            ("a child reaped: pid ", i64::from(pid)),
+            (", its signal ", sig.get() as i64),
+            (", taken ", i64::from(taken)),
+            (", blocked ", i64::from(crate::thread::mask() & bit != 0)),
+            (", owed (0 nothing, 1 landed already, 2 given now): ", what),
+        ]);
+    };
     if !taken {
         // Neither caught nor watched: Linux discarded it as the child
         // ended unless the thread blocked it then, so the host's landing
@@ -1478,6 +1557,7 @@ pub fn reaped_child_signal(pid: i32, info: crate::thread::SigInfo) {
                 ring_take(&GIVEN, pid);
             }
         }
+        note(0);
         return;
     }
     // Marked given first: the host's landing from now on is dropped.
@@ -1485,8 +1565,10 @@ pub fn reaped_child_signal(pid: i32, info: crate::thread::SigInfo) {
     if ring_take(&LANDED, pid) {
         // It had landed: nothing owed.
         ring_take(&GIVEN, pid);
+        note(1);
         return;
     }
+    note(2);
     crate::thread::post_process(sig.get(), info);
 }
 
@@ -1504,6 +1586,18 @@ mod tests {
         assert_eq!(bounded, [p(20), p(30)]);
         // A parent that is the bound (a namespace's init) leaves no one.
         assert_eq!(candidates(&line, Some(p(10))).count(), 0);
+    }
+
+    /// A child's `SIGCHLD` given by its `wait` and never landed as its own
+    /// (merged by the host into another's) leaves its pid in `GIVEN`: a
+    /// later child given the same pid has its own landing kept.
+    #[test]
+    fn a_reused_pids_sigchld_is_not_dropped() {
+        let pid = 99_917;
+        ring_put(&GIVEN, &GIVEN_AT, pid);
+        set_exit_signal(pid, fwe_abi::signal::SIGCHLD);
+        assert!(!child_signal_landed(pid), "the new child's SIGCHLD dropped");
+        assert!(ring_take(&LANDED, pid));
     }
 
     #[test]

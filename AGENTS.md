@@ -48,7 +48,7 @@ RUSTDOCFLAGS="-D warnings -A rustdoc::private-intra-doc-links" cargo doc --works
 cargo test                      # end-to-end tests run on macOS arm64 only
 RUSTFLAGS="--cfg loom" cargo test -p fwe-kernel --lib models  # model checks (loom)
 tools/check-tla.sh              # TLA+ specs of verify/tla, checked by TLC
-tools/gen-lean.sh               # translate crates/seccomp to Lean (Charon, Aeneas)
+tools/gen-lean.sh               # translate crates/seccomp, crates/pageprot to Lean (Charon, Aeneas)
 tools/check-lean.sh             # the Lean proofs of verify/lean, of that translation
 node tools/check-mermaid.mjs README.md PLAN.md ROADMAP.md docs/*.md  # needs @mermaid-js/mermaid-cli
 python3 tools/check-links.py    # links and #anchors between the documents

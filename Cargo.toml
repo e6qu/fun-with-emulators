@@ -15,6 +15,7 @@ fwe-abi = { path = "crates/abi" }
 fwe-elf = { path = "crates/elf" }
 fwe-kernel = { path = "crates/kernel" }
 fwe-native = { path = "crates/native" }
+fwe-pageprot = { path = "crates/pageprot" }
 fwe-seccomp = { path = "crates/seccomp" }
 libc = "0.2"
 
