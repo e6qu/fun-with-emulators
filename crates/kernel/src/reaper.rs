@@ -949,6 +949,38 @@ fn notify() {
     }
 }
 
+/// The adopted processes whose `SIGCHLD` was raised ([`NOTIFIED`]), for
+/// the state kept across `execve`: the program run next raises none again
+/// for those still unreaped, as Linux sends each once.
+pub fn save_notified(e: &mut crate::snapshot::Enc) {
+    let n = NOTIFIED.lock().unwrap_or_else(|e| e.into_inner());
+    let told: Vec<Proc> = n.iter().flatten().copied().collect();
+    e.u32(told.len() as u32);
+    for (pid, start) in told {
+        e.i32(pid.get());
+        e.u64(start);
+    }
+}
+
+/// [`save_notified`]'s record, read: kept by [`set_notified`] once the
+/// whole state is read.
+pub fn load_notified(d: &mut crate::snapshot::Dec) -> HashSet<Proc> {
+    let count = d.u32();
+    let mut told = HashSet::new();
+    for _ in 0..count {
+        let (pid, start) = (d.i32(), d.u64());
+        if let Some(pid) = HostPid::new(pid) {
+            told.insert((pid, start));
+        }
+    }
+    told
+}
+
+/// The adopted processes whose `SIGCHLD` the program run before raised.
+pub fn set_notified(told: HashSet<Proc>) {
+    *NOTIFIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(told);
+}
+
 /// Whether the guest takes `SIGCHLD`: a handler, or a signalfd.
 fn sigchld_taken() -> bool {
     let bit = 1u64 << (fwe_abi::signal::SIGCHLD - 1);
