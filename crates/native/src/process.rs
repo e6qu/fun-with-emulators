@@ -402,7 +402,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // The fork's number, which its child waits to be let go with.
         let parent = host::pid();
         let ticket = next_ticket(parent);
-        let pid = fwe_kernel::fork_locked(|| host_fork(&mut token, flags, &share, ticket, parent));
+        let pid = fwe_kernel::fork_locked(|| host_fork(&mut token, &share, ticket, parent));
         // The child's code cache's views, its own.
         if pid == 0 {
             crate::jit::forked(&mut jit);
@@ -675,12 +675,12 @@ fn next_ticket(me: HostPid) -> u64 {
 )]
 fn host_fork(
     token: &mut fwe_kernel::nsops::ForkNs,
-    flags: u64,
     share: &[(u64, u64)],
     ticket: u64,
     parent: HostPid,
 ) -> libc::pid_t {
     fwe_kernel::timing::mark("fork: locked");
+    let exit_signal = token.exit_signal();
     for &(start, len) in share {
         region::set_shared_on_fork(start, len, true);
     }
@@ -690,15 +690,9 @@ fn host_fork(
             // calling thread, as on Linux.
             || unsafe { libc::fork() },
             // Before the parent takes signals again: a child that ends at
-            // once is told of with its own signal. A foster child's end is
-            // its parent's to hear of (see `reaper`), not this process's.
+            // once is told of with its own signal.
             |child| {
-                let sig = if flags & cl::CLONE_PARENT != 0 {
-                    reaper::FOSTER
-                } else {
-                    flags & cl::CSIGNAL
-                };
-                reaper::set_exit_signal(child, sig);
+                reaper::set_exit_signal(child, exit_signal);
                 // Its tracer's from the clone on (`CLONE_PTRACE`,
                 // `PTRACE_O_TRACEFORK`), before the call returns.
                 if let Some(c) = fwe_kernel::ids::HostPid::new(child) {
