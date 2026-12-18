@@ -115,7 +115,7 @@ def split (parts : Array (Option Std.U64) 4#usize) : Result Bool := do
   else ok false
 
 /-- [fwe_pageprot::same]:
-    Source: 'crates/pageprot/src/lib.rs', lines 70:0-81:1 -/
+    Source: 'crates/pageprot/src/lib.rs', lines 72:0-83:1 -/
 def same (a : Option Std.U64) (b : Option Std.U64) : Result Bool := do
   match a with
   | none => match b with
@@ -126,7 +126,7 @@ def same (a : Option Std.U64) (b : Option Std.U64) : Result Bool := do
               | some y => ok (x = y)
 
 /-- [fwe_pageprot::mixed]:
-    Source: 'crates/pageprot/src/lib.rs', lines 85:0-87:1
+    Source: 'crates/pageprot/src/lib.rs', lines 87:0-89:1
     Visibility: public -/
 def mixed (parts : Array (Option Std.U64) 4#usize) : Result Bool := do
   let o ← Array.index_usize parts 1#usize
@@ -145,7 +145,7 @@ def mixed (parts : Array (Option Std.U64) 4#usize) : Result Bool := do
   else ok true
 
 /-- [fwe_pageprot::page_prot]:
-    Source: 'crates/pageprot/src/lib.rs', lines 94:0-102:1
+    Source: 'crates/pageprot/src/lib.rs', lines 96:0-104:1
     Visibility: public -/
 def page_prot
   (parts : Array (Option Std.U64) 4#usize) (exclusive1 : Bool) :
@@ -187,7 +187,7 @@ def page_prot
        host_prot o
 
 /-- [fwe_pageprot::exclusive]:
-    Source: 'crates/pageprot/src/lib.rs', lines 109:0-111:1
+    Source: 'crates/pageprot/src/lib.rs', lines 111:0-113:1
     Visibility: public -/
 def exclusive (parts : Array (Option Std.U64) 4#usize) : Result Bool := do
   let b ← split parts
