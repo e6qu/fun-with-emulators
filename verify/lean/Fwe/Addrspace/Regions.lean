@@ -1381,4 +1381,252 @@ theorem update_spec (A : Valued inst L) {F : Type} (EditInst : Edit F V) (fe : F
         exact ⟨k, e, v, (houts k e v h₁ h₂).mpr hk, h₁, h₂, hw⟩
       · exact absurd ⟨h₁, h₂⟩ hp
 
+/-! ## `find_free` -/
+
+/-- `fits`'s place, if any, is on an `align` boundary with `len` bytes
+inside `[gs, ge)`. -/
+theorem fits_spec (gs ge len align : Std.U64) (td : Bool) (h : 0 < align.val) :
+    ∃ r, regions.fits gs ge len align td = ok r ∧
+      ∀ a, r = some a → gs.val ≤ a.val ∧ a.val + len.val ≤ ge.val ∧ a.val % align.val = 0 := by
+  cases td
+  · obtain ⟨r, hr, hrp⟩ := align_up_spec gs align h
+    rcases r with _ | x
+    · exact ⟨none, by unfold regions.fits; simp [hr], by simp⟩
+    · obtain ⟨hx₁, hx₂⟩ := hrp x rfl
+      obtain ⟨i, hi, hiv⟩ := sub_ok core.num.U64.MAX len
+        (by rw [U64_MAX_val]; have := u64_lt len; omega)
+      rw [U64_MAX_val] at hiv
+      by_cases hle : x.val ≤ i.val
+      · obtain ⟨j, hj, hjv⟩ := add_ok x len (by omega)
+        by_cases hfit : j.val ≤ ge.val
+        · refine ⟨some x, by unfold regions.fits; simp [hr, hi, hle, hj, hfit], ?_⟩
+          intro a ha
+          simp at ha
+          subst ha
+          exact ⟨hx₁, by omega, hx₂⟩
+        · exact ⟨none, by unfold regions.fits; simp [hr, hi, hle, hj, hfit], by simp⟩
+      · exact ⟨none, by unfold regions.fits; simp [hr, hi, hle], by simp⟩
+  · by_cases hl : ge.val < len.val
+    · exact ⟨none, by unfold regions.fits; simp [hl], by simp⟩
+    · obtain ⟨i, hi, hiv⟩ := sub_ok ge len (by omega)
+      obtain ⟨x, hx, hx₁, hx₂, -⟩ := align_down_spec i align h
+      by_cases hgs : gs.val ≤ x.val
+      · refine ⟨some x, by unfold regions.fits; simp [hl, hi, hx, hgs], ?_⟩
+        intro a ha
+        simp at ha
+        subst ha
+        exact ⟨hgs, by omega, hx₂⟩
+      · exact ⟨none, by unfold regions.fits; simp [hl, hi, hx, hgs], by simp⟩
+
+/-- No mapping that starts below `a` reaches past it. -/
+def NoCross (f : Nat → Option (Nat × V)) (a : Nat) : Prop :=
+  ∀ k e, Holds f k e → k < a → e ≤ a
+
+/-- A place of `len` free bytes on an `align` boundary inside `[lo, hi)`. -/
+def FreePlace (f : Nat → Option (Nat × V)) (len lo hi align a : Nat) : Prop :=
+  lo ≤ a ∧ a + len ≤ hi ∧ a % align = 0 ∧ ∀ p, a ≤ p → p < a + len → ¬ Covered f p
+
+/-- A step of the walk: the place it keeps is free, and it goes on past
+the next mapping, which reaches no further. -/
+theorem gap_step_spec (m : I) (hap : Apart (L.abs m)) (len hi align : Std.U64) (td : Bool)
+    (lo : Nat) (halign : 0 < align.val) (a : Std.U64) (found : Option Std.U64)
+    (hlo : lo ≤ a.val) (hnc : NoCross (L.abs m) a.val)
+    (hfound : ∀ x, found = some x → FreePlace (L.abs m) len.val lo hi.val align.val x.val) :
+    ∃ f' nx, regions.gap_step inst m len hi align td a found = ok (f', nx) ∧
+      (∀ x, f' = some x → FreePlace (L.abs m) len.val lo hi.val align.val x.val) ∧
+      (∀ e, nx = some e → a.val < e.val ∧ NoCross (L.abs m) e.val) := by
+  have ha := L.findAbove_is m a
+  -- A place `fits` finds in the gap from `a` to `ge` is free.
+  have place : ∀ ge : Std.U64, ge.val ≤ hi.val →
+      (∀ k, a.val ≤ k → k < ge.val → L.abs m k = none) →
+      ∀ x : Std.U64, a.val ≤ x.val → x.val + len.val ≤ ge.val → x.val % align.val = 0 →
+        FreePlace (L.abs m) len.val lo hi.val align.val x.val := by
+    intro ge hge hnone x hx₁ hx₂ hx₃
+    refine ⟨by omega, by omega, hx₃, ?_⟩
+    rintro p hp₁ hp₂ ⟨k, ek, hk, hk₁, hk₂⟩
+    by_cases hka : k < a.val
+    · have := hnc k ek hk hka
+      omega
+    · exact not_holds_of_none (hnone k (by omega) (by omega)) hk
+  rcases hA : L.findAbove m a with _ | ⟨s, e⟩
+  · rw [hA] at ha
+    simp only [AboveIs] at ha
+    have hnone : ∀ k, a.val ≤ k → k < hi.val → L.abs m k = none := fun k hk _ => ha k hk
+    by_cases hg : a.val < hi.val
+    · obtain ⟨q, hq, hqp⟩ := fits_spec a hi len align td halign
+      rcases q with _ | x
+      · exact ⟨found, none, by unfold regions.gap_step; simp [L.findAbove_eq, hA, hg, hq],
+          hfound, by simp⟩
+      · obtain ⟨hx₁, hx₂, hx₃⟩ := hqp x rfl
+        refine ⟨some x, none, by unfold regions.gap_step; simp [L.findAbove_eq, hA, hg, hq], ?_,
+          by simp⟩
+        intro y hy
+        simp at hy
+        subst hy
+        exact place hi (le_refl _) hnone y hx₁ hx₂ hx₃
+    · exact ⟨found, none, by unfold regions.gap_step; simp [L.findAbove_eq, hA, hg], hfound,
+        by simp⟩
+  · rw [hA] at ha
+    simp only [AboveIs] at ha
+    obtain ⟨has, hH, hgap⟩ := ha
+    have hse := hap.1 _ _ hH
+    have hmn := mn_val s hi
+    have hge : (mn s hi).val ≤ hi.val := by rw [hmn]; split <;> omega
+    have hnone : ∀ k, a.val ≤ k → k < (mn s hi).val → L.abs m k = none := by
+      intro k hk₁ hk₂
+      exact hgap k hk₁ (by rw [hmn] at hk₂; split at hk₂ <;> omega)
+    -- Past the mapping at `s`, nothing reaches further than `e`.
+    have hnext : a.val < e.val ∧ NoCross (L.abs m) e.val := by
+      refine ⟨by omega, ?_⟩
+      intro k ek hk hke
+      by_cases hka : k < a.val
+      · have := hnc k ek hk hka
+        omega
+      · rcases Nat.lt_trichotomy k s.val with h | h | h
+        · exact absurd hk (not_holds_of_none (hgap k (by omega) h))
+        · subst h
+          have := holds_unique hk hH
+          omega
+        · have := hap.2 s.val e.val k ek hH hk h
+          omega
+    -- Whether the walk goes on, given whether it stops here.
+    have goes : ∀ stop : Bool, ∀ e' : Option Std.U64,
+        e' = (if !stop ∧ s.val < hi.val ∧ e.val < hi.val then some e else none) →
+        ∀ x, e' = some x → a.val < x.val ∧ NoCross (L.abs m) x.val := by
+      intro stop e' he' x hx
+      rw [he'] at hx
+      split at hx
+      · simp at hx
+        subst hx
+        exact hnext
+      · cases hx
+    by_cases hg : a.val < (mn s hi).val
+    · obtain ⟨q, hq, hqp⟩ := fits_spec a (mn s hi) len align td halign
+      rcases q with _ | x
+      · by_cases hgo : s.val < hi.val ∧ e.val < hi.val
+        · exact ⟨found, some e, by
+            unfold regions.gap_step; simp [L.findAbove_eq, hA, min_eq, hg, hq, hgo.1, hgo.2],
+            hfound, goes false _ (by simp [hgo]) ⟩
+        · exact ⟨found, none, by
+            unfold regions.gap_step
+            by_cases hs : s.val < hi.val
+            · have : ¬ e.val < hi.val := fun h => hgo ⟨hs, h⟩
+              simp [L.findAbove_eq, hA, min_eq, hg, hq, hs, this]
+            · simp [L.findAbove_eq, hA, min_eq, hg, hq, hs], hfound, by simp⟩
+      · obtain ⟨hx₁, hx₂, hx₃⟩ := hqp x rfl
+        have hfree : FreePlace (L.abs m) len.val lo hi.val align.val x.val :=
+          place (mn s hi) hge hnone x hx₁ hx₂ hx₃
+        have hkeep : ∀ y, some x = some y → FreePlace (L.abs m) len.val lo hi.val align.val y.val := by
+          intro y hy
+          simp at hy
+          subst hy
+          exact hfree
+        cases td
+        · exact ⟨some x, none, by unfold regions.gap_step; simp [L.findAbove_eq, hA, min_eq, hg, hq],
+            hkeep, by simp⟩
+        · by_cases hgo : s.val < hi.val ∧ e.val < hi.val
+          · exact ⟨some x, some e, by
+              unfold regions.gap_step; simp [L.findAbove_eq, hA, min_eq, hg, hq, hgo.1, hgo.2],
+              hkeep, goes false _ (by simp [hgo])⟩
+          · exact ⟨some x, none, by
+              unfold regions.gap_step
+              by_cases hs : s.val < hi.val
+              · have : ¬ e.val < hi.val := fun h => hgo ⟨hs, h⟩
+                simp [L.findAbove_eq, hA, min_eq, hg, hq, hs, this]
+              · simp [L.findAbove_eq, hA, min_eq, hg, hq, hs], hkeep, by simp⟩
+    · by_cases hgo : s.val < hi.val ∧ e.val < hi.val
+      · exact ⟨found, some e, by
+          unfold regions.gap_step; simp [L.findAbove_eq, hA, min_eq, hg, hgo.1, hgo.2],
+          hfound, goes false _ (by simp [hgo])⟩
+      · exact ⟨found, none, by
+          unfold regions.gap_step
+          by_cases hs : s.val < hi.val
+          · have : ¬ e.val < hi.val := fun h => hgo ⟨hs, h⟩
+            simp [L.findAbove_eq, hA, min_eq, hg, hs, this]
+          · simp [L.findAbove_eq, hA, min_eq, hg, hs], hfound, by simp⟩
+
+theorem find_free_loop_false (m : I) (len hi align : Std.U64) (td : Bool) (a : Std.U64)
+    (found : Option Std.U64) :
+    regions.find_free_loop inst m len hi align td a found false = ok found := by
+  unfold regions.find_free_loop
+  simp
+
+theorem find_free_loop_spec (m : I) (hap : Apart (L.abs m)) (len hi align : Std.U64) (td : Bool)
+    (lo : Nat) (halign : 0 < align.val) :
+    ∀ (n : Nat) (a : Std.U64) (found : Option Std.U64), 2 ^ 64 - a.val < n →
+    lo ≤ a.val → NoCross (L.abs m) a.val →
+    (∀ x, found = some x → FreePlace (L.abs m) len.val lo hi.val align.val x.val) →
+    ∃ r, regions.find_free_loop inst m len hi align td a found true = ok r ∧
+      ∀ x, r = some x → FreePlace (L.abs m) len.val lo hi.val align.val x.val := by
+  intro n
+  induction n with
+  | zero => intro a found h; exact absurd h (Nat.not_lt_zero _)
+  | succ n ih =>
+    intro a found hn hlo hnc hfound
+    obtain ⟨f', nx, hs, hf', hnx⟩ := gap_step_spec m hap len hi align td lo halign a found hlo hnc hfound
+    rcases nx with _ | e
+    · refine ⟨f', ?_, hf'⟩
+      unfold regions.find_free_loop
+      simp [hs, find_free_loop_false]
+    · obtain ⟨hae, hnce⟩ := hnx e rfl
+      obtain ⟨r, hr, hrp⟩ := ih e f' (by have := u64_lt e; omega) (by omega) hnce hf'
+      refine ⟨r, ?_, hrp⟩
+      rw [← hr]
+      conv_lhs => unfold regions.find_free_loop
+      simp [hs]
+
+/-- `find_free`'s place, if any, is aligned, inside `[lo, hi)` with its
+`len` bytes, and mapped by nothing. -/
+theorem find_free_spec (m : I) (hap : Apart (L.abs m)) (len lo hi align : Std.U64) (td : Bool)
+    (halign : 0 < align.val) :
+    ∃ r, regions.find_free inst m len lo hi align td = ok r ∧
+      ∀ x, r = some x → FreePlace (L.abs m) len.val lo.val hi.val align.val x.val := by
+  have hb := L.findBelow_is m lo
+  -- From a start `a` the walk's spec holds for, whether it walks at all.
+  have walk : ∀ a : Std.U64, lo.val ≤ a.val → NoCross (L.abs m) a.val →
+      ∃ r, regions.find_free_loop inst m len hi align td a none (decide (a < hi)) = ok r ∧
+        ∀ x, r = some x → FreePlace (L.abs m) len.val lo.val hi.val align.val x.val := by
+    intro a hla hnc
+    by_cases hah : a.val < hi.val
+    · have : decide (a < hi) = true := by simp [hah]
+      rw [this]
+      exact find_free_loop_spec m hap len hi align td lo.val halign (2 ^ 64 - a.val + 1) a none
+        (by omega) hla hnc (by simp)
+    · have : decide (a < hi) = false := by simp [hah]
+      rw [this, find_free_loop_false]
+      exact ⟨none, rfl, by simp⟩
+  rcases hB : L.findBelow m lo with _ | ⟨s, e⟩
+  · rw [hB] at hb
+    simp only [BelowIs] at hb
+    obtain ⟨r, hr, hrp⟩ := walk lo (le_refl _)
+      (fun k ek hk hkl => absurd hk (not_holds_of_none (hb k (by omega))))
+    exact ⟨r, by unfold regions.find_free; simp [L.findBelow_eq, hB]; simpa using hr, hrp⟩
+  · rw [hB] at hb
+    simp only [BelowIs] at hb
+    obtain ⟨hsl, hH, hgap⟩ := hb
+    have hse := hap.1 _ _ hH
+    by_cases hel : lo.val < e.val
+    · obtain ⟨r, hr, hrp⟩ := walk e (by omega) (by
+        intro k ek hk hke
+        rcases Nat.lt_trichotomy k s.val with h | h | h
+        · have := hap.2 k ek s.val e.val hk hH h
+          omega
+        · subst h
+          have := holds_unique hk hH
+          omega
+        · by_cases hkl : k ≤ lo.val
+          · exact absurd hk (not_holds_of_none (hgap k h hkl))
+          · have := hap.2 s.val e.val k ek hH hk h
+            omega)
+      exact ⟨r, by unfold regions.find_free; simp [L.findBelow_eq, hB, hel]; simpa using hr, hrp⟩
+    · obtain ⟨r, hr, hrp⟩ := walk lo (le_refl _) (by
+        intro k ek hk hkl
+        rcases Nat.lt_trichotomy k s.val with h | h | h
+        · have := hap.2 k ek s.val e.val hk hH h
+          omega
+        · subst h
+          have := holds_unique hk hH
+          omega
+        · exact absurd hk (not_holds_of_none (hgap k h (by omega))))
+      exact ⟨r, by unfold regions.find_free; simp [L.findBelow_eq, hB, hel]; simpa using hr, hrp⟩
 end fwe_addrspace
