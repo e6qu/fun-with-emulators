@@ -2285,19 +2285,31 @@ mod tests {
         next: u64,
     }
 
+    impl TestPool {
+        fn entry(&self, table: Ipa, index: u64) -> *mut u64 {
+            (self.host + table.since(self.ipa) + index * 8) as *mut u64
+        }
+    }
+
     impl crate::hv::pagetables::Pool for TestPool {
-        fn alloc(&mut self) -> Option<(Ipa, *mut u64)> {
+        fn alloc(&mut self) -> Option<Ipa> {
             self.next += 0x1000;
-            let ipa = self.ipa + (self.next - 0x1000);
-            let h = self.host(ipa);
-            // SAFETY: a page of the test's own memory.
-            unsafe { std::ptr::write_bytes(h, 0, 512) };
-            Some((ipa, h))
+            Some(self.ipa + (self.next - 0x1000))
         }
         fn free(&mut self, _ipa: Ipa) {}
-        fn host(&self, ipa: Ipa) -> *mut u64 {
-            (self.host + ipa.since(self.ipa)) as *mut u64
+        fn read(&self, table: Ipa, index: u64) -> u64 {
+            // SAFETY: a descriptor of a table in the test's own memory.
+            unsafe { self.entry(table, index).read() }
         }
+        fn write(&mut self, table: Ipa, index: u64, d: u64) {
+            // SAFETY: a descriptor of a table in the test's own memory.
+            unsafe { self.entry(table, index).write(d) }
+        }
+        fn clear(&mut self, table: Ipa) {
+            // SAFETY: a page of the test's own memory.
+            unsafe { std::ptr::write_bytes(self.entry(table, 0), 0, 512) };
+        }
+        fn barrier(&mut self) {}
     }
 
     const CODE_VA: u64 = 0x40_0000;
@@ -2310,7 +2322,7 @@ mod tests {
     /// mapped for EL1 at the top; the tables from IPA 1 MiB — and a vCPU
     /// set to run the guest code. Its host memory and vCPU.
     fn small_vm(entry: u32, memory: *mut c_void) -> (u64, hv_vcpu_t) {
-        use crate::hv::pagetables::{PageTables, Perms};
+        use crate::hv::pagetables::{Bounds, PageTables, Perms};
         // 40-bit IPAs, as fwe makes its VMs: the segments' window in it.
         let cfg = vm_config_create();
         assert_eq!(vm_config_set_ipa_size(cfg, 40), HV_SUCCESS);
@@ -2331,10 +2343,16 @@ mod tests {
         let all = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
         assert_eq!(vm_map(memory, 0, LEN as usize, all), HV_SUCCESS);
         let pool = TestPool { host: host + (1 << 20), ipa: Ipa::new(1 << 20), next: 0 };
-        let mut t = PageTables::new(pool).unwrap();
+        let bounds = Bounds {
+            pool_start: Ipa::new(1 << 20),
+            pool_end: Ipa::new(LEN),
+            guest_ipa_end: Ipa::new(0x4000),
+            code_va: VECTORS_VA,
+            code_ipa: Ipa::new(0x4000),
+        };
+        let mut t = PageTables::new(pool, bounds).unwrap();
         let rx = Perms { read: true, write: false, exec: true, guarded: false };
         let _ = t.map(CODE_VA, 0x1000, Ipa::new(0), rx).unwrap();
-        t.map_el1_code(VECTORS_VA, Ipa::new(0x4000)).unwrap();
         let (mut id, mut exit) = (0, std::ptr::null_mut());
         assert_eq!(vcpu_create(&mut id, &mut exit, std::ptr::null_mut()), HV_SUCCESS);
         for (reg, value) in [

@@ -27,7 +27,7 @@
 
 use super::ffi::*;
 pub use super::pagetables::Ipa;
-use super::pagetables::{PAGE, PageTables, Perms, Pool, VA_LIMIT};
+use super::pagetables::{Bounds, PAGE, PageTables, Perms, Pool, VA_LIMIT};
 use super::window;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -96,27 +96,55 @@ struct SysPool {
     free: Vec<Ipa>,
 }
 
+impl SysPool {
+    /// The host address of descriptor `index` of the table at `table`.
+    fn entry(&self, table: Ipa, index: u64) -> *mut u64 {
+        (self.host + table.since(self.ipa) + index * 8) as *mut u64
+    }
+}
+
+// The tables pass only tables the pool handed out, and indices below 512
+// (proved in `verify/lean/Fwe/Addrspace/PageTables.lean`): each descriptor
+// is an aligned word of fwe's region.
 impl Pool for SysPool {
-    fn alloc(&mut self) -> Option<(Ipa, *mut u64)> {
-        let ipa = match self.free.pop() {
-            Some(ipa) => ipa,
+    fn alloc(&mut self) -> Option<Ipa> {
+        match self.free.pop() {
+            Some(ipa) => Some(ipa),
             None if self.next + PAGE <= POOL_SIZE => {
                 self.next += PAGE;
-                self.ipa + (self.next - PAGE)
+                Some(self.ipa + (self.next - PAGE))
             }
-            None => return None,
-        };
-        let h = self.host(ipa);
-        // SAFETY: a page-sized table inside fwe's region.
-        unsafe { std::ptr::write_bytes(h, 0, 512) };
-        Some((ipa, h))
+            None => None,
+        }
     }
     fn free(&mut self, ipa: Ipa) {
         self.free.push(ipa);
     }
-    fn host(&self, ipa: Ipa) -> *mut u64 {
-        (self.host + ipa.since(self.ipa)) as *mut u64
+    fn read(&self, table: Ipa, index: u64) -> u64 {
+        // SAFETY: an aligned descriptor of a table in fwe's region.
+        unsafe { std::ptr::read_volatile(self.entry(table, index)) }
     }
+    fn write(&mut self, table: Ipa, index: u64, d: u64) {
+        // SAFETY: an aligned descriptor of a table in fwe's region: one
+        // 64-bit store, which a concurrent walk sees whole.
+        unsafe { std::ptr::write_volatile(self.entry(table, index), d) }
+    }
+    fn clear(&mut self, table: Ipa) {
+        // SAFETY: a page-sized table in fwe's region, which no walk reaches.
+        unsafe { std::ptr::write_bytes(self.entry(table, 0), 0, 512) };
+    }
+    fn barrier(&mut self) {
+        barrier();
+    }
+}
+
+/// Make the stores to a table visible to the table walker before the
+/// table is linked in, or a descriptor change before what depends on it.
+fn barrier() {
+    std::sync::atomic::fence(SeqCst);
+    // SAFETY: a data synchronisation barrier; no memory or register effects
+    // beyond ordering.
+    unsafe { core::arch::asm!("dsb ish", options(nostack, preserves_flags)) };
 }
 
 static TABLES: Mutex<Option<PageTables<SysPool>>> = Mutex::new(None);
@@ -291,24 +319,18 @@ fn edit<T>(
 
 /// Map guest pages `[va, va + len)` to IPAs from `ipa` with `p`: pages of
 /// the guest's address space, which ends at fwe's code page ([`CODE_VA`];
-/// `ENOMEM` past it).
+/// `ENOMEM` past it, as the tables refuse it).
 pub fn map_pages(va: u64, len: u64, ipa: Ipa, p: Perms) -> Result<(), i32> {
-    if va.checked_add(len).is_none_or(|end| end > CODE_VA) {
-        return Err(fwe_abi::errno::ENOMEM);
-    }
-    edit(|t| Ok((t.map(va, len, ipa, p).map_err(|()| fwe_abi::errno::ENOMEM)?, ())))
+    edit(|t| Ok((t.map(va, len, ipa, p).map_err(|_| fwe_abi::errno::ENOMEM)?, ())))
 }
 
 /// Unmap guest pages `[va, va + len)`: those of the guest's address space,
 /// which ends at fwe's code page ([`CODE_VA`]). A guest's range can reach
 /// past it (its `munmap` can, the kernel's address space being `VA_LIMIT`
-/// wide), and fwe's page, which the tables map as any other, stays: its
-/// exception vectors are where every call and fault of the guest goes.
+/// wide), and fwe's page stays, as the tables keep it: its exception
+/// vectors are where every call and fault of the guest goes.
 pub fn unmap_pages(va: u64, len: u64) {
-    let end = va.saturating_add(len).min(CODE_VA);
-    if end > va {
-        let _ = edit(|t| Ok((t.unmap(va, end - va), ())));
-    }
+    let _ = edit(|t| Ok((t.unmap(va, len), ())));
 }
 
 // --- Shared segments ---------------------------------------------------------
@@ -426,8 +448,14 @@ pub fn create() -> Result<(), String> {
     }
     SYS_HOST.store(sys, SeqCst);
     let pool = SysPool { host: sys, ipa: l.sys, next: 0, free: Vec::new() };
-    let mut t = PageTables::new(pool).ok_or("making the page tables failed")?;
-    t.map_el1_code(CODE_VA, l.sys + POOL_SIZE).map_err(|()| "mapping fwe's code failed")?;
+    let bounds = Bounds {
+        pool_start: l.sys,
+        pool_end: l.sys + POOL_SIZE,
+        guest_ipa_end: l.sys,
+        code_va: CODE_VA,
+        code_ipa: l.sys + POOL_SIZE,
+    };
+    let t = PageTables::new(pool, bounds).ok_or("making the page tables failed")?;
     *tables() = Some(t);
 
     // SAFETY: a fresh configuration object, then a VM for this process.

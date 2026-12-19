@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 fwe-abi.workspace = true
+fwe-addrspace.workspace = true
 fwe-elf.workspace = true
 fwe-kernel.workspace = true
 fwe-pageprot.workspace = true

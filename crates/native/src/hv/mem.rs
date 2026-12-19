@@ -104,6 +104,10 @@ impl Mapping for Area {
             source: self.source.as_ref().map(|s| s.at(offset)),
         }
     }
+
+    fn continues(&self, offset: u64, next: &Area) -> bool {
+        self.at(offset) == *next
+    }
 }
 
 /// Shared memory mapped into the VM once.

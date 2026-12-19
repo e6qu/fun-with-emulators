@@ -40,9 +40,8 @@ mod fork;
 mod group;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod mem;
-// Pure table logic: unit-tested on every host.
-#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
-mod pagetables;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use fwe_addrspace::pagetables;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod probe;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

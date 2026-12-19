@@ -89,6 +89,10 @@ name = "fwe-abi"
 version = "0.1.0"
 
 [[package]]
+name = "fwe-addrspace"
+version = "0.1.0"
+
+[[package]]
 name = "fwe-display"
 version = "0.1.0"
 dependencies = [
@@ -114,6 +118,7 @@ name = "fwe-kernel"
 version = "0.1.0"
 dependencies = [
  "fwe-abi",
+ "fwe-addrspace",
  "fwe-elf",
  "fwe-seccomp",
  "libc",
@@ -125,6 +130,7 @@ name = "fwe-native"
 version = "0.1.0"
 dependencies = [
  "fwe-abi",
+ "fwe-addrspace",
  "fwe-elf",
  "fwe-kernel",
  "fwe-pageprot",

@@ -12,6 +12,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 fwe-abi = { path = "crates/abi" }
+fwe-addrspace = { path = "crates/addrspace" }
 fwe-elf = { path = "crates/elf" }
 fwe-kernel = { path = "crates/kernel" }
 fwe-native = { path = "crates/native" }
@@ -71,4 +72,7 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.fwe-elf]
+opt-level = 2
+
+[profile.dev.package.fwe-addrspace]
 opt-level = 2
