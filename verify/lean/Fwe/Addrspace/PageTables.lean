@@ -81,15 +81,15 @@ theorem index_spec (va : Std.U64) (l : Std.U32) (hl : l.val ≤ 3) :
 /-- Whether a descriptor at levels 0 to 2 links a table: bits 0 and 1. -/
 theorem is_table_eq (d : Std.U64) :
     pagetables.is_table d = ok (decide (d.val % 4 = 3)) := by
-  unfold pagetables.is_table
   have h3 : pagetables.VALID ||| pagetables.TABLE = 3#u64 := by
     unfold pagetables.VALID pagetables.TABLE; decide
+  have hm : d.val &&& 3 = d.val % 4 := Nat.and_two_pow_sub_one_eq_mod d.val 2
+  unfold pagetables.is_table
   simp only [lift, bind_ok, h3]
   congr 1
-  rw [decide_eq_decide, UScalar.eq_equiv, UScalar.val_and]
-  rw [show (3#u64 : Std.U64).val = 3 by rfl]
-  exact ⟨fun h => by rw [← h, Nat.and_two_pow_sub_one_eq_mod _ 2]; rfl,
-    fun h => by rw [show (3 : Nat) = 2 ^ 2 - 1 by rfl, Nat.and_two_pow_sub_one_eq_mod, h]⟩
+  apply decide_eq_decide.mpr
+  rw [UScalar.eq_equiv, UScalar.val_and, hm]
+  exact Iff.rfl
 
 /-- The table a table descriptor links. -/
 theorem next_table_eq (d : Std.U64) :

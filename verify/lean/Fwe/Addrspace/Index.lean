@@ -122,7 +122,7 @@ theorem align_down_spec (a align : Std.U64) (h : 0 < align.val) :
   obtain ⟨x, hx, hxv⟩ := sub_ok a r hle
   refine ⟨x, by unfold align_down; simp [hr, hx], by omega, ?_, ?_⟩
   · rw [hxv, hrv]
-    exact Nat.sub_mod_eq_zero_of_mod_eq Nat.mod_mod_self.symm
+    exact Nat.sub_mod_eq_zero_of_mod_eq (Nat.mod_mod a.val align.val).symm
   · have := Nat.mod_lt a.val h
     omega
 

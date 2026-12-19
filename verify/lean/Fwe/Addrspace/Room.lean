@@ -723,6 +723,7 @@ theorem split_unmap_spec (host «end» floor ceiling : Std.U64) :
         floor.val ≤ p ∧ p < ceiling.val ∧ (p < room.TOP.val ∨ room.HOST_END.val ≤ p)) ∧
       (∀ q ∈ u.rest.val, InPart q p →
         ¬ (floor.val ≤ p ∧ p < ceiling.val ∧ (p < room.TOP.val ∨ room.HOST_END.val ≤ p))) := by
+  have hz : (0#u64 : Std.U64).val = 0 := rfl
   have hT : room.TOP.val = 1103806595072 := by unfold room.TOP; rfl
   have hH : room.HOST_END.val = 4398046527488 := by unfold room.HOST_END; rfl
   obtain ⟨l₁, l₂, l₃⟩ := mx_facts host floor
@@ -743,6 +744,6 @@ theorem split_unmap_spec (host «end» floor ceiling : Std.U64) :
        List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq, exists_eq_or_imp, exists_eq_left,
        InPart, hT, hH] at *
      simp only [UScalar.lt_equiv, UScalar.le_equiv, gt_iff_lt, decide_eq_true_eq] at *
-     refine ⟨?_, ?_, ?_⟩ <;> simp only [UScalar.val_zero] at * <;> omega)
+     refine ⟨?_, ?_, ?_⟩ <;> simp only [hz] at * <;> omega)
 
 end fwe_addrspace
