@@ -85,49 +85,9 @@ pub fn floor() -> u64 {
     })
 }
 
-/// The start of the host's window: past the place a program linked below
-/// 4 GiB is moved to (1 TiB up, its 4 GiB with it,
-/// `fwe_native::loader::MOVE`).
-pub const TOP: u64 = (1 << 40) + (1 << 32);
-
-/// The end of the host's window, `[TOP, HOST_END)`: almost 3 TiB of address
-/// space for what the host maps anywhere (fwe's views of files, its code,
-/// its libraries' memory), and last two pages of fwe's own
-/// ([`TRAMPOLINE`], [`ANCHOR`]). The guest's mappings fwe places go above
-/// it ([`place`]).
-pub const HOST_END: u64 = ANCHOR + ANCHOR_LEN;
-
-/// The page of fwe's signal-return trampoline, below the anchor: the same
-/// place in every image of fwe, which the host, placing from the window's
-/// bottom up, has not reached. A process that moves into a fresh fwe maps
-/// it back there, where nothing is yet; at the window's bottom, the fresh
-/// image's own first mappings would be in its way.
-pub const TRAMPOLINE: u64 = ANCHOR - ANCHOR_LEN;
-
-/// Whether any of `[host, host + len)` is in the host's window.
-pub fn in_window(host: u64, len: u64) -> bool {
-    host < HOST_END && host.saturating_add(len) > TOP
-}
-
-/// A page of fwe's, 4 TiB up, at the end of the host's window: the guest's
-/// mappings fwe places fill upwards from beside it ([`hold`] maps it,
-/// [`take`] and [`place`] touch it). The host frees a last-level page
-/// table (one per 32 MiB) as the last page mapped through it goes, and
-/// makes it again, zeroed, as a page is mapped there next: a mapping alone
-/// in its 32 MiB, made and let go repeatedly (a buffer, a shared memory
-/// segment attached and detached), would pay for that each time, more than
-/// the rest of the mapping costs. The page, beside the first mappings (as
-/// Linux's vDSO is beside a program's first), keeps their table.
-pub const ANCHOR: u64 = 1 << 42;
-
-/// The anchor's length: a host page.
-const ANCHOR_LEN: u64 = 16 << 10;
-
-/// The parts of `[start, end)` outside the host's window.
+pub use fwe_addrspace::room::{ANCHOR, HOST_END, TOP, TRAMPOLINE, in_window};
 #[cfg(target_os = "macos")]
-fn outside_window(start: u64, end: u64) -> [(u64, u64); 2] {
-    [(start, end.min(TOP)), (start.max(HOST_END), end)]
-}
+use fwe_addrspace::room::{ANCHOR_LEN, first_fit, note_free, note_taken, outside_window};
 
 /// The room is held in this process.
 #[cfg(target_os = "macos")]
@@ -213,51 +173,8 @@ pub fn kept(_min: u64) -> Vec<(u64, u64)> {
 /// fixed address, another member of the address space's group) it finds
 /// as it checks a place with the host, before taking it.
 #[cfg(target_os = "macos")]
-pub(crate) static CLAIMS: std::sync::Mutex<std::collections::BTreeMap<u64, u64>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
-
-/// `[start, end)` free in the index `free`, merged with its neighbours.
-#[cfg(target_os = "macos")]
-fn note_free(free: &mut std::collections::BTreeMap<u64, u64>, mut start: u64, mut end: u64) {
-    if start >= end {
-        return;
-    }
-    if let Some((&s, &e)) = free.range(..=start).next_back()
-        && e >= start
-    {
-        start = s;
-        end = end.max(e);
-        free.remove(&s);
-    }
-    while let Some((&s, &e)) = free.range(start..).next()
-        && s <= end
-    {
-        end = end.max(e);
-        free.remove(&s);
-    }
-    free.insert(start, end);
-}
-
-/// `[start, end)` no longer free in the index `free`.
-#[cfg(target_os = "macos")]
-fn note_taken(free: &mut std::collections::BTreeMap<u64, u64>, start: u64, end: u64) {
-    let mut cut = Vec::new();
-    if let Some((&s, &e)) = free.range(..start).next_back()
-        && e > start
-    {
-        cut.push((s, e));
-    }
-    cut.extend(free.range(start..end).map(|(&s, &e)| (s, e)));
-    for (s, e) in cut {
-        free.remove(&s);
-        if s < start {
-            free.insert(s, start);
-        }
-        if e > end {
-            free.insert(end, e);
-        }
-    }
-}
+pub(crate) static CLAIMS: std::sync::Mutex<crate::vmas::Spans<()>> =
+    std::sync::Mutex::new(crate::vmas::Spans::new());
 
 #[cfg(target_os = "macos")]
 mod mach {
@@ -426,7 +343,7 @@ pub fn hold() {
     let _ = BEFORE.set(before);
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
     for (s, e) in gaps {
-        note_free(&mut free, s, e);
+        note_free(&mut *free, s, e);
     }
     drop(free);
     // The start-up band's free parts, below the room: held too, so the
@@ -524,7 +441,7 @@ fn highest_end(start: u64, end: u64) -> u64 {
 #[cfg(target_os = "macos")]
 pub fn release() {
     HELD.store(false, SeqCst);
-    CLAIMS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    CLAIMS.lock().unwrap_or_else(|e| e.into_inner()).0.clear();
     // SAFETY: the anchor, which only the room's places used.
     #[expect(clippy::disallowed_methods, reason = "the room's anchor, let go")]
     unsafe {
@@ -608,7 +525,7 @@ pub fn claim_kept(host: u64, len: u64, kept: crate::host::Kept) -> bool {
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
     let taken = all_room(host, len) && mach::reserve(host, len, PLACE_TAG, max, true);
     if taken {
-        note_taken(&mut free, host, end);
+        note_taken(&mut *free, host, end);
     }
     taken
 }
@@ -652,9 +569,9 @@ pub fn place(hint: u64, len: u64, align: u64) -> Option<u64> {
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
     let mut checks = 0;
     for from in [hint.max(floor()), floor()] {
-        while let Some((at, (s, e))) = first_fit(&free, from, len, align) {
+        while let Some((at, s, e)) = first_fit(&*free, from, len, align) {
             if all_room(at, len) && mach::reserve(at, len, PLACE_TAG, mach::VM_PROT_ALL, true) {
-                note_taken(&mut free, at, at + len);
+                note_taken(&mut *free, at, at + len);
                 return Some(at);
             }
             // Taken otherwise meanwhile: what of it is still the room, as
@@ -663,38 +580,13 @@ pub fn place(hint: u64, len: u64, align: u64) -> Option<u64> {
             if checks > 1024 {
                 return None;
             }
-            note_taken(&mut free, s, e);
+            note_taken(&mut *free, s, e);
             for (a, b) in room_in(s, e - s) {
-                note_free(&mut free, a.max(s), b.min(e));
+                note_free(&mut *free, a.max(s), b.min(e));
             }
         }
     }
     None
-}
-
-/// The first place of `len` bytes on an `align` boundary at or above
-/// `from` that the index `free` has free, with the free range it is in.
-#[cfg(target_os = "macos")]
-fn first_fit(
-    free: &std::collections::BTreeMap<u64, u64>,
-    from: u64,
-    len: u64,
-    align: u64,
-) -> Option<(u64, (u64, u64))> {
-    let mut cursor = from;
-    loop {
-        let (s, e) = free
-            .range(..=cursor)
-            .next_back()
-            .filter(|&(_, &e)| e > cursor)
-            .or_else(|| free.range(cursor..).next())
-            .map(|(&s, &e)| (s, e))?;
-        let at = s.max(cursor).next_multiple_of(align);
-        if at.checked_add(len).is_some_and(|end| end <= e) {
-            return Some((at, (s, e)));
-        }
-        cursor = e;
-    }
 }
 
 /// A place of `len` bytes on an `align` boundary taken from the room as
@@ -726,10 +618,7 @@ pub fn take(
     for _ in 0..1024 {
         let at = {
             let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
-            let (at, _) = first_fit(&free, hint.max(floor()), len, align)
-                .or_else(|| first_fit(&free, floor(), len, align))?;
-            note_taken(&mut free, at, at + len);
-            at
+            fwe_addrspace::room::take(&mut *free, hint, floor(), len, align)?
         };
         // (The guest's record is read without the index's lock: what takes
         // the record's lock can take the index's.)
@@ -738,9 +627,9 @@ pub fn take(
             return Some(at);
         }
         let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
-        note_free(&mut free, at, at + len);
+        note_free(&mut *free, at, at + len);
         for (s, e) in held {
-            note_taken(&mut free, s, e);
+            note_taken(&mut *free, s, e);
         }
     }
     None
@@ -782,36 +671,21 @@ pub unsafe fn unmap(host: u64, len: u64) -> libc::c_int {
     if !HELD.load(SeqCst) {
         return outside(host, end);
     }
-    let (lo, hi) = (host.max(floor()), end.min(CEILING.load(SeqCst)));
-    let room: Vec<(u64, u64)> = if lo < hi {
-        outside_window(lo, hi).into_iter().filter(|&(s, e)| s < e).collect()
-    } else {
-        Vec::new()
-    };
-    // What is not the room's: below the floor, the window, past the ceiling.
-    let mut rest = Vec::new();
-    let mut at = host;
-    for &(s, e) in &room {
-        if s > at {
-            rest.push((at, s));
-        }
-        at = e;
-    }
-    if at < end {
-        rest.push((at, end));
-    }
+    // The room's parts, and what is not the room's: below the floor, the
+    // window, past the ceiling.
+    let parts = fwe_addrspace::room::split_unmap(host, end, floor(), CEILING.load(SeqCst));
     let mut r = 0;
-    for (s, e) in rest {
+    for (s, e) in parts.rest.into_iter().filter(|&p| fwe_addrspace::room::some(p)) {
         if outside(s, e) != 0 {
             r = -1;
         }
     }
-    // The rest is the room again, in place of what was there, at once:
-    // nothing else can be placed there meanwhile.
+    // The room's parts are the room again, in place of what was there, at
+    // once: nothing else can be placed there meanwhile.
     let mut free = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
-    for (s, e) in room {
+    for (s, e) in parts.room.into_iter().filter(|&p| fwe_addrspace::room::some(p)) {
         if mach::reserve(s, e - s, TAG, mach::VM_PROT_ALL, true) {
-            note_free(&mut free, s, e);
+            note_free(&mut *free, s, e);
         } else {
             // SAFETY: errno is this thread's.
             unsafe { *libc::__error() = libc::EINVAL };

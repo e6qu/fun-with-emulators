@@ -1,0 +1,274 @@
+//! The room's bookkeeping (`fwe_kernel::room`): where the host's window
+//! lies in the guest's address space, what of the room is free as far as
+//! a process knows (an [`Index`] of free ranges), the places taken from
+//! it, and how a range let go is split between the room and the host.
+//!
+//! The Lean proofs of `verify/lean/Fwe/Addrspace/Room.lean` show, of a
+//! free index whose ranges are apart and outside the host's window: what
+//! [`note_free`] and [`note_taken`] leave is the free space with the range
+//! added or taken away, still apart; the place [`first_fit`] finds is
+//! aligned, at or above where it looked from and free, and one [`take`]
+//! takes is no longer free, so no later place overlaps it until it is let
+//! go; and [`split_unmap`] splits a range into parts that cover it once,
+//! those going back to the room inside its bounds and outside the window.
+
+use crate::{Index, align_up, below, max, min};
+
+/// The start of the host's window: past the place a program linked below
+/// 4 GiB is moved to (1 TiB up, its 4 GiB with it,
+/// `fwe_native::loader::MOVE`).
+pub const TOP: u64 = (1 << 40) + (1 << 32);
+
+/// A page of fwe's, 4 TiB up, at the end of the host's window: the guest's
+/// mappings fwe places fill upwards from beside it (`fwe_kernel::room`
+/// maps it, and touches it before a place). The host frees a last-level
+/// page table (one per 32 MiB) as the last page mapped through it goes,
+/// and makes it again, zeroed, as a page is mapped there next: a mapping
+/// alone in its 32 MiB, made and let go repeatedly (a buffer, a shared
+/// memory segment attached and detached), would pay for that each time,
+/// more than the rest of the mapping costs. The page, beside the first
+/// mappings (as Linux's vDSO is beside a program's first), keeps their
+/// table.
+pub const ANCHOR: u64 = 1 << 42;
+
+/// The anchor's length: a host page.
+pub const ANCHOR_LEN: u64 = 16 << 10;
+
+/// The end of the host's window, `[TOP, HOST_END)`: almost 3 TiB of address
+/// space for what the host maps anywhere (fwe's views of files, its code,
+/// its libraries' memory), and last two pages of fwe's own
+/// ([`TRAMPOLINE`], [`ANCHOR`]). The guest's mappings fwe places go above
+/// it.
+pub const HOST_END: u64 = ANCHOR + ANCHOR_LEN;
+
+/// The page of fwe's signal-return trampoline, below the anchor: the same
+/// place in every image of fwe, which the host, placing from the window's
+/// bottom up, has not reached. A process that moves into a fresh fwe maps
+/// it back there, where nothing is yet; at the window's bottom, the fresh
+/// image's own first mappings would be in its way.
+pub const TRAMPOLINE: u64 = ANCHOR - ANCHOR_LEN;
+
+/// Whether any of `[host, host + len)` is in the host's window.
+pub fn in_window(host: u64, len: u64) -> bool {
+    let end = if host > u64::MAX - len { u64::MAX } else { host + len };
+    host < HOST_END && end > TOP
+}
+
+/// The parts of `[start, end)` outside the host's window: below it, and
+/// above it (either empty, its start at or past its end).
+pub fn outside_window(start: u64, end: u64) -> [(u64, u64); 2] {
+    [(start, min(end, TOP)), (max(start, HOST_END), end)]
+}
+
+/// `[start, end)` free in the index `free`, merged with its neighbours.
+pub fn note_free<I: Index<()>>(free: &mut I, start: u64, end: u64) {
+    if start >= end {
+        return;
+    }
+    let mut lo = start;
+    let mut hi = end;
+    let prev = match free.at_or_below(start) {
+        Some((s, e, _)) => {
+            if e >= start {
+                Some((s, e))
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    if let Some((s, e)) = prev {
+        lo = s;
+        hi = max(hi, e);
+        free.remove(s);
+    }
+    let mut more = true;
+    while more {
+        let next = match free.at_or_above(lo) {
+            Some((s, e, _)) => {
+                if s <= hi {
+                    Some((s, e))
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        match next {
+            Some((s, e)) => {
+                hi = max(hi, e);
+                free.remove(s);
+            }
+            None => more = false,
+        }
+    }
+    free.put(lo, hi, ());
+}
+
+/// `[start, end)` no longer free in the index `free`.
+pub fn note_taken<I: Index<()>>(free: &mut I, start: u64, end: u64) {
+    if start >= end {
+        return;
+    }
+    // A free range from below `start` reaching into it.
+    let prev = match below(free, start) {
+        Some((s, e, _)) => {
+            if e > start {
+                Some((s, e))
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    if let Some((s, e)) = prev {
+        free.set_end(s, start);
+        if e > end {
+            free.put(end, e, ());
+        }
+    }
+    let mut more = true;
+    while more {
+        let next = match free.at_or_above(start) {
+            Some((s, e, _)) => {
+                if s < end {
+                    Some((s, e))
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        match next {
+            Some((s, e)) => {
+                free.remove(s);
+                if e > end {
+                    free.put(end, e, ());
+                }
+            }
+            None => more = false,
+        }
+    }
+}
+
+/// The first place of `len` bytes on an `align` boundary (a power of
+/// two) at or above `from` that the index `free` has free, with the free
+/// range it is in, as `(place, start, end)`.
+pub fn first_fit<I: Index<()>>(
+    free: &I,
+    from: u64,
+    len: u64,
+    align: u64,
+) -> Option<(u64, u64, u64)> {
+    let mut cursor = from;
+    let mut found = None;
+    let mut more = true;
+    while more {
+        // The free range holding `cursor`, else the next above it.
+        let here = match free.at_or_below(cursor) {
+            Some((s, e, _)) => {
+                if e > cursor {
+                    Some((s, e))
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        let range = match here {
+            Some(r) => Some(r),
+            None => match free.at_or_above(cursor) {
+                Some((s, e, _)) => Some((s, e)),
+                None => None,
+            },
+        };
+        match range {
+            Some((s, e)) => match align_up(max(s, cursor), align) {
+                Some(at) => {
+                    if at <= u64::MAX - len && at + len <= e {
+                        found = Some((at, s, e));
+                        more = false;
+                    } else {
+                        cursor = e;
+                    }
+                }
+                None => more = false,
+            },
+            None => more = false,
+        }
+    }
+    found
+}
+
+/// A place of `len` bytes on an `align` boundary (a power of two) taken
+/// from the index `free`: the first free at or above `hint`, else the
+/// first at or above `floor`, no longer free once taken.
+pub fn take<I: Index<()>>(
+    free: &mut I,
+    hint: u64,
+    floor: u64,
+    len: u64,
+    align: u64,
+) -> Option<u64> {
+    let found = match first_fit(free, max(hint, floor), len, align) {
+        Some((at, _, _)) => Some(at),
+        None => match first_fit(free, floor, len, align) {
+            Some((at, _, _)) => Some(at),
+            None => None,
+        },
+    };
+    if let Some(at) = found {
+        note_taken(free, at, at + len);
+    }
+    found
+}
+
+/// How `[host, end)` is let go: the parts that go back to the room (from
+/// `floor` to `ceiling`, outside the host's window) and the rest, the
+/// host's, each part empty or `(start, end)` with its start below its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unmap {
+    pub room: [(u64, u64); 2],
+    pub rest: [(u64, u64); 3],
+}
+
+/// Whether a part of [`Unmap`] has something in it.
+pub fn some(part: (u64, u64)) -> bool {
+    part.0 < part.1
+}
+
+/// The parts of `[host, end)` that go back to the room, whose part of
+/// the guest's address space is from `floor` to `ceiling` but the host's
+/// window, and the rest.
+pub fn split_unmap(host: u64, end: u64, floor: u64, ceiling: u64) -> Unmap {
+    let lo = max(host, floor);
+    let hi = min(end, ceiling);
+    let mut room = [(0, 0); 2];
+    if lo < hi {
+        let parts = outside_window(lo, hi);
+        if some(parts[0]) {
+            room[0] = parts[0];
+        }
+        if some(parts[1]) {
+            room[1] = parts[1];
+        }
+    }
+    let mut rest = [(0, 0); 3];
+    let mut at = host;
+    if some(room[0]) {
+        if room[0].0 > at {
+            rest[0] = (at, room[0].0);
+        }
+        at = room[0].1;
+    }
+    if some(room[1]) {
+        if room[1].0 > at {
+            rest[1] = (at, room[1].0);
+        }
+        at = room[1].1;
+    }
+    if at < end {
+        rest[2] = (at, end);
+    }
+    Unmap { room, rest }
+}
