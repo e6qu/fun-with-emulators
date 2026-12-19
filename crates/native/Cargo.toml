@@ -14,5 +14,8 @@ fwe-abi.workspace = true
 fwe-addrspace.workspace = true
 fwe-elf.workspace = true
 fwe-kernel.workspace = true
-fwe-pageprot.workspace = true
 libc.workspace = true
+
+# The 4 KiB mode's protections (`small`, on Apple Silicon Macs only).
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+fwe-pageprot.workspace = true

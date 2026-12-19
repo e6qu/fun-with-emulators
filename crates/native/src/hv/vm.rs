@@ -644,7 +644,10 @@ mod tests {
                     let t = pool.alloc().expect("room for a table");
                     assert!(out.iter().all(|(o, _)| *o != t), "{t:?} handed out twice");
                     let at = t.since(base);
-                    assert!(at % PAGE == 0 && at + PAGE <= POOL_SIZE, "{t:?} outside the pool");
+                    assert!(
+                        at.is_multiple_of(PAGE) && at + PAGE <= POOL_SIZE,
+                        "{t:?} outside the pool"
+                    );
                     pool.clear(t);
                     out.push((t, vec![0; 512]));
                 }
