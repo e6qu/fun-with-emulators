@@ -118,7 +118,7 @@ def lawfulPool (hi : Nat) (hhi : hi ≤ 2 ^ 64) : LawfulPool (poolInst (lo := lo
 
 /-- A pool with nothing out, at the start of its range. -/
 def fresh (hlo : lo % 4096 = 0) : Pl lo :=
-  ⟨fun _ _ => 0#u64, fun _ => false, lo, fun _ h => by cases h, ⟨le_refl _, hlo⟩⟩
+  ⟨fun _ _ => 0#u64, fun _ => false, lo, fun _ h => (by cases h), ⟨le_refl _, hlo⟩⟩
 
 end model
 end fwe_addrspace
