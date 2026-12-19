@@ -201,23 +201,23 @@ noncomputable def valued (h₀ : ∀ v, atV v 0 = v) (h₂ : ∀ v a b, atV (atV
   at_zero := h₀
   at_at := h₂
   valueAt := valueAt atV
-  valueAt_eq _ _ _ := rfl
+  valueAt_eq _ _ _ _ := rfl
   valueAt_is m s o e v h := by
     show valueAt atV m s o = atV v o.val
     unfold valueAt
     rw [show m.f s.val = some (e, v) from h]
   cont m s o n := decide (n = valueAt atV m s o)
-  cont_eq _ _ _ _ := rfl
+  cont_eq _ _ _ _ _ := rfl
   cont_iff m s o n e v h := by
     have h' : m.f s.val = some (e, v) := h
     simp [valueAt, h']
   contFrom := contFrom atV
-  contFrom_eq _ _ _ _ := rfl
+  contFrom_eq _ _ _ _ _ := rfl
   contFrom_iff m v o s e w h := by
     have h' : m.f s.val = some (e, w) := h
     simp [contFrom, h']
   joinsF := joinsF atV
-  joins_eq _ _ _ _ := rfl
+  joins_eq _ _ _ _ _ _ := rfl
   joins_iff m a o b ea va eb vb ha hb := by
     have ha' : m.f a.val = some (ea, va) := ha
     have hb' : m.f b.val = some (eb, vb) := hb

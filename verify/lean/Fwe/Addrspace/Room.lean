@@ -5,8 +5,11 @@ import Fwe.Addrspace.Index
 Of `crates/addrspace/src/room.rs`, translated by Aeneas (`Funs.lean`). For
 any lawful index (`Lawful`) of free ranges that are apart:
 
-- `note_free_spec`: what `note_free` leaves is the free space with the
-  range added, its ranges still apart;
+- `note_free_spec`: a range reaching into the host's window is refused
+  (`note_free`'s check panics); for any other, what `note_free` leaves is
+  the free space with the range added, its ranges still apart. That the
+  free space stays outside the window rests on the check, not on the
+  callers;
 - `note_taken_spec`: what `note_taken` leaves is the free space with the
   range taken away, its ranges still apart;
 -/
@@ -101,21 +104,79 @@ theorem note_free_loop_spec (L : Lawful inst) (lo : Std.U64) :
         conv_lhs => unfold room.note_free_loop
         simp [L.findAbove_eq, hA, hsh, note_free_loop_false]
 
-/-- `note_free` adds `[start, end)` to the free space, and keeps its
-ranges apart. -/
+/-- `in_window` answers whether `[host, host + len)` (its end at most
+`u64::MAX`) reaches into the host's window `[TOP, HOST_END)`. -/
+theorem in_window_spec (host len : Std.U64) :
+    ∃ b, room.in_window host len = ok b ∧
+      (b = true ↔ host.val < room.HOST_END.val ∧
+        room.TOP.val < min (host.val + len.val) (2 ^ 64 - 1)) := by
+  obtain ⟨i, hi, hiv⟩ := sub_ok core.num.U64.MAX len (by rw [U64_MAX_val]; have := u64_lt len; omega)
+  rw [U64_MAX_val] at hiv
+  unfold room.in_window
+  by_cases hs : i.val < host.val
+  · have hs' : host > i := (UScalar.lt_equiv _ _).mpr hs
+    by_cases hh : host.val < room.HOST_END.val
+    · have hh' : host < room.HOST_END := (UScalar.lt_equiv _ _).mpr hh
+      refine ⟨decide (core.num.U64.MAX > room.TOP), by simp [hi, hs', hs, hh', hh], ?_⟩
+      simp only [decide_eq_true_eq]
+      rw [gt_iff_lt, UScalar.lt_equiv, U64_MAX_val]
+      omega
+    · have hh' : ¬ host < room.HOST_END := fun h => hh ((UScalar.lt_equiv _ _).mp h)
+      refine ⟨false, by simp [hi, hs', hs, hh', hh], ?_⟩
+      constructor
+      · intro h; cases h
+      · intro h; exact absurd h.1 hh
+  · have hs' : ¬ host > i := fun h => hs ((UScalar.lt_equiv _ _).mp h)
+    obtain ⟨e, he, hev⟩ := add_ok host len (by have := u64_lt host; omega)
+    by_cases hh : host.val < room.HOST_END.val
+    · have hh' : host < room.HOST_END := (UScalar.lt_equiv _ _).mpr hh
+      refine ⟨decide (e > room.TOP), by simp [hi, hs', hs, he, hh', hh], ?_⟩
+      simp only [decide_eq_true_eq]
+      rw [gt_iff_lt, UScalar.lt_equiv]
+      omega
+    · have hh' : ¬ host < room.HOST_END := fun h => hh ((UScalar.lt_equiv _ _).mp h)
+      refine ⟨false, by simp [hi, hs', hs, he, hh', hh], ?_⟩
+      constructor
+      · intro h; cases h
+      · intro h; exact absurd h.1 hh
+
+/-- `note_free` of a range that reaches into the host's window panics (its
+check); of any other, it adds `[start, end)` to the free space, and keeps
+its ranges apart. Nothing is assumed of the range: that it is outside the
+window is the check's. -/
 theorem note_free_spec (L : Lawful inst) (free : I) (start «end» : Std.U64)
     (hap : Apart (L.abs free)) :
+    (start.val < «end».val ∧ start.val < room.HOST_END.val ∧ room.TOP.val < «end».val ∧
+      room.note_free inst free start «end» = fail .assertionFailure) ∨
     ∃ free', room.note_free inst free start «end» = ok free' ∧ Apart (L.abs free') ∧
-      ∀ p, Covered (L.abs free') p ↔ Covered (L.abs free) p ∨ (start.val ≤ p ∧ p < «end».val) := by
+      (∀ p, Covered (L.abs free') p ↔ Covered (L.abs free) p ∨ (start.val ≤ p ∧ p < «end».val)) ∧
+      ∀ p, start.val ≤ p → p < «end».val → p < room.TOP.val ∨ room.HOST_END.val ≤ p := by
   by_cases hse : «end».val ≤ start.val
-  · refine ⟨free, by unfold room.note_free; simp [hse], hap, ?_⟩
+  · refine Or.inr ⟨free, by unfold room.note_free; simp [hse], hap, ?_, fun p h₁ h₂ => by omega⟩
     intro p
     constructor
     · exact Or.inl
     · rintro (h | ⟨h₁, h₂⟩)
       · exact h
       · omega
-  · -- The loop's result, put at `lo`, holds what the loop's spec says.
+  · -- The check: does the range reach into the window?
+    obtain ⟨i, hi, hiv⟩ := sub_ok «end» start (by omega)
+    obtain ⟨b, hbw, hbiff⟩ := in_window_spec start i
+    have hmin : min (start.val + i.val) (2 ^ 64 - 1) = «end».val := by
+      have := u64_lt «end»; omega
+    rw [hmin] at hbiff
+    cases b
+    case true =>
+      obtain ⟨h₁, h₂⟩ := hbiff.mp rfl
+      exact Or.inl ⟨by omega, h₁, h₂, by unfold room.note_free; simp [hse, hi, hbw, massert]⟩
+    have hout : ∀ p, start.val ≤ p → p < «end».val → p < room.TOP.val ∨ room.HOST_END.val ≤ p := by
+      intro p h₁ h₂
+      have hn : ¬ (start.val < room.HOST_END.val ∧ room.TOP.val < «end».val) := fun h => by
+        have := hbiff.mpr h
+        cases this
+      omega
+    refine Or.inr ?_
+    -- The loop's result, put at `lo`, holds what the loop's spec says.
     have finish : ∀ (lo : Std.U64) (f₂ : I) (h₂ : Std.U64),
         Apart (L.abs f₂) → lo.val < h₂.val →
         (∀ s e, Holds (L.abs f₂) s e → s < lo.val → e ≤ lo.val) →
@@ -138,9 +199,9 @@ theorem note_free_spec (L : Lawful inst) (free : I) (start «end» : Std.U64)
           (by omega) hap
           (fun s e hH hs => absurd hH (not_holds_of_none (hb s (by omega)))) (by omega)
       obtain ⟨happ, hcovp⟩ := finish start f₂ h₂ hap₂ (by omega) hbel₂ hnone₂
-      refine ⟨L.put f₂ start h₂ (), ?_, happ, fun p => by rw [hcovp p, hcov₂ p]⟩
+      refine ⟨L.put f₂ start h₂ (), ?_, happ, fun p => by rw [hcovp p, hcov₂ p], hout⟩
       unfold room.note_free
-      simp [hse, L.findBelow_eq, hB, hl, L.put_eq]
+      simp [hse, hi, hbw, massert, L.findBelow_eq, hB, hl, L.put_eq]
     · rw [hB] at hb
       simp only [BelowIs] at hb
       obtain ⟨hss, hH, hgap⟩ := hb
@@ -160,9 +221,9 @@ theorem note_free_spec (L : Lawful inst) (free : I) (start «end» : Std.U64)
             (by rw [hmx]; split <;> omega)
         obtain ⟨happ, hcovp⟩ := finish s f₂ h₂ hap₂
           (by rw [hmx] at hle; split at hle <;> omega) hbel₂ hnone₂
-        refine ⟨L.put f₂ s h₂ (), ?_, happ, ?_⟩
+        refine ⟨L.put f₂ s h₂ (), ?_, happ, ?_, hout⟩
         · unfold room.note_free
-          simp [hse, L.findBelow_eq, hB, he, max_eq, L.del_eq, hl, L.put_eq]
+          simp [hse, hi, hbw, massert, L.findBelow_eq, hB, he, max_eq, L.del_eq, hl, L.put_eq]
         · intro p
           rw [hcovp p, hcov₂ p, covered_remove hH p, ← hdel]
           have hm : (s.val ≤ p ∧ p < (mx «end» e).val) ↔
@@ -184,9 +245,9 @@ theorem note_free_spec (L : Lawful inst) (free : I) (start «end» : Std.U64)
               · exact absurd hk (not_holds_of_none (hgap k hgt (by omega))))
             (by omega)
         obtain ⟨happ, hcovp⟩ := finish start f₂ h₂ hap₂ (by omega) hbel₂ hnone₂
-        refine ⟨L.put f₂ start h₂ (), ?_, happ, fun p => by rw [hcovp p, hcov₂ p]⟩
+        refine ⟨L.put f₂ start h₂ (), ?_, happ, fun p => by rw [hcovp p, hcov₂ p], hout⟩
         unfold room.note_free
-        simp [hse, L.findBelow_eq, hB, he, hl, L.put_eq]
+        simp [hse, hi, hbw, massert, L.findBelow_eq, hB, he, hl, L.put_eq]
 
 /-! ## `note_taken` -/
 
@@ -687,19 +748,21 @@ theorem take_outside_window (L : Lawful inst) (free : I) (hap : Apart (L.abs fre
     · intro p h₁ h₂ hc
       exact ((hcov p).mp hc).2 ⟨h₁, h₂⟩
 
-/-- Ranges given back outside the host's window keep the free ranges
-outside it. -/
+/-- The free ranges stay outside the host's window, whatever range is given
+back: one reaching into it is refused (`note_free`'s check panics). -/
 theorem note_free_outside_window (L : Lawful inst) (free : I) (hap : Apart (L.abs free))
-    (hout : OutsideWindow (L.abs free)) (start «end» : Std.U64)
-    (hrange : ∀ p, start.val ≤ p → p < «end».val → p < room.TOP.val ∨ room.HOST_END.val ≤ p) :
+    (hout : OutsideWindow (L.abs free)) (start «end» : Std.U64) :
+    (start.val < «end».val ∧ start.val < room.HOST_END.val ∧ room.TOP.val < «end».val ∧
+      room.note_free inst free start «end» = fail .assertionFailure) ∨
     ∃ free', room.note_free inst free start «end» = ok free' ∧ Apart (L.abs free') ∧
       OutsideWindow (L.abs free') := by
-  obtain ⟨f', hf', hap', hcov⟩ := note_free_spec L free start «end» hap
-  refine ⟨f', hf', hap', ?_⟩
-  intro p hc
-  rcases (hcov p).mp hc with h | ⟨h₁, h₂⟩
-  · exact hout p h
-  · exact hrange p h₁ h₂
+  rcases note_free_spec L free start «end» hap with hbad | ⟨f', hf', hap', hcov, hrange⟩
+  · exact Or.inl hbad
+  · refine Or.inr ⟨f', hf', hap', ?_⟩
+    intro p hc
+    rcases (hcov p).mp hc with h | ⟨h₁, h₂⟩
+    · exact hout p h
+    · exact hrange p h₁ h₂
 
 /-! ## Letting a range go -/
 

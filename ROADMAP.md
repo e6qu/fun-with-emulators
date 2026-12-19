@@ -107,8 +107,12 @@ in [README.md](README.md#status); the current limitations, in
   only where the room is; the VM's page tables never let a map or unmap
   reach fwe's code page or map an IPA past the guest's, every walk stays
   in the pool, and a map gives each page of its range its IPA and
-  permissions and changes no page outside it. An index and a pool built
-  in Lean keep every law, so the proofs assume nothing contradictory.
+  permissions and changes no page outside it. The laws are of the map and
+  the pool alone: what the code checks (a table inside the pool, a range
+  given back outside the host's window) is proved from its check, a call
+  panicking where it fails. An index and a pool built in Lean keep every
+  law, so the proofs assume nothing contradictory, and fwe's own index,
+  mappings and pool are tested against them.
 
 ## Left to 1.0
 

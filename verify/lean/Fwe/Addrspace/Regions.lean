@@ -19,6 +19,12 @@ the offset), and whose mappings are apart:
   bounds, and mapped by nothing;
 
 and every edit leaves the mappings apart.
+
+The laws ask the index for a mapping's value only where a mapping starts,
+as a map's lookup by start panics elsewhere: the proofs show the region map
+asks for no other. `IndexModel.lean` builds an index that keeps the laws,
+and fwe's own index (`crates/kernel/src/vmas.rs`) and mappings
+(`crates/kernel/src/maps.rs`) are tested against them.
 -/
 open Aeneas Aeneas.Std Result
 namespace fwe_addrspace
@@ -32,18 +38,25 @@ structure Valued (inst : Index I V) (L : Lawful inst) where
   at_zero : ∀ v, atV v 0 = v
   at_at : ∀ v a b, atV (atV v a) b = atV v (a + b)
   valueAt : I → Std.U64 → Std.U64 → V
-  valueAt_eq : ∀ m s o, inst.value_at m s o = ok (valueAt m s o)
+  /-- Each look at a value is of a mapping that is there (the index's
+  lookups by start, `self.0[&start]` for a map, panic otherwise): the
+  proofs show every call the region map makes is of one. -/
+  valueAt_eq : ∀ m s o, (L.abs m s.val).isSome = true →
+    inst.value_at m s o = ok (valueAt m s o)
   valueAt_is : ∀ m s o e v, L.abs m s.val = some (e, v) → valueAt m s o = atV v o.val
   cont : I → Std.U64 → Std.U64 → V → Bool
-  cont_eq : ∀ m s o n, inst.continues m s o n = ok (cont m s o n)
+  cont_eq : ∀ m s o n, (L.abs m s.val).isSome = true →
+    inst.continues m s o n = ok (cont m s o n)
   cont_iff : ∀ m s o n e v, L.abs m s.val = some (e, v) →
     (cont m s o n = true ↔ n = atV v o.val)
   contFrom : I → V → Std.U64 → Std.U64 → Bool
-  contFrom_eq : ∀ m v o s, inst.continues_from m v o s = ok (contFrom m v o s)
+  contFrom_eq : ∀ m v o s, (L.abs m s.val).isSome = true →
+    inst.continues_from m v o s = ok (contFrom m v o s)
   contFrom_iff : ∀ m v o s e w, L.abs m s.val = some (e, w) →
     (contFrom m v o s = true ↔ w = atV v o.val)
   joinsF : I → Std.U64 → Std.U64 → Std.U64 → Bool
-  joins_eq : ∀ m a o b, inst.joins m a o b = ok (joinsF m a o b)
+  joins_eq : ∀ m a o b, (L.abs m a.val).isSome = true → (L.abs m b.val).isSome = true →
+    inst.joins m a o b = ok (joinsF m a o b)
   joins_iff : ∀ m a o b ea va eb vb, L.abs m a.val = some (ea, va) →
     L.abs m b.val = some (eb, vb) → (joinsF m a o b = true ↔ vb = atV va o.val)
 
@@ -200,7 +213,7 @@ theorem cut_spec (A : Valued inst L) (m : I) (addr : Std.U64) (hap : Apart (L.ab
       refine ⟨L.put (L.setEnd m s addr) addr e (A.valueAt m s i), ?_, ?_, ?_, ?_, ?_, ?_,
         Or.inr ⟨s.val, e.val, v, hv, hsa, hea, habs⟩⟩
       · unfold regions.cut
-        simp [hr, hea, hi, A.valueAt_eq, L.setEnd_eq, L.put_eq]
+        simp [hr, hea, hi, A.valueAt_eq, hv, L.setEnd_eq, L.put_eq]
       · rw [habs]
         have hap₁ : Apart (Function.update (L.abs m) s.val (some (addr.val, v))) := by
           refine apart_put v hap hsa ?_ ?_
@@ -464,7 +477,7 @@ theorem clear_spec (A : Valued inst L) (m : I) (start «end» : Std.U64) (hap : 
             refine ⟨L.setEnd (L.put m «end» e X) s start, ?_, ?_⟩
             · unfold regions.clear
               have h₁ : ¬ s.val > start.val := by omega
-              simp [hne, hr, hes, hss, hee, hi, A.valueAt_eq, L.put_eq, hst, L.setEnd_eq, hXdef]
+              simp [hne, hr, hes, hss, hee, hi, A.valueAt_eq, hv, L.put_eq, hst, L.setEnd_eq, hXdef]
             · rw [habs]
               refine ⟨?_, ?_, ?_, ?_, ?_⟩
               · refine apart_put v hap₀ hst ?_ ?_
@@ -518,7 +531,7 @@ theorem clear_spec (A : Valued inst L) (m : I) (start «end» : Std.U64) (hap : 
               rw [L.del_abs, hput, Function.update_comm (Ne.symm hne_se)]
             refine ⟨L.del (L.put m «end» e X) s, ?_, ?_⟩
             · unfold regions.clear
-              simp [hne, hr, hes, hss, hee, hi, A.valueAt_eq, L.put_eq, hst, L.del_eq, hXdef]
+              simp [hne, hr, hes, hss, hee, hi, A.valueAt_eq, hv, L.put_eq, hst, L.del_eq, hXdef]
             · rw [habs]
               refine ⟨hap₀, ?_, ?_, ?_, ?_⟩
               · intro p w
@@ -708,8 +721,8 @@ theorem joined_before_spec (A : Valued inst L) (m : I) (start : Std.U64) (value 
       obtain ⟨i, hi, hiv⟩ := sub_ok pe ps (by omega)
       have hc := A.cont_iff m ps i value pe.val v hv
       cases hb : A.cont m ps i value
-      · exact ⟨none, by unfold regions.joined_before; simp [hr, hi, A.cont_eq, hb], by simp⟩
-      · refine ⟨some ps, by unfold regions.joined_before; simp [hr, hi, A.cont_eq, hb], ?_⟩
+      · exact ⟨none, by unfold regions.joined_before; simp [hr, hi, A.cont_eq, hv, hb], by simp⟩
+      · refine ⟨some ps, by unfold regions.joined_before; simp [hr, hi, A.cont_eq, hv, hb], ?_⟩
         intro ps' h
         simp at h
         subst h
@@ -735,9 +748,9 @@ theorem joined_after_spec (A : Valued inst L) (m : I) (start «end» : Std.U64) 
       obtain ⟨i, hi, hiv⟩ := sub_ok ns start hle
       have hc := A.contFrom_iff m value i ns ne.val v hv
       cases hb : A.contFrom m value i ns
-      · exact ⟨none, by unfold regions.joined_after; simp [L.findAbove_eq, hA, hi, A.contFrom_eq, hb],
+      · exact ⟨none, by unfold regions.joined_after; simp [L.findAbove_eq, hA, hi, A.contFrom_eq, hv, hb],
           by simp⟩
-      · refine ⟨some ne, by unfold regions.joined_after; simp [L.findAbove_eq, hA, hi, A.contFrom_eq, hb],
+      · refine ⟨some ne, by unfold regions.joined_after; simp [L.findAbove_eq, hA, hi, A.contFrom_eq, hv, hb],
           ?_⟩
         intro ne' h
         simp at h
@@ -1037,7 +1050,7 @@ theorem update_loop_spec (A : Valued inst L) {F : Type} (EditInst : Edit F V) (f
         refine ⟨m', ?_, ?_⟩
         · rw [← heq]
           conv_lhs => unfold regions.update_loop
-          simp [L.findAbove_eq, hA, hkend, A.valueAt_eq, hval, E.edit_eq, L.put_eq]
+          simp [L.findAbove_eq, hA, hkend, A.valueAt_eq, hv, hval, E.edit_eq, L.put_eq]
         · rw [habs, hput]
           funext j
           unfold edited
@@ -1122,10 +1135,10 @@ theorem step_at_spec (A : Valued inst L) (m : I) (cur «end» : Std.U64) (hap : 
           cases hjb : A.joinsF m cur i ns
           · exact ⟨regions.Step.Next ns,
               by unfold regions.step_at; simp [L.findBelow_eq, hB, L.findAbove_eq, hA, hne, hi,
-                A.joins_eq, hjb], hnext⟩
+                A.joins_eq, hcur, hvn, hjb], hnext⟩
           · refine ⟨regions.Step.Merge ns ne,
               by unfold regions.step_at; simp [L.findBelow_eq, hB, L.findAbove_eq, hA, hne, hi,
-                A.joins_eq, hjb], ?_⟩
+                A.joins_eq, hcur, hvn, hjb], ?_⟩
             rw [hiv] at hj
             exact ⟨hce, vn, hvn, hj.mp hjb⟩
         · exact ⟨regions.Step.Next ns,

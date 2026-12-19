@@ -615,6 +615,59 @@ pub fn system_registers() -> Vec<(hv_sys_reg_t, u64)> {
 mod tests {
     use super::*;
 
+    /// The VM's pool keeps what the page tables' proofs take of a pool
+    /// (`LawfulPool` and `PoolInRange`, verify/lean/Fwe/Addrspace): a table
+    /// it hands out is none it has out, on a page boundary inside its
+    /// range with a whole page below its end; a read gives the last write
+    /// of the descriptor; a clear zeroes that table alone. Tables are freed
+    /// only while out, as the tables free them.
+    #[test]
+    fn the_pool_keeps_the_laws_the_proofs_take() {
+        const MAX_OUT: usize = 16;
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        // Out at most MAX_OUT at once, the pool bumps past MAX_OUT pages
+        // never: its memory here is that many tables.
+        let mut memory = vec![0u64; MAX_OUT * 512];
+        let base = Ipa::new(1 << 30);
+        let mut pool =
+            SysPool { host: memory.as_mut_ptr() as u64, ipa: base, next: 0, free: Vec::new() };
+        let mut out: Vec<(Ipa, Vec<u64>)> = Vec::new();
+        for _ in 0..20_000 {
+            match next(4) {
+                0 if out.len() < MAX_OUT => {
+                    let t = pool.alloc().expect("room for a table");
+                    assert!(out.iter().all(|(o, _)| *o != t), "{t:?} handed out twice");
+                    let at = t.since(base);
+                    assert!(at % PAGE == 0 && at + PAGE <= POOL_SIZE, "{t:?} outside the pool");
+                    pool.clear(t);
+                    out.push((t, vec![0; 512]));
+                }
+                1 if !out.is_empty() => {
+                    let (t, _) = out.swap_remove(next(out.len() as u64) as usize);
+                    pool.free(t);
+                }
+                2 if !out.is_empty() => {
+                    let k = next(out.len() as u64) as usize;
+                    let (i, d) = (next(512), next(u64::MAX));
+                    pool.write(out[k].0, i, d);
+                    out[k].1[i as usize] = d;
+                }
+                _ => {
+                    for (t, model) in &out {
+                        let i = next(512);
+                        assert_eq!(pool.read(*t, i), model[i as usize], "{t:?} descriptor {i}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_stub_and_vectors_are_the_instructions_named() {
         // Encodings from the assembler (clang -c):

@@ -753,7 +753,9 @@ a page past it.
     Lean (`verify/lean/Fwe/Addrspace/Room.lean`): a place taken was free,
     aligned and outside the host's window, no later place overlaps it
     until it is let go, and a range let go goes back to the room only
-    where the room is, the rest to the host. The guest's record of its
+    where the room is, the rest to the host. The index refuses a range of
+    the host's window noted free (it panics), so the window stays out of
+    it whatever a caller passes. The guest's record of its
     mappings (`crates/kernel/src/vmas.rs`) edits with
     `crates/addrspace/src/regions.rs`, proved there too: mappings never
     overlap, and each edit maps or unmaps exactly its range. Both proofs

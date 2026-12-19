@@ -123,7 +123,7 @@ inductive regions.Step where
 | Stop : regions.Step
 
 /-- [fwe_addrspace::room::Unmap]
-    Source: 'crates/addrspace/src/room.rs', lines 234:0-237:1
+    Source: 'crates/addrspace/src/room.rs', lines 239:0-242:1
     Visibility: public -/
 structure room.Unmap where
   room : Array (Std.U64 × Std.U64) 2#usize

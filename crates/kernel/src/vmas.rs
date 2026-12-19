@@ -228,6 +228,58 @@ mod tests {
         M { prot, off }
     }
 
+    /// The index keeps what the region map's proofs take of an index
+    /// (`Lawful` and `Valued`, verify/lean/Fwe/Addrspace): each lookup
+    /// answers the nearest start at or below (at or above) an address,
+    /// each edit changes one start, and a look at a mapping that is there
+    /// sees it from the offset.
+    #[test]
+    fn the_index_keeps_the_laws_the_proofs_take() {
+        const KEYS: u64 = 40;
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut index: Spans<M> = Spans::new();
+        let mut model: Vec<Option<(u64, M)>> = vec![None; KEYS as usize];
+        for _ in 0..20_000 {
+            let k = next(KEYS);
+            match next(4) {
+                0 => {
+                    let (end, v) = (next(100), m(next(3) as u8, next(4) * 100));
+                    index.put(k, end, v.clone());
+                    model[k as usize] = Some((end, v));
+                }
+                1 => {
+                    let end = next(100);
+                    index.set_end(k, end);
+                    if let Some(x) = &mut model[k as usize] {
+                        x.0 = end;
+                    }
+                }
+                2 => {
+                    index.remove(k);
+                    model[k as usize] = None;
+                }
+                _ => {}
+            }
+            let a = next(KEYS);
+            let entry = |j: u64| model[j as usize].as_ref().map(|(end, _)| (j, *end));
+            assert_eq!(index.at_or_below(a), (0..=a).rev().find_map(entry), "at or below {a}");
+            assert_eq!(index.at_or_above(a), (a..KEYS).find_map(entry), "at or above {a}");
+            if let Some((_, v)) = &model[a as usize] {
+                let o = next(5) * 10;
+                assert_eq!(index.value_at(a, o), v.at(o));
+                let n = m(next(3) as u8, next(8) * 10);
+                assert_eq!(index.continues(a, o, &n), n == v.at(o));
+                assert_eq!(index.continues_from(&n, o, a), *v == n.at(o));
+            }
+        }
+    }
+
     /// Random mappings, unmappings and changes keep what a page-by-page
     /// model keeps, with no two neighbours that continue each other left
     /// apart.

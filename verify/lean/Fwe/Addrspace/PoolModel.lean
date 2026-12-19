@@ -4,9 +4,11 @@ import Fwe.Addrspace.IndexModel
 # A pool that keeps the pool's laws
 
 `Pl`: a pool that hands out its range's pages in turn, past every table it
-ever had out; `lawfulPool` keeps `LawfulPool` for the range `[lo, hi)`, so
-the page tables' proofs assume nothing contradictory (`IndexModel.lean`
-does the same for the index).
+ever had out; `lawfulPool` keeps `LawfulPool`, so the page tables' proofs
+assume nothing contradictory (`IndexModel.lean` does the same for the
+index); and `pool_in_range`: it keeps to its range `[lo, hi)`
+(`PoolInRange`), so the condition under which the page tables never
+panic can hold too.
 -/
 open Aeneas Aeneas.Std Result
 namespace fwe_addrspace
@@ -58,7 +60,7 @@ def poolInst (hi : Nat) (hhi : hi ≤ 2 ^ 64) : pagetables.Pool (Pl lo) where
   clear p t := ok (clr p t)
   barrier p := ok p
 
-/-- The pool keeps `LawfulPool`, for the range `[lo, hi)`. -/
+/-- The pool keeps `LawfulPool`. -/
 def lawfulPool (hi : Nat) (hhi : hi ≤ 2 ^ 64) : LawfulPool (poolInst (lo := lo) hi hhi) where
   mem p := p.mem
   used p x := p.used x = true
@@ -99,22 +101,27 @@ def lawfulPool (hi : Nat) (hhi : hi ≤ 2 ^ 64) : LawfulPool (poolInst (lo := lo
       cases h
     · rw [alc, dif_neg hn]
   fre := fre
-  fre_eq _ _ := rfl
+  fre_eq _ _ _ := rfl
   fre_mem _ _ := rfl
   fre_used p t := by
     funext x
     simp [fre]
-  lo := lo
-  hi := hi
-  alc_in p t h := by
-    by_cases hn : p.next + 4096 ≤ hi
-    · rw [alc, dif_pos hn] at h
-      cases h
-      rw [u64_val]
-      obtain ⟨h₁, h₂⟩ := p.hnext
-      exact ⟨h₁, hn, h₂⟩
-    · rw [alc, dif_neg hn] at h
-      cases h
+
+/-- The pool keeps to its range: the bounds' pool range `[lo, hi)`, with
+which `alloc_table`'s check never panics. -/
+theorem pool_in_range (hi : Nat) (hhi : hi ≤ 2 ^ 64) (b : pagetables.Bounds)
+    (hs : b.pool_start.val = lo) (he : b.pool_end.val = hi) :
+    PoolInRange (lawfulPool (lo := lo) hi hhi) b := by
+  intro p N h
+  change (alc hi hhi p).1 = some N at h
+  by_cases hn : p.next + 4096 ≤ hi
+  · rw [alc, dif_pos hn] at h
+    cases h
+    rw [u64_val, hs, he]
+    obtain ⟨h₁, h₂⟩ := p.hnext
+    exact ⟨h₂, h₁, by omega, by omega⟩
+  · rw [alc, dif_neg hn] at h
+    cases h
 
 /-- A pool with nothing out, at the start of its range. -/
 def fresh (hlo : lo % 4096 = 0) : Pl lo :=

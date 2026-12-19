@@ -1295,6 +1295,50 @@ pub fn name_of<'a>(a: &'a Area, exe: &Exe<'a>) -> (&'a [u8], (u64, u64)) {
 mod tests {
     use super::*;
 
+    /// A mapping continues another exactly when the other is it seen from
+    /// the offset (`Valued.cont_iff`, verify/lean/Fwe/Addrspace): the
+    /// field-by-field test and `at` then equality agree.
+    #[test]
+    fn continues_is_at_then_equal() {
+        let mut seed = 0x6a09_e667_f3bc_c908u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let names = [
+            Name::Anonymous,
+            Name::Heap,
+            Name::Stack,
+            Name::Exe,
+            Name::Path(Arc::from(&b"/f"[..])),
+            Name::Path(Arc::from(&b"/g"[..])),
+        ];
+        let area = |next: &mut dyn FnMut(u64) -> u64| Area {
+            prot: next(8),
+            shared: next(2) == 1,
+            locked: next(2) == 1,
+            noexec: next(2) == 1,
+            nowrite: next(2) == 1,
+            sealed: next(2) == 1,
+            object: Object {
+                name: names[next(names.len() as u64) as usize].clone(),
+                dev: next(2),
+                ino: next(2),
+                offset: next(3) * 4096,
+                held: None,
+            },
+            label: if next(2) == 1 { Some(Arc::from(&b"x"[..])) } else { None },
+        };
+        for _ in 0..20_000 {
+            let a = area(&mut next);
+            let o = next(3) * 4096;
+            let b = if next(2) == 0 { a.at(o) } else { area(&mut next) };
+            assert_eq!(a.continues(o, &b), a.at(o) == b, "{a:?} from {o} and {b:?}");
+        }
+    }
+
     /// What a process publishes starts with its start time and the bytes
     /// it has mapped in all, which a reader takes from the head alone
     /// ([`mapped_bytes`]); the rest decodes as the mappings they count.

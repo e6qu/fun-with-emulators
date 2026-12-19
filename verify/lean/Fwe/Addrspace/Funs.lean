@@ -1842,7 +1842,7 @@ def room.outside_window
   ok (Array.make 2#usize [ (start, i), (i1, «end») ])
 
 /-- [fwe_addrspace::room::note_free]: loop 0:
-    Source: 'crates/addrspace/src/room.rs', lines 86:4-104:5
+    Source: 'crates/addrspace/src/room.rs', lines 91:4-109:5
     Visibility: public -/
 @[rust_loop]
 def room.note_free_loop
@@ -1871,7 +1871,7 @@ def room.note_free_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::room::note_free]:
-    Source: 'crates/addrspace/src/room.rs', lines 64:0-106:1
+    Source: 'crates/addrspace/src/room.rs', lines 68:0-111:1
     Visibility: public -/
 def room.note_free
   {I : Type _} (IndexITupleInst : Index I Unit) (free : I) (start : Std.U64)
@@ -1881,6 +1881,9 @@ def room.note_free
   if start >= «end»
   then ok free
   else
+    let i ← «end» - start
+    let b ← room.in_window start i
+    massert (¬ b)
     let o ← IndexITupleInst.at_or_below free start
     let prev ←
       match o with
@@ -1902,7 +1905,7 @@ def room.note_free
     IndexITupleInst.put free2 lo hi1 ()
 
 /-- [fwe_addrspace::room::note_taken]: loop 0:
-    Source: 'crates/addrspace/src/room.rs', lines 131:4-151:5
+    Source: 'crates/addrspace/src/room.rs', lines 136:4-156:5
     Visibility: public -/
 @[rust_loop]
 def room.note_taken_loop
@@ -1934,7 +1937,7 @@ def room.note_taken_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::room::note_taken]:
-    Source: 'crates/addrspace/src/room.rs', lines 109:0-152:1
+    Source: 'crates/addrspace/src/room.rs', lines 114:0-157:1
     Visibility: public -/
 def room.note_taken
   {I : Type _} (IndexITupleInst : Index I Unit) (free : I) (start : Std.U64)
@@ -1965,7 +1968,7 @@ def room.note_taken
     room.note_taken_loop IndexITupleInst free1 start «end» true
 
 /-- [fwe_addrspace::room::range_from]:
-    Source: 'crates/addrspace/src/room.rs', lines 156:0-163:1 -/
+    Source: 'crates/addrspace/src/room.rs', lines 161:0-168:1 -/
 def room.range_from
   {I : Type _} (IndexITupleInst : Index I Unit) (free : I) («at» : Std.U64) :
   Result (Option (Std.U64 × Std.U64))
@@ -1980,7 +1983,7 @@ def room.range_from
     else IndexITupleInst.at_or_above free «at»
 
 /-- [fwe_addrspace::room::fit]:
-    Source: 'crates/addrspace/src/room.rs', lines 167:0-178:1 -/
+    Source: 'crates/addrspace/src/room.rs', lines 172:0-183:1 -/
 def room.fit
   (s : Std.U64) (e : Std.U64) («from» : Std.U64) (len : Std.U64)
   (align : Std.U64) :
@@ -2000,7 +2003,7 @@ def room.fit
     else ok none
 
 /-- [fwe_addrspace::room::first_fit]: loop 0:
-    Source: 'crates/addrspace/src/room.rs', lines 192:4-203:5
+    Source: 'crates/addrspace/src/room.rs', lines 197:4-208:5
     Visibility: public -/
 @[rust_loop]
 def room.first_fit_loop
@@ -2027,7 +2030,7 @@ def room.first_fit_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::room::first_fit]:
-    Source: 'crates/addrspace/src/room.rs', lines 183:0-205:1
+    Source: 'crates/addrspace/src/room.rs', lines 188:0-210:1
     Visibility: public -/
 @[reducible]
 def room.first_fit
@@ -2038,7 +2041,7 @@ def room.first_fit
   room.first_fit_loop IndexITupleInst free len align «from» none true
 
 /-- [fwe_addrspace::room::take]:
-    Source: 'crates/addrspace/src/room.rs', lines 210:0-228:1
+    Source: 'crates/addrspace/src/room.rs', lines 215:0-233:1
     Visibility: public -/
 def room.take
   {I : Type _} (IndexITupleInst : Index I Unit) (free : I) (hint : Std.U64)
@@ -2066,35 +2069,35 @@ def room.take
     ok (found, free1)
 
 /-- [fwe_addrspace::room::{impl core::clone::Clone for fwe_addrspace::room::Unmap}::clone]:
-    Source: 'crates/addrspace/src/room.rs', lines 233:9-233:14
+    Source: 'crates/addrspace/src/room.rs', lines 238:9-238:14
     Visibility: public -/
 def room.Unmap.Insts.CoreCloneClone.clone
   (self : room.Unmap) : Result room.Unmap := do
   ok self
 
 /-- Trait implementation: [fwe_addrspace::room::{impl core::clone::Clone for fwe_addrspace::room::Unmap}]
-    Source: 'crates/addrspace/src/room.rs', lines 233:9-233:14 -/
+    Source: 'crates/addrspace/src/room.rs', lines 238:9-238:14 -/
 @[reducible]
 def room.Unmap.Insts.CoreCloneClone : core.clone.Clone room.Unmap := {
   clone := room.Unmap.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [fwe_addrspace::room::{impl core::marker::Copy for fwe_addrspace::room::Unmap}]
-    Source: 'crates/addrspace/src/room.rs', lines 233:16-233:20 -/
+    Source: 'crates/addrspace/src/room.rs', lines 238:16-238:20 -/
 @[reducible]
 def room.Unmap.Insts.CoreMarkerCopy : core.marker.Copy room.Unmap := {
   cloneInst := room.Unmap.Insts.CoreCloneClone
 }
 
 /-- [fwe_addrspace::room::some]:
-    Source: 'crates/addrspace/src/room.rs', lines 240:0-242:1
+    Source: 'crates/addrspace/src/room.rs', lines 245:0-247:1
     Visibility: public -/
 def room.some (part : (Std.U64 × Std.U64)) : Result Bool := do
   let (i, i1) := part
   ok (i < i1)
 
 /-- [fwe_addrspace::room::split_unmap]:
-    Source: 'crates/addrspace/src/room.rs', lines 247:0-286:1
+    Source: 'crates/addrspace/src/room.rs', lines 252:0-291:1
     Visibility: public -/
 def room.split_unmap
   (host : Std.U64) («end» : Std.U64) (floor : Std.U64) (ceiling : Std.U64) :
