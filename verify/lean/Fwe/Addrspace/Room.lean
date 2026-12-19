@@ -700,4 +700,49 @@ theorem note_free_outside_window (L : Lawful inst) (free : I) (hap : Apart (L.ab
   · exact hout p h
   · exact hrange p h₁ h₂
 
+/-! ## Letting a range go -/
+
+theorem mx_facts (a b : Std.U64) :
+    a.val ≤ (mx a b).val ∧ b.val ≤ (mx a b).val ∧ ((mx a b).val = a.val ∨ (mx a b).val = b.val) := by
+  rw [mx_val]; split <;> omega
+
+theorem mn_facts (a b : Std.U64) :
+    (mn a b).val ≤ a.val ∧ (mn a b).val ≤ b.val ∧ ((mn a b).val = a.val ∨ (mn a b).val = b.val) := by
+  rw [mn_val]; split <;> omega
+
+/-- Page `p` is in the part `q`. -/
+def InPart (q : Std.U64 × Std.U64) (p : Nat) : Prop := q.1.val ≤ p ∧ p < q.2.val
+
+/-- `split_unmap`'s parts cover `[host, end)` and nothing else; those that
+go back to the room are inside `[floor, ceiling)` and outside the host's
+window, and the rest is not of the room. -/
+theorem split_unmap_spec (host «end» floor ceiling : Std.U64) :
+    ∃ u, room.split_unmap host «end» floor ceiling = ok u ∧ ∀ p,
+      ((host.val ≤ p ∧ p < «end».val) ↔ ∃ q ∈ u.room.val ++ u.rest.val, InPart q p) ∧
+      (∀ q ∈ u.room.val, InPart q p →
+        floor.val ≤ p ∧ p < ceiling.val ∧ (p < room.TOP.val ∨ room.HOST_END.val ≤ p)) ∧
+      (∀ q ∈ u.rest.val, InPart q p →
+        ¬ (floor.val ≤ p ∧ p < ceiling.val ∧ (p < room.TOP.val ∨ room.HOST_END.val ≤ p))) := by
+  have hT : room.TOP.val = 1103806595072 := by unfold room.TOP; rfl
+  have hH : room.HOST_END.val = 4398046527488 := by unfold room.HOST_END; rfl
+  obtain ⟨l₁, l₂, l₃⟩ := mx_facts host floor
+  obtain ⟨h₁, h₂, h₃⟩ := mn_facts «end» ceiling
+  obtain ⟨t₁, t₂, t₃⟩ := mn_facts (mn «end» ceiling) room.TOP
+  obtain ⟨e₁, e₂, e₃⟩ := mx_facts (mx host floor) room.HOST_END
+  unfold room.split_unmap
+  simp only [max_eq, min_eq, room.some, bind_ok]
+  generalize mx host floor = lo at *
+  generalize mn «end» ceiling = hi at *
+  generalize mn hi room.TOP = i at *
+  generalize mx lo room.HOST_END = i₁ at *
+  rw [hT] at t₂
+  rw [hH] at e₂
+  split_ifs <;> simp only [WP.spec_ok, exists_eq_left', true_and, ok.injEq, exists_eq_left] <;>
+    (intro p
+     simp only [Array.make_val, List.cons_append, List.nil_append, List.mem_cons,
+       List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq, exists_eq_or_imp, exists_eq_left,
+       InPart, hT, hH] at *
+     simp only [UScalar.lt_equiv, UScalar.le_equiv, gt_iff_lt, decide_eq_true_eq] at *
+     refine ⟨?_, ?_, ?_⟩ <;> simp only [UScalar.val_zero] at * <;> omega)
+
 end fwe_addrspace
