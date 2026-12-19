@@ -161,11 +161,14 @@ theorem cut_spec (A : Valued inst L) (m : I) (addr : Std.U64) (hap : Apart (L.ab
       (∀ p w, Maps A (L.abs m') p w ↔ Maps A (L.abs m) p w) ∧
       (∀ s e, Holds (L.abs m') s e → s < addr.val → e ≤ addr.val) ∧
       (∀ s e, Holds (L.abs m') s e → addr.val ≤ s → Holds (L.abs m) s e ∨ s = addr.val) ∧
-      (∀ s e, Holds (L.abs m') s e → s < addr.val → ∃ e', Holds (L.abs m) s e' ∧ e ≤ e') := by
+      (∀ s e, Holds (L.abs m') s e → s < addr.val → ∃ e', Holds (L.abs m) s e' ∧ e ≤ e') ∧
+      (L.abs m' = L.abs m ∨ ∃ s e v, L.abs m s = some (e, v) ∧ s < addr.val ∧ addr.val < e ∧
+        L.abs m' = Function.update (Function.update (L.abs m) s (some (addr.val, v))) addr.val
+          (some (e, A.atV v (addr.val - s)))) := by
   obtain ⟨r, hr, hrs⟩ := below_spec L m addr
   rcases r with _ | ⟨s, e⟩
   · simp only [StrictBelowIs] at hrs
-    refine ⟨m, by unfold regions.cut; simp [hr], hap, fun p w => Iff.rfl, ?_, ?_, ?_⟩
+    refine ⟨m, by unfold regions.cut; simp [hr], hap, fun p w => Iff.rfl, ?_, ?_, ?_, Or.inl rfl⟩
     · intro k ek hk hks
       exact absurd hk (not_holds_of_none (hrs k hks))
     · intro k ek hk _
@@ -194,7 +197,8 @@ theorem cut_spec (A : Valued inst L) (m : I) (addr : Std.U64) (hap : Apart (L.ab
           Function.update (Function.update (L.abs m) s.val (some (addr.val, v))) addr.val
             (some (e.val, A.atV v (addr.val - s.val))) := by
         rw [hput, hset, hval, hiv]
-      refine ⟨L.put (L.setEnd m s addr) addr e (A.valueAt m s i), ?_, ?_, ?_, ?_, ?_, ?_⟩
+      refine ⟨L.put (L.setEnd m s addr) addr e (A.valueAt m s i), ?_, ?_, ?_, ?_, ?_, ?_,
+        Or.inr ⟨s.val, e.val, v, hv, hsa, hea, habs⟩⟩
       · unfold regions.cut
         simp [hr, hea, hi, A.valueAt_eq, L.setEnd_eq, L.put_eq]
       · rw [habs]
@@ -248,7 +252,8 @@ theorem cut_spec (A : Valued inst L) (m : I) (addr : Std.U64) (hap : Apart (L.ab
             subst hks
             exact ⟨e.val, hH, by omega⟩
           · exact ⟨ek, hk'', le_refl _⟩
-    · refine ⟨m, by unfold regions.cut; simp [hr, hea], hap, fun p w => Iff.rfl, ?_, ?_, ?_⟩
+    · refine ⟨m, by unfold regions.cut; simp [hr, hea], hap, fun p w => Iff.rfl, ?_, ?_, ?_,
+        Or.inl rfl⟩
       · intro k ek hk hka
         rcases Nat.lt_trichotomy k s.val with h | h | h
         · have := hap.2 k ek s.val e.val hk hH h
@@ -619,8 +624,8 @@ theorem clear_spec (A : Valued inst L) (m : I) (start «end» : Std.U64) (hap : 
                 exact Or.inl (sub_update_none _ _ k ek hk)
       · -- The range starts before `s`: cut at both ends, and every
         -- mapping that starts in it removed.
-        obtain ⟨m₁, hc₁, hap₁, hmaps₁, hbel₁, habove₁, hshr₁⟩ := cut_spec A m start hap
-        obtain ⟨m₂, hc₂, hap₂, hmaps₂, hbel₂, habove₂, hshr₂⟩ := cut_spec A m₁ «end» hap₁
+        obtain ⟨m₁, hc₁, hap₁, hmaps₁, hbel₁, habove₁, hshr₁, -⟩ := cut_spec A m start hap
+        obtain ⟨m₂, hc₂, hap₂, hmaps₂, hbel₂, habove₂, hshr₂, -⟩ := cut_spec A m₁ «end» hap₁
         obtain ⟨m₃, hrem, habs₃⟩ := remove_from_loop_spec (L := L) start «end»
           (cnt (L.abs m₂) start.val «end».val + 1) m₂ (by omega)
         -- No mapping of the second cut reaches past `start` from below it.
@@ -684,5 +689,696 @@ theorem clear_spec (A : Valued inst L) (m : I) (start «end» : Std.U64) (hap : 
         have := holds_unique hk hH
         omega
       · exact absurd hk (not_holds_of_none (hgap k h hke))
+
+/-! ## `insert` -/
+
+/-- `joined_before`'s start, if any, is of a mapping that ends at `start`
+and that `value` continues. -/
+theorem joined_before_spec (A : Valued inst L) (m : I) (start : Std.U64) (value : V) :
+    ∃ r, regions.joined_before inst m start value = ok r ∧
+      ∀ ps, r = some ps → ps.val < start.val ∧
+        ∃ vps, L.abs m ps.val = some (start.val, vps) ∧ value = A.atV vps (start.val - ps.val) := by
+  obtain ⟨r, hr, hrs⟩ := below_spec L m start
+  rcases r with _ | ⟨ps, pe⟩
+  · exact ⟨none, by unfold regions.joined_before; simp [hr], by simp⟩
+  · simp only [StrictBelowIs] at hrs
+    obtain ⟨hps, ⟨v, hv⟩, -⟩ := hrs
+    by_cases hpe : pe = start
+    · subst hpe
+      obtain ⟨i, hi, hiv⟩ := sub_ok pe ps (by omega)
+      have hc := A.cont_iff m ps i value pe.val v hv
+      cases hb : A.cont m ps i value
+      · exact ⟨none, by unfold regions.joined_before; simp [hr, hi, A.cont_eq, hb], by simp⟩
+      · refine ⟨some ps, by unfold regions.joined_before; simp [hr, hi, A.cont_eq, hb], ?_⟩
+        intro ps' h
+        simp at h
+        subst h
+        rw [hiv] at hc
+        exact ⟨hps, v, hv, hc.mp hb⟩
+    · exact ⟨none, by unfold regions.joined_before; simp [hr, hpe], by simp⟩
+
+/-- `joined_after`'s end, if any, is of a mapping that starts at `end` and
+continues `value` (mapped from `start`). -/
+theorem joined_after_spec (A : Valued inst L) (m : I) (start «end» : Std.U64) (value : V)
+    (hle : start.val ≤ «end».val) :
+    ∃ r, regions.joined_after inst m start «end» value = ok r ∧
+      ∀ ne, r = some ne → ∃ vn, L.abs m «end».val = some (ne.val, vn) ∧
+        vn = A.atV value («end».val - start.val) := by
+  have ha := L.findAbove_is m «end»
+  rcases hA : L.findAbove m «end» with _ | ⟨ns, ne⟩
+  · exact ⟨none, by unfold regions.joined_after; simp [L.findAbove_eq, hA], by simp⟩
+  · rw [hA] at ha
+    simp only [AboveIs] at ha
+    obtain ⟨-, ⟨v, hv⟩, -⟩ := ha
+    by_cases hns : ns = «end»
+    · subst hns
+      obtain ⟨i, hi, hiv⟩ := sub_ok ns start hle
+      have hc := A.contFrom_iff m value i ns ne.val v hv
+      cases hb : A.contFrom m value i ns
+      · exact ⟨none, by unfold regions.joined_after; simp [L.findAbove_eq, hA, hi, A.contFrom_eq, hb],
+          by simp⟩
+      · refine ⟨some ne, by unfold regions.joined_after; simp [L.findAbove_eq, hA, hi, A.contFrom_eq, hb],
+          ?_⟩
+        intro ne' h
+        simp at h
+        subst h
+        rw [hiv] at hc
+        exact ⟨v, hv, hc.mp hb⟩
+    · exact ⟨none, by unfold regions.joined_after; simp [L.findAbove_eq, hA, hns], by simp⟩
+
+/-- `insert` of a range that is not empty maps exactly it, each page with
+`value` seen from it, leaves every other page as it was, and keeps the
+mappings apart. -/
+theorem insert_spec (A : Valued inst L) (m : I) (start «end» : Std.U64) (value : V)
+    (hap : Apart (L.abs m)) (hlt : start.val < «end».val) :
+    ∃ m', regions.insert inst m start «end» value = ok m' ∧ Apart (L.abs m') ∧
+      ∀ p w, Maps A (L.abs m') p w ↔
+        (start.val ≤ p ∧ p < «end».val ∧ w = A.atV value (p - start.val)) ∨
+          (¬ (start.val ≤ p ∧ p < «end».val) ∧ Maps A (L.abs m) p w) := by
+  have hne : ¬ «end».val ≤ start.val := by omega
+  obtain ⟨m₁, hc, hap₁, hmaps₁, hnone₁, hbel₁, -⟩ := clear_spec A m start «end» hap hlt
+  -- What the stages after `clear` keep, for the entries `g` they leave
+  -- before the last edit, ending the new mapping at `last`.
+  have stage : ∀ (g : Nat → Option (Nat × V)) (last : Nat),
+      «end».val ≤ last → Apart g →
+      (∀ k, start.val ≤ k → k < last → g k = none) →
+      (∀ k e, Holds g k e → k < start.val → e ≤ start.val) →
+      (∀ k e, Holds g k e → start.val < k → last ≤ k) →
+      (∀ p w, (Maps A g p w ∨ (start.val ≤ p ∧ p < last ∧ w = A.atV value (p - start.val))) ↔
+        (Maps A (L.abs m₁) p w ∨
+          (start.val ≤ p ∧ p < «end».val ∧ w = A.atV value (p - start.val)))) →
+      ∀ f', ((f' = Function.update g start.val (some (last, value))) ∨
+        (∃ ps vps, ps < start.val ∧ g ps = some (start.val, vps) ∧
+          value = A.atV vps (start.val - ps) ∧ f' = Function.update g ps (some (last, vps)))) →
+      Apart f' ∧ ∀ p w, Maps A f' p w ↔
+        (start.val ≤ p ∧ p < «end».val ∧ w = A.atV value (p - start.val)) ∨
+          (¬ (start.val ≤ p ∧ p < «end».val) ∧ Maps A (L.abs m) p w) := by
+    intro g last hlast hapg hnoneg hbelg habovg hmapsg f' hf'
+    -- First: what `f'` maps, as `g` and the new mapping.
+    have hfirst : Apart f' ∧ ∀ p w, Maps A f' p w ↔
+        Maps A g p w ∨ (start.val ≤ p ∧ p < last ∧ w = A.atV value (p - start.val)) := by
+      rcases hf' with rfl | ⟨ps, vps, hps, hg, hval, rfl⟩
+      · refine ⟨apart_put value hapg (by omega) hbelg habovg, ?_⟩
+        intro p w
+        exact maps_put_fresh A value (hnoneg _ (le_refl _) (by omega)) p w
+      · have hH : Holds g ps start.val := ⟨vps, hg⟩
+        refine ⟨?_, ?_⟩
+        · rw [show Function.update g ps (some (last, vps)) =
+              Function.update (Function.update g ps none) ps (some (last, vps)) from shrink_eq]
+          refine apart_put vps (apart_sub (sub_update_none _ _) hapg) (by omega) ?_ ?_
+          · intro k ek hk hks
+            exact hapg.2 k ek ps start.val (sub_update_none _ _ k ek hk) hH hks
+          · intro k ek hk hks
+            have hk' := sub_update_none _ _ k ek hk
+            have hstart := hapg.2 ps start.val k ek hH hk' hks
+            rcases Nat.lt_or_ge start.val k with h | h
+            · exact habovg k ek hk' h
+            · have : k = start.val := by omega
+              subst this
+              exact absurd hk' (not_holds_of_none (hnoneg _ (le_refl _) (by omega)))
+        · intro p w
+          rw [shrink_eq, maps_put_fresh A vps (by simp) p w, maps_remove A hg p w]
+          constructor
+          · rintro (h | ⟨h₁, h₂, hw⟩)
+            · exact Or.inl (Or.inl h)
+            · by_cases hp : p < start.val
+              · exact Or.inl (Or.inr ⟨h₁, hp, hw⟩)
+              · refine Or.inr ⟨by omega, h₂, ?_⟩
+                rw [hw, hval, A.at_at]
+                congr 1
+                omega
+          · rintro ((h | ⟨h₁, h₂, hw⟩) | ⟨h₁, h₂, hw⟩)
+            · exact Or.inl h
+            · exact Or.inr ⟨h₁, by omega, hw⟩
+            · refine Or.inr ⟨by omega, h₂, ?_⟩
+              rw [hw, hval, A.at_at]
+              congr 1
+              omega
+    refine ⟨hfirst.1, ?_⟩
+    intro p w
+    rw [hfirst.2 p w, hmapsg p w, hmaps₁ p w]
+    constructor
+    · rintro (⟨h, hp⟩ | h)
+      · exact Or.inr ⟨hp, h⟩
+      · exact Or.inl h
+    · rintro (h | ⟨hp, h⟩)
+      · exact Or.inr h
+      · exact Or.inl ⟨h, hp⟩
+  -- The entries `clear` left: none from `start` to `end`.
+  have habove₁ : ∀ k e, Holds (L.abs m₁) k e → start.val < k → «end».val ≤ k := by
+    intro k e hk hks
+    by_contra h
+    exact not_holds_of_none (hnone₁ k (by omega) (by omega)) hk
+  obtain ⟨rb, hrb, hrbp⟩ := joined_before_spec A m₁ start value
+  obtain ⟨ra, hra, hrap⟩ := joined_after_spec A m₁ start «end» value (by omega)
+  -- The last edit, given what the stages before leave (`m₂`, `g`, the
+  -- new mapping's end `last'`).
+  have finish : ∀ (m₂ : I) (last' : Std.U64) (g : Nat → Option (Nat × V)),
+      L.abs m₂ = g → «end».val ≤ last'.val → Apart g →
+      (∀ k, start.val ≤ k → k < last'.val → g k = none) →
+      (∀ k e, Holds g k e → k < start.val → e ≤ start.val) →
+      (∀ k e, Holds g k e → start.val < k → last'.val ≤ k) →
+      (∀ p w, (Maps A g p w ∨ (start.val ≤ p ∧ p < last'.val ∧ w = A.atV value (p - start.val))) ↔
+        (Maps A (L.abs m₁) p w ∨
+          (start.val ≤ p ∧ p < «end».val ∧ w = A.atV value (p - start.val)))) →
+      (∀ k, k < start.val → g k = L.abs m₁ k) →
+      (∀ m', (rb = none ∧ m' = L.put m₂ start last' value) ∨
+          (∃ ps, rb = some ps ∧ m' = L.setEnd m₂ ps last') →
+        Apart (L.abs m') ∧ ∀ p w, Maps A (L.abs m') p w ↔
+          (start.val ≤ p ∧ p < «end».val ∧ w = A.atV value (p - start.val)) ∨
+            (¬ (start.val ≤ p ∧ p < «end».val) ∧ Maps A (L.abs m) p w)) := by
+    intro m₂ last' g habs₂ hle hapg hnoneg hbelg habovg hmapsg hlow m' hm'
+    rcases hm' with ⟨-, rfl⟩ | ⟨ps, hps, rfl⟩
+    · exact stage g last'.val hle hapg hnoneg hbelg habovg hmapsg _
+        (Or.inl (by rw [L.put_abs, habs₂]))
+    · obtain ⟨hps', vps, hvps, hval⟩ := hrbp ps hps
+      have hg : g ps.val = some (start.val, vps) := by rw [hlow _ hps']; exact hvps
+      exact stage g last'.val hle hapg hnoneg hbelg habovg hmapsg _
+        (Or.inr ⟨ps.val, vps, hps', hg, hval, by
+          rw [L.setEnd_abs, habs₂, hg]
+          simp⟩)
+  rcases ra with _ | ne
+  · -- Nothing after to merge with: the new mapping ends at `end`.
+    have facts := finish m₁ «end» (L.abs m₁) rfl (le_refl _) hap₁ hnone₁ hbel₁ habove₁
+      (fun p w => Iff.rfl) (fun k _ => rfl)
+    rcases rb with _ | ps
+    · exact ⟨L.put m₁ start «end» value,
+        by unfold regions.insert; simp [hne, hc, hrb, hra, L.put_eq],
+        facts _ (Or.inl ⟨rfl, rfl⟩)⟩
+    · exact ⟨L.setEnd m₁ ps «end»,
+        by unfold regions.insert; simp [hne, hc, hrb, hra, L.setEnd_eq],
+        facts _ (Or.inr ⟨ps, rfl, rfl⟩)⟩
+  · -- The mapping at `end` continues it: merged, the new one ends at
+    -- its end.
+    obtain ⟨vn, hvn, hval⟩ := hrap ne rfl
+    have hH : Holds (L.abs m₁) «end».val ne.val := ⟨vn, hvn⟩
+    have hen := hap₁.1 _ _ hH
+    have hdel := L.del_abs m₁ «end»
+    have facts := finish (L.del m₁ «end») ne (Function.update (L.abs m₁) «end».val none) hdel
+      (by omega) (apart_sub (sub_update_none _ _) hap₁)
+      (by
+        intro k hk₁ hk₂
+        by_cases hke : k = «end».val
+        · subst hke; simp
+        · rw [Function.update_of_ne hke]
+          by_cases hk : k < «end».val
+          · exact hnone₁ k hk₁ hk
+          · by_contra hc'
+            obtain ⟨⟨ek, v'⟩, hv'⟩ := Option.ne_none_iff_exists'.mp hc'
+            have := hap₁.2 «end».val ne.val k ek hH ⟨v', hv'⟩ (by omega)
+            omega)
+      (fun k e hk hks => hbel₁ k e (sub_update_none _ _ k e hk) hks)
+      (by
+        intro k ek hk hks
+        have hk' := sub_update_none _ _ k ek hk
+        have hke : k ≠ «end».val := by
+          intro h; subst h; exact absurd hk (not_holds_of_none (by simp))
+        have := habove₁ k ek hk' hks
+        exact hap₁.2 «end».val ne.val k ek hH hk' (by omega))
+      (by
+        intro p w
+        rw [maps_remove A hvn p w]
+        constructor
+        · rintro (h | ⟨h₁, h₂, hw⟩)
+          · exact Or.inl (Or.inl h)
+          · by_cases hp : p < «end».val
+            · exact Or.inr ⟨h₁, hp, hw⟩
+            · refine Or.inl (Or.inr ⟨by omega, h₂, ?_⟩)
+              rw [hw, hval, A.at_at]
+              congr 1
+              omega
+        · rintro ((h | ⟨h₁, h₂, hw⟩) | ⟨h₁, h₂, hw⟩)
+          · exact Or.inl h
+          · refine Or.inr ⟨by omega, h₂, ?_⟩
+            rw [hw, hval, A.at_at]
+            congr 1
+            omega
+          · exact Or.inr ⟨h₁, by omega, hw⟩)
+      (fun k hk => by rw [Function.update_of_ne (by omega)])
+    rcases rb with _ | ps
+    · exact ⟨L.put (L.del m₁ «end») start ne value,
+        by unfold regions.insert; simp [hne, hc, hrb, hra, L.del_eq, L.put_eq],
+        facts _ (Or.inl ⟨rfl, rfl⟩)⟩
+    · exact ⟨L.setEnd (L.del m₁ «end») ps ne,
+        by unfold regions.insert; simp [hne, hc, hrb, hra, L.del_eq, L.setEnd_eq],
+        facts _ (Or.inr ⟨ps, rfl, rfl⟩)⟩
+
+/-! ## `update` -/
+
+/-- Where a page's mapping is after a cut at `addr`: from `addr` if it
+held the page across `addr`, else from where it was, with its value seen
+from its new start. -/
+theorem cut_entry (A : Valued inst L) {f f' : Nat → Option (Nat × V)} {addr : Nat}
+    (hap : Apart f) (hnc : ∀ s e, Holds f' s e → s < addr → e ≤ addr)
+    (hf' : f' = f ∨ ∃ s e v, f s = some (e, v) ∧ s < addr ∧ addr < e ∧
+      f' = Function.update (Function.update f s (some (addr, v))) addr
+        (some (e, A.atV v (addr - s))))
+    {p k e : Nat} {v : V} (hk : f k = some (e, v)) (hp : k ≤ p ∧ p < e) :
+    ∃ e', f' (if k < addr ∧ addr ≤ p then addr else k) =
+        some (e', A.atV v ((if k < addr ∧ addr ≤ p then addr else k) - k)) ∧
+      (if k < addr ∧ addr ≤ p then addr else k) ≤ p ∧ p < e' := by
+  rcases hf' with rfl | ⟨s, es, vs, hs, hsa, hae, rfl⟩
+  · by_cases hc : k < addr ∧ addr ≤ p
+    · have := hnc k e ⟨v, hk⟩ hc.1
+      omega
+    · simp only [hc, if_false, Nat.sub_self, A.at_zero]
+      exact ⟨e, hk, hp.1, hp.2⟩
+  · have hfa : f addr = none := by
+      by_contra hc
+      obtain ⟨⟨ea, va⟩, hva⟩ := Option.ne_none_iff_exists'.mp hc
+      have := hap.2 s es addr ea ⟨vs, hs⟩ ⟨va, hva⟩ hsa
+      omega
+    have hka : k ≠ addr := by
+      intro h; subst h; rw [hfa] at hk; cases hk
+    by_cases hks : k = s
+    · subst hks
+      rw [hs] at hk
+      simp at hk
+      obtain ⟨he, hv⟩ := hk
+      subst he
+      subst hv
+      by_cases hc : k < addr ∧ addr ≤ p
+      · simp only [hc, and_self, if_true]
+        exact ⟨es, by simp, hc.2, hp.2⟩
+      · have hpa : p < addr := by omega
+        simp only [hc, if_false, Nat.sub_self, A.at_zero]
+        refine ⟨addr, ?_, hp.1, hpa⟩
+        rw [Function.update_of_ne hka]
+        simp
+    · have hc : ¬ (k < addr ∧ addr ≤ p) := by
+        rintro ⟨h₁, h₂⟩
+        have := entry_unique (p := addr) hap ⟨v, hk⟩ ⟨vs, hs⟩ ⟨by omega, by omega⟩ ⟨by omega, hae⟩
+        exact hks this
+      simp only [hc, if_false, Nat.sub_self, A.at_zero]
+      refine ⟨e, ?_, hp.1, hp.2⟩
+      rw [Function.update_of_ne hka, Function.update_of_ne hks]
+      exact hk
+
+/-- What `update` makes of a mapping, at the index's laws. -/
+structure EditLaw {F : Type} (EditInst : Edit F V) (fe : F) where
+  editF : V → V
+  edit_eq : ∀ v, EditInst.edit fe v = ok (editF v)
+
+/-- The mappings with the ones that start in `[a, b)` edited. -/
+def edited (g : V → V) (f : Nat → Option (Nat × V)) (a b : Nat) : Nat → Option (Nat × V) :=
+  fun k => if a ≤ k ∧ k < b then (f k).map (fun x => (x.1, g x.2)) else f k
+
+theorem update_loop_false {F : Type} (EditInst : Edit F V) (m : I) («end» : Std.U64) (fe : F)
+    (a : Std.U64) : regions.update_loop inst EditInst m «end» fe a false = ok m := by
+  unfold regions.update_loop
+  simp
+
+theorem update_loop_spec (A : Valued inst L) {F : Type} (EditInst : Edit F V) (fe : F)
+    (E : EditLaw EditInst fe) («end» : Std.U64) :
+    ∀ (n : Nat) (m : I) (a : Std.U64), 2 ^ 64 - a.val < n → Apart (L.abs m) →
+    ∃ m', regions.update_loop inst EditInst m «end» fe a true = ok m' ∧
+      L.abs m' = edited E.editF (L.abs m) a.val «end».val := by
+  intro n
+  induction n with
+  | zero => intro m a h; exact absurd h (Nat.not_lt_zero _)
+  | succ n ih =>
+    intro m a hn hap
+    have ha := L.findAbove_is m a
+    have stop : (∀ k, a.val ≤ k → k < «end».val → L.abs m k = none) →
+        L.abs m = edited E.editF (L.abs m) a.val «end».val := by
+      intro hnone
+      funext k
+      unfold edited
+      split
+      · rename_i hk
+        rw [hnone k hk.1 hk.2]
+        rfl
+      · rfl
+    rcases hA : L.findAbove m a with _ | ⟨k, e⟩
+    · rw [hA] at ha
+      simp only [AboveIs] at ha
+      refine ⟨m, ?_, stop (fun j hj _ => ha j hj)⟩
+      unfold regions.update_loop
+      simp [L.findAbove_eq, hA, update_loop_false]
+    · rw [hA] at ha
+      simp only [AboveIs] at ha
+      obtain ⟨hak, ⟨v, hv⟩, hgap⟩ := ha
+      have hH : Holds (L.abs m) k.val e.val := ⟨v, hv⟩
+      have hke := hap.1 _ _ hH
+      by_cases hkend : k.val < «end».val
+      · have hval : A.valueAt m k 0#u64 = v := by
+          rw [A.valueAt_is m k 0#u64 e.val v hv]
+          simp [A.at_zero]
+        have hput := L.put_abs m k e (E.editF v)
+        have hap₁ : Apart (L.abs (L.put m k e (E.editF v))) := by
+          rw [hput, shrink_eq]
+          refine apart_put _ (apart_sub (sub_update_none _ _) hap) hke ?_ ?_
+          · intro j ej hj hjk
+            exact hap.2 j ej k.val e.val (sub_update_none _ _ j ej hj) hH hjk
+          · intro j ej hj hjk
+            exact hap.2 k.val e.val j ej hH (sub_update_none _ _ j ej hj) hjk
+        obtain ⟨m', heq, habs⟩ := ih (L.put m k e (E.editF v)) e (by omega) hap₁
+        refine ⟨m', ?_, ?_⟩
+        · rw [← heq]
+          conv_lhs => unfold regions.update_loop
+          simp [L.findAbove_eq, hA, hkend, A.valueAt_eq, hval, E.edit_eq, L.put_eq]
+        · rw [habs, hput]
+          funext j
+          unfold edited
+          by_cases hjk : j = k.val
+          · subst hjk
+            simp [hak, hkend, hv, show ¬ (e.val ≤ k.val) by omega]
+          · rw [Function.update_of_ne hjk]
+            by_cases hj₁ : a.val ≤ j ∧ j < «end».val
+            · by_cases hj₂ : e.val ≤ j ∧ j < «end».val
+              · simp [hj₁, hj₂]
+              · -- Between `a` and `e`, but not `k`: no mapping starts there.
+                have hnone : L.abs m j = none := by
+                  rcases Nat.lt_or_gt_of_ne hjk with h | h
+                  · exact hgap j hj₁.1 h
+                  · by_contra hc
+                    obtain ⟨⟨ej, vj⟩, hvj⟩ := Option.ne_none_iff_exists'.mp hc
+                    have := hap.2 k.val e.val j ej hH ⟨vj, hvj⟩ h
+                    omega
+                simp [hj₁, hj₂, hnone]
+            · have hj₂ : ¬ (e.val ≤ j ∧ j < «end».val) := by omega
+              simp [hj₁, hj₂]
+      · refine ⟨m, ?_, stop (fun j hj hje => hgap j hj (by omega))⟩
+        unfold regions.update_loop
+        simp [L.findAbove_eq, hA, hkend, update_loop_false]
+
+/-- An edited entry holds what it held. -/
+theorem holds_edited {g : V → V} {f : Nat → Option (Nat × V)} {a b k e : Nat}
+    (h : Holds (edited g f a b) k e) : Holds f k e := by
+  obtain ⟨v, hv⟩ := h
+  unfold edited at hv
+  split at hv
+  · obtain ⟨⟨e', v'⟩, h', hx⟩ := Option.map_eq_some_iff.mp hv
+    simp at hx
+    exact ⟨v', by rw [h', hx.1]⟩
+  · exact ⟨v, hv⟩
+
+/-- The step `merge_around` takes at the mapping at `cur`. -/
+theorem step_at_spec (A : Valued inst L) (m : I) (cur «end» : Std.U64) (hap : Apart (L.abs m))
+    {ec : Nat} {vc : V} (hcur : L.abs m cur.val = some (ec, vc)) :
+    ∃ st, regions.step_at inst m cur «end» = ok st ∧
+      match st with
+      | regions.Step.Stop => True
+      | regions.Step.Next ns => cur.val < ns.val ∧ (L.abs m ns.val).isSome = true
+      | regions.Step.Merge ns ne => ns.val = ec ∧
+          ∃ vn, L.abs m ns.val = some (ne.val, vn) ∧ vn = A.atV vc (ns.val - cur.val) := by
+  have hb := L.findBelow_is m cur
+  have hcH : Holds (L.abs m) cur.val ec := ⟨vc, hcur⟩
+  have hcec := hap.1 _ _ hcH
+  rcases hB : L.findBelow m cur with _ | ⟨s, ce⟩
+  · rw [hB] at hb
+    simp only [BelowIs] at hb
+    rw [hb cur.val (le_refl _)] at hcur
+    cases hcur
+  · rw [hB] at hb
+    simp only [BelowIs] at hb
+    obtain ⟨hs, hsH, hgap⟩ := hb
+    -- The entry found is the one at `cur`.
+    have hsc : s.val = cur.val := by
+      by_contra h
+      have := hgap cur.val (by omega) (le_refl _)
+      rw [this] at hcur
+      cases hcur
+    have hce : ce.val = ec := by
+      rw [hsc] at hsH
+      exact holds_unique hsH hcH
+    have ha := L.findAbove_is m ce
+    rcases hA : L.findAbove m ce with _ | ⟨ns, ne⟩
+    · exact ⟨regions.Step.Stop, by unfold regions.step_at; simp [L.findBelow_eq, hB, L.findAbove_eq, hA],
+        trivial⟩
+    · rw [hA] at ha
+      simp only [AboveIs] at ha
+      obtain ⟨hcn, ⟨vn, hvn⟩, -⟩ := ha
+      by_cases hne : «end».val < ns.val
+      · exact ⟨regions.Step.Stop,
+          by unfold regions.step_at; simp [L.findBelow_eq, hB, L.findAbove_eq, hA, hne], trivial⟩
+      · have hnext : cur.val < ns.val ∧ (L.abs m ns.val).isSome = true :=
+          ⟨by omega, by simp [hvn]⟩
+        by_cases heq : ns = ce
+        · subst heq
+          obtain ⟨i, hi, hiv⟩ := sub_ok ns cur (by omega)
+          have hj := A.joins_iff m cur i ns ec vc ne.val vn hcur hvn
+          cases hjb : A.joinsF m cur i ns
+          · exact ⟨regions.Step.Next ns,
+              by unfold regions.step_at; simp [L.findBelow_eq, hB, L.findAbove_eq, hA, hne, hi,
+                A.joins_eq, hjb], hnext⟩
+          · refine ⟨regions.Step.Merge ns ne,
+              by unfold regions.step_at; simp [L.findBelow_eq, hB, L.findAbove_eq, hA, hne, hi,
+                A.joins_eq, hjb], ?_⟩
+            rw [hiv] at hj
+            exact ⟨hce, vn, hvn, hj.mp hjb⟩
+        · exact ⟨regions.Step.Next ns,
+            by unfold regions.step_at; simp [L.findBelow_eq, hB, L.findAbove_eq, hA, hne, heq],
+            hnext⟩
+
+/-- How many entries start past `k` is fewer for a later `k` that is an
+entry's start. -/
+theorem cnt_lt_of_key {f : Nat → Option (Nat × V)} {lo lo' hi k : Nat}
+    (hk : (f k).isSome = true) (h₁ : lo ≤ k) (h₂ : k < lo') (h₃ : k < hi) :
+    cnt f lo' hi < cnt f lo hi := by
+  unfold cnt
+  apply Finset.card_lt_card
+  refine (Finset.ssubset_iff_of_subset ?_).mpr ⟨k, ?_, ?_⟩
+  · intro j hj
+    simp only [Finset.mem_filter, Finset.mem_range] at hj ⊢
+    exact ⟨hj.1, by omega, hj.2.2⟩
+  · simp only [Finset.mem_filter, Finset.mem_range]
+    exact ⟨h₃, h₁, hk⟩
+  · simp only [Finset.mem_filter, Finset.mem_range]
+    omega
+
+theorem merge_around_loop_false (m : I) («end» cur : Std.U64) :
+    regions.merge_around_loop inst m «end» cur false = ok m := by
+  unfold regions.merge_around_loop
+  simp
+
+theorem merge_around_loop_spec (A : Valued inst L) («end» : Std.U64) :
+    ∀ (n : Nat) (m : I) (cur : Std.U64), cnt (L.abs m) (cur.val + 1) (2 ^ 64) < n →
+    Apart (L.abs m) → (L.abs m cur.val).isSome = true →
+    ∃ m', regions.merge_around_loop inst m «end» cur true = ok m' ∧ Apart (L.abs m') ∧
+      ∀ p w, Maps A (L.abs m') p w ↔ Maps A (L.abs m) p w := by
+  intro n
+  induction n with
+  | zero => intro m cur h; exact absurd h (Nat.not_lt_zero _)
+  | succ n ih =>
+    intro m cur hn hap hcur
+    obtain ⟨⟨ec, vc⟩, hc⟩ := Option.isSome_iff_exists.mp hcur
+    obtain ⟨st, hst, hstp⟩ := step_at_spec A m cur «end» hap hc
+    rcases st with ⟨ns, ne⟩ | ns | _
+    · -- Merge: the mapping at `ns` joins the one at `cur`.
+      obtain ⟨hns, vn, hvn, hval⟩ := hstp
+      have hcH : Holds (L.abs m) cur.val ec := ⟨vc, hc⟩
+      have hnH : Holds (L.abs m) ns.val ne.val := ⟨vn, hvn⟩
+      have hcn := hap.1 _ _ hcH
+      have hnn := hap.1 _ _ hnH
+      have hne_cn : cur.val ≠ ns.val := by omega
+      have hdel := L.del_abs m ns
+      have hset := L.setEnd_abs (L.del m ns) cur ne
+      rw [hdel, Function.update_of_ne hne_cn, hc] at hset
+      simp only [Option.map_some] at hset
+      -- After the merge: `[cur, ne)` with `vc`, the two gone.
+      have habs : L.abs (L.setEnd (L.del m ns) cur ne) =
+          Function.update (Function.update (Function.update (L.abs m) cur.val none) ns.val none)
+            cur.val (some (ne.val, vc)) := by
+        rw [hset, Function.update_comm hne_cn, Function.update_idem]
+      have hap₁ : Apart (L.abs (L.setEnd (L.del m ns) cur ne)) := by
+        rw [habs]
+        have hsub : Sub (Function.update (Function.update (L.abs m) cur.val none) ns.val none)
+            (L.abs m) := fun k e hk =>
+          sub_update_none _ _ k e (sub_update_none _ _ k e hk)
+        refine apart_put vc (apart_sub hsub hap) (by omega) ?_ ?_
+        · intro k ek hk hkc
+          exact hap.2 k ek cur.val ec (hsub k ek hk) hcH hkc
+        · intro k ek hk hkc
+          have hk' := hsub k ek hk
+          have hkn : k ≠ ns.val := by
+            intro h; subst h; exact absurd hk (not_holds_of_none (by simp))
+          rcases Nat.lt_or_gt_of_ne hkn with h | h
+          · have := hap.2 cur.val ec k ek hcH hk' hkc
+            omega
+          · exact hap.2 ns.val ne.val k ek hnH hk' h
+      have hcnt : cnt (L.abs (L.setEnd (L.del m ns) cur ne)) (cur.val + 1) (2 ^ 64) < n := by
+        rw [habs, cnt_update_out _ _ _ _ _ (by omega)]
+        have h₁ := cnt_remove (Function.update (L.abs m) cur.val none) (cur.val + 1) (2 ^ 64) ns.val
+          (by rw [Function.update_of_ne hne_cn.symm, hvn]; rfl) (by omega) (u64_lt ns)
+        have h₂ := cnt_update_out (L.abs m) (cur.val + 1) (2 ^ 64) cur.val none (by omega)
+        omega
+      obtain ⟨m', heq, hap', hmaps'⟩ := ih (L.setEnd (L.del m ns) cur ne) cur hcnt hap₁
+        (by rw [habs]; simp)
+      refine ⟨m', ?_, hap', ?_⟩
+      · rw [← heq]
+        conv_lhs => unfold regions.merge_around_loop
+        simp [hst, L.del_eq, L.setEnd_eq]
+      · intro p w
+        rw [hmaps' p w, habs, maps_put_fresh A vc (by simp [Function.update_of_ne hne_cn]) p w,
+          maps_remove A hc p w,
+          maps_remove A (by rw [Function.update_of_ne hne_cn.symm]; exact hvn) p w]
+        rw [hval, A.at_at]
+        constructor
+        · rintro (h | ⟨h₁, h₂, hw⟩)
+          · exact Or.inl (Or.inl h)
+          · by_cases hp : p < ns.val
+            · exact Or.inr ⟨h₁, by omega, hw⟩
+            · exact Or.inl (Or.inr ⟨by omega, h₂, by rw [hw]; congr 1; omega⟩)
+        · rintro ((h | ⟨h₁, h₂, hw⟩) | ⟨h₁, h₂, hw⟩)
+          · exact Or.inl h
+          · exact Or.inr ⟨by omega, h₂, by rw [hw]; congr 1; omega⟩
+          · exact Or.inr ⟨h₁, by omega, hw⟩
+    · -- Next: on to the mapping at `ns`.
+      obtain ⟨hcn, hns⟩ := hstp
+      obtain ⟨m', heq, hap', hmaps'⟩ := ih m ns (by
+        have := cnt_lt_of_key hns (lo := cur.val + 1) (lo' := ns.val + 1) (hi := 2 ^ 64)
+          (by omega) (by omega) (u64_lt ns)
+        omega) hap hns
+      refine ⟨m', ?_, hap', hmaps'⟩
+      rw [← heq]
+      conv_lhs => unfold regions.merge_around_loop
+      simp [hst]
+    · refine ⟨m, ?_, hap, fun p w => Iff.rfl⟩
+      unfold regions.merge_around_loop
+      simp [hst, merge_around_loop_false]
+
+/-- `merge_around` keeps every page mapped as it was, and the mappings
+apart. -/
+theorem merge_around_spec (A : Valued inst L) (m : I) (start «end» : Std.U64)
+    (hap : Apart (L.abs m)) :
+    ∃ m', regions.merge_around inst m start «end» = ok m' ∧ Apart (L.abs m') ∧
+      ∀ p w, Maps A (L.abs m') p w ↔ Maps A (L.abs m) p w := by
+  obtain ⟨r, hr, hrs⟩ := below_spec L m start
+  have from_entry : ∀ s : Std.U64, (L.abs m s.val).isSome = true →
+      ∃ m', regions.merge_around_loop inst m «end» s true = ok m' ∧ Apart (L.abs m') ∧
+        ∀ p w, Maps A (L.abs m') p w ↔ Maps A (L.abs m) p w := fun s hs =>
+    merge_around_loop_spec A «end» (cnt (L.abs m) (s.val + 1) (2 ^ 64) + 1) m s (by omega) hap hs
+  rcases r with _ | ⟨s, e⟩
+  · have ha := L.findAbove_is m start
+    rcases hA : L.findAbove m start with _ | ⟨s, e⟩
+    · exact ⟨m, by unfold regions.merge_around; simp [hr, L.findAbove_eq, hA], hap,
+        fun p w => Iff.rfl⟩
+    · rw [hA] at ha
+      simp only [AboveIs] at ha
+      obtain ⟨-, ⟨v, hv⟩, -⟩ := ha
+      obtain ⟨m', heq, h⟩ := from_entry s (by simp [hv])
+      exact ⟨m', by unfold regions.merge_around; simp [hr, L.findAbove_eq, hA, heq], h⟩
+  · simp only [StrictBelowIs] at hrs
+    obtain ⟨-, ⟨v, hv⟩, -⟩ := hrs
+    obtain ⟨m', heq, h⟩ := from_entry s (by simp [hv])
+    exact ⟨m', by unfold regions.merge_around; simp [hr, heq], h⟩
+
+/-- `update` of a range that is not empty leaves every page outside it as
+it was; a page in it is mapped as before, with the edit of the mapping
+that held it, cut to start at the range if it started before. And the
+mappings stay apart. -/
+theorem update_spec (A : Valued inst L) {F : Type} (EditInst : Edit F V) (fe : F)
+    (E : EditLaw EditInst fe) (m : I) (start «end» : Std.U64) (hap : Apart (L.abs m))
+    (hlt : start.val < «end».val) :
+    ∃ m', regions.update inst EditInst m start «end» fe = ok m' ∧ Apart (L.abs m') ∧
+      ∀ p w, Maps A (L.abs m') p w ↔
+        (¬ (start.val ≤ p ∧ p < «end».val) ∧ Maps A (L.abs m) p w) ∨
+        (start.val ≤ p ∧ p < «end».val ∧ ∃ k e v, L.abs m k = some (e, v) ∧ k ≤ p ∧ p < e ∧
+          w = A.atV (E.editF (A.atV v ((if k < start.val then start.val else k) - k)))
+            (p - (if k < start.val then start.val else k))) := by
+  have hne : ¬ «end».val ≤ start.val := by omega
+  obtain ⟨m₁, hc₁, hap₁, hmaps₁, hbel₁, habove₁, hshr₁, hex₁⟩ := cut_spec A m start hap
+  obtain ⟨m₂, hc₂, hap₂, hmaps₂, hbel₂, habove₂, hshr₂, hex₂⟩ := cut_spec A m₁ «end» hap₁
+  obtain ⟨m₃, hl, habs₃⟩ := update_loop_spec A EditInst fe E «end»
+    (2 ^ 64 - start.val + 1) m₂ start (by omega) hap₂
+  -- The edit changes values only.
+  have hap₃ : Apart (L.abs m₃) := by
+    rw [habs₃]
+    exact apart_sub (fun k e h => holds_edited h) hap₂
+  obtain ⟨m₄, hm, hap₄, hmaps₄⟩ := merge_around_spec A m₃ start «end» hap₃
+  refine ⟨m₄, ?_, hap₄, ?_⟩
+  · unfold regions.update
+    simp [hne, hc₁, hc₂, hl, hm]
+  -- No mapping of `m₂` reaches `start` from below it, nor `end`.
+  have hbel₂' : ∀ k ek, Holds (L.abs m₂) k ek → k < start.val → ek ≤ start.val := by
+    intro k ek hk hks
+    obtain ⟨ek', hk', hle⟩ := hshr₂ k ek hk (by omega)
+    have := hbel₁ k ek' hk' hks
+    omega
+  -- Where a page's mapping in `m` is in `m₂`.
+  have track : ∀ p k e v, L.abs m k = some (e, v) → k ≤ p → p < e →
+      start.val ≤ p → p < «end».val →
+      ∃ e₂, L.abs m₂ (if k < start.val then start.val else k) =
+          some (e₂, A.atV v ((if k < start.val then start.val else k) - k)) ∧
+        (if k < start.val then start.val else k) ≤ p ∧ p < e₂ := by
+    intro p k e v hk h₁ h₂ hs he
+    obtain ⟨e₁, hk₁, hp₁, hp₁'⟩ := cut_entry A hap hbel₁ hex₁ hk ⟨h₁, h₂⟩
+    have hif : (if k < start.val ∧ start.val ≤ p then start.val else k) =
+        (if k < start.val then start.val else k) := by
+      by_cases hks : k < start.val <;> simp [hks, hs]
+    rw [hif] at hk₁ hp₁
+    obtain ⟨e₂, hk₂, hp₂, hp₂'⟩ := cut_entry A hap₁ hbel₂ hex₂ hk₁ ⟨hp₁, hp₁'⟩
+    have hif₂ : ∀ x : Nat, (if x < «end».val ∧ «end».val ≤ p then «end».val else x) = x := by
+      intro x; simp [show ¬ «end».val ≤ p by omega]
+    rw [hif₂, Nat.sub_self, A.at_zero] at hk₂
+    rw [hif₂] at hp₂
+    exact ⟨e₂, hk₂, hp₂, hp₂'⟩
+  intro p w
+  rw [hmaps₄ p w, habs₃]
+  by_cases hp : start.val ≤ p ∧ p < «end».val
+  · constructor
+    · rintro ⟨k₃, e₃, v₃, hk₃, h₁, h₂, hw⟩
+      -- The mapping in `m₂` that held `p`: in the range.
+      unfold edited at hk₃
+      have hk₃r : start.val ≤ k₃ ∧ k₃ < «end».val := by
+        by_contra hc
+        rw [if_neg hc] at hk₃
+        by_cases hks : k₃ < start.val
+        · have := hbel₂' k₃ e₃ ⟨v₃, hk₃⟩ hks
+          omega
+        · omega
+      rw [if_pos hk₃r] at hk₃
+      obtain ⟨⟨e₂, v₂⟩, hk₂, hx⟩ := Option.map_eq_some_iff.mp hk₃
+      simp at hx
+      obtain ⟨he, hv⟩ := hx
+      subst he
+      -- `p` was mapped in `m`, by a mapping whose cut is this one.
+      have hmapped : Maps A (L.abs m) p (A.atV v₂ (p - k₃)) :=
+        (hmaps₁ p _).mp ((hmaps₂ p _).mp ⟨k₃, e₂, v₂, hk₂, h₁, h₂, rfl⟩)
+      obtain ⟨k, e, v, hk, hk₁, hk₂', -⟩ := hmapped
+      obtain ⟨e₂', hkk, hp₁, hp₂⟩ := track p k e v hk hk₁ hk₂' hp.1 hp.2
+      have hsame := entry_unique hap₂ ⟨_, hkk⟩ ⟨v₂, hk₂⟩ ⟨hp₁, hp₂⟩ ⟨h₁, h₂⟩
+      rw [hsame, hk₂] at hkk
+      simp at hkk
+      refine Or.inr ⟨hp.1, hp.2, k, e, v, hk, hk₁, hk₂', ?_⟩
+      rw [hw, ← hv, hkk.2, hsame]
+    · rintro (⟨hp', -⟩ | ⟨-, -, k, e, v, hk, hk₁, hk₂, hw⟩)
+      · exact absurd hp hp'
+      · obtain ⟨e₂, hkk, hp₁, hp₂⟩ := track p k e v hk hk₁ hk₂ hp.1 hp.2
+        refine ⟨if k < start.val then start.val else k, e₂, _, ?_, hp₁, hp₂, hw⟩
+        unfold edited
+        have hr : start.val ≤ (if k < start.val then start.val else k) ∧
+            (if k < start.val then start.val else k) < «end».val := by
+          constructor <;> split <;> omega
+        rw [if_pos hr, hkk]
+        rfl
+  · -- Outside the range: as in `m₂`, so as in `m`.
+    have houts : ∀ k e v, k ≤ p → p < e →
+        (edited E.editF (L.abs m₂) start.val «end».val k = some (e, v) ↔
+          L.abs m₂ k = some (e, v)) := by
+      intro k e v h₁ h₂
+      unfold edited
+      split
+      · rename_i hk
+        constructor
+        · intro h
+          obtain ⟨⟨e', v'⟩, h', hx⟩ := Option.map_eq_some_iff.mp h
+          simp at hx
+          obtain ⟨he, -⟩ := hx
+          have := hbel₂ k e' ⟨v', h'⟩ hk.2
+          omega
+        · intro h
+          have := hbel₂ k e ⟨v, h⟩ hk.2
+          omega
+      · exact Iff.rfl
+    constructor
+    · rintro ⟨k, e, v, hk, h₁, h₂, hw⟩
+      exact Or.inl ⟨hp, (hmaps₁ p w).mp ((hmaps₂ p w).mp
+        ⟨k, e, v, (houts k e v h₁ h₂).mp hk, h₁, h₂, hw⟩)⟩
+    · rintro (⟨-, h⟩ | ⟨h₁, h₂, -⟩)
+      · obtain ⟨k, e, v, hk, h₁, h₂, hw⟩ := (hmaps₂ p w).mpr ((hmaps₁ p w).mpr h)
+        exact ⟨k, e, v, (houts k e v h₁ h₂).mpr hk, h₁, h₂, hw⟩
+      · exact absurd ⟨h₁, h₂⟩ hp
 
 end fwe_addrspace

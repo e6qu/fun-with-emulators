@@ -242,6 +242,44 @@ fn fits(gs: u64, ge: u64, len: u64, align: u64, top_down: bool) -> Option<u64> {
     }
 }
 
+/// One step of [`find_free`]'s walk, at `at`: the place found so far,
+/// with the gap from `at` to the next mapping (or `hi`) looked at, and
+/// where the walk goes on (none: it ends).
+fn gap_step<V, I: Index<V>>(
+    map: &I,
+    len: u64,
+    hi: u64,
+    align: u64,
+    top_down: bool,
+    at: u64,
+    found: Option<u64>,
+) -> (Option<u64>, Option<u64>) {
+    let next = map.at_or_above(at);
+    let gap_end = match next {
+        Some((s, _)) => min(s, hi),
+        None => hi,
+    };
+    let mut found = found;
+    let mut stop = false;
+    if gap_end > at
+        && let Some(s) = fits(at, gap_end, len, align, top_down)
+    {
+        found = Some(s);
+        stop = !top_down;
+    }
+    let next_at = match next {
+        Some((s, e)) => {
+            if !stop && s < hi && e < hi {
+                Some(e)
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    (found, next_at)
+}
+
 /// The lowest (or, with `top_down`, highest) start of `len` free bytes
 /// inside `[lo, hi)`, aligned to `align` (not 0).
 pub fn find_free<V, I: Index<V>>(
@@ -266,27 +304,10 @@ pub fn find_free<V, I: Index<V>>(
     let mut found = None;
     let mut more = at < hi;
     while more {
-        let next = map.at_or_above(at);
-        let gap_end = match next {
-            Some((s, _)) => min(s, hi),
-            None => hi,
-        };
-        if gap_end > at
-            && let Some(s) = fits(at, gap_end, len, align, top_down)
-        {
-            found = Some(s);
-            if !top_down {
-                more = false;
-            }
-        }
+        let (f, next) = gap_step(map, len, hi, align, top_down, at, found);
+        found = f;
         match next {
-            Some((s, e)) => {
-                if s < hi && e < hi {
-                    at = e;
-                } else {
-                    more = false;
-                }
-            }
+            Some(e) => at = e,
             None => more = false,
         }
     }
