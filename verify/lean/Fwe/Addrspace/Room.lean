@@ -108,9 +108,11 @@ theorem note_free_loop_spec (L : Lawful inst) (lo : Std.U64) :
 `u64::MAX`) reaches into the host's window `[TOP, HOST_END)`. -/
 theorem in_window_spec (host len : Std.U64) :
     ∃ b, room.in_window host len = ok b ∧
-      (b = true ↔ host.val < room.HOST_END.val ∧
-        room.TOP.val < min (host.val + len.val) (2 ^ 64 - 1)) := by
-  obtain ⟨i, hi, hiv⟩ := sub_ok core.num.U64.MAX len (by rw [U64_MAX_val]; have := u64_lt len; omega)
+      (b = true ↔ host.val < room.HOST_END.val ∧ room.TOP.val < host.val + len.val ∧
+        room.TOP.val < (2 ^ 64 - 1 : Nat)) := by
+  have hlen := u64_lt len
+  have hT : room.TOP.val = 1103806595072 := by unfold room.TOP; decide
+  obtain ⟨i, hi, hiv⟩ := sub_ok core.num.U64.MAX len (by rw [U64_MAX_val]; omega)
   rw [U64_MAX_val] at hiv
   unfold room.in_window
   by_cases hs : i.val < host.val
@@ -127,7 +129,7 @@ theorem in_window_spec (host len : Std.U64) :
       · intro h; cases h
       · intro h; exact absurd h.1 hh
   · have hs' : ¬ host > i := fun h => hs ((UScalar.lt_equiv _ _).mp h)
-    obtain ⟨e, he, hev⟩ := add_ok host len (by have := u64_lt host; omega)
+    obtain ⟨e, he, hev⟩ := add_ok host len (by omega)
     by_cases hh : host.val < room.HOST_END.val
     · have hh' : host < room.HOST_END := (UScalar.lt_equiv _ _).mpr hh
       refine ⟨decide (e > room.TOP), by simp [hi, hs', hs, he, hh', hh], ?_⟩
@@ -162,16 +164,17 @@ theorem note_free_spec (L : Lawful inst) (free : I) (start «end» : Std.U64)
   · -- The check: does the range reach into the window?
     obtain ⟨i, hi, hiv⟩ := sub_ok «end» start (by omega)
     obtain ⟨b, hbw, hbiff⟩ := in_window_spec start i
-    have hmin : min (start.val + i.val) (2 ^ 64 - 1) = «end».val := by
-      have := u64_lt «end»; omega
-    rw [hmin] at hbiff
+    have hT : room.TOP.val = 1103806595072 := by unfold room.TOP; decide
+    have hend : start.val + i.val = «end».val := by omega
+    rw [hend] at hbiff
     cases b
     case true =>
-      obtain ⟨h₁, h₂⟩ := hbiff.mp rfl
+      obtain ⟨h₁, h₂, -⟩ := hbiff.mp rfl
       exact Or.inl ⟨by omega, h₁, h₂, by unfold room.note_free; simp [hse, hi, hbw, massert]⟩
     have hout : ∀ p, start.val ≤ p → p < «end».val → p < room.TOP.val ∨ room.HOST_END.val ≤ p := by
       intro p h₁ h₂
-      have hn : ¬ (start.val < room.HOST_END.val ∧ room.TOP.val < «end».val) := fun h => by
+      have hn : ¬ (start.val < room.HOST_END.val ∧ room.TOP.val < «end».val ∧
+          room.TOP.val < (2 ^ 64 - 1 : Nat)) := fun h => by
         have := hbiff.mpr h
         cases this
       omega
