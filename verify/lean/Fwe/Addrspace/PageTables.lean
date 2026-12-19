@@ -916,9 +916,10 @@ theorem takes_away_ok (old : Std.U64) (dst : pagetables.Ipa) (p : pagetables.Per
   unfold pagetables.takes_away
   rw [hr]
   simp only [bind_ok]
-  rcases r with _ | ⟨ip, pp⟩
+  rcases r with _ | ⟨⟨ip, pp⟩⟩
   · exact ⟨_, rfl⟩
-  · repeat' split
+  · simp only
+    repeat' split
     all_goals exact ⟨_, rfl⟩
 
 /-- `map_page` of a guest page `at` (below fwe's code page) to `to` (below
@@ -1043,6 +1044,19 @@ theorem map_page_spec (LP : LawfulPool PoolInst) (t : pagetables.PageTables P) (
         rw [hr₁, ← htbl v k hv hk, ← hr₁]
         exact h
 
+/-- A page's mapping depends on its page number only. -/
+theorem pg_page (M : Nat → Nat → Std.U64) (r : Nat) {v v' : Nat} (h : v / 4096 = v' / 4096) :
+    pg M r v = pg M r v' := by
+  have e : 1 ≤ 3 → pre 3 v = pre 3 v' := by
+    intro _
+    unfold pre
+    exact div_pow_mono (by omega) (show v / 2 ^ 12 = v' / 2 ^ 12 from h)
+  have hi3 : ix v 3 = ix v' 3 := by
+    unfold ix
+    rw [show v / 2 ^ (12 + 9 * (3 - 3)) = v' / 2 ^ (12 + 9 * (3 - 3)) from h]
+  unfold pg
+  rw [tbl_pre M r 3 (le_refl _) e, hi3]
+
 /-! ## Mapping a range -/
 
 theorem map_loop_spec (LP : LawfulPool PoolInst) (va len : Std.U64) (ipa : pagetables.Ipa)
@@ -1134,19 +1148,6 @@ theorem pg_of {M : Nat → Nat → Std.U64} {r v X : Nat} {d : Std.U64} (hX : tb
   rw [hX]
   simp only
   rw [hd, if_pos hv]
-
-/-- A page's mapping depends on its page number only. -/
-theorem pg_page (M : Nat → Nat → Std.U64) (r : Nat) {v v' : Nat} (h : v / 4096 = v' / 4096) :
-    pg M r v = pg M r v' := by
-  have e : 1 ≤ 3 → pre 3 v = pre 3 v' := by
-    intro _
-    unfold pre
-    exact div_pow_mono (by omega) (show v / 2 ^ 12 = v' / 2 ^ 12 from h)
-  have hi3 : ix v 3 = ix v' 3 := by
-    unfold ix
-    rw [show v / 2 ^ (12 + 9 * (3 - 3)) = v' / 2 ^ (12 + 9 * (3 - 3)) from h]
-  unfold pg
-  rw [tbl_pre M r 3 (le_refl _) e, hi3]
 
 /-- A write of `d` to the slot of page `at` of its level-3 table `T`: the
 invariant (but for fwe's code page) holds if `d`, at a guest page, is not
@@ -2148,7 +2149,9 @@ theorem translate_code (LP : LawfulPool PoolInst) (t : pagetables.PageTables P) 
       omega
     refine ⟨s, ⟨false, false, false, (d &&& pagetables.GP != 0#u64)⟩, ?_, rfl, rfl, rfl⟩
     unfold pagetables.PageTables.translate
-    have hVA : pagetables.VA_LIMIT.val = 2 ^ 40 := by unfold pagetables.VA_LIMIT; decide
-    simp [hlim, hVA, hc40, hr, hi, hrd, pagetables.decode, lift, hv, he, hx, hz, hs]
+    have hvN := congrArg UScalar.val hv
+    have heN := congrArg UScalar.val he
+    simp at hvN heN
+    simp [hlim, hr, hi, hrd, pagetables.decode, lift, hv, hvN, he, heN, hx, hz, hs]
 
 end fwe_addrspace

@@ -65,7 +65,7 @@ theorem fb_is (m : FM V) (a : Nat) : BelowIs m.f a (fb m a) := by
     | some p => exact (h (by simp [hk])).elim
   have hsp : ∀ k, k ≤ a → (m.f k).isSome = true →
       (m.f (Nat.findGreatest (fun k => (m.f k).isSome = true) a)).isSome = true :=
-    fun k h₁ h₂ => Nat.findGreatest_spec h₁ h₂
+    fun k h₁ h₂ => Nat.findGreatest_spec (P := fun k => (m.f k).isSome = true) h₁ h₂
   unfold fb
   generalize Nat.findGreatest (fun k => (m.f k).isSome = true) a = g at hle hgr hsp ⊢
   rcases entry_is m g with ⟨hr, hn⟩ | ⟨s, e, hr, hs, hh⟩
@@ -234,7 +234,8 @@ noncomputable def plain : Lawful (inst (V := Unit) (fun _ _ => ())) := lawful _
 def empty : FM V := ⟨fun _ => none, fun _ _ _ h => by cases h⟩
 
 theorem empty_apart : Apart (empty (V := V)).f :=
-  ⟨fun _ _ ⟨_, h⟩ => by cases h, fun _ _ _ _ ⟨_, h⟩ _ _ => by cases h⟩
+  ⟨fun _ _ h => by obtain ⟨_, h⟩ := h; cases h,
+    fun _ _ _ _ h _ _ => by obtain ⟨_, h⟩ := h; cases h⟩
 
 end model
 end fwe_addrspace
