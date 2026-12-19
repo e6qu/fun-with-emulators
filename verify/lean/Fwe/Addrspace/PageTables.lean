@@ -63,6 +63,8 @@ def ix (va : Nat) (level : Nat) : Nat := va / 2 ^ (12 + 9 * (3 - level)) % 512
 
 theorem ix_lt (va level : Nat) : ix va level < 512 := Nat.mod_lt _ (by decide)
 
+theorem u32_3 : (3#u32 : Std.U32).val = 3 := by scalar_tac
+
 theorem index_spec (va : Std.U64) (l : Std.U32) (hl : l.val ≤ 3) :
     ∃ i : Std.U64, pagetables.index va l = ok i ∧ i.val = ix va.val l.val := by
   obtain ⟨a, ha, hav⟩ := exists_ok_of_spec (UScalar.sub_spec (x := 3#u32) (y := l) (by simp <;> omega))
@@ -916,8 +918,8 @@ theorem takes_away_ok (old : Std.U64) (dst : pagetables.Ipa) (p : pagetables.Per
   simp only [bind_ok]
   rcases r with _ | ⟨ip, pp⟩
   · exact ⟨_, rfl⟩
-  · split
-    split_ifs <;> exact ⟨_, rfl⟩
+  · repeat' split
+    all_goals exact ⟨_, rfl⟩
 
 /-- `map_page` of a guest page `at` (below fwe's code page) to `to` (below
 the guest's IPA end): the invariant holds, `at` maps `to` with `p` (or the
@@ -977,7 +979,7 @@ theorem map_page_spec (LP : LawfulPool PoolInst) (t : pagetables.PageTables P) (
           rw [hXT] at hX
           have hpre := (hi₁.tree v at'.val 3 3 T.val hv hat40 (by decide) (le_refl _) (by decide)
             (le_refl _) hX hT).2
-          exact hne (same_page hpre (by rw [hj, hiv]))
+          exact hne (same_page hpre (by rw [hj, hiv]; simp only [u32_3]))
         rw [hM', if_neg hslot]
     have hpage : pg (LP.mem t'.pool) t₁.root.val at'.val = some (pdv dst p) := by
       unfold pg
@@ -1051,7 +1053,12 @@ theorem map_loop_spec (LP : LawfulPool PoolInst) (va len : Std.U64) (ipa : paget
     va.val + len.val ≤ t.bounds.code_va.val → ipa.val + len.val ≤ t.bounds.guest_ipa_end.val →
     at'.val % 4096 = 0 → va.val ≤ at'.val → at'.val ≤ va.val + len.val →
     ∃ t' b' ok', pagetables.PageTables.map_loop PoolInst t va len ipa p b at' ok₁ =
-        ok (t', b', ok') ∧ Inv LP t' ∧ t'.bounds = t.bounds ∧ t'.root = t.root := by
+        ok (t', b', ok') ∧ Inv LP t' ∧ t'.bounds = t.bounds ∧ t'.root = t.root ∧
+      (∀ v, v < 2 ^ 40 → (v < at'.val ∨ va.val + len.val ≤ v) →
+        pg (LP.mem t'.pool) t.root.val v = pg (LP.mem t.pool) t.root.val v) ∧
+      (ok' = true → ∀ v, v < 2 ^ 40 → at'.val ≤ v → v < va.val + len.val →
+        ∃ d : pagetables.Ipa, d.val = ipa.val + (v - v % 4096 - va.val) ∧
+          pg (LP.mem t'.pool) t.root.val v = some (pdv d p)) := by
   intro n
   induction n with
   | zero => intro t b at' ok₁ h; exact absurd h (Nat.not_lt_zero _)
@@ -1060,36 +1067,51 @@ theorem map_loop_spec (LP : LawfulPool PoolInst) (va len : Std.U64) (ipa : paget
     have hc40 := hinv.apart.2.1
     obtain ⟨e, he, hev⟩ := add_ok va len (by omega)
     cases ok₁
-    · exact ⟨t, b, false, by unfold pagetables.PageTables.map_loop; simp, hinv, rfl, rfl⟩
+    · exact ⟨t, b, false, by unfold pagetables.PageTables.map_loop; simp, hinv, rfl, rfl,
+        fun _ _ _ => rfl, fun h => by cases h⟩
     · rw [if_pos rfl] at hn
       have := u64_lt t.bounds.guest_ipa_end
       by_cases hlt : at'.val < va.val + len.val
       · obtain ⟨o, ho, hov⟩ := sub_ok at' va hlo
         obtain ⟨dst, hto, htov⟩ := add_ok ipa o (by omega)
-        obtain ⟨res, t₁, hm, hi₁, hb₁, hr₁, -, -, -, -, -⟩ :=
+        obtain ⟨res, t₁, hm, hi₁, hb₁, hr₁, -, -, hpg₁, hnone₁, hsome₁⟩ :=
           map_page_spec LP t hinv at' hat (by omega) dst (by omega) (by omega) p
         have hlt' : at' < e := (UScalar.lt_equiv _ _).mpr (by omega)
         have hlt'' : at'.val < e.val := by omega
         rcases res with _ | fl
-        · obtain ⟨t', b', ok', hl, hi', hb', hr'⟩ := ih t₁ b at' false (by simp <;> omega) hi₁
-            (by rw [hb₁]; exact hcode) (by rw [hb₁]; exact hend) hat hlo hhi
-          refine ⟨t', b', ok', ?_, hi', hb'.trans hb₁, hr'.trans hr₁⟩
+        · obtain ⟨t', b', ok', hl, hi', hb', hr', hout', hin'⟩ := ih t₁ b at' false
+            (by simp <;> omega) hi₁ (by rw [hb₁]; exact hcode) (by rw [hb₁]; exact hend) hat hlo hhi
+          rw [hr₁] at hout' hin'
+          refine ⟨t', b', ok', ?_, hi', hb'.trans hb₁, hr'.trans hr₁,
+            fun v hv ho => (hout' v hv ho).trans (hnone₁ rfl v hv), hin'⟩
           rw [← hl]
           conv_lhs => unfold pagetables.PageTables.map_loop
           simp [he, hlt', hlt'', ho, hto, hm]
         · obtain ⟨a₁, ha₁, ha₁v⟩ := add_ok at' pagetables.PAGE (by rw [PAGE_val]; omega)
           rw [PAGE_val] at ha₁v
-          obtain ⟨t', b', ok', hl, hi', hb', hr'⟩ := ih t₁ (if fl then true else b) a₁ true
-            (by simp <;> omega) hi₁ (by rw [hb₁]; exact hcode) (by rw [hb₁]; exact hend)
+          obtain ⟨t', b', ok', hl, hi', hb', hr', hout', hin'⟩ := ih t₁ (if fl then true else b) a₁
+            true (by simp <;> omega) hi₁ (by rw [hb₁]; exact hcode) (by rw [hb₁]; exact hend)
             (by omega) (by omega) (by omega)
-          refine ⟨t', b', ok', ?_, hi', hb'.trans hb₁, hr'.trans hr₁⟩
+          rw [hr₁] at hout' hin'
+          refine ⟨t', b', ok', ?_, hi', hb'.trans hb₁, hr'.trans hr₁, ?_, ?_⟩
+          rotate_left
+          · intro v hv ho
+            rw [hout' v hv (by omega)]
+            exact hpg₁ v hv (by omega)
+          · intro hok v hv h₁ h₂
+            by_cases hva : a₁.val ≤ v
+            · exact hin' hok v hv hva h₂
+            · have hpage : v / 4096 = at'.val / 4096 := by omega
+              refine ⟨dst, by omega, ?_⟩
+              rw [hout' v hv (by omega), pg_page _ _ hpage]
+              exact hsome₁ fl rfl
           rw [← hl]
           conv_lhs => unfold pagetables.PageTables.map_loop
           cases fl <;> simp [he, hlt', hlt'', ho, hto, hm, ha₁]
       · have hge : ¬ at' < e := fun h => hlt (by have := (UScalar.lt_equiv _ _).mp h; omega)
         have hge' : ¬ at'.val < e.val := by omega
         exact ⟨t, b, true, by unfold pagetables.PageTables.map_loop; simp [he, hge, hge'], hinv, rfl,
-          rfl⟩
+          rfl, fun _ _ _ => rfl, fun _ v _ h₁ h₂ => by exfalso; omega⟩
 
 /-! ## Unmapping -/
 
@@ -1487,7 +1509,8 @@ theorem inv_unlink (LP : LawfulPool PoolInst) (t : pagetables.PageTables P) (hin
       rw [h3] at hC
       have hCT : T.val = C := Option.some.inj hC
       have he := hempty (ix t.bounds.code_va.val 3) (ix_lt _ 3)
-      rw [hCT, hCd, el1D_valid] at he
+      have hCd0 : M C (ix t.bounds.code_va.val 3) = el1D t.bounds.code_ipa := hCd
+      rw [hCT, hCd0, el1D_valid] at he
       cases he
     have hC' : tbl M' r t.bounds.code_va.val 3 = some C := by
       rw [hcut _ 3 hc40 (le_refl _), if_neg hnot]; exact hC
@@ -1661,9 +1684,11 @@ theorem unmap_spec (LP : LawfulPool PoolInst) (t : pagetables.PageTables P) (hin
       obtain ⟨t₁, b, hl, h⟩ := tail e (by omega)
       exact ⟨{ flush := b }, _, by
         unfold pagetables.PageTables.unmap; simp [h₁, hi, h₂, he, hl, LP.bar_eq], h⟩
-theorem none_ok (p : pagetables.Perms) : ∃ b, pagetables.Perms.none p = ok b := by
+theorem none_ok (p : pagetables.Perms) : ∃ b, pagetables.Perms.none p = ok b ∧
+    (b = true → p.read = false ∧ p.write = false ∧ p.exec = false) := by
   unfold pagetables.Perms.none
-  split_ifs <;> exact ⟨_, rfl⟩
+  rcases p with ⟨r, w, x, g⟩
+  cases r <;> cases w <;> cases x <;> simp
 
 /-- `guests` answers true only for a range that is the guest's: on page
 boundaries, its pages below fwe's code page, its IPAs below the guest's
@@ -1694,28 +1719,48 @@ theorem guests_spec (b : pagetables.Bounds) (va len : Std.U64) (ipa : pagetables
 
 /-- `map` of any range: the invariant holds. A range that is not the
 guest's (not on page boundaries, or reaching fwe's code page or the IPAs
-past the guest's end) is refused, and nothing changes. -/
+past the guest's end) is refused, and nothing changes. With some access
+given (`map` with none unmaps), no page outside `[va, va + len)` changes,
+and a `map` that succeeds maps each page of the range to its IPA, `ipa`
+plus its offset in the range, with `p`'s descriptor. -/
 theorem map_spec (LP : LawfulPool PoolInst) (t : pagetables.PageTables P) (hinv : Inv LP t)
     (va len : Std.U64) (ipa : pagetables.Ipa) (p : pagetables.Perms) :
     ∃ res t', pagetables.PageTables.map PoolInst t va len ipa p = ok (res, t') ∧ Inv LP t' ∧
-      t'.bounds = t.bounds ∧ t'.root = t.root := by
-  obtain ⟨pn, hpn⟩ := none_ok p
+      t'.bounds = t.bounds ∧ t'.root = t.root ∧
+      (¬ (p.read = false ∧ p.write = false ∧ p.exec = false) →
+        (∀ v, v < 2 ^ 40 → (v < va.val ∨ va.val + len.val ≤ v) →
+          pg (LP.mem t'.pool) t.root.val v = pg (LP.mem t.pool) t.root.val v) ∧
+        (∀ c, res = core.result.Result.Ok c → ∀ v, v < 2 ^ 40 → va.val ≤ v →
+          v < va.val + len.val →
+          ∃ d : pagetables.Ipa, d.val = ipa.val + (v - v % 4096 - va.val) ∧
+            pg (LP.mem t'.pool) t.root.val v = some (pdv d p))) := by
+  obtain ⟨pn, hpn, hpnt⟩ := none_ok p
   cases pn
   · obtain ⟨g, hg, hgp⟩ := guests_spec t.bounds va len ipa
     cases g
     · exact ⟨core.result.Result.Err (), t, by unfold pagetables.PageTables.map; simp [hpn, hg], hinv,
-        rfl, rfl⟩
+        rfl, rfl, fun _ => ⟨fun _ _ _ => rfl, fun c h => by cases h⟩⟩
     · obtain ⟨c₁, c₂, c₃, c₄, c₅⟩ := hgp rfl
-      obtain ⟨t₁, b, ok₁, hl, hi₁, hb₁, hr₁⟩ := map_loop_spec LP va len ipa p c₁ c₂ c₃
+      obtain ⟨t₁, b, ok₁, hl, hi₁, hb₁, hr₁, hout, hin⟩ := map_loop_spec LP va len ipa p c₁ c₂ c₃
         (len.val + 2) t false va true (by simp <;> omega) hinv c₄ c₅ c₁ (le_refl _) (by omega)
       refine ⟨if ok₁ then core.result.Result.Ok { flush := b } else core.result.Result.Err (),
         { t₁ with pool := LP.bar t₁.pool }, ?_,
-        inv_same LP hi₁ rfl rfl rfl (LP.bar_mem _) (LP.bar_used _), hb₁, hr₁⟩
-      unfold pagetables.PageTables.map
-      cases ok₁ <;> simp [hpn, hg, hl, LP.bar_eq]
+        inv_same LP hi₁ rfl rfl rfl (LP.bar_mem _) (LP.bar_used _), hb₁, hr₁, fun _ => ⟨?_, ?_⟩⟩
+      · unfold pagetables.PageTables.map
+        cases ok₁ <;> simp [hpn, hg, hl, LP.bar_eq]
+      · intro v hv ho
+        show pg (LP.mem (LP.bar t₁.pool)) t.root.val v = _
+        rw [LP.bar_mem]
+        exact hout v hv ho
+      · intro c hc v hv h₁ h₂
+        cases ok₁
+        · simp at hc
+        · show ∃ d : pagetables.Ipa, _ ∧ pg (LP.mem (LP.bar t₁.pool)) t.root.val v = _
+          rw [LP.bar_mem]
+          exact hin rfl v hv h₁ h₂
   · obtain ⟨c, t', hu, hi', hb', hr'⟩ := unmap_spec LP t hinv va len
     exact ⟨core.result.Result.Ok c, t', by unfold pagetables.PageTables.map; simp [hpn, hu], hi', hb',
-      hr'⟩
+      hr', fun h => absurd (hpnt rfl) h⟩
 
 /-! ## Generations and freeing -/
 
@@ -1812,7 +1857,8 @@ theorem flushed_loop_spec (LP : LawfulPool PoolInst) (t₀ : pagetables.PageTabl
             · rw [hpv, hl]
               simp only [hi₁v, show (1#usize : Std.Usize).val = 1 by scalar_tac, htake,
                 List.filter_append]
-              simp [hg])
+              have hgx : upto.val < x.2.val := by omega
+              simp [hgx])
         refine ⟨p', later', ?_, hst'⟩
         rw [← heq]
         conv_lhs => unfold pagetables.PageTables.flushed_loop
@@ -1887,7 +1933,7 @@ theorem flushed_spec (LP : LawfulPool PoolInst) (t : pagetables.PageTables P) (h
         rw [hzx] at hz₁
         simp at hxg
         omega
-      · exact hinv.retired.2.sublist ((List.filter_sublist _).map _)
+      · exact hinv.retired.2.sublist (List.filter_sublist.map _)
 
 /-! ## Making the tables -/
 
@@ -1930,7 +1976,8 @@ theorem apart_spec (b : pagetables.Bounds) :
                       by_cases c₁₁ : j.val ≤ b.pool_start.val
                       · exact ⟨true, by simp [aligned_eq, hVA, hIL, hMP, PAGE_val, c₁, c₂, c₂', c₃, c₄, c₅, c₆, hi, c₇, c₇', c₈, c₈', c₉,
                           c₁₀, c₁₀', hj, c₁₁], fun _ => yes⟩
-                      · exact ⟨_, by simp [aligned_eq, hVA, hIL, hMP, PAGE_val, c₁, c₂, c₂', c₃, c₄, c₅, c₆, hi, c₇, c₇', c₈, c₈', c₉,
+                      · exact ⟨decide (b.pool_end.val ≤ b.code_ipa.val), by simp [aligned_eq, hVA, hIL,
+                          hMP, PAGE_val, c₁, c₂, c₂', c₃, c₄, c₅, c₆, hi, c₇, c₇', c₈, c₈', c₉,
                           c₁₀, c₁₀', hj, c₁₁], fun _ => yes⟩
                     · have c₁₀' : ¬ b.code_ipa < pagetables.IPA_LIMIT := fun h =>
                         c₁₀ (by have := (UScalar.lt_equiv _ _).mp h; rw [hIL] at this; exact this)
@@ -2073,7 +2120,8 @@ theorem translate_code (LP : LawfulPool PoolInst) (t : pagetables.PageTables P) 
     obtain ⟨i, hi, hiv⟩ := index_spec t.bounds.code_va 3#u32 (by decide)
     have hU : LP.used t.pool C'.val := (walks_in_pool LP t hinv _ 3 _ hc40 (le_refl _) hC3).1
     have hrd := LP.rd_eq t.pool C' i hU (by rw [hiv]; exact ix_lt _ _)
-    rw [hiv, ← hCC, hd] at hrd
+    rw [hiv, ← hCC] at hrd
+    simp only [u32_3, hd] at hrd
     -- The descriptor's bits: a valid page, no EL0 access, not executable.
     set d := el1D t.bounds.code_ipa
     have hv : d &&& (pagetables.VALID ||| pagetables.TABLE) = pagetables.VALID ||| pagetables.TABLE := by
