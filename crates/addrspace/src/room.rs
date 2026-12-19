@@ -61,10 +61,15 @@ pub fn outside_window(start: u64, end: u64) -> [(u64, u64); 2] {
 }
 
 /// `[start, end)` free in the index `free`, merged with its neighbours.
+/// The range MUST be outside the host's window: the window is the host's,
+/// and a place taken in it would be mapped over the host's memory. A range
+/// in it is refused loudly (the proofs of the room rest on this check, not
+/// on every caller).
 pub fn note_free<I: Index<()>>(free: &mut I, start: u64, end: u64) {
     if start >= end {
         return;
     }
+    assert!(!in_window(start, end - start), "a range of the host's window noted free");
     let mut lo = start;
     let mut hi = end;
     let prev = match free.at_or_below(start) {
