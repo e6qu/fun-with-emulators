@@ -816,8 +816,86 @@ def pagetables.aligned (a : Std.U64) : Result Bool := do
   let i1 ← lift (a &&& i)
   ok (i1 = 0#u64)
 
+/-- [fwe_addrspace::pagetables::apart]:
+    Source: 'crates/addrspace/src/pagetables.rs', lines 255:0-267:1 -/
+def pagetables.apart (b : pagetables.Bounds) : Result Bool := do
+  let b1 ← pagetables.aligned b.code_va
+  if b1
+  then
+    if b.code_va < pagetables.VA_LIMIT
+    then
+      let i := b.code_ipa
+      let b2 ← pagetables.aligned i
+      if b2
+      then
+        let i1 := b.guest_ipa_end
+        let b3 ← pagetables.aligned i1
+        if b3
+        then
+          let i2 := b.pool_start
+          if i1 <= i2
+          then
+            let i3 := b.pool_end
+            if i2 <= i3
+            then
+              let i4 ← i3 - i2
+              if i4 <= pagetables.MAX_POOL
+              then
+                if i3 <= pagetables.IPA_LIMIT
+                then
+                  if i1 <= i
+                  then
+                    if i < pagetables.IPA_LIMIT
+                    then
+                      let i5 ← i + pagetables.PAGE
+                      if i5 <= i2
+                      then ok true
+                      else ok (i >= i3)
+                    else ok false
+                  else ok false
+                else ok false
+              else ok false
+            else ok false
+          else ok false
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
+/-- [fwe_addrspace::pagetables::guests]:
+    Source: 'crates/addrspace/src/pagetables.rs', lines 272:0-280:1 -/
+def pagetables.guests
+  (b : pagetables.Bounds) (va : Std.U64) (len : Std.U64) (ipa : pagetables.Ipa)
+  :
+  Result Bool
+  := do
+  let b1 ← pagetables.aligned va
+  if b1
+  then
+    let b2 ← pagetables.aligned len
+    if b2
+    then
+      let b3 ← pagetables.aligned ipa
+      if b3
+      then
+        if va <= b.code_va
+        then
+          let i ← b.code_va - va
+          if len <= i
+          then
+            let i1 := b.guest_ipa_end
+            if ipa <= i1
+            then let i2 ← i1 - ipa
+                 ok (len <= i2)
+            else ok false
+          else ok false
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::alloc_table]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 295:4-309:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 315:4-329:5 -/
 def pagetables.PageTables.alloc_table
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   :
@@ -839,7 +917,7 @@ def pagetables.PageTables.alloc_table
     ok (some t1, { self with pool := t2 })
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::step_made]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 313:4-328:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 333:4-348:5 -/
 def pagetables.PageTables.step_made
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   (table : pagetables.Ipa) (va : Std.U64) (level : Std.U32) :
@@ -863,7 +941,7 @@ def pagetables.PageTables.step_made
       ok (some next, { self1 with pool := t1 })
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::leaf_made]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 332:4-341:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 352:4-361:5 -/
 def pagetables.PageTables.leaf_made
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   (va : Std.U64) :
@@ -881,61 +959,15 @@ def pagetables.PageTables.leaf_made
     | some l2 => pagetables.PageTables.step_made PoolInst self2 l2 va 2#u32
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::new]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 258:4-287:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 289:4-307:5
     Visibility: public -/
 def pagetables.PageTables.new
   {P : Type _} (PoolInst : pagetables.Pool P) (pool : P)
   (bounds : pagetables.Bounds) :
   Result (Option (pagetables.PageTables P))
   := do
-  let b ← pagetables.aligned bounds.code_va
-  let (i, apart) ←
-    if b
-    then
-      if bounds.code_va < pagetables.VA_LIMIT
-      then
-        do
-        let i1 := bounds.code_ipa
-        let b1 ← pagetables.aligned i1
-        let b2 ←
-          if b1
-          then
-            do
-            let i2 := bounds.guest_ipa_end
-            let b3 ← pagetables.aligned i2
-            if b3
-            then
-              let i3 := bounds.pool_start
-              if i2 <= i3
-              then
-                let i4 := bounds.pool_end
-                if i3 <= i4
-                then
-                  let i5 ← i4 - i3
-                  if i5 <= pagetables.MAX_POOL
-                  then
-                    if i4 <= pagetables.IPA_LIMIT
-                    then
-                      if i2 <= i1
-                      then
-                        if i1 < pagetables.IPA_LIMIT
-                        then
-                          let i6 ← i1 + pagetables.PAGE
-                          if i6 <= i3
-                          then ok true
-                          else ok (i1 >= i4)
-                        else ok false
-                      else ok false
-                    else ok false
-                  else ok false
-                else ok false
-              else ok false
-            else ok false
-          else ok false
-        ok (bounds.code_ipa, b2)
-      else ok (bounds.code_ipa, false)
-    else ok (bounds.code_ipa, false)
-  if apart
+  let b ← pagetables.apart bounds
+  if b
   then
     let (o, t) ←
       pagetables.PageTables.alloc_table PoolInst
@@ -954,15 +986,15 @@ def pagetables.PageTables.new
       match o1 with
       | none => ok none
       | some leaf =>
-        let i1 ← pagetables.index bounds.code_va 3#u32
-        let i2 ← pagetables.el1_code_descriptor i
-        let t2 ← PoolInst.write t1.pool leaf i1 i2
+        let i ← pagetables.index bounds.code_va 3#u32
+        let i1 ← pagetables.el1_code_descriptor bounds.code_ipa
+        let t2 ← PoolInst.write t1.pool leaf i i1
         let t3 ← PoolInst.barrier t2
         ok (some { t1 with pool := t3 })
   else ok none
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::root]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 290:4-292:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 310:4-312:5
     Visibility: public -/
 def pagetables.PageTables.impl.root
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -972,7 +1004,7 @@ def pagetables.PageTables.impl.root
   ok self.root
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::step]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 344:4-347:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 364:4-367:5 -/
 def pagetables.PageTables.step
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   (table : pagetables.Ipa) (va : Std.U64) (level : Std.U32) :
@@ -987,7 +1019,7 @@ def pagetables.PageTables.step
   else ok none
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::leaf]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 350:4-361:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 370:4-381:5 -/
 def pagetables.PageTables.leaf
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   (va : Std.U64) :
@@ -1007,14 +1039,14 @@ def pagetables.PageTables.leaf
       | some l3 => ok (some (l2, l3))
 
 /-- [fwe_addrspace::pagetables::min]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 528:0-530:1 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 540:0-542:1 -/
 def pagetables.min (a : Std.U64) (b : Std.U64) : Result Std.U64 := do
   if a < b
   then ok a
   else ok b
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::empty]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 420:8-425:9 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 432:8-437:9 -/
 @[rust_loop]
 def pagetables.PageTables.empty_loop
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1037,7 +1069,7 @@ def pagetables.PageTables.empty_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::empty]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 417:4-427:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 429:4-439:5 -/
 @[reducible]
 def pagetables.PageTables.empty
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1047,7 +1079,7 @@ def pagetables.PageTables.empty
   pagetables.PageTables.empty_loop PoolInst self table 0#u64 true
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::unmap_span]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 456:16-463:17 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 468:16-475:17 -/
 @[rust_loop]
 def pagetables.PageTables.unmap_span_loop
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1073,7 +1105,7 @@ def pagetables.PageTables.unmap_span_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::unmap_span]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 451:4-472:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 463:4-484:5 -/
 def pagetables.PageTables.unmap_span
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   («at» : Std.U64) (span_end : Std.U64) :
@@ -1100,7 +1132,7 @@ def pagetables.PageTables.unmap_span
     else ok (cleared, self1)
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::unmap]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 436:8-443:9
+    Source: 'crates/addrspace/src/pagetables.rs', lines 448:8-455:9
     Visibility: public -/
 @[rust_loop]
 def pagetables.PageTables.unmap_loop
@@ -1123,7 +1155,7 @@ def pagetables.PageTables.unmap_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::unmap]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 431:4-446:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 443:4-458:5
     Visibility: public -/
 def pagetables.PageTables.unmap
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1145,7 +1177,7 @@ def pagetables.PageTables.unmap
   ok ({ flush := b }, { self1 with pool := t })
 
 /-- [fwe_addrspace::pagetables::takes_away]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 515:0-525:1 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 527:0-537:1 -/
 def pagetables.takes_away
   (old : Std.U64) («to» : pagetables.Ipa) (p : pagetables.Perms) :
   Result Bool
@@ -1186,7 +1218,7 @@ def pagetables.takes_away
              else ok p.guarded
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::map_page]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 404:4-414:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 416:4-426:5 -/
 def pagetables.PageTables.map_page
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   («at» : Std.U64) («to» : pagetables.Ipa) (p : pagetables.Perms) :
@@ -1204,7 +1236,7 @@ def pagetables.PageTables.map_page
     ok (some flush, { self1 with pool := t })
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::map]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 387:8-397:9
+    Source: 'crates/addrspace/src/pagetables.rs', lines 399:8-409:9
     Visibility: public -/
 @[rust_loop]
 def pagetables.PageTables.map_loop
@@ -1237,7 +1269,7 @@ def pagetables.PageTables.map_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::map]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 369:4-400:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 389:4-412:5
     Visibility: public -/
 def pagetables.PageTables.map
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1252,40 +1284,11 @@ def pagetables.PageTables.map
     let (c, self1) ← pagetables.PageTables.unmap PoolInst self va len
     ok (core.result.Result.Ok c, self1)
   else
-    let b1 ← pagetables.aligned va
-    let (ipa1, guests) ←
-      if b1
-      then
-        do
-        let b2 ← pagetables.aligned len
-        if b2
-        then
-          let b3 ← pagetables.aligned ipa
-          let b4 ←
-            if b3
-            then
-              if va <= self.bounds.code_va
-              then
-                do
-                let i ← self.bounds.code_va - va
-                if len <= i
-                then
-                  let i1 := self.bounds.guest_ipa_end
-                  if ipa <= i1
-                  then let i2 ← i1 - ipa
-                       ok (len <= i2)
-                  else ok false
-                else ok false
-              else ok false
-            else ok false
-          ok (ipa, b4)
-        else ok (ipa, false)
-      else ok (ipa, false)
-    if guests
+    let b1 ← pagetables.guests self.bounds va len ipa
+    if b1
     then
       let (self1, b2, ok1) ←
-        pagetables.PageTables.map_loop PoolInst self va len ipa1 p false va
-          true
+        pagetables.PageTables.map_loop PoolInst self va len ipa p false va true
       let t ← PoolInst.barrier self1.pool
       if ok1
       then ok (core.result.Result.Ok { flush := b2 }, { self1 with pool := t })
@@ -1293,7 +1296,7 @@ def pagetables.PageTables.map
     else ok (core.result.Result.Err (), self)
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::set_generation]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 476:4-478:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 488:4-490:5
     Visibility: public -/
 def pagetables.PageTables.set_generation
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1303,7 +1306,7 @@ def pagetables.PageTables.set_generation
   ok { self with generation }
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::flushed]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 485:8-493:9
+    Source: 'crates/addrspace/src/pagetables.rs', lines 497:8-505:9
     Visibility: public -/
 @[rust_loop]
 def pagetables.PageTables.flushed_loop
@@ -1335,7 +1338,7 @@ def pagetables.PageTables.flushed_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::flushed]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 482:4-495:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 494:4-507:5
     Visibility: public -/
 def pagetables.PageTables.flushed
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1348,7 +1351,7 @@ def pagetables.PageTables.flushed
   ok { pool := t, bounds := b, root := i, retired := later, generation := i1 }
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::translate]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 498:4-509:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 510:4-521:5
     Visibility: public -/
 def pagetables.PageTables.translate
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1376,7 +1379,7 @@ def pagetables.PageTables.translate
         ok (some (i4, p2))
 
 /-- [fwe_addrspace::pagetables::tcr]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 536:0-539:1
+    Source: 'crates/addrspace/src/pagetables.rs', lines 548:0-551:1
     Visibility: public -/
 def pagetables.tcr : Result Std.U64 := do
   let i ← lift (UScalar.cast .U64 pagetables.VA_BITS)
@@ -2091,7 +2094,7 @@ def room.some (part : (Std.U64 × Std.U64)) : Result Bool := do
   ok (i < i1)
 
 /-- [fwe_addrspace::room::split_unmap]:
-    Source: 'crates/addrspace/src/room.rs', lines 247:0-280:1
+    Source: 'crates/addrspace/src/room.rs', lines 247:0-286:1
     Visibility: public -/
 def room.split_unmap
   (host : Std.U64) («end» : Std.U64) (floor : Std.U64) (ceiling : Std.U64) :
@@ -2113,39 +2116,51 @@ def room.split_unmap
     else if lo < below_end
          then ok below_end
          else ok «end»
-  let (i, i1) ←
+  let between ←
     if lo < below_end
-    then ok (lo, below_end)
-    else ok (0#u64, 0#u64)
-  let (i2, i3) ←
-    if above_start < hi
-    then ok (above_start, hi)
-    else ok (0#u64, 0#u64)
-  let (i4, i5) ← if host < first
-                   then ok (host, first)
-                   else ok (0#u64, 0#u64)
-  let (i6, i7) ←
-    if lo < below_end
-    then
-      if above_start < hi
-      then
-        if below_end < above_start
-        then ok (below_end, above_start)
-        else ok (0#u64, 0#u64)
-      else ok (0#u64, 0#u64)
-    else ok (0#u64, 0#u64)
+    then if above_start < hi
+         then ok (below_end < above_start)
+         else ok false
+    else ok false
+  let r0s ← if lo < below_end
+              then ok lo
+              else ok 0#u64
+  let r0e ← if lo < below_end
+              then ok below_end
+              else ok 0#u64
+  let r1s ← if above_start < hi
+              then ok above_start
+              else ok 0#u64
+  let r1e ← if above_start < hi
+              then ok hi
+              else ok 0#u64
+  let q0s ← if host < first
+              then ok host
+              else ok 0#u64
+  let q0e ← if host < first
+              then ok first
+              else ok 0#u64
+  let q1s ← if between
+              then ok below_end
+              else ok 0#u64
+  let q1e ← if between
+              then ok above_start
+              else ok 0#u64
+  let q2s ← if last < «end»
+              then ok last
+              else ok 0#u64
   if last < «end»
   then
     ok
       {
-        room := (Array.make 2#usize [ (i, i1), (i2, i3) ]),
-        rest := (Array.make 3#usize [ (i4, i5), (i6, i7), (last, «end») ])
+        room := (Array.make 2#usize [ (r0s, r0e), (r1s, r1e) ]),
+        rest := (Array.make 3#usize [ (q0s, q0e), (q1s, q1e), (q2s, «end») ])
       }
   else
     ok
       {
-        room := (Array.make 2#usize [ (i, i1), (i2, i3) ]),
-        rest := (Array.make 3#usize [ (i4, i5), (i6, i7), (0#u64, 0#u64) ])
+        room := (Array.make 2#usize [ (r0s, r0e), (r1s, r1e) ]),
+        rest := (Array.make 3#usize [ (q0s, q0e), (q1s, q1e), (q2s, 0#u64) ])
       }
 
 end fwe_addrspace
