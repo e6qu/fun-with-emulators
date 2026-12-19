@@ -72,13 +72,13 @@ structure pagetables.Change where
   flush : Bool
 
 /-- [fwe_addrspace::pagetables::Ipa]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 98:0-98:20
+    Source: 'crates/addrspace/src/pagetables.rs', lines 101:0-101:20
     Visibility: public -/
 @[reducible]
 def pagetables.Ipa := Std.U64
 
 /-- Trait declaration: [fwe_addrspace::pagetables::Pool]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 184:0-209:1
+    Source: 'crates/addrspace/src/pagetables.rs', lines 187:0-212:1
     Visibility: public -/
 structure pagetables.Pool (Self : Type _) where
   alloc : Self → Result ((Option pagetables.Ipa) × Self)
@@ -89,13 +89,13 @@ structure pagetables.Pool (Self : Type _) where
   barrier : Self → Result Self
 
 /-- [fwe_addrspace::pagetables::Failed]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 214:0-214:18
+    Source: 'crates/addrspace/src/pagetables.rs', lines 217:0-217:18
     Visibility: public -/
 @[reducible]
 def pagetables.Failed := Unit
 
 /-- [fwe_addrspace::pagetables::Bounds]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 218:0-229:1
+    Source: 'crates/addrspace/src/pagetables.rs', lines 221:0-232:1
     Visibility: public -/
 structure pagetables.Bounds where
   pool_start : pagetables.Ipa
@@ -105,7 +105,7 @@ structure pagetables.Bounds where
   code_ipa : pagetables.Ipa
 
 /-- [fwe_addrspace::pagetables::PageTables]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 232:0-241:1
+    Source: 'crates/addrspace/src/pagetables.rs', lines 235:0-244:1
     Visibility: public -/
 structure pagetables.PageTables (P : Type _) where
   pool : P

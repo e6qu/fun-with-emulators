@@ -269,14 +269,20 @@ pub fn split_unmap(host: u64, end: u64, floor: u64, ceiling: u64) -> Unmap {
     } else {
         end
     };
-    let none = (0, 0);
-    let room0 = if below { (lo, below_end) } else { none };
-    let room1 = if above { (above_start, hi) } else { none };
-    let rest0 = if host < first { (host, first) } else { none };
-    let rest1 =
-        if below && above && below_end < above_start { (below_end, above_start) } else { none };
-    let rest2 = if last < end { (last, end) } else { none };
-    Unmap { room: [room0, room1], rest: [rest0, rest1, rest2] }
+    let between = below && above && below_end < above_start;
+    // Each part's bounds, `(0, 0)` for none (one number at a time, as a
+    // proof takes them).
+    let r0s = if below { lo } else { 0 };
+    let r0e = if below { below_end } else { 0 };
+    let r1s = if above { above_start } else { 0 };
+    let r1e = if above { hi } else { 0 };
+    let q0s = if host < first { host } else { 0 };
+    let q0e = if host < first { first } else { 0 };
+    let q1s = if between { below_end } else { 0 };
+    let q1e = if between { above_start } else { 0 };
+    let q2s = if last < end { last } else { 0 };
+    let q2e = if last < end { end } else { 0 };
+    Unmap { room: [(r0s, r0e), (r1s, r1e)], rest: [(q0s, q0e), (q1s, q1e), (q2s, q2e)] }
 }
 
 #[cfg(test)]

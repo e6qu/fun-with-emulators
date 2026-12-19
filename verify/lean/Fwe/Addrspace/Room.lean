@@ -727,8 +727,6 @@ theorem split_unmap_spec (host «end» floor ceiling : Std.U64) :
   have hz : (0#u64 : Std.U64).val = 0 := by decide
   have hT : room.TOP.val = 1103806595072 := by unfold room.TOP; decide
   have hH : room.HOST_END.val = 4398046527488 := by unfold room.HOST_END; decide
-  have hsome : ∀ q : Std.U64 × Std.U64, room.some q = ok (decide (q.1 < q.2)) := by
-    intro q; rcases q with ⟨a, b⟩; unfold room.some; rfl
   obtain ⟨l₁, l₂, l₃⟩ := mx_facts host floor
   obtain ⟨h₁, h₂, h₃⟩ := mn_facts «end» ceiling
   obtain ⟨t₁, t₂, t₃⟩ := mn_facts (mn «end» ceiling) room.TOP
@@ -736,7 +734,7 @@ theorem split_unmap_spec (host «end» floor ceiling : Std.U64) :
   rw [hT] at t₂ t₃
   rw [hH] at e₂ e₃
   unfold room.split_unmap
-  simp only [max_eq, min_eq, hsome, bind_ok]
+  simp only [max_eq, min_eq, bind_ok]
   generalize mx host floor = lo at *
   generalize mn «end» ceiling = hi at *
   generalize mn hi room.TOP = be at *

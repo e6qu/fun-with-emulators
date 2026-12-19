@@ -380,29 +380,34 @@ def pagetables.ADDR_MASK : Std.U64 := 281474976706560#u64
 @[global_simps, irreducible]
 def pagetables.IPA_LIMIT : Std.U64 := 281474976710656#u64
 
+/-- [fwe_addrspace::pagetables::MAX_POOL]
+    Source: 'crates/addrspace/src/pagetables.rs', lines 93:0-93:36 -/
+@[global_simps, irreducible]
+def pagetables.MAX_POOL : Std.U64 := 4294967296#u64
+
 /-- [fwe_addrspace::pagetables::{impl core::clone::Clone for fwe_addrspace::pagetables::Ipa}::clone]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:9-96:14
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:9-99:14
     Visibility: public -/
 def pagetables.Ipa.Insts.CoreCloneClone.clone
   (self : pagetables.Ipa) : Result pagetables.Ipa := do
   ok self
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::clone::Clone for fwe_addrspace::pagetables::Ipa}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:9-96:14 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:9-99:14 -/
 @[reducible]
 def pagetables.Ipa.Insts.CoreCloneClone : core.clone.Clone pagetables.Ipa := {
   clone := pagetables.Ipa.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::marker::Copy for fwe_addrspace::pagetables::Ipa}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:16-96:20 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:16-99:20 -/
 @[reducible]
 def pagetables.Ipa.Insts.CoreMarkerCopy : core.marker.Copy pagetables.Ipa := {
   cloneInst := pagetables.Ipa.Insts.CoreCloneClone
 }
 
 /-- [fwe_addrspace::pagetables::{impl core::fmt::Debug for fwe_addrspace::pagetables::Ipa}::fmt]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:22-96:27
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:22-99:27
     Visibility: public -/
 def pagetables.Ipa.Insts.CoreFmtDebug.fmt
   (self : pagetables.Ipa) (f : core.fmt.Formatter) :
@@ -412,21 +417,21 @@ def pagetables.Ipa.Insts.CoreFmtDebug.fmt
   core.fmt.Formatter.debug_struct_field1_finish f (toStr "Ipa") dyn
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::fmt::Debug for fwe_addrspace::pagetables::Ipa}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:22-96:27 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:22-99:27 -/
 @[reducible]
 def pagetables.Ipa.Insts.CoreFmtDebug : core.fmt.Debug pagetables.Ipa := {
   fmt := pagetables.Ipa.Insts.CoreFmtDebug.fmt
 }
 
 /-- [fwe_addrspace::pagetables::{impl core::cmp::PartialEq<fwe_addrspace::pagetables::Ipa> for fwe_addrspace::pagetables::Ipa}::eq]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:29-96:38
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:29-99:38
     Visibility: public -/
 def pagetables.Ipa.Insts.CoreCmpPartialEqIpa.eq
   (self : pagetables.Ipa) (other : pagetables.Ipa) : Result Bool := do
   ok (self = other)
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::cmp::PartialEq<fwe_addrspace::pagetables::Ipa> for fwe_addrspace::pagetables::Ipa}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:29-96:38 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:29-99:38 -/
 @[reducible]
 def pagetables.Ipa.Insts.CoreCmpPartialEqIpa : core.cmp.PartialEq
   pagetables.Ipa pagetables.Ipa := {
@@ -434,21 +439,21 @@ def pagetables.Ipa.Insts.CoreCmpPartialEqIpa : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::marker::StructuralPartialEq for fwe_addrspace::pagetables::Ipa}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:29-96:38 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:29-99:38 -/
 @[reducible]
 def pagetables.Ipa.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq pagetables.Ipa := {
 }
 
 /-- [fwe_addrspace::pagetables::{impl core::cmp::Eq for fwe_addrspace::pagetables::Ipa}::assert_fields_are_eq]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:40-96:42
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:40-99:42
     Visibility: public -/
 def pagetables.Ipa.Insts.CoreCmpEq.assert_fields_are_eq
   (self : pagetables.Ipa) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::cmp::Eq for fwe_addrspace::pagetables::Ipa}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:40-96:42 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:40-99:42 -/
 @[reducible]
 def pagetables.Ipa.Insts.CoreCmpEq : core.cmp.Eq pagetables.Ipa := {
   partialEqInst := pagetables.Ipa.Insts.CoreCmpPartialEqIpa
@@ -456,14 +461,14 @@ def pagetables.Ipa.Insts.CoreCmpEq : core.cmp.Eq pagetables.Ipa := {
 }
 
 /-- [fwe_addrspace::pagetables::{impl core::cmp::Ord for fwe_addrspace::pagetables::Ipa}::cmp]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:56-96:59
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:56-99:59
     Visibility: public -/
 def pagetables.Ipa.Insts.CoreCmpOrd.cmp
   (self : pagetables.Ipa) (other : pagetables.Ipa) : Result Ordering := do
   ok (core.cmp.impls.OrdU64.cmp self other)
 
 /-- [fwe_addrspace::pagetables::{impl core::cmp::PartialOrd<fwe_addrspace::pagetables::Ipa> for fwe_addrspace::pagetables::Ipa}::partial_cmp]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:44-96:54
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:44-99:54
     Visibility: public -/
 def pagetables.Ipa.Insts.CoreCmpPartialOrdIpa.partial_cmp
   (self : pagetables.Ipa) (other : pagetables.Ipa) :
@@ -473,7 +478,7 @@ def pagetables.Ipa.Insts.CoreCmpPartialOrdIpa.partial_cmp
   ok (some o)
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::cmp::PartialOrd<fwe_addrspace::pagetables::Ipa> for fwe_addrspace::pagetables::Ipa}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:44-96:54 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:44-99:54 -/
 @[reducible]
 def pagetables.Ipa.Insts.CoreCmpPartialOrdIpa : core.cmp.PartialOrd
   pagetables.Ipa pagetables.Ipa := {
@@ -482,7 +487,7 @@ def pagetables.Ipa.Insts.CoreCmpPartialOrdIpa : core.cmp.PartialOrd
 }
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::cmp::Ord for fwe_addrspace::pagetables::Ipa}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 96:56-96:59 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 99:56-99:59 -/
 @[reducible]
 def pagetables.Ipa.Insts.CoreCmpOrd : core.cmp.Ord pagetables.Ipa := {
   eqInst := pagetables.Ipa.Insts.CoreCmpEq
@@ -491,33 +496,33 @@ def pagetables.Ipa.Insts.CoreCmpOrd : core.cmp.Ord pagetables.Ipa := {
 }
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::Ipa}::new]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 102:4-104:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 105:4-107:5
     Visibility: public -/
 def pagetables.Ipa.new (raw : Std.U64) : Result pagetables.Ipa := do
   ok raw
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::Ipa}::raw]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 107:4-109:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 110:4-112:5
     Visibility: public -/
 def pagetables.Ipa.raw (self : pagetables.Ipa) : Result Std.U64 := do
   ok self
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::Ipa}::bias]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 113:4-115:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 116:4-118:5
     Visibility: public -/
 def pagetables.Ipa.bias
   (self : pagetables.Ipa) (va : Std.U64) : Result Std.U64 := do
   ok (core.num.U64.wrapping_sub self va)
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::Ipa}::since]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 118:4-120:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 121:4-123:5
     Visibility: public -/
 def pagetables.Ipa.since
   (self : pagetables.Ipa) (base : pagetables.Ipa) : Result Std.U64 := do
   self - base
 
 /-- [fwe_addrspace::pagetables::{impl core::ops::arith::Add<u64, fwe_addrspace::pagetables::Ipa> for fwe_addrspace::pagetables::Ipa}::add]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 126:4-128:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 129:4-131:5
     Visibility: public -/
 def pagetables.Ipa.Insts.CoreOpsArithAddU64Ipa.add
   (self : pagetables.Ipa) (offset : Std.U64) : Result pagetables.Ipa := do
@@ -525,7 +530,7 @@ def pagetables.Ipa.Insts.CoreOpsArithAddU64Ipa.add
   ok i
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::ops::arith::Add<u64, fwe_addrspace::pagetables::Ipa> for fwe_addrspace::pagetables::Ipa}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 123:0-129:1 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 126:0-132:1 -/
 @[reducible]
 def pagetables.Ipa.Insts.CoreOpsArithAddU64Ipa : core.ops.arith.Add
   pagetables.Ipa Std.U64 pagetables.Ipa := {
@@ -533,7 +538,7 @@ def pagetables.Ipa.Insts.CoreOpsArithAddU64Ipa : core.ops.arith.Add
 }
 
 /-- [fwe_addrspace::pagetables::page_descriptor]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 132:0-145:1
+    Source: 'crates/addrspace/src/pagetables.rs', lines 135:0-148:1
     Visibility: public -/
 def pagetables.page_descriptor
   (ipa : pagetables.Ipa) (p : pagetables.Perms) : Result Std.U64 := do
@@ -557,7 +562,7 @@ def pagetables.page_descriptor
   else ok d2
 
 /-- [fwe_addrspace::pagetables::el1_code_descriptor]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 149:0-151:1
+    Source: 'crates/addrspace/src/pagetables.rs', lines 152:0-154:1
     Visibility: public -/
 def pagetables.el1_code_descriptor
   (ipa : pagetables.Ipa) : Result Std.U64 := do
@@ -571,7 +576,7 @@ def pagetables.el1_code_descriptor
   ok (i6 ||| pagetables.UXN)
 
 /-- [fwe_addrspace::pagetables::decode]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 154:0-165:1
+    Source: 'crates/addrspace/src/pagetables.rs', lines 157:0-168:1
     Visibility: public -/
 def pagetables.decode
   (d : Std.U64) : Result (Option (pagetables.Ipa × pagetables.Perms)) := do
@@ -601,7 +606,7 @@ def pagetables.decode
       }))
 
 /-- [fwe_addrspace::pagetables::is_table]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 168:0-170:1 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 171:0-173:1 -/
 def pagetables.is_table (d : Std.U64) : Result Bool := do
   let i ← lift (pagetables.VALID ||| pagetables.TABLE)
   let i1 ← lift (d &&& i)
@@ -609,13 +614,13 @@ def pagetables.is_table (d : Std.U64) : Result Bool := do
   ok (i1 = i2)
 
 /-- [fwe_addrspace::pagetables::next_table]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 173:0-175:1 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 176:0-178:1 -/
 def pagetables.next_table (d : Std.U64) : Result pagetables.Ipa := do
   let i ← lift (d &&& pagetables.ADDR_MASK)
   ok i
 
 /-- [fwe_addrspace::pagetables::index]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 178:0-180:1 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 181:0-183:1 -/
 def pagetables.index (va : Std.U64) (level : Std.U32) : Result Std.U64 := do
   let i ← 3#u32 - level
   let i1 ← 9#u32 * i
@@ -625,7 +630,7 @@ def pagetables.index (va : Std.U64) (level : Std.U32) : Result Std.U64 := do
   ok (i3 &&& i4)
 
 /-- [fwe_addrspace::pagetables::{impl core::fmt::Debug for fwe_addrspace::pagetables::Failed}::fmt]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 213:9-213:14
+    Source: 'crates/addrspace/src/pagetables.rs', lines 216:9-216:14
     Visibility: public -/
 def pagetables.Failed.Insts.CoreFmtDebug.fmt
   (self : pagetables.Failed) (f : core.fmt.Formatter) :
@@ -634,7 +639,7 @@ def pagetables.Failed.Insts.CoreFmtDebug.fmt
   core.fmt.Formatter.write_str f (toStr "Failed")
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::fmt::Debug for fwe_addrspace::pagetables::Failed}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 213:9-213:14 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 216:9-216:14 -/
 @[reducible]
 def pagetables.Failed.Insts.CoreFmtDebug : core.fmt.Debug pagetables.Failed
   := {
@@ -642,14 +647,14 @@ def pagetables.Failed.Insts.CoreFmtDebug : core.fmt.Debug pagetables.Failed
 }
 
 /-- [fwe_addrspace::pagetables::{impl core::clone::Clone for fwe_addrspace::pagetables::Failed}::clone]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 213:16-213:21
+    Source: 'crates/addrspace/src/pagetables.rs', lines 216:16-216:21
     Visibility: public -/
 def pagetables.Failed.Insts.CoreCloneClone.clone
   (self : pagetables.Failed) : Result pagetables.Failed := do
   ok self
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::clone::Clone for fwe_addrspace::pagetables::Failed}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 213:16-213:21 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 216:16-216:21 -/
 @[reducible]
 def pagetables.Failed.Insts.CoreCloneClone : core.clone.Clone pagetables.Failed
   := {
@@ -657,7 +662,7 @@ def pagetables.Failed.Insts.CoreCloneClone : core.clone.Clone pagetables.Failed
 }
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::marker::Copy for fwe_addrspace::pagetables::Failed}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 213:23-213:27 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 216:23-216:27 -/
 @[reducible]
 def pagetables.Failed.Insts.CoreMarkerCopy : core.marker.Copy pagetables.Failed
   := {
@@ -665,14 +670,14 @@ def pagetables.Failed.Insts.CoreMarkerCopy : core.marker.Copy pagetables.Failed
 }
 
 /-- [fwe_addrspace::pagetables::{impl core::cmp::PartialEq<fwe_addrspace::pagetables::Failed> for fwe_addrspace::pagetables::Failed}::eq]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 213:29-213:38
+    Source: 'crates/addrspace/src/pagetables.rs', lines 216:29-216:38
     Visibility: public -/
 def pagetables.Failed.Insts.CoreCmpPartialEqFailed.eq
   (self : pagetables.Failed) (other : pagetables.Failed) : Result Bool := do
   ok true
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::cmp::PartialEq<fwe_addrspace::pagetables::Failed> for fwe_addrspace::pagetables::Failed}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 213:29-213:38 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 216:29-216:38 -/
 @[reducible]
 def pagetables.Failed.Insts.CoreCmpPartialEqFailed : core.cmp.PartialEq
   pagetables.Failed pagetables.Failed := {
@@ -680,14 +685,14 @@ def pagetables.Failed.Insts.CoreCmpPartialEqFailed : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::marker::StructuralPartialEq for fwe_addrspace::pagetables::Failed}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 213:29-213:38 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 216:29-216:38 -/
 @[reducible]
 def pagetables.Failed.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq pagetables.Failed := {
 }
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::cmp::Eq for fwe_addrspace::pagetables::Failed}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 213:40-213:42 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 216:40-216:42 -/
 @[reducible]
 impl_def pagetables.Failed.Insts.CoreCmpEq : core.cmp.Eq pagetables.Failed := {
   partialEqInst := pagetables.Failed.Insts.CoreCmpPartialEqFailed
@@ -696,7 +701,7 @@ impl_def pagetables.Failed.Insts.CoreCmpEq : core.cmp.Eq pagetables.Failed := {
 }
 
 /-- [fwe_addrspace::pagetables::{impl core::fmt::Debug for fwe_addrspace::pagetables::Bounds}::fmt]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 217:9-217:14
+    Source: 'crates/addrspace/src/pagetables.rs', lines 220:9-220:14
     Visibility: public -/
 def pagetables.Bounds.Insts.CoreFmtDebug.fmt
   (self : pagetables.Bounds) (f : core.fmt.Formatter) :
@@ -714,7 +719,7 @@ def pagetables.Bounds.Insts.CoreFmtDebug.fmt
     dyn3 dyn4
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::fmt::Debug for fwe_addrspace::pagetables::Bounds}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 217:9-217:14 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 220:9-220:14 -/
 @[reducible]
 def pagetables.Bounds.Insts.CoreFmtDebug : core.fmt.Debug pagetables.Bounds
   := {
@@ -722,14 +727,14 @@ def pagetables.Bounds.Insts.CoreFmtDebug : core.fmt.Debug pagetables.Bounds
 }
 
 /-- [fwe_addrspace::pagetables::{impl core::clone::Clone for fwe_addrspace::pagetables::Bounds}::clone]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 217:16-217:21
+    Source: 'crates/addrspace/src/pagetables.rs', lines 220:16-220:21
     Visibility: public -/
 def pagetables.Bounds.Insts.CoreCloneClone.clone
   (self : pagetables.Bounds) : Result pagetables.Bounds := do
   ok self
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::clone::Clone for fwe_addrspace::pagetables::Bounds}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 217:16-217:21 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 220:16-220:21 -/
 @[reducible]
 def pagetables.Bounds.Insts.CoreCloneClone : core.clone.Clone pagetables.Bounds
   := {
@@ -737,7 +742,7 @@ def pagetables.Bounds.Insts.CoreCloneClone : core.clone.Clone pagetables.Bounds
 }
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::marker::Copy for fwe_addrspace::pagetables::Bounds}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 217:23-217:27 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 220:23-220:27 -/
 @[reducible]
 def pagetables.Bounds.Insts.CoreMarkerCopy : core.marker.Copy pagetables.Bounds
   := {
@@ -745,7 +750,7 @@ def pagetables.Bounds.Insts.CoreMarkerCopy : core.marker.Copy pagetables.Bounds
 }
 
 /-- [fwe_addrspace::pagetables::{impl core::cmp::PartialEq<fwe_addrspace::pagetables::Bounds> for fwe_addrspace::pagetables::Bounds}::eq]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 217:29-217:38
+    Source: 'crates/addrspace/src/pagetables.rs', lines 220:29-220:38
     Visibility: public -/
 def pagetables.Bounds.Insts.CoreCmpPartialEqBounds.eq
   (self : pagetables.Bounds) (other : pagetables.Bounds) : Result Bool := do
@@ -774,7 +779,7 @@ def pagetables.Bounds.Insts.CoreCmpPartialEqBounds.eq
   else ok false
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::cmp::PartialEq<fwe_addrspace::pagetables::Bounds> for fwe_addrspace::pagetables::Bounds}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 217:29-217:38 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 220:29-220:38 -/
 @[reducible]
 def pagetables.Bounds.Insts.CoreCmpPartialEqBounds : core.cmp.PartialEq
   pagetables.Bounds pagetables.Bounds := {
@@ -782,21 +787,21 @@ def pagetables.Bounds.Insts.CoreCmpPartialEqBounds : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::marker::StructuralPartialEq for fwe_addrspace::pagetables::Bounds}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 217:29-217:38 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 220:29-220:38 -/
 @[reducible]
 def pagetables.Bounds.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq pagetables.Bounds := {
 }
 
 /-- [fwe_addrspace::pagetables::{impl core::cmp::Eq for fwe_addrspace::pagetables::Bounds}::assert_fields_are_eq]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 217:40-217:42
+    Source: 'crates/addrspace/src/pagetables.rs', lines 220:40-220:42
     Visibility: public -/
 def pagetables.Bounds.Insts.CoreCmpEq.assert_fields_are_eq
   (self : pagetables.Bounds) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [fwe_addrspace::pagetables::{impl core::cmp::Eq for fwe_addrspace::pagetables::Bounds}]
-    Source: 'crates/addrspace/src/pagetables.rs', lines 217:40-217:42 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 220:40-220:42 -/
 @[reducible]
 def pagetables.Bounds.Insts.CoreCmpEq : core.cmp.Eq pagetables.Bounds := {
   partialEqInst := pagetables.Bounds.Insts.CoreCmpPartialEqBounds
@@ -805,14 +810,14 @@ def pagetables.Bounds.Insts.CoreCmpEq : core.cmp.Eq pagetables.Bounds := {
 }
 
 /-- [fwe_addrspace::pagetables::aligned]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 244:0-246:1 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 247:0-249:1 -/
 def pagetables.aligned (a : Std.U64) : Result Bool := do
   let i ← pagetables.PAGE - 1#u64
   let i1 ← lift (a &&& i)
   ok (i1 = 0#u64)
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::alloc_table]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 290:4-304:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 295:4-309:5 -/
 def pagetables.PageTables.alloc_table
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   :
@@ -834,7 +839,7 @@ def pagetables.PageTables.alloc_table
     ok (some t1, { self with pool := t2 })
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::step_made]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 308:4-323:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 313:4-328:5 -/
 def pagetables.PageTables.step_made
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   (table : pagetables.Ipa) (va : Std.U64) (level : Std.U32) :
@@ -858,7 +863,7 @@ def pagetables.PageTables.step_made
       ok (some next, { self1 with pool := t1 })
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::leaf_made]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 327:4-336:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 332:4-341:5 -/
 def pagetables.PageTables.leaf_made
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   (va : Std.U64) :
@@ -876,7 +881,7 @@ def pagetables.PageTables.leaf_made
     | some l2 => pagetables.PageTables.step_made PoolInst self2 l2 va 2#u32
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::new]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 254:4-282:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 258:4-287:5
     Visibility: public -/
 def pagetables.PageTables.new
   {P : Type _} (PoolInst : pagetables.Pool P) (pool : P)
@@ -906,16 +911,20 @@ def pagetables.PageTables.new
                 let i4 := bounds.pool_end
                 if i3 <= i4
                 then
-                  if i4 <= pagetables.IPA_LIMIT
+                  let i5 ← i4 - i3
+                  if i5 <= pagetables.MAX_POOL
                   then
-                    if i2 <= i1
+                    if i4 <= pagetables.IPA_LIMIT
                     then
-                      if i1 < pagetables.IPA_LIMIT
+                      if i2 <= i1
                       then
-                        let i5 ← i1 + pagetables.PAGE
-                        if i5 <= i3
-                        then ok true
-                        else ok (i1 >= i4)
+                        if i1 < pagetables.IPA_LIMIT
+                        then
+                          let i6 ← i1 + pagetables.PAGE
+                          if i6 <= i3
+                          then ok true
+                          else ok (i1 >= i4)
+                        else ok false
                       else ok false
                     else ok false
                   else ok false
@@ -953,7 +962,7 @@ def pagetables.PageTables.new
   else ok none
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::root]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 285:4-287:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 290:4-292:5
     Visibility: public -/
 def pagetables.PageTables.impl.root
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -963,7 +972,7 @@ def pagetables.PageTables.impl.root
   ok self.root
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::step]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 339:4-342:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 344:4-347:5 -/
 def pagetables.PageTables.step
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   (table : pagetables.Ipa) (va : Std.U64) (level : Std.U32) :
@@ -978,7 +987,7 @@ def pagetables.PageTables.step
   else ok none
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::leaf]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 345:4-356:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 350:4-361:5 -/
 def pagetables.PageTables.leaf
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   (va : Std.U64) :
@@ -998,14 +1007,14 @@ def pagetables.PageTables.leaf
       | some l3 => ok (some (l2, l3))
 
 /-- [fwe_addrspace::pagetables::min]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 523:0-525:1 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 528:0-530:1 -/
 def pagetables.min (a : Std.U64) (b : Std.U64) : Result Std.U64 := do
   if a < b
   then ok a
   else ok b
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::empty]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 415:8-420:9 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 420:8-425:9 -/
 @[rust_loop]
 def pagetables.PageTables.empty_loop
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1028,7 +1037,7 @@ def pagetables.PageTables.empty_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::empty]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 412:4-422:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 417:4-427:5 -/
 @[reducible]
 def pagetables.PageTables.empty
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1038,7 +1047,7 @@ def pagetables.PageTables.empty
   pagetables.PageTables.empty_loop PoolInst self table 0#u64 true
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::unmap_span]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 451:16-458:17 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 456:16-463:17 -/
 @[rust_loop]
 def pagetables.PageTables.unmap_span_loop
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1064,7 +1073,7 @@ def pagetables.PageTables.unmap_span_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::unmap_span]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 446:4-467:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 451:4-472:5 -/
 def pagetables.PageTables.unmap_span
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   («at» : Std.U64) (span_end : Std.U64) :
@@ -1091,7 +1100,7 @@ def pagetables.PageTables.unmap_span
     else ok (cleared, self1)
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::unmap]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 431:8-438:9
+    Source: 'crates/addrspace/src/pagetables.rs', lines 436:8-443:9
     Visibility: public -/
 @[rust_loop]
 def pagetables.PageTables.unmap_loop
@@ -1114,7 +1123,7 @@ def pagetables.PageTables.unmap_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::unmap]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 426:4-441:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 431:4-446:5
     Visibility: public -/
 def pagetables.PageTables.unmap
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1136,7 +1145,7 @@ def pagetables.PageTables.unmap
   ok ({ flush := b }, { self1 with pool := t })
 
 /-- [fwe_addrspace::pagetables::takes_away]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 510:0-520:1 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 515:0-525:1 -/
 def pagetables.takes_away
   (old : Std.U64) («to» : pagetables.Ipa) (p : pagetables.Perms) :
   Result Bool
@@ -1177,7 +1186,7 @@ def pagetables.takes_away
              else ok p.guarded
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::map_page]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 399:4-409:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 404:4-414:5 -/
 def pagetables.PageTables.map_page
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
   («at» : Std.U64) («to» : pagetables.Ipa) (p : pagetables.Perms) :
@@ -1195,7 +1204,7 @@ def pagetables.PageTables.map_page
     ok (some flush, { self1 with pool := t })
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::map]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 382:8-392:9
+    Source: 'crates/addrspace/src/pagetables.rs', lines 387:8-397:9
     Visibility: public -/
 @[rust_loop]
 def pagetables.PageTables.map_loop
@@ -1228,7 +1237,7 @@ def pagetables.PageTables.map_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::map]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 364:4-395:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 369:4-400:5
     Visibility: public -/
 def pagetables.PageTables.map
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1284,7 +1293,7 @@ def pagetables.PageTables.map
     else ok (core.result.Result.Err (), self)
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::set_generation]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 471:4-473:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 476:4-478:5
     Visibility: public -/
 def pagetables.PageTables.set_generation
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1294,7 +1303,7 @@ def pagetables.PageTables.set_generation
   ok { self with generation }
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::flushed]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 480:8-488:9
+    Source: 'crates/addrspace/src/pagetables.rs', lines 485:8-493:9
     Visibility: public -/
 @[rust_loop]
 def pagetables.PageTables.flushed_loop
@@ -1326,7 +1335,7 @@ def pagetables.PageTables.flushed_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::flushed]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 477:4-490:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 482:4-495:5
     Visibility: public -/
 def pagetables.PageTables.flushed
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1339,7 +1348,7 @@ def pagetables.PageTables.flushed
   ok { pool := t, bounds := b, root := i, retired := later, generation := i1 }
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::translate]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 493:4-504:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 498:4-509:5
     Visibility: public -/
 def pagetables.PageTables.translate
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1367,7 +1376,7 @@ def pagetables.PageTables.translate
         ok (some (i4, p2))
 
 /-- [fwe_addrspace::pagetables::tcr]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 531:0-534:1
+    Source: 'crates/addrspace/src/pagetables.rs', lines 536:0-539:1
     Visibility: public -/
 def pagetables.tcr : Result Std.U64 := do
   let i ← lift (UScalar.cast .U64 pagetables.VA_BITS)
@@ -2082,7 +2091,7 @@ def room.some (part : (Std.U64 × Std.U64)) : Result Bool := do
   ok (i < i1)
 
 /-- [fwe_addrspace::room::split_unmap]:
-    Source: 'crates/addrspace/src/room.rs', lines 247:0-266:1
+    Source: 'crates/addrspace/src/room.rs', lines 247:0-280:1
     Visibility: public -/
 def room.split_unmap
   (host : Std.U64) («end» : Std.U64) (floor : Std.U64) (ceiling : Std.U64) :
@@ -2090,49 +2099,53 @@ def room.split_unmap
   := do
   let lo ← max host floor
   let hi ← min «end» ceiling
-  let i ← min hi room.TOP
-  let i1 ← max lo room.HOST_END
-  let b ← room.some (lo, i)
-  let (i2, i3) ← if b
-                   then ok (lo, i)
+  let below_end ← min hi room.TOP
+  let above_start ← max lo room.HOST_END
+  let first ←
+    if lo < below_end
+    then ok lo
+    else if above_start < hi
+         then ok above_start
+         else ok «end»
+  let last ←
+    if above_start < hi
+    then ok hi
+    else if lo < below_end
+         then ok below_end
+         else ok «end»
+  let (i, i1) ←
+    if lo < below_end
+    then ok (lo, below_end)
+    else ok (0#u64, 0#u64)
+  let (i2, i3) ←
+    if above_start < hi
+    then ok (above_start, hi)
+    else ok (0#u64, 0#u64)
+  let (i4, i5) ← if host < first
+                   then ok (host, first)
                    else ok (0#u64, 0#u64)
-  let b1 ← room.some (i1, hi)
-  let (i4, i5) ← if b1
-                   then ok (i1, hi)
-                   else ok (0#u64, 0#u64)
-  let b2 ← room.some (i2, i3)
-  let (i6, i7, «at») ←
-    if b2
+  let (i6, i7) ←
+    if lo < below_end
     then
-      do
-      let (i8, i9) ← if i2 > host
-                       then ok (host, i2)
-                       else ok (0#u64, 0#u64)
-      ok (i8, i9, i3)
-    else ok (0#u64, 0#u64, host)
-  let b3 ← room.some (i4, i5)
-  let (i8, i9, at1) ←
-    if b3
-    then
-      do
-      let (i10, i11) ←
-        if i4 > «at»
-        then ok («at», i4)
+      if above_start < hi
+      then
+        if below_end < above_start
+        then ok (below_end, above_start)
         else ok (0#u64, 0#u64)
-      ok (i10, i11, i5)
-    else ok (0#u64, 0#u64, «at»)
-  if at1 < «end»
+      else ok (0#u64, 0#u64)
+    else ok (0#u64, 0#u64)
+  if last < «end»
   then
     ok
       {
-        room := (Array.make 2#usize [ (i2, i3), (i4, i5) ]),
-        rest := (Array.make 3#usize [ (i6, i7), (i8, i9), (at1, «end») ])
+        room := (Array.make 2#usize [ (i, i1), (i2, i3) ]),
+        rest := (Array.make 3#usize [ (i4, i5), (i6, i7), (last, «end») ])
       }
   else
     ok
       {
-        room := (Array.make 2#usize [ (i2, i3), (i4, i5) ]),
-        rest := (Array.make 3#usize [ (i6, i7), (i8, i9), (0#u64, 0#u64) ])
+        room := (Array.make 2#usize [ (i, i1), (i2, i3) ]),
+        rest := (Array.make 3#usize [ (i4, i5), (i6, i7), (0#u64, 0#u64) ])
       }
 
 end fwe_addrspace

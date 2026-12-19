@@ -248,6 +248,37 @@ fn aligned(a: u64) -> bool {
     a & (PAGE - 1) == 0
 }
 
+/// Whether `b` keeps the guest's pages apart from fwe's: its pages below
+/// fwe's code page, which is inside the address space, and its IPAs below
+/// the pool's and the code page's, which are apart (and inside the 48 bits
+/// a descriptor holds), the pool at most 4 GiB.
+fn apart(b: &Bounds) -> bool {
+    aligned(b.code_va)
+        && b.code_va < VA_LIMIT
+        && aligned(b.code_ipa.0)
+        && aligned(b.guest_ipa_end.0)
+        && b.guest_ipa_end.0 <= b.pool_start.0
+        && b.pool_start.0 <= b.pool_end.0
+        && b.pool_end.0 - b.pool_start.0 <= MAX_POOL
+        && b.pool_end.0 <= IPA_LIMIT
+        && b.guest_ipa_end.0 <= b.code_ipa.0
+        && b.code_ipa.0 < IPA_LIMIT
+        && (b.code_ipa.0 + PAGE <= b.pool_start.0 || b.code_ipa.0 >= b.pool_end.0)
+}
+
+/// Whether `[va, va + len)` mapped to `[ipa, ipa + len)` is the guest's to
+/// map, as `b` has it: on page boundaries, its pages below fwe's code
+/// page, its IPAs below the guest's IPA end.
+fn guests(b: &Bounds, va: u64, len: u64, ipa: Ipa) -> bool {
+    aligned(va)
+        && aligned(len)
+        && aligned(ipa.0)
+        && va <= b.code_va
+        && len <= b.code_va - va
+        && ipa.0 <= b.guest_ipa_end.0
+        && len <= b.guest_ipa_end.0 - ipa.0
+}
+
 impl<P: Pool> PageTables<P> {
     /// The tables in `pool`, with fwe's code page mapped. None if the pool
     /// has no room for them, or `bounds` do not keep the guest's pages
@@ -257,18 +288,7 @@ impl<P: Pool> PageTables<P> {
     /// or the pool is larger than 4 GiB.
     pub fn new(pool: P, bounds: Bounds) -> Option<Self> {
         let b = bounds;
-        let apart = aligned(b.code_va)
-            && b.code_va < VA_LIMIT
-            && aligned(b.code_ipa.0)
-            && aligned(b.guest_ipa_end.0)
-            && b.guest_ipa_end.0 <= b.pool_start.0
-            && b.pool_start.0 <= b.pool_end.0
-            && b.pool_end.0 - b.pool_start.0 <= MAX_POOL
-            && b.pool_end.0 <= IPA_LIMIT
-            && b.guest_ipa_end.0 <= b.code_ipa.0
-            && b.code_ipa.0 < IPA_LIMIT
-            && (b.code_ipa.0 + PAGE <= b.pool_start.0 || b.code_ipa.0 >= b.pool_end.0);
-        if !apart {
+        if !apart(&b) {
             return None;
         }
         let mut t = PageTables { pool, bounds, root: Ipa(0), retired: Vec::new(), generation: 0 };
@@ -370,15 +390,7 @@ impl<P: Pool> PageTables<P> {
         if p.none() {
             return Ok(self.unmap(va, len));
         }
-        let b = self.bounds;
-        let guests = aligned(va)
-            && aligned(len)
-            && aligned(ipa.0)
-            && va <= b.code_va
-            && len <= b.code_va - va
-            && ipa.0 <= b.guest_ipa_end.0
-            && len <= b.guest_ipa_end.0 - ipa.0;
-        if !guests {
+        if !guests(&self.bounds, va, len, ipa) {
             return Err(Failed);
         }
         let mut change = Change { flush: false };
