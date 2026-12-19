@@ -233,9 +233,15 @@ noncomputable def plain : Lawful (inst (V := Unit) (fun _ _ => ())) := lawful _
 /-- An index with no entries: its entries are apart. -/
 def empty : FM V := ⟨fun _ => none, fun _ _ _ h => by cases h⟩
 
-theorem empty_apart : Apart (empty (V := V)).f :=
-  ⟨fun _ _ h => by obtain ⟨_, h⟩ := h; cases h,
-    fun _ _ _ _ h _ _ => by obtain ⟨_, h⟩ := h; cases h⟩
+theorem empty_apart : Apart (empty (V := V)).f := by
+  unfold Apart Holds empty
+  refine ⟨?_, ?_⟩
+  · intro s e h
+    obtain ⟨v, hv⟩ := h
+    cases hv
+  · intro s₁ e₁ s₂ e₂ h
+    obtain ⟨v, hv⟩ := h
+    cases hv
 
 end model
 end fwe_addrspace
