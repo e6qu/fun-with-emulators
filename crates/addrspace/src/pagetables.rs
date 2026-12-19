@@ -124,12 +124,6 @@ impl core::ops::Add<u64> for Ipa {
     }
 }
 
-impl core::fmt::LowerHex for Ipa {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        core::fmt::LowerHex::fmt(&self.0, f)
-    }
-}
-
 /// The level-3 descriptor for a page at `ipa` with `p` (not `p.none()`).
 pub fn page_descriptor(ipa: Ipa, p: Perms) -> u64 {
     let mut d =
@@ -641,7 +635,6 @@ mod tests {
         // Two mappings of the same pages from different addresses alike.
         assert_eq!((base + 0x1000).bias(0x40_1000), base.bias(0x40_0000));
         assert_ne!((base + 0x2000).bias(0x40_1000), base.bias(0x40_0000));
-        assert_eq!(std::format!("{at:#x}"), "0x10002345");
     }
 
     #[test]

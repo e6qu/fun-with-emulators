@@ -68,7 +68,7 @@ pub fn note_free<I: Index<()>>(free: &mut I, start: u64, end: u64) {
     let mut lo = start;
     let mut hi = end;
     let prev = match free.at_or_below(start) {
-        Some((s, e, _)) => {
+        Some((s, e)) => {
             if e >= start {
                 Some((s, e))
             } else {
@@ -85,7 +85,7 @@ pub fn note_free<I: Index<()>>(free: &mut I, start: u64, end: u64) {
     let mut more = true;
     while more {
         let next = match free.at_or_above(lo) {
-            Some((s, e, _)) => {
+            Some((s, e)) => {
                 if s <= hi {
                     Some((s, e))
                 } else {
@@ -112,7 +112,7 @@ pub fn note_taken<I: Index<()>>(free: &mut I, start: u64, end: u64) {
     }
     // A free range from below `start` reaching into it.
     let prev = match below(free, start) {
-        Some((s, e, _)) => {
+        Some((s, e)) => {
             if e > start {
                 Some((s, e))
             } else {
@@ -130,7 +130,7 @@ pub fn note_taken<I: Index<()>>(free: &mut I, start: u64, end: u64) {
     let mut more = true;
     while more {
         let next = match free.at_or_above(start) {
-            Some((s, e, _)) => {
+            Some((s, e)) => {
                 if s < end {
                     Some((s, e))
                 } else {
@@ -166,7 +166,7 @@ pub fn first_fit<I: Index<()>>(
     while more {
         // The free range holding `cursor`, else the next above it.
         let here = match free.at_or_below(cursor) {
-            Some((s, e, _)) => {
+            Some((s, e)) => {
                 if e > cursor {
                     Some((s, e))
                 } else {
@@ -177,10 +177,7 @@ pub fn first_fit<I: Index<()>>(
         };
         let range = match here {
             Some(r) => Some(r),
-            None => match free.at_or_above(cursor) {
-                Some((s, e, _)) => Some((s, e)),
-                None => None,
-            },
+            None => free.at_or_above(cursor),
         };
         match range {
             Some((s, e)) => match align_up(max(s, cursor), align) {

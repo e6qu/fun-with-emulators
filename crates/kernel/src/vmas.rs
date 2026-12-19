@@ -30,13 +30,29 @@ impl<V> Default for Spans<V> {
     }
 }
 
-impl<V> Index<V> for Spans<V> {
-    fn at_or_below(&self, at: u64) -> Option<(u64, u64, &V)> {
-        self.0.range(..=at).next_back().map(|(&s, (e, v))| (s, *e, v))
+impl<V: Mapping> Index<V> for Spans<V> {
+    fn at_or_below(&self, at: u64) -> Option<(u64, u64)> {
+        self.0.range(..=at).next_back().map(|(&s, &(e, _))| (s, e))
     }
 
-    fn at_or_above(&self, at: u64) -> Option<(u64, u64, &V)> {
-        self.0.range(at..).next().map(|(&s, (e, v))| (s, *e, v))
+    fn at_or_above(&self, at: u64) -> Option<(u64, u64)> {
+        self.0.range(at..).next().map(|(&s, &(e, _))| (s, e))
+    }
+
+    fn value_at(&self, start: u64, offset: u64) -> V {
+        self.0[&start].1.at(offset)
+    }
+
+    fn continues(&self, start: u64, offset: u64, next: &V) -> bool {
+        self.0[&start].1.continues(offset, next)
+    }
+
+    fn continues_from(&self, value: &V, offset: u64, start: u64) -> bool {
+        value.continues(offset, &self.0[&start].1)
+    }
+
+    fn joins(&self, start: u64, offset: u64, next: u64) -> bool {
+        self.0[&start].1.continues(offset, &self.0[&next].1)
     }
 
     fn put(&mut self, start: u64, end: u64, value: V) {
@@ -104,8 +120,8 @@ impl<V: Mapping + Clone> Vmas<V> {
 
     /// The mapping containing `addr`.
     pub fn get(&self, addr: u64) -> Option<Piece<&V>> {
-        let (start, end, value) = self.map.at_or_below(addr)?;
-        (addr < end).then_some(Piece { start, end, value })
+        let (&start, (end, value)) = self.map.0.range(..=addr).next_back()?;
+        (addr < *end).then_some(Piece { start, end: *end, value })
     }
 
     /// The mappings that overlap `[start, end)`, whole and unclipped.

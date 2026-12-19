@@ -1,5 +1,5 @@
 //! An address space's mappings as Linux keeps them: ranges of pages that
-//! never overlap, each with what it maps ([`Mapping`]), split and replaced
+//! never overlap, each with what it maps ([`crate::Mapping`]), split and replaced
 //! as `mmap`, `munmap`, `mprotect` and `mremap` cut through them, and
 //! merged again where neighbours continue each other. The mappings are an
 //! [`Index`]'s entries; the kernel's `fwe_kernel::vmas` keeps them in a
@@ -12,21 +12,14 @@
 //! [`update`] changes the value of the mapped pages of its range only;
 //! the place [`find_free`] gives is aligned, inside its bounds and free.
 
-use crate::{Edit, Index, Mapping, align_up, below, min};
+use crate::{Edit, Index, align_up, below, min};
 
 /// Split the mapping containing `addr` there, if it starts before it.
-pub fn cut<V: Mapping, I: Index<V>>(map: &mut I, addr: u64) {
-    let found = match below(map, addr) {
-        Some((s, e, v)) => {
-            if e > addr {
-                Some((s, e, v.at(addr - s)))
-            } else {
-                None
-            }
-        }
-        None => None,
-    };
-    if let Some((s, e, rest)) = found {
+pub fn cut<V, I: Index<V>>(map: &mut I, addr: u64) {
+    if let Some((s, e)) = below(map, addr)
+        && e > addr
+    {
+        let rest = map.value_at(s, addr - s);
         map.set_end(s, addr);
         map.put(addr, e, rest);
     }
@@ -37,7 +30,7 @@ fn remove_from<V, I: Index<V>>(map: &mut I, start: u64, end: u64) {
     let mut more = true;
     while more {
         let next = match map.at_or_above(start) {
-            Some((k, _, _)) => {
+            Some((k, _)) => {
                 if k < end {
                     Some(k)
                 } else {
@@ -54,29 +47,20 @@ fn remove_from<V, I: Index<V>>(map: &mut I, start: u64, end: u64) {
 }
 
 /// Unmap `[start, end)`.
-pub fn clear<V: Mapping, I: Index<V>>(map: &mut I, start: u64, end: u64) {
+pub fn clear<V, I: Index<V>>(map: &mut I, start: u64, end: u64) {
     if start >= end {
         return;
     }
     // Most often the range is free, or inside one mapping: one look, at
-    // the last mapping that starts before its end. What it keeps past the
-    // range, if the range is inside it.
-    let found = match below(map, end) {
-        Some((s, e, v)) => {
-            if e <= start {
-                None
-            } else if s <= start && e > end {
-                Some((s, e, Some(v.at(end - s))))
-            } else {
-                Some((s, e, None))
-            }
-        }
-        None => None,
-    };
-    if let Some((s, e, rest)) = found {
+    // the last mapping that starts before its end.
+    if let Some((s, e)) = below(map, end)
+        && e > start
+    {
         if s <= start {
-            if let Some(r) = rest {
-                map.put(end, e, r);
+            // What it keeps past the range, if the range is inside it.
+            if e > end {
+                let rest = map.value_at(s, end - s);
+                map.put(end, e, rest);
             }
             if s < start {
                 map.set_end(s, start);
@@ -94,14 +78,14 @@ pub fn clear<V: Mapping, I: Index<V>>(map: &mut I, start: u64, end: u64) {
 /// Map `[start, end)` to `value`, replacing what was there (as
 /// `MAP_FIXED` does), merged with its neighbours where they continue each
 /// other.
-pub fn insert<V: Mapping, I: Index<V>>(map: &mut I, start: u64, end: u64, value: V) {
+pub fn insert<V, I: Index<V>>(map: &mut I, start: u64, end: u64, value: V) {
     if start >= end {
         return;
     }
     clear(map, start, end);
     let before = match below(map, start) {
-        Some((ps, pe, pv)) => {
-            if pe == start && pv.continues(start - ps, &value) {
+        Some((ps, pe)) => {
+            if pe == start && map.continues(ps, start - ps, &value) {
                 Some(ps)
             } else {
                 None
@@ -110,8 +94,8 @@ pub fn insert<V: Mapping, I: Index<V>>(map: &mut I, start: u64, end: u64, value:
         None => None,
     };
     let after = match map.at_or_above(end) {
-        Some((ns, ne, nv)) => {
-            if ns == end && value.continues(end - start, nv) {
+        Some((ns, ne)) => {
+            if ns == end && map.continues_from(&value, end - start, ns) {
                 Some(ne)
             } else {
                 None
@@ -134,7 +118,7 @@ pub fn insert<V: Mapping, I: Index<V>>(map: &mut I, start: u64, end: u64, value:
 
 /// Give every mapped part of `[start, end)` the value `f` makes of its
 /// own (`mprotect`); unmapped parts stay unmapped.
-pub fn update<V: Mapping, I: Index<V>, F: Edit<V>>(map: &mut I, start: u64, end: u64, f: &F) {
+pub fn update<V, I: Index<V>, F: Edit<V>>(map: &mut I, start: u64, end: u64, f: &F) {
     if start >= end {
         return;
     }
@@ -144,9 +128,9 @@ pub fn update<V: Mapping, I: Index<V>, F: Edit<V>>(map: &mut I, start: u64, end:
     let mut more = true;
     while more {
         let next = match map.at_or_above(at) {
-            Some((k, e, v)) => {
+            Some((k, e)) => {
                 if k < end {
-                    Some((k, e, f.edit(v)))
+                    Some((k, e))
                 } else {
                     None
                 }
@@ -154,8 +138,9 @@ pub fn update<V: Mapping, I: Index<V>, F: Edit<V>>(map: &mut I, start: u64, end:
             None => None,
         };
         match next {
-            Some((k, e, v)) => {
-                map.put(k, e, v);
+            Some((k, e)) => {
+                let v = map.value_at(k, 0);
+                map.put(k, e, f.edit(&v));
                 at = e;
             }
             None => more = false,
@@ -177,11 +162,11 @@ enum Step {
 
 /// Merge the mappings in and next to `[start, end)` that continue each
 /// other.
-fn merge_around<V: Mapping, I: Index<V>>(map: &mut I, start: u64, end: u64) {
+fn merge_around<V, I: Index<V>>(map: &mut I, start: u64, end: u64) {
     let first = match below(map, start) {
-        Some((s, _, _)) => Some(s),
+        Some((s, _)) => Some(s),
         None => match map.at_or_above(start) {
-            Some((s, _, _)) => Some(s),
+            Some((s, _)) => Some(s),
             None => None,
         },
     };
@@ -192,11 +177,11 @@ fn merge_around<V: Mapping, I: Index<V>>(map: &mut I, start: u64, end: u64) {
             // The mapping at `cur` and the one after it, if that starts by
             // `end`.
             let step = match map.at_or_below(cur) {
-                Some((_, ce, cv)) => match map.at_or_above(ce) {
-                    Some((ns, ne, nv)) => {
+                Some((_, ce)) => match map.at_or_above(ce) {
+                    Some((ns, ne)) => {
                         if ns > end {
                             Step::Stop
-                        } else if ns == ce && cv.continues(ce - cur, nv) {
+                        } else if ns == ce && map.joins(cur, ce - cur, ns) {
                             Step::Merge(ns, ne)
                         } else {
                             Step::Next(ns)
@@ -217,7 +202,6 @@ fn merge_around<V: Mapping, I: Index<V>>(map: &mut I, start: u64, end: u64) {
         }
     }
 }
-
 /// Where `len` bytes fit in the gap `[gs, ge)` on an `align` boundary:
 /// the lowest place, or with `top_down` the highest.
 fn fits(gs: u64, ge: u64, len: u64, align: u64, top_down: bool) -> Option<u64> {
@@ -254,7 +238,7 @@ pub fn find_free<V, I: Index<V>>(
 ) -> Option<u64> {
     // The start of the gap looked at: past the mapping that holds `lo`.
     let mut at = match map.at_or_below(lo) {
-        Some((_, e, _)) => {
+        Some((_, e)) => {
             if e > lo {
                 e
             } else {
@@ -266,10 +250,7 @@ pub fn find_free<V, I: Index<V>>(
     let mut found = None;
     let mut more = at < hi;
     while more {
-        let next = match map.at_or_above(at) {
-            Some((s, e, _)) => Some((s, e)),
-            None => None,
-        };
+        let next = map.at_or_above(at);
         let gap_end = match next {
             Some((s, _)) => min(s, hi),
             None => hi,
