@@ -63,27 +63,31 @@ pub struct Change {
     pub flush: bool,
 }
 
-pub const PAGE: u64 = 4 << 10;
+pub const PAGE: u64 = 0x1000;
 const TABLE_ENTRIES: u64 = 512;
 /// The guest address space: 40 bits.
 pub const VA_BITS: u32 = 40;
-pub const VA_LIMIT: u64 = 1 << VA_BITS;
+/// `1 << VA_BITS`.
+pub const VA_LIMIT: u64 = 0x100_0000_0000;
+/// The span a level-3 table maps: 2 MiB.
+const SPAN: u64 = 0x20_0000;
 
-// Descriptor bits (VMSAv8-64, 4 KiB granule).
-const VALID: u64 = 1 << 0;
-const TABLE: u64 = 1 << 1; // at levels 0-2: a table; at level 3: a page
-const ATTR_NORMAL: u64 = 0 << 2; // MAIR attribute 0: normal write-back
-const AP_EL0: u64 = 1 << 6; // EL0 can access
-const AP_RO: u64 = 1 << 7; // read-only
-const SH_INNER: u64 = 0b11 << 8;
-const AF: u64 = 1 << 10;
-const NG: u64 = 1 << 11; // not global: tagged with the ASID
-const GP: u64 = 1 << 50; // BTI guarded page
-const PXN: u64 = 1 << 53;
-const UXN: u64 = 1 << 54;
+// Descriptor bits (VMSAv8-64, 4 KiB granule), as numbers (the bit each is
+// in the comment).
+const VALID: u64 = 0x1; // bit 0
+const TABLE: u64 = 0x2; // bit 1: at levels 0-2 a table, at level 3 a page
+const ATTR_NORMAL: u64 = 0x0; // bits 2-4: MAIR attribute 0, normal write-back
+const AP_EL0: u64 = 0x40; // bit 6: EL0 can access
+const AP_RO: u64 = 0x80; // bit 7: read-only
+const SH_INNER: u64 = 0x300; // bits 8-9: inner shareable
+const AF: u64 = 0x400; // bit 10: the access flag
+const NG: u64 = 0x800; // bit 11: not global, tagged with the ASID
+const GP: u64 = 0x4_0000_0000_0000; // bit 50: a BTI guarded page
+const PXN: u64 = 0x20_0000_0000_0000; // bit 53
+const UXN: u64 = 0x40_0000_0000_0000; // bit 54
 const ADDR_MASK: u64 = 0x0000_ffff_ffff_f000;
-/// The IPAs a descriptor holds: 48 bits.
-const IPA_LIMIT: u64 = 1 << 48;
+/// The IPAs a descriptor holds: 48 bits (`1 << 48`).
+const IPA_LIMIT: u64 = 0x1_0000_0000_0000;
 
 /// An intermediate physical address: a place in the VM's guest-physical
 /// space (what stage 1 maps to and stage 2 maps from), neither a guest
@@ -422,7 +426,7 @@ impl<P: Pool> PageTables<P> {
         let mut at = va;
         while at < end {
             // The rest of this level-3 table's 2 MiB.
-            let span_end = min((at | (PAGE * TABLE_ENTRIES - 1)) + 1, end);
+            let span_end = min(at - at % SPAN + SPAN, end);
             if let Some((l2, table)) = self.leaf(at) {
                 let mut cleared = false;
                 let mut i = index(at, 3);
@@ -735,6 +739,21 @@ mod tests {
         ] {
             assert!(PageTables::new(VecPool::new(16), bad).is_none(), "{bad:x?}");
         }
+    }
+
+    /// The constants are the bits and sizes they are named for.
+    #[test]
+    fn constants_are_their_bits() {
+        assert_eq!(PAGE, 1 << 12);
+        assert_eq!(VA_LIMIT, 1 << VA_BITS);
+        assert_eq!(SPAN, PAGE * TABLE_ENTRIES);
+        assert_eq!(IPA_LIMIT, 1 << 48);
+        assert_eq!(ADDR_MASK, IPA_LIMIT - PAGE);
+        let bits = [(VALID, 0), (TABLE, 1), (AP_EL0, 6), (AP_RO, 7), (AF, 10), (NG, 11)];
+        for (c, b) in bits.into_iter().chain([(GP, 50), (PXN, 53), (UXN, 54)]) {
+            assert_eq!(c, 1 << b);
+        }
+        assert_eq!((ATTR_NORMAL, SH_INNER), (0, 0b11 << 8));
     }
 
     #[test]

@@ -12,7 +12,7 @@
 //! [`update`] changes the value of the mapped pages of its range only;
 //! the place [`find_free`] gives is aligned, inside its bounds and free.
 
-use crate::{Edit, Index, align_up, below, min};
+use crate::{Edit, Index, align_down, align_up, below, min};
 
 /// Split the mapping containing `addr` there, if it starts before it.
 pub fn cut<V, I: Index<V>>(map: &mut I, addr: u64) {
@@ -209,7 +209,7 @@ fn fits(gs: u64, ge: u64, len: u64, align: u64, top_down: bool) -> Option<u64> {
         if ge < len {
             None
         } else {
-            let s = (ge - len) & !(align - 1);
+            let s = align_down(ge - len, align);
             if s >= gs { Some(s) } else { None }
         }
     } else {
@@ -227,7 +227,7 @@ fn fits(gs: u64, ge: u64, len: u64, align: u64, top_down: bool) -> Option<u64> {
 }
 
 /// The lowest (or, with `top_down`, highest) start of `len` free bytes
-/// inside `[lo, hi)`, aligned to `align` (a power of two).
+/// inside `[lo, hi)`, aligned to `align` (not 0).
 pub fn find_free<V, I: Index<V>>(
     map: &I,
     len: u64,

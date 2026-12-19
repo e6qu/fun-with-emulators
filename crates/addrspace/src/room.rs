@@ -16,8 +16,8 @@ use crate::{Index, align_up, below, max, min};
 
 /// The start of the host's window: past the place a program linked below
 /// 4 GiB is moved to (1 TiB up, its 4 GiB with it,
-/// `fwe_native::loader::MOVE`).
-pub const TOP: u64 = (1 << 40) + (1 << 32);
+/// `fwe_native::loader::MOVE`): `(1 << 40) + (1 << 32)`.
+pub const TOP: u64 = 0x101_0000_0000;
 
 /// A page of fwe's, 4 TiB up, at the end of the host's window: the guest's
 /// mappings fwe places fill upwards from beside it (`fwe_kernel::room`
@@ -28,25 +28,25 @@ pub const TOP: u64 = (1 << 40) + (1 << 32);
 /// memory segment attached and detached), would pay for that each time,
 /// more than the rest of the mapping costs. The page, beside the first
 /// mappings (as Linux's vDSO is beside a program's first), keeps their
-/// table.
-pub const ANCHOR: u64 = 1 << 42;
+/// table. `1 << 42`.
+pub const ANCHOR: u64 = 0x400_0000_0000;
 
-/// The anchor's length: a host page.
-pub const ANCHOR_LEN: u64 = 16 << 10;
+/// The anchor's length: a host page, 16 KiB.
+pub const ANCHOR_LEN: u64 = 0x4000;
 
 /// The end of the host's window, `[TOP, HOST_END)`: almost 3 TiB of address
 /// space for what the host maps anywhere (fwe's views of files, its code,
 /// its libraries' memory), and last two pages of fwe's own
 /// ([`TRAMPOLINE`], [`ANCHOR`]). The guest's mappings fwe places go above
-/// it.
-pub const HOST_END: u64 = ANCHOR + ANCHOR_LEN;
+/// it. `ANCHOR + ANCHOR_LEN`.
+pub const HOST_END: u64 = 0x400_0000_4000;
 
 /// The page of fwe's signal-return trampoline, below the anchor: the same
 /// place in every image of fwe, which the host, placing from the window's
 /// bottom up, has not reached. A process that moves into a fresh fwe maps
 /// it back there, where nothing is yet; at the window's bottom, the fresh
-/// image's own first mappings would be in its way.
-pub const TRAMPOLINE: u64 = ANCHOR - ANCHOR_LEN;
+/// image's own first mappings would be in its way. `ANCHOR - ANCHOR_LEN`.
+pub const TRAMPOLINE: u64 = 0x3ff_ffff_c000;
 
 /// Whether any of `[host, host + len)` is in the host's window.
 pub fn in_window(host: u64, len: u64) -> bool {
@@ -151,8 +151,8 @@ pub fn note_taken<I: Index<()>>(free: &mut I, start: u64, end: u64) {
     }
 }
 
-/// The first place of `len` bytes on an `align` boundary (a power of
-/// two) at or above `from` that the index `free` has free, with the free
+/// The first place of `len` bytes on an `align` boundary (not 0) at or
+/// above `from` that the index `free` has free, with the free
 /// range it is in, as `(place, start, end)`.
 pub fn first_fit<I: Index<()>>(
     free: &I,
@@ -197,8 +197,8 @@ pub fn first_fit<I: Index<()>>(
     found
 }
 
-/// A place of `len` bytes on an `align` boundary (a power of two) taken
-/// from the index `free`: the first free at or above `hint`, else the
+/// A place of `len` bytes on an `align` boundary (not 0) taken from the
+/// index `free`: the first free at or above `hint`, else the
 /// first at or above `floor`, no longer free once taken.
 pub fn take<I: Index<()>>(
     free: &mut I,
@@ -268,4 +268,19 @@ pub fn split_unmap(host: u64, end: u64, floor: u64, ceiling: u64) -> Unmap {
         rest[2] = (at, end);
     }
     Unmap { room, rest }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window's bounds are the sums their documents give.
+    #[test]
+    fn the_windows_bounds_are_their_sums() {
+        assert_eq!(TOP, (1 << 40) + (1 << 32));
+        assert_eq!(ANCHOR, 1 << 42);
+        assert_eq!(ANCHOR_LEN, 16 << 10);
+        assert_eq!(HOST_END, ANCHOR + ANCHOR_LEN);
+        assert_eq!(TRAMPOLINE, ANCHOR - ANCHOR_LEN);
+    }
 }

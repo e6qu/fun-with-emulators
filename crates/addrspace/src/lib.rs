@@ -125,8 +125,20 @@ fn min(a: u64, b: u64) -> u64 {
     if a < b { a } else { b }
 }
 
-/// `a` rounded up to a multiple of `align` (a power of two), if that is
-/// an address.
+/// `a` rounded up to a multiple of `align` (not 0), if that is an
+/// address.
 fn align_up(a: u64, align: u64) -> Option<u64> {
-    if a > u64::MAX - (align - 1) { None } else { Some((a + (align - 1)) & !(align - 1)) }
+    let r = a % align;
+    if r == 0 {
+        Some(a)
+    } else if a > u64::MAX - (align - r) {
+        None
+    } else {
+        Some(a + (align - r))
+    }
+}
+
+/// `a` rounded down to a multiple of `align` (not 0).
+fn align_down(a: u64, align: u64) -> u64 {
+    a - a % align
 }

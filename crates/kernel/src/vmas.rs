@@ -197,7 +197,7 @@ impl<V: Mapping + Clone> Vmas<V> {
     }
 
     /// The lowest (or, with `top_down`, highest) start of `len` free bytes
-    /// inside `[lo, hi)`, aligned to `align` (a power of two).
+    /// inside `[lo, hi)`, aligned to `align` (not 0).
     pub fn find_free(&self, len: u64, lo: u64, hi: u64, align: u64, top_down: bool) -> Option<u64> {
         regions::find_free(&self.map, len, lo, hi, align, top_down)
     }
