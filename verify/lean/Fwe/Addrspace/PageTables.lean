@@ -913,20 +913,17 @@ theorem decode_ok (d : Std.U64) : ∃ r, pagetables.decode d = ok r := by
 theorem takes_away_ok (old : Std.U64) (dst : pagetables.Ipa) (p : pagetables.Perms) :
     ∃ b, pagetables.takes_away old dst p = ok b := by
   obtain ⟨r, hr⟩ := decode_ok old
-  cases hX : pagetables.takes_away old dst p with
-  | ret b => exact ⟨b, rfl⟩
-  | vis i k =>
-    unfold pagetables.takes_away at hX
-    rw [hr] at hX
-    simp only [bind_ok] at hX
-    repeat' split at hX
-    all_goals exact absurd hX ok_not_vis
-  | div =>
-    unfold pagetables.takes_away at hX
-    rw [hr] at hX
-    simp only [bind_ok] at hX
-    repeat' split at hX
-    all_goals exact absurd hX ok_not_div
+  unfold pagetables.takes_away
+  rw [hr]
+  simp only [bind_ok]
+  rcases r with _ | ⟨ip, pp⟩
+  · exact ⟨_, rfl⟩
+  · -- Every branch is `ok`: with the pair and the permission bits made
+    -- concrete, `simp` reduces the translation's tuple `let` and its tests.
+    rcases p with ⟨pr, pw, px, pg⟩
+    rcases pp with ⟨r, w, x, g⟩
+    by_cases h : ip.val = dst.val <;>
+      cases pw <;> cases px <;> cases pg <;> cases w <;> cases x <;> cases g <;> simp [h]
 
 /-- `map_page` of a guest page `at` (below fwe's code page) to `to` (below
 the guest's IPA end): the invariant holds, `at` maps `to` with `p` (or the
