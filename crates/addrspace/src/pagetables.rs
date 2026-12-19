@@ -380,21 +380,11 @@ impl<P: Pool> PageTables<P> {
         let mut at = va;
         let mut ok = true;
         while ok && at < va + len {
-            match self.leaf_made(at) {
-                Some(table) => {
-                    let i = index(at, 3);
-                    let to = Ipa(ipa.0 + (at - va));
-                    // Anything an old translation allowed that the new one
-                    // does not, or a different page, has to leave the TLBs.
-                    if let Some((old_ipa, old_p)) = decode(self.pool.read(table, i))
-                        && (old_ipa.0 != to.0
-                            || (old_p.write && !p.write)
-                            || (old_p.exec && !p.exec)
-                            || (!old_p.guarded && p.guarded))
-                    {
+            match self.map_page(at, Ipa(ipa.0 + (at - va)), p) {
+                Some(flush) => {
+                    if flush {
                         change.flush = true;
                     }
-                    self.pool.write(table, i, page_descriptor(to, p));
                     at += PAGE;
                 }
                 None => ok = false,
@@ -402,6 +392,20 @@ impl<P: Pool> PageTables<P> {
         }
         self.pool.barrier();
         if ok { Ok(change) } else { Err(Failed) }
+    }
+
+    /// Map page `at` to `to` with `p`: whether access was taken away
+    /// (the TLBs need flushing), None if the pool had no table for it.
+    fn map_page(&mut self, at: u64, to: Ipa, p: Perms) -> Option<bool> {
+        match self.leaf_made(at) {
+            Some(table) => {
+                let i = index(at, 3);
+                let flush = takes_away(self.pool.read(table, i), to, p);
+                self.pool.write(table, i, page_descriptor(to, p));
+                Some(flush)
+            }
+            None => None,
+        }
     }
 
     /// Whether every descriptor of the table at `table` is invalid.
@@ -427,32 +431,39 @@ impl<P: Pool> PageTables<P> {
         while at < end {
             // The rest of this level-3 table's 2 MiB.
             let span_end = min(at - at % SPAN + SPAN, end);
-            if let Some((l2, table)) = self.leaf(at) {
-                let mut cleared = false;
-                let mut i = index(at, 3);
-                let mut a = at;
-                while a < span_end {
-                    if self.pool.read(table, i) & VALID != 0 {
-                        self.pool.write(table, i, 0);
-                        cleared = true;
-                    }
-                    a += PAGE;
-                    i += 1;
-                }
-                if cleared {
-                    change.flush = true;
-                    if self.empty(table) {
-                        // Out of the tree; freed after the next
-                        // invalidation.
-                        self.pool.write(l2, index(at, 2), 0);
-                        self.retired.push((table, self.generation));
-                    }
-                }
+            if self.unmap_span(at, span_end) {
+                change.flush = true;
             }
             at = span_end;
         }
         self.pool.barrier();
         change
+    }
+
+    /// Unmap the pages of `[at, span_end)`, all in one level-3 table's
+    /// 2 MiB: whether any was mapped. A table left empty leaves the tree,
+    /// to be freed after the next invalidation.
+    fn unmap_span(&mut self, at: u64, span_end: u64) -> bool {
+        match self.leaf(at) {
+            Some((l2, table)) => {
+                let mut cleared = false;
+                let mut a = at;
+                while a < span_end {
+                    let i = index(a, 3);
+                    if self.pool.read(table, i) & VALID != 0 {
+                        self.pool.write(table, i, 0);
+                        cleared = true;
+                    }
+                    a += PAGE;
+                }
+                if cleared && self.empty(table) {
+                    self.pool.write(l2, index(at, 2), 0);
+                    self.retired.push((table, self.generation));
+                }
+                cleared
+            }
+            None => false,
+        }
     }
 
     /// The generation the edits that follow belong to: a table they empty
@@ -490,6 +501,21 @@ impl<P: Pool> PageTables<P> {
             },
             None => None,
         }
+    }
+}
+
+/// Whether replacing descriptor `old` with a page at `to` with `p` takes
+/// access away: a different page, or writing, running or unguarded
+/// branches allowed before and not now.
+fn takes_away(old: u64, to: Ipa, p: Perms) -> bool {
+    match decode(old) {
+        Some((old_ipa, old_p)) => {
+            old_ipa.0 != to.0
+                || (old_p.write && !p.write)
+                || (old_p.exec && !p.exec)
+                || (!old_p.guarded && p.guarded)
+        }
+        None => false,
     }
 }
 

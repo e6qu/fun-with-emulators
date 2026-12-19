@@ -75,6 +75,36 @@ pub fn clear<V, I: Index<V>>(map: &mut I, start: u64, end: u64) {
     }
 }
 
+/// The start of the mapping that ends at `start` and that `value`, from
+/// `start`, continues, if there is one.
+fn joined_before<V, I: Index<V>>(map: &I, start: u64, value: &V) -> Option<u64> {
+    match below(map, start) {
+        Some((ps, pe)) => {
+            if pe == start && map.continues(ps, start - ps, value) {
+                Some(ps)
+            } else {
+                None
+            }
+        }
+        None => None,
+    }
+}
+
+/// The end of the mapping that starts at `end` and continues `value`
+/// (mapped from `start`), if there is one.
+fn joined_after<V, I: Index<V>>(map: &I, start: u64, end: u64, value: &V) -> Option<u64> {
+    match map.at_or_above(end) {
+        Some((ns, ne)) => {
+            if ns == end && map.continues_from(value, end - start, ns) {
+                Some(ne)
+            } else {
+                None
+            }
+        }
+        None => None,
+    }
+}
+
 /// Map `[start, end)` to `value`, replacing what was there (as
 /// `MAP_FIXED` does), merged with its neighbours where they continue each
 /// other.
@@ -83,26 +113,8 @@ pub fn insert<V, I: Index<V>>(map: &mut I, start: u64, end: u64, value: V) {
         return;
     }
     clear(map, start, end);
-    let before = match below(map, start) {
-        Some((ps, pe)) => {
-            if pe == start && map.continues(ps, start - ps, &value) {
-                Some(ps)
-            } else {
-                None
-            }
-        }
-        None => None,
-    };
-    let after = match map.at_or_above(end) {
-        Some((ns, ne)) => {
-            if ns == end && map.continues_from(&value, end - start, ns) {
-                Some(ne)
-            } else {
-                None
-            }
-        }
-        None => None,
-    };
+    let before = joined_before(map, start, &value);
+    let after = joined_after(map, start, end, &value);
     let last = match after {
         Some(ne) => {
             map.remove(end);
@@ -160,6 +172,26 @@ enum Step {
     Stop,
 }
 
+/// What [`merge_around`] does at the mapping at `cur`, with the one after
+/// it, if that starts by `end`.
+fn step_at<V, I: Index<V>>(map: &I, cur: u64, end: u64) -> Step {
+    match map.at_or_below(cur) {
+        Some((_, ce)) => match map.at_or_above(ce) {
+            Some((ns, ne)) => {
+                if ns > end {
+                    Step::Stop
+                } else if ns == ce && map.joins(cur, ce - cur, ns) {
+                    Step::Merge(ns, ne)
+                } else {
+                    Step::Next(ns)
+                }
+            }
+            None => Step::Stop,
+        },
+        None => Step::Stop,
+    }
+}
+
 /// Merge the mappings in and next to `[start, end)` that continue each
 /// other.
 fn merge_around<V, I: Index<V>>(map: &mut I, start: u64, end: u64) {
@@ -174,23 +206,7 @@ fn merge_around<V, I: Index<V>>(map: &mut I, start: u64, end: u64) {
         let mut cur = from;
         let mut more = true;
         while more {
-            // The mapping at `cur` and the one after it, if that starts by
-            // `end`.
-            let step = match map.at_or_below(cur) {
-                Some((_, ce)) => match map.at_or_above(ce) {
-                    Some((ns, ne)) => {
-                        if ns > end {
-                            Step::Stop
-                        } else if ns == ce && map.joins(cur, ce - cur, ns) {
-                            Step::Merge(ns, ne)
-                        } else {
-                            Step::Next(ns)
-                        }
-                    }
-                    None => Step::Stop,
-                },
-                None => Step::Stop,
-            };
+            let step = step_at(map, cur, end);
             match step {
                 Step::Merge(ns, ne) => {
                     map.remove(ns);
