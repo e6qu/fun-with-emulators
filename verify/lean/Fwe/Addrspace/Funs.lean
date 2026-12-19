@@ -998,14 +998,14 @@ def pagetables.PageTables.leaf
       | some l3 => ok (some (l2, l3))
 
 /-- [fwe_addrspace::pagetables::min]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 497:0-499:1 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 523:0-525:1 -/
 def pagetables.min (a : Std.U64) (b : Std.U64) : Result Std.U64 := do
   if a < b
   then ok a
   else ok b
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::empty]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 411:8-416:9 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 415:8-420:9 -/
 @[rust_loop]
 def pagetables.PageTables.empty_loop
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1028,7 +1028,7 @@ def pagetables.PageTables.empty_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::empty]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 408:4-418:5 -/
+    Source: 'crates/addrspace/src/pagetables.rs', lines 412:4-422:5 -/
 @[reducible]
 def pagetables.PageTables.empty
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1037,112 +1037,84 @@ def pagetables.PageTables.empty
   := do
   pagetables.PageTables.empty_loop PoolInst self table 0#u64 true
 
-/-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::unmap]: loop 1:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 434:16-441:17
-    Visibility: public -/
+/-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::unmap_span]: loop 0:
+    Source: 'crates/addrspace/src/pagetables.rs', lines 451:16-458:17 -/
 @[rust_loop]
-def pagetables.PageTables.unmap_loop0_loop0
-  {P : Type _} (PoolInst : pagetables.Pool P) (t : P) (span_end : Std.U64)
-  (table : pagetables.Ipa) (cleared : Bool) (i : Std.U64) (a : Std.U64) :
-  Result (P × Bool)
+def pagetables.PageTables.unmap_span_loop
+  {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
+  (span_end : Std.U64) (table : pagetables.Ipa) (cleared : Bool) (a : Std.U64)
+  :
+  Result ((pagetables.PageTables P) × Bool)
   := do
   if a < span_end
   then
-    let i1 ← PoolInst.read t table i
+    let i ← pagetables.index a 3#u32
+    let i1 ← PoolInst.read self.pool table i
     let i2 ← lift (i1 &&& pagetables.VALID)
-    let (t1, cleared1) ←
+    let (t, cleared1) ←
       if i2 != 0#u64
       then do
-           let t2 ← PoolInst.write t table i 0#u64
-           ok (t2, true)
-      else ok (t, cleared)
+           let t1 ← PoolInst.write self.pool table i 0#u64
+           ok (t1, true)
+      else ok (self.pool, cleared)
     let a1 ← a + pagetables.PAGE
-    let i3 ← i + 1#u64
-    pagetables.PageTables.unmap_loop0_loop0 PoolInst t1 span_end table cleared1
-      i3 a1
-  else ok (t, cleared)
+    pagetables.PageTables.unmap_span_loop PoolInst { self with pool := t }
+      span_end table cleared1 a1
+  else ok (self, cleared)
 partial_fixpoint
 
+/-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::unmap_span]:
+    Source: 'crates/addrspace/src/pagetables.rs', lines 446:4-467:5 -/
+def pagetables.PageTables.unmap_span
+  {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
+  («at» : Std.U64) (span_end : Std.U64) :
+  Result (Bool × (pagetables.PageTables P))
+  := do
+  let o ← pagetables.PageTables.leaf PoolInst self «at»
+  match o with
+  | none => ok (false, self)
+  | some p =>
+    let (l2, table) := p
+    let (self1, cleared) ←
+      pagetables.PageTables.unmap_span_loop PoolInst self span_end table false
+        «at»
+    if cleared
+    then
+      let b ← pagetables.PageTables.empty PoolInst self1 table
+      if b
+      then
+        let i ← pagetables.index «at» 2#u32
+        let t ← PoolInst.write self1.pool l2 i 0#u64
+        let v ← alloc.vec.Vec.push self1.retired (table, self1.generation)
+        ok (cleared, { self1 with pool := t, retired := v })
+      else ok (cleared, self1)
+    else ok (cleared, self1)
+
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::unmap]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 427:8-453:9
+    Source: 'crates/addrspace/src/pagetables.rs', lines 431:8-438:9
     Visibility: public -/
 @[rust_loop]
-def pagetables.PageTables.unmap_loop0
-  {P : Type _} (PoolInst : pagetables.Pool P) (t : P) (i : pagetables.Ipa)
-  (i1 : pagetables.Ipa) (i2 : pagetables.Ipa) (code_va : Std.U64)
-  (i3 : pagetables.Ipa) (i4 : pagetables.Ipa)
-  (v : alloc.vec.Vec (pagetables.Ipa × Std.U64)) (i5 : Std.U64) (b : Bool)
-  («end» : Std.U64) («at» : Std.U64) :
-  Result (P × (alloc.vec.Vec (pagetables.Ipa × Std.U64)) × Bool)
+def pagetables.PageTables.unmap_loop
+  {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
+  (b : Bool) («end» : Std.U64) («at» : Std.U64) :
+  Result ((pagetables.PageTables P) × Bool)
   := do
   if «at» < «end»
   then
-    let i6 ← «at» % pagetables.SPAN
-    let i7 ← «at» - i6
-    let i8 ← i7 + pagetables.SPAN
-    let span_end ← pagetables.min i8 «end»
-    let o ←
-      pagetables.PageTables.leaf PoolInst
-        {
-          pool := t,
-          bounds :=
-            {
-              pool_start := i,
-              pool_end := i1,
-              guest_ipa_end := i2,
-              code_va,
-              code_ipa := i3
-            },
-          root := i4,
-          retired := v,
-          generation := i5
-        } «at»
-    match o with
-    | none =>
-      pagetables.PageTables.unmap_loop0 PoolInst t i i1 i2 code_va i3 i4 v i5 b
-        «end» span_end
-    | some p =>
-      let (l2, table) := p
-      let i9 ← pagetables.index «at» 3#u32
-      let (t1, cleared) ←
-        pagetables.PageTables.unmap_loop0_loop0 PoolInst t span_end table false
-          i9 «at»
-      if cleared
-      then
-        let b1 ←
-          pagetables.PageTables.empty PoolInst
-            {
-              pool := t1,
-              bounds :=
-                {
-                  pool_start := i,
-                  pool_end := i1,
-                  guest_ipa_end := i2,
-                  code_va,
-                  code_ipa := i3
-                },
-              root := i4,
-              retired := v,
-              generation := i5
-            } table
-        if b1
-        then
-          let i10 ← pagetables.index «at» 2#u32
-          let t2 ← PoolInst.write t1 l2 i10 0#u64
-          let v1 ← alloc.vec.Vec.push v (table, i5)
-          pagetables.PageTables.unmap_loop0 PoolInst t2 i i1 i2 code_va i3 i4
-            v1 i5 true «end» span_end
-        else
-          pagetables.PageTables.unmap_loop0 PoolInst t1 i i1 i2 code_va i3 i4 v
-            i5 true «end» span_end
-      else
-        pagetables.PageTables.unmap_loop0 PoolInst t1 i i1 i2 code_va i3 i4 v
-          i5 b «end» span_end
-  else ok (t, v, b)
+    let i ← «at» % pagetables.SPAN
+    let i1 ← «at» - i
+    let i2 ← i1 + pagetables.SPAN
+    let span_end ← pagetables.min i2 «end»
+    let (b1, self1) ←
+      pagetables.PageTables.unmap_span PoolInst self «at» span_end
+    if b1
+    then pagetables.PageTables.unmap_loop PoolInst self1 true «end» span_end
+    else pagetables.PageTables.unmap_loop PoolInst self1 b «end» span_end
+  else ok (self, b)
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::unmap]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 422:4-456:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 426:4-441:5
     Visibility: public -/
 def pagetables.PageTables.unmap
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1158,16 +1130,72 @@ def pagetables.PageTables.unmap
       if va > i
       then ok self.bounds.code_va
       else va + len
-  let (t, v, b) ←
-    pagetables.PageTables.unmap_loop0 PoolInst self.pool self.bounds.pool_start
-      self.bounds.pool_end self.bounds.guest_ipa_end self.bounds.code_va
-      self.bounds.code_ipa self.root self.retired self.generation false «end»
-      va
-  let t1 ← PoolInst.barrier t
-  ok ({ flush := b }, { self with pool := t1, retired := v })
+  let (self1, b) ←
+    pagetables.PageTables.unmap_loop PoolInst self false «end» va
+  let t ← PoolInst.barrier self1.pool
+  ok ({ flush := b }, { self1 with pool := t })
+
+/-- [fwe_addrspace::pagetables::takes_away]:
+    Source: 'crates/addrspace/src/pagetables.rs', lines 510:0-520:1 -/
+def pagetables.takes_away
+  (old : Std.U64) («to» : pagetables.Ipa) (p : pagetables.Perms) :
+  Result Bool
+  := do
+  let o ← pagetables.decode old
+  match o with
+  | none => ok false
+  | some p1 =>
+    let (old_ipa, old_p) := p1
+    if old_ipa != «to»
+    then ok true
+    else
+      if old_p.write
+      then
+        if p.write
+        then
+          if old_p.exec
+          then
+            if p.exec
+            then if old_p.guarded
+                 then ok false
+                 else ok p.guarded
+            else ok true
+          else if old_p.guarded
+               then ok false
+               else ok p.guarded
+        else ok true
+      else
+        if old_p.exec
+        then
+          if p.exec
+          then if old_p.guarded
+               then ok false
+               else ok p.guarded
+          else ok true
+        else if old_p.guarded
+             then ok false
+             else ok p.guarded
+
+/-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::map_page]:
+    Source: 'crates/addrspace/src/pagetables.rs', lines 399:4-409:5 -/
+def pagetables.PageTables.map_page
+  {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
+  («at» : Std.U64) («to» : pagetables.Ipa) (p : pagetables.Perms) :
+  Result ((Option Bool) × (pagetables.PageTables P))
+  := do
+  let (o, self1) ← pagetables.PageTables.leaf_made PoolInst self «at»
+  match o with
+  | none => ok (none, self1)
+  | some table =>
+    let i ← pagetables.index «at» 3#u32
+    let i1 ← PoolInst.read self1.pool table i
+    let flush ← pagetables.takes_away i1 «to» p
+    let i2 ← pagetables.page_descriptor «to» p
+    let t ← PoolInst.write self1.pool table i i2
+    ok (some flush, { self1 with pool := t })
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::map]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 382:8-402:9
+    Source: 'crates/addrspace/src/pagetables.rs', lines 382:8-392:9
     Visibility: public -/
 @[rust_loop]
 def pagetables.PageTables.map_loop
@@ -1181,83 +1209,26 @@ def pagetables.PageTables.map_loop
     let i ← va + len
     if «at» < i
     then
-      let (o, self1) ← pagetables.PageTables.leaf_made PoolInst self «at»
+      let i1 ← «at» - va
+      let i2 ← ipa + i1
+      let (o, self1) ←
+        pagetables.PageTables.map_page PoolInst self «at» i2 p
       match o with
       | none =>
         pagetables.PageTables.map_loop PoolInst self1 va len ipa p b «at»
           false
-      | some table =>
-        let i1 ← pagetables.index «at» 3#u32
-        let i2 ← «at» - va
-        let i3 ← ipa + i2
-        let i4 ← PoolInst.read self1.pool table i1
-        let o1 ← pagetables.decode i4
-        let (p1, b1) ←
-          match o1 with
-          | none => ok (p, b)
-          | some p2 =>
-            let (old_ipa, old_p) := p2
-            if old_ipa != i3
-            then ok (p, true)
-            else
-              if old_p.write
-              then
-                do
-                let b2 ←
-                  if p.write
-                  then
-                    if old_p.exec
-                    then
-                      if p.exec
-                      then
-                        if old_p.guarded
-                        then ok b
-                        else if p.guarded
-                             then ok true
-                             else ok b
-                      else ok true
-                    else
-                      if old_p.guarded
-                      then ok b
-                      else if p.guarded
-                           then ok true
-                           else ok b
-                  else ok true
-                ok (p, b2)
-              else
-                if old_p.exec
-                then
-                  do
-                  let b2 ←
-                    if p.exec
-                    then
-                      if old_p.guarded
-                      then ok b
-                      else if p.guarded
-                           then ok true
-                           else ok b
-                    else ok true
-                  ok (p, b2)
-                else
-                  if old_p.guarded
-                  then ok (p, b)
-                  else
-                    do
-                    let b2 ← if p.guarded
-                               then ok true
-                               else ok b
-                    ok (p, b2)
-        let i5 ← pagetables.page_descriptor i3 p1
-        let t ← PoolInst.write self1.pool table i1 i5
+      | some flush =>
+        let b1 ← if flush
+                   then ok true
+                   else ok b
         let at1 ← «at» + pagetables.PAGE
-        pagetables.PageTables.map_loop PoolInst { self1 with pool := t } va len
-          ipa p1 b1 at1 ok1
+        pagetables.PageTables.map_loop PoolInst self1 va len ipa p b1 at1 ok1
     else ok (self, b, ok1)
   else ok (self, b, ok1)
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::map]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 364:4-405:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 364:4-395:5
     Visibility: public -/
 def pagetables.PageTables.map
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1313,7 +1284,7 @@ def pagetables.PageTables.map
     else ok (core.result.Result.Err (), self)
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::set_generation]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 460:4-462:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 471:4-473:5
     Visibility: public -/
 def pagetables.PageTables.set_generation
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1323,7 +1294,7 @@ def pagetables.PageTables.set_generation
   ok { self with generation }
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::flushed]: loop 0:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 469:8-477:9
+    Source: 'crates/addrspace/src/pagetables.rs', lines 480:8-488:9
     Visibility: public -/
 @[rust_loop]
 def pagetables.PageTables.flushed_loop
@@ -1355,7 +1326,7 @@ def pagetables.PageTables.flushed_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::flushed]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 466:4-479:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 477:4-490:5
     Visibility: public -/
 def pagetables.PageTables.flushed
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1368,7 +1339,7 @@ def pagetables.PageTables.flushed
   ok { pool := t, bounds := b, root := i, retired := later, generation := i1 }
 
 /-- [fwe_addrspace::pagetables::{fwe_addrspace::pagetables::PageTables<P>}::translate]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 482:4-493:5
+    Source: 'crates/addrspace/src/pagetables.rs', lines 493:4-504:5
     Visibility: public -/
 def pagetables.PageTables.translate
   {P : Type _} (PoolInst : pagetables.Pool P) (self : pagetables.PageTables P)
@@ -1396,7 +1367,7 @@ def pagetables.PageTables.translate
         ok (some (i4, p2))
 
 /-- [fwe_addrspace::pagetables::tcr]:
-    Source: 'crates/addrspace/src/pagetables.rs', lines 505:0-508:1
+    Source: 'crates/addrspace/src/pagetables.rs', lines 531:0-534:1
     Visibility: public -/
 def pagetables.tcr : Result Std.U64 := do
   let i ← lift (UScalar.cast .U64 pagetables.VA_BITS)
@@ -1510,8 +1481,50 @@ def regions.clear
           regions.remove_from IndexInst map2 start «end»
       else ok map
 
+/-- [fwe_addrspace::regions::joined_before]:
+    Source: 'crates/addrspace/src/regions.rs', lines 80:0-91:1 -/
+def regions.joined_before
+  {V : Type _} {I : Type _} (IndexInst : Index I V) (map : I) (start : Std.U64)
+  (value : V) :
+  Result (Option Std.U64)
+  := do
+  let o ← below IndexInst map start
+  match o with
+  | none => ok none
+  | some p =>
+    let (ps, pe) := p
+    if pe = start
+    then
+      let i ← start - ps
+      let b ← IndexInst.continues map ps i value
+      if b
+      then ok (some ps)
+      else ok none
+    else ok none
+
+/-- [fwe_addrspace::regions::joined_after]:
+    Source: 'crates/addrspace/src/regions.rs', lines 95:0-106:1 -/
+def regions.joined_after
+  {V : Type _} {I : Type _} (IndexInst : Index I V) (map : I) (start : Std.U64)
+  («end» : Std.U64) (value : V) :
+  Result (Option Std.U64)
+  := do
+  let o ← IndexInst.at_or_above map «end»
+  match o with
+  | none => ok none
+  | some p =>
+    let (ns, ne) := p
+    if ns = «end»
+    then
+      let i ← «end» - start
+      let b ← IndexInst.continues_from map value i ns
+      if b
+      then ok (some ne)
+      else ok none
+    else ok none
+
 /-- [fwe_addrspace::regions::insert]:
-    Source: 'crates/addrspace/src/regions.rs', lines 81:0-117:1
+    Source: 'crates/addrspace/src/regions.rs', lines 111:0-129:1
     Visibility: public -/
 def regions.insert
   {V : Type _} {I : Type _} (IndexInst : Index I V) (map : I) (start : Std.U64)
@@ -1522,36 +1535,8 @@ def regions.insert
   then ok map
   else
     let map1 ← regions.clear IndexInst map start «end»
-    let o ← below IndexInst map1 start
-    let before ←
-      match o with
-      | none => ok none
-      | some p =>
-        let (ps, pe) := p
-        if pe = start
-        then
-          do
-          let i ← start - ps
-          let b ← IndexInst.continues map1 ps i value
-          if b
-          then ok (some ps)
-          else ok none
-        else ok none
-    let o1 ← IndexInst.at_or_above map1 «end»
-    let after ←
-      match o1 with
-      | none => ok none
-      | some p =>
-        let (ns, ne) := p
-        if ns = «end»
-        then
-          do
-          let i ← «end» - start
-          let b ← IndexInst.continues_from map1 value i ns
-          if b
-          then ok (some ne)
-          else ok none
-        else ok none
+    let before ← regions.joined_before IndexInst map1 start value
+    let after ← regions.joined_after IndexInst map1 start «end» value
     let (map2, last) ←
       match after with
       | none => ok (map1, «end»)
@@ -1562,8 +1547,37 @@ def regions.insert
     | none => IndexInst.put map2 start last value
     | some ps => IndexInst.set_end map2 ps last
 
+/-- [fwe_addrspace::regions::step_at]:
+    Source: 'crates/addrspace/src/regions.rs', lines 177:0-193:1 -/
+def regions.step_at
+  {V : Type _} {I : Type _} (IndexInst : Index I V) (map : I) (cur : Std.U64)
+  («end» : Std.U64) :
+  Result regions.Step
+  := do
+  let o ← IndexInst.at_or_below map cur
+  match o with
+  | none => ok regions.Step.Stop
+  | some p =>
+    let (_, ce) := p
+    let o1 ← IndexInst.at_or_above map ce
+    match o1 with
+    | none => ok regions.Step.Stop
+    | some p1 =>
+      let (ns, ne) := p1
+      if ns > «end»
+      then ok regions.Step.Stop
+      else
+        if ns = ce
+        then
+          let i ← ce - cur
+          let b ← IndexInst.joins map cur i ns
+          if b
+          then ok (regions.Step.Merge ns ne)
+          else ok (regions.Step.Next ns)
+        else ok (regions.Step.Next ns)
+
 /-- [fwe_addrspace::regions::merge_around]: loop 0:
-    Source: 'crates/addrspace/src/regions.rs', lines 176:8-202:9 -/
+    Source: 'crates/addrspace/src/regions.rs', lines 208:8-218:9 -/
 @[rust_loop]
 def regions.merge_around_loop
   {V : Type _} {I : Type _} (IndexInst : Index I V) (map : I)
@@ -1572,29 +1586,7 @@ def regions.merge_around_loop
   := do
   if more
   then
-    let o ← IndexInst.at_or_below map cur
-    let step ←
-      match o with
-      | none => ok regions.Step.Stop
-      | some p =>
-        do
-        let (_, ce) := p
-        let o1 ← IndexInst.at_or_above map ce
-        match o1 with
-        | none => ok regions.Step.Stop
-        | some p1 =>
-          let (ns, ne) := p1
-          if ns > «end»
-          then ok regions.Step.Stop
-          else
-            if ns = ce
-            then
-              let i ← ce - cur
-              let b ← IndexInst.joins map cur i ns
-              if b
-              then ok (regions.Step.Merge ns ne)
-              else ok (regions.Step.Next ns)
-            else ok (regions.Step.Next ns)
+    let step ← regions.step_at IndexInst map cur «end»
     match step with
     | regions.Step.Merge ns ne =>
       let map1 ← IndexInst.remove map ns
@@ -1608,7 +1600,7 @@ def regions.merge_around_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::regions::merge_around]:
-    Source: 'crates/addrspace/src/regions.rs', lines 165:0-204:1 -/
+    Source: 'crates/addrspace/src/regions.rs', lines 197:0-220:1 -/
 def regions.merge_around
   {V : Type _} {I : Type _} (IndexInst : Index I V) (map : I) (start : Std.U64)
   («end» : Std.U64) :
@@ -1632,7 +1624,7 @@ def regions.merge_around
     regions.merge_around_loop IndexInst map «end» «from» true
 
 /-- [fwe_addrspace::regions::update]: loop 0:
-    Source: 'crates/addrspace/src/regions.rs', lines 129:4-148:5
+    Source: 'crates/addrspace/src/regions.rs', lines 141:4-160:5
     Visibility: public -/
 @[rust_loop]
 def regions.update_loop
@@ -1663,7 +1655,7 @@ def regions.update_loop
 partial_fixpoint
 
 /-- [fwe_addrspace::regions::update]:
-    Source: 'crates/addrspace/src/regions.rs', lines 121:0-150:1
+    Source: 'crates/addrspace/src/regions.rs', lines 133:0-162:1
     Visibility: public -/
 def regions.update
   {V : Type _} {I : Type _} {F : Type _} (IndexInst : Index I V) (EditInst :
@@ -1680,7 +1672,7 @@ def regions.update
     regions.merge_around IndexInst map3 start «end»
 
 /-- [fwe_addrspace::regions::fits]:
-    Source: 'crates/addrspace/src/regions.rs', lines 207:0-227:1 -/
+    Source: 'crates/addrspace/src/regions.rs', lines 223:0-243:1 -/
 def regions.fits
   (gs : Std.U64) (ge : Std.U64) (len : Std.U64) (align : Std.U64)
   (top_down : Bool) :
@@ -1709,8 +1701,47 @@ def regions.fits
            else ok none
       else ok none
 
+/-- [fwe_addrspace::regions::gap_step]:
+    Source: 'crates/addrspace/src/regions.rs', lines 248:0-281:1 -/
+def regions.gap_step
+  {V : Type _} {I : Type _} (IndexInst : Index I V) (map : I) (len : Std.U64)
+  (hi : Std.U64) (align : Std.U64) (top_down : Bool) («at» : Std.U64)
+  (found : Option Std.U64) :
+  Result ((Option Std.U64) × (Option Std.U64))
+  := do
+  let next ← IndexInst.at_or_above map «at»
+  let (next1, gap_end) ←
+    match next with
+    | none => ok (none, hi)
+    | some p =>
+      do
+      let (s, _) := p
+      let gap_end1 ← min s hi
+      ok (next, gap_end1)
+  let (found1, stop) ←
+    if gap_end > «at»
+    then
+      do
+      let o ← regions.fits «at» gap_end len align top_down
+      match o with
+      | none => ok (found, false)
+      | some _ => ok (o, ¬ top_down)
+    else ok (found, false)
+  match next1 with
+  | none => ok (found1, none)
+  | some p =>
+    let (s, e) := p
+    if stop
+    then ok (found1, none)
+    else
+      if s < hi
+      then if e < hi
+           then ok (found1, some e)
+           else ok (found1, none)
+      else ok (found1, none)
+
 /-- [fwe_addrspace::regions::find_free]: loop 0:
-    Source: 'crates/addrspace/src/regions.rs', lines 252:4-276:5
+    Source: 'crates/addrspace/src/regions.rs', lines 306:4-313:5
     Visibility: public -/
 @[rust_loop]
 def regions.find_free_loop
@@ -1721,50 +1752,18 @@ def regions.find_free_loop
   := do
   if more
   then
-    let next ← IndexInst.at_or_above map «at»
-    let (next1, gap_end) ←
-      match next with
-      | none => ok (none, hi)
-      | some p =>
-        do
-        let (s, _) := p
-        let gap_end1 ← min s hi
-        ok (next, gap_end1)
-    let (found1, more1) ←
-      if gap_end > «at»
-      then
-        do
-        let o ← regions.fits «at» gap_end len align top_down
-        match o with
-        | none => ok (found, more)
-        | some _ => let b ← if top_down
-                              then ok more
-                              else ok false
-                    ok (o, b)
-      else ok (found, more)
-    match next1 with
+    let (f, next) ←
+      regions.gap_step IndexInst map len hi align top_down «at» found
+    match next with
     | none =>
-      regions.find_free_loop IndexInst map len hi align top_down «at» found1
-        false
-    | some p =>
-      let (s, e) := p
-      if s < hi
-      then
-        if e < hi
-        then
-          regions.find_free_loop IndexInst map len hi align top_down e found1
-            more1
-        else
-          regions.find_free_loop IndexInst map len hi align top_down «at»
-            found1 false
-      else
-        regions.find_free_loop IndexInst map len hi align top_down «at»
-          found1 false
+      regions.find_free_loop IndexInst map len hi align top_down «at» f false
+    | some e =>
+      regions.find_free_loop IndexInst map len hi align top_down e f more
   else ok found
 partial_fixpoint
 
 /-- [fwe_addrspace::regions::find_free]:
-    Source: 'crates/addrspace/src/regions.rs', lines 231:0-278:1
+    Source: 'crates/addrspace/src/regions.rs', lines 285:0-315:1
     Visibility: public -/
 def regions.find_free
   {V : Type _} {I : Type _} (IndexInst : Index I V) (map : I) (len : Std.U64)
@@ -1953,8 +1952,43 @@ def room.note_taken
         else ok free2
     room.note_taken_loop IndexITupleInst free1 start «end» true
 
+/-- [fwe_addrspace::room::range_from]:
+    Source: 'crates/addrspace/src/room.rs', lines 156:0-163:1 -/
+def room.range_from
+  {I : Type _} (IndexITupleInst : Index I Unit) (free : I) («at» : Std.U64) :
+  Result (Option (Std.U64 × Std.U64))
+  := do
+  let o ← IndexITupleInst.at_or_below free «at»
+  match o with
+  | none => IndexITupleInst.at_or_above free «at»
+  | some p =>
+    let (_, e) := p
+    if e > «at»
+    then ok o
+    else IndexITupleInst.at_or_above free «at»
+
+/-- [fwe_addrspace::room::fit]:
+    Source: 'crates/addrspace/src/room.rs', lines 167:0-178:1 -/
+def room.fit
+  (s : Std.U64) (e : Std.U64) («from» : Std.U64) (len : Std.U64)
+  (align : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  let i ← max s «from»
+  let o ← align_up i align
+  match o with
+  | none => ok none
+  | some «at» =>
+    let i1 ← core.num.U64.MAX - len
+    if «at» <= i1
+    then let i2 ← «at» + len
+         if i2 <= e
+         then ok o
+         else ok none
+    else ok none
+
 /-- [fwe_addrspace::room::first_fit]: loop 0:
-    Source: 'crates/addrspace/src/room.rs', lines 166:4-196:5
+    Source: 'crates/addrspace/src/room.rs', lines 192:4-203:5
     Visibility: public -/
 @[rust_loop]
 def room.first_fit_loop
@@ -1965,44 +1999,23 @@ def room.first_fit_loop
   := do
   if more
   then
-    let o ← IndexITupleInst.at_or_below free cursor
-    let here ←
-      match o with
-      | none => ok none
-      | some p => let (_, e) := p
-                  if e > cursor
-                  then ok o
-                  else ok none
-    let range ←
-      match here with
-      | none => IndexITupleInst.at_or_above free cursor
-      | some _ => ok here
-    match range with
+    let o ← room.range_from IndexITupleInst free cursor
+    match o with
     | none =>
       room.first_fit_loop IndexITupleInst free len align cursor found false
     | some p =>
       let (s, e) := p
-      let i ← max s cursor
-      let o1 ← align_up i align
+      let o1 ← room.fit s e cursor len align
       match o1 with
-      | none =>
-        room.first_fit_loop IndexITupleInst free len align cursor found false
+      | none => room.first_fit_loop IndexITupleInst free len align e found more
       | some «at» =>
-        let i1 ← core.num.U64.MAX - len
-        if «at» <= i1
-        then
-          let i2 ← «at» + len
-          if i2 <= e
-          then
-            room.first_fit_loop IndexITupleInst free len align cursor (some
-              («at», s, e)) false
-          else room.first_fit_loop IndexITupleInst free len align e found more
-        else room.first_fit_loop IndexITupleInst free len align e found more
+        room.first_fit_loop IndexITupleInst free len align cursor (some
+          («at», s, e)) false
   else ok found
 partial_fixpoint
 
 /-- [fwe_addrspace::room::first_fit]:
-    Source: 'crates/addrspace/src/room.rs', lines 157:0-198:1
+    Source: 'crates/addrspace/src/room.rs', lines 183:0-205:1
     Visibility: public -/
 @[reducible]
 def room.first_fit
@@ -2013,7 +2026,7 @@ def room.first_fit
   room.first_fit_loop IndexITupleInst free len align «from» none true
 
 /-- [fwe_addrspace::room::take]:
-    Source: 'crates/addrspace/src/room.rs', lines 203:0-221:1
+    Source: 'crates/addrspace/src/room.rs', lines 210:0-228:1
     Visibility: public -/
 def room.take
   {I : Type _} (IndexITupleInst : Index I Unit) (free : I) (hint : Std.U64)
@@ -2041,35 +2054,35 @@ def room.take
     ok (found, free1)
 
 /-- [fwe_addrspace::room::{impl core::clone::Clone for fwe_addrspace::room::Unmap}::clone]:
-    Source: 'crates/addrspace/src/room.rs', lines 226:9-226:14
+    Source: 'crates/addrspace/src/room.rs', lines 233:9-233:14
     Visibility: public -/
 def room.Unmap.Insts.CoreCloneClone.clone
   (self : room.Unmap) : Result room.Unmap := do
   ok self
 
 /-- Trait implementation: [fwe_addrspace::room::{impl core::clone::Clone for fwe_addrspace::room::Unmap}]
-    Source: 'crates/addrspace/src/room.rs', lines 226:9-226:14 -/
+    Source: 'crates/addrspace/src/room.rs', lines 233:9-233:14 -/
 @[reducible]
 def room.Unmap.Insts.CoreCloneClone : core.clone.Clone room.Unmap := {
   clone := room.Unmap.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [fwe_addrspace::room::{impl core::marker::Copy for fwe_addrspace::room::Unmap}]
-    Source: 'crates/addrspace/src/room.rs', lines 226:16-226:20 -/
+    Source: 'crates/addrspace/src/room.rs', lines 233:16-233:20 -/
 @[reducible]
 def room.Unmap.Insts.CoreMarkerCopy : core.marker.Copy room.Unmap := {
   cloneInst := room.Unmap.Insts.CoreCloneClone
 }
 
 /-- [fwe_addrspace::room::some]:
-    Source: 'crates/addrspace/src/room.rs', lines 233:0-235:1
+    Source: 'crates/addrspace/src/room.rs', lines 240:0-242:1
     Visibility: public -/
 def room.some (part : (Std.U64 × Std.U64)) : Result Bool := do
   let (i, i1) := part
   ok (i < i1)
 
 /-- [fwe_addrspace::room::split_unmap]:
-    Source: 'crates/addrspace/src/room.rs', lines 240:0-271:1
+    Source: 'crates/addrspace/src/room.rs', lines 247:0-266:1
     Visibility: public -/
 def room.split_unmap
   (host : Std.U64) («end» : Std.U64) (floor : Std.U64) (ceiling : Std.U64) :
@@ -2077,58 +2090,49 @@ def room.split_unmap
   := do
   let lo ← max host floor
   let hi ← min «end» ceiling
-  let room := Array.repeat 2#usize (0#u64, 0#u64)
-  let room1 ←
-    if lo < hi
+  let i ← min hi room.TOP
+  let i1 ← max lo room.HOST_END
+  let b ← room.some (lo, i)
+  let (i2, i3) ← if b
+                   then ok (lo, i)
+                   else ok (0#u64, 0#u64)
+  let b1 ← room.some (i1, hi)
+  let (i4, i5) ← if b1
+                   then ok (i1, hi)
+                   else ok (0#u64, 0#u64)
+  let b2 ← room.some (i2, i3)
+  let (i6, i7, «at») ←
+    if b2
     then
       do
-      let parts ← room.outside_window lo hi
-      let p ← Array.index_usize parts 0#usize
-      let b ← room.some p
-      let room2 ← if b
-                    then Array.update room 0#usize p
-                    else ok room
-      let p1 ← Array.index_usize parts 1#usize
-      let b1 ← room.some p1
-      if b1
-      then Array.update room2 1#usize p1
-      else ok room2
-    else ok room
-  let rest := Array.repeat 3#usize (0#u64, 0#u64)
-  let p ← Array.index_usize room1 0#usize
-  let b ← room.some p
-  let (rest1, «at») ←
-    if b
+      let (i8, i9) ← if i2 > host
+                       then ok (host, i2)
+                       else ok (0#u64, 0#u64)
+      ok (i8, i9, i3)
+    else ok (0#u64, 0#u64, host)
+  let b3 ← room.some (i4, i5)
+  let (i8, i9, at1) ←
+    if b3
     then
       do
-      let (i, _) := p
-      let rest2 ←
-        if i > host
-        then let (i1, _) := p
-             Array.update rest 0#usize (host, i1)
-        else ok rest
-      let (_, at1) := p
-      ok (rest2, at1)
-    else ok (rest, host)
-  let p1 ← Array.index_usize room1 1#usize
-  let b1 ← room.some p1
-  let (rest2, at1) ←
-    if b1
-    then
-      do
-      let (i, _) := p1
-      let rest3 ←
-        if i > «at»
-        then let (i1, _) := p1
-             Array.update rest1 1#usize («at», i1)
-        else ok rest1
-      let (_, at2) := p1
-      ok (rest3, at2)
-    else ok (rest1, «at»)
+      let (i10, i11) ←
+        if i4 > «at»
+        then ok («at», i4)
+        else ok (0#u64, 0#u64)
+      ok (i10, i11, i5)
+    else ok (0#u64, 0#u64, «at»)
   if at1 < «end»
   then
-    let rest3 ← Array.update rest2 2#usize (at1, «end»)
-    ok { room := room1, rest := rest3 }
-  else ok { room := room1, rest := rest2 }
+    ok
+      {
+        room := (Array.make 2#usize [ (i2, i3), (i4, i5) ]),
+        rest := (Array.make 3#usize [ (i6, i7), (i8, i9), (at1, «end») ])
+      }
+  else
+    ok
+      {
+        room := (Array.make 2#usize [ (i2, i3), (i4, i5) ]),
+        rest := (Array.make 3#usize [ (i6, i7), (i8, i9), (0#u64, 0#u64) ])
+      }
 
 end fwe_addrspace

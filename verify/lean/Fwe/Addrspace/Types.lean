@@ -115,7 +115,7 @@ structure pagetables.PageTables (P : Type _) where
   generation : Std.U64
 
 /-- [fwe_addrspace::regions::Step]
-    Source: 'crates/addrspace/src/regions.rs', lines 153:0-161:1 -/
+    Source: 'crates/addrspace/src/regions.rs', lines 165:0-173:1 -/
 @[discriminant isize]
 inductive regions.Step where
 | Merge : Std.U64 → Std.U64 → regions.Step
@@ -123,7 +123,7 @@ inductive regions.Step where
 | Stop : regions.Step
 
 /-- [fwe_addrspace::room::Unmap]
-    Source: 'crates/addrspace/src/room.rs', lines 227:0-230:1
+    Source: 'crates/addrspace/src/room.rs', lines 234:0-237:1
     Visibility: public -/
 structure room.Unmap where
   room : Array (Std.U64 × Std.U64) 2#usize
