@@ -223,7 +223,7 @@ pub fn take<I: Index<()>>(
 /// How `[host, end)` is let go: the parts that go back to the room (from
 /// `floor` to `ceiling`, outside the host's window) and the rest, the
 /// host's, each part empty or `(start, end)` with its start below its end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct Unmap {
     pub room: [(u64, u64); 2],
     pub rest: [(u64, u64); 3],
