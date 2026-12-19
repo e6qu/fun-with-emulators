@@ -3341,6 +3341,10 @@ mark what holds in one backend only.
   used), so `/proc/<pid>/maps` shows all of it where Linux shows what it
   grew to.
 - VM: the main stack is 8 MiB whatever its `RLIMIT_STACK`.
+- Two mappings of the same file side by side, at offsets that follow on,
+  are one entry of `/proc/<pid>/maps` even when they were mapped through
+  two separate opens of it: fwe tells files apart by device and inode,
+  Linux merges only mappings of the same open file.
 - `MADV_REMOVE` zeroes the pages where Linux frees the file's blocks.
 - `coredump_filter` is the default and cannot be changed.
 - Another process's `/proc/<pid>/mem` reaches its memory as
