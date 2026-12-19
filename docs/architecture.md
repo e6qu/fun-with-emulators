@@ -756,7 +756,9 @@ a page past it.
     where the room is, the rest to the host. The guest's record of its
     mappings (`crates/kernel/src/vmas.rs`) edits with
     `crates/addrspace/src/regions.rs`, proved there too: mappings never
-    overlap, and each edit maps or unmaps exactly its range.
+    overlap, and each edit maps or unmaps exactly its range. Both proofs
+    hold for any index that keeps the index's laws, which
+    `IndexModel.lean` shows are not contradictory by building one.
 - **fwe's own memory** is a `hostmap::HostMap`, which takes no address:
   the host places it in its window, and it is unmapped as its owner drops
   it. Its anonymous memory carries tag 240; the guest's carries none.

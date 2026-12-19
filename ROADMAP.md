@@ -105,8 +105,10 @@ in [README.md](README.md#status); the current limitations, in
   places are free, aligned and outside the host's window, none overlaps
   another until it is let go, and a range let go goes back to the room
   only where the room is; the VM's page tables never let a map or unmap
-  reach fwe's code page or map an IPA past the guest's, and every walk
-  stays in the pool.
+  reach fwe's code page or map an IPA past the guest's, every walk stays
+  in the pool, and a map gives each page of its range its IPA and
+  permissions and changes no page outside it. An index and a pool built
+  in Lean keep every law, so the proofs assume nothing contradictory.
 
 ## Left to 1.0
 

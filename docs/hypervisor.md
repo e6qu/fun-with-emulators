@@ -192,10 +192,12 @@ Teardown stops the vCPUs with `hv_vcpus_exit`.
     and their own pool apart from the guest's: a map is refused past the
     guest's last page or past its IPAs (`Bounds`), and an unmap stops
     before the code page, wherever the guest's range goes. The Lean proofs
-    of `verify/lean/Fwe/Addrspace/PageTables.lean` show it for any pool:
-    every table a walk reaches is the pool's, the code page stays mapped
-    as fwe's code, out of EL0's reach, and no guest page maps an IPA past
-    the guest's.
+    of `verify/lean/Fwe/Addrspace/PageTables.lean` show it for any pool
+    that keeps the pool's laws (`PoolModel.lean` builds one): every table
+    a walk reaches is the pool's, the code page stays mapped as fwe's
+    code, out of EL0's reach, no guest page maps an IPA past the guest's,
+    and a map gives each page of its range its IPA and permissions and
+    changes no page outside it.
   - Taking access away bumps a generation; a vCPU resuming after that
     goes through the TLB stub on the code page (`tlbi vmalle1is; dsb ish;
     isb; eret`, at EL1). Memory or tables given back are reused only after
