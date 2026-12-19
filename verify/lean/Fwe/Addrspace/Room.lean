@@ -739,7 +739,7 @@ theorem split_unmap_spec (host «end» floor ceiling : Std.U64) :
      simp only [Array.make_val, List.cons_append, List.nil_append, List.mem_cons,
        List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq, exists_eq_or_imp, exists_eq_left,
        InPart, hT, hH, hz] at *
-     simp only [UScalar.lt_equiv, UScalar.le_equiv, gt_iff_lt, decide_eq_true_eq, Bool.and_eq_true,
-       Bool.not_eq_true, decide_eq_false_iff_not, not_lt] at *
-     refine ⟨?_, ?_, ?_⟩ <;> omega)
+     try simp only [UScalar.lt_equiv, UScalar.le_equiv, gt_iff_lt, decide_eq_true_eq,
+       Bool.and_eq_true, Bool.not_eq_true, decide_eq_false_iff_not, not_lt] at *
+     try (refine ⟨?_, ?_, ?_⟩ <;> omega))
 end fwe_addrspace
