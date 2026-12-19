@@ -126,6 +126,14 @@ theorem align_down_spec (a align : Std.U64) (h : 0 < align.val) :
   · have := Nat.mod_lt a.val h
     omega
 
+theorem mx_facts (a b : Std.U64) :
+    a.val ≤ (mx a b).val ∧ b.val ≤ (mx a b).val ∧ ((mx a b).val = a.val ∨ (mx a b).val = b.val) := by
+  rw [mx_val]; split <;> omega
+
+theorem mn_facts (a b : Std.U64) :
+    (mn a b).val ≤ a.val ∧ (mn a b).val ≤ b.val ∧ ((mn a b).val = a.val ∨ (mn a b).val = b.val) := by
+  rw [mn_val]; split <;> omega
+
 /-! ## Entries -/
 
 /-- The entry at `s` holds `[s, e)`. -/

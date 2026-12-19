@@ -703,14 +703,6 @@ theorem note_free_outside_window (L : Lawful inst) (free : I) (hap : Apart (L.ab
 
 /-! ## Letting a range go -/
 
-theorem mx_facts (a b : Std.U64) :
-    a.val ≤ (mx a b).val ∧ b.val ≤ (mx a b).val ∧ ((mx a b).val = a.val ∨ (mx a b).val = b.val) := by
-  rw [mx_val]; split <;> omega
-
-theorem mn_facts (a b : Std.U64) :
-    (mn a b).val ≤ a.val ∧ (mn a b).val ≤ b.val ∧ ((mn a b).val = a.val ∨ (mn a b).val = b.val) := by
-  rw [mn_val]; split <;> omega
-
 /-- Page `p` is in the part `q`. -/
 def InPart (q : Std.U64 × Std.U64) (p : Nat) : Prop := q.1.val ≤ p ∧ p < q.2.val
 
@@ -738,7 +730,7 @@ theorem split_unmap_spec (host «end» floor ceiling : Std.U64) :
   generalize mx host floor = lo at *
   generalize mn «end» ceiling = hi at *
   generalize mn hi room.TOP = be at *
-  generalize mx lo room.HOST_END = as at *
+  generalize mx lo room.HOST_END = ast at *
   split_ifs <;> simp only [bind_ok, ok.injEq, exists_eq_left'] <;> (try split_ifs) <;>
     (try simp only [bind_ok, ok.injEq, exists_eq_left']) <;> (try split_ifs) <;>
     (try simp only [bind_ok, ok.injEq, exists_eq_left']) <;> (try split_ifs) <;>
