@@ -48,7 +48,9 @@ if echo "$out" | grep -q "declaration uses 'sorry'\|declaration uses \`sorry\`";
     echo "a proof uses sorry" >&2
     exit 1
 fi
-# Every theorem's axioms: Lean's own three, nothing assumed. Each theorem's
+# Every theorem's axioms: Lean's own three, nothing assumed (a proof by
+# native evaluation, `native_decide` or `bv_decide`, adds an axiom of its own
+# that trusts Lean's compiler, and fails here). Each theorem's
 # full name is its namespaces, as the file's `namespace` and `end` lines
 # nest them, and its own.
 check=$(mktemp "$lean/Fwe/AxiomsXXXXXX.lean")

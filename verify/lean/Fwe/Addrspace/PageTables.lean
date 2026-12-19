@@ -110,24 +110,62 @@ theorem next_table_eq (d : Std.U64) :
   unfold pagetables.next_table
   simp [lift]
 
+/-! ### Descriptor bits, checked by the kernel
+
+The facts about descriptors' bits are proved in `Nat`, by the kernel's own
+arithmetic on numerals, not by `bv_decide` (whose SAT step trusts Lean's
+compiler and so rests on an axiom of its own). -/
+
+theorem VALID_val : pagetables.VALID.val = 1 := by unfold pagetables.VALID; rfl
+theorem TABLE_val : pagetables.TABLE.val = 2 := by unfold pagetables.TABLE; rfl
+theorem ATTR_NORMAL_val : pagetables.ATTR_NORMAL.val = 0 := by unfold pagetables.ATTR_NORMAL; rfl
+theorem AP_EL0_val : pagetables.AP_EL0.val = 64 := by unfold pagetables.AP_EL0; rfl
+theorem AP_RO_val : pagetables.AP_RO.val = 128 := by unfold pagetables.AP_RO; rfl
+theorem SH_INNER_val : pagetables.SH_INNER.val = 768 := by unfold pagetables.SH_INNER; rfl
+theorem AF_val : pagetables.AF.val = 1024 := by unfold pagetables.AF; rfl
+theorem NG_val : pagetables.NG.val = 2048 := by unfold pagetables.NG; rfl
+theorem GP_val : pagetables.GP.val = 1125899906842624 := by unfold pagetables.GP; rfl
+theorem PXN_val : pagetables.PXN.val = 9007199254740992 := by unfold pagetables.PXN; rfl
+theorem UXN_val : pagetables.UXN.val = 18014398509481984 := by unfold pagetables.UXN; rfl
+theorem ADDR_MASK_val : pagetables.ADDR_MASK.val = 281474976706560 := by
+  unfold pagetables.ADDR_MASK; rfl
+
+/-- The address mask's bits: 12 to 47. -/
+theorem addr_mask_bits : ∀ i, i < 48 → 12 ≤ i → Nat.testBit 281474976706560 i = true := by
+  decide
+
+/-- A number on a page boundary below 2⁴⁸ is all address bits. -/
+theorem mask_nat (n : Nat) (h₁ : n % 4096 = 0) (h₂ : n < 2 ^ 48) :
+    n &&& 281474976706560 = n := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_and]
+  by_cases hlo : i < 12
+  · have h := Nat.testBit_mod_two_pow n 12 i
+    rw [show (2 : Nat) ^ 12 = 4096 by rfl, h₁, Nat.zero_testBit] at h
+    have hn : n.testBit i = false := by simpa [hlo] using h.symm
+    rw [hn, Bool.false_and]
+  · by_cases hhi : i < 48
+    · rw [addr_mask_bits i hhi (by omega), Bool.and_true]
+    · have hn : n.testBit i = false :=
+        Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le h₂ (Nat.pow_le_pow_right (by decide) (by omega)))
+      rw [hn, Bool.false_and]
+
 /-- A table on a page boundary below 2⁴⁸, linked: the descriptor links it. -/
 theorem link_bits (n : Std.U64) (h₁ : n.val % 4096 = 0) (h₂ : n.val < 2 ^ 48) :
     ((n ||| pagetables.VALID ||| pagetables.TABLE).val % 4 = 3) ∧
       (n ||| pagetables.VALID ||| pagetables.TABLE) &&& pagetables.ADDR_MASK = n := by
-  have hm : n &&& 4095#u64 = 0#u64 := by
-    apply (UScalar.eq_equiv _ _).mpr
-    rw [UScalar.val_and, show (4095#u64 : Std.U64).val = 2 ^ 12 - 1 by rfl,
-      Nat.and_two_pow_sub_one_eq_mod, h₁]
-    rfl
-  have hl : n < 281474976710656#u64 := (UScalar.lt_equiv _ _).mpr (by simpa using h₂)
-  unfold pagetables.VALID pagetables.TABLE pagetables.ADDR_MASK
+  have hm := mask_nat n.val h₁ h₂
+  have h3 : n.val &&& 3 = 0 := by
+    rw [show (3 : Nat) = 2 ^ 2 - 1 by rfl, Nat.and_two_pow_sub_one_eq_mod]
+    omega
   constructor
-  · have : (n ||| 1#u64 ||| 2#u64) &&& 3#u64 = 3#u64 := by bv_tac 64
-    have hv := congrArg UScalar.val this
-    rw [UScalar.val_and, show (3#u64 : Std.U64).val = 2 ^ 2 - 1 by rfl,
-      Nat.and_two_pow_sub_one_eq_mod] at hv
-    simpa using hv
-  · bv_tac 64
+  · show (n ||| pagetables.VALID ||| pagetables.TABLE).val % 2 ^ 2 = 3
+    rw [← Nat.and_two_pow_sub_one_eq_mod]
+    simp [UScalar.val_or, VALID_val, TABLE_val, Nat.and_or_distrib_right, h3]
+  · apply (UScalar.eq_equiv _ _).mpr
+    simp [UScalar.val_or, UScalar.val_and, VALID_val, TABLE_val, ADDR_MASK_val,
+      Nat.and_or_distrib_right, hm]
 
 /-! ## The walk -/
 
@@ -923,30 +961,25 @@ theorem page_descriptor_eq (dst : pagetables.Ipa) (p : pagetables.Perms) :
 /-- A page descriptor is valid, and holds its page's address. -/
 theorem pdv_bits (dst : pagetables.Ipa) (p : pagetables.Perms) :
     (pdv dst p).val % 4 = 3 ∧ pdv dst p &&& pagetables.ADDR_MASK = dst &&& pagetables.ADDR_MASK := by
-  have h3 : ∀ x : Std.U64, x &&& 3#u64 = 3#u64 → x.val % 4 = 3 := by
-    intro x hx
-    have hv := congrArg UScalar.val hx
-    rw [UScalar.val_and, show (3#u64 : Std.U64).val = 2 ^ 2 - 1 by rfl,
-      Nat.and_two_pow_sub_one_eq_mod] at hv
-    simpa using hv
   rcases p with ⟨r, w, e, g⟩
-  unfold pdv pagetables.VALID pagetables.TABLE pagetables.ATTR_NORMAL pagetables.AP_EL0
-    pagetables.SH_INNER pagetables.AF pagetables.NG pagetables.PXN pagetables.AP_RO
-    pagetables.UXN pagetables.GP pagetables.ADDR_MASK
-  cases w <;> cases e <;> cases g <;> simp only [if_true, if_false, Bool.false_eq_true] <;>
-    exact ⟨h3 _ (by bv_tac 64), by bv_tac 64⟩
+  constructor
+  · show (pdv dst ⟨r, w, e, g⟩).val % 2 ^ 2 = 3
+    rw [← Nat.and_two_pow_sub_one_eq_mod]
+    unfold pdv
+    cases w <;> cases e <;> cases g <;> simp [UScalar.val_or, UScalar.val_and, VALID_val, TABLE_val, ATTR_NORMAL_val,
+        AP_EL0_val, AP_RO_val, SH_INNER_val, AF_val, NG_val, PXN_val, UXN_val, GP_val,
+        ADDR_MASK_val, Nat.and_or_distrib_right, Nat.and_assoc]
+  · apply (UScalar.eq_equiv _ _).mpr
+    unfold pdv
+    cases w <;> cases e <;> cases g <;> simp [UScalar.val_or, UScalar.val_and, VALID_val, TABLE_val, ATTR_NORMAL_val,
+        AP_EL0_val, AP_RO_val, SH_INNER_val, AF_val, NG_val, PXN_val, UXN_val, GP_val,
+        ADDR_MASK_val, Nat.and_or_distrib_right, Nat.and_assoc]
 
 /-- An IPA on a page boundary below 2⁴⁸ is all address bits. -/
 theorem addr_bits (dst : pagetables.Ipa) (h₁ : dst.val % 4096 = 0) (h₂ : dst.val < 2 ^ 48) :
     dst &&& pagetables.ADDR_MASK = dst := by
-  have hm : dst &&& 4095#u64 = 0#u64 := by
-    apply (UScalar.eq_equiv _ _).mpr
-    rw [UScalar.val_and, show (4095#u64 : Std.U64).val = 2 ^ 12 - 1 by rfl,
-      Nat.and_two_pow_sub_one_eq_mod, h₁]
-    rfl
-  have hl : dst < 281474976710656#u64 := (UScalar.lt_equiv _ _).mpr (by simpa using h₂)
-  unfold pagetables.ADDR_MASK
-  bv_tac 64
+  apply (UScalar.eq_equiv _ _).mpr
+  simp [UScalar.val_and, ADDR_MASK_val, mask_nat _ h₁ h₂]
 
 theorem decode_ok (d : Std.U64) : ∃ r, pagetables.decode d = ok r := by
   unfold pagetables.decode
@@ -1489,27 +1522,19 @@ theorem unmap_span_loop_spec (LP : LawfulPool PoolInst) (span_end : Std.U64) (T 
     · exact ⟨t, c, by unfold pagetables.PageTables.unmap_span_loop; simp [hlt], hinv, rfl, rfl, rfl, rfl,
         fun _ _ _ _ => rfl, fun _ _ _ h => h⟩
 
-/-- fwe's code page's descriptor has its valid bit. -/
-theorem el1D_valid (ipa : Std.U64) : (el1D ipa).val % 2 = 1 := by
-  have h : el1D ipa &&& 1#u64 = 1#u64 := by
-    unfold el1D pagetables.VALID pagetables.TABLE pagetables.ATTR_NORMAL pagetables.AP_RO
-      pagetables.SH_INNER pagetables.AF pagetables.UXN pagetables.ADDR_MASK
-    bv_tac 64
-  have hv := congrArg UScalar.val h
-  rw [UScalar.val_and, show (1#u64 : Std.U64).val = 2 ^ 1 - 1 by decide,
-    Nat.and_two_pow_sub_one_eq_mod] at hv
-  simpa using hv
-
 /-- fwe's code page's descriptor is a valid page descriptor. -/
 theorem el1D_page (ipa : Std.U64) : (el1D ipa).val % 4 = 3 := by
-  have h : el1D ipa &&& 3#u64 = 3#u64 := by
-    unfold el1D pagetables.VALID pagetables.TABLE pagetables.ATTR_NORMAL pagetables.AP_RO
-      pagetables.SH_INNER pagetables.AF pagetables.UXN pagetables.ADDR_MASK
-    bv_tac 64
-  have hv := congrArg UScalar.val h
-  rw [UScalar.val_and, show (3#u64 : Std.U64).val = 2 ^ 2 - 1 by decide,
-    Nat.and_two_pow_sub_one_eq_mod] at hv
-  simpa using hv
+  show (el1D ipa).val % 2 ^ 2 = 3
+  rw [← Nat.and_two_pow_sub_one_eq_mod]
+  unfold el1D
+  simp [UScalar.val_or, UScalar.val_and, VALID_val, TABLE_val, ATTR_NORMAL_val,
+        AP_EL0_val, AP_RO_val, SH_INNER_val, AF_val, NG_val, PXN_val, UXN_val, GP_val,
+        ADDR_MASK_val, Nat.and_or_distrib_right, Nat.and_assoc]
+
+/-- fwe's code page's descriptor has its valid bit. -/
+theorem el1D_valid (ipa : Std.U64) : (el1D ipa).val % 2 = 1 := by
+  have := el1D_page ipa
+  omega
 
 /-- The level-3 table `T` of `at`, all of whose descriptors are invalid, cut
 out of the tree at its slot of `at`'s level-2 table `L2` and retired: the
@@ -2205,16 +2230,26 @@ theorem translate_code (LP : LawfulPool PoolInst) (t : pagetables.PageTables P) 
     simp only [u32_3, hd] at hrd
     -- The descriptor's bits: a valid page, no EL0 access, not executable.
     set d := el1D t.bounds.code_ipa
+    have h0 : (0#u64 : Std.U64).val = 0 := by scalar_tac
     have hv : d &&& (pagetables.VALID ||| pagetables.TABLE) = pagetables.VALID ||| pagetables.TABLE := by
-      unfold d el1D pagetables.VALID pagetables.TABLE pagetables.ATTR_NORMAL pagetables.AP_RO
-        pagetables.SH_INNER pagetables.AF pagetables.UXN pagetables.ADDR_MASK; bv_tac 64
+      apply (UScalar.eq_equiv _ _).mpr
+      unfold d el1D
+      simp [UScalar.val_or, UScalar.val_and, VALID_val, TABLE_val, ATTR_NORMAL_val,
+        AP_EL0_val, AP_RO_val, SH_INNER_val, AF_val, NG_val, PXN_val, UXN_val, GP_val,
+        ADDR_MASK_val, Nat.and_or_distrib_right, Nat.and_assoc]
     have he : d &&& pagetables.AP_EL0 = 0#u64 := by
-      unfold d el1D pagetables.VALID pagetables.TABLE pagetables.ATTR_NORMAL pagetables.AP_RO
-        pagetables.SH_INNER pagetables.AF pagetables.UXN pagetables.ADDR_MASK pagetables.AP_EL0
-      bv_tac 64
+      apply (UScalar.eq_equiv _ _).mpr
+      unfold d el1D
+      simp [UScalar.val_or, UScalar.val_and, VALID_val, TABLE_val, ATTR_NORMAL_val,
+        AP_EL0_val, AP_RO_val, SH_INNER_val, AF_val, NG_val, PXN_val, UXN_val, GP_val,
+        ADDR_MASK_val, Nat.and_or_distrib_right, Nat.and_assoc, h0]
     have hx : ¬ d &&& pagetables.UXN = 0#u64 := by
-      unfold d el1D pagetables.VALID pagetables.TABLE pagetables.ATTR_NORMAL pagetables.AP_RO
-        pagetables.SH_INNER pagetables.AF pagetables.UXN pagetables.ADDR_MASK; bv_tac 64
+      intro h
+      have h' := congrArg UScalar.val h
+      unfold d el1D at h'
+      simp [UScalar.val_or, UScalar.val_and, VALID_val, TABLE_val, ATTR_NORMAL_val,
+        AP_EL0_val, AP_RO_val, SH_INNER_val, AF_val, NG_val, PXN_val, UXN_val, GP_val,
+        ADDR_MASK_val, Nat.and_or_distrib_right, Nat.and_assoc, h0] at h'
     have hm : (d &&& pagetables.ADDR_MASK).val < 2 ^ 48 := by
       rw [UScalar.val_and]
       exact Nat.lt_of_le_of_lt Nat.and_le_right (by unfold pagetables.ADDR_MASK; decide)
