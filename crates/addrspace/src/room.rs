@@ -247,27 +247,76 @@ pub fn some(part: (u64, u64)) -> bool {
 pub fn split_unmap(host: u64, end: u64, floor: u64, ceiling: u64) -> Unmap {
     let lo = max(host, floor);
     let hi = min(end, ceiling);
-    // The room's parts: below the window, and above it.
-    let below = (lo, min(hi, TOP));
-    let above = (max(lo, HOST_END), hi);
-    let r0 = if some(below) { below } else { (0, 0) };
-    let r1 = if some(above) { above } else { (0, 0) };
-    // The rest: before the first part of the room, between the two, and
-    // after the last.
-    let (q0, at) = if some(r0) {
-        (if r0.0 > host { (host, r0.0) } else { (0, 0) }, r0.1)
+    // The room's parts: `[lo, below_end)` below the window, and
+    // `[above_start, hi)` above it.
+    let below_end = min(hi, TOP);
+    let above_start = max(lo, HOST_END);
+    let below = lo < below_end;
+    let above = above_start < hi;
+    // The rest: from `host` to the room's first part, between its two,
+    // and from its last to `end`.
+    let first = if below {
+        lo
+    } else if above {
+        above_start
     } else {
-        ((0, 0), host)
+        end
     };
-    let (q1, at) =
-        if some(r1) { (if r1.0 > at { (at, r1.0) } else { (0, 0) }, r1.1) } else { ((0, 0), at) };
-    let q2 = if at < end { (at, end) } else { (0, 0) };
-    Unmap { room: [r0, r1], rest: [q0, q1, q2] }
+    let last = if above {
+        hi
+    } else if below {
+        below_end
+    } else {
+        end
+    };
+    let none = (0, 0);
+    let room0 = if below { (lo, below_end) } else { none };
+    let room1 = if above { (above_start, hi) } else { none };
+    let rest0 = if host < first { (host, first) } else { none };
+    let rest1 =
+        if below && above && below_end < above_start { (below_end, above_start) } else { none };
+    let rest2 = if last < end { (last, end) } else { none };
+    Unmap { room: [room0, room1], rest: [rest0, rest1, rest2] }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A range let go is the room's parts and the rest, together once:
+    /// below the floor, across the window, past the ceiling.
+    #[test]
+    fn a_range_let_go_is_split_at_the_rooms_bounds() {
+        let parts = |host, end, floor, ceiling| {
+            let u = split_unmap(host, end, floor, ceiling);
+            let keep = |v: [(u64, u64); 2]| {
+                v.into_iter().filter(|&p| some(p)).collect::<alloc::vec::Vec<_>>()
+            };
+            let rest = u.rest.into_iter().filter(|&p| some(p)).collect::<alloc::vec::Vec<_>>();
+            (keep(u.room), rest)
+        };
+        let g = 1 << 30;
+        assert_eq!(
+            parts(8 * g, 9 * g, 6 * g, 1 << 47),
+            (alloc::vec![(8 * g, 9 * g)], alloc::vec![])
+        );
+        assert_eq!(
+            parts(5 * g, 7 * g, 6 * g, 1 << 47),
+            (alloc::vec![(6 * g, 7 * g)], alloc::vec![(5 * g, 6 * g)])
+        );
+        assert_eq!(
+            parts(TOP - g, HOST_END + g, 6 * g, 1 << 47),
+            (alloc::vec![(TOP - g, TOP), (HOST_END, HOST_END + g)], alloc::vec![(TOP, HOST_END)])
+        );
+        assert_eq!(
+            parts(TOP, HOST_END, 6 * g, 1 << 47),
+            (alloc::vec![], alloc::vec![(TOP, HOST_END)])
+        );
+        assert_eq!(
+            parts(9 * g, 11 * g, 6 * g, 10 * g),
+            (alloc::vec![(9 * g, 10 * g)], alloc::vec![(10 * g, 11 * g)])
+        );
+    }
 
     /// The window's bounds are the sums their documents give.
     #[test]

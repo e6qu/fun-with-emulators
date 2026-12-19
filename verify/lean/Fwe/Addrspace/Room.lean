@@ -95,7 +95,7 @@ theorem note_free_loop_spec (L : Lawful inst) (lo : Std.U64) :
             merge_ranges lo.val hi.val s.val e.val (mx hi e).val p hls hsh
               (by rw [hmx]; split <;> omega) (by rw [hmx]; split <;> omega)
               (by rw [hmx]; split <;> simp)]
-          tauto
+          exact or_assoc.symm
       · -- `[s, e)` starts past `hi`: the loop stops.
         apply stop (fun k hk hkh => hgap k hk (by omega))
         conv_lhs => unfold room.note_free_loop
@@ -169,7 +169,7 @@ theorem note_free_spec (L : Lawful inst) (free : I) (start «end» : Std.U64)
               (s.val ≤ p ∧ p < e.val) ∨ (start.val ≤ p ∧ p < «end».val) := by
             rw [hmx]; split <;> omega
           rw [hm]
-          tauto
+          exact or_assoc.symm
       · -- `[s, e)` ends before `start`: `[start, end)` from `start`.
         obtain ⟨f₂, h₂, hl, hle, hap₂, hbel₂, hnone₂, hcov₂⟩ :=
           note_free_loop_spec L start (cnt (L.abs free) start.val (2 ^ 64) + 1) free «end»
@@ -288,7 +288,7 @@ theorem note_taken_loop_spec (L : Lawful inst) (start «end» : Std.U64) :
                 · exact hbel k ek (hsub k ek hk') hks)
           refine ⟨f', by rw [hstep, heq], hap', hbel', hnone', ?_⟩
           intro p hp
-          rw [hcov' p hp, hput, covered_put_fresh () hfree_end p, ← hdel, covered_remove hH p]
+          rw [hcov' p hp, hput, covered_put_fresh () hfree_end p, covered_remove hH p, ← hdel]
           constructor
           · rintro (h | ⟨h₁, h₂⟩)
             · exact Or.inl h
@@ -530,6 +530,7 @@ theorem fit_spec (s e «from» len align : Std.U64) (h : 0 < align.val) :
         x.val + len.val ≤ e.val := by
   obtain ⟨r, hr, hrp⟩ := align_up_spec (mx s «from») align h
   have hmx := mx_val s «from»
+  have hlen := u64_lt len
   rcases r with _ | x
   · exact ⟨none, by unfold room.fit; simp [max_eq, hr], by simp⟩
   · obtain ⟨hx₁, hx₂⟩ := hrp x rfl
@@ -625,7 +626,7 @@ theorem take_spec (L : Lawful inst) (free : I) (hap : Apart (L.abs free))
   -- What the place found from `from` (at or above `floor`) gives.
   have taken : ∀ («from» a s e : Std.U64), floor.val ≤ «from».val →
       FitIn (L.abs free) «from».val len.val align.val a.val s.val e.val →
-      ∃ (j : Std.U64) free', a + len = ok j ∧ room.note_taken inst free a j = ok free' ∧
+      ∃ (j : Std.U64) (free' : I), a + len = ok j ∧ room.note_taken inst free a j = ok free' ∧
         floor.val ≤ a.val ∧ a.val % align.val = 0 ∧
         (∀ p, a.val ≤ p → p < a.val + len.val → Covered (L.abs free) p) ∧
         Apart (L.abs free') ∧
@@ -723,27 +724,32 @@ theorem split_unmap_spec (host «end» floor ceiling : Std.U64) :
         floor.val ≤ p ∧ p < ceiling.val ∧ (p < room.TOP.val ∨ room.HOST_END.val ≤ p)) ∧
       (∀ q ∈ u.rest.val, InPart q p →
         ¬ (floor.val ≤ p ∧ p < ceiling.val ∧ (p < room.TOP.val ∨ room.HOST_END.val ≤ p))) := by
-  have hz : (0#u64 : Std.U64).val = 0 := rfl
-  have hT : room.TOP.val = 1103806595072 := by unfold room.TOP; rfl
-  have hH : room.HOST_END.val = 4398046527488 := by unfold room.HOST_END; rfl
+  have hz : (0#u64 : Std.U64).val = 0 := by decide
+  have hT : room.TOP.val = 1103806595072 := by unfold room.TOP; decide
+  have hH : room.HOST_END.val = 4398046527488 := by unfold room.HOST_END; decide
+  have hsome : ∀ q : Std.U64 × Std.U64, room.some q = ok (decide (q.1 < q.2)) := by
+    intro q; rcases q with ⟨a, b⟩; unfold room.some; rfl
   obtain ⟨l₁, l₂, l₃⟩ := mx_facts host floor
   obtain ⟨h₁, h₂, h₃⟩ := mn_facts «end» ceiling
   obtain ⟨t₁, t₂, t₃⟩ := mn_facts (mn «end» ceiling) room.TOP
   obtain ⟨e₁, e₂, e₃⟩ := mx_facts (mx host floor) room.HOST_END
+  rw [hT] at t₂ t₃
+  rw [hH] at e₂ e₃
   unfold room.split_unmap
-  simp only [max_eq, min_eq, room.some, bind_ok]
+  simp only [max_eq, min_eq, hsome, bind_ok]
   generalize mx host floor = lo at *
   generalize mn «end» ceiling = hi at *
-  generalize mn hi room.TOP = i at *
-  generalize mx lo room.HOST_END = i₁ at *
-  rw [hT] at t₂
-  rw [hH] at e₂
-  split_ifs <;> simp only [WP.spec_ok, exists_eq_left', true_and, ok.injEq, exists_eq_left] <;>
+  generalize mn hi room.TOP = be at *
+  generalize mx lo room.HOST_END = as at *
+  split_ifs <;> simp only [bind_ok, ok.injEq, exists_eq_left'] <;> (try split_ifs) <;>
+    (try simp only [bind_ok, ok.injEq, exists_eq_left']) <;> (try split_ifs) <;>
+    (try simp only [bind_ok, ok.injEq, exists_eq_left']) <;> (try split_ifs) <;>
+    (try simp only [bind_ok, ok.injEq, exists_eq_left']) <;>
     (intro p
      simp only [Array.make_val, List.cons_append, List.nil_append, List.mem_cons,
        List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq, exists_eq_or_imp, exists_eq_left,
-       InPart, hT, hH] at *
-     simp only [UScalar.lt_equiv, UScalar.le_equiv, gt_iff_lt, decide_eq_true_eq] at *
-     refine ⟨?_, ?_, ?_⟩ <;> simp only [hz] at * <;> omega)
-
+       InPart, hT, hH, hz] at *
+     simp only [UScalar.lt_equiv, UScalar.le_equiv, gt_iff_lt, decide_eq_true_eq, Bool.and_eq_true,
+       Bool.not_eq_true, decide_eq_false_iff_not, not_lt] at *
+     refine ⟨?_, ?_, ?_⟩ <;> omega)
 end fwe_addrspace

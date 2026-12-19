@@ -88,6 +88,9 @@ const UXN: u64 = 0x40_0000_0000_0000; // bit 54
 const ADDR_MASK: u64 = 0x0000_ffff_ffff_f000;
 /// The IPAs a descriptor holds: 48 bits (`1 << 48`).
 const IPA_LIMIT: u64 = 0x1_0000_0000_0000;
+/// The largest pool: 4 GiB, whose 2^20 tables a `usize` counts on any
+/// host (the tables retired are kept in a vector).
+const MAX_POOL: u64 = 0x1_0000_0000;
 
 /// An intermediate physical address: a place in the VM's guest-physical
 /// space (what stage 1 maps to and stage 2 maps from), neither a guest
@@ -250,7 +253,8 @@ impl<P: Pool> PageTables<P> {
     /// has no room for them, or `bounds` do not keep the guest's pages
     /// apart from fwe's: its pages below the code page, which is inside
     /// the address space, and its IPAs below the pool's and the code
-    /// page's, which are apart (and inside the 48 bits a descriptor holds).
+    /// page's, which are apart (and inside the 48 bits a descriptor holds),
+    /// or the pool is larger than 4 GiB.
     pub fn new(pool: P, bounds: Bounds) -> Option<Self> {
         let b = bounds;
         let apart = aligned(b.code_va)
@@ -259,6 +263,7 @@ impl<P: Pool> PageTables<P> {
             && aligned(b.guest_ipa_end.0)
             && b.guest_ipa_end.0 <= b.pool_start.0
             && b.pool_start.0 <= b.pool_end.0
+            && b.pool_end.0 - b.pool_start.0 <= MAX_POOL
             && b.pool_end.0 <= IPA_LIMIT
             && b.guest_ipa_end.0 <= b.code_ipa.0
             && b.code_ipa.0 < IPA_LIMIT
@@ -762,6 +767,12 @@ mod tests {
             Bounds { code_va: VA_LIMIT, ..good },
             Bounds { code_va: VA_LIMIT - PAGE + 8, ..good },
             Bounds { code_ipa: Ipa::new(1 << 48), ..good },
+            Bounds {
+                pool_start: Ipa::new(0),
+                pool_end: base + 16 * PAGE,
+                guest_ipa_end: Ipa::new(0),
+                ..good
+            },
         ] {
             assert!(PageTables::new(VecPool::new(16), bad).is_none(), "{bad:x?}");
         }
@@ -774,6 +785,7 @@ mod tests {
         assert_eq!(VA_LIMIT, 1 << VA_BITS);
         assert_eq!(SPAN, PAGE * TABLE_ENTRIES);
         assert_eq!(IPA_LIMIT, 1 << 48);
+        assert_eq!(MAX_POOL, 1 << 32);
         assert_eq!(ADDR_MASK, IPA_LIMIT - PAGE);
         let bits = [(VALID, 0), (TABLE, 1), (AP_EL0, 6), (AP_RO, 7), (AF, 10), (NG, 11)];
         for (c, b) in bits.into_iter().chain([(GP, 50), (PXN, 53), (UXN, 54)]) {

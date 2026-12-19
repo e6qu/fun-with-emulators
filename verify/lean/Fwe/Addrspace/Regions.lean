@@ -560,7 +560,7 @@ theorem clear_spec (A : Valued inst L) (m : I) (start «end» : Std.U64) (hap : 
               rw [Function.update_idem]
             refine ⟨L.setEnd m s start, ?_, ?_⟩
             · unfold regions.clear
-              simp [hne, hr, hes, hss, hnot, hst, L.setEnd_eq]
+              simp [hne, hr, hes, hss, hee, hnot, hst, L.setEnd_eq]
             · rw [habs]
               refine ⟨?_, ?_, ?_, ?_, ?_⟩
               · rw [← shrink_eq]
@@ -596,7 +596,7 @@ theorem clear_spec (A : Valued inst L) (m : I) (start «end» : Std.U64) (hap : 
           · have hst' : s.val = start.val := by omega
             refine ⟨L.del m s, ?_, ?_⟩
             · unfold regions.clear
-              simp [hne, hr, hes, hss, hnot, hst, L.del_eq]
+              simp [hne, hr, hes, hss, hee, hnot, hst, L.del_eq]
             · rw [L.del_abs]
               refine ⟨apart_sub (sub_update_none _ _) hap, ?_, ?_, ?_, ?_⟩
               · intro p w
@@ -959,7 +959,7 @@ theorem cut_entry (A : Valued inst L) {f f' : Nat → Option (Nat × V)} {addr :
       subst hv
       by_cases hc : k < addr ∧ addr ≤ p
       · simp only [hc, and_self, if_true]
-        exact ⟨es, by simp, hc.2, hp.2⟩
+        exact ⟨es, by simp, by simp [hc.2], hp.2⟩
       · have hpa : p < addr := by omega
         simp only [hc, if_false, Nat.sub_self, A.at_zero]
         refine ⟨addr, ?_, hp.1, hpa⟩
@@ -1032,7 +1032,8 @@ theorem update_loop_spec (A : Valued inst L) {F : Type} (EditInst : Edit F V) (f
             exact hap.2 j ej k.val e.val (sub_update_none _ _ j ej hj) hH hjk
           · intro j ej hj hjk
             exact hap.2 k.val e.val j ej hH (sub_update_none _ _ j ej hj) hjk
-        obtain ⟨m', heq, habs⟩ := ih (L.put m k e (E.editF v)) e (by omega) hap₁
+        obtain ⟨m', heq, habs⟩ := ih (L.put m k e (E.editF v)) e
+          (by have := u64_lt e; omega) hap₁
         refine ⟨m', ?_, ?_⟩
         · rw [← heq]
           conv_lhs => unfold regions.update_loop
@@ -1210,9 +1211,10 @@ theorem merge_around_loop_spec (A : Valued inst L) («end» : Std.U64) :
         conv_lhs => unfold regions.merge_around_loop
         simp [hst, L.del_eq, L.setEnd_eq]
       · intro p w
+        have hvn' : Function.update (L.abs m) cur.val none ns.val = some (ne.val, vn) := by
+          rw [Function.update_of_ne hne_cn.symm]; exact hvn
         rw [hmaps' p w, habs, maps_put_fresh A vc (by simp [Function.update_of_ne hne_cn]) p w,
-          maps_remove A hc p w,
-          maps_remove A (by rw [Function.update_of_ne hne_cn.symm]; exact hvn) p w]
+          maps_remove A hc p w, maps_remove A hvn' p w]
         rw [hval, A.at_at]
         constructor
         · rintro (h | ⟨h₁, h₂, hw⟩)
@@ -1388,6 +1390,7 @@ inside `[gs, ge)`. -/
 theorem fits_spec (gs ge len align : Std.U64) (td : Bool) (h : 0 < align.val) :
     ∃ r, regions.fits gs ge len align td = ok r ∧
       ∀ a, r = some a → gs.val ≤ a.val ∧ a.val + len.val ≤ ge.val ∧ a.val % align.val = 0 := by
+  have hlen := u64_lt len
   cases td
   · obtain ⟨r, hr, hrp⟩ := align_up_spec gs align h
     rcases r with _ | x
@@ -1463,7 +1466,7 @@ theorem gap_step_spec (m : I) (hap : Apart (L.abs m)) (len hi align : Std.U64) (
         intro y hy
         simp at hy
         subst hy
-        exact place hi (le_refl _) hnone y hx₁ hx₂ hx₃
+        exact place hi (le_refl _) hnone x hx₁ hx₂ hx₃
     · exact ⟨found, none, by unfold regions.gap_step; simp [L.findAbove_eq, hA, hg], hfound,
         by simp⟩
   · rw [hA] at ha
