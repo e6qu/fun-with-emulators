@@ -151,9 +151,35 @@ pub fn note_taken<I: Index<()>>(free: &mut I, start: u64, end: u64) {
     }
 }
 
+/// The free range of the index `free` holding `at`, else the first above
+/// it.
+fn range_from<I: Index<()>>(free: &I, at: u64) -> Option<(u64, u64)> {
+    if let Some((s, e)) = free.at_or_below(at)
+        && e > at
+    {
+        return Some((s, e));
+    }
+    free.at_or_above(at)
+}
+
+/// Where `len` bytes on an `align` boundary (not 0) fit in the free range
+/// `[s, e)` at or above `from`: the lowest place, if any.
+fn fit(s: u64, e: u64, from: u64, len: u64, align: u64) -> Option<u64> {
+    match align_up(max(s, from), align) {
+        Some(at) => {
+            if at <= u64::MAX - len && at + len <= e {
+                Some(at)
+            } else {
+                None
+            }
+        }
+        None => None,
+    }
+}
+
 /// The first place of `len` bytes on an `align` boundary (not 0) at or
-/// above `from` that the index `free` has free, with the free
-/// range it is in, as `(place, start, end)`.
+/// above `from` that the index `free` has free, with the free range it is
+/// in, as `(place, start, end)`.
 pub fn first_fit<I: Index<()>>(
     free: &I,
     from: u64,
@@ -164,32 +190,13 @@ pub fn first_fit<I: Index<()>>(
     let mut found = None;
     let mut more = true;
     while more {
-        // The free range holding `cursor`, else the next above it.
-        let here = match free.at_or_below(cursor) {
-            Some((s, e)) => {
-                if e > cursor {
-                    Some((s, e))
-                } else {
-                    None
-                }
-            }
-            None => None,
-        };
-        let range = match here {
-            Some(r) => Some(r),
-            None => free.at_or_above(cursor),
-        };
-        match range {
-            Some((s, e)) => match align_up(max(s, cursor), align) {
+        match range_from(free, cursor) {
+            Some((s, e)) => match fit(s, e, cursor, len, align) {
                 Some(at) => {
-                    if at <= u64::MAX - len && at + len <= e {
-                        found = Some((at, s, e));
-                        more = false;
-                    } else {
-                        cursor = e;
-                    }
+                    found = Some((at, s, e));
+                    more = false;
                 }
-                None => more = false,
+                None => cursor = e,
             },
             None => more = false,
         }
@@ -240,34 +247,22 @@ pub fn some(part: (u64, u64)) -> bool {
 pub fn split_unmap(host: u64, end: u64, floor: u64, ceiling: u64) -> Unmap {
     let lo = max(host, floor);
     let hi = min(end, ceiling);
-    let mut room = [(0, 0); 2];
-    if lo < hi {
-        let parts = outside_window(lo, hi);
-        if some(parts[0]) {
-            room[0] = parts[0];
-        }
-        if some(parts[1]) {
-            room[1] = parts[1];
-        }
-    }
-    let mut rest = [(0, 0); 3];
-    let mut at = host;
-    if some(room[0]) {
-        if room[0].0 > at {
-            rest[0] = (at, room[0].0);
-        }
-        at = room[0].1;
-    }
-    if some(room[1]) {
-        if room[1].0 > at {
-            rest[1] = (at, room[1].0);
-        }
-        at = room[1].1;
-    }
-    if at < end {
-        rest[2] = (at, end);
-    }
-    Unmap { room, rest }
+    // The room's parts: below the window, and above it.
+    let below = (lo, min(hi, TOP));
+    let above = (max(lo, HOST_END), hi);
+    let r0 = if some(below) { below } else { (0, 0) };
+    let r1 = if some(above) { above } else { (0, 0) };
+    // The rest: before the first part of the room, between the two, and
+    // after the last.
+    let (q0, at) = if some(r0) {
+        (if r0.0 > host { (host, r0.0) } else { (0, 0) }, r0.1)
+    } else {
+        ((0, 0), host)
+    };
+    let (q1, at) =
+        if some(r1) { (if r1.0 > at { (at, r1.0) } else { (0, 0) }, r1.1) } else { ((0, 0), at) };
+    let q2 = if at < end { (at, end) } else { (0, 0) };
+    Unmap { room: [r0, r1], rest: [q0, q1, q2] }
 }
 
 #[cfg(test)]
