@@ -1,6 +1,7 @@
 #!/bin/sh
-# Translate the Rust crates proved in Lean (crates/seccomp, crates/pageprot)
-# into Lean with Charon and Aeneas, into verify/lean/Fwe: tools/gen-lean.sh.
+# Translate the Rust crates proved in Lean (crates/seccomp, crates/pageprot,
+# crates/addrspace) into Lean with Charon and Aeneas, into verify/lean/Fwe:
+# tools/gen-lean.sh.
 # The tools are the pinned Aeneas release, fetched into target/tools/aeneas
 # and checked against its digest; Charon runs on the nightly Rust that
 # release names.
@@ -32,7 +33,7 @@ rustup toolchain install "$nightly" --profile minimal \
     --component rustc-dev,llvm-tools,rust-src,miri > /dev/null 2>&1
 out=$root/target/aeneas
 # The crates proved, each crates/NAME (package fwe-NAME).
-crates="seccomp pageprot"
+crates="seccomp pageprot addrspace"
 mkdir -p "$out"
 for crate in $crates; do
     name=fwe_$crate
@@ -45,6 +46,11 @@ for crate in $crates; do
         -dest "$out/lean" "$out/$name.llbc" > "$out/$name.aeneas.log" 2>&1 ||
         { cat "$out/$name.aeneas.log"; exit 1; }
     if grep -q "Error" "$out/$name.aeneas.log"; then cat "$out/$name.aeneas.log"; exit 1; fi
+    # What Aeneas has no model of, it leaves to a template of axioms: the
+    # proofs MUST NOT rest on any.
+    for t in "$out/lean/Fwe/$module"/*External_Template.lean; do
+        if [ -e "$t" ]; then cat "$t"; echo "$t: functions or types with no model" >&2; exit 1; fi
+    done
     mkdir -p "$root/verify/lean/Fwe/$module"
     cp "$out/lean/Fwe/$module/Types.lean" "$out/lean/Fwe/$module/Funs.lean" \
         "$root/verify/lean/Fwe/$module/"

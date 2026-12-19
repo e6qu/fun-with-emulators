@@ -1115,7 +1115,7 @@ flowchart LR
 Natively, a guest address is a host address. In the VM both stages are
 hardware translation:
 
-- **Stage 1** is fwe's page tables (`crates/native/src/hv/pagetables.rs`):
+- **Stage 1** is fwe's page tables (`crates/addrspace/src/pagetables.rs`):
   4 KiB granule, 40-bit space, level-3 pages, each page's EL0 permissions
   and BTI guard, edited by the memory calls
   ([Memory changes and the TLB](#memory-changes-and-the-tlb)).

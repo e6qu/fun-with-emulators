@@ -185,9 +185,22 @@ Teardown stops the vCPUs with `hv_vcpus_exit`.
   region are each a memory object of their own (a Mach memory entry),
   which a copy of their pages leaves in place, where private anonymous
   memory would get a new object at its next write after one.
-- **Stage 1** (`pagetables.rs`): 4 KiB pages in a 40-bit space, each with
-  its EL0 permissions and BTI guard, written with single 64-bit stores, a
-  new table filled before it is linked in.
+- **Stage 1** (`crates/addrspace/src/pagetables.rs`): 4 KiB pages in a
+  40-bit space, each with its EL0 permissions and BTI guard, written with
+  single 64-bit stores, a new table filled before it is linked in.
+  - The tables keep fwe's code page (the top page, its exception vectors)
+    and their own pool apart from the guest's: a map is refused past the
+    guest's last page or past its IPAs (`Bounds`), and an unmap stops
+    before the code page, wherever the guest's range goes. The Lean proofs
+    of `verify/lean/Fwe/Addrspace/PageTables.lean` show it for any pool
+    that keeps the pool's laws (`PoolModel.lean` builds one, and the VM's
+    pool is tested against them): every table a walk reaches is the
+    pool's, the code page stays mapped as fwe's code, out of EL0's reach,
+    no guest page maps an IPA past the guest's, and a map gives each page
+    of its range its IPA and permissions and changes no page outside it.
+    That a table is inside the pool is the tables' own check of each one
+    the pool hands out, not a law of the pool: a pool that breaks its
+    range makes the call panic, never a table outside it linked.
   - Taking access away bumps a generation; a vCPU resuming after that
     goes through the TLB stub on the code page (`tlbi vmalle1is; dsb ish;
     isb; eret`, at EL1). Memory or tables given back are reused only after

@@ -48,29 +48,41 @@ if echo "$out" | grep -q "declaration uses 'sorry'\|declaration uses \`sorry\`";
     echo "a proof uses sorry" >&2
     exit 1
 fi
-# Every theorem's axioms: Lean's own three, nothing assumed. The theorems
-# of Fwe/NAME are in namespace fwe_name, as the crate's translation is.
+# Every theorem's axioms: Lean's own three, nothing assumed (a proof by
+# native evaluation, `native_decide` or `bv_decide`, adds an axiom of its own
+# that trusts Lean's compiler, and fails here). Each theorem's
+# full name is its namespaces, as the file's `namespace` and `end` lines
+# nest them, and its own.
 check=$(mktemp "$lean/Fwe/AxiomsXXXXXX.lean")
-trap 'rm -f "$check"' EXIT
-count=0
+trap 'rm -f "$check" "$check.names"' EXIT
 echo "import Fwe" > "$check"
-for dir in Fwe/*/; do
-    ns=fwe_$(basename "$dir" | tr '[:upper:]' '[:lower:]')
-    sed -n 's/^theorem \([A-Za-z_0-9]*\).*/\1/p' "$dir"*.lean > "$check.names"
-    while read -r t; do
-        echo "#print axioms $ns.$t" >> "$check"
-        count=$((count + 1))
-    done < "$check.names"
-    rm "$check.names"
-done
-axioms=$(lake env lean "$check" 2>&1)
-if echo "$axioms" | grep "depends on axioms" | grep -v "\[propext, Classical.choice, Quot.sound\]\|\[propext\]\|\[propext, Quot.sound\]\|\[Classical.choice, propext, Quot.sound\]" | grep -q .; then
+for f in Fwe/*/*.lean; do
+    awk '/^namespace /{ns[++d]=$2; next}
+        /^end /{if (d > 0 && $2 == ns[d]) d--; next}
+        /^theorem /{p = ""; for (i = 1; i <= d; i++) p = p ns[i] "."; print p $2}' "$f"
+done > "$check.names"
+count=0
+while read -r t; do
+    echo "#print axioms $t" >> "$check"
+    count=$((count + 1))
+done < "$check.names"
+if ! axioms=$(lake env lean "$check" 2>&1); then
     echo "$axioms"
-    echo "a theorem rests on an axiom beyond Lean's own" >&2
+    echo "the axioms of the theorems could not be read" >&2
     exit 1
 fi
-if echo "$axioms" | grep -q "error"; then
+if [ "$(echo "$axioms" | grep -c "depends on axioms\|does not depend on any axioms")" -ne "$count" ]; then
     echo "$axioms"
+    echo "not every one of the $count theorems had its axioms read" >&2
+    exit 1
+fi
+# (A long list can wrap onto the next line: the lists are read joined.)
+beyond=$(echo "$axioms" | tr '\n' ' ' | grep -o 'depends on axioms: \[[^]]*\]' |
+    sed 's/.*\[//; s/\]//' | tr ',' '\n' | tr -d ' ' | sort -u |
+    grep -vx 'propext\|Classical.choice\|Quot.sound' || true)
+if [ -n "$beyond" ]; then
+    echo "$axioms"
+    echo "a theorem rests on an axiom beyond Lean's own: $beyond" >&2
     exit 1
 fi
 echo "$count theorems, on Lean's own axioms"

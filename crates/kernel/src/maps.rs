@@ -1352,7 +1352,8 @@ mod tests {
     }
 
     /// `continues` tells what comparing with `at` tells, for every field
-    /// that can differ.
+    /// that can differ: what the region map's proofs take of a mapping
+    /// (`Valued.cont_iff`, verify/lean/Fwe/Addrspace/Regions.lean).
     #[test]
     fn continuing_is_comparing_the_moved_mapping() {
         use crate::vmas::Mapping;

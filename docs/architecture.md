@@ -748,6 +748,19 @@ a page past it.
     it too.
   - Guest memory let go goes back to the room (`room::unmap`) at once,
     never to the host.
+  - The index's edits, its places and how a range let go is split between
+    the room and the host are `crates/addrspace/src/room.rs`'s, proved in
+    Lean (`verify/lean/Fwe/Addrspace/Room.lean`): a place taken was free,
+    aligned and outside the host's window, no later place overlaps it
+    until it is let go, and a range let go goes back to the room only
+    where the room is, the rest to the host. The index refuses a range of
+    the host's window noted free (it panics), so the window stays out of
+    it whatever a caller passes. The guest's record of its
+    mappings (`crates/kernel/src/vmas.rs`) edits with
+    `crates/addrspace/src/regions.rs`, proved there too: mappings never
+    overlap, and each edit maps or unmaps exactly its range. Both proofs
+    hold for any index that keeps the index's laws, which
+    `IndexModel.lean` shows are not contradictory by building one.
 - **fwe's own memory** is a `hostmap::HostMap`, which takes no address:
   the host places it in its window, and it is unmapped as its owner drops
   it. Its anonymous memory carries tag 240; the guest's carries none.
@@ -3328,6 +3341,10 @@ mark what holds in one backend only.
   used), so `/proc/<pid>/maps` shows all of it where Linux shows what it
   grew to.
 - VM: the main stack is 8 MiB whatever its `RLIMIT_STACK`.
+- Two mappings of the same file side by side, at offsets that follow on,
+  are one entry of `/proc/<pid>/maps` even when they were mapped through
+  two separate opens of it: fwe tells files apart by device and inode,
+  Linux merges only mappings of the same open file.
 - `MADV_REMOVE` zeroes the pages where Linux frees the file's blocks.
 - `coredump_filter` is the default and cannot be changed.
 - Another process's `/proc/<pid>/mem` reaches its memory as

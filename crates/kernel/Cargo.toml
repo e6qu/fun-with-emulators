@@ -16,6 +16,7 @@ inject = []
 
 [dependencies]
 fwe-abi.workspace = true
+fwe-addrspace.workspace = true
 fwe-elf.workspace = true
 fwe-seccomp.workspace = true
 libc.workspace = true

@@ -1,27 +1,72 @@
 //! An address space's mappings as Linux keeps them: non-overlapping ranges
 //! of pages, each with what it maps (its protections, its backing), split
 //! and replaced as `mmap`, `munmap`, `mprotect` and `mremap` cut through
-//! them, and merged again where neighbours continue each other.
+//! them, and merged again where neighbours continue each other. The edits
+//! are those of [`fwe_addrspace::regions`], proved in Lean; the mappings
+//! are kept in a B-tree ([`Spans`]), and read here.
 //!
 //! It is the bookkeeping only; a backend that manages guest memory itself
 //! (the hypervisor backend, whose guest has page tables of its own) applies
 //! each change to its memory and tables.
 
+use fwe_addrspace::regions;
+pub use fwe_addrspace::{Index, Mapping};
 use std::collections::BTreeMap;
 
-/// What one mapping maps. `at(offset)` is the same mapping seen from
-/// `offset` bytes into it — a file mapping's offset or a backing address
-/// moves with the start — so a range cut out of a mapping keeps the right
-/// value, and two ranges are one mapping where the second is the first
-/// seen from its end.
-pub trait Mapping: Clone + PartialEq + std::fmt::Debug {
-    fn at(&self, offset: u64) -> Self;
+/// Ranges by start, `start -> (end, value)`, in a B-tree: the index the
+/// region map's and the room's edits ([`fwe_addrspace`]) work on.
+#[derive(Debug, Clone)]
+pub struct Spans<V>(pub BTreeMap<u64, (u64, V)>);
 
-    /// Whether `next` is this mapping seen from `offset` bytes into it
-    /// (`self.at(offset) == *next`), which a mapping can tell without
-    /// making the copy.
-    fn continues(&self, offset: u64, next: &Self) -> bool {
-        self.at(offset) == *next
+impl<V> Spans<V> {
+    pub const fn new() -> Self {
+        Spans(BTreeMap::new())
+    }
+}
+
+impl<V> Default for Spans<V> {
+    fn default() -> Self {
+        Spans::new()
+    }
+}
+
+impl<V: Mapping> Index<V> for Spans<V> {
+    fn at_or_below(&self, at: u64) -> Option<(u64, u64)> {
+        self.0.range(..=at).next_back().map(|(&s, &(e, _))| (s, e))
+    }
+
+    fn at_or_above(&self, at: u64) -> Option<(u64, u64)> {
+        self.0.range(at..).next().map(|(&s, &(e, _))| (s, e))
+    }
+
+    fn value_at(&self, start: u64, offset: u64) -> V {
+        self.0[&start].1.at(offset)
+    }
+
+    fn continues(&self, start: u64, offset: u64, next: &V) -> bool {
+        self.0[&start].1.continues(offset, next)
+    }
+
+    fn continues_from(&self, value: &V, offset: u64, start: u64) -> bool {
+        value.continues(offset, &self.0[&start].1)
+    }
+
+    fn joins(&self, start: u64, offset: u64, next: u64) -> bool {
+        self.0[&start].1.continues(offset, &self.0[&next].1)
+    }
+
+    fn put(&mut self, start: u64, end: u64, value: V) {
+        self.0.insert(start, (end, value));
+    }
+
+    fn set_end(&mut self, start: u64, end: u64) {
+        if let Some(x) = self.0.get_mut(&start) {
+            x.0 = end;
+        }
+    }
+
+    fn remove(&mut self, start: u64) {
+        self.0.remove(&start);
     }
 }
 
@@ -36,44 +81,53 @@ pub struct Piece<V> {
 /// The mappings, by start address.
 #[derive(Debug, Clone)]
 pub struct Vmas<V> {
-    map: BTreeMap<u64, (u64, V)>,
+    map: Spans<V>,
 }
 
 impl<V> Default for Vmas<V> {
     fn default() -> Self {
-        Vmas { map: BTreeMap::new() }
+        Vmas { map: Spans::new() }
     }
 }
 
-impl<V: Mapping> Vmas<V> {
+/// A change made by a function, for [`fwe_addrspace::regions::update`].
+struct ByFn<F>(F);
+
+impl<V, F: Fn(&V) -> V> fwe_addrspace::Edit<V> for ByFn<F> {
+    fn edit(&self, v: &V) -> V {
+        (self.0)(v)
+    }
+}
+
+impl<V: Mapping + Clone> Vmas<V> {
     pub const fn new() -> Self {
-        Vmas { map: BTreeMap::new() }
+        Vmas { map: Spans::new() }
     }
 
     /// Every mapping, in address order.
     pub fn iter(&self) -> impl Iterator<Item = Piece<&V>> {
-        self.map.iter().map(|(&start, (end, value))| Piece { start, end: *end, value })
+        self.map.0.iter().map(|(&start, (end, value))| Piece { start, end: *end, value })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.map.0.is_empty()
     }
 
     /// How many mappings there are.
     pub fn len(&self) -> usize {
-        self.map.len()
+        self.map.0.len()
     }
 
     /// The mapping containing `addr`.
     pub fn get(&self, addr: u64) -> Option<Piece<&V>> {
-        let (&start, (end, value)) = self.map.range(..=addr).next_back()?;
+        let (&start, (end, value)) = self.map.0.range(..=addr).next_back()?;
         (addr < *end).then_some(Piece { start, end: *end, value })
     }
 
     /// The mappings that overlap `[start, end)`, whole and unclipped.
     pub fn overlapping(&self, start: u64, end: u64) -> impl Iterator<Item = Piece<&V>> {
-        let before = self.map.range(..start).next_back().filter(|(_, (e, _))| *e > start);
-        before.into_iter().chain(self.map.range(start..end)).map(|(&start, (end, value))| Piece {
+        let before = self.map.0.range(..start).next_back().filter(|(_, (e, _))| *e > start);
+        before.into_iter().chain(self.map.0.range(start..end)).map(|(&start, (end, value))| Piece {
             start,
             end: *end,
             value,
@@ -84,12 +138,12 @@ impl<V: Mapping> Vmas<V> {
     pub fn pieces(&self, start: u64, end: u64) -> Vec<Piece<V>> {
         let mut out = Vec::new();
         // The mapping that might begin before `start`.
-        if let Some((&s, (e, v))) = self.map.range(..start).next_back()
+        if let Some((&s, (e, v))) = self.map.0.range(..start).next_back()
             && *e > start
         {
             out.push(Piece { start, end: (*e).min(end), value: v.at(start - s) });
         }
-        for (&s, (e, v)) in self.map.range(start..end) {
+        for (&s, (e, v)) in self.map.0.range(start..end) {
             out.push(Piece { start: s, end: (*e).min(end), value: v.clone() });
         }
         out
@@ -124,67 +178,13 @@ impl<V: Mapping> Vmas<V> {
 
     /// Unmap `[start, end)`.
     pub fn clear(&mut self, start: u64, end: u64) {
-        if start >= end {
-            return;
-        }
-        // Most often the range is free, or inside one mapping: one look,
-        // at the last mapping that starts before its end.
-        let Some((&s, &(e, _))) = self.map.range(..end).next_back() else { return };
-        if e <= start {
-            return;
-        }
-        if s <= start {
-            if e > end {
-                let rest = self.map[&s].1.at(end - s);
-                self.map.insert(end, (e, rest));
-            }
-            if s < start {
-                self.map.get_mut(&s).expect("looked at").0 = start;
-            } else {
-                self.map.remove(&s);
-            }
-            return;
-        }
-        self.cut(start);
-        self.cut(end);
-        while let Some((&k, _)) = self.map.range(start..end).next() {
-            self.map.remove(&k);
-        }
+        regions::clear(&mut self.map, start, end);
     }
 
     /// Map `[start, end)` to `value`, replacing what was there (as
     /// `MAP_FIXED` does).
     pub fn insert(&mut self, start: u64, end: u64, value: V) {
-        if start >= end {
-            return;
-        }
-        self.clear(start, end);
-        // Merged with its neighbours where they continue each other.
-        let before = self
-            .map
-            .range(..start)
-            .next_back()
-            .filter(|&(&ps, (pe, pv))| *pe == start && pv.continues(start - ps, &value))
-            .map(|(&ps, _)| ps);
-        let after = self
-            .map
-            .range(end..)
-            .next()
-            .filter(|&(&ns, (_, nv))| ns == end && value.continues(end - start, nv))
-            .map(|(_, (ne, _))| *ne);
-        let last = match after {
-            Some(ne) => {
-                self.map.remove(&end);
-                ne
-            }
-            None => end,
-        };
-        match before {
-            Some(ps) => self.map.get_mut(&ps).expect("looked at").0 = last,
-            None => {
-                self.map.insert(start, (last, value));
-            }
-        }
+        regions::insert(&mut self.map, start, end, value);
     }
 
     /// Give every mapped part of `[start, end)` the value `f` makes of its
@@ -192,89 +192,14 @@ impl<V: Mapping> Vmas<V> {
     /// they were.
     pub fn update(&mut self, start: u64, end: u64, f: impl Fn(&V) -> V) -> Vec<Piece<V>> {
         let before = self.pieces(start, end);
-        self.cut(start);
-        self.cut(end);
-        let keys: Vec<u64> = self.map.range(start..end).map(|(&s, _)| s).collect();
-        for k in keys {
-            if let Some((_, v)) = self.map.get_mut(&k) {
-                *v = f(v);
-            }
-        }
-        self.merge_around(start, end);
+        regions::update(&mut self.map, start, end, &ByFn(f));
         before
     }
 
     /// The lowest (or, with `top_down`, highest) start of `len` free bytes
-    /// inside `[lo, hi)`, aligned to `align` (a power of two).
+    /// inside `[lo, hi)`, aligned to `align` (not 0).
     pub fn find_free(&self, len: u64, lo: u64, hi: u64, align: u64, top_down: bool) -> Option<u64> {
-        let up = |a: u64| a.checked_add(align - 1).map(|v| v & !(align - 1));
-        let down = |a: u64| a & !(align - 1);
-        // The gaps between mappings inside [lo, hi), in order.
-        let mut gaps = Vec::new();
-        let mut at = lo;
-        for (&s, (e, _)) in self.map.range(..hi) {
-            if *e <= lo {
-                continue;
-            }
-            if s > at {
-                gaps.push((at, s.min(hi)));
-            }
-            at = at.max(*e);
-        }
-        if at < hi {
-            gaps.push((at, hi));
-        }
-        let fits = |&(gs, ge): &(u64, u64)| -> Option<u64> {
-            if top_down {
-                let start = down(ge.checked_sub(len)?);
-                (start >= gs).then_some(start)
-            } else {
-                let start = up(gs)?;
-                (start.checked_add(len)? <= ge).then_some(start)
-            }
-        };
-        if top_down { gaps.iter().rev().find_map(fits) } else { gaps.iter().find_map(fits) }
-    }
-
-    /// Split the mapping containing `addr` there, if it starts before it.
-    fn cut(&mut self, addr: u64) {
-        let Some((&s, (e, v))) = self.map.range_mut(..addr).next_back() else { return };
-        if *e <= addr {
-            return;
-        }
-        let rest = (*e, v.at(addr - s));
-        *e = addr;
-        self.map.insert(addr, rest);
-    }
-
-    /// Merge the mappings in and next to `[start, end)` that continue each
-    /// other.
-    fn merge_around(&mut self, start: u64, end: u64) {
-        let Some(mut cur) = self
-            .map
-            .range(..start)
-            .next_back()
-            .or_else(|| self.map.range(start..).next())
-            .map(|(&s, _)| s)
-        else {
-            return;
-        };
-        loop {
-            // The mapping at `cur` and the one after it, if that starts by `end`.
-            let mut pair = self.map.range(cur..=end.max(cur));
-            let (Some((_, (ce, cv))), Some((&next, (ne, nv)))) = (pair.next(), pair.next()) else {
-                return;
-            };
-            if *ce == next && cv.continues(next - cur, nv) {
-                let ne = *ne;
-                self.map.remove(&next);
-                if let Some((e, _)) = self.map.get_mut(&cur) {
-                    *e = ne;
-                }
-            } else {
-                cur = next;
-            }
-        }
+        regions::find_free(&self.map, len, lo, hi, align, top_down)
     }
 }
 
@@ -293,10 +218,66 @@ mod tests {
         fn at(&self, offset: u64) -> M {
             M { prot: self.prot, off: self.off + offset }
         }
+
+        fn continues(&self, offset: u64, next: &M) -> bool {
+            self.at(offset) == *next
+        }
     }
 
     fn m(prot: u8, off: u64) -> M {
         M { prot, off }
+    }
+
+    /// The index keeps what the region map's proofs take of an index
+    /// (`Lawful` and `Valued`, verify/lean/Fwe/Addrspace): each lookup
+    /// answers the nearest start at or below (at or above) an address,
+    /// each edit changes one start, and a look at a mapping that is there
+    /// sees it from the offset.
+    #[test]
+    fn the_index_keeps_the_laws_the_proofs_take() {
+        const KEYS: u64 = 40;
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut index: Spans<M> = Spans::new();
+        let mut model: Vec<Option<(u64, M)>> = vec![None; KEYS as usize];
+        for _ in 0..20_000 {
+            let k = next(KEYS);
+            match next(4) {
+                0 => {
+                    let (end, v) = (next(100), m(next(3) as u8, next(4) * 100));
+                    index.put(k, end, v.clone());
+                    model[k as usize] = Some((end, v));
+                }
+                1 => {
+                    let end = next(100);
+                    index.set_end(k, end);
+                    if let Some(x) = &mut model[k as usize] {
+                        x.0 = end;
+                    }
+                }
+                2 => {
+                    index.remove(k);
+                    model[k as usize] = None;
+                }
+                _ => {}
+            }
+            let a = next(KEYS);
+            let entry = |j: u64| model[j as usize].as_ref().map(|(end, _)| (j, *end));
+            assert_eq!(index.at_or_below(a), (0..=a).rev().find_map(entry), "at or below {a}");
+            assert_eq!(index.at_or_above(a), (a..KEYS).find_map(entry), "at or above {a}");
+            if let Some((_, v)) = &model[a as usize] {
+                let o = next(5) * 10;
+                assert_eq!(index.value_at(a, o), v.at(o));
+                let n = m(next(3) as u8, next(8) * 10);
+                assert_eq!(index.continues(a, o, &n), n == v.at(o));
+                assert_eq!(index.continues_from(&n, o, a), *v == n.at(o));
+            }
+        }
     }
 
     /// Random mappings, unmappings and changes keep what a page-by-page
