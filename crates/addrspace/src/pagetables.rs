@@ -526,11 +526,13 @@ impl<P: Pool> PageTables<P> {
 /// branches allowed before and not now.
 fn takes_away(old: u64, to: Ipa, p: Perms) -> bool {
     match decode(old) {
-        Some((old_ipa, old_p)) => {
-            old_ipa.0 != to.0
-                || (old_p.write && !p.write)
-                || (old_p.exec && !p.exec)
-                || (!old_p.guarded && p.guarded)
+        // The pair's fields, not a tuple pattern, which Aeneas translates
+        // to a match the proofs cannot take apart.
+        Some(old) => {
+            old.0.0 != to.0
+                || (old.1.write && !p.write)
+                || (old.1.exec && !p.exec)
+                || (!old.1.guarded && p.guarded)
         }
         None => false,
     }

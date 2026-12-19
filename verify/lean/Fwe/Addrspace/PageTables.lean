@@ -914,19 +914,19 @@ theorem takes_away_ok (old : Std.U64) (dst : pagetables.Ipa) (p : pagetables.Per
     ∃ b, pagetables.takes_away old dst p = ok b := by
   obtain ⟨r, hr⟩ := decode_ok old
   cases hX : pagetables.takes_away old dst p with
-  | ok b => exact ⟨b, rfl⟩
-  | fail e =>
+  | ret b => exact ⟨b, rfl⟩
+  | vis i k =>
     unfold pagetables.takes_away at hX
     rw [hr] at hX
     simp only [bind_ok] at hX
     repeat' split at hX
-    all_goals simp at hX
+    all_goals exact absurd hX ok_not_vis
   | div =>
     unfold pagetables.takes_away at hX
     rw [hr] at hX
     simp only [bind_ok] at hX
     repeat' split at hX
-    all_goals simp at hX
+    all_goals exact absurd hX ok_not_div
 
 /-- `map_page` of a guest page `at` (below fwe's code page) to `to` (below
 the guest's IPA end): the invariant holds, `at` maps `to` with `p` (or the
