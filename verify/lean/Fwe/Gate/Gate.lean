@@ -116,7 +116,8 @@ theorem gate_saves (ctx : Ctx) (s : State) (B : Word) (hpc : s.pc = 0) (L : Layo
     aligned_add8 hB, aligned_add4 hB, aligned_base8 hB, aligned_base4 hB, p0, p1, p2, pG, pX0,
     pX30, n0, n1, n2, nG, nX0, nX30, add_assoc, add_sub_assoc, lo32_halves, hi32_halves,
     halves_mod, sym_fwe_gate_call]
-  constructor <;> simp [at_call, add_assoc, lo32_halves, hi32_halves, halves_mod]
+  constructor <;> simp [at_call, tsd, State.nzcvWord, add_assoc, lo32_halves, hi32_halves,
+    halves_mod]
   all_goals
     intro a ha hk
     simp [ha, hk]
@@ -163,8 +164,7 @@ theorem gate_restores (ctx : Ctx) (s : State) (B : Word) (C : Comes ctx s B) :
   simp (config := { maxSteps := 4000000 }) [run, gate, exec, State.wr, State.wrsp, State.wrq, State.put, State.rd, State.base,
     State.next, State.goto, State.compare, State.setNzcv, hpc, h0, hq, hblk, a0, aG,
     aligned_add8 hB, aligned_add4 hB, aligned_base8 hB, aligned_base4 hB, p0, pG, n0, nG,
-    add_assoc, add_sub_assoc, hs, hc,
-    sub_eq_zero] <;>
+    add_assoc, add_sub_assoc, hs, hc, sub_eq_zero_word] <;>
   constructor <;> simp [hs, hc, add_assoc]
 
 /-! ## The two together -/

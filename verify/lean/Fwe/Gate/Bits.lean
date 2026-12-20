@@ -45,8 +45,13 @@ theorem hi32_halves (h l : Nat) : hi32 (halves h l) = h % 2 ^ 32 := by
   simp only [hi32, halves, BitVec.toNat_ofNat, Nat.reducePow]
   omega
 
-theorem halves_mod (h l : Nat) : halves h (l % 2 ^ 32) = halves h l := by
-  simp only [halves, Nat.mod_mod]
+theorem halves_mod (h l : Nat) : halves h (l % 4294967296) = halves h l := by
+  simp only [halves, Nat.reducePow, Nat.mod_mod]
+
+/-- A `cmp`'s zero flag: the difference is zero just when the two are one. -/
+theorem sub_eq_zero_word (a b : Word) : (a - b = 0#64) = (a = b) := by
+  rw [show (0#64 : Word) = 0 from rfl]
+  exact propext sub_eq_zero
 
 /-- A word whose high half is zero, its low half widened again. -/
 theorem widen_lo32 (w : Word) (h : w.toNat < 2 ^ 32) : BitVec.ofNat 64 (lo32 w) = w := by
