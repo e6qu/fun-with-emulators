@@ -14,7 +14,7 @@ one. How to build, test and deliver work is in [AGENTS.md](AGENTS.md).
 
 | What | Tool | Where | Run by |
 |---|---|---|---|
-| Protocols between threads and processes (the signal limit's hold, the mailbox, the job stop, the shared futex table, the locks of shared memory, a `wait`'s wake, the descriptor table's hand-over, `/proc`'s thread state, the hold-out around a fork) | TLA+, TLC | [verify/tla](verify/tla) | `tools/check-tla.sh` |
+| Protocols between threads and processes (the signal limit's hold, the mailbox, the job stop, the shared futex table, the locks of shared memory, a `wait`'s wake, the descriptor table's hand-over, `/proc`'s thread state, the hold-out around a fork, the file store's recovery from a holder killed partway) | TLA+, TLC | [verify/tla](verify/tla) | `tools/check-tla.sh` |
 | A run's steps of a spec are a behaviour of it (trace validation) | TLC | [verify/tla/trace](verify/tla/trace) | `tools/check-tla.sh traces DIR` |
 | The shared-memory handshakes the specs take as atomic, under Arm's memory model | herd7 | [verify/litmus](verify/litmus) | `tools/check-litmus.sh` |
 | Rust code kept to what Aeneas translates (`crates/seccomp`, `crates/pageprot`, `crates/addrspace`) | Lean, Charon, Aeneas | [verify/lean](verify/lean) | `tools/check-lean.sh` |
