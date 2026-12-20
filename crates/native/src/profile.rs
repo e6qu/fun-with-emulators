@@ -178,7 +178,7 @@ fn stack(port: u32, frames: &mut [u64; FRAMES]) -> usize {
     frames[0] = state[32] & ADDRESS;
     let mut n = 1;
     let mut fp = state[29] & ADDRESS;
-    while n < FRAMES && fp != 0 && fp % 16 == 0 {
+    while n < FRAMES && fp != 0 && fp.is_multiple_of(16) {
         let mut record = [0u64; 2];
         let mut read = 0u64;
         // SAFETY: [ffi] copying 16 bytes of this task's memory into
