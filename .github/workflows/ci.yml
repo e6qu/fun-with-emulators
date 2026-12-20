@@ -201,14 +201,17 @@ jobs:
         env:
           FWE_PULL_TESTS: "1"
           FWE_WATCH_CLOSES: "1"
-      # The signal tests whose outcome hangs most on timing, many runs one
-      # at a time on each macOS (the stress job runs them 16 at once on
-      # macOS 26): how many runs fail (tools/many-runs.sh).
+      # The tests whose outcome hangs most on timing (two of signals, and
+      # the descriptor table processes share, which failed once on macOS 15
+      # only), many runs one at a time on each macOS (the stress job runs
+      # them 16 at once on macOS 26): how many runs fail
+      # (tools/many-runs.sh).
       - name: Tests open to timing, many runs
         if: ${{ !cancelled() }}
         run: |
           tools/many-runs.sh 16 queued_signals_are_bounded_by_rlimit_sigpending \
-            a_stop_halts_every_thread_and_is_told_to_the_parent
+            a_stop_halts_every_thread_and_is_told_to_the_parent \
+            processes_share_a_descriptor_table
       # The steps of the specs of verify/tla as a run took them, each trace
       # checked by TLC to be a behaviour of its spec (tools/check-tla.sh
       # traces): the test alone, so that no other process changes the

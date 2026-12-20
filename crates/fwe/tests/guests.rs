@@ -287,6 +287,22 @@ fn sample_process(pid: i32, command: &str, frames: &str) {
         .status_alone();
     eprintln!("--- {pid} {command}");
     let text = std::fs::read_to_string(&file).unwrap_or_default();
+    if !text.contains("Thread_") {
+        // `sample` saw no threads (a process busy in guest code, or one it
+        // cannot read): lldb, which the runners let run as root, takes each
+        // thread's stack instead.
+        if let Ok(out) = Command::new("sudo")
+            .args(["-n", "lldb", "--batch", "-p", &pid.to_string(), "-o", "thread backtrace all"])
+            .stdin(Stdio::null())
+            .output_alone()
+        {
+            eprintln!(
+                "    (no threads sampled; lldb's stacks)\n{}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        }
+        return;
+    }
     let short = |l: &str| l.trim_start_matches([' ', '+', '!', ':', '|']).trim().to_string();
     // A frame's depth: the tree's marks before its count. `sample` lists a
     // thread's heaviest stack first, a frame below its caller; the first
@@ -6146,8 +6162,10 @@ fn run_example(e: &Example, home: &Path, x: &XServer, server: &SoundServer) -> b
     // `fwe-fetch` beside it, as Homebrew and the release install it.
     std::fs::copy(repo().join("tools/fwe-fetch"), bin.join("fwe-fetch")).unwrap();
     let mut cmd = Command::new("bash");
-    cmd.args(["-euo", "pipefail", "-c", &e.script]);
-    cmd.env_clear().env("HOME", home);
+    // Each command traced with the time it began: a failure tells a
+    // download still running from a program that never drew.
+    cmd.args(["-xeuo", "pipefail", "-c", &e.script]);
+    cmd.env_clear().env("HOME", home).env("PS4", "+ [$(date +%H:%M:%S)] ");
     cmd.env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()));
     // The machine's choice of the Mac's Vulkan driver (CI's names
     // MoltenVK: KosmicKrisp, which fwe takes first, has no device on a
