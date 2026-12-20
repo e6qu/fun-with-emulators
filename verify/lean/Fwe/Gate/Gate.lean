@@ -165,7 +165,7 @@ theorem gate_restores (ctx : Ctx) (s : State) (B : Word) (C : Comes ctx s B) :
     State.next, State.goto, State.compare, State.setNzcv, hpc, h0, hq, hblk, a0, aG,
     aligned_add8 hB, aligned_add4 hB, aligned_base8 hB, aligned_base4 hB, p0, pG, n0, nG,
     add_assoc, add_sub_assoc, hs, hc, sub_eq_zero_word] <;>
-  constructor <;> simp [hs, hc, add_assoc]
+  constructor <;> simp [hs, hc, add_assoc, State.setNzcv]
 
 /-! ## The two together -/
 
