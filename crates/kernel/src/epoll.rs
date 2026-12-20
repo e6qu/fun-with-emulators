@@ -141,7 +141,7 @@ pub fn closed(fd: i32) {
                     data: 0,
                     udata: std::ptr::null_mut(),
                 };
-                // SAFETY: one change on a set of the process's.
+                // SAFETY: [ffi] one change on a set of the process's.
                 unsafe { libc::kevent(ep, &gone, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
             }
             a.retain(|k| k.0 != fd && k.1 != fd);
@@ -197,8 +197,7 @@ pub(crate) fn save_exec(e: &mut crate::snapshot::Enc) {
     e.u64(0);
     #[cfg(not(target_os = "linux"))]
     {
-        // SAFETY: F_GETFD only queries the descriptor.
-        let survives = |fd: i32| unsafe { libc::fcntl(fd, libc::F_GETFD) } == 0;
+        let survives = |fd: i32| crate::host::sys::fcntl(fd, libc::F_GETFD, 0) == 0;
         let all = interest(|m| m.clone());
         let aliases = ALIASES.lock().clone();
         let (mut lists, mut kept) = (std::collections::HashMap::new(), Vec::new());
@@ -314,14 +313,12 @@ fn read_interest(d: &mut crate::snapshot::Dec) -> Interest {
 fn duplicate(aliases: &[(i32, i32, bool)], fresh: &[i32]) -> Vec<(i32, i32)> {
     let mut kept = Vec::new();
     for &(fd, set, cloexec) in aliases {
-        // SAFETY: plain host calls on descriptors this process owns; a
-        // number already open is not ours to replace.
+        // A number already open is not ours to replace.
         let made = fresh.contains(&set)
-            && unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0
-            && unsafe { libc::dup2(set, fd) } == fd;
+            && crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0
+            && crate::host::sys::dup2(set, fd) == fd;
         if made {
-            // SAFETY: as above.
-            unsafe { libc::fcntl(fd, libc::F_SETFD, if cloexec { libc::FD_CLOEXEC } else { 0 }) };
+            crate::host::sys::fcntl(fd, libc::F_SETFD, if cloexec { libc::FD_CLOEXEC } else { 0 });
             kept.push((fd, set));
         }
     }
@@ -336,7 +333,7 @@ fn duplicate(aliases: &[(i32, i32, bool)], fresh: &[i32]) -> Vec<(i32, i32)> {
 fn register(fresh: &[i32], lists: &std::collections::HashMap<i32, Interest>) {
     for epfd in fresh {
         for (&fd, &(events, data)) in &lists[epfd] {
-            // SAFETY: plain host calls on the inherited descriptors.
+            // SAFETY: [ffi] plain host calls on the inherited descriptors.
             let _ = unsafe {
                 ctl_kqueue(*epfd as u64, fwe_abi::epoll::EPOLL_CTL_ADD, fd as u64, (events, data))
             };
@@ -362,7 +359,7 @@ fn read_event(ptr: u64) -> crate::uaccess::Result<(u32, u64)> {
 pub unsafe fn create1(flags: u64) -> i64 {
     #[cfg(target_os = "linux")]
     {
-        // SAFETY: plain host syscall; `flags` carries only EPOLL_CLOEXEC.
+        // SAFETY: [ffi] plain host syscall; `flags` carries only EPOLL_CLOEXEC.
         crate::host::ret(unsafe { libc::syscall(libc::SYS_epoll_create1, flags as libc::c_int) })
     }
     #[cfg(not(target_os = "linux"))]
@@ -370,15 +367,13 @@ pub unsafe fn create1(flags: u64) -> i64 {
         if flags & !fwe_abi::epoll::EPOLL_CLOEXEC != 0 {
             return fwe_abi::err(fwe_abi::errno::EINVAL);
         }
-        // SAFETY: plain host call.
-        let fd = unsafe { libc::kqueue() };
+        let fd = crate::host::sys::kqueue();
         if fd < 0 {
             return crate::host::last_error();
         }
         // The host makes a kqueue close-on-exec; the guest's flag decides.
         let cloexec = if flags & fwe_abi::epoll::EPOLL_CLOEXEC != 0 { libc::FD_CLOEXEC } else { 0 };
-        // SAFETY: plain host call on the descriptor just created.
-        unsafe { libc::fcntl(fd, libc::F_SETFD, cloexec) };
+        crate::host::sys::fcntl(fd, libc::F_SETFD, cloexec);
         interest(|m| m.insert(fd, Interest::new()));
         fd as i64
     }
@@ -391,7 +386,7 @@ pub unsafe fn create1(flags: u64) -> i64 {
 pub unsafe fn ctl(epfd: u64, op: u64, fd: u64, event: u64) -> i64 {
     #[cfg(target_os = "linux")]
     {
-        // SAFETY: the host validates the guest `epoll_event` pointer.
+        // SAFETY: [guest] the host validates the guest `epoll_event` pointer.
         crate::host::ret(unsafe {
             libc::syscall(
                 libc::SYS_epoll_ctl,
@@ -414,14 +409,11 @@ pub unsafe fn ctl(epfd: u64, op: u64, fd: u64, event: u64) -> i64 {
         // duplicate of a set is the set.
         let (ep, target) = (set_of(epfd as i32), fd as i32);
         let epfd = ep as u64;
-        // SAFETY: plain host call; F_GETFD only queries.
-        if unsafe { libc::fcntl(ep, libc::F_GETFD) } < 0 {
+        if crate::host::sys::fcntl(ep, libc::F_GETFD, 0) < 0 {
             return err(errno::EBADF);
         }
-        // SAFETY: an all-zero `stat` is a valid out-parameter.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: as above.
-        if unsafe { libc::fstat(target, &mut st) } < 0 {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        if crate::host::sys::fstat(target, &mut st) < 0 {
             return err(errno::EBADF);
         }
         let kind = st.st_mode & libc::S_IFMT;
@@ -479,7 +471,7 @@ pub unsafe fn ctl(epfd: u64, op: u64, fd: u64, event: u64) -> i64 {
         let r = if mounts || bpf {
             0
         } else {
-            // SAFETY: plain host calls on the guest's descriptors.
+            // SAFETY: [ffi] plain host calls on the guest's descriptors.
             unsafe { ctl_kqueue(epfd, op, fd, entry.unwrap_or((0, 0))) }
         };
         // A device the host cannot watch (`/dev/zero`) is one Linux cannot
@@ -629,7 +621,7 @@ pub unsafe fn pwait(
     // A negative timeout waits for ever.
     let ns = if (timeout as i32) < 0 { -1 } else { i64::from(timeout as i32) * 1_000_000 };
     let _ = (sigmask, sigsetsize);
-    // SAFETY: as the caller guarantees.
+    // SAFETY: [guest] as the caller guarantees.
     unsafe { pwait_ns(epfd, events, maxevents, ns) }
 }
 
@@ -648,7 +640,7 @@ pub unsafe fn pwait2(epfd: u64, events: u64, maxevents: u64, timeout: u64) -> i6
         }
         ts.tv_sec.saturating_mul(1_000_000_000).saturating_add(ts.tv_nsec)
     };
-    // SAFETY: as the caller guarantees.
+    // SAFETY: [guest] as the caller guarantees.
     unsafe { pwait_ns(epfd, events, maxevents, ns) }
 }
 
@@ -663,7 +655,7 @@ unsafe fn pwait_ns(epfd: u64, events: u64, maxevents: u64, ns: i64) -> i64 {
     }
     #[cfg(target_os = "linux")]
     {
-        // SAFETY: raw Linux ABI; the host validates every pointer.
+        // SAFETY: [ffi] raw Linux ABI; the host validates every pointer.
         crate::host::ret(unsafe {
             libc::syscall(
                 libc::SYS_epoll_pwait,
@@ -683,13 +675,13 @@ unsafe fn pwait_ns(epfd: u64, events: u64, maxevents: u64, ns: i64) -> i64 {
         // `EBADF`, as Linux fails it). Anything else is closed (`EBADF`) or
         // another file (`EINVAL`).
         if !is_epoll(epfd as i32) {
-            // SAFETY: plain host call; F_GETFD only queries.
-            let open = unsafe { libc::fcntl(epfd as i32, libc::F_GETFD) } >= 0;
+            let open = crate::host::sys::fcntl(epfd as i32, libc::F_GETFD, 0) >= 0;
             return fwe_abi::err(if open { fwe_abi::errno::EINVAL } else { fwe_abi::errno::EBADF });
         }
         // A duplicate waits on its set, under the set's number.
         let epfd = set_of(epfd as i32) as u64;
-        // SAFETY: the caller guarantees `events` spans `maxevents` entries.
+        // SAFETY: [guest] the caller guarantees `events` spans `maxevents`
+        // entries.
         unsafe { pwait_kqueue(epfd, events, maxevents, ns) }
     }
 }
@@ -716,7 +708,7 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
         | (if events & EPOLLET != 0 { libc::EV_CLEAR } else { 0 });
     if crate::mqueue::is_queue(fd as i32) {
         let on = op != EPOLL_CTL_DEL && (want_read || want_write);
-        // SAFETY: the caller's guarantee, passed on.
+        // SAFETY: [ffi] the caller's guarantee, passed on.
         return unsafe { ctl_always(epfd as i32, fd as i32, on, extra, data) };
     }
 
@@ -785,7 +777,8 @@ unsafe fn ctl_kqueue(epfd: u64, op: u64, fd: u64, (events, data): (u32, u64)) ->
     }
 
     let mut out = changes.clone();
-    // SAFETY: both lists are valid for `changes.len()` entries; no timeout.
+    // SAFETY: [ffi] both lists are valid for `changes.len()` entries; no
+    // timeout.
     let n = unsafe {
         libc::kevent(
             epfd as libc::c_int,
@@ -843,7 +836,7 @@ unsafe fn ctl_always(epfd: i32, fd: i32, on: bool, extra: u16, data: u64) -> i64
         udata: data as *mut libc::c_void,
     };
     let mut out = change;
-    // SAFETY: one change and room for its receipt; no timeout.
+    // SAFETY: [ffi] one change and room for its receipt; no timeout.
     let n = unsafe { libc::kevent(epfd, &change, 1, &mut out, 1, std::ptr::null()) };
     if n < 0 {
         return crate::host::last_error();
@@ -1245,10 +1238,8 @@ pub(crate) static KINDS: std::sync::Mutex<Option<std::collections::HashMap<i32, 
 /// What `fd` is, looked at now.
 #[cfg(not(target_os = "linux"))]
 fn kind_now(fd: i32) -> Kind {
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 {
         return Kind::Other;
     }
     match st.st_mode & libc::S_IFMT {
@@ -1310,7 +1301,7 @@ fn disarm(epfd: i32, fd: i32) {
     });
     let Some(data) = data else { return };
     // Both filters go (kqueue removes only the one that fired).
-    // SAFETY: plain host calls on the guest's descriptors.
+    // SAFETY: [ffi] plain host calls on the guest's descriptors.
     unsafe { ctl_kqueue(epfd as u64, EPOLL_CTL_DEL, fd as u64, (0, data)) };
 }
 
@@ -1327,7 +1318,7 @@ fn is_socket(fd: i32) -> bool {
 fn tcp_socket(fd: i32) -> bool {
     let mut ty: libc::c_int = 0;
     let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: valid out-parameters.
+    // SAFETY: [ffi] valid out-parameters.
     let stream = unsafe {
         libc::getsockopt(
             fd,
@@ -1344,11 +1335,10 @@ fn tcp_socket(fd: i32) -> bool {
 /// Whether socket `fd` is a Unix-domain one.
 #[cfg(not(target_os = "linux"))]
 fn is_unix(fd: i32) -> bool {
-    // SAFETY: an all-zero `sockaddr_storage` is a valid out-parameter of
-    // the size given.
-    let mut sa: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut sa: libc::sockaddr_storage = crate::host::sys::zeroed();
     let mut len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-    // SAFETY: as above.
+    // SAFETY: [ffi] an all-zero `sockaddr_storage` is a valid out-parameter of
+    // the size given.
     let named =
         unsafe { libc::getsockname(fd, (&mut sa as *mut libc::sockaddr_storage).cast(), &mut len) };
     named == 0 && i32::from(sa.ss_family) == libc::AF_UNIX
@@ -1477,7 +1467,7 @@ fn kevent_take(epfd: i32, room: usize, ns: i64) -> Result<(Ready, usize), i64> {
     let _sets = sets();
     let before = reads_before(epfd);
     let ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: `out` holds `room` entries; `ts` is a valid timespec.
+    // SAFETY: [ffi] `out` holds `room` entries; `ts` is a valid timespec.
     let n = unsafe {
         libc::kevent(epfd, std::ptr::null(), 0, out.as_mut_ptr(), room as libc::c_int, &ts)
     };
@@ -1579,7 +1569,7 @@ fn stop_urgent_watch(epfd: i32, fd: i32) {
         udata: std::ptr::null_mut(),
     };
     let mut out = off;
-    // SAFETY: one valid change and room for its receipt; no timeout.
+    // SAFETY: [ffi] one valid change and room for its receipt; no timeout.
     unsafe { libc::kevent(epfd, &off, 1, &mut out, 1, std::ptr::null()) };
 }
 
@@ -1624,7 +1614,7 @@ mod tests {
     #[test]
     fn urgent_data_is_epollpri() {
         let _turn = turn();
-        // SAFETY: plain host calls on sockets made here, with valid
+        // SAFETY: [ffi] plain host calls on sockets made here, with valid
         // addresses and lengths.
         let (srv, cli, conn) = unsafe {
             let srv = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
@@ -1643,24 +1633,23 @@ mod tests {
             libc::connect(cli, (&a as *const libc::sockaddr_in).cast(), len);
             (srv, cli, libc::accept(srv, std::ptr::null_mut(), std::ptr::null_mut()))
         };
-        // SAFETY: create1 takes no pointers.
+        // SAFETY: [guest] create1 takes no pointers.
         let ep = unsafe { create1(0) };
         let reg = event(EPOLLPRI, 5);
-        // SAFETY: a valid epoll_event.
+        // SAFETY: [guest] a valid epoll_event.
         let r = unsafe { ctl(ep as u64, EPOLL_CTL_ADD, conn as u64, &reg as *const _ as u64) };
         assert_eq!(r, 0);
         let mut got = [event(0, 0); 2];
-        // SAFETY: room for 2 events.
+        // SAFETY: [guest] room for 2 events.
         assert_eq!(unsafe { pwait(ep as u64, got.as_mut_ptr() as u64, 2, 0, 0, 0) }, 0);
-        // SAFETY: a one-byte local buffer.
+        // SAFETY: [ffi] a one-byte local buffer.
         assert_eq!(unsafe { libc::send(cli, b"!".as_ptr().cast(), 1, libc::MSG_OOB) }, 1);
-        // SAFETY: room for 2 events.
+        // SAFETY: [guest] room for 2 events.
         assert_eq!(unsafe { pwait(ep as u64, got.as_mut_ptr() as u64, 2, 1000, 0, 0) }, 1);
         assert_eq!({ got[0].events } & EPOLLPRI, EPOLLPRI);
         closed(ep as i32);
         for fd in [srv, cli, conn, ep as i32] {
-            // SAFETY: the descriptors made here.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
         }
     }
 
@@ -1673,22 +1662,20 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         let _turn = turn();
         let mut fds = [0i32; 2];
-        // SAFETY: plain host call with a 2-element array.
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        assert_eq!(crate::host::sys::pipe(&mut fds), 0);
         let (rd, wr) = (fds[0], fds[1]);
         // Readable throughout: never read.
-        // SAFETY: a one-byte local buffer.
-        assert_eq!(unsafe { libc::write(wr, b"x".as_ptr().cast(), 1) }, 1);
-        // SAFETY: create1 takes no pointers.
+        assert_eq!(crate::host::sys::write(wr, b"x"), 1);
+        // SAFETY: [guest] create1 takes no pointers.
         let ep = unsafe { create1(0) } as u64;
         let arm = |op, data| {
             let reg = event(EPOLLIN | EPOLLONESHOT, data);
-            // SAFETY: a valid epoll_event.
+            // SAFETY: [guest] a valid epoll_event.
             assert_eq!(unsafe { ctl(ep, op, rd as u64, &reg as *const _ as u64) }, 0);
         };
         let take = |ms| {
             let mut got = [event(0, 0); 4];
-            // SAFETY: room for 4 events.
+            // SAFETY: [guest] room for 4 events.
             let n = unsafe { pwait(ep, got.as_mut_ptr() as u64, 4, ms, 0, 0) };
             got[..n.max(0) as usize].iter().map(data).collect::<Vec<u64>>()
         };
@@ -1720,8 +1707,7 @@ mod tests {
         }
         closed(ep as i32);
         for fd in [rd, wr, ep as i32] {
-            // SAFETY: the descriptors made here.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
         }
     }
 
@@ -1733,19 +1719,18 @@ mod tests {
     fn a_drained_pipe_written_again_is_an_edge() {
         let _turn = turn();
         let mut fds = [0i32; 2];
-        // SAFETY: plain host call with a 2-element array.
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        assert_eq!(crate::host::sys::pipe(&mut fds), 0);
         let (rd, wr) = (fds[0], fds[1]);
-        // SAFETY: create1 takes no pointers.
+        // SAFETY: [guest] create1 takes no pointers.
         let ep = unsafe { create1(0) };
         let reg = event(EPOLLIN | EPOLLET, 9);
-        // SAFETY: a valid epoll_event.
+        // SAFETY: [guest] a valid epoll_event.
         assert_eq!(unsafe { ctl(ep as u64, EPOLL_CTL_ADD, rd as u64, &reg as *const _ as u64) }, 0);
         let mut got = [event(0, 0); 2];
-        // SAFETY: room for 2 events.
+        // SAFETY: [guest] room for 2 events.
         let mut wait = |ms| unsafe { pwait(ep as u64, got.as_mut_ptr() as u64, 2, ms, 0, 0) };
         let write = |n: usize| {
-            // SAFETY: a local buffer of `n` bytes.
+            // SAFETY: [ffi] a local buffer of `n` bytes.
             unsafe { libc::write(wr, [7u8; 8].as_ptr().cast(), n) }
         };
         let mut buf = [0u8; 8];
@@ -1753,23 +1738,20 @@ mod tests {
             assert_eq!(write(4), 4);
             assert_eq!(wait(1000), 1, "write {round}");
             // Drained, as the guest's read counts it.
-            // SAFETY: a local buffer of its size.
-            let n = unsafe { libc::read(rd, buf.as_mut_ptr().cast(), buf.len()) };
+            let n = crate::host::sys::read(rd, &mut buf);
             assert_eq!(n, 4);
             crate::linux_result(fwe_abi::nr::READ, &[rd as u64, 0, 8, 0, 0, 0], n as i64);
             assert_eq!(wait(0), 0, "after the read {round}");
             // Less than the pipe held when last reported.
             assert_eq!(write(2), 2);
             assert_eq!(wait(1000), 1, "a smaller write {round}");
-            // SAFETY: a local buffer of its size.
-            let n = unsafe { libc::read(rd, buf.as_mut_ptr().cast(), buf.len()) };
+            let n = crate::host::sys::read(rd, &mut buf);
             assert_eq!(n, 2);
             crate::linux_result(fwe_abi::nr::READ, &[rd as u64, 0, 8, 0, 0, 0], n as i64);
         }
         closed(ep as i32);
         for fd in [rd, wr, ep as i32] {
-            // SAFETY: the descriptors made here.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
         }
     }
 
@@ -1779,32 +1761,33 @@ mod tests {
     #[test]
     fn eventfd_edge_on_every_write() {
         let _turn = turn();
-        // SAFETY: no pointers.
+        // SAFETY: [guest] no pointers.
         let efd = unsafe { crate::specialfd::eventfd2(0, fwe_abi::eventfd::EFD_NONBLOCK) } as i32;
         assert!(efd >= 0);
         let write = |v: u64| {
-            // SAFETY: 8 readable bytes; a Linux host's eventfd is its own.
+            // SAFETY: [ffi] 8 readable bytes; a Linux host's eventfd is its
+            // own.
             unsafe {
                 crate::specialfd::try_write(efd, (&raw const v) as u64, 8)
                     .unwrap_or_else(|| libc::write(efd, (&raw const v).cast(), 8) as i64)
             }
         };
-        // SAFETY: create1 takes no pointers.
+        // SAFETY: [guest] create1 takes no pointers.
         let ep = unsafe { create1(0) };
         let reg = event(EPOLLIN | EPOLLET, 9);
-        // SAFETY: a valid epoll_event.
+        // SAFETY: [guest] a valid epoll_event.
         let r = unsafe { ctl(ep as u64, EPOLL_CTL_ADD, efd as u64, &reg as *const _ as u64) };
         assert_eq!(r, 0);
         let mut got = [event(0, 0); 2];
         let mut wait = |ms: u64| {
-            // SAFETY: room for 2 events.
+            // SAFETY: [guest] room for 2 events.
             unsafe { pwait(ep as u64, got.as_mut_ptr() as u64, 2, ms, 0, 0) }
         };
         assert_eq!(wait(0), 0);
         // What the edge depends on, said when one is missed.
         let state = || {
             let mut bytes = 0i32;
-            // SAFETY: FIONREAD writes one int.
+            // SAFETY: [ffi] FIONREAD writes one int.
             unsafe { libc::ioctl(efd, libc::FIONREAD, &mut bytes) };
             #[cfg(not(target_os = "linux"))]
             let seen = WRITES.lock().iter().filter(|k| (k.0, k.1) == (ep as i32, efd)).count();
@@ -1826,8 +1809,7 @@ mod tests {
         }
         closed(ep as i32);
         assert_eq!(crate::specialfd::try_close(efd).unwrap_or(0), 0);
-        // SAFETY: the descriptor made here.
-        unsafe { libc::close(ep as i32) };
+        crate::host::sys::close(ep as i32);
     }
 
     /// A pipe whose read end becomes readable once data is written, observed
@@ -1836,31 +1818,29 @@ mod tests {
     fn pipe_readiness_round_trip() {
         let _turn = turn();
         let mut fds = [0i32; 2];
-        // SAFETY: plain host call with a 2-element array.
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        assert_eq!(crate::host::sys::pipe(&mut fds), 0);
         let (rd, wr) = (fds[0], fds[1]);
 
-        // SAFETY: create1 takes no pointers.
+        // SAFETY: [guest] create1 takes no pointers.
         let ep = unsafe { create1(0) };
         assert!(ep >= 0, "epoll_create1 failed: {ep}");
 
         let reg = event(EPOLLIN, 0x0123_4567_89ab_cdef);
         let reg_ptr = &reg as *const _ as u64;
-        // SAFETY: `reg_ptr` points to a valid epoll_event for the add.
+        // SAFETY: [guest] `reg_ptr` points to a valid epoll_event for the add.
         let r = unsafe { ctl(ep as u64, EPOLL_CTL_ADD, rd as u64, reg_ptr) };
         assert_eq!(r, 0, "epoll_ctl ADD failed: {r}");
 
         // Nothing written yet: a zero timeout returns no events.
         let mut got = [event(0, 0); 4];
         let got_ptr = got.as_mut_ptr() as u64;
-        // SAFETY: `got` has room for 4 events.
+        // SAFETY: [guest] `got` has room for 4 events.
         let n = unsafe { pwait(ep as u64, got_ptr, 4, 0, 0, 0) };
         assert_eq!(n, 0, "expected no readiness before write, got {n}");
 
         // Write a byte; the read end becomes readable.
-        // SAFETY: writing one byte from a valid local buffer.
-        assert_eq!(unsafe { libc::write(wr, b"x".as_ptr() as *const _, 1) }, 1);
-        // SAFETY: `got` has room for 4 events.
+        assert_eq!(crate::host::sys::write(wr, b"x"), 1);
+        // SAFETY: [guest] `got` has room for 4 events.
         let n = unsafe { pwait(ep as u64, got_ptr, 4, 1000, 0, 0) };
         assert_eq!(n, 1, "expected one ready fd, got {n}");
         let ev = got[0];
@@ -1868,61 +1848,53 @@ mod tests {
         assert_eq!(data(&ev), 0x0123_4567_89ab_cdef);
 
         closed(ep as i32);
-        // SAFETY: plain host cleanup calls.
-        unsafe {
-            libc::close(rd);
-            libc::close(wr);
-            libc::close(ep as i32);
-        }
+        crate::host::sys::close(rd);
+        crate::host::sys::close(wr);
+        crate::host::sys::close(ep as i32);
     }
 
     #[test]
     fn mod_and_del() {
         let _turn = turn();
         let mut fds = [0i32; 2];
-        // SAFETY: plain host call with a 2-element array.
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        assert_eq!(crate::host::sys::pipe(&mut fds), 0);
         let (rd, wr) = (fds[0], fds[1]);
-        // SAFETY: create1 takes no pointers.
+        // SAFETY: [guest] create1 takes no pointers.
         let ep = unsafe { create1(EPOLL_CLOEXEC) };
         assert!(ep >= 0);
 
         // Register for EPOLLOUT only (read end is never writable): no readiness.
         let reg = event(EPOLLOUT, 1);
         let p = &reg as *const _ as u64;
-        // SAFETY: valid event pointer.
+        // SAFETY: [guest] valid event pointer.
         assert_eq!(unsafe { ctl(ep as u64, EPOLL_CTL_ADD, rd as u64, p) }, 0);
 
-        // SAFETY: writing one byte.
-        assert_eq!(unsafe { libc::write(wr, b"x".as_ptr() as *const _, 1) }, 1);
+        assert_eq!(crate::host::sys::write(wr, b"x"), 1);
         let mut got = [event(0, 0); 2];
         let gp = got.as_mut_ptr() as u64;
-        // SAFETY: room for 2 events.
+        // SAFETY: [guest] room for 2 events.
         assert_eq!(unsafe { pwait(ep as u64, gp, 2, 0, 0, 0) }, 0);
 
         // Modify to watch EPOLLIN: now the readable read end shows up.
         let reg = event(EPOLLIN, 7);
         let p = &reg as *const _ as u64;
-        // SAFETY: valid event pointer.
+        // SAFETY: [guest] valid event pointer.
         assert_eq!(unsafe { ctl(ep as u64, EPOLL_CTL_MOD, rd as u64, p) }, 0);
-        // SAFETY: room for 2 events.
+        // SAFETY: [guest] room for 2 events.
         let n = unsafe { pwait(ep as u64, gp, 2, 1000, 0, 0) };
         assert_eq!(n, 1);
         assert_eq!(data(&got[0]), 7);
 
         // Delete the registration: no more readiness.
-        // SAFETY: DEL ignores the event pointer.
+        // SAFETY: [guest] DEL ignores the event pointer.
         assert_eq!(unsafe { ctl(ep as u64, EPOLL_CTL_DEL, rd as u64, 0) }, 0);
-        // SAFETY: room for 2 events.
+        // SAFETY: [guest] room for 2 events.
         assert_eq!(unsafe { pwait(ep as u64, gp, 2, 0, 0, 0) }, 0);
 
         closed(ep as i32);
-        // SAFETY: plain host cleanup calls.
-        unsafe {
-            libc::close(rd);
-            libc::close(wr);
-            libc::close(ep as i32);
-        }
+        crate::host::sys::close(rd);
+        crate::host::sys::close(wr);
+        crate::host::sys::close(ep as i32);
     }
 
     /// A fork child rebuilds an epoll descriptor it did not inherit (a
@@ -1937,9 +1909,8 @@ mod tests {
         const EP: i32 = 900;
         const COPY: i32 = 901;
         let mut fds = [0i32; 2];
-        // SAFETY: plain host call with a 2-element array.
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-        // SAFETY: create1 takes no pointers; the kqueue moves to EP.
+        assert_eq!(crate::host::sys::pipe(&mut fds), 0);
+        // SAFETY: [ffi] create1 takes no pointers; the kqueue moves to EP.
         unsafe {
             let ep = create1(0) as i32;
             closed(ep);
@@ -1948,11 +1919,10 @@ mod tests {
             libc::fcntl(EP, libc::F_SETFD, libc::FD_CLOEXEC);
         }
         interest(|m| m.insert(EP, Interest::new()));
-        // SAFETY: plain host call on the kqueue.
-        assert_eq!(unsafe { libc::dup2(EP, COPY) }, COPY);
+        assert_eq!(crate::host::sys::dup2(EP, COPY), COPY);
         duplicated(EP, COPY);
         let reg = event(EPOLLIN, 77);
-        // SAFETY: a valid event pointer.
+        // SAFETY: [guest] a valid event pointer.
         let r = unsafe { ctl(EP as u64, EPOLL_CTL_ADD, fds[0] as u64, &reg as *const _ as u64) };
         assert_eq!(r, 0);
         // What save writes, for this descriptor alone.
@@ -1973,51 +1943,41 @@ mod tests {
         e.i32(EP);
         e.bool(false);
         // As in a child: the kqueue is gone, under both numbers.
-        // SAFETY: closing the kqueue behind the record.
-        unsafe {
-            libc::close(EP);
-            libc::close(COPY);
-        }
+        crate::host::sys::close(EP);
+        crate::host::sys::close(COPY);
         let bytes = e.into_bytes();
         let mut d = crate::snapshot::Dec::new(&bytes);
         restore(&mut d);
         assert!(d.finish().is_ok());
-        // SAFETY: F_GETFD only queries the descriptor.
-        assert_eq!(unsafe { libc::fcntl(EP, libc::F_GETFD) }, libc::FD_CLOEXEC);
-        // SAFETY: writing one byte.
-        assert_eq!(unsafe { libc::write(fds[1], b"x".as_ptr().cast(), 1) }, 1);
+        assert_eq!(crate::host::sys::fcntl(EP, libc::F_GETFD, 0), libc::FD_CLOEXEC);
+        assert_eq!(crate::host::sys::write(fds[1], b"x"), 1);
         let mut got = [event(0, 0); 1];
-        // SAFETY: room for one event.
+        // SAFETY: [guest] room for one event.
         assert_eq!(unsafe { pwait(EP as u64, got.as_mut_ptr() as u64, 1, 1000, 0, 0) }, 1);
         assert_eq!(data(&got[0]), 77);
         // The duplicate is the same set, which outlives the first number.
         closed(EP);
-        // SAFETY: plain host call.
-        unsafe { libc::close(EP) };
+        crate::host::sys::close(EP);
         let mut got = [event(0, 0); 1];
-        // SAFETY: room for one event.
+        // SAFETY: [guest] room for one event.
         assert_eq!(unsafe { pwait(COPY as u64, got.as_mut_ptr() as u64, 1, 1000, 0, 0) }, 1);
         assert_eq!(data(&got[0]), 77);
         closed(COPY);
-        // SAFETY: plain host cleanup.
-        unsafe {
-            libc::close(COPY);
-            libc::close(fds[0]);
-            libc::close(fds[1]);
-        }
+        crate::host::sys::close(COPY);
+        crate::host::sys::close(fds[0]);
+        crate::host::sys::close(fds[1]);
     }
 
     #[test]
     fn bad_maxevents_is_einval() {
         let _turn = turn();
-        // SAFETY: create1 takes no pointers.
+        // SAFETY: [guest] create1 takes no pointers.
         let ep = unsafe { create1(0) };
         assert!(ep >= 0);
-        // SAFETY: maxevents 0 is rejected before any pointer use.
+        // SAFETY: [guest] maxevents 0 is rejected before any pointer use.
         let r = unsafe { pwait(ep as u64, 0, 0, 0, 0, 0) };
         assert_eq!(r, fwe_abi::err(fwe_abi::errno::EINVAL));
         closed(ep as i32);
-        // SAFETY: plain host cleanup.
-        unsafe { libc::close(ep as i32) };
+        crate::host::sys::close(ep as i32);
     }
 }

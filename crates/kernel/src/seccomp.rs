@@ -166,8 +166,7 @@ fn log(nr: u64, pc: u64, ret: u32, flagged: bool) {
     });
     let now =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    // SAFETY: getpid cannot fail.
-    let pid = crate::pidns::to_guest(unsafe { libc::getpid() });
+    let pid = crate::pidns::to_guest(crate::host::sys::getpid());
     let sig = if ret & ACTION_FULL == RET_KILL_PROCESS || ret & ACTION_FULL == RET_KILL_THREAD {
         fwe_abi::signal::SIGSYS
     } else {

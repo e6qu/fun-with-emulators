@@ -1,0 +1,11 @@
+AArch64 SignalSlotReuse_empty-plain
+"a take reads the signal's fields, then marks the slot empty; a post claims the empty slot, then writes its own"
+{
+state=3; code=7;
+0:X5=0; 0:X1=state; 0:X3=code;
+1:X0=0; 1:X2=1; 1:X6=9; 1:X1=state; 1:X3=code;
+}
+ P0           | P1               ;
+ LDR W4,[X3]  | CASAL W0,W2,[X1] ;
+ STR W5,[X1]  | STR W6,[X3]      ;
+exists (1:X0=0 /\ 0:X4=9)

@@ -200,8 +200,7 @@ fn exec_program(path: Vec<u8>, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<
     crate::prepare::reset();
     let done = VFORK_DONE.swap(-1, Ordering::SeqCst);
     if done >= 0 {
-        // SAFETY: closing the pipe end this child holds for its parent.
-        unsafe { libc::close(done) };
+        fwe_kernel::host::sys::close(done);
     }
     let out = match load_image(
         (&file, file_id),
@@ -218,7 +217,7 @@ fn exec_program(path: Vec<u8>, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<
         Ok(out) => out,
         Err(e) => {
             let msg = format!("fwe: execve {}: {e}\n", String::from_utf8_lossy(&path));
-            // SAFETY: writing a diagnostic to standard error.
+            // SAFETY: [ffi] writing a diagnostic to standard error.
             unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
             k.platform.kill_self(libc::SIGSEGV)
         }
@@ -272,8 +271,7 @@ pub(crate) fn reserve_pair(fds: [i32; 2]) -> Result<[i32; 2], i32> {
         (Ok(r), Ok(w)) => Ok([r, w]),
         (r, w) => {
             for fd in [r, w].into_iter().flatten() {
-                // SAFETY: closing a descriptor made by the caller.
-                unsafe { libc::close(fd) };
+                fwe_kernel::host::sys::close(fd);
             }
             Err(fwe_abi::errno::EAGAIN)
         }
@@ -319,8 +317,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // parent would wait for that child too, which might never end: Go's
         // runtime starts processes from two threads at once).
         if wait {
-            // SAFETY: plain host call with a 2-element array.
-            if unsafe { libc::pipe(done.as_mut_ptr()) } != 0 {
+            if fwe_kernel::host::sys::pipe(&mut done) != 0 {
                 return fwe_kernel::host::last_error();
             }
             done = match reserve_pair(done) {
@@ -337,8 +334,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             Ok(t) => t,
             Err(e) => {
                 for fd in done.into_iter().filter(|&fd| fd >= 0) {
-                    // SAFETY: closing the pipe opened above.
-                    unsafe { libc::close(fd) };
+                    fwe_kernel::host::sys::close(fd);
                 }
                 return fwe_abi::err(e);
             }
@@ -370,8 +366,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
                 Ok(j) => Some(j),
                 Err(e) => {
                     for fd in done.into_iter().filter(|&fd| fd >= 0) {
-                        // SAFETY: closing the pipe opened above.
-                        unsafe { libc::close(fd) };
+                        fwe_kernel::host::sys::close(fd);
                     }
                     return fwe_abi::err(e);
                 }
@@ -426,7 +421,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
                 if !crate::mmgroup::joined(j) {
                     // A child that could not keep the address space whole
                     // with its maker ends at once.
-                    // SAFETY: ends this process, which has run nothing.
+                    // SAFETY: [ffi] ends this process, which has run nothing.
                     unsafe { libc::raise(libc::SIGKILL) };
                 }
             }
@@ -481,8 +476,8 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
             fwe_kernel::mm::forked_child();
         }
         if pid > 0 && done[1] >= 0 {
-            // SAFETY: the child holds its own copy of the write end.
-            unsafe { libc::close(done[1]) };
+            // The child holds its own copy of the write end.
+            fwe_kernel::host::sys::close(done[1]);
             done[1] = -1;
         }
         // Nor any of what was not to be inherited.
@@ -492,8 +487,8 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         fwe_kernel::timing::mark("fork: what is not inherited unmapped");
         drop(heap);
         if pid == 0 {
-            // SAFETY: this is the child, its only thread the caller, which
-            // holds the lock.
+            // SAFETY: [ptr] this is the child, its only thread the caller,
+            // which holds the lock.
             unsafe { KERNEL.forked_child(&kernel) };
         }
         (if pid < 0 { e } else { pid as i64 }, shown)
@@ -501,8 +496,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
     if pid < 0 {
         let e = pid;
         for fd in done.into_iter().filter(|&fd| fd >= 0) {
-            // SAFETY: closing the pipe opened above.
-            unsafe { libc::close(fd) };
+            fwe_kernel::host::sys::close(fd);
         }
         return e;
     }
@@ -524,12 +518,10 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         // forks a watcher from its vfork child, which then exits).
         let inherited = VFORK_DONE.load(Ordering::SeqCst);
         if inherited >= 0 {
-            // SAFETY: fwe's own descriptor, the copy the fork gave this child.
-            unsafe { libc::close(inherited) };
+            fwe_kernel::host::sys::close(inherited);
         }
         if wait {
-            // SAFETY: closing the read end the parent uses.
-            unsafe { libc::close(done[0]) };
+            fwe_kernel::host::sys::close(done[0]);
             VFORK_DONE.store(done[1], Ordering::SeqCst);
         } else {
             VFORK_DONE.store(-1, Ordering::SeqCst);
@@ -562,7 +554,8 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         KERNEL.deliver_pending(&mut regs);
         trap::prepare_guest_entry(&regs);
         fwe_kernel::timing::mark("fork: child enters the guest");
-        // SAFETY: `regs` is the parent's runnable context with x0 cleared.
+        // SAFETY: [guest] `regs` is the parent's runnable context with x0
+        // cleared.
         unsafe { trap::enter_guest_full(&regs) }
     }
     // Parent: the child's pid.
@@ -570,7 +563,7 @@ pub fn do_fork(parent: &Regs, a: fwe_kernel::CloneArgs, share: bool, wait: bool)
         let _ = fwe_kernel::uaccess::write(parent_tid, shown);
     }
     if wait {
-        // SAFETY: plain host calls on the pipe opened above.
+        // SAFETY: [ffi] plain host calls on the pipe opened above.
         unsafe {
             let mut b = 0u8;
             while libc::read(done[0], (&mut b as *mut u8).cast(), 1) < 0
@@ -606,7 +599,7 @@ fn fork_with_signals_held(
     ticket: u64,
     parent: HostPid,
 ) -> (libc::pid_t, bool) {
-    // SAFETY: plain host calls on initialized signal sets.
+    // SAFETY: [ffi] plain host calls on initialized signal sets.
     unsafe {
         let mut all = host::full_sigset();
         // Memory faults stay deliverable: the child's checked copies of
@@ -686,7 +679,7 @@ fn host_fork(
     }
     let pid = crate::quiesce::fork_stopped(|| {
         let (pid, wrote) = fork_with_signals_held(
-            // SAFETY: plain host call; the child continues with only the
+            // SAFETY: [ffi] plain host call; the child continues with only the
             // calling thread, as on Linux.
             || unsafe { libc::fork() },
             // Before the parent takes signals again: a child that ends at
@@ -729,8 +722,7 @@ fn reaped_signal(pid: i32, wstatus: i32) {
     // done; a child fwe did not start is the host user's.
     let uid = fwe_kernel::ids::HostPid::new(pid)
         .and_then(fwe_kernel::procreg::kept_uid)
-        // SAFETY: getuid cannot fail.
-        .unwrap_or_else(|| host::uid_to_initial(unsafe { libc::getuid() }));
+        .unwrap_or_else(|| host::uid_to_initial(fwe_kernel::host::sys::getuid()));
     let info = thread::SigInfo { code, pid, uid, status, value: 0, poll: None };
     reaper::reaped_child_signal(pid, info);
 }
@@ -763,8 +755,7 @@ fn linux_wstatus(pid: i32, status: libc::c_int) -> i32 {
 fn select_of(pid: i32) -> reaper::Select {
     match pid {
         -1 => reaper::Select::Any,
-        // SAFETY: plain host call.
-        0 => reaper::Select::Pgid(unsafe { libc::getpgrp() }),
+        0 => reaper::Select::Pgid(fwe_kernel::host::sys::getpgrp()),
         p if p > 0 => reaper::Select::Pid(p),
         p => reaper::Select::Pgid(-p),
     }
@@ -794,8 +785,7 @@ fn picked(sel: reaper::Select, options: u64) -> Option<(Vec<i32>, bool)> {
         // A zombie's group, which `getpgid` does not tell, from its
         // `kinfo_proc`.
         let pgid = || {
-            // SAFETY: plain host call.
-            let g = unsafe { libc::getpgid(c.get()) };
+            let g = fwe_kernel::host::sys::getpgid(c.get());
             if g >= 0 { g } else { fwe_kernel::procreg::kinfo(c).map_or(-1, |k| k.pgid) }
         };
         let selected = match sel {
@@ -1085,10 +1075,8 @@ fn wait4_tracer(
     options: u64,
 ) -> i64 {
     use fwe_kernel::ptrace::Tracee;
-    // SAFETY: plain host calls.
-    let pgid_of = |t: Tracee| unsafe { libc::getpgid(t.process.get()) };
-    // SAFETY: as above.
-    let my_pgid = unsafe { libc::getpgrp() };
+    let pgid_of = |t: Tracee| fwe_kernel::host::sys::getpgid(t.process.get());
+    let my_pgid = fwe_kernel::host::sys::getpgrp();
     let wanted = |t: Tracee| match pid {
         -1 => true,
         0 => pgid_of(t) == my_pgid,
@@ -1172,8 +1160,7 @@ fn waitid_tracer(
 ) -> i64 {
     use fwe_kernel::ptrace::Tracee;
     const CLD_TRAPPED: i32 = 4;
-    // SAFETY: plain host call.
-    let pgid_of = |t: Tracee| unsafe { libc::getpgid(t.process.get()) };
+    let pgid_of = |t: Tracee| fwe_kernel::host::sys::getpgid(t.process.get());
     let wanted = |t: Tracee| match idtype {
         libc::P_PID => Some(t.id) == tracee,
         libc::P_PGID => pgid_of(t) == id as i32,
@@ -1272,8 +1259,7 @@ fn sigchld_queue() -> Result<i32, i32> {
     impl Drop for Queue {
         fn drop(&mut self) {
             if self.0 == host::pid().get() as u32 {
-                // SAFETY: this thread's own kqueue, closed as it ends.
-                unsafe { libc::close(self.1) };
+                fwe_kernel::host::sys::close(self.1);
             }
         }
     }
@@ -1285,8 +1271,7 @@ fn sigchld_queue() -> Result<i32, i32> {
         if q.0 == me {
             return Ok(q.1);
         }
-        // SAFETY: a new kqueue, moved into fwe's reserved range.
-        let kq = fwe_kernel::fdtable::reserve(unsafe { libc::kqueue() })?;
+        let kq = fwe_kernel::fdtable::reserve(fwe_kernel::host::sys::kqueue())?;
         let ev = libc::kevent {
             ident: libc::SIGCHLD as libc::uintptr_t,
             filter: libc::EVFILT_SIGNAL,
@@ -1295,11 +1280,10 @@ fn sigchld_queue() -> Result<i32, i32> {
             data: 0,
             udata: std::ptr::null_mut(),
         };
-        // SAFETY: one valid change on the kqueue just made.
+        // SAFETY: [ffi] one valid change on the kqueue just made.
         if unsafe { libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) } != 0 {
             let e = fwe_kernel::host::last_error();
-            // SAFETY: the kqueue just made, of no one else's.
-            unsafe { libc::close(kq) };
+            fwe_kernel::host::sys::close(kq);
             return Err(-e as i32);
         }
         *q = Queue(me, kq);
@@ -1334,10 +1318,9 @@ fn wait_for_child<T>(host_options: i32, mut look: impl FnMut() -> Option<T>) -> 
         // The counted signals taken, however the wait ended: one left
         // would end the next wait at once. (Every wait looks first, so a
         // child whose signal is taken here is found then.)
-        // SAFETY: an all-zero kevent is a valid out-parameter.
-        let mut out: libc::kevent = unsafe { std::mem::zeroed() };
+        let mut out: libc::kevent = fwe_kernel::host::sys::zeroed();
         let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: one event out, no wait.
+        // SAFETY: [ffi] one event out, no wait.
         unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut out, 1, &zero) };
         if let Err(e) = woken {
             // A child ready is reported over the signal, as Linux's wait
@@ -1355,12 +1338,11 @@ fn wait4_host(pid: i32, host_options: i32, wstatus: u64, rusage: u64, options: u
         return 0;
     }
     let mut status: libc::c_int = 0;
-    // SAFETY: an all-zero rusage is a valid out-parameter.
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    let mut usage: libc::rusage = fwe_kernel::host::sys::zeroed();
     fwe_kernel::timing::mark("wait: begins");
     let mut look = || {
         let r = look_picked(select_of(pid), options, |c| {
-            // SAFETY: `status` and `usage` are valid out-parameters.
+            // SAFETY: [ffi] `status` and `usage` are valid out-parameters.
             unsafe {
                 libc::wait4(c.unwrap_or(pid), &mut status, host_options | libc::WNOHANG, &mut usage)
             }
@@ -1454,8 +1436,7 @@ pub fn do_waitid(regs: &Regs) -> i64 {
             Ok(h) => (libc::P_PID, h as libc::id_t),
             Err(_) => return err(errno::ECHILD),
         },
-        // SAFETY: plain host call.
-        w::P_PGID if id == 0 => (libc::P_PGID, unsafe { libc::getpgrp() } as libc::id_t),
+        w::P_PGID if id == 0 => (libc::P_PGID, fwe_kernel::host::sys::getpgrp() as libc::id_t),
         w::P_PGID => match fwe_kernel::pidns::host_arg(id as i32) {
             Ok(h) => (libc::P_PGID, h as libc::id_t),
             Err(_) => return err(errno::ECHILD),
@@ -1543,8 +1524,7 @@ fn waitid_report(e: &fwe_kernel::procreg::Ended, infop: u64) -> i64 {
     words[2] = code;
     words[4] = reaper::guest_pid(e);
     // The child's real user, as its record keeps it.
-    // SAFETY: getuid cannot fail.
-    let host_user = host::uid_to_linux(unsafe { libc::getuid() });
+    let host_user = host::uid_to_linux(fwe_kernel::host::sys::getuid());
     words[5] = fwe_kernel::procreg::kept_uid(e.pid)
         .map_or(host_user, |u| fwe_kernel::userns::to_ns(u, false)) as i32;
     words[6] = status;
@@ -1574,8 +1554,7 @@ fn waitid_host(
         }
         return 0;
     }
-    // SAFETY: an all-zero siginfo is a valid out-parameter.
-    let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let mut si: libc::siginfo_t = fwe_kernel::host::sys::zeroed();
     let sel = match idtype {
         libc::P_PID => reaper::Select::Pid(id as i32),
         libc::P_PGID => reaper::Select::Pgid(id as i32),
@@ -1585,11 +1564,11 @@ fn waitid_host(
     let mut look = || {
         let r = look_picked(sel, options, |c| {
             let (idtype, id) = c.map_or((idtype, id), |c| (libc::P_PID, c as libc::id_t));
-            // SAFETY: an all-zero siginfo is a valid out-parameter.
+            // SAFETY: [ptr] an all-zero siginfo is a valid out-parameter.
             si = unsafe { std::mem::zeroed() };
-            // SAFETY: `si` is a valid out-parameter.
+            // SAFETY: [ffi] `si` is a valid out-parameter.
             let r = unsafe { libc::waitid(idtype, id, &mut si, host_options | libc::WNOHANG) };
-            // SAFETY: `si` was filled by the host, or left zero.
+            // SAFETY: [ffi] `si` was filled by the host, or left zero.
             if r != 0 { -1 } else { unsafe { si.si_pid() } }
         });
         (r != 0).then(|| if r < 0 { fwe_kernel::host::last_error() } else { 0 })
@@ -1606,7 +1585,7 @@ fn waitid_host(
         return r;
     }
     let mut words = [0i32; 32]; // a 128-byte siginfo_t
-    // SAFETY: `si` was filled by the host.
+    // SAFETY: [ffi] `si` was filled by the host.
     let (pid, host_uid, status) = unsafe { (si.si_pid(), si.si_uid(), si.si_status()) };
     // The child's real user, as its record keeps it (the host names the
     // host user).

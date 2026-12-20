@@ -380,10 +380,8 @@ impl<P: Platform> Kernel<P> {
         if mapped {
             return Err(errno::EBUSY);
         }
-        // SAFETY: a valid out-parameter for the guest's descriptor.
-        let mut host: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: as above.
-        if unsafe { libc::fstat(fd, &mut host) } == 0 && crate::host_file_busy(&host) {
+        let mut host: libc::stat = crate::host::sys::zeroed();
+        if crate::host::sys::fstat(fd, &mut host) == 0 && crate::host_file_busy(&host) {
             return Err(errno::EACCES);
         }
         let Some(fs) = self.fs_opt_mut() else { return Ok(()) };

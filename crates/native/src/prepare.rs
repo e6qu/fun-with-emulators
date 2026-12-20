@@ -199,7 +199,7 @@ fn readable_word(at: u64) -> Option<u32> {
     let readable = fwe_kernel::maps::record()
         .prot_at(at)
         .is_some_and(|prot| prot & fwe_abi::mman::PROT_READ != 0);
-    // SAFETY: an address the program's mappings say is readable.
+    // SAFETY: [guest] an address the program's mappings say is readable.
     readable.then(|| unsafe { (at as *const u32).read() })
 }
 
@@ -289,7 +289,8 @@ fn keep_copies(addr: u64, end: u64) {
                     if (addr..end).contains(&at) {
                         continue;
                     }
-                    // SAFETY: a word of a readable mapping of the program's.
+                    // SAFETY: [guest] a word of a readable mapping of the
+                    // program's.
                     let w = unsafe { (at as *const u32).read() };
                     if w & 0x7c00_0000 != rewrite::B {
                         continue;
@@ -367,7 +368,7 @@ pub fn original(at: u64, w: u32) -> u32 {
     };
     let back = (0..STUB_WORDS as u64).any(|i| {
         let a = to + 4 * i;
-        // SAFETY: a word of a stub slot, in a stub region (readable).
+        // SAFETY: [ptr] a word of a stub slot, in a stub region (readable).
         let x = unsafe { (a as *const u32).read() };
         x & 0xfc00_0000 == rewrite::B
             && a.wrapping_add_signed(i64::from(((x << 6) as i32) >> 4)) == at + 4
@@ -393,7 +394,7 @@ pub fn spare_arena(start: u64, end: u64) {
     if start >= end {
         return;
     }
-    // SAFETY: replacing the rest of our own reservation with fresh memory
+    // SAFETY: [ffi] replacing the rest of our own reservation with fresh memory
     // of fwe's.
     let p = unsafe {
         libc::mmap(
@@ -433,7 +434,7 @@ pub fn call_stub(site: u64, words: &[u32]) -> Option<u64> {
             let r =
                 find_region(page, page, site, site + 4, |r| r.abs_diff(site) + page < BRANCH_RANGE)
                     .ok()?;
-            // SAFETY: replacing the region just reserved by us with fresh
+            // SAFETY: [ffi] replacing the region just reserved by us with fresh
             // memory, carrying fwe's tag.
             let p = unsafe {
                 libc::mmap(
@@ -454,7 +455,7 @@ pub fn call_stub(site: u64, words: &[u32]) -> Option<u64> {
         }
     };
     let (start, end, at) = regions[i];
-    // SAFETY: a stub region of fwe's, no other thread running.
+    // SAFETY: [ffi] a stub region of fwe's, no other thread running.
     unsafe {
         libc::mprotect(
             start as *mut libc::c_void,
@@ -533,7 +534,7 @@ pub fn stub_slot(pc: u64) -> Option<(u64, &'static [u32])> {
     let (start, _) = stub_region(pc)?;
     let slot = (STUB_WORDS * 4) as u64;
     let stub = start + (pc - start) / slot * slot;
-    // SAFETY: a slot of a stub region, mapped and readable while fwe runs
+    // SAFETY: [ptr] a slot of a stub region, mapped and readable while fwe runs
     // (stub regions are never unmapped).
     Some((stub, unsafe { std::slice::from_raw_parts(stub as *const u32, STUB_WORDS) }))
 }
@@ -555,7 +556,7 @@ pub fn stub_to_guest(pc: u64, x: &mut [u64; 31]) -> Option<u64> {
     }
     let slots = crate::slots();
     let tsd: u64;
-    // SAFETY: reading this thread's TSD base, which the host keeps in
+    // SAFETY: [asm] reading this thread's TSD base, which the host keeps in
     // `tpidrro_el0`.
     unsafe { std::arch::asm!("mrs {}, tpidrro_el0", out(reg) tsd, options(nomem, nostack)) };
     Some(rewrite::to_guest(
@@ -566,9 +567,9 @@ pub fn stub_to_guest(pc: u64, x: &mut [u64; 31]) -> Option<u64> {
         tsd,
         (&slots.scratch, slots.x18),
         x,
-        // SAFETY: this thread's TSD slots, which a stub's words address.
+        // SAFETY: [ptr] this thread's TSD slots, which a stub's words address.
         |a| unsafe { (a as *const u64).read() },
-        // SAFETY: as above.
+        // SAFETY: [ptr] as above.
         |a, v| unsafe { (a as *mut u64).write(v) },
     ))
 }
@@ -667,7 +668,7 @@ pub unsafe fn prepare(
 ) -> Result<Prepared, NoStubSpace> {
     let start = addr & !3;
     let len = (len + (addr - start)) & !3;
-    // SAFETY: guaranteed by the caller.
+    // SAFETY: [guest] guaranteed by the caller.
     let code = unsafe { std::slice::from_raw_parts_mut(start as *mut u8, len as usize) };
     let known: Option<Vec<(u64, u64)>> = known
         .map(|ranges| {
@@ -745,14 +746,14 @@ pub unsafe fn prepare(
         let n = sites.iter().take_while(|(off, _)| off - first < GROUP_SPAN).count();
         let (group, rest) = sites.split_at(n);
         if let Some(arena) = arena.as_deref_mut() {
-            // SAFETY: the sites lie inside the caller's range.
+            // SAFETY: [guest] the sites lie inside the caller's range.
             stats.stubs += unsafe {
                 place_in_image(start, group, slots, page, (start, start + len), arena, &mut beyond)
             };
             sites = rest;
             continue;
         }
-        // SAFETY: the sites lie inside the caller's range.
+        // SAFETY: [guest] the sites lie inside the caller's range.
         let placed = unsafe {
             redirect(start, group, slots, page, (start, start + len), None, defer.as_mut())
         };
@@ -770,7 +771,7 @@ pub unsafe fn prepare(
                     return Err(e);
                 }
                 if !needed.is_empty() {
-                    // SAFETY: as above.
+                    // SAFETY: [guest] as above.
                     unsafe {
                         redirect(
                             start,
@@ -808,7 +809,7 @@ pub unsafe fn prepare(
         let translated = |at: u64| stats.beyond.iter().any(|&(a, l)| (a..a + l).contains(&at));
         for &(off, orig, _) in &patched.noted {
             if translated(start + off) {
-                // SAFETY: a word of the range, writable (the caller's
+                // SAFETY: [guest] a word of the range, writable (the caller's
                 // guarantee).
                 unsafe { ((start + off) as *mut u32).write(orig) };
             }
@@ -828,8 +829,9 @@ pub unsafe fn prepare(
         let mut written = Vec::new();
         for (at, (was, now)) in d.into_iter().filter(|(_, (was, now))| was != now) {
             if hot.contains(&((at - first) / host_page)) {
-                // SAFETY: a word of the range, writable now (the caller's
-                // guarantee); one not as the preparation found it is left.
+                // SAFETY: [guest] a word of the range, writable now (the
+                // caller's guarantee); one not as the preparation found it is
+                // left.
                 unsafe {
                     if (at as *const u32).read() == was {
                         (at as *mut u32).write(now);
@@ -840,7 +842,7 @@ pub unsafe fn prepare(
                 owed.push((at, was, now));
             }
         }
-        // SAFETY: the pages are of the range, mapped.
+        // SAFETY: [ffi] the pages are of the range, mapped.
         unsafe { flush_pages(written) };
         if let Some(key) = cache {
             fwe_kernel::lazycode::owe(owed, key, start, &kept_hot);
@@ -848,12 +850,12 @@ pub unsafe fn prepare(
     } else if from_file {
         // Mapped from its file by the host: the words changed in place,
         // and the sites' branches to their stubs, every one noted.
-        // SAFETY: the pages are of the range, mapped.
+        // SAFETY: [ffi] the pages are of the range, mapped.
         unsafe { flush_pages(patched.noted.iter().map(|&(off, ..)| start + off)) };
     } else {
         // Written as a whole (the loader's copies, memory the guest wrote):
         // all of it.
-        // SAFETY: the range is mapped.
+        // SAFETY: [ffi] the range is mapped.
         unsafe { flush_icache(start, len) };
     }
     Ok(stats)
@@ -875,7 +877,7 @@ unsafe fn flush_pages(addrs: impl IntoIterator<Item = u64>) {
         run = match run {
             Some((s, e)) if e == p => Some((s, p + page)),
             Some((s, e)) => {
-                // SAFETY: the caller's guarantee.
+                // SAFETY: [ffi] the caller's guarantee.
                 unsafe { flush_icache(s, e - s) };
                 Some((p, p + page))
             }
@@ -883,7 +885,7 @@ unsafe fn flush_pages(addrs: impl IntoIterator<Item = u64>) {
         };
     }
     if let Some((s, e)) = run {
-        // SAFETY: as above.
+        // SAFETY: [ffi] as above.
         unsafe { flush_icache(s, e - s) };
     }
 }
@@ -906,7 +908,7 @@ unsafe fn place_in_image(
     arena: &mut StubArena,
     beyond: &mut Vec<u64>,
 ) -> usize {
-    // SAFETY: the caller's guarantee.
+    // SAFETY: [guest] the caller's guarantee.
     if unsafe { redirect(base, group, slots, page, near, Some(arena), None) }.is_ok() {
         return group.len();
     }
@@ -917,7 +919,7 @@ unsafe fn place_in_image(
         return 0;
     }
     let (a, b) = group.split_at(group.len() / 2);
-    // SAFETY: as above.
+    // SAFETY: [guest] as above.
     unsafe {
         place_in_image(base, a, slots, page, near, arena, beyond)
             + place_in_image(base, b, slots, page, near, arena, beyond)
@@ -967,8 +969,8 @@ unsafe fn redirect(
             .map_err(|last_error| NoStubSpace { near: first, last_error })?,
     };
 
-    // SAFETY: replacing the region just reserved by us with fresh writable
-    // memory, carrying fwe's tag.
+    // SAFETY: [ffi] replacing the region just reserved by us with fresh
+    // writable memory, carrying fwe's tag.
     let p = unsafe {
         libc::mmap(
             region as *mut libc::c_void,
@@ -990,14 +992,15 @@ unsafe fn redirect(
         note_site(at, site);
         let words = rewrite::stub(site, slots, cursor, at + 4);
         for (i, w) in words.iter().enumerate() {
-            // SAFETY: inside the region, which is writable.
+            // SAFETY: [ptr] inside the region, which is writable.
             unsafe { ((cursor + 4 * i as u64) as *mut u32).write(*w) };
         }
         let jump = rewrite::branch(at, cursor).expect("stub region within range");
         match defer.as_deref_mut().and_then(|d| d.get_mut(&at)) {
             // Owed until the page first runs.
             Some(word) => word.1 = jump,
-            // SAFETY: the site is writable guest code (caller's guarantee).
+            // SAFETY: [guest] the site is writable guest code (caller's
+            // guarantee).
             None => unsafe { (at as *mut u32).write(jump) },
         }
         cursor += (STUB_WORDS * 4) as u64;
@@ -1009,7 +1012,7 @@ unsafe fn redirect(
             sites: group.iter().map(|&(offset, site)| (base + offset, site)).collect(),
         });
     }
-    // SAFETY: making our stub region executable and visible to fetch.
+    // SAFETY: [ffi] making our stub region executable and visible to fetch.
     unsafe {
         libc::mprotect(
             region as *mut libc::c_void,
@@ -1211,7 +1214,7 @@ fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
     // The guest's room there is a place to take (`fwe_kernel::room`).
     let fixed = fixed || fwe_kernel::room::claim(r.at, r.size);
     let flags = libc::MAP_PRIVATE | libc::MAP_ANON | if fixed { libc::MAP_FIXED } else { 0 };
-    // SAFETY: a fresh anonymous mapping of fwe's where the region was:
+    // SAFETY: [ffi] a fresh anonymous mapping of fwe's where the region was:
     // inside fwe's own reservation (or the room just claimed) with
     // `fixed`, else wherever the host finds room, which is kept only if it
     // is that place.
@@ -1229,7 +1232,7 @@ fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
         return false;
     }
     if p as u64 != r.at {
-        // SAFETY: the mapping just made, elsewhere.
+        // SAFETY: [ptr] the mapping just made, elsewhere.
         unsafe { fwe_kernel::room::unmap(p as u64, r.size) };
         return false;
     }
@@ -1240,7 +1243,7 @@ fn place_region(r: &ImageRegion, fixed: bool, slots: rewrite::Slots) -> bool {
     for &(at, site) in &r.sites {
         note_site(at, site);
         for (i, w) in rewrite::stub(site, slots, cursor, at + 4).iter().enumerate() {
-            // SAFETY: inside the region just mapped, writable.
+            // SAFETY: [ptr] inside the region just mapped, writable.
             unsafe { ((cursor + 4 * i as u64) as *mut u32).write(*w) };
         }
         cursor += (STUB_WORDS * 4) as u64;
@@ -1261,7 +1264,7 @@ fn unplace_region(r: &ImageRegion, unmap: bool) {
     STUB_REGIONS.lock().unwrap_or_else(|e| e.into_inner()).remove(&r.at);
     fwe_kernel::mm::untrack(r.at, r.size);
     if unmap {
-        // SAFETY: a region `place_region` mapped, which nothing uses: its
+        // SAFETY: [ptr] a region `place_region` mapped, which nothing uses: its
         // sites are forgotten and its code was never made executable.
         unsafe { fwe_kernel::room::unmap(r.at, r.size) };
     }
@@ -1270,7 +1273,7 @@ fn unplace_region(r: &ImageRegion, unmap: bool) {
 /// Make placed stub regions executable and visible to instruction fetch.
 fn finish_regions(regions: &[ImageRegion]) {
     for r in regions {
-        // SAFETY: a stub region just written.
+        // SAFETY: [ffi] a stub region just written.
         unsafe {
             libc::mprotect(
                 r.at as *mut libc::c_void,
@@ -1292,7 +1295,7 @@ fn finish_regions(regions: &[ImageRegion]) {
 /// host's cached ones until written).
 fn map_image_pages(file: &std::fs::File, addr: u64, len: u64, offset: u64) -> bool {
     use std::os::fd::AsRawFd;
-    // SAFETY: replacing memory the caller owns for this code with the
+    // SAFETY: [ffi] replacing memory the caller owns for this code with the
     // image of it.
     let p = unsafe {
         libc::mmap(
@@ -1317,7 +1320,7 @@ pub unsafe fn keep_image(key: &[u8], addr: u64, len: u64) {
     let Some(regions) = image_regions() else { return };
     let mut e = fwe_kernel::snapshot::Enc::new();
     put_regions(&mut e, &regions, addr);
-    // SAFETY: the caller's guarantee.
+    // SAFETY: [guest] the caller's guarantee.
     let image = unsafe { std::slice::from_raw_parts(addr as *const u8, len as usize) };
     fwe_kernel::prepcache::store_image(key, &e.into_bytes(), image);
 }
@@ -1358,7 +1361,7 @@ pub fn map_image(
         undo(&regions);
         return Ok(false);
     }
-    // SAFETY: the mapping just made.
+    // SAFETY: [ffi] the mapping just made.
     if unsafe { libc::mprotect(addr as *mut libc::c_void, len as usize, prot) } != 0 {
         let e = fwe_kernel::host::last_errno();
         undo(&regions);
@@ -1394,7 +1397,7 @@ pub unsafe fn keep_load_image(
     put_regions(&mut e, &regions, base);
     let mut image = Vec::with_capacity(runs.iter().map(|r| r.1 as usize).sum());
     for &(at, len) in runs {
-        // SAFETY: the caller's guarantee.
+        // SAFETY: [guest] the caller's guarantee.
         image.extend_from_slice(unsafe {
             std::slice::from_raw_parts(at as *const u8, len as usize)
         });
@@ -1496,7 +1499,7 @@ fn find_region(
                 None => continue,
             }
         } else {
-            // SAFETY: a fresh inaccessible mapping; the address is only a
+            // SAFETY: [ffi] a fresh inaccessible mapping; the address is only a
             // hint.
             unsafe {
                 libc::mmap(
@@ -1517,7 +1520,7 @@ fn find_region(
             return Ok(p as u64);
         }
         last_error = format!("host placed stubs at {:#x}, out of range", p as u64);
-        // SAFETY: releasing the mapping just made.
+        // SAFETY: [ptr] releasing the mapping just made.
         unsafe { fwe_kernel::room::unmap(p as u64, size) };
     }
     Err(last_error)
@@ -1532,7 +1535,7 @@ pub unsafe fn flush_icache(addr: u64, len: u64) {
     unsafe extern "C" {
         fn sys_icache_invalidate(start: *mut libc::c_void, len: libc::size_t);
     }
-    // SAFETY: guaranteed by the caller.
+    // SAFETY: [ffi] guaranteed by the caller.
     unsafe { sys_icache_invalidate(addr as *mut libc::c_void, len as usize) }
 }
 
@@ -1631,14 +1634,13 @@ mod tests {
     }
 
     fn page() -> u64 {
-        // SAFETY: plain host call.
-        unsafe { libc::sysconf(libc::_SC_PAGESIZE) as u64 }
+        fwe_kernel::host::sys::sysconf(libc::_SC_PAGESIZE) as u64
     }
 
     #[test]
     fn redirects_thread_pointer_accesses_to_reachable_stubs() {
         let page = page();
-        // SAFETY: a fresh mapping owned by the test.
+        // SAFETY: [ffi] a fresh mapping owned by the test.
         let code = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -1651,10 +1653,10 @@ mod tests {
         } as u64;
         let insns: [u32; 3] = [0xd53b_d049, rewrite::SVC0, 0xd51b_d040];
         for (i, w) in insns.iter().enumerate() {
-            // SAFETY: inside the mapping.
+            // SAFETY: [ptr] inside the mapping.
             unsafe { ((code + 4 * i as u64) as *mut u32).write(*w) };
         }
-        // SAFETY: the mapping is ours, writable and not executing.
+        // SAFETY: [guest] the mapping is ours, writable and not executing.
         let stats = unsafe {
             prepare(
                 code,
@@ -1671,7 +1673,7 @@ mod tests {
         let gate = crate::syscall_gate();
         let stubs = if gate == 0 { 2 } else { 3 };
         assert_eq!(stats, Prepared { syscalls: 1, stubs, ..Prepared::default() });
-        // SAFETY: reading the rewritten code.
+        // SAFETY: [ptr] reading the rewritten code.
         let read = |a: u64| unsafe { (a as *const u32).read() };
         let stub_of = |site: u64| {
             let b = read(site);

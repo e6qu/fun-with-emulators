@@ -205,8 +205,7 @@ mod handles {
     /// one, the lowest free from 1, as Linux numbers them. `EBADF` for a
     /// descriptor not open, `EINVAL` for one not a dma-buf.
     pub(super) fn import(open: u32, fd: i32) -> Result<u32, i32> {
-        // SAFETY: plain host call.
-        if !crate::fdtable::guest_visible(fd) || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+        if !crate::fdtable::guest_visible(fd) || crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0 {
             return Err(errno::EBADF);
         }
         let id = crate::dmabuf::identity(fd).map_err(|_| errno::EINVAL)?;
@@ -228,8 +227,7 @@ mod handles {
         let held = opens().get(&open).and_then(|t| t.get(&handle)).map(|b| b.held);
         let fd = crate::dmabuf::export(held.ok_or(errno::ENOENT)?)?;
         if !cloexec {
-            // SAFETY: plain host call on the descriptor just made.
-            unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+            crate::host::sys::fcntl(fd, libc::F_SETFD, 0);
         }
         Ok(fd)
     }

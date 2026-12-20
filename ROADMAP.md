@@ -113,6 +113,25 @@ in [README.md](README.md#status); the current limitations, in
   panicking where it fails. An index and a pool built in Lean keep every
   law, so the proofs assume nothing contradictory, and fwe's own index,
   mappings and pool are tested against them.
+- **Specs and proofs kept honest, `unsafe` narrowed (across milestones):**
+  [CONTRIBUTING.md](CONTRIBUTING.md) says how the specs and proofs work,
+  what they take on trust and how to write them. CI fails on a proof that
+  rests on an axiom beyond Lean's own, takes code on trust, has a law with
+  no model or a hypothesis no theorem shows can hold, or states other than
+  `verify/lean/pinned.txt` says, and replays each module in Lean's kernel;
+  and on a TLA+ action that never takes a step (which found the descriptor
+  hand-over's kills and forgets unchecked, now modeled). The shared-memory
+  handshakes the specs take as atomic are checked under Arm's memory model
+  by herd7, each test tied to the lines of code it stands for; the shared
+  futex table's spec is at the code's own steps, and a run's trace of them
+  is checked to be a behaviour of it; the file store's crash recovery is
+  specified. The system-call gate is proved in Lean to save every register
+  the guest had and give each back, on a model of its instructions that CI
+  runs against the hardware. 974 `unsafe` blocks are gone behind safe
+  wrappers of host calls, and every other one names what its soundness
+  rests on, which a lint checks. Two mappings of one file merge only
+  through one open file, as on Linux, and `kcmp` tells open files apart
+  exactly.
 
 ## Left to 1.0
 

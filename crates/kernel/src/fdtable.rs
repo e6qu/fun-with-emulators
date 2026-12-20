@@ -56,7 +56,7 @@ pub const GUEST_CAP: i32 = 8448;
 fn max_files_per_proc() -> u64 {
     let mut v: libc::c_int = 0;
     let mut len = size_of::<libc::c_int>();
-    // SAFETY: reading an int sysctl into a correctly sized buffer.
+    // SAFETY: [ffi] reading an int sysctl into a correctly sized buffer.
     let r = unsafe {
         libc::sysctlbyname(
             c"kern.maxfilesperproc".as_ptr(),
@@ -79,7 +79,7 @@ fn max_files_per_proc() -> u64 {
 /// reserved.
 pub fn init() {
     let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    // SAFETY: `lim` is a valid out-parameter.
+    // SAFETY: [ffi] `lim` is a valid out-parameter.
     unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) };
     let cap = lim.rlim_max.min(max_files_per_proc()).min(1 << 20);
     // macOS can refuse a soft limit above OPEN_MAX (10240) however high the
@@ -89,7 +89,7 @@ pub fn init() {
             continue;
         }
         let new = libc::rlimit { rlim_cur: want, rlim_max: lim.rlim_max };
-        // SAFETY: a valid in-parameter; failure keeps the current limit.
+        // SAFETY: [ffi] a valid in-parameter; failure keeps the current limit.
         if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &new) } == 0 {
             lim.rlim_cur = want;
             break;
@@ -113,8 +113,8 @@ pub fn init() {
 /// for every thousand slots between. (fwe's own are each taken at the
 /// lowest number free above it, so they stay close to it too.)
 fn hold_floor(floor: i32) {
-    // SAFETY: plain host calls; the descriptor is kept, close-on-exec (the
-    // next fwe holds its own).
+    // SAFETY: [ffi] plain host calls; the descriptor is kept, close-on-exec
+    // (the next fwe holds its own).
     unsafe {
         let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
         if null < 0 {
@@ -260,8 +260,7 @@ pub fn reserve(fd: i32) -> Result<i32, i32> {
         return Ok(fd);
     }
     let high = dup_reserved(fd);
-    // SAFETY: closing the caller's descriptor, now moved (or not wanted).
-    unsafe { libc::close(fd) };
+    crate::host::sys::close(fd);
     high
 }
 
@@ -269,8 +268,7 @@ pub fn reserve(fd: i32) -> Result<i32, i32> {
 /// call it is in, at the lowest free number of the reserved range (or
 /// `EMFILE` when the range is full).
 pub fn dup_transient(fd: i32) -> Result<i32, i32> {
-    // SAFETY: plain host call on a descriptor the caller holds.
-    let high = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, guest_max()) };
+    let high = crate::host::sys::fcntl(fd, libc::F_DUPFD_CLOEXEC, guest_max());
     if high < 0 { Err(fwe_abi::errno::EMFILE) } else { Ok(high) }
 }
 
@@ -278,8 +276,7 @@ pub fn dup_transient(fd: i32) -> Result<i32, i32> {
 /// reserved range, or `EMFILE` when the range is full (`EBADF` if `fd` is
 /// not open).
 pub fn dup_reserved(fd: i32) -> Result<i32, i32> {
-    // SAFETY: a plain host call on a descriptor the caller holds.
-    let high = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, guest_max()) };
+    let high = crate::host::sys::fcntl(fd, libc::F_DUPFD_CLOEXEC, guest_max());
     if high >= 0 {
         Ok(high)
     } else if crate::host::last_errno().is(libc::EBADF) {
@@ -306,7 +303,7 @@ static PLUGS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// has no room left for the plugs.
 pub fn plugged<R>(f: impl FnOnce() -> R) -> Result<R, i32> {
     let began = std::time::Instant::now();
-    // SAFETY: a constant NUL-terminated path.
+    // SAFETY: [ffi] a constant NUL-terminated path.
     let null = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
     if null < 0 {
         return Err(fwe_abi::errno::EMFILE);
@@ -315,22 +312,19 @@ pub fn plugged<R>(f: impl FnOnce() -> R) -> Result<R, i32> {
     let max = guest_max();
     let mut plugs = Vec::new();
     let full = loop {
-        // SAFETY: a plain host call on fwe's own descriptor.
-        let fd = unsafe { libc::fcntl(null, libc::F_DUPFD_CLOEXEC, 0) };
+        let fd = crate::host::sys::fcntl(null, libc::F_DUPFD_CLOEXEC, 0);
         if fd < 0 {
             break false;
         }
         if fd >= max {
-            // SAFETY: the duplicate just made, fwe's own.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
             break true;
         }
         plugs.push(fd);
     };
     let r = full.then(f);
     for fd in plugs.iter().copied().chain([null]) {
-        // SAFETY: the plugs made above, fwe's own.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
     }
     PLUGGED.store(false, Ordering::SeqCst);
     if crate::timing::on() {
@@ -366,7 +360,7 @@ pub fn into_range(fd: i32) -> i32 {
     while PLUGGED.load(Ordering::SeqCst) {
         std::thread::yield_now();
     }
-    // SAFETY: plain host calls on the descriptor the caller made.
+    // SAFETY: [ffi] plain host calls on the descriptor the caller made.
     unsafe {
         let cloexec = libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC != 0;
         let low = libc::fcntl(fd, if cloexec { libc::F_DUPFD_CLOEXEC } else { libc::F_DUPFD }, 0);
@@ -424,9 +418,9 @@ pub fn open_fds() -> Vec<i32> {
         let size = std::mem::size_of::<libc::proc_fdinfo>();
         let mut n = 64usize;
         loop {
-            // SAFETY: zeroed bytes are valid `proc_fdinfo`s.
+            // SAFETY: [ptr] zeroed bytes are valid `proc_fdinfo`s.
             let mut buf: Vec<libc::proc_fdinfo> = vec![unsafe { std::mem::zeroed() }; n];
-            // SAFETY: a valid out-buffer of `n` entries.
+            // SAFETY: [ffi] a valid out-buffer of `n` entries.
             let got = unsafe {
                 libc::proc_pidinfo(
                     libc::getpid(),
@@ -452,10 +446,7 @@ pub fn open_fds() -> Vec<i32> {
             n *= 2;
         }
     }
-    (0..guest_max())
-        // SAFETY: F_GETFD only queries the descriptor.
-        .filter(|&fd| unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0)
-        .collect()
+    (0..guest_max()).filter(|&fd| crate::host::sys::fcntl(fd, libc::F_GETFD, 0) >= 0).collect()
 }
 
 /// Whether system call `nr` takes a descriptor as its first argument, so a
@@ -680,15 +671,14 @@ mod tests {
         let _one = alone();
         init();
         let mut fds = [0; 2];
-        // SAFETY: a 2-element array.
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        assert_eq!(crate::host::sys::pipe(&mut fds), 0);
         let high = reserve(fds[1]).unwrap();
         assert!(high >= guest_max(), "{high} below {}", guest_max());
         assert!(!guest_visible(high));
         assert!(!open_fds().contains(&high));
         assert!(open_fds().contains(&fds[0]));
         // The descriptor still works where it moved.
-        // SAFETY: writing one byte to the pipe and reading it back.
+        // SAFETY: [ffi] writing one byte to the pipe and reading it back.
         unsafe {
             assert_eq!(libc::write(high, b"x".as_ptr().cast(), 1), 1);
             let mut b = 0u8;
@@ -705,7 +695,7 @@ mod tests {
     fn the_root_sits_in_the_reserved_range_out_of_reach() {
         let _one = alone();
         init();
-        // SAFETY: opening a directory by path.
+        // SAFETY: [ffi] opening a directory by path.
         let dir = unsafe { libc::open(c"/".as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
         assert!(dir >= 0);
         let root = reserve_root(dir).unwrap();
@@ -719,11 +709,8 @@ mod tests {
         assert!(!guest_visible(root));
         set_limit(soft, hard).unwrap();
         root_closed(root);
-        // SAFETY: closing the descriptors opened above.
-        unsafe {
-            libc::close(root);
-            libc::close(dir);
-        }
+        crate::host::sys::close(root);
+        crate::host::sys::close(dir);
     }
 
     #[test]

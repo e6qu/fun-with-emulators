@@ -1034,16 +1034,15 @@ fn make_segment(nonce: u64, size: u64) -> Result<std::os::fd::OwnedFd, i32> {
     // (No `O_CLOEXEC`, which macOS 26 refuses: the descriptor is closed once
     // the segment is mapped.)
     let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL;
-    // SAFETY: a NUL-terminated name.
+    // SAFETY: [ffi] a NUL-terminated name.
     let fd = unsafe { libc::shm_open(name.as_ptr(), flags, 0o600) };
     if fd < 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
-    // SAFETY: the descriptor just opened, owned from here on.
+    // SAFETY: [ffi] the descriptor just opened, owned from here on.
     let fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
-    // SAFETY: a plain host call on it.
-    if unsafe { libc::ftruncate(std::os::fd::AsRawFd::as_raw_fd(&fd), size as libc::off_t) } != 0 {
-        // SAFETY: the name made above.
+    if crate::host::sys::ftruncate(std::os::fd::AsRawFd::as_raw_fd(&fd), size as libc::off_t) != 0 {
+        // SAFETY: [ffi] the name made above.
         unsafe { libc::shm_unlink(name.as_ptr()) };
         return Err(errno::ENOMEM);
     }
@@ -1055,12 +1054,12 @@ fn make_segment(nonce: u64, size: u64) -> Result<std::os::fd::OwnedFd, i32> {
 fn open_segment(nonce: u64, read_only: bool) -> Result<std::os::fd::OwnedFd, i32> {
     let name = segment_name(nonce);
     let flags = if read_only { libc::O_RDONLY } else { libc::O_RDWR };
-    // SAFETY: a NUL-terminated name.
+    // SAFETY: [ffi] a NUL-terminated name.
     let fd = unsafe { libc::shm_open(name.as_ptr(), flags, 0) };
     if fd < 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
-    // SAFETY: the descriptor just opened, owned from here on.
+    // SAFETY: [ffi] the descriptor just opened, owned from here on.
     Ok(unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) })
 }
 
@@ -1068,7 +1067,7 @@ fn open_segment(nonce: u64, read_only: bool) -> Result<std::os::fd::OwnedFd, i32
 pub fn remove_segment(s: &Shm) {
     if s.made {
         let name = segment_name(s.nonce);
-        // SAFETY: a NUL-terminated name.
+        // SAFETY: [ffi] a NUL-terminated name.
         unsafe { libc::shm_unlink(name.as_ptr()) };
     }
 }

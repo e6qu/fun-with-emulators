@@ -233,8 +233,7 @@ fn route_io_signal() {
     };
     let mut p =
         libc::pollfd { fd, events: libc::POLLIN | libc::POLLOUT | libc::POLLPRI, revents: 0 };
-    // SAFETY: one valid pollfd, not waited on.
-    unsafe { libc::poll(&mut p, 1, 0) };
+    crate::host::sys::poll(std::slice::from_mut(&mut p), 0);
     let ev = p.revents;
     // Linux's `si_code` for the events, and `si_band` as `poll` reports
     // them.
@@ -1195,8 +1194,7 @@ impl<P: Platform> Kernel<P> {
         let target = match pid {
             -1 => return self.kill_every(sig),
             0 => {
-                // SAFETY: getpgrp cannot fail.
-                let Some(pgid) = HostPid::new(unsafe { libc::getpgrp() }) else {
+                let Some(pgid) = HostPid::new(crate::host::sys::getpgrp()) else {
                     return err(errno::ESRCH);
                 };
                 return self.kill_group(pgid, sig);
@@ -1390,8 +1388,8 @@ impl<P: Platform> Kernel<P> {
         if self.creds.has_in(&crate::procreg::user_ns(target), crate::caps::CAP_KILL) {
             return true;
         }
-        // SAFETY: plain host calls.
-        sig == signal::SIGCONT && unsafe { libc::getsid(target.get()) == libc::getsid(0) }
+        sig == signal::SIGCONT
+            && crate::host::sys::getsid(target.get()) == crate::host::sys::getsid(0)
     }
 
     /// `sig` for thread `tid` of host process `owner` (not this one): in the
@@ -1480,7 +1478,7 @@ impl<P: Platform> Kernel<P> {
         // process's (see [`thread::post_landed`]).
         let r = match host::signal_to_host(sig).filter(|_| !owned(sig) && caught() & bit(sig) == 0)
         {
-            // SAFETY: `host_thread` is a live registered guest thread.
+            // SAFETY: [ffi] `host_thread` is a live registered guest thread.
             Some(h) if host_thread != 0 => unsafe { libc::pthread_kill(host_thread, h) },
             // Not started yet: it takes the signal at its first system call.
             Some(_) => {
@@ -1492,8 +1490,8 @@ impl<P: Platform> Kernel<P> {
                 if tid as i32 == thread::tid() || host_thread == 0 {
                     0
                 } else {
-                    // SAFETY: as above; the wake signal interrupts a blocking
-                    // call so the thread takes the signal promptly.
+                    // SAFETY: [ffi] as above; the wake signal interrupts a
+                    // blocking call so the thread takes the signal promptly.
                     unsafe { libc::pthread_kill(host_thread, host::WAKE_SIGNAL) }
                 }
             }
@@ -1583,7 +1581,7 @@ pub(crate) unsafe fn sigsuspend(set: u64, size: u64) -> i64 {
             return err(errno::EINTR);
         }
         let wait = host::host_mask_for(thread::mask());
-        // SAFETY: a valid signal set; returns after a host handler ran.
+        // SAFETY: [ffi] a valid signal set; returns after a host handler ran.
         unsafe { libc::sigsuspend(&wait) };
     }
 }
@@ -1647,7 +1645,8 @@ pub unsafe fn sigtimedwait(set: u64, info: u64, timeout: u64, size: u64) -> i64 
             tv_nsec: r.subsec_nanos() as libc::c_long,
         });
         let wait = host::host_mask_for(thread::mask() & !want);
-        // SAFETY: valid signal set and timeout; no descriptors are watched.
+        // SAFETY: [ffi] valid signal set and timeout; no descriptors are
+        // watched.
         unsafe {
             libc::pselect(
                 0,

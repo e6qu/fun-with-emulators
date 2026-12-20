@@ -307,8 +307,7 @@ pub fn cgroup_at(fs: u64, ino: Ino) -> Option<Vec<u8>> {
 /// The cgroup whose directory `fd` is open on: `EBADF` for no descriptor,
 /// `EINVAL` for one of another file.
 pub fn of_fd(fd: i32) -> Result<Vec<u8>, i32> {
-    // SAFETY: plain host call.
-    if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+    if crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0 {
         return Err(errno::EBADF);
     }
     let file = crate::filestore::desc::of(fd).ok_or(errno::EINVAL)?;
@@ -436,10 +435,9 @@ pub fn remove(cg: &[u8]) -> Result<(), i32> {
 fn usage(pid: crate::ids::HostPid) -> (u64, u64, u64, u64) {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: zeroed bytes are a valid `proc_taskinfo`, which the call fills.
-        let mut t: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+        let mut t: libc::proc_taskinfo = crate::host::sys::zeroed();
         let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
-        // SAFETY: a valid out-buffer of `size` bytes.
+        // SAFETY: [ffi] a valid out-buffer of `size` bytes.
         let n = unsafe {
             libc::proc_pidinfo(
                 pid.get(),
@@ -1242,8 +1240,7 @@ pub fn check_device(access: u32, dev_type: u32, major: u32, minor: u32) -> Resul
 pub fn try_write(fd: i32, data: &[u8], len: u64) -> Option<i64> {
     let (cg, name) = crate::fdmarks::cgroup_file(fd)?;
     // Writable only if opened so.
-    // SAFETY: plain host call.
-    let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    let fl = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
     if fl & libc::O_ACCMODE == libc::O_RDONLY {
         return Some(err(errno::EBADF));
     }

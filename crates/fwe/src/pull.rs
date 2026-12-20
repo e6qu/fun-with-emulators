@@ -153,8 +153,8 @@ impl Record {
         let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
         let name = std::ffi::CString::new(RECORD).ok()?;
         let mut buf = vec![0u8; 64 * 1024];
-        // SAFETY: both names are NUL-terminated, and the buffer is as long
-        // as the length given.
+        // SAFETY: [ffi] both names are NUL-terminated, and the buffer is as
+        // long as the length given.
         let n = unsafe {
             #[cfg(target_os = "macos")]
             let n = libc::getxattr(
@@ -242,7 +242,7 @@ fn into_userland(dir: &Path, image: &str) -> Result<(), String> {
     std::fs::rename(&moving, &root).map_err(|e| err(&root, e))?;
     let attribute = std::ffi::CString::new(RECORD).map_err(|e| e.to_string())?;
     let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-    // SAFETY: both names are NUL-terminated. (A root with no record has
+    // SAFETY: [ffi] both names are NUL-terminated. (A root with no record has
     // none to remove.)
     unsafe {
         #[cfg(target_os = "macos")]
@@ -420,7 +420,7 @@ fn cache_lock(
     let how = if exclusive { libc::LOCK_EX } else { libc::LOCK_SH };
     let how = if wait { how } else { how | libc::LOCK_NB };
     loop {
-        // SAFETY: a plain host call on the file's descriptor.
+        // SAFETY: [ffi] a plain host call on the file's descriptor.
         if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), how) } == 0 {
             return Ok(Some(file));
         }
@@ -863,7 +863,7 @@ fn sha256(path: &Path) -> Result<String, String> {
 #[cfg(target_os = "macos")]
 fn case_sensitive(dir: &Path) -> bool {
     let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return false };
-    // SAFETY: a NUL-terminated path.
+    // SAFETY: [ffi] a NUL-terminated path.
     unsafe { libc::pathconf(c.as_ptr(), libc::_PC_CASE_SENSITIVE) == 1 }
 }
 
@@ -974,8 +974,7 @@ fn keep_metadata(
     skipped: &std::collections::HashSet<&str>,
 ) -> Result<(), String> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    // SAFETY: plain host call.
-    let group = unsafe { libc::getegid() };
+    let group = fwe_kernel::host::sys::getegid();
     // The directory of the entries last seen: a layer lists a directory's
     // entries together.
     let mut parent: Option<(String, OwnedFd)> = None;
@@ -988,7 +987,8 @@ fn keep_metadata(
         if parent.as_ref().is_none_or(|(at, _)| at != p) {
             let path = std::ffi::CString::new(dir.join(p).as_os_str().as_bytes())
                 .map_err(|_| format!("a path with a NUL: {}", e.path))?;
-            // SAFETY: a NUL-terminated path; the descriptor is owned below.
+            // SAFETY: [ffi] a NUL-terminated path; the descriptor is owned
+            // below.
             let fd = unsafe {
                 libc::open(
                     path.as_ptr(),
@@ -1002,17 +1002,15 @@ fn keep_metadata(
                     std::io::Error::last_os_error()
                 ));
             }
-            // SAFETY: a descriptor just opened, owned here.
+            // SAFETY: [ffi] a descriptor just opened, owned here.
             parent = Some((p.to_string(), unsafe { OwnedFd::from_raw_fd(fd) }));
         }
         let fd = parent.as_ref().map(|(_, f)| f.as_raw_fd()).unwrap_or(-1);
         let cname =
             std::ffi::CString::new(name).map_err(|_| format!("a path with a NUL: {}", e.path))?;
         let fail = |what: &str, errno: i32| format!("{} ({what}): Linux errno {errno}", e.path);
-        // SAFETY: zeroed bytes are a valid `stat`; `fstatat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a live directory, a NUL-terminated name, an out-parameter.
-        if unsafe { libc::fstatat(fd, cname.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        let mut st: libc::stat = fwe_kernel::host::sys::zeroed();
+        if fwe_kernel::host::sys::fstatat(fd, &cname, &mut st, libc::AT_SYMLINK_NOFOLLOW) != 0 {
             let err = std::io::Error::last_os_error();
             // Not made: an AppleDouble entry (`._name`) the host's `tar`
             // turns into the attributes of `name`.
@@ -1022,7 +1020,8 @@ fn keep_metadata(
             return Err(format!("{}: {err}", e.path));
         }
         if st.st_gid != group {
-            // SAFETY: as above; only the group changes, to one of the user's.
+            // SAFETY: [ffi] a live directory, a NUL-terminated name, an
+            // out-parameter; only the group changes, to one of the user's.
             let r = unsafe {
                 libc::fchownat(fd, cname.as_ptr(), u32::MAX, group, libc::AT_SYMLINK_NOFOLLOW)
             };
@@ -1218,7 +1217,7 @@ mod tests {
             std::ffi::CString::new(RECORD).unwrap(),
         );
         let text = rec.encode();
-        // SAFETY: NUL-terminated names, and a value of the length given.
+        // SAFETY: [ffi] NUL-terminated names, and a value of the length given.
         let set = unsafe {
             #[cfg(target_os = "macos")]
             let r = libc::setxattr(
@@ -1457,17 +1456,15 @@ mod tests {
         keep_metadata(&root, &entries, &Default::default()).unwrap();
         let at = |f: &str| {
             let path = std::ffi::CString::new(root.join(f).as_os_str().as_bytes()).unwrap();
-            // SAFETY: zeroed bytes are a valid `stat`; `lstat` fills it.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: a NUL-terminated path and an out-parameter.
+            let mut st: libc::stat = fwe_kernel::host::sys::zeroed();
+            // SAFETY: [ffi] a NUL-terminated path and an out-parameter.
             assert_eq!(unsafe { libc::lstat(path.as_ptr(), &mut st) }, 0, "{f}");
             (path, st)
         };
         let (su, st) = at("bin/su");
         assert!(fwe_kernel::modes::kept_path(&su));
         assert_eq!(fwe_kernel::owners::of_path(&su, &st), (7, 8));
-        // SAFETY: plain host call.
-        assert_eq!(st.st_gid, unsafe { libc::getegid() });
+        assert_eq!(st.st_gid, fwe_kernel::host::sys::getegid());
         let (secret, _) = at("home/u/secret");
         assert!(fwe_kernel::modes::kept_path(&secret));
         let (plain, _) = at("bin/plain");

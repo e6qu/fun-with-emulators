@@ -1779,8 +1779,7 @@ impl<P: Platform> Kernel<P> {
     /// and group ids (real, effective, saved) are all the caller's
     /// effective ones, and both session keyrings that user's.
     fn session_to_parent(&self, c: &Caller) -> i64 {
-        // SAFETY: getppid cannot fail.
-        let Some(ppid) = crate::ids::HostPid::new(unsafe { libc::getppid() }) else {
+        let Some(ppid) = crate::ids::HostPid::new(crate::host::sys::getppid()) else {
             return err(errno::EPERM);
         };
         let Some(pstart) = crate::procreg::host_info(ppid).map(|i| i.0) else {

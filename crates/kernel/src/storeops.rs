@@ -325,7 +325,7 @@ impl<P: Platform> Kernel<P> {
                     Err(e) => return err(e),
                 };
                 let mut host: libc::stat = crate::fsops::zeroed_stat();
-                // SAFETY: a NUL-terminated path; a valid out-parameter.
+                // SAFETY: [ffi] a NUL-terminated path; a valid out-parameter.
                 if unsafe { libc::lstat(node.as_ptr(), &mut host) } != 0 {
                     return err(crate::host::errno_to_linux(crate::host::last_errno()));
                 }
@@ -335,7 +335,7 @@ impl<P: Platform> Kernel<P> {
                         let h = crate::host::open_flags_to_host(
                             flags & !(fcntl::O_CREAT | fcntl::O_EXCL | fcntl::O_TRUNC),
                         );
-                        // SAFETY: a NUL-terminated host path.
+                        // SAFETY: [ffi] a NUL-terminated host path.
                         let fd = unsafe { libc::open(node.as_ptr(), h | libc::O_NOFOLLOW) };
                         if fd < 0 {
                             return err(crate::host::errno_to_linux(crate::host::last_errno()));
@@ -356,7 +356,7 @@ impl<P: Platform> Kernel<P> {
                         return err(e);
                     }
                     let h = crate::host::open_flags_to_host(flags & fcntl::O_CLOEXEC);
-                    // SAFETY: a constant NUL-terminated path.
+                    // SAFETY: [ffi] a constant NUL-terminated path.
                     let fd = unsafe { libc::open(c"/dev/null".as_ptr(), h) };
                     if fd < 0 {
                         return err(crate::host::errno_to_linux(crate::host::last_errno()));

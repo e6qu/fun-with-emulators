@@ -31,7 +31,7 @@ fn command(control: &Path, line: &str) -> String {
 /// Whether another holder has the lock at `path`: taking it fails.
 fn held(path: &Path) -> bool {
     let f = std::fs::File::open(path).unwrap();
-    // SAFETY: a plain host call on a descriptor this function owns.
+    // SAFETY: [ffi] a plain host call on a descriptor this function owns.
     let taken = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
     !taken
 }
@@ -71,12 +71,12 @@ fn an_upgraded_server_runs_the_new_program_holding_its_lock() {
     install(Path::new(env!("CARGO_BIN_EXE_fwe-sound")), &program);
     let (socket, control, lock_path) = (dir.join("native"), dir.join("control"), dir.join("lock"));
     let lock = std::fs::File::create(&lock_path).unwrap();
-    // SAFETY: a plain host call on a descriptor the test owns.
+    // SAFETY: [ffi] a plain host call on a descriptor the test owns.
     assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
     let fd = lock.as_raw_fd();
     let mut cmd = Command::new(&program);
     cmd.arg(format!("--lock-fd={fd}")).arg("--no-devices").arg(&socket).stdin(Stdio::null());
-    // SAFETY: in the child, between fork and exec: one async-signal-safe
+    // SAFETY: [ffi] in the child, between fork and exec: one async-signal-safe
     // call, keeping the lock's descriptor open across the exec, as fwe
     // hands it.
     unsafe {

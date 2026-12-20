@@ -149,25 +149,21 @@ fn open_flags(fd: i32) -> Result<i32, i32> {
     {
         return Err(errno::EBADF);
     }
-    // SAFETY: plain host call.
-    let f = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    let f = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
     if f < 0 { Err(errno::EBADF) } else { Ok(f) }
 }
 
 /// Whether `fd` is a pipe, socket or character device: a stream, whose
 /// offset a request's is not.
 fn stream(fd: i32) -> bool {
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    let ok = unsafe { libc::fstat(fd, &mut st) } == 0;
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    let ok = crate::host::sys::fstat(fd, &mut st) == 0;
     ok && matches!(st.st_mode & libc::S_IFMT, libc::S_IFIFO | libc::S_IFSOCK | libc::S_IFCHR)
 }
 
 fn ready(fd: i32, events: i16) -> i16 {
     let mut p = libc::pollfd { fd, events, revents: 0 };
-    // SAFETY: one valid pollfd, not waited on.
-    unsafe { libc::poll(&mut p, 1, 0) };
+    crate::host::sys::poll(std::slice::from_mut(&mut p), 0);
     p.revents
 }
 
@@ -209,7 +205,7 @@ fn transfer_vec(fd: i32, write: bool, iov: &[libc::iovec], offset: i64, flags: u
     if flags & RWF_NOWAIT != 0 && is_stream && ready(fd, want) == 0 {
         return err(errno::EAGAIN);
     }
-    // SAFETY: host buffers of the guest's, validated; a live descriptor.
+    // SAFETY: [ffi] host buffers of the guest's, validated; a live descriptor.
     let r = unsafe {
         match (write, is_stream) {
             (false, true) => libc::readv(fd, iov.as_ptr(), n),
@@ -229,8 +225,7 @@ fn transfer_vec(fd: i32, write: bool, iov: &[libc::iovec], offset: i64, flags: u
     };
     let r = host_result(r);
     if r >= 0 && write && flags & (RWF_DSYNC | RWF_SYNC) != 0 {
-        // SAFETY: plain host call.
-        unsafe { libc::fsync(fd) };
+        crate::host::sys::fsync(fd);
     }
     r
 }
@@ -269,8 +264,7 @@ fn run(ctx: u64, at: u64, b: &[u8; IOCB_SIZE]) -> Result<Option<i64>, i32> {
             if stream(fd) {
                 return Err(errno::EINVAL);
             }
-            // SAFETY: plain host call.
-            host_result(unsafe { libc::fsync(fd) } as isize)
+            host_result(crate::host::sys::fsync(fd) as isize)
         }
         IOCB_CMD_POLL => {
             if len != 0 || offset != 0 || rw_flags != 0 || buf >> 16 != 0 {
@@ -470,7 +464,7 @@ pub fn pgetevents(a: [u64; 6]) -> i64 {
             if sig[1] != 8 {
                 return err(errno::EINVAL);
             }
-            // SAFETY: the mask pointer is the guest's, read as a guest
+            // SAFETY: [guest] the mask pointer is the guest's, read as a guest
             // address.
             return unsafe {
                 crate::signal::with_call_mask(sig[0], || {

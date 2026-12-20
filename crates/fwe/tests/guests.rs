@@ -93,11 +93,11 @@ fn run_vm_bounded_for(mut cmd: Command, limit: Duration) -> Output {
     // The leader is reaped; anything still in its group outlived it.
     let pgid = out.1;
     let lingering = || {
-        // SAFETY: signal 0 only checks whether the group has members.
+        // SAFETY: [ffi] signal 0 only checks whether the group has members.
         unsafe { libc::killpg(pgid, 0) == 0 }
     };
     if lingering() {
-        // SAFETY: asking the leftover processes to end (and tear down).
+        // SAFETY: [ffi] asking the leftover processes to end (and tear down).
         unsafe { libc::killpg(pgid, libc::SIGTERM) };
         let start = Instant::now();
         while lingering() && start.elapsed() < Duration::from_secs(5) {
@@ -401,7 +401,7 @@ fn host_short_of_memory() -> Option<String> {
         let number = |name: &std::ffi::CStr| -> i64 {
             let mut v = 0u64;
             let mut len = std::mem::size_of::<u64>();
-            // SAFETY: a NUL-terminated name and an out-buffer of `len`
+            // SAFETY: [ffi] a NUL-terminated name and an out-buffer of `len`
             // bytes, which the call fills with as many as the value has.
             let r = unsafe {
                 libc::sysctlbyname(
@@ -418,11 +418,10 @@ fn host_short_of_memory() -> Option<String> {
         };
         let level = number(c"kern.memorystatus_level");
         let total = number(c"hw.memsize");
-        // SAFETY: zeroed bytes are a valid `vm_statistics64`, which the
-        // call fills with `n` words at most.
-        let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+        let mut stats: libc::vm_statistics64 = fwe_kernel::host::sys::zeroed();
         let mut n = libc::HOST_VM_INFO64_COUNT;
-        // SAFETY: as above, for this host.
+        // SAFETY: [ffi] zeroed bytes are a valid `vm_statistics64`, which the
+        // call fills with `n` words at most, for this host.
         let r = unsafe {
             #[allow(deprecated)]
             libc::host_statistics64(
@@ -522,7 +521,7 @@ fn run_bounded_inner(mut cmd: Command, input: &[u8], limit: Duration, vm: bool) 
             sample_strays(&cmd, child.id());
             if vm {
                 let pgid = child.id() as i32;
-                // SAFETY: SIGTERM to the guest's own process group; VM
+                // SAFETY: [ffi] SIGTERM to the guest's own process group; VM
                 // processes catch it and tear their VM down.
                 unsafe { libc::killpg(pgid, libc::SIGTERM) };
                 let grace = Instant::now();
@@ -537,7 +536,7 @@ fn run_bounded_inner(mut cmd: Command, input: &[u8], limit: Duration, vm: bool) 
                     let _ = child.kill();
                 }
             } else {
-                // SAFETY: SIGKILL to the guest's own process group.
+                // SAFETY: [ffi] SIGKILL to the guest's own process group.
                 unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
             }
             break child.wait().unwrap();
@@ -749,7 +748,8 @@ fn cargo_guests(dir: &Path, rustflags: Option<&str>) -> PathBuf {
         .write(true)
         .open(dir.with_extension("lock"))
         .unwrap();
-    // SAFETY: a lock on a file this process holds open, let go as it closes.
+    // SAFETY: [ffi] a lock on a file this process holds open, let go as it
+    // closes.
     assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut build = Command::new(cargo);
@@ -2489,7 +2489,7 @@ impl OnAPty {
         use std::os::fd::{FromRawFd, OwnedFd};
         use std::os::unix::process::CommandExt;
         let (mut m, mut sl) = (0, 0);
-        // SAFETY: openpty writes the two descriptors it makes; the other
+        // SAFETY: [ffi] openpty writes the two descriptors it makes; the other
         // arguments may be null.
         let r = unsafe {
             libc::openpty(
@@ -2501,12 +2501,12 @@ impl OnAPty {
             )
         };
         assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
-        // SAFETY: both descriptors were just made and are owned here.
+        // SAFETY: [ffi] both descriptors were just made and are owned here.
         let (master, slave) = unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(sl)) };
         cmd.stdin(Stdio::from(slave.try_clone().unwrap()))
             .stdout(Stdio::from(slave.try_clone().unwrap()))
             .stderr(Stdio::from(slave));
-        // SAFETY: only async-signal-safe calls between fork and exec.
+        // SAFETY: [ffi] only async-signal-safe calls between fork and exec.
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY.into(), 0) < 0 {
@@ -2539,8 +2539,10 @@ impl OnAPty {
             );
             let mut p =
                 libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            // SAFETY: one pollfd, as the count says.
-            let n = unsafe { libc::poll(&mut p, 1, left.as_millis().min(1000) as i32) };
+            let n = fwe_kernel::host::sys::poll(
+                std::slice::from_mut(&mut p),
+                left.as_millis().min(1000) as i32,
+            );
             if n <= 0 {
                 continue;
             }
@@ -2570,7 +2572,7 @@ impl OnAPty {
         use std::os::fd::AsRawFd;
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            // SAFETY: plain host call on the master, which this owns.
+            // SAFETY: [ffi] plain host call on the master, which this owns.
             let pg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
             assert!(pg >= 0, "the pty's foreground: {}", std::io::Error::last_os_error());
             if pg > 0 && pg as u32 != self.child.id() {
@@ -2604,8 +2606,11 @@ impl OnAPty {
             }
             let mut p =
                 libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            // SAFETY: one pollfd, as the count says.
-            let n = if open { unsafe { libc::poll(&mut p, 1, 20) } } else { 0 };
+            let n = if open {
+                fwe_kernel::host::sys::poll(std::slice::from_mut(&mut p), 20)
+            } else {
+                0
+            };
             if n > 0 {
                 let mut buf = [0u8; 4096];
                 match self.master.read(&mut buf) {
@@ -3012,6 +3017,37 @@ fn shared_futexes_are_keyed_by_their_offset_in_the_file() {
         &[],
         "woken: 1; the second page's waiter woken: 1, the first's not: 1\n",
     );
+}
+
+/// The shared futex table's steps as processes take them: waiters woken,
+/// moved to another word and woken there, a wait that times out, a
+/// priority-inheritance lock handed over (`guests/c/futexspec.c`). With
+/// `FWE_SPEC_TRACES` set to a directory, the run traces its steps of the
+/// table to `FutexTable.trace` there, which `tools/check-tla.sh traces`
+/// checks against `verify/tla/FutexTable.tla` (CI runs it alone, so that
+/// no other process changes the table meanwhile).
+#[test]
+fn the_shared_futex_table_takes_its_specs_steps() {
+    let prog = build_c_dynamic("futexspec", Libc::Musl, true);
+    let root = libc_rootfs(Libc::Musl, "musl-futexspec");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    if let Some(dir) = std::env::var_os("FWE_SPEC_TRACES") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let trace = dir.join("FutexTable.trace");
+        let _ = std::fs::remove_file(&trace);
+        cmd.arg(format!("--strace-file={}", trace.display()));
+    }
+    cmd.arg("--root").arg(&root).arg(&prog);
+    let out = run_bounded(cmd);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stdout(&out),
+        "woken 1, moved 3, then woken 3, waiters woken 4; timed out 1; the PI lock handed over 1\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0));
 }
 
 /// A proc mounted inside a tmpfs is reached through the tmpfs's link to it,
@@ -3659,13 +3695,12 @@ fn a_listening_socket_handed_to_a_program_takes_connections() {
     listener.set_nonblocking(true).unwrap();
     // A copy numbered 10 or more, as the display hands it: `dup2` of a
     // descriptor onto itself would leave it close-on-exec.
-    // SAFETY: a plain host call duplicating the listener's descriptor.
-    let fd = unsafe { libc::fcntl(listener.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    let fd = fwe_kernel::host::sys::fcntl(listener.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10);
     assert!(fd >= 10);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
     cmd.arg("--root").arg(&root).arg(&prog);
-    // SAFETY: only dup2 between fork and exec, which is async-signal-safe;
-    // the listener is open across the fork.
+    // SAFETY: [ffi] only dup2 between fork and exec, which is
+    // async-signal-safe; the listener is open across the fork.
     unsafe {
         cmd.pre_exec(move || {
             if libc::dup2(fd, 3) < 0 {
@@ -3676,8 +3711,7 @@ fn a_listening_socket_handed_to_a_program_takes_connections() {
     }
     let child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn_alone().unwrap();
     drop(listener);
-    // SAFETY: the copy made above, closed once.
-    unsafe { libc::close(fd) };
+    fwe_kernel::host::sys::close(fd);
     // A client, as an X client is: connected (into the listener's queue,
     // which the program holds from its start), its request written in two
     // parts, the answer awaited.
@@ -5255,7 +5289,7 @@ fn completed(root: &Path) -> Option<String> {
     let path =
         std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(root.as_os_str())).ok()?;
     let mut buf = vec![0u8; 1 << 16];
-    // SAFETY: a NUL-terminated path and name; a buffer of its length.
+    // SAFETY: [ffi] a NUL-terminated path and name; a buffer of its length.
     let n = unsafe {
         libc::getxattr(path.as_ptr(), COMPLETE.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0)
     };
@@ -5267,7 +5301,7 @@ fn completed(root: &Path) -> Option<String> {
 fn mark_completed(root: &Path, list: &str) {
     let path =
         std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(root.as_os_str())).unwrap();
-    // SAFETY: a NUL-terminated path and name; the value's bytes.
+    // SAFETY: [ffi] a NUL-terminated path and name; the value's bytes.
     let rc = unsafe {
         libc::setxattr(path.as_ptr(), COMPLETE.as_ptr(), list.as_ptr().cast(), list.len(), 0, 0)
     };
@@ -5749,19 +5783,19 @@ fn with_host_stalls<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
     }
     let interactive = sleeper("interactive", || {
         const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
-        // SAFETY: changes only how the host schedules this thread.
+        // SAFETY: [ffi] changes only how the host schedules this thread.
         unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
         Ok(())
     });
     let realtime = sleeper("real-time", || {
         const THREAD_TIME_CONSTRAINT_POLICY: u32 = 2;
         let mut tb = [0u32; 2];
-        // SAFETY: fills the two words given.
+        // SAFETY: [ffi] fills the two words given.
         unsafe { mach_timebase_info(&mut tb) };
         let ticks = |ns: u64| (ns * u64::from(tb[1]) / u64::from(tb[0].max(1))) as u32;
         // Period, computation, constraint (in host ticks), preemptible.
         let policy = [ticks(2_000_000), ticks(500_000), ticks(2_000_000), 1];
-        // SAFETY: changes only how the host schedules this thread; the
+        // SAFETY: [ffi] changes only how the host schedules this thread; the
         // policy's four words, as the flavor takes them.
         let kr = unsafe {
             thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, policy.as_ptr(), 4)
@@ -7386,7 +7420,7 @@ impl Drop for CloseWatch {
         if pid <= 0 {
             return;
         }
-        // SAFETY: `pid` is the tracer's own child (sudo), positive.
+        // SAFETY: [ffi] `pid` is the tracer's own child (sudo), positive.
         unsafe { libc::kill(pid, libc::SIGINT) };
         let began = Instant::now();
         while began.elapsed() < Duration::from_secs(60) {
@@ -7505,7 +7539,7 @@ fn alpine_containerd_runs_an_image() {
         0,
     );
     let after = ctr(&["containers", "ls", "-q"], 0);
-    // SAFETY: plain call, to the daemon this test started.
+    // SAFETY: [ffi] plain call, to the daemon this test started.
     unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) };
     let _ = daemon.wait();
     drop(watch);
@@ -7778,7 +7812,7 @@ fn alpine_docker_runs_and_builds_images() {
     let networks = docker(&["network", "ls", "--format", "{{.Name}}"], 0);
     let after = docker(&["ps", "-a", "--format", "{{.ID}}"], 0);
     let volumes = docker(&["volume", "ls", "-q"], 0);
-    // SAFETY: plain call, to the daemon this test started.
+    // SAFETY: [ffi] plain call, to the daemon this test started.
     unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) };
     let mut ended = None;
     for _ in 0..600 {
@@ -8011,7 +8045,7 @@ fn alpine_podman_builds_pulls_and_runs_rootless() {
         true,
         0,
     );
-    // SAFETY: plain call, to the registry this test started.
+    // SAFETY: [ffi] plain call, to the registry this test started.
     unsafe { libc::kill(registry.id() as i32, libc::SIGTERM) };
     let _ = registry.wait();
     // The traces and logs, for CI to keep if a step fails.
@@ -8173,8 +8207,7 @@ fn alpine_wine_runs_windows_programs() {
     // Processes beyond what a step needs fail to start, rather than a run
     // that goes wrong taking the machine's: the user's processes now, and
     // room for Wine's (each VM process has a stand-in watcher too).
-    // SAFETY: getuid cannot fail.
-    let uid = unsafe { libc::getuid() };
+    let uid = fwe_kernel::host::sys::getuid();
     let mine =
         Command::new("ps").args(["-U", &uid.to_string(), "-o", "pid="]).output_alone().unwrap();
     let cap = (stdout(&mine).lines().count() + 300) as libc::rlim_t;
@@ -8204,7 +8237,8 @@ fn alpine_wine_runs_windows_programs() {
             .env("WINEDEBUG", "err+all")
             .env("WINEDLLOVERRIDES", "mscoree,mshtml=");
         cmd.stdin(Stdio::null());
-        // SAFETY: only setrlimit, async-signal-safe, between fork and exec.
+        // SAFETY: [ffi] only setrlimit, async-signal-safe, between fork and
+        // exec.
         unsafe {
             cmd.pre_exec(move || {
                 let lim = libc::rlimit { rlim_cur: cap, rlim_max: cap };
@@ -9036,7 +9070,7 @@ struct Server(std::process::Child);
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // SAFETY: signalling the child this test started.
+        // SAFETY: [ffi] signalling the child this test started.
         unsafe { libc::kill(self.0.id() as i32, libc::SIGTERM) };
         let start = Instant::now();
         while self.0.try_wait().ok().flatten().is_none() {
@@ -9909,7 +9943,7 @@ fn ignored_signals_are_inherited() {
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
     cmd.arg(rust_guest("signals")).arg("inherited");
-    // SAFETY: only async-signal-safe calls between fork and exec.
+    // SAFETY: [ffi] only async-signal-safe calls between fork and exec.
     unsafe {
         cmd.pre_exec(|| {
             libc::signal(libc::SIGINT, libc::SIG_IGN);
@@ -10883,6 +10917,8 @@ fn sysv_semaphore_between_threads() {
 const MAPS: &str = "program: listed with its code executable: true\n\
     stack: rw-p\n\
     file: r--p /memfd:maps-test (deleted), from page 1, 2 pages\n\
+    merge: a duplicate's 1 1, received twice 1, opened twice 2, opened again 2\n\
+    merge: beside an inherited mapping 1\n\
     shared: rw-s r--s rw-s\n\
     mlock: 0, locked pages resident: true, smaps Locked true, Rss true\n\
     status: VmLck covers it: true\n\
@@ -10898,8 +10934,9 @@ const MAPS: &str = "program: listed with its code executable: true\n\
 
 /// `/proc/self/maps` and `smaps` list the program, its stack, a file
 /// mapped from an offset, protections changed in the middle of a mapping
-/// and locked memory; `mincore`, `VmLck` and `PROCMAP_QUERY` agree, and an
-/// unmapped range is gone.
+/// and locked memory; `mincore`, `VmLck` and `PROCMAP_QUERY` agree, an
+/// unmapped range is gone, and mappings side by side of a file are one
+/// line only through one open file, as Linux merges them.
 #[test]
 fn proc_maps_lists_the_mappings() {
     let out = fwe(&rust_guest("maps"), &[]);
@@ -11089,7 +11126,8 @@ fn nice_values_reach_the_host_and_name_threads() {
         }
         if let Some(pid) = line.strip_prefix("pid ") {
             let pid: libc::id_t = pid.trim().parse().unwrap();
-            // SAFETY: reading a process's priority; it waits on its input.
+            // SAFETY: [ffi] reading a process's priority; it waits on its
+            // input.
             host_nice = Some(unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) });
             break;
         }
@@ -11102,7 +11140,7 @@ fn nice_values_reach_the_host_and_name_threads() {
     let status = child.wait().unwrap();
     // A process starts with its parent's nice value, as on Linux: this
     // test's (CI's runner starts it at -10).
-    // SAFETY: reading this process's own priority.
+    // SAFETY: [ffi] reading this process's own priority.
     let start = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
     assert_eq!(
         text,
@@ -13252,7 +13290,7 @@ fn pid_namespace_ends_with_an_init_killed_from_outside() {
     let killer = std::thread::spawn(move || {
         for _ in 0..3000 {
             if let Some(pid) = std::fs::read_to_string(&file).ok().and_then(|s| s.parse().ok()) {
-                // SAFETY: plain call, to the guest's init (a host pid in
+                // SAFETY: [ffi] plain call, to the guest's init (a host pid in
                 // fwe's initial pid namespace).
                 unsafe { libc::kill(pid, libc::SIGKILL) };
                 return true;
@@ -14543,17 +14581,16 @@ fn a_host_process_maps_a_memfd_it_is_sent() {
         let mut byte = [0u8; 1];
         let mut iov = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
         let mut ctl = [0u8; 64];
-        // SAFETY: zeroed bytes are a valid `msghdr`, given valid buffers.
-        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        let mut msg: libc::msghdr = fwe_kernel::host::sys::zeroed();
         msg.msg_iov = &mut iov;
         msg.msg_iovlen = 1;
         msg.msg_control = ctl.as_mut_ptr().cast();
         msg.msg_controllen = ctl.len() as libc::socklen_t;
-        // SAFETY: a receive into the buffers above.
+        // SAFETY: [ffi] a receive into the buffers above.
         if unsafe { libc::recvmsg(conn.as_raw_fd(), &mut msg, 0) } != 1 {
             return Err("no message".into());
         }
-        // SAFETY: the control data the host wrote: its first message.
+        // SAFETY: [ffi] the control data the host wrote: its first message.
         let fds: Vec<i32> = unsafe {
             let c = libc::CMSG_FIRSTHDR(&msg);
             if c.is_null() || (*c).cmsg_type != libc::SCM_RIGHTS {
@@ -14564,8 +14601,8 @@ fn a_host_process_maps_a_memfd_it_is_sent() {
             (0..n).map(|i| data.add(i).read_unaligned()).collect()
         };
         let [fd] = fds[..] else { return Err(format!("{} descriptors", fds.len())) };
-        // SAFETY: a shared mapping of the descriptor received, read and
-        // unmapped here.
+        // SAFETY: [shared] a shared mapping of the descriptor received, read
+        // and unmapped here.
         let text = unsafe {
             let p =
                 libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ, libc::MAP_SHARED, fd, 0);
@@ -14777,7 +14814,7 @@ impl XServer {
             .stdout(std::fs::File::create(dir.join(format!("{name}.out"))).unwrap())
             .stderr(std::fs::File::create(dir.join(format!("{name}.err"))).unwrap())
             .process_group(0);
-        // SAFETY: only async-signal-safe calls between fork and exec;
+        // SAFETY: [ffi] only async-signal-safe calls between fork and exec;
         // `says_fd` stays open in the parent until the child is made.
         unsafe {
             cmd.pre_exec(move || {
@@ -14828,8 +14865,8 @@ impl Drop for XServer {
             Run::InRoot(child, _) => {
                 let pgid = child.id() as i32;
                 assert!(pgid > 1);
-                // SAFETY: signals to the process group this test made (its
-                // leader is the child), never pid 0, 1 or -1.
+                // SAFETY: [ffi] signals to the process group this test made
+                // (its leader is the child), never pid 0, 1 or -1.
                 unsafe { libc::kill(-pgid, libc::SIGKILL) };
                 let _ = child.wait();
             }
@@ -15177,7 +15214,7 @@ impl Drop for Gui {
         let pgid = self.child.id() as i32;
         assert!(pgid > 1);
         if matches!(self.child.try_wait(), Ok(None)) {
-            // SAFETY: signals to the process group this test made (its
+            // SAFETY: [ffi] signals to the process group this test made (its
             // leader is the child), never pid 0, 1 or -1.
             unsafe { libc::kill(-pgid, libc::SIGTERM) };
             // Its end, or a second past the signal.
@@ -15188,7 +15225,7 @@ impl Drop for Gui {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        // SAFETY: as above; the group's other processes might outlive it.
+        // SAFETY: [ffi] as above; the group's other processes might outlive it.
         unsafe { libc::kill(-pgid, libc::SIGKILL) };
         let _ = self.child.wait();
     }

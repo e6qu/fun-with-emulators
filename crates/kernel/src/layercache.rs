@@ -187,8 +187,7 @@ fn put_stat(e: &mut Enc, s: &libc::stat) {
 
 #[cfg(target_os = "macos")]
 fn get_stat(d: &mut Dec) -> libc::stat {
-    // SAFETY: zeroed bytes are a valid `stat`.
-    let mut s: libc::stat = unsafe { std::mem::zeroed() };
+    let mut s: libc::stat = crate::host::sys::zeroed();
     s.st_dev = d.i32();
     s.st_mode = d.u32() as libc::mode_t;
     s.st_nlink = d.u32() as libc::nlink_t;
@@ -237,8 +236,7 @@ fn put_stat(e: &mut Enc, s: &libc::stat) {
 
 #[cfg(not(target_os = "macos"))]
 fn get_stat(d: &mut Dec) -> libc::stat {
-    // SAFETY: zeroed bytes are a valid `stat`.
-    let mut s: libc::stat = unsafe { std::mem::zeroed() };
+    let mut s: libc::stat = crate::host::sys::zeroed();
     s.st_dev = d.u64() as _;
     s.st_mode = d.u32();
     s.st_nlink = d.u64() as _;
@@ -332,7 +330,7 @@ fn kept_dirs() -> Vec<Vec<u8>> {
 fn aside(open: impl FnOnce() -> Result<OwnedFd, i32>) -> Result<OwnedFd, i32> {
     let fd = open()?.into_raw_fd();
     let high = crate::fdtable::reserve(fd)?;
-    // SAFETY: the descriptor `reserve` made, ours alone.
+    // SAFETY: [ffi] the descriptor `reserve` made, ours alone.
     Ok(unsafe { OwnedFd::from_raw_fd(high) })
 }
 
@@ -471,8 +469,7 @@ mod tests {
 
     #[test]
     fn names_round_trip_whole_and_as_changes() {
-        // SAFETY: zeroed bytes are a valid `stat`.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let mut st: libc::stat = crate::host::sys::zeroed();
         st.st_ino = 77;
         st.st_size = 4096;
         st.st_mtime_nsec = 5;

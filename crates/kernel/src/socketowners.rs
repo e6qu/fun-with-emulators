@@ -89,10 +89,8 @@ fn ino_dec(hex: &str) -> u64 {
 }
 
 fn lstat(path: &CStr) -> Option<libc::stat> {
-    // SAFETY: zeroed bytes are a valid `stat`; `lstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a NUL-terminated path and a valid out-parameter.
-    (unsafe { libc::lstat(path.as_ptr(), &mut st) } == 0).then_some(st)
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    (crate::host::sys::lstat(path, &mut st) == 0).then_some(st)
 }
 
 /// The directory of the entries, made on first use.

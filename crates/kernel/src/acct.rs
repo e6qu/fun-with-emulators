@@ -152,7 +152,7 @@ fn record_end(status: i32) {
     let Some(file) = target() else { return };
     let Ok(target) = std::ffi::CString::new(file) else { return };
     let rec = record(status);
-    // SAFETY: a NUL-terminated path; a 64-byte buffer; closed below.
+    // SAFETY: [ffi] a NUL-terminated path; a 64-byte buffer; closed below.
     unsafe {
         let fd = libc::open(target.as_ptr(), libc::O_WRONLY | libc::O_APPEND | libc::O_CLOEXEC);
         if fd >= 0 {
@@ -164,8 +164,7 @@ fn record_end(status: i32) {
 
 /// This process's `struct acct_v3`.
 fn record(status: i32) -> [u8; 64] {
-    // SAFETY: getpid and getppid cannot fail.
-    let parent = unsafe { libc::getppid() };
+    let parent = crate::host::sys::getppid();
     let me = crate::host::pid();
     let rec = crate::procreg::read(me);
     let ids = crate::procreg::ids(me);
@@ -173,9 +172,8 @@ fn record(status: i32) -> [u8; 64] {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_micros() as u64);
-    // SAFETY: an all-zero rusage is a valid out-parameter.
-    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
+    let mut ru: libc::rusage = crate::host::sys::zeroed();
+    // SAFETY: [ffi] an all-zero rusage is a valid out-parameter.
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
     let mut flag = 0u8;
     if FORKED.load(Ordering::Relaxed) {

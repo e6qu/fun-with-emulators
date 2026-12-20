@@ -386,9 +386,10 @@ pub(crate) fn load(d: &mut Dec) {
         let k = d.count(4);
         let fds: Vec<i32> = (0..k).map(|_| d.i32()).collect();
         let state = State::decode(d);
-        // SAFETY: F_GETFD only queries the descriptor.
-        let open: Vec<i32> =
-            fds.into_iter().filter(|&fd| unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0).collect();
+        let open: Vec<i32> = fds
+            .into_iter()
+            .filter(|&fd| crate::host::sys::fcntl(fd, libc::F_GETFD, 0) >= 0)
+            .collect();
         let Some((&first, rest)) = open.split_first() else {
             if let Some(h) = state.filter {
                 crate::sockfilter::released(h);
@@ -431,10 +432,8 @@ pub(crate) fn export(fd: i32) -> Option<Vec<u8>> {
 /// Whether host descriptor `fd` is a socket.
 #[cfg(not(target_os = "linux"))]
 fn is_socket(fd: i32) -> bool {
-    // SAFETY: zeroed bytes are a valid `stat`, filled by the call.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFSOCK }
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    crate::host::sys::fstat(fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFSOCK
 }
 
 /// Received socket `fd` (fresh here) had the state `bytes` ([`export`]),
@@ -490,9 +489,7 @@ mod tests {
         static F: Followed<u8> = Followed::new();
         let pair = || {
             let mut fds = [0; 2];
-            // SAFETY: a valid out-parameter for two descriptors.
-            let r =
-                unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) };
+            let r = crate::host::sys::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, &mut fds);
             assert_eq!(r, 0);
             fds
         };
@@ -501,15 +498,13 @@ mod tests {
             if let Some((n, _)) = closed(fd) {
                 F.gone(n);
             }
-            // SAFETY: a descriptor this test made.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
         };
         let [a, b] = pair();
         assert_eq!(F.with(a, |c| *c), None);
         F.start(a, 7);
         F.start(b, 9);
-        // SAFETY: duplicates a descriptor this test made.
-        let d = unsafe { libc::dup(a) };
+        let d = crate::host::sys::dup(a);
         duplicated(a, d);
         assert_eq!(
             (F.with(a, |c| *c), F.with(d, |c| *c), F.with(b, |c| *c)),

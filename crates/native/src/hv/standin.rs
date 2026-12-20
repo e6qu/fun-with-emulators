@@ -239,18 +239,18 @@ fn load() -> Result<Api, String> {
         .iter()
         .find_map(|n| {
             let c = std::ffi::CString::new(n.as_str()).ok()?;
-            // SAFETY: loading a library by a NUL-terminated name.
+            // SAFETY: [ffi] loading a library by a NUL-terminated name.
             let h = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
             (!h.is_null()).then_some(h)
         })
         .ok_or_else(|| "Unicorn could not be loaded".to_string())?;
     let sym = |name: &str| -> Result<*mut c_void, String> {
         let c = std::ffi::CString::new(name).unwrap();
-        // SAFETY: looking up a symbol in the library just loaded.
+        // SAFETY: [ffi] looking up a symbol in the library just loaded.
         let p = unsafe { libc::dlsym(handle, c.as_ptr()) };
         if p.is_null() { Err(format!("Unicorn has no {name}")) } else { Ok(p) }
     };
-    // SAFETY: each symbol has the C signature of the field it fills
+    // SAFETY: [ffi] each symbol has the C signature of the field it fills
     // (unicorn.h, Unicorn 2).
     unsafe {
         Ok(Api {
@@ -269,7 +269,7 @@ fn load() -> Result<Api, String> {
 }
 
 fn uc_error(rc: c_int) -> String {
-    // SAFETY: Unicorn returns a static string for every code.
+    // SAFETY: [ffi] Unicorn returns a static string for every code.
     let s = unsafe { std::ffi::CStr::from_ptr((api().strerror)(rc)) };
     s.to_string_lossy().into_owned()
 }
@@ -295,8 +295,7 @@ fn say(kind: &str, msg: &str) {
     let mut n = 0;
     // The process, as several (a fork's parent and child) might be writing.
     let mut pid = [0u8; 12];
-    // SAFETY: plain host call.
-    let mut v = unsafe { libc::getpid() } as u32;
+    let mut v = fwe_kernel::host::sys::getpid() as u32;
     let mut i = pid.len();
     loop {
         i -= 1;
@@ -310,7 +309,7 @@ fn say(kind: &str, msg: &str) {
     // The time of day (UTC) as `--strace-file`'s lines give it, so a note
     // lines up with the process's calls: `HH:MM:SS.uuuuuu`.
     let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
-    // SAFETY: a valid `timeval` to fill; no time zone asked.
+    // SAFETY: [ffi] a valid `timeval` to fill; no time zone asked.
     unsafe { libc::gettimeofday(&mut now, std::ptr::null_mut()) };
     let day = now.tv_sec.rem_euclid(86_400) as u64;
     let mut time = *b"00:00:00.000000";
@@ -336,14 +335,14 @@ fn say(kind: &str, msg: &str) {
         buf[n] = b'\n';
         n += 1;
     }
-    // SAFETY: writing a diagnostic to standard error.
+    // SAFETY: [ffi] writing a diagnostic to standard error.
     unsafe { libc::write(2, buf.as_ptr().cast(), n) };
 }
 
 fn die(msg: &str) -> ! {
     say("", msg);
-    // SAFETY: ending the process; no real VM exists in this mode.
-    unsafe { libc::_exit(127) }
+    // Ending the process; no real VM exists in this mode.
+    fwe_kernel::host::sys::_exit(127)
 }
 
 // --- The VM -----------------------------------------------------------------
@@ -446,10 +445,10 @@ enum Event {
     Direct { syndrome: u64, va: u64, pc: u64 },
 }
 
-// SAFETY: a Vcpu's raw pointers are owned by it and used only by its owner
-// thread; other threads touch only its atomics and its `engine` lock.
+// SAFETY: [ptr] a Vcpu's raw pointers are owned by it and used only by its
+// owner thread; other threads touch only its atomics and its `engine` lock.
 unsafe impl Send for Vcpu {}
-// SAFETY: as for Send; shared use goes through atomics and the lock.
+// SAFETY: [ptr] as for Send; shared use goes through atomics and the lock.
 unsafe impl Sync for Vcpu {}
 
 static VCPUS: [AtomicPtr<Vcpu>; MAX_VCPUS] =
@@ -457,7 +456,7 @@ static VCPUS: [AtomicPtr<Vcpu>; MAX_VCPUS] =
 
 fn vcpu(id: hv_vcpu_t) -> Option<&'static Vcpu> {
     let p = VCPUS.get(id as usize)?.load(SeqCst);
-    // SAFETY: a vCPU, once registered, is never freed.
+    // SAFETY: [ptr] a vCPU, once registered, is never freed.
     (!p.is_null()).then(|| unsafe { &*p })
 }
 
@@ -466,7 +465,7 @@ fn own(id: hv_vcpu_t, what: &str) -> Option<&'static Vcpu> {
     let v = vcpu(id);
     match v {
         None => violation(&format!("{what} on vCPU {id}, which does not exist")),
-        // SAFETY: plain host call.
+        // SAFETY: [ffi] plain host call.
         Some(v) if unsafe { libc::pthread_equal(v.owner, libc::pthread_self()) } == 0 => {
             violation(&format!("{what} on vCPU {id} from a thread other than its own"));
             return None;
@@ -482,13 +481,13 @@ fn engine(v: &Vcpu) -> MutexGuard<'_, Engine> {
 
 fn read(uc: Uc, reg: c_int) -> u64 {
     let mut v = 0u64;
-    // SAFETY: reading a 64-bit register into a u64.
+    // SAFETY: [ffi] reading a 64-bit register into a u64.
     unsafe { (api().reg_read)(uc, reg, (&mut v as *mut u64).cast()) };
     v
 }
 
 fn write(uc: Uc, reg: c_int, v: u64) {
-    // SAFETY: writing a 64-bit register from a u64.
+    // SAFETY: [ffi] writing a 64-bit register from a u64.
     unsafe { (api().reg_write)(uc, reg, (&v as *const u64).cast()) };
 }
 
@@ -551,7 +550,7 @@ fn end_turn() {
 fn preempt() {
     let p = CURRENT.load(SeqCst);
     if !p.is_null() {
-        // SAFETY: vCPUs are never freed.
+        // SAFETY: [ptr] vCPUs are never freed.
         unsafe { (*p).yield_now.store(true, SeqCst) };
     }
 }
@@ -567,7 +566,7 @@ pub fn vm_config_get_max_ipa_size(bits: *mut u32) -> hv_return_t {
     if bits.is_null() {
         return HV_BAD_ARGUMENT;
     }
-    // SAFETY: the caller's out-parameter.
+    // SAFETY: [ptr] the caller's out-parameter.
     unsafe { *bits = 40 };
     HV_SUCCESS
 }
@@ -576,7 +575,7 @@ pub fn vm_config_set_ipa_size(config: hv_vm_config_t, bits: u32) -> hv_return_t 
     if config.is_null() || !(32..=40).contains(&bits) {
         return HV_BAD_ARGUMENT;
     }
-    // SAFETY: a configuration made by vm_config_create.
+    // SAFETY: [ptr] a configuration made by vm_config_create.
     unsafe { *config.cast::<u32>() = bits };
     HV_SUCCESS
 }
@@ -587,7 +586,7 @@ pub fn vm_create(config: hv_vm_config_t) -> hv_return_t {
     if g.is_some() {
         return HV_BUSY;
     }
-    // SAFETY: a configuration made by vm_config_create, or none.
+    // SAFETY: [ptr] a configuration made by vm_config_create, or none.
     let ipa_bits = if config.is_null() { 36 } else { unsafe { *config.cast::<u32>() } };
     start_watcher();
     *g =
@@ -784,7 +783,7 @@ fn apply(ops: Vec<Op>) {
             .iter()
             .filter_map(|slot| {
                 let p = slot.load(SeqCst);
-                // SAFETY: registered vCPUs are never freed (see `vcpu`).
+                // SAFETY: [ptr] registered vCPUs are never freed (see `vcpu`).
                 (!p.is_null())
                     .then(|| engine(unsafe { &*p }))
                     .filter(|e| e.synced)
@@ -816,7 +815,7 @@ fn catch_up(v: &Vcpu) {
 fn apply_op(uc: Uc, op: Op) {
     match op {
         Op::Map(lo, hi, h, perms) => {
-            // SAFETY: host memory the VM maps, kept until it is unmapped
+            // SAFETY: [ffi] host memory the VM maps, kept until it is unmapped
             // (checked to be mapped when it was).
             let rc =
                 unsafe { (api().mem_map_ptr)(uc, lo, (hi - lo) as usize, perms, h as *mut c_void) };
@@ -829,7 +828,7 @@ fn apply_op(uc: Uc, op: Op) {
             }
         }
         Op::Unmap(lo, hi) => {
-            // SAFETY: removing an emulated mapping made by vm_map.
+            // SAFETY: [ffi] removing an emulated mapping made by vm_map.
             let rc = unsafe { (api().mem_unmap)(uc, lo, (hi - lo) as usize) };
             if rc != 0 {
                 violation(&format!(
@@ -841,7 +840,7 @@ fn apply_op(uc: Uc, op: Op) {
         }
         Op::Flush => flush(uc),
         Op::FlushAll => {
-            // SAFETY: a control call on an engine not emulating.
+            // SAFETY: [ffi] a control call on an engine not emulating.
             unsafe { (api().ctl)(uc, UC_CTL_TLB_FLUSH_W) };
         }
     }
@@ -851,7 +850,7 @@ fn apply_op(uc: Uc, op: Op) {
 /// per-range removal takes guest-virtual addresses and translates them
 /// through the TLB hook: no use for a change of guest-physical memory.)
 fn flush(uc: Uc) {
-    // SAFETY: control calls on an engine not emulating.
+    // SAFETY: [ffi] control calls on an engine not emulating.
     unsafe {
         (api().ctl)(uc, UC_CTL_TLB_FLUSH_W);
         (api().ctl)(uc, UC_CTL_TB_FLUSH_W);
@@ -933,7 +932,7 @@ fn walk(ttbr0: u64, va: u64) -> Walked {
     for level in 0..=3u64 {
         let idx = (va >> (12 + 9 * (3 - level))) & 511;
         let Some(h) = ipa_host(table + idx * 8) else { return Walked::Fault { level } };
-        // SAFETY: host memory behind a mapped guest-physical address.
+        // SAFETY: [guest] host memory behind a mapped guest-physical address.
         let d = unsafe { std::ptr::read_volatile(h as *const u64) };
         if d & 0b11 != 0b11 {
             // Invalid, or a block (fwe's tables have none): a fault.
@@ -968,7 +967,7 @@ fn fetch_va(ttbr0: u64, va: u64) -> Option<u32> {
         // SAFETY: host memory behind a mapped page.
         Walked::Page { ipa, .. } => {
             ipa_host(ipa).map(|h| {
-                // SAFETY: host memory behind a page the tables map.
+                // SAFETY: [guest] host memory behind a page the tables map.
                 unsafe { (h as *const u32).read_unaligned() }
             })
         }
@@ -1061,7 +1060,7 @@ pub fn vcpu_create(
     }
     let a = api();
     let mut uc: Uc = std::ptr::null_mut();
-    // SAFETY: Unicorn calls with valid out-pointers; the engine is ours.
+    // SAFETY: [ffi] Unicorn calls with valid out-pointers; the engine is ours.
     unsafe {
         let rc = (a.open)(UC_ARCH_ARM64, UC_MODE_ARM, &mut uc);
         if rc != 0 {
@@ -1087,7 +1086,8 @@ pub fn vcpu_create(
         | (1 << 18)
         | (1 << 26);
     let cp = CpReg { crn: 1, crm: 0, op0: 3, op1: 0, op2: 0, val: sctlr };
-    // SAFETY: writing SCTLR_EL1 through Unicorn's coprocessor-register form.
+    // SAFETY: [ffi] writing SCTLR_EL1 through Unicorn's coprocessor-register
+    // form.
     unsafe { (a.reg_write)(uc, R_CP_REG, (&cp as *const CpReg).cast()) };
     // The emulated CPU has EL2 and EL3, and starts in Secure state, where
     // QEMU traps pointer authentication whatever HCR_EL2 says. Run the
@@ -1099,7 +1099,7 @@ pub fn vcpu_create(
     let scr = (1u64 << 17) | (1 << 16) | (1 << 10) | 1;
     for (op1, bits) in [(4, hcr), (6, scr)] {
         let mut c = CpReg { crn: 1, crm: 1, op0: 3, op1, op2: 0, val: 0 };
-        // SAFETY: reading then writing HCR_EL2 or SCR_EL3 of the engine.
+        // SAFETY: [ffi] reading then writing HCR_EL2 or SCR_EL3 of the engine.
         unsafe {
             (a.reg_read)(uc, R_CP_REG, (&mut c as *mut CpReg).cast());
             c.val |= bits;
@@ -1129,8 +1129,7 @@ pub fn vcpu_create(
             el1: None,
         }),
         exit: exit_rec,
-        // SAFETY: plain host call.
-        owner: unsafe { libc::pthread_self() },
+        owner: fwe_kernel::host::sys::pthread_self(),
         cancel: AtomicBool::new(false),
         yield_now: AtomicBool::new(false),
         ttbr0: AtomicU64::new(0),
@@ -1142,7 +1141,7 @@ pub fn vcpu_create(
         vtimer_offset: AtomicU64::new(0),
     }));
     // Hooks get the vCPU as their data.
-    // SAFETY: hooks with the signatures Unicorn calls them with, and data
+    // SAFETY: [ffi] hooks with the signatures Unicorn calls them with, and data
     // that outlives the engine.
     unsafe {
         let data = v.cast::<c_void>();
@@ -1162,7 +1161,7 @@ pub fn vcpu_create(
     else {
         return HV_NO_RESOURCES;
     };
-    // SAFETY: out-parameters the caller passed.
+    // SAFETY: [ptr] out-parameters the caller passed.
     unsafe {
         *id = slot as hv_vcpu_t;
         *exit = exit_rec;
@@ -1186,7 +1185,7 @@ pub fn vcpu_destroy(id: hv_vcpu_t) -> hv_return_t {
 
 pub fn vcpus_exit(ids: *mut hv_vcpu_t, count: u32) -> hv_return_t {
     for i in 0..count as usize {
-        // SAFETY: `count` ids the caller passed.
+        // SAFETY: [ptr] `count` ids the caller passed.
         let id = unsafe { *ids.add(i) };
         if let Some(v) = vcpu(id) {
             // Seen at the vCPU's next block, or before it next emulates.
@@ -1214,7 +1213,7 @@ fn debug_exit(v: &Vcpu, id: hv_vcpu_t, what: &str) {
 pub fn vcpu_run(id: hv_vcpu_t) -> hv_return_t {
     let Some(v) = own(id, "hv_vcpu_run") else { return HV_BAD_ARGUMENT };
     debug_exit(v, id, "runs");
-    // SAFETY: the vCPU's exit record, written only here.
+    // SAFETY: [ptr] the vCPU's exit record, written only here.
     let exit = unsafe { &mut *v.exit };
     let me = id as usize;
     v.blocks.store(0, Relaxed);
@@ -1261,7 +1260,7 @@ pub fn vcpu_run(id: hv_vcpu_t) -> hv_return_t {
             // this guard (they run on this thread, inside this call).
             let uc = v.uc;
             drop(e);
-            // SAFETY: emulating on the engine this thread owns.
+            // SAFETY: [ffi] emulating on the engine this thread owns.
             let rc = unsafe { (api().emu_start)(uc, pc, UNTIL, 0, 0) };
             e = engine(v);
             rc
@@ -1472,7 +1471,7 @@ fn sync(v: &Vcpu) -> Result<(), String> {
     drop(l);
     // As in `catch_up`, hooks can run inside these calls.
     for (lo, hi, h, perms) in pieces {
-        // SAFETY: as in vm_map.
+        // SAFETY: [ffi] as in vm_map.
         let rc =
             unsafe { (api().mem_map_ptr)(v.uc, lo, (hi - lo) as usize, perms, h as *mut c_void) };
         if rc != 0 {
@@ -1492,7 +1491,7 @@ fn sync(v: &Vcpu) -> Result<(), String> {
 /// The instruction at guest address `pc` of the vCPU whose hook data is
 /// `d`, if mapped.
 fn fetch(d: *mut c_void, pc: u64) -> Option<u32> {
-    // SAFETY: the hook's data is its vCPU, never freed.
+    // SAFETY: [ptr] the hook's data is its vCPU, never freed.
     let v = unsafe { &*d.cast::<Vcpu>() };
     fetch_va(v.ttbr0.load(SeqCst), pc)
 }
@@ -1508,7 +1507,7 @@ fn fetch(d: *mut c_void, pc: u64) -> Option<u32> {
 /// other than x16 or x17 gives `0b01`, not `0b11`), so `bti c` and
 /// `paciasp` are taken as landing pads there too.
 extern "C" fn on_block(uc: Uc, addr: u64, _size: u32, d: *mut c_void) {
-    // SAFETY: the hook's data is its vCPU.
+    // SAFETY: [ptr] the hook's data is its vCPU.
     let v = unsafe { &*d.cast::<Vcpu>() };
     // Only on a guarded page the vCPU fetched from (confirmed by a walk
     // below): reading PSTATE at every block would halve the speed.
@@ -1530,7 +1529,7 @@ extern "C" fn on_block(uc: Uc, addr: u64, _size: u32, d: *mut c_void) {
         };
         if !ok {
             record(d, Event::El1 { esr: (0x0d << 26) | (1 << 25) | btype, elr: addr, far: 0 });
-            // SAFETY: stopping the engine whose hook this is.
+            // SAFETY: [ffi] stopping the engine whose hook this is.
             unsafe { (api().emu_stop)(uc) };
             return;
         }
@@ -1550,7 +1549,7 @@ extern "C" fn on_block(uc: Uc, addr: u64, _size: u32, d: *mut c_void) {
     }
     if v.cancel.load(SeqCst) || v.yield_now.swap(false, SeqCst) {
         v.hook_stopped.store(true, SeqCst);
-        // SAFETY: stopping the engine whose hook this is, on its thread.
+        // SAFETY: [ffi] stopping the engine whose hook this is, on its thread.
         unsafe { (api().emu_stop)(uc) };
     }
 }
@@ -1563,7 +1562,7 @@ extern "C" fn on_block(uc: Uc, addr: u64, _size: u32, d: *mut c_void) {
 extern "C" fn on_tlb_fill(uc: Uc, va: u64, t: c_int, out: *mut TlbEntry, d: *mut c_void) -> bool {
     const UC_MEM_WRITE: c_int = 17;
     const UC_MEM_FETCH: c_int = 18;
-    // SAFETY: the hook's data is its vCPU, never freed.
+    // SAFETY: [ptr] the hook's data is its vCPU, never freed.
     let v = unsafe { &*d.cast::<Vcpu>() };
     let fetching = t == UC_MEM_FETCH;
     // The top byte is ignored for data (TCR_EL1.TBI0), not for fetches.
@@ -1603,7 +1602,7 @@ extern "C" fn on_tlb_fill(uc: Uc, va: u64, t: c_int, out: *mut TlbEntry, d: *mut
                 v.guarded.lock().unwrap_or_else(|e| e.into_inner()).insert(addr >> 12);
                 v.any_guarded.store(true, SeqCst);
             }
-            // SAFETY: Unicorn passes an entry to fill.
+            // SAFETY: [ptr] Unicorn passes an entry to fill.
             unsafe { *out = TlbEntry { paddr: ipa, perms } };
             true
         }
@@ -1611,7 +1610,7 @@ extern "C" fn on_tlb_fill(uc: Uc, va: u64, t: c_int, out: *mut TlbEntry, d: *mut
 }
 
 fn record(d: *mut c_void, ev: Event) {
-    // SAFETY: the hook's data is its vCPU, on whose thread hooks run.
+    // SAFETY: [ptr] the hook's data is its vCPU, on whose thread hooks run.
     let v = unsafe { &*d.cast::<Vcpu>() };
     // Unicorn also runs hooks from its own calls outside emulation (memory
     // changes): no guest access happened then.
@@ -1636,13 +1635,13 @@ fn record(d: *mut c_void, ev: Event) {
         e.event = Some(ev);
     }
     drop(e);
-    // SAFETY: stopping the engine whose hook this is.
+    // SAFETY: [ffi] stopping the engine whose hook this is.
     unsafe { (api().emu_stop)(v.uc) };
 }
 
 /// An exception QEMU raised at EL0: what the EL1 vector would be given.
 extern "C" fn on_exception(uc: Uc, intno: u32, d: *mut c_void) {
-    // SAFETY: the hook's data is its vCPU.
+    // SAFETY: [ptr] the hook's data is its vCPU.
     if engine(unsafe { &*d.cast::<Vcpu>() }).event.is_some() {
         return;
     }
@@ -1783,7 +1782,7 @@ fn counter_hz() -> u64 {
             fn mach_timebase_info(info: *mut Timebase) -> c_int;
         }
         let mut tb = Timebase { numer: 0, denom: 0 };
-        // SAFETY: filling a timebase record.
+        // SAFETY: [ffi] filling a timebase record.
         unsafe { mach_timebase_info(&mut tb) };
         if tb.numer == 0 {
             24_000_000
@@ -1796,14 +1795,14 @@ fn counter_hz() -> u64 {
 /// A system instruction at EL0 (`mrs`, `msr`, `sys`, `sysl`): returns 1 if
 /// handled here, 0 to let QEMU carry it out.
 extern "C" fn on_system(uc: Uc, reg: c_int, cp: *const CpReg, d: *mut c_void) -> u32 {
-    // SAFETY: Unicorn passes the instruction's encoding fields.
+    // SAFETY: [ptr] Unicorn passes the instruction's encoding fields.
     let cp = unsafe { &*cp };
     let pc = read(uc, R_PC);
     let insn = fetch(d, pc).unwrap_or(0);
     let read_dir = insn & (1 << 21) != 0;
     let rt = insn & 31;
     let key = (cp.op0, cp.op1, cp.crn, cp.crm, cp.op2);
-    // SAFETY: the hook's data is its vCPU.
+    // SAFETY: [ptr] the hook's data is its vCPU.
     let v = unsafe { &*d.cast::<Vcpu>() };
     let set_rt = |val: u64| {
         if rt != 31 {
@@ -1843,7 +1842,7 @@ extern "C" fn on_system(uc: Uc, reg: c_int, cp: *const CpReg, d: *mut c_void) ->
         }
         // The virtual counter: the host's, less the vCPU's offset.
         (3, 3, 14, 0, 2) | (3, 3, 14, 0, 6) if read_dir => {
-            // SAFETY: plain host call.
+            // SAFETY: [ffi] plain host call.
             let now = unsafe { mach_absolute_time() };
             set_rt(now.wrapping_sub(v.vtimer_offset.load(SeqCst)));
             1
@@ -1899,14 +1898,14 @@ fn cp(reg: hv_sys_reg_t) -> CpReg {
 
 fn cp_read(uc: Uc, reg: hv_sys_reg_t) -> u64 {
     let mut c = cp(reg);
-    // SAFETY: reading a system register of the engine into the record.
+    // SAFETY: [ffi] reading a system register of the engine into the record.
     unsafe { (api().reg_read)(uc, R_CP_REG, (&mut c as *mut CpReg).cast()) };
     c.val
 }
 
 fn cp_write(uc: Uc, reg: hv_sys_reg_t, val: u64) {
     let c = CpReg { val, ..cp(reg) };
-    // SAFETY: writing a system register of the engine from the record.
+    // SAFETY: [ffi] writing a system register of the engine from the record.
     unsafe { (api().reg_write)(uc, R_CP_REG, (&c as *const CpReg).cast()) };
 }
 
@@ -1929,7 +1928,7 @@ pub fn vcpu_get_reg(id: hv_vcpu_t, reg: hv_reg_t, value: *mut u64) -> hv_return_
         },
         _ => return HV_BAD_ARGUMENT,
     };
-    // SAFETY: the caller's out-parameter.
+    // SAFETY: [ptr] the caller's out-parameter.
     unsafe { *value = r };
     HV_SUCCESS
 }
@@ -1972,7 +1971,7 @@ pub fn vcpu_get_sys_reg(id: hv_vcpu_t, reg: hv_sys_reg_t, value: *mut u64) -> hv
         HV_SYS_REG_ID_AA64ISAR1_EL1 | HV_SYS_REG_ID_AA64PFR1_EL1 => cp_read(v.uc, reg),
         r => e.sys.get(&r).copied().unwrap_or(0),
     };
-    // SAFETY: the caller's out-parameter.
+    // SAFETY: [ptr] the caller's out-parameter.
     unsafe { *value = r };
     HV_SUCCESS
 }
@@ -2011,7 +2010,7 @@ pub fn vcpu_get_simd_fp_reg(id: hv_vcpu_t, reg: u32, value: *mut u128) -> hv_ret
         return HV_BAD_ARGUMENT;
     }
     let _e = engine(v);
-    // SAFETY: a 16-byte register into the caller's 16 bytes.
+    // SAFETY: [ffi] a 16-byte register into the caller's 16 bytes.
     unsafe { (api().reg_read)(v.uc, R_Q0 + reg as c_int, value.cast()) };
     HV_SUCCESS
 }
@@ -2022,14 +2021,14 @@ pub fn vcpu_set_simd_fp_reg(id: hv_vcpu_t, reg: u32, value: *const u128) -> hv_r
         return HV_BAD_ARGUMENT;
     }
     let _e = engine(v);
-    // SAFETY: 16 bytes of the caller's into a 16-byte register.
+    // SAFETY: [ffi] 16 bytes of the caller's into a 16-byte register.
     unsafe { (api().reg_write)(v.uc, R_Q0 + reg as c_int, value.cast()) };
     HV_SUCCESS
 }
 
 pub fn vcpu_get_vtimer_offset(id: hv_vcpu_t, offset: *mut u64) -> hv_return_t {
     let Some(v) = own(id, "hv_vcpu_get_vtimer_offset") else { return HV_BAD_ARGUMENT };
-    // SAFETY: the caller's out-parameter.
+    // SAFETY: [ptr] the caller's out-parameter.
     unsafe { *offset = v.vtimer_offset.load(SeqCst) };
     HV_SUCCESS
 }
@@ -2063,7 +2062,7 @@ fn start_watcher() {
         return;
     };
     let mut fds = [0; 2];
-    // SAFETY: plain host calls on descriptors made here.
+    // SAFETY: [ffi] plain host calls on descriptors made here.
     unsafe {
         if libc::pipe(fds.as_mut_ptr()) != 0 {
             violation("no pipe for the watcher");
@@ -2074,8 +2073,7 @@ fn start_watcher() {
     }
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(fwe.as_os_str().as_bytes()).unwrap();
-    // SAFETY: plain host call.
-    let pid = std::ffi::CString::new(unsafe { libc::getpid() }.to_string()).unwrap();
+    let pid = std::ffi::CString::new(fwe_kernel::host::sys::getpid().to_string()).unwrap();
     let flag = c"--hv-standin-watch";
     let argv = [path.as_ptr(), flag.as_ptr(), pid.as_ptr(), std::ptr::null()];
     let mut child = 0;
@@ -2085,7 +2083,7 @@ fn start_watcher() {
             fd: c_int,
         ) -> c_int;
     }
-    // SAFETY: spawn attributes and file actions initialized, used and
+    // SAFETY: [ffi] spawn attributes and file actions initialized, used and
     // destroyed here; the argument array lives across the call.
     let rc = unsafe {
         let mut fa: libc::posix_spawn_file_actions_t = std::ptr::null_mut();
@@ -2118,8 +2116,7 @@ fn start_watcher() {
     };
     if rc != 0 {
         violation("the watcher could not be started");
-        // SAFETY: closing our own descriptor.
-        unsafe { libc::close(fds[1]) };
+        fwe_kernel::host::sys::close(fds[1]);
         return;
     }
     match fwe_kernel::fdtable::reserve(fds[1]) {
@@ -2136,7 +2133,7 @@ pub fn own_fd() -> i32 {
 fn tell_watcher(b: u8) {
     let fd = WATCH_FD.load(SeqCst);
     if fd >= 0 {
-        // SAFETY: writing one byte to our pipe.
+        // SAFETY: [ffi] writing one byte to our pipe.
         unsafe { libc::write(fd, (&b as *const u8).cast(), 1) };
     }
 }
@@ -2147,7 +2144,7 @@ pub fn watch(pid: &str) -> ! {
     let mut alive = false;
     let mut b = 0u8;
     loop {
-        // SAFETY: reading one byte from standard input.
+        // SAFETY: [ffi] reading one byte from standard input.
         let n = unsafe { libc::read(0, (&mut b as *mut u8).cast(), 1) };
         if n == 1 {
             alive = b == b'C';
@@ -2161,8 +2158,7 @@ pub fn watch(pid: &str) -> ! {
     if alive {
         violation(&format!("process {pid} ended or exec'd with its VM alive"));
     }
-    // SAFETY: ending the watcher.
-    unsafe { libc::_exit(0) }
+    fwe_kernel::host::sys::_exit(0)
 }
 
 #[cfg(test)]
@@ -2199,7 +2195,7 @@ mod tests {
     use super::*;
 
     fn map(len: usize, prot: c_int, flags: c_int, fd: c_int) -> *mut c_void {
-        // SAFETY: a fresh mapping for the test.
+        // SAFETY: [ffi] a fresh mapping for the test.
         let p = unsafe { libc::mmap(std::ptr::null_mut(), len, prot, flags, fd, 0) };
         assert_ne!(p, libc::MAP_FAILED);
         p
@@ -2225,7 +2221,7 @@ mod tests {
         let all = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
         assert_eq!(vm_map(rw, 0x10_0000, 0x4000, all), HV_SUCCESS, "RW host memory maps as RWX");
         assert_eq!(vm_map(rw, 0x10_0000, 0x4000, all), HV_BAD_ARGUMENT, "no overlap");
-        // SAFETY: an address inside the mapping above.
+        // SAFETY: [ptr] an address inside the mapping above.
         let off = unsafe { rw.cast::<u8>().add(0x1000) }.cast();
         assert_eq!(vm_map(off, 0x20_0000, 0x4000, all), HV_BAD_ARGUMENT, "16 KiB alignment");
 
@@ -2239,12 +2235,12 @@ mod tests {
         assert_eq!(vm_map(ro, 0x30_0000, 0x4000, rx), HV_BAD_ARGUMENT, "the vfork child's case");
         let _ = std::fs::remove_file(&path);
 
-        // SAFETY: unmapping a host range this test owns.
+        // SAFETY: [ffi] unmapping a host range this test owns.
         #[expect(clippy::disallowed_methods, reason = "a hole the test makes in its own mapping")]
         unsafe {
             libc::munmap(rw.cast::<u8>().add(0x4000).cast(), 0x4000)
         };
-        // SAFETY: an address inside the (shrunk) mapping above.
+        // SAFETY: [ptr] an address inside the (shrunk) mapping above.
         let gone = unsafe { rw.cast::<u8>().add(0x4000) }.cast();
         assert_eq!(
             vm_map(gone, 0x40_0000, 0x4000, all),
@@ -2298,15 +2294,15 @@ mod tests {
         }
         fn free(&mut self, _ipa: Ipa) {}
         fn read(&self, table: Ipa, index: u64) -> u64 {
-            // SAFETY: a descriptor of a table in the test's own memory.
+            // SAFETY: [ptr] a descriptor of a table in the test's own memory.
             unsafe { self.entry(table, index).read() }
         }
         fn write(&mut self, table: Ipa, index: u64, d: u64) {
-            // SAFETY: a descriptor of a table in the test's own memory.
+            // SAFETY: [ptr] a descriptor of a table in the test's own memory.
             unsafe { self.entry(table, index).write(d) }
         }
         fn clear(&mut self, table: Ipa) {
-            // SAFETY: a page of the test's own memory.
+            // SAFETY: [ptr] a page of the test's own memory.
             unsafe { std::ptr::write_bytes(self.entry(table, 0), 0, 512) };
         }
         fn barrier(&mut self) {}
@@ -2328,7 +2324,7 @@ mod tests {
         assert_eq!(vm_config_set_ipa_size(cfg, 40), HV_SUCCESS);
         assert_eq!(vm_create(cfg), HV_SUCCESS);
         let host = memory as u64;
-        // SAFETY: writing the test's own memory.
+        // SAFETY: [ptr] writing the test's own memory.
         unsafe {
             (host as *mut u32).write(0xd400_0001); // svc #0
             ((host + 4) as *mut u32).write(0x1400_0000); // b .
@@ -2436,7 +2432,7 @@ mod tests {
         let (host, id) = small_vm(0xd400_0042, memory);
         assert_eq!(vcpu_run(id), HV_SUCCESS);
         let before = broken();
-        // SAFETY: the test's own memory, replaced at the same address.
+        // SAFETY: [ffi] the test's own memory, replaced at the same address.
         let p = unsafe {
             libc::mmap(
                 (host + 0x8000) as *mut c_void,
@@ -2448,7 +2444,7 @@ mod tests {
             )
         };
         assert_eq!(p as u64, host + 0x8000);
-        // SAFETY: touching the new page, so it has an object of its own.
+        // SAFETY: [ptr] touching the new page, so it has an object of its own.
         unsafe { ((host + 0x8000) as *mut u8).write_volatile(1) };
         check_objects(vm().as_mut().unwrap(), None);
         assert!(broken() > before, "host memory behind stage 2 replaced");
@@ -2487,7 +2483,7 @@ mod tests {
             ) -> i32;
         }
         let (mut size, mut entry, mut alias) = (LEN, 0u32, 0u64);
-        // SAFETY: a share of the test's own memory, mapped a second time.
+        // SAFETY: [ffi] a share of the test's own memory, mapped a second time.
         unsafe {
             assert_eq!(
                 mach_make_memory_entry_64(

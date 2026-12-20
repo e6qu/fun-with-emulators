@@ -96,7 +96,7 @@ impl Ool {
         if count == 0 {
             return Vec::new();
         }
-        // SAFETY: the kernel placed `count` names at `address` (the
+        // SAFETY: [ffi] the kernel placed `count` names at `address` (the
         // caller's promise); copied out, the memory goes back.
         unsafe {
             let v = std::slice::from_raw_parts(address as *const Port, count).to_vec();
@@ -114,7 +114,7 @@ impl Ool {
         if count == 0 {
             return Vec::new();
         }
-        // SAFETY: the kernel placed `count` bytes at `address` (the
+        // SAFETY: [ffi] the kernel placed `count` bytes at `address` (the
         // caller's promise); copied out, the memory goes back.
         unsafe {
             let v = std::slice::from_raw_parts(address as *const u8, count).to_vec();
@@ -209,6 +209,6 @@ unsafe extern "C" {
 
 /// This task's own port.
 pub(crate) fn task() -> Port {
-    // SAFETY: reading the task port the runtime set up at startup.
+    // SAFETY: [ffi] reading the task port the runtime set up at startup.
     unsafe { mach_task_self_ }
 }

@@ -38,13 +38,12 @@ const AT_EMPTY_PATH: u64 = 0x1000;
 
 /// The host file system of the file open as `fd`: its id's two words.
 fn fsid_of(fd: i32) -> Option<[i32; 2]> {
-    // SAFETY: an all-zero `statfs` is a valid out-parameter.
-    let mut sf: libc::statfs = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
+    let mut sf: libc::statfs = crate::host::sys::zeroed();
+    // SAFETY: [ffi] an all-zero `statfs` is a valid out-parameter.
     if unsafe { libc::fstatfs(fd, &mut sf) } != 0 {
         return None;
     }
-    // SAFETY: `fsid_t` is two `i32`s, whose fields the libc crate keeps
+    // SAFETY: [ptr] `fsid_t` is two `i32`s, whose fields the libc crate keeps
     // private.
     Some(unsafe { std::mem::transmute::<libc::fsid_t, [i32; 2]>(sf.f_fsid) })
 }
@@ -64,7 +63,7 @@ fn path_of(_: [i32; 2], _: u64) -> Option<Vec<u8>> {
 #[cfg(target_os = "macos")]
 fn path_of(fsid: [i32; 2], ino: u64) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; libc::PATH_MAX as usize];
-    // SAFETY: a buffer of its length, and the identity read above.
+    // SAFETY: [ffi] a buffer of its length, and the identity read above.
     let n = unsafe { fsgetpath(buf.as_mut_ptr().cast(), buf.len(), &fsid, ino) };
     if n <= 0 {
         return None;
@@ -157,10 +156,9 @@ impl<P: Platform> Kernel<P> {
                 Ok(n) => n,
                 Err(e) => return err(e),
             };
-            // SAFETY: an all-zero `stat` is a valid out-parameter.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            let mut st: libc::stat = crate::host::sys::zeroed();
             let how = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
-            // SAFETY: the resolved directory and a NUL-terminated name.
+            // SAFETY: [ffi] the resolved directory and a NUL-terminated name.
             if unsafe {
                 libc::fstatat(std::os::fd::AsRawFd::as_raw_fd(&r.dir), name.as_ptr(), &mut st, how)
             } != 0
@@ -253,9 +251,8 @@ impl<P: Platform> Kernel<P> {
         // Any open descriptor names a mount; one fwe has no path for (the
         // host's `/dev/null` as standard input) holds no file a handle
         // names (`ESTALE`, once the handle is read).
-        // SAFETY: F_GETFD only queries the descriptor.
-        let open =
-            i64::from(mfd) == fcntl::AT_FDCWD || unsafe { libc::fcntl(mfd, libc::F_GETFD) } >= 0;
+        let open = i64::from(mfd) == fcntl::AT_FDCWD
+            || crate::host::sys::fcntl(mfd, libc::F_GETFD, 0) >= 0;
         let (fsid, anchor) = match anchor {
             Some((Some(fsid), anchor)) => (Some(fsid), anchor),
             _ if open => (None, Vec::new()),
@@ -394,14 +391,14 @@ fn identity_at(path: &[u8]) -> Option<([i32; 2], u64)> {
         Some(i) => &path[..i],
     };
     let dir = std::ffi::CString::new(dir).ok()?;
-    // SAFETY: all-zero `stat` and `statfs` are valid out-parameters.
+    // SAFETY: [ptr] all-zero `stat` and `statfs` are valid out-parameters.
     let (mut st, mut sf): (libc::stat, libc::statfs) = unsafe { std::mem::zeroed() };
-    // SAFETY: NUL-terminated paths and valid out-parameters.
+    // SAFETY: [ffi] NUL-terminated paths and valid out-parameters.
     if unsafe { libc::lstat(c.as_ptr(), &mut st) != 0 || libc::statfs(dir.as_ptr(), &mut sf) != 0 }
     {
         return None;
     }
-    // SAFETY: `fsid_t` is two `i32`s, whose fields the libc crate keeps
+    // SAFETY: [ptr] `fsid_t` is two `i32`s, whose fields the libc crate keeps
     // private.
     let fsid = unsafe { std::mem::transmute::<libc::fsid_t, [i32; 2]>(sf.f_fsid) };
     #[allow(clippy::unnecessary_cast)] // `st_ino`'s width differs by host

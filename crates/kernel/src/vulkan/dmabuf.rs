@@ -170,7 +170,7 @@ impl Writes {
 }
 
 fn slots(record: &Writes) -> &[Slot; SLOTS] {
-    // SAFETY: the page the record maps, while it lives, of plain words
+    // SAFETY: [shared] the page the record maps, while it lives, of plain words
     // every process holding the dma-buf shares.
     unsafe { &*(record.0.addr() as *const [Slot; SLOTS]) }
 }
@@ -426,7 +426,7 @@ pub(super) fn image_format(driver: &Driver, w: &[u64; MOST_ARGS]) -> Option<Resu
     // structures kept.
     let mut copies = Copies::default();
     let Ok(copy) = copies.structure(info, 40) else { return Some(Err(errno::EFAULT)) };
-    // SAFETY: `copy` is fwe's copy of the 40-byte structure.
+    // SAFETY: [ptr] `copy` is fwe's copy of the 40-byte structure.
     unsafe {
         let next = *copy.add(8).cast::<u64>();
         let Ok(chain) =
@@ -507,7 +507,7 @@ fn create_image(driver: &Driver, w: &[u64; MOST_ARGS]) -> Option<Result<u64, i32
                     return vk(ERROR_INITIALIZATION_FAILED);
                 }
             }
-            // SAFETY: the device's own Metal device, or null.
+            // SAFETY: [ffi] the device's own Metal device, or null.
             let align =
                 unsafe { metal::row_alignment(metal_device(driver, device), pixel) }.max(64);
             (0, (u64::from(width) * size).next_multiple_of(align))
@@ -518,7 +518,7 @@ fn create_image(driver: &Driver, w: &[u64; MOST_ARGS]) -> Option<Result<u64, i32
     }
     let mut copies = Copies::default();
     let Ok(copy) = copies.structure(info, 88) else { return Some(Err(errno::EFAULT)) };
-    // SAFETY: `copy` is fwe's copy of the 88-byte `VkImageCreateInfo`.
+    // SAFETY: [ptr] `copy` is fwe's copy of the 88-byte `VkImageCreateInfo`.
     unsafe {
         let next = *copy.add(8).cast::<u64>();
         let Ok(chain) = copies.chain(next, |t| {
@@ -572,8 +572,8 @@ fn metal_device(driver: &Driver, device: u64) -> metal::Id {
     // `VkExportMetalObjectsInfoEXT`.
     let mut dev = [u64::from(EXPORT_METAL_DEVICE_INFO), 0, 0];
     let info = [u64::from(EXPORT_METAL_OBJECTS_INFO), dev.as_mut_ptr() as u64];
-    // SAFETY: the driver's `vkExportMetalObjectsEXT`, given its device and
-    // structures of fwe's of the layouts it reads.
+    // SAFETY: [ffi] the driver's `vkExportMetalObjectsEXT`, given its device
+    // and structures of fwe's of the layouts it reads.
     unsafe {
         let f: unsafe extern "C" fn(u64, *const u64) = std::mem::transmute(f);
         f(device, info.as_ptr());
@@ -648,11 +648,11 @@ fn allocate(driver: &Driver, w: &[u64; MOST_ARGS]) -> Option<Result<u64, i32>> {
     };
     let textured = m.record.is_some()
         && m.map.clone().is_some_and(|map| {
-            // SAFETY: the mapping just made, page-aligned, whole pages, which
-            // the memory holds until the buffer is released ([`let_go`]).
+            // SAFETY: [ffi] the mapping just made, page-aligned, whole pages,
+            // which the memory holds until the buffer is released ([`let_go`]).
             m.buffer =
                 unsafe { metal::buffer_on(metal_device(driver, device), map.ptr(), need) } as usize;
-            // SAFETY: the buffer just made holds the image's rows.
+            // SAFETY: [ffi] the buffer just made holds the image's rows.
             m.texture = unsafe {
                 metal::texture_on(
                     m.buffer as metal::Id,
@@ -665,8 +665,8 @@ fn allocate(driver: &Driver, w: &[u64; MOST_ARGS]) -> Option<Result<u64, i32>> {
             } as usize;
             m.texture != 0
                 && driver.set_mtl_texture.is_some_and(|f| {
-                    // SAFETY: MoltenVK's function, given an image of its own not
-                    // bound yet and a texture of its device.
+                    // SAFETY: [ffi] MoltenVK's function, given an image of its
+                    // own not bound yet and a texture of its device.
                     unsafe { f(dedicated, m.texture as metal::Id) == result::SUCCESS }
                 })
         });
@@ -714,7 +714,7 @@ fn own_memory(driver: &Driver, device: u64, info: u64, out: u64) -> Result<u64, 
     };
     let mut copies = Copies::default();
     let copy = copies.structure(info, 32)?;
-    // SAFETY: `copy` is fwe's copy of the 32-byte `VkMemoryAllocateInfo`.
+    // SAFETY: [ptr] `copy` is fwe's copy of the 32-byte `VkMemoryAllocateInfo`.
     unsafe {
         let next = *copy.add(8).cast::<u64>();
         *copy.add(8).cast::<u64>() = copies.chain(next, |t| t == MEMORY_DEDICATED_ALLOCATE_INFO)?;
@@ -727,7 +727,7 @@ fn own_memory(driver: &Driver, device: u64, info: u64, out: u64) -> Result<u64, 
 /// descriptor, and its hold on fwe's mapping (which goes with the last
 /// submission that holds it).
 fn let_go(m: Memory) {
-    // SAFETY: objects fwe made and owns, not used again.
+    // SAFETY: [ffi] objects fwe made and owns, not used again.
     unsafe {
         metal::release(m.texture as metal::Id);
         metal::release(m.buffer as metal::Id);
@@ -959,7 +959,7 @@ pub(crate) fn import_sync(fd: i32, sync: i32) -> Result<(), i32> {
     let owed = Owed(Some(counted));
     // Waited for by a thread of its own, on fwe's own descriptor of it.
     let held = crate::fdtable::dup_reserved(sync)?;
-    // SAFETY: the descriptor just made, owned by the thread from now on.
+    // SAFETY: [ffi] the descriptor just made, owned by the thread from now on.
     let held = unsafe { std::os::fd::OwnedFd::from_raw_fd(held) };
     std::thread::Builder::new()
         .name("fwe-syncfile".into())

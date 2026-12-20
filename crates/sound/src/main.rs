@@ -39,8 +39,8 @@ fn run_anew(program: Option<std::path::PathBuf>) -> std::io::Error {
         .collect();
     let mut argv: Vec<*const libc::c_char> = args.iter().map(|a| a.as_ptr()).collect();
     argv.push(std::ptr::null());
-    // SAFETY: a NUL-terminated array of NUL-terminated strings that outlive
-    // the call.
+    // SAFETY: [ffi] a NUL-terminated array of NUL-terminated strings that
+    // outlive the call.
     unsafe { libc::execv(argv[0], argv.as_ptr()) };
     std::io::Error::last_os_error()
 }
@@ -59,7 +59,8 @@ fn main() {
             Some("--no-devices") => devices = false,
             Some(a) if a.starts_with("--lock-fd=") => {
                 match a["--lock-fd=".len()..].parse::<i32>() {
-                    // SAFETY: the descriptor fwe handed over, held from here on.
+                    // SAFETY: [ffi] the descriptor fwe handed over, held from
+                    // here on.
                     Ok(fd) if fd > 2 => lock = Some(unsafe { OwnedFd::from_raw_fd(fd) }),
                     _ => usage(),
                 }

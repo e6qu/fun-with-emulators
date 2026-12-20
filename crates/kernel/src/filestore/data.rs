@@ -113,7 +113,7 @@ pub fn make(hint: u64) -> Result<u64, i32> {
 /// descriptor, or the host's errno (`EEXIST` if it is there).
 fn create(object: u64, len: u64) -> Result<OwnedFd, crate::host::HostErrno> {
     let n = name(object);
-    // SAFETY: a NUL-terminated name. (No `O_CLOEXEC`: macOS 26 refuses
+    // SAFETY: [ffi] a NUL-terminated name. (No `O_CLOEXEC`: macOS 26 refuses
     // it; the descriptor is moved into fwe's range or closed by its owner.)
     let fd = unsafe {
         libc::shm_open(
@@ -125,12 +125,11 @@ fn create(object: u64, len: u64) -> Result<OwnedFd, crate::host::HostErrno> {
     if fd < 0 {
         return Err(crate::host::last_errno());
     }
-    // SAFETY: the descriptor just opened, owned from here on.
+    // SAFETY: [ffi] the descriptor just opened, owned from here on.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-    // SAFETY: a plain host call on the object just made.
-    if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } != 0 {
+    if crate::host::sys::ftruncate(fd.as_raw_fd(), len as libc::off_t) != 0 {
         let e = crate::host::last_errno();
-        // SAFETY: the name made above.
+        // SAFETY: [ffi] the name made above.
         unsafe { libc::shm_unlink(n.as_ptr()) };
         return Err(e);
     }
@@ -145,27 +144,25 @@ fn object(id: u64, k: u32, read_only: bool, make: bool) -> Result<Option<OwnedFd
     let flags = if read_only { libc::O_RDONLY } else { libc::O_RDWR };
     let n = name(object_id(id, k));
     loop {
-        // SAFETY: a NUL-terminated name.
+        // SAFETY: [ffi] a NUL-terminated name.
         let fd = unsafe { libc::shm_open(n.as_ptr(), flags, 0) };
         if fd >= 0 {
-            // SAFETY: the descriptor just opened, owned from here on.
+            // SAFETY: [ffi] the descriptor just opened, owned from here on.
             let fd = unsafe { OwnedFd::from_raw_fd(fd) };
             // Another process making it at once sizes it: waited for (and
             // sized here if it ended first, through a descriptor that
             // writes).
-            // SAFETY: zeroed bytes are a valid `stat`.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: a valid out-parameter.
-            if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0 && st.st_size != 0 {
+            let mut st: libc::stat = crate::host::sys::zeroed();
+            if crate::host::sys::fstat(fd.as_raw_fd(), &mut st) == 0 && st.st_size != 0 {
                 return Ok(Some(fd));
             }
             let writes = if read_only {
-                // SAFETY: a NUL-terminated name.
+                // SAFETY: [ffi] a NUL-terminated name.
                 let w = unsafe { libc::shm_open(n.as_ptr(), libc::O_RDWR, 0) };
                 if w < 0 {
                     return Err(last());
                 }
-                // SAFETY: the descriptor just opened, owned from here on.
+                // SAFETY: [ffi] the descriptor just opened, owned from here on.
                 Some(unsafe { OwnedFd::from_raw_fd(w) })
             } else {
                 None
@@ -203,7 +200,7 @@ pub fn remove(id: u64) {
     VIEWS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     // The extents were made in order: the first not there ends them.
     for k in 0.. {
-        // SAFETY: a NUL-terminated name of fwe's own object.
+        // SAFETY: [ffi] a NUL-terminated name of fwe's own object.
         if unsafe { libc::shm_unlink(name(object_id(id, k)).as_ptr()) } != 0 {
             break;
         }
@@ -472,8 +469,8 @@ pub fn each_read(
     mut f: impl FnMut(u64, Option<&[u8]>) -> Result<(), i32>,
 ) -> Result<(), i32> {
     each(id, off, len, false, |done, p, n| {
-        // SAFETY: `n` bytes of a view that lasts the call; other processes
-        // can write them meanwhile, as they can a file's page.
+        // SAFETY: [shared] `n` bytes of a view that lasts the call; other
+        // processes can write them meanwhile, as they can a file's page.
         f(done, p.map(|p| unsafe { std::slice::from_raw_parts(p, n as usize) }))
     })
 }
@@ -499,7 +496,7 @@ pub fn read(id: u64, off: u64, buf: &mut [u8]) -> Result<(), i32> {
 pub fn write(id: u64, off: u64, data: &[u8]) -> Result<(), i32> {
     each(id, off, data.len() as u64, true, |done, p, n| {
         let from = &data[done as usize..(done + n) as usize];
-        // SAFETY: `n` bytes of a view that lasts the call.
+        // SAFETY: [shared] `n` bytes of a view that lasts the call.
         unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), p.expect("made"), n as usize) };
         Ok(())
     })
@@ -516,7 +513,7 @@ pub fn zero(id: u64, start: u64, end: u64) -> Result<(), i32> {
         let (from, to) = (start + done, start + done + n);
         let first = from.next_multiple_of(PAGE).min(to);
         let past = (to / PAGE * PAGE).max(first);
-        // SAFETY: inside a view that lasts the call; whole pages of it
+        // SAFETY: [shared] inside a view that lasts the call; whole pages of it
         // given back, which no one uses as memory of their own.
         unsafe {
             let at = |o: u64| p.add((o - from) as usize);
@@ -545,10 +542,10 @@ pub(super) unsafe fn give_back(at: *mut libc::c_void, len: usize) {
     {
         /// `<sys/mman.h>`'s, which the libc crate does not have.
         const MADV_ZERO: libc::c_int = 11;
-        // SAFETY: whole pages of the caller's mapping, which no one uses.
+        // SAFETY: [ffi] whole pages of the caller's mapping, which no one uses.
         let zeroed = unsafe { libc::madvise(at, len, MADV_ZERO) };
         assert_eq!(zeroed, 0, "MADV_ZERO of fwe's own pages: {}", std::io::Error::last_os_error());
-        // SAFETY: as above.
+        // SAFETY: [ffi] as above.
         let reusable = unsafe { libc::madvise(at, len, libc::MADV_FREE_REUSABLE) };
         assert_eq!(
             reusable,
@@ -557,7 +554,7 @@ pub(super) unsafe fn give_back(at: *mut libc::c_void, len: usize) {
             std::io::Error::last_os_error()
         );
     }
-    // SAFETY: guaranteed by the caller.
+    // SAFETY: [ffi] guaranteed by the caller.
     #[cfg(not(target_os = "macos"))]
     unsafe {
         libc::madvise(at, len, libc::MADV_REMOVE);
@@ -619,13 +616,13 @@ mod tests {
         };
         let (first_map, last_map) = (map(&pieces[0].0, 0), map(&pieces[k as usize].0, far));
         let (first, last) = (first_map.addr() as *const u8, last_map.addr() as *const u8);
-        // SAFETY: inside the mappings just made.
+        // SAFETY: [shared] inside the mappings just made.
         unsafe {
             assert_eq!(std::slice::from_raw_parts(first.add(5), 5), b"hello");
             assert_eq!(std::slice::from_raw_parts(last.add((far % PAGE) as usize), 3), b"far");
         }
         zero(id, 6, 3 * PAGE).unwrap();
-        // SAFETY: as above.
+        // SAFETY: [shared] as above.
         assert_eq!(unsafe { std::slice::from_raw_parts(first.add(5), 5) }, b"h\0\0\0\0");
         drop((first_map, last_map));
         drop(pieces);
@@ -649,10 +646,8 @@ mod tests {
         assert!(whole(id, (64 << 20) + 1, true).unwrap().is_none());
         let p = pieces(id, 60 << 20, 8 << 20, false).unwrap();
         let size = |fd: &OwnedFd| {
-            // SAFETY: zeroed bytes are a valid `stat`, which fstat fills.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: as above.
-            assert_eq!(unsafe { libc::fstat(fd.as_raw_fd(), &mut st) }, 0);
+            let mut st: libc::stat = crate::host::sys::zeroed();
+            assert_eq!(crate::host::sys::fstat(fd.as_raw_fd(), &mut st), 0);
             st.st_size as u64
         };
         assert_eq!(
@@ -674,7 +669,8 @@ mod tests {
             const TASK_VM_INFO: libc::task_flavor_t = 22;
             let mut info = [0u64; 64];
             let mut n = (std::mem::size_of_val(&info) / 4) as libc::mach_msg_type_number_t;
-            // SAFETY: a valid out-buffer of `n` 32-bit words, for this task.
+            // SAFETY: [ffi] a valid out-buffer of `n` 32-bit words, for this
+            // task.
             let r = unsafe {
                 #[allow(deprecated)]
                 libc::task_info(

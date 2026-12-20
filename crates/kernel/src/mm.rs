@@ -431,8 +431,8 @@ pub fn dont_dump(addr: u64) -> bool {
 fn zero_guest(start: u64, len: u64) {
     let host = crate::uaccess::g2h(start);
     let prot = region_prot(host);
-    // SAFETY: guest memory, made writable for the zeroing and given back
-    // its protection.
+    // SAFETY: [guest] guest memory, made writable for the zeroing and given
+    // back its protection.
     unsafe {
         let p = host as *mut libc::c_void;
         if prot & libc::PROT_WRITE == 0 {
@@ -497,7 +497,7 @@ pub fn forked_child() {
         lock_ranges().wipe_on_fork.iter().map(|(&a, &e)| (a, e - a)).collect();
     for (addr, len) in ranges {
         let prot = region_prot(addr);
-        // SAFETY: memory of the process's own that it mapped, made
+        // SAFETY: [ffi] memory of the process's own that it mapped, made
         // writable for the zeroing and given back its protection.
         unsafe {
             let p = addr as *mut libc::c_void;
@@ -550,8 +550,7 @@ pub fn host_page_size() -> u64 {
     if size != 0 {
         return size;
     }
-    // SAFETY: sysconf only reads a system value.
-    let size = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(4096) as u64;
+    let size = crate::host::sys::sysconf(libc::_SC_PAGESIZE).max(4096) as u64;
     SIZE.store(size, std::sync::atomic::Ordering::Relaxed);
     size
 }
@@ -592,7 +591,7 @@ pub fn release_guest_memory() {
     };
     crate::maps::clear();
     for (start, end) in ranges {
-        // SAFETY: only guest memory is tracked, and the old program is
+        // SAFETY: [guest] only guest memory is tracked, and the old program is
         // discarded; fwe runs on its own stacks.
         unsafe { crate::room::unmap(start, end - start) };
     }
@@ -676,14 +675,13 @@ pub(crate) fn regions_of(pid: i32, start: u64, end: u64) -> Vec<(u64, u64, u64, 
     const _: () =
         assert!(size_of::<RegionInfo>() == 96 && std::mem::offset_of!(RegionInfo, address) == 80);
     const PROC_PIDREGIONINFO: libc::c_int = 7;
-    // SAFETY: plain host call.
-    let page = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(4096) as u64;
+    let page = crate::host::sys::sysconf(libc::_SC_PAGESIZE).max(4096) as u64;
     let mut out = Vec::new();
     let mut at = start;
     while at < end {
         let mut r = RegionInfo::default();
         let size = std::mem::size_of::<RegionInfo>() as libc::c_int;
-        // SAFETY: a valid out-buffer of `size` bytes.
+        // SAFETY: [ffi] a valid out-buffer of `size` bytes.
         let n = unsafe {
             libc::proc_pidinfo(
                 pid,
@@ -843,15 +841,14 @@ impl MapsView {
 /// How many bytes of guest memory `[start, end)` are in memory, by the
 /// host's pages.
 pub(crate) fn resident(start: u64, end: u64) -> u64 {
-    // SAFETY: plain host call.
-    let page = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(4096) as u64;
+    let page = crate::host::sys::sysconf(libc::_SC_PAGESIZE).max(4096) as u64;
     let mut total = 0;
     let mut at = start;
     while at < end {
         let host = crate::uaccess::g2h(at) & !(page - 1);
         let next = ((at & !(page - 1)) + page).min(end);
         let mut byte = 0u8;
-        // SAFETY: one byte of residency for one host page; a page not
+        // SAFETY: [ffi] one byte of residency for one host page; a page not
         // mapped fails, and nothing else changes.
         let ok = unsafe {
             libc::mincore(host as *mut libc::c_void, page as usize, (&mut byte as *mut u8).cast())
@@ -901,7 +898,7 @@ impl Brk {
 
 /// Map anonymous memory at a fixed address, replacing what is there.
 fn map_fixed_anon(addr: u64, len: u64, prot: libc::c_int) -> bool {
-    // SAFETY: callers only pass ranges owned by the guest.
+    // SAFETY: [guest] callers only pass ranges owned by the guest.
     let p = unsafe {
         libc::mmap(
             addr as *mut libc::c_void,
@@ -1035,12 +1032,11 @@ fn host_any_mapped(host: u64, len: u64) -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        // SAFETY: plain host call.
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
+        let page = crate::host::sys::sysconf(libc::_SC_PAGESIZE).max(4096) as u64;
         let mut at = host & !(page - 1);
         let mut byte = 0u8;
         while at < host.saturating_add(len) {
-            // SAFETY: one byte of residency for one page.
+            // SAFETY: [ffi] one byte of residency for one page.
             if unsafe {
                 libc::mincore(at as *mut libc::c_void, page as usize, (&mut byte as *mut u8).cast())
             } == 0
@@ -1083,14 +1079,13 @@ pub(crate) fn host_mapped(host: u64, len: u64) -> bool {
 /// fails with `ENOMEM` for a hole, and has no other effect.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn host_mapped(host: u64, len: u64) -> bool {
-    // SAFETY: plain host call.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
+    let page = crate::host::sys::sysconf(libc::_SC_PAGESIZE).max(4096) as u64;
     let mut vec = [0u8; 4096];
     let end = host.saturating_add(len);
     let mut at = host & !(page - 1);
     while at < end {
         let n = (end - at).min(vec.len() as u64 * page);
-        // SAFETY: `vec` has room for one byte per page of `n` bytes.
+        // SAFETY: [ffi] `vec` has room for one byte per page of `n` bytes.
         if unsafe { libc::mincore(at as *mut libc::c_void, n as usize, vec.as_mut_ptr().cast()) }
             != 0
         {
@@ -1122,7 +1117,7 @@ pub(crate) struct Discard {
 #[cfg(not(target_os = "macos"))]
 fn dontneed(pieces: impl IntoIterator<Item = Discard>) -> i64 {
     for d in pieces {
-        // SAFETY: advisory call on guest memory.
+        // SAFETY: [guest] advisory call on guest memory.
         let r = ret(unsafe {
             libc::madvise(d.host as *mut libc::c_void, d.len as usize, libc::MADV_DONTNEED)
         });
@@ -1243,7 +1238,7 @@ pub mod region {
 
     /// One query for `flavor` at `addr`, into a `T`-shaped info record.
     fn query_flavor<T: Default>(addr: u64, flavor: c_int) -> Option<(u64, u64, T)> {
-        // SAFETY: this task's own port.
+        // SAFETY: [ffi] this task's own port.
         query_flavor_in(unsafe { mach_task_self_ }, addr, flavor)
     }
 
@@ -1258,7 +1253,7 @@ pub mod region {
         let mut info = T::default();
         let mut count = (size_of::<T>() / size_of::<c_int>()) as u32;
         let mut name: libc::mach_port_t = 0;
-        // SAFETY: querying a task's address space with valid
+        // SAFETY: [ffi] querying a task's address space with valid
         // out-parameters; `count` bounds what the kernel writes into `info`.
         let kr = unsafe {
             mach_vm_region(
@@ -1283,7 +1278,7 @@ pub mod region {
         let mut depth: c_uint = 0;
         let mut info = ShortInfo::default();
         let mut count = (size_of::<ShortInfo>() / size_of::<c_int>()) as u32;
-        // SAFETY: querying a task's address space with valid
+        // SAFETY: [ffi] querying a task's address space with valid
         // out-parameters; `count` bounds what the kernel writes into `info`.
         let kr = unsafe {
             mach_vm_region_recurse(
@@ -1398,8 +1393,8 @@ pub mod region {
     /// (`share`) or give it a copy, as `MAP_PRIVATE` memory normally is.
     pub fn set_shared_on_fork(start: u64, len: u64, share: bool) {
         let how = if share { VM_INHERIT_SHARE } else { VM_INHERIT_COPY };
-        // SAFETY: changes only what a later fork does with this task's own
-        // memory; the mapping itself is untouched.
+        // SAFETY: [ffi] changes only what a later fork does with this task's
+        // own memory; the mapping itself is untouched.
         unsafe { minherit(start as *mut libc::c_void, len as usize, how as c_int) };
     }
 
@@ -1447,7 +1442,7 @@ pub mod region {
             if query(from).is_some_and(|r| r.private) { VM_INHERIT_COPY } else { VM_INHERIT_SHARE };
         let mut at = to;
         let (mut cur, mut max) = (0, 0);
-        // SAFETY: this task's own memory, a range the caller owns at both
+        // SAFETY: [ffi] this task's own memory, a range the caller owns at both
         // ends; the protections come back through valid out-parameters.
         let kr = unsafe {
             mach_vm_remap(
@@ -1474,7 +1469,7 @@ pub mod region {
     }
 
     pub fn query(addr: u64) -> Option<Region> {
-        // SAFETY: this task's own port.
+        // SAFETY: [ffi] this task's own port.
         let (start, size, info) = short_in(unsafe { mach_task_self_ }, addr)?;
         Some(Region {
             start,
@@ -1500,7 +1495,7 @@ pub mod region {
             if s >= end {
                 break;
             }
-            // SAFETY: this task's own port.
+            // SAFETY: [ffi] this task's own port.
             let file_backed = short_in(unsafe { mach_task_self_ }, s)
                 .is_some_and(|(s2, _, i)| s2 == s && i.external_pager != 0);
             out.push(Object {
@@ -1541,7 +1536,7 @@ mod tests {
     use super::*;
 
     fn map(len: usize, prot: libc::c_int, flags: libc::c_int) -> u64 {
-        // SAFETY: a fresh anonymous mapping for the test.
+        // SAFETY: [ffi] a fresh anonymous mapping for the test.
         let p =
             unsafe { libc::mmap(std::ptr::null_mut(), len, prot, flags | libc::MAP_ANON, -1, 0) };
         assert_ne!(p, libc::MAP_FAILED);
@@ -1551,7 +1546,7 @@ mod tests {
     /// Let go of a test's own mapping, which the host placed.
     fn unmap(at: u64, len: usize) {
         #[expect(clippy::disallowed_methods, reason = "a test's own, host-placed mapping")]
-        // SAFETY: the test's own mapping, which nothing uses after.
+        // SAFETY: [ffi] the test's own mapping, which nothing uses after.
         unsafe {
             libc::munmap(at as *mut libc::c_void, len)
         };
@@ -1570,7 +1565,7 @@ mod tests {
         f.set_len(3 * page as u64).expect("sized");
         use std::os::fd::AsRawFd;
         let mapped = |offset: usize, len: usize| {
-            // SAFETY: a fresh shared mapping of the test's own file.
+            // SAFETY: [shared] a fresh shared mapping of the test's own file.
             let p = unsafe {
                 libc::mmap(
                     std::ptr::null_mut(),
@@ -1582,7 +1577,7 @@ mod tests {
                 )
             };
             assert_ne!(p, libc::MAP_FAILED);
-            // SAFETY: the mapping just made; touched so it has an object.
+            // SAFETY: [ptr] the mapping just made; touched so it has an object.
             unsafe { (p as *mut u8).write_volatile(1) };
             p as u64
         };
@@ -1612,13 +1607,13 @@ mod tests {
         unsafe extern "C" {
             static mach_task_self_: libc::mach_port_t;
         }
-        // SAFETY: this task's own port.
+        // SAFETY: [ffi] this task's own port.
         let task = unsafe { mach_task_self_ };
         assert_eq!(region::tags_of(task, at, LEN), vec![(at, at + LEN, crate::room::PLACE_TAG)]);
         let r = region::query(at).expect("held");
         assert_eq!((r.start, r.size, r.protection, r.max_protection), (at, LEN, 0, 0), "{r:?}");
         assert!(crate::mm::map_fixed_anon(at, page, libc::PROT_READ | libc::PROT_WRITE));
-        // SAFETY: the page just mapped readable and writable.
+        // SAFETY: [ptr] the page just mapped readable and writable.
         unsafe { (at as *mut u8).write_volatile(1) };
         let rest = region::query(at + page).expect("held");
         assert_eq!((rest.start, rest.size, rest.max_protection), (at + page, LEN - page, 0));
@@ -1631,7 +1626,7 @@ mod tests {
     fn a_region_tells_its_tag_and_pager() {
         let page = host_page_size() as usize;
         const TAG: libc::c_int = 250;
-        // SAFETY: a fresh anonymous mapping, tagged (`VM_MAKE_TAG`).
+        // SAFETY: [ffi] a fresh anonymous mapping, tagged (`VM_MAKE_TAG`).
         let tagged = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -1647,7 +1642,7 @@ mod tests {
         unsafe extern "C" {
             static mach_task_self_: libc::mach_port_t;
         }
-        // SAFETY: this task's own port.
+        // SAFETY: [ffi] this task's own port.
         let task = unsafe { mach_task_self_ };
         assert_eq!(
             region::tags_of(task, tagged, 2 * page as u64),
@@ -1657,7 +1652,7 @@ mod tests {
         assert!(r.private_anonymous() && r.max_protection & libc::PROT_WRITE != 0, "{r:?}");
         let exe = std::fs::File::open(std::env::current_exe().expect("exe")).expect("opened");
         use std::os::fd::AsRawFd;
-        // SAFETY: a fresh read-only mapping of the test's own executable.
+        // SAFETY: [ffi] a fresh read-only mapping of the test's own executable.
         let file = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -1669,7 +1664,7 @@ mod tests {
             )
         };
         assert_ne!(file, libc::MAP_FAILED);
-        // SAFETY: the mapping just made, touched so its pager is there.
+        // SAFETY: [ptr] the mapping just made, touched so its pager is there.
         let _ = unsafe { (file as *const u8).read_volatile() };
         let r = region::query(file as u64).expect("mapped");
         assert!(r.private() && !r.private_anonymous(), "{r:?}");
@@ -1768,10 +1763,10 @@ mod tests {
         let ranges = [(private, len as u64), (shared, len as u64)];
         assert_eq!(region::private_parts(&ranges), vec![(private, len as u64)]);
         let child_writes = |value: u8| {
-            // SAFETY: the child only writes into the mapping and exits.
+            // SAFETY: [ffi] the child only writes into the mapping and exits.
             let pid = unsafe { libc::fork() };
             if pid == 0 {
-                // SAFETY: as above.
+                // SAFETY: [ffi] as above.
                 unsafe {
                     (private as *mut u8).write(value);
                     libc::_exit(0)
@@ -1779,9 +1774,9 @@ mod tests {
             }
             assert!(pid > 0);
             let mut status = 0;
-            // SAFETY: reaping the child just made.
+            // SAFETY: [ffi] reaping the child just made.
             unsafe { libc::waitpid(pid, &mut status, 0) };
-            // SAFETY: reading inside the mapping.
+            // SAFETY: [ptr] reading inside the mapping.
             unsafe { (private as *const u8).read() }
         };
         region::set_shared_on_fork(private, len as u64, true);
@@ -1799,7 +1794,7 @@ mod tests {
         let private = map(len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE);
         let shared = map(len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED);
         let none = map(len, libc::PROT_NONE, libc::MAP_PRIVATE);
-        // SAFETY: writing inside the mappings just made.
+        // SAFETY: [ptr] writing inside the mappings just made.
         unsafe {
             (private as *mut u8).write(0xaa);
             (shared as *mut u8).write(0xbb);
@@ -1808,7 +1803,7 @@ mod tests {
         let pieces = [(private, Some(rw)), (shared, None), (none, Some(libc::PROT_NONE))]
             .map(|(host, fresh)| Discard { host, len: len as u64, fresh });
         assert_eq!(dontneed(pieces), 0);
-        // SAFETY: reading inside the mappings.
+        // SAFETY: [ptr] reading inside the mappings.
         unsafe {
             assert_eq!((private as *const u8).read(), 0);
             assert_eq!((shared as *const u8).read(), 0xbb);
@@ -1846,10 +1841,8 @@ fn exec_file_ranges(fd: i32, file: Option<crate::prepcache::FileId>) -> Option<E
 
 /// [`exec_file_ranges`], read from the file.
 fn parse_exec_ranges(fd: i32) -> Option<ExecFile> {
-    // SAFETY: zeroing a stat value, which is plain data.
-    let mut st: libc::stat = unsafe { core::mem::zeroed() };
-    // SAFETY: fstat on a borrowed fd, writing into the stat just created.
-    let fstat_ok = unsafe { libc::fstat(fd, &mut st) } == 0;
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    let fstat_ok = crate::host::sys::fstat(fd, &mut st) == 0;
     if !fstat_ok || st.st_mode & libc::S_IFMT != libc::S_IFREG {
         return None;
     }
@@ -1862,7 +1855,8 @@ fn parse_exec_ranges(fd: i32) -> Option<ExecFile> {
     // reserved by the host's allocator, right beside the code, where the
     // rewrite's stubs need to be placed.
     let map = crate::hostmap::HostMap::file(fd, 0, size, libc::PROT_READ, false).ok()?;
-    // SAFETY: a private copy of the file, read-only, which nothing writes.
+    // SAFETY: [ptr] a private copy of the file, read-only, which nothing
+    // writes.
     let data = unsafe { map.bytes() };
     fwe_elf::Elf::parse(data)
         .ok()
@@ -1933,8 +1927,8 @@ fn copy_views(addr: u64, len: u64) {
         if prot & mman::PROT_WRITE == 0 || own_copy(s, e - s).is_err() {
             continue;
         }
-        // SAFETY: the pages just copied, guest memory; their protections as
-        // the guest set them.
+        // SAFETY: [guest] the pages just copied, guest memory; their
+        // protections as the guest set them.
         unsafe { libc::mprotect(s as *mut libc::c_void, (e - s) as usize, final_prot(prot)) };
         remove_range(&mut lock_ranges().file_views, s, e - s);
     }
@@ -1951,13 +1945,13 @@ pub fn own_all_views() -> Result<(), i32> {
     let views: Vec<(u64, u64)> = lock_ranges().file_views.iter().map(|(&s, &e)| (s, e)).collect();
     for (s, e) in views {
         // Readable to be copied, whatever the guest made it.
-        // SAFETY: guest memory of a file view, made readable.
+        // SAFETY: [guest] guest memory of a file view, made readable.
         unsafe { libc::mprotect(s as *mut libc::c_void, (e - s) as usize, libc::PROT_READ) };
         own_copy(s, e - s).map_err(|r| -r as i32)?;
         let guest = crate::uaccess::guest_of(s);
         for p in crate::maps::record().areas_in(guest, guest + (e - s)) {
             let (ps, pe) = (p.start.max(guest), p.end.min(guest + (e - s)));
-            // SAFETY: the pages just copied, guest memory; their
+            // SAFETY: [guest] the pages just copied, guest memory; their
             // protections as the guest set them.
             unsafe {
                 libc::mprotect(
@@ -1976,8 +1970,8 @@ pub fn own_all_views() -> Result<(), i32> {
 /// private copy of what it shows now, readable (the caller then sets its
 /// protections).
 fn own_copy(addr: u64, len: u64) -> Result<(), i64> {
-    // SAFETY: guest memory of a readable mapping, copied out, then replaced
-    // at the same place by fresh memory the copy is written back into.
+    // SAFETY: [guest] guest memory of a readable mapping, copied out, then
+    // replaced at the same place by fresh memory the copy is written back into.
     unsafe {
         let data = std::slice::from_raw_parts(addr as *const u8, len as usize).to_vec();
         let p = libc::mmap(
@@ -2116,8 +2110,7 @@ impl<P: Platform> Kernel<P> {
             }
             // (A guest's call never names fwe's own descriptors, which its
             // System V segments are mapped through.)
-            // SAFETY: F_GETFD only queries the descriptor.
-            if unsafe { libc::fcntl(fd as i32, libc::F_GETFD) } < 0 {
+            if crate::host::sys::fcntl(fd as i32, libc::F_GETFD, 0) < 0 {
                 return err(errno::EBADF);
             }
             // Huge pages are a hugetlbfs file's, which no file here is.
@@ -2257,11 +2250,10 @@ impl<P: Platform> Kernel<P> {
         };
         // A shared mapping of a file open only for reading cannot be made
         // writable later.
-        // SAFETY: F_GETFL only queries the descriptor.
         let nowrite = flags & mman::MAP_ANONYMOUS == 0
             && flags & mman::MAP_TYPE != mman::MAP_PRIVATE
             && (sealed
-                || unsafe { libc::fcntl(fd as i32, libc::F_GETFL) } & libc::O_ACCMODE
+                || crate::host::sys::fcntl(fd as i32, libc::F_GETFL, 0) & libc::O_ACCMODE
                     == libc::O_RDONLY);
         // `/dev/zero` maps new memory, shared between the processes that
         // share the mapping (the host has no mapping of the device).
@@ -2281,7 +2273,7 @@ impl<P: Platform> Kernel<P> {
             match &st {
                 Some(st) if st.st_nlink == 0 || object => {
                     match crate::fdtable::dup_reserved(held_fd) {
-                        // SAFETY: a descriptor just made, owned here.
+                        // SAFETY: [ffi] a descriptor just made, owned here.
                         Ok(d) => Ok(Some(crate::maps::HeldFile(std::sync::Arc::new(unsafe {
                             <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(d)
                         })))),
@@ -2341,12 +2333,13 @@ impl<P: Platform> Kernel<P> {
             }
             Some(st) => {
                 let path = self.fs_opt().map_or_else(Vec::new, |f| f.fd_target(fd as i32));
+                let open = crate::fdmarks::open_file(fd as i32);
                 let mut record = crate::maps::record();
                 let mut locked = false;
                 for ((from, plen), held) in pieces.into_iter().zip(held) {
                     let object = crate::maps::Object {
                         held,
-                        ..crate::maps::Object::file(path.clone(), &st, from)
+                        ..crate::maps::Object::file(path.clone(), &st, open, from)
                     };
                     let at = r as u64 + (from - offset);
                     locked = record.mapped(at, plen, prot, shared, Some(object));
@@ -2730,7 +2723,7 @@ impl<P: Platform> Kernel<P> {
             let end = addr.saturating_add(self.page_up(len));
             let guards = pieces_of(&lock_ranges().guard, addr, end);
             for (s, e) in guards {
-                // SAFETY: guest memory the guest made guard pages of.
+                // SAFETY: [guest] guest memory the guest made guard pages of.
                 unsafe {
                     libc::mprotect(
                         crate::uaccess::g2h(s) as *mut libc::c_void,
@@ -3028,7 +3021,7 @@ fn wire(start: u64, len: u64, on: bool) -> bool {
             continue;
         }
         let host = crate::uaccess::g2h(s) as *const libc::c_void;
-        // SAFETY: guest memory, mapped; wiring changes no contents.
+        // SAFETY: [guest] guest memory, mapped; wiring changes no contents.
         let r = unsafe {
             if on { libc::mlock(host, n as usize) } else { libc::munlock(host, n as usize) }
         };
@@ -3366,8 +3359,8 @@ impl<P: Platform> Kernel<P> {
             && !anonymous
             && hflags & libc::MAP_SHARED != 0
             && self.platform.translates_jit()
-            // SAFETY: F_GETFL only queries the descriptor.
-            && unsafe { libc::fcntl(fd as i32, libc::F_GETFL) } & libc::O_ACCMODE == libc::O_RDWR;
+            && crate::host::sys::fcntl(fd as i32, libc::F_GETFL, 0) & libc::O_ACCMODE
+                == libc::O_RDWR;
         // It, and memory mapped writable and executable (a JIT's), runs by
         // translation: never prepared, its words as the program wrote them.
         // So does code mapped in an address space other processes share
@@ -3434,8 +3427,9 @@ impl<P: Platform> Kernel<P> {
         }
         let mut retried = false;
         let guest = 'map: loop {
-            // SAFETY: guest-requested mapping. MAP_FIXED can replace guest memory,
-            // which is the guest's own business, exactly as on Linux.
+            // SAFETY: [guest] guest-requested mapping. MAP_FIXED can replace
+            // guest memory, which is the guest's own business, exactly as on
+            // Linux.
             let p = unsafe {
                 libc::mmap(
                     haddr as *mut libc::c_void,
@@ -3452,7 +3446,8 @@ impl<P: Platform> Kernel<P> {
                     // The range chosen for it goes back to the backend.
                     self.platform.release_host(haddr, self.page_up(len));
                 } else if retried || placed_roomy {
-                    // SAFETY: the place reserved for it, not otherwise used.
+                    // SAFETY: [ptr] the place reserved for it, not otherwise
+                    // used.
                     unsafe { crate::room::unmap(haddr, len) };
                 }
                 return e;
@@ -3511,7 +3506,8 @@ impl<P: Platform> Kernel<P> {
             if mapped == Ok(true) {
                 self.tracer.note(&format!("code at {p:#x}+{image_len:#x} from its prepared image"));
                 if image_len < self.page_up(len) {
-                    // SAFETY: the mapping's pages past the image, just made.
+                    // SAFETY: [ffi] the mapping's pages past the image, just
+                    // made.
                     unsafe {
                         libc::mprotect(
                             (p + image_len) as *mut libc::c_void,
@@ -3589,7 +3585,8 @@ impl<P: Platform> Kernel<P> {
                 if let Some(key) = &image {
                     self.platform.keep_image(key, p, image_len);
                 }
-                // SAFETY: changing protections of the mapping just created.
+                // SAFETY: [ffi] changing protections of the mapping just
+                // created.
                 if unsafe { libc::mprotect(p as *mut libc::c_void, len as usize, final_prot(prot)) }
                     != 0
                 {
@@ -3616,7 +3613,7 @@ impl<P: Platform> Kernel<P> {
         if self.platform.release_host(addr, self.page_up(len)) {
             return 0;
         }
-        // SAFETY: unmapping guest memory, at the guest's request or a
+        // SAFETY: [guest] unmapping guest memory, at the guest's request or a
         // mapping fwe just made for it: whole guest pages.
         ret(unsafe { crate::room::unmap(addr, self.page_up(len)) })
     }
@@ -3668,7 +3665,7 @@ impl<P: Platform> Kernel<P> {
     fn roomy_place(len: u64) -> Option<u64> {
         const ROOM: u64 = 64 << 20;
         let at = Self::aligned_place(MMAP_HINT, len + 2 * ROOM, host_page_size())?;
-        // SAFETY: the head and tail of the place just reserved, let go.
+        // SAFETY: [ptr] the head and tail of the place just reserved, let go.
         unsafe {
             crate::room::unmap(at, ROOM);
             crate::room::unmap(at + ROOM + len, ROOM);
@@ -3688,8 +3685,8 @@ impl<P: Platform> Kernel<P> {
         }
         let slack = align.saturating_sub(host_page_size());
         let whole = len.checked_add(slack)?;
-        // SAFETY: a fresh inaccessible mapping of fwe's; what lies outside
-        // the aligned place is let go.
+        // SAFETY: [ffi] a fresh inaccessible mapping of fwe's; what lies
+        // outside the aligned place is let go.
         unsafe {
             let p = libc::mmap(
                 hint as *mut libc::c_void,
@@ -3782,8 +3779,8 @@ impl<P: Platform> Kernel<P> {
         for (s, e) in views.iter().copied().chain([(end, end)]) {
             for (from, to, p) in [(at, s, host), (s, e, host & !libc::PROT_WRITE)] {
                 if r == 0 && to > from {
-                    // SAFETY: guest-requested protection change of guest
-                    // memory, a piece of the range asked for.
+                    // SAFETY: [guest] guest-requested protection change of
+                    // guest memory, a piece of the range asked for.
                     r = ret(unsafe {
                         libc::mprotect(from as *mut libc::c_void, (to - from) as usize, p)
                     });
@@ -3887,8 +3884,8 @@ impl<P: Platform> Kernel<P> {
         if own_copy(page, self.page_size).is_err() {
             return None;
         }
-        // SAFETY: the page just copied, guest memory; its protections as the
-        // guest set them.
+        // SAFETY: [guest] the page just copied, guest memory; its protections
+        // as the guest set them.
         unsafe {
             libc::mprotect(
                 page as *mut libc::c_void,
@@ -3928,8 +3925,8 @@ impl<P: Platform> Kernel<P> {
             hole |= p.start > at;
             at = p.end;
             let host = crate::uaccess::g2h(p.start);
-            // SAFETY: syncing guest memory at the guest's request, a range
-            // that is mapped.
+            // SAFETY: [guest] syncing guest memory at the guest's request, a
+            // range that is mapped.
             let r = ret(unsafe {
                 libc::msync(host as *mut libc::c_void, (p.end - p.start) as usize, flags)
             });
@@ -4178,7 +4175,7 @@ impl<P: Platform> Kernel<P> {
                     }
                 }
                 add_range(&mut lock_ranges().guard, addr, len);
-                // SAFETY: guest memory the guest makes guard pages of.
+                // SAFETY: [guest] guest memory the guest makes guard pages of.
                 ret(unsafe {
                     libc::mprotect(host as *mut libc::c_void, len as usize, libc::PROT_NONE)
                 })
@@ -4196,14 +4193,15 @@ impl<P: Platform> Kernel<P> {
                 0
             }
             mman::MADV_FREE => {
-                // SAFETY: advisory call on guest memory.
+                // SAFETY: [guest] advisory call on guest memory.
                 unsafe { libc::madvise(host as *mut libc::c_void, len as usize, libc::MADV_FREE) };
                 0
             }
             mman::MADV_NORMAL | mman::MADV_RANDOM | mman::MADV_SEQUENTIAL | mman::MADV_WILLNEED => {
                 // Hints, which Linux takes for any mapped memory (the host
                 // refuses some, for memory it cannot read).
-                // SAFETY: advisory call on guest memory; values match the host's.
+                // SAFETY: [guest] advisory call on guest memory; values match
+                // the host's.
                 unsafe {
                     libc::madvise(host as *mut libc::c_void, len as usize, advice as libc::c_int)
                 };
@@ -4211,7 +4209,7 @@ impl<P: Platform> Kernel<P> {
             }
             // The pages fail, as memory that broke does.
             mman::MADV_HWPOISON => {
-                // SAFETY: guest memory the guest asked to poison.
+                // SAFETY: [guest] guest memory the guest asked to poison.
                 unsafe { libc::mprotect(host as *mut libc::c_void, len as usize, libc::PROT_NONE) };
                 add_range(&mut lock_ranges().poisoned, addr, len);
                 0
@@ -4350,7 +4348,8 @@ impl<P: Platform> Kernel<P> {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = last;
-            // SAFETY: the guest's own memory, as it asks; the host is Linux.
+            // SAFETY: [guest] the guest's own memory, as it asks; the host is
+            // Linux.
             let r = unsafe {
                 libc::mremap(
                     host as *mut libc::c_void,
@@ -4425,7 +4424,7 @@ impl<P: Platform> Kernel<P> {
                 || extra > 0 && !self.grow_at(dest + old_len, extra, &area, host + (end - old))
             {
                 if !fixed {
-                    // SAFETY: the reservation made above, nothing else.
+                    // SAFETY: [ptr] the reservation made above, nothing else.
                     unsafe { crate::room::unmap(dest, new_len) };
                 }
                 return err(errno::ENOMEM);
@@ -4466,7 +4465,7 @@ impl<P: Platform> Kernel<P> {
         let prot = host_prot(area.prot);
         let share = if area.shared { libc::MAP_SHARED } else { libc::MAP_PRIVATE };
         if !matches!(area.object.name, crate::maps::Name::Path(_) | crate::maps::Name::Exe) {
-            // SAFETY: a fixed mapping over a range the caller found free.
+            // SAFETY: [ffi] a fixed mapping over a range the caller found free.
             let p = unsafe {
                 libc::mmap(
                     at as *mut libc::c_void,
@@ -4495,7 +4494,7 @@ impl<P: Platform> Kernel<P> {
         };
         parts.iter().all(|(fd, from, to)| {
             let here = at + (from - area.object.offset);
-            // SAFETY: a fixed mapping over a range the caller found free,
+            // SAFETY: [ffi] a fixed mapping over a range the caller found free,
             // of a descriptor closed when it drops, the mapping keeping
             // the file.
             let p = unsafe {
@@ -4519,13 +4518,12 @@ impl<P: Platform> Kernel<P> {
 /// multiple of the host's page (the VM's guest pages are smaller): the
 /// object is mapped from the host page holding it.
 pub fn copy_object(fd: i32, offset: u64, at: u64, len: u64, prot: i32) -> Result<(), i32> {
-    // SAFETY: sysconf only reads a value.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    let page = crate::host::sys::sysconf(libc::_SC_PAGESIZE) as u64;
     let delta = offset % page;
     let span = (delta + len) as usize;
     let src = crate::hostmap::HostMap::file(fd, offset - delta, span, libc::PROT_READ, true)
         .map_err(crate::host::errno_to_linux)?;
-    // SAFETY: `[at, at + len)` is the caller's new memory, made writable
+    // SAFETY: [ffi] `[at, at + len)` is the caller's new memory, made writable
     // for the copy and given its protections after; `src` maps `span`
     // bytes, `len` of them from `delta`.
     unsafe {
@@ -4557,10 +4555,8 @@ struct FilePart {
 
 /// Whether `fd` is `/dev/zero`.
 fn is_dev_zero(fd: i32) -> bool {
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    let ok = unsafe { libc::fstat(fd, &mut st) } == 0;
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    let ok = crate::host::sys::fstat(fd, &mut st) == 0;
     ok && crate::devnodes::linux_numbers_of_host(&st).is_some_and(|n| (n.major, n.minor) == (1, 5))
 }
 
@@ -4593,7 +4589,7 @@ fn mapped_file(area: &crate::maps::Area, addr: u64) -> Result<std::os::fd::Owned
     use std::os::fd::{AsRawFd, FromRawFd};
     if let Some(held) = &area.object.held {
         let d = crate::fdtable::dup_transient(held.0.as_raw_fd())?;
-        // SAFETY: a descriptor just made, owned by the result.
+        // SAFETY: [ffi] a descriptor just made, owned by the result.
         return Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(d) });
     }
     let writable = area.shared && area.prot & mman::PROT_WRITE != 0;
@@ -4605,12 +4601,12 @@ fn mapped_file(area: &crate::maps::Area, addr: u64) -> Result<std::os::fd::Owned
     let path = region_file(addr).ok_or(errno::EINVAL)?;
     let c = std::ffi::CString::new(path).map_err(|_| errno::EINVAL)?;
     let mode = if writable { libc::O_RDWR } else { libc::O_RDONLY };
-    // SAFETY: a NUL-terminated path.
+    // SAFETY: [ffi] a NUL-terminated path.
     let fd = unsafe { libc::open(c.as_ptr(), mode | libc::O_CLOEXEC) };
     if fd < 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
-    // SAFETY: a descriptor just opened, owned by the result.
+    // SAFETY: [ffi] a descriptor just opened, owned by the result.
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
 }
 
@@ -4618,7 +4614,7 @@ fn mapped_file(area: &crate::maps::Area, addr: u64) -> Result<std::os::fd::Owned
 #[cfg(target_os = "macos")]
 fn region_file(addr: u64) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; libc::PATH_MAX as usize];
-    // SAFETY: a buffer of its stated length.
+    // SAFETY: [ffi] a buffer of its stated length.
     let n = unsafe {
         libc::proc_regionfilename(libc::getpid(), addr, buf.as_mut_ptr().cast(), buf.len() as u32)
     };
@@ -4737,8 +4733,8 @@ pub fn adopt(changes: &[crate::mmgroup::Change], source: &dyn Source) -> Result<
                 let new = c.guest();
                 for &(s, e) in &mine {
                     for (gs, ge) in uncovered(s, e, new) {
-                        // SAFETY: guest memory the other member unmapped,
-                        // as this one's now is.
+                        // SAFETY: [guest] guest memory the other member
+                        // unmapped, as this one's now is.
                         unsafe { crate::room::unmap(gs, ge - gs) };
                     }
                 }
@@ -4759,7 +4755,7 @@ pub fn adopt(changes: &[crate::mmgroup::Change], source: &dyn Source) -> Result<
                     match source.protections(s, e - s) {
                         Ok(pieces) => {
                             for (from, to, prot) in pieces {
-                                // SAFETY: guest memory, given the
+                                // SAFETY: [guest] guest memory, given the
                                 // protections the other member's has.
                                 let r = unsafe {
                                     libc::mprotect(
@@ -4985,7 +4981,7 @@ impl<P: Platform> Kernel<P> {
             if !self.others_hold(hint, len) {
                 return Some(hint);
             }
-            // SAFETY: the place just claimed, nothing else.
+            // SAFETY: [ptr] the place just claimed, nothing else.
             unsafe { crate::room::unmap(hint, len) };
         }
         let mut taken = Vec::new();
@@ -4999,7 +4995,7 @@ impl<P: Platform> Kernel<P> {
             taken.push(at);
         }
         for at in taken {
-            // SAFETY: reservations just made, nothing else.
+            // SAFETY: [ptr] reservations just made, nothing else.
             unsafe { crate::room::unmap(at, len) };
         }
         found

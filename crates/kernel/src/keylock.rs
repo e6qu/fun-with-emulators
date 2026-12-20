@@ -49,8 +49,8 @@ impl Held {
     /// [`Holding`]: crate::procstore::Holding
     pub fn leave_held(self) {
         let held = std::mem::ManuallyDrop::new(self);
-        // SAFETY: the count is read out of `held` once and dropped; `held`
-        // itself is never dropped or used again.
+        // SAFETY: [ptr] the count is read out of `held` once and dropped;
+        // `held` itself is never dropped or used again.
         drop(unsafe { std::ptr::read(&held._holding) });
     }
 }

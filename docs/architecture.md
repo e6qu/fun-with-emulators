@@ -640,6 +640,22 @@ the records Linux would:
   guard page) is listed as anonymous with the host's protections, so a
   program looking for free space does not pick it. `prctl`'s anonymous
   memory names are kept with each mapping (`[anon:name]` in `maps`).
+- **Open files:** a file's mapping records the open file description it
+  was mapped through, and two side by side merge only if it is the same,
+  as Linux merges only mappings of one open file. Every description has
+  a number no other of any fwe process has (a count of the process
+  store's), kept in its descriptor's record (`crates/kernel/src/fdmarks.rs`):
+  an `open` (and a reopen through `/proc/self/fd`) makes a new one, and
+  `dup`, `fork`, `execve` and a descriptor sent to another process of
+  fwe's (`SCM_RIGHTS`, `pidfd_getfd`) keep it. Each loader's open of a
+  program and each System V attachment is one of its own. A descriptor
+  fwe did not open (one the first process started with, one a process of
+  the host's sent) is numbered as it arrives, as the description of
+  another descriptor of the same file the process has if the two are one:
+  the host reports no identity of a description, so fwe asks whether a
+  change of the description's no-cache flag (`F_NOCACHE`, which changes
+  only the host's caching) through one shows through the other, and puts
+  it back.
 - **The latest mapping waits** beside both records, outside their locks
   (`fwe_kernel::deferred`), until anything else changes or reads them. A
   buffer the host placed (not `MAP_FIXED`), mapped and unmapped at once,
@@ -1901,7 +1917,14 @@ and of the cgroup tree.
 
 - **Metadata:** a filesystem's names, inodes, owners, modes, times,
   attributes, flags, seals, holders and locks are in a shared memory arena
-  of its own (`arena.rs`, `tree.rs`), changed under its lock.
+  of its own (`arena.rs`, `tree.rs`), changed under its lock. The lock
+  names its holder's pid and is taken over from one the host killed
+  holding it; a holder marks the arena changing before its first write and
+  clears the mark after its last, so one that takes the lock over with the
+  mark set makes again what can be made of the rest (each directory's
+  index by name and count) before it works on the arena, and never finds
+  that stale ([verify/tla/ArenaRecovery.tla](../verify/tla/ArenaRecovery.tla),
+  which takes a change's writes to the rest as one step).
 - **Data:** a regular file's data lies in host shared memory objects, its
   extents (`data.rs`). The first is sized to the file when it first holds
   data (at least 2 MiB), each further one as long as all before it, up to
@@ -3341,10 +3364,6 @@ mark what holds in one backend only.
   used), so `/proc/<pid>/maps` shows all of it where Linux shows what it
   grew to.
 - VM: the main stack is 8 MiB whatever its `RLIMIT_STACK`.
-- Two mappings of the same file side by side, at offsets that follow on,
-  are one entry of `/proc/<pid>/maps` even when they were mapped through
-  two separate opens of it: fwe tells files apart by device and inode,
-  Linux merges only mappings of the same open file.
 - `MADV_REMOVE` zeroes the pages where Linux frees the file's blocks.
 - `coredump_filter` is the default and cannot be changed.
 - Another process's `/proc/<pid>/mem` reaches its memory as
@@ -3406,6 +3425,11 @@ mark what holds in one backend only.
 
 ### Files and descriptors
 
+- A process the host kills outright (`kill -9` from outside fwe, which no
+  lock defers) partway through a change of a file store's names, inodes
+  or allocations leaves that change half made: the next holder makes
+  again only each directory's index and count. Linux's tmpfs, in its
+  kernel, has no such step.
 - A root on a case-insensitive volume (macOS's default) holds one file
   for names that differ only in case: a lookup of `FOO` finds `foo`; an
   `O_CREAT|O_EXCL` open or `mkdir` of `Foo` beside `foo` is `EEXIST`; a

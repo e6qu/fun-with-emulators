@@ -1177,6 +1177,56 @@ mod tests {
         assert_eq!(ldr18(0, 24), 0xf940_0e40); // ldr x0, [x18, #24]
     }
 
+    /// A system call's stub is, word for word, the instructions its text
+    /// says, as the toolchain's own assembler encodes them: each of the
+    /// forms the instructions' model of verify/arm has (and the gate's
+    /// proofs are on), but the literal load, the call and the branch back,
+    /// which end a routine's run there.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_system_call_stub_is_the_assembly_it_names() {
+        let gate = 0x0001_0203_0405_0608u64;
+        let text = format!(
+            "mrs x18, tpidrro_el0\n\
+             and x18, x18, #0xfffffffffffffff8\n\
+             str x30, [x18, #32]\n\
+             str x0, [x18, #40]\n\
+             ldr x30, .+24\n\
+             blr x30\n\
+             mrs x18, tpidrro_el0\n\
+             and x18, x18, #0xfffffffffffffff8\n\
+             ldr x30, [x18, #32]\n\
+             b .-{}\n\
+             .quad {gate:#x}\n",
+            0x2024 - 0x1004
+        );
+        assert_eq!(stub_of(Site::Syscall { gate }), assembled(&text));
+    }
+
+    /// `text`'s words, as clang assembles it for arm64.
+    #[cfg(target_os = "macos")]
+    fn assembled(text: &str) -> Vec<u32> {
+        let dir = std::env::temp_dir().join(format!("fwe-stub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, obj) = (dir.join("stub.s"), dir.join("stub.o"));
+        std::fs::write(&src, format!(".text\n{text}")).unwrap();
+        let ok = std::process::Command::new("clang")
+            .args(["-c", "-arch", "arm64", "-o"])
+            .arg(&obj)
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let out =
+            std::process::Command::new("otool").arg("-t").arg("-X").arg(&obj).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .flat_map(|l| l.split_whitespace().skip(1).map(|w| u32::from_str_radix(w, 16).unwrap()))
+            .collect()
+    }
+
     /// A system call's stub keeps `x30` and `x0` in their scratch slots,
     /// calls the gate, takes `x30` back and goes back past its site.
     #[test]

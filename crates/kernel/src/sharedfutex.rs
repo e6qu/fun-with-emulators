@@ -119,14 +119,15 @@ fn next(state: u32, st: u32) -> u32 {
 fn table() -> Option<&'static [Slot]> {
     static TABLE: OnceLock<Option<usize>> = OnceLock::new();
     let base = (*TABLE.get_or_init(map_table))?;
-    // SAFETY: a live shared mapping of `SLOTS + 1` slots (the first the
-    // header), never unmapped; slots are only touched atomically.
+    // SAFETY: [shared] a live shared mapping of `SLOTS + 1` slots (the first
+    // the header), never unmapped; slots are only touched atomically.
     Some(unsafe { std::slice::from_raw_parts((base as *const Slot).add(1), SLOTS) })
 }
 
 fn header() -> Option<&'static Header> {
     let t = table()?;
-    // SAFETY: the header is the slot before the first, in the same mapping.
+    // SAFETY: [shared] the header is the slot before the first, in the same
+    // mapping.
     Some(unsafe { &*(t.as_ptr().sub(1) as *const Header) })
 }
 
@@ -196,9 +197,33 @@ fn owner_alive(s: &Slot) -> bool {
     (pid, start) == me_proc() || crate::procreg::alive_kept((pid as i32, start))
 }
 
-/// Free slot `s`, seen in state `seen`, if it is still so.
-fn free(s: &Slot, seen: u32) -> bool {
-    s.state.compare_exchange(seen, next(seen, FREE), SeqCst, SeqCst).is_ok()
+/// Free slot `s`, seen in state `seen`, if it is still so: `step` (one of
+/// verify/tla/FutexTable.tla's) that frees it, traced ([`traced`]).
+fn free(s: &Slot, seen: u32, step: &str) -> bool {
+    let freed = s.state.compare_exchange(seen, next(seen, FREE), SeqCst, SeqCst).is_ok();
+    if freed {
+        traced(step, s, seen, next(seen, FREE));
+    }
+    freed
+}
+
+/// Slot `s`'s state changed from `old` to `new` by `step`, one of
+/// verify/tla/FutexTable.tla's steps (`take`, `wait`, `leave`, `reclaim`,
+/// `wake`, `hold`, `letgo`, `wakeheld`), told to the trace file when the
+/// run traces to one: what verify/tla/FutexTableTrace.tla checks the code
+/// against ([`crate::trace::spec_step`]). Async-signal-safe.
+fn traced(step: &str, s: &Slot, old: u32, new: u32) {
+    if crate::trace::to_a_file() {
+        let fields =
+            [("slot", index_of(s) as i64), ("old", i64::from(old)), ("new", i64::from(new))];
+        crate::trace::spec_step("FutexTable", step, &fields);
+    }
+}
+
+/// Slot `s`'s place in the table.
+fn index_of(s: &Slot) -> usize {
+    let base = table().map_or(0, |t| t.as_ptr() as usize);
+    (std::ptr::from_ref(s) as usize).wrapping_sub(base) / size_of::<Slot>()
 }
 
 /// This process starts (or runs another program): what its pid holds in
@@ -210,7 +235,7 @@ pub fn process_started() {
     for s in in_use(t) {
         let cur = s.state.load(SeqCst);
         if st(cur) != FREE && s.owner.load(SeqCst) == pid {
-            free(s, cur);
+            free(s, cur, "reclaim");
         }
     }
 }
@@ -232,13 +257,14 @@ fn take_slot_now(t: &[Slot], key: [u64; 3], bits: u32, tid: u32) -> Option<(usiz
             let cur = s.state.load(SeqCst);
             if st(cur) != FREE {
                 if round == 1 && st(cur) == WAITING && !owner_alive(s) {
-                    free(s, cur);
+                    free(s, cur, "reclaim");
                 }
                 continue;
             }
             if s.state.compare_exchange(cur, with_state(cur, TAKEN), SeqCst, SeqCst).is_err() {
                 continue;
             }
+            traced("take", s, cur, with_state(cur, TAKEN));
             let (pid, start) = me_proc();
             s.key[0].store(key[0], SeqCst);
             s.key[1].store(key[1], SeqCst);
@@ -247,12 +273,14 @@ fn take_slot_now(t: &[Slot], key: [u64; 3], bits: u32, tid: u32) -> Option<(usiz
             s.tid.store(tid, SeqCst);
             s.owner.store(pid, SeqCst);
             s.owner_start.store(start, SeqCst);
+            traced("own", s, with_state(cur, TAKEN), with_state(cur, TAKEN));
             let h = header()?;
             s.ticket.store(h.tickets.fetch_add(1, SeqCst), SeqCst);
             // Before it is seen waiting, so a wake's scan reaches it.
             h.high.fetch_max(i as u32 + 1, SeqCst);
             let waiting = with_state(cur, WAITING);
             s.state.store(waiting, SeqCst);
+            traced("wait", s, with_state(cur, TAKEN), waiting);
             // Seen waiting before the futex's word is read again: the
             // store above, a release, could otherwise be seen after that
             // plain read (the [`wake`] side's fence is the other half).
@@ -271,9 +299,10 @@ fn give_back(s: &Slot) -> Result<(), ()> {
     loop {
         let cur = s.state.load(SeqCst);
         match st(cur) {
-            WAITING if free(s, cur) => return Ok(()),
+            WAITING if free(s, cur, "leave") => return Ok(()),
             WOKEN => {
                 s.state.store(next(cur, FREE), SeqCst);
+                traced("leave", s, cur, next(cur, FREE));
                 return Err(());
             }
             _ => {
@@ -359,8 +388,8 @@ pub fn wait(uaddr: u64, val: u32, deadline: Option<Instant>, bits: u32) -> i64 {
             crate::futex::precise_sleep(step);
             continue;
         }
-        // SAFETY: the slot's word, in fwe's shared table; the host sleeps
-        // while it still reads `cur`.
+        // SAFETY: [shared] the slot's word, in fwe's shared table; the host
+        // sleeps while it still reads `cur`.
         unsafe {
             __ulock_wait2(
                 UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO,
@@ -398,7 +427,7 @@ pub fn nap(i: usize, most: std::time::Duration) {
     if st(cur) != WAITING {
         return;
     }
-    // SAFETY: the slot's word, in fwe's shared table; the host sleeps
+    // SAFETY: [shared] the slot's word, in fwe's shared table; the host sleeps
     // while it still reads `cur`.
     unsafe {
         __ulock_wait2(
@@ -429,7 +458,7 @@ fn pi_waiters(t: &[Slot], key: [u64; 3]) -> Vec<(usize, u32)> {
             continue;
         }
         if !owner_alive(s) {
-            free(s, state);
+            free(s, state, "reclaim");
             continue;
         }
         waiting.push((s.ticket.load(SeqCst), i, state));
@@ -466,17 +495,20 @@ pub fn pi_hand(uaddr: u64, give: impl FnOnce(u32) -> bool) -> Option<Result<bool
         if s.state.compare_exchange(state, with_state(state, MOVING), SeqCst, SeqCst).is_err() {
             return false;
         }
+        traced("hold", s, state, with_state(state, MOVING));
         if !give(s.tid.load(SeqCst)) {
             s.state.store(state, SeqCst);
+            traced("letgo", s, with_state(state, MOVING), state);
             return false;
         }
         s.state.store(with_state(state, WOKEN), SeqCst);
+        traced("wakeheld", s, with_state(state, MOVING), with_state(state, WOKEN));
         true
     });
     if !handed {
         return Some(Err(()));
     }
-    // SAFETY: wakes whoever sleeps on the slot's word; reads nothing.
+    // SAFETY: [shared] wakes whoever sleeps on the slot's word; reads nothing.
     unsafe { __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0) };
     Some(Ok(true))
 }
@@ -520,7 +552,9 @@ pub fn wake(uaddr: u64, count: u32, bits: u32) -> i64 {
         if s.state.compare_exchange(state, with_state(state, WOKEN), SeqCst, SeqCst).is_err() {
             return false;
         }
-        // SAFETY: wakes whoever sleeps on the slot's word; reads nothing.
+        traced("wake", s, state, with_state(state, WOKEN));
+        // SAFETY: [shared] wakes whoever sleeps on the slot's word; reads
+        // nothing.
         unsafe {
             __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0)
         };
@@ -538,16 +572,18 @@ fn rekey(s: &Slot, state: u32, to: [u64; 3]) -> bool {
         if s.state.compare_exchange(state, with_state(state, MOVING), SeqCst, SeqCst).is_err() {
             return false;
         }
+        traced("hold", s, state, with_state(state, MOVING));
         s.key[0].store(to[0], SeqCst);
         s.key[1].store(to[1], SeqCst);
         s.key[2].store(to[2], SeqCst);
         s.state.store(next(state, WAITING), SeqCst);
+        traced("letgo", s, with_state(state, MOVING), next(state, WAITING));
         true
     });
     if !moved {
         return false;
     }
-    // SAFETY: as in [`wake`]: the waiter goes back to sleep on the new
+    // SAFETY: [shared] as in [`wake`]: the waiter goes back to sleep on the new
     // state.
     unsafe { __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0) };
     true
@@ -608,6 +644,7 @@ fn requeue_held(t: &[Slot], wake_n: u32, requeue_n: u32, from: [u64; 3], to: [u6
         if s.state.compare_exchange(state, with_state(state, MOVING), SeqCst, SeqCst).is_err() {
             return false;
         }
+        traced("hold", s, state, with_state(state, MOVING));
         let i = (s as *const Slot as usize - t.as_ptr() as usize) / size_of::<Slot>();
         held.borrow_mut().push((i, state));
         true
@@ -617,7 +654,9 @@ fn requeue_held(t: &[Slot], wake_n: u32, requeue_n: u32, from: [u64; 3], to: [u6
     for &(i, state) in &held[..woken] {
         let s = &t[i];
         s.state.store(with_state(state, WOKEN), SeqCst);
-        // SAFETY: wakes whoever sleeps on the slot's word; reads nothing.
+        traced("wakeheld", s, with_state(state, MOVING), with_state(state, WOKEN));
+        // SAFETY: [shared] wakes whoever sleeps on the slot's word; reads
+        // nothing.
         unsafe {
             __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0)
         };
@@ -628,8 +667,9 @@ fn requeue_held(t: &[Slot], wake_n: u32, requeue_n: u32, from: [u64; 3], to: [u6
         s.key[1].store(to[1], SeqCst);
         s.key[2].store(to[2], SeqCst);
         s.state.store(next(state, WAITING), SeqCst);
-        // SAFETY: as in [`wake`]: the waiter goes back to sleep on the new
-        // state.
+        traced("letgo", s, with_state(state, MOVING), next(state, WAITING));
+        // SAFETY: [shared] as in [`wake`]: the waiter goes back to sleep on the
+        // new state.
         unsafe {
             __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, s.state.as_ptr().cast(), 0)
         };
@@ -700,7 +740,7 @@ fn claim(
             continue;
         }
         if !owner_alive(s) {
-            free(s, state);
+            free(s, state, "reclaim");
             continue;
         }
         waiting.push((s.ticket.load(SeqCst), i, state));
@@ -738,7 +778,8 @@ mod tests {
         ) {
             return;
         }
-        // SAFETY: new shared anonymous memory, as a process-shared lock's.
+        // SAFETY: [shared] new shared anonymous memory, as a process-shared
+        // lock's.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -752,7 +793,7 @@ mod tests {
         assert_ne!(p, libc::MAP_FAILED);
         let at = p as u64;
         // Touched, so the page has its memory object, its identity.
-        // SAFETY: the mapping above, aligned.
+        // SAFETY: [shared] the mapping above, aligned.
         unsafe { (*(p as *const AtomicU32)).store(0, SeqCst) };
         assert!(key_of(at).is_some_and(|k| k[0] >> 63 == 1), "the word's memory object is its key");
         let other = std::thread::spawn(move || turn(at, 1));
@@ -765,7 +806,8 @@ mod tests {
     /// deadline.
     fn turn(at: u64, me: u32) -> u32 {
         const ROUNDS: u32 = 20_000;
-        // SAFETY: the test's shared mapping, aligned, alive while it runs.
+        // SAFETY: [shared] the test's shared mapping, aligned, alive while it
+        // runs.
         let word = unsafe { &*(at as *const AtomicU32) };
         let mut lost = 0;
         for round in 0..ROUNDS {

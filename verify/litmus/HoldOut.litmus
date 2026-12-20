@@ -1,0 +1,12 @@
+AArch64 HoldOut
+"enter marks the thread in guest code, then reads the hold-out word; fork_stopped sets the word, then reads the mark"
+{
+uint8_t in_guest; uint64_t held_out;
+0:X1=in_guest; 0:X3=held_out;
+1:X0=1; 1:X1=in_guest; 1:X3=held_out;
+}
+ P0            | P1                 ;
+ MOV W0,#1     | LDSETAL X0,X2,[X3] ;
+ STLRB W0,[X1] | LDARB W4,[X1]      ;
+ LDAR X2,[X3]  |                    ;
+exists (0:X2=0 /\ 1:X4=0)

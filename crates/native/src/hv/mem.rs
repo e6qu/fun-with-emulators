@@ -488,8 +488,8 @@ impl Mem {
         if identity {
             for &(a, b) in &sorted {
                 forget_remote(a, b);
-                // SAFETY: slab memory of the mapping being replaced, kept
-                // for this one at the same address.
+                // SAFETY: [guest] slab memory of the mapping being replaced,
+                // kept for this one at the same address.
                 unsafe { window::zero(a, b) };
             }
             return Ok(addr);
@@ -597,8 +597,8 @@ impl Mem {
         let base = offset & !(HOST_PAGE - 1);
         let delta = offset - base;
         let hlen = (delta + len).div_ceil(HOST_PAGE) * HOST_PAGE;
-        // SAFETY: F_GETFL only reads the descriptor's flags.
-        let mode = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) } & libc::O_ACCMODE;
+        let mode =
+            fwe_kernel::host::sys::fcntl(file.as_raw_fd(), libc::F_GETFL, 0) & libc::O_ACCMODE;
         if mode == libc::O_WRONLY {
             return Err(errno::EACCES);
         }
@@ -746,7 +746,7 @@ impl Mem {
                 Err(errno::EMFILE) => return err(errno::ENOMEM),
                 Err(e) => return err(e),
             };
-            // SAFETY: a descriptor just made, owned here.
+            // SAFETY: [ffi] a descriptor just made, owned here.
             Some(Arc::new(unsafe { OwnedFd::from_raw_fd(d) }))
         };
         let at = if fixed || noreplace {
@@ -888,7 +888,7 @@ impl Mem {
             let dirty_end = new_end.min(self.brk_high);
             if dirty_end > old_end {
                 forget_remote(old_end, dirty_end);
-                // SAFETY: the break's own slab range, unmapped from the
+                // SAFETY: [guest] the break's own slab range, unmapped from the
                 // guest since it shrank (and flushed since: a vCPU only
                 // shrinks or grows it from a system call).
                 unsafe { window::zero(old_end, dirty_end) };
@@ -931,7 +931,7 @@ impl Mem {
             for p in self.vmas.pieces(addr, end) {
                 if let Back::Slab { host } = p.value.back {
                     let len = p.end - p.start;
-                    // SAFETY: slab memory backing this guest mapping.
+                    // SAFETY: [guest] slab memory backing this guest mapping.
                     unsafe { window::zero(host, host + len) };
                     if let Some(s) = &p.value.source {
                         if let Err(e) = fill(host, len, s) {
@@ -966,7 +966,7 @@ impl Mem {
                 } else {
                     libc::MS_SYNC
                 };
-                // SAFETY: part of the segment's own host mapping.
+                // SAFETY: [ffi] part of the segment's own host mapping.
                 unsafe { libc::msync(lo as *mut _, (h + (p.end - p.start) - lo) as usize, how) };
             }
         }
@@ -1022,7 +1022,7 @@ impl Mem {
             return err(e);
         }
         let to_host = uaccess::g2h(to);
-        // SAFETY: slab memory of both mappings, distinct ranges.
+        // SAFETY: [guest] slab memory of both mappings, distinct ranges.
         unsafe {
             std::ptr::copy_nonoverlapping(host as *const u8, to_host as *mut u8, old_len as usize)
         };
@@ -1051,7 +1051,7 @@ pub fn invalidate_icache(host: u64, len: u64) {
     unsafe extern "C" {
         fn sys_icache_invalidate(start: *mut libc::c_void, len: usize);
     }
-    // SAFETY: invalidating the instruction cache for memory of ours.
+    // SAFETY: [ffi] invalidating the instruction cache for memory of ours.
     unsafe { sys_icache_invalidate(host as *mut libc::c_void, len as usize) };
 }
 
@@ -1079,10 +1079,8 @@ pub fn view_fault(va: u64) -> bool {
 
 /// Whether host descriptor `fd` is a host shared memory object's.
 fn is_object(fd: i32) -> bool {
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    let ok = unsafe { libc::fstat(fd, &mut st) == 0 };
+    let mut st: libc::stat = fwe_kernel::host::sys::zeroed();
+    let ok = fwe_kernel::host::sys::fstat(fd, &mut st) == 0;
     ok && fwe_kernel::memobj::may_be(&st)
 }
 
@@ -1097,7 +1095,8 @@ fn fill(host: u64, len: u64, s: &Source) -> Result<(), i32> {
     }
     let mut done = 0u64;
     while done < len {
-        // SAFETY: slab memory backing the mapping; the file is the guest's.
+        // SAFETY: [ffi] slab memory backing the mapping; the file is the
+        // guest's.
         let n = unsafe {
             libc::pread(
                 s.file.as_raw_fd(),
@@ -1134,29 +1133,28 @@ fn reopen_writable(file: &OwnedFd) -> Result<Option<OwnedFd>, i32> {
         let Ok(fd) = fwe_kernel::filestore::data::open_object(id) else { return Ok(None) };
         let fd = fwe_kernel::fdtable::reserve(std::os::fd::IntoRawFd::into_raw_fd(fd))
             .map_err(|_| errno::ENOMEM)?;
-        // SAFETY: a descriptor just made, owned here, out of the guest's
+        // SAFETY: [ffi] a descriptor just made, owned here, out of the guest's
         // range.
         return Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) }));
     }
     let mut path = [0u8; libc::PATH_MAX as usize];
-    // SAFETY: F_GETPATH fills `path` (PATH_MAX bytes) with a C string.
+    // SAFETY: [ffi] F_GETPATH fills `path` (PATH_MAX bytes) with a C string.
     if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } != 0 {
         return Ok(None);
     }
     let flags = libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    // SAFETY: `path` is NUL-terminated.
+    // SAFETY: [ffi] `path` is NUL-terminated.
     let fd = unsafe { libc::open(path.as_ptr().cast(), flags) };
     if fd < 0 {
         return Ok(None);
     }
     let fd = fwe_kernel::fdtable::reserve(fd).map_err(|_| errno::ENOMEM)?;
-    // SAFETY: a descriptor just made, owned here, out of the guest's range.
+    // SAFETY: [ffi] a descriptor just made, owned here, out of the guest's
+    // range.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     let id = |f: i32| {
-        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: `st` is a valid out-parameter.
-        (unsafe { libc::fstat(f, &mut st) } == 0).then_some((st.st_dev, st.st_ino))
+        let mut st: libc::stat = fwe_kernel::host::sys::zeroed();
+        (fwe_kernel::host::sys::fstat(f, &mut st) == 0).then_some((st.st_dev, st.st_ino))
     };
     let same = id(fd.as_raw_fd()).is_some() && id(fd.as_raw_fd()) == id(file.as_raw_fd());
     Ok(same.then_some(fd))
@@ -1196,8 +1194,8 @@ fn let_go(s: &Segment) -> bool {
     if !vm::unmap_segment(s.ipa) {
         return false;
     }
-    // SAFETY: the segment's host mapping, which `segment_map` made and the
-    // segment kept, in neither the VM nor the tables now.
+    // SAFETY: [ptr] the segment's host mapping, which `segment_map` made and
+    // the segment kept, in neither the VM nor the tables now.
     drop(unsafe { fwe_kernel::hostmap::HostMap::reclaim(s.host as usize, s.len as usize) });
     true
 }
@@ -1519,7 +1517,7 @@ impl Mem {
     pub fn load(d: &mut Dec) -> Mem {
         let mut files: BTreeMap<i32, Arc<OwnedFd>> = BTreeMap::new();
         let mut file = |fd: i32| {
-            // SAFETY: a descriptor the parent handed on, owned here.
+            // SAFETY: [ffi] a descriptor the parent handed on, owned here.
             files.entry(fd).or_insert_with(|| Arc::new(unsafe { OwnedFd::from_raw_fd(fd) })).clone()
         };
         let mut m = Mem::default();
@@ -1563,7 +1561,7 @@ impl Mem {
     /// fetched from the parent as it touches them ([`demand`]).
     pub fn rebuild(&mut self, lazy: bool) -> Result<(), String> {
         for s in self.segments.values_mut() {
-            // SAFETY: a fresh shared mapping of the segment's file.
+            // SAFETY: [shared] a fresh shared mapping of the segment's file.
             let host = unsafe {
                 libc::mmap(
                     std::ptr::null_mut(),
@@ -1680,8 +1678,7 @@ pub const DONE: u8 = 3;
 
 fn send_all(fd: i32, mut buf: &[u8]) -> bool {
     while !buf.is_empty() {
-        // SAFETY: writing our buffer to our socket.
-        let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
+        let n = fwe_kernel::host::sys::write(fd, buf);
         if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
             continue;
         }
@@ -1696,7 +1693,7 @@ fn send_all(fd: i32, mut buf: &[u8]) -> bool {
 pub fn recv_all(fd: i32, buf: &mut [u8]) -> bool {
     let mut at = 0;
     while at < buf.len() {
-        // SAFETY: reading into our buffer from our socket.
+        // SAFETY: [ffi] reading into our buffer from our socket.
         let n = unsafe { libc::read(fd, buf[at..].as_mut_ptr().cast(), buf.len() - at) };
         if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
             continue;
@@ -1743,8 +1740,8 @@ fn fetch_range(m: &mut Mem, addr: u64, len: u64) -> Result<bool, Lost> {
                 // chunk is the child's own.
                 for (a, b) in parts {
                     let off = (a - chunk) as usize;
-                    // SAFETY: the child's own slab memory at the parent's
-                    // address, not yet touched by the child.
+                    // SAFETY: [guest] the child's own slab memory at the
+                    // parent's address, not yet touched by the child.
                     unsafe {
                         std::ptr::copy_nonoverlapping(
                             data.as_ptr().add(off),
@@ -1823,7 +1820,7 @@ pub fn prepare_access(addr: u64, len: u64) {
 pub fn finish_lazy() {
     let Some(lz) = lazy().take() else { return };
     for (&chunk, orig) in &lz.fetched {
-        // SAFETY: the child's own slab memory, fetched from the parent.
+        // SAFETY: [guest] the child's own slab memory, fetched from the parent.
         let now = unsafe { std::slice::from_raw_parts(chunk as *const u8, CHUNK as usize) };
         for (a, b) in lz.remote_parts(chunk, chunk + CHUNK) {
             let (mut i, end) = ((a - chunk) as usize, (b - chunk) as usize);
@@ -1851,8 +1848,7 @@ pub fn finish_lazy() {
     if send_all(lz.sock, &[DONE]) {
         recv_all(lz.sock, &mut ack);
     }
-    // SAFETY: closing our end of the channel.
-    unsafe { libc::close(lz.sock) };
+    fwe_kernel::host::sys::close(lz.sock);
 }
 
 /// In a `vfork` parent: serve the child's requests on `sock` until it has
@@ -1878,7 +1874,8 @@ pub fn serve_vfork_child(sock: i32) {
         }
         match op[0] {
             FETCH => {
-                // SAFETY: the parent's own slab memory, always readable.
+                // SAFETY: [guest] the parent's own slab memory, always
+                // readable.
                 let data = unsafe { std::slice::from_raw_parts(addr as *const u8, len as usize) };
                 if !send_all(sock, data) {
                     return;
@@ -1889,8 +1886,8 @@ pub fn serve_vfork_child(sock: i32) {
                 if !recv_all(sock, &mut data) {
                     return;
                 }
-                // SAFETY: the parent's own slab memory, as the vfork child
-                // (sharing it, on Linux) wrote it.
+                // SAFETY: [guest] the parent's own slab memory, as the vfork
+                // child (sharing it, on Linux) wrote it.
                 unsafe {
                     std::ptr::copy_nonoverlapping(data.as_ptr(), addr as *mut u8, data.len())
                 };

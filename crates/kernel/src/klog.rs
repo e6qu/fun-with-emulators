@@ -171,8 +171,7 @@ pub fn unhandled_exception(esr: u64, regs: &crate::Regs) -> String {
         let end = n.iter().position(|&b| b == 0).unwrap_or(n.len());
         String::from_utf8_lossy(&n[..end]).into_owned()
     });
-    // SAFETY: getpid cannot fail.
-    let pid = crate::pidns::to_guest(unsafe { libc::getpid() });
+    let pid = crate::pidns::to_guest(crate::host::sys::getpid());
     let ec = (esr >> 26) & 0x3f;
     let what = match ec {
         0x20 | 0x24 => fault_of(esr),

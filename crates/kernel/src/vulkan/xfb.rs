@@ -578,7 +578,7 @@ pub(super) fn properties(driver: &Driver, pd: u64, properties: u64) {
 /// it: its structure is taken out of the copy's chain either way, the
 /// driver having none.
 pub(super) fn device_wants(driver: &Driver, pd: u64, info: *mut u8) -> bool {
-    // SAFETY: `info` is fwe's copy of a `VkDeviceCreateInfo`, its chain
+    // SAFETY: [ptr] `info` is fwe's copy of a `VkDeviceCreateInfo`, its chain
     // fwe's copies.
     unsafe {
         let mut link = info.add(8).cast::<u64>();
@@ -700,7 +700,7 @@ pub(super) struct Asked {
 /// rasterization state's chain, `provoking::ask`); what its capture
 /// pipeline takes, or an error for a capture fwe cannot make.
 pub(super) fn prepare(info: *mut u8, copies: &mut Copies) -> Result<Option<Asked>, i32> {
-    // SAFETY: `info` is fwe's copy of a `VkGraphicsPipelineCreateInfo`.
+    // SAFETY: [ptr] `info` is fwe's copy of a `VkGraphicsPipelineCreateInfo`.
     unsafe {
         let count = info.add(20).cast::<u32>().read().min(16) as usize;
         let given = info.add(24).cast::<u64>().read();
@@ -772,7 +772,7 @@ pub(super) fn made(
     copies: &mut Copies,
 ) -> Result<(), u64> {
     let fail = |e: i32| e as u32 as u64;
-    // SAFETY: `info` is fwe's copy of a create info of 144 bytes, its
+    // SAFETY: [ptr] `info` is fwe's copy of a create info of 144 bytes, its
     // pointers the guest's (or fwe's copies).
     unsafe {
         let vertex_input = info.add(32).cast::<u64>().read();
@@ -1218,7 +1218,7 @@ fn barriers(
         let n = count.min(1 << 16) as usize;
         let list = copies.structure(at, size * n)?;
         for k in 0..n {
-            // SAFETY: `list` holds `n` barriers of `size` bytes.
+            // SAFETY: [ptr] `list` holds `n` barriers of `size` bytes.
             unsafe {
                 for off in [16, 20] {
                     let a = list.add(size * k + off).cast::<u32>();
@@ -1236,7 +1236,8 @@ fn barriers(
         let d = copies.structure(info, 64)?;
         let mut any = false;
         for (count_at, list_at, size) in [(20usize, 24usize, 48usize), (32, 40, 80), (48, 56, 96)] {
-            // SAFETY: `d` is a copy of the guest's 64-byte dependency info.
+            // SAFETY: [ptr] `d` is a copy of the guest's 64-byte dependency
+            // info.
             unsafe {
                 let n = d.add(count_at).cast::<u32>().read().min(1 << 16) as usize;
                 let at = d.add(list_at).cast::<u64>().read();
@@ -1307,7 +1308,8 @@ fn barriers(
                 .collect::<Result<Vec<u64>, i32>>()?
                 .into_iter()
                 .flat_map(|d| {
-                    // SAFETY: each is a copy of a 64-byte dependency info.
+                    // SAFETY: [ptr] each is a copy of a 64-byte dependency
+                    // info.
                     unsafe { std::slice::from_raw_parts(d as *const u8, 64) }.to_vec()
                 })
                 .collect();
@@ -1368,7 +1370,7 @@ pub(super) fn device_command(
                         return Err(e);
                     }
                 };
-                // SAFETY: the slab's memory is mapped, `s.size` long.
+                // SAFETY: [shared] the slab's memory is mapped, `s.size` long.
                 unsafe { std::ptr::write_bytes(s.mapped as *mut u8, 0, s.size as usize) };
                 if uaccess::write(w[3], pool).is_err() {
                     provoking::free_slab(driver, device, &s);
@@ -1390,7 +1392,8 @@ pub(super) fn device_command(
             let (_, s, count) = read(&POOLS).get(&w[1]).copied()?;
             let first = w[2].min(u64::from(count));
             let n = w[3].min(u64::from(count) - first);
-            // SAFETY: the records of the queries named, within the slab.
+            // SAFETY: [shared] the records of the queries named, within the
+            // slab.
             unsafe {
                 std::ptr::write_bytes(
                     (s.mapped + first * QUERY_SIZE) as *mut u8,
@@ -1421,8 +1424,8 @@ fn results(s: &Slab, count: u32, w: &[u64; MOST_ARGS]) -> Result<i32, i32> {
     let partial = flags & 0x8 != 0;
     let record = |q: u64| -> [u64; 3] {
         let at = (s.mapped + (first + q) * QUERY_SIZE) as *const u64;
-        // SAFETY: the query's record, within the slab; the GPU writes it,
-        // so it is read as it is now.
+        // SAFETY: [shared] the query's record, within the slab; the GPU writes
+        // it, so it is read as it is now.
         unsafe { [at.read_volatile(), at.add(1).read_volatile(), at.add(2).read_volatile()] }
     };
     let mut ready = true;
@@ -1573,7 +1576,8 @@ pub(super) fn after_draw(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) ->
         let (params, params_at) = provoking::output(driver, cb, 8)?;
         let (commands, commands_at) = provoking::output(driver, cb, 32)?;
         let record_address = record.address + record_at;
-        // SAFETY: each part is mapped and as long as it was asked to be.
+        // SAFETY: [shared] each part is mapped and as long as it was asked to
+        // be.
         unsafe {
             ((record.mapped + record_at + u64::from(record::LIST)) as *mut u64)
                 .write(list.address + list_at);
@@ -1591,7 +1595,7 @@ pub(super) fn after_draw(driver: &Driver, index: usize, w: &[u64; MOST_ARGS]) ->
             binds.push((b, g.buffer, g_at));
         }
         let (bslab, b_at) = provoking::output(driver, cb, bindings.len().max(4) as u64)?;
-        // SAFETY: as above.
+        // SAFETY: [shared] as above.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 bindings.as_ptr(),

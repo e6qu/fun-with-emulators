@@ -350,8 +350,7 @@ impl<P: Platform> Kernel<P> {
             Ok(t) => Ok(ForkNs { pidfd, ..t }),
             Err(e) => {
                 if let Some((fd, _)) = pidfd {
-                    // SAFETY: the descriptor made above, not yet the guest's.
-                    unsafe { libc::close(fd) };
+                    crate::host::sys::close(fd);
                 }
                 Err(e)
             }
@@ -630,8 +629,7 @@ impl<P: Platform> Kernel<P> {
                 let _ = crate::uaccess::write(at, fd);
             }
         } else if let Some((fd, _)) = t.pidfd {
-            // SAFETY: the descriptor made for the child there is none of.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
         }
         if child <= 0 {
             for (r, n) in t.chain.iter().zip(&t.nums) {

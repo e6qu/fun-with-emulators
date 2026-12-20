@@ -240,11 +240,14 @@ impl<P: Platform> Kernel<P> {
             Err(e) => return err(e),
         };
         // Listed as Linux lists a segment: a deleted file of the shared
-        // memory filesystem's, named by its key, whose inode is its id.
+        // memory filesystem's, named by its key, whose inode is its id;
+        // each attachment an open file of its own, as Linux opens one for
+        // each, so two side by side are two mappings.
         let object = crate::maps::Object {
             name: crate::maps::Name::Path(format!("/SYSV{key:08x} (deleted)").into_bytes().into()),
             dev: ipc::SEGMENT_DEV,
             ino: id as u64,
+            open: crate::fdmarks::fresh_open(),
             offset: 0,
             held: None,
         };

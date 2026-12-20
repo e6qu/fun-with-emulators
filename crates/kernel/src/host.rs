@@ -3,6 +3,8 @@
 //! Host values come from the `libc` crate, so this module compiles on any
 //! Unix host; on Linux hosts most translations are the identity.
 
+pub mod sys;
+
 use crate::ids::HostPid;
 use fwe_abi::{clock, errno as le, fcntl, resource, signal, wait};
 
@@ -54,13 +56,14 @@ impl std::fmt::Display for HostErrno {
 pub fn user_home() -> Option<&'static [u8]> {
     static HOME: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
     HOME.get_or_init(|| {
-        // SAFETY: getpwuid takes no pointers; its result is read at once,
+        // SAFETY: [ffi] getpwuid takes no pointers; its result is read at once,
         // under the once-lock, before another call can reuse it.
         let pw = unsafe { libc::getpwuid(libc::getuid()) };
         if pw.is_null() {
             return None;
         }
-        // SAFETY: a password entry's home, a C string while the entry lives.
+        // SAFETY: [ffi] a password entry's home, a C string while the entry
+        // lives.
         Some(unsafe { std::ffi::CStr::from_ptr((*pw).pw_dir) }.to_bytes().to_vec())
     })
     .as_deref()
@@ -235,7 +238,7 @@ pub fn clock_to_host(id: u64) -> Option<libc::clockid_t> {
 pub fn own_thread_state() -> Option<(u64, u64, u8)> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: plain host call; the calling thread's port, which lives
+        // SAFETY: [ffi] plain host call; the calling thread's port, which lives
         // as long as the thread.
         port_state(unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) })
     }
@@ -268,8 +271,8 @@ impl HeldThread {
         {
             /// `MACH_PORT_RIGHT_SEND`.
             const SEND: u32 = 0;
-            // SAFETY: `t` is live (the caller's guarantee), so its port is
-            // a send right of this task's, which one more reference keeps.
+            // SAFETY: [ffi] `t` is live (the caller's guarantee), so its port
+            // is a send right of this task's, which one more reference keeps.
             unsafe {
                 let port = libc::pthread_mach_thread_np(t);
                 (mach_port_mod_refs(mach_task_self_, port, SEND, 1) == 0)
@@ -302,7 +305,7 @@ impl HeldThread {
 
 impl Drop for HeldThread {
     fn drop(&mut self) {
-        // SAFETY: the reference `hold` took.
+        // SAFETY: [ffi] the reference `hold` took.
         #[cfg(target_os = "macos")]
         unsafe {
             mach_port_deallocate(mach_task_self_, self.0);
@@ -313,7 +316,7 @@ impl Drop for HeldThread {
 /// [`HeldThread::state`] of the thread whose port is `port`.
 #[cfg(target_os = "macos")]
 fn port_state(port: u32) -> Option<(u64, u64, u8)> {
-    // SAFETY: zeroed bytes are a valid info structure, which the call
+    // SAFETY: [ffi] zeroed bytes are a valid info structure, which the call
     // fills, `count` words of it; a port that names no thread is the
     // host's error.
     let (kr, info) = unsafe {
@@ -443,7 +446,7 @@ pub const KILL_RELAY: libc::c_int = libc::SIGKILL;
 /// is, as in fwe's trap handler, where a stop of fwe's is served with the
 /// host's signals blocked, so what comes for it waits. Async-signal-safe.
 pub fn pending_here(sig: libc::c_int) -> bool {
-    // SAFETY: an empty set is a valid out-parameter; plain host calls.
+    // SAFETY: [ffi] an empty set is a valid out-parameter; plain host calls.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigpending(&mut set) == 0 && libc::sigismember(&set, sig) == 1
@@ -471,7 +474,7 @@ pub fn kill_relayed() -> bool {
 #[cfg(target_os = "macos")]
 fn exe_of(pid: libc::pid_t) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: a buffer of the size given.
+    // SAFETY: [ffi] a buffer of the size given.
     let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
     (n > 0).then(|| {
         buf.truncate(n as usize);
@@ -485,7 +488,7 @@ fn exe_of(pid: libc::pid_t) -> Option<Vec<u8>> {
 #[cfg(target_os = "macos")]
 pub fn last_pid() -> i32 {
     // <sys/proc_info.h>: PROC_ALL_PIDS.
-    // SAFETY: sizing, then filling, a buffer of pids.
+    // SAFETY: [ffi] sizing, then filling, a buffer of pids.
     unsafe {
         let n = libc::proc_listpids(1, 0, std::ptr::null_mut(), 0);
         if n <= 0 {
@@ -517,7 +520,7 @@ pub fn last_pid() -> i32 {
 pub fn group_members(pgid: HostPid) -> Vec<HostPid> {
     // <sys/proc_info.h>: PROC_PGRP_ONLY.
     let (kind, arg): (u32, u32) = (2, pgid.get() as u32);
-    // SAFETY: sizing, then filling, a buffer of pids.
+    // SAFETY: [ffi] sizing, then filling, a buffer of pids.
     unsafe {
         let n = libc::proc_listpids(kind, arg, std::ptr::null_mut(), 0);
         if n <= 0 {
@@ -555,10 +558,8 @@ pub fn group_members(pgid: HostPid) -> Vec<HostPid> {
 /// Whether host descriptor `fd` is of a file with no name left (a memfd's,
 /// or one unlinked after it was opened): one kept to share memory.
 pub fn unlinked(fd: i32) -> bool {
-    // SAFETY: a zeroed stat is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: plain host call into `st`.
-    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_nlink == 0 }
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    crate::host::sys::fstat(fd, &mut st) == 0 && st.st_nlink == 0
 }
 
 /// `kill` of host process `pid` with host signal `sig`, for
@@ -602,7 +603,7 @@ fn kill(pid: HostPid, sig: libc::c_int) -> i64 {
 /// a process's signal to itself ([`kill_self`]). Async-signal-safe.
 #[allow(clippy::disallowed_methods)] // the one call of the host's `kill`
 fn raw_kill(pid: libc::pid_t, sig: libc::c_int) -> libc::c_int {
-    // SAFETY: plain host call; every caller names its target by type.
+    // SAFETY: [ffi] plain host call; every caller names its target by type.
     unsafe { libc::kill(pid, sig) }
 }
 
@@ -615,7 +616,7 @@ fn raw_kill(pid: libc::pid_t, sig: libc::c_int) -> libc::c_int {
 /// ([`crate::sharedfutex`]). Async-signal-safe.
 pub fn kill_waits_for<R>(f: impl FnOnce() -> R) -> R {
     let mut set = empty_sigset();
-    // SAFETY: an initialized signal set.
+    // SAFETY: [ffi] an initialized signal set.
     unsafe { libc::sigaddset(&mut set, KILL_RELAY) };
     let _held = MaskGuard::block(&set);
     f()
@@ -672,8 +673,7 @@ pub fn probe(pid: HostPid) -> Probe {
 #[cfg(target_os = "macos")]
 pub fn mark_landlock_denied(fd: i32) {
     if markable(fd) {
-        // SAFETY: plain host call on the guest's descriptor.
-        unsafe { libc::fcntl(fd, libc::F_SETNOSIGPIPE, 1) };
+        crate::host::sys::fcntl(fd, libc::F_SETNOSIGPIPE, 1);
     }
 }
 
@@ -681,8 +681,7 @@ pub fn mark_landlock_denied(fd: i32) {
 /// [`mark_landlock_denied`].
 #[cfg(target_os = "macos")]
 pub fn landlock_denied(fd: i32) -> bool {
-    // SAFETY: plain host call on the guest's descriptor.
-    markable(fd) && unsafe { libc::fcntl(fd, libc::F_GETNOSIGPIPE) } == 1
+    markable(fd) && crate::host::sys::fcntl(fd, libc::F_GETNOSIGPIPE, 0) == 1
 }
 
 /// Another host keeps no such mark: guests run on macOS only.
@@ -698,11 +697,46 @@ pub fn landlock_denied(_fd: i32) -> bool {
 /// Whether `fd` is a regular file or a device on the host.
 #[cfg(target_os = "macos")]
 fn markable(fd: i32) -> bool {
-    // SAFETY: an all-zero `stat` is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    let ok = unsafe { libc::fstat(fd, &mut st) == 0 };
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    let ok = crate::host::sys::fstat(fd, &mut st) == 0;
     ok && matches!(st.st_mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFCHR | libc::S_IFBLK)
+}
+
+/// Whether `a` and `b` (two descriptors of one regular file or directory)
+/// are the same open file description, as `dup` makes, not two opens of it.
+/// macOS reports no identity of a description; its no-cache flag
+/// (`F_NOCACHE`) is the description's, though, which `F_GETFL` reports
+/// (`FNOCACHE`), and which changes only how the host caches the file's
+/// data: `b` sees `a`'s flag change if they are one. (The description's
+/// no-`SIGPIPE` flag, the other such, is fwe's mark of a Landlock refusal,
+/// [`mark_landlock_denied`].) The flag is put back as it was.
+#[cfg(target_os = "macos")]
+pub fn same_open_file(a: i32, b: i32) -> bool {
+    /// The description's `fg_flag` bit `F_NOCACHE` sets (XNU's
+    /// `bsd/sys/fcntl.h`, kernel-only).
+    const FNOCACHE: libc::c_int = 0x0004_0000;
+    let was = sys::fcntl(a, libc::F_GETFL, 0);
+    if was < 0 || sys::fcntl(b, libc::F_GETFL, 0) != was {
+        return false;
+    }
+    let on = was & FNOCACHE != 0;
+    if sys::fcntl(a, libc::F_NOCACHE, libc::c_int::from(!on)) < 0 {
+        return false;
+    }
+    let same = (sys::fcntl(b, libc::F_GETFL, 0) & FNOCACHE != 0) != on;
+    sys::fcntl(a, libc::F_NOCACHE, libc::c_int::from(on));
+    same
+}
+
+/// [`same_open_file`], asked of Linux (`kcmp`), where the kernel's unit
+/// tests run on Linux.
+#[cfg(not(target_os = "macos"))]
+pub fn same_open_file(a: i32, b: i32) -> bool {
+    const KCMP_FILE: libc::c_int = 0;
+    let me = sys::getpid();
+    // SAFETY: [ffi] `kcmp` compares two descriptors of this process and
+    // reads no memory.
+    unsafe { libc::syscall(libc::SYS_kcmp, me, me, KCMP_FILE, a, b) == 0 }
 }
 
 /// A host `stat`'s device number as Linux's: macOS's `dev_t` is a signed
@@ -749,7 +783,7 @@ pub fn signal_named(pid: HostPid, sig: libc::c_int) -> i64 {
 /// sent from `from`, was refused ([`kill_process`]). Async-signal-safe.
 fn refused_signal(pid: libc::pid_t, sig: libc::c_int, from: &std::panic::Location<'_>) {
     let line = signal_line(b"fwe: host signal ", pid, sig, from, b", not one of fwe's, refused");
-    // SAFETY: a valid buffer of the length given.
+    // SAFETY: [ffi] a valid buffer of the length given.
     unsafe { libc::write(2, line.buf.as_ptr().cast(), line.len) };
 }
 
@@ -810,7 +844,7 @@ impl Line {
 /// Host process `pid`'s nice value as the host has it (0 for one that
 /// is not there).
 pub fn nice_of(pid: HostPid) -> i32 {
-    // SAFETY: plain host call; -1 is a valid value, so errno is not
+    // SAFETY: [ffi] plain host call; -1 is a valid value, so errno is not
     // consulted (an absent process reads as 0).
     let v = unsafe { libc::getpriority(libc::PRIO_PROCESS, pid.get() as libc::id_t) };
     v.clamp(-20, 19)
@@ -822,7 +856,7 @@ pub fn nice_of(pid: HostPid) -> i32 {
 /// stands in fwe's record while the host process keeps the value it had:
 /// Linux's result is the guest's, the host's limit is the host's.
 pub fn set_nice(pid: HostPid, nice: i32) {
-    // SAFETY: plain host call on one process of this user's.
+    // SAFETY: [ffi] plain host call on one process of this user's.
     unsafe { libc::setpriority(libc::PRIO_PROCESS, pid.get() as libc::id_t, nice) };
 }
 
@@ -848,7 +882,7 @@ pub fn set_thread_realtime(t: libc::pthread_t, realtime: bool) -> Result<(), i32
         let [period, computation, constraint] = REALTIME_NS.map(ticks);
         let mut policy =
             libc::thread_time_constraint_policy { period, computation, constraint, preemptible: 1 };
-        // SAFETY: a live thread of this process (the caller's guarantee);
+        // SAFETY: [ffi] a live thread of this process (the caller's guarantee);
         // the policy's words, as many as its flavour takes (none for the
         // standard policy, which reads nothing).
         let kr = unsafe {
@@ -950,7 +984,8 @@ impl MaskGuard {
     #[inline(always)]
     fn change(how: libc::c_int, set: &libc::sigset_t) -> MaskGuard {
         let mut old = empty_sigset();
-        // SAFETY: initialized signal sets; only this thread's mask changes.
+        // SAFETY: [ffi] initialized signal sets; only this thread's mask
+        // changes.
         unsafe { mask_call(how, set, &mut old) };
         MaskGuard { old, _thread: std::marker::PhantomData }
     }
@@ -971,7 +1006,7 @@ impl MaskGuard {
 impl Drop for MaskGuard {
     #[inline(always)]
     fn drop(&mut self) {
-        // SAFETY: the mask this thread had, as the change read it.
+        // SAFETY: [ffi] the mask this thread had, as the change read it.
         unsafe { mask_call(libc::SIG_SETMASK, &self.old, std::ptr::null_mut()) };
     }
 }
@@ -986,7 +1021,7 @@ impl Drop for MaskGuard {
 #[inline(always)]
 #[allow(clippy::disallowed_methods)] // the one call of it
 unsafe fn mask_call(how: libc::c_int, set: *const libc::sigset_t, old: *mut libc::sigset_t) {
-    // SAFETY: as the caller promises; only this thread's mask changes.
+    // SAFETY: [ffi] as the caller promises; only this thread's mask changes.
     unsafe { libc::pthread_sigmask(how, set, old) };
 }
 
@@ -994,14 +1029,14 @@ unsafe fn mask_call(how: libc::c_int, set: *const libc::sigset_t, old: *mut libc
 /// on its guest mask). Async-signal-safe.
 #[inline(always)]
 pub fn set_signal_mask(set: &libc::sigset_t) {
-    // SAFETY: an initialized set.
+    // SAFETY: [ffi] an initialized set.
     unsafe { mask_call(libc::SIG_SETMASK, set, std::ptr::null_mut()) };
 }
 
 /// Block `set` on the calling thread from now on. Async-signal-safe.
 #[inline(always)]
 pub fn block_signals(set: &libc::sigset_t) {
-    // SAFETY: an initialized set.
+    // SAFETY: [ffi] an initialized set.
     unsafe { mask_call(libc::SIG_BLOCK, set, std::ptr::null_mut()) };
 }
 
@@ -1009,7 +1044,7 @@ pub fn block_signals(set: &libc::sigset_t) {
 /// of). Async-signal-safe.
 #[inline(always)]
 pub fn unblock_signals(set: &libc::sigset_t) {
-    // SAFETY: an initialized set.
+    // SAFETY: [ffi] an initialized set.
     unsafe { mask_call(libc::SIG_UNBLOCK, set, std::ptr::null_mut()) };
 }
 
@@ -1017,7 +1052,7 @@ pub fn unblock_signals(set: &libc::sigset_t) {
 #[inline(always)]
 pub fn signal_mask() -> libc::sigset_t {
     let mut set = empty_sigset();
-    // SAFETY: no change; `set` is written.
+    // SAFETY: [ffi] no change; `set` is written.
     unsafe { mask_call(libc::SIG_BLOCK, std::ptr::null(), &mut set) };
     set
 }
@@ -1028,7 +1063,7 @@ pub fn signal_mask() -> libc::sigset_t {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn full_sigset() -> libc::sigset_t {
-    // SAFETY: an all-zero sigset_t is valid storage; sigfillset fills it.
+    // SAFETY: [ffi] an all-zero sigset_t is valid storage; sigfillset fills it.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigfillset(&mut set);
@@ -1041,7 +1076,8 @@ pub fn full_sigset() -> libc::sigset_t {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn empty_sigset() -> libc::sigset_t {
-    // SAFETY: an all-zero sigset_t is valid storage; sigemptyset initializes it.
+    // SAFETY: [ffi] an all-zero sigset_t is valid storage; sigemptyset
+    // initializes it.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
@@ -1100,7 +1136,7 @@ fn host_sigset_of(mask: u64) -> libc::sigset_t {
             && crate::signal::relayed(sig)
             && let Some(h) = signal_to_host(sig)
         {
-            // SAFETY: `set` is an initialized signal set.
+            // SAFETY: [ffi] `set` is an initialized signal set.
             unsafe { libc::sigaddset(&mut set, h) };
         }
     }
@@ -1154,7 +1190,7 @@ pub fn stop_with(sig: libc::c_int) {
 
 /// [`stop_with`]'s stop.
 fn raise_stop(sig: libc::c_int) {
-    // SAFETY: plain host calls on initialized values; the disposition and
+    // SAFETY: [ffi] plain host calls on initialized values; the disposition and
     // the mask are restored as they were.
     unsafe {
         let mut dfl: libc::sigaction = std::mem::zeroed();
@@ -1192,7 +1228,7 @@ pub fn hand_over_for_exec() {
         }
         let Some(h) = signal_to_host(sig) else { continue };
         if crate::thread::take_pending(sig).is_some() {
-            // SAFETY: raising a signal this thread blocks, on itself.
+            // SAFETY: [ffi] raising a signal this thread blocks, on itself.
             unsafe { libc::pthread_kill(libc::pthread_self(), h) };
         }
     }
@@ -1208,7 +1244,7 @@ pub fn hand_over_for_exec() {
 /// the new process's `status`.)
 pub fn hold_wake(held: bool) {
     let mut set = empty_sigset();
-    // SAFETY: an initialized signal set.
+    // SAFETY: [ffi] an initialized signal set.
     unsafe { libc::sigaddset(&mut set, WAKE_SIGNAL) };
     if held {
         block_signals(&set);
@@ -1224,7 +1260,7 @@ pub fn blocked_signals() -> u64 {
     let mut out = 0;
     for sig in 1..=signal::NSIG {
         if let Some(h) = signal_to_host(sig).filter(|_| crate::signal::relayed(sig)) {
-            // SAFETY: `set` is an initialized signal set.
+            // SAFETY: [ffi] `set` is an initialized signal set.
             if unsafe { libc::sigismember(&set, h) } == 1 {
                 out |= 1 << (sig - 1);
             }
@@ -1241,12 +1277,12 @@ pub fn blocked_signals() -> u64 {
 )]
 pub fn pending_signals() -> u64 {
     let mut set = empty_sigset();
-    // SAFETY: `set` is a valid out-parameter.
+    // SAFETY: [ffi] `set` is a valid out-parameter.
     unsafe { libc::sigpending(&mut set) };
     let mut out = 0;
     for sig in 1..=signal::NSIG {
         if let Some(h) = signal_to_host(sig).filter(|_| crate::signal::relayed(sig)) {
-            // SAFETY: `set` is an initialized signal set.
+            // SAFETY: [ffi] `set` is an initialized signal set.
             if unsafe { libc::sigismember(&set, h) } == 1 {
                 out |= 1 << (sig - 1);
             }
@@ -1258,7 +1294,7 @@ pub fn pending_signals() -> u64 {
 /// Whether the host currently ignores Linux signal `sig`.
 pub fn signal_is_ignored(sig: u64) -> bool {
     let Some(h) = signal_to_host(sig) else { return false };
-    // SAFETY: querying a disposition into a zeroed sigaction.
+    // SAFETY: [ffi] querying a disposition into a zeroed sigaction.
     unsafe {
         let mut old: libc::sigaction = std::mem::zeroed();
         libc::sigaction(h, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
@@ -1268,16 +1304,14 @@ pub fn signal_is_ignored(sig: u64) -> bool {
 /// This process's parent on the host (none once it is reparented to no
 /// process, which the host never does: launchd's is 1). Async-signal-safe.
 pub fn parent_pid() -> Option<HostPid> {
-    // SAFETY: plain host call.
-    HostPid::new(unsafe { libc::getppid() })
+    HostPid::new(crate::host::sys::getppid())
 }
 
 /// Whether this process ignores `SIGCHLD` on the host (as the guest
 /// does). Async-signal-safe.
 pub fn sigchld_ignored() -> bool {
-    // SAFETY: zeroed bytes are a valid `sigaction`; the call only reads.
-    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter; no new action.
+    let mut old: libc::sigaction = crate::host::sys::zeroed();
+    // SAFETY: [ffi] a valid out-parameter; no new action.
     unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut old) };
     old.sa_sigaction == libc::SIG_IGN
 }
@@ -1285,9 +1319,8 @@ pub fn sigchld_ignored() -> bool {
 /// Whether the host's `SIGCHLD` action has `SA_NOCLDSTOP` (the guest's
 /// does): no `SIGCHLD` for a child that stops or continues.
 pub fn sigchld_nocldstop() -> bool {
-    // SAFETY: zeroed bytes are a valid `sigaction`; the call only reads.
-    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter; no new action.
+    let mut old: libc::sigaction = crate::host::sys::zeroed();
+    // SAFETY: [ffi] a valid out-parameter; no new action.
     unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut old) };
     old.sa_flags & libc::SA_NOCLDSTOP != 0
 }
@@ -1299,7 +1332,7 @@ pub fn sigchld_nocldstop() -> bool {
     unsafe(link_section = "__TEXT,__fwe_fork,regular,pure_instructions")
 )]
 pub fn children_reaped_by_host() -> bool {
-    // SAFETY: querying a disposition into a zeroed sigaction.
+    // SAFETY: [ffi] querying a disposition into a zeroed sigaction.
     unsafe {
         let mut old: libc::sigaction = std::mem::zeroed();
         libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut old) == 0
@@ -1337,7 +1370,7 @@ pub unsafe fn signal_info(
     sig: libc::c_int,
     info: *const libc::siginfo_t,
 ) -> crate::thread::SigInfo {
-    // SAFETY: guaranteed by the caller.
+    // SAFETY: [shared] guaranteed by the caller.
     let (mut code, mut pid, mut uid, mut status) =
         unsafe { ((*info).si_code, (*info).si_pid(), (*info).si_uid(), (*info).si_status()) };
     if let Some(slot) = LAST_HOST_INFO.get(sig as usize) {
@@ -1348,8 +1381,8 @@ pub unsafe fn signal_info(
     }
     if sig == libc::SIGCHLD && pid == 0 {
         let saved = last_errno();
-        // SAFETY: an all-zero siginfo_t is a valid out-parameter; the call
-        // only inspects children.
+        // SAFETY: [ffi] an all-zero siginfo_t is a valid out-parameter; the
+        // call only inspects children.
         let child = unsafe {
             let mut si: libc::siginfo_t = std::mem::zeroed();
             let how = libc::WEXITED | libc::WSTOPPED | libc::WCONTINUED;
@@ -1358,7 +1391,7 @@ pub unsafe fn signal_info(
                 .then_some(si)
         };
         if let Some(si) = child {
-            // SAFETY: filled in by the host.
+            // SAFETY: [ffi] filled in by the host.
             (code, pid, uid, status) =
                 unsafe { (si.si_code, si.si_pid(), si.si_uid(), si.si_status()) };
         }
@@ -1482,12 +1515,12 @@ pub fn sent_info(sig: u64, note: crate::signote::Note) -> crate::thread::SigInfo
 /// Set the calling thread's host `errno`.
 pub fn set_errno(value: HostErrno) {
     let value = value.raw();
-    // SAFETY: writing this thread's errno.
+    // SAFETY: [ffi] writing this thread's errno.
     #[cfg(target_os = "macos")]
     unsafe {
         *libc::__error() = value
     };
-    // SAFETY: as above.
+    // SAFETY: [ffi] as above.
     #[cfg(not(target_os = "macos"))]
     unsafe {
         *libc::__errno_location() = value
@@ -1567,8 +1600,7 @@ pub fn flock_to_host(lock: &fwe_abi::Flock) -> Result<libc::flock, i32> {
     if !(0..=2).contains(&lock.l_whence) {
         return Err(le::EINVAL);
     }
-    // SAFETY: `flock` is plain data; every field is set below.
-    let mut host: libc::flock = unsafe { std::mem::zeroed() };
+    let mut host: libc::flock = crate::host::sys::zeroed();
     host.l_type = l_type as _;
     // SEEK_SET, SEEK_CUR and SEEK_END are 0, 1 and 2 on both.
     host.l_whence = lock.l_whence as _;
@@ -1657,7 +1689,7 @@ pub unsafe fn openat(
     let mut tries = 0u32;
     let began = std::time::Instant::now();
     loop {
-        // SAFETY: `name` is NUL-terminated; the caller vouches for `dir`.
+        // SAFETY: [ffi] `name` is NUL-terminated; the caller vouches for `dir`.
         let fd = unsafe { libc::openat(dir, name.as_ptr(), flags, mode) };
         let spurious = fd < 0 && flags & libc::O_CREAT != 0 && last_errno().is(libc::ENOENT);
         let given_up = spurious && began.elapsed() >= CREAT_RETRIES;
@@ -1673,16 +1705,12 @@ pub unsafe fn openat(
             }
             return fd;
         }
-        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid descriptor and out parameter.
-        if unsafe { libc::fstat(dir, &mut st) } != 0 || st.st_nlink == 0 {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        if crate::host::sys::fstat(dir, &mut st) != 0 || st.st_nlink == 0 {
             set_errno(HostErrno::new(libc::ENOENT));
             return -1;
         }
-        // SAFETY: as above, with a NUL-terminated name.
-        let named =
-            unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+        let named = crate::host::sys::fstatat(dir, name, &mut st, libc::AT_SYMLINK_NOFOLLOW);
         if named == 0 && st.st_mode & libc::S_IFMT == libc::S_IFLNK {
             // A link whose target's directory is missing: Linux's answer too.
             set_errno(HostErrno::new(libc::ENOENT));
@@ -1759,7 +1787,7 @@ pub fn statfs_to_linux(s: &libc::statfs) -> fwe_abi::Statfs {
 /// A filesystem id's two words (the libc crate keeps them private).
 fn fsid(id: &libc::fsid_t) -> [i32; 2] {
     const _: () = assert!(size_of::<libc::fsid_t>() == 8);
-    // SAFETY: `fsid_t` is two 32-bit integers on both hosts.
+    // SAFETY: [ptr] `fsid_t` is two 32-bit integers on both hosts.
     unsafe { std::mem::transmute_copy(id) }
 }
 
@@ -1789,7 +1817,7 @@ pub fn boot_time() -> u64 {
     {
         let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
         let mut len = std::mem::size_of::<libc::timeval>();
-        // SAFETY: a valid out-parameter of the size given.
+        // SAFETY: [ffi] a valid out-parameter of the size given.
         let r = unsafe {
             libc::sysctlbyname(
                 c"kern.boottime".as_ptr(),
@@ -1832,7 +1860,7 @@ pub struct Memory {
 pub fn sysctl_u64(name: &std::ffi::CStr) -> Option<u64> {
     let mut v = [0u8; 8];
     let mut len = v.len();
-    // SAFETY: a valid out-buffer of the size given.
+    // SAFETY: [ffi] a valid out-buffer of the size given.
     let r = unsafe {
         libc::sysctlbyname(name.as_ptr(), v.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0)
     };
@@ -1848,13 +1876,10 @@ pub fn memory() -> Memory {
     #[cfg(target_os = "macos")]
     {
         let total = sysctl_u64(c"hw.memsize").unwrap_or(0);
-        // SAFETY: plain host call.
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
-        // SAFETY: zeroed bytes are a valid `vm_statistics64`, which the
-        // call fills up to the count it is given.
-        let mut s: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+        let page = crate::host::sys::sysconf(libc::_SC_PAGESIZE).max(4096) as u64;
+        let mut s: libc::vm_statistics64 = crate::host::sys::zeroed();
         let mut count = libc::HOST_VM_INFO64_COUNT;
-        // SAFETY: a valid out-buffer of `count` words; the host port is
+        // SAFETY: [ffi] a valid out-buffer of `count` words; the host port is
         // this task's send right, kept for its life.
         #[allow(deprecated)]
         let r = unsafe {
@@ -1875,10 +1900,9 @@ pub fn memory() -> Memory {
             m.inactive = p(s.inactive_count);
             m.wired = p(s.wire_count);
         }
-        // SAFETY: zeroed bytes are a valid `xsw_usage`.
-        let mut sw: libc::xsw_usage = unsafe { std::mem::zeroed() };
+        let mut sw: libc::xsw_usage = crate::host::sys::zeroed();
         let mut len = std::mem::size_of::<libc::xsw_usage>();
-        // SAFETY: a valid out-parameter of the size given.
+        // SAFETY: [ffi] a valid out-parameter of the size given.
         let r = unsafe {
             libc::sysctlbyname(
                 c"vm.swapusage".as_ptr(),
@@ -2018,7 +2042,7 @@ pub struct HostRoute {
 fn route_sysctl(family: i32, op: i32, arg: i32) -> Option<Vec<u8>> {
     let mib = [libc::CTL_NET, libc::PF_ROUTE, 0, family, op, arg];
     let mut len = 0usize;
-    // SAFETY: a size query: no buffer.
+    // SAFETY: [ffi] a size query: no buffer.
     let r = unsafe {
         libc::sysctl(
             mib.as_ptr().cast_mut(),
@@ -2035,7 +2059,7 @@ fn route_sysctl(family: i32, op: i32, arg: i32) -> Option<Vec<u8>> {
     // Room for entries added meanwhile.
     len += len / 2;
     let mut buf = vec![0u8; len];
-    // SAFETY: `buf` has `len` writable bytes, which the call fills.
+    // SAFETY: [ffi] `buf` has `len` writable bytes, which the call fills.
     let r = unsafe {
         libc::sysctl(
             mib.as_ptr().cast_mut(),
@@ -2062,7 +2086,8 @@ fn route_messages(buf: &[u8]) -> Vec<(libc::rt_msghdr, [Option<&[u8]>; 8])> {
     let mut out = Vec::new();
     let mut at = 0;
     while at + header <= buf.len() {
-        // SAFETY: `header` bytes are there; an unaligned read of plain data.
+        // SAFETY: [ptr] `header` bytes are there; an unaligned read of plain
+        // data.
         let m: libc::rt_msghdr = unsafe { std::ptr::read_unaligned(buf[at..].as_ptr().cast()) };
         let len = m.rtm_msglen as usize;
         if len < header || at + len > buf.len() {
@@ -2258,10 +2283,8 @@ fn ip_mask_len(m: &[u8]) -> u8 {
 pub fn disk_io(pid: i32) -> (u64, u64) {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: zeroed bytes are a valid `rusage_info_v2`, which the call
-        // fills.
-        let mut r: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid out-buffer of the flavour's size.
+        let mut r: libc::rusage_info_v2 = crate::host::sys::zeroed();
+        // SAFETY: [ffi] a valid out-buffer of the flavour's size.
         let ok = unsafe {
             libc::proc_pid_rusage(
                 pid,
@@ -2282,8 +2305,7 @@ pub fn disk_io(pid: i32) -> (u64, u64) {
 /// as Linux's boot-time clock does).
 pub fn uptime() -> f64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: `ts` is a valid out parameter.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    crate::host::sys::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
     ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9
 }
 
@@ -2311,14 +2333,14 @@ pub fn cpu_times() -> Vec<[u64; 4]> {
             static mach_task_self_: u32;
         }
         let (mut cpus, mut info, mut words) = (0u32, std::ptr::null_mut::<i32>(), 0u32);
-        // SAFETY: valid out-parameters; the kernel allocates `info`.
+        // SAFETY: [ffi] valid out-parameters; the kernel allocates `info`.
         if unsafe {
             host_processor_info(mach_host_self(), LOAD_INFO, &mut cpus, &mut info, &mut words)
         } != 0
         {
             return Vec::new();
         }
-        // SAFETY: `info` holds `words` integers, four per CPU.
+        // SAFETY: [ptr] `info` holds `words` integers, four per CPU.
         let ticks = unsafe { std::slice::from_raw_parts(info, words as usize) };
         let out = ticks
             .as_chunks::<4>()
@@ -2330,7 +2352,7 @@ pub fn cpu_times() -> Vec<[u64; 4]> {
                 [v(USER), v(NICE), v(SYSTEM), v(IDLE)]
             })
             .collect();
-        // SAFETY: freeing what the kernel allocated, in this task.
+        // SAFETY: [ffi] freeing what the kernel allocated, in this task.
         unsafe { vm_deallocate(mach_task_self_, info as usize, words as usize * 4) };
         out
     }
@@ -2356,7 +2378,7 @@ pub fn cpu_times() -> Vec<[u64; 4]> {
 /// The host's 1, 5 and 15 minute load averages (zero if unavailable).
 pub fn load_averages() -> [f64; 3] {
     let mut loads = [0f64; 3];
-    // SAFETY: `loads` has room for the three values asked for.
+    // SAFETY: [ffi] `loads` has room for the three values asked for.
     if unsafe { libc::getloadavg(loads.as_mut_ptr(), 3) } != 3 {
         return [0.0; 3];
     }
@@ -2412,7 +2434,7 @@ pub fn open_flags_to_host(linux: u64) -> libc::c_int {
 /// Fill `out` with cryptographically secure random bytes.
 #[cfg(target_os = "macos")]
 pub fn fill_random(out: &mut [u8]) {
-    // SAFETY: `out` is a valid buffer of its length.
+    // SAFETY: [ffi] `out` is a valid buffer of its length.
     unsafe { libc::arc4random_buf(out.as_mut_ptr().cast(), out.len()) }
 }
 
@@ -2421,7 +2443,7 @@ pub fn fill_random(out: &mut [u8]) {
 pub fn fill_random(out: &mut [u8]) {
     let mut done = 0;
     while done < out.len() {
-        // SAFETY: the remaining part of `out` is a valid buffer.
+        // SAFETY: [ffi] the remaining part of `out` is a valid buffer.
         let r = unsafe { libc::getrandom(out[done..].as_mut_ptr().cast(), out.len() - done, 0) };
         if r > 0 {
             done += r as usize;
@@ -2499,7 +2521,7 @@ pub fn reserve_fixed(addr: u64, len: u64, kept: Kept) -> Result<(), ReserveError
         Kept::Held => VM_PROT_NONE,
     };
     let mut at = addr;
-    // SAFETY: fresh inaccessible memory in our own task; VM_FLAGS_FIXED
+    // SAFETY: [ffi] fresh inaccessible memory in our own task; VM_FLAGS_FIXED
     // without VM_FLAGS_OVERWRITE fails rather than replacing existing
     // mappings.
     let kr = unsafe {
@@ -2531,7 +2553,7 @@ pub fn reserve_fixed(addr: u64, len: u64, kept: Kept) -> Result<(), ReserveError
 /// without disturbing anything already mapped (kept alike either way).
 #[cfg(not(target_os = "macos"))]
 pub fn reserve_fixed(addr: u64, len: u64, _kept: Kept) -> Result<(), ReserveError> {
-    // SAFETY: MAP_FIXED_NOREPLACE never replaces existing mappings.
+    // SAFETY: [ffi] MAP_FIXED_NOREPLACE never replaces existing mappings.
     let p = unsafe {
         libc::mmap(
             addr as *mut libc::c_void,
@@ -2553,13 +2575,11 @@ pub fn reserve_fixed(addr: u64, len: u64, _kept: Kept) -> Result<(), ReserveErro
 }
 
 pub fn getpid() -> i64 {
-    // SAFETY: plain host call.
-    unsafe { libc::getpid() as i64 }
+    crate::host::sys::getpid() as i64
 }
 
 pub fn getppid() -> i64 {
-    // SAFETY: plain host call.
-    unsafe { libc::getppid() as i64 }
+    crate::host::sys::getppid() as i64
 }
 
 /// `fallocate(fd, mode, offset, len)` on the host, returning a Linux errno
@@ -2575,10 +2595,8 @@ pub fn fallocate(fd: i32, mode: u64, offset: i64, len: i64) -> Result<(), i32> {
         return Err(le::EINVAL);
     }
     let end = offset.checked_add(len).ok_or(le::EFBIG)?;
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `st` is a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 {
         return Err(errno_to_linux(last_errno()));
     }
     match st.st_mode & libc::S_IFMT {
@@ -2586,8 +2604,7 @@ pub fn fallocate(fd: i32, mode: u64, offset: i64, len: i64) -> Result<(), i32> {
         libc::S_IFIFO | libc::S_IFSOCK => return Err(le::ESPIPE),
         _ => return Err(le::ENODEV),
     }
-    // SAFETY: F_GETFL only reads the descriptor's flags.
-    if unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_ACCMODE == libc::O_RDONLY {
+    if crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_ACCMODE == libc::O_RDONLY {
         return Err(le::EBADF);
     }
     let fail = || Err(errno_to_linux(last_errno()));
@@ -2595,8 +2612,7 @@ pub fn fallocate(fd: i32, mode: u64, offset: i64, len: i64) -> Result<(), i32> {
         0 | KEEP => {
             if end > st.st_size {
                 reserve_past_end(fd, end - st.st_size)?;
-                // SAFETY: plain host call on the caller's descriptor.
-                if mode == 0 && unsafe { libc::ftruncate(fd, end) } != 0 {
+                if mode == 0 && crate::host::sys::ftruncate(fd, end) != 0 {
                     return fail();
                 }
             }
@@ -2607,9 +2623,8 @@ pub fn fallocate(fd: i32, mode: u64, offset: i64, len: i64) -> Result<(), i32> {
             if offset >= end {
                 return Ok(());
             }
-            // SAFETY: zeroed bytes are a valid `statfs`; `fstatfs` fills it.
-            let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
-            // SAFETY: `fs` is a valid out-parameter.
+            let mut fs: libc::statfs = crate::host::sys::zeroed();
+            // SAFETY: [ffi] `fs` is a valid out-parameter.
             if unsafe { libc::fstatfs(fd, &mut fs) } != 0 {
                 return fail();
             }
@@ -2642,7 +2657,7 @@ fn reserve_past_end(fd: i32, len: i64) -> Result<(), i32> {
         fst_length: len,
         fst_bytesalloc: 0,
     };
-    // SAFETY: `store` is a valid `fstore_t`.
+    // SAFETY: [ffi] `store` is a valid `fstore_t`.
     if unsafe { libc::fcntl(fd, libc::F_PREALLOCATE, &mut store) } != 0 {
         return Err(errno_to_linux(last_errno()));
     }
@@ -2651,9 +2666,8 @@ fn reserve_past_end(fd: i32, len: i64) -> Result<(), i32> {
 
 #[cfg(not(target_os = "macos"))]
 fn reserve_past_end(fd: i32, len: i64) -> Result<(), i32> {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: plain host calls on the caller's descriptor.
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    // SAFETY: [ffi] plain host calls on the caller's descriptor.
     let r = unsafe {
         libc::fstat(fd, &mut st);
         libc::fallocate(fd, libc::FALLOC_FL_KEEP_SIZE, st.st_size, len)
@@ -2669,7 +2683,7 @@ fn reserve_past_end(fd: i32, len: i64) -> Result<(), i32> {
 fn punch_hole(fd: i32, offset: i64, len: i64) -> Result<(), i32> {
     let mut hole =
         libc::fpunchhole_t { fp_flags: 0, reserved: 0, fp_offset: offset, fp_length: len };
-    // SAFETY: `hole` is a valid `fpunchhole_t`.
+    // SAFETY: [ffi] `hole` is a valid `fpunchhole_t`.
     if unsafe { libc::fcntl(fd, libc::F_PUNCHHOLE, &mut hole) } != 0 {
         return Err(errno_to_linux(last_errno()));
     }
@@ -2679,7 +2693,7 @@ fn punch_hole(fd: i32, offset: i64, len: i64) -> Result<(), i32> {
 #[cfg(not(target_os = "macos"))]
 fn punch_hole(fd: i32, offset: i64, len: i64) -> Result<(), i32> {
     let mode = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
-    // SAFETY: plain host call on the caller's descriptor.
+    // SAFETY: [ffi] plain host call on the caller's descriptor.
     if unsafe { libc::fallocate(fd, mode, offset, len) } != 0 {
         return Err(errno_to_linux(last_errno()));
     }
@@ -2691,7 +2705,7 @@ fn write_zeros(fd: i32, mut from: i64, to: i64) -> Result<(), i32> {
     let zeros = [0u8; 4096];
     while from < to {
         let n = ((to - from) as usize).min(zeros.len());
-        // SAFETY: `zeros` holds at least `n` bytes.
+        // SAFETY: [ffi] `zeros` holds at least `n` bytes.
         let w = unsafe { libc::pwrite(fd, zeros.as_ptr().cast(), n, from) };
         if w <= 0 {
             return Err(if w == 0 { le::EIO } else { errno_to_linux(last_errno()) });
@@ -2780,7 +2794,7 @@ fn prefix_of(mask: &[u8]) -> u8 {
 pub fn interfaces() -> Vec<Interface> {
     let mut out: Vec<Interface> = Vec::new();
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: `getifaddrs` fills the list, freed below; each entry's
+    // SAFETY: [ffi] `getifaddrs` fills the list, freed below; each entry's
     // pointers are valid until then, and an address is read as its own
     // family's structure.
     unsafe {
@@ -2895,7 +2909,7 @@ pub fn socket_protocol(fd: i32) -> Option<i32> {
         const SIZE: usize = 792;
         const PROTOCOL: usize = 180;
         let mut info = [0u8; SIZE];
-        // SAFETY: a buffer of the size the call fills, for this process.
+        // SAFETY: [ffi] a buffer of the size the call fills, for this process.
         let n = unsafe {
             libc::proc_pidfdinfo(
                 libc::getpid(),
@@ -2912,7 +2926,7 @@ pub fn socket_protocol(fd: i32) -> Option<i32> {
     {
         let mut v: libc::c_int = 0;
         let mut l = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-        // SAFETY: valid out-parameters.
+        // SAFETY: [ffi] valid out-parameters.
         let r = unsafe {
             libc::getsockopt(
                 fd,
@@ -2998,16 +3012,16 @@ pub fn at_path<T>(
         unsafe extern "C" {
             fn pthread_fchdir_np(fd: libc::c_int) -> libc::c_int;
         }
-        // SAFETY: sets only this thread's working directory, to a live
+        // SAFETY: [ffi] sets only this thread's working directory, to a live
         // directory descriptor.
         if unsafe { pthread_fchdir_np(dir) } != 0 {
             return Err(errno_to_linux(last_errno()));
         }
         let r = call(name);
         let e = last_errno();
-        // SAFETY: back to the process's working directory.
+        // SAFETY: [ffi] back to the process's working directory.
         unsafe { pthread_fchdir_np(-1) };
-        // SAFETY: the call's errno, kept for its caller to read.
+        // SAFETY: [ffi] the call's errno, kept for its caller to read.
         unsafe { *libc::__error() = e.raw() };
         Ok(r)
     }
@@ -3036,10 +3050,35 @@ mod tests {
         assert_eq!(host_sigset(u64::MAX), host_sigset_of(u64::MAX));
     }
 
+    /// A duplicate is the same open file and a second open of the file is
+    /// not, either way round, and asking leaves each as it was: what
+    /// [`same_open_file`] takes of the host.
+    #[test]
+    fn a_duplicate_is_the_same_open_file_and_a_second_open_is_not() {
+        use std::os::fd::AsRawFd;
+        let path = std::env::temp_dir().join(format!("fwe-same-open-{}", std::process::id()));
+        let one = std::fs::File::create(&path).unwrap();
+        let two = std::fs::File::open(&path).unwrap();
+        let dup = one.try_clone().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let (one, two, dup) = (one.as_raw_fd(), two.as_raw_fd(), dup.as_raw_fd());
+        for _ in 0..2 {
+            assert!(same_open_file(one, dup));
+            assert!(same_open_file(dup, one));
+            assert!(!same_open_file(one, two));
+            assert!(!same_open_file(two, dup));
+        }
+        #[cfg(target_os = "macos")]
+        for fd in [one, two, dup] {
+            assert_eq!(sys::fcntl(fd, libc::F_GETFL, 0) & 0x0004_0000, 0);
+        }
+    }
+
     /// How a forked child that writes a byte at `addr` ends: `None` if it
     /// exits, else the signal that ends it.
     fn write_in_child(addr: usize) -> Option<i32> {
-        // SAFETY: the child only writes and exits; the parent waits for it.
+        // SAFETY: [ffi] the child only writes and exits; the parent waits for
+        // it.
         unsafe {
             let pid = libc::fork();
             assert!(pid >= 0);
@@ -3065,18 +3104,17 @@ mod tests {
         assert!(write_in_child(low - GUARD).is_some(), "a write at the guard's foot");
 
         let name = std::ffi::CString::new(format!("/fwe-g{}", std::process::id())).unwrap();
-        // SAFETY: plain host calls on an object of the test's own.
+        // SAFETY: [ffi] plain host calls on an object of the test's own.
         let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT, 0o600) };
         assert!(fd >= 0);
-        // SAFETY: as above.
+        // SAFETY: [ffi] as above.
         unsafe {
             libc::shm_unlink(name.as_ptr());
             assert_eq!(libc::ftruncate(fd, size as libc::off_t), 0);
         }
         let mapped = map_shared_guarded(fd, size).unwrap();
         let base = mapped.addr();
-        // SAFETY: the descriptor is no longer needed.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
         assert_eq!(write_in_child(base), None);
         assert_eq!(write_in_child(base + size - 1), None);
         assert!(write_in_child(base - 1).is_some(), "a write below the object");
@@ -3090,12 +3128,12 @@ mod tests {
         // A signal nothing else here blocks or sends.
         let member = |sig| {
             let set = signal_mask();
-            // SAFETY: an initialized set.
+            // SAFETY: [ffi] an initialized set.
             unsafe { libc::sigismember(&set, sig) == 1 }
         };
         let one = |sig| {
             let mut set = empty_sigset();
-            // SAFETY: an initialized set.
+            // SAFETY: [ffi] an initialized set.
             unsafe { libc::sigaddset(&mut set, sig) };
             set
         };
@@ -3107,7 +3145,7 @@ mod tests {
                 assert!(member(libc::SIGXCPU));
                 {
                     let inner = MaskGuard::block(&one(libc::SIGXFSZ));
-                    // SAFETY: an initialized set.
+                    // SAFETY: [ffi] an initialized set.
                     assert_eq!(unsafe { libc::sigismember(inner.old(), libc::SIGXCPU) }, 1);
                     assert!(member(libc::SIGXFSZ));
                 }
@@ -3130,8 +3168,7 @@ mod tests {
     fn a_device_number_with_its_top_bit_is_kept_whole() {
         let dev = crate::devnodes::makedev(0, 0xf_9741);
         assert!(dev & (1 << 31) != 0);
-        // SAFETY: an all-zero `stat` is a valid value.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let mut st: libc::stat = crate::host::sys::zeroed();
         st.st_dev = dev as libc::dev_t;
         assert_eq!(dev_of(&st), dev);
         assert_eq!(crate::fsops::major(dev_of(&st)), 0);
@@ -3181,7 +3218,7 @@ mod tests {
         // Made a name at a time: the whole path is past the host's limit.
         let name = c"directory-with-a-name-of-many-bytes-to-make-a-long-path-of";
         for _ in 0..20 {
-            // SAFETY: a NUL-terminated name in a live directory; the new
+            // SAFETY: [ffi] a NUL-terminated name in a live directory; the new
             // descriptor is owned.
             dir = unsafe {
                 libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755);
@@ -3192,22 +3229,19 @@ mod tests {
         }
         let dir = dir.as_raw_fd();
         assert!(crate::fs::fd_path(dir).is_none_or(|p| p.len() >= 1024));
-        // SAFETY: a NUL-terminated name in a live directory.
+        // SAFETY: [ffi] a NUL-terminated name in a live directory.
         let fd = unsafe { libc::openat(dir, c"f".as_ptr(), libc::O_CREAT | libc::O_WRONLY, 0o644) };
         assert!(fd >= 0);
-        // SAFETY: the descriptor just opened.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
         let cut = |p: &std::ffi::CStr| {
-            // SAFETY: a NUL-terminated path.
+            // SAFETY: [ffi] a NUL-terminated path.
             unsafe { libc::truncate(p.as_ptr(), 7) }
         };
         let cwd = std::env::current_dir().unwrap();
         assert_eq!(at_path(dir, c"f", cut), Ok(0));
         assert_eq!(std::env::current_dir().unwrap(), cwd);
-        // SAFETY: zeroed bytes are a valid `stat`; a NUL-terminated name.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: as above.
-        assert_eq!(unsafe { libc::fstatat(dir, c"f".as_ptr(), &mut st, 0) }, 0);
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        assert_eq!(crate::host::sys::fstatat(dir, c"f", &mut st, 0), 0);
         assert_eq!(st.st_size, 7);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -3282,14 +3316,10 @@ mod tests {
         let ro = std::fs::File::open(&path).unwrap();
         assert_eq!(fallocate(ro.as_raw_fd(), 0, 0, 1), Err(le::EBADF));
         let mut fds = [0; 2];
-        // SAFETY: `fds` has room for two descriptors.
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        assert_eq!(crate::host::sys::pipe(&mut fds), 0);
         assert_eq!(fallocate(fds[1], 0, 0, 1), Err(le::ESPIPE));
-        // SAFETY: closing the pipe made above.
-        unsafe {
-            libc::close(fds[0]);
-            libc::close(fds[1]);
-        }
+        crate::host::sys::close(fds[0]);
+        crate::host::sys::close(fds[1]);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -3306,7 +3336,7 @@ mod tests {
         std::os::unix::fs::symlink("missing/file", base.join("link")).unwrap();
         let dir = std::fs::File::open(&base).unwrap();
         let flags = libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC;
-        // SAFETY: a live directory and NUL-terminated names.
+        // SAFETY: [ffi] a live directory and NUL-terminated names.
         let open = |name: &std::ffi::CStr| unsafe { openat(dir.as_raw_fd(), name, flags, 0o600) };
         assert_eq!(open(c"link"), -1);
         assert!(last_errno().is(libc::ENOENT));
@@ -3325,8 +3355,7 @@ mod tests {
             for _ in 0..500 {
                 let fd = open(c"file");
                 assert!(fd >= 0, "{}", std::io::Error::last_os_error());
-                // SAFETY: the descriptor just opened.
-                unsafe { libc::close(fd) };
+                crate::host::sys::close(fd);
             }
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         });
@@ -3364,7 +3393,7 @@ pub fn rename_at(
             Rename::NoReplace => libc::RENAME_EXCL,
             Rename::Exchange => libc::RENAME_SWAP,
         };
-        // SAFETY: names NUL-terminated; the caller's directories.
+        // SAFETY: [ffi] names NUL-terminated; the caller's directories.
         unsafe { libc::renameatx_np(od, on.as_ptr(), nd, nn.as_ptr(), flags) }
     };
     #[cfg(not(target_os = "macos"))]
@@ -3374,7 +3403,7 @@ pub fn rename_at(
             Rename::NoReplace => 1,
             Rename::Exchange => 2,
         };
-        // SAFETY: names NUL-terminated; the caller's directories.
+        // SAFETY: [ffi] names NUL-terminated; the caller's directories.
         let r =
             unsafe { libc::syscall(libc::SYS_renameat2, od, on.as_ptr(), nd, nn.as_ptr(), flags) };
         r as i32
@@ -3396,7 +3425,7 @@ pub fn rename_at(
 pub fn clone_at(src: i32, dst_dir: i32, dst: &std::ffi::CStr) -> Result<(), i32> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: a NUL-terminated name; the caller's descriptors.
+        // SAFETY: [ffi] a NUL-terminated name; the caller's descriptors.
         if unsafe { libc::fclonefileat(src, dst_dir, dst.as_ptr(), 0) } == 0 {
             return Ok(());
         }
@@ -3424,7 +3453,7 @@ pub fn clone_name_at(
     {
         /// `<sys/clonefile.h>`'s: a link itself, not what it leads to.
         const CLONE_NOFOLLOW: u32 = 1;
-        // SAFETY: NUL-terminated names in the caller's directories.
+        // SAFETY: [ffi] NUL-terminated names in the caller's directories.
         let r = unsafe {
             libc::clonefileat(src_dir, src.as_ptr(), dst_dir, dst.as_ptr(), CLONE_NOFOLLOW)
         };
@@ -3456,7 +3485,7 @@ pub const GUARD: usize = 64 << 10;
 pub fn map_stack(size: usize) -> Option<usize> {
     let m = crate::hostmap::HostMap::anonymous(GUARD + size, libc::PROT_READ | libc::PROT_WRITE)
         .ok()?;
-    // SAFETY: the lowest part of the mapping just made, which nothing
+    // SAFETY: [ffi] the lowest part of the mapping just made, which nothing
     // refers to yet, made inaccessible.
     if unsafe { libc::mprotect(m.ptr(), GUARD, libc::PROT_NONE) } != 0 {
         return None;
@@ -3509,13 +3538,12 @@ pub fn with_signals_blocked<R>(f: impl FnOnce() -> R) -> R {
 /// its own copy). Async-signal-safe.
 pub fn pid_now() -> HostPid {
     #[cfg(target_os = "macos")]
-    // SAFETY: the `getpid` system call (20), which cannot fail.
+    // SAFETY: [ffi] the `getpid` system call (20), which cannot fail.
     #[allow(deprecated)]
     let p = unsafe { libc::syscall(20) } as libc::pid_t;
     #[cfg(not(target_os = "macos"))]
-    // SAFETY: plain host call.
-    let p = unsafe { libc::getpid() };
-    // SAFETY: a process's own pid is above 0.
+    let p = crate::host::sys::getpid();
+    // SAFETY: [ptr] a process's own pid is above 0.
     unsafe { HostPid::new_unchecked(p) }
 }
 
@@ -3523,10 +3551,9 @@ pub fn pid_now() -> HostPid {
 /// host counts them.
 #[cfg(target_os = "macos")]
 pub fn only_thread() -> bool {
-    // SAFETY: zeroed bytes are a valid `proc_taskinfo`, which the call fills.
-    let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+    let mut info: libc::proc_taskinfo = crate::host::sys::zeroed();
     let size = size_of::<libc::proc_taskinfo>() as libc::c_int;
-    // SAFETY: a buffer of the size given.
+    // SAFETY: [ffi] a buffer of the size given.
     let n = unsafe {
         libc::proc_pidinfo(
             pid().get(),
@@ -3555,7 +3582,7 @@ pub fn only_thread() -> bool {
 pub fn pid() -> HostPid {
     let p = PID.load(std::sync::atomic::Ordering::Relaxed);
     if p != 0 {
-        // SAFETY: only a pid from `getpid` (above 0) is stored.
+        // SAFETY: [ptr] only a pid from `getpid` (above 0) is stored.
         return unsafe { HostPid::new_unchecked(p) };
     }
     pid_asked()
@@ -3581,14 +3608,13 @@ fn pid_asked() -> HostPid {
             // registration's page or calls through `getpid`'s stub again.
             PID.store(pid_now().get(), std::sync::atomic::Ordering::Relaxed);
         }
-        // SAFETY: registering a handler that only makes a system call and
+        // SAFETY: [ffi] registering a handler that only makes a system call and
         // stores to an atomic.
         unsafe { libc::pthread_atfork(None, None, Some(keep_child)) };
     });
-    // SAFETY: getpid cannot fail.
-    let p = unsafe { libc::getpid() };
+    let p = crate::host::sys::getpid();
     PID.store(p, Relaxed);
-    // SAFETY: a process's own pid is above 0.
+    // SAFETY: [ptr] a process's own pid is above 0.
     unsafe { HostPid::new_unchecked(p) }
 }
 
@@ -3597,18 +3623,12 @@ static PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 /// fwe's effective user id on the host, kept: fwe never changes it. Safe in
 /// a signal handler.
 pub fn euid() -> u32 {
-    kept_id(&EUID, || {
-        // SAFETY: geteuid cannot fail.
-        unsafe { libc::geteuid() }
-    })
+    kept_id(&EUID, crate::host::sys::geteuid)
 }
 
 /// fwe's effective group id on the host, as [`euid`].
 pub fn egid() -> u32 {
-    kept_id(&EGID, || {
-        // SAFETY: getegid cannot fail.
-        unsafe { libc::getegid() }
-    })
+    kept_id(&EGID, crate::host::sys::getegid)
 }
 
 static EUID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
@@ -3634,7 +3654,7 @@ pub fn coarse_ms() -> u64 {
         unsafe extern "C" {
             fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
         }
-        // SAFETY: plain host call; the approximate clock is read from
+        // SAFETY: [ffi] plain host call; the approximate clock is read from
         // memory the kernel keeps current.
         unsafe { clock_gettime_nsec_np(libc::CLOCK_MONOTONIC_RAW_APPROX) / 1_000_000 }
     }

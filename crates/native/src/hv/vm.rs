@@ -64,7 +64,7 @@ pub fn layout() -> Result<Layout, String> {
         return Ok(*l);
     }
     let mut max = 0u32;
-    // SAFETY: an out-parameter for the framework.
+    // SAFETY: [ffi] an out-parameter for the framework.
     check(unsafe { hv_vm_config_get_max_ipa_size(&mut max) }, "hv_vm_config_get_max_ipa_size")?;
     let bits = max.min(40);
     if bits < 36 {
@@ -121,16 +121,17 @@ impl Pool for SysPool {
         self.free.push(ipa);
     }
     fn read(&self, table: Ipa, index: u64) -> u64 {
-        // SAFETY: an aligned descriptor of a table in fwe's region.
+        // SAFETY: [shared] an aligned descriptor of a table in fwe's region.
         unsafe { std::ptr::read_volatile(self.entry(table, index)) }
     }
     fn write(&mut self, table: Ipa, index: u64, d: u64) {
-        // SAFETY: an aligned descriptor of a table in fwe's region: one
-        // 64-bit store, which a concurrent walk sees whole.
+        // SAFETY: [shared] an aligned descriptor of a table in fwe's region:
+        // one 64-bit store, which a concurrent walk sees whole.
         unsafe { std::ptr::write_volatile(self.entry(table, index), d) }
     }
     fn clear(&mut self, table: Ipa) {
-        // SAFETY: a page-sized table in fwe's region, which no walk reaches.
+        // SAFETY: [shared] a page-sized table in fwe's region, which no walk
+        // reaches.
         unsafe { std::ptr::write_bytes(self.entry(table, 0), 0, 512) };
     }
     fn barrier(&mut self) {
@@ -142,8 +143,8 @@ impl Pool for SysPool {
 /// table is linked in, or a descriptor change before what depends on it.
 fn barrier() {
     std::sync::atomic::fence(SeqCst);
-    // SAFETY: a data synchronisation barrier; no memory or register effects
-    // beyond ordering.
+    // SAFETY: [asm] a data synchronisation barrier; no memory or register
+    // effects beyond ordering.
     unsafe { core::arch::asm!("dsb ish", options(nostack, preserves_flags)) };
 }
 
@@ -377,7 +378,7 @@ pub fn map_segment_at(host: u64, len: u64, ipa: Ipa, writable: bool) -> Result<(
 fn stage2_map(host: u64, ipa: Ipa, len: u64, writable: bool) -> Result<(), i32> {
     let flags = segment_flags(writable);
     let rc = super::backend::vm_call(|_alive| {
-        // SAFETY: host memory the caller keeps mapped until
+        // SAFETY: [ffi] host memory the caller keeps mapped until
         // `unmap_segment`, into the VM, which stays until this returns.
         unsafe { hv_vm_map(host as *mut _, ipa.raw(), len as usize, flags) }
     });
@@ -403,7 +404,7 @@ pub fn unmap_segment(ipa: Ipa) -> bool {
     // Out only if the framework took it out: one it refused stays
     // behind stage 2, its memory kept.
     let out = super::backend::vm_call(|_alive| {
-        // SAFETY: a mapping `map_segment` made, in the VM, which stays
+        // SAFETY: [ffi] a mapping `map_segment` made, in the VM, which stays
         // until this returns.
         unsafe { hv_vm_unmap(ipa.raw(), end.since(ipa) as usize) }
     }) == Some(0);
@@ -436,14 +437,14 @@ pub fn create() -> Result<(), String> {
     let sys = alloc_host(SYS_SIZE)?;
     let code = sys + POOL_SIZE;
     for e in 0..16u64 {
-        // SAFETY: within the code page, 4-aligned.
+        // SAFETY: [ptr] within the code page, 4-aligned.
         unsafe {
             ((code + e * 0x80) as *mut u32).write(HVC_2);
             ((code + e * 0x80 + 4) as *mut u32).write(B_SELF);
         }
     }
     for (i, w) in STUB.iter().enumerate() {
-        // SAFETY: within the code page, 4-aligned.
+        // SAFETY: [ptr] within the code page, 4-aligned.
         unsafe { ((code + STUB_OFF + 4 * i as u64) as *mut u32).write(*w) };
     }
     SYS_HOST.store(sys, SeqCst);
@@ -458,15 +459,15 @@ pub fn create() -> Result<(), String> {
     let t = PageTables::new(pool, bounds).ok_or("making the page tables failed")?;
     *tables() = Some(t);
 
-    // SAFETY: a fresh configuration object, then a VM for this process.
+    // SAFETY: [ffi] a fresh configuration object, then a VM for this process.
     unsafe {
         let cfg = hv_vm_config_create();
         check(hv_vm_config_set_ipa_size(cfg, l.ipa_bits), "hv_vm_config_set_ipa_size")?;
         check(hv_vm_create(cfg), "hv_vm_create")?;
     }
     let flags = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
-    // SAFETY: the slab and fwe's region, host memory kept for the process's
-    // life, each mapped once.
+    // SAFETY: [ffi] the slab and fwe's region, host memory kept for the
+    // process's life, each mapped once.
     let mapped = unsafe {
         check(hv_vm_map(window::LO as *mut _, 0, l.slab as usize, flags), "hv_vm_map (slab)")
             .and_then(|()| {
@@ -475,7 +476,7 @@ pub fn create() -> Result<(), String> {
     };
     if mapped.is_err() {
         // No VM is left behind on failure: it has no vCPU yet.
-        // SAFETY: destroying the VM just created.
+        // SAFETY: [ffi] destroying the VM just created.
         unsafe { hv_vm_destroy() };
     }
     mapped
@@ -494,7 +495,7 @@ fn alloc_host(len: u64) -> Result<u64, String> {
         mach_make_memory_entry_64, mach_port_deallocate, mach_vm_map, task,
     };
     let (mut size, mut entry) = (len, 0);
-    // SAFETY: a new memory object of `len` bytes, its send right ours.
+    // SAFETY: [ffi] a new memory object of `len` bytes, its send right ours.
     let kr = unsafe {
         mach_make_memory_entry_64(
             task(),
@@ -509,7 +510,7 @@ fn alloc_host(len: u64) -> Result<u64, String> {
         return Err(format!("making the VM's own memory failed ({kr:#x})"));
     }
     let mut at = 0;
-    // SAFETY: the object just made, mapped where the host has room, never
+    // SAFETY: [ffi] the object just made, mapped where the host has room, never
     // inherited (a VM process never forks on the host).
     let kr = unsafe {
         mach_vm_map(
@@ -526,7 +527,7 @@ fn alloc_host(len: u64) -> Result<u64, String> {
             VM_INHERIT_NONE,
         )
     };
-    // SAFETY: the send right made above; the mapping holds the object.
+    // SAFETY: [ffi] the send right made above; the mapping holds the object.
     unsafe { mach_port_deallocate(task(), entry) };
     if kr != KERN_SUCCESS {
         return Err(format!("allocating the VM's own memory failed ({kr:#x})"));

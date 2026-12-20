@@ -54,11 +54,11 @@ impl Reg {
             let want = s.mask & pending != 0;
             if want && !s.ready {
                 let b = [0u8];
-                // SAFETY: the pipe holds at most one readiness byte.
+                // SAFETY: [ffi] the pipe holds at most one readiness byte.
                 unsafe { libc::write(s.wfd, b.as_ptr().cast(), 1) };
             } else if !want && s.ready {
                 let mut b = 0u8;
-                // SAFETY: the readiness byte is there to take.
+                // SAFETY: [ffi] the readiness byte is there to take.
                 unsafe { libc::read(s.rfd, (&mut b as *mut u8).cast(), 1) };
             }
             s.ready = want;
@@ -101,7 +101,7 @@ pub(crate) fn forked_child() {
     reg.queue.clear();
     for (&fd, s) in reg.fds.iter_mut() {
         let mut p = [-1i32; 2];
-        // SAFETY: plain host calls: a new pipe, its read end put in the
+        // SAFETY: [ffi] plain host calls: a new pipe, its read end put in the
         // place of the guest's descriptor with that one's flags, the
         // parent's write end's copy closed.
         unsafe {
@@ -150,8 +150,7 @@ fn write(e: &mut crate::snapshot::Enc, exec: bool) {
         .collect();
     if exec {
         for s in fds.values() {
-            // SAFETY: plain host call on fwe's own descriptor.
-            unsafe { libc::fcntl(s.wfd, libc::F_SETFD, 0) };
+            crate::host::sys::fcntl(s.wfd, libc::F_SETFD, 0);
         }
     }
     crate::snapshot::fd_map(e, &fds, |e, s| {
@@ -173,9 +172,8 @@ pub(crate) fn restore(d: &mut crate::snapshot::Dec) {
         ready: d.bool(),
     });
     for s in fds.values() {
-        // SAFETY: plain host call on fwe's own descriptor, out of a
-        // program's reach across its `execve`.
-        unsafe { libc::fcntl(s.wfd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        // fwe's own descriptor, out of a program's reach across its `execve`.
+        crate::host::sys::fcntl(s.wfd, libc::F_SETFD, libc::FD_CLOEXEC);
     }
     let queue = crate::snapshot::read_queue(d);
     with(|m| *m = Reg { fds, queue });
@@ -228,8 +226,9 @@ pub fn signalfd4(fd: i32, mask: u64, flags: u64) -> i64 {
                 fd as i64
             }
             // An open descriptor of another kind (`EINVAL`), or none.
-            // SAFETY: F_GETFD only queries the descriptor.
-            None if fd >= 0 && unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0 => err(errno::EINVAL),
+            None if fd >= 0 && crate::host::sys::fcntl(fd, libc::F_GETFD, 0) >= 0 => {
+                err(errno::EINVAL)
+            }
             None => err(errno::EBADF),
         });
     }
@@ -243,29 +242,25 @@ pub fn signalfd4(fd: i32, mask: u64, flags: u64) -> i64 {
 /// the guest holds (its write end is fwe's).
 fn make(mask: u64, cloexec: bool, nonblock: bool) -> Result<i32, i32> {
     let mut fds = [0i32; 2];
-    // SAFETY: plain host call with a 2-element array.
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+    if crate::host::sys::pipe(&mut fds) != 0 {
         return Err(crate::host::errno_to_linux(crate::host::last_errno()));
     }
     // The write end is fwe's: out of the guest's reach.
     let wfd = match crate::fdtable::reserve(fds[1]) {
         Ok(w) => w,
         Err(e) => {
-            // SAFETY: closing the read end made above.
-            unsafe { libc::close(fds[0]) };
+            crate::host::sys::close(fds[0]);
             return Err(e);
         }
     };
     let rfd = fds[0];
     crate::exclusive::made(rfd);
     if cloexec {
-        // SAFETY: plain host call on a fresh descriptor.
-        unsafe { libc::fcntl(rfd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        crate::host::sys::fcntl(rfd, libc::F_SETFD, libc::FD_CLOEXEC);
     }
     if nonblock {
         // As `F_GETFL` shows it, and `F_SETFL` changes it.
-        // SAFETY: plain host call on a fresh descriptor.
-        unsafe { libc::fcntl(rfd, libc::F_SETFL, libc::O_NONBLOCK) };
+        crate::host::sys::fcntl(rfd, libc::F_SETFL, libc::O_NONBLOCK);
     }
     with(|m| {
         m.fds.insert(rfd, SignalFd { rfd, wfd, mask, ready: false });
@@ -282,8 +277,7 @@ pub(crate) fn export(fd: i32) -> Option<crate::scm::Export> {
     let mask = with(|m| m.fds.get(&fd).map(|s| s.mask))?;
     let mut e = crate::snapshot::Enc::new();
     e.u64(mask);
-    // SAFETY: F_GETFL only queries the descriptor.
-    e.bool(unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0);
+    e.bool(crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0);
     Some(crate::scm::Export {
         kind: crate::scm::kind::SIGNALFD,
         state: e.into_bytes(),
@@ -301,8 +295,7 @@ pub(crate) fn import(fd: i32, d: &mut crate::snapshot::Dec) -> bool {
     let s = with(|m| m.fds.remove(&rfd));
     if !crate::scm::replace(fd, rfd) {
         if let Some(s) = s {
-            // SAFETY: the write end made above.
-            unsafe { libc::close(s.wfd) };
+            crate::host::sys::close(s.wfd);
         }
         return false;
     }
@@ -384,8 +377,7 @@ pub unsafe fn try_read(fd: i32, buf: u64, len: u64) -> Option<i64> {
                     continue;
                 }
                 // As `signalfd4` or `F_SETFL` last set it.
-                // SAFETY: F_GETFL only queries the descriptor.
-                if unsafe { libc::fcntl(rfd, libc::F_GETFL) } & libc::O_NONBLOCK != 0 {
+                if crate::host::sys::fcntl(rfd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0 {
                     return Some(err(errno::EAGAIN));
                 }
                 // The wait sees a signal that lands before it starts too, and
@@ -412,11 +404,8 @@ pub fn try_close(fd: i32) -> Option<i64> {
         WATCHED.store(watched, Ordering::Release);
         s
     };
-    // SAFETY: both ends were opened by this module.
-    unsafe {
-        libc::close(s.rfd);
-        libc::close(s.wfd);
-    }
+    crate::host::sys::close(s.rfd);
+    crate::host::sys::close(s.wfd);
     Some(0)
 }
 
@@ -426,14 +415,14 @@ mod tests {
 
     fn read_one(fd: i32) -> Option<[u8; SIGINFO_SIZE]> {
         let mut buf = [0u8; SIGINFO_SIZE];
-        // SAFETY: `buf` is SIGINFO_SIZE writable bytes.
+        // SAFETY: [guest] `buf` is SIGINFO_SIZE writable bytes.
         let r = unsafe { try_read(fd, buf.as_mut_ptr() as u64, SIGINFO_SIZE as u64) }?;
         if r == SIGINFO_SIZE as i64 { Some(buf) } else { None }
     }
 
     fn empty_read(fd: i32) -> Option<i64> {
         let mut buf = [0u8; SIGINFO_SIZE];
-        // SAFETY: `buf` is SIGINFO_SIZE writable bytes.
+        // SAFETY: [guest] `buf` is SIGINFO_SIZE writable bytes.
         unsafe { try_read(fd, buf.as_mut_ptr() as u64, SIGINFO_SIZE as u64) }
     }
 
@@ -492,7 +481,7 @@ mod tests {
         let _held = crate::thread::signals_held();
         let fd = signalfd4(-1, 1, fwe_abi::fcntl::O_NONBLOCK) as i32;
         let mut b = [0u8; 8];
-        // SAFETY: buffer too small for a siginfo.
+        // SAFETY: [guest] buffer too small for a siginfo.
         assert_eq!(unsafe { try_read(fd, b.as_mut_ptr() as u64, 8) }, Some(err(errno::EINVAL)));
         try_close(fd);
     }

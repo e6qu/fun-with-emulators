@@ -146,6 +146,97 @@ pub(crate) struct Record {
     /// `O_NOATIME` as `F_SETFL` changed them since: what Linux keeps of
     /// them, `F_GETFL` reports ([`status_flags`]).
     open: Option<u64>,
+    /// The open file description, by a number no other description of any
+    /// fwe process of the user's has ([`fresh_open`]): what a mapping
+    /// records of it ([`open_file`]).
+    file: u64,
+}
+
+/// A number for a new open file description, which no other has: one
+/// count of the process store's, shared by every fwe process of the user.
+pub fn fresh_open() -> u64 {
+    crate::procstore::count(crate::procstore::Count::OpenFiles)
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1
+}
+
+/// The open file description `fd` is, by its number ([`Record::file`]):
+/// the one its record has, or, for a descriptor fwe has none of (one the
+/// process started with, one a process of the host's sent), a record
+/// made for it now ([`adopt`]).
+pub fn open_file(fd: i32) -> u64 {
+    if let Some(rec) = record(fd) {
+        return rec.file;
+    }
+    adopt(fd)
+}
+
+/// Give `fd`, which has no record, one: the description of another
+/// descriptor this process has of the same regular file, if it is the
+/// same open file ([`crate::host::same_open_file`]), else a new one. Its
+/// number is the description's ([`open_file`]); 0 for a descriptor that
+/// is not open.
+fn adopt(fd: i32) -> u64 {
+    match host_stat(fd) {
+        Some(st) => adopt_as(fd, &st),
+        None => 0,
+    }
+}
+
+/// The host's `stat` of `fd`, if it is open.
+fn host_stat(fd: i32) -> Option<libc::stat> {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    (crate::host::sys::fstat(fd, &mut st) == 0).then_some(st)
+}
+
+/// Whether a host file of `st` is one whose descriptions fwe tells apart
+/// ([`open_file`]): one that can be mapped (a regular file, a device) or
+/// a directory, as `kcmp` compares them.
+fn mappable(st: &libc::stat) -> bool {
+    let kind = st.st_mode & libc::S_IFMT;
+    matches!(kind, libc::S_IFREG | libc::S_IFDIR | libc::S_IFCHR | libc::S_IFBLK)
+}
+
+/// The description of a descriptor other than `fd` of `r` that `fd`, of
+/// the file `dev`, `ino`, is the same open file as, if it is a regular
+/// file or a directory and there is one.
+fn same_as_held(r: &BTreeMap<i32, Record>, fd: i32, (dev, ino): (u64, u64)) -> Option<u64> {
+    let kind = host_stat(fd).map(|st| st.st_mode & libc::S_IFMT);
+    if !matches!(kind, Some(libc::S_IFREG | libc::S_IFDIR)) {
+        return None;
+    }
+    r.iter()
+        .filter(|(o, rec)| **o != fd && (rec.dev, rec.ino) == (dev, ino))
+        .filter(|(o, _)| identity(**o) == Some((dev, ino)))
+        .find(|(o, _)| crate::host::same_open_file(fd, **o))
+        .map(|(_, rec)| rec.file)
+}
+
+/// [`adopt`] of `fd`, whose host `stat` is `st`.
+fn adopt_as(fd: i32, st: &libc::stat) -> u64 {
+    let (dev, ino) = (crate::host::dev_of(st), st.st_ino);
+    let mut r = records();
+    let file = same_as_held(&r, fd, (dev, ino)).unwrap_or_else(fresh_open);
+    let rec = Record { dev, ino, origin: None, mark: None, net: None, open: None, file };
+    insert(&mut r, fd, rec);
+    drop(r);
+    remember_identity(fd, (dev, ino));
+    file
+}
+
+/// Give each descriptor of `fds` that can be mapped and has no record one
+/// ([`adopt`]): of those the process started with, before the guest runs,
+/// so that two that are the same open file are told as one; or of those
+/// a process of the host's sent, as they arrive.
+pub fn adopt_all(fds: &[i32]) {
+    for &fd in fds {
+        if record(fd).is_none()
+            && let Some(st) = host_stat(fd).filter(mappable)
+        {
+            adopt_as(fd, &st);
+        }
+    }
+    published();
 }
 
 /// The network namespace a socket was made in, which it stays in
@@ -338,13 +429,11 @@ fn identity(fd: i32) -> Option<(u64, u64)> {
     {
         return Some((dev, ino));
     }
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd, &mut st) != 0 {
         return None;
     }
-    let id = (crate::host::dev_of(&st), st.st_ino as u64);
+    let id = (crate::host::dev_of(&st), st.st_ino);
     if depth > 0 {
         SEEN.with(|m| {
             let mut all = m.get();
@@ -453,8 +542,10 @@ pub fn opened_as(
     let origin = Some(Origin { mount, flags, fstype, ns_path, ovl, stand_in: None });
     let mut r = records();
     let had = kept(&r, fd, dev, ino);
-    let (mark, net, open) = had.map_or((None, None, None), |rec| (rec.mark, rec.net, rec.open));
-    insert(&mut r, fd, Record { dev, ino, origin, mark, net, open });
+    let (mark, net, open, file) =
+        had.map_or((None, None, None, None), |rec| (rec.mark, rec.net, rec.open, Some(rec.file)));
+    let file = file.unwrap_or_else(fresh_open);
+    insert(&mut r, fd, Record { dev, ino, origin, mark, net, open, file });
     // What the call knows of it now (a mark the open adds asks no more).
     remember_identity(fd, (dev, ino));
 }
@@ -591,7 +682,9 @@ pub fn opened_in_tree(fd: i32, mount: u32, flags: u64, fstype: FsType) {
     let Some((dev, ino)) = identity_now(fd) else { return };
     let origin =
         Some(Origin { mount, flags, fstype, ns_path: Vec::new(), ovl: None, stand_in: None });
-    insert(&mut records(), fd, Record { dev, ino, origin, mark: None, net: None, open: None });
+    let file = fresh_open();
+    let rec = Record { dev, ino, origin, mark: None, net: None, open: None, file };
+    insert(&mut records(), fd, rec);
 }
 
 /// The guest opened `fd` with `flags` (Linux's open flags): noted on the
@@ -603,7 +696,8 @@ pub fn open_flags(fd: i32, flags: u64) {
         return;
     }
     let Some((dev, ino)) = identity_now(fd) else { return };
-    insert(&mut r, fd, Record { dev, ino, origin: None, mark: None, net: None, open: Some(flags) });
+    let (open, file) = (Some(flags), fresh_open());
+    insert(&mut r, fd, Record { dev, ino, origin: None, mark: None, net: None, open, file });
 }
 
 /// `F_SETFL` gave `fd` status flags `flags` (Linux's): of those its record
@@ -666,10 +760,9 @@ pub fn status_flags(fd: i32, host: libc::c_int) -> u64 {
     if rec.is_some_and(|r| r.mark == Some(Mark::Path)) {
         return O_PATH;
     }
-    // SAFETY: an all-zero stat is a valid out-parameter.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    let kind = if unsafe { libc::fstat(fd, &mut st) } == 0 { st.st_mode & libc::S_IFMT } else { 0 };
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    let kind =
+        if crate::host::sys::fstat(fd, &mut st) == 0 { st.st_mode & libc::S_IFMT } else { 0 };
     let made_otherwise = kind == libc::S_IFSOCK || kind == libc::S_IFIFO && origin(fd).is_none();
     if made_otherwise { status } else { status | O_LARGEFILE }
 }
@@ -713,8 +806,10 @@ pub fn mark_opened(fd: i32, mark: Mark) {
 fn mark_as(fd: i32, (dev, ino): (u64, u64), mark: Mark) {
     let mut r = records();
     let had = kept(&r, fd, dev, ino);
-    let (origin, net, open) = had.map_or((None, None, None), |rec| (rec.origin, rec.net, rec.open));
-    insert(&mut r, fd, Record { dev, ino, origin, mark: Some(mark), net, open });
+    let (origin, net, open, file) =
+        had.map_or((None, None, None, None), |rec| (rec.origin, rec.net, rec.open, Some(rec.file)));
+    let file = file.unwrap_or_else(fresh_open);
+    insert(&mut r, fd, Record { dev, ino, origin, mark: Some(mark), net, open, file });
 }
 
 /// How many sockets were ever pinned to a network namespace of fwe's, so
@@ -730,9 +825,10 @@ pub fn pin_net(fd: i32, net: Option<std::sync::Arc<crate::shared::Record<crate::
     let Some((dev, ino)) = identity_now(fd) else { return };
     let mut r = records();
     let had = kept(&r, fd, dev, ino);
-    let (origin, mark, open) =
-        had.map_or((None, None, None), |rec| (rec.origin, rec.mark, rec.open));
-    insert(&mut r, fd, Record { dev, ino, origin, mark, net: net.map(Net), open });
+    let (origin, mark, open, file) = had
+        .map_or((None, None, None, None), |rec| (rec.origin, rec.mark, rec.open, Some(rec.file)));
+    let file = file.unwrap_or_else(fresh_open);
+    insert(&mut r, fd, Record { dev, ino, origin, mark, net: net.map(Net), open, file });
     drop(r);
     published();
 }
@@ -828,8 +924,7 @@ pub fn shared_elsewhere(fd: i32) -> bool {
             .filter(|(o, r)| **o != fd && r.mark == Some(m))
             .map(|(o, _)| *o)
             .collect();
-        // SAFETY: F_GETFD only queries the descriptor.
-        return others.into_iter().any(|o| unsafe { libc::fcntl(o, libc::F_GETFD) } >= 0);
+        return others.into_iter().any(|o| crate::host::sys::fcntl(o, libc::F_GETFD, 0) >= 0);
     }
     let Some(id) = identity(fd) else { return false };
     crate::fdtable::open_fds().into_iter().any(|o| o != fd && identity(o) == Some(id))
@@ -840,9 +935,8 @@ pub fn shared_elsewhere(fd: i32) -> bool {
 /// lends its record to a later descriptor at its number.
 pub fn forget_closed() {
     let mut r = records();
-    // SAFETY: F_GETFD only queries the descriptor.
     let gone: Vec<i32> =
-        r.keys().copied().filter(|&fd| unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0).collect();
+        r.keys().copied().filter(|&fd| crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0).collect();
     for fd in gone {
         take(&mut r, fd);
     }
@@ -862,6 +956,13 @@ pub fn duplicated(old: i32, new: i32) {
     crate::sockstate::duplicated(old, new);
     crate::procfile::duplicated(old, new);
     crate::synthdir::duplicated(old, new);
+    // A file that can be mapped is one open file in both: one fwe has no
+    // record of is given one to share ([`open_file`]).
+    if !records().contains_key(&old)
+        && let Some(st) = host_stat(old).filter(mappable)
+    {
+        adopt_as(old, &st);
+    }
     let mut r = records();
     let mark = match r.get(&old).cloned() {
         Some(rec) => {
@@ -898,7 +999,8 @@ pub fn reopened(old: i32, new: i32) {
     let mark = match r.get(&old).cloned() {
         Some(rec) => {
             let mark = rec.mark.filter(|m| !matches!(m, Mark::Path));
-            insert(&mut r, new, Record { mark, net: None, open: None, ..rec });
+            let file = fresh_open();
+            insert(&mut r, new, Record { mark, net: None, open: None, file, ..rec });
             mark
         }
         None => {
@@ -958,10 +1060,22 @@ fn decode_origin(d: &mut Dec) -> Option<Origin> {
 /// descriptor alone is only the file of one layer (a node file, a pipe).
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn export(fd: i32) -> Option<crate::scm::Export> {
-    let rec = record(fd)?;
+    let rec = match record(fd) {
+        Some(rec) => rec,
+        None => {
+            adopt_as(fd, &host_stat(fd).filter(mappable)?);
+            record(fd)?
+        }
+    };
     let path = rec.mark == Some(Mark::Path);
     let carried = rec.mark.and_then(carried);
-    if rec.origin.is_none() && !path && carried.is_none() {
+    // A file that can be mapped takes its description's number along, so
+    // that the process it goes to maps it as the same open file.
+    if rec.origin.is_none()
+        && !path
+        && carried.is_none()
+        && !host_stat(fd).is_some_and(|st| mappable(&st))
+    {
         return None;
     }
     let mut e = Enc::new();
@@ -969,6 +1083,7 @@ pub(crate) fn export(fd: i32) -> Option<crate::scm::Export> {
     e.bool(path);
     e.bool(rec.open.is_some());
     e.u64(rec.open.unwrap_or(0));
+    e.u64(rec.file);
     encode_carried(carried, &mut e);
     Some(crate::scm::Export {
         kind: crate::scm::kind::FILE,
@@ -1032,7 +1147,7 @@ fn decode_carried(d: &mut Dec) -> Option<Mark> {
 pub(crate) fn import(fd: i32, d: &mut Dec) -> bool {
     let origin = decode_origin(d).map(|o| Origin { mount: 0, ..o });
     let path = d.bool();
-    let (some, open) = (d.bool(), d.u64());
+    let (some, open, sent) = (d.bool(), d.u64(), d.u64());
     let carried = decode_carried(d);
     let Some((dev, ino)) = identity_now(fd) else { return false };
     let mut r = records();
@@ -1040,7 +1155,11 @@ pub(crate) fn import(fd: i32, d: &mut Dec) -> bool {
     let mark = had.as_ref().and_then(|h| h.mark).or(path.then_some(Mark::Path));
     let mark = mark.or(carried);
     let open = some.then_some(open).or(had.and_then(|h| h.open));
-    insert(&mut r, fd, Record { dev, ino, origin, mark, net: None, open });
+    // The description as the sender numbered it, unless this process has
+    // it already under its own number (one of its descriptors is the same
+    // open file), which its mappings of it carry.
+    let file = same_as_held(&r, fd, (dev, ino)).unwrap_or(sent);
+    insert(&mut r, fd, Record { dev, ino, origin, mark, net: None, open, file });
     true
 }
 
@@ -1151,6 +1270,7 @@ pub fn save(e: &mut Enc) {
         crate::shared::save_opt(e, &rec.net.as_ref().map(|n| n.0.clone()));
         e.bool(rec.open.is_some());
         e.u64(rec.open.unwrap_or(0));
+        e.u64(rec.file);
     }
 }
 
@@ -1211,9 +1331,9 @@ pub fn load(d: &mut Dec) {
             _ => None,
         };
         let net = crate::shared::load_opt(d).ok().flatten().map(Net);
-        let (some, flags) = (d.bool(), d.u64());
+        let (some, flags, file) = (d.bool(), d.u64(), d.u64());
         let open = some.then_some(flags);
-        insert(&mut r, fd, Record { dev, ino, origin, mark, net, open });
+        insert(&mut r, fd, Record { dev, ino, origin, mark, net, open, file });
     }
 }
 
@@ -1241,4 +1361,44 @@ pub fn linux_result(nr: u64, a: &[u64; 6], r: i64) -> i64 {
 /// them outside the kernel lock, and a fork child takes them.
 pub(crate) fn fork_locks() -> Vec<&'static dyn crate::forklock::ForkLock> {
     vec![&NET_HELD]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+
+    /// A file the test opened twice and once duplicated (each `dup` told
+    /// to the records as the kernel tells them), and one of a file it did
+    /// not open itself: the duplicate and the original are one open file,
+    /// the second open another, and a description is numbered as it was
+    /// first, wherever it is asked.
+    #[test]
+    fn duplicates_share_a_description_and_opens_do_not() {
+        let path = std::env::temp_dir().join(format!("fwe-open-files-{}", std::process::id()));
+        let one = std::fs::File::create(&path).unwrap();
+        let two = std::fs::File::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let (one, two) = (one.as_raw_fd(), two.as_raw_fd());
+        let dup = crate::host::sys::dup(one);
+        assert!(dup >= 0);
+        duplicated(one, dup);
+        // One the records were not told of: the same open file as `one`
+        // all the same, as one a process starts with can be.
+        let untold = crate::host::sys::dup(one);
+        assert!(untold >= 0);
+        adopt_all(&[two, untold]);
+        let n = open_file(one);
+        assert_ne!(n, 0);
+        assert_eq!(open_file(dup), n);
+        assert_eq!(open_file(untold), n);
+        assert_ne!(open_file(two), n);
+        assert_eq!(open_file(one), n);
+        for fd in [dup, untold] {
+            closed(fd);
+            crate::host::sys::close(fd);
+        }
+        closed(one);
+        closed(two);
+    }
 }

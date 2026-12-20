@@ -63,8 +63,7 @@ fn pages() -> std::sync::MutexGuard<'static, Pages> {
 /// The host's page size, which protections are set by.
 fn page() -> u64 {
     static PAGE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    // SAFETY: plain host call.
-    *PAGE.get_or_init(|| unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64)
+    *PAGE.get_or_init(|| crate::host::sys::sysconf(libc::_SC_PAGESIZE) as u64)
 }
 
 /// Owe `writes` to the pages they fall in, which the caller has prepared
@@ -241,8 +240,8 @@ pub fn protected(addr: u64, len: u64, prot: i32) {
         }
         let e = pg.owed.get_mut(&p).expect("listed");
         e.prot = prot;
-        // SAFETY: a page of guest code fwe prepared, made not to run until
-        // its writes are made.
+        // SAFETY: [guest] a page of guest code fwe prepared, made not to run
+        // until its writes are made.
         unsafe { libc::mprotect(p as *mut libc::c_void, page as usize, prot & !libc::PROT_EXEC) };
     }
 }
@@ -347,8 +346,8 @@ fn write(p: u64, writes: &[Write], prot: i32) {
 /// was owed (the file changed in place, keeping its size and time) is left
 /// as it is.
 fn write_run(start: u64, len: u64, writes: &[Write], prot: i32) {
-    // SAFETY: a page of guest code fwe prepared, writable while the words
-    // are written, then as the guest protected it, with the instruction
+    // SAFETY: [guest] a page of guest code fwe prepared, writable while the
+    // words are written, then as the guest protected it, with the instruction
     // cache made to see the change.
     unsafe {
         libc::mprotect(
@@ -422,20 +421,20 @@ mod tests {
             &[],
         );
         protected(p, 2 * page, libc::PROT_READ);
-        // SAFETY: the mapping above, readable.
+        // SAFETY: [ptr] the mapping above, readable.
         assert_eq!(unsafe { ((p + 8) as *const u32).read() }, 0);
         assert!(fault(p + 100, p + 100));
-        // SAFETY: as above.
+        // SAFETY: [ptr] as above.
         assert_eq!(unsafe { ((p + 8) as *const u32).read() }, 0x1111_1111);
         // Not what it was: left alone.
-        // SAFETY: as above.
+        // SAFETY: [ptr] as above.
         assert_eq!(unsafe { ((p + 12) as *const u32).read() }, 0);
         // Done: a thread that faulted there meanwhile runs on; a data
         // fault there is not one of these.
         assert!(fault(p + 100, p + 100));
         assert!(!fault(p + 100, p + 3 * page));
         protected(p + page, page, libc::PROT_READ | libc::PROT_WRITE);
-        // SAFETY: as above.
+        // SAFETY: [ptr] as above.
         assert_eq!(unsafe { ((p + page + 4) as *const u32).read() }, 0x2222_2222);
         assert!(pages().owed.range(p..p + 2 * page).next().is_none());
         unmapped(p, 2 * page);

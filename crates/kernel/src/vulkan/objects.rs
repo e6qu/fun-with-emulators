@@ -52,8 +52,8 @@ fn objects_mut() -> std::sync::RwLockWriteGuard<'static, BTreeMap<u64, Entry>> {
 /// The driver's function `name` for `instance` (NULL: a global command).
 fn proc_addr(driver: &Driver, instance: u64, name: &str) -> usize {
     let name = CString::new(name).expect("a command's name");
-    // SAFETY: the driver's `vk_icdGetInstanceProcAddr`, with an instance of
-    // the driver's (or NULL) and a NUL-terminated name.
+    // SAFETY: [ffi] the driver's `vk_icdGetInstanceProcAddr`, with an instance
+    // of the driver's (or NULL) and a NUL-terminated name.
     unsafe { (driver.get_instance_proc_addr)(instance as *mut c_void, name.as_ptr()) as usize }
 }
 
@@ -64,9 +64,9 @@ pub(super) fn device_proc(driver: &Driver, device: u64, name: &CStr) -> usize {
     if gdpa == 0 {
         return 0;
     }
-    // SAFETY: the driver's `vkGetDeviceProcAddr`, by its name.
+    // SAFETY: [ffi] the driver's `vkGetDeviceProcAddr`, by its name.
     let gdpa: GetDeviceProcAddr = unsafe { std::mem::transmute(gdpa) };
-    // SAFETY: a device of the driver's, and a NUL-terminated name.
+    // SAFETY: [ffi] a device of the driver's, and a NUL-terminated name.
     unsafe { gdpa(device as *mut c_void, name.as_ptr()) }
 }
 
@@ -140,12 +140,13 @@ fn device_table(driver: &Driver, instance: u64, device: u64, of_instance: &Table
     let gdpa = proc_addr(driver, instance, "vkGetDeviceProcAddr");
     let mut fns = of_instance.0.clone();
     if gdpa != 0 {
-        // SAFETY: the driver's `vkGetDeviceProcAddr`, by its name.
+        // SAFETY: [ffi] the driver's `vkGetDeviceProcAddr`, by its name.
         let gdpa: GetDeviceProcAddr = unsafe { std::mem::transmute(gdpa) };
         for (i, f) in fns.iter_mut().enumerate() {
             if LEVELS[i] == Level::Device {
                 let name = CString::new(NAMES[i]).expect("a command's name");
-                // SAFETY: a device of the driver's, and a NUL-terminated name.
+                // SAFETY: [ffi] a device of the driver's, and a NUL-terminated
+                // name.
                 *f = unsafe { gdpa(device as *mut c_void, name.as_ptr()) };
             }
         }
@@ -265,7 +266,7 @@ pub(super) const DEVICE_INFO: usize = 72;
 const ENUMERATE_PORTABILITY: u32 = 1;
 
 fn field<T: Copy>(info: *mut u8, offset: usize) -> *mut T {
-    // SAFETY: callers name a field inside the copy's bytes.
+    // SAFETY: [ptr] callers name a field inside the copy's bytes.
     unsafe { info.add(offset).cast() }
 }
 
@@ -327,7 +328,7 @@ fn moltenvk_paravirtual(driver: &Driver, instance: u64) -> bool {
     }
     type Enumerate = unsafe extern "C" fn(u64, *mut u32, *mut u64) -> i32;
     type Properties = unsafe extern "C" fn(u64, *mut u8);
-    // SAFETY: the driver's functions, by their names.
+    // SAFETY: [ffi] the driver's functions, by their names.
     let (enumerate, properties) = unsafe {
         (
             std::mem::transmute::<usize, Enumerate>(enumerate),
@@ -335,12 +336,12 @@ fn moltenvk_paravirtual(driver: &Driver, instance: u64) -> bool {
         )
     };
     let mut count = 0u32;
-    // SAFETY: the instance's count, into fwe's variable.
+    // SAFETY: [ffi] the instance's count, into fwe's variable.
     if unsafe { enumerate(instance, &mut count, std::ptr::null_mut()) } < 0 {
         return false;
     }
     let mut devices = vec![0u64; count as usize];
-    // SAFETY: room for `count` devices.
+    // SAFETY: [ffi] room for `count` devices.
     if unsafe { enumerate(instance, &mut count, devices.as_mut_ptr()) } < 0 {
         return false;
     }
@@ -354,7 +355,8 @@ fn moltenvk_paravirtual(driver: &Driver, instance: u64) -> bool {
         let mut p = super::Structure::<840>::zeroed();
         p[0..4].copy_from_slice(&1_000_059_001u32.to_ne_bytes());
         p[8..16].copy_from_slice(&(ids.as_mut_ptr() as u64).to_ne_bytes());
-        // SAFETY: a device of the instance's, and room for the structures.
+        // SAFETY: [ffi] a device of the instance's, and room for the
+        // structures.
         unsafe { properties(pd, p.as_mut_ptr()) };
         let id = u32::from_ne_bytes(ids[16..20].try_into().expect("four bytes"));
         let name = &p[16 + 20..16 + 20 + 256];
@@ -373,12 +375,14 @@ pub(super) fn with_setting(
 ) -> Result<u64, i32> {
     let mut at = first;
     while at != 0 {
-        // SAFETY: a structure of the copied chain, its type at 0 and next at 8.
+        // SAFETY: [ptr] a structure of the copied chain, its type at 0 and next
+        // at 8.
         let (stype, next) =
             unsafe { (*field::<u32>(at as *mut u8, 0), *field::<u64>(at as *mut u8, 8)) };
         if stype == LAYER_SETTINGS {
-            // SAFETY: a copy of the program's `VkLayerSettingsCreateInfoEXT`:
-            // its count at 16, its settings (the program's) at 24.
+            // SAFETY: [guest] a copy of the program's
+            // `VkLayerSettingsCreateInfoEXT`: its count at 16, its settings
+            // (the program's) at 24.
             unsafe {
                 let s = at as *mut u8;
                 let n = *field::<u32>(s, 16) as usize;
@@ -400,7 +404,7 @@ pub(super) fn with_setting(
         at = next;
     }
     let settings = copies.bytes(
-        // SAFETY: the setting's bytes, a plain C structure.
+        // SAFETY: [ptr] the setting's bytes, a plain C structure.
         unsafe {
             std::slice::from_raw_parts((&raw const setting).cast::<u8>(), size_of::<LayerSetting>())
         },
@@ -423,7 +427,8 @@ pub fn create_instance(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32
     let listed = global(driver, cmd::vkEnumerateInstanceExtensionProperties)
         .map(|f| {
             super::host_extensions(|count, props| {
-                // SAFETY: the driver's function, with valid out-parameters.
+                // SAFETY: [ffi] the driver's function, with valid
+                // out-parameters.
                 unsafe {
                     generated::call(
                         cmd::vkEnumerateInstanceExtensionProperties,
@@ -444,7 +449,7 @@ pub fn create_instance(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32
     let make = |heaps_off: bool| -> Result<(u64, u64), i32> {
         let mut copies = Copies::default();
         let info = copies.structure(w[0], INSTANCE_INFO)?;
-        // SAFETY: `info` is a copy of the guest's `VkInstanceCreateInfo`.
+        // SAFETY: [ptr] `info` is a copy of the guest's `VkInstanceCreateInfo`.
         unsafe {
             let next = *field::<u64>(info, 8);
             let mut chain = copies.chain(next, |_| true)?;
@@ -474,8 +479,8 @@ pub fn create_instance(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32
         // Threads the driver starts take no signal the guest's thread had
         // unblocked ([`crate::host::with_signals_blocked`]).
         let r = crate::host::with_signals_blocked(|| {
-            // SAFETY: the driver's vkCreateInstance, with a create info of
-            // the guest's copied and an out-parameter of fwe's.
+            // SAFETY: [ffi] the driver's vkCreateInstance, with a create info
+            // of the guest's copied and an out-parameter of fwe's.
             unsafe {
                 generated::call(
                     cmd::vkCreateInstance,
@@ -500,8 +505,8 @@ pub fn create_instance(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32
             let destroy = proc_addr(driver, instance, "vkDestroyInstance");
             if destroy != 0 {
                 type Destroy = unsafe extern "C" fn(u64, *const c_void);
-                // SAFETY: the driver's vkDestroyInstance, on the instance it
-                // just made, which nothing else has.
+                // SAFETY: [ffi] the driver's vkDestroyInstance, on the instance
+                // it just made, which nothing else has.
                 unsafe {
                     std::mem::transmute::<usize, Destroy>(destroy)(instance, std::ptr::null())
                 };
@@ -529,7 +534,7 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
     let has_subset = {
         let f = of_instance.get(cmd::vkEnumerateDeviceExtensionProperties).ok_or(errno::EINVAL)?;
         super::host_extensions(|count, props| {
-            // SAFETY: the driver's function, with valid out-parameters.
+            // SAFETY: [ffi] the driver's function, with valid out-parameters.
             unsafe {
                 generated::call(
                     cmd::vkEnumerateDeviceExtensionProperties,
@@ -546,7 +551,7 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
     let null_descriptors;
     let last;
     let mut xfb = false;
-    // SAFETY: `info` is a copy of the guest's `VkDeviceCreateInfo`.
+    // SAFETY: [ptr] `info` is a copy of the guest's `VkDeviceCreateInfo`.
     unsafe {
         let next = *field::<u64>(info, 8);
         *field::<u64>(info, 8) = copies.chain(next, |_| true)?;
@@ -591,8 +596,9 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
     let f = of_instance.get(cmd::vkCreateDevice).ok_or(errno::EINVAL)?;
     let mut device = 0u64;
     let r = crate::host::with_signals_blocked(|| {
-        // SAFETY: the driver's vkCreateDevice for this physical device, with
-        // a create info of the guest's copied and an out-parameter of fwe's.
+        // SAFETY: [ffi] the driver's vkCreateDevice for this physical device,
+        // with a create info of the guest's copied and an out-parameter of
+        // fwe's.
         unsafe {
             generated::call(
                 cmd::vkCreateDevice,
@@ -611,8 +617,8 @@ pub fn create_device(driver: &Driver, w: &[u64; MOST_ARGS]) -> Result<u64, i32> 
         if !started {
             super::null::stop(driver, device);
             if let Some(f) = function(driver, cmd::vkDestroyDevice, device) {
-                // SAFETY: the driver's vkDestroyDevice for the device just
-                // made, which nothing else has.
+                // SAFETY: [ffi] the driver's vkDestroyDevice for the device
+                // just made, which nothing else has.
                 unsafe { generated::call(cmd::vkDestroyDevice, f, &words(&[device, 0])) };
             }
             remove(device);

@@ -236,8 +236,7 @@ pub(crate) fn read_queue(d: &mut Dec) -> VecDeque<[u8; crate::signalfd::SIGINFO_
 
 /// Whether descriptor `fd` is close-on-exec.
 pub(crate) fn cloexec(fd: i32) -> bool {
-    // SAFETY: F_GETFD only queries the descriptor.
-    let f = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    let f = crate::host::sys::fcntl(fd, libc::F_GETFD, 0);
     f >= 0 && f & libc::FD_CLOEXEC != 0
 }
 
@@ -255,7 +254,7 @@ pub(crate) enum Restoring {
 /// stand-in for a kqueue the host did not pass on.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn fresh_kqueue_at(fd: i32, cloexec: bool) -> bool {
-    // SAFETY: plain host calls on descriptors this process owns.
+    // SAFETY: [ffi] plain host calls on descriptors this process owns.
     unsafe {
         // The kqueue's number is free in a child; anything open there is
         // not ours to replace (a stale record), so leave it.

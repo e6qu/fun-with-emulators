@@ -44,13 +44,13 @@ pub fn give<T>(job: Box<T>) -> Result<libc::pthread_t, Box<T>> {
         if p.is_null() {
             continue;
         }
-        // SAFETY: a waiting thread's `Parked`, which stays on its stack
+        // SAFETY: [ptr] a waiting thread's `Parked`, which stays on its stack
         // until its word is set (below), and only this caller took it.
         let parked = unsafe { &*p };
         let (host, word) = (parked.host, parked.word.as_ptr());
         parked.given.store(Box::into_raw(job), SeqCst);
         parked.word.store(1, SeqCst);
-        // SAFETY: waking the thread waiting on the word, by its address
+        // SAFETY: [ffi] waking the thread waiting on the word, by its address
         // alone: the thread might have gone on, its `Parked` with it.
         unsafe { __ulock_wake(UL_COMPARE_AND_WAIT | ULF_NO_ERRNO, word.cast(), 0) };
         return Ok(host);
@@ -63,21 +63,20 @@ pub fn give<T>(job: Box<T>) -> Result<libc::pthread_t, Box<T>> {
 /// host thread). The caller holds no lock and blocks every host signal.
 pub fn wait<T>() -> Option<Box<T>> {
     let parked = Parked::<T> {
-        // SAFETY: plain host call.
-        host: unsafe { libc::pthread_self() },
+        host: fwe_kernel::host::sys::pthread_self(),
         word: AtomicU32::new(0),
         given: AtomicPtr::new(std::ptr::null_mut()),
     };
     let me = std::ptr::from_ref(&parked).cast_mut().cast::<()>();
     POOL.iter().find(|s| s.compare_exchange(std::ptr::null_mut(), me, SeqCst, SeqCst).is_ok())?;
     while parked.word.load(SeqCst) == 0 {
-        // SAFETY: waits while the word is 0; returns early on a spurious
+        // SAFETY: [ffi] waits while the word is 0; returns early on a spurious
         // wake, which the loop takes again.
         unsafe {
             __ulock_wait(UL_COMPARE_AND_WAIT | ULF_NO_ERRNO, parked.word.as_ptr().cast(), 0, 0)
         };
     }
-    // SAFETY: the `Box` the giver leaked to this thread.
+    // SAFETY: [ptr] the `Box` the giver leaked to this thread.
     Some(unsafe { Box::from_raw(parked.given.load(SeqCst)) })
 }
 

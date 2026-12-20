@@ -34,14 +34,12 @@ pub fn whole_write(fd: i32, len: u64, mut write: impl FnMut(u64, u64) -> i64) ->
         Ok(h) => h,
         Err(e) => return Some(fwe_abi::err(e)),
     };
-    // SAFETY: F_GETFL only queries the descriptor.
-    let nonblock = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0;
+    let nonblock = crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0;
     let r = (|| {
         // Not waiting: all of it fits now, or none is written.
         if nonblock && crate::splice::room(fd) < len {
             let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
-            // SAFETY: one valid pollfd; no wait.
-            let hung_up = unsafe { libc::poll(&mut p, 1, 0) } == 1
+            let hung_up = crate::host::sys::poll(std::slice::from_mut(&mut p), 0) == 1
                 && p.revents & (libc::POLLHUP | libc::POLLERR) != 0;
             if !hung_up {
                 return fwe_abi::err(fwe_abi::errno::EAGAIN);

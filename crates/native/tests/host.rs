@@ -12,12 +12,12 @@ fn thread_pointer_slot_matches_pthread_tsd() {
     let slot = fwe_native::thread_pointer_slot();
     let key = (slot / 8) as libc::pthread_key_t;
     let value = 0x1234_5678_9abc_def0u64;
-    // SAFETY: setting this thread's value for our key.
+    // SAFETY: [ffi] setting this thread's value for our key.
     unsafe { libc::pthread_setspecific(key, value as *const libc::c_void) };
     let tsd: u64;
-    // SAFETY: reading the read-only EL0 thread register.
+    // SAFETY: [asm] reading the read-only EL0 thread register.
     unsafe { core::arch::asm!("mrs {}, tpidrro_el0", out(reg) tsd) };
-    // SAFETY: the TSD array is this thread's and holds our key.
+    // SAFETY: [ptr] the TSD array is this thread's and holds our key.
     let seen = unsafe { ((tsd & !7) as *const u64).add(key as usize).read() };
     assert_eq!(seen, value);
 }
@@ -34,8 +34,8 @@ fn address_space_survey() {
             let result = reserve_fixed(addr, len, Kept::Filled);
             if result.is_ok() {
                 any = true;
-                // SAFETY: releasing the reservation just made (the guest's
-                // room's, where it took the room).
+                // SAFETY: [ptr] releasing the reservation just made (the
+                // guest's room's, where it took the room).
                 unsafe { fwe_kernel::room::unmap(addr, len) };
             }
             println!(

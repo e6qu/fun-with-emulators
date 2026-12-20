@@ -95,7 +95,7 @@ const VM_PAGE_QUERY_PAGE_PRESENT: i32 = 0x1;
 
 /// fwe's image's start and its writable segments.
 fn own_segments() -> (u64, Vec<(u64, u64)>) {
-    // SAFETY: the main image's header, mapped for the process's life; its
+    // SAFETY: [ffi] the main image's header, mapped for the process's life; its
     // load commands follow it, `ncmds` of them.
     unsafe {
         let h = _dyld_get_image_header(0);
@@ -121,7 +121,7 @@ fn own_segments() -> (u64, Vec<(u64, u64)>) {
 fn object_of(task: libc::mach_port_t, addr: u64) -> u64 {
     let mut info = PageInfo::default();
     let mut count = (size_of::<PageInfo>() / size_of::<i32>()) as u32;
-    // SAFETY: a valid out-record of `count` words.
+    // SAFETY: [ffi] a valid out-record of `count` words.
     let r = unsafe {
         mach_vm_page_info(
             task,
@@ -138,14 +138,13 @@ fn object_of(task: libc::mach_port_t, addr: u64) -> u64 {
 /// region of the host's of 64 MiB or less (a guest's reservations are
 /// larger, and none of fwe's own).
 fn pages() -> Vec<(u64, u32)> {
-    // SAFETY: a plain host call.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    let page = fwe_kernel::host::sys::sysconf(libc::_SC_PAGESIZE) as u64;
     let (_, ours) = own_segments();
     let mut out = Vec::new();
     for &(start, end) in &ours {
         out.extend((start..end).step_by(page as usize).map(|a| (a, FWE)));
     }
-    // SAFETY: this task's own port.
+    // SAFETY: [ffi] this task's own port.
     let task = unsafe { mach_task_self_ };
     for (start, end, tag) in fwe_kernel::mm::region::tags_of(task, 0, u64::MAX) {
         if end - start > 64 << 20 || ours.iter().any(|&(s, e)| start < e && s < end) {
@@ -169,7 +168,7 @@ pub fn child_begins() {
 #[cold]
 #[inline(never)]
 fn note_pages() {
-    // SAFETY: this task's own port.
+    // SAFETY: [ffi] this task's own port.
     let task = unsafe { mach_task_self_ };
     let seen: Vec<(u64, u32, u64)> =
         pages().into_iter().map(|(a, tag)| (a, tag, object_of(task, a))).collect();
@@ -196,7 +195,7 @@ fn report_copies() {
         return;
     }
     use std::fmt::Write;
-    // SAFETY: this task's own port.
+    // SAFETY: [ffi] this task's own port.
     let task = unsafe { mach_task_self_ };
     let (base, _) = own_segments();
     let mut line = String::from("exit: fork copies: fwe");

@@ -275,10 +275,8 @@ fn resolved_guest_stat(r: &crate::fs::Resolved) -> Result<libc::stat, i32> {
 
 /// [`stat_at`] with `fstatat` flags `flags`.
 fn stat_at_with(dir: i32, name: &CString, flags: i32) -> Result<libc::stat, i32> {
-    // SAFETY: `out` is a valid out-parameter; `name` is NUL-terminated.
-    let mut out = unsafe { std::mem::zeroed::<libc::stat>() };
-    // SAFETY: `name` is NUL-terminated; `dir` is a live directory fd; `out` valid.
-    let r = unsafe { libc::fstatat(dir, name.as_ptr(), &mut out, flags) };
+    let mut out = crate::host::sys::zeroed::<libc::stat>();
+    let r = crate::host::sys::fstatat(dir, name, &mut out, flags);
     if r < 0 {
         return Err(host::errno_to_linux(host::last_errno()));
     }
@@ -319,8 +317,7 @@ pub(crate) fn store_stat_result(s: &libc::stat, nodump: bool) -> (Stat, Extra) {
 #[allow(clippy::unnecessary_cast)] // libc::stat field types differ by host
 pub(crate) fn host_identity(fd: i32) -> Option<(u64, u64)> {
     let mut st = zeroed_stat();
-    // SAFETY: plain host call with a valid out-parameter.
-    (unsafe { libc::fstat(fd, &mut st) } == 0)
+    (crate::host::sys::fstat(fd, &mut st) == 0)
         .then_some((crate::host::dev_of(&st), st.st_ino as u64))
 }
 
@@ -392,8 +389,7 @@ fn stat_fd_of(fd: i32) -> Result<(libc::stat, bool), i32> {
         // A stand-in `O_PATH` descriptor: the file it names.
         let c = CString::new(host).map_err(|_| errno::EINVAL)?;
         let mut out = zeroed_stat();
-        // SAFETY: a NUL-terminated path and a valid out-parameter.
-        if unsafe { libc::lstat(c.as_ptr(), &mut out) } < 0 {
+        if crate::host::sys::lstat(&c, &mut out) < 0 {
             return Err(host::errno_to_linux(host::last_errno()));
         }
         let perm = crate::modes::guest_perm_path(&c, &out);
@@ -403,8 +399,7 @@ fn stat_fd_of(fd: i32) -> Result<(libc::stat, bool), i32> {
         return Ok((out, false));
     }
     let mut out = zeroed_stat();
-    // SAFETY: plain host call with a valid out-parameter.
-    if unsafe { libc::fstat(fd, &mut out) } < 0 {
+    if crate::host::sys::fstat(fd, &mut out) < 0 {
         return Err(host::errno_to_linux(host::last_errno()));
     }
     // A FIFO of fwe's store, open on its node: the store's file.
@@ -491,7 +486,7 @@ impl<P: Platform> Kernel<P> {
     /// [`fs`](Self::fs), if there is one.
     pub fn fs_opt(&self) -> Option<&Fs> {
         match crate::threadfs::current() {
-            // SAFETY: this thread's own view, which only it uses; a call
+            // SAFETY: [ptr] this thread's own view, which only it uses; a call
             // of another thread that changes it holds the kernel lock
             // alone, which `&self` excludes.
             Some(p) => Some(unsafe { &*p }),
@@ -502,7 +497,7 @@ impl<P: Platform> Kernel<P> {
     /// [`fs_opt`](Self::fs_opt), to change.
     pub fn fs_opt_mut(&mut self) -> Option<&mut Fs> {
         match crate::threadfs::current() {
-            // SAFETY: as in `fs_opt`, with `&mut self` for the lock.
+            // SAFETY: [ptr] as in `fs_opt`, with `&mut self` for the lock.
             Some(p) => Some(unsafe { &mut *p }),
             None => self.fs.as_mut(),
         }
@@ -617,10 +612,8 @@ impl<P: Platform> Kernel<P> {
         // `O_CREAT` of a directory that exists (through a link too) is
         // `EISDIR`, which the host lets open.
         if r >= 0 && flags & fcntl::O_CREAT != 0 {
-            // SAFETY: an all-zero `stat` is a valid out-parameter.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: as above, on the descriptor just opened.
-            if unsafe { libc::fstat(r as i32, &mut st) } == 0
+            let mut st: libc::stat = crate::host::sys::zeroed();
+            if crate::host::sys::fstat(r as i32, &mut st) == 0
                 && st.st_mode & libc::S_IFMT == libc::S_IFDIR
             {
                 let _ = self.syscall(fwe_abi::nr::CLOSE, [r as u64, 0, 0, 0, 0, 0]);
@@ -861,7 +854,8 @@ impl<P: Platform> Kernel<P> {
                     } else {
                         libc::F_DUPFD
                     };
-                    // SAFETY: plain host call on an open guest descriptor.
+                    // SAFETY: [ffi] plain host call on an open guest
+                    // descriptor.
                     ret(unsafe { libc::fcntl(fd, cmd, 0) })
                 }
                 // A directory of a process that has ended holds nothing:
@@ -945,9 +939,8 @@ impl<P: Platform> Kernel<P> {
         if path_only && flags & fcntl::O_DIRECTORY == 0 {
             // Only a file the walk would open (an open of a FIFO is a reader
             // of it, which an `O_PATH` descriptor is not): looked at first.
-            // SAFETY: zeroed bytes are a valid `stat`; `fstatat` fills it.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: the root's descriptor, a NUL-terminated name and a
+            let mut st: libc::stat = crate::host::sys::zeroed();
+            // SAFETY: [ffi] the root's descriptor, a NUL-terminated name and a
             // valid out-parameter.
             let r = unsafe {
                 libc::fstatat(d.dir, d.name.as_ptr(), &mut st, crate::fs::AT_SYMLINK_NOFOLLOW_ANY)
@@ -968,7 +961,8 @@ impl<P: Platform> Kernel<P> {
                 let host_flags = host::open_flags_to_host(flags) & !libc::O_NOFOLLOW
                     | libc::O_NOFOLLOW_ANY
                     | named;
-                // SAFETY: the root's descriptor and a NUL-terminated name.
+                // SAFETY: [ffi] the root's descriptor and a NUL-terminated
+                // name.
                 let fd = unsafe { host::openat(d.dir, &d.name, host_flags, 0) };
                 if fd < 0 {
                     // A missing name on a way with no link, as the walk
@@ -984,12 +978,9 @@ impl<P: Platform> Kernel<P> {
                     }
                     return missing.then(last_error);
                 }
-                // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-                let mut st: libc::stat = unsafe { std::mem::zeroed() };
-                // SAFETY: the descriptor just opened.
-                if unsafe { libc::fstat(fd, &mut st) } != 0 {
-                    // SAFETY: closing the descriptor just opened.
-                    unsafe { libc::close(fd) };
+                let mut st: libc::stat = crate::host::sys::zeroed();
+                if crate::host::sys::fstat(fd, &mut st) != 0 {
+                    crate::host::sys::close(fd);
                     return None;
                 }
                 (fd, st)
@@ -1002,8 +993,7 @@ impl<P: Platform> Kernel<P> {
         let mut guest = st;
         crate::owners::apply(&mut guest, crate::owners::host_owner(&st));
         if !plain || !path_only && !self.permits(&guest, open_wants(flags)) {
-            // SAFETY: closing the descriptor just opened.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
             return None;
         }
         #[allow(clippy::unnecessary_cast)] // `st_dev` is narrower on macOS
@@ -1019,7 +1009,7 @@ impl<P: Platform> Kernel<P> {
         // reach made blocking now.
         if ahead && !crate::nonblock::hold(fd) {
             let off: libc::c_int = 0;
-            // SAFETY: the descriptor just opened; `FIONBIO`'s `int`.
+            // SAFETY: [ffi] the descriptor just opened; `FIONBIO`'s `int`.
             unsafe { libc::ioctl(fd, libc::FIONBIO, &off) };
         }
         Some(fd as i64)
@@ -1198,7 +1188,7 @@ impl<P: Platform> Kernel<P> {
         }
         let host_mode = crate::modes::made_file_perm(mode);
         let dirfd = resolved.dir.as_raw_fd();
-        // SAFETY: `dir` is a live directory fd.
+        // SAFETY: [ffi] `dir` is a live directory fd.
         let open = || unsafe { host::openat(dirfd, &name, host_flags, host_mode as libc::c_uint) };
         // Whether `fd` is a stand-in for the file (see `Origin::stand_in`).
         let mut stand_in = false;
@@ -1219,7 +1209,7 @@ impl<P: Platform> Kernel<P> {
                         false,
                         true,
                         &|n| {
-                            // SAFETY: `dir` is a live directory fd.
+                            // SAFETY: [ffi] `dir` is a live directory fd.
                             let fd = unsafe {
                                 host::openat(
                                     dirfd,
@@ -1250,8 +1240,7 @@ impl<P: Platform> Kernel<P> {
                 if let Err(e) = resolved.finish(r >= 0)
                     && r >= 0
                 {
-                    // SAFETY: closing the descriptor just opened.
-                    unsafe { libc::close(r as i32) };
+                    crate::host::sys::close(r as i32);
                     return err(e);
                 }
                 if r < 0 {
@@ -1267,7 +1256,7 @@ impl<P: Platform> Kernel<P> {
                 // O_PATH descriptor is not, and the host opens no symbolic
                 // link itself (O_PATH | O_NOFOLLOW does): a stand-in names it.
                 stand_in = true;
-                // SAFETY: a constant NUL-terminated path.
+                // SAFETY: [ffi] a constant NUL-terminated path.
                 unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | cloexec) }
             }
             Some(st)
@@ -1304,7 +1293,7 @@ impl<P: Platform> Kernel<P> {
             // O_PATH names a device or a socket without opening it; the host
             // has no such open, so a stand-in holds the node's place (where
             // it was opened, which is what an O_PATH descriptor is used for).
-            // SAFETY: a constant NUL-terminated path.
+            // SAFETY: [ffi] a constant NUL-terminated path.
             fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | cloexec) };
             stand_in = true;
         }
@@ -1313,11 +1302,9 @@ impl<P: Platform> Kernel<P> {
         }
         // A device: allowed by the cgroup's device programs, and the host's
         // own device behind one of fwe's nodes.
-        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let mut st: libc::stat = crate::host::sys::zeroed();
         // An O_PATH descriptor is of the node itself, the device untouched.
-        // SAFETY: a valid out-parameter.
-        let looked = flags & fcntl::O_PATH == 0 && unsafe { libc::fstat(fd, &mut st) } == 0;
+        let looked = flags & fcntl::O_PATH == 0 && crate::host::sys::fstat(fd, &mut st) == 0;
         if looked {
             // A file open to write, which is not to be run meanwhile.
             if st.st_mode & libc::S_IFMT == libc::S_IFREG
@@ -1335,16 +1322,14 @@ impl<P: Platform> Kernel<P> {
             if let Some(n) = node {
                 // Not through a mount that has no devices.
                 if resolved.mount_flags & crate::mounts::ms::NODEV != 0 {
-                    // SAFETY: closing the node's own descriptor.
-                    unsafe { libc::close(fd) };
+                    crate::host::sys::close(fd);
                     return err(errno::EACCES);
                 }
                 let device = open_device(fd, n, flags, crate::devnodes::marked(&st));
                 // A device fwe makes of its node keeps the node's
                 // descriptor; another has the host's device opened for it.
                 if device < 0 || (crate::devnodes::marked(&st) && device != fd as i64) {
-                    // SAFETY: closing the node's own descriptor.
-                    unsafe { libc::close(fd) };
+                    crate::host::sys::close(fd);
                 }
                 if device < 0 {
                     return device;
@@ -1615,10 +1600,8 @@ impl<P: Platform> Kernel<P> {
         }
         // A pipe's or socket's filesystem is the kernel's own (pipefs,
         // sockfs), which the host does not report.
-        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid out-parameter.
-        if unsafe { libc::fstat(fd, &mut st) } == 0 {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        if crate::host::sys::fstat(fd, &mut st) == 0 {
             const PIPEFS_MAGIC: i64 = 0x5049_5045;
             const SOCKFS_MAGIC: i64 = 0x534f_434b;
             const ANON_INODE_FS_MAGIC: i64 = 0x0904_1934;
@@ -1905,7 +1888,7 @@ impl<P: Platform> Kernel<P> {
         let ns = self.fs().to_ns(&absolute);
         let (m, _) = self.fs().mount_of(&absolute);
         let cloexec = if flags & fcntl::O_CLOEXEC != 0 { libc::O_CLOEXEC } else { 0 };
-        // SAFETY: a constant NUL-terminated path.
+        // SAFETY: [ffi] a constant NUL-terminated path.
         let fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | cloexec) };
         if fd < 0 {
             return last_error();
@@ -2201,7 +2184,7 @@ impl<P: Platform> Kernel<P> {
             };
             let Ok(c) = CString::new(host) else { return err(errno::ENOENT) };
             let mut target = vec![0u8; uaccess::PATH_MAX];
-            // SAFETY: a NUL-terminated path and a buffer of its length.
+            // SAFETY: [ffi] a NUL-terminated path and a buffer of its length.
             let n = unsafe { libc::readlink(c.as_ptr(), target.as_mut_ptr().cast(), target.len()) };
             if n < 0 {
                 return last_error();
@@ -2243,7 +2226,8 @@ impl<P: Platform> Kernel<P> {
         }
         let Ok(name) = r.name_c() else { return err(errno::EINVAL) };
         let dir = r.dir;
-        // SAFETY: the guest passed a buffer of `size` bytes; `name` NUL-terminated.
+        // SAFETY: [guest] the guest passed a buffer of `size` bytes; `name`
+        // NUL-terminated.
         ret(unsafe {
             libc::readlinkat(
                 dir.as_raw_fd(),
@@ -2356,7 +2340,7 @@ impl<P: Platform> Kernel<P> {
                 more,
                 true,
                 false,
-                // SAFETY: `n` NUL-terminated; `dir` live.
+                // SAFETY: [ffi] `n` NUL-terminated; `dir` live.
                 &|n| ret(unsafe { libc::mkdirat(dir, n.as_ptr(), host_mode as libc::mode_t) }),
                 &|n, _| {
                     if host_mode != mode & 0o7777 {
@@ -2402,7 +2386,7 @@ impl<P: Platform> Kernel<P> {
         let d = r.dir.as_raw_fd();
         let host_perm = crate::modes::host_perm(perm, false);
         let regular = |n: &std::ffi::CStr| {
-            // SAFETY: a NUL-terminated name; `d` live.
+            // SAFETY: [ffi] a NUL-terminated name; `d` live.
             let fd = unsafe {
                 libc::openat(
                     d,
@@ -2414,12 +2398,11 @@ impl<P: Platform> Kernel<P> {
             if fd < 0 {
                 return last_error();
             }
-            // SAFETY: closing the descriptor just made.
-            unsafe { libc::close(fd) };
+            crate::host::sys::close(fd);
             0
         };
         let fifo = |n: &std::ffi::CStr| {
-            // SAFETY: a NUL-terminated name; `d` live.
+            // SAFETY: [ffi] a NUL-terminated name; `d` live.
             ret(unsafe { libc::mkfifoat(d, n.as_ptr(), host_perm as libc::mode_t) })
         };
         let device;
@@ -2539,12 +2522,12 @@ impl<P: Platform> Kernel<P> {
         if let Err(e) = self.may_remove(d, &name) {
             return err(e);
         }
-        // SAFETY: `name` NUL-terminated; `dir` live.
+        // SAFETY: [ffi] `name` NUL-terminated; `dir` live.
         let r = self.change_in(d, || ret(unsafe { libc::unlinkat(d, name.as_ptr(), host_flags) }));
         // A directory holding nothing but `O_TMPFILE` files is empty to
         // Linux, whose have no names: their hidden ones go, and it goes.
         let r = if r == err(errno::ENOTEMPTY) && crate::tmpfile::clear_hidden(d, &name) {
-            // SAFETY: as above.
+            // SAFETY: [ffi] as above.
             self.change_in(d, || ret(unsafe { libc::unlinkat(d, name.as_ptr(), host_flags) }))
         } else {
             r
@@ -2553,7 +2536,8 @@ impl<P: Platform> Kernel<P> {
             // macOS refuses to unlink a directory with EPERM; Linux says
             // what it is.
             let mut st = zeroed_stat();
-            // SAFETY: `name` NUL-terminated; `dir` live; `st` an out-parameter.
+            // SAFETY: [ffi] `name` NUL-terminated; `dir` live; `st` an
+            // out-parameter.
             let r = unsafe {
                 libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW)
             };
@@ -2593,7 +2577,7 @@ impl<P: Platform> Kernel<P> {
                 Self::made_with_more(new, 0o777, 0o777),
                 false,
                 false,
-                // SAFETY: both strings NUL-terminated; `d` live.
+                // SAFETY: [ffi] both strings NUL-terminated; `d` live.
                 &|n| ret(unsafe { libc::symlinkat(target.as_ptr(), d, n.as_ptr()) }),
                 &|n, _| self.own_new(d, n, None, 0o777, new),
             )
@@ -2700,7 +2684,8 @@ impl<P: Platform> Kernel<P> {
         }
         let (Ok(on), Ok(nn)) = (old.name_c(), new.name_c()) else { return err(errno::EINVAL) };
         let (o, n) = (old.dir.as_raw_fd(), new.dir.as_raw_fd());
-        // SAFETY: names NUL-terminated; dirs live. We resolved symlinks, so 0.
+        // SAFETY: [ffi] names NUL-terminated; dirs live. We resolved symlinks,
+        // so 0.
         let made =
             self.change_in(n, || ret(unsafe { libc::linkat(o, on.as_ptr(), n, nn.as_ptr(), 0) }));
         match new.finish(made == 0) {
@@ -2899,7 +2884,8 @@ impl<P: Platform> Kernel<P> {
         if !follow {
             // A symbolic link's mode cannot be changed on Linux.
             let mut st = zeroed_stat();
-            // SAFETY: `name` NUL-terminated; `dir` live; `st` an out-parameter.
+            // SAFETY: [ffi] `name` NUL-terminated; `dir` live; `st` an
+            // out-parameter.
             let r = unsafe {
                 libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW)
             };
@@ -3071,7 +3057,7 @@ impl<P: Platform> Kernel<P> {
         let dir = r.dir.as_raw_fd();
         let cut = || {
             crate::host::at_path(dir, &name, |p| {
-                // SAFETY: a NUL-terminated path, a regular file's.
+                // SAFETY: [ffi] a NUL-terminated path, a regular file's.
                 ret(unsafe { libc::truncate(p.as_ptr(), len as libc::off_t) })
             })
             .unwrap_or_else(err)
@@ -3129,8 +3115,7 @@ impl<P: Platform> Kernel<P> {
         if let Err(e) = crate::landlock::may_ftruncate(fd as i32) {
             return err(e);
         }
-        // SAFETY: plain host call on a guest fd.
-        let r = ret(unsafe { libc::ftruncate(fd as i32, len as libc::off_t) });
+        let r = ret(crate::host::sys::ftruncate(fd as i32, len as libc::off_t));
         // A truncation takes set-ID bits and file capabilities as a write.
         if r == 0 {
             crate::modes::wrote(fd as i32);
@@ -3150,8 +3135,7 @@ impl<P: Platform> Kernel<P> {
             return err(errno::EBADF);
         }
         let mut st = zeroed_stat();
-        // SAFETY: plain host call with a valid out-parameter.
-        if unsafe { libc::fstat(fd, &mut st) } < 0 {
+        if crate::host::sys::fstat(fd, &mut st) < 0 {
             return err(errno::EBADF);
         }
         if st.st_mode & libc::S_IFMT == libc::S_IFIFO {
@@ -3168,7 +3152,8 @@ impl<P: Platform> Kernel<P> {
                 ra_offset: offset as libc::off_t,
                 ra_count: count.min(i32::MAX as u64) as libc::c_int,
             };
-            // SAFETY: a valid advisory for a guest descriptor; advice only.
+            // SAFETY: [ffi] a valid advisory for a guest descriptor; advice
+            // only.
             unsafe { libc::fcntl(fd, libc::F_RDADVISE, &ra) };
         }
         #[cfg(target_os = "macos")]
@@ -3211,10 +3196,8 @@ impl<P: Platform> Kernel<P> {
         // Its ends, one pipe; its capacity, as the maker's privilege and
         // `pipe-max-size` allow.
         let id = |fd: i32| {
-            // SAFETY: an all-zero `stat` is a valid out-parameter.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: as above, on the pipe just made.
-            (unsafe { libc::fstat(fd, &mut st) } == 0)
+            let mut st: libc::stat = crate::host::sys::zeroed();
+            (crate::host::sys::fstat(fd, &mut st) == 0)
                 .then_some((crate::host::dev_of(&st), st.st_ino))
         };
         if let (Some(read), Some(write)) = (id(fds[0]), id(fds[1])) {
@@ -3226,18 +3209,15 @@ impl<P: Platform> Kernel<P> {
             }
         }
         if uaccess::write(buf, fds).is_err() {
-            // SAFETY: closing the pipe just made.
-            unsafe {
-                libc::close(fds[0]);
-                libc::close(fds[1]);
-            }
+            crate::host::sys::close(fds[0]);
+            crate::host::sys::close(fds[1]);
             return err(errno::EFAULT);
         }
         0
     }
 
     pub(crate) fn sys_getdents64(&mut self, fd: u64, buf: u64, count: u64) -> i64 {
-        // SAFETY: the guest passed a buffer of `count` bytes.
+        // SAFETY: [guest] the guest passed a buffer of `count` bytes.
         if let Some(r) = unsafe { crate::synthdir::getdents64(fd as i32, buf, count) } {
             return r;
         }
@@ -3258,10 +3238,8 @@ impl<P: Platform> Kernel<P> {
         }
         // Not a directory (`ENOTDIR`), or one removed since it was opened
         // (`ENOENT`), as Linux tells them.
-        // SAFETY: an all-zero `stat` is a valid out-parameter.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: as above.
-        if unsafe { libc::fstat(fd as i32, &mut st) } == 0 {
+        let mut st: libc::stat = crate::host::sys::zeroed();
+        if crate::host::sys::fstat(fd as i32, &mut st) == 0 {
             if st.st_mode & libc::S_IFMT != libc::S_IFDIR {
                 return err(errno::ENOTDIR);
             }
@@ -3269,10 +3247,8 @@ impl<P: Platform> Kernel<P> {
             let gone = st.st_nlink == 0
                 || crate::fs::fd_path(fd as i32).is_some_and(|p| {
                     let Ok(c) = std::ffi::CString::new(p) else { return false };
-                    // SAFETY: an all-zero `stat` is a valid out-parameter.
-                    let mut at: libc::stat = unsafe { std::mem::zeroed() };
-                    // SAFETY: a NUL-terminated path and a valid out-parameter.
-                    let r = unsafe { libc::lstat(c.as_ptr(), &mut at) };
+                    let mut at: libc::stat = crate::host::sys::zeroed();
+                    let r = crate::host::sys::lstat(&c, &mut at);
                     r != 0 || (at.st_dev, at.st_ino) != (st.st_dev, st.st_ino)
                 });
             if gone {
@@ -3363,7 +3339,7 @@ impl<P: Platform> Kernel<P> {
             }
             if let Some(host) = crate::fdmarks::stand_in(dirfd as i32) {
                 let Ok(c) = CString::new(host) else { return err(errno::ENOENT) };
-                // SAFETY: a NUL-terminated path; times valid or null.
+                // SAFETY: [ffi] a NUL-terminated path; times valid or null.
                 return ret(unsafe {
                     libc::utimensat(
                         libc::AT_FDCWD,
@@ -3410,7 +3386,7 @@ impl<P: Platform> Kernel<P> {
         }
         // Not followed: a symbolic link's own times.
         let host_flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
-        // SAFETY: `name` NUL-terminated; `dir` live; times valid or null.
+        // SAFETY: [ffi] `name` NUL-terminated; `dir` live; times valid or null.
         let r = unsafe { libc::utimensat(dir.as_raw_fd(), name.as_ptr(), times_ptr, host_flags) };
         #[cfg(target_os = "macos")]
         if r != 0 && host::last_errno().is(libc::EPERM) && touch {
@@ -3982,10 +3958,7 @@ impl<P: Platform> Kernel<P> {
         name: &CString,
     ) -> Result<(CString, crate::xattr::Kind), i32> {
         let mut st: libc::stat = zeroed_stat();
-        // SAFETY: `name` NUL-terminated; `dir` live; `st` an out-parameter.
-        if unsafe {
-            libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW)
-        } != 0
+        if crate::host::sys::fstatat(dir.as_raw_fd(), name, &mut st, libc::AT_SYMLINK_NOFOLLOW) != 0
         {
             return Err(crate::host::errno_to_linux(crate::host::last_errno()));
         }
@@ -4025,8 +3998,7 @@ impl<P: Platform> Kernel<P> {
             ));
         }
         let mut st: libc::stat = zeroed_stat();
-        // SAFETY: `st` an out-parameter.
-        if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        if crate::host::sys::fstat(fd, &mut st) != 0 {
             return Err(crate::host::errno_to_linux(crate::host::last_errno()));
         }
         let perm = crate::modes::guest_perm_fd(fd, &st);
@@ -4183,11 +4155,10 @@ impl<P: Platform> Kernel<P> {
             return r;
         }
         if opened {
-            // SAFETY: the descriptor `make` just opened.
-            unsafe { libc::close(r as i32) };
+            crate::host::sys::close(r as i32);
         }
         let flags = if is_dir { libc::AT_REMOVEDIR } else { 0 };
-        // SAFETY: a NUL-terminated name of the file just made in `dir`.
+        // SAFETY: [ffi] a NUL-terminated name of the file just made in `dir`.
         unsafe { libc::unlinkat(dir, hidden.as_ptr(), flags) };
         match placed {
             Err(errno::EINVAL) => direct(),
@@ -4316,8 +4287,7 @@ impl<P: Platform> Kernel<P> {
         }
         let c = &self.creds;
         let mut host = zeroed_stat();
-        // SAFETY: plain host call with a valid out-parameter.
-        unsafe { libc::fstat(dir, &mut host) };
+        crate::host::sys::fstat(dir, &mut host);
         let path = crate::fs::host_path_of(dir).unwrap_or_default();
         #[cfg(target_os = "macos")]
         let flags = host.st_flags;
@@ -4406,7 +4376,7 @@ impl<P: Platform> Kernel<P> {
         let n = new.dir.as_raw_fd();
         // SAFETY: names NUL-terminated; `n` live.
         let made = self.change_in(n, || {
-            // SAFETY: names NUL-terminated; `n` live.
+            // SAFETY: [ffi] names NUL-terminated; `n` live.
             ret(unsafe { libc::linkat(libc::AT_FDCWD, src.as_ptr(), n, nn.as_ptr(), 0) })
         });
         match new.finish(made == 0) {
@@ -4455,9 +4425,10 @@ impl<P: Platform> Kernel<P> {
         }
         // The descriptor's own file, copied up if it is a lower one.
         let Some((up, name)) = crate::overlay::copy_up_open(&layers, fd)? else { return Ok(()) };
-        // SAFETY: plain host calls on an open descriptor.
-        let (status, fd_flags) =
-            unsafe { (libc::fcntl(fd, libc::F_GETFL), libc::fcntl(fd, libc::F_GETFD)) };
+        let (status, fd_flags) = (
+            crate::host::sys::fcntl(fd, libc::F_GETFL, 0),
+            crate::host::sys::fcntl(fd, libc::F_GETFD, 0),
+        );
         let dir = stat_fd(fd).is_ok_and(|st| st.st_mode & libc::S_IFMT == libc::S_IFDIR);
         let up = match up {
             crate::overlay::LDir::Host(d) => d,
@@ -4488,12 +4459,12 @@ impl<P: Platform> Kernel<P> {
             | libc::O_CLOEXEC
             | if dir { libc::O_DIRECTORY } else { 0 };
         let Ok(name) = CString::new(name) else { return Err(errno::EINVAL) };
-        // SAFETY: a NUL-terminated name in a live directory.
+        // SAFETY: [ffi] a NUL-terminated name in a live directory.
         let copy = unsafe { libc::openat(up.as_raw_fd(), name.as_ptr(), open_flags) };
         if copy < 0 {
             return Err(host::errno_to_linux(host::last_errno()));
         }
-        // SAFETY: plain host calls on the two open descriptors; `copy`
+        // SAFETY: [ffi] plain host calls on the two open descriptors; `copy`
         // replaces `fd`, then goes.
         unsafe {
             let offset = libc::lseek(fd, 0, libc::SEEK_CUR);
@@ -4527,7 +4498,7 @@ impl<P: Platform> Kernel<P> {
     ) -> Result<(), i32> {
         use crate::filestore::desc;
         let copy = desc::open(file, flags, desc::new_id(flags))?;
-        // SAFETY: plain host calls on the two open descriptors; `copy`
+        // SAFETY: [ffi] plain host calls on the two open descriptors; `copy`
         // replaces `fd`, then goes.
         let r = unsafe {
             let offset = libc::lseek(fd, 0, libc::SEEK_CUR);
@@ -4540,8 +4511,7 @@ impl<P: Platform> Kernel<P> {
             crate::fdmarks::duplicated(copy, fd);
         }
         crate::fdmarks::closed(copy);
-        // SAFETY: the descriptor opened above.
-        unsafe { libc::close(copy) };
+        crate::host::sys::close(copy);
         desc::sync(&[]);
         if r < 0 {
             return Err(host::errno_to_linux(host::last_errno()));
@@ -4799,7 +4769,7 @@ const SYNTHETIC: i32 = -1;
 
 /// A zeroed `stat`, an out-parameter.
 pub(crate) fn zeroed_stat() -> libc::stat {
-    // SAFETY: zeroed bytes are a valid `stat`.
+    // SAFETY: [ptr] zeroed bytes are a valid `stat`.
     unsafe { std::mem::zeroed() }
 }
 
@@ -4862,7 +4832,7 @@ pub(crate) fn open_device(
     let host_flags = host::open_flags_to_host(
         flags & !(fcntl::O_CREAT | fcntl::O_EXCL | fcntl::O_TRUNC | fcntl::O_DIRECTORY),
     );
-    // SAFETY: a NUL-terminated host path.
+    // SAFETY: [ffi] a NUL-terminated host path.
     let dev = unsafe { libc::open(host.as_ptr(), host_flags, 0) };
     if dev < 0 {
         return last_error();
@@ -4877,8 +4847,7 @@ pub(crate) fn open_device(
 /// guest's Linux `flags` ask.
 pub(crate) fn fifo_flags(fd: i32, flags: u64) -> i32 {
     if flags & fcntl::O_CLOEXEC == 0 {
-        // SAFETY: plain host call on the descriptor.
-        unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+        crate::host::sys::fcntl(fd, libc::F_SETFD, 0);
     }
     fd
 }
@@ -4904,7 +4873,7 @@ fn reopen(fd: i32, flags: u64) -> i64 {
     }
     // The host flags, without those that would make a new file.
     let host_flags = host::open_flags_to_host(flags & !(fcntl::O_CREAT | fcntl::O_EXCL));
-    // SAFETY: a NUL-terminated host path.
+    // SAFETY: [ffi] a NUL-terminated host path.
     let new = unsafe { libc::open(p.as_ptr(), host_flags, 0) };
     if new < 0 {
         return last_error();
@@ -4921,9 +4890,8 @@ fn reopen(fd: i32, flags: u64) -> i64 {
 /// The filesystem holding host descriptor `fd`, written to `buf` in Linux
 /// layout, as the mount it is in shows it: its type and its flags.
 fn statfs_fd(fd: i32, buf: u64, mount: Option<(crate::mounts::FsType, u64)>) -> i64 {
-    // SAFETY: zeroed bytes are a valid `statfs`; `fstatfs` fills it.
-    let mut s: libc::statfs = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out parameter.
+    let mut s: libc::statfs = crate::host::sys::zeroed();
+    // SAFETY: [ffi] a valid out parameter.
     if unsafe { libc::fstatfs(fd, &mut s) } < 0 {
         return last_error();
     }
@@ -5040,7 +5008,7 @@ fn make_pipe(fds: &mut [i32; 2], flags: u64) -> Result<(), i32> {
         if flags & fcntl::O_CLOEXEC != 0 {
             host |= libc::O_CLOEXEC;
         }
-        // SAFETY: `fds` is a valid array of two ints.
+        // SAFETY: [ffi] `fds` is a valid array of two ints.
         if unsafe { libc::pipe2(fds.as_mut_ptr(), host) } < 0 {
             return Err(host::errno_to_linux(host::last_errno()));
         }
@@ -5048,18 +5016,15 @@ fn make_pipe(fds: &mut [i32; 2], flags: u64) -> Result<(), i32> {
     }
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: `fds` is a valid array of two ints.
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
+        if crate::host::sys::pipe(fds) < 0 {
             return Err(host::errno_to_linux(host::last_errno()));
         }
         for &fd in fds.iter() {
             if flags & fcntl::O_CLOEXEC != 0 {
-                // SAFETY: plain host call on a fresh fd.
-                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+                crate::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
             }
             if flags & fcntl::O_NONBLOCK != 0 {
-                // SAFETY: plain host call on a fresh fd.
-                unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) };
+                crate::host::sys::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
             }
         }
         Ok(())
@@ -5069,7 +5034,7 @@ fn make_pipe(fds: &mut [i32; 2], flags: u64) -> Result<(), i32> {
 #[cfg(not(target_os = "macos"))]
 fn getdents64(fd: i32, buf: u64, count: usize, _hide: &dyn Fn(&[u8]) -> bool) -> i64 {
     // On a Linux host the kernel produces the exact arm64 layout.
-    // SAFETY: the guest passed a buffer of `count` bytes.
+    // SAFETY: [guest] the guest passed a buffer of `count` bytes.
     ret(unsafe { libc::syscall(libc::SYS_getdents64, fd, buf as *mut libc::c_void, count) })
 }
 
@@ -5087,8 +5052,7 @@ fn getdents64(fd: i32, buf: u64, count: usize, hide: &dyn Fn(&[u8]) -> bool) -> 
     // Where the stream stands, so entries fetched from the host but not
     // delivered can be re-read next time. `d_seekoff` is 0 on APFS, so the
     // position has to come from the descriptor itself.
-    // SAFETY: plain host call on a guest fd.
-    let start = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+    let start = crate::host::sys::lseek(fd, 0, libc::SEEK_CUR);
     if start < 0 {
         return last_error();
     }
@@ -5102,8 +5066,8 @@ fn getdents64(fd: i32, buf: u64, count: usize, hide: &dyn Fn(&[u8]) -> bool) -> 
     loop {
         let mut bsd = vec![0u8; size];
         let mut position: libc::off_t = 0;
-        // SAFETY: `bsd` is a valid buffer; the syscall advances the fd offset
-        // and writes the new position through `position`.
+        // SAFETY: [ffi] `bsd` is a valid buffer; the syscall advances the fd
+        // offset and writes the new position through `position`.
         let n = unsafe {
             libc::syscall(
                 SYS___GETDIRENTRIES64,
@@ -5159,8 +5123,7 @@ fn getdents64(fd: i32, buf: u64, count: usize, hide: &dyn Fn(&[u8]) -> bool) -> 
         if !overflow {
             if crate::uaccess::write_from(buf, &out).is_err() {
                 // Leave the stream where it was, as if nothing was read.
-                // SAFETY: plain host call on a guest fd.
-                unsafe { libc::lseek(fd, start, libc::SEEK_SET) };
+                crate::host::sys::lseek(fd, start, libc::SEEK_SET);
                 return err(errno::EFAULT);
             }
             set_listed(fd, base + listed);
@@ -5170,8 +5133,7 @@ fn getdents64(fd: i32, buf: u64, count: usize, hide: &dyn Fn(&[u8]) -> bool) -> 
             // Not even the first entry fits: the guest's buffer is too small.
             return err(errno::EINVAL);
         }
-        // SAFETY: plain host call on a guest fd, back to where this call began.
-        if unsafe { libc::lseek(fd, start, libc::SEEK_SET) } < 0 {
+        if crate::host::sys::lseek(fd, start, libc::SEEK_SET) < 0 {
             return last_error();
         }
         size = src;
@@ -5205,8 +5167,7 @@ pub(crate) fn dir_lseek(fd: i32, off: i64, whence: i32) -> Option<i64> {
     if whence == libc::SEEK_CUR && off == 0 {
         return Some(to);
     }
-    // SAFETY: plain host call on the guest's directory.
-    if unsafe { libc::lseek(fd, 0, libc::SEEK_SET) } < 0 {
+    if crate::host::sys::lseek(fd, 0, libc::SEEK_SET) < 0 {
         return Some(last_error());
     }
     if let Err(e) = skip_entries(fd, to as u64, &listing_hides()) {
@@ -5246,10 +5207,9 @@ fn skip_entries(fd: i32, mut n: u64, hide: &dyn Fn(&[u8]) -> bool) -> Result<(),
     const BSD_HEADER: usize = 21;
     let mut bsd = vec![0u8; 1 << 16];
     while n > 0 {
-        // SAFETY: plain host call on the guest's directory.
-        let start = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+        let start = crate::host::sys::lseek(fd, 0, libc::SEEK_CUR);
         let mut position: libc::off_t = 0;
-        // SAFETY: a valid buffer; the call writes the new position.
+        // SAFETY: [ffi] a valid buffer; the call writes the new position.
         let got = unsafe {
             libc::syscall(SYS___GETDIRENTRIES64, fd, bsd.as_mut_ptr(), bsd.len(), &mut position)
         };
@@ -5288,7 +5248,7 @@ fn skip_entries(fd: i32, mut n: u64, hide: &dyn Fn(&[u8]) -> bool) -> Result<(),
         // Past the last one in this batch: read again just up to it (the
         // host can give fewer records than the bytes hold; the loop takes
         // the rest).
-        // SAFETY: plain host calls on the guest's directory, a buffer of
+        // SAFETY: [ffi] plain host calls on the guest's directory, a buffer of
         // at least `src` bytes.
         let again = unsafe {
             libc::lseek(fd, start, libc::SEEK_SET);
@@ -5343,8 +5303,7 @@ fn synth_stat(mode: u32, size: u64) -> Stat {
 /// other mapping or `write` are written first, so none is lost.
 #[cfg(target_os = "macos")]
 fn drop_cached(fd: i32, offset: u64, len: u64, size: u64) {
-    // SAFETY: plain host call.
-    let page = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(4096) as u64;
+    let page = crate::host::sys::sysconf(libc::_SC_PAGESIZE).max(4096) as u64;
     let start = offset & !(page - 1);
     let end = if len == 0 { size } else { offset.saturating_add(len).min(size) };
     if end <= start {
@@ -5352,7 +5311,7 @@ fn drop_cached(fd: i32, offset: u64, len: u64, size: u64) {
     }
     let span = (end - start) as usize;
     match crate::hostmap::HostMap::file(fd, start, span, libc::PROT_READ, true) {
-        // SAFETY: the mapping's own bytes, synced and invalidated; it is
+        // SAFETY: [ffi] the mapping's own bytes, synced and invalidated; it is
         // unmapped as it is dropped.
         Ok(m) => unsafe {
             libc::msync(m.ptr(), span, libc::MS_SYNC | libc::MS_INVALIDATE);
@@ -5360,10 +5319,9 @@ fn drop_cached(fd: i32, offset: u64, len: u64, size: u64) {
         // A write-only descriptor cannot be mapped, and fwe opens no other
         // of the file ([`crate::reclocks`]): its changes are written back,
         // its pages left.
-        // SAFETY: plain host call on the guest's descriptor.
-        Err(_) => unsafe {
-            libc::fsync(fd);
-        },
+        Err(_) => {
+            crate::host::sys::fsync(fd);
+        }
     }
 }
 
@@ -5403,14 +5361,14 @@ fn stand_in_at(fd: i32) -> Option<Result<(std::os::fd::OwnedFd, CString), i32>> 
     Some((|| {
         let name = CString::new(&host[i + 1..]).map_err(|_| errno::ENOENT)?;
         let dir = CString::new(dir).map_err(|_| errno::ENOENT)?;
-        // SAFETY: a NUL-terminated path; the result is checked and owned.
+        // SAFETY: [ffi] a NUL-terminated path; the result is checked and owned.
         let d = unsafe {
             libc::open(dir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC)
         };
         if d < 0 {
             return Err(host::errno_to_linux(host::last_errno()));
         }
-        // SAFETY: a descriptor just opened, owned here.
+        // SAFETY: [ffi] a descriptor just opened, owned here.
         Ok((unsafe { std::os::fd::FromRawFd::from_raw_fd(d) }, name))
     })())
 }
@@ -5420,15 +5378,15 @@ fn stand_in_at(fd: i32) -> Option<Result<(std::os::fd::OwnedFd, CString), i32>> 
 #[cfg(target_os = "macos")]
 fn touch_append_only(path: &std::ffi::CStr, times: *const libc::timespec) -> i64 {
     let mut st = zeroed_stat();
-    // SAFETY: a NUL-terminated path and a valid out-parameter.
-    if unsafe { libc::lstat(path.as_ptr(), &mut st) } != 0 {
+    if crate::host::sys::lstat(path, &mut st) != 0 {
         return err(errno::EPERM);
     }
     let fixed = libc::UF_IMMUTABLE | libc::SF_IMMUTABLE | libc::SF_APPEND;
     if st.st_flags & libc::UF_APPEND == 0 || st.st_flags & fixed != 0 {
         return err(errno::EPERM);
     }
-    // SAFETY: plain host calls on a NUL-terminated path; the flags go back.
+    // SAFETY: [ffi] plain host calls on a NUL-terminated path; the flags go
+    // back.
     unsafe {
         if libc::lchflags(path.as_ptr(), st.st_flags & !libc::UF_APPEND) != 0 {
             return err(errno::EPERM);
@@ -5445,12 +5403,12 @@ fn touch_append_only(path: &std::ffi::CStr, times: *const libc::timespec) -> i64
 /// (`touch`), and no other way; the host refuses any (`EPERM`), so for a
 /// touch the flag is taken off the file for the change, by its owner.
 fn set_times_fd(fd: i32, times: *const libc::timespec, touch: bool) -> i64 {
-    // SAFETY: `times` is null or the caller's array of two.
+    // SAFETY: [ptr] `times` is null or the caller's array of two.
     let both = (!times.is_null()).then(|| unsafe { [*times, *times.add(1)] });
     if let Some(r) = crate::filestore::io::set_times(fd, both, touch) {
         return r;
     }
-    // SAFETY: valid timespec array pointer or null.
+    // SAFETY: [ffi] valid timespec array pointer or null.
     let r = unsafe { libc::futimens(fd, times) };
     #[cfg(target_os = "macos")]
     if r != 0 && host::last_errno().is(libc::EPERM) && touch {
@@ -5459,7 +5417,7 @@ fn set_times_fd(fd: i32, times: *const libc::timespec, touch: bool) -> i64 {
         if st.st_flags & libc::UF_APPEND == 0 || st.st_flags & fixed != 0 {
             return err(errno::EPERM);
         }
-        // SAFETY: plain host calls on the descriptor; the flags go back.
+        // SAFETY: [ffi] plain host calls on the descriptor; the flags go back.
         unsafe {
             if libc::fchflags(fd, st.st_flags & !libc::UF_APPEND) != 0 {
                 return err(errno::EPERM);
@@ -5490,8 +5448,8 @@ mod tests {
         assert_eq!(make_pipe(&mut fds, 0o1), Err(errno::EINVAL));
         assert_eq!(make_pipe(&mut fds, fcntl::O_EXCL), Err(errno::ENOPKG));
         assert_eq!(make_pipe(&mut fds, fcntl::O_CLOEXEC | fcntl::O_DIRECT), Ok(()));
-        // SAFETY: the pipe just made.
-        unsafe { (libc::close(fds[0]), libc::close(fds[1])) };
+        crate::host::sys::close(fds[0]);
+        crate::host::sys::close(fds[1]);
     }
 
     struct NoPlatform;
@@ -5548,8 +5506,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let root = Fs::new(Some(dir.as_os_str().as_encoded_bytes())).unwrap();
-        // SAFETY: plain host call.
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+        let page = crate::host::sys::sysconf(libc::_SC_PAGESIZE) as u64;
         let k = Kernel::new(
             NoPlatform,
             page,
@@ -5587,8 +5544,7 @@ mod tests {
         assert_eq!(k.sys_setns(fd as u64, 0), err(errno::EINVAL));
         assert_eq!(k.creds.caps, before);
         crate::nsfd::closed(fd);
-        // SAFETY: the descriptor `open` made.
-        unsafe { libc::close(fd) };
+        crate::host::sys::close(fd);
     }
 
     #[test]
@@ -5612,8 +5568,7 @@ mod tests {
         assert_eq!(k.syscall(nr::FSTAT, [fd as u64, &mut st as *mut _ as u64, 0, 0, 0, 0]), 0);
         assert_eq!(st.st_size, data.len() as i64);
         assert_eq!(st.st_mode & fwe_abi::stat::S_IFMT, fwe_abi::stat::S_IFREG);
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
 
         // newfstatat by path agrees.
         let mut st2 = Stat::default();
@@ -5663,8 +5618,7 @@ mod tests {
                 off += reclen;
             }
         }
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
         names.retain(|n| n != "." && n != "..");
         let mut sorted = names.clone();
         sorted.sort();
@@ -5707,8 +5661,7 @@ mod tests {
                 off += reclen;
             }
         }
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
         for want in ["a", "b", "c"] {
             assert!(names.iter().any(|n| n == want), "missing {want} in {names:?}");
         }
@@ -5736,8 +5689,7 @@ mod tests {
         // ".." cannot climb above the root.
         let fd = open(&mut k, &cstr("/../../real/secret"), 0, 0);
         assert!(fd >= 0, "dotdot clamp: {fd}");
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
 
         // A relative symlink within the root resolves normally.
         assert_eq!(
@@ -5759,8 +5711,7 @@ mod tests {
         let mut buf = [0u8; 16];
         let n = k.syscall(nr::READ, [fd as u64, buf.as_mut_ptr() as u64, 16, 0, 0, 0]);
         assert_eq!(&buf[..n as usize], b"in-root");
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
 
         // readlinkat returns the stored target without following it.
         let mut link = [0u8; 64];
@@ -5789,8 +5740,7 @@ mod tests {
         // A relative create lands in /sub.
         let fd = open(&mut k, &cstr("f"), O_CREAT | O_WRONLY, 0o644);
         assert!(fd >= 0);
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
         let mut st = Stat::default();
         assert_eq!(
             k.syscall(
@@ -5810,11 +5760,12 @@ mod tests {
         use fwe_abi::fcntl::{O_CLOEXEC, O_CREAT, O_RDWR};
         let (mut k, dir) = rooted();
         let host = std::ffi::CString::new(dir.join("f").as_os_str().as_encoded_bytes()).unwrap();
-        // SAFETY: the child makes only raw system calls until it is killed.
+        // SAFETY: [ffi] the child makes only raw system calls until it is
+        // killed.
         let child = unsafe { libc::fork() };
         if child == 0 {
             loop {
-                // SAFETY: plain host calls on a NUL-terminated path.
+                // SAFETY: [ffi] plain host calls on a NUL-terminated path.
                 unsafe {
                     libc::unlink(host.as_ptr());
                     let fd = libc::open(host.as_ptr(), libc::O_RDWR | libc::O_CREAT, 0o644);
@@ -5825,13 +5776,12 @@ mod tests {
         let failures = (0..20_000)
             .filter(|_| {
                 let fd = open(&mut k, &cstr("/f"), O_CREAT | O_RDWR | O_CLOEXEC, 0o644);
-                // SAFETY: closing a test fd (or nothing, on failure).
-                unsafe { libc::close(fd as i32) };
+                crate::host::sys::close(fd as i32);
                 fd < 0
             })
             .count();
         crate::host::kill_child(crate::ids::HostPid::new(child).unwrap());
-        // SAFETY: reaping the child forked above.
+        // SAFETY: [ffi] reaping the child forked above.
         unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
         assert_eq!(failures, 0);
     }
@@ -5856,8 +5806,7 @@ mod tests {
         let (mut k, _d) = rooted();
         let fd = open(&mut k, &cstr("/x"), O_CREAT | O_WRONLY, 0o644);
         assert!(fd >= 0);
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
         assert_eq!(
             k.syscall(
                 nr::RENAMEAT2,
@@ -5916,16 +5865,14 @@ mod tests {
         let mut buf = [0u8; 64];
         let n = k.syscall(nr::READ, [fd as u64, buf.as_mut_ptr() as u64, 64, 0, 0, 0]);
         assert_eq!(&buf[..n as usize], b"Linux\n");
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
 
         // cmdline round-trips the NUL-joined argv.
         let fd = open(&mut k, &cstr("/proc/self/cmdline"), 0, 0);
         assert!(fd >= 0);
         let n = k.syscall(nr::READ, [fd as u64, buf.as_mut_ptr() as u64, 64, 0, 0, 0]);
         assert_eq!(&buf[..n as usize], b"prog\0-x\0");
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
 
         // /proc/self/exe is a symlink to the program.
         let n = k.syscall(
@@ -5998,8 +5945,7 @@ mod tests {
         assert_eq!(list(&mut k, 120)[0], all[10]);
         assert_eq!(k.syscall(nr::LSEEK, [fd, 0, 0, 0, 0, 0]), 0);
         assert_eq!(list(&mut k, 120)[0], all[0]);
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
     }
 
     /// A trailing slash names a directory in every call, as on Linux: a
@@ -6013,8 +5959,7 @@ mod tests {
         let (mut k, _d) = rooted();
         let fd = open(&mut k, &cstr("/f"), O_CREAT | O_RDWR, 0o644);
         assert!(fd >= 0);
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
         let call = |k: &mut Kernel<NoPlatform>, n: u64, a: [u64; 5]| {
             k.syscall(n, [a[0], a[1], a[2], a[3], a[4], 0])
         };
@@ -6117,8 +6062,7 @@ mod tests {
             assert!(born > 0 && born <= now.as_secs() + 1, "{born}");
             assert!(x.stx_btime.tv_sec <= x.stx_mtime.tv_sec);
         }
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
     }
 
     /// A device node outside `/dev`, opened only to read by a path the host
@@ -6138,8 +6082,7 @@ mod tests {
         let mut buf = [1u8; 4];
         let n = k.syscall(nr::READ, [fd as u64, buf.as_mut_ptr() as u64, 4, 0, 0, 0]);
         assert_eq!((n, buf), (4, [0; 4]), "read as /dev/zero");
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
         let mut st = Stat::default();
         let r = k.syscall(
             nr::NEWFSTATAT,
@@ -6163,15 +6106,13 @@ mod tests {
         let f = cstr("/f");
         let fd = open(&mut k, &f, O_CREAT | O_RDWR, 0o640);
         assert!(fd >= 0);
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
         let dir = cstr("/d");
         assert_eq!(k.syscall(nr::MKDIRAT, [AT_FDCWD, dir.as_ptr() as u64, 0o600, 0, 0, 0]), 0);
         let inner = cstr("/d/g");
         let fd = open(&mut k, &inner, O_CREAT | O_RDWR, 0o644);
         assert!(fd >= 0);
-        // SAFETY: closing a test fd.
-        unsafe { libc::close(fd as i32) };
+        crate::host::sys::close(fd as i32);
         let access = |k: &Kernel<NoPlatform>, p: &CString, mode: u64, flags: u64| {
             k.sys_faccessat(AT_FDCWD, p.as_ptr() as u64, mode, flags)
         };

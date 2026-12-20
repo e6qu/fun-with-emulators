@@ -913,8 +913,7 @@ impl Xwm {
                 continue;
             };
             let ended = loop {
-                // SAFETY: a read into a buffer of its length.
-                let n = unsafe { libc::read(pipe.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                let n = fwe_kernel::host::sys::read(pipe.as_raw_fd(), &mut buf);
                 if n > 0 {
                     o.data.extend_from_slice(&buf[..n as usize]);
                     if o.data.len() > MOST {

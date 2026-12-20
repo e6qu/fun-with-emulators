@@ -133,10 +133,8 @@ impl<P: Platform> Kernel<P> {
                     if let Some(st) = crate::filestore::io::stat(fd) {
                         return Ok((ns, st?.st_mode & libc::S_IFMT == libc::S_IFDIR));
                     }
-                    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-                    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-                    // SAFETY: a valid out-parameter.
-                    unsafe { libc::fstat(fd, &mut st) };
+                    let mut st: libc::stat = crate::host::sys::zeroed();
+                    crate::host::sys::fstat(fd, &mut st);
                     Ok((ns, st.st_mode & libc::S_IFMT == libc::S_IFDIR))
                 }
                 Entry::Dir => {
@@ -245,10 +243,8 @@ impl<P: Platform> Kernel<P> {
             // Separate directories of one filesystem.
             let dev = |p: &[u8]| -> Result<u64, i32> {
                 let c = std::ffi::CString::new(p).map_err(|_| errno::EINVAL)?;
-                // SAFETY: zeroed bytes are a valid `stat`; `stat` fills it.
-                let mut st: libc::stat = unsafe { std::mem::zeroed() };
-                // SAFETY: a NUL-terminated path; a valid out-parameter.
-                if unsafe { libc::stat(c.as_ptr(), &mut st) } != 0 {
+                let mut st: libc::stat = crate::host::sys::zeroed();
+                if crate::host::sys::stat(&c, &mut st) != 0 {
                     return Err(crate::host::errno_to_linux(crate::host::last_errno()));
                 }
                 Ok(crate::host::dev_of(&st))

@@ -58,7 +58,7 @@ fn sockaddr(addr: u64, len: u64) -> Option<(u16, u16, Vec<u8>)> {
 fn stream(fd: i32) -> bool {
     let mut ty: libc::c_int = 0;
     let mut l = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: a valid out-parameter of its length.
+    // SAFETY: [ffi] a valid out-parameter of its length.
     unsafe {
         libc::getsockopt(
             fd,

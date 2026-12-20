@@ -57,7 +57,8 @@ fn sysctl_flag(name: &str) -> bool {
     let name = std::ffi::CString::new(name).unwrap();
     let mut value: i32 = 0;
     let mut len = std::mem::size_of::<i32>();
-    // SAFETY: `value` and `len` are valid out-parameters of matching size.
+    // SAFETY: [ffi] `value` and `len` are valid out-parameters of matching
+    // size.
     let r = unsafe {
         libc::sysctlbyname(
             name.as_ptr(),

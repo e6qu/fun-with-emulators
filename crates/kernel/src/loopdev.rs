@@ -386,9 +386,8 @@ fn transient(fd: i32) -> Result<OwnedFd, i32> {
         return Err(last());
     }
     let high = crate::fdtable::dup_transient(fd);
-    // SAFETY: closing the descriptor just opened, now moved (or not wanted).
-    unsafe { libc::close(fd) };
-    // SAFETY: a fresh descriptor fwe owns.
+    crate::host::sys::close(fd);
+    // SAFETY: [ffi] a fresh descriptor fwe owns.
     high.map(|h| unsafe { OwnedFd::from_raw_fd(h) })
 }
 
@@ -397,14 +396,12 @@ fn transient(fd: i32) -> Result<OwnedFd, i32> {
 fn open_file(host: &[u8], dev: u64, ino: u64, write: bool) -> Result<OwnedFd, i32> {
     let c = std::ffi::CString::new(host).map_err(|_| errno::EIO)?;
     let mode = if write { libc::O_RDWR } else { libc::O_RDONLY };
-    // SAFETY: a NUL-terminated path; the result is checked.
+    // SAFETY: [ffi] a NUL-terminated path; the result is checked.
     let fd = transient(unsafe { libc::open(c.as_ptr(), mode | libc::O_CLOEXEC) })
         .map_err(|e| if e == errno::ENOENT { errno::EIO } else { e })?;
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0
-        || (crate::host::dev_of(&st), st.st_ino as u64) != (dev, ino)
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    if crate::host::sys::fstat(fd.as_raw_fd(), &mut st) != 0
+        || (crate::host::dev_of(&st), st.st_ino) != (dev, ino)
     {
         return Err(errno::EIO);
     }
@@ -416,10 +413,8 @@ fn backing_size(loops: &Loops, backing: &Backing) -> Result<u64, i32> {
     match backing {
         Backing::File { host, dev, ino } => {
             let f = open_file(host, *dev, *ino, false)?;
-            // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: a valid out-parameter.
-            if unsafe { libc::fstat(f.as_raw_fd(), &mut st) } != 0 {
+            let mut st: libc::stat = crate::host::sys::zeroed();
+            if crate::host::sys::fstat(f.as_raw_fd(), &mut st) != 0 {
                 return Err(last());
             }
             Ok(st.st_size.max(0) as u64)
@@ -453,12 +448,12 @@ fn read_only(d: &Device) -> bool {
 /// Fill `len` bytes at host address `buf` (checked guest memory) with
 /// zeros.
 fn zeros_into(buf: *mut u8, len: usize) -> Result<(), i32> {
-    // SAFETY: a constant NUL-terminated path.
+    // SAFETY: [ffi] a constant NUL-terminated path.
     let zero =
         transient(unsafe { libc::open(c"/dev/zero".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) })?;
     let mut done = 0;
     while done < len {
-        // SAFETY: the host checks the buffer and reports a fault.
+        // SAFETY: [ffi] the host checks the buffer and reports a fault.
         let r = unsafe { libc::read(zero.as_raw_fd(), buf.add(done).cast(), len - done) };
         if r <= 0 {
             return Err(if r < 0 { last() } else { errno::EIO });
@@ -484,7 +479,7 @@ fn read_at(loops: &Loops, n: u32, pos: u64, buf: *mut u8, len: usize) -> Result<
             let f = open_file(host, *dev, *ino, false)?;
             let mut got = 0;
             while got < len {
-                // SAFETY: the host checks the buffer and reports a fault.
+                // SAFETY: [ffi] the host checks the buffer and reports a fault.
                 let r = unsafe {
                     libc::pread(
                         f.as_raw_fd(),
@@ -509,7 +504,7 @@ fn read_at(loops: &Loops, n: u32, pos: u64, buf: *mut u8, len: usize) -> Result<
     };
     // Past the end of a file that has shrunk: zeros, as Linux reads them.
     if got < len {
-        // SAFETY: within the buffer the caller gave.
+        // SAFETY: [ptr] within the buffer the caller gave.
         zeros_into(unsafe { buf.add(got) }, len - got)?;
     }
     Ok(len)
@@ -538,7 +533,7 @@ fn write_at(loops: &Loops, n: u32, pos: u64, buf: *const u8, len: usize) -> Resu
             let f = open_file(host, *dev, *ino, true)?;
             let mut done = 0;
             while done < len {
-                // SAFETY: the host checks the buffer and reports a fault.
+                // SAFETY: [ffi] the host checks the buffer and reports a fault.
                 let r = unsafe {
                     libc::pwrite(
                         f.as_raw_fd(),
@@ -583,8 +578,7 @@ fn sync(loops: &Loops, n: u32) -> Result<(), i32> {
         Backing::Loop(m) => sync(loops, *m),
         Backing::File { host, dev, ino } => {
             let f = open_file(host, *dev, *ino, false)?;
-            // SAFETY: plain host call on the descriptor just opened.
-            if unsafe { libc::fsync(f.as_raw_fd()) } != 0 { Err(last()) } else { Ok(()) }
+            if crate::host::sys::fsync(f.as_raw_fd()) != 0 { Err(last()) } else { Ok(()) }
         }
     }
 }
@@ -592,8 +586,7 @@ fn sync(loops: &Loops, n: u32) -> Result<(), i32> {
 /// The access mode `fd` was opened with: whether it reads, whether it
 /// writes.
 fn access(fd: i32) -> Result<(bool, bool), i32> {
-    // SAFETY: plain host call on the guest's descriptor.
-    let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    let fl = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
     if fl < 0 {
         return Err(last());
     }
@@ -617,8 +610,7 @@ fn transfer(fd: i32, n: u32, iov: &[libc::iovec], pos: Option<u64>, write: bool)
     }
     let start = match pos {
         Some(p) => p,
-        // SAFETY: plain host call on the guest's descriptor.
-        None => match unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) } {
+        None => match crate::host::sys::lseek(fd, 0, libc::SEEK_CUR) {
             p if p < 0 => return err(last()),
             p => p as u64,
         },
@@ -647,8 +639,7 @@ fn transfer(fd: i32, n: u32, iov: &[libc::iovec], pos: Option<u64>, write: bool)
         }
     }
     if pos.is_none() {
-        // SAFETY: plain host call on the guest's descriptor.
-        unsafe { libc::lseek(fd, (start + done) as libc::off_t, libc::SEEK_SET) };
+        crate::host::sys::lseek(fd, (start + done) as libc::off_t, libc::SEEK_SET);
     }
     done as i64
 }
@@ -708,8 +699,7 @@ pub fn lseek(fd: i32, off: i64, whence: i32) -> Option<i64> {
         Ok(l) => size_of(&l, n) as i64,
         Err(e) => return Some(err(e)),
     };
-    // SAFETY: plain host call on the guest's descriptor.
-    let cur = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+    let cur = crate::host::sys::lseek(fd, 0, libc::SEEK_CUR);
     if cur < 0 {
         return Some(err(last()));
     }
@@ -728,8 +718,7 @@ pub fn lseek(fd: i32, off: i64, whence: i32) -> Option<i64> {
     if new < 0 || new > size {
         return Some(err(errno::EINVAL));
     }
-    // SAFETY: as above.
-    Some(crate::host::ret(unsafe { libc::lseek(fd, new as libc::off_t, libc::SEEK_SET) }))
+    Some(crate::host::ret(crate::host::sys::lseek(fd, new as libc::off_t, libc::SEEK_SET)))
 }
 
 /// `fsync` and `fdatasync` on a loop device: `None` for another.
@@ -1023,8 +1012,9 @@ fn check_chain(loops: &Loops, n: u32, m: u32) -> Result<(), i32> {
 
 /// `EBADF` unless the guest has descriptor `fd` open.
 fn check_fd(fd: i32) -> Result<(), i32> {
-    // SAFETY: F_GETFD only queries the descriptor.
-    if fd < 0 || !crate::fdtable::guest_visible(fd) || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0
+    if fd < 0
+        || !crate::fdtable::guest_visible(fd)
+        || crate::host::sys::fcntl(fd, libc::F_GETFD, 0) < 0
     {
         return Err(errno::EBADF);
     }
@@ -1054,14 +1044,12 @@ impl<P: Platform> Kernel<P> {
             return Err(errno::EINVAL);
         }
         let host = crate::fs::host_path_of(fd).ok_or(errno::EINVAL)?;
-        // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-        let mut hs: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid out-parameter.
-        if unsafe { libc::fstat(fd, &mut hs) } != 0 {
+        let mut hs: libc::stat = crate::host::sys::zeroed();
+        if crate::host::sys::fstat(fd, &mut hs) != 0 {
             return Err(errno::EBADF);
         }
         Ok(Attach {
-            backing: Backing::File { host, dev: crate::host::dev_of(&hs), ino: hs.st_ino as u64 },
+            backing: Backing::File { host, dev: crate::host::dev_of(&hs), ino: hs.st_ino },
             path,
             st_dev: st.st_dev,
             st_ino: st.st_ino,

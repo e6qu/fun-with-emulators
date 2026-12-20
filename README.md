@@ -233,7 +233,12 @@ cargo test
   never overlap, the room's places are free and outside the host's
   window, and the VM's page tables keep fwe's own pages), proved of the
   translation
-  `tools/gen-lean.sh` makes again in CI (`tools/check-lean.sh`).
+  `tools/gen-lean.sh` makes again in CI (`tools/check-lean.sh`); the
+  system-call gate's assembly proved on a model of its instructions that
+  CI runs against the hardware; the specs' shared-memory handshakes
+  checked under Arm's memory model by herd7 (`tools/check-litmus.sh`).
+  What each takes on trust, and how to write one:
+  [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Failure rates:** `python3 tools/ci-rates.py` gives each test's rate
   of failure over CI's recent runs (an LTP test that passed only when run
   again counts as failed). A test that times out prints its processes'

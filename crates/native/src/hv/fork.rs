@@ -109,7 +109,7 @@ fn stream_memory(sock: i32) -> Result<(), String> {
         let mut hdr = [0u8; 16];
         hdr[..8].copy_from_slice(&addr.to_le_bytes());
         hdr[8..].copy_from_slice(&len.to_le_bytes());
-        // SAFETY: the parent's slab memory, always readable.
+        // SAFETY: [guest] the parent's slab memory, always readable.
         let data = unsafe { std::slice::from_raw_parts(addr as *const u8, len as usize) };
         if write_all(sock, &hdr) && write_all(sock, data) {
             Ok(())
@@ -163,7 +163,8 @@ fn receive_memory(sock: i32) -> Result<(), String> {
         if !window::contains(addr, len) {
             return Err(format!("the parent sent memory outside the slab ({addr:#x}+{len:#x})"));
         }
-        // SAFETY: this child's own slab memory, at the parent's address.
+        // SAFETY: [guest] this child's own slab memory, at the parent's
+        // address.
         let dst = unsafe { std::slice::from_raw_parts_mut(addr as *mut u8, len as usize) };
         if !mem::recv_all(sock, dst) {
             return Err("receiving the parent's memory failed".into());
@@ -174,8 +175,7 @@ fn receive_memory(sock: i32) -> Result<(), String> {
 
 fn write_all(fd: i32, mut buf: &[u8]) -> bool {
     while !buf.is_empty() {
-        // SAFETY: writing our buffer to our socket.
-        let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
+        let n = fwe_kernel::host::sys::write(fd, buf);
         if n < 0 && host::last_errno().is(libc::EINTR) {
             continue;
         }
@@ -241,7 +241,7 @@ fn guarded(fd: i32, kind: u32) -> bool {
     };
     const PROC_FP_GUARDED: u32 = 4;
     let mut buf = [0u64; 512];
-    // SAFETY: reading one descriptor's record into a 4 KiB buffer.
+    // SAFETY: [ffi] reading one descriptor's record into a 4 KiB buffer.
     let n =
         unsafe { libc::proc_pidfdinfo(libc::getpid(), fd, flavor, buf.as_mut_ptr().cast(), 4096) };
     // fi_status is the second 32-bit word.
@@ -256,14 +256,15 @@ pub(super) fn descriptors(skip: &[i32]) -> Vec<(i32, bool)> {
     // The flight recorder's and the stand-in's: the child opens its own.
     let mut own = super::record::own_fds();
     own.push(super::standin::own_fd());
-    // SAFETY: with no buffer, the call reports the size the list needs.
+    // SAFETY: [ffi] with no buffer, the call reports the size the list needs.
     let need = unsafe {
         libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0)
     };
     let room = need.max(0) as usize / size_of::<libc::proc_fdinfo>() + 64;
     let mut buf = vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; room];
     let bytes = (buf.len() * size_of::<libc::proc_fdinfo>()) as i32;
-    // SAFETY: listing this process's descriptors into a buffer of `bytes`.
+    // SAFETY: [ffi] listing this process's descriptors into a buffer of
+    // `bytes`.
     let n = unsafe {
         libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDLISTFDS, 0, buf.as_mut_ptr().cast(), bytes)
     };
@@ -278,8 +279,7 @@ pub(super) fn descriptors(skip: &[i32]) -> Vec<(i32, bool)> {
                 && !guarded(f.proc_fd, f.proc_fdtype)
         })
         .map(|f| {
-            // SAFETY: F_GETFD only queries the descriptor.
-            let flags = unsafe { libc::fcntl(f.proc_fd, libc::F_GETFD) };
+            let flags = fwe_kernel::host::sys::fcntl(f.proc_fd, libc::F_GETFD, 0);
             (f.proc_fd, flags >= 0 && flags & libc::FD_CLOEXEC != 0)
         })
         .collect()
@@ -338,8 +338,7 @@ pub(super) fn fork(
     // is made and the parent's write end closed under the kernel lock, so
     // no other thread's fork hands it to its child.
     let mut word = [-1i32; 2];
-    // SAFETY: plain host call with a 2-element array.
-    if unsafe { libc::pipe(word.as_mut_ptr()) } != 0 {
+    if fwe_kernel::host::sys::pipe(&mut word) != 0 {
         return host::last_error();
     }
     let word = match crate::process::reserve_pair(word) {
@@ -349,24 +348,17 @@ pub(super) fn fork(
     // The memory's channel; the child's end is handed on like any
     // descriptor.
     let mut sv = [-1i32; 2];
-    // SAFETY: plain host call with a 2-element array.
-    if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) } != 0 {
+    if fwe_kernel::host::sys::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, &mut sv) != 0 {
         let e = host::last_error();
-        // SAFETY: closing the pipe made above.
-        unsafe {
-            libc::close(word[0]);
-            libc::close(word[1]);
-        }
+        fwe_kernel::host::sys::close(word[0]);
+        fwe_kernel::host::sys::close(word[1]);
         return e;
     }
     let sv = match crate::process::reserve_pair(sv) {
         Ok(s) => s,
         Err(e) => {
-            // SAFETY: closing the pipe made above.
-            unsafe {
-                libc::close(word[0]);
-                libc::close(word[1]);
-            }
+            fwe_kernel::host::sys::close(word[0]);
+            fwe_kernel::host::sys::close(word[1]);
             return err(e);
         }
     };
@@ -378,13 +370,10 @@ pub(super) fn fork(
         match crate::mmgroup::prepare_spawned() {
             Ok(j) => Some(j),
             Err(e) => {
-                // SAFETY: closing the pipe and socket made above.
-                unsafe {
-                    libc::close(word[0]);
-                    libc::close(word[1]);
-                    libc::close(sv[0]);
-                    libc::close(sv[1]);
-                }
+                fwe_kernel::host::sys::close(word[0]);
+                fwe_kernel::host::sys::close(word[1]);
+                fwe_kernel::host::sys::close(sv[0]);
+                fwe_kernel::host::sys::close(sv[1]);
                 return err(e);
             }
         }
@@ -498,10 +487,9 @@ pub(super) fn fork(
         }
         r
     };
-    // SAFETY: the child holds its own copy of the socket's end.
-    unsafe { libc::close(sv[1]) };
-    // SAFETY: the child holds its own copy of the write end.
-    unsafe { libc::close(word[1]) };
+    // The child holds its own copies of the socket's end and the write end.
+    fwe_kernel::host::sys::close(sv[1]);
+    fwe_kernel::host::sys::close(word[1]);
     let shown = k.fork_parent(token, *spawned.as_ref().unwrap_or(&-1));
     drop(guard);
     // The child's first word to the group taken, every member told of it,
@@ -514,11 +502,8 @@ pub(super) fn fork(
         Ok(pid) => pid,
         Err(msg) => {
             note(&format!("fork failed: {msg}"));
-            // SAFETY: closing the read end and the socket opened above.
-            unsafe {
-                libc::close(word[0]);
-                libc::close(sv[0]);
-            }
+            fwe_kernel::host::sys::close(word[0]);
+            fwe_kernel::host::sys::close(sv[0]);
             return err(errno::EAGAIN);
         }
     };
@@ -536,15 +521,12 @@ pub(super) fn fork(
         }
         while read_byte(word[0]) {}
     }
-    // SAFETY: closing the read end and the socket opened above.
-    unsafe {
-        libc::close(word[0]);
-        libc::close(sv[0]);
-    }
+    fwe_kernel::host::sys::close(word[0]);
+    fwe_kernel::host::sys::close(sv[0]);
     if !ready {
         // The child ended before it could run: reap it; the fork failed.
         let mut status = 0;
-        // SAFETY: waiting for the child just spawned, which has ended.
+        // SAFETY: [ffi] waiting for the child just spawned, which has ended.
         unsafe { libc::waitpid(pid, &mut status, 0) };
         note(&format!("fork failed: the child could not start (wait status {status:#x})"));
         return err(errno::EAGAIN);
@@ -558,7 +540,7 @@ pub(super) fn fork(
 
 fn note(msg: &str) {
     let line = format!("fwe: {msg}\n");
-    // SAFETY: writing a diagnostic to standard error.
+    // SAFETY: [ffi] writing a diagnostic to standard error.
     unsafe { libc::write(2, line.as_ptr().cast(), line.len()) };
 }
 
@@ -572,7 +554,7 @@ const GO: u8 = b'g';
 fn read_byte(fd: i32) -> bool {
     let mut b = 0u8;
     loop {
-        // SAFETY: reading one byte into a local.
+        // SAFETY: [ffi] reading one byte into a local.
         let n = unsafe { libc::read(fd, (&mut b as *mut u8).cast(), 1) };
         if n < 0 && host::last_errno().is(libc::EINTR) {
             continue;
@@ -598,7 +580,7 @@ fn spawn_child(fds: &[(i32, bool)], state: &[u8], ports: &[Port]) -> Result<i32,
 
     // A receive right of ours becomes the child's bootstrap port.
     let mut rx: Port = 0;
-    // SAFETY: allocating a receive right and a send right for it.
+    // SAFETY: [ffi] allocating a receive right and a send right for it.
     unsafe {
         if mach_port_allocate(task(), MACH_PORT_RIGHT_RECEIVE, &mut rx) != KERN_SUCCESS {
             return Err("allocating a port failed".into());
@@ -606,7 +588,7 @@ fn spawn_child(fds: &[(i32, bool)], state: &[u8], ports: &[Port]) -> Result<i32,
         mach_port_insert_right(task(), rx, rx, MACH_MSG_TYPE_MAKE_SEND);
     }
     let destroy_rx = || {
-        // SAFETY: dropping the send and receive rights allocated above.
+        // SAFETY: [ffi] dropping the send and receive rights allocated above.
         unsafe {
             mach_port_deallocate(task(), rx);
             mach_port_mod_refs(task(), rx, MACH_PORT_RIGHT_RECEIVE, -1);
@@ -614,7 +596,7 @@ fn spawn_child(fds: &[(i32, bool)], state: &[u8], ports: &[Port]) -> Result<i32,
     };
 
     let mut pid: libc::pid_t = 0;
-    // SAFETY: spawn attributes and file actions are initialized, used and
+    // SAFETY: [ffi] spawn attributes and file actions are initialized, used and
     // destroyed here; every pointer passed lives across the call.
     let rc = unsafe {
         let mut attr: libc::posix_spawnattr_t = std::ptr::null_mut();
@@ -672,7 +654,7 @@ fn spawn_child(fds: &[(i32, bool)], state: &[u8], ports: &[Port]) -> Result<i32,
             if let Some(child) = fwe_kernel::ids::HostPid::new(pid) {
                 fwe_kernel::host::kill_child(child);
             }
-            // SAFETY: reaping the child spawned above.
+            // SAFETY: [ffi] reaping the child spawned above.
             unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
             Err(e)
         }
@@ -685,7 +667,7 @@ fn hand_off(rx: Port, pid: i32, state: &[u8], extra: &[Port]) -> Result<(), Stri
     let mut request = Received::<Header>::new();
     let mut waited = 0;
     loop {
-        // SAFETY: receiving into a buffer of the size given.
+        // SAFETY: [ffi] receiving into a buffer of the size given.
         let kr = unsafe {
             mach_msg(
                 &mut request.message,
@@ -708,7 +690,7 @@ fn hand_off(rx: Port, pid: i32, state: &[u8], extra: &[Port]) -> Result<(), Stri
         if kr != MACH_RCV_TIMED_OUT {
             return Err(format!("receiving the child's request failed ({kr:#x})"));
         }
-        // SAFETY: reaps the child only if it has already ended.
+        // SAFETY: [ffi] reaps the child only if it has already ended.
         if unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) } != 0 {
             return Err("the child ended before asking for its state".into());
         }
@@ -718,7 +700,7 @@ fn hand_off(rx: Port, pid: i32, state: &[u8], extra: &[Port]) -> Result<(), Stri
         }
     }
     let mut real_bootstrap: Port = 0;
-    // SAFETY: reading this task's own bootstrap port.
+    // SAFETY: [ffi] reading this task's own bootstrap port.
     unsafe { task_get_special_port(task(), TASK_BOOTSTRAP_PORT, &mut real_bootstrap) };
     let mut ports = vec![real_bootstrap];
     ports.extend_from_slice(extra);
@@ -734,7 +716,7 @@ fn hand_off(rx: Port, pid: i32, state: &[u8], extra: &[Port]) -> Result<(), Stri
         ports: Ool::ports(&ports),
         state: Ool::bytes(state),
     };
-    // SAFETY: a complete message whose descriptors point at live buffers.
+    // SAFETY: [ffi] a complete message whose descriptors point at live buffers.
     let kr = unsafe {
         mach_msg(
             &mut reply.header,
@@ -746,7 +728,8 @@ fn hand_off(rx: Port, pid: i32, state: &[u8], extra: &[Port]) -> Result<(), Stri
             0,
         )
     };
-    // SAFETY: the copy sent holds its own reference to the bootstrap port.
+    // SAFETY: [ffi] the copy sent holds its own reference to the bootstrap
+    // port.
     unsafe { mach_port_deallocate(task(), real_bootstrap) };
     if kr != KERN_SUCCESS {
         return Err(format!("sending the child its state failed ({kr:#x})"));
@@ -768,8 +751,8 @@ pub fn child() -> ! {
             // the fork failed. A VM made by then goes first.
             note(&format!("fork child: {msg}"));
             backend::teardown();
-            // SAFETY: terminating the process, with no VM.
-            unsafe { libc::_exit(127) }
+            // Terminating the process, with no VM.
+            fwe_kernel::host::sys::_exit(127)
         }
     }
 }
@@ -782,7 +765,7 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     let (ports, state) = receive()?;
     fwe_kernel::timing::mark("vm fork child: state received");
     let bootstrap = *ports.first().ok_or("no ports in the hand-off")?;
-    // SAFETY: putting back the real bootstrap port, so services resolve.
+    // SAFETY: [ffi] putting back the real bootstrap port, so services resolve.
     unsafe {
         let mut parent_rx: Port = 0;
         task_get_special_port(task(), TASK_BOOTSTRAP_PORT, &mut parent_rx);
@@ -817,8 +800,8 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     let fds: Vec<(i32, bool)> = (0..n).map(|_| (d.i32(), d.bool())).collect();
     for (fd, cloexec) in fds {
         if cloexec {
-            // SAFETY: setting back the flag the parent's descriptor had.
-            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+            // Setting back the flag the parent's descriptor had.
+            fwe_kernel::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
         }
     }
     let mut regs = read_regs(&mut d);
@@ -892,9 +875,9 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     if share && !crate::mmgroup::join_spawned(hello) {
         return Err("joining the parent's address space failed".into());
     }
-    // SAFETY: the word's write end is ours: close-on-exec, so a vfork parent
-    // also sees it close when the child execs.
-    unsafe { libc::fcntl(word, libc::F_SETFD, libc::FD_CLOEXEC) };
+    // The word's write end is ours: close-on-exec, so a vfork parent also
+    // sees it close when the child execs.
+    fwe_kernel::host::sys::fcntl(word, libc::F_SETFD, libc::FD_CLOEXEC);
     regs.x[0] = 0;
     regs.pc += 4;
     if child_stack != 0 {
@@ -903,10 +886,9 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     backend::use_vtimer_offset(vtimer_offset);
     let vcpu = backend::Vcpu::create()?;
     vcpu.set_thread_pointer(tpidr);
-    // SAFETY: one byte from a local to the parent's pipe. Written before
-    // any access to guest memory: a vfork child's first one asks the
-    // parent, which serves it only once it has this byte.
-    unsafe { libc::write(word, b"1".as_ptr().cast(), 1) };
+    // Written before any access to guest memory: a vfork child's first one
+    // asks the parent, which serves it only once it has this byte.
+    fwe_kernel::host::sys::write(word, b"1");
     // Until the parent has recorded what its end is told with ([`GO`]).
     if !read_byte(sock) {
         return Err("the parent did not let the child go".into());
@@ -914,9 +896,8 @@ fn become_child() -> Result<std::convert::Infallible, String> {
     if vfork {
         mem::start_lazy(sock);
     } else {
-        // SAFETY: the memory and the parent's byte have arrived; the
-        // channel is done.
-        unsafe { libc::close(sock) };
+        // The memory and the parent's byte have arrived; the channel is done.
+        fwe_kernel::host::sys::close(sock);
     }
     fwe_kernel::timing::mark("vm fork child: runs");
     if flags & cl::CLONE_CHILD_SETTID != 0 && child_tid != 0 {
@@ -926,8 +907,7 @@ fn become_child() -> Result<std::convert::Infallible, String> {
         thread::set_clear_child_tid(child_tid);
     }
     if !waits {
-        // SAFETY: the parent has its answer; the pipe is done.
-        unsafe { libc::close(word) };
+        fwe_kernel::host::sys::close(word);
     } else {
         VFORK_WORD.store(word, Ordering::SeqCst);
     }
@@ -939,7 +919,7 @@ fn become_child() -> Result<std::convert::Infallible, String> {
 fn receive() -> Result<(Vec<Port>, Vec<u8>), String> {
     let mut parent: Port = 0;
     let mut reply: Port = 0;
-    // SAFETY: reading our bootstrap port and allocating a reply port.
+    // SAFETY: [ffi] reading our bootstrap port and allocating a reply port.
     unsafe {
         task_get_special_port(task(), TASK_BOOTSTRAP_PORT, &mut parent);
         if mach_port_allocate(task(), MACH_PORT_RIGHT_RECEIVE, &mut reply) != KERN_SUCCESS {
@@ -954,7 +934,7 @@ fn receive() -> Result<(Vec<Port>, Vec<u8>), String> {
         id: HANDOFF_ID,
         ..Header::default()
     };
-    // SAFETY: a header-only message to the parent's port.
+    // SAFETY: [ffi] a header-only message to the parent's port.
     let kr = unsafe {
         mach_msg(
             &mut request,
@@ -966,13 +946,13 @@ fn receive() -> Result<(Vec<Port>, Vec<u8>), String> {
             0,
         )
     };
-    // SAFETY: the parent's port was only needed for this message.
+    // SAFETY: [ffi] the parent's port was only needed for this message.
     unsafe { mach_port_deallocate(task(), parent) };
     if kr != KERN_SUCCESS {
         return Err(format!("asking the parent for the state failed ({kr:#x})"));
     }
     let mut got = Received::<Handoff>::new();
-    // SAFETY: receiving into a buffer of the size given.
+    // SAFETY: [ffi] receiving into a buffer of the size given.
     let kr = unsafe {
         mach_msg(
             &mut got.message.header,
@@ -984,7 +964,7 @@ fn receive() -> Result<(Vec<Port>, Vec<u8>), String> {
             0,
         )
     };
-    // SAFETY: the reply port has served its purpose.
+    // SAFETY: [ffi] the reply port has served its purpose.
     unsafe { mach_port_mod_refs(task(), reply, MACH_PORT_RIGHT_RECEIVE, -1) };
     if kr != KERN_SUCCESS {
         return Err(format!("receiving the state failed ({kr:#x})"));
@@ -995,7 +975,7 @@ fn receive() -> Result<(Vec<Port>, Vec<u8>), String> {
     if bits & MACH_MSGH_BITS_COMPLEX == 0 || descriptors != 2 || id != HANDOFF_ID {
         return Err("the parent's answer is malformed".into());
     }
-    // SAFETY: the descriptors of the answer just received, read once.
+    // SAFETY: [ffi] the descriptors of the answer just received, read once.
     let (ports, state) = unsafe { (m.ports.take_ports(), m.state.take_bytes()) };
     Ok((ports, state))
 }

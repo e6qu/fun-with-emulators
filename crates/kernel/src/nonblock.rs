@@ -73,7 +73,7 @@ pub fn forget(fd: i32) {
 pub fn settle(fd: i32) {
     if take(fd) {
         let off: libc::c_int = 0;
-        // SAFETY: plain host call on a descriptor of this process, with
+        // SAFETY: [ffi] plain host call on a descriptor of this process, with
         // `FIONBIO`'s `int`.
         unsafe { libc::ioctl(fd, libc::FIONBIO, &off) };
     }
@@ -116,8 +116,7 @@ mod tests {
     }
 
     fn non_blocking(fd: i32) -> bool {
-        // SAFETY: F_GETFL only queries the descriptor.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        let flags = crate::host::sys::fcntl(fd, libc::F_GETFL, 0);
         flags & libc::O_NONBLOCK != 0
     }
 

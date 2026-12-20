@@ -1,0 +1,12 @@
+AArch64 SignalSlot
+"a post claims the empty slot, writes the signal's fields, then marks it full; a take claims the full slot, then reads the fields"
+{
+state=0; code=0;
+0:X0=0; 0:X2=1; 0:X5=7; 0:X6=2; 0:X1=state; 0:X3=code;
+1:X0=2; 1:X2=3; 1:X1=state; 1:X3=code;
+}
+ P0                | P1                ;
+ CASAL W0,W2,[X1]  | CASAL W0,W2,[X1]  ;
+ STR W5,[X3]       | LDR W4,[X3]       ;
+ STLR W6,[X1]      |                   ;
+exists (0:X0=0 /\ 1:X0=2 /\ 1:X4=0)

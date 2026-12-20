@@ -46,7 +46,7 @@ pub fn is(fd: i32) -> bool {
 fn sockopt(fd: i32, opt: i32) -> i32 {
     let mut v: libc::c_int = 0;
     let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: valid out-parameters.
+    // SAFETY: [ffi] valid out-parameters.
     unsafe {
         libc::getsockopt(fd, libc::SOL_SOCKET, opt, (&mut v as *mut libc::c_int).cast(), &mut len)
     };
@@ -54,7 +54,7 @@ fn sockopt(fd: i32, opt: i32) -> i32 {
 }
 
 fn set_sockopt(fd: i32, opt: i32, v: i32) {
-    // SAFETY: a valid in-parameter.
+    // SAFETY: [ffi] a valid in-parameter.
     unsafe {
         libc::setsockopt(fd, libc::SOL_SOCKET, opt, (&v as *const i32).cast(), 4);
     }
@@ -130,28 +130,23 @@ impl Exclusive {
 /// The inode number of socket `fd`, which names it to every process.
 #[allow(clippy::unnecessary_cast)] // `ino_t` differs by host
 fn inode(fd: i32) -> u64 {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    unsafe { libc::fstat(fd, &mut st) };
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    crate::host::sys::fstat(fd, &mut st);
     st.st_ino as u64
 }
 
 fn lock_of(fd: i32) -> Arc<Mutex<()>> {
-    // SAFETY: zeroed bytes are a valid `stat`; `fstat` fills it.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out-parameter.
-    unsafe { libc::fstat(fd, &mut st) };
+    let mut st: libc::stat = crate::host::sys::zeroed();
+    crate::host::sys::fstat(fd, &mut st);
     let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
     // Those of sockets no thread is using go.
     locks.retain(|_, l| Arc::strong_count(l) > 1);
-    locks.entry(st.st_ino as u64).or_default().clone()
+    locks.entry(st.st_ino).or_default().clone()
 }
 
 fn nonblocking(fd: i32, host_flags: i32) -> bool {
-    // SAFETY: plain host call.
     host_flags & libc::MSG_DONTWAIT != 0
-        || unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0
+        || crate::host::sys::fcntl(fd, libc::F_GETFL, 0) & libc::O_NONBLOCK != 0
 }
 
 /// How long a blocking send waits before it looks again for room for its
@@ -171,8 +166,7 @@ fn has_room(fd: i32, need: usize) -> bool {
     let old = sockopt(fd, libc::SO_SNDLOWAT);
     set_sockopt(fd, libc::SO_SNDLOWAT, need as i32);
     let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
-    // SAFETY: one valid pollfd; no wait.
-    unsafe { libc::poll(&mut p, 1, 0) };
+    crate::host::sys::poll(std::slice::from_mut(&mut p), 0);
     set_sockopt(fd, libc::SO_SNDLOWAT, old.max(1));
     p.revents & (libc::POLLOUT | libc::POLLHUP | libc::POLLERR) != 0
 }
@@ -212,8 +206,7 @@ pub fn send(
         // Waited for holding nothing. With room for some of the frame, the
         // reader is draining: looked at again soon; with none, waited for.
         let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
-        // SAFETY: one valid pollfd; no wait.
-        if unsafe { libc::poll(&mut p, 1, 0) } > 0 {
+        if crate::host::sys::poll(std::slice::from_mut(&mut p), 0) > 0 {
             if crate::thread::wait_ends() {
                 return err(errno::EINTR);
             }
@@ -230,13 +223,12 @@ pub fn send(
     let cut = crate::inject::short(total);
     let mut part = if cut < total { part_of(&frame, 0, cut) } else { Vec::new() };
     let first = if cut < total { &mut part } else { &mut frame };
-    // SAFETY: zeroed bytes are a valid `msghdr`, filled in below.
-    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    let mut msg: libc::msghdr = crate::host::sys::zeroed();
     msg.msg_iov = first.as_mut_ptr();
     msg.msg_iovlen = first.len() as _;
     msg.msg_control = control.0;
     msg.msg_controllen = control.1 as _;
-    // SAFETY: the message references the header and the caller's buffers.
+    // SAFETY: [ffi] the message references the header and the caller's buffers.
     let mut sent = unsafe { libc::sendmsg(fd, &msg, host_flags) };
     if sent < 0 {
         return last_error();
@@ -249,7 +241,7 @@ pub fn send(
         let r = if crate::inject::failed(true) {
             -1
         } else {
-            // SAFETY: the rest of the same buffers.
+            // SAFETY: [ffi] the rest of the same buffers.
             unsafe { libc::writev(fd, rest.as_ptr(), rest.len() as i32) }
         };
         if r < 0 {
@@ -280,7 +272,7 @@ fn part_of(frame: &[libc::iovec], mut skip: usize, mut len: usize) -> Vec<libc::
         }
         let n = (v.iov_len - skip).min(len);
         part.push(libc::iovec {
-            // SAFETY: within the buffer.
+            // SAFETY: [ptr] within the buffer.
             iov_base: unsafe { v.iov_base.cast::<u8>().add(skip) }.cast(),
             iov_len: n,
         });
@@ -310,12 +302,11 @@ fn read_exact(
         // (A read cut short, now and then injected, takes less.)
         let want = if peek { buf.len() } else { crate::inject::short(buf.len() - at) };
         let mut v = libc::iovec {
-            // SAFETY: within `buf`.
+            // SAFETY: [ptr] within `buf`.
             iov_base: unsafe { buf.as_mut_ptr().add(at) }.cast(),
             iov_len: want,
         };
-        // SAFETY: zeroed bytes are a valid `msghdr`, filled in below.
-        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        let mut msg: libc::msghdr = crate::host::sys::zeroed();
         msg.msg_iov = &mut v;
         msg.msg_iovlen = 1;
         if got == 0 && !control.0.is_null() {
@@ -329,7 +320,7 @@ fn read_exact(
         let r = if begun && crate::inject::failed(true) {
             -1
         } else {
-            // SAFETY: a valid message header and buffers.
+            // SAFETY: [ffi] a valid message header and buffers.
             unsafe { libc::recvmsg(fd, &mut msg, flags) }
         };
         if r < 0 {
@@ -345,7 +336,9 @@ fn read_exact(
             return Err(e);
         }
         if got == 0 && msg.msg_controllen != 0 {
-            (clen, cflags) = (msg.msg_controllen as usize, msg.msg_flags);
+            #[allow(clippy::unnecessary_cast)] // socklen_t on macOS, usize on Linux
+            let len = msg.msg_controllen as usize;
+            (clen, cflags) = (len, msg.msg_flags);
         }
         if r == 0 {
             break;
@@ -403,7 +396,7 @@ pub fn recv(
             Ok(x) => x,
             Err(e) => return fail(err(e)),
         };
-        // SAFETY: a valid buffer.
+        // SAFETY: [ffi] a valid buffer.
         let n = unsafe {
             libc::recv(fd, header.as_mut_ptr().cast(), HEADER, libc::MSG_PEEK | libc::MSG_DONTWAIT)
         };
@@ -421,7 +414,7 @@ pub fn recv(
             // Only a whole frame is a message to take now. (A blocking
             // receive takes one begun: its sender is sending the rest.)
             let mut ready: libc::c_int = 0;
-            // SAFETY: a valid out-parameter.
+            // SAFETY: [ffi] a valid out-parameter.
             unsafe { libc::ioctl(fd, libc::FIONREAD, &mut ready) };
             let len = u32::from_le_bytes(header) as usize;
             if len <= MAX && ((n as usize) < HEADER || (ready as usize) < HEADER + len) {
@@ -496,14 +489,12 @@ mod tests {
     /// A seqpacket pair of fwe's, the second end nonblocking if asked.
     fn pair(nonblocking: bool) -> (i32, i32) {
         let mut sv = [0; 2];
-        // SAFETY: a valid out-parameter.
-        let made =
-            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) };
+        let made = crate::host::sys::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, &mut sv);
         assert_eq!(made, 0);
         make(sv[0]);
         make(sv[1]);
         if nonblocking {
-            // SAFETY: plain host calls on a descriptor of this test's.
+            // SAFETY: [ffi] plain host calls on a descriptor of this test's.
             unsafe {
                 libc::fcntl(
                     sv[1],
@@ -516,11 +507,8 @@ mod tests {
     }
 
     fn close(fds: (i32, i32)) {
-        // SAFETY: descriptors of this test's.
-        unsafe {
-            libc::close(fds.0);
-            libc::close(fds.1);
-        }
+        crate::host::sys::close(fds.0);
+        crate::host::sys::close(fds.1);
     }
 
     /// Receive into a buffer of `n` bytes: the result and the bytes.

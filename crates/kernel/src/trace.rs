@@ -15,7 +15,7 @@ static FILE: OnceLock<(Vec<u8>, i32)> = OnceLock::new();
 /// ([`crate::fdtable::init`]).
 pub fn to_file(path: &[u8]) -> Result<(), String> {
     let c = std::ffi::CString::new(path).map_err(|e| e.to_string())?;
-    // SAFETY: a NUL-terminated path.
+    // SAFETY: [ffi] a NUL-terminated path.
     let fd = unsafe {
         libc::open(
             c.as_ptr(),
@@ -82,8 +82,7 @@ pub fn note_raw(parts: &[(&str, i64)]) {
         // them after the process ([`write_raw`] puts that), read by a call
         // a signal handler can make.
         let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: a valid `timespec` to fill.
-        unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) };
+        crate::host::sys::clock_gettime(libc::CLOCK_REALTIME, &mut now);
         let day = now.tv_sec.rem_euclid(86_400);
         line.padded(day / 3600, 2);
         line.put(b":");
@@ -107,9 +106,46 @@ pub fn note_raw(parts: &[(&str, i64)]) {
     if FILE.get().is_some() {
         write_raw(text);
     } else {
-        // SAFETY: a valid buffer of the length given.
+        // SAFETY: [ffi] a valid buffer of the length given.
         unsafe { libc::write(2, text.as_ptr().cast(), text.len()) };
     }
+}
+
+/// A step `step` of the TLA+ spec `spec` of verify/tla that the code took,
+/// with what it read and wrote (`fields`, each a name and a number), told
+/// to the trace file when the run traces to one, as a line
+/// `spec SPEC STEP NAME=N ...` after the process, the time and the thread:
+/// what tools/spec-trace.py makes a trace for TLC to check against the
+/// spec of. Async-signal-safe.
+pub fn spec_step(spec: &str, step: &str, fields: &[(&str, i64)]) {
+    if FILE.get().is_none() {
+        return;
+    }
+    let mut line = Line { buf: [0; 256], len: 0 };
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    crate::host::sys::clock_gettime(libc::CLOCK_REALTIME, &mut now);
+    let day = now.tv_sec.rem_euclid(86_400);
+    line.padded(day / 3600, 2);
+    line.put(b":");
+    line.padded(day / 60 % 60, 2);
+    line.put(b":");
+    line.padded(day % 60, 2);
+    line.put(b".");
+    line.padded(now.tv_nsec / 1000, 6);
+    line.put(b" t");
+    line.number(i64::from(crate::thread::tid()));
+    line.put(b" spec ");
+    line.put(spec.as_bytes());
+    line.put(b" ");
+    line.put(step.as_bytes());
+    for &(name, n) in fields {
+        line.put(b" ");
+        line.put(name.as_bytes());
+        line.put(b"=");
+        line.number(n);
+    }
+    line.put(b"\n");
+    write_raw(&line.buf[..line.len]);
 }
 
 /// A line made without allocating ([`note_raw`]): what does not fit is
@@ -191,7 +227,7 @@ pub fn write_raw(text: &[u8]) {
         libc::iovec { iov_base: tag[at..].as_ptr() as *mut libc::c_void, iov_len: tag.len() - at },
         libc::iovec { iov_base: text.as_ptr() as *mut libc::c_void, iov_len: text.len() },
     ];
-    // SAFETY: two valid buffers of the lengths given.
+    // SAFETY: [ffi] two valid buffers of the lengths given.
     unsafe { libc::writev(*fd, iov.as_ptr(), 2) };
 }
 
@@ -393,7 +429,7 @@ impl Tracer {
                 // it, so the lines of a run's processes line up with it,
                 // and the guest thread (`t0` for one of fwe's own).
                 let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
-                // SAFETY: a valid `timeval` to fill; no time zone asked.
+                // SAFETY: [ffi] a valid `timeval` to fill; no time zone asked.
                 unsafe { libc::gettimeofday(&mut now, std::ptr::null_mut()) };
                 let day = now.tv_sec.rem_euclid(86_400);
                 let _ = write!(
@@ -417,7 +453,7 @@ impl Tracer {
         out.push('\n');
         // Written with a single host write so lines from the guest and the
         // tracer do not interleave mid-line.
-        // SAFETY: `out` is a valid buffer of `out.len()` bytes.
+        // SAFETY: [ffi] `out` is a valid buffer of `out.len()` bytes.
         unsafe { libc::write(fd, out.as_ptr().cast(), out.len()) };
     }
 }

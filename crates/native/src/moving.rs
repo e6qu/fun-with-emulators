@@ -207,7 +207,7 @@ fn move_process(regs: &Regs) -> Result<std::convert::Infallible, String> {
     let mut entries = Vec::with_capacity(regions.len());
     let release = |entries: &[Port]| {
         for &p in entries {
-            // SAFETY: dropping a memory entry made below.
+            // SAFETY: [ffi] dropping a memory entry made below.
             unsafe { mach_port_deallocate(task(), p) };
         }
     };
@@ -298,7 +298,7 @@ fn move_process(regs: &Regs) -> Result<std::convert::Infallible, String> {
     fwe_kernel::timing::mark("move: keeper holds it");
     let e = exec_fresh(keeper.port, keeper.intermediate, &fds);
     // The exec failed: the keeper goes (its port's last right with it).
-    // SAFETY: dropping our send right to the keeper's port.
+    // SAFETY: [ffi] dropping our send right to the keeper's port.
     unsafe { mach_port_deallocate(task(), keeper.port) };
     fwe_kernel::moving::put_back_thread(&mine);
     fwe_kernel::moving::put_back_process(&process_signals);
@@ -415,7 +415,7 @@ fn entry(r: &Region) -> Result<Option<Port>, String> {
     let during = if r.shared { shared_most(r) } else { r.prot | VM_PROT_READ };
     let changed = during != r.prot;
     if changed {
-        // SAFETY: a protection change of a region of the room, within its
+        // SAFETY: [ffi] a protection change of a region of the room, within its
         // most and set back below, with every other guest thread parked.
         let kr = unsafe { mach_vm_protect(task(), r.start, r.len, 0, during) };
         if kr != KERN_SUCCESS {
@@ -428,7 +428,7 @@ fn entry(r: &Region) -> Result<Option<Port>, String> {
     let mut size = r.len;
     let mut port: Port = 0;
     let how = if r.shared { MAP_MEM_VM_SHARE } else { MAP_MEM_VM_COPY };
-    // SAFETY: an entry of this task's own memory.
+    // SAFETY: [ffi] an entry of this task's own memory.
     let kr = unsafe {
         mach_make_memory_entry_64(
             task(),
@@ -441,12 +441,12 @@ fn entry(r: &Region) -> Result<Option<Port>, String> {
         )
     };
     if changed {
-        // SAFETY: setting back the protection changed above.
+        // SAFETY: [ffi] setting back the protection changed above.
         unsafe { mach_vm_protect(task(), r.start, r.len, 0, r.prot) };
     }
     if kr != KERN_SUCCESS || size < r.len {
         if kr == KERN_SUCCESS {
-            // SAFETY: dropping the short entry just made.
+            // SAFETY: [ffi] dropping the short entry just made.
             unsafe { mach_port_deallocate(task(), port) };
         }
         return Err(format!(
@@ -487,7 +487,7 @@ fn start_keeper(entries: &[Port], state: &[u8]) -> Result<Keeper, String> {
     let path = std::ffi::CString::new(fwe.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
     let argv = [path.as_ptr(), c"--move-keeper".as_ptr(), std::ptr::null()];
     let mut rx: Port = 0;
-    // SAFETY: allocating a receive right and a send right for it.
+    // SAFETY: [ffi] allocating a receive right and a send right for it.
     unsafe {
         if mach_port_allocate(task(), MACH_PORT_RIGHT_RECEIVE, &mut rx) != KERN_SUCCESS {
             return Err("allocating a port failed".into());
@@ -495,16 +495,16 @@ fn start_keeper(entries: &[Port], state: &[u8]) -> Result<Keeper, String> {
         mach_port_insert_right(task(), rx, rx, MACH_MSG_TYPE_MAKE_SEND);
     }
     let drop_rx = || {
-        // SAFETY: dropping the rights allocated above.
+        // SAFETY: [ffi] dropping the rights allocated above.
         unsafe {
             mach_port_deallocate(task(), rx);
             mach_port_mod_refs(task(), rx, MACH_PORT_RIGHT_RECEIVE, -1);
         }
     };
     let mut pid: libc::pid_t = 0;
-    // SAFETY: spawn attributes made, used and destroyed here; every pointer
-    // passed lives across the call. The keeper's file actions close every
-    // descriptor it does not need: it keeps none of the program's open.
+    // SAFETY: [ffi] spawn attributes made, used and destroyed here; every
+    // pointer passed lives across the call. The keeper's file actions close
+    // every descriptor it does not need: it keeps none of the program's open.
     let rc = unsafe {
         let mut attr: libc::posix_spawnattr_t = std::ptr::null_mut();
         libc::posix_spawnattr_init(&mut attr);
@@ -543,7 +543,7 @@ fn start_keeper(entries: &[Port], state: &[u8]) -> Result<Keeper, String> {
     // It forks the keeper and ends: reaped here, where no guest's `wait`
     // sees it.
     let mut status = 0;
-    // SAFETY: reaping the process just spawned.
+    // SAFETY: [ffi] reaping the process just spawned.
     while unsafe { libc::waitpid(pid, &mut status, 0) } < 0 && host::last_errno().is(libc::EINTR) {}
     // Its end's `SIGCHLD`, pending while every thread blocks signals, is
     // fwe's: dropped here if the move fails, and in the new image.
@@ -557,7 +557,7 @@ fn start_keeper(entries: &[Port], state: &[u8]) -> Result<Keeper, String> {
 /// the entries, the real bootstrap port and the state.
 fn hand_to_keeper(rx: Port, entries: &[Port], state: &[u8]) -> Result<Port, String> {
     let mut hello = Received::<Header>::new();
-    // SAFETY: receiving into a buffer of the size given.
+    // SAFETY: [ffi] receiving into a buffer of the size given.
     let kr = unsafe {
         mach_msg(
             &mut hello.message,
@@ -575,7 +575,7 @@ fn hand_to_keeper(rx: Port, entries: &[Port], state: &[u8]) -> Result<Port, Stri
     }
     let keeper = hello.message.remote;
     let mut ports = entries.to_vec();
-    // SAFETY: reading the global the runtime set up.
+    // SAFETY: [ffi] reading the global the runtime set up.
     ports.push(unsafe { crate::mach::bootstrap_port });
     let mut carry = Carry {
         header: Header {
@@ -589,7 +589,7 @@ fn hand_to_keeper(rx: Port, entries: &[Port], state: &[u8]) -> Result<Port, Stri
         ports: Ool::ports(&ports),
         state: Ool::bytes(state),
     };
-    // SAFETY: a complete message whose descriptors point at live buffers.
+    // SAFETY: [ffi] a complete message whose descriptors point at live buffers.
     let kr = unsafe {
         mach_msg(
             &mut carry.header,
@@ -602,7 +602,7 @@ fn hand_to_keeper(rx: Port, entries: &[Port], state: &[u8]) -> Result<Port, Stri
         )
     };
     if kr != KERN_SUCCESS {
-        // SAFETY: dropping the send right the hello carried.
+        // SAFETY: [ffi] dropping the send right the hello carried.
         unsafe { mach_port_deallocate(task(), keeper) };
         return Err(format!("handing the keeper the memory failed ({kr:#x})"));
     }
@@ -639,7 +639,7 @@ fn exec_fresh(keeper: Port, intermediate: i32, fds: &[(i32, bool)]) -> String {
     fwe_kernel::vulkan::device::before_exec(None);
     fwe_kernel::host::hand_over_for_exec();
     fwe_kernel::timing::mark("move: exec");
-    // SAFETY: spawn attributes made, used and destroyed here; the
+    // SAFETY: [ffi] spawn attributes made, used and destroyed here; the
     // descriptors' flags set back if the exec fails.
     let rc = unsafe {
         let mut attr: libc::posix_spawnattr_t = std::ptr::null_mut();
@@ -683,14 +683,13 @@ fn exec_fresh(keeper: Port, intermediate: i32, fds: &[(i32, bool)]) -> String {
 /// sees, and ends; the keeper takes the memory and state, waits for the
 /// new image's request and answers it, then ends. Does not return.
 pub fn keeper() -> ! {
-    // SAFETY: a fork of this single-threaded process; the parent only ends.
+    // SAFETY: [ffi] a fork of this single-threaded process; the parent only
+    // ends.
     match unsafe { libc::fork() } {
         0 => {}
-        // SAFETY: ending the intermediate process.
-        _ => unsafe { libc::_exit(0) },
+        _ => fwe_kernel::host::sys::_exit(0),
     }
-    // SAFETY: plain host call.
-    unsafe { libc::setsid() };
+    fwe_kernel::host::sys::setsid();
     let code = match keep() {
         Ok(()) => 0,
         Err(e) => {
@@ -698,15 +697,14 @@ pub fn keeper() -> ! {
             1
         }
     };
-    // SAFETY: ending this process.
-    unsafe { libc::_exit(code) }
+    fwe_kernel::host::sys::_exit(code)
 }
 
 fn keep() -> Result<(), String> {
     use crate::mach::task_get_special_port;
     let mut mover: Port = 0;
     let mut mine: Port = 0;
-    // SAFETY: reading this task's bootstrap port (the mover's) and making
+    // SAFETY: [ffi] reading this task's bootstrap port (the mover's) and making
     // a port of its own.
     unsafe {
         task_get_special_port(task(), TASK_BOOTSTRAP_PORT, &mut mover);
@@ -722,7 +720,7 @@ fn keep() -> Result<(), String> {
         id: HELLO_ID,
         ..Header::default()
     };
-    // SAFETY: a complete message.
+    // SAFETY: [ffi] a complete message.
     let kr = unsafe {
         mach_msg(
             &mut hello,
@@ -738,7 +736,7 @@ fn keep() -> Result<(), String> {
         return Err(format!("the hello failed ({kr:#x})"));
     }
     let mut carried = Received::<Carry>::new();
-    // SAFETY: receiving into a buffer of the size given.
+    // SAFETY: [ffi] receiving into a buffer of the size given.
     let kr = unsafe {
         mach_msg(
             &mut carried.message.header,
@@ -756,7 +754,7 @@ fn keep() -> Result<(), String> {
     }
     // The new image's request, once it runs.
     let mut request = Received::<Header>::new();
-    // SAFETY: receiving into a buffer of the size given.
+    // SAFETY: [ffi] receiving into a buffer of the size given.
     let kr = unsafe {
         mach_msg(
             &mut request.message,
@@ -780,7 +778,7 @@ fn keep() -> Result<(), String> {
     // The rights and bytes received go on as they came, deallocated as sent.
     answer.ports.bits = answer.ports.bits & !(0xff << 16) | 17 << 16 | 1;
     answer.state.bits |= 1;
-    // SAFETY: a complete message whose descriptors are the ones received.
+    // SAFETY: [ffi] a complete message whose descriptors are the ones received.
     let kr = unsafe {
         mach_msg(
             &mut answer.header,
@@ -811,8 +809,7 @@ pub fn arrive(intermediate: i32) -> ! {
             // failed past its point of no return.
             fwe_kernel::trace::note_to_file(&format!("the move into a fresh fwe failed: {e}"));
             eprintln!("fwe: the move into a fresh fwe failed: {e}");
-            // SAFETY: ending the process.
-            unsafe { libc::_exit(127) }
+            fwe_kernel::host::sys::_exit(127)
         }
     }
 }
@@ -827,7 +824,8 @@ fn settle_in(intermediate: i32) -> Result<std::convert::Infallible, String> {
     fwe_kernel::timing::mark("moved: state received");
     let (entries, bootstrap) = ports.split_at(ports.len().saturating_sub(1));
     if let Some(&b) = bootstrap.first() {
-        // SAFETY: the copy of the real bootstrap port (this image has it).
+        // SAFETY: [ffi] the copy of the real bootstrap port (this image has
+        // it).
         unsafe { mach_port_deallocate(task(), b) };
     }
     let mut d = Dec::new(&state);
@@ -852,8 +850,8 @@ fn settle_in(intermediate: i32) -> Result<std::convert::Infallible, String> {
     for _ in 0..n {
         let (fd, cloexec) = (d.i32(), d.bool());
         if cloexec {
-            // SAFETY: setting back the flag the descriptor had.
-            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+            // Setting back the flag the descriptor had.
+            fwe_kernel::host::sys::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
         }
     }
     let tp = d.u32();
@@ -926,17 +924,17 @@ fn settle_in(intermediate: i32) -> Result<std::convert::Infallible, String> {
 fn ask_keeper() -> Result<(Vec<Port>, Vec<u8>), String> {
     let mut list: *mut Port = std::ptr::null_mut();
     let mut count = 0u32;
-    // SAFETY: the registered ports, an array the kernel allocates.
+    // SAFETY: [ffi] the registered ports, an array the kernel allocates.
     let kr = unsafe { mach_ports_lookup(task(), &mut list, &mut count) };
     if kr != KERN_SUCCESS || count == 0 || list.is_null() {
         return Err(format!("no keeper's port ({kr:#x})"));
     }
-    // SAFETY: the array of `count` names the lookup returned.
+    // SAFETY: [ptr] the array of `count` names the lookup returned.
     let keeper = unsafe { *list };
-    // SAFETY: the registered ports cleared: none is carried further.
+    // SAFETY: [ffi] the registered ports cleared: none is carried further.
     unsafe { mach_ports_register(task(), [0 as Port].as_ptr(), 1) };
     let mut reply: Port = 0;
-    // SAFETY: a receive right for the answer.
+    // SAFETY: [ffi] a receive right for the answer.
     unsafe { mach_port_allocate(task(), MACH_PORT_RIGHT_RECEIVE, &mut reply) };
     let mut request = Header {
         bits: MACH_MSG_TYPE_COPY_SEND | MACH_MSG_TYPE_MAKE_SEND_ONCE << 8,
@@ -946,7 +944,7 @@ fn ask_keeper() -> Result<(Vec<Port>, Vec<u8>), String> {
         id: REQUEST_ID,
         ..Header::default()
     };
-    // SAFETY: a complete message.
+    // SAFETY: [ffi] a complete message.
     let kr = unsafe {
         mach_msg(
             &mut request,
@@ -962,7 +960,7 @@ fn ask_keeper() -> Result<(Vec<Port>, Vec<u8>), String> {
         return Err(format!("asking the keeper failed ({kr:#x})"));
     }
     let mut answer = Received::<Carry>::new();
-    // SAFETY: receiving into a buffer of the size given.
+    // SAFETY: [ffi] receiving into a buffer of the size given.
     let kr = unsafe {
         mach_msg(
             &mut answer.message.header,
@@ -977,10 +975,10 @@ fn ask_keeper() -> Result<(Vec<Port>, Vec<u8>), String> {
     if kr != KERN_SUCCESS {
         return Err(format!("the keeper did not answer ({kr:#x})"));
     }
-    // SAFETY: the descriptors of the answer just received, read once.
+    // SAFETY: [ffi] the descriptors of the answer just received, read once.
     let (ports, state) =
         unsafe { (answer.message.ports.take_ports(), answer.message.state.take_bytes()) };
-    // SAFETY: the rights used above, dropped.
+    // SAFETY: [ffi] the rights used above, dropped.
     unsafe {
         mach_port_deallocate(task(), keeper);
         mach_port_mod_refs(task(), reply, MACH_PORT_RIGHT_RECEIVE, -1);
@@ -1010,7 +1008,8 @@ fn map_back(regions: &[Region], entries: &[Port]) -> Result<(), String> {
             if r.empty { 0 } else { *entries.next().ok_or("fewer memory entries than regions")? };
         let mut at = r.start;
         let inherit = if r.shared { VM_INHERIT_SHARE } else { VM_INHERIT_COPY };
-        // SAFETY: mapping over the place just claimed in this task's room.
+        // SAFETY: [ffi] mapping over the place just claimed in this task's
+        // room.
         let kr = unsafe {
             mach_vm_map(
                 task(),
@@ -1029,7 +1028,7 @@ fn map_back(regions: &[Region], entries: &[Port]) -> Result<(), String> {
             )
         };
         if object != 0 {
-            // SAFETY: the entry, mapped (or not): its right goes.
+            // SAFETY: [ffi] the entry, mapped (or not): its right goes.
             unsafe { mach_port_deallocate(task(), object) };
         }
         if kr != KERN_SUCCESS {
@@ -1064,7 +1063,7 @@ fn repoint(regions: &[Region], gates: Gates) -> usize {
     }
     let mut n = 0;
     for r in regions.iter().filter(|r| r.tag == STUB_TAG && !r.empty) {
-        // SAFETY: a region of fwe's stubs in this task, made writable for
+        // SAFETY: [ffi] a region of fwe's stubs in this task, made writable for
         // the change (a private copy of its pages) and set back.
         unsafe {
             mach_vm_protect(task(), r.start, r.len, 0, VM_PROT_READ | VM_PROT_WRITE | 0x10);
@@ -1188,7 +1187,7 @@ mod tests {
         };
         let port = entry(&r).unwrap().unwrap();
         assert_eq!(fwe_kernel::mm::region::query(p as u64).unwrap().protection, 1);
-        // SAFETY: the entry just made.
+        // SAFETY: [ffi] the entry just made.
         unsafe { mach_port_deallocate(task(), port) };
     }
 
