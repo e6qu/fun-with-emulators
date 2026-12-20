@@ -2,137 +2,142 @@
 (***************************************************************************)
 (* A file store's arena, changed by processes that the host can kill at    *)
 (* any step (crates/kernel/src/filestore/arena.rs: `Arena::lock`,          *)
-(* `Mem::repairs`, `Mem`'s drop; crates/kernel/src/procstore.rs:           *)
-(* `hold_word`; crates/kernel/src/filestore/tree.rs: `Tx::repair`).        *)
+(* `Arena::undo`, `Mem::keep`, `Mem`'s drop; crates/kernel/src/procstore.rs*)
+(* `hold_word`).                                                           *)
 (*                                                                         *)
 (* The arena's lock word holds its holder's pid. A process takes it free,  *)
 (* or takes it over from a holder that is gone (dead, a zombie, or an      *)
-(* earlier process of its own pid), then marks the arena changing. A       *)
-(* change writes what the arena keeps (entries), then what is made of it   *)
-(* (a directory's index by name), which a holder that took the lock over   *)
-(* with the mark set makes again first (`repairs`). The holder clears the  *)
-(* mark, then lets the lock go. The host's `SIGKILL` (a guest's waits      *)
-(* until no lock is held) ends a process at any step; a pid of a process   *)
-(* that ended can be taken by a new one.                                   *)
+(* earlier process of its own pid); one it takes over with the arena       *)
+(* marked changing first puts back what the journal keeps. Then it marks   *)
+(* the arena changing and works on it. A change keeps in the journal what  *)
+(* it is about to overwrite, writes in two steps, empties the journal,     *)
+(* clears the mark and lets the lock go. The host's `SIGKILL` (a guest's   *)
+(* waits until no lock is held) ends a process at any step; a pid of a     *)
+(* process that ended can be taken by a new one.                           *)
 (*                                                                         *)
-(* `MarkFirst`, as the code is: the mark is set before the change's first  *)
-(* write (FALSE: after it). `ClearLast`, as the code is: the mark is       *)
-(* cleared after the change's last write (FALSE: before it).               *)
+(* Three choices, each TRUE in the code:                                   *)
+(* - MarkFirst: the mark is set before the change begins (FALSE: after its *)
+(*   first write);                                                         *)
+(* - KeepFirst: what a write overwrites is kept before it (FALSE: after);  *)
+(* - EmptyLast: the journal is emptied once the change is made (FALSE:     *)
+(*   before its last write).                                               *)
 (*                                                                         *)
-(* A change's writes to the entries are one step here: a holder killed     *)
-(* partway through them leaves what the repair does not make again.        *)
-(*                                                                         *)
-(* Property: a holder works only on an arena whose index is what its       *)
-(* entries make, once it has made it again where it took it over half      *)
-(* changed.                                                                *)
+(* Property: a holder works only on a whole arena, as some number of       *)
+(* changes made whole left it.                                             *)
 (***************************************************************************)
-EXTENDS Naturals
+EXTENDS Naturals, Sequences
 
-CONSTANTS Pids, Procs, MarkFirst, ClearLast
+CONSTANTS Pids, Procs, MarkFirst, KeepFirst, EmptyLast
 
 VARIABLES
     lock,      \* the lock word: a pid, or 0
     changing,  \* the arena's mark
-    fresh,     \* the index is what the entries make
+    journal,   \* the journal keeps what the change under way overwrote
+    whole,     \* the arena is as whole changes left it
     pid,       \* each process's pid
-    pc,        \* each process's place
-    half,      \* each holder took the lock over with the mark set
+    pc,        \* each process's place: 0 idle, Ended, or its step in Order
     ended      \* the processes that ended (their pids free)
 
-vars == <<lock, changing, fresh, pid, pc, half, ended>>
+vars == <<lock, changing, journal, whole, pid, pc, ended>>
+
+Ended == 100
+
+(* A holder's steps, in the order the choices make.                        *)
+Order ==
+    LET change == IF KeepFirst THEN <<"keep", "write1">> ELSE <<"write1", "keep">>
+        finish == IF EmptyLast THEN <<"write2", "empty">> ELSE <<"empty", "write2">>
+        body == change \o finish
+        marked == IF MarkFirst THEN <<"mark", "work">> \o body
+                  ELSE <<"work">> \o SubSeq(body, 1, 2) \o <<"mark">> \o SubSeq(body, 3, 4)
+    IN marked \o <<"clear", "release">>
 
 Init ==
-    /\ lock = 0 /\ changing = FALSE /\ fresh = TRUE
+    /\ lock = 0 /\ changing = FALSE /\ journal = FALSE /\ whole = TRUE
     /\ pid \in [Procs -> Pids]
     /\ \A p, q \in Procs : p # q => pid[p] # pid[q]
-    /\ pc = [p \in Procs |-> "idle"]
-    /\ half = [p \in Procs |-> FALSE]
+    /\ pc = [p \in Procs |-> 0]
     /\ ended = {}
 
 Alive(p) == p \notin ended
 
 (* The holder the word names is gone: no live process has its pid but      *)
 (* this one, and this one holds nothing (an earlier process of its pid).   *)
-Gone(p) == \A q \in Procs : (Alive(q) /\ pid[q] = lock) => q = p /\ pc[q] \in {"idle", "taking"}
+Gone(p) == \A q \in Procs : (Alive(q) /\ pid[q] = lock) => q = p /\ pc[q] = 0
 
-(* Where a holder goes once the entries are written.                       *)
-AfterEntries == IF ClearLast THEN "write2" ELSE "clear"
-
+(* Taken free, or over; taken over with the mark set, the journal put      *)
+(* back and emptied.                                                       *)
 Take(p) ==
-    /\ Alive(p) /\ pc[p] = "idle"
-    /\ IF lock = 0
-       THEN lock' = pid[p] /\ half' = [half EXCEPT ![p] = FALSE]
-       ELSE /\ Gone(p) /\ lock' = pid[p] /\ half' = [half EXCEPT ![p] = changing]
-    /\ pc' = [pc EXCEPT ![p] = IF MarkFirst THEN "mark" ELSE "repair"]
-    /\ UNCHANGED <<changing, fresh, pid, ended>>
+    /\ Alive(p) /\ pc[p] = 0
+    /\ \/ /\ lock = 0
+          /\ UNCHANGED <<journal, whole>>
+       \/ /\ lock # 0 /\ Gone(p)
+          /\ IF changing
+             THEN /\ whole' = (whole \/ journal)
+                  /\ journal' = FALSE
+             ELSE UNCHANGED <<journal, whole>>
+    /\ lock' = pid[p]
+    /\ pc' = [pc EXCEPT ![p] = 1]
+    /\ UNCHANGED <<changing, pid, ended>>
+
+(* Step `name` of `p`'s is next.                                           *)
+At(p, name) == Alive(p) /\ pc[p] \in 1..Len(Order) /\ Order[pc[p]] = name
+
+Next1(p) == pc' = [pc EXCEPT ![p] = IF pc[p] = Len(Order) THEN 0 ELSE pc[p] + 1]
 
 Mark(p) ==
-    /\ Alive(p) /\ pc[p] = "mark"
-    /\ changing' = TRUE
-    /\ pc' = [pc EXCEPT ![p] = IF MarkFirst THEN "repair" ELSE AfterEntries]
-    /\ UNCHANGED <<lock, fresh, pid, half, ended>>
-
-(* What the entries make, made again where the lock was taken over half    *)
-(* changed.                                                                *)
-Repair(p) ==
-    /\ Alive(p) /\ pc[p] = "repair"
-    /\ fresh' = IF half[p] THEN TRUE ELSE fresh
-    /\ pc' = [pc EXCEPT ![p] = "work"]
-    /\ UNCHANGED <<lock, changing, pid, half, ended>>
+    /\ At(p, "mark") /\ changing' = TRUE /\ Next1(p)
+    /\ UNCHANGED <<lock, journal, whole, pid, ended>>
 
 (* The holder reads the arena (and, writing, begins its change).           *)
 Work(p) ==
-    /\ Alive(p) /\ pc[p] = "work"
-    /\ pc' = [pc EXCEPT ![p] = "write1"]
-    /\ UNCHANGED <<lock, changing, fresh, pid, half, ended>>
+    /\ At(p, "work") /\ Next1(p)
+    /\ UNCHANGED <<lock, changing, journal, whole, pid, ended>>
 
-(* The entries written: the index no longer what they make.                *)
+Keep(p) ==
+    /\ At(p, "keep") /\ journal' = TRUE /\ Next1(p)
+    /\ UNCHANGED <<lock, changing, whole, pid, ended>>
+
+(* The change's first write: the arena half changed until its second.      *)
 Write1(p) ==
-    /\ Alive(p) /\ pc[p] = "write1"
-    /\ fresh' = FALSE
-    /\ pc' = [pc EXCEPT ![p] = IF MarkFirst THEN AfterEntries ELSE "mark"]
-    /\ UNCHANGED <<lock, changing, pid, half, ended>>
+    /\ At(p, "write1") /\ whole' = FALSE /\ Next1(p)
+    /\ UNCHANGED <<lock, changing, journal, pid, ended>>
 
-(* The index made of them.                                                 *)
 Write2(p) ==
-    /\ Alive(p) /\ pc[p] = "write2"
-    /\ fresh' = TRUE
-    /\ pc' = [pc EXCEPT ![p] = IF ClearLast THEN "clear" ELSE "release"]
-    /\ UNCHANGED <<lock, changing, pid, half, ended>>
+    /\ At(p, "write2") /\ whole' = TRUE /\ Next1(p)
+    /\ UNCHANGED <<lock, changing, journal, pid, ended>>
+
+Empty(p) ==
+    /\ At(p, "empty") /\ journal' = FALSE /\ Next1(p)
+    /\ UNCHANGED <<lock, changing, whole, pid, ended>>
 
 Clear(p) ==
-    /\ Alive(p) /\ pc[p] = "clear"
-    /\ changing' = FALSE
-    /\ pc' = [pc EXCEPT ![p] = IF ClearLast THEN "release" ELSE "write2"]
-    /\ UNCHANGED <<lock, fresh, pid, half, ended>>
+    /\ At(p, "clear") /\ changing' = FALSE /\ Next1(p)
+    /\ UNCHANGED <<lock, journal, whole, pid, ended>>
 
 Release(p) ==
-    /\ Alive(p) /\ pc[p] = "release"
-    /\ lock' = 0
-    /\ pc' = [pc EXCEPT ![p] = "idle"]
-    /\ UNCHANGED <<changing, fresh, pid, half, ended>>
+    /\ At(p, "release") /\ lock' = 0 /\ Next1(p)
+    /\ UNCHANGED <<changing, journal, whole, pid, ended>>
 
 Kill(p) ==
     /\ Alive(p)
     /\ ended' = ended \cup {p}
-    /\ pc' = [pc EXCEPT ![p] = "ended"]
-    /\ UNCHANGED <<lock, changing, fresh, pid, half>>
+    /\ pc' = [pc EXCEPT ![p] = Ended]
+    /\ UNCHANGED <<lock, changing, journal, whole, pid>>
 
 (* A process that ended is followed by a new one at the same pid.          *)
 Reuse(p) ==
     /\ p \in ended
     /\ ended' = ended \ {p}
-    /\ pc' = [pc EXCEPT ![p] = "idle"]
-    /\ half' = [half EXCEPT ![p] = FALSE]
-    /\ UNCHANGED <<lock, changing, fresh, pid>>
+    /\ pc' = [pc EXCEPT ![p] = 0]
+    /\ UNCHANGED <<lock, changing, journal, whole, pid>>
 
 Next ==
     \E p \in Procs :
-        \/ Take(p) \/ Mark(p) \/ Repair(p) \/ Work(p) \/ Write1(p) \/ Write2(p)
-        \/ Clear(p) \/ Release(p) \/ Kill(p) \/ Reuse(p)
+        \/ Take(p) \/ Mark(p) \/ Work(p) \/ Keep(p) \/ Write1(p) \/ Write2(p)
+        \/ Empty(p) \/ Clear(p) \/ Release(p) \/ Kill(p) \/ Reuse(p)
 
 Spec == Init /\ [][Next]_vars
 
-(* A holder about to read or change the arena finds the index fresh.       *)
-WorksOnAFreshArena == \A p \in Procs : (Alive(p) /\ pc[p] = "work") => fresh
+(* A holder about to read or change the arena finds it whole.              *)
+WorksOnAWholeArena == \A p \in Procs : At(p, "work") => whole
 =============================================================================

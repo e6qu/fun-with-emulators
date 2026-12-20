@@ -1919,12 +1919,13 @@ and of the cgroup tree.
   attributes, flags, seals, holders and locks are in a shared memory arena
   of its own (`arena.rs`, `tree.rs`), changed under its lock. The lock
   names its holder's pid and is taken over from one the host killed
-  holding it; a holder marks the arena changing before its first write and
-  clears the mark after its last, so one that takes the lock over with the
-  mark set makes again what can be made of the rest (each directory's
-  index by name and count) before it works on the arena, and never finds
-  that stale ([verify/tla/ArenaRecovery.tla](../verify/tla/ArenaRecovery.tla),
-  which takes a change's writes to the rest as one step).
+  holding it. A change is undone whole if its holder dies partway: before
+  it overwrites what the arena held as it began, it keeps those bytes in
+  the arena's journal, which it empties once the change is made; one that
+  takes the lock over with the arena marked changing puts them back, last
+  first ([verify/tla/ArenaRecovery.tla](../verify/tla/ArenaRecovery.tla)).
+  What a change writes into memory it took from what was free needs no
+  keeping, and pages a change gives back to the host go once it is made.
 - **Data:** a regular file's data lies in host shared memory objects, its
   extents (`data.rs`). The first is sized to the file when it first holds
   data (at least 2 MiB), each further one as long as all before it, up to
@@ -3425,11 +3426,6 @@ mark what holds in one backend only.
 
 ### Files and descriptors
 
-- A process the host kills outright (`kill -9` from outside fwe, which no
-  lock defers) partway through a change of a file store's names, inodes
-  or allocations leaves that change half made: the next holder makes
-  again only each directory's index and count. Linux's tmpfs, in its
-  kernel, has no such step.
 - A root on a case-insensitive volume (macOS's default) holds one file
   for names that differ only in case: a lookup of `FOO` finds `foo`; an
   `O_CREAT|O_EXCL` open or `mkdir` of `Foo` beside `foo` is `EEXIST`; a

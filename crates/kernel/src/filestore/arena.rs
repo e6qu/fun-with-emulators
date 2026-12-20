@@ -10,6 +10,17 @@
 //! holding it; a change is marked in progress while the lock is held, so
 //! the one that takes it over knows the holder might have left a change half
 //! made ([`Mem::repairs`]).
+//!
+//! A change is undone whole when its holder dies partway (the host's
+//! `SIGKILL`, which no lock defers): before it overwrites any of what the
+//! arena held as it began, it keeps the bytes in the arena's journal (its
+//! last [`JOURNAL_BYTES`]), and it empties the journal only once the
+//! change is made. One that takes the lock over half made puts each kept
+//! range back, last first, so the arena is as it was before the change. What
+//! a change writes into memory it took ([`Mem::alloc`]) from what was free
+//! as it began needs no keeping; memory a change gives back to the host (a
+//! large allocation's pages) goes once the change is made, so an undone
+//! change finds it there. See `verify/tla/ArenaRecovery.tla`.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
@@ -19,6 +30,14 @@ pub const SIZE: usize = 1 << 32;
 
 /// The words the owner of an arena keeps at fixed places ([`Mem::root`]).
 pub const ROOTS: usize = 64;
+
+/// The journal's size: the last bytes of the arena, which the allocator
+/// never gives out. A change keeps at most this much of what it
+/// overwrites.
+pub const JOURNAL_BYTES: u64 = 64 << 20;
+
+/// Where the journal starts.
+const JOURNAL: u64 = SIZE as u64 - JOURNAL_BYTES;
 
 /// Small sizes, each a power of two: from 16 bytes up to 1 MiB.
 const SMALLEST: u32 = 4;
@@ -44,10 +63,12 @@ struct Header {
     /// Free runs of whole pages, by address: each holds the next run's
     /// offset and its own length in pages.
     runs: AtomicU64,
+    /// The bytes of the journal the change under way has filled.
+    journal: AtomicU64,
     roots: [AtomicU64; ROOTS],
 }
 
-const MAGIC: u64 = u64::from_le_bytes(*b"fwefsar3");
+const MAGIC: u64 = u64::from_le_bytes(*b"fwefsar4");
 
 /// Where the allocator starts: past the header, on a page.
 const START: u64 = PAGE;
@@ -109,7 +130,7 @@ impl Arena {
                 h.changing.store(0, SeqCst);
                 h.changes.store(0, SeqCst);
                 h.bump.store(START, SeqCst);
-                for w in h.free.iter().chain(h.roots.iter()).chain([&h.runs]) {
+                for w in h.free.iter().chain(h.roots.iter()).chain([&h.runs, &h.journal]) {
                     w.store(0, SeqCst);
                 }
                 h.magic.store(MAGIC, SeqCst);
@@ -158,8 +179,55 @@ impl Arena {
         });
         let (held, taken_over) = crate::procstore::hold_word(self.static_word(&h.lock));
         let half_made = taken_over && h.changing.load(SeqCst) != 0;
+        if half_made {
+            self.undo();
+        }
         h.changing.store(1, SeqCst);
-        Mem { arena: self, _held: held, half_made }
+        Mem {
+            arena: self,
+            _held: held,
+            half_made,
+            fresh: Vec::new(),
+            freed: Vec::new(),
+            give_back: Vec::new(),
+        }
+    }
+
+    /// The bytes at `off`, of the arena's mapping (its header too).
+    fn raw(&self, off: u64) -> *mut u8 {
+        (self.base + off as usize) as *mut u8
+    }
+
+    /// Put back what the journal keeps, last first, and empty it: the
+    /// change a holder that died left half made, undone.
+    fn undo(&self) {
+        let h = self.header();
+        let filled = h.journal.load(SeqCst).min(JOURNAL_BYTES);
+        let mut kept = Vec::new();
+        let mut at = 0;
+        while at + 16 <= filled {
+            let word = |o: u64| {
+                let mut b = [0u8; 8];
+                // SAFETY: [shared] inside the journal, under the lock.
+                unsafe { std::ptr::copy_nonoverlapping(self.raw(JOURNAL + o), b.as_mut_ptr(), 8) };
+                u64::from_le_bytes(b)
+            };
+            let (off, len) = (word(at), word(at + 8));
+            let next = at + 16 + len.next_multiple_of(8);
+            if next > filled || off.saturating_add(len) > JOURNAL {
+                break;
+            }
+            kept.push((off, len, at + 16));
+            at = next;
+        }
+        for &(off, len, from) in kept.iter().rev() {
+            // SAFETY: [shared] a range of the arena below the journal, and
+            // its copy in the journal, under the lock.
+            unsafe {
+                std::ptr::copy_nonoverlapping(self.raw(JOURNAL + from), self.raw(off), len as usize)
+            };
+        }
+        h.journal.store(0, SeqCst);
     }
 }
 
@@ -168,12 +236,28 @@ pub struct Mem<'a> {
     arena: &'a Arena,
     _held: crate::procstore::Held,
     half_made: bool,
+    /// What this change took from what was free as it began: written with
+    /// nothing kept.
+    fresh: Vec<(u64, u64)>,
+    /// What this change gave back: taken again, still kept when written.
+    freed: Vec<(u64, u64)>,
+    /// Large allocations this change gave back, whose pages go back to the
+    /// host once it is made.
+    give_back: Vec<(u64, u64)>,
 }
 
 impl Drop for Mem<'_> {
     fn drop(&mut self) {
-        self.arena.header().changing.store(0, SeqCst);
-        let me = self.arena.header() as *const Header as usize;
+        let h = self.arena.header();
+        // The change made: nothing to undo, then the mark cleared, then the
+        // pages given back (still under the lock).
+        h.journal.store(0, SeqCst);
+        h.changing.store(0, SeqCst);
+        for &(off, size) in &self.give_back {
+            // SAFETY: [shared] whole pages of the mapping, free now.
+            unsafe { super::data::give_back(self.arena.raw(off).cast(), size as usize) };
+        }
+        let me = h as *const Header as usize;
         LOCKED.with(|l| l.borrow_mut().retain(|&a| a != me));
     }
 }
@@ -186,10 +270,42 @@ thread_local! {
 
 impl Mem<'_> {
     /// Whether the lock was taken over from a holder that died changing
-    /// the arena: what it keeps that can be made again from the rest is to
-    /// be made again.
+    /// the arena: its change undone ([`Arena::lock`]), what the arena keeps
+    /// that can be made again from the rest is to be made again.
     pub fn repairs(&self) -> bool {
         self.half_made
+    }
+
+    /// The `len` bytes at `off`, about to be overwritten, kept in the
+    /// journal first, unless this change took them from what was free.
+    fn keep(&mut self, off: u64, len: usize) {
+        let end = off + len as u64;
+        if self.fresh.iter().any(|&(a, b)| a <= off && end <= b) {
+            return;
+        }
+        let h = self.arena.header();
+        let at = h.journal.load(SeqCst);
+        let size = 16 + (len as u64).next_multiple_of(8);
+        assert!(at + size <= JOURNAL_BYTES, "a change of a store's arena past its journal");
+        let entry = JOURNAL + at;
+        // SAFETY: [shared] the entry inside the journal, the range inside the
+        // arena, under the lock; the journal's count follows them.
+        unsafe {
+            std::ptr::copy_nonoverlapping(off.to_le_bytes().as_ptr(), self.arena.raw(entry), 8);
+            std::ptr::copy_nonoverlapping(
+                (len as u64).to_le_bytes().as_ptr(),
+                self.arena.raw(entry + 8),
+                8,
+            );
+            std::ptr::copy_nonoverlapping(self.arena.raw(off), self.arena.raw(entry + 16), len);
+        }
+        h.journal.store(at + size, SeqCst);
+    }
+
+    /// Header word `w`, about to change, kept in the journal.
+    fn keep_word(&mut self, w: &AtomicU64) {
+        let off = (w as *const AtomicU64 as usize - self.arena.base) as u64;
+        self.keep(off, 8);
     }
 
     /// What waiters on the arena wait for changed: they are woken (once
@@ -206,7 +322,9 @@ impl Mem<'_> {
     }
 
     pub fn set_root(&mut self, i: usize, v: u64) {
-        self.arena.header().roots[i].store(v, SeqCst);
+        let h = self.arena.header();
+        self.keep_word(&h.roots[i]);
+        h.roots[i].store(v, SeqCst);
     }
 
     /// `len` bytes at `off`.
@@ -216,9 +334,10 @@ impl Mem<'_> {
         unsafe { std::slice::from_raw_parts((self.arena.base + off as usize) as *const u8, len) }
     }
 
-    /// `len` bytes at `off`, to write.
+    /// `len` bytes at `off`, to write: what they held kept first.
     pub fn bytes_mut(&mut self, off: u64, len: usize) -> &mut [u8] {
-        assert!(off >= START && off as usize + len <= SIZE, "arena bytes {off:#x}+{len}");
+        assert!(off >= START && off + len as u64 <= JOURNAL, "arena bytes {off:#x}+{len}");
+        self.keep(off, len);
         // SAFETY: [shared] inside the mapping, written under the arena's lock
         // by this process alone; `&mut self` keeps other borrows out.
         unsafe { std::slice::from_raw_parts_mut((self.arena.base + off as usize) as *mut u8, len) }
@@ -241,7 +360,9 @@ impl Mem<'_> {
             match list.load(SeqCst) {
                 0 => self.bump(size, size.min(PAGE))?,
                 head => {
-                    list.store(self.u64_at(head), SeqCst);
+                    let next = self.u64_at(head);
+                    self.keep_word(list);
+                    list.store(next, SeqCst);
                     head
                 }
             }
@@ -251,6 +372,10 @@ impl Mem<'_> {
                 None => self.bump(size, PAGE)?,
             }
         };
+        let end = off + size;
+        if !self.freed.iter().any(|&(a, b)| a < end && off < b) {
+            self.fresh.push((off, end));
+        }
         self.bytes_mut(off, size as usize).fill(0);
         Ok(off)
     }
@@ -261,20 +386,18 @@ impl Mem<'_> {
             return;
         }
         let size = rounded(n);
+        self.fresh.retain(|&(a, b)| b <= off || off + size <= a);
+        self.freed.push((off, off + size));
         if size <= LARGEST_SMALL {
             let list = &self.arena.header().free[class(size)];
             let head = list.load(SeqCst);
             self.set_u64(off, head);
+            self.keep_word(list);
             list.store(off, SeqCst);
         } else {
-            // Its memory goes back to the host until taken again.
-            // SAFETY: [shared] whole pages of the mapping no one uses now.
-            unsafe {
-                super::data::give_back(
-                    (self.arena.base + off as usize) as *mut libc::c_void,
-                    size as usize,
-                )
-            };
+            // Its memory goes back to the host until taken again, once the
+            // change is made ([`Mem`]'s drop).
+            self.give_back.push((off, size));
             self.give_run(off, size / PAGE);
         }
     }
@@ -301,9 +424,10 @@ impl Mem<'_> {
     fn bump(&mut self, size: u64, align: u64) -> Result<u64, i32> {
         let h = self.arena.header();
         let at = h.bump.load(SeqCst).next_multiple_of(align);
-        if at + size > SIZE as u64 {
+        if at + size > JOURNAL {
             return Err(fwe_abi::errno::ENOSPC);
         }
+        self.keep_word(&h.bump);
         h.bump.store(at + size, SeqCst);
         Ok(at)
     }
@@ -328,7 +452,10 @@ impl Mem<'_> {
                 };
                 match prev {
                     Some(p) => self.set_u64(p, after),
-                    None => h.runs.store(after, SeqCst),
+                    None => {
+                        self.keep_word(&h.runs);
+                        h.runs.store(after, SeqCst);
+                    }
                 }
                 return Some(at);
             }
@@ -364,6 +491,7 @@ impl Mem<'_> {
             }
             self.set_u64(p, off);
         } else {
+            self.keep_word(&h.runs);
             h.runs.store(off, SeqCst);
         }
         self.set_u64(off, next);
@@ -436,6 +564,51 @@ mod tests {
         h.changing.store(1, SeqCst);
         assert!(a.lock().repairs());
         assert!(!a.lock().repairs());
+        Arena::remove(id);
+    }
+
+    /// A change its holder died partway through is undone whole by the one
+    /// that takes the lock over: what it overwrote (a word, an owner word)
+    /// is as it was, and what it took and gave back is free and taken as
+    /// before; a change made is kept. (In a process of its own: the test
+    /// leaves a lock held, as a holder that died does.)
+    #[test]
+    fn a_change_left_half_made_is_undone() {
+        if !crate::alone::in_own_process(module_path!(), "a_change_left_half_made_is_undone") {
+            return;
+        }
+        let (id, a) = fresh();
+        let kept = {
+            let mut m = a.lock();
+            let off = m.alloc(16).unwrap();
+            m.set_u64(off, 1);
+            m.set_root(0, off);
+            off
+        };
+        {
+            let mut m = a.lock();
+            m.set_u64(kept, 2);
+            let other = m.alloc(4 << 20).unwrap();
+            m.set_u64(other, 3);
+            m.set_root(0, other);
+            m.free(kept, 16);
+            // The holder dies here: its lock and its mark left as they are
+            // (and this thread's note that it holds the arena forgotten, as
+            // the thread is gone with it).
+            std::mem::forget(m);
+            LOCKED.with(|l| l.borrow_mut().clear());
+        }
+        a.header().lock.store(i32::MAX as u32, SeqCst);
+        let mut m = a.lock();
+        assert!(m.repairs());
+        assert_eq!(m.root(0), kept);
+        assert_eq!(m.u64_at(kept), 1);
+        // The free lists as they were: the next small allocation is not the
+        // word the undone change gave back.
+        assert_ne!(m.alloc(16).unwrap(), kept);
+        drop(m);
+        assert!(!a.lock().repairs());
+        assert_eq!(a.lock().u64_at(kept), 1);
         Arena::remove(id);
     }
 }
