@@ -1707,12 +1707,14 @@ pub unsafe fn openat(
         }
         let mut st: libc::stat = crate::host::sys::zeroed();
         if crate::host::sys::fstat(dir, &mut st) != 0 || st.st_nlink == 0 {
+            crate::trace::note(&format!("openat({name:?}): O_CREAT's ENOENT: its directory gone"));
             set_errno(HostErrno::new(libc::ENOENT));
             return -1;
         }
         let named = crate::host::sys::fstatat(dir, name, &mut st, libc::AT_SYMLINK_NOFOLLOW);
         if named == 0 && st.st_mode & libc::S_IFMT == libc::S_IFLNK {
             // A link whose target's directory is missing: Linux's answer too.
+            crate::trace::note(&format!("openat({name:?}): O_CREAT's ENOENT: a dangling link"));
             set_errno(HostErrno::new(libc::ENOENT));
             return -1;
         }

@@ -3030,12 +3030,27 @@ fn shared_futexes_are_keyed_by_their_offset_in_the_file() {
 /// when one failed so).
 #[test]
 fn an_open_that_creates_never_finds_no_file() {
-    c_guest_prints_on(
-        Libc::Musl,
-        "ocreatrace",
-        &[],
+    let prog = build_c_dynamic("ocreatrace", Libc::Musl, true);
+    let root = libc_rootfs(Libc::Musl, "musl-ocreatrace");
+    // Its failed calls and fwe's notes, to name the open that failed.
+    let trace = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ocreatrace.trace");
+    let _ = std::fs::remove_file(&trace);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    cmd.arg("--root").arg(&root).arg(&prog);
+    let out = run_bounded(cmd);
+    let _ = std::fs::remove_dir_all(&root);
+    let traced = std::fs::read_to_string(&trace).unwrap_or_default();
+    let _ = std::fs::remove_file(&trace);
+    let about: Vec<&str> = traced.lines().filter(|l| l.contains("ocreatrace")).take(40).collect();
+    assert_eq!(
+        stdout(&out),
         "opens with O_CREAT that found no file: 0; that failed otherwise: 0\n",
+        "{}\nthe failed calls and notes about the file:\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        about.join("\n")
     );
+    assert_eq!(out.status.code(), Some(0));
 }
 
 /// The shared futex table's steps as processes take them: waiters woken,
