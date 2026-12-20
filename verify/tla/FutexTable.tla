@@ -10,12 +10,13 @@
 (* marks it waiting; it gives it back (free) once a wake has claimed it    *)
 (* (WOKEN) or it stops waiting (a timeout, a signal). A wake claims a      *)
 (* waiting slot. A mover (a requeue, a move to a group's key, a PI lock's  *)
-(* hand-over) holds a waiting slot (MOVING), then lets it go waiting again *)
-(* or marks it woken; every wake and give-back waits for a held slot to be *)
-(* let go. A thread frees the waiting slots of owners that have gone (a    *)
-(* taker with no slot free, a wake that meets one, a process as it starts, *)
-(* of those its pid's earlier process left).                               *)
-(* A guest's `SIGKILL` can end any thread.                                 *)
+(* hand-over) holds waiting slots (MOVING), a requeue every one it moves   *)
+(* before it lets any go, then lets each go waiting again or marks it      *)
+(* woken; every wake and give-back waits for a held slot to be let go. A   *)
+(* thread frees the waiting slots of owners that have gone (a taker with   *)
+(* no slot free, a wake that meets one, a process as it starts, of those   *)
+(* its pid's earlier process left). A guest's `SIGKILL` can end any        *)
+(* thread.                                                                 *)
 (*                                                                         *)
 (* `KillWaits`, as the code is: a guest's `SIGKILL` waits until a take or  *)
 (* a move is done (`kill_waits_for`); FALSE: it lands between any two      *)
@@ -42,10 +43,11 @@ VARIABLES
     alive,    \* the threads not killed
     pc,       \* each thread's place: "idle", "took", "owned" (a take under
               \* way), "waiting", "holding", "dead"
-    at,       \* the slot of a thread's take, wait or hold (Old for none)
+    at,       \* the slot of a thread's take or wait (Old for none)
+    held,     \* the slots each thread holds as a mover
     clobber   \* a taker marked waiting a slot it no longer held
 
-vars == <<st, owner, alive, pc, at, clobber>>
+vars == <<st, owner, alive, pc, at, held, clobber>>
 
 Gone(o) == IF o = Old THEN TRUE ELSE ~alive[o]
 
@@ -55,6 +57,7 @@ Init ==
     /\ alive = [t \in Threads |-> TRUE]
     /\ pc = [t \in Threads |-> "idle"]
     /\ at = [t \in Threads |-> Old]
+    /\ held = [t \in Threads |-> {}]
     /\ clobber = FALSE
 
 Idle(t) == alive[t] /\ pc[t] = "idle"
@@ -64,14 +67,14 @@ Take(t, s) ==
     /\ Idle(t) /\ st[s] = "free"
     /\ st' = [st EXCEPT ![s] = "taken"]
     /\ pc' = [pc EXCEPT ![t] = "took"] /\ at' = [at EXCEPT ![t] = s]
-    /\ UNCHANGED <<owner, alive, clobber>>
+    /\ UNCHANGED <<owner, alive, held, clobber>>
 
 (* Its owner field written.                                                *)
 Own(t) ==
     /\ alive[t] /\ pc[t] = "took"
     /\ owner' = [owner EXCEPT ![at[t]] = t]
     /\ pc' = [pc EXCEPT ![t] = "owned"]
-    /\ UNCHANGED <<st, alive, at, clobber>>
+    /\ UNCHANGED <<st, alive, at, held, clobber>>
 
 (* The store that marks it waiting: of a slot it still holds, or           *)
 (* (clobbering) one freed, and perhaps taken by another, meanwhile.        *)
@@ -82,7 +85,7 @@ MarkWaiting(t) ==
                   \/ \E u \in Threads \ {t} : pc[u] \in {"took", "owned"} /\ at[u] = at[t]
     /\ st' = [st EXCEPT ![at[t]] = "waiting"]
     /\ pc' = [pc EXCEPT ![t] = "waiting"]
-    /\ UNCHANGED <<owner, alive, at>>
+    /\ UNCHANGED <<owner, alive, at, held>>
 
 (* `give_back`: a waiting slot freed by compare-and-swap, or a woken one   *)
 (* by a store; a held one is waited out.                                   *)
@@ -90,52 +93,59 @@ Leave(t) ==
     /\ alive[t] /\ pc[t] = "waiting" /\ st[at[t]] \in {"waiting", "woken"}
     /\ st' = [st EXCEPT ![at[t]] = "free"]
     /\ pc' = [pc EXCEPT ![t] = "idle"] /\ at' = [at EXCEPT ![t] = Old]
-    /\ UNCHANGED <<owner, alive, clobber>>
+    /\ UNCHANGED <<owner, alive, held, clobber>>
 
-(* A slot of an owner gone, freed by another thread.                       *)
+(* A slot of an owner gone, freed by another thread (a mover too, as its   *)
+(* look meets one).                                                        *)
 Reclaim(t, s) ==
-    /\ Idle(t) /\ Gone(owner[s])
+    /\ alive[t] /\ pc[t] \in {"idle", "holding"} /\ Gone(owner[s])
     /\ IF ReclaimWaiting THEN st[s] = "waiting" ELSE st[s] \in {"taken", "waiting"}
     /\ st' = [st EXCEPT ![s] = "free"]
-    /\ UNCHANGED <<owner, alive, pc, at, clobber>>
+    /\ UNCHANGED <<owner, alive, pc, at, held, clobber>>
 
 (* `wake`: the compare-and-swap of a waiting slot to WOKEN.                *)
 Wake(t, s) ==
     /\ Idle(t) /\ st[s] = "waiting"
     /\ st' = [st EXCEPT ![s] = "woken"]
-    /\ UNCHANGED <<owner, alive, pc, at, clobber>>
+    /\ UNCHANGED <<owner, alive, pc, at, held, clobber>>
 
-(* A mover's compare-and-swap of a waiting slot to MOVING.                 *)
+(* A mover's compare-and-swap of a waiting slot to MOVING: one it holds    *)
+(* with the others it holds.                                               *)
 Hold(t, s) ==
-    /\ Idle(t) /\ st[s] = "waiting"
+    /\ alive[t] /\ pc[t] \in {"idle", "holding"} /\ st[s] = "waiting"
     /\ st' = [st EXCEPT ![s] = "moving"]
-    /\ pc' = [pc EXCEPT ![t] = "holding"] /\ at' = [at EXCEPT ![t] = s]
-    /\ UNCHANGED <<owner, alive, clobber>>
+    /\ pc' = [pc EXCEPT ![t] = "holding"] /\ held' = [held EXCEPT ![t] = @ \cup {s}]
+    /\ UNCHANGED <<owner, alive, at, clobber>>
 
-(* Let go waiting (moved to its new key, or a hand-over refused) ...       *)
-LetGo(t) ==
-    /\ alive[t] /\ pc[t] = "holding"
-    /\ st' = [st EXCEPT ![at[t]] = "waiting"]
-    /\ pc' = [pc EXCEPT ![t] = "idle"] /\ at' = [at EXCEPT ![t] = Old]
-    /\ UNCHANGED <<owner, alive, clobber>>
+(* Where a mover goes once it lets `s` go.                                 *)
+Done(t, s) == IF held[t] = {s} THEN "idle" ELSE "holding"
+
+(* A held slot let go waiting (moved to its new key, or a hand-over        *)
+(* refused) ...                                                            *)
+LetGo(t, s) ==
+    /\ alive[t] /\ s \in held[t]
+    /\ st' = [st EXCEPT ![s] = "waiting"]
+    /\ pc' = [pc EXCEPT ![t] = Done(t, s)] /\ held' = [held EXCEPT ![t] = @ \ {s}]
+    /\ UNCHANGED <<owner, alive, at, clobber>>
 
 (* ... or woken (a requeue's wake, a PI lock handed over).                 *)
-WakeHeld(t) ==
-    /\ alive[t] /\ pc[t] = "holding"
-    /\ st' = [st EXCEPT ![at[t]] = "woken"]
-    /\ pc' = [pc EXCEPT ![t] = "idle"] /\ at' = [at EXCEPT ![t] = Old]
-    /\ UNCHANGED <<owner, alive, clobber>>
+WakeHeld(t, s) ==
+    /\ alive[t] /\ s \in held[t]
+    /\ st' = [st EXCEPT ![s] = "woken"]
+    /\ pc' = [pc EXCEPT ![t] = Done(t, s)] /\ held' = [held EXCEPT ![t] = @ \ {s}]
+    /\ UNCHANGED <<owner, alive, at, clobber>>
 
 (* A guest's `SIGKILL`.                                                    *)
 Kill(t) ==
     /\ alive[t]
     /\ KillWaits => pc[t] \notin {"took", "owned", "holding"}
     /\ alive' = [alive EXCEPT ![t] = FALSE] /\ pc' = [pc EXCEPT ![t] = "dead"]
-    /\ UNCHANGED <<st, owner, at, clobber>>
+    /\ UNCHANGED <<st, owner, at, held, clobber>>
 
 Step(t) ==
-    \/ \E s \in Slots : Take(t, s) \/ Reclaim(t, s) \/ Wake(t, s) \/ Hold(t, s)
-    \/ Own(t) \/ MarkWaiting(t) \/ Leave(t) \/ LetGo(t) \/ WakeHeld(t) \/ Kill(t)
+    \/ \E s \in Slots :
+        Take(t, s) \/ Reclaim(t, s) \/ Wake(t, s) \/ Hold(t, s) \/ LetGo(t, s) \/ WakeHeld(t, s)
+    \/ Own(t) \/ MarkWaiting(t) \/ Leave(t) \/ Kill(t)
 
 Next == \E t \in Threads : Step(t)
 
@@ -147,8 +157,9 @@ TypeOK ==
     /\ alive \in [Threads -> BOOLEAN]
     /\ pc \in [Threads -> {"idle", "took", "owned", "waiting", "holding", "dead"}]
     /\ at \in [Threads -> Slots \cup {Old}]
+    /\ held \in [Threads -> SUBSET Slots]
 
 NoSlotHeldForGood ==
-    \A s \in Slots : st[s] = "moving" => \E t \in Threads : pc[t] = "holding" /\ at[t] = s
+    \A s \in Slots : st[s] = "moving" => \E t \in Threads : alive[t] /\ s \in held[t]
 NoClobber == ~clobber
 =============================================================================

@@ -38,6 +38,7 @@ TInit ==
     /\ alive = [t \in Threads |-> TRUE]
     /\ pc = [t \in Threads |-> "idle"]
     /\ at = [t \in Threads |-> Old]
+    /\ held = [t \in Threads |-> {}]
     /\ clobber = FALSE
     /\ pos = [t \in Threads |-> 0]
     /\ word = [s \in Slots |-> Start(s)]
@@ -51,8 +52,8 @@ Act(t, e) ==
       [] e.k = "reclaim" -> Reclaim(t, e.slot)
       [] e.k = "wake" -> Wake(t, e.slot)
       [] e.k = "hold" -> Hold(t, e.slot)
-      [] e.k = "letgo" -> LetGo(t) /\ at[t] = e.slot
-      [] e.k = "wakeheld" -> WakeHeld(t) /\ at[t] = e.slot
+      [] e.k = "letgo" -> LetGo(t, e.slot)
+      [] e.k = "wakeheld" -> WakeHeld(t, e.slot)
 
 TNext ==
     \E t \in Threads :
