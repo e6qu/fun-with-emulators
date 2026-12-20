@@ -1,5 +1,5 @@
 /* An open with O_CREAT never fails for want of the file: processes open
- * one name in /tmp with O_CREAT while one of them removes it as often,
+ * one name (argv[1]) with O_CREAT while one of them removes it as often,
  * so an open finds the file made by another (which a look then misses,
  * removed again) as often as not. Linux makes the file again; an open
  * that fails with ENOENT is what SQLite takes for a file it may only
@@ -20,9 +20,10 @@ int *__errno_location(void);
 #define ROUNDS 20000
 #define OPENERS 3
 
-static const char *const NAME = "/tmp/ocreatrace";
-
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc < 2)
+        return 2;
+    const char *const NAME = argv[1];
     alarm(120);
     int pids[OPENERS + 1];
     for (int k = 0; k <= OPENERS; k++) {

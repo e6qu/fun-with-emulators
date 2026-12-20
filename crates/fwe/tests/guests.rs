@@ -3023,34 +3023,40 @@ fn shared_futexes_are_keyed_by_their_offset_in_the_file() {
     );
 }
 
-/// An open with `O_CREAT` of a name in `/tmp` (fwe's store) that other
-/// processes make and remove at once never fails for want of the file, as
-/// on Linux (`guests/c/ocreatrace.c`): one that found the file made by
-/// another, then gone, makes it again (SQLite opened its log read-only
-/// when one failed so).
+/// An open with `O_CREAT` of a name that other processes make and remove
+/// at once never fails for want of the file, as on Linux
+/// (`guests/c/ocreatrace.c`): in a directory of the host's (`/tmp`, where
+/// macOS fails such an open with `ENOENT` while another process removes
+/// the name) and in fwe's store (`/dev/shm`, where an open can find the
+/// file made by another and removed again before it holds it). SQLite
+/// opened its log read-only when one failed so.
 #[test]
 fn an_open_that_creates_never_finds_no_file() {
     let prog = build_c_dynamic("ocreatrace", Libc::Musl, true);
-    let root = libc_rootfs(Libc::Musl, "musl-ocreatrace");
-    // Its failed calls and fwe's notes, to name the open that failed.
-    let trace = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ocreatrace.trace");
-    let _ = std::fs::remove_file(&trace);
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
-    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
-    cmd.arg("--root").arg(&root).arg(&prog);
-    let out = run_bounded(cmd);
-    let _ = std::fs::remove_dir_all(&root);
-    let traced = std::fs::read_to_string(&trace).unwrap_or_default();
-    let _ = std::fs::remove_file(&trace);
-    let about: Vec<&str> = traced.lines().filter(|l| l.contains("ocreatrace")).take(40).collect();
-    assert_eq!(
-        stdout(&out),
-        "opens with O_CREAT that found no file: 0; that failed otherwise: 0\n",
-        "{}\nthe failed calls and notes about the file:\n{}",
-        String::from_utf8_lossy(&out.stderr),
-        about.join("\n")
-    );
-    assert_eq!(out.status.code(), Some(0));
+    for (case, path) in [("host", "/tmp/ocreatrace"), ("store", "/dev/shm/ocreatrace")] {
+        let root = libc_rootfs(Libc::Musl, &format!("musl-ocreatrace-{case}"));
+        std::fs::create_dir_all(root.join("tmp")).unwrap();
+        // Its failed calls and fwe's notes, to name the open that failed.
+        let trace = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ocreatrace-{case}.trace"));
+        let _ = std::fs::remove_file(&trace);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+        cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+        cmd.arg("--root").arg(&root).arg(&prog).arg(path);
+        let out = run_bounded(cmd);
+        let _ = std::fs::remove_dir_all(&root);
+        let traced = std::fs::read_to_string(&trace).unwrap_or_default();
+        let _ = std::fs::remove_file(&trace);
+        let about: Vec<&str> =
+            traced.lines().filter(|l| l.contains("ocreatrace")).take(40).collect();
+        assert_eq!(
+            stdout(&out),
+            "opens with O_CREAT that found no file: 0; that failed otherwise: 0\n",
+            "{path}: {}\nthe failed calls and notes about the file:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+            about.join("\n")
+        );
+        assert_eq!(out.status.code(), Some(0), "{path}");
+    }
 }
 
 /// The shared futex table's steps as processes take them: waiters woken,
@@ -5076,11 +5082,29 @@ SQL
         sqlite3 db "pragma integrity_check"
         sqlite3 db "select sql from sqlite_schema where name = 'kv'"
     "#;
-    let mut cmd = root.command("/bin/bash");
+    // Its failed calls and fwe's notes, for an error SQLite logs (a
+    // file it opened read-only after a failed open).
+    let trace =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sqlite-{}.trace", std::process::id()));
+    let _ = std::fs::remove_file(&trace);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fwe"));
+    cmd.arg("--strace=failures").arg(format!("--strace-file={}", trace.display()));
+    cmd.arg("--root").arg(&root.0).arg(root.path("bin/bash"));
+    cmd.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", "/tmp").stdin(Stdio::null());
     cmd.args(["-c", script]);
     // Each sqlite3 is a fresh fwe preparing the 1.5 MB library's code.
     let out = run_bounded_for(cmd, &[], Duration::from_secs(60));
     eprintln!("--- sqlite stderr:\n{}", String::from_utf8_lossy(&out.stderr));
+    let traced = std::fs::read_to_string(&trace).unwrap_or_default();
+    let _ = std::fs::remove_file(&trace);
+    if !out.stderr.is_empty() {
+        // The failed calls on the database's files, and fwe's notes.
+        let about = traced.lines().filter(|l| l.contains("/tmp/db") || !l.contains(") = "));
+        eprintln!(
+            "--- failed calls on its files:\n{}",
+            about.take(60).collect::<Vec<_>>().join("\n")
+        );
+    }
     assert_eq!(
         stdout(&out),
         "wal\n\
