@@ -216,6 +216,7 @@ def lean(d):
     cs = cases(random.Random(20261220))
     words = SIZE // 8
     out = ["import Arm", "", "/-! Made by tools/arm-cosim.py from a run on the hardware. -/", "",
+           "set_option maxRecDepth 100000", "",
            "namespace Cosim", "open Arm", "",
            f"def static : Word := {static:#x}#64", "",
            "structure Case where",
@@ -240,7 +241,7 @@ def lean(d):
         text = " ; ".join(body).replace('"', "")
         chunks.append(f'  {{ text := "{text}", insns := [{", ".join("(" + i + ")" for i in insns)}], '
                       f"mem := {mem:#x}#64,\n    before := {arr(before)},\n    after := {arr(after)} }}")
-    per = 40
+    per = 8
     names = []
     for j in range(0, len(chunks), per):
         name = f"cases{j // per}"
