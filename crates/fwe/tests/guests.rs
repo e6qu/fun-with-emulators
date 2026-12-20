@@ -287,22 +287,6 @@ fn sample_process(pid: i32, command: &str, frames: &str) {
         .status_alone();
     eprintln!("--- {pid} {command}");
     let text = std::fs::read_to_string(&file).unwrap_or_default();
-    if !text.contains("Thread_") {
-        // `sample` saw no threads (a process busy in guest code, or one it
-        // cannot read): lldb, which the runners let run as root, takes each
-        // thread's stack instead.
-        if let Ok(out) = Command::new("sudo")
-            .args(["-n", "lldb", "--batch", "-p", &pid.to_string(), "-o", "thread backtrace all"])
-            .stdin(Stdio::null())
-            .output_alone()
-        {
-            eprintln!(
-                "    (no threads sampled; lldb's stacks)\n{}",
-                String::from_utf8_lossy(&out.stdout)
-            );
-        }
-        return;
-    }
     let short = |l: &str| l.trim_start_matches([' ', '+', '!', ':', '|']).trim().to_string();
     // A frame's depth: the tree's marks before its count. `sample` lists a
     // thread's heaviest stack first, a frame below its caller; the first
