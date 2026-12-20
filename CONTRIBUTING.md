@@ -182,7 +182,11 @@ takes that the model lacks MUST be added in four places together: the
 model (`Insn`, `exec`), the assembler of `tools/arm_asm.py`, the cases of
 `tools/arm-cosim.py`, and the theorems. A change to the gate's assembly
 changes `verify/lean/Fwe/Gate/Code.lean` (`tools/gen-gate.py`), and the
-proofs MUST hold of it.
+proofs MUST hold of it. The stubs that call the gate are made as words
+(`crates/native/src/rewrite.rs`); a unit test checks a system call's stub
+is, word for word, its instructions' text as clang assembles it, each of
+them a form the model has but the literal load, the call and the branch
+back (`a_system_call_stub_is_the_assembly_it_names`).
 
 ### `unsafe` code
 
