@@ -195,12 +195,10 @@ jobs:
           if grep -q "skipped:" hv-tests.log; then echo "::error::the VM tests skipped"; exit 1; fi
           exit "$status"
       # The other tests. Images pulled from Docker Hub run here only
-      # (FWE_PULL_TESTS). DTrace names what closes a descriptor containerd's
-      # runc lost (FWE_WATCH_CLOSES, which takes sudo).
+      # (FWE_PULL_TESTS).
       - run: cargo test -- --skip hv_
         env:
           FWE_PULL_TESTS: "1"
-          FWE_WATCH_CLOSES: "1"
       # The tests whose outcome hangs most on timing (two of signals, and
       # the descriptor table processes share, which failed once on macOS 15
       # only), many runs one at a time on each macOS (the stress job runs
@@ -379,8 +377,7 @@ jobs:
           FWE_DEBUGGER_TESTS: "1"
 
   # Alpine's Docker Engine (fetched) loading, running and building images.
-  # CI only (FWE_DOCKER_TESTS). DTrace names what closes a descriptor runc
-  # lost (FWE_WATCH_CLOSES, which takes sudo).
+  # CI only (FWE_DOCKER_TESTS).
   docker:
     name: Docker (macos-26)
     runs-on: macos-26
@@ -397,7 +394,6 @@ jobs:
       - run: cargo test -p fwe --test guests -- alpine_docker --nocapture
         env:
           FWE_DOCKER_TESTS: "1"
-          FWE_WATCH_CLOSES: "1"
       # Each process's calls and the daemon's log, for a step that failed.
       - if: failure()
         uses: actions/upload-artifact@v4
@@ -1005,13 +1001,6 @@ jobs:
         run: tools/ltp/build.sh target/ltp
       # Optimized, with the debug build's checks (Cargo.toml's `checked`).
       - run: cargo build --profile checked -p fwe
-      # A process can open as many files as a Linux distribution allows
-      # (pipe15 opens 8195), more than the runner's 10240, of which fwe
-      # keeps a quarter.
-      - name: Raise the host's open-file limits
-        run: |
-          sudo sysctl -w kern.maxfiles=184320 kern.maxfilesperproc=92160
-          echo "hard limit: $(ulimit -Hn)"
       - name: Run LTP's system-call tests under fwe
         run: |
           # Four at once: most of a test's time is spent waiting.

@@ -1787,8 +1787,10 @@ keeping fwe's own descriptors apart and Linux's limits exact
   slot.
 - **Limits:** at startup fwe raises its host soft limit as far as macOS
   allows and gives the guest a virtual `RLIMIT_NOFILE`: soft 1024, hard
-  leaving fwe a quarter of the host's descriptors, at least 64 and at most
-  8448, as many as LTP's `pipe15` opens. The cap is for the host's fork:
+  leaving fwe an eighth of the host's descriptors, at least 64 and at most
+  8448, as many as LTP's `pipe15` opens: the whole 8448 with the 10240 a
+  Mac gives a process with none of its settings changed, which leaves fwe
+  1792. The cap is for the host's fork:
   the host's table grows to the highest descriptor, a host `fork` copies
   it all and the child's end walks it, each thousand slots about 2.5 µs.
   The soft limit holds as on Linux: a new descriptor at or above it is

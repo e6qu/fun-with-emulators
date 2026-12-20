@@ -355,9 +355,10 @@ fn sample_process(pid: i32, command: &str, frames: &str) {
 /// attaching `lldb` and calling `pthread_sigmask` and `sigpending` on each
 /// thread, each call bounded at 2 s and run on its thread alone; after the
 /// sample, as a call interrupts the thread's wait. Only on CI (`CI` set),
-/// where `sudo` asks for no password and an attach for no permission, and
-/// never where VMs run on the real framework (`FWE_HV_TESTS`): a debugger
-/// stopping a process with a VM alive is not done.
+/// whose runners let their user attach a debugger to its own processes
+/// with no prompt (bounded at 60 s, and lldb's error said if it cannot),
+/// and never where VMs run on the real framework (`FWE_HV_TESTS`): a
+/// debugger stopping a process with a VM alive is not done.
 fn signal_state(pid: i32) {
     if std::env::var_os("CI").is_none() || std::env::var_os("FWE_HV_TESTS").is_some() {
         return;
@@ -368,18 +369,21 @@ fn signal_state(pid: i32) {
         t.GetFrameAtIndex(0).EvaluateExpression('unsigned int s = 0; (void)sigpending(&s); s', \
         o).GetValueAsUnsigned())) for t in lldb.process]";
     let attach = format!("process attach -p {pid}");
-    let mut lldb = Command::new("sudo");
-    lldb.args(["-n", "lldb", "--batch", "-o", attach.as_str()]);
+    let mut lldb = Command::new("lldb");
+    lldb.args(["--batch", "-o", attach.as_str()]);
     lldb.args(["-o", "script o = lldb.SBExpressionOptions()"]);
     lldb.args(["-o", "script o.SetTimeoutInMicroSeconds(2000000)"]);
     lldb.args(["-o", "script o.SetTryAllThreads(False)"]);
     lldb.args(["-o", each, "-o", "process detach"]);
-    let Ok(out) = lldb.output_alone() else { return };
+    let out = run_bounded_for(lldb, &[], Duration::from_secs(60));
     eprintln!("    host signals, blocked and pending, by thread:");
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        if line.starts_with("      thread ") {
-            eprintln!("{line}");
-        }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let threads: Vec<&str> = text.lines().filter(|l| l.starts_with("      thread ")).collect();
+    for line in &threads {
+        eprintln!("{line}");
+    }
+    if threads.is_empty() {
+        eprintln!("      (none read: {})", String::from_utf8_lossy(&out.stderr).trim());
     }
 }
 
@@ -2431,11 +2435,11 @@ fn a_stop_halts_every_thread_and_is_told_to_the_parent() {
 }
 
 /// The threads of host process `pid`, each with its stack, as lldb reads
-/// them (as root, where `sudo` asks no password: CI's runners), for a
-/// failure's report.
+/// them (as the runner's own user, to whom CI's runners let a debugger
+/// attach), for a failure's report.
 fn host_stacks(pid: u32) -> String {
-    let mut cmd = Command::new("sudo");
-    cmd.args(["-n", "lldb", "--batch", "-p", &pid.to_string()]).args([
+    let mut cmd = Command::new("lldb");
+    cmd.args(["--batch", "-p", &pid.to_string()]).args([
         "-o",
         "thread backtrace all",
         "-o",
@@ -7351,97 +7355,6 @@ fn alpine_podman_runs_the_jdk_workload_with_runsc() {
     }
 }
 
-/// DTrace watching every fwe process's host calls that close one of
-/// descriptors `fds`, or make it another's (`dup2` onto it), and its reads
-/// of one that fail with `EBADF`, with their call stacks, written to
-/// `out`: where a guest's descriptor went that the guest did not close. On
-/// CI, with `FWE_WATCH_CLOSES` set (it takes `sudo -n dtrace`); nothing
-/// otherwise.
-struct CloseWatch {
-    dtrace: Option<std::process::Child>,
-}
-
-impl CloseWatch {
-    fn start(fds: &[i32], out: &Path) -> CloseWatch {
-        if std::env::var_os("FWE_WATCH_CLOSES").is_none() {
-            return CloseWatch { dtrace: None };
-        }
-        let _ = std::fs::remove_file(out);
-        let any = |arg: &str| {
-            fds.iter().map(|fd| format!("{arg} == {fd}")).collect::<Vec<_>>().join(" || ")
-        };
-        let (closed, onto) = (any("arg0"), any("arg1"));
-        let script = format!(
-            "syscall::close:entry, syscall::close_nocancel:entry \
-               /execname == \"fwe\" && ({closed})/ \
-               {{ printf(\"%d/%d %s(%d) at %d\\n\", pid, tid, probefunc, arg0, timestamp); \
-                  ustack(48); }} \
-             syscall::dup2:entry /execname == \"fwe\" && ({onto})/ \
-               {{ printf(\"%d/%d dup2(%d, %d) at %d\\n\", pid, tid, arg0, arg1, timestamp); \
-                  ustack(48); }} \
-             syscall::read:entry, syscall::read_nocancel:entry \
-               /execname == \"fwe\" && ({closed})/ {{ self->reading = arg0 + 1; }} \
-             syscall::read:return, syscall::read_nocancel:return /self->reading && errno == 9/ \
-               {{ printf(\"%d/%d read(%d) EBADF at %d\\n\", pid, tid, self->reading - 1, \
-                  timestamp); ustack(48); }} \
-             syscall::read:return, syscall::read_nocancel:return {{ self->reading = 0; }} \
-             dtrace:::BEGIN {{ printf(\"probes in place\\n\"); }}"
-        );
-        // In a process group of its own: sudo relays no signal sent from
-        // its command's group, which a child left in the test's would be.
-        use std::os::unix::process::CommandExt;
-        let dtrace = Command::new("sudo")
-            .args(["-n", "dtrace", "-q", "-x", "switchrate=1000hz", "-x", "bufsize=64m", "-o"])
-            .arg(out)
-            .args(["-n", &script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
-            .ok();
-        // Its probes in place before the work starts: `BEGIN` fires once
-        // they all are, and says so in its output.
-        let began = Instant::now();
-        while dtrace.is_some() && began.elapsed() < Duration::from_secs(60) {
-            if std::fs::read_to_string(out).is_ok_and(|t| t.contains("probes in place")) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        CloseWatch { dtrace }
-    }
-}
-
-impl Drop for CloseWatch {
-    fn drop(&mut self) {
-        let Some(mut d) = self.dtrace.take() else { return };
-        // sudo's child, DTrace, ends at sudo's SIGINT, which sudo relays to
-        // it from outside its group, and writes what it has.
-        let pid = d.id() as i32;
-        if pid <= 0 {
-            return;
-        }
-        // SAFETY: [ffi] `pid` is the tracer's own child (sudo), positive.
-        unsafe { libc::kill(pid, libc::SIGINT) };
-        let began = Instant::now();
-        while began.elapsed() < Duration::from_secs(60) {
-            if d.try_wait().ok().flatten().is_some() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        // Not ended: its group (sudo's, made for it, DTrace in it) ended as
-        // root, rather than a test that waits for good.
-        eprintln!("--- the close watch did not end at SIGINT: its group is killed");
-        let _ = Command::new("sudo")
-            .args(["-n", "kill", "-KILL", "--", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .status();
-        let _ = d.wait();
-    }
-}
-
 /// What the container prints in [`alpine_containerd_runs_an_image`].
 const IN_CONTAINERD: &str = "cat /etc/alpine-release; echo pid $$; id -u; \
     grep -E 'NoNewPrivs|Seccomp:' /proc/self/status; touch /made-here && echo writable; \
@@ -7469,12 +7382,6 @@ fn alpine_containerd_runs_an_image() {
     .unwrap();
     alpine_oci_archive("containerd", &root.join("tmp/alpine.tar"), false);
     let _workload = workload();
-    // A synchronising socket of runc's stage-0 (descriptor 9 or 11) found
-    // gone between a write and a read (as when a child made with
-    // `CLONE_PARENT` closes its own copy): whatever closes it is named.
-    let closes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-traces/containerd-closes.txt");
-    let _ = std::fs::create_dir_all(closes.parent().unwrap());
-    let watch = CloseWatch::start(&[9, 11], &closes);
     // Each process's calls, for a step that fails: the daemon's (its
     // shims' and runc's with them), and each ctr's.
     let fwe = |prog: &str, trace: &str| {
@@ -7544,19 +7451,10 @@ fn alpine_containerd_runs_an_image() {
     // SAFETY: [ffi] plain call, to the daemon this test started.
     unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) };
     let _ = daemon.wait();
-    drop(watch);
     eprintln!(
         "--- containerd log:\n{}",
         std::fs::read_to_string(root.join("tmp/containerd.log")).unwrap_or_default()
     );
-    // Where a read of descriptor 9 or 11 failed: the closes of them
-    // before, each with its stack (the whole is kept with the traces).
-    let watched = std::fs::read_to_string(&closes).unwrap_or_default();
-    if watched.contains("EBADF") {
-        eprintln!("--- closes of descriptors 9 and 11 and their failed reads:\n{watched}");
-    } else {
-        let _ = std::fs::remove_file(&closes);
-    }
     let _ = std::fs::remove_dir_all(&root);
     assert!(stdout(&imported).contains("docker.io/library/alpine:3.20"), "{}", stdout(&imported));
     assert_eq!(stdout(&images), "docker.io/library/alpine:3.20\n");
@@ -7718,11 +7616,6 @@ fn alpine_docker_runs_and_builds_images() {
     std::fs::create_dir_all(root.join("tmp/net")).unwrap();
     std::fs::create_dir_all(root.join("root")).unwrap();
     let _workload = workload();
-    // A synchronising socket of runc's stage-0 (descriptor 9 or 11) found
-    // gone between a write and a read (as when a child made with
-    // `CLONE_PARENT` closes its own copy): whatever closes it is named.
-    let closes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("docker-closes.txt");
-    let watch = CloseWatch::start(&[9, 11], &closes);
     // Each process's calls, for a step that fails: the daemon's (containerd's,
     // the shims' and runc's with them), and each docker's.
     let fwe = |prog: &str, trace: &str| {
@@ -7828,18 +7721,11 @@ fn alpine_docker_runs_and_builds_images() {
         let _ = daemon.kill();
         let _ = daemon.wait();
     }
-    drop(watch);
     eprintln!("--- dockerd log:\n{}", dockerd_log());
-    // The traces and the daemon's log, for CI to keep if a step fails;
-    // with them where a read of descriptor 9 or 11 failed, if one did.
+    // The traces and the daemon's log, for CI to keep if a step fails.
     let kept = Path::new(env!("CARGO_TARGET_TMPDIR")).join("docker-traces");
     let _ = std::fs::remove_dir_all(&kept);
     std::fs::create_dir_all(&kept).unwrap();
-    let watched = std::fs::read_to_string(&closes).unwrap_or_default();
-    if watched.contains("EBADF") {
-        let _ = std::fs::copy(&closes, kept.join("closes.txt"));
-    }
-    let _ = std::fs::remove_file(&closes);
     for e in std::fs::read_dir(root.join("tmp")).unwrap().flatten() {
         let name = e.file_name();
         let name = name.to_string_lossy();
