@@ -48,8 +48,12 @@ RUSTDOCFLAGS="-D warnings -A rustdoc::private-intra-doc-links" cargo doc --works
 cargo test                      # end-to-end tests run on macOS arm64 only
 RUSTFLAGS="--cfg loom" cargo test -p fwe-kernel --lib models  # model checks (loom)
 tools/check-tla.sh              # TLA+ specs of verify/tla, checked by TLC
+tools/check-tla.sh traces DIR   # runs' traces of the specs' steps (FWE_SPEC_TRACES=DIR), checked against them
+tools/check-litmus.sh           # litmus tests of verify/litmus, by herd7 (opam install herdtools7)
 tools/gen-lean.sh               # translate crates/seccomp, crates/pageprot, crates/addrspace to Lean (Charon, Aeneas)
-tools/check-lean.sh             # the Lean proofs of verify/lean, of that translation
+python3 tools/gen-gate.py       # the system-call gate's instructions into verify/lean/Fwe/Gate/Code.lean
+tools/check-lean.sh             # the Lean proofs of verify/lean, of that translation and the gate
+tools/check-lean.sh cosim       # the instructions' model of verify/arm against this machine (arm64 macOS)
 node tools/check-mermaid.mjs README.md PLAN.md ROADMAP.md docs/*.md  # needs @mermaid-js/mermaid-cli
 python3 tools/check-unsafe.py   # each unsafe block's `// SAFETY: [class]` comment
 python3 tools/check-links.py    # links and #anchors between the documents
@@ -93,6 +97,7 @@ Each document has one job; content MUST NOT be duplicated across them.
 | Document | Holds |
 |---|---|
 | [README.md](README.md) | What the project is, a short status, how to run and test it |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How fwe's specs, proofs and checks of its code work, what they take on trust, how they are tied to the code, and how to write or change one |
 | [docs/user-guide.md](docs/user-guide.md) | For users: installing, a Linux userland, running programs and containers, what does not work; its tested recipes run in CI |
 | [PLAN.md](PLAN.md) | Goal, approach, scope, the 1.0 finish line, principles, how progress is measured |
 | [ROADMAP.md](ROADMAP.md) | Status, what is done, what is left to 1.0 as PRs with "Done when" criteria, and what is not planned |
@@ -150,7 +155,8 @@ updated by [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)):
   file.
 - A generated file's comments change through its generator
   (`tools/gen-abi.py`, `tools/gen-cpuid.py`, `tools/gen-vulkan.py`,
-  `tools/gen-spirv.py`, `tools/gen-lean.sh`), never by hand.
+  `tools/gen-spirv.py`, `tools/gen-lean.sh`, `tools/gen-gate.py`), never
+  by hand.
 
 ## Conventions
 
